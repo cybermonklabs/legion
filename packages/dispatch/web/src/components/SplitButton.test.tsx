@@ -35,7 +35,6 @@ function item(id: string, label: string, hotkey: string, run = () => {}): SplitB
   return { hotkey, id, label, run };
 }
 
-/** The open menu's groups, each the labels and keys of its items in their order. */
 function menuGroups(): { key: string | null; label: string }[][] {
   const menu = screen.getByRole("menu", { name: "More actions" });
   return Array.from(menu.querySelectorAll("[data-ask-menu] > div"), (group) =>
@@ -59,7 +58,6 @@ test("the chevron opens the card's other actions in their groups, each item show
   );
   try {
     await user.click(screen.getByRole("button", { name: "More actions" }));
-    // An empty group draws nothing, not even its rule.
     expect(menuGroups()).toEqual([
       [
         { key: "r", label: "Rewrite" },
@@ -98,10 +96,6 @@ test("the chevron opens the menu while the action is refused", async () => {
   }
 });
 
-// A host that divides its own words from an author's hands the split button its mark, which each
-// of its words carries on its own: the action, the action's hidden reason and each menu item's
-// label. A mark on a box of two reads them as one run: the action and its reason as "AnswerPick
-// an option", an item's label and its key as "Ask backb".
 test("the host's mark is on the action, its hidden reason and each item's label, never on a box of two", async () => {
   const user = userEvent.setup();
   const reason = "Pick an option or write an answer.";
@@ -171,16 +165,12 @@ test("an item's key runs it from the open menu, and a refused item runs on neith
 
     await user.keyboard("b");
     expect(askBack).toHaveBeenCalledTimes(1);
-    // Running an item closes the menu.
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   } finally {
     view.unmount();
   }
 });
 
-// Inside `NoTooltips` the menu draws no `title`: a refused item says why it cannot run as its
-// description, read after its name, and the chevron is named by its label alone. Outside it the
-// item's reason and the chevron's name are their tooltips, and the item has no description.
 test("inside NoTooltips a refused item is described by its reason and has no title", async () => {
   const user = userEvent.setup();
   const reason = "Select words in the question first";

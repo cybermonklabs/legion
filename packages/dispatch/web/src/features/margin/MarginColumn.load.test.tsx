@@ -12,19 +12,12 @@ import { buildIssuePath } from "../refs/page-routes";
 import { MarginColumn } from "./MarginColumn";
 import { MarginProvider } from "./margin-context";
 
-// What this file watches: when the margin's own module loads. `MarginColumn` imports it lazily,
-// and `--parallel` implies `--isolate`, so this file loads it at most once, and through
-// `MarginColumn` alone: no module this file imports imports it (`margin-fixture.tsx` does, so this
-// file reads none of it). The plugin is registered as the file loads, before its one row, so it
-// sees that load whenever the row makes it.
 const events: string[] = [];
 plugin({
   name: "margin loads",
   setup(build) {
     build.onLoad({ filter: /\/features\/margin\/Margin\.tsx$/ }, ({ path }) => {
       events.push("the margin's code loaded");
-      // An `onLoad` cannot hand the load back to Bun, so it reads the file itself, and Bun picks
-      // the loader from the extension (`__tests__/hold-lazy-loads.ts` says the same).
       return { contents: readFileSync(path, "utf8") };
     });
   },
@@ -37,7 +30,6 @@ function Navigator(): ReactNode {
   return null;
 }
 
-/** Lets a load a render started reach the plugin: it does within a few tasks. */
 async function settle(): Promise<void> {
   await act(() => Bun.sleep(50));
 }
@@ -50,11 +42,7 @@ async function moveTo(path: string): Promise<void> {
   await settle();
 }
 
-// A route with no margin draws none on a desktop (`Margin.tsx` returns null there), so it fetches
-// none of the margin's code either. The first route that has a margin loads it.
 test("a desktop route with no margin loads none of the margin's code; the first route with one does", async () => {
-  // A desktop window: no compact or phone query holds, as in `Margin.test.tsx`'s row of the
-  // desktop margin on a route with none.
   const matchMedia = window.matchMedia;
   const innerWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1280 });
@@ -73,7 +61,6 @@ test("a desktop route with no margin loads none of the margin's code; the first 
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["user-state"], {});
-  // The margin's own reads of the issue, each empty here.
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(details);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
   const listComments = spyOn(api, "listComments").mockResolvedValue([]);

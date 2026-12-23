@@ -1,24 +1,3 @@
-/**
- * The census group `guidance`: it fails on prose that a change would have to edit by hand.
- *
- * It reads packages/dispatch/README.md, packages/dispatch/e2e/playwright.config.ts and each
- * tracked file that names packages/dispatch/README.md (`git grep -l -F` at the repository root).
- * It has a hit for:
- *
- * 1. Each heading of README.md (`#` to `######`, outside a code fence) whose text is the name of
- *    a section that moved out of README.md.
- * 2. A comment share of playwright.config.ts above 25%. A comment line is a line whose first text
- *    after spaces and tabs is `//`, `/*` or `*`.
- * 3. Each citation of a section that README.md does not hold. A citation is each occurrence of
- *    `packages/dispatch/README.md` in a citing file. Where `#` follows it at once it is a link,
- *    and its section is the anchor after the `#`. Else the text after it is joined with the next
- *    two lines of the file, each with its leading spaces and its comment mark (`//`, `#`, `/*`,
- *    `*`) taken off, and each run of spaces made one space. Where the joined text starts with
- *    backticks or quotes, then an optional `)`, `,` and `(`, and an opening double quote, the
- *    section is the text up to the closing double quote; else the citation is bare and gives no
- *    hit. A section must be the text of a heading of README.md, and an anchor the anchor GitHub
- *    gives a heading.
- */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CensusGroup, CensusHit } from "../census";
@@ -26,7 +5,6 @@ import type { CensusGroup, CensusHit } from "../census";
 const README = "packages/dispatch/README.md";
 const CONFIG = "packages/dispatch/e2e/playwright.config.ts";
 
-/** The sections that moved out of README.md. */
 const MOVED_SECTIONS = [
   "End-to-end tests",
   "What a spec costs the browser lane",
@@ -35,17 +13,13 @@ const MOVED_SECTIONS = [
   "Projects",
 ];
 
-/** The most of playwright.config.ts's lines that may be comment lines. */
 const MAX_COMMENT_SHARE = 0.25;
 
 const HEADING = /^ {0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/;
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 const COMMENT_LINE = /^[ \t]*(\/\/|\/\*|\*)/;
 const COMMENT_MARK = /^[ \t]*(\/\/|#|\/\*|\*)?/;
-/** A link's anchor: the letters, digits, `-` and `_` after the `#`. */
 const ANCHOR = /^#([\p{L}\p{N}_-]*)/u;
-/** A quoted section: backticks and quotes (taken whole, never given back), an optional `)`, `,`
- *  and `(`, each perhaps after one space, and the section in straight or curly double quotes. */
 const QUOTED_SECTION = /^(?=([`'"]*))\1 ?\)? ?,? ?\(? ?["“]([^"”]*)["”]/;
 
 type Heading = { line: number; text: string };
@@ -57,7 +31,6 @@ function linesOf(text: string): string[] {
   return lines;
 }
 
-/** Each Markdown heading of a file that is outside a code fence. */
 function headingsOf(text: string): Heading[] {
   const headings: Heading[] = [];
   let fence: string | null = null;
@@ -74,7 +47,6 @@ function headingsOf(text: string): Heading[] {
   return headings;
 }
 
-/** GitHub's anchor of a heading. */
 function anchorOf(heading: string): string {
   return heading
     .toLowerCase()
@@ -82,7 +54,6 @@ function anchorOf(heading: string): string {
     .replace(/[^\p{L}\p{N}_-]/gu, "");
 }
 
-/** Each occurrence of README.md's path in a file, with the section it cites. */
 function citationsOf(file: string, text: string): Citation[] {
   const lines = linesOf(text);
   const citations: Citation[] = [];
@@ -105,7 +76,6 @@ function citationsOf(file: string, text: string): Citation[] {
   return citations;
 }
 
-/** The tracked files that name README.md's path. */
 function citingFiles(repoRoot: string): string[] {
   const grep = Bun.spawnSync(["git", "grep", "-l", "-F", README], { cwd: repoRoot });
   if (grep.exitCode !== 0 && grep.exitCode !== 1) {

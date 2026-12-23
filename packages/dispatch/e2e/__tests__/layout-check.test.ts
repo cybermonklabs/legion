@@ -3,7 +3,6 @@ import { describe, expect, test } from "bun:test";
 import { layoutRowTimeoutMs, loadRetryingNetworkChange, requiredGroupsOf } from "../layout-check";
 import { layoutRoutes } from "../layout-routes";
 
-/** A load that fails with each of `failures` in turn, then succeeds, and counts its calls. */
 function scriptedLoad(failures: readonly string[]): {
   load: () => Promise<void>;
   calls: () => number;
@@ -20,9 +19,6 @@ function scriptedLoad(failures: readonly string[]): {
   };
 }
 
-// The layout rows load each page through this loop: Chromium cancels a load in flight when it
-// sees the host's network addresses change (`net::ERR_NETWORK_CHANGED`), and nothing was drawn
-// then, so that load alone is issued again, at most twice.
 describe("the layout rows' load retry", () => {
   test("loads again after one and after two network changes", async () => {
     for (const changes of [1, 2]) {
@@ -54,8 +50,6 @@ describe("the layout rows' load retry", () => {
     }
   });
 
-  // Playwright reports some loads a network change cancelled only as a navigation to Chromium's
-  // error page that interrupted them; the document request's own failure then says why.
   const interrupted =
     'Navigation to "http://127.0.0.1:4377/agents" is interrupted by another navigation to "chrome-error://chromewebdata/"';
   test("loads again after an interrupted load whose document request a network change failed", async () => {
@@ -78,19 +72,11 @@ describe("the layout rows' load retry", () => {
 describe("the layout rows' budget and required groups", () => {
   test("gives a route row a budget that follows its readings, 6 s each, and never under 60 s", () => {
     const state = { act: async () => undefined, name: "a state" };
-    // Five widths and three states: 20 readings, 120 s.
     expect(layoutRowTimeoutMs({ states: [state, state, state] })).toBe(120_000);
-    // Five widths and no state: 5 readings, which keep Playwright's 60 s.
     expect(layoutRowTimeoutMs({})).toBe(60_000);
-    // A route held to the column rule is read at 2560 and 3840 px too: seven widths and two
-    // states, 21 readings, 126 s.
     expect(layoutRowTimeoutMs({ fillsWidth: true, states: [state, state] })).toBe(126_000);
   });
 
-  // A state draws on the page its route loads, so a state reading requires the route's groups as
-  // well as its own: a rule where the state's list replaced the route's would let the Agents rows
-  // go unmarked in both states. The issues table's Labels cell is required where the table is
-  // searched for the stress issue, whose row the plain load's window does not draw.
   test("requires a route's groups in each of its states, and the state's own beside them", () => {
     expect(
       requiredGroupsOf({ requiredGroups: ["labels"] }, { requiredGroups: ["chosen"] })

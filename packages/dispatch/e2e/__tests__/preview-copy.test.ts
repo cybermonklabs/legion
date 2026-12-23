@@ -1,6 +1,3 @@
-/** e2e/preview/preview-copy.ts, run as its CLI against a recording `dispatch` first on PATH
- *  (production's GETs, from fixtures) and a recording preview listener that answers each write
- *  as Dispatch does, with the row it wrote. */
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -20,10 +17,8 @@ let writes: Write[];
 let preview: Server<undefined>;
 let issues: number;
 
-/** A key of Tailscale's auth-key shape, put together here so the file holds none. */
 const canary = ["tskey", "auth", "kAbCdEfGh1CNTRL", "0123456789abcdef"].join("-");
 const owner = "owner@example.test";
-/** The session cookie the fake preview's dev sign-in gives `login`, in the server's form. */
 const cookieOf = (login: string) =>
   `dsession=2.${Buffer.from(login).toString("base64url")}.0.0.mac`;
 
@@ -92,7 +87,6 @@ const fixtures: Record<string, unknown> = {
       },
       replies: [],
     },
-    // A key at the start of a line inside a code block: JSON writes the newline before it as `\n`.
     {
       message: {
         author: { id: "s-2", kind: "session" },
@@ -111,7 +105,6 @@ beforeEach(async () => {
   writes = [];
   issues = 0;
   await writeFile(join(dir, "fixtures.json"), JSON.stringify(fixtures));
-  // `dispatch api --path /api/v1/<path>`: the fixture at <path>, and each read recorded.
   await writeFile(
     join(dir, "dispatch"),
     `#!/usr/bin/env bash\npath=\${3#/api/v1/}\necho "$path" >> "${dir}/reads"\njq -e --arg p "$path" '.[$p] // error("no fixture")' "${dir}/fixtures.json"\n`
@@ -153,8 +146,6 @@ afterEach(async () => {
 
 async function copy(scope: object): Promise<{ code: number; stdout: string; stderr: string }> {
   await writeFile(join(dir, "scope.json"), JSON.stringify(scope));
-  // A deployed run's E2E_AGENT_TOKEN, which the copy must drop: e2e/api.ts would send it in place
-  // of the harness's `e2e-token`.
   const child = Bun.spawn(
     [
       "bun",

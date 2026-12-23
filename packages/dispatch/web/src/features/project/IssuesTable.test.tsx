@@ -45,8 +45,6 @@ import type { IssueListing } from "./issues-table-data";
 import { ISSUE_ROW_ATTRIBUTE, ISSUE_TABLE_COLUMNS } from "./issues-table-model";
 import { STRIP_TEST_ID } from "./issues-table-page";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -87,10 +85,6 @@ function issue(key: string, overrides: Partial<IssueSummary> = {}): IssueSummary
     ...overrides,
   };
 }
-/** An issue as a Dispatch process of the release before the one that added `created_by` and
- *  `created_at` answers it: neither member is there, nor the due date that came after them. While
- *  a release rolls out, a page of this build reads such a row (the response members rule in
- *  `docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"). */
 function issueFromOlderServer(key: string, overrides: Partial<IssueSummary> = {}): IssueSummary {
   const row: Partial<IssueSummary> = issue(key, overrides);
   delete row.created_at;
@@ -123,18 +117,9 @@ function Route(): ReactNode {
 }
 const restores: (() => void)[] = [];
 afterEach(() => {
-  // Last in, first out: a stub laid over another comes off first, so a row that draws the List
-  // twice leaves the `clientHeight` it found.
   for (const restore of restores.splice(0).reverse()) restore();
   localStorage.clear();
 });
-/** Draws the List over `issues`. `full` answers the listing that holds the closed issues, and
- *  `open` the one that holds the open ones alone, in place of `issues` itself; `agents` answers
- *  the agent registry, an empty one unless the case holds or fills it; `inMain` draws the List in
- *  the shell's main content, after a link that stands for the shell's navigation, as the app
- *  draws it; `client` is the query client the List reads through, a plain one unless the case
- *  needs the app's own; `props` is what a caller other than the project page passes: a listing
- *  of its own, the priorities' titles and the prefix its view is written under. */
 function table(
   issues: IssueSummary[],
   search = "",
@@ -150,8 +135,6 @@ function table(
     client?: QueryClient;
     full?: Promise<IssueSummary[]>;
     open?: Promise<IssueSummary[]>;
-    /** What every whole read of a priority's work (`advances`) answers, as a table read in pages
-     *  reads it beside its first page: a promise the row settles when it lets the read through. */
     whole?: Promise<IssueSummary[]>;
     inMain?: boolean;
   } = {},
@@ -169,10 +152,6 @@ function table(
       )
     ),
   ].map((key) => issue(key, { status: "triage" }));
-  // The listing route as the server answers it: `open` leaves the closed rows out, and
-  // `advances` keeps the issues that carry that relation, whichever project they are in. It
-  // answers in the one turn the route's own stand-in always took, which the rows on the fake clock
-  // count on: a read whole hands it back as it is.
   const answered = (options: {
     open?: boolean;
     advances?: string[];
@@ -191,8 +170,6 @@ function table(
       ? whole
       : Promise.resolve(answered(options))
   );
-  // A priority's work draws its first page while its whole read is out (`readsInPages`),
-  // answered from the same rows, cut where the request names.
   const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) =>
     issuePageOf(await answered(options), options)
   );
@@ -205,8 +182,6 @@ function table(
     login: "alice",
     kind: "user",
   });
-  // The unit DOM has no layout engine. Supply only the browser's viewport measurements,
-  // leaving filtering, rendering, focus and navigation to the actual table.
   const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
   Object.defineProperty(HTMLElement.prototype, "clientHeight", {
     configurable: true,
@@ -249,7 +224,6 @@ function table(
   return { client, listing, pages, registry, view };
 }
 
-/** Fills in the in-page dialog an epic is named or renamed through, once it opens. */
 async function nameTheEpic(user: UserEvent, name: string) {
   const dialog = await screen.findByRole("dialog", { name: /epic/i });
   const field = within(dialog).getByRole("textbox", { name: "Name" });
@@ -258,16 +232,12 @@ async function nameTheEpic(user: UserEvent, name: string) {
   await user.click(within(dialog).getByRole("button", { name: /^(Create|Rename) epic$/ }));
 }
 
-/** Picks a grouping in the row's display menu, which is where **Group by** lives: the menu is
- *  opened if it is shut, and a choice leaves it open for the next one. */
 async function groupRowsBy(user: UserEvent, option: string) {
   const menu = screen.getByRole("button", { name: "View" });
   if (menu.getAttribute("aria-expanded") === "false") await user.click(menu);
   await user.click(screen.getByRole("radio", { name: option }));
 }
 
-/** The List's control bar itself: a chip is drawn there and, while the Filter panel is open,
- *  again at the panel's top, which is portalled outside the bar. */
 function listBar(): HTMLElement {
   return controlBar("the List");
 }
@@ -337,8 +307,6 @@ test("opening a Labels facet does not pass its values through another column's f
   expect(screen.getByRole("option", { name: "frontend, 1 issue" })).toBeDefined();
 });
 
-// The Layout rule (`web/src/AGENTS.md`), point 2: a label with no break in it shortens inside its
-// own pill, with the whole label as its title, rather than running past the Labels cell.
 test("a long label shortens to an ellipsis inside its pill, with the whole label as its title", async () => {
   const long = "dispatchlayoutruleaverylonglabelnobreak1";
   table([issue("CORE-1", { labels: [long] })]);
@@ -348,9 +316,6 @@ test("a long label shortens to an ellipsis inside its pill, with the whole label
   expect(words.className).toContain("truncate");
 });
 
-// The Layout rule (`web/src/AGENTS.md`), point 3: a row's labels are a list as long as the
-// issue's data, so the cell shows ten and one "+N" that shows the rest in place. A row the search
-// hides and shows again is drawn from nothing, and the labels the reader opened are still open.
 test("a row shows ten of its labels and a +N, and its opened labels stay open when the row is drawn again", async () => {
   const user = userEvent.setup();
   const labels = Array.from({ length: 13 }, (_, index) => `label-${index + 1}`);
@@ -375,8 +340,6 @@ test("a row shows ten of its labels and a +N, and its opened labels stay open wh
 
   const search = screen.getByRole("searchbox", { name: "Search issues" });
   await user.type(search, "sextant");
-  // A query longer than the box ends in an ellipsis, so the whole query is the title's first
-  // line, and the box's cap its second.
   expect(search).toHaveAttribute("title", `sextant\nAt most ${SEARCH_QUERY_MAX} characters`);
   await waitFor(() =>
     expect(screen.queryByRole("row", { name: "CORE-1 Work with many labels" })).toBeNull()
@@ -449,7 +412,6 @@ test("an epic creation committed without an answer never sends parent writes to 
     "The selected issues have not been moved"
   );
   expect(send).not.toHaveBeenCalled();
-  // Held rather than disabled: the name dialog hands the focus back to it.
   expect(screen.getByRole("button", { name: "New epic from these" })).toHaveAttribute(
     "aria-disabled",
     "true"
@@ -611,9 +573,6 @@ test("a failed project listing can be retried without navigating away", async ()
   expect(await screen.findByRole("row", { name: "CORE-1 Work CORE-1" })).toBeDefined();
 });
 
-// Every panel the table hangs off a control - a header's filter, Columns, Epic actions - and
-// the shared MultiSelect dismiss by one set of rules: a press outside, or Escape, which puts
-// focus back on the control that opened it.
 test("Title and Columns popovers allow internal Tab, dismiss on an outside press and on Escape", async () => {
   const user = userEvent.setup();
   table([issue("CORE-1")]);
@@ -655,8 +614,6 @@ test("a partially refused batch keeps selection and identifies the writes alread
   );
 });
 
-// A refused change is said in Dispatch's own words. `String` of the refusal would lead them with
-// its class's name (`ApiError: `), which means nothing to the reader.
 test("a refused change's notice says the refusal in Dispatch's words, without the error's name", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockRejectedValue(
@@ -678,8 +635,6 @@ test("Clear filters also clears Needs you, Unread and the lapsed-claim filter", 
   expect(
     screen.getByRole("button", { name: /^Filter Claimed by/ }).getAttribute("aria-label")
   ).toBe("Filter Claimed by");
-  // The flags are behind the row's one filter trigger now, so the reader opens it to read them.
-  // It says no count once nothing is on.
   await user.click(screen.getByRole("button", { name: "Filter" }));
   for (const name of ["Needs you", "Unread", "Unclaimed"]) {
     await waitFor(() =>
@@ -688,8 +643,6 @@ test("Clear filters also clears Needs you, Unread and the lapsed-claim filter", 
   }
 });
 
-// A search alone needs Clear filters even though the trigger does not count the search.
-// The default open-status filter does not need it.
 test("the List's bar offers Clear filters only while something it sets back differs from the open view", async () => {
   const user = userEvent.setup();
   table([issue("CORE-1", { title: "Rank the queue" })]);
@@ -705,10 +658,6 @@ test("the List's bar offers Clear filters only while something it sets back diff
   expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
 });
 
-// Each control takes its size from the page, comfortable or compact, as a value the page passes.
-// The project List is compact, as its row's controls and its bar's steps are, so the chips of its
-// Filter panel and its bar's Move to epic draw the compact size's room (`controlPadding.compact`),
-// rather than the comfortable size or room of their own.
 test("the Filter panel's chips and the bar's Move to epic draw the List's compact size", async () => {
   const user = userEvent.setup();
   table([issue("CORE-1"), issue("CORE-2")]);
@@ -735,8 +684,6 @@ test("loading closed issues retains the open rows and controls, including after 
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
   const closed = Promise.withResolvers<IssueSummary[]>();
   listing.mockReturnValueOnce(closed.promise);
-  // Asking the Status filter for Done is what loads the closed issues; Clear filters goes back
-  // to the open view, which needs no second listing.
   await user.click(screen.getByRole("button", { name: /^Filter Status/ }));
   await user.click(screen.getByRole("option", { name: /^Done/ }));
   expect(screen.getByRole("table", { name: "Project issues table" })).toBeDefined();
@@ -747,9 +694,6 @@ test("loading closed issues retains the open rows and controls, including after 
   expect(screen.getByRole("button", { name: "Retry loading closed issues" })).toBeDefined();
 });
 
-// The rows' cells are drawn by the column definitions, and a new definition is a new component
-// to React: whether the closed issues are loaded is the table's, not a column's, so their arrival
-// keeps every cell already drawn, and with it whatever a reader left focused there.
 test("the closed issues arriving keeps the cells already drawn", async () => {
   const user = userEvent.setup();
   table([issue("CORE-1"), issue("CORE-2", { status: "done" })]);
@@ -872,7 +816,6 @@ test("parent-changing actions skip closed selections and New epic refuses an all
   await user.click(screen.getByRole("button", { name: "Take out of epic" }));
   await screen.findByText(/Skipped 1 closed issue/);
   expect(send.mock.calls.map(([request]) => request.path)).toEqual(["/api/v1/issues/CORE-1"]);
-  // The selection clears once the list read after the write has settled, and the bar goes then.
   await waitFor(() => expect(screen.queryByRole("toolbar")).toBeNull());
   await user.click(screen.getByRole("checkbox", { name: "Select CORE-2" }));
   await user.click(screen.getByRole("button", { name: "New epic from these" }));
@@ -906,8 +849,6 @@ test("created-by sessions use their live name and state, and a null creator is U
   ).toBeDefined();
 });
 
-/** The rows below give the issue a server sent without the two members the lower key, so neither
- *  the key order nor the order they are listed in can stand in for the ordering under test. */
 test("a row a server sends without created_by or created_at renders, with no author and no time", async () => {
   table([issue("CORE-2"), issueFromOlderServer("CORE-1")], "?sort=created");
   const row = await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
@@ -919,8 +860,6 @@ test("a row a server sends without created_by or created_at renders, with no aut
   expect(
     screen.getByRole("row", { name: "CORE-2 Work CORE-2" }).querySelector("time")
   ).not.toBeNull();
-  // Created sorts without throwing on the absent time, and keeps that row after the one that
-  // carries a time, although its key sorts first.
   expect(
     screen
       .getAllByRole("row")
@@ -930,9 +869,6 @@ test("a row a server sends without created_by or created_at renders, with no aut
 });
 
 test("a row with no created_at stays last when Created is sorted the other way", async () => {
-  // A sorting function alone cannot do this: the table orders an absent accessor value before it
-  // calls one and then reverses that for a descending sort, so the column says `sortUndefined:
-  // "last"`. Two rows without a time keep their own order beside the one that has one.
   table(
     [issue("CORE-3"), issueFromOlderServer("CORE-1"), issueFromOlderServer("CORE-2")],
     "?sort=-created"
@@ -947,10 +883,6 @@ test("a row with no created_at stays last when Created is sorted the other way",
 });
 
 test("the Created filter files a row a server sent with no created_at under Older", async () => {
-  // The column's filter asks `createdAt` and files a row without a time under Older
-  // (`issues-table-model.ts`), the bucket an issue old enough to come from a server of the
-  // release before `created_at` would reach anyway, so a reader who picks that age still sees
-  // the row. The row that carries a time is today's, so the filter is doing the choosing.
   table(
     [issue("CORE-1", { created_at: new Date().toISOString() }), issueFromOlderServer("CORE-2")],
     "?f.created=Older"
@@ -995,7 +927,6 @@ test("a refused merge move leaves the source open and does not post the close re
     ],
     "?group=epic"
   );
-  // The childless target epic keeps a heading of its own, so the merge starts from the source's.
   const source = (await screen.findByRole("link", { name: "CORE-1 · Source" })).closest("tr");
   if (!source) throw new Error("The source epic has no heading row");
   await user.click(within(source).getByRole("button", { name: "Epic actions ▾" }));
@@ -1053,17 +984,12 @@ test("Start next stops at a refused predecessor and names every issue that did n
   expect(writesOf(client).rows()).toHaveLength(1);
 });
 
-/** What the table says of a step to `key` the reader stopped in Pending changes: Dispatch may
- *  have saved it, and its Retry there asks again under its key. */
 const stoppedStep = (key: string) =>
   stoppedWriteNote(`the change to ${key}`, "saved", {
     method: "PATCH",
     stopped: new SendStoppedError(),
   });
 
-// A step the reader stopped may have moved its issue up: the table does not list it among those
-// that did not, and says of it what a stopped write is, rather than the stopped write's own
-// words, which are a composer's, of a message.
 test("Start next names a stopped step as unconfirmed, not as an issue that did not move up", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockRejectedValue(new SendStoppedError());
@@ -1083,8 +1009,6 @@ test("Start next names a stopped step as unconfirmed, not as an issue that did n
   expect(said).not.toContain("CORE-3, CORE-2");
 });
 
-// A move of a merge the reader stopped may have been made: the table says so of it, and that the
-// source stays open, rather than the stopped write's own words.
 test("a merge with a stopped move says the move may have been made and the source stays open", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockImplementation(async (request) => {
@@ -1117,9 +1041,6 @@ test("a merge with a stopped move says the move may have been made and the sourc
   );
 });
 
-// A batch whose stopped changes promise different Retries: one key Dispatch still holds, so its
-// Retry asks again under it, and one that ran out, so its Retry is a new write. Each is said with
-// its own promise, never both with the first one's.
 test("a merge with a stopped move and one whose key ran out says each move's own Retry", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockImplementation(async (request) => {
@@ -1156,8 +1077,6 @@ test("a merge with a stopped move and one whose key ran out says each move's own
   );
 });
 
-// An epic's create the reader stopped may have made the epic: the table says so, and that its
-// Retry in Pending changes asks again under its key, rather than the stopped write's own words.
 test("a stopped epic creation says the epic may have been made, not a message's words", async () => {
   const user = userEvent.setup();
   const create = spyOn(api, "createIssue").mockRejectedValue(new SendStoppedError());
@@ -1188,7 +1107,6 @@ test("x selects the focused issue and the bar is told, in the order the table li
   await user.keyboard("j");
   await user.keyboard("x");
   expect(readSelectedIssues()).toEqual(["CORE-1", "CORE-2"]);
-  // The same key on the same row takes the selection back off, as the row's own checkbox does.
   await user.keyboard("x");
   expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Select CORE-2" }).checked).toBe(
     false
@@ -1205,22 +1123,12 @@ test("an issue the table stops listing drops out of the selection and out of wha
   await user.type(screen.getByRole("searchbox", { name: "Search issues" }), "sextant");
   await waitFor(() => expect(readSelectedIssues()).toEqual(["CORE-1"]));
   expect(screen.queryByRole("checkbox", { name: "Select CORE-2" })).toBeNull();
-  // Listed again, the row comes back unselected rather than carrying a hidden mark.
   await user.clear(screen.getByRole("searchbox", { name: "Search issues" }));
   const second = await screen.findByRole<HTMLInputElement>("checkbox", { name: "Select CORE-2" });
   expect(second.checked).toBe(false);
   expect(readSelectedIssues()).toEqual(["CORE-1"]);
 });
 
-// Deep in a long List, a press of the reader's takes the two issues they marked off the list,
-// so the selection empties and the bar goes while it holds the focus. The row after the issue
-// marked last moves up into its place, where the reader can see it, and its checkbox takes the
-// focus with no scroll. The first row, nine rows above the window, would scroll the box back to
-// its top through `focusRow`. The press is the bar's Take out of epic, by Enter, whose writes
-// land and whose read of the list after them no longer lists the two issues. The press arms the
-// bar's own hand-off (`armOnPress`), which the action's run holds until its read has settled
-// (`perform`), so the bar reads its going as the reader's (`causedByReader`). The same read with
-// no press of the reader's is a loss they did not cause, and the focus stays on the page.
 test("the List's bar gone with the focus after the issue marked last left the list hands the focus to the row now at its place, with no scroll", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockImplementation(
@@ -1230,13 +1138,10 @@ test("the List's bar gone with the focus after the issue marked last left the li
   const issues = Array.from({ length: 20 }, (_, index) => issue(`CORE-${index + 1}`));
   table(issues);
   await screen.findByRole("checkbox", { name: "Select CORE-20" });
-  // The rows in the order the table draws them, and the three this case reads.
   const order = [...document.querySelectorAll("[data-issue-row]")].map(
     (row) => row.getAttribute("data-issue-row") ?? ""
   );
   const [marked, last, next] = order.slice(11, 14);
-  // Each row's checkbox is drawn where its row stands now, 100 px a row, with the tenth row at
-  // the window's top: happy-dom lays nothing out, and the hand-off reads what the reader sees.
   restores.push(layRowsOut("[data-issue-row]", 9));
   await user.click(screen.getByRole("checkbox", { name: `Select ${marked}` }));
   await user.click(screen.getByRole("checkbox", { name: `Select ${last}` }));
@@ -1247,7 +1152,6 @@ test("the List's bar gone with the focus after the issue marked last left the li
   );
   const moves = watchMoves();
   restores.push(moves.restore);
-  // The listing answers from `issues`, so the read after the writes no longer lists the two.
   issues.splice(0, issues.length, ...issues.filter(({ key }) => key !== marked && key !== last));
   await user.keyboard("{Enter}");
   await waitFor(() => expect(screen.queryByRole("toolbar")).not.toBeInTheDocument());
@@ -1257,31 +1161,20 @@ test("the List's bar gone with the focus after the issue marked last left the li
   expect(moves.scrolled).toEqual([]);
 });
 
-// A select-all from the table's head marks no issue of the reader's own. Deep in a long List,
-// Clear selection empties the selection, and the bar goes while it holds the focus. The table's
-// sticky head is drawn over the top of the window's first row. The focus goes, with no scroll,
-// to the checkbox of the first row the reader can see below the head. The first row, nine rows
-// above the window, would scroll the box back to its top through `focusRow`.
 test("the List's bar gone with the focus while no issue is marked hands the focus to the first row in sight below the table's head, with no scroll", async () => {
   const user = userEvent.setup();
-  // Drawn in the shell's main content, as the app draws it: Clear selection is a press of the
-  // reader's, so the bar hands its focus on.
   table(
     Array.from({ length: 20 }, (_, index) => issue(`CORE-${index + 1}`)),
     "",
     { inMain: true }
   );
   await screen.findByRole("checkbox", { name: "Select CORE-20" });
-  // The rows in the order the table draws them.
   const order = [...document.querySelectorAll("[data-issue-row]")].map(
     (row) => row.getAttribute("data-issue-row") ?? ""
   );
-  // Each row's checkbox is drawn where its row stands now, 100 px a row, with the tenth row at
-  // the window's top: happy-dom lays nothing out, and the hand-off reads what the reader sees.
   restores.push(layRowsOut("[data-issue-row]", 9));
   await user.click(screen.getByRole("checkbox", { name: "Select every row on this page" }));
   expect(readSelectedIssues()).toHaveLength(20);
-  // The table's head, 60 px tall, over the top of the tenth row, which stands from 0 to 100 px.
   const head = screen.getByRole("table", { name: "Project issues table" }).querySelector("thead");
   if (head === null) throw new Error("The List drew no table head");
   restores.push(drawOver(head, 60, "[data-issue-row]", 9));
@@ -1294,57 +1187,37 @@ test("the List's bar gone with the focus while no issue is marked hands the focu
   await waitFor(() => expect(landing).toHaveFocus());
   expect(moves.focused.at(-1)).toEqual({ options: { preventScroll: true }, target: landing });
   expect(moves.scrolled).toEqual([]);
-  // A frame and two tasks on, the focus is still where the bar put it.
   await afterFrameAndTasks();
   expect(landing).toHaveFocus();
 });
 
-// A mark belongs to the selection it was made in. The reader marks the third row and presses
-// Clear selection, and the focus lands on that row's checkbox. Deep in the List later, a
-// select-all from the table's head starts a selection that marks no issue of the reader's own,
-// and Clear selection hands the focus on as with no issue marked: to the checkbox of the first
-// row in sight below the table's sticky head, with no scroll. The row the earlier selection
-// marked, seven rows above the window, would take the focus and scroll the table's box up to it.
 test("after a selection that marked a row has ended, a select-all from the table's head marks no issue, so Clear selection lands on the first row in sight, with no scroll", async () => {
   const user = userEvent.setup();
-  // Drawn in the shell's main content, as the app draws it: Clear selection is a press of the
-  // reader's, so the bar hands its focus on.
   table(
     Array.from({ length: 20 }, (_, index) => issue(`CORE-${index + 1}`)),
     "",
     { inMain: true }
   );
   await screen.findByRole("checkbox", { name: "Select CORE-20" });
-  // The rows in the order the table draws them.
   const order = [...document.querySelectorAll("[data-issue-row]")].map(
     (row) => row.getAttribute("data-issue-row") ?? ""
   );
-  // The first selection, in happy-dom's own boxes, where every row reads as in sight.
   const earlier = screen.getByRole("checkbox", { name: `Select ${order[2]}` });
   await user.click(earlier);
   act(() => screen.getByRole("button", { name: "Clear selection" }).focus());
   await user.keyboard("{Enter}");
   await waitFor(() => expect(screen.queryByRole("toolbar")).not.toBeInTheDocument());
   await waitFor(() => expect(earlier).toHaveFocus());
-  // Deep in the List: the table's box clips what overflows it, as its `overflow-auto` makes it do
-  // in a browser, and its scroll is only noted. happy-dom lays nothing out and does not expand
-  // the `overflow` shorthand, so the case gives the box its place and the two values the browser
-  // computes, before the rows' boxes below, whose stub of every element's box this one must not
-  // take the place of. Each row's checkbox is drawn where its row stands now, 100 px a row, with
-  // the tenth row at the window's top.
   const box = tableBox();
   if (box === null) throw new Error("The List drew no scroll box");
   const boxRect = spyOn(box, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1000, 600));
   restores.push(() => boxRect.mockRestore());
   box.style.overflowX = "auto";
   box.style.overflowY = "auto";
-  // Its scroll is only noted: down, a write of its `scrollTop`, and across, a write of its
-  // `scrollLeft` (readers-place.ts's moveTheBox).
   const { moved } = scrollBoxBy(box, () => undefined);
   restores.push(layRowsOut("[data-issue-row]", 9));
   await user.click(screen.getByRole("checkbox", { name: "Select every row on this page" }));
   expect(readSelectedIssues()).toHaveLength(20);
-  // The table's head, 60 px tall, over the top of the tenth row, which stands from 0 to 100 px.
   const head = screen.getByRole("table", { name: "Project issues table" }).querySelector("thead");
   if (head === null) throw new Error("The List drew no table head");
   restores.push(drawOver(head, 60, "[data-issue-row]", 9));
@@ -1360,21 +1233,12 @@ test("after a selection that marked a row has ended, a select-all from the table
   expect(moves.scrolled).toEqual([]);
 });
 
-/** What holds the focus, as a string a failed assertion prints whole: the body, or the control's
- *  label, else its text. */
 function focusedName(): string {
   const focused = document.activeElement;
   if (focused === null || focused === document.body) return "the body";
   return focused.getAttribute("aria-label") ?? focused.textContent?.trim() ?? focused.tagName;
 }
 
-// The List under its Epic filter shows one epic's issues. Deep in it, the reader marks two
-// adjacent rows, the lower first, and presses the bar's Take out of epic with Enter. The writes
-// land, and the list read after them no longer shows the two rows. The bar goes only once that
-// read has settled, so its hand-off reads the view the action left: the row after the two has
-// moved up into their place, where the reader can see it, and its checkbox takes the focus with
-// no scroll. A bar that went as the writes landed found the row marked last still listed and
-// focused its checkbox, and the read then took that row out of the view with the focus.
 test("under the Epic filter, Take out of epic hands the focus to the row now at the marked rows' place, with no scroll and never the body", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockImplementation(
@@ -1384,27 +1248,20 @@ test("under the Epic filter, Take out of epic hands the focus to the row now at 
   const children = Array.from({ length: 20 }, (_, index) =>
     issue(`CORE-${index + 2}`, { parent: "CORE-1" })
   );
-  // Drawn in the shell's main content, as the app draws it: the bar hands its focus on only while
-  // the reader's press is still the cause of its going.
   const { listing } = table(
     [issue("CORE-1", { labels: ["epic"], title: "Table epic" }), ...children],
     `?f.epic=${encodeURIComponent("CORE-1 · Table epic")}`,
     { inMain: true }
   );
   await screen.findByRole("checkbox", { name: "Select CORE-21" });
-  // The rows in the order the table draws them, and the three this case reads: the two it marks
-  // and takes out of the epic, the upper one marked last, and the row after them.
   const order = [...document.querySelectorAll("[data-issue-row]")].map(
     (row) => row.getAttribute("data-issue-row") ?? ""
   );
   const [last, marked, next] = order.slice(11, 14);
   expect([last, marked, next].includes("CORE-1")).toBe(false);
-  // Each row's checkbox is drawn where its row stands now, 100 px a row, with the tenth row at
-  // the window's top: happy-dom lays nothing out, and the hand-off reads what the reader sees.
   restores.push(layRowsOut("[data-issue-row]", 9));
   await user.click(screen.getByRole("checkbox", { name: `Select ${marked}` }));
   await user.click(screen.getByRole("checkbox", { name: `Select ${last}` }));
-  // The read after the writes, held until the case answers it without the two issues in the epic.
   const reread = Promise.withResolvers<IssueSummary[]>();
   const reads = listing.mock.calls.length;
   listing.mockImplementation(() => reread.promise);
@@ -1434,26 +1291,16 @@ test("under the Epic filter, Take out of epic hands the focus to the row now at 
     `Select ${next} {"preventScroll":true}`
   );
   expect(moves.scrolled.map((element) => element.tagName)).toEqual([]);
-  // A frame and two tasks on, the focus is still where the bar put it.
   await afterFrameAndTasks();
   expect(focusedName()).toBe(`Select ${next}`);
 });
 
-/** How tall `layTableOut` draws each of the List's rows. */
 const TABLE_ROW_PX = 100;
 
-/** The box the List's rows scroll in, as drawn now. */
 const tableBox = () => document.querySelector<HTMLElement>('[data-testid="issues-table-scroll"]');
 
-/** The List's rows, in the order the table draws them. */
 const drawnRows = () => [...(tableBox()?.querySelectorAll("[data-issue-row]") ?? [])];
 
-/** Scrolls `box`, the List's own, as a browser does where the List's landing scrolls it - down by
- *  a write of its `scrollTop` and across by a write of its `scrollLeft`, which readers-place.ts's
- *  `moveTheBox` makes - handing each move down to `move`, by how far it moves the box, and noting
- *  each move of either kind in `moved`. `place` stands the box where the case puts it, as the
- *  reader's own scroll would, moving and noting nothing. happy-dom scrolls nothing it lays out,
- *  so `move` moves what the case lays out by hand. */
 function scrollBoxBy(
   box: HTMLElement,
   move: (dy: number) => void
@@ -1492,18 +1339,9 @@ function scrollBoxBy(
   };
 }
 
-/** Where the row of `key` stands from the window's top, as `layTableOut` draws it; undefined
- *  where the table draws no such row. */
 const rowTop = (key: string) =>
   document.querySelector(`[data-issue-row="${key}"]`)?.getBoundingClientRect().top;
 
-/** Lays the List's rows down the box they scroll in, `TABLE_ROW_PX` a row in the order the table
- *  draws them, from the box's top less its `scrollTop`, as a reader deep in the List sees them.
- *  The box fills a 600 px window from the page's top. A row, and everything in it, is drawn in the
- *  row's box, and the box's content where its rows run. A point of the window names the row drawn
- *  there (`document.elementFromPoint`). happy-dom lays nothing out and scrolls nothing, and the
- *  List's anchor (`ViewportAnchor`) reads each of these to keep the row in hand where the reader
- *  sees it. Answers the function that gives happy-dom its own answers back. */
 function layTableOut(): () => void {
   const real = Element.prototype.getBoundingClientRect;
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
@@ -1531,8 +1369,6 @@ function layTableOut(): () => void {
   };
 }
 
-/** An epic and the twenty issues under it, each listed out of the epic once its write lands,
- *  and `send`, which answers each write. The listing answers from the array the case is given. */
 function epicRows() {
   const rows = [
     issue("CORE-1", { labels: ["epic"], title: "Table epic" }),
@@ -1551,9 +1387,6 @@ function epicRows() {
   return rows;
 }
 
-/** The box the List's rows scroll in, scrolled five rows down: the rows at 6, 7 and 8 in the
- *  order the table draws them stand at 100, 200 and 300 px, the last at the box's centre. Answers
- *  the box and that order. */
 function scrollFiveRowsDown(): { box: HTMLElement; order: string[] } {
   restores.push(layTableOut());
   const box = tableBox();
@@ -1562,11 +1395,6 @@ function scrollFiveRowsDown(): { box: HTMLElement; order: string[] } {
   return { box, order: drawnRows().map((row) => row.getAttribute("data-issue-row") ?? "") };
 }
 
-// Deep in the List under its Epic filter, the reader marks two adjacent rows above the row at the
-// box's centre and presses the bar's Take out of epic. The list read after the writes no longer
-// shows the two rows. The reader asked for them to go, so the rows below them move up into their
-// place and the box does not scroll to hold the centre row where it stood: the box's `scrollTop`
-// is as it was, and the row after the two stands where the first of them stood.
 test("a bulk action whose list read takes rows out of the view above the row in hand leaves the box's scrollTop as it was, and the rows below move up", async () => {
   const user = userEvent.setup();
   const rows = epicRows();
@@ -1588,11 +1416,6 @@ test("a bulk action whose list read takes rows out of the view above the row in 
   expect(rowTop(next)).toBe(place);
 });
 
-// An action's rows are the reader's to take away only while the action's list read is out. Take
-// out of epic with no Epic filter leaves the two issues listed, and the bar's hand-off puts the
-// focus on the checkbox of the one marked last. Later a live update takes the other one, above
-// it, off the list. Nobody pressed for that, so the box scrolls up by that row's height and the
-// focused row stays where the reader sees it.
 test("a live update that takes away, above the row in hand, a row an earlier action changed is still made up for by a scroll", async () => {
   const user = userEvent.setup();
   const rows = epicRows();
@@ -1611,7 +1434,6 @@ test("a live update that takes away, above the row in hand, a row an earlier act
   await waitFor(() => expect(focusedName()).toBe(`Select ${kept}`));
   expect(box.scrollTop).toBe(5 * TABLE_ROW_PX);
   const seen = rowTop(kept);
-  // The live update: the listing no longer holds `taken`.
   rows.splice(
     rows.findIndex((row) => row.key === taken),
     1
@@ -1622,27 +1444,14 @@ test("a live update that takes away, above the row in hand, a row an earlier act
   expect(rowTop(kept)).toBe(seen);
 });
 
-// The List's own case of the selection bar's row under a list's sticky head
-// (`SelectionBar.test.tsx`). The reader marks a row by its checkbox. Then the table's box scrolls
-// until that row stands at the box's top, where the table's sticky head covers the top 60 px of
-// the checkbox. Clear selection empties the selection, and the bar goes while it holds the focus.
-// The issue marked last is still listed, so its checkbox takes the focus (`useLastMarkedPlace`)
-// with no scroll of the engine's own. The engine does not see the head, so its own scroll to the
-// nearest edge would move nothing. The table's box scrolls up by the least distance that brings
-// the checkbox below both the head and the box's own 64 px `scroll-padding-top` (`DataTable`), as
-// the browser's own focus scroll in that box would: 64 px, and the checkbox stands whole, 4 px
-// below the head.
 test("Clear selection hands the focus to the checkbox of the issue marked last under the List's sticky head, and the table's box scrolls it out from under the head by the least distance", async () => {
   const user = userEvent.setup();
-  // Drawn in the shell's main content, as the app draws it: Clear selection is a press of the
-  // reader's, so the bar hands its focus on.
   table(
     Array.from({ length: 20 }, (_, index) => issue(`CORE-${index + 1}`)),
     "",
     { inMain: true }
   );
   await screen.findByRole("checkbox", { name: "Select CORE-20" });
-  // The reader marks the sixth row the table draws.
   const marked = drawnRows()[5]?.getAttribute("data-issue-row") ?? "";
   const mark = screen.getByRole("checkbox", { name: `Select ${marked}` });
   await user.click(mark);
@@ -1650,26 +1459,18 @@ test("Clear selection hands the focus to the checkbox of the issue marked last u
   if (box === null) throw new Error("The List drew no scroll box");
   const boxRect = spyOn(box, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1000, 600));
   restores.push(() => boxRect.mockRestore());
-  // The checkbox is at the top of the scrolled box, behind the sticky header.
   let markTop = 0;
   const markRect = spyOn(mark, "getBoundingClientRect").mockImplementation(
     () => new DOMRect(12, markTop, 14, 14)
   );
   restores.push(() => markRect.mockRestore());
-  // The box clips what overflows it, as its `overflow-auto` makes it do in a browser. happy-dom
-  // applies no utility class and does not expand the `overflow` shorthand, so the case sets the
-  // two values the browser computes.
   box.style.overflowX = "auto";
   box.style.overflowY = "auto";
-  // The head's cells stick to the box's top, and the first of them is the Select column's. It is
-  // 60 px tall and stays at the box's top however far the box scrolls. happy-dom lays out no
-  // sticky element, so the case gives the cell its box.
   const selectAll = screen.getByRole("checkbox", { name: "Select every row on this page" });
   const cell = selectAll.closest("th");
   if (cell === null) throw new Error("The List drew no header cell for its Select column");
   const cellBox = spyOn(cell, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 44, 60));
   restores.push(() => cellBox.mockRestore());
-  // Model only the checkbox's movement. Other rows need no layout in this case.
   const { moved } = scrollBoxBy(box, (dy) => {
     markTop -= dy;
   });
@@ -1681,20 +1482,10 @@ test("Clear selection hands the focus to the checkbox of the issue marked last u
   await waitFor(() => expect(mark).toHaveFocus());
   expect(moves.focused.at(-1)).toEqual({ options: { preventScroll: true }, target: mark });
   expect(moved).toEqual([{ top: -64 }]);
-  // The rows moved down 64 px, and the head stayed: the checkbox's top meets the edge of the box's
-  // own scroll padding, 64 px below the box's top and 4 px below the head's bottom.
   expect(mark.getBoundingClientRect().top).toBe(box.getBoundingClientRect().top + 64);
   expect(moves.scrolled).toEqual([]);
 });
 
-// The List's box is at least its head and its first three drawn rows tall (`table-layout.ts`'s
-// `measure`), so rows whose height the action's settle changes change the box. At 390x664 the box
-// went from 434 to 414 px a frame after the bar's going, and a landing shown whole in the old box
-// stood below the new one. So the List makes its box current right before each landing of the bar's
-// hand-off, through `MarkedList`'s `fit`, which the List gives `model.layout.fitHeight`
-// (`IssuesTable.tsx`). Here the pager stands far below the window, so the box is its floor: 492 px
-// while the action's rows are 150 px tall, 432 once they are 130. The row now at the marked rows'
-// place has its checkbox at 480 to 500 then: partly in the old box, and out of the new one.
 test("Take out of epic lands its focus wholly in the box the List draws once the action settles", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockImplementation(
@@ -1717,12 +1508,8 @@ test("Take out of epic lands its focus wholly in the box the List draws once the
   if (box === null) throw new Error("The List drew no box for its rows");
   box.style.overflowX = "auto";
   box.style.overflowY = "auto";
-  // Each row is 150 px tall until the action settles and 130 once it has: what the case sets
-  // `settled` for. The head is 40 px tall, and the pager stands 1,000 px under the box.
   let settled = false;
   const rowPx = () => (settled ? 130 : 150);
-  // The box is as tall as the height the page gives it, in its rect and in its scrollport, which
-  // `table()` gives 600 px for every box.
   const boxPx = () => Number.parseFloat(box.style.height || box.style.maxHeight) || 600;
   Object.defineProperty(box, "clientHeight", { configurable: true, get: boxPx });
   restores.push(() => Reflect.deleteProperty(box, "clientHeight"));
@@ -1752,10 +1539,7 @@ test("Take out of epic lands its focus wholly in the box the List draws once the
     return y < 40 ? null : (drawnRows()[index] ?? null);
   });
   restores.push(() => point.mockRestore());
-  // Where the landing scrolls the box, it writes the box's `scrollTop` (readers-place.ts's
-  // moveTheBox), which happy-dom keeps and the rows' boxes above read.
   const order = drawnRows().map((row) => row.getAttribute("data-issue-row") ?? "");
-  // The two marked, the upper one last.
   const [last, marked] = order.slice(3, 5);
   await user.click(screen.getByRole("checkbox", { name: `Select ${marked}` }));
   await user.click(screen.getByRole("checkbox", { name: `Select ${last}` }));
@@ -1770,7 +1554,6 @@ test("Take out of epic lands its focus wholly in the box the List draws once the
   await user.keyboard("{Enter}");
   await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
   await waitFor(() => expect(listing.mock.calls.length).toBeGreaterThan(reads));
-  // The box as the page lays it out while the action is out: its floor, 40 + 3 x 150 + 2.
   act(() => window.dispatchEvent(new Event("resize")));
   expect(box.getBoundingClientRect().height).toBe(492);
   await act(async () => {
@@ -1788,7 +1571,6 @@ test("Take out of epic lands its focus wholly in the box the List draws once the
   );
   const focused = document.activeElement;
   if (!(focused instanceof HTMLInputElement)) throw new Error(`The focus is on ${focusedName()}`);
-  // The box the page lays out once the action has settled, as its own resize read finds it.
   act(() => window.dispatchEvent(new Event("resize")));
   expect(box.getBoundingClientRect().height).toBe(432);
   const landed = focused.getBoundingClientRect();
@@ -1797,9 +1579,6 @@ test("Take out of epic lands its focus wholly in the box the List draws once the
   );
 });
 
-/** Sets happy-dom's window `width` px wide, which its `matchMedia` answers from, and answers the
- *  function that puts the width back. That runs inside `act`: the resize it fires has a List still
- *  drawn measure its box again. */
 function windowWidth(width: number): () => void {
   const window_ = window as unknown as {
     happyDOM: { setViewport(size: { width: number }): void };
@@ -1810,16 +1589,9 @@ function windowWidth(width: number): () => void {
   return () => act(() => window_.happyDOM.setViewport({ width: was }));
 }
 
-// From `sm` up the List's selection bar stands at the foot, and the List keeps room at its end for
-// the bar's whole height and the 1rem under it, never less than 6rem, so its box ends above the
-// bar: a bar wrapped onto three lines gets room of its height, and a bar of one line gets 96 px.
-// Below `sm` the bar stands under the header, and the List keeps no room at its end for it.
 test("from sm up the List keeps room at its end for its selection bar's whole height, never less than 96 px, and below sm none", async () => {
   const user = userEvent.setup();
   restores.push(windowWidth(640));
-  // Three lines of 36 px controls, two 8 px gaps between them and the bar's own 4 px padding
-  // above and below; happy-dom lays nothing out, so the bar's box is given here, 16 px above the
-  // screen's bottom edge, as `sm:bottom-4` stands it.
   let barHeight = 132;
   const own = Element.prototype.getBoundingClientRect;
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
@@ -1832,10 +1604,6 @@ test("from sm up the List keeps room at its end for its selection bar's whole he
   restores.push(() => rect.mockRestore());
   table([issue("CORE-1"), issue("CORE-2")]);
   const section = await screen.findByRole("region", { name: "Project issues" });
-  // The section's bottom padding is Tailwind's rule, from `sm` up only, of the larger of 6rem and
-  // the property the bar's foot inset writes, and it has no other: below `sm` it keeps no room.
-  // happy-dom's computed `padding-bottom` reads empty with that rule in the document, so the room
-  // is read as a browser computes the rule from `sm` up: the larger of 96 px and the property.
   expect([...section.classList].filter((name) => name.includes("pb-"))).toEqual([
     `sm:pb-[max(6rem,var(${SELECTION_BAR_TOP_PROPERTY},0px))]`,
   ]);
@@ -1853,11 +1621,6 @@ test("from sm up the List keeps room at its end for its selection bar's whole he
   expect(room()).toBe(96);
 });
 
-// From `sm` up the room the List keeps at its end follows its selection bar's band through the
-// property the bar's foot inset writes, which resizes nothing the box's own observer watches; so
-// the box fits its height again each time that property changes, with no window resize. At
-// 640x900 two marked rows wrapped the bar onto two lines, 106 px tall with its top at 778: the
-// room grew from 96 to 122 px while the box kept its height, and its last rows stood under the bar.
 test("the List's box fits its height again each time its selection bar's band changes the room at its end, with no window resize", async () => {
   const user = userEvent.setup();
   restores.push(windowWidth(640));
@@ -1869,10 +1632,6 @@ test("the List's box fits its height again each time its selection bar's band ch
     if (innerHeight === undefined) Reflect.deleteProperty(window, "innerHeight");
     else Object.defineProperty(window, "innerHeight", innerHeight);
   });
-  // happy-dom lays nothing out, so the case gives the boxes: the List's box 200 px down the window
-  // at the height the List gives it, its pager's 20 px right under it, and the bar 16 px above the
-  // screen's bottom edge, as `sm:bottom-4` stands it, on one line, 42 px, until it wraps onto two,
-  // 106 px, as the browsers drew it at 1440 and at 640 px wide.
   let barHeight = 42;
   const ownRect = Element.prototype.getBoundingClientRect;
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
@@ -1890,8 +1649,6 @@ test("the List's box fits its height again each time its selection bar's band ch
     return ownRect.call(this);
   });
   restores.push(() => rect.mockRestore());
-  // The section's bottom padding as a browser computes its rule from `sm` up, the larger of 96 px
-  // and the property the bar's foot inset writes: happy-dom's own reads empty with that rule.
   const ownStyle = window.getComputedStyle;
   const style = spyOn(window, "getComputedStyle").mockImplementation(
     (element: Element, pseudo?: string | null) => {
@@ -1919,33 +1676,22 @@ test("the List's box fits its height again each time its selection bar's band ch
   const boxPx = () => Number.parseFloat(box.style.height);
   const property = () =>
     document.documentElement.style.getPropertyValue(SELECTION_BAR_TOP_PROPERTY);
-  // With no bar the room is 96 px, and the box takes the window's 900 px less its own top, its
-  // pager and that room.
   const withRoomOf96 = 900 - 200 - 20 - 96;
   expect(boxPx()).toBe(withRoomOf96);
-  // The bar is drawn on one line: its band's 58 px is less than the 96 px the room keeps anyway.
   await user.click(mark);
   const bar = screen.getByRole("toolbar", { name: "Selected issues" });
   expect(property()).toBe("58px");
   expect(boxPx()).toBe(withRoomOf96);
-  // It wraps onto two lines, which only its own observer sees: the room grows to 122 px, and the
-  // box gives up those 26 px at once.
   barHeight = 106;
   sizes.resize(bar);
   expect(property()).toBe("122px");
   expect(boxPx()).toBe(withRoomOf96 - 26);
-  // The reader unmarks the row: the bar goes, its property with it, and the box takes the 26 px
-  // back.
   await user.click(screen.getByRole("checkbox", { name: "Select CORE-1" }));
   expect(screen.queryByRole("toolbar", { name: "Selected issues" })).toBeNull();
   expect(property()).toBe("");
   expect(boxPx()).toBe(withRoomOf96);
 });
 
-// With a float at the foot, the foot pass is still to come as the bar goes. Main holds 100 px of
-// end room while the bar is drawn and none after that pass. The List fits its box after the pass
-// and before landing on the last marked checkbox, so the box's own read after landing finds the
-// same height.
 test("with the foot's pass still to come as the bar goes, the List gives its box its height after that pass and lands against it, and the box keeps that height", async () => {
   const user = userEvent.setup();
   table(
@@ -1959,9 +1705,6 @@ test("with the foot's pass still to come as the bar goes, the List gives its box
   if (box === null || main === null) throw new Error("The List drew no box in main");
   const boxPx = () => Number.parseFloat(box.style.height || box.style.maxHeight);
   const bar = () => screen.queryByRole("toolbar", { name: "Selected issues" });
-  // The foot's pass reads the screen under the float first (`clearScrollers`), and gives main the
-  // end room the bar's foot needs: 100 px while the bar is drawn, none once it has gone. happy-dom
-  // has no hit test, so the case gives main that room there, as the pass would.
   Object.defineProperty(document, "elementsFromPoint", {
     configurable: true,
     value: () => {
@@ -1971,15 +1714,12 @@ test("with the foot's pass still to come as the bar goes, the List gives its box
   });
   restores.push(() => Reflect.deleteProperty(document, "elementsFromPoint"));
   const float = render(<FootFloat />);
-  // Taken away before the List, so no pass is asked for once the case is over.
   restores.push(() => float.unmount());
   await user.click(mark);
   await afterFrameAndTasks();
   expect(main.style.paddingBottom).toBe("100px");
-  // The box as the page lays it out with the bar at the foot, as its own resize read finds it.
   act(() => window.dispatchEvent(new Event("resize")));
   expect(boxPx()).toBe(window.innerHeight - 100);
-  // The box's height as the landing finds it.
   const realFocus = HTMLElement.prototype.focus;
   let atLanding = Number.NaN;
   const landing = spyOn(mark, "focus").mockImplementation(function (
@@ -1999,14 +1739,10 @@ test("with the foot's pass still to come as the bar goes, the List gives its box
   await waitFor(() => expect(mark).toHaveFocus());
   expect(main.style.paddingBottom).toBe("");
   expect(atLanding).toBe(window.innerHeight);
-  // The box's own read after the landing finds the height it landed against.
   act(() => window.dispatchEvent(new Event("resize")));
   expect(boxPx()).toBe(atLanding);
 });
 
-// If the table's scroll box is at its end when the bar goes, removing main's end room would clamp
-// the box. The landing scrolls the box off its end, so the early foot pass releases that room.
-// The hand-off refits the box and re-checks the landing without waiting for another frame.
 test("when the List's landing scrolls its box off its end, the kept foot room is released and the box holds its kept height in the landing's own task", async () => {
   const user = userEvent.setup();
   const innerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
@@ -2066,7 +1802,6 @@ test("when the List's landing scrolls its box off its end, the kept foot room is
     unmountFloat();
     footPassNow();
   });
-  // Give main 80 px of end room while the float is up, and measure the box against it.
   await afterFrameAndTasks();
   expect(main).toHaveAttribute(MARK_ATTRIBUTE, "padding");
   expect(main.style.paddingBottom).toBe("80px");
@@ -2074,8 +1809,6 @@ test("when the List's landing scrolls its box off its end, the kept foot room is
   await afterFrameAndTasks();
   const keptWithRoom = boxPx();
   expect(keptWithRoom).toBe(500);
-  // Mark CORE-2 while it stands in view, then move the box to its scroll end so CORE-2 sits
-  // 150 px above the sticky head's bottom (340), and take the float away: main keeps its 80 px.
   const liveMark = () => screen.getByRole("checkbox", { name: "Select CORE-2" });
   await user.click(liveMark());
   const bar = screen.getByRole("toolbar", { name: "Selected issues" });
@@ -2084,10 +1817,6 @@ test("when the List's landing scrolls its box off its end, the kept foot room is
   unmountFloat();
   expect(main).toHaveAttribute(MARK_ATTRIBUTE, "padding");
   expect(main.style.paddingBottom).toBe("80px");
-  // Clear selection: the landing scrolls the box 174 px off its end, which brings CORE-2 below the
-  // box's own 64 px `scroll-padding-top` (`DataTable`), 364, and not only below the head's bottom,
-  // 340. The early foot pass releases main's 80 px room, and the second fitHeight sets the box to
-  // 580 px in the landing's own task.
   act(() => within(bar).getByRole("button", { name: "Clear selection" }).focus());
   await user.keyboard("{Enter}");
   await waitFor(() => expect(focusedName()).toBe("Select CORE-2"));
@@ -2095,14 +1824,10 @@ test("when the List's landing scrolls its box off its end, the kept foot room is
   expect(main.style.paddingBottom).toBe("");
   expect(boxPx()).toBe(580);
   expect(liveMark().getBoundingClientRect().top).toBe(364);
-  // A resize measure after the landing agrees with that height.
   act(() => window.dispatchEvent(new Event("resize")));
   expect(boxPx()).toBe(580);
 });
 
-// A table action's bar stays, held, until the list read after its writes has settled, and goes
-// in the commit that lets its controls go. Take out of epic with no Epic filter leaves the two
-// issues listed, so the bar's hand-off puts the focus on the checkbox of the issue marked last.
 test("Take out of epic whose issues stay listed keeps the bar held until the list read again settles, then focuses the checkbox of the issue marked last", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockImplementation(
@@ -2117,7 +1842,6 @@ test("Take out of epic whose issues stay listed keeps the bar held until the lis
   );
   await user.click(await screen.findByRole("checkbox", { name: "Select CORE-3" }));
   await user.click(screen.getByRole("checkbox", { name: "Select CORE-2" }));
-  // The read after the writes, held until the case answers it with both issues out of the epic.
   const reread = Promise.withResolvers<IssueSummary[]>();
   const reads = listing.mock.calls.length;
   listing.mockImplementation(() => reread.promise);
@@ -2128,7 +1852,6 @@ test("Take out of epic whose issues stay listed keeps the bar held until the lis
   await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
   await waitFor(() => expect(listing.mock.calls.length).toBeGreaterThan(reads));
   await afterFrameAndTasks();
-  // The writes have landed and the read is out: the bar stays, held, with the focus.
   expect(
     screen.queryByRole("toolbar", { name: "Selected issues" })?.textContent ?? "no bar"
   ).toContain("2 selected");
@@ -2141,12 +1864,6 @@ test("Take out of epic whose issues stay listed keeps the bar held until the lis
   expect(focusedName()).toBe("Select CORE-2");
 });
 
-// The List's twin of `focus-place.test.ts`'s (dr): a Move with only closed issues marked writes
-// nothing - the List answers "Only open issues can change epic." - and Move's own press leaves it
-// held with no epic staged (`issues-table-page.tsx`). A hold that only says there is nothing to do
-// keeps no press live, so a frame and a task on, a live update that takes the marked issues off the
-// list and empties the bar is no doing of the reader's: the bar hands the focus nowhere, and it
-// stays on the page's body, as after a Move whose writes were refused.
 test("a Move with only closed issues marked keeps no press live, and a live update that then empties the bar leaves the focus on the body", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockRejectedValue(new Error("A refused Move writes nothing"));
@@ -2170,7 +1887,6 @@ test("a Move with only closed issues marked keeps no press live, and a live upda
   expect(move.getAttribute("aria-disabled")).toBe("true");
   expect(focusedName()).toBe("Move");
   await afterFrameAndTasks();
-  // Another person's live update: the listing no longer holds the two marked issues.
   rows.splice(1, 2);
   await act(() => client.invalidateQueries({ queryKey: ["issues"] }));
   await waitFor(() => expect(screen.queryByRole("toolbar")).not.toBeInTheDocument());
@@ -2179,19 +1895,8 @@ test("a Move with only closed issues marked keeps no press live, and a live upda
   expect(send).not.toHaveBeenCalled();
 });
 
-/** React's switch for its warning about an update outside `act`, which Testing Library's own
- *  waits turn off while they let the page's tasks run. */
 const reactGlobals = globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean };
 
-// Measured offline at 1440x900: the action's last step runs outside any event of the reader's - the
-// turn a write's answer takes, or the read's own bound - so React committed the bar's going at
-// normal priority and ran the bar's hand-off, a passive effect, in a later task: the bar went with
-// the focus on the page's body, and the next frame still showed the body. The going and the
-// hand-off are one render instead, committed in the turn the action ends in, so the focus is on the
-// checkbox of the issue marked last the moment the bar goes. Read in that turn alone: the read's
-// answer is let through and only the turns it takes are awaited, with no animation frame and no
-// task of React's scheduler, which is where a commit at normal priority and its passive effects
-// would run. React's own act queue is off for it, so these turns are the page's own.
 test("the bar's going and its hand-off are one render when the action ends outside the reader's event", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockImplementation(
@@ -2219,7 +1924,6 @@ test("the bar's going and its hand-off are one render when the action ends outsi
   reactGlobals.IS_REACT_ACT_ENVIRONMENT = false;
   try {
     reread.resolve([epic, issue("CORE-2"), issue("CORE-3")]);
-    // Only the turns the read's own answer takes, and no more.
     for (const _ of Array.from({ length: 40 })) await Promise.resolve();
     expect(screen.queryByRole("toolbar", { name: "Selected issues" })).toBeNull();
     expect(focusedName()).toBe("Select CORE-2");
@@ -2229,14 +1933,8 @@ test("the bar's going and its hand-off are one render when the action ends outsi
   await act(async () => undefined);
 });
 
-// Start next over three queued issues writes one step at a time, and each step starts only once
-// the one before it is answered, long after the press that began the action. The whole action is
-// still that press's, so once the list read after it settles and the bar goes, the bar's hand-off
-// puts the focus on the checkbox of the issue marked last, which the list still holds, and never
-// on the page's body.
 test("Start next over three queued issues from the bar, its steps answered one after another, hands the focus to the issue marked last", async () => {
   const user = userEvent.setup();
-  // What answers each step's write, in the order the steps are sent.
   const answers: ((saved: Issue) => void)[] = [];
   const send = spyOn(api, "send").mockImplementation(() => {
     const answer = Promise.withResolvers<Issue>();
@@ -2260,10 +1958,8 @@ test("Start next over three queued issues from the bar, its steps answered one a
       .focus()
   );
   await user.keyboard("{Enter}");
-  // The steps move CORE-10 up first, then CORE-9, then CORE-8.
   for (const [step, key] of ["CORE-10", "CORE-9", "CORE-8"].entries()) {
     await waitFor(() => expect(send).toHaveBeenCalledTimes(step + 1));
-    // A frame and two tasks, by when a press whose action had been answered would have ended.
     await afterFrameAndTasks();
     expect(focusedName()).toBe("Start next");
     await act(async () => answers[step]?.(savedIssue(key)));
@@ -2274,12 +1970,6 @@ test("Start next over three queued issues from the bar, its steps answered one a
   expect(focusedName()).toBe("Select CORE-10");
 });
 
-/** What `pressMadeIn` answered of `bar` once the page had answered the next `type` event on
- *  `target`, else undefined: whether the press the reader made then (`armHandOff`) holds the bar.
- *  A listener on the document hears a click or a submit after React has run the page's own
- *  handlers for it, and one on the window hears a key after the page's keymap has
- *  (`KeymapProvider`), which closes a dialog on Escape. A form's submit comes after the click on
- *  its submit button, so a submit is read there. */
 function pressAtBarOn(
   type: "click" | "keydown" | "submit",
   target: Element,
@@ -2295,19 +1985,12 @@ function pressAtBarOn(
   return heard;
 }
 
-/** Draws the List deep in twenty issues and the epic CORE-99 "Platform" on the backlog, marks two
- *  adjacent rows by their checkboxes, the lower first, picks Platform in the bar's Move to epic
- *  list, closes it there (`closeOncePicked`), and presses the bar's Move: Platform is done, so the
- *  List asks to reopen it before it writes. Answers the question's dialog and what the case reads:
- *  the rows as the List listed them, the two marked (`last`, the upper one, marked last), the row
- *  after them (`next`), the bar, the listing's spy and what the writes sent. */
 async function askedToReopen(user: UserEvent) {
   const sent = answerEpicWrites([epicIssue("CORE-99", "Platform", "done")]);
   const issues = [
     ...Array.from({ length: 20 }, (_, index) => issue(`CORE-${index + 1}`)),
     issue("CORE-99", { labels: ["epic"], status: "backlog", title: "Platform" }),
   ];
-  // Drawn in the shell's main content, as the app draws it.
   const { client, listing } = table(issues, "", { inMain: true });
   await screen.findByRole("checkbox", { name: "Select CORE-20" });
   const order = [...document.querySelectorAll("[data-issue-row]")].map(
@@ -2315,8 +1998,6 @@ async function askedToReopen(user: UserEvent) {
   );
   const [last = "", marked = "", next = ""] = order.slice(11, 14);
   expect([last, marked, next].includes("CORE-99")).toBe(false);
-  // Each row's checkbox is drawn where its row stands now, 100 px a row, with the tenth row at
-  // the window's top: happy-dom lays nothing out, and the hand-off reads what the reader sees.
   restores.push(layRowsOut("[data-issue-row]", 9));
   await user.click(screen.getByRole("checkbox", { name: `Select ${marked}` }));
   await user.click(screen.getByRole("checkbox", { name: `Select ${last}` }));
@@ -2328,17 +2009,9 @@ async function askedToReopen(user: UserEvent) {
   return { asked, bar, issues, last, listing, marked, next, sent };
 }
 
-// The bar's Move to epic into a done epic asks to reopen it in a dialog (`askTarget`), so the
-// reader's yes is a press in that dialog, outside the bar. The question was opened by the bar's own
-// action, so its confirm arms the bar's hand-off at the bar's root (`IssuesTable`), as a pick in a
-// list portalled out of the bar is: read from the confirm itself, its press holds the bar
-// (`pressMadeIn`). The writes land, the list read after them no longer shows the two rows, and the
-// bar goes once that read has settled: the focus goes to the checkbox of the row now at the place
-// of the row marked last, never to the page's body, and stays there.
 test("Move to epic confirmed in its question hands the focus to the row now at the marked rows' place, never to the body", async () => {
   const user = userEvent.setup();
   const { asked, bar, issues, last, listing, marked, next, sent } = await askedToReopen(user);
-  // The read after the writes, held until the case answers it without the two issues.
   const reread = Promise.withResolvers<IssueSummary[]>();
   const reads = listing.mock.calls.length;
   listing.mockImplementation(() => reread.promise);
@@ -2350,18 +2023,11 @@ test("Move to epic confirmed in its question hands the focus to the row now at t
   await act(async () => reread.resolve(issues.filter(({ key }) => key !== marked && key !== last)));
   await waitFor(() => expect(screen.queryByRole("toolbar")).not.toBeInTheDocument());
   await waitFor(() => expect(focusedName()).toBe(`Select ${next}`));
-  // A frame and two tasks on, the focus is still where the bar put it.
   await afterFrameAndTasks();
   expect(focusedName()).toBe(`Select ${next}`);
-  // Read from the confirm itself, its press held the bar.
   expect(heard.read).toBe(true);
 });
 
-// A Cancel or an Escape in the bar's Move to epic question writes nothing and arms nothing at the
-// bar's root: the dialog closes, gives the focus back to the bar's Move it came from, held now
-// that no epic is staged, and the bar stays with both rows marked. Each is read where it lands:
-// the click on Cancel, and Escape's keydown on the confirm, which the question focuses as it
-// opens.
 for (const [how, type, on, answer] of [
   [
     "Cancel",
@@ -2389,16 +2055,11 @@ for (const [how, type, on, answer] of [
   });
 }
 
-// The bar's Start next over a selection larger than the page asks first ("Start these next?"),
-// a question only the bar opens. Its confirm arms the bar's hand-off at the bar's root, so once
-// the rank writes land and the list read after them settles, the bar's going hands the focus to
-// the checkbox of the issue marked last, which the list still holds, never to the page's body.
 test("Start next over a selection larger than the page, confirmed in its question, hands the focus to the issue marked last", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockResolvedValue(savedIssue("CORE-1") as never);
   restores.push(() => send.mockRestore());
   const rows = [
-    // Ahead of the queue and out of this view's filter, so the selection has somewhere to move.
     issue("CORE-0", { labels: ["legion"], priority: 0, rank: "000" }),
     ...Array.from({ length: 30 }, (_, index) =>
       issue(`CORE-${index + 1}`, {
@@ -2419,21 +2080,11 @@ test("Start next over a selection larger than the page, confirmed in its questio
   await user.click(confirm);
   await waitFor(() => expect(screen.queryByRole("toolbar")).not.toBeInTheDocument());
   await waitFor(() => expect(focusedName()).toBe("Select CORE-5"));
-  // A frame and two tasks on, the focus is still where the bar put it.
   await afterFrameAndTasks();
   expect(focusedName()).toBe("Select CORE-5");
-  // Read from the confirm itself, its press held the bar.
   expect(heard.read).toBe(true);
 });
 
-// The bar's New epic from these opens its name dialog, and no question follows the name: the
-// reader's submit in that dialog, by a click on Create epic or by Enter in the name field, is the
-// press that begins the action, a press outside the bar. The dialog was opened by the bar's own
-// action, so its submit arms the bar's hand-off at the bar's root (`IssuesTable`): read from the
-// submit itself, its press holds the bar (`pressMadeIn`). The create and the two moves land, the
-// list read after them no longer shows the two rows, and the bar goes once that read has settled:
-// the focus goes to the checkbox of the row now at the place of the row marked last, never to the
-// page's body.
 for (const [how, submit] of [
   [
     "a click on Create epic",
@@ -2446,15 +2097,12 @@ for (const [how, submit] of [
     const user = userEvent.setup();
     const sent = answerEpicWrites([epicIssue("CORE-10", "Platform", "triage")]);
     const issues = Array.from({ length: 20 }, (_, index) => issue(`CORE-${index + 21}`));
-    // Drawn in the shell's main content, as the app draws it.
     const { listing } = table(issues, "", { inMain: true });
     await screen.findByRole("checkbox", { name: "Select CORE-40" });
     const order = [...document.querySelectorAll("[data-issue-row]")].map(
       (row) => row.getAttribute("data-issue-row") ?? ""
     );
     const [last = "", marked = "", next = ""] = order.slice(11, 14);
-    // Each row's checkbox is drawn where its row stands now, 100 px a row, with the tenth row at
-    // the window's top: happy-dom lays nothing out, and the hand-off reads what the reader sees.
     restores.push(layRowsOut("[data-issue-row]", 9));
     await user.click(screen.getByRole("checkbox", { name: `Select ${marked}` }));
     await user.click(screen.getByRole("checkbox", { name: `Select ${last}` }));
@@ -2462,7 +2110,6 @@ for (const [how, submit] of [
     await user.click(within(bar).getByRole("button", { name: "New epic from these" }));
     const naming = await screen.findByRole("dialog", { name: "Name the new epic" });
     await user.type(within(naming).getByRole("textbox", { name: "Name" }), "Platform");
-    // The read after the writes, held until the case answers it without the two issues.
     const reread = Promise.withResolvers<IssueSummary[]>();
     const reads = listing.mock.calls.length;
     listing.mockImplementation(() => reread.promise);
@@ -2481,17 +2128,12 @@ for (const [how, submit] of [
     );
     await waitFor(() => expect(screen.queryByRole("toolbar")).not.toBeInTheDocument());
     await waitFor(() => expect(focusedName()).toBe(`Select ${next}`));
-    // A frame and two tasks on, the focus is still where the bar put it.
     await afterFrameAndTasks();
     expect(focusedName()).toBe(`Select ${next}`);
-    // Read from the submit itself, its press held the bar.
     expect(heard.read).toBe(true);
   });
 }
 
-// The rename dialog is opened by an epic heading's own menu, never by the bar, so its submit arms
-// nothing at the bar's root though the bar is drawn over a marked row: the press it arms does not
-// hold the bar (`pressMadeIn`).
 test("the rename dialog, which no bar action opens, arms nothing at the bar's root when submitted", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockImplementation(
@@ -2532,9 +2174,6 @@ test("leaving the table clears what the bar says it will act on", async () => {
   expect(readSelectedIssues()).toEqual([]);
 });
 
-// The status bar counts what is loaded. With closed issues unloaded it shows no Done segment at
-// all, rather than a cell that reads as a count; the Status filter's own Done option says they
-// load when it is picked.
 test("the status bar has no Done cell while closed issues are unloaded", async () => {
   const user = userEvent.setup();
   table([issue("CORE-1")]);
@@ -2544,8 +2183,6 @@ test("the status bar has no Done cell while closed issues are unloaded", async (
   expect(screen.getByRole("option", { name: "Done, not loaded" })).toBeDefined();
 });
 
-/** The unit DOM lays nothing out: the status bar `bar` px wide, and the hidden copy of its
- *  segments with their names `names` px wide, which the bar is measured against. */
 function sizeStatusBar(bar: number, names: number) {
   const measured = Element.prototype.getBoundingClientRect;
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
@@ -2560,18 +2197,11 @@ function sizeStatusBar(bar: number, names: number) {
 
 const TWO_STATUSES = [issue("CORE-1"), issue("CORE-2", { status: "in_progress" })];
 
-/** A layout of the table's own, as a priority's work table and each fault list of the
- *  priorities page give one. Its status bar is drawn as a project's is: one design for each. */
 const OWN_LAYOUT = {
   key: "own",
   opens: ["key", "title", "status"],
 } as const;
 
-// Where the segments with their names are wider than the bar, the bar draws each segment's count
-// alone: each still named by its status, to a reader and in its tooltip, and the names in a legend
-// under the bar, in the bar's order, each beside a swatch of its status's colour: wrapped whole
-// below `md`, where a phone shows no tooltip, on lines packed at the legend's top, and on one line
-// from `md` up. A project's bar and a bar in a layout of the table's own are one design.
 for (const [what, layout] of [
   ["a project's bar", undefined],
   ["a bar in a layout of the table's own", OWN_LAYOUT],
@@ -2612,8 +2242,6 @@ for (const [what, layout] of [
     }
   });
 
-  // Where the names fit, each segment draws its name and its count, and the legend's lines under
-  // the bar stand empty: the strip keeps them, so it is one height whichever the bar draws.
   test(`${what} its names fit draws each name beside its count, over an empty legend line`, async () => {
     sizeStatusBar(200, 150);
     table(TWO_STATUSES, "", undefined, { layout });
@@ -2631,13 +2259,8 @@ for (const [what, layout] of [
   });
 }
 
-/** The names the legend under `bar` draws: the last of the legend's two lists, over its copy of
- *  every status's name. */
 const legendNames = (bar: HTMLElement) => bar.nextElementSibling?.lastElementChild;
 
-/** The classes of the status strip's lines that set where each stands and how tall it is - its
- *  height, its margins, its overflow and its line height - in the strip's order. The hidden copy
- *  of the segments the bar is measured against takes no height and is not a line. */
 const stripLines = () =>
   [...screen.getByTestId(STRIP_TEST_ID).children]
     .filter((line) => !line.classList.contains("invisible"))
@@ -2647,9 +2270,6 @@ const stripLines = () =>
         .sort()
     );
 
-/** What sets the legend's height in the strip: its copy of every status's name, never drawn,
- *  standing in the one cell its grid holds beside what the legend draws, each name of the copy,
- *  and the text the copy adds to the page, none: its names are generated text. */
 const legendReserve = () => {
   const legend = screen.getByTestId(STRIP_TEST_ID).lastElementChild;
   const copy = legend?.firstElementChild;
@@ -2666,7 +2286,6 @@ const legendReserve = () => {
   };
 };
 
-/** Every status's name, in the order the bar and the legend draw them. */
 const EVERY_STATUS_NAME = [
   "Triage",
   "Icebox",
@@ -2679,13 +2298,6 @@ const EVERY_STATUS_NAME = [
   "Done",
 ];
 
-// While the rest of a paged listing's issues loads, the strip draws its box and its three lines
-// at the heights they keep once every issue is in, so the rows under it do not move when the
-// counts land: the Counts line says how many issues are in, the bar's line is its empty track,
-// and the legend's lines say what waits. The legend sets no height and hides no overflow: its
-// height is that of its copy of every status's name, which both strips hold in the cell under
-// what they draw, so a phone narrow enough to need a third line for the names draws it in both.
-// No line of either wraps but the legend's names below `md`.
 test("the status strip keeps each of its lines' heights while the rest of the issues loads", async () => {
   const advances = [{ id: "ship-it", inherited: false }];
   const rows = Array.from({ length: 201 }, (_, index) => issue(`CORE-${index + 1}`, { advances }));
@@ -2736,7 +2348,6 @@ test("the status strip keeps each of its lines' heights while the rest of the is
 
 test("Claimed by picks the issues nobody is working, and ?unclaimed=1 still opens that view", async () => {
   const user = userEvent.setup();
-  // A person's claim is never takeable, whatever the agent registry says, so it is held here.
   const held: IssueSummary["claim"] = {
     actor: { kind: "user", id: "bob" },
     at: "2026-09-10T00:00:00Z",
@@ -2744,8 +2355,6 @@ test("Claimed by picks the issues nobody is working, and ?unclaimed=1 still open
   table([issue("CORE-1", { claim: held }), issue("CORE-2")], "?unclaimed=1");
   await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
   expect(screen.queryByRole("row", { name: "CORE-1 Work CORE-1" })).toBeNull();
-  // And no chip loose in the control row: the flag sits behind the row's filter trigger, and
-  // the rule is still the Claimed by column's, picked like any other value.
   expect(screen.queryByRole("button", { name: "Unclaimed" })).toBeNull();
   await user.click(screen.getByRole("button", { name: /^Filter Claimed by/ }));
   const picked = screen.getByRole("option", { name: /^Nobody or lapsed/ });
@@ -2754,8 +2363,6 @@ test("Claimed by picks the issues nobody is working, and ?unclaimed=1 still open
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
 });
 
-// A narrowing that is no column of the table sits behind the row's one filter trigger. Unclaimed is
-// `?unclaimed=1` there, which is the Claimed by column's "Nobody or lapsed".
 test("the row's filter panel turns Unclaimed on and the table narrows to it", async () => {
   const user = userEvent.setup();
   const held: IssueSummary["claim"] = {
@@ -2774,8 +2381,6 @@ test("the row's filter panel turns Unclaimed on and the table narrows to it", as
   expect(within(listBar()).getByRole("button", { name: "Remove Unclaimed filter" })).toBeDefined();
 });
 
-// Unknown claimants still count as held, so a premature Nobody-or-lapsed count would omit ended
-// claimants. Nobody needs no registry answer because it counts only issues without a claim.
 test("Claimed by draws no count beside the values the agent registry decides until it answers, and Nobody's from the first", async () => {
   const user = userEvent.setup();
   const registry = Promise.withResolvers<Agent[]>();
@@ -2793,7 +2398,6 @@ test("Claimed by draws no count beside the values the agent registry decides unt
   await waitFor(() => expect(claims()).toContain("Nobody or lapsed, 2 issues"));
 });
 
-/** One header filter's options, by the name each is read out as, with its panel shut after. */
 async function headerOptions(user: UserEvent, header: string): Promise<string[]> {
   await user.click(screen.getByRole("button", { name: new RegExp(`^Filter ${header}`) }));
   const names = optionNames(screen.getByRole("listbox", { name: `${header} options` }));
@@ -2802,11 +2406,6 @@ async function headerOptions(user: UserEvent, header: string): Promise<string[]>
   return names;
 }
 
-// With the agent list refused, the page says it could not check which claims have lapsed, and
-// Nobody or lapsed lists the issues no one claims, holding every claim as held. Each header
-// filter's count that the registry does not decide draws once the issues answer - Assignee's,
-// Priority's and Claimed by's Nobody - and the Claimed by values it decides draw none, never a
-// count it has not decided.
 test("with the agent registry refused, the header filters draw every count it does not decide, and none that it decides", async () => {
   const user = userEvent.setup();
   const refused = Promise.reject(new Error("agent list refused"));
@@ -2834,10 +2433,6 @@ test("with the agent registry refused, the header filters draw every count it do
   expect(claims.filter((name) => /, \d+ issues?$/.test(name))).toEqual(["Nobody, 2 issues"]);
 });
 
-// The counts the registry does not decide are drawn once its first read has settled on its error,
-// and a later read of that list takes none of them away. The rows are the same while that read is
-// out - every claim counts as held until a read answers - so nothing the counts stand on has
-// changed, and the page goes on saying it could not check which claims have lapsed.
 test("a later read of a refused agent list keeps the counts it does not decide, and the notice", async () => {
   const user = userEvent.setup();
   const refused = Promise.reject(new Error("agent list refused"));
@@ -2859,7 +2454,6 @@ test("a later read of a refused agent list keeps the counts it does not decide, 
   await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
   await screen.findByTestId("unclaimed-unchecked");
   expect(await headerOptions(user, "Assignee")).toEqual(["alice, 1 issue", "bob, 1 issue"]);
-  // The shell's next poll of the list: its read is out while the filters are read again.
   registry.mockImplementation(async (sessions, roles) =>
     statesOf(await held.promise)(sessions, roles)
   );
@@ -2871,15 +2465,12 @@ test("a later read of a refused agent list keeps the counts it does not decide, 
   expect(await headerOptions(user, "Assignee")).toEqual(["alice, 1 issue", "bob, 1 issue"]);
   expect(await headerOptions(user, "Priority")).toEqual(["P1, 1 issue", "P2, 1 issue"]);
   expect(screen.getByTestId("unclaimed-unchecked")).toBeTruthy();
-  // The held read lands before the row ends, so what it draws is this row's own.
   await act(async () => {
     held.resolve([]);
     await held.promise;
   });
 });
 
-// With Nobody or lapsed picked and the registry's read of the claim holders still pending, the
-// listed rows can still change when it answers, so no column draws a count until it settles.
 test("with Nobody or lapsed picked, no header filter draws a count while the agent registry is pending", async () => {
   const user = userEvent.setup();
   const registry = Promise.withResolvers<Agent[]>();
@@ -2938,8 +2529,6 @@ test("Start next says so when every queued row selected already starts next", as
   expect(send).not.toHaveBeenCalled();
 });
 
-// "Select all N matching" is two clicks from every open issue in the project, so a bulk action
-// sends a bounded stream rather than one request per row at once.
 test("a bulk action keeps at most eight writes in flight", async () => {
   const user = userEvent.setup();
   const gates: (() => void)[] = [];
@@ -2969,14 +2558,6 @@ test("a bulk action keeps at most eight writes in flight", async () => {
   expect(peak).toBeLessThanOrEqual(8);
 });
 
-/** Puts what `replacement` makes of the page storage's own `name` method in place of that
- *  method, and returns what puts the real one back. `replacement` is handed the real method, so
- *  it never reads `localStorage[name]` itself, which would find the replacement and call itself.
- *  happy-dom's `localStorage` is a Proxy that copies each method of `Storage.prototype` onto
- *  itself, bound, the first time anything reads it: a spy on the prototype reaches the storage
- *  only when nothing in the process has read that method yet, and then stays its method after
- *  `mockRestore`, a mock that no longer reaches the real method. `Object.defineProperty` passes
- *  the Proxy's trap onto the storage itself, where every later read finds it. */
 function onLocalStorage<Name extends "getItem" | "setItem">(
   name: Name,
   replacement: (real: Storage[Name]) => Storage[Name]
@@ -2987,8 +2568,6 @@ function onLocalStorage<Name extends "getItem" | "setItem">(
   return () => Object.defineProperty(localStorage, name, { ...descriptor, value: real });
 }
 
-// A browser that refuses local storage loses the saved layout and the interrupted-action
-// record, and nothing else: no click may throw out of the table.
 test("a browser that refuses storage still renders the table and runs an action", async () => {
   const user = userEvent.setup();
   const refuse = (key: string) => {
@@ -3021,8 +2600,6 @@ test("a browser that refuses storage still renders the table and runs an action"
   );
 });
 
-// The box is measured when its contents change height. A scroll alone must read no layout: the
-// virtualizer commits on every visible range, and a measurement there is a reflow per row.
 test("a scroll alone does no layout reads for the table's own box", async () => {
   table([issue("CORE-1"), issue("CORE-2")]);
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
@@ -3041,14 +2618,10 @@ test("a scroll alone does no layout reads for the table's own box", async () => 
     box.dispatchEvent(new Event("scroll", { bubbles: false }));
     window.dispatchEvent(new Event("scroll"));
   });
-  // The scroll ends on the table's own timer, inside `act`; its end reads no layout either.
   await endWindowScroll();
   expect(measured.filter((name) => name === "issues-table-scroll" || name === "THEAD")).toEqual([]);
 });
 
-// What moves the box's top edge is the content above it, which no row count reports: the box
-// and the block above it are observed instead. happy-dom has no `ResizeObserver`, so the stub
-// is the geometry — what the table observes, and what a notice appearing there fires.
 test("the box is measured through an observer over itself and the content above it", async () => {
   const sizes = installResizeObserver();
   restores.push(() => sizes.restore());
@@ -3067,7 +2640,6 @@ test("the box is measured through an observer over itself and the content above 
     return new DOMRect(0, 0, 1000, 600);
   });
   restores.push(() => rect.mockRestore());
-  // A notice appearing above the box changes only that block's size.
   sizes.resize(above);
   expect(measured).toContain("issues-table-scroll");
   measured.length = 0;
@@ -3075,11 +2647,8 @@ test("the box is measured through an observer over itself and the content above 
   expect(measured).toContain("issues-table-scroll");
 });
 
-// An epic becomes a heading through the rows that belong to it. Taking the last one out leaves
-// it with no heading to be, so it must keep its own row rather than leave the view.
 test("an epic left with no children is still a row while grouped by epic", async () => {
   const user = userEvent.setup();
-  // The listing answers from this array, so the move takes the child out of the epic there too.
   const rows = [
     issue("CORE-1", { labels: ["epic"], title: "Source" }),
     issue("CORE-2", { parent: "CORE-1" }),
@@ -3096,9 +2665,6 @@ test("an epic left with no children is still a row while grouped by epic", async
   expect(within(row).getByRole("checkbox", { name: "Select CORE-1" })).toBeDefined();
 });
 
-// An epic is filterable and searchable in every grouping: grouped by Epic its heading is made
-// by the children the table lists, under the same filters and search, so one that leaves the
-// epic no child leaves the epic its own row rather than taking it out of the view.
 test("an epic whose children a status filter hides keeps its own row while grouped by epic", async () => {
   table(
     [
@@ -3123,22 +2689,17 @@ test("a Labels filter of epic shows the epics while grouped by epic", async () =
   expect(screen.queryByRole("row", { name: "CORE-2 Wire the exporter" })).toBeNull();
 });
 
-/** The group headings on the page, in the order they are drawn. */
 function headings(): string[] {
   return [...document.querySelectorAll("tbody tr")]
     .filter((row) => row.querySelector("td[colspan]"))
     .map((row) => (row.textContent ?? "").trim());
 }
 
-// A group's place is its column's, not the row sort's: the registry lists the values in the
-// order the filter offers them, and the headings read the same way.
 test.each([
   ["the default Queue sort", ""],
   ["Created ascending", "&sort=created"],
   ["Key descending", "&sort=-key"],
 ])("grouped by Priority, the headings run P0, P1, P2, P3 under %s", async (_name, sort) => {
-  // Queued rows give each group a number to sum and a rank to sort by, which is what let the
-  // row sort carry the headings along with it.
   table(
     [
       issue("CORE-1", { labels: ["legion"], priority: 0, rank: "a" }),
@@ -3177,12 +2738,7 @@ test.each([
   );
 });
 
-// The reader usually arrives ungrouped and picks the grouping from the toolbar, which the
-// table must answer as it answers a `?group=` link: TanStack asks for its sorted rows once and
-// keeps that answer for the table's life, so the ordering has to read the grouping of the day.
 test.each([
-  // Ungrouped, the rows are the reader's sort: Queue puts the two queued rows first, and
-  // Created leaves rows of one timestamp as they came.
   ["the default Queue sort", "", ["CORE-2", "CORE-4", "CORE-1", "CORE-3"]],
   ["Created ascending", "?sort=created", ["CORE-1", "CORE-2", "CORE-3", "CORE-4"]],
 ])(
@@ -3211,7 +2767,6 @@ test.each([
         )
       ).toEqual(["Todo", "In progress", "Needs review"])
     );
-    // Ungrouped again, the rows follow the reader's sort alone: no grouping order survives it.
     await groupRowsBy(user, "Nothing");
     await waitFor(() => expect(headings()).toEqual([]));
     await waitFor(() =>
@@ -3224,8 +2779,6 @@ test.each([
   }
 );
 
-// Start all its queued issues next is Start next over an epic's queued children: it moves them
-// and says so, rather than leaving the reader to guess whether anything happened.
 test("Start all its queued issues next moves the epic's queued children and reports it", async () => {
   const user = userEvent.setup();
   const sent: { path: string; body: unknown }[] = [];
@@ -3254,8 +2807,6 @@ test("Start all its queued issues next moves the epic's queued children and repo
   expect(sent).toEqual([{ path: "/api/v1/issues/CORE-3", body: { rank: { before: "CORE-2" } } }]);
 });
 
-// Finish sends what a refusal left behind under the same bound a bulk action keeps, so a
-// 250-row refusal is a stream of eight rather than 250 requests at once.
 test("Finish retries a refused action's writes eight at a time", async () => {
   const user = userEvent.setup();
   let inFlight = 0;
@@ -3312,8 +2863,6 @@ test("Finish retries a refused action's writes eight at a time", async () => {
   await waitFor(() => expect(peak).toBe(8));
 });
 
-// TanStack hands a resize to the state the reader owns, not to the widths a narrow window
-// derives from it, so a drag on a phone leaves the saved desktop key and title widths alone.
 test("resizing a column on a phone leaves the saved key and title widths alone", async () => {
   const user = userEvent.setup();
   localStorage.setItem(
@@ -3339,10 +2888,6 @@ test("resizing a column on a phone leaves the saved key and title widths alone",
   expect(saved.sizing.title).toBe(500);
 });
 
-// A reader's saved layout is read and written back as it always was: under the same key, in the
-// same JSON, with a column the table does not have, a pinned column's visibility and a width out
-// of bounds dropped, and every other field of the record left where it was. A project's table has
-// none of the listing columns, so it writes none of them.
 test("the List writes a reader's saved layout back under the same key in the same JSON", async () => {
   localStorage.setItem(
     "dispatch.project-table.CORE",
@@ -3368,20 +2913,11 @@ test("the List stores a reader's first layout with Updated hidden and no listing
   );
 });
 
-// What `in` read on main as a column: a name every object inherits. No app path writes one, so
-// only a corrupt record holds it, and it is dropped like any other name the table has no column for.
 test("a stored width under an inherited name such as toString is dropped", () => {
   localStorage.setItem("dispatch.project-table.CORE", '{"sizing":{"toString":200,"title":360}}');
   expect(readLayout(tableStorageKey("CORE"), ISSUE_TABLE_COLUMNS).sizing).toEqual({ title: 360 });
 });
 
-/** Makes `getBoundingClientRect` report the List's scroll box `width` pixels wide and every other
- *  element 100, each 40 high, until the row ends; and the box's `offsetWidth` and `clientWidth`
- *  its border box and the room inside its borders and beside its scrollbar, `edge` pixels less
- *  (2, its two borders, by default). The spy is on `Element.prototype`, which owns the method:
- *  one on `HTMLElement` would leave an own copy behind that shadows every later spy. The two
- *  widths are getters happy-dom puts on `HTMLElement.prototype`, so they are replaced there and
- *  put back as they were. */
 function stubScrollBoxWidth(width: number, edge = 2): void {
   const isBox = (element: Element) => element.getAttribute("data-testid") === "issues-table-scroll";
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
@@ -3408,8 +2944,6 @@ function stubScrollBoxWidth(width: number, edge = 2): void {
   }
 }
 
-/** Each header cell of the List, left to right, as `<its column's words> <width> <the offset a
- *  pinned cell is held at, or ->`, drawn with the scroll box `width` pixels wide. */
 async function headerLayout(width: number): Promise<string[]> {
   stubScrollBoxWidth(width);
   table([issue("CORE-1")]);
@@ -3424,7 +2958,6 @@ async function headerLayout(width: number): Promise<string[]> {
   );
 }
 
-/** The columns after the pinned ones, at the registry's widths, then the Start next column. */
 const UNPINNED_REST = [
   "Status 148px -",
   "Epic 220px -",
@@ -3437,10 +2970,6 @@ const UNPINNED_REST = [
   "- 104px -",
 ];
 
-// The List's widths and pins at a desktop box, a box too narrow for every pin, and a phone: the
-// registry's starting widths and minimums, Select, Priority, Key and Title pinned within 60% of a
-// wide box with Title narrowing first and the rightmost unpinning, and Select, Key and Title
-// within 85% of a phone's, Key at its phone width and Title taking what is left.
 test("the List draws its columns at the registry's widths and pins at 1400 px", async () => {
   expect(await headerLayout(1400)).toEqual([
     "- 44px 0px",
@@ -3478,8 +3007,6 @@ test("the List pins Select, Key and Title on a 390 px phone", async () => {
   ]);
 });
 
-// A width the reader dragged on a desktop is the width the header is drawn at, and a stored one
-// below a column's minimum is drawn at the minimum.
 test("a stored desktop width reaches the List's header", async () => {
   localStorage.setItem(
     "dispatch.project-table.CORE",
@@ -3498,10 +3025,6 @@ test("the Status filter counts Done once the closed issues are loaded", async ()
   expect(screen.getByRole("option", { name: "Done, 1 issue" })).toBeDefined();
 });
 
-// The header filters count the rows the table waits on. Before Done is picked, the open issues
-// are every one of them, so the filters count them and Done says it is not loaded. Once Done is
-// picked and the closed issues are out, a count of the open issues alone would read as every
-// issue's, so no filter draws a count until the closed issues answer, and then each counts them.
 test("picking Done draws no header filter count until the closed issues are read", async () => {
   const user = userEvent.setup();
   const closed = Promise.withResolvers<IssueSummary[]>();
@@ -3529,8 +3052,6 @@ test("picking Done draws no header filter count until the closed issues are read
   expect(await headerOptions(user, "Priority")).toEqual(["P1, 3 issues", "P2, 1 issue"]);
 });
 
-// A Move is nobody's interrupted action. Retried beside one, it reports like any other change
-// rather than telling the reader to finish steps it has nothing to do with.
 test("a retried Move reports in the ordinary wording while an action waits to be finished", async () => {
   const user = userEvent.setup();
   localStorage.setItem(
@@ -3565,8 +3086,6 @@ test("a retried Move reports in the ordinary wording while an action waits to be
   expect(screen.getByRole("region", { name: "Interrupted table action" })).toBeDefined();
 });
 
-// On a resume the server decides whether the reason was posted: the source's own messages,
-// compared as the whole sentence the merge builds.
 test("a resumed merge posts no second reason when the source already holds it", async () => {
   const user = userEvent.setup();
   const paths: string[] = [];
@@ -3605,8 +3124,6 @@ test("a resumed merge posts no second reason when the source already holds it", 
   expect(paths.some((path) => path.endsWith("/messages"))).toBe(false);
 });
 
-// A refused reason the reader discards leaves no write behind, so the record must not go on
-// claiming it: Finish posts the reason itself, and only then closes the source.
 test("a resumed merge whose discarded reason never landed posts it before closing", async () => {
   const user = userEvent.setup();
   const paths: string[] = [];
@@ -3665,8 +3182,6 @@ test("a resumed merge whose discarded reason never landed posts it before closin
   );
 });
 
-// A status the bundle does not know — a bookmark in another casing, a deploy window — is a filter
-// that matches nothing, not a page the reader loses.
 test.each(["bogus", "Done", "in-progress"])(
   "an unknown ?status=%s leaves the table standing, with the value in the filter",
   async (status) => {
@@ -3681,9 +3196,6 @@ test.each(["bogus", "Done", "in-progress"])(
   }
 );
 
-// A closed `<select>` commits on an arrow key in Chrome on Linux. Neither of the table's
-// two destructive lists, Move to epic and Merge into another epic, may write on one, so each
-// stages a value for a button to commit. An arrow key on the closed trigger opens its list.
 test("an arrow key on the move or merge list's trigger writes nothing", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockResolvedValue(savedIssue("CORE-3") as never);
@@ -3713,22 +3225,18 @@ test("an arrow key on the move or merge list's trigger writes nothing", async ()
   await user.keyboard("{ArrowDown}");
   expect(move).toHaveAttribute("aria-expanded", "true");
   expect(send).not.toHaveBeenCalled();
-  // The staged value is committed by its own button, and only then is anything written.
   await user.click(screen.getByRole("option", { name: "Target" }));
   expect(send).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: /^Move$/ }));
   await waitFor(() => expect(send).toHaveBeenCalled());
 });
 
-/** The text boxes in the page now: a list's own box is one that appears when the list opens. */
 function textBoxes(): Element[] {
   return [
     ...document.querySelectorAll('input[type="search"], input[type="text"], input:not([type])'),
   ];
 }
 
-/** The list a text box narrows: the element it names in `aria-controls`, else the list, dialog
- *  or panel it sits in. Only that list's options count, never a control of the page behind it. */
 function listOf(box: Element): HTMLElement {
   const id = box.getAttribute("aria-controls");
   const list =
@@ -3738,8 +3246,6 @@ function listOf(box: Element): HTMLElement {
   return list;
 }
 
-/** Every option or button of `list` named `name`: what a reader picks from it, however it is
- *  drawn. */
 function picks(list: HTMLElement, name: RegExp): HTMLElement[] {
   return [
     ...within(list).queryAllByRole("option", { name }),
@@ -3747,10 +3253,6 @@ function picks(list: HTMLElement, name: RegExp): HTMLElement[] {
   ];
 }
 
-// Every list of options a reader picks from holds a text box that narrows the options. The List's
-// two lists of epics - the selection bar's Move to epic and an epic's own Merge into another epic -
-// are such lists: opened, each holds a text box of its own, and a word typed into it leaves only
-// the epics that match.
 test("the List's Move to epic and Merge into another epic each hold a text box that narrows the epics", async () => {
   const user = userEvent.setup();
   table(
@@ -3790,13 +3292,11 @@ test("the List's Move to epic and Merge into another epic each hold a text box t
   }
 });
 
-// Start next over a selection the reader cannot see all of says how many it will move.
 test("Start next on a selection larger than the page asks first", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockResolvedValue(savedIssue("CORE-1") as never);
   restores.push(() => send.mockRestore());
   const rows = [
-    // Ahead of the queue and out of this view's filter, so the selection has somewhere to move.
     issue("CORE-0", { labels: ["legion"], priority: 0, rank: "000" }),
     ...Array.from({ length: 30 }, (_, index) =>
       issue(`CORE-${index + 1}`, {
@@ -3819,8 +3319,6 @@ test("Start next on a selection larger than the page asks first", async () => {
   await waitFor(() => expect(send).toHaveBeenCalled());
 });
 
-// The button named Clear filters goes back to the view the table opens with, which is not "every
-// closed issue in the project".
 test("Clear filters restores the default view rather than loading every closed issue", async () => {
   const user = userEvent.setup();
   const { listing } = table([issue("CORE-1")], "?q=rank&status=done");
@@ -3831,21 +3329,12 @@ test("Clear filters restores the default view rather than loading every closed i
     expect(screen.getByTestId("route-search")?.textContent ?? "").not.toContain("nofilter")
   );
   expect(screen.getByTestId("route-search").textContent).not.toContain("status=");
-  // The press starts a read, and every read after it asks for the open issues alone.
   await waitFor(() => expect(listing.mock.calls.length).toBeGreaterThan(reads));
   expect(listing.mock.calls.slice(reads).filter(([options]) => options?.open !== true)).toEqual([]);
 });
 
-// The List draws its toolbar while it reads issues it has not loaded, as the Board draws its
-// controls: a press in the toolbar that starts that read leaves the toolbar where it was, with
-// the keyboard focus in it, and the skeleton stands in for the table alone. **Clear filters**
-// sets every narrowing back, and goes with them, since nothing it sets back differs any more; it
-// hands its focus to the bar's filter trigger beside it, which is the rule for it on every page
-// (`components/ControlRow.tsx`); what must not happen is the focus dropping to the page's body.
 test("a press in the toolbar that sends the List off to read its issues keeps the toolbar, and the focus in it", async () => {
   const user = userEvent.setup();
-  // Opened on the closed issues, whose listing answers. The open issues' listing is still out
-  // when Clear filters goes back to them.
   const open = Promise.withResolvers<IssueSummary[]>();
   table([issue("CORE-1"), issue("CORE-2", { status: "done" })], "?status=done", {
     open: open.promise,
@@ -3857,24 +3346,14 @@ test("a press in the toolbar that sends the List off to read its issues keeps th
   expect(screen.getByRole("searchbox", { name: "Search issues" })).toBeDefined();
   expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
   const trigger = screen.getByRole("button", { name: "Filter" });
-  // Not the page's body, from which a keyboard reader would start again at its first link.
   expect(trigger).toHaveFocus();
   open.resolve([issue("CORE-1")]);
   expect(await screen.findByRole("row", { name: "CORE-1 Work CORE-1" })).toBeDefined();
   expect(trigger).toHaveFocus();
 });
 
-// A column filter goes with the table it heads when its press sends the List off to read its
-// issues. The pick is the pointer's, whose option keeps the focus in the list's text box, and the
-// List stands in the shell's main content: the press inside the list's panel is the reader's own,
-// armed at the List's section (`armOnPress`), so the List's own hand-off walks back over the main
-// content from the place the panel was opened from. Its walk back reaches the control bar above the
-// table, whose last control is the display menu, and never sends the focus out of the main content
-// to the shell's navigation, nor to the search box.
 test("a column filter press that sends the List off to read its issues leaves the focus on the toolbar", async () => {
   const user = userEvent.setup();
-  // Opened on Done and Todo, whose listing answers. Unticking Done goes back to the open issues,
-  // whose listing is still out.
   const open = Promise.withResolvers<IssueSummary[]>();
   table([issue("CORE-1"), issue("CORE-2", { status: "done" })], "?status=done&status=todo", {
     open: open.promise,
@@ -3887,8 +3366,6 @@ test("a column filter press that sends the List off to read its issues leaves th
   expect(await screen.findByRole("status", { name: "Loading issues" })).toBeDefined();
   expect(screen.queryByRole("table", { name: "Project issues table" })).toBeNull();
   await afterFrameAndTasks();
-  // Not the page's body, from which a keyboard reader would start again at its first link, nor
-  // that link itself, outside the main content, nor the search box.
   const view = within(listBar()).getByRole("button", { name: "View" });
   expect(view).toHaveFocus();
   expect(screen.getByRole("link", { name: "Inbox" })).not.toHaveFocus();
@@ -3897,11 +3374,6 @@ test("a column filter press that sends the List off to read its issues leaves th
   expect(view).toHaveFocus();
 });
 
-/** The 200 queued issues of ship-it's first page, CORE-1 at the head of their queue, and
- *  CORE-201, which the whole read adds: last in the server's rank collation, which can order "a"
- *  before "B", but first in Legion's queue, which compares ranks by byte order. The table shows
- *  pages of 25 rows, so its window draws every row of its page, CORE-1 among them. The whole read
- *  is held until `later` resolves; `sent` collects the writes Start next sends. */
 function firstPageBehindQueueHead() {
   const sent: { path: string; body: unknown }[] = [];
   const send = spyOn(api, "send").mockImplementation(async (request) => {
@@ -3929,27 +3401,19 @@ function firstPageBehindQueueHead() {
   return { later, sent };
 }
 
-/** The row of `key` the table draws now, found by its attribute, since a role query over two
- *  hundred rows is slow; it throws where none is drawn. */
 function drawnRow(key: string): HTMLElement {
   const row = document.querySelector<HTMLElement>(`[${ISSUE_ROW_ATTRIBUTE}="${key}"]`);
   if (row === null) throw new Error(`No row of ${key} is drawn`);
   return row;
 }
 
-/** The row of `key`, once the table draws it. */
 const issueRowOf = (key: string) => waitFor(() => drawnRow(key));
 
-/** The Start next buttons the drawn rows hold. */
 const rowStartNexts = () =>
   [...document.querySelectorAll(`[${ISSUE_ROW_ATTRIBUTE}] button`)].filter((button) =>
     button.textContent?.startsWith("Start next")
   );
 
-// Neither a row nor the selection bar may choose a predecessor from the first page's partial
-// queue, whose head is not the whole queue's. No row draws Start next until every issue is in -
-// not the head of the partial queue, nor any row behind it - and then the rows draw it from the
-// whole queue: CORE-1 draws it, and starts before CORE-201.
 test("no row draws Start next until every issue is in, and then the first page's head starts before the whole queue's head", async () => {
   const user = userEvent.setup();
   const { later, sent } = firstPageBehindQueueHead();
@@ -3972,9 +3436,6 @@ test("no row draws Start next until every issue is in, and then the first page's
   }
 });
 
-// The selection bar's Start next waits for the whole read and says so: pressed over the head of
-// the first page's queue before then, it writes nothing; once every issue is in, it places that
-// issue before the whole queue's head.
 test("Start next from the selection bar waits for the whole read before placing the first page's head in the queue", async () => {
   const user = userEvent.setup();
   const { later, sent } = firstPageBehindQueueHead();
@@ -4003,11 +3464,6 @@ test("Start next from the selection bar waits for the whole read before placing 
   }
 });
 
-// A row's own Start next is held (`aria-disabled`, `heldPress`) from its press until the list
-// read again moves its issue up the queue and takes the Start next away: it keeps the focus while
-// its write is out, and its going is the reader's doing, so the focus goes to a control of that
-// row, never to the table's box. With the hold ended at the write's answer, before that read, the
-// Start next's going read as a live update's, and the focus went to the box.
 test("a row's Start next stays held until the list read again takes it away, and its row keeps the focus", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockResolvedValue(savedIssue("CORE-2") as never);
@@ -4022,7 +3478,6 @@ test("a row's Start next stays held until the list read again takes it away, and
   );
   const row = await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
   const startNext = within(row).getByRole("button", { name: "Start next" });
-  // The read after the write, held until the test answers it with CORE-2 at the queue's head.
   const reread = Promise.withResolvers<IssueSummary[]>();
   const reads = listing.mock.calls.length;
   listing.mockImplementation(() => reread.promise);
@@ -4049,9 +3504,6 @@ test("a row's Start next stays held until the list read again takes it away, and
   expect(screen.getByTestId("issues-table-scroll")).not.toHaveFocus();
 });
 
-// A row's Start next whose write Dispatch refuses changed nothing, so the list read again after it
-// has nothing to take away: the Start next is free again at the refusal, while that read is still
-// out, rather than held through it.
 test("a row's Start next that Dispatch refuses is free again before the list read again answers", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockRejectedValue(
@@ -4064,7 +3516,6 @@ test("a row's Start next that Dispatch refuses is free again before the list rea
   ]);
   const row = await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
   const startNext = within(row).getByRole("button", { name: "Start next" });
-  // The read after the refusal, held until the test answers it with the queue unchanged.
   const reread = Promise.withResolvers<IssueSummary[]>();
   const reads = listing.mock.calls.length;
   listing.mockImplementation(() => reread.promise);
@@ -4088,15 +3539,8 @@ test("a row's Start next that Dispatch refuses is free again before the list rea
   ).not.toHaveAttribute("aria-disabled");
 });
 
-// `DispatchQueryClient` answers the invalidation of the idle list after an action with the list's
-// own fetch, which TanStack pauses while the browser is offline, and no request deadline runs
-// while a fetch is paused. So the List's hold through that read has a timer of its own, the
-// request deadline (`REQUEST_DEADLINE_MS`): a row's Start next whose write landed offline is free
-// again then, and the notice says, after what the action did, that the list is not read yet and
-// why. Once the network returns, the list is read and the notice says what the action did alone.
 test("offline, a row's Start next whose write landed is free again at the request deadline, and the notice says why", async () => {
   const online = onlineManager.isOnline();
-  // The write's answer, held until the case moves the clock, so what it sets off runs in `act`.
   const answer = Promise.withResolvers<Issue>();
   const send = spyOn(api, "send").mockImplementation(() => answer.promise as never);
   restores.push(() => send.mockRestore());
@@ -4130,7 +3574,6 @@ test("offline, a row's Start next whose write landed is free again at the reques
     ).toBe(true);
     expect(startNext).toHaveAttribute("aria-disabled", "true");
 
-    // The write landed within the second before, which is when the hold's timer started.
     await tick(REQUEST_DEADLINE_MS - 2_000);
     expect(startNext).toHaveAttribute("aria-disabled", "true");
 
@@ -4155,16 +3598,8 @@ test("offline, a row's Start next whose write landed is free again at the reques
   }
 });
 
-// Offline, the List's Take out of epic lands its write, and the list read after it is paused until
-// the network returns. The action holds the bar through that read until the request deadline
-// (`REQUEST_DEADLINE_MS`), counted from the write's landing, which is past the write deadline
-// counted from the press. The read is part of the press's action, so the bar's going then is the
-// reader's doing: the bar goes in the commit that lets the action's controls go, and its hand-off
-// puts the focus on the checkbox of the issue marked last, which the list still holds. From the
-// press to that commit the focus stays on Take out of epic, and it is never on the page's body.
 test("offline, Take out of epic whose list read never settles hands the focus to the marked issue's checkbox at the request deadline, never to the body", async () => {
   const online = onlineManager.isOnline();
-  // The write's answer, held until the case moves the clock, so what it sets off runs in `act`.
   const answer = Promise.withResolvers<Issue>();
   const send = spyOn(api, "send").mockImplementation(() => answer.promise as never);
   restores.push(() => send.mockRestore());
@@ -4189,8 +3624,6 @@ test("offline, Take out of epic whose list read never settles hands the focus to
     await tick(0);
     expect(send).toHaveBeenCalledTimes(1);
     answer.resolve(savedIssue("CORE-2"));
-    // Where the focus is at every half second from the press while the bar stays, until 2 s past
-    // the request deadline at the most.
     const focused = new Set<string>();
     for (let waited = 0; bar() !== null && waited <= REQUEST_DEADLINE_MS + 2_000; waited += 500) {
       focused.add(focusedName());
@@ -4199,7 +3632,6 @@ test("offline, Take out of epic whose list read never settles hands the focus to
     expect(bar()?.textContent ?? "no bar").toBe("no bar");
     expect([...focused]).toEqual(["Take out of epic"]);
     expect(focusedName()).toBe("Select CORE-2");
-    // Half a second on, the focus is still there.
     await tick(500);
     expect(focusedName()).toBe("Select CORE-2");
 
@@ -4211,13 +3643,6 @@ test("offline, Take out of epic whose list read never settles hands the focus to
   }
 });
 
-// The List names the rows its action changed as leaving while the action or the read after it is
-// out (`useIssueTableActions`'s `leaving`), and its bar's hand-off reads that name. Under the Epic
-// filter, offline, the read after Take out of epic outlives its bound, so the bar goes at the
-// request deadline while the issue taken out is still listed: the landing is owed then, and the
-// commit of the read that drops that issue makes it, on the row now at its place. A landing made at
-// the deadline would stand on the issue taken out, and its going would drop the focus onto the
-// page's body.
 test("offline, Take out of epic under the Epic filter whose list read outlives its bound lands on the row at the issue's place once the read drops it", async () => {
   const online = onlineManager.isOnline();
   const answer = Promise.withResolvers<Issue>();
@@ -4250,10 +3675,8 @@ test("offline, Take out of epic under the Epic filter whose list read outlives i
       await tick(500);
     }
     expect(bar()?.textContent ?? "no bar").toBe("no bar");
-    // The read is still paused, so the issue taken out is still listed.
     expect(screen.queryByRole("checkbox", { name: "Select CORE-3" })).not.toBeNull();
 
-    // The network returns, and the read drops CORE-3 from the epic.
     listing.mockImplementation(async () => [
       epic,
       issue("CORE-2", { parent: "CORE-1" }),
@@ -4276,8 +3699,6 @@ test("offline, Take out of epic under the Epic filter whose list read outlives i
   }
 });
 
-/** Gives each drawn row of the List its measured height so the 600 px virtualizer window draws
- *  only the rows near its scroll position, and restores the descriptor after the case. */
 function sizeVirtualRows(linePx = 64): void {
   const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
   Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
@@ -4292,8 +3713,6 @@ function sizeVirtualRows(linePx = 64): void {
   });
 }
 
-/** Moves the List's scroll box to `top` and fires `scroll`, as a browser does when scrolling the
- *  virtualizer's window. */
 function scrollListBoxTo(box: HTMLElement, top: number): void {
   act(() => {
     box.scrollTop = top;
@@ -4301,11 +3720,6 @@ function scrollListBoxTo(box: HTMLElement, top: number): void {
   });
 }
 
-/** Draws a List of 50 issues, marks CORE-1, scrolls the box until the virtualizer no longer draws
- *  CORE-1, and presses Clear selection with Enter: CORE-1 is still listed, so the bar's going has
- *  the table draw it and land on its mark (`drawRow`) while the table's own stop holds the focus.
- *  The box holds `scrollTo` as a browser's smooth scroll does, so CORE-1 is drawn only once the
- *  case scrolls the box to the last top it was asked for. Answers the box and those tops. */
 async function clearSelectionWithMarkUndrawn() {
   sizeVirtualRows();
   const user = userEvent.setup();
@@ -4314,8 +3728,6 @@ async function clearSelectionWithMarkUndrawn() {
   await screen.findByRole("checkbox", { name: "Select CORE-1" });
   const box = tableBox();
   if (box === null) throw new Error("The List drew no box for its rows");
-  // Hold `scrollTo` as a browser's smooth/async scroll: the virtualizer asks to scroll back to
-  // CORE-1, and the scroll event that draws CORE-1 comes only when the case sends it.
   const scrolledTo: number[] = [];
   const scrollToSpy = spyOn(box, "scrollTo").mockImplementation(
     (options?: ScrollToOptions | number, y?: number) => {
@@ -4325,13 +3737,10 @@ async function clearSelectionWithMarkUndrawn() {
   );
   restores.push(() => scrollToSpy.mockRestore());
 
-  // Mark CORE-1, then scroll far enough down that the virtualizer drops CORE-1 from the DOM.
   await user.click(screen.getByRole("checkbox", { name: "Select CORE-1" }));
   scrollListBoxTo(box, 2_500);
   expect(screen.queryByRole("checkbox", { name: "Select CORE-1" })).toBeNull();
 
-  // Clear selection from the bar: CORE-1 is listed but undrawn, so `drawRow` asks `focusRow` to
-  // scroll to it and owes its canceller while the table's own stop holds the focus.
   const clear = within(screen.getByRole("toolbar", { name: "Selected issues" })).getByRole(
     "button",
     { name: "Clear selection" }
@@ -4345,40 +3754,25 @@ async function clearSelectionWithMarkUndrawn() {
   return { box, scrolledTo };
 }
 
-// When the table's landing on a listed, undrawn row is pending (`DataTableModel.focusRow`), a wheel
-// of the reader's own cancels it before the row is drawn, so drawing the row later never pulls the
-// focus back to it.
 test("a wheel while the List's table is drawing an undrawn row cancels its pending landing", async () => {
   const { box, scrolledTo } = await clearSelectionWithMarkUndrawn();
 
-  // The reader's own wheel arrives before CORE-1 is drawn and cancels the pending landing.
   document.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
 
-  // Even when the box scrolls back and draws CORE-1 later, focus never goes to CORE-1.
   scrollListBoxTo(box, scrolledTo.at(-1) ?? 0);
   expect(screen.getByRole("checkbox", { name: "Select CORE-1" })).toBeInTheDocument();
   expect(focusedName()).not.toBe("Select CORE-1");
   expect(focusedName()).toBe("Project issues table");
 });
 
-// Clear selection is the reader's own act, so its hand-off to the row marked last stays while that
-// row is listed but undrawn: the table's pending landing on it (`DataTableModel.focusRow`) starts
-// with the focus already on the table's stop, outlives the bar's own hold there, and lands on the
-// row's checkbox once the box scrolls back and draws it. Only an act of the reader's after the
-// press ends that landing, as the wheel's case above shows.
 test("Clear selection lands on the checkbox of the undrawn row marked last once the List's table draws it", async () => {
   const { box, scrolledTo } = await clearSelectionWithMarkUndrawn();
 
-  // With no act of the reader's since the press, the box scrolls back and draws CORE-1.
   scrollListBoxTo(box, scrolledTo.at(-1) ?? 0);
   expect(screen.getByRole("checkbox", { name: "Select CORE-1" })).toBeInTheDocument();
   expect(focusedName()).toBe("Select CORE-1");
 });
 
-// Offline, a table action whose list read outlives its bound drops the bar while the changed rows
-// are still named as leaving (state Owed). When the read settles with the row marked last still
-// listed but outside the virtualizer's drawn window, the delayed landing asks the table to draw
-// that row and lands on its checkbox, never staying on the table's stop or dropping to the body.
 test("offline, Take out of epic whose list read outlives its bound lands on an undrawn marked row once the read settles", async () => {
   sizeVirtualRows();
   const online = onlineManager.isOnline();
@@ -4387,7 +3781,6 @@ test("offline, Take out of epic whose list read outlives its bound lands on an u
   restores.push(() => send.mockRestore());
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const epic = issue("CORE-1", { labels: ["epic"], title: "Table epic" });
-  // No Epic filter, so Take out of epic keeps CORE-2 listed after the read settles.
   const rows = [
     epic,
     issue("CORE-2", { parent: "CORE-1" }),
@@ -4407,7 +3800,6 @@ test("offline, Take out of epic whose list read outlives its bound lands on an u
   restores.push(() => scrollToSpy.mockRestore());
 
   await userEvent.setup().click(screen.getByRole("checkbox", { name: "Select CORE-2" }));
-  // Scroll down so CORE-2 leaves the virtualizer's drawn window before the action starts.
   scrollListBoxTo(box, 2_500);
   expect(screen.queryByRole("checkbox", { name: "Select CORE-2" })).toBeNull();
 
@@ -4429,20 +3821,15 @@ test("offline, Take out of epic whose list read outlives its bound lands on an u
     }
     expect(bar()?.textContent ?? "no bar").toBe("no bar");
     expect(focusedWhileWaiting).not.toContain("the body");
-    // The read is still paused, so CORE-2 is still named as leaving (Owed), and nothing has asked
-    // the table to scroll to CORE-2 yet.
     expect(scrolledTo).toEqual([]);
     expect(focusedName()).toBe("Project issues table");
 
-    // The network returns and the read settles with CORE-2 still listed (outside the epic) and
-    // still undrawn. The delayed landing calls `drawRow`, which scrolls the box to draw CORE-2.
     listing.mockImplementation(async () => [epic, issue("CORE-2"), ...rows.slice(2)]);
     act(() => onlineManager.setOnline(true));
     for (let waited = 0; scrolledTo.length === 0 && waited <= 5_000; waited += 250) {
       await tick(250);
     }
     expect(scrolledTo.length).toBeGreaterThan(0);
-    // The box scrolls to where the virtualizer asked and draws CORE-2; `focusRow` lands on it.
     scrollListBoxTo(box, scrolledTo.at(-1) ?? 0);
     expect(screen.getByRole("checkbox", { name: "Select CORE-2" })).toBeInTheDocument();
     expect(focusedName()).toBe("Select CORE-2");
@@ -4452,14 +3839,6 @@ test("offline, Take out of epic whose list read outlives its bound lands on an u
   }
 });
 
-// A table action that saved one of its changes and was refused the other keeps its selection, so
-// its bar stays and no hand-off runs then. It changed the list all the same, so the List names the
-// issue it saved as leaving, but only while the action and the read after it are out
-// (`useIssueTableActions`'s `leaving`): the issue is still listed once they are over, outside the
-// epic, and is staying. So when the reader then clears the selection, nothing is leaving: the
-// landing is made at once on the checkbox of the issue marked last, and nothing is owed after it,
-// so a wheel of theirs moves no focus. A name that outlived the action would owe that landing
-// instead, and the wheel would take the focus off the checkbox the hand-off parked it on.
 test("after a partly refused Take out of epic, Clear selection lands on the issue marked last and owes nothing", async () => {
   const user = userEvent.setup();
   answerIssuePatches().mockImplementation(async (key) => {
@@ -4480,8 +3859,6 @@ test("after a partly refused Take out of epic, Clear selection lands on the issu
   const bar = () => screen.getByRole("toolbar", { name: "Selected issues" });
   await user.click(within(bar()).getByRole("button", { name: "Take out of epic" }));
   expect((await screen.findByRole("alert")).textContent).toContain("1 of 2 changes saved.");
-  // The action is over once it lets its controls go, after the read of the list that draws the
-  // change it saved. The issue it saved is the one it named as moved.
   const clear = () => within(bar()).getByRole("button", { name: "Clear selection" });
   await waitFor(() => expect(clear().getAttribute("aria-disabled")).not.toBe("true"));
   expect(screen.getByRole("checkbox", { name: "Select CORE-3" }).closest("tr")?.dataset.moved).toBe(
@@ -4492,7 +3869,6 @@ test("after a partly refused Take out of epic, Clear selection lands on the issu
   );
 
   await user.click(clear());
-  // The landing waits for the foot's own pass alone (`hooks/useFootInset.ts`), not for a name.
   await afterFrameAndTasks();
   expect(screen.queryByRole("toolbar", { name: "Selected issues" })).toBeNull();
   expect(focusedName()).toBe("Select CORE-2");
@@ -4501,20 +3877,12 @@ test("after a partly refused Take out of epic, Clear selection lands on the issu
   expect(focusedName()).toBe("Select CORE-2");
 });
 
-// The List names rows as leaving from the reader's press, before the writes answer. Under the
-// Epic filter, the reader starts Take out of epic on two rows and unticks them while the writes
-// are out, by a click that leaves the focus on the mark. The mark holds focus during the writes,
-// and once the two rows go, focus lands on the row now at their place.
-// Naming the rows only when the writes answer would let focus fall to the body when they go.
 test("with Take out of epic's writes held and both marks then unticked by a click that leaves the focus on the mark, the List names the rows from the press and the focus ends on the checkbox of the row now at their place", async () => {
   const user = userEvent.setup();
   const rows = [
     issue("CORE-1", { labels: ["epic"], title: "Table epic" }),
     ...Array.from({ length: 20 }, (_, index) => issue(`CORE-${index + 2}`, { parent: "CORE-1" })),
   ];
-  // Each write, by its issue, held until the case lets it through: then the listing holds that
-  // issue out of the epic, and the write answers. The list read after the last answer, which
-  // holds neither issue in the epic, takes the two rows out of the view together.
   const held = new Map<string, () => void>();
   const send = spyOn(api, "send").mockImplementation((request) => {
     const key = request.path.split("/").at(-1) ?? "";
@@ -4532,12 +3900,9 @@ test("with Take out of epic's writes held and both marks then unticked by a clic
   restores.push(() => send.mockRestore());
   table(rows, `?f.epic=${encodeURIComponent("CORE-1 · Table epic")}`, { inMain: true });
   await screen.findByRole("checkbox", { name: "Select CORE-21" });
-  // The two rows the reader marks, the upper one last, and the row after them.
   const order = drawnRows().map((row) => row.getAttribute("data-issue-row") ?? "");
   const [upper = "", lower = "", next = ""] = order.slice(11, 14);
   expect([upper, lower, next].includes("CORE-1")).toBe(false);
-  // Each row's checkbox is drawn where its row stands now, 100 px a row, with the tenth row at
-  // the window's top: happy-dom lays nothing out, and the hand-off reads what the reader sees.
   restores.push(layRowsOut("[data-issue-row]", 9));
   const marks = [lower, upper].map((key) =>
     screen.getByRole("checkbox", { name: `Select ${key}` })
@@ -4565,9 +3930,6 @@ test("with Take out of epic's writes held and both marks then unticked by a clic
   expect(focusedName()).toBe(`Select ${next}`);
 });
 
-/** Makes the test's document drop the focus from a control taken out of the page as Chromium and
- *  WebKit do, with a `blur` and a `focusout` on it as it goes. happy-dom, as Firefox does, sends
- *  neither. Answers what gives happy-dom its own removal back. */
 function blurOnRemoval(): () => void {
   const remove = Node.prototype.removeChild;
   const removal = spyOn(Node.prototype, "removeChild").mockImplementation(function <T extends Node>(
@@ -4581,8 +3943,6 @@ function blurOnRemoval(): () => void {
   return () => removal.mockRestore();
 }
 
-/** A key pressed with Meta as macOS sends one, ⌘C say: Meta's keydown and the key's, on `target`,
- *  and no keyup, which Chromium and WebKit do not send for a key released while Meta is held. */
 function metaKeyDown(target: Element, key: string, code: string): void {
   act(() => {
     target.dispatchEvent(
@@ -4592,9 +3952,6 @@ function metaKeyDown(target: Element, key: string, code: string): void {
   });
 }
 
-/** A pointer press on `target` as an engine sends one a hand holds for 100 ms: its `pointerdown`
- *  and the focus it moves, onto `focus`, or off what holds it onto the body where `focus` is null;
- *  then its `pointerup` and its `click`, or its `pointercancel` and no click. */
 async function pressFor100ms(
   target: Element,
   focus: HTMLElement | null,
@@ -4613,51 +3970,31 @@ async function pressFor100ms(
   });
 }
 
-/** Resolves after a task, once a `setTimeout(…, 0)` queued before it has run. */
 function afterTask(): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   setTimeout(resolve, 0);
   return promise;
 }
 
-/** The checkbox of the List's row `key`. */
 function listMark(key: string): HTMLElement {
   return screen.getByRole("checkbox", { name: `Select ${key}` });
 }
 
-/** The key of the List's row that holds the focus, else null. */
 function focusedRow(): string | null {
   return (
     document.activeElement?.closest("[data-issue-row]")?.getAttribute("data-issue-row") ?? null
   );
 }
 
-/** The List with Take out of epic's writes held over two marked rows (`holdTakeOut`). */
 interface HeldTakeOut {
-  /** The row above the two marked, which the action keeps. */
   readonly before: string;
-  /** The upper of the two marked rows, marked last. */
   readonly last: string;
-  /** Lets every held write through, and waits until the list read after them has taken the two
-   *  rows out of the view, where the List's filter takes them out of it. A second call lets
-   *  nothing more through. */
   readonly letGo: () => Promise<void>;
-  /** Every focus the page asks for and every element it scrolls into view, from before the
-   *  press (`watchMoves`). */
   readonly moves: { readonly focused: readonly FocusMove[]; readonly scrolled: readonly Element[] };
-  /** The row after the two, which stands at their place once they have gone. */
   readonly next: string;
-  /** The lower of the two marked rows. */
   readonly other: string;
 }
 
-/** The List under its Epic filter, deep in the epic's twenty issues, laid out 100 px a row with
- *  the tenth at the window's top, as a reader deep in it sees it; two adjacent rows marked, the
- *  lower first, and the bar's Take out of epic pressed with Enter, each of its writes held until
- *  `letGo`. The List names the two rows leaving from that press, and the bar stays up over them
- *  while the writes are out. With `filtered` false the List shows every issue, so the rows the
- *  action takes out of the epic stay listed; with `queued` every issue is in Legion's queue, so
- *  each row draws a Start next of its own, which the action holds while it runs. */
 async function holdTakeOut(
   user: UserEvent,
   { filtered = true, queued = false }: { filtered?: boolean; queued?: boolean } = {}
@@ -4668,8 +4005,6 @@ async function holdTakeOut(
       issue(`CORE-${index + 2}`, { labels: queued ? ["legion"] : [], parent: "CORE-1" })
     ),
   ];
-  // Each write, by its issue, held until `letGo`: then the listing holds that issue out of the
-  // epic, and the write answers.
   const held = new Map<string, () => void>();
   const send = spyOn(api, "send").mockImplementation((request) => {
     const key = request.path.split("/").at(-1) ?? "";
@@ -4719,10 +4054,6 @@ async function holdTakeOut(
   return { before, last, letGo, moves, next, other };
 }
 
-/** `holdTakeOut`, and both marks then unticked by a click that leaves the focus where it was, on
- *  the bar's Take out of epic, as WebKit's does: the bar goes with the focus, and its hand-off
- *  parks the focus on the checkbox of the row marked last, which the action is taking away, and
- *  owes its landing until the two rows have gone. */
 async function owedTakeOut(user: UserEvent, filtered = true): Promise<HeldTakeOut> {
   const held = await holdTakeOut(user, { filtered });
   for (const key of [held.other, held.last]) {
@@ -4737,19 +4068,9 @@ async function owedTakeOut(user: UserEvent, filtered = true): Promise<HeldTakeOu
   return held;
 }
 
-/** What the reader does over the List while its writes are held. */
 type ListReader = (user: UserEvent, held: HeldTakeOut) => Promise<void>;
 
-// The selection bar's hand-off over the project List, one rule at a time, each act of the reader's
-// sent as an engine sends it (`useLastMarkedPlace`'s doc states each rule). Take out of epic under
-// the Epic filter takes the marked rows out of the view once its writes and the read after them
-// land, and its writes are held here, so the rows stay listed and named leaving for as long as a
-// case needs. The two rows marked are the upper, marked last, and the lower, and the row after
-// them is the one at their place once they have gone.
 describe("the selection bar's hand-off over the List, by each rule and each kind of the reader's act", () => {
-  // Owed, parked: the bar goes while the press's rows are still listed, so no place is the place
-  // yet. The focus its going dropped onto the body is parked on the checkbox of the row marked
-  // last, which the reader can see, with no scroll, and nothing else is focused until the rows go.
   test("Owed: the bar gone while its rows are listed parks the focus on the checkbox of the row marked last, with no scroll", async () => {
     const user = userEvent.setup();
     const held = await owedTakeOut(user);
@@ -4765,8 +4086,6 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
     expect(held.moves.scrolled.map((element) => element.tagName)).toEqual([]);
   });
 
-  // Landed: once the press's rows have gone and the foot's pass has run, the landing is made
-  // once, on the checkbox of the row now at the place of the row marked last, with no scroll.
   test("Landed: once the two rows have gone, the focus lands once on the checkbox of the row now at their place, with no scroll", async () => {
     const user = userEvent.setup();
     const held = await owedTakeOut(user);
@@ -4784,8 +4103,6 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
     expect(tableBox()?.scrollTop).toBe(0);
   });
 
-  // Handed on: a move of the page's own, made after the landing was owed, to a control that
-  // stays, ends the landing unmade: the focus stays where the page put it once the rows go.
   test("Handed on: the page's own move of the focus to a row that stays, while the landing is owed, ends it unmade", async () => {
     const user = userEvent.setup();
     const held = await owedTakeOut(user);
@@ -4795,10 +4112,6 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
     expect(focusedName()).toBe(`Select ${held.before}`);
   });
 
-  // The act's end stands: with no Epic filter the rows the action takes out of the epic stay
-  // listed. The reader's wheel over the parked checkbox is read while its row is named leaving,
-  // so the landing is owed again with that row; once no row is named leaving that row is still
-  // listed with the focus in it, so it did not go: nothing lands, and nothing is focused again.
   test("the act's end stands: a wheel over the parked checkbox of a row the action then keeps listed lands nothing once no row is named leaving", async () => {
     const user = userEvent.setup();
     const held = await owedTakeOut(user, false);
@@ -4808,7 +4121,6 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
     await act(afterTask);
     const from = held.moves.focused.length;
     await held.letGo();
-    // The action is over once it lets its controls go, after the read that draws its change.
     await waitFor(() => expect(listMark(held.last).closest("tr")?.dataset.moved).toBe("true"));
     await afterFrameAndTasks();
     await afterFrameAndTasks();
@@ -4816,12 +4128,6 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
     expect(held.moves.focused.slice(from).map((move) => move.target.tagName)).toEqual([]);
   });
 
-  // A dialog the bar opened: the bar's Move to epic into a done epic asks to reopen it in a
-  // dialog, outside the bar, and the press that confirms it - Enter on its confirm here, a key with
-  // its own keyup - counts as a press in the bar, so the bar's going once the action's read
-  // settles is the reader's doing, and its hand-off lands at the place of the row marked last. Its
-  // Cancel and Escape count for nothing (`in the bar's Move to epic question leaves the focus on
-  // the bar's Move`, above).
   test("a dialog the bar opened: Enter on the Move to epic question's confirm counts as a press in the bar, and the focus lands on the row now at the marked rows' place", async () => {
     const user = userEvent.setup();
     const { asked, issues, last, listing, marked, next, sent } = await askedToReopen(user);
@@ -4841,15 +4147,9 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
     expect(focusedName()).toBe(`Select ${next}`);
   });
 
-  // The landing keeps the box's own scroll padding: the List's box keeps 64 px at its top
-  // (`DataTable`), under its 60 px sticky head. The row now at the marked rows' place has its
-  // checkbox from 50 to 64 px down the box, partly under the head, so the landing scrolls it by
-  // the least distance that brings it below the larger of the head's bottom and that padding: 14
-  // px, to 64, not 10, to the head's bottom.
   test("the landing keeps the box's own scroll padding: the checkbox now at the marked rows' place, partly under the sticky head, is scrolled to the box's 64 px padding by the least distance", async () => {
     const user = userEvent.setup();
     const held = await holdTakeOut(user);
-    // Both marks unticked by clicks that leave the focus on the checkbox of the row marked last.
     await user.click(listMark(held.other));
     await user.click(listMark(held.last));
     await waitFor(() => expect(screen.queryByRole("toolbar")).not.toBeInTheDocument());
@@ -4859,12 +4159,8 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
     if (cell === null) throw new Error("The List drew no header cell for its Select column");
     const landing = listMark(held.next);
     let markTop = 50;
-    // Each of the three is drawn in a box of its own, given on the element itself: the rows'
-    // boxes are a spy on every element's (`layRowsOut`), and a spy on one element's method that
-    // spy already stands in for would change it for every element.
     const drawn: readonly (readonly [Element, () => DOMRect])[] = [
       [box, () => new DOMRect(0, 0, 1000, 600)],
-      // The head's cells stick to the box's top, the Select column's first, 60 px tall.
       [cell, () => new DOMRect(0, 0, 44, 60)],
       [landing, () => new DOMRect(12, markTop, 14, 14)],
     ];
@@ -4872,7 +4168,6 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
       Object.defineProperty(element, "getBoundingClientRect", { configurable: true, value: rect });
       restores.push(() => Reflect.deleteProperty(element, "getBoundingClientRect"));
     }
-    // The box clips what overflows it, as its `overflow-auto` makes it do in a browser.
     box.style.overflowX = "auto";
     box.style.overflowY = "auto";
     const { moved } = scrollBoxBy(box, (dy) => {
@@ -4884,11 +4179,6 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
     expect(landing.getBoundingClientRect().top).toBe(64);
   });
 
-  // A press on a control the bar's running action holds in a marked row counts as the bar's:
-  // Take out of epic's writes hold every row's Start next, and a click on a marked row's one, as
-  // WebKit's puts the focus on the row around it, takes nothing but the hold. The bar's press
-  // stays the cause, and once the writes land and the bar goes with the two rows, the focus lands
-  // at their place.
   test("a press on a marked row's Start next, which Take out of epic holds, counts as the bar's: the focus lands at the marked rows' place once they go", async () => {
     const user = userEvent.setup();
     const held = await holdTakeOut(user, { queued: true });
@@ -4902,10 +4192,6 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
     await waitFor(() => expect(focusedName()).toBe(`Select ${held.next}`));
   });
 
-  // Cancelled: the reader's own act ends what is owed, and is read once the page has answered it.
-  // Where it leaves the focus in a row named leaving - the parked checkbox, or the other marked
-  // row a key moved it to - or on the body because the control it was on went with its row, the
-  // landing stays owed, and is made on the row at the marked rows' place once they have gone.
   const stillOwed: readonly (readonly [string, ListReader])[] = [
     [
       "j from the parked checkbox into the other leaving row, a key with its own keyup",
@@ -4971,9 +4257,6 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
     });
   }
 
-  // The same rule's other side: an act that leaves the focus on the body by the reader's own doing
-  // - a press on a blank part of the page - ends what is owed, and so does an act whose wait a
-  // window blur ended unread: nothing lands once the rows go, and the focus is on the body.
   const ended: readonly (readonly [string, ListReader])[] = [
     [
       "a press held 100 ms on a blank part of the page, then its click",
@@ -5003,10 +4286,6 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
     });
   }
 
-  // When the act is read: each act is read once the page has answered it, and nothing lands
-  // between the act and that read. Here the press's rows go before the read is due, which drops
-  // the focus onto the body from the control the act left it on: nothing lands until the read,
-  // and the read, finding that control gone with its row, makes the landing.
   const readLate: readonly (readonly [string, ListReader, ListReader])[] = [
     [
       "j is read a task after its own keyup",
@@ -5084,8 +4363,6 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
     });
   }
 
-  // A modifier pressed alone is no act: Shift held on the parked checkbox ends nothing, so the
-  // rows that go while it is held are landed at once, before its keyup.
   test("When the act is read: Shift held alone is no act, and the rows that go while it is held are landed at once", async () => {
     const user = userEvent.setup();
     const held = await owedTakeOut(user);
@@ -5095,10 +4372,6 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
     await user.keyboard("{/Shift}");
   });
 
-  // A wheel is read one task after it, once the page has answered it: here the focus leaves the
-  // parked checkbox for the body in the wheel's own task, as the reader's own doing, so the read
-  // finds it there with the checkbox still in the page, and nothing is owed. A read in the wheel's
-  // own dispatch would find the focus in the leaving row and owe the landing again.
   test("When the act is read: a wheel is read a task after it, so a focus moved onto the body in its own task ends what is owed", async () => {
     const user = userEvent.setup();
     const held = await owedTakeOut(user);
@@ -5114,8 +4387,6 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
     expect(focusedName()).toBe("the body");
   });
 
-  // A window blur ends a press's wait unread: the press ended what was owed, and its pointerup
-  // after the blur reads nothing, so the rows' going lands nothing.
   test("When the act is read: a window blur between a press's pointerdown and its pointerup ends the wait unread, and nothing lands once the rows go", async () => {
     const user = userEvent.setup();
     const held = await owedTakeOut(user);
@@ -5132,10 +4403,6 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
     expect(focusedName()).toBe("the body");
   });
 
-  // Remembered: while the bar is up and nothing is owed, a focus in a row named leaving is
-  // remembered from the focus events. The writes land, and the read after them takes the two rows
-  // away, the focus with them onto the body, and then the bar: the remembered control has left
-  // the page, so the bar's going owes the landing, made at the marked rows' place.
   const remembered: readonly (readonly [string, ListReader])[] = [
     [
       "j from the row above into the row marked last, a key with its own keyup",
@@ -5217,12 +4484,6 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
     });
   }
 
-  // While no landing of the bar's is owed, the table's own hand-off answers a focus a row took
-  // with it under a press on a marked row's mark, as it always has (`yieldMarkPressTo`): nothing
-  // of the bar's is out, the reader unticks the row marked last by a click, the bar staying over
-  // the other mark, and within the frame and the task that click keeps its press live for, a live
-  // update takes that row off the list. The focus goes where the table's hand-off hands it, back
-  // from the row's place to the Priority of the row before it, and not to the body.
   test("with no landing of the bar's owed, a click on a marked row's mark whose row a live update then takes away hands the focus on by the table's own hand-off", async () => {
     const user = userEvent.setup();
     const rows = Array.from({ length: 6 }, (_, index) => issue(`CORE-${index + 2}`));
@@ -5232,7 +4493,6 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
     const [before = "", last = "", other = ""] = order.slice(1, 4);
     await user.click(listMark(other));
     await user.click(listMark(last));
-    // The live update: the listing no longer holds the row marked last.
     rows.splice(
       rows.findIndex((row) => row.key === last),
       1
@@ -5254,17 +4514,12 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
   });
 });
 
-// When a write sent again by Finish is refused or stopped, its row stops being named as leaving.
-// Here a refused Start next keeps CORE-2 marked, then Finish sends the rank write again and it
-// stops. Finish is still waiting for the list read, but unticking CORE-2 while the bar holds focus
-// lands on its checkbox without leaving a landing owed: a wheel then moves no focus.
 test("a write Finish sends again that is stopped ends its issue's name at once, so the bar's going lands on the issue marked last and owes nothing", async () => {
   const user = userEvent.setup();
   const rows = [
     issue("CORE-2", { labels: ["legion"], rank: "b" }),
     issue("CORE-3", { labels: ["legion"], rank: "a" }),
   ];
-  // The first rank write is refused, and the one Finish sends again is stopped.
   let patches = 0;
   answerIssuePatches().mockImplementation(async () => {
     patches += 1;
@@ -5278,7 +4533,6 @@ test("a write Finish sends again that is stopped ends its issue's name at once, 
   await user.click(within(bar() as HTMLElement).getByRole("button", { name: /^Start next$/ }));
   await screen.findByRole("alert");
   await afterFrameAndTasks();
-  // The list read after the Finish, held: the Finish is out until it answers.
   const reread = Promise.withResolvers<IssueSummary[]>();
   listing.mockImplementation(() => reread.promise);
   await pressFinish(user);
@@ -5300,10 +4554,6 @@ test("a write Finish sends again that is stopped ends its issue's name at once, 
   await act(async () => reread.resolve([...rows]));
 });
 
-// A notice's button that takes the notice away hands the focus on, never to the page's body: to
-// the control now at its place among the List's notices, else the one before it, else, by the
-// List's own walk back over the main content, to the toolbar's nearest control before the notices
-// that takes no typed text, the View menu, and never into the search box.
 test.each(["Finish", "Dismiss"])(
   "the interrupted action's %s hands its focus to the toolbar's View menu, not the search box",
   async (press) => {
@@ -5364,7 +4614,6 @@ test.each(["Create anyway", "Cancel new epic"])(
     const view = screen.getByRole("button", { name: /^View/ });
     expect(view).toHaveFocus();
     if (press === "Create anyway") {
-      // The write the press sent lands, and the focus stays where it went.
       await waitFor(() =>
         expect(
           within(screen.getByRole("region", { name: "Project issues" })).getByRole("status")
@@ -5376,10 +4625,6 @@ test.each(["Create anyway", "Cancel new epic"])(
   }
 );
 
-/** The List drawn in the shell's main content with two notices under its toolbar: the interrupted
- *  action's first, with Finish and Dismiss, and the unanswered epic's after it, with Dismiss. A New
- *  epic from CORE-1 whose create Dispatch made and lost its answer to draws both, since it leaves
- *  the action to be finished. */
 async function twoNotices(user: UserEvent) {
   const create = spyOn(api, "createIssue").mockRejectedValue(
     new ApiError(409, { code: "KEY_COMMITTED", error: "already made" })
@@ -5395,22 +4640,11 @@ async function twoNotices(user: UserEvent) {
   return { client, recovery, unanswered };
 }
 
-// Each notice under the List's toolbar is a container of its own for the List's hand-off: a
-// control a commit takes out of a notice that stays hands the focus on inside that notice, by the
-// place rule, and never to the control of the next notice, which a walk over the notices together
-// finds at the lost control's place. No notice of the List takes one of its controls away while it
-// stays, so the case takes the interrupted action's Dismiss out of the page itself, after the
-// reader's Enter on it armed the hand-off and while what answers that press is held out, and the
-// List then draws again with a new read of the reader's read state, as it would draw a notice that
-// dropped that control. The control left at its place in that notice is none, so the focus goes to
-// the one before it, Finish.
 test("a control taken out of a notice that stays hands the focus to the one before it in that notice, never to the next notice's", async () => {
   const user = userEvent.setup();
   const { client, recovery, unanswered } = await twoNotices(user);
   const dismiss = within(recovery).getByRole("button", { name: "Dismiss" });
   act(() => dismiss.focus());
-  // The reader's Enter arms the hand-off at the List's section before the button's click would
-  // run; what answers it is held out from there.
   act(() => {
     dismiss.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Enter" }));
   });
@@ -5426,11 +4660,6 @@ test("a control taken out of a notice that stays hands the focus to the one befo
   answered();
 });
 
-// The interrupted action's notice goes with the reader's Enter on its Dismiss, while the unanswered
-// epic's notice after it stays. The notice that went holds no control left, so the List's
-// hand-off walks back over the main content from where it stood (`walkBackInRegion`), by the place
-// rule: the control now at that place is the unanswered epic's Dismiss, which stands in no row, as
-// the lost Dismiss stood in none, so it takes the focus, and no control before the place does.
 test("a notice that goes while the next one stays walks the focus back from where it stood, to the next notice's Dismiss now at its place", async () => {
   const user = userEvent.setup();
   const { recovery, unanswered } = await twoNotices(user);
@@ -5440,13 +4669,10 @@ test("a notice that goes while the next one stays walks the focus back from wher
   expect(unanswered.isConnected).toBe(true);
   await waitFor(() => expect(focusedName()).toBe("Dismiss"));
   expect(unanswered.contains(document.activeElement)).toBe(true);
-  // A frame and two tasks on, the focus is still there.
   await afterFrameAndTasks();
   expect(unanswered.contains(document.activeElement)).toBe(true);
 });
 
-// The sentence a merge posted is kept with the record, so a target renamed or closed before Finish
-// cannot make the resume post a second one.
 test.each([
   ["renamed", { title: "Payments and billing" }],
   ["closed", { status: "done" as const }],
@@ -5489,7 +4715,6 @@ test.each([
   expect(paths.some((path) => path.endsWith("/messages"))).toBe(false);
 });
 
-// A parent this reader cannot read costs its own rows their epic, and nothing else.
 test("one unreadable ancestor leaves every other row its epic", async () => {
   const get = spyOn(api, "getIssue").mockImplementation(async (key: string) =>
     key === "CORE-99"
@@ -5511,8 +4736,6 @@ test("one unreadable ancestor leaves every other row its epic", async () => {
   await waitFor(() => expect(screen.getAllByText("Unknown epic").length).toBe(1));
 });
 
-// A page never ends with a heading whose rows all start on the next one, and a heading that shows
-// part of its group says how much of it is here.
 test.each([
   ["a heading with no rows left on the page is dropped", 24, "Epic two"],
   ["a heading showing part of its group counts what is here", 20, "3 of 20 issues"],
@@ -5534,7 +4757,6 @@ test.each([
   const rows = [...document.querySelectorAll("tbody tr")].filter(
     (row) => row.querySelector("td[colspan]") !== null || row.hasAttribute("data-issue-row")
   );
-  // No heading stands last, and none is followed straight by another heading.
   const isHeading = (row: Element | undefined) =>
     row !== undefined && row.querySelector("td[colspan]") !== null;
   expect(isHeading(rows.at(-1))).toBe(false);
@@ -5544,8 +4766,6 @@ test.each([
   else expect(headings().join(" | ")).toContain(expected);
 });
 
-// The steps of a start-next are known before the first write, so the store is written once. Three
-// issues move up, because with one a record written once per issue is the same two writes.
 test("Start next writes the store once for the whole batch", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockResolvedValue(savedIssue("CORE-1") as never);
@@ -5567,8 +4787,6 @@ test("Start next writes the store once for the whole batch", async () => {
   await user.click(
     within(screen.getByRole("toolbar")).getByRole("button", { name: /^Start next$/ })
   );
-  // The notice follows the last rank write and the record's dismissal, so no write of the
-  // action lands after it.
   await waitFor(() =>
     expect(
       within(screen.getByRole("region", { name: "Project issues" })).getByRole("status").textContent
@@ -5576,11 +4794,9 @@ test("Start next writes the store once for the whole batch", async () => {
   );
   expect(send).toHaveBeenCalledTimes(3);
   const records = written.filter((value) => value.includes('"kind":"startNext"'));
-  // One write to begin the action and one for its whole batch of keys, not one per issue.
   expect(records.length).toBe(2);
 });
 
-// A record a tab left behind a day ago is not this reader's unfinished work.
 test("an action record older than a day is gone, and a new action may begin", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockResolvedValue(savedIssue("CORE-1") as never);
@@ -5611,8 +4827,6 @@ test("an action record older than a day is gone, and a new action may begin", as
   await waitFor(() => expect(send).toHaveBeenCalled());
 });
 
-// A refused write the reader retried in Pending changes answers no second retry, and Finish must
-// not sit waiting for an outcome that will never come.
 test("Finish completes when a refused write was retried from Pending changes", async () => {
   const user = userEvent.setup();
   let refuse = true;
@@ -5636,7 +4850,6 @@ test("Finish completes when a refused write was retried from Pending changes", a
     .rows()
     .find((write) => write.status === "refused");
   if (!refused) throw new Error("The rank write was not refused");
-  // The reader retries it themselves, so Finish finds a write already on its way.
   act(() => {
     writesOf(client).retry(refused.id);
   });
@@ -5647,8 +4860,6 @@ test("Finish completes when a refused write was retried from Pending changes", a
   );
 });
 
-// A collapsed group keeps its heading however few of its rows the page holds: the heading is
-// the only way back to them.
 test("a collapsed group keeps its heading and reopens", async () => {
   const user = userEvent.setup();
   table(
@@ -5662,7 +4873,6 @@ test("a collapsed group keeps its heading and reopens", async () => {
   const todo = screen.getByRole("button", { name: /Todo.*1 issue/ });
   await user.click(todo);
   await waitFor(() => expect(screen.queryByRole("row", { name: "CORE-2 Bravo" })).toBeNull());
-  // The heading is still there, and still reads the group's own count.
   const collapsed = screen.getByRole("button", { name: /Todo.*1 issue/ });
   expect(collapsed.textContent).not.toContain("0 of");
   await user.click(collapsed);
@@ -5674,26 +4884,18 @@ test("the list put back at its own start when the controls change is the page's 
   table([issue("CORE-1", { open_asks: 2 })], "?needs-you=1&unread=1&unclaimed=1");
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
   const box = screen.getByTestId("issues-table-scroll");
-  // Where the reader has scrolled to: nothing of the page's own left the box here.
   box.scrollTop = 400;
   expect(thePageLeftItThere(box)).toBe(false);
 
-  // Clearing the filters lists different issues, so the list starts again at its own top. That
-  // is the page moving what it draws, written through the one call that records it
-  // (`putTheBoxAt`, `features/doc/readers-place.ts`), so a landing correction watching the same
-  // box goes on watching rather than reading the list's own scroll as the reader taking it over
-  // (`refocus-when-settled.ts`).
   await user.click(screen.getByRole("button", { name: "Clear filters" }));
 
   await waitFor(() => expect(box.scrollTop).toBe(0));
   expect(thePageLeftItThere(box)).toBe(true);
 
-  // The reader scrolls the list themselves, and the box stands where the page did not leave it.
   box.scrollTop = 250;
   expect(thePageLeftItThere(box)).toBe(false);
 });
 
-/** The issue keys the table is listing, in the order the rows stand in. */
 function listedKeys(): string[] {
   return screen
     .getAllByRole("row")
@@ -5734,11 +4936,7 @@ test("a scoped table lists the issues the server answers for the priority, over 
       issue("OPS-3", { advances: [{ id: "PRI-7", inherited: true }] }),
     ],
     "",
-    // The app's own query client, so the reads counted below are the ones the page sends.
     { client: appQueryClient() },
-    // A scoped table that names no layout, the fallback: the priority's own listing, no project
-    // and the priorities' titles. `PriorityPage` passes the same with a layout and key of its own
-    // (`priority-page-work`).
     {
       listing: { advances: "PRI-7" },
       priorityTitles: new Map([["PRI-7", "Ship it"]]),
@@ -5748,22 +4946,14 @@ test("a scoped table lists the issues the server answers for the priority, over 
   await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
   expect(listedKeys().sort()).toEqual(["CORE-2", "OPS-3"]);
   expect(screen.queryByRole("row", { name: "CORE-1 Work CORE-1" })).toBeNull();
-  // The narrowing is the server's, and it names no project: a priority belongs to none. The
-  // priority's work is read as its first page, in the server's order, and exactly one whole read
-  // of the same open listing beside it.
   expect(pages.mock.calls.map(([options]) => options)).toEqual([
     { advances: ["PRI-7"], open: true, limit: 200, offset: 0 },
   ]);
   expect(listing.mock.calls.map(([options]) => options)).toEqual([
     { advances: ["PRI-7"], open: true },
   ]);
-  // The table is named for what it lists rather than for a project it does not stand on.
   expect(screen.getByRole("table", { name: "Priority issues table" })).toBeDefined();
   expect(screen.queryByRole("table", { name: "Project issues table" })).toBeNull();
-  // The fallback's one stored layout, shared by every scoped table that names no layout, under
-  // no key that names a priority; `PriorityPage` keeps its own key (`priority-page-work`). It has
-  // Project and Advances, both hidden until the reader shows them, and no Moved there or Reason,
-  // since its listing asks for no move.
   expect(localStorage.getItem("dispatch.project-table.priority-work")).toBe(
     '{"sizing":{},"order":[],"visibility":{"updated":false,"project":false,"advances":false}}'
   );
@@ -5783,8 +4973,6 @@ test("a scoped table offers no epic action, because an epic belongs to a project
   );
   await user.click(await screen.findByRole("checkbox", { name: "Select CORE-2" }));
   await user.click(screen.getByRole("checkbox", { name: "Select OPS-3" }));
-  // The selection is of two projects, so no epic could hold it and none is offered; what each
-  // issue can be written one at a time still is.
   expect(screen.queryByRole("button", { name: "New epic from these" })).toBeNull();
   expect(screen.getByRole("button", { name: "Start next" })).toBeDefined();
   expect(screen.getByRole("button", { name: "Take out of epic" })).toBeDefined();
@@ -5801,7 +4989,6 @@ test("a stateKey puts the table's own view under its prefix, and none keeps the 
   );
   expect(screen.getByTestId("route-search").textContent).not.toContain("&q=");
   view.unmount();
-  // The project page passes no stateKey, so the address it publishes is the bare one.
   table([issue("CORE-2", { title: "Astrolabe" })]);
   await user.type(await screen.findByRole("searchbox", { name: "Search issues" }), "astrolabe");
   await waitFor(() =>
@@ -5818,7 +5005,6 @@ test("the narrowing chip shows the picked issues alone, and its remove gives the
   );
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
   expect(listedKeys().sort()).toEqual(["CORE-1", "CORE-3"]);
-  // Named as every other chip of the row is, and wearing the selected fill they wear.
   const chip = screen.getByRole("button", { name: "Remove Showing: Finished last week filter" });
   expect(chip).toHaveAttribute("aria-pressed", "true");
   expect(chip.textContent).toContain("Finished last week");
@@ -5829,10 +5015,6 @@ test("the narrowing chip shows the picked issues alone, and its remove gives the
   expect(screen.queryByRole("button", { name: /^Remove Showing: / })).toBeNull();
 });
 
-// The toolbar is drawn while the issues load and after their read fails, so the chip counts what
-// it shows only once the table holds every row it waits on: a count of the empty listing, or of
-// the open issues alone while the closed ones are out, would read as picked issues that are not
-// there.
 test("the narrowing chip counts the picked issues only once the table has loaded them", async () => {
   const picked = "?only=CORE-1,CORE-3&onlyLabel=Finished+last+week&nofilter=1";
   const count = () => {
@@ -5845,8 +5027,6 @@ test("the narrowing chip counts the picked issues only once the table has loaded
   const { view } = table([], picked, { full: full.promise, open: open.promise });
   expect(await screen.findByRole("status", { name: "Loading issues" })).toBeDefined();
   expect(count()).toBeUndefined();
-  // The open issues are in and the closed ones still out. One picked issue is closed, so a count
-  // now would say one of two.
   open.resolve([issue("CORE-1"), issue("CORE-2")]);
   await screen.findByText("Loading closed issues…");
   expect(count()).toBeUndefined();
@@ -5854,7 +5034,6 @@ test("the narrowing chip counts the picked issues only once the table has loaded
   await waitFor(() => expect(count()).toBe("2 of 2 issues"));
   view.unmount();
 
-  // A read that fails leaves the chip naming its narrowing beside the error, with no count.
   const failing = Promise.withResolvers<IssueSummary[]>();
   table([], picked, {
     full: Promise.withResolvers<IssueSummary[]>().promise,
@@ -5865,10 +5044,6 @@ test("the narrowing chip counts the picked issues only once the table has loaded
   expect(count()).toBeUndefined();
 });
 
-// Every narrowing that is on is visible and removable from the control row, whatever set it. A
-// column filter is set on that column's header, and the reader may hide the column with the columns
-// menu - which leaves the filter narrowing the list with no header to show it - so the row draws a
-// chip for it either way.
 test("a column filter is a chip of the row, counted by the trigger, while its column is hidden", async () => {
   const user = userEvent.setup();
   table(
@@ -5881,15 +5056,11 @@ test("a column filter is a chip of the row, counted by the trigger, while its co
   );
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
   expect(listedKeys().sort()).toEqual(["CORE-1", "CORE-3"]);
-  // One chip for the one narrowing, in the words the Board gives `?label=` too, since both
-  // views read that parameter.
   const chip = () => screen.getByRole("button", { name: "Remove Label: frontend filter" });
   expect(screen.getAllByRole("button", { name: /^Remove .* filter$/ }).length).toBe(1);
   expect(chip()).toBeDefined();
   expect(screen.getByRole("button", { name: "Filter · 1" })).toBeDefined();
 
-  // Hidden, the column takes its header and its filter control off the page; the chip is then
-  // the one place the narrowing shows, and it still takes it off.
   await user.click(screen.getByRole("button", { name: "Columns" }));
   await user.click(screen.getByRole("checkbox", { name: "Labels" }));
   await user.keyboard("{Escape}");
@@ -5902,10 +5073,6 @@ test("a column filter is a chip of the row, counted by the trigger, while its co
   expect(screen.getByRole("button", { name: "Filter" })).toBeDefined();
 });
 
-// The statuses the List opens with are no narrowing of the reader's: a link leaves them out and
-// Clear filters goes back to them, so they draw no chip. A status the reader picked does, and
-// taking that chip off goes back to the open statuses rather than asking the server for every
-// closed issue in the project.
 test("the open statuses draw no chip, and taking a Status chip off goes back to them", async () => {
   const user = userEvent.setup();
   const { listing } = table([issue("CORE-1"), issue("CORE-2", { status: "done" })], "?status=done");
@@ -5918,14 +5085,10 @@ test("the open statuses draw no chip, and taking a Status chip off goes back to 
   );
   expect(screen.getByTestId("route-search").textContent).not.toContain("nofilter");
   expect(screen.queryByRole("button", { name: /^Remove Status: / })).toBeNull();
-  // The press starts a read, and every read after it asks for the open issues alone.
   await waitFor(() => expect(listing.mock.calls.length).toBeGreaterThan(reads));
   expect(listing.mock.calls.slice(reads).filter(([options]) => options?.open !== true)).toEqual([]);
 });
 
-// The listing columns exist only where they mean something: a project's own table would name its
-// own project on every row, it is given no priority's title, and its listing carries no move, so
-// it neither shows nor offers any of the four.
 test("a project's table offers none of the listing columns", async () => {
   const user = userEvent.setup();
   table([issue("CORE-1")]);
@@ -5936,8 +5099,6 @@ test("a project's table offers none of the listing columns", async () => {
     .map((header) => header.textContent ?? "");
   for (const name of ["Project", "Advances", "Moved there", "Reason"])
     expect(headers.some((text) => text.startsWith(name))).toBe(false);
-  // Nor does it show Updated, which the fault lists open with shown: a project's table opens
-  // with it hidden, as it always has.
   expect(headers.some((text) => text.startsWith("Updated"))).toBe(false);
   await user.click(screen.getByRole("button", { name: "Columns" }));
   expect(screen.getByRole("checkbox", { name: "Updated" })).not.toBeChecked();
@@ -5945,10 +5106,6 @@ test("a project's table offers none of the listing columns", async () => {
     expect(screen.queryByRole("checkbox", { name })).toBeNull();
 });
 
-// The work under one priority is every project's, so its table offers the Project column; given
-// the priorities' titles it offers Advances, which names each by its place in the order and its
-// title; and its listing asks for no move, so it never offers Moved there, nor Reason, which says
-// why a move was made. Both open hidden, for the reader to show.
 test("a priority's work table offers Project and, given the titles, Advances, and never Moved there or Reason", async () => {
   const user = userEvent.setup();
   table(
@@ -5987,15 +5144,10 @@ test("a priority's work table offers Project and, given the titles, Advances, an
   await waitFor(() => expect(headers()).toContain("Advances"));
   for (const name of ["Moved there", "Reason"])
     expect(headers().some((text) => text.startsWith(name))).toBe(false);
-  // A listing column names a row's value and does not sort, filter or group by it: the
-  // address keeps only the registry's columns (`issues-table-model.ts`).
   expect(within(list).queryByRole("button", { name: "Filter Project" })).toBeNull();
   const row = within(list).getByRole("row", { name: "CORE-1 Work CORE-1" });
   const cells = within(row).getAllByRole("cell");
   expect(cells[headers().indexOf("Project")]?.textContent).toBe("CORE");
-  // Each priority is a chip reading its place in the order and then its title, whole, in one link
-  // to its page, its title in its name and its tooltip; one the issue inherits from an issue
-  // above says so in both.
   const chips = within(cells[headers().indexOf("Advances")] as HTMLElement).getAllByRole("link");
   expect(
     chips.map((link) => ({
@@ -6020,8 +5172,6 @@ test("a priority's work table offers Project and, given the titles, Advances, an
   ]);
 });
 
-// Without the titles a priority's work table has no Advances column: it could name each
-// priority only by its id, which is no name to a reader.
 test("a priority's work table given no titles offers no Advances column", async () => {
   const user = userEvent.setup();
   table([issue("CORE-1", { advances: [{ id: "ship-it", inherited: false }] })], "", undefined, {
@@ -6036,8 +5186,6 @@ test("a priority's work table given no titles offers no Advances column", async 
     expect(screen.queryByRole("checkbox", { name })).toBeNull();
 });
 
-// A fault list names the statuses it holds, and the server answers every row of it in one read:
-// even a Status filter that picks Done reads no closed issue beside it.
 test("a listing that names its statuses is read with them alone, never with every closed issue", async () => {
   const { listing } = table([issue("CORE-1")], "?k.status=done", undefined, {
     listing: { advances: "any", statuses: ["backlog", "icebox"], moved: true },
@@ -6054,14 +5202,6 @@ test("a listing that names its statuses is read with them alone, never with ever
   expect(screen.queryByText("Loading closed issues…")).toBeNull();
 });
 
-// New epic, Move to epic and Merge move open issues under an epic. Dispatch refuses an open issue
-// under a closed one, so an action that moves an open issue under a done epic first asks to reopen
-// it, listing each change the reopen makes: Dispatch moves the epic to In progress, with each
-// closed issue above it in a project that `DISPATCH_PARENT_STATUS_RULE_PROJECTS` lists. A yes sends
-// the reopen, then the action's own writes, and a Cancel writes nothing. An epic at any open status
-// takes any open issue with no question, and a new epic, made in triage, never asks.
-
-/** An epic as Dispatch answers it, at `status`. */
 function epicIssue(key: string, title: string, status: string): Issue {
   return {
     ...savedIssue(key),
@@ -6072,14 +5212,12 @@ function epicIssue(key: string, title: string, status: string): Issue {
   };
 }
 
-/** One write an epic action sent: the route it took, the issue it names, and its body. */
 type EpicWrite = readonly [
   route: "create" | "message" | "PATCH" | "status-change",
   key: string,
   body: unknown,
 ];
 
-/** Answers each merge reason an action posts, and lists it in `sent`. */
 function answerMergeReasons(sent: EpicWrite[]) {
   answerRoute<(key: string, body: unknown) => Promise<unknown>>(
     "POST",
@@ -6090,12 +5228,6 @@ function answerMergeReasons(sent: EpicWrite[]) {
   });
 }
 
-/**
- * Answers every write an epic action can make, and lists each in the order the page sent it: a
- * create (the epic CORE-10), each request of the status-change route (a dry run answers the epic
- * it names as `epics` holds it, and a change reopens that epic, to In progress), each issue
- * `PATCH`, and each merge reason.
- */
 function answerEpicWrites(epics: readonly Issue[]): EpicWrite[] {
   const sent: EpicWrite[] = [];
   const held = (key: string) => epics.find((epic) => epic.key === key) ?? savedIssue(key);
@@ -6121,29 +5253,21 @@ function answerEpicWrites(epics: readonly Issue[]): EpicWrite[] {
   return sent;
 }
 
-/** The body of an epic's reopen, as its dry run and as the write: the epic to In progress, with no
- *  option. */
 const reopenDryRun = { dry_run: true, status: "in_progress" };
 const reopen = { status: "in_progress" };
 
-/** Selects `key` and presses Move with the epic titled `epic` picked in the selection bar's list,
- *  which names each epic by its title. */
 async function moveToEpic(user: UserEvent, key: string, epic: string) {
   await user.click(await screen.findByRole("checkbox", { name: `Select ${key}` }));
   await pick(user, "Move to epic", epic);
   await user.click(screen.getByRole("button", { name: "Move" }));
 }
 
-/** Selects `key` and makes a new epic named `title` of it from the selection bar. */
 async function newEpicOf(user: UserEvent, key: string, title: string) {
   await user.click(await screen.findByRole("checkbox", { name: `Select ${key}` }));
   await user.click(screen.getByRole("button", { name: "New epic from these" }));
   await nameTheEpic(user, title);
 }
 
-/** Presses Merge… for the epic `source` into the epic titled `target`, from the source's heading:
- *  its list names each epic by its title. `picked`, where given, runs once the target is picked,
- *  before the press. */
 async function mergeInto(
   user: UserEvent,
   source: string,
@@ -6159,7 +5283,6 @@ async function mergeInto(
   await user.click(screen.getByRole("button", { name: "Merge…" }));
 }
 
-/** What the table says once an action ends. */
 async function noticeOnceDone(text: string) {
   await waitFor(() =>
     expect(
@@ -6168,8 +5291,6 @@ async function noticeOnceDone(text: string) {
   );
 }
 
-/** One epic action of a table of cases: what the table lists, at which address, how the action
- *  is driven, and the writes it has sent once it is done. */
 interface EpicActionCase {
   readonly action: string;
   readonly rows: () => IssueSummary[];
@@ -6178,8 +5299,6 @@ interface EpicActionCase {
   readonly sent: EpicWrite[];
 }
 
-/** Each epic action over an issue in progress under an open epic, which asks no reopen question
- *  and sends no status change, and the writes it makes. */
 const quietActions: (EpicActionCase & { readonly said: string })[] = [
   {
     action: "Move to epic",
@@ -6211,7 +5330,6 @@ const quietActions: (EpicActionCase & { readonly said: string })[] = [
       issue("CORE-3", { parent: "CORE-1", status: "in_progress" }),
     ],
     search: "?group=epic",
-    // A merge closes an issue, so it asks its own question, and only that one.
     run: async (user: UserEvent) => {
       await mergeInto(user, "CORE-1", "Target");
       await user.click(
@@ -6246,9 +5364,6 @@ test.each(quietActions)(
   }
 );
 
-/** Closes the epic `key`, titled `title`, once the reader has picked it in the selection bar's
- *  Move to epic list: `rows`, which the listing answers from, hold it done, and the List reads them
- *  again, so the list offers the epic no more while it stays picked. */
 async function closeOncePicked(
   user: UserEvent,
   client: QueryClient,
@@ -6263,9 +5378,6 @@ async function closeOncePicked(
   await user.keyboard("{Escape}");
 }
 
-// An epic that closes once the reader picked it: the open listing (the default view) leaves it
-// out, so the page cannot tell its status and asks Dispatch, while a listing of every issue reads it
-// done. Either way the move asks to reopen it.
 test.each([
   ["the open listing", ""],
   ["every issue", "?nofilter=1"],
@@ -6274,7 +5386,6 @@ test.each([
   async (_listing, search) => {
     const user = userEvent.setup();
     const sent = answerEpicWrites([epicIssue("CORE-9", "Platform", "done")]);
-    // The listing answers from this array, so the epic's close reaches the table's next read.
     const rows = [
       issue("CORE-1"),
       issue("CORE-9", { labels: ["epic"], status: "backlog", title: "Platform" }),
@@ -6283,7 +5394,6 @@ test.each([
     await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
     const trigger = screen.getByRole("button", { name: pickNamed("Move to epic") });
     await pick(user, "Move to epic", "Platform");
-    // The closed picker may end the epic's title in an ellipsis, so its whole title is the title.
     expect(within(trigger).getByText("Platform")).toHaveAttribute("title", "Platform");
     await closeOncePicked(user, client, rows, "CORE-9", "Platform");
     await user.click(screen.getByRole("button", { name: "Move" }));
@@ -6304,14 +5414,6 @@ test.each([
   }
 );
 
-// The reopen of a done epic moves each closed issue above it, in a project that
-// `DISPATCH_PARENT_STATUS_RULE_PROJECTS` lists, to In progress in the same write, and its dry run
-// lists each one after the epic's own entry, the nearest first. The table offers only an epic with
-// no parent, so an epic with closed issues above it is one moved under another issue and closed
-// since the reader picked it. The question names each issue above it as above the epic, which the
-// reader may never have seen: by its title where the page holds the issue (CORE-8, which every
-// issue lists here), and by its key alone where it does not (ROOT-1, which the page has not read:
-// as the listing holds CORE-8, it has no parent).
 test("Move to epic into an epic moved under a closed issue and closed since it was picked names each closed issue above it as above the epic in its question to reopen it", async () => {
   const user = userEvent.setup();
   const sent = answerEpicWrites([]);
@@ -6384,18 +5486,12 @@ test("Move to epic's question to reopen an epic closed since it was picked, canc
   const dialog = await screen.findByRole("dialog", { name: "Reopen CORE-9 too?" });
   await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
   expect(screen.queryByRole("dialog")).toBeNull();
-  // Nothing was written: the dry run of the reopen is the one request.
   expect(sent).toEqual([["status-change", "CORE-9", reopenDryRun]]);
   expect(
     within(screen.getByRole("region", { name: "Project issues" })).queryByRole("status")
   ).toBeNull();
 });
 
-// An action a reload cut off, finished later: the epic it moves issues under may have closed
-// meanwhile. Finish refuses a closed or gone epic, since Dispatch refuses an open issue under a
-// closed one and Finish never reopens an epic unasked. An open epic it finishes with no question.
-
-/** A New epic a reload cut off after its create, with CORE-1 still to adopt into CORE-9. */
 const madeEpic = {
   id: "made",
   kind: "newEpic",
@@ -6405,7 +5501,6 @@ const madeEpic = {
   writes: {},
 };
 
-/** A merge of CORE-1 into CORE-2 a reload cut off once it began, before any of its writes. */
 const mergeBegun = {
   id: "merging",
   kind: "merge",
@@ -6416,8 +5511,6 @@ const mergeBegun = {
   writes: {},
 };
 
-/** The table `mergeBegun` stopped on: the source in progress, its issue CORE-3 in progress, and the
- *  target at `status` now. */
 function mergeRows(status: string): IssueSummary[] {
   return [
     issue("CORE-1", { labels: ["epic"], status: "in_progress", title: "Source" }),
@@ -6426,20 +5519,15 @@ function mergeRows(status: string): IssueSummary[] {
   ];
 }
 
-/** Stores `action` as the table's interrupted action, as a reload finds it. */
 function interruptedBy(action: object) {
   localStorage.setItem("dispatch.project-table.CORE", JSON.stringify({ action }));
 }
 
-/** Presses Finish on the interrupted action. */
 async function pressFinish(user: UserEvent) {
   const recovery = await screen.findByRole("region", { name: "Interrupted table action" });
   await user.click(within(recovery).getByRole("button", { name: "Finish" }));
 }
 
-// A page of the release before this one stored the name a New epic was given (`title`) with the
-// action, which nothing reads now. Such a record still loads: the check of a stored record reads
-// only the members it knows (`readTableAction`).
 test.each([
   ["", madeEpic],
   [", stored by an older page with the epic's name,", { ...madeEpic, title: "Platform" }],
@@ -6478,7 +5566,6 @@ test("Finish of a merge whose target is on the backlog finishes it with no quest
   const user = userEvent.setup();
   const rows = mergeRows("backlog");
   const sent = answerEpicWrites([epicIssue("CORE-2", "Target", "backlog")]);
-  // The listing answers from `rows`, so the move of CORE-3 reaches the merge's next read of it.
   answerIssuePatches().mockImplementation(async (key, input) => {
     sent.push(["PATCH", key, input]);
     if (input.parent !== undefined) rewrite(rows, key, { parent: input.parent });
@@ -6498,9 +5585,6 @@ test("Finish of a merge whose target is on the backlog finishes it with no quest
   ]);
 });
 
-// A merge whose move of an issue in progress was refused leaves that move to Finish. Its target is
-// on the backlog, which holds an issue in progress, so Finish sends the move again with no
-// question, then posts the reason and closes the source.
 test("Finish of a merge whose issue's move was refused, its target on the backlog, sends that move again with no question", async () => {
   const user = userEvent.setup();
   const rows = mergeRows("backlog");
@@ -6527,28 +5611,12 @@ test("Finish of a merge whose issue's move was refused, its target on the backlo
   expect(refusedWrites(client)).toEqual([]);
 });
 
-// Every Finish below starts from a stored action holding a refused write. Finish waits on what is
-// in flight and sends nothing again until the kind's guard has answered: the guard refuses an epic
-// gone or closed while the action still moves an issue under it, and a step Finish decides afresh
-// (the reopen of a done epic, a merge's close of its source) is never sent again, its refused write
-// gone from Pending changes once the guard goes on.
-
-/** Changes `key` in `rows`, which the table's listing answers from, so its next read finds it. */
 function rewrite(rows: IssueSummary[], key: string, fields: Partial<IssueSummary>) {
   const at = rows.findIndex((row) => row.key === key);
   const row = rows[at];
   if (row !== undefined) rows[at] = { ...row, ...fields };
 }
 
-/**
- * Answers every write an epic action makes as Dispatch does over `rows`, which the table's listing
- * answers from, and makes each write there, so the listing and the dry run read after it find it:
- * a dry run answers its epic as `rows` hold it, a status change (a reopen) puts the epic in
- * progress, a `PATCH` sets the parent or the status it names, a create adds the epic CORE-10 in
- * triage, and an issue's messages are the reasons posted to it. The first write of each of
- * `refusedOnce` (`"PATCH CORE-3"`, `"status-change CORE-2"`, `"create CORE-10"`) is refused. Lists
- * each write in the order the page sent it, as `answerEpicWrites` does.
- */
 function answerOnRows(rows: IssueSummary[], refusedOnce: readonly string[] = []): EpicWrite[] {
   const sent: EpicWrite[] = [];
   answerMergeReasons(sent);
@@ -6595,7 +5663,6 @@ function answerOnRows(rows: IssueSummary[], refusedOnce: readonly string[] = [])
   return sent;
 }
 
-/** The label of each write that stands refused in Pending changes. */
 function refusedWrites(client: QueryClient): string[] {
   return writesOf(client)
     .rows()
@@ -6615,12 +5682,10 @@ test("Finish of a merge whose close of its source was refused closes the source 
   );
   await screen.findByRole("alert");
   expect(refusedWrites(client)).toEqual(["Update CORE-1 from the issues table"]);
-  // Another writer puts a new issue under the source.
   rows.push(issue("CORE-4", { parent: "CORE-1", status: "in_progress" }));
   const before = sent.length;
   await pressFinish(user);
   await noticeOnceDone("Finished the interrupted action.");
-  // The reason was posted before the close was refused, so it is not posted again.
   expect(sent.slice(before)).toEqual([
     ["PATCH", "CORE-4", { parent: "CORE-2" }],
     ["PATCH", "CORE-1", { status: "done" }],
@@ -6654,15 +5719,10 @@ test("Finish of a merge whose refused move waits on a target closed since refuse
   expect(screen.getByRole("region", { name: "Interrupted table action" })).toBeDefined();
 });
 
-// A merge into a target closed since the reader picked it asks to reopen the target, and a reopen
-// Dispatch refused leaves that reopen in Pending changes. The source then closes by another writer,
-// so Finish has no merge left to finish, and it drops the refused reopen there: a Retry of it would
-// reopen the target with no merge to need it.
 test("Finish of a merge whose source closed since drops its refused reopen of the target from Pending changes", async () => {
   const user = userEvent.setup();
   const rows = mergeRows("backlog");
   const sent = answerOnRows(rows, ["status-change CORE-2"]);
-  // Every issue: the target stays a row of the listing once it closes, and so does the source.
   const { client } = table(rows, "?group=epic&nofilter=1");
   await mergeInto(user, "CORE-1", "Target", async () => {
     rewrite(rows, "CORE-2", { closed_at: "2026-09-10T00:00:00Z", status: "done" });
@@ -6679,7 +5739,6 @@ test("Finish of a merge whose source closed since drops its refused reopen of th
     ["status-change", "CORE-2", reopen],
   ]);
   expect(refusedWrites(client)).toEqual(["Reopen CORE-2 from the issues table"]);
-  // Another writer closes the source.
   rewrite(rows, "CORE-1", { status: "done" });
   const before = sent.length;
   await pressFinish(user);
@@ -6688,14 +5747,6 @@ test("Finish of a merge whose source closed since drops its refused reopen of th
   expect(refusedWrites(client)).toEqual([]);
 });
 
-// An epic group's Merge: the confirmation hands the focus back to the source's Epic actions, and
-// the list read after the merge takes the source's heading line away with them once the epic's
-// last issue has moved out. The confirm armed the hand-off at those actions too, and the table
-// counts a group's heading line as a row for its hand-off, so the focus goes to the heading line
-// now at the source line's place among the table's heading lines, else to the one before it, at
-// the Epic actions' place in that line: its own Epic actions. A source group drawn first leaves its
-// place to the target's heading line, drawn after it; the last group, with no group after it,
-// hands the focus to the line before it, the target's. Never the page's body.
 test.each([
   {
     where: "first, before the target's",
@@ -6728,10 +5779,8 @@ test.each([
       .closest("tr");
     if (!source) throw new Error("The source epic has no heading row");
     const trigger = within(source).getByRole("button", { name: "Epic actions ▾" });
-    // Where the source's group is drawn: the last heading line is its, or the target's.
     const toggles = screen.getAllByRole("button", { name: /^(Collapse|Expand) / });
     expect(toggles.at(-1)?.closest("tr") === source).toBe(merge.drawnLast);
-    // Each element the focus lands on from the confirm on.
     const landed: EventTarget[] = [];
     const note = ({ target }: FocusEvent) => {
       if (target !== null) landed.push(target);
@@ -6742,39 +5791,22 @@ test.each([
     await user.click(within(question).getByRole("button", { name: "Merge" }));
     await noticeOnceDone("Merged “Source” into “Target”.");
     await waitFor(() => expect(trigger.isConnected).toBe(false));
-    // The confirmation handed the focus back to the source's Epic actions before their line went.
     expect(landed.includes(trigger)).toBe(true);
     const target = screen
       .getByRole("link", { name: new RegExp(`^${merge.target} · `) })
       .closest("tr");
     await waitFor(() => expect(focusedName()).toBe("Epic actions ▾"));
     expect(target?.contains(document.activeElement)).toBe(true);
-    // A frame and two tasks on, the focus is still there.
     await afterFrameAndTasks();
     expect(target?.contains(document.activeElement)).toBe(true);
   }
 );
 
-/**
- * An epic group's Merge of "Source" into "Target" in the order the browser draws it: the merge's
- * moves land, and the list is read again before the source closes, as the live update a landed
- * write sends reads it. That read draws the source's issue under the target's heading line while
- * the source's line still stands, the source epic's own row under it now that no issue is. The
- * source is CORE-1, whose group the List draws first, before the target CORE-2's; with `drawnLast`,
- * it is CORE-2, whose group the List draws after the target CORE-1's, so the read draws the
- * source's issue above the source's line. The source's close waits until the case lets it go
- * (`letClose`), and the read after it takes the source's line and that row away together, so the
- * line drawn after them, if any, moves up into their place. Answers the source's Epic actions
- * (`trigger`), which hold the focus the confirm handed back, each element the focus lands on from
- * the confirm on (`landed`), the heading line of an epic by its key (`lineOf`), and `letClose`,
- * which ends once the merge is over and the source's line has gone.
- */
 async function mergeDrawnBeforeClose(
   user: UserEvent,
   { drawnLast = false, extraRows = [] }: { drawnLast?: boolean; extraRows?: IssueSummary[] } = {}
 ) {
   const [sourceKey, targetKey] = drawnLast ? ["CORE-2", "CORE-1"] : ["CORE-1", "CORE-2"];
-  // `mergeRows("in_progress")`, with the source and the target as `sourceKey` and `targetKey` say.
   const titles: Record<string, string> = { [sourceKey]: "Source", [targetKey]: "Target" };
   const epic = (key: string) =>
     issue(key, { labels: ["epic"], status: "in_progress", title: titles[key] });
@@ -6785,7 +5817,6 @@ async function mergeDrawnBeforeClose(
     ...extraRows,
   ];
   const sent = answerOnRows(rows);
-  // A route answered later answers first, so this one takes every `PATCH` from `answerOnRows`'s.
   const closing = Promise.withResolvers<void>();
   answerIssuePatches().mockImplementation(async (key, input) => {
     sent.push(["PATCH", key, input]);
@@ -6812,18 +5843,13 @@ async function mergeDrawnBeforeClose(
   const question = await screen.findByRole("dialog", { name: "Merge this epic?" });
   await user.click(within(question).getByRole("button", { name: "Merge" }));
   await waitFor(() => expect(sent).toContainEqual(["PATCH", "CORE-3", { parent: targetKey }]));
-  // The read the live update of the landed move makes, while the close waits.
   await act(() => client.invalidateQueries({ queryKey: ["issues"] }));
-  // The target's line with CORE-3 under it, and the source's line with the source epic's own row
-  // under it: the source's first, then the target's, or the target's first where the source's
-  // group is drawn last.
   await waitFor(() =>
     expect(lineOf(targetKey)?.nextElementSibling?.getAttribute("data-issue-row")).toBe("CORE-3")
   );
   expect(source.nextElementSibling?.getAttribute("data-issue-row")).toBe(sourceKey);
   const [first, second] = drawnLast ? [lineOf(targetKey), source] : [source, lineOf(targetKey)];
   expect(first?.nextElementSibling?.nextElementSibling).toBe(second);
-  // The confirm handed the focus back to the source's Epic actions, which still hold it.
   expect(landed.includes(trigger)).toBe(true);
   expect(document.activeElement).toBe(trigger);
   const letClose = async () => {
@@ -6834,11 +5860,6 @@ async function mergeDrawnBeforeClose(
   return { landed, letClose, lineOf, trigger };
 }
 
-// The read after the close leaves the target's line at the lost line's place, and no control of
-// the lost line stands there, so the walk back over the main content from that place reached the
-// table's column head first: the focus landed on "Filter Created". The heading line now at the
-// lost line's place takes it instead, at the lost control's place in its own line: the target's
-// Epic actions (`mergeDrawnBeforeClose`).
 test("an epic group's Merge whose moves the list draws before the source closes hands the focus from the source's Epic actions to the Epic actions of the target's heading line, now at their place, never to the column head or the body", async () => {
   const user = userEvent.setup();
   const { landed, letClose, lineOf, trigger } = await mergeDrawnBeforeClose(user);
@@ -6846,17 +5867,12 @@ test("an epic group's Merge whose moves the list draws before the source closes 
   const target = lineOf("CORE-2");
   await waitFor(() => expect(focusedName()).toBe("Epic actions ▾"));
   expect(target?.contains(document.activeElement)).toBe(true);
-  // A frame and two tasks on, the focus is still there, and no control of the column head took
-  // it on the way.
   await afterFrameAndTasks();
   expect(target?.contains(document.activeElement)).toBe(true);
   const handedOn = landed.slice(landed.indexOf(trigger) + 1);
   expect(handedOn.filter((element) => element.closest("thead") !== null)).toEqual([]);
 });
 
-// The step inside a line: No epic sorts after both epics, so it is directly after the source
-// when the source is the last epic. Once the source closes, the No epic heading takes its place.
-// That line has no Epic actions or epic link, so its earlier control, the toggle, takes the focus.
 test("merging the last epic group before No epic focuses the No epic heading's toggle", async () => {
   const user = userEvent.setup();
   const { landed, letClose, lineOf, trigger } = await mergeDrawnBeforeClose(user, {
@@ -6883,32 +5899,14 @@ test("merging the last epic group before No epic focuses the No epic heading's t
   expect(handedOn.filter((element) => element.closest("thead") !== null)).toEqual([]);
 });
 
-// The same Merge with the source's group drawn last, as the browser row draws it at 390x664
-// (`e2e/table-controls-interactions.e2e.ts`). The read before the close draws the source's issue under the
-// target's heading line, above the source's line, and the source epic's own row under the
-// source's line. Measured in the browser, that draw took the source's Epic actions, which hold the
-// focus, 153 px down, from 347..391 px to 500..544 px, below the bottom of the List's box, which
-// stands from -8 to 392 px, with no scroll: the page's `scrollY` stayed 513 and the box's
-// `scrollTop` 20. A move of the page's own draw is no scroll of the reader's (`readSight`), so the
-// close's loss of those actions is handed on, to the Epic actions of the target's heading line, the
-// line before the source's, which is in sight. Read as a scroll of the reader's, the loss left the
-// focus on the body.
 test("an epic group's Merge, its group drawn last, whose draw of the moves takes its Epic actions out of sight with no scroll, hands the focus to the Epic actions of the target's heading line before it, in sight, never to the body", async () => {
   const user = userEvent.setup();
-  // The List's box scrolls (`overflow-auto`) and clips the rows it holds, but happy-dom loads none
-  // of the app's CSS, so the case gives the box its overflow. It does so in a style sheet, which
-  // holds from the box's first draw: the case can reach the box only once the confirm has handed
-  // the focus back (`mergeDrawnBeforeClose`), and by then the press has read which boxes clip the
-  // focused actions, the only boxes it reads after (`sightOfFocused`), so an inline style given
-  // there would come too late. happy-dom does not expand the `overflow` shorthand.
   restores.push(withCss('[data-testid="issues-table-scroll"]{overflow-x:auto;overflow-y:auto}'));
   const { letClose, lineOf, trigger } = await mergeDrawnBeforeClose(user, { drawnLast: true });
   const box = tableBox();
   const target = lineOf("CORE-1");
   if (box === null || target === null) throw new Error("The List drew no box, or no target line");
   const scrolled = { box: box.scrollTop, window: window.scrollY };
-  // The draw of the moves, as the browser lays it out: happy-dom lays nothing out. The target's
-  // Epic actions stand in sight, and the source's below the box's bottom.
   const targetActions = within(target).getByRole("button", { name: "Epic actions ▾" });
   for (const [element, drawn] of [
     [box, new DOMRect(0, -8, 390, 400)],
@@ -6918,32 +5916,24 @@ test("an epic group's Merge, its group drawn last, whose draw of the moves takes
     const rect = spyOn(element, "getBoundingClientRect").mockReturnValue(drawn);
     restores.push(() => rect.mockRestore());
   }
-  // The armed press reads what the reader can see of the focused actions at its next frame.
   await afterFrameAndTasks();
   const moves = watchMoves();
   restores.push(moves.restore);
   await letClose();
   await waitFor(() => expect(focusedName()).toBe("Epic actions ▾"));
   expect(lineOf("CORE-1")?.contains(document.activeElement)).toBe(true);
-  // A frame and two tasks on, the focus is still there, and nothing scrolled.
   await afterFrameAndTasks();
   expect(lineOf("CORE-1")?.contains(document.activeElement)).toBe(true);
   expect(moves.scrolled).toEqual([]);
   expect({ box: box.scrollTop, window: window.scrollY }).toEqual(scrolled);
 });
 
-// The same Merge with the target's heading line, the one now at the lost line's place and the only
-// one left, out of the reader's sight: no heading line the focus could go to is in sight, so the
-// List's own stop, its named table, takes it with no scroll (`DataTable`'s `headingAtPlace`). With
-// no such stop the walk back over the main content from the place reached the column head first.
 test("an epic group's Merge whose heading line goes with no heading line in sight to take the focus hands it from the source's Epic actions to the List's own stop, its named table, with no scroll, never to the column head or the body", async () => {
   const user = userEvent.setup();
   const { landed, letClose, trigger } = await mergeDrawnBeforeClose(user);
   const stop = screen.getByRole("table", { name: "Project issues table" });
   const box = tableBox();
   if (box === null) throw new Error("The List drew no scroll box");
-  // Every heading line the table draws, and each control in one, drawn below the window's
-  // bottom: happy-dom lays nothing out, and every other element keeps its own box, in sight.
   const real = Element.prototype.getBoundingClientRect;
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
@@ -6958,37 +5948,22 @@ test("an epic group's Merge whose heading line goes with no heading line in sigh
   const scrollTop = box.scrollTop;
   await letClose();
   await waitFor(() => expect(document.activeElement).toBe(stop));
-  // Focused with no scroll of the engine's own, and nothing scrolled after.
   expect(moves.focused.filter(({ target }) => target === stop)).toEqual([
     { options: { preventScroll: true }, target: stop },
   ]);
   expect(moves.scrolled).toEqual([]);
   expect(box.scrollTop).toBe(scrollTop);
-  // A frame and two tasks on, the focus is still there, and no control of the column head took
-  // it on the way.
   await afterFrameAndTasks();
   expect(document.activeElement).toBe(stop);
   const handedOn = landed.slice(landed.indexOf(trigger) + 1);
   expect(handedOn.filter((element) => element.closest("thead") !== null)).toEqual([]);
 });
 
-/** The dry run of a merge's close of its source CORE-1. */
 const sourceDoneDryRun = { dry_run: true, status: "done" };
 
-// A child of a merge's source can be in another project, which this table does not list, so the
-// merge does not move it. Before the close, the listing read again still counts it under the
-// source, and Dispatch's dry run of the close names it: Dispatch answers that dry run as the rule
-// is on, whatever its setting. The merge names the child with its project, and posts no reason and
-// closes nothing: with the rule off the close would land over the open child, and with the rule on
-// it would be refused after the reason, so the absence of `PATCH CORE-1` in `sent` covers both
-// settings. Finish does the same until the child has moved out, then posts the reason and closes
-// the source.
 test("a merge whose source holds an open child in another project names the child with its project and closes nothing, whatever the rule's setting, on its first run and on Finish, until the child has moved", async () => {
   const user = userEvent.setup();
   const rows = mergeRows("in_progress");
-  // CORE-1 has two children: CORE-3, which the table lists, and ACME-5, which it does not. Each
-  // refusal of CORE-1's close is the recorded one (`conflict`), which names ACME-5, of the project
-  // ACME, as an open child.
   rewrite(rows, "CORE-1", { progress: { tasks: null, children: { done: 0, total: 2 } } });
   const sent = answerOnRows(rows);
   answerStatusChanges().mockImplementation(async (key, input) => {
@@ -7020,7 +5995,6 @@ test("a merge whose source holds an open child in another project names the chil
   expect(await screen.findByRole("region", { name: "Interrupted table action" })).toBeDefined();
   expect(sent.slice(before)).toEqual([["status-change", "CORE-1", sourceDoneDryRun]]);
 
-  // The reader moves ACME-5 out of CORE-1 in its own project.
   rewrite(rows, "CORE-1", { progress: { tasks: null, children: { done: 0, total: 0 } } });
   before = sent.length;
   await pressFinish(user);
@@ -7031,20 +6005,11 @@ test("a merge whose source holds an open child in another project names the chil
   ]);
 });
 
-// A merge's source can hold a closed child, in a project this table does not list, with an open
-// issue below that child, which the merge does not move. The source's row counts its children
-// alone, so once the merge has moved the source's open issues the row shows every child done, and
-// cannot show the open issue below the closed one. The page sends the dry run of the close whenever
-// the row counts a child, and Dispatch's dry run names that open issue, below the source: the merge
-// names it with its project, and posts no reason and closes nothing.
 test("a merge whose source holds a closed child over an open issue in another project names that issue with its project, and posts no reason and closes nothing", async () => {
   const user = userEvent.setup();
   const rows = mergeRows("in_progress");
-  // CORE-1 has two children: CORE-3, open, which the table lists and the merge moves, and ACME-4,
-  // done, which it does not list. ACME-6 is open under ACME-4.
   rewrite(rows, "CORE-1", { progress: { tasks: null, children: { done: 1, total: 2 } } });
   const sent = answerOnRows(rows);
-  // Dispatch's refusal of CORE-1's close, its dry run's and the write's: ACME-6 is open below it.
   const conflict = fixtureRefusal("conflict");
   const below = new ApiError(409, {
     changed: [],
@@ -7060,7 +6025,6 @@ test("a merge whose source holds a closed child over an open issue in another pr
     sent.push(["PATCH", key, input]);
     if (key === "CORE-1") throw below;
     rewrite(rows, key, input.parent === undefined ? {} : { parent: input.parent });
-    // CORE-3's move leaves CORE-1 one child, ACME-4, which is done.
     if (key === "CORE-3")
       rewrite(rows, "CORE-1", { progress: { tasks: null, children: { done: 1, total: 1 } } });
     return savedIssue(key);
@@ -7134,7 +6098,6 @@ test("Finish of a start next whose rank write was refused sends it again, with n
       refuse = false;
       throw new ApiError(400, { code: "REFUSED_ONCE", error: "refused once" });
     }
-    // The rank write puts the issue at the head of the queue, where the next read finds it.
     rewrite(rows, key, { rank: "0" });
     return savedIssue(key);
   });
@@ -7152,8 +6115,6 @@ test("Finish of a start next whose rank write was refused sends it again, with n
   expect(refusedWrites(client)).toEqual([]);
 });
 
-/** The registry's columns a project's table opens with, by the names the Columns control gives
- *  them: every one but Updated. With the row's checkbox, which no reader hides, that is 13. */
 const REGISTRY_OPENS = [
   "Priority",
   "Queue",
@@ -7169,14 +6130,9 @@ const REGISTRY_OPENS = [
   "Created",
 ];
 
-/** Whether the Columns control, once open, ticks the column it names `name`. */
 const ticked = (name: string) =>
   (screen.getByRole("checkbox", { name }) as HTMLInputElement).checked;
 
-// A fault list of the priorities page opens with only the columns it is given (the
-// backlog-or-icebox list's set here: the issue, its project, its status, who holds it, how long it
-// has stood, and the move), so it fits a desktop window. Every other column is one tick away under
-// Columns, and no table offers a Reason column until a reason is recorded.
 test("a table given the columns it opens with shows those alone, with the row's checkbox, and offers every other one unticked", async () => {
   const user = userEvent.setup();
   table(
@@ -7195,7 +6151,6 @@ test("a table given the columns it opens with shows those alone, with the row's 
   );
   const list = await screen.findByRole("table", { name: "Priority issues table" });
   const row = await within(list).findByRole("row", { name: "CORE-1 Work CORE-1" });
-  // `x` selects with the row's checkbox, which no reader can hide or show, so it stays.
   expect(within(row).getByRole("checkbox", { name: "Select CORE-1" })).toBeDefined();
   await user.click(screen.getByRole("button", { name: "Columns" }));
   const opened = ["Key", "Title", "Status", "Claimed by", "Updated", "Project", "Moved there"];
@@ -7211,7 +6166,6 @@ test("a table given the columns it opens with shows those alone, with the row's 
       ticked: false,
     });
   expect(screen.queryByRole("checkbox", { name: "Reason" })).toBeNull();
-  // Ticked, a column the layout opened hidden is drawn.
   await user.click(screen.getByRole("checkbox", { name: "Advances" }));
   await waitFor(() =>
     expect(
@@ -7244,7 +6198,6 @@ test("the widths a layout names reach the layout it builds, over the registry's 
   });
   expect([built.sizes?.claim, built.minimums?.claim]).toEqual([112, 112]);
   expect([built.sizes?.moved, built.minimums?.moved]).toEqual([120, 104]);
-  // A column it names no width for keeps its own.
   expect([built.sizes?.status, built.minimums?.status]).toEqual([
     ISSUE_TABLE_COLUMNS.sizes?.status,
     ISSUE_TABLE_COLUMNS.minimums?.status,
@@ -7258,8 +6211,6 @@ test("a project's table keeps the registry's opening set, sizes and minimums", (
   expect(built.hiddenByDefault).toEqual(ISSUE_TABLE_COLUMNS.hiddenByDefault);
   expect(built.sizes).toEqual(ISSUE_TABLE_COLUMNS.sizes);
   expect(built.minimums).toEqual(ISSUE_TABLE_COLUMNS.minimums);
-  // Its Title fills nothing: in the 1000 px box a table starts with, it gives up only what keeps
-  // the pinned columns (select 44, priority 140, key 108, title 380) within 60% of the box.
   expect(built.fills).toBeUndefined();
   const { result, unmount } = renderHook(() => useTableLayout("fills-none", built));
   expect(result.current.boxWidth).toBe(1000);
@@ -7267,20 +6218,13 @@ test("a project's table keeps the registry's opening set, sizes and minimums", (
   unmount();
 });
 
-// A table given a layout - a fault list of the priorities page - fits a desktop box: its Title
-// takes the width the other shown columns and the row's actions (104 px) leave inside the box's
-// borders and beside its scrollbar, never below its 116 px minimum. One sizing path: the layout
-// declares it (`fills`) and `useTableLayout` applies it.
 test("a layout's Title fills a desktop box with what the other shown columns and the row's actions leave", () => {
   const narrow = issueTableLayout(["project"], ["key", "title", "status"]);
   expect([narrow.fills, narrow.trailing]).toEqual(["title", 104]);
   const wide = renderHook(() => useTableLayout("fills-narrow", narrow));
   expect(wide.result.current.boxWidth).toBe(1000);
-  // Select 44, key 108 and status 148 shown, and the row's actions, in a box not yet measured,
-  // whose borders read as nothing: 1000 - 404.
   expect(wide.result.current.responsive.sizing.title).toBe(596);
   wide.unmount();
-  // With more shown than leave Title its minimum, it stays at that minimum.
   const full = renderHook(() =>
     useTableLayout(
       "fills-full",
@@ -7294,11 +6238,6 @@ test("a layout's Title fills a desktop box with what the other shown columns and
   full.unmount();
 });
 
-/** A layout that opens the columns a priority's work table opens, at set widths, where that
- *  table fits them to what they hold, which the unit DOM lays out at no width: in a box 606 px
- *  wide, the box that page leaves its work table beside the margin at 1280 px, it draws no row's
- *  actions (`rowActions`), so select 44, key 96, status 150 and project 72 leave Title 242 of the
- *  604 px inside the box's two borders, past its 116 px minimum. */
 const FITS_NARROW = {
   key: "fits-narrow",
   opens: ["key", "title", "status", "project"],
@@ -7310,9 +6249,6 @@ const FITS_NARROW = {
   },
 } as const;
 
-/** Each header cell of a table of `FITS_NARROW` drawn in a box `width` pixels wide, left to
- *  right, as `<its column's words> <width>`, and whether Title's header stacks its name over its
- *  filter. */
 async function narrowHeaders(width: number): Promise<{ cells: string[]; stacked: boolean }> {
   stubScrollBoxWidth(width);
   table([issue("CORE-1", { advances: [{ id: "p", inherited: false }] })], "", undefined, {
@@ -7332,10 +6268,6 @@ async function narrowHeaders(width: number): Promise<{ cells: string[]; stacked:
   };
 }
 
-// A box narrower than 640 px is a desktop's where a layout that fills it fits it with Title at
-// its minimum: every column keeps its desktop width, Title takes what they leave, and its header
-// reads its name and its filter on one line, as every header does. A phone's box, which those
-// columns cannot fit, keeps the phone's widths, and there Title's header stacks.
 test("a filling layout that fits a 606 px box lays it out as a desktop's", async () => {
   expect(await narrowHeaders(606)).toEqual({
     cells: ["- 44px", "Key 96px", "Title 242px", "Project 72px", "Status 150px"],
@@ -7343,10 +6275,6 @@ test("a filling layout that fits a 606 px box lays it out as a desktop's", async
   });
 });
 
-// The 20 px a narrow box keeps for its borders and a scrollbar is no gap in the table's lines:
-// Title takes the room inside the box, so the table is exactly as wide as the box's own inner
-// width and its header and rows reach the border, with two borders (604 px of 606) or with a
-// classic 17 px scrollbar beside them too (587 px), which no sideways scrollbar then follows.
 test("a filling layout's table is as wide as the room inside its box, beside a scrollbar too", async () => {
   for (const [edge, title] of [
     [2, 242],
@@ -7368,10 +6296,6 @@ test("a filling layout's table is as wide as the room inside its box, beside a s
   }
 });
 
-// The registry's pins are select, Priority, key and Title within 60% of a desktop's box, and
-// count the Priority column a work table opens hidden: in a 606 px box that leaves Title no room,
-// so the divider falls after the key. A layout that pins the checkbox, the key and Title keeps
-// Title pinned there, its divider after Title, as each fault list's is at 1280 px.
 test("a layout's pins keep Title pinned in a 606 px box, where the registry's would unpin it", async () => {
   for (const [pins, last] of [
     [undefined, "Key"],
@@ -7400,11 +6324,6 @@ test("the same layout in a 390 px phone's box keeps the phone's widths and stack
   });
 });
 
-// `rowActions: false` leaves the row's actions out of a table whose listing holds rows they act
-// on: the queue's second row, which a table with them offers Start next on, draws no cell after
-// its columns, nor does the header, and the table is its columns' width alone. Title takes the
-// 104 px the actions take where they are drawn (`ROW_ACTIONS_WIDTH`): 138 + 104 in the 604 px
-// inside a 606 px box's borders.
 test("a layout that leaves out the row's actions draws no cell for them and gives their width to Title", async () => {
   stubScrollBoxWidth(606);
   const queued = { advances: [{ id: "p", inherited: false }], labels: ["legion"] };
@@ -7428,10 +6347,6 @@ test("a layout that leaves out the row's actions draws no cell for them and give
   expect(list.style.width).toBe("604px");
 });
 
-/** The List of `count + 4` issues in Legion's queue, with its last `count` marked, the row at the
- *  end marked last, and the focus on the bar's Start next. Answers a way to answer the List's
- *  write number `index` (from 0) with its issue once it has gone out (`answer`), and the query
- *  client the List reads through. */
 async function queuedWithBar(count: number) {
   const answers: ((saved: Issue) => void)[] = [];
   const send = spyOn(api, "send").mockImplementation(() => {
@@ -7468,10 +6383,6 @@ async function queuedWithBar(count: number) {
   return { answer, client };
 }
 
-/** The bar's Start next over the last `count` of `count + 4` queued issues, on the fake clock:
- *  the action writes one step at a time, and each step's write is answered `stepMs` after it went
- *  out. Answers where the focus rests once the last step and the list read after it are answered
- *  and the bar has gone. */
 async function startNextInSteps(count: number, stepMs: number): Promise<string> {
   const { answer } = await queuedWithBar(count);
   jest.useFakeTimers();
@@ -7489,26 +6400,14 @@ async function startNextInSteps(count: number, stepMs: number): Promise<string> 
   }
 }
 
-// The bar's Start next writes one step at a time, each step a write that lands within its
-// deadline (`runStartNext`), and its whole run holds the press that began it (`perform`). Each
-// write the action begins counts that press's bound from there (`actionWriteBegins`), so a run
-// whose steps together outlast the bound counted from the press alone is still the press's when
-// its last step lands: the bar goes with the selection as the list read after it settles, and its
-// hand-off puts the focus on the mark of the row marked last, which Start next leaves listed.
-// Three issues at 25 s a step take 75 s in all.
 test("the bar's Start next over three issues at 25 s a step lands on the mark of the row marked last", async () => {
   expect(await startNextInSteps(3, 25_000)).toBe("Select CORE-7");
 });
 
-// The same of ten issues at 7 s a step, 70 s in all.
 test("the bar's Start next over ten issues at 7 s a step lands on the mark of the row marked last", async () => {
   expect(await startNextInSteps(10, 7_000)).toBe("Select CORE-14");
 });
 
-/** The bar's Start next over one queued issue, whose one write is answered 70 s after it went
- *  out, on the fake clock; `meanwhile` runs 50 s after the press. Answers whether the press is
- *  armed a second short of the bound counted from that write (`ACTION_BOUND_MS`, 60 s) and a
- *  second past it, and where the focus rests once the write is answered and the bar has gone. */
 async function startNextOfOneSlowWrite(
   meanwhile: (client: QueryClient) => void = () => undefined
 ): Promise<{ readonly after: boolean; readonly before: boolean; readonly landed: string }> {
@@ -7532,11 +6431,6 @@ async function startNextOfOneSlowWrite(
   }
 }
 
-// One write longer than the bound still ends its press at the bound, counted from that write: the
-// bar's Start next over one issue whose write takes 70 s holds its press through the write, and
-// at 60 s the press counts that hold no longer and ends a frame and a task later. So the bar's
-// going once the write lands is no doing of the press's, and nothing lands the focus: it stays on
-// the body, where the bar's Start next dropped it as it went with the bar.
 test("the bar's Start next whose one write takes 70 s ends its press 60 s after that write began", async () => {
   expect(await startNextOfOneSlowWrite()).toEqual({
     after: false,
@@ -7545,9 +6439,6 @@ test("the bar's Start next whose one write takes 70 s ends its press 60 s after 
   });
 });
 
-// Only a write the action itself begins counts the press's bound again. Another write of the
-// page's, sent through the same writes 50 s after the press while the action's one write is still
-// out, is none of the action's: the press still ends 60 s after the action's write began.
 test("another write of the page's while the bar's Start next is out does not count the press's bound again", async () => {
   const otherWrite = (client: QueryClient) =>
     void writesOf(client)
@@ -7568,13 +6459,6 @@ test("another write of the page's while the bar's Start next is out does not cou
   });
 });
 
-// A write's hold takes the press the write began under. The reader presses CORE-3's own Start
-// next, whose write is out, and clicks CORE-1's mark as that write is answered, in the same task:
-// the click is the reader's next act, which ends the Start next's press, and the action's hold
-// through the list read after its write (`perform`'s `holdThrough`) is that ended press's, so it
-// keeps nothing live. The mark's press ends a frame and a task after its click, as a press alone
-// does. A hold that took the press armed as the answer came, the mark's, would keep the mark's
-// press live until the read's bound, 30 s on (`REQUEST_DEADLINE_MS`).
 test("a row's mark clicked as another row's Start next is answered is not kept live by that action's list read", async () => {
   const answer = Promise.withResolvers<Issue>();
   const send = spyOn(api, "send").mockImplementation(() => answer.promise as never);
@@ -7595,7 +6479,6 @@ test("a row's mark clicked as another row's Start next is answered is not kept l
     await userOnFakeClock().keyboard("{Enter}");
     await tick(0);
     expect(send).toHaveBeenCalledTimes(1);
-    // The list read after the action never settles, so its hold runs to its bound.
     listing.mockImplementation(() => new Promise<never>(() => undefined));
     await act(async () => {
       mark.click();
@@ -7615,13 +6498,6 @@ test("a row's mark clicked as another row's Start next is answered is not kept l
   }
 });
 
-// Finish sends a refused action's writes again eight at a time (`WRITES_IN_FLIGHT`), and each is
-// a write of the Finish's own: each counts the bound of the press that began the Finish from its
-// send (`issues-table-recovery.ts`'s `settle`, `actionWriteBegins`). A merge's twenty refused
-// moves, each answered 25 s after it is sent again, go in three runs, at 0 s, 25 s and 50 s: 75 s
-// in all, each sent within the bound of the one before. So 70 s after the press, with the last
-// run still out, the press is still live. Its bound counted once, from the press or from the first
-// run, would have ended it at 60 s.
 test("a Finish whose writes sent again outlast the bound together, each sent within it, keeps its press live", async () => {
   const user = userEvent.setup();
   let refuse = true;
@@ -7684,9 +6560,6 @@ test("a Finish whose writes sent again outlast the bound together, each sent wit
   }
 });
 
-// With the selection bar drawn and focus on the bar's `tabindex="-1"` line after a pointer press
-// on empty space, the List's `j` and `k` keys (through `useRowKeymap`) and global `?` answer as
-// they do with focus on the page's body or the bar's root.
 describe("selection bar line pointer focus and List keymap", () => {
   test("j, k and ? answer with focus on the List selection bar's line after a pointer press", async () => {
     const user = userEvent.setup();
@@ -7694,7 +6567,6 @@ describe("selection bar line pointer focus and List keymap", () => {
     let helpOpened = 0;
     const unregisterHelp = appKeymap.register("global", [
       {
-        // It only counts its presses, so it moves no one's focus.
         effect: "moves nothing",
         id: "help",
         keys: "?",

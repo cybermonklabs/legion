@@ -14,19 +14,9 @@ const SCRIPT = fileURLToPath(new URL("../../web/scripts/bundle-budget.ts", impor
 const BUDGETS_FILE = fileURLToPath(new URL("../../web/route-budgets.json", import.meta.url));
 const scratch = temporaryDirectories("bundle-budget");
 
-// web/scripts/bundle-budget.ts, which scripts/build-checks.sh runs in //packages/dispatch:build:
-// each route's raw bytes beyond the entry chunk's static closure, and that closure's own bytes,
-// against web/route-budgets.json. The rows hand it small manifests of the shape `readManifest`
-// parses, each chunk's modules and each chunk's bytes, written by hand, so each failure is held
-// without a build; the last rows run the command over a build directory they write, for what it
-// prints and its exit status.
-
 const ROUTES = [ANSWERS, INBOX, ISSUE];
 const ROUTE_IDS = ROUTES.map(({ id }) => id);
 
-/** The entry chunk imports the vendor chunk statically and both lazy pages dynamically. The Answers
- *  page imports its own helper and the vendor chunk; the Issue page's shared chunk imports a
- *  helper that imports another, two static steps below the page. */
 function manifest(entryImports: string[] = ["_vendor.js"]) {
   return new Map([
     [
@@ -80,11 +70,9 @@ const bytesOf = lookup(
 );
 const BUDGETS = { answers: 400, inbox: 0, issue: 300, entry: 1600, other: 0 };
 
-/** The JavaScript files a build of `pages` writes: each chunk's file, with its bytes. */
 const writtenBy = (pages: ReadonlyMap<string, ManifestChunk>, bytes: (key: string) => number) =>
   new Map([...pages].map(([key, entry]) => [entry.file, bytes(key)]));
 
-/** The counts of `routes` over the fixture manifest, which every row here expects to exist. */
 function counted(routes: readonly RouteEntry[] = ROUTES, entryImports?: string[]) {
   const pages = manifest(entryImports);
   const { counts, breaks } = routeCounts(
@@ -222,9 +210,6 @@ test("a manifest with no HTML entry chunk is UNKNOWN and fails, and counts nothi
   expect(counts).toBeUndefined();
 });
 
-/** A `--manifest` build of one HTML entry chunk of `entryBytes` bytes whose source map lists the
- *  page of every route of `routes`, so each of them counts 0 and the entry's line alone decides,
- *  and the files below `assets/` that `more` names, of its bytes, which no manifest chunk names. */
 function entryOnlyBuild(
   entryBytes: number,
   routes: readonly RouteEntry[] = APP_ROUTES,

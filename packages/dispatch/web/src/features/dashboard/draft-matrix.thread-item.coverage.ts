@@ -1,4 +1,3 @@
-/** Dashboard's composer census items and their rows in `draft-matrix.thread-item.test.tsx`. */
 import { answers, type CoverageEntry, cells } from "../../__tests__/composer-census/coverage";
 
 const HOST = "Dashboard thread item";

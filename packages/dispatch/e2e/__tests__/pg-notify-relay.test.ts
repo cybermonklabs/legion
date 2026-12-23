@@ -11,15 +11,8 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { socketUrl } from "../harness-postgres";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
-/** The directory the socket row's upstream listens in, under the row's own: its space and `+`
- *  are what `socketUrl` must encode and the relay must decode back to the path. */
 const socketDirectory = "socket +dir";
-/** The upstream's socket file in it, which the row's URL names with its own `port`. */
 const upstreamSocket = ".s.PGSQL.5433";
-/** The rows' directory goes under TMPDIR when the upstream's socket path fits there and under /tmp
- *  otherwise, which says so (`socketRoot`): `socketUrl` refuses a path past the 107 bytes a socket
- *  path holds on Linux, as Postgres does (`socketPathRefusal`), and a directory holding a comma,
- *  and a TMPDIR can be long or hold one. The maker names a directory <prefix>-XXXXXX. */
 const prefix = "pg-relay";
 const scratch = temporaryDirectories(prefix, {
   root: socketRoot("pg-notify-relay.test.ts's upstream socket", (root) =>
@@ -38,7 +31,6 @@ interface Relay {
   stop(): Promise<void>;
 }
 
-/** Reads the stream as bytes, not chunks: neither TCP nor unix sockets keep write boundaries. */
 function bytes(socket: Socket): ReadBytes {
   let pending = Buffer.alloc(0);
   let changed = Promise.withResolvers<void>();
@@ -67,7 +59,6 @@ function bytes(socket: Socket): ReadBytes {
   };
 }
 
-/** A complete server message: type, length including itself, and its body. */
 function message(type: string, body: Buffer): Buffer {
   const header = Buffer.alloc(5);
   header.write(type);
@@ -149,7 +140,6 @@ for (const transport of ["socket", "tcp"] as const) {
         client = connect(relay.port, "127.0.0.1");
         const read = bytes(client);
         await once(client, "connect");
-        // Encryption requests never go upstream. The connection continues with the same startup.
         const encryption = Buffer.alloc(8);
         encryption.writeInt32BE(8);
         encryption.writeInt32BE(80877103, 4);
@@ -179,13 +169,11 @@ for (const transport of ["socket", "tcp"] as const) {
           dropped: 0,
           forwarded: 1,
         });
-        // Split a message across writes, then coalesce its tail with other messages: only A goes.
         server.write(notification.subarray(0, 3));
         server.write(Buffer.concat([notification.subarray(3), command, ready]));
         expect(await read(command.length + ready.length)).toEqual(Buffer.concat([command, ready]));
         expect(await relay.control("/stats")).toEqual({ blackout: true, dropped: 1, forwarded: 1 });
 
-        // Query traffic still reaches Postgres while its notifications are withheld.
         const query = message("Q", Buffer.from("select 1\0"));
         client.write(query);
         expect(await accepted.read(query.length)).toEqual(query);

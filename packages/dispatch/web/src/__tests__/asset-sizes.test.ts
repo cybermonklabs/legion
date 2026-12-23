@@ -12,7 +12,6 @@ import {
 
 const directory = temporaryDirectories("dispatch-assets-");
 
-/** A directory holding, at each path of `files`, a file of that many bytes. */
 function dirWith(files: Record<string, number>): string {
   const dir = directory();
   for (const [name, bytes] of Object.entries(files)) {

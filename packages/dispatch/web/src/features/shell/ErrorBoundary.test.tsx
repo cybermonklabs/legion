@@ -25,7 +25,6 @@ test("a render error names the region and its cause instead of blanking the tree
     const alert = screen.getByRole("alert");
     expect(alert).toHaveTextContent("Something went wrong in this page.");
     expect(alert).toHaveTextContent("payload.deliveries is not iterable");
-    // Everything outside the boundary keeps rendering: a failed region is not a blank page.
     expect(screen.getByText("sidebar")).toBeTruthy();
     expect(logged).toHaveBeenCalled();
   } finally {

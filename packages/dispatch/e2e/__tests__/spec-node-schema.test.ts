@@ -1,28 +1,15 @@
-// The schema of a node of The Spec, and the YAML of the spec files, read the same in TypeScript as
-// in Go (R5 of the specification). ajv reads the one schema of the repository and the one table
-// of its cases that the Go test TestSchemaCases reads; the yaml library reads each YAML file of
-// specgraph's testdata/nodes, which the printer writes (TestPrintWritesTheFileForm), each as the
-// data of the .decoded.json file beside it, which a person wrote and which the Go test
-// TestNodesDecodeToTheirData holds yaml.v3 to: hard-texts.yaml holds each line that the printer
-// quotes or escapes, such as `=`, `<<`, `yes`, `0x_` and a date with a time. It also reads each YAML
-// fixture of specgraph's testdata, each file that the printer wrote for the tests, as the data of
-// testdata/fixtures.decoded.json, which the Go test TestEachYAMLFixtureDecodesAsItsData writes and
-// holds yaml.v3 and the Go schema validator to.
-
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Ajv2020 } from "ajv/dist/2020";
 import { parseAllDocuments } from "yaml";
 
-/** The path of path under packages/envoy/internal/dispatch/specgraph. */
 function specgraphPath(path: string): string {
   return fileURLToPath(
     new URL(`../../../envoy/internal/dispatch/specgraph/${path}`, import.meta.url)
   );
 }
 
-/** The text of path under packages/envoy/internal/dispatch/specgraph. */
 function specgraph(path: string): string {
   return readFileSync(specgraphPath(path), "utf8");
 }
@@ -47,8 +34,6 @@ describe("the schema of a node", () => {
     test(row.name, () => {
       expect(validate(row.node), row.name).toBe(row.valid);
       if (row.valid) return;
-      // ajv names each `if` whose `then` or `else` failed, beside the failure itself; the Go
-      // validator names the failure alone.
       const at = new Set(
         (validate.errors ?? []).filter((e) => e.keyword !== "if").map((e) => e.instancePath)
       );

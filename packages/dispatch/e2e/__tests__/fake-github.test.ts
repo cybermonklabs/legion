@@ -5,8 +5,6 @@ import { rowLimit, runBounded } from "./bounded-subprocess";
 
 const fakeModule = fileURLToPath(new URL("../fake-github.ts", import.meta.url));
 
-/** The source one bounded child evaluates: it boots the fake, sets `origin` to the address the
- *  fake reports, and then runs `body`, whose last line exits. */
 function againstFake(body: string): string {
   return `import { strict as assert } from "node:assert";
 let origin = "";
@@ -22,7 +20,6 @@ assert.ok(origin, "fake GitHub did not report its address");
 ${body}`;
 }
 
-// One bounded child owns the fake and exits with it; no browser or Dispatch stack is started.
 test(
   "GitHub attribution reads page commits and return complete consistent pull requests",
   async () => {
@@ -132,11 +129,6 @@ process.exit(0);`),
   rowLimit("short")
 );
 
-// A fork's commit read names the parent's pull request whose head it is, answered as in the
-// parent, and the parent, which the App is not installed on, answers its pull request to the
-// fork's installation token while it is public and hides it once it is private. The fork's own
-// read names the parent as GitHub's `parent` does, which Dispatch reads before it takes a pull
-// request of another repository as the parent's.
 test(
   "a fork's commit names its parent's pull request, which another installation's token reads",
   async () => {
@@ -203,9 +195,6 @@ process.exit(0);`),
   rowLimit("short")
 );
 
-// The results read's commit-pulls answer names each pull request's base repository, the repository
-// read says whether it is a fork, and a commit GitHub no longer holds answers 422 on both commit
-// routes, which still count it.
 test(
   "a pull request names its base repository, a fork says so, and a gone commit answers 422",
   async () => {
@@ -265,10 +254,6 @@ process.exit(0);`),
   rowLimit("short")
 );
 
-// The CI reconcile's head read lists a commit's check runs and then its check suites: a run
-// answers the commit asked and its pull requests as GitHub's minimal pull request, with a base
-// repository, and a suite answers its head branch and its pull requests the same way, a parent
-// repository's among them, each read counted by commit.
 test(
   "the check-suites read answers a seeded suite and counts it by commit",
   async () => {

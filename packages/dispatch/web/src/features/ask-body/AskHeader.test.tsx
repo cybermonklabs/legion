@@ -13,7 +13,6 @@ import { relativeTimeLabel } from "../refs/relative-time";
 import { AskCompletionCard } from "./AskCompletionCard";
 import { AskHeader, askStateLabel } from "./AskHeader";
 
-/** Every header here names a session, which reads the registry; no test turns on a live one. */
 const listAgents = spyOn(api, "listAgents");
 const getAsk = spyOn(api, "getAsk");
 
@@ -89,8 +88,6 @@ function renderCard(node: ReactNode) {
   return view;
 }
 
-/** The one header a surface draws, which every assertion here reads by its own attributes and
- *  by the text it draws. */
 function header(container: HTMLElement): HTMLElement {
   const found = container.querySelectorAll<HTMLElement>("[data-ask-header]");
   expect(found).toHaveLength(1);
@@ -99,7 +96,6 @@ function header(container: HTMLElement): HTMLElement {
   return one;
 }
 
-/** The state labels a header draws, as their text. */
 function labels(head: HTMLElement): string[] {
   return [...head.querySelectorAll("[data-ask-state-label]")].map((label) => label.textContent);
 }
@@ -137,17 +133,14 @@ test("the card says when it was asked in one time, short under 32rem of body and
     const times = header(card.container).querySelectorAll("time");
     expect(times).toHaveLength(1);
     const time = times[0];
-    // The instant is the ask's in either form, and its tooltip says it whole.
     expect(time?.dateTime).toBe(ask.created_at);
     expect(time?.title).toBe(at.toLocaleString());
     const long = time?.querySelector('[data-time-form="long"]');
     const short = time?.querySelector('[data-time-form="short"]');
     expect(long?.textContent).toBe(relativeTimeLabel(at, now, "long"));
     expect(short?.textContent).toBe(relativeTimeLabel(at, now, "short"));
-    // The container query of the ask body's own width shows one and takes the other out.
     expect(long?.className).toBe("@max-[32rem]/ask-body:hidden");
     expect(short?.className).toBe("hidden @max-[32rem]/ask-body:inline");
-    // A record's line wraps as text does and says the long form alone.
     const recordTime = header(record.container).querySelector("time");
     expect(recordTime?.textContent).toBe(relativeTimeLabel(at, now, "long"));
     expect(recordTime?.querySelector("[data-time-form]")).toBeNull();
@@ -272,8 +265,6 @@ test("a decision block with no ask row shows one header with the fields its attr
   );
   try {
     const drawn = header(section);
-    // The block's own attributes hold its urgency, its state and who answered it there - and no
-    // asker, no time it was asked and no reference, so the header claims none of them.
     expect(drawn.dataset.askUrgency).toBe("high");
     expect(drawn.dataset.askState).toBe("answered");
     expect(drawn.dataset.askAsker).toBeUndefined();

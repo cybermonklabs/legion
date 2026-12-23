@@ -1,19 +1,3 @@
-/**
- * The composer census (INFRA-1503), its forms: where a host draws, hides, moves or re-keys its
- * composer by the layout.
- *
- * The app reads the layout from the viewport's width: `useMediaQuery(Q)` and
- * `window.matchMedia(Q).matches` for a width query Q (the `*_QUERY` constants holding a width,
- * in `features/shell/useDialog.ts`), and Tailwind's responsive classes (`xl:block`), which the
- * stylesheet switches at the same widths. What is computed from a read is the layout's too: a
- * local, a prop a caller passes one in, a hook's argument and what the hook answers, and a state
- * set under a branch on one, directly or through a local helper that the branch calls. The forms
- * list, for each host and each component above a mount up to the routes, every branch, key or
- * early return on the layout that the mount sits under, each element around it whose class, role
- * or dialog the layout decides, and each prop the layout decides on the mount or on a component
- * on the way up; and, in those components and in the hooks they call, every other branch on the
- * layout, which changes what a press or an effect does there.
- */
 import * as ts from "typescript";
 
 import {
@@ -34,57 +18,38 @@ import {
 import type { Trees } from "./trees";
 import { CONDITIONAL_OPERATORS, containsReturn, type Item } from "./walk";
 
-/** A form of the layout, with the mounts above which it sits. */
 export interface FormItem {
-  /** The component or hook whose code holds the form. */
   readonly host: string;
-  /** The place the form was found from: a mount by its name (`Mount.name`), the component drawn
-   *  at a place above mounts, and `-` for a branch of a component's or a hook's body that wraps
-   *  no mount. */
   readonly mount: string;
   readonly expression: string;
   readonly at: string;
   readonly mounts: readonly string[];
-  /** How the expression reads the layout. */
   readonly why: string;
 }
 
-/** A Tailwind class that shows or hides what it is on from one width on. */
 const RESPONSIVE_DISPLAY =
   /(?:^|\s)(?:max-)?(?:sm|md|lg|xl|2xl):(?:hidden|block|flex|grid|contents|inline|inline-block|inline-flex|table|invisible|visible|sr-only|not-sr-only)(?=\s|$)/;
 
-/** How a value depends on the layout: wholly, with the way it does; in some of its fields; or
- *  not at all. A whole value is the layout's directly where it is computed from a read (a flag,
- *  a choice between two values), and only as data where the layout decided whether it is there
- *  at all (`cond ? thread : undefined`, a state set under a branch on the layout): such a value
- *  turns a branch of the component it is in, but handed down it is only the value, so a prop
- *  carries the layout to the component below only directly. */
 type Shape =
   | { readonly why: string; readonly direct: boolean }
   | { readonly fields: ReadonlyMap<string, Shape> }
   | undefined;
 
-/** A unit read with what its props or parameters carry of the layout. */
 interface Env {
   readonly key: string;
   readonly params: ReadonlyMap<string, Shape>;
   readonly unit: Comp;
 }
 
-/** What the forms read the program with. */
 interface Layout {
   readonly program: Program;
-  /** The width queries by name, as the app declares them. */
   readonly queries: ReadonlyMap<string, string>;
-  /** Hooks, read as components are: their parameters stand where a component's props do. */
   readonly hooks: ReadonlyMap<string, Comp>;
   readonly unitByFn: ReadonlyMap<ts.Node, Comp>;
-  /** The props each component is passed the layout in, by any caller. */
   readonly layoutProps: Map<string, Map<string, Shape>>;
   shapeMemo: Map<ts.Node, Map<string, Shape | "pending">>;
 }
 
-/** A node's text cut to `limit` characters, for the words of a reason, which no key holds. */
 function brief(node: ts.Node, limit: number): string {
   const shown = text(node);
   return shown.length > limit ? `${shown.slice(0, limit - 1)}…` : shown;
@@ -93,7 +58,6 @@ function brief(node: ts.Node, limit: number): string {
 const shortWhere = (node: ts.Node) => where(node).replace(/^.*\//, "");
 const lineOf = (node: ts.Node) => where(node).replace(/^.*:/, ":");
 
-/** A read of the layout: `useMediaQuery(Q)` or `matchMedia(Q)` for a width query. */
 function isLayoutRead(layout: Layout, node: ts.Node): node is ts.CallExpression {
   if (!ts.isCallExpression(node)) return false;
   const callee = node.expression;
@@ -109,7 +73,6 @@ function isLayoutRead(layout: Layout, node: ts.Node): node is ts.CallExpression 
   return ts.isIdentifier(query) && layout.queries.has(query.text);
 }
 
-/** The component or hook a node sits in. */
 function unitOf(layout: Layout, node: ts.Node): Comp | undefined {
   let current: ts.Node | undefined = node;
   while (current !== undefined) {
@@ -144,7 +107,6 @@ function merge(a: Shape, b: Shape): Shape {
   return { fields };
 }
 
-/** The first of `shapes` that is the layout's, a direct one before one that is only data. */
 function pick(shapes: readonly Shape[]): Shape {
   let found: Shape;
   for (const shape of shapes) {
@@ -155,7 +117,6 @@ function pick(shapes: readonly Shape[]): Shape {
   return found;
 }
 
-/** What of a value carries the layout directly. */
 function directOnly(shape: Shape): Shape {
   if (shape === undefined) return undefined;
   if ("why" in shape) return shape.direct ? shape : undefined;
@@ -174,7 +135,6 @@ function signature(shape: Shape): string {
   return `{${fields.map(([name, field]) => `${name}=${signature(field)}`).join(",")}}`;
 }
 
-/** A reason, with the local it reached the value through, kept short. */
 function through(why: string, local: string): string {
   return why.split(" <- ").length > 4 ? why : `${why} <- ${local}`;
 }
@@ -209,7 +169,6 @@ function firstWhy(layout: Layout, nodes: readonly (ts.Node | undefined)[], env: 
   return pick(nodes.map((node) => shapeOf(layout, node, env)));
 }
 
-/** An arm that leaves the value out: `undefined`, `null`, `void 0`, in parentheses or a cast. */
 function isNothing(node: ts.Node): boolean {
   let inner = node;
   while (
@@ -247,8 +206,6 @@ function computeShape(layout: Layout, node: ts.Node, env: Env): Shape {
   }
   if (ts.isIdentifier(node)) return identShape(layout, node, env);
   if (ts.isPropertyAccessExpression(node)) {
-    // A class component's props are `this.props`, which its users pass as a function
-    // component's.
     if (env.unit.cls !== undefined && isThis(node, "props")) {
       return env.params.size === 0 ? undefined : { fields: env.params };
     }
@@ -314,7 +271,6 @@ function computeShape(layout: Layout, node: ts.Node, env: Env): Shape {
   return undefined;
 }
 
-/** The path inside a destructured value to one of its bindings. */
 function bindingPath(name: ts.BindingName, target: ts.BindingElement): string[] | undefined {
   if (ts.isIdentifier(name)) return undefined;
   for (const [index, element] of name.elements.entries()) {
@@ -331,8 +287,6 @@ function bindingPath(name: ts.BindingName, target: ts.BindingElement): string[] 
   return undefined;
 }
 
-/** Which of a unit's props or parameters binds `ident`: a component's prop by name, its whole
- *  props as "", and a hook's parameter by its index and, destructured, its field. */
 function paramKey(layout: Layout, ident: ts.Identifier, unit: Comp): string | undefined {
   const isHook = layout.hooks.has(unit.id);
   const params = unit.fn.parameters;
@@ -351,7 +305,6 @@ function paramKey(layout: Layout, ident: ts.Identifier, unit: Comp): string | un
 function identShape(layout: Layout, ident: ts.Identifier, env: Env): Shape {
   const found = lookup(ident, env.unit);
   if (found.kind === "prop" || found.kind === "props-object") {
-    // A class component's props are read out of `this.props`, by the name `lookup` found.
     const key =
       env.unit.cls === undefined
         ? paramKey(layout, ident, env.unit)
@@ -380,7 +333,6 @@ function identShape(layout: Layout, ident: ts.Identifier, env: Env): Shape {
     return { direct: shape.direct, why: through(shape.why, ident.text) };
   }
   if (found.kind === "param") {
-    // An item of a list the layout decides is the layout's.
     const fn = found.fn;
     const parent = fn.parent;
     if (
@@ -395,8 +347,6 @@ function identShape(layout: Layout, ident: ts.Identifier, env: Env): Shape {
   return undefined;
 }
 
-/** Where a statement runs only while the layout says so: the branch it sits in, or an early
- *  return before it, on the layout. */
 function guardOf(
   layout: Layout,
   node: ts.Node,
@@ -435,8 +385,6 @@ function guardOf(
   return undefined;
 }
 
-/** The local helper of `unit` whose own body holds `node`: a function bound to a name, as
- *  `const open = (…) => …` or through `useCallback`. */
 function helperHolding(node: ts.Node, unit: Comp): ts.VariableDeclaration | undefined {
   let current: ts.Node | undefined = node.parent;
   while (current !== undefined && current !== unit.fn) {
@@ -452,8 +400,6 @@ function helperHolding(node: ts.Node, unit: Comp): ts.VariableDeclaration | unde
   return undefined;
 }
 
-/** Where a call that no branch of its own path holds runs only while the layout says so through
- *  the local helper it sits in (`helperHolding`): the guard of a call of that helper. */
 function helperGuardOf(
   layout: Layout,
   node: ts.Node,
@@ -470,8 +416,6 @@ function helperGuardOf(
   return undefined;
 }
 
-/** A state is the layout's where it starts from the layout or is set to it, and as data where
- *  it is set under a branch on the layout, directly or through a local helper. */
 function stateShape(layout: Layout, decl: ts.VariableDeclaration, state: string, env: Env): Shape {
   const init = decl.initializer as ts.CallExpression;
   const start = pick([shapeOf(layout, init.arguments[0], env)]);
@@ -505,7 +449,6 @@ function stateShape(layout: Layout, decl: ts.VariableDeclaration, state: string,
   return undefined;
 }
 
-/** What a function hands back, read in `env`. */
 function returnedShape(layout: Layout, fn: ts.Node | undefined, env: Env): Shape {
   const body =
     fn !== undefined &&
@@ -526,7 +469,6 @@ function returnedShape(layout: Layout, fn: ts.Node | undefined, env: Env): Shape
   return shape;
 }
 
-/** A hook of the app's own that `call` calls, other than the layout read itself. */
 function hookCalled(layout: Layout, call: ts.CallExpression, unit: Comp): Comp | undefined {
   if (!ts.isIdentifier(call.expression) || call.expression.text === "useMediaQuery") {
     return undefined;
@@ -535,7 +477,6 @@ function hookCalled(layout: Layout, call: ts.CallExpression, unit: Comp): Comp |
   return id === undefined ? undefined : layout.hooks.get(id);
 }
 
-/** What a call to `hook` hands its parameters of the layout, directly. */
 function hookArguments(
   layout: Layout,
   call: ts.CallExpression,
@@ -567,15 +508,12 @@ function callShape(layout: Layout, call: ts.CallExpression, env: Env): Shape {
     const hookEnv = envFor(layout, hook, hookArguments(layout, call, hook, env));
     return returnedShape(layout, hook.fn, hookEnv);
   }
-  // Anything else answers from the layout where its receiver or an argument does.
   const receiver = ts.isPropertyAccessExpression(call.expression)
     ? call.expression.expression
     : undefined;
   return firstWhy(layout, [receiver, ...call.arguments], env);
 }
 
-/** Reads the width queries, the hooks, and which props each component is passed the layout in:
- *  every caller's attributes, until a round adds nothing. */
 function readLayout(program: Program): Layout {
   const queries = new Map<string, string>();
   const hooks = new Map<string, Comp>();
@@ -665,7 +603,6 @@ interface Form {
   readonly why: string;
 }
 
-/** The text of the string parts of a class expression. */
 function classTexts(node: ts.Node): string[] {
   const found: string[] = [];
   const visit = (current: ts.Node) => {
@@ -684,7 +621,6 @@ function classTexts(node: ts.Node): string[] {
   return found;
 }
 
-/** A dialog the element's ref attaches: a `useDialog` handle whose `open` is the layout's. */
 function dialogWhy(layout: Layout, node: ts.Node, env: Env): string | undefined {
   let why: string | undefined;
   const visit = (current: ts.Node) => {
@@ -718,10 +654,6 @@ function dialogWhy(layout: Layout, node: ts.Node, env: Env): string | undefined 
   return why;
 }
 
-/** What the layout decides about an element around a mount: its class, role or dialog. The
- *  element is shown by its tag and the names of those attributes, since their values (a class
- *  string, a ref's callback) change with every edit of the element's look and not with what
- *  the layout does to the composer in it. */
 function elementForm(
   layout: Layout,
   opening: ts.JsxOpeningElement,
@@ -760,7 +692,6 @@ function firstFieldWhy(shape: Shape): string | undefined {
   return undefined;
 }
 
-/** Whether a branch's arm draws or does something: an element, a call, a function, a name. */
 function acts(node: ts.Node): boolean {
   let found = false;
   const visit = (current: ts.Node) => {
@@ -784,18 +715,11 @@ function acts(node: ts.Node): boolean {
   return found;
 }
 
-/** Reads every form of the layout above the mounts `trees` found. */
 export function readForms(trees: Trees): FormItem[] {
   const { program } = trees;
   const layout = readLayout(program);
-  /** Each form once, by the node it turns on and the place it was found from: one node a walk
-   *  passes from a mount and from a component's place is a form of each, as it is an item of
-   *  each in the trees. */
   const forms = new Map<string, Form>();
-  /** The mounts each component or hook stands above. */
   const unitMounts = new Map<string, Set<string>>();
-  /** The forms found by walking up from a mount or a component's place, which are those
-   *  mounts' alone: a branch scan of the whole component does not add its other mounts. */
   const wrapping = new Set<string>();
   const formKey = (node: ts.Node) => `${node.getSourceFile().fileName}:${node.getStart()}`;
 
@@ -820,15 +744,11 @@ export function readForms(trees: Trees): FormItem[] {
     forms.set(`${key} ${form.mount}`, { ...form, mounts: new Set(mounts) });
   };
 
-  /** Reads for the layout the items of a walk up (`Walked.items`) from a mount or a component's
-   *  place. Answers whether a branch, key or `hidden` on the layout gates what the walk started
-   *  from. */
   const readItems = (items: readonly Item[], mounts: readonly string[], mount: string) => {
     let gated = false;
     for (const item of items) {
       const node = item.node;
       if (node === undefined) continue;
-      // An item in a helper of its module is its component's, as the walk found it.
       const unit = unitOf(layout, node) ?? item.unit;
       const env = envFor(layout, unit);
       if (item.kind === "element" && ts.isJsxOpeningElement(node)) {
@@ -848,9 +768,6 @@ export function readForms(trees: Trees): FormItem[] {
     return gated;
   };
 
-  /** The layout's props on an element of a component: what a caller hands the next one down.
-   *  Under a branch on the layout (`gated`) a value only that branch draws is the branch's, so
-   *  only a prop the layout decides directly, and the key, are forms of their own there. */
   const readProps = (
     element: ts.Node,
     parent: Comp,
@@ -878,7 +795,6 @@ export function readForms(trees: Trees): FormItem[] {
     }
   };
 
-  /** Every branch on the layout in a unit's body, its callbacks, effects and handlers. */
   const readBranches = (unit: Comp, env: Env, mounts: readonly string[]) => {
     const visit = (node: ts.Node) => {
       let condition: ts.Expression | undefined;
@@ -893,7 +809,6 @@ export function readForms(trees: Trees): FormItem[] {
       } else if (
         ts.isConditionalExpression(node) &&
         (acts(node.whenTrue) || acts(node.whenFalse)) &&
-        // An attribute's value is the element's: its props and its class, role or dialog above.
         !(ts.isJsxExpression(node.parent) && ts.isJsxAttribute(node.parent.parent))
       ) {
         condition = node.condition;
@@ -907,7 +822,6 @@ export function readForms(trees: Trees): FormItem[] {
         condition = node.left;
         shown = `${text(node.left)} ${node.operatorToken.getText()} …`;
       }
-      // A branch the walk up already found is a form of the mounts it wraps, and only theirs.
       if (condition !== undefined && !wrapping.has(formKey(condition))) {
         const why = whyOf(shapeOf(layout, condition, env));
         if (why !== undefined) {
@@ -920,15 +834,12 @@ export function readForms(trees: Trees): FormItem[] {
     if (unit.fn.body !== undefined) visit(unit.fn.body);
   };
 
-  // The mounts: the layout's props on each, and what wraps it in its host, read off its walk.
   for (const { element, host, name, walked } of trees.mounts) {
     addMounts(host.id, [name]);
     for (const receiver of walked.receivers) addMounts(receiver, [name]);
     const gated = readItems(walked.items, [name], name);
     readProps(element, host, [name], name, gated);
   }
-  // Each place a component above a mount is drawn: the layout's props and key on it, and what
-  // wraps it in the component that draws it, read off its walk.
   for (const edge of trees.edges) {
     const { parent, walked } = edge;
     if (parent === undefined || walked === undefined) continue;
@@ -940,8 +851,6 @@ export function readForms(trees: Trees): FormItem[] {
     readProps(edge.element, parent, hosts, edge.child.name, gated);
   }
 
-  // Every other branch on the layout in those components, and in the hooks they call, read with
-  // what each call hands the hook.
   const hookWork: { hook: Comp; env: Env; mounts: readonly string[] }[] = [];
   const hooksRead = new Set<string>();
   const queueHooks = (unit: Comp, env: Env, mounts: readonly string[]) => {

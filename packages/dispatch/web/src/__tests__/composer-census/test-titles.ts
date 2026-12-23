@@ -1,11 +1,3 @@
-/**
- * The titles of a test file's `test(...)` calls, read from its syntax tree without running it,
- * so that a coverage entry's row can be held to a test that exists. A draft matrix file builds
- * most of its titles in loops (`for (const held of HELD) test(`${HOST} · … · ${held}`, …)`), so
- * a title is evaluated over every value of each loop it sits in: string and template literals,
- * the module's own constants and those it imports by a relative path, array and object literals
- * and their fields. A title built from anything else is reported as unread, not guessed.
- */
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import * as ts from "typescript";
@@ -21,21 +13,17 @@ function isFields(value: Value | undefined): value is Fields {
   return typeof value === "object" && !isList(value);
 }
 
-/** What a name stands for while a title is read: a loop's value, or a constant to evaluate. */
 type Scope = ReadonlyMap<string, Value>;
 
 interface Source {
   readonly path: string;
   readonly sf: ts.SourceFile;
-  /** The module's top-level constants, by name, not yet evaluated. */
   readonly constants: ReadonlyMap<string, ts.Expression>;
-  /** The names it imports by a relative path: the file and the name exported there. */
   readonly imports: ReadonlyMap<string, { readonly path: string; readonly name: string }>;
 }
 
 export interface TestTitles {
   readonly titles: ReadonlySet<string>;
-  /** Each `test(...)`, or loop of them, whose title could not be read: its line and why. */
   readonly unread: readonly string[];
 }
 
@@ -131,8 +119,6 @@ function evaluate(
   if (ts.isObjectLiteralExpression(node)) {
     const fields: Record<string, Value> = {};
     for (const property of node.properties) {
-      // A field that is no value of its own (a callback, a call) is left out: a title that
-      // reads it is then unread.
       const value = ts.isPropertyAssignment(property)
         ? again(property.initializer)
         : ts.isShorthandPropertyAssignment(property)
@@ -152,7 +138,6 @@ function evaluate(
     const bound = scope.get(node.text);
     if (bound !== undefined) return bound;
     const constant = source.constants.get(node.text);
-    // A module constant is evaluated where it is declared, with no loop's values in scope.
     if (constant !== undefined) return again(constant, source, new Map());
     const imported = source.imports.get(node.text);
     if (imported === undefined) return undefined;
@@ -163,7 +148,6 @@ function evaluate(
   return undefined;
 }
 
-/** The scope a loop's binding opens for one of its values: a name, or a destructured object. */
 function bind(initializer: ts.ForInitializer, value: Value, scope: Scope): Scope | undefined {
   if (!ts.isVariableDeclarationList(initializer)) return undefined;
   const name = initializer.declarations[0]?.name;
@@ -188,13 +172,10 @@ function isTestCall(node: ts.Node): node is ts.CallExpression {
   );
 }
 
-/** Whether a `test(...)` call is anywhere inside `node`, so that a loop of other work is left
- *  alone however little of it the census can read. */
 function holdsTest(node: ts.Node): boolean {
   return isTestCall(node) || ts.forEachChild(node, holdsTest) === true;
 }
 
-/** Reads the titles of every `test(...)` of the file at `path`. */
 export function testTitles(path: string): TestTitles {
   const sources = new Map<string, Source>();
   const source = readSource(path, sources);

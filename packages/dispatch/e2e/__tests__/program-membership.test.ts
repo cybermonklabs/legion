@@ -11,17 +11,9 @@ import { versionControlEnvironment } from "@legion/test-fixtures/version-control
 import { parseProgram } from "../../scripts/check-programs";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
-// The naming rule over every member: the package type-checks as four composite programs joined
-// by references, and each tracked TypeScript file is a root of the one program its name and place
-// name. The rule is written here (`namedPrograms`), apart from the include and exclude patterns
-// that carry it, so a pattern that misses a name or a place the naming rule names fails here. The
-// root sets are TypeScript's own parse of each project file, as the census reads them
-// (`parseProgram` of `scripts/check-programs.ts`).
-
 const repository = fileURLToPath(new URL("../../../../", import.meta.url));
 const dispatchPackage = join(repository, "packages/dispatch");
 
-/** The four programs, each by the project file under `packages/dispatch` that holds it. */
 const programs = {
   app: "web/tsconfig.app.json",
   test: "web/tsconfig.test.json",
@@ -31,13 +23,6 @@ const programs = {
 type Program = keyof typeof programs;
 const programNames = Object.keys(programs) as Program[];
 
-/** The programs the naming rule puts `file` in, a path under `packages/dispatch`, by its name
- *  and its place: every `.ts` and `.tsx` file under `e2e/` is the e2e program's; `web/scripts/**`,
- *  `web/vite.config.ts`, the package's own `scripts/**` and each file under `web/src` whose name
- *  holds `-in-build` are the scripts program's; each file under `web/src` whose name holds
- *  `.test.`, `.spec.`, `.e2e.`, `fixture` or `.coverage.`, or that is under a `__tests__`
- *  directory of `web/src`, is the test program's; and every other file of `web/src` is the app's.
- *  A file the rule puts in two programs answers both, and a file it puts nowhere answers none. */
 function namedPrograms(file: string): Program[] {
   if (file.startsWith("e2e/")) return ["e2e"];
   if (
@@ -60,12 +45,8 @@ function namedPrograms(file: string): Program[] {
   return named.length === 0 ? ["app"] : named;
 }
 
-/** The home git runs under: a directory of this file's own, so neither the host's configuration
- *  nor its global ignore file decides what git lists or ignores. */
 const gitHome = temporaryDirectory("program-membership-git");
 
-/** A git command run from the repository's root, with none of this process's `GIT_*` variables
- *  and none of the host's configuration: what it read and its exit. */
 async function git(...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
   const { code, stdout, stderr } = await runBounded({
     argv: ["git", ...args],
@@ -156,8 +137,6 @@ test(
       }))
     );
 
-    // A declaration each program would write there: git reports each path it ignores, one per
-    // line, in the order it was given.
     const declarations = read.map(({ outDir }) => `${outDir}/x.d.ts`);
     const ignored = await git("check-ignore", "--", ...declarations);
     expect({
@@ -189,12 +168,6 @@ test("PM4: the scripts program references the app; the test program the app and 
 
 const copies = temporaryDirectories("program-membership");
 
-/** The package's real `tsconfig.base.json`, `tsconfig.json` and four programs, copied into a
- *  repository laid out as this one is, with an empty module at each path of `planted` under its
- *  `packages/dispatch`; answers, for each planted path, the programs whose parse holds it as a
- *  root. Each plant is first held to the naming rule: `planted` says the program `namedPrograms`
- *  names. The copy holds the repository's `scripts/third-party-notices.ts` too, which the scripts
- *  program names by its path from `web/`, three directories up. */
 function plantedHolders(planted: Readonly<Record<string, Program[]>>): Record<string, Program[]> {
   const files = Object.keys(planted);
   expect(files.map(namedPrograms)).toEqual(Object.values(planted));
@@ -224,10 +197,6 @@ function plantedHolders(planted: Readonly<Record<string, Program[]>>): Record<st
   );
 }
 
-// A place that holds tracked files of one extension alone, as `web/scripts` and `scripts` hold
-// `.ts` files, can hold the other tomorrow, and an include of one extension leaves it out. The two
-// files of each place have stems of their own, since the parse drops a `.tsx` beside a `.ts` of
-// its stem.
 test("PM5: a planted .ts and .tsx file in web/scripts and in the package's scripts is a root of the scripts program alone", () => {
   const planted: Record<string, Program[]> = {
     "web/scripts/zz-plant.ts": ["scripts"],
@@ -244,9 +213,6 @@ test("PM5: a planted .ts and .tsx file in web/scripts and in the package's scrip
   expect(plantedHolders(planted)).toEqual(planted);
 });
 
-// An exclude pattern also matches a directory's name and then leaves out every file under it,
-// while an include pattern with a wildcard last part matches files alone, so a name pattern that
-// matched a directory would leave the production files under it in no program.
 test("PM6: a production-named file under a fixtures directory, or under a directory whose name holds .test., is a root of the app program alone", () => {
   const planted: Record<string, Program[]> = {
     "web/src/features/dashboard/fixtures/format.ts": ["app"],

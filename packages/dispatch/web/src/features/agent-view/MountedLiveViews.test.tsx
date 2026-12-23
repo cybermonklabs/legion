@@ -33,29 +33,13 @@ import { useAgentWorkspace } from "./agent-workspace";
 import * as conversation from "./conversation";
 import { liveViewsOf } from "./live-views";
 import { LiveViewRoute, MountedLiveViews } from "./MountedLiveViews";
-// The host loads the view's own module lazily, and the first row to mount it would otherwise
-// wait out that whole module graph inside a `findBy` timeout. Loading it with this file costs
-// the rows nothing and leaves the host's own `lazy` where the shell needs it.
 import "./AgentConversationPage";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { FOCUS_PENDING, useWorkspaceFocusFallback } from "./workspace-focus";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
-
-/**
- * The shell's host of the live views (INFRA-812, D5 to D8): what the person finds on the page as
- * they walk into a live view, out of it and into others, and what each view is still doing while
- * they are elsewhere.
- *
- * The registry's own rules - the words, the thirty-second linger, what an entry keeps - are
- * `live-views.test.ts`'s. These rows are about the page: that an address alone opens a view,
- * that leaving one does not take it away, that a third one does, and that a view the person is
- * not looking at neither names the tab nor tells Dispatch they have read anything.
- */
 
 const PLANNER = "01a0e090-4848-7473-acc5-fc96e6a646d3";
 const REVIEWER = "01a0e090-4848-7473-acc5-fc96e6a646d4";
@@ -66,7 +50,6 @@ const LAST_LIVE_KEY = "dispatch.agents.last-live:sami";
 const OTHER_LOGIN = "another-reader";
 const OTHER_PANE_SHARE_KEY = `dispatch.agents.pane-share:${OTHER_LOGIN}`;
 
-/** The id of the one streamed turn whose render the failing test refuses (below). */
 const BAD_TURN = "a-turn-this-build-cannot-read";
 
 function agentOf(sessionId: string, title: string): Agent {
@@ -85,7 +68,6 @@ function agentOf(sessionId: string, title: string): Agent {
   };
 }
 
-/** One of the viewer's messages to `session` and the session's reply to it, written at `at`. */
 function exchange(session: string, at: string): MessageRead {
   return {
     message: {
@@ -119,7 +101,6 @@ function exchange(session: string, at: string): MessageRead {
   };
 }
 
-/** A turn the session streamed, by the key the transcript carries it under. */
 function assistantFrame(id: string): AgentStreamFrame {
   return {
     kind: "message",
@@ -135,10 +116,8 @@ function assistantFrame(id: string): AgentStreamFrame {
   };
 }
 
-/** The one turn of the session's that runs a tool, in the rows below. */
 const TOOL_TURN = "a-turn-that-runs-a-tool";
 
-/** `TOOL_TURN` running one tool, which the view draws as a folded call: a disclosure button. */
 function toolCallFrame(seq: number): AgentStreamFrame {
   return {
     kind: "message",
@@ -154,7 +133,6 @@ function toolCallFrame(seq: number): AgentStreamFrame {
   };
 }
 
-/** `TOOL_TURN` rewritten as prose alone, a later snapshot of the session's that replaces it. */
 function proseFrame(seq: number): AgentStreamFrame {
   return {
     kind: "message",
@@ -175,8 +153,6 @@ const clients: QueryClient[] = [];
 let sockets: FakeLiveSockets;
 let resize: ResizeControl;
 let areaWidth: number;
-/** The sessions Dispatch lists, and each one's stored conversation: both change under the page,
- *  as a session renaming itself or answering a message changes them. */
 let registry: Agent[] = [];
 let threads: Record<string, MessageRead[]> = {};
 
@@ -222,7 +198,6 @@ afterEach(() => {
   window.__dispatchLiveViews = undefined;
 });
 
-/** Dispatch's reads, signed in as sami, and the one write these rows make: the read mark. */
 function mockDispatch(agentState: UserAgentStates = {}): Mock<typeof api.putAgentState> {
   const putAgentState = answerAgentStates().mockImplementation(async (_session, input) => ({
     cleared_before: input.cleared_before ?? undefined,
@@ -241,7 +216,6 @@ function mockDispatch(agentState: UserAgentStates = {}): Mock<typeof api.putAgen
   return putAgentState;
 }
 
-/** The same layout as app.tsx: the route keeps the address and the host owns its live children. */
 function Shell({ login }: { login: string }): ReactNode {
   const workspace = useAgentWorkspace(login, false);
   const navigate = useNavigate();
@@ -299,7 +273,6 @@ function renderShell(at: string, prepare?: (client: QueryClient) => void) {
   return { queryClient, rerenderForLogin: (login: string) => rerender(tree(login)) };
 }
 
-/** The sessions whose views are on the page, in the order the host renders them. */
 function mountedSessions(): string[] {
   return screen
     .queryAllByTestId("agent-live-view")
@@ -314,21 +287,18 @@ function viewOf(sessionId: string): HTMLElement {
   return view;
 }
 
-/** The tab's live socket, opened as the browser opens it. */
 function openSocket(): FakeLiveSocket {
   const socket = sockets.latest();
   act(() => socket.open());
   return socket;
 }
 
-/** The sessions the page asked to watch, in order. */
 function watched(socket: FakeLiveSocket): string[] {
   return socket
     .subscribes()
     .flatMap((frame) => (frame.view.kind === "agent" ? [frame.view.session_id] : []));
 }
 
-/** The sessions the page stopped watching, in order. */
 function dropped(socket: FakeLiveSocket): string[] {
   const sessions = new Map<string, string>();
   for (const frame of socket.subscribes()) {
@@ -340,7 +310,6 @@ function dropped(socket: FakeLiveSocket): string[] {
   });
 }
 
-/** The subscription the page sent last for `session`'s view. */
 function subscriptionOf(socket: FakeLiveSocket, session: string): string {
   const sent = socket
     .subscribes()
@@ -350,8 +319,6 @@ function subscriptionOf(socket: FakeLiveSocket, session: string): string {
   return sent.sub;
 }
 
-/** The session's own answer to its watcher: its replay, which the view draws its transcript
- *  from. */
 function replay(socket: FakeLiveSocket, session: string, frames: readonly AgentStreamFrame[]) {
   const sub = subscriptionOf(socket, session);
   act(() => {
@@ -364,8 +331,6 @@ function replay(socket: FakeLiveSocket, session: string, frames: readonly AgentS
   });
 }
 
-/** One frame the session streams to the view that watches it, as a live update: the caller's
- *  `act` draws it. */
 function stream(socket: FakeLiveSocket, session: string, frame: AgentStreamFrame) {
   socket.receive({
     type: "agent",
@@ -375,8 +340,6 @@ function stream(socket: FakeLiveSocket, session: string, frame: AgentStreamFrame
   });
 }
 
-/** Sets the window's width, as a window the reader resizes or a device they turn does, and
- *  answers what puts it back. */
 function setWindowWidth(width: number): () => void {
   const window_ = window as unknown as {
     happyDOM: { setViewport(size: { width: number }): void };
@@ -387,10 +350,6 @@ function setWindowWidth(width: number): () => void {
   return () => act(() => window_.happyDOM.setViewport({ width: was }));
 }
 
-/** Lays the view's transcript `thread` out as a browser would, which happy-dom does not: 2,000 px
- *  of turns in a 500 px box, whose `scrollTop` stops at both ends of the scroll. The rect stub
- *  above reads the same dimensions, so scroll extents and bounding boxes agree. Answers the
- *  reader's scroll of it to `top`, with the scroll event that scroll fires. */
 function layOutTranscript(thread: HTMLElement): (top: number) => void {
   let at = 0;
   Object.defineProperties(thread, {
@@ -412,9 +371,6 @@ function layOutTranscript(thread: HTMLElement): (top: number) => void {
   };
 }
 
-/** Planner's view alone, with Reviewer open in the column beside it, and the focus put on
- *  Planner's Open next agent to the side by the page's own call, not by a press: no press or key
- *  of the reader's is armed. */
 async function focusSideControl(): Promise<HTMLElement> {
   mockDispatch();
   window.sessionStorage.setItem(OPEN_ORDER_KEY, JSON.stringify([PLANNER, REVIEWER]));
@@ -428,16 +384,12 @@ async function focusSideControl(): Promise<HTMLElement> {
   return side;
 }
 
-/** Every read mark the page sent, as the session it was for and how far it read. */
 function readMarks(
   putAgentState: Mock<typeof api.putAgentState>
 ): [string, string | null | undefined][] {
   return putAgentState.mock.calls.map(([session, input]) => [session, input.read_through]);
 }
 
-// A live view is reachable from every AgentName in the app, from the Inbox, from an issue page
-// and from a pasted address (D8), so the address alone opens it. The route's own element renders
-// nothing: without the host, every one of those links would land on an empty page.
 test("a live address opens that session's view, in front of everything else", async () => {
   mockDispatch();
   renderShell(`/agents/${PLANNER}/live`);
@@ -450,9 +402,6 @@ test("a live address opens that session's view, in front of everything else", as
   expect(watched(openSocket())).toEqual([PLANNER]);
 });
 
-// The view the person leaves lingers: it keeps its subscription and the conversation it has
-// drawn, which is what makes coming back to it immediate, and the page they are on is the only
-// one they see or a screen reader reads.
 test("leaving a live view hides it but keeps it watching, and coming back costs no new watch", async () => {
   const user = userEvent.setup();
   mockDispatch();
@@ -474,9 +423,6 @@ test("leaving a live view hides it but keeps it watching, and coming back costs 
   expect(watched(socket)).toEqual([PLANNER]);
 });
 
-// At most two views are mounted (D6): the one in front and the one lingering. A third opens over
-// the first, which then holds nothing at all - no conversation on the page and no session on the
-// wire - which is what keeps eight pinned agents from costing eight subscriptions.
 test("opening a third live view puts the first to sleep, where it renders nothing", async () => {
   const user = userEvent.setup();
   mockDispatch();
@@ -494,9 +440,6 @@ test("opening a third live view puts the first to sleep, where it renders nothin
   expect(watched(socket)).toEqual([PLANNER, REVIEWER, TESTER]);
 });
 
-// Seeing a session's replies is reading them, and nobody is seeing the view they left. A
-// lingering view that marked its session's replies read would clear a badge the person never
-// looked at, for as long as the view lingers.
 test("only the view in front marks the session's replies read", async () => {
   const user = userEvent.setup();
   threads[PLANNER] = [exchange(PLANNER, "2026-09-27T21:20:28Z")];
@@ -515,8 +458,6 @@ test("only the view in front marks the session's replies read", async () => {
     expect(readMarks(putAgentState)).toContainEqual([REVIEWER, "2026-09-27T21:20:28Z"])
   );
 
-  // Both sessions reply again. The lingering view reads its session as ever and has the reply on
-  // the page it holds, but the person is not looking at it.
   threads[PLANNER] = [exchange(PLANNER, "2026-09-27T21:31:00Z")];
   threads[REVIEWER] = [exchange(REVIEWER, "2026-09-27T21:31:00Z")];
   await act(async () => {
@@ -533,9 +474,6 @@ test("only the view in front marks the session's replies read", async () => {
   expect(readMarks(putAgentState)).not.toContainEqual([PLANNER, "2026-09-27T21:31:00Z"]);
 });
 
-// The tab's name is the page the person is looking at. A session that renames itself while its
-// view lingers - which is what a session does as it takes up new work - must not take the name
-// of the tab from the view in front of it.
 test("a lingering view leaves the tab's name to the view in front", async () => {
   const user = userEvent.setup();
   mockDispatch();
@@ -553,7 +491,6 @@ test("a lingering view leaves the tab's name to the view in front", async () => 
     await queryClient.invalidateQueries({ queryKey: ["agent-states"] });
   });
 
-  // The header names the session; the empty composer's hint names it too, so read the header.
   await waitFor(() =>
     expect(
       within(within(viewOf(PLANNER)).getByTestId("agent-view-header")).getByText(
@@ -565,9 +502,6 @@ test("a lingering view leaves the tab's name to the view in front", async () => 
   expect(document.title).not.toContain("INFRA-9");
 });
 
-// Each view renders inside a boundary of its own, keyed on its session: a session whose frames
-// this build cannot render costs the reader that session's view, and neither the view behind it
-// - which holds a draft and a reading place - nor the shell around them.
 test("a view that throws takes itself down and leaves the other view and the shell standing", async () => {
   const user = userEvent.setup();
   mockDispatch();
@@ -673,8 +607,6 @@ test("normal live links replace the active pane, and narrowing sleeps the right 
 
   act(() => viewOf(TESTER).focus());
   expect(viewOf(TESTER)).toHaveFocus();
-  // The window narrows, the reader's own act, and the pane area with it below two panes' room:
-  // the right pane goes, and its focus goes to the left pane.
   const restoreWidth = setWindowWidth(window.innerWidth - 4);
   try {
     areaWidth = 803;
@@ -695,11 +627,6 @@ test("normal live links replace the active pane, and narrowing sleeps the right 
   expect(split).toHaveAttribute("title", "The window is too narrow for two views.");
 });
 
-// A live update is no act of the reader's. The session rewrites a turn of its own while the
-// reader's focus stands on that turn's folded tool call, with no press or key of theirs: the call
-// goes with the rewrite, and the focus stays where that left it, on the page's body, with nothing
-// scrolled. The shell's fallback hands a focus on only for a loss the reader's press or key in the
-// workspace, or a change of the window, caused (`workspace-focus.ts`).
 test("a live frame that takes the focused tool call away leaves the focus on the body and scrolls nothing", async () => {
   mockDispatch();
   renderShell(`/agents/${PLANNER}/live`);
@@ -708,7 +635,6 @@ test("a live frame that takes the focused tool call away leaves the focus on the
   replay(socket, PLANNER, [toolCallFrame(1)]);
   const toolCall = await within(viewOf(PLANNER)).findByTestId("agent-tool-call");
   const call = within(toolCall).getByRole("button");
-  // Focused by the page's own call, not by a press: no press or key of the reader's is armed.
   act(() => call.focus());
   expect(call).toHaveFocus();
   const scrolls: WatchedScroll[] = [];
@@ -726,9 +652,6 @@ test("a live frame that takes the focused tool call away leaves the focus on the
   }
 });
 
-// The split column can absorb the entire window resize, leaving the pane dimensions unchanged.
-// Once the focused control survives that resize, neither a later frame nor a later box resize is
-// the window's act. Settlement must not depend on a change of the pane dimensions.
 test("a resize with unchanged pane dimensions does not excuse a later live frame and layout change", async () => {
   mockDispatch();
   areaWidth = 804;
@@ -758,7 +681,6 @@ test("a resize with unchanged pane dimensions does not excuse a later live frame
     await afterFrameAndTasks();
     expect(document.activeElement).toBe(document.body);
 
-    // Another tab's sidebar preference can change this box without another viewport resize.
     areaWidth = 850;
     resize.resize(area);
     await afterFrameAndTasks();
@@ -775,8 +697,6 @@ test("a resize-caused loss waits for its target after the resize settles", async
   function Workspace({ removed, ready }: { removed: boolean; ready: boolean }): ReactNode {
     const root = useRef<HTMLDivElement>(null);
     const target = useRef<HTMLDivElement>(null);
-    // happy-dom lays nothing out: the area measures 0 px wide, the width the workspace committed.
-    // It draws no panes, so it has no narrowing to hand on.
     useWorkspaceFocusFallback(
       root,
       undefined,
@@ -802,8 +722,6 @@ test("a resize-caused loss waits for its target after the resize settles", async
   try {
     rerender(<Workspace ready={false} removed />);
     expect(source.isConnected).toBe(false);
-    // The area's new observation finds the width the workspace committed: the resize ends while
-    // the hand-off it excused still waits for its target.
     resize.resize();
     await afterFrameAndTasks();
     expect(document.activeElement).toBe(document.body);
@@ -818,9 +736,6 @@ test("a resize-caused loss waits for its target after the resize settles", async
   }
 });
 
-// The reader's own act. Back in the transcript, they press Enter on Jump to latest, which goes as
-// it takes them to the live end: their key in the workspace arms its press at the shell's root
-// (`ARM_ON_PRESS`), so the fallback hands the focus to the pane the control stood in.
 test("Enter on Jump to latest, which goes as it answers, hands the focus to its pane", async () => {
   const user = userEvent.setup();
   mockDispatch();
@@ -830,7 +745,6 @@ test("Enter on Jump to latest, which goes as it answers, hands the focus to its 
   const view = within(viewOf(PLANNER));
   await view.findByText("Switching to it now.");
   const scrollThreadTo = layOutTranscript(view.getByTestId("agent-thread"));
-  // The reader at the live end scrolls back, and the view draws Jump to latest.
   scrollThreadTo(1500);
   scrollThreadTo(200);
   const jump = await view.findByTestId("jump-to-latest");
@@ -844,10 +758,6 @@ test("Enter on Jump to latest, which goes as it answers, hands the focus to its 
   }
 });
 
-// A window the reader narrows is their own act too. With the focus on Open next agent to the
-// side, the window narrows, and the pane area with it, below two panes' room, so the control is
-// disabled: the window's width changed and the workspace laid itself out anew, so the fallback
-// hands the focus to the pane the control stood in.
 test("a narrower window that disables Open next agent to the side hands its focus to the pane", async () => {
   const side = await focusSideControl();
   const restoreWidth = setWindowWidth(window.innerWidth - 4);
@@ -863,9 +773,6 @@ test("a narrower window that disables Open next agent to the side hands its focu
   }
 });
 
-// The workspace commits the pane area it measures at the new width in a task of React's
-// scheduler, which can come after a frame and a task of the resize event's: the window's act lasts
-// until the workspace has committed the area, not for a frame and a task.
 test("a narrower window whose pane area commits after a frame and a task still hands the focus of the Open next agent to the side it disabled to the pane", async () => {
   const side = await focusSideControl();
   const restoreWidth = setWindowWidth(window.innerWidth - 4);
@@ -883,16 +790,11 @@ test("a narrower window whose pane area commits after a frame and a task still h
   }
 });
 
-// Model the ordering where the area's measurement commits at the new viewport size before the
-// resize event arrives. That commit's loss is still the window's. The late event then ends at
-// the area's new observation, which finds the width already committed, so a later live frame
-// cannot use that resize to move the focus.
 test("a narrower window whose resize event comes after the commit that disabled Open next agent to the side hands its focus to the pane, and excuses no later live frame", async () => {
   const side = await focusSideControl();
   const socket = openSocket();
   const happyWindow = window as unknown as { innerWidth: number | null };
   const narrower = window.innerWidth - 4;
-  // happy-dom's own setter: the page reads the narrower window, and no resize event fires yet.
   happyWindow.innerWidth = narrower;
   let restoreWidth = () => {};
   try {
@@ -907,7 +809,6 @@ test("a narrower window whose resize event comes after the commit that disabled 
     const call = within(toolCall).getByRole("button");
     act(() => call.focus());
     expect(call).toHaveFocus();
-    // The event, a frame late, at the width the page already read.
     happyWindow.innerWidth = null;
     restoreWidth = setWindowWidth(narrower);
     resize.resize(screen.getByTestId("agent-pane-area"));
@@ -925,11 +826,6 @@ test("a narrower window whose resize event comes after the commit that disabled 
   }
 });
 
-// A box that narrows alone is no proof of the reader's act: a scrollbar or a banner a live update
-// draws narrows the pane area as much. The area narrows below two panes' room in a window of the
-// same width, with no press or key of the reader's, and the control is disabled: the fallback
-// moves nothing and scrolls nothing. happy-dom keeps naming the disabled control, as a browser
-// does until its focus fixup names the body.
 test("a pane area that narrows in a window of the same width leaves the focus on the Open next agent to the side it disabled", async () => {
   const side = await focusSideControl();
   const scrolls: WatchedScroll[] = [];
@@ -947,12 +843,6 @@ test("a pane area that narrows in a window of the same width leaves the focus on
   }
 });
 
-// Another tab's sidebar is no act of this tab's reader's. Shown there, it narrows this
-// tab's pane area below two panes' room at the same viewport, with no press or key of the reader's
-// in this tab, and the right pane that holds the focus goes: the focus stays on the page's body,
-// with nothing scrolled, though the left conversation is still there to take it. This harness draws
-// no shell, so no sidebar or `storage` event: the pane area narrows in a window of the same width,
-// as that preference narrows it.
 test("a pane area that narrows in a window of the same width and takes away the focused right pane leaves the focus on the body and scrolls nothing", async () => {
   mockDispatch();
   renderShell(`/agents/${PLANNER}/live?beside=${REVIEWER}`);
@@ -960,7 +850,6 @@ test("a pane area that narrows in a window of the same width and takes away the 
   await within(viewOf(REVIEWER)).findByTestId("agent-conversation");
   const right = viewOf(REVIEWER);
   expect(right).toHaveAttribute("data-pane", "right");
-  // Focused by the page's own call, not by a press: no press or key of the reader's is armed.
   act(() => right.focus());
   expect(right).toHaveFocus();
   const scrolls: WatchedScroll[] = [];
@@ -980,12 +869,6 @@ test("a pane area that narrows in a window of the same width and takes away the 
   }
 });
 
-// Shift+S is the reader's own key in this tab: with the focus in the workspace, the shell arms its
-// press at the workspace's root (`app.tsx`), then shows the sidebar, which narrows the pane area
-// below two panes' room. React commits that width in a task of its scheduler, which can come after
-// a press that nothing holds has ended, a frame and a task after it (`afterComponents` in
-// `components/after-components.ts`). The workspace holds the press from its measure to its next
-// commit, so the focus the narrowing takes from the right pane goes to the left pane.
 test("a press armed at the workspace's root, as Shift+S arms it, hands the right pane's focus to the left pane once the pane area it narrowed commits a frame and a task later", async () => {
   mockDispatch();
   renderShell(`/agents/${PLANNER}/live?beside=${REVIEWER}`);
@@ -998,7 +881,6 @@ test("a press armed at the workspace's root, as Shift+S arms it, hands the right
   const region = area.parentElement;
   if (region === null) throw new Error("the pane area has no workspace root around it");
   try {
-    // The commit waits for this act scope to end, after a frame and two tasks.
     await act(async () => {
       armHandOff(right, region);
       areaWidth = 803;
@@ -1012,11 +894,6 @@ test("a press armed at the workspace's root, as Shift+S arms it, hands the right
   }
 });
 
-// The same key from a control of the open column, which stands beside the pane area in the
-// workspace's root: the narrowing disables the column's Open to the side, and React commits that
-// after a press that nothing holds has ended. The workspace holds the press for a focus anywhere
-// in its root, not only in the right pane, so the focus the disabled control loses goes to the
-// left pane the reader was last in, as the browser row's Shift+S hands it.
 test("a press armed at the workspace's root, as Shift+S arms it, hands the focus of the open column's Open to the side it disabled to the left pane once the pane area it narrowed commits a frame and a task later", async () => {
   mockDispatch();
   renderShell(`/agents/${PLANNER}/live?beside=${REVIEWER}`);
@@ -1024,7 +901,6 @@ test("a press armed at the workspace's root, as Shift+S arms it, hands the focus
   await within(viewOf(REVIEWER)).findByTestId("agent-conversation");
   const split = await column().findByRole("button", { name: "Open Planner to the side" });
   expect(split).toBeEnabled();
-  // Focused by the page's own calls, the left pane first, as the browser row focuses them.
   act(() => viewOf(PLANNER).focus());
   act(() => split.focus());
   expect(split).toHaveFocus();
@@ -1032,7 +908,6 @@ test("a press armed at the workspace's root, as Shift+S arms it, hands the focus
   const region = area.parentElement;
   if (region === null) throw new Error("the pane area has no workspace root around it");
   try {
-    // The commit waits for this act scope to end, after a frame and two tasks.
     await act(async () => {
       armHandOff(split, region);
       areaWidth = 803;

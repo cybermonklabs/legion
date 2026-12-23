@@ -297,7 +297,6 @@ test("two back-to-back builds give one day with each build's rows beside the day
   ] as const;
   const summary = makeReport(twoBuilds(backToBack, (n) => n > 20));
   const { rows } = summary;
-  // The Inbox first screen of event n takes 10 + n ms; the second build served n from 21 on.
   expect(figures(rows, "inbox-first", "all")).toEqual({
     count: 40,
     median: 30.5,
@@ -324,7 +323,6 @@ test("two back-to-back builds give one day with each build's rows beside the day
     count: 0,
     ...noFigures,
   });
-  // The event log names no pod, so its part of a delivery counts as unattributed.
   const database = "Database creation to attempt 1 accept";
   expect(figures(rows, "delivery", "all", database, UNATTRIBUTED_BUILD).count).toBe(40);
   expect(figures(rows, "delivery", "all", database, firstBuild).count).toBe(0);
@@ -334,12 +332,10 @@ test("two back-to-back builds give one day with each build's rows beside the day
 
 test("two overlapping builds count each event by its asset and each line by its pod, not by time", () => {
   const input = twoBuilds(overlapping, (n) => n % 2 === 0);
-  // The line of the first build's press 39 names no pod.
   const requests = input.requests.map((row) =>
     row.insertId === "press-inbox-open-39" ? { ...row, pod: undefined } : row
   );
   const { rows } = makeReport({ ...input, requests });
-  // The Inbox first screen of event n takes 10 + n ms, and the first build's asset drew the odd n.
   expect(figures(rows, "inbox-first", "all", "Whole step", firstBuild)).toEqual({
     count: 20,
     median: 30,
@@ -357,7 +353,6 @@ test("two overlapping builds count each event by its asset and each line by its 
   expect(figures(rows, "inbox-open", "all", asks, firstBuild).count).toBe(19);
   expect(figures(rows, "inbox-open", "all", asks, secondBuild).count).toBe(20);
   expect(figures(rows, "inbox-open", "all", asks, UNATTRIBUTED_BUILD).count).toBe(1);
-  // The press whose line no pod names still counts its whole step for its browser asset.
   expect(figures(rows, "inbox-open", "all", "Whole step", firstBuild).count).toBe(20);
 });
 
@@ -412,7 +407,6 @@ test("a request counts for its pod's build outside its serving span, while an un
       requests: input.requests.map((row) => (row === line ? { ...row, pod } : row)),
     });
   const asks = `Server GET ${ROUTES.ask}`;
-  // Event 3 came before the second build's span began, but its pod names the build that served it.
   expect(figures(read(pods[1])().rows, "inbox-open", "all", asks, secondBuild).count).toBe(16);
   expect(figures(read(undefined)().rows, "inbox-open", "all", asks, UNATTRIBUTED_BUILD).count).toBe(
     1
@@ -428,7 +422,6 @@ test("a request counts for its pod's build outside its serving span, while an un
 
 test("a step owes a cause only where its row is over target, not where one build's share is", () => {
   const input = twoBuilds(overlapping, (n) => n % 2 === 0);
-  // Three of the first build's opens drew in 201 ms: its share's p90, but not the row's.
   const marks = input.marks.map((mark) =>
     ["inbox-open-35", "inbox-open-37", "inbox-open-39"].includes(mark.id)
       ? { ...mark, elapsed: 201, pressToMark: 201 }

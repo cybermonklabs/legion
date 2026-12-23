@@ -12,9 +12,6 @@ import {
 } from "./browser-timings";
 import * as rum from "./rum";
 
-// A press is timed to the first frame that shows its result. A live update can draw the saved
-// comment before the POST's response arrives. That press still has a result and a request, so
-// it still gives its mark.
 test("a named comment whose saved row a live update drew before the POST answered still gives its mark", async () => {
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
   const mark = spyOnTimingMarks();
@@ -60,14 +57,12 @@ test("a named comment whose saved row a live update drew before the POST answere
     history.replaceState(null, "", path);
     startBrowserVisit(path, "/issues/:key/*", "issue", issueKey);
 
-    // The answer comes first, then its own draw: the mark the press gives today.
     const first = "00000000-0000-4000-8000-0000000000c1";
     await comment("answer-first", Promise.resolve(saved(first)));
     draw(first);
     await frames();
     expect(mark).toHaveBeenCalledTimes(1);
 
-    // A live update draws the saved comment, then the answer arrives.
     const second = "00000000-0000-4000-8000-0000000000c2";
     const answer = Promise.withResolvers<Response>();
     const pending = comment("live-first", answer.promise);

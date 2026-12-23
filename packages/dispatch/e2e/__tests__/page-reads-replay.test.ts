@@ -5,8 +5,6 @@ import { join } from "node:path";
 
 const replay = join(import.meta.dir, "../acceptance/page-reads-replay.sh");
 
-/** A stand-in Dispatch: the issue read, a 3,000,015-byte read, a 20-byte read and a 404, each
- *  path it was asked for kept in `asked`. */
 const asked: string[] = [];
 let server: ReturnType<typeof Bun.serve>;
 let scratch: string;
@@ -33,8 +31,6 @@ afterAll(() => {
   rmSync(scratch, { force: true, recursive: true });
 });
 
-/** Runs the replay over `lists` (view name to the list file's text) and answers its exit code and
- *  output. */
 async function run(lists: Record<string, string>): Promise<{ code: number; output: string }> {
   const reads = mkdtempSync(join(scratch, "reads-"));
   for (const [view, text] of Object.entries(lists))
@@ -87,8 +83,6 @@ test("a view it could not read makes the run UNKNOWN, exit 3, never a pass", asy
 });
 
 test("a path outside /api/ and /auth/ is refused before any request goes out", async () => {
-  // Joined to DISPATCH_URL, this path names another host: here the stand-in itself, so a request
-  // that went out would show in `asked`.
   const moved = `@127.0.0.1:${server.port}/api/small`;
   const { code, output } = await run({ moved: read(moved) });
   expect(output).toContain(`UNKNOWN ${moved} refused`);

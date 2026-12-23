@@ -4,42 +4,20 @@ import { join } from "node:path";
 import * as ts from "typescript";
 import { subsetRanges } from "../../fonts/inter/subset-script";
 
-/**
- * The page draws its own words in its typeface, the cut of Inter that `fonts/inter/subset.sh`
- * writes, whose `unicode-range` is that script's UNICODES (`fonts/inter/subset.test.ts`). A
- * character outside UNICODES is drawn in a face of the reader's own machine, at that face's
- * width, or in none. So every string, template and JSX text of the page's own source - each file
- * of this directory but its tests and fixtures, `page-words.ts` among them, and the shared files
- * the page draws its status mark with (`SHARED_FILES`) - holds only
- * characters UNICODES keeps. A JSX text or attribute string is read as JSX draws it, so a
- * character reference there is the character it names. A comment is not text the page draws,
- * and neither is a regular expression.
- *
- * A shape the page draws as an inline svg is named by a character it never draws as text:
- * `SHAPE_NAMES` lists each such character with the files that name it, and is held to them.
- */
-
-/** `components/status-glyph.ts`'s `statusGlyph` names a status's shape by a character, which
- *  `components/StatusGlyph.tsx` draws as an svg with no text; the page's typeface lacks ◐. */
 const SHAPE_NAMES: Readonly<Record<string, readonly string[]>> = {
   "◐": ["../../components/status-glyph.ts"],
 };
 
-/** The files outside this directory whose text the page draws: the status mark, which every
- *  issue reference of Dispatch draws too, so it lives with the shared components. */
 const SHARED_FILES = ["../../components/StatusGlyph.tsx", "../../components/status-glyph.ts"];
 
 const ranges = subsetRanges();
 
-/** A character of the page's text that UNICODES does not keep, or a reference this check does
- *  not read, and where it stands. */
 interface Finding {
   character: string;
   line: number;
   path: string;
 }
 
-/** XML's five named references, which every JSX compiler reads as these ASCII characters. */
 const XML_REFERENCES = new Map([
   ["amp", "&"],
   ["apos", "'"],
@@ -48,12 +26,6 @@ const XML_REFERENCES = new Map([
   ["quot", '"'],
 ]);
 
-/** What a JSX text or a JSX attribute's string draws, one character at a time. The parser keeps a
- *  character reference there as the source writes it, while JSX draws the character it names:
- *  `&#9662;` and `&#x25BE;` draw ▾. A named reference other than XML's five stays whole, as one
- *  entry the scan refuses: this check holds no table of HTML's names, so it cannot tell what
- *  `&blacktriangledown;` draws, and the page writes such a character in a string instead. So does
- *  a numeric reference past the last code point. */
 function jsxCharacters(text: string): string[] {
   const characters: string[] = [];
   let at = 0;
@@ -73,10 +45,6 @@ function jsxCharacters(text: string): string[] {
   return characters;
 }
 
-/** Each character UNICODES does not keep in the strings, template parts and JSX text of
- *  `source`, the text of the file at `path`, with the line its text starts on. The parser's tree
- *  holds no comment - a line comment, a block comment, or JSX's braced one - so none is read,
- *  and a regular expression is a node of another kind. */
 function charactersOutside(path: string, source: string): Finding[] {
   const file = ts.createSourceFile(
     path,
@@ -104,8 +72,6 @@ function charactersOutside(path: string, source: string): Finding[] {
   return found;
 }
 
-/** A finding as a failure lists it: its file and line, the character and its code point, or the
- *  reference as the source writes it. */
 function reading({ character, line, path }: Finding): string {
   if ([...character].length > 1) {
     return `${path}:${line}: ${character} (a reference this check does not read)`;
@@ -163,8 +129,6 @@ test("a character named only in a comment is not the page's text, and one in a s
   ]);
 });
 
-// JSX draws a character reference as the character it names, so `&#x25BE;` in JSX text is ▾,
-// which the typeface lacks, while the same characters in a script's string are plain ASCII.
 test("a character reference in JSX text or a JSX attribute is read as the character JSX draws", () => {
   const source = [
     "export const Mark = () => (",

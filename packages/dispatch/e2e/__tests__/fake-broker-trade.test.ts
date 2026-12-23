@@ -4,11 +4,6 @@ import type { Subprocess } from "bun";
 
 import { fakeBrokerAnswer, jwkThumbprint } from "../fake-broker-token";
 
-// The fake broker's RFC 8693 trade (`POST /v1/oauth/token`, e2e/fake-broker.ts's tradeAnswer), as a
-// Legion daemon on dispatch_token_broker makes it: a form naming the session, beside a DPoP proof
-// whose header carries the client's public key. The fake runs as the harness starts it, on a port
-// the OS chooses.
-
 let server: Subprocess<"ignore", "pipe", "inherit"> | undefined;
 let base = "";
 
@@ -38,7 +33,6 @@ afterAll(() => {
   server?.kill();
 });
 
-/** A fresh P-256 key's public JWK and a DPoP proof of it for the trade, as cipherclient signs one. */
 async function proof(): Promise<{ jwk: JsonWebKey; dpop: string }> {
   const { privateKey, publicKey } = await crypto.subtle.generateKey(
     { name: "ECDSA", namedCurve: "P-256" },
@@ -62,7 +56,6 @@ async function proof(): Promise<{ jwk: JsonWebKey; dpop: string }> {
   return { jwk, dpop: `${signed}.${Buffer.from(new Uint8Array(signature)).toString("base64url")}` };
 }
 
-/** The trade of session with headers, its status and its answer. */
 async function trade(form: Record<string, string>, headers: Record<string, string>) {
   const response = await fetch(`${base}/v1/oauth/token`, {
     method: "POST",
@@ -97,7 +90,6 @@ describe("the fake broker's trade", () => {
       scope: "legion-status",
       session: "legion-daemon:ACME",
     });
-    // Dispatch reads the token back at introspection, which answers what the token says.
     const introspected = await fetch(`${base}/v1/oauth/introspect`, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },

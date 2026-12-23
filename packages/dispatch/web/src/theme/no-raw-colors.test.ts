@@ -5,17 +5,6 @@ import { join } from "node:path";
 import { templateExpressions } from "./css-source";
 import { isColorUtilityMatch, RAW_COLOR_PATTERN } from "./raw-color-pattern";
 
-/**
- * The mechanical half of the dark-mode palette contract: `classes.ts` and `shell-classes.ts` are
- * the only places a component-facing color className gets built, and `palette.test.ts` verifies
- * every role they export. Neither guarantees anything about the *components* unless nothing
- * outside `theme/` can write a color utility literal directly — this test is that guarantee. A
- * component that writes `className="bg-white ..."` instead of importing `surfaceBg` from
- * `shell-classes.ts` compiles fine and fails only here. Scans every `.ts`/`.tsx` source file in
- * `web/src` (outside `theme/`) and every `.ts` file in `e2e/` — Playwright specs and helpers are
- * just as capable of writing a raw Tailwind color utility (e.g. as a `page.locator` selector or
- * a `toHaveClass` pattern) as a component is.
- */
 const RAW_COLOR_SCAN = new RegExp(RAW_COLOR_PATTERN, `${RAW_COLOR_PATTERN.flags}g`);
 
 function* colorUtilityMatches(source: string): Iterable<RegExpExecArray> {
@@ -56,13 +45,11 @@ const SCANNED_FILES = [
   ),
 ];
 
-/** What a scan found: the text, and the line of the source it starts on, counted from 1. */
 interface Offender {
   readonly line: number;
   readonly text: string;
 }
 
-/** The line of `source` that its character `offset` is on. */
 function lineAt(source: string, offset: number): number {
   let line = 1;
   for (let at = source.indexOf("\n"); at !== -1 && at < offset; at = source.indexOf("\n", at + 1)) {
@@ -71,16 +58,8 @@ function lineAt(source: string, offset: number): number {
   return line;
 }
 
-/** Where a string is written over two lines: after a backslash that ends a line inside it, or
- * between its closing quote, a `+` and the opening quote of the string that goes on. */
 const SPLIT_STRING_JOIN = /\\\r?\n|["'`]\s*\+\s*["'`]/g;
 
-/**
- * Each raw colour utility that `source` writes, with the line it starts on. `source` is read whole
- * and its comments are read too, since Tailwind's scanner reads them. A class name that is written
- * over two lines, `"bg-" +` and `"white"` below it, or `"bg-\` ending the line and `white"` on the
- * next, is found as the one class its pieces make, beside every class that is whole in the source.
- */
 function rawColorOffenders(source: string): Offender[] {
   const found = Array.from(colorUtilityMatches(source), (match) => ({
     offset: match.index,
@@ -94,7 +73,6 @@ function rawColorOffenders(source: string): Offender[] {
     cuts.push({ at: joined.length, length: join[0].length });
     from = join.index + join[0].length;
   }
-  // With no string split, the joined source is the source, and every class in it is found above.
   if (cuts.length > 0) {
     joined += source.slice(from);
     for (const match of colorUtilityMatches(joined)) {
@@ -115,8 +93,6 @@ function rawColorOffenders(source: string): Offender[] {
 
 describe("no raw Tailwind color utilities outside theme/", () => {
   test("scans a non-trivial number of source files", () => {
-    // A regression guard on the scan itself: if this collapsed to 0, every check below would
-    // vacuously pass without covering anything.
     expect(SCANNED_FILES.length).toBeGreaterThan(20);
   });
 
@@ -167,10 +143,6 @@ describe("no raw Tailwind color utilities outside theme/", () => {
     expect(rawColorOffenders(source)).toEqual(colors.map((text) => ({ line: 1, text })));
   });
 
-  // The Tailwind this package builds with (4.3.3, `tailwindcss/theme.css`) also draws a colour
-  // from a custom property written in parentheses, the shorthand of `[var(--…)]`, and defines the
-  // colour families mauve, mist, olive and taupe beside the 22 older ones. Each class below
-  // compiles to a `color`, `background-color`, `border-color`, `fill` or `--tw-ring-color`.
   test("a Tailwind 4 colour the bracketed row leaves out is refused outside theme/: a custom property in parentheses, and the mauve, mist, olive and taupe families", () => {
     const colors = [
       "bg-(--color-page-paper)",
@@ -203,21 +175,6 @@ describe("no raw Tailwind color utilities outside theme/", () => {
   });
 });
 
-/**
- * What the two tests above guard against: a class name built at runtime by concatenating a
- * prefix onto a swatch name (`` `${prefix}-${swatch.name}` ``) never appears as literal text in
- * any source file, so Tailwind's scanner cannot see it and silently drops it from the built
- * stylesheet (see `classes-in-build-css.ts`). This rejects the construction pattern itself
- * — a hyphen glued directly onto a template-literal expression, with no whitespace between them
- * — inside `classes.ts` and `shell-classes.ts`, the two files allowed to compose Tailwind classes
- * at all. A comment is no code, so this test can describe the pattern in prose without failing
- * on itself.
- *
- * Each template expression of `source` that has a hyphen glued onto it, before its `${` or after
- * its `}`, with the line the glued text starts on. The scanner that knows strings, comments and
- * templates finds where each expression ends, balanced against the braces and templates inside
- * it, so an expression of many lines or with `{ … }` in it is one expression.
- */
 function dynamicClassOffenders(source: string): Offender[] {
   return templateExpressions(source).flatMap(({ start, end }) => {
     const before = source[start - 1] === "-";

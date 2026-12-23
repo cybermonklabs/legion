@@ -1,42 +1,3 @@
-/** What `e2e/acceptance/priorities-production.sh` decides, the look at production's priorities
- *  read that the check c-both-forms-production runs: each look that waits (exit 3) and the line it
- *  ends on, each look that cannot measure (exit 2), and the verdict a look reads (exit 0 or 1): the
- *  full read's from people's access log lines of GET /api/v1/priorities, told from a summary by
- *  each line's `bytes` and from a probe's by its `user_agent`, and the summary's from the lines of
- *  the probe of 200 reads of GET /api/v1/priorities?summary=true that the look sends itself.
- *
- *  Every row runs the script with stand-ins for each program that reaches past this host or reads
- *  its clock: `curl`, which answers Dispatch's /healthz and the summary from the row's own table
- *  and records each request's User-Agent and URL; `gh`, which answers GitHub's compare with the
- *  row's status and records its arguments; `gcloud`, which answers the `logging read` of the
- *  fleet's announcement with the row's entries, the read of the probe's lines with the row's probe
- *  lines, the probe id its filter names put in each, and the read of the three hours with the row's
- *  people's lines, and records its arguments; `sleep`, which records its argument and returns at
- *  once; and `date`, which answers `date -u +%s` with the row's own now and records its arguments.
- *  Each is a bash function the script's bash imports from its environment (`standInFunctions`), so
- *  the script runs unchanged and calls each by the name it calls the program by. So every time a
- *  row reads is the row's own, PROBE_AT among them, and a row holds the exact line the script
- *  prints; the script's 30 s pauses between reads of the probe's lines cost nothing, and the rows
- *  count them. DISPATCH_URL names a host no row reaches. What this file shares with
- *  `priority-list-production.test.ts`, the stand-in `gh` and the answer to a read of a probe's
- *  lines among it, is `production-look-fixture.ts`'s.
- *
- *  The probe's steps are `e2e/acceptance/lib.sh`'s, which both looks run, and
- *  `priority-list-production.test.ts` holds the rows that test them: an input of an earlier probe
- *  that no look prints, a first answer that is not 200, the reads that stop a probe, a probe's
- *  lines that come late, that the log lacks or has lost, or that never reach it, and a line whose
- *  status is not 200. This file holds what the summary's look adds: its full read, the first
- *  answer's two counts, the probe id of another build, how the full read's wait and verdict
- *  combine with the probe's, the negative control under WINDOW_START, and the three rows of the
- *  summary's own negative control that the check's negative control names.
- *
- *  A row of the negative control (WINDOW_START) has a `curl` and a `gh` that fail and are recorded
- *  where they run, so the row holds that the look tested no commit of the fleet and sent no probe.
- *  A row that replays an earlier probe (PROBE_ID, PROBE_AT and PROBE_STOPPED given) has a `curl`
- *  that fails at the summary and is recorded where it runs, so the row holds that the look sent no
- *  read of it.
- */
-
 import { expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -81,57 +42,31 @@ import {
   times,
 } from "./production-look-fixture";
 
-/** The host's clock in every row that names none of its own. */
 const now = "2026-11-25T12:00:00Z";
-/** PROBE_AT of the probe a look sends at `now`: one minute before it. */
 const probeAt = "2026-11-25T11:59:00Z";
 
-/** The URLs a look reads of Dispatch: /healthz, and the summary its probe reads. */
 const healthzUrl = `${dispatchUrl}/healthz`;
 const summaryUrl = `${dispatchUrl}/api/v1/priorities?summary=true`;
 
-/** The arguments of `gh` for GitHub's compare of MERGE_SHA with `anotherSha`. */
 const anotherCompare = `api repos/cybermonklabs/legion/compare/${mergeSha}...${anotherSha} --jq .status`;
 
-/** What the stand-ins answer in one look. */
 interface Production {
-  /** /healthz's `fleet_commit`: `fleetSha` unless given, null where no one build serves. */
   readonly fleetCommit?: string | null;
-  /** Whether /healthz gives no answer: `curl` then fails as an unreachable host makes it. */
   readonly healthzDown?: boolean;
-  /** The status GitHub's compare answers, `ahead` unless given, or `unanswered` where `gh`
-   *  fails. */
   readonly compare?: string;
-  /** The status GitHub's compare of MERGE_SHA with `anotherSha` answers, where it differs from
-   *  `compare`. */
   readonly anotherCompare?: string;
-  /** Whether this look must test no commit: `curl` and `gh` then record the call and fail. */
   readonly testsNoCommit?: boolean;
-  /** Whether this look must send no read of the summary: `curl` then records it and fails. */
   readonly sendsNoProbe?: boolean;
-  /** Whether curl times every read of the summary at 1.5 s; each takes 40 ms otherwise. */
   readonly slowProbe?: boolean;
-  /** Whether every read of the summary answers its two counts as text, not numbers. */
   readonly countsAsText?: boolean;
-  /** People's lines: the text `gcloud logging read` answers the read of the three hours, a line
-   *  each. */
   readonly log?: readonly string[];
-  /** Whether that read fails, as a refused read does. */
   readonly logRefused?: boolean;
-  /** The probe's lines: the text it answers a read of the probe's lines, a line each, `@PROBE@`
-   *  standing for the probe id. */
   readonly probeLog?: readonly string[];
-  /** What `gcloud logging read` answers the read of the fleet's announcement (`Announcement`). */
   readonly announcement?: Announcement;
-  /** The time `date -u +%s` answers, `now` unless given. */
   readonly clock?: string;
 }
 
-/** The five stand-ins of a look, as its environment carries them (`standInFunctions`), and the
- *  people's lines in `dir`/log and the probe's in `dir`/probe-log. What they record goes beside
- *  them in `dir`. */
 function standIns(dir: string, production: Production): Record<string, string> {
-  // `$FUNCNAME` names the stand-in, curl or gh, whose function runs the line.
   const refuse = production.testsNoCommit
     ? ['echo "$FUNCNAME: this look was to test no commit of the fleet" >&2', "return 7"]
     : [];
@@ -189,9 +124,6 @@ function standIns(dir: string, production: Production): Record<string, string> {
   );
 }
 
-/** What one look did: what it printed, and what the stand-ins recorded: each request `curl` was
- *  asked for, the arguments of each `gh`, `gcloud` and `date` call, and each pause `sleep` was
- *  asked for. */
 interface Look extends Printed {
   readonly requests: readonly { readonly agent: string; readonly url: string }[];
   readonly gh: readonly string[];
@@ -200,9 +132,6 @@ interface Look extends Printed {
   readonly sleeps: readonly string[];
 }
 
-/** One look: the script run from the package root with the stand-ins of `production` in its
- *  environment, the required inputs with `inputs` over them (an undefined one taken away), and
- *  `label` as DISPATCH_E2E_CASE. */
 async function look(
   label: string,
   production: Production,
@@ -227,18 +156,14 @@ async function look(
   };
 }
 
-/** How many programs past the host a look ran: curl, gh and gcloud. */
 function reads(run: Look): number {
   return run.requests.length + run.gh.length + run.gcloud.length;
 }
 
-/** How many reads of the summary a look sent. */
 function summaryReads(run: Look): number {
   return run.requests.filter(({ url }) => url === summaryUrl).length;
 }
 
-/** One access log line (`requestLine`) for a read of the priorities that took `elapsed` ms and
- *  sent `bytes`. */
 function accessLine(
   elapsed: number,
   bytes: number,
@@ -262,11 +187,9 @@ function accessLine(
   });
 }
 
-/** The bytes of a full read and of a summary, as production's lines carry them. */
 const fullBytes = 25550;
 const summaryBytes = 151;
 
-/** A line of the full read, and of a summary a person sent, for each time of `elapsed`. */
 function fullLines(elapsed: readonly number[], bytes = fullBytes): string[] {
   return elapsed.map((ms) => accessLine(ms, bytes));
 }
@@ -274,8 +197,6 @@ function summaryLines(elapsed: readonly number[], bytes = summaryBytes): string[
   return elapsed.map((ms) => accessLine(ms, bytes));
 }
 
-/** One line of the probe's read of the summary that took `elapsed` ms, by the probe `probe`:
- *  `@PROBE@`, the probe id the read of the probe's lines names, unless given. */
 function probeLogLine(
   elapsed: number,
   {
@@ -293,14 +214,10 @@ function probeLogLine(
   });
 }
 
-/** The probe's lines, one for each time of `elapsed`. */
 function probeLogLines(elapsed: readonly number[]): string[] {
   return elapsed.map((ms) => probeLogLine(ms));
 }
 
-/** Lines the gcloud filter may hand back of the three hours that are no GET of the route answered
- *  200. Each took 9 s, so counting any of them in the full read changes its verdict. The first four
- *  are lines of the route, which the count of the route's lines holds; the rest are not. */
 const otherLines = [
   accessLine(9000, 400, { method: "POST", status: 201 }),
   accessLine(9000, 120, { status: 500 }),
@@ -315,8 +232,6 @@ const otherLines = [
   "",
 ];
 
-/** Lines the gcloud filter may hand back of the probe that are no line of its read of the summary.
- *  Each took 9 s and answered 500, so counting any of them changes the summary's verdict. */
 const otherProbeLines = [
   probeLogLine(9000, { status: 500, route: "/api/v1/priorities/{id}" }),
   probeLogLine(9000, { status: 500, method: "POST" }),
@@ -325,18 +240,15 @@ const otherProbeLines = [
   "",
 ];
 
-/** The regular expressions of the check's `run`, each line it greps the log for. */
 const passingLines = [
   /^the full read: p90 [0-9]+ ms over [0-9]+ reads, at most 200 ms$/,
   /^the summary: p90 [0-9]+ ms over 200 reads, at most 200 ms$/,
 ];
 
-/** The lines of the verdict a look reads from the log. */
 function verdict(run: Look): string[] {
   return run.lines.filter((line) => /^the (full read|summary): /.test(line));
 }
 
-/** The `gcloud` arguments of a look at the three hours from `start` to `end`. */
 function logRead(start: string, end: string): string[] {
   return accessLogRead(
     'textPayload:"route=/api/v1/priorities "',
@@ -345,17 +257,13 @@ function logRead(start: string, end: string): string[] {
   );
 }
 
-/** The values of a look whose three hours have passed: they start four hours before `now`. */
 const settled = { FLEET_SINCE: "2026-11-25T08:00:00Z", FLEET_COMMIT: fleetSha };
-/** The line a look at a fleet that carries the merge prints before it reads the log. */
 const carriesLine = `production's fleet serves ${fleetSha}, which carries ${mergeSha} (GitHub's compare: ahead): this look reads the three hours from 2026-11-25T08:00:00Z`;
-/** The full read's two lines over the 200 lines of `fullLines(distinct)`. */
 const fullFast = [
   "the full read: p90 180 ms over 200 reads, at most 200 ms",
   "the full read: smallest 25550 bytes, largest 25550 bytes",
 ];
 
-/** The inputs of a look that replays a probe of `commit` sent at `at`, after the settled hours. */
 function replaying(at: string, commit = fleetSha): Record<string, string> {
   return { ...settled, PROBE_ID: `${commit}/${nonce}`, PROBE_AT: at, PROBE_STOPPED: "none" };
 }
@@ -488,12 +396,8 @@ for (const [label, production, wanted] of [
   );
 }
 
-/** The epoch second of `now`, from which a row's announcement counts back. */
 const nowSeconds = secondsOf(now);
 
-/** The line that ends a look before the fleet's three hours have run: the commit the fleet
- *  serves, the start of the three hours, the time they end, and that start and the commit again
- *  as the next look takes them. */
 function waitingLine(since: string, ends: string): string {
   return `production's fleet serves ${fleetSha}, and its three hours start at ${since}: read again at or after ${ends} with FLEET_SINCE=${since} FLEET_COMMIT=${fleetSha}`;
 }
@@ -582,9 +486,6 @@ test(
   rowLimit("short")
 );
 
-/** What the read of the fleet's announcement answers where it does not say when the fleet began
- *  to serve `fleetSha`. Each entry is four hours before `now`, so a look that counted from it
- *  would not wait. */
 const silentAnnouncements: readonly (readonly [string, readonly string[]])[] = [
   ["names another commit", [announcementEntry(nowSeconds - 4 * 3600, anotherSha)]],
   [
@@ -798,12 +699,9 @@ test(
     const earlier = `priorities-production/${fleetSha}/fedcba9876543210/summary`;
     const log = [
       ...fullLines(times(200, 90)),
-      // An earlier probe's lines, whose user agent the log writes bare, of either form's bytes.
       ...times(30, accessLine(9000, fullBytes, { agent: earlier })),
       ...times(30, accessLine(9000, summaryBytes, { agent: earlier })),
-      // A user agent that starts with the probe's name, which the log quotes for its space.
       accessLine(9000, fullBytes, { agent: `"${earlier} x"` }),
-      // People's user agents, each quoted, that hold the probe's name or its field only inside.
       accessLine(90, fullBytes, { agent: `"x ${earlier}"` }),
       accessLine(90, fullBytes, { agent: `"x user_agent=${earlier}"` }),
       accessLine(90, fullBytes, { agent: '"a\\" user_agent=\\"priorities-production/b"' }),

@@ -24,26 +24,9 @@ import { settledValue } from "./settled";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-/**
- * Inside `NoTooltips` - the issue page's Dashboard tab and thread record - no title gives back
- * text an ellipsis cut, so the asker's name and the time are values that wrap inside their own
- * elements and are never cut (`web/src/AGENTS.md`, "Layout", point 2). The card sets its line
- * breaks as if the widest badge state were drawn before any badge shows, so a badge that comes,
- * changes or goes moves no element there, who asked and the time included.
- *
- * Each row seeds a question from a session that stamps a long title and acts for alice, so who
- * asked holds a long name, its "(for alice)" attribution and the live link, opens the view at
- * the 1440 px window, at an ask body exactly 32rem wide, and on the phone's own screen, and reads
- * who asked, the time, the top row and the question before Rewrite, in Rewriting… while the
- * stand-in holds a rewrite the server refuses, in Rewrite failed, and with the badge's wrapper
- * hidden. In every reading the name and the time are drawn whole, with no ellipsis, no line
- * clamp and nothing clipped, and every box is where it was before Rewrite.
- */
-
 const SLACK = 0.5;
 const LONG_ASKER_TITLE = "Audit coordinator for the shared verification run";
 
-/** Who asked, as `ask-card-badge.e2e.ts` reads it: the asker's own name. */
 const NAME =
   "[data-ask-card-asked] [data-ask-asker-name], [data-ask-card-asked] > span:last-child > :first-child:not(:has([data-ask-asker-name]))";
 
@@ -59,7 +42,6 @@ interface Reading {
   readonly cut: readonly string[];
 }
 
-/** Reads the parts in one pass, and which of the name and the time are drawn cut. */
 function readHeader(hand: Hand): Promise<Reading> {
   return hand.frame.evaluate((frame, name) => {
     const origin = frame.getBoundingClientRect();
@@ -86,8 +68,6 @@ function readHeader(hand: Hand): Promise<Reading> {
         y: rect.top - origin.top,
       };
       if (part !== "who asked" && part !== "time") continue;
-      // Drawn whole: no line clamp, no ellipsis, and no text beyond its own box, in it or in
-      // any element inside it.
       for (const each of [element, ...element.querySelectorAll("*")]) {
         if (!(each instanceof HTMLElement)) continue;
         const style = getComputedStyle(each);
@@ -105,7 +85,6 @@ function readHeader(hand: Hand): Promise<Reading> {
   }, NAME);
 }
 
-/** The header once two readings a quarter second apart agree. */
 function settled(hand: Hand): Promise<Reading> {
   return settledValue("the NoTooltips header's boxes and uncut text", () => readHeader(hand), {
     intervals: [250],
@@ -113,7 +92,6 @@ function settled(hand: Hand): Promise<Reading> {
   });
 }
 
-/** Each box of `now` that is not where it was in `before`, by more than `SLACK`. */
 function moved(before: Reading, now: Reading): string[] {
   const out: string[] = [];
   for (const [part, was] of Object.entries(before.boxes)) {
@@ -133,7 +111,6 @@ function moved(before: Reading, now: Reading): string[] {
   return out;
 }
 
-/** Sizes the card's ask body to `rem` of content, as `ask-card-badge.e2e.ts` does. */
 async function sizeBody(hand: Hand, rem: number): Promise<void> {
   await hand.card.evaluate((card, rem) => {
     const body = card.matches("[data-ask-body]") ? card : card.querySelector("[data-ask-body]");
@@ -165,7 +142,6 @@ async function headerKept(page: Page, surface: Surface, bodyWidthRem?: number): 
   await seedProject();
   const token = await mintAgentToken(`notooltips ${surface} ${bodyWidthRem ?? "own"}`, "alice");
   const seeded = await seedSurface(surface, { askerTitle: LONG_ASKER_TITLE, askerToken: token });
-  // The relative time keeps one label during the row; Date.now advances for the page's reads.
   const { created_at } = await askNow(seeded.askId);
   await page.clock.install({ time: new Date(Date.parse(created_at) + 42 * 60_000) });
   const phone = isPhone(page);

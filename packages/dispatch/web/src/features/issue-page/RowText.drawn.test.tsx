@@ -16,30 +16,19 @@ import { IssueTree } from "./IssueTree";
 import { RowText } from "./RowText";
 import { AppProviders } from "./slots/stage-fixtures";
 
-/**
- * A row's words as the page draws them from the server's reading (`RowText`), read through the
- * keys a reader reaches them by: the outline is one tab stop, and `f` steps through the focused
- * row's links and controls (`useTreeKeymap.ts`'s `rowStops`).
- */
-
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** The page's own `issue` scope, which every one of the outline's keys is registered in. */
 function IssueScope(): ReactNode {
   useKeymapScope("issue");
   return null;
 }
 
-/** A comment whose one link carries a mark on some of its words. */
 const MARKED_LINK = "[the **HTTP** rule](https://example.com/x)";
 
-/** A comment whose one link, to a Dispatch reference, carries a mark on some of its words. */
 const MARKED_REFERENCE = "[the **spec** rule](dispatch://CORE-1/spec)";
 
-/** The page's outline of one comment of alice's whose words are `text`, under the page's own
- *  providers and its `issue` scope. */
 function drawComment(text: string): RenderResult {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -76,7 +65,6 @@ function drawComment(text: string): RenderResult {
   );
 }
 
-/** The comment's row in `view`, once it draws its words' link. */
 function commentRow(view: RenderResult): Promise<HTMLElement> {
   return waitFor(() => {
     const drawn = view.container.querySelector<HTMLElement>(
@@ -87,16 +75,12 @@ function commentRow(view: RenderResult): Promise<HTMLElement> {
   });
 }
 
-// A link whose words hold a mark is one link, one stop of `f` and one link read aloud: Proof's
-// schema ranks `link` first, so the painter draws one anchor holding the mark rather
-// than an anchor for each run of the words.
 test("a row's marked link is one stop of the f key", async () => {
   const user = userEvent.setup();
   const view = drawComment(MARKED_LINK);
   try {
     const row = await commentRow(view);
     act(() => row.focus());
-    // Each `f` moves to the row's next stop, and the last comes back round to the first.
     const stops: Element[] = [];
     for (let press = 0; press < 10; press += 1) {
       await user.keyboard("f");
@@ -115,9 +99,6 @@ test("a row's marked link is one stop of the f key", async () => {
   }
 });
 
-// Each anchor of a Dispatch reference is a portal's host (`collectReferenceAnchors`). The painter
-// draws a marked link as one anchor holding every word, and `joinSplitLinks` skips a reference's
-// anchor, so no portal, and none of the words, is taken off the page.
 test("a row's reference link whose words carry a mark keeps all its words", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
     documents: [
@@ -143,8 +124,6 @@ test("a row's reference link whose words carry a mark keeps all its words", asyn
   }
 });
 
-// The reference link the painter draws as one anchor is one stop of `f`, and its words keep
-// their mark, so the stop reads as all of them.
 test("a row's marked reference link is one stop of the f key", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
     documents: [
@@ -165,7 +144,6 @@ test("a row's marked reference link is one stop of the f key", async () => {
       )
     );
     act(() => row.focus());
-    // Each `f` moves to the row's next stop, and the last comes back round to the first.
     const stops: Element[] = [];
     for (let press = 0; press < 10; press += 1) {
       await user.keyboard("f");

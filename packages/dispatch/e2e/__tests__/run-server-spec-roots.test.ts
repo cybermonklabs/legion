@@ -6,9 +6,6 @@ import { fileURLToPath } from "node:url";
 
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
-// `e2e/run-server.sh` passes the server the root of The Spec from `DISPATCH_E2E_SPEC_ROOTS`, read
-// before the script removes every inherited `DISPATCH_*` variable, as it reads
-// `DISPATCH_E2E_SERVER_BIN`. A stand-in server binary prints what it got.
 const runServer = fileURLToPath(new URL("../run-server.sh", import.meta.url));
 const directory = temporaryDirectory("run-server-spec-roots");
 const binary = join(directory, "envoy-dispatch");
@@ -52,7 +49,6 @@ test("run-server.sh names STE-1 as the root of The Spec unless DISPATCH_E2E_SPEC
     "DISPATCH_SPEC_ROOTS=ACME-1,ACME-7\n"
   );
   expect(await specRootsGiven({ DISPATCH_E2E_SPEC_ROOTS: "" })).toBe("DISPATCH_SPEC_ROOTS=\n");
-  // The server's own setting in the caller's shell does not reach it: the sweep removes it.
   expect(await specRootsGiven({ DISPATCH_SPEC_ROOTS: "ACME-9" })).toBe(
     "DISPATCH_SPEC_ROOTS=STE-1\n"
   );

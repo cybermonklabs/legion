@@ -61,8 +61,6 @@ const assignee = process.env.PRIORITY_PAGE_LAB_ASSIGNEE ?? "";
 const assigned = process.env.PRIORITY_PAGE_LAB_ASSIGNED ?? "";
 const agentPrefix = "priority-page-lab";
 const FIRST_ROW_MS = 30_000;
-/** What the table says in place of rows while a view waits for the whole read
- *  (`IssuesTable`'s `waitingForRows`), and where a view matches no row. */
 const WAITS_WORDS = "Filters and sorts apply once every issue is in.";
 const NO_MATCH = "No issues match these filters.";
 
@@ -93,10 +91,6 @@ test("the priority page's first rows, the reads behind them, and the whole resul
       firstRowMs = null;
     }
     const shown = new Set(firstRowMs === null ? [] : await drawnKeys(page));
-    // The first rows come from the read whose answer the page had first among those whose rows
-    // hold them: the first page, unless the whole read answered before it. Each answer's end is
-    // its request's start plus its response's end, both by the browser's own clock. The loop
-    // waits for each read the page sent to settle, so none is still out when the context closes.
     const holding: { index: number; end: number }[] = [];
     for (const [index, request] of sent.entries()) {
       const response = await request.response();
@@ -119,10 +113,6 @@ test("the priority page's first rows, the reads behind them, and the whole resul
   const context = await browser.newContext({ userAgent: `${agentPrefix}/whole` });
   await signIn(context, "alice");
   const page = await context.newPage();
-  // The table says every issue is in once its notice of the rest goes. A page that draws no row
-  // within the wait, as one whose first read the server refuses, shows neither whole-result row.
-  // A whole read that fails ends the notice too, with the table's alert in its place: the rows in
-  // are then not every issue, and the run cannot measure the whole result.
   const everyIssueIn = async (on: Page = page) => {
     try {
       await on.locator(ROW).first().waitFor({ timeout: 60_000 });
@@ -147,10 +137,6 @@ test("the priority page's first rows, the reads behind them, and the whole resul
     await page.getByRole("checkbox", { name: "Assignee" }).check();
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: /^Filter Assignee/ }).click();
-    // The assignee's option, named by the login and then its count (`ColumnFilter`): a name
-    // holding the login, which no other option's does. The filter offers the values of the rows
-    // the table holds, so a table that holds only its first page may offer no such option: then
-    // the filter cannot show the issue either.
     const option = page
       .getByRole("listbox", { name: "Assignee options" })
       .getByRole("option", { name: assignee });
@@ -175,7 +161,6 @@ test("the priority page's first rows, the reads behind them, and the whole resul
     );
     first = (await drawnKeys(page))[0] ?? null;
   }
-  // The highest key of the priority's issues, read from the API 200 rows at a time.
   let highest: { key: string; number: number } | null = null;
   for (let offset = 0; ; ) {
     const answer = await context.request.get(
@@ -192,8 +177,6 @@ test("the priority page's first rows, the reads behind them, and the whole resul
   }
   await context.close();
 
-  // While the whole read is out: two loads whose address already sets a sort, and a filter beside
-  // it, each with its whole read of the work held in the browser until the table has been read.
   const waitingContext = await browser.newContext({ userAgent: `${agentPrefix}/waiting` });
   await signIn(waitingContext, "alice");
   const waitingPage = await waitingContext.newPage();
@@ -201,8 +184,6 @@ test("the priority page's first rows, the reads behind them, and the whole resul
   let heldRequests = 0;
   await waitingPage.route(isIssueList, async (route) => {
     const url = new URL(route.request().url());
-    // The whole read of the work, the one read of it that names no `limit`: held in the paged
-    // form so the table is read with its first page alone. The whole form's first read is it.
     if (
       process.env.READS_WHOLE !== "1" &&
       url.searchParams.get("advances") === priority &&
@@ -222,20 +203,12 @@ test("the priority page's first rows, the reads behind them, and the whole resul
     let held: (string | null)[] = [];
     let says: string | null = null;
     try {
-      // The table drawn from the first page alone, its whole read held: rows, or words in their
-      // place.
       await waitingPage.locator(ROW).first().or(waits).or(nothing).waitFor({ timeout: 60_000 });
       if (process.env.READS_WHOLE !== "1") {
-        // Observe after the route actually holds a request, not merely after the first render.
-        // Record zero on timeout; the driver decides error precedence against earlier defects.
         try {
           await expect.poll(() => heldRequests, { timeout: 10_000 }).toBeGreaterThan(0);
-        } catch {
-          // A zero count remains evidence that this case did not exercise a hold.
-        }
+        } catch {}
       }
-      // What the table shows in place of the held whole read, once it has settled on one state:
-      // its words that it waits, its words that nothing matches, or rows.
       const drawn = await settledState("the table while the whole read is held", [
         ["waits", waits],
         ["nothing", nothing],
@@ -244,7 +217,6 @@ test("the priority page's first rows, the reads behind them, and the whole resul
       says = drawn === "waits" ? WAITS_WORDS : drawn === "nothing" ? NO_MATCH : null;
       held = await drawnKeys(waitingPage);
     } catch {
-      // Neither rows nor words within the wait: `held` stays empty and `says` null.
     } finally {
       later.resolve();
     }

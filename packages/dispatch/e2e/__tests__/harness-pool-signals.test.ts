@@ -9,32 +9,6 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 
 import { rowLimit, runBounded, watch, whether } from "./bounded-subprocess";
 
-// What e2e/harness-pool.ts does with a signal no Playwright runner handles, once its stack is up:
-// a SIGTERM, a closing terminal's SIGHUP, or its quit key's SIGQUIT. Each stops the stack, once,
-// and then ends the process with that signal's own disposition, where without the pool's listener
-// its default action ended the process at once and left the stack's detached processes serving.
-// A SIGHUP or a SIGQUIT that comes again while the stack stops changes nothing. The pool runs in a
-// script of its own, under Bun, with a stand-in for e2e/harness-start.ts loaded in that module's
-// place by a preload: the stand-in harness's stop sends STOP_SIGNAL, where one is named, waits until
-// that signal is handled, and prints a line. The script starts one stack on a DATABASE_URL it names,
-// so no Postgres starts, says whether it still ignores SIGHUP, and then sends itself UP_SIGNAL. It
-// runs under a shell that sets the core size to 0, so a SIGQUIT that meets its default action
-// writes no core into the tree.
-//
-// That limit is not enough on its own. The kernel enforces a core size of 0 only on a dump to a
-// file: where `/proc/sys/kernel/core_pattern` pipes the dump to a program, as an Ubuntu runner's
-// apport or systemd-coredump does, it still writes the whole core to that program (fs/coredump.c
-// skips a piped dump for a limit of 1 alone; core(5), "Piping core dumps to a program"), and the
-// process ends only once the dump is written. So on Linux, before it raises UP_SIGNAL, the script
-// makes itself not dumpable, `prctl(PR_SET_DUMPABLE, 0)`, which the kernel checks before any dump,
-// piped or not.
-//
-// Where a row names a signal it ignores, the shell ignores that one first, as `nohup` ignores
-// SIGHUP for the command it runs; it stays ignored once the stack is up, where a listener for it
-// would have cleared the ignore and ended the run on the signal it was started to outlive. Where
-// the mask that says what a process ignores cannot be read (gVisor, a machine with no /proc), the
-// pool arms no SIGHUP or SIGQUIT listener (e2e/signal-ignores.ts), so the rows that send those,
-// and the row that reads the mask, are skipped there by name.
 const withoutMasks = skipWithoutIgnoreMasks(
   "packages/dispatch/e2e/__tests__/harness-pool-signals.test.ts"
 );
@@ -122,7 +96,6 @@ for (const row of [
   { up: "SIGTERM", ignored: "HUP" },
 ] as const) {
   const ignored = "ignored" in row ? row.ignored : undefined;
-  // Every row but a SIGTERM alone sends a SIGHUP or a SIGQUIT, or reads the mask.
   const masks = row.up !== "SIGTERM" || "stop" in row || ignored !== undefined;
   test.skipIf(withoutMasks && masks)(
     `a ${row.up}${"stop" in row ? ` and a ${row.stop} while the stack stops` : ""}${ignored === undefined ? "" : ` to a run started ignoring SIG${ignored}`} stops the pool's stack once and ends the process by the ${row.up}`,
@@ -173,14 +146,6 @@ for (const row of [
   );
 }
 
-// e2e/harness-up.ts over this pool, with the same stand-in harness: a SIGHUP or a SIGQUIT once its
-// stack is up reaches both harness-up's own listener and the pool's, and each calls `stopStacks`.
-// The two are one stop, since `stopStacks` waits for a stop under way: the stand-in harness's stop
-// runs once, and the script then ends, exit 0, as a Ctrl-C ends it. Two stops of one stack at once
-// would each take the other's work (`stopStacks`). The signal is sent once the script has printed
-// its last export line, the moment its stack is up; the row reads the script's output as it comes,
-// so it starts the script itself rather than through `runBounded`, which hands the output over
-// only at the end, and kills it at the short bound should it never end.
 for (const signal of ["SIGHUP", "SIGQUIT"] as const) {
   test.skipIf(withoutMasks)(
     `a ${signal} to e2e/harness-up.ts over the pool stops its stack once`,
@@ -210,11 +175,7 @@ for (const signal of ["SIGHUP", "SIGQUIT"] as const) {
       );
       const ended = watch(run.exited);
       try {
-        // stderr is read whole only once harness-up has ended: its text settles at its end, so a
-        // message that awaited it before the signal would wait for an end nothing has asked for.
         const stderr = new Response(run.stderr).text();
-        // The output is read as it comes, and to its end, while the row waits on the line and then
-        // on the exit, as harness-up's own caller reads it (e2e/visual-run.sh's fifo).
         const reader = run.stdout.getReader();
         const decoder = new TextDecoder();
         let stdout = "";

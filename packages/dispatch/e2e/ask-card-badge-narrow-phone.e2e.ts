@@ -25,27 +25,9 @@ import { settledValue } from "./settled";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
-/**
- * The rewrite badge on a phone's narrow screens: the iPhone project's own 390 px screen with
- * every `rem` 20 px (`LARGE_FONT`, a reader's own larger default font), a 360 px screen, the
- * narrowest `bun run e2e:layout` reads, and a 320 px one, both at the browser's own 16 px. The
- * question is from a session that stamps a long title and acts for alice, so who asked holds
- * the session's state mark, its control, its "(for alice)" attribution and its live link, each
- * at the touch floor's least.
- *
- * In every state the badge draws - Rewriting… while the stand-in holds a rewrite the server
- * refuses, then Rewrite failed - the badge and every other part of the card's top row stand
- * inside the card's box, and the page does not scroll sideways (`web/src/AGENTS.md`,
- * "Layout", point 4: nothing scrolls sideways, and nothing is cut off sideways without an
- * ellipsis); and the top row keeps its height and the question its top, as the badge moves
- * nothing on any card (`ask-card-badge.e2e.ts`).
- */
-
 const SLACK = 0.5;
 const LONG_ASKER_TITLE = "Audit coordinator for the shared verification run";
 
-/** The phone screens the rows read: a width in px, or the iPhone project's own, and a default
- *  font size in px. */
 const SCREENS: readonly { readonly font: number; readonly width?: number }[] = [
   { font: LARGE_FONT },
   { font: 16, width: 360 },
@@ -53,15 +35,12 @@ const SCREENS: readonly { readonly font: number; readonly width?: number }[] = [
 ];
 
 interface Reading {
-  /** Each drawn part of the top row that stands outside the card's box, named. */
   readonly outside: readonly string[];
-  /** How far the page scrolls sideways, in px. */
   readonly pageOverflow: number;
   readonly questionTop: number;
   readonly rowHeight: number;
 }
 
-/** Reads the card's top row and question in one pass. */
 function readRow(hand: Hand): Promise<Reading> {
   return hand.frame.evaluate((frame) => {
     const origin = frame.getBoundingClientRect();
@@ -73,7 +52,6 @@ function readRow(hand: Hand): Promise<Reading> {
     const { left, right } = card.getBoundingClientRect();
     const outside: string[] = [];
     for (const element of [row, ...row.querySelectorAll("*")]) {
-      // The parts a reader sees: none that is hidden, or inside what is hidden from every reader.
       const own = getComputedStyle(element);
       if (own.visibility === "hidden" || own.display === "none") continue;
       if (element.closest("[aria-hidden='true']") !== null) continue;
@@ -88,8 +66,6 @@ function readRow(hand: Hand): Promise<Reading> {
         );
       }
     }
-    // A decision block's question is the block's own text above its card; every other card's
-    // is its own.
     const question =
       frame.querySelector(":scope > [data-proof-block-content]") ??
       frame.querySelector("[data-ask-question]");
@@ -103,7 +79,6 @@ function readRow(hand: Hand): Promise<Reading> {
   });
 }
 
-/** The row once two readings a quarter second apart agree. */
 function settled(hand: Hand): Promise<Reading> {
   return settledValue("the phone card's top row and question measurements", () => readRow(hand), {
     intervals: [250],
@@ -149,8 +124,6 @@ for (const { font, width } of SCREENS) {
           askerTitle: LONG_ASKER_TITLE,
           askerToken: token,
         });
-        // The relative time keeps one label during the row; Date.now advances for the page's
-        // reads.
         const { created_at } = await askNow(seeded.askId);
         await page.clock.install({ time: new Date(Date.parse(created_at) + 42 * 60_000) });
         const hand = await openSurface(page, surface, seeded, "phone");

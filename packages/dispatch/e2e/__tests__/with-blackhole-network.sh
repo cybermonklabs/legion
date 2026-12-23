@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Keep loopback for the test servers. The dummy interface drops TEST-NET-1.
 set -euo pipefail
 
 # shellcheck disable=SC2016 # The inner bash expands the test command after entering the namespace.

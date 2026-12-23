@@ -8,13 +8,10 @@ import { type Box, boxes, openBox } from "./textarea-lists";
 import { seedWritingBoxes } from "./writing-boxes";
 
 interface Heights {
-  /** The part of the page `openBox` scopes the box to, which holds any line drawn under it. */
   readonly box: number;
   readonly field: number;
 }
 
-/** Each box's heights at rest at `d452b82d`'s client, in CSS pixels at 1280 by 844, as this row
- *  printed them there. */
 const D452B82D_HEIGHTS: Record<Box, Heights> = {
   "agent live composer": { box: 61, field: 44 },
   "ask answer": { box: 446.375, field: 96 },
@@ -32,10 +29,6 @@ test("each box at rest is no taller than at d452b82d", async ({ page }) => {
   const world = await seedWritingBoxes();
   await page.setViewportSize({ height: 844, width: 1280 });
   const heights: [Box, Heights][] = [];
-  // Every box in the row's own page, so its check of uncaught page errors covers each. A page
-  // asks before it is left only while a write it shows waits for Dispatch's answer
-  // (`beforeunload` in web/src/features/writes/write-storage.ts), and opening a box sends none,
-  // so each box's page lets the next navigation go.
   for (const box of boxes) {
     const { field, scope } = await openBox(page, world, box);
     heights.push([

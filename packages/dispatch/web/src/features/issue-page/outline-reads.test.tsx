@@ -39,32 +39,18 @@ import type { SOURCE_LINES } from "./tree-read-state";
 import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 import { check, VERIFICATION_SLUG } from "./verification-filter/verification-fixtures";
 
-/**
- * The outline's reads (`useOutlineReads`) called from two places of one page: the body, and a
- * second caller beside it, which stands in for Details' agents-only turn - a later part's caller,
- * which reads them while an address names an item beside the outline. The reads and how they are
- * kept fresh are in one place, so each read is one request shared by its key, a caller mounted
- * again reads none of them again, and both callers hold one tree.
- */
-
-// The hook as its module defines it, read before the case's spy stands in for the module's
-// export, which every import of it - this file's own included - reads from then on.
 const useOutlineReadsItself = outlineReads.useOutlineReads;
 
-/** What each caller's last render of the outline's reads gave it. */
 interface Held {
   body?: outlineReads.OutlineReads;
   second?: outlineReads.OutlineReads;
 }
 
-/** A caller of the outline's reads beside the body, standing in for a later part's, holding
- *  what they gave it. */
 function SecondCaller({ held, issue }: { held: Held; issue: IssueDetails }): ReactNode {
   held.second = useOutlineReadsItself(issue);
   return null;
 }
 
-/** The outline's reads as the body calls them, holding what they gave it in `held`. */
 function bodyReads(held: Held): typeof useOutlineReadsItself {
   return function useBodyReads(issue) {
     const given = useOutlineReadsItself(issue);
@@ -73,13 +59,11 @@ function bodyReads(held: Held): typeof useOutlineReadsItself {
   };
 }
 
-/** Each of the outline's six reads, sent once. */
 const SENT_ONCE = { asks: 1, comments: 1, coverage: 1, decisions: 1, messages: 1, results: 1 };
 
 test("the body and a second caller of the outline's reads send each read once and hold one tree", async () => {
   const issue: IssueDetails = { ...issueDetails(), artifacts: [] };
   const route = { key: issue.key, kind: "issue" } as const;
-  // The app's client's `staleTime` (`main.tsx`), which a read that sets none of its own takes.
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
   });
@@ -93,7 +77,6 @@ test("the body and a second caller of the outline's reads send each read once an
   };
   const sent = () =>
     Object.fromEntries(Object.entries(reads).map(([name, read]) => [name, read.mock.calls.length]));
-  // The reader and the names, answered so that neither reaches the network.
   const others = [
     spyOn(api, "whoAmI").mockResolvedValue({ kind: "user", login: "alice" } as never),
     spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never),
@@ -130,12 +113,9 @@ test("the body and a second caller of the outline's reads send each read once an
       bodyGave.root
     );
 
-    // The second caller mounted again more than 30 s after the reads answered reads none of
-    // them again: it keeps them fresh by events, as the body does.
     view.rerender(draw(false));
     setSystemTime(Date.now() + 31_000);
     view.rerender(draw(true));
-    // Long enough for a read the mount started to have been sent.
     await waitInAct(50);
     expect(
       sent(),
@@ -148,7 +128,6 @@ test("the body and a second caller of the outline's reads send each read once an
   }
 });
 
-/** The outline's reads of `issue`, alone under the page's providers, holding what they gave. */
 function renderReads(issue: IssueDetails, client: QueryClient, held: Held) {
   const route = { key: issue.key, kind: "issue" } as const;
   return render(
@@ -162,11 +141,6 @@ function renderReads(issue: IssueDetails, client: QueryClient, held: Held) {
   );
 }
 
-// The page's first focus waits until every read the rows come from has answered, so it lands
-// once where no read still out draws rows above it (`IssueTree`'s opening). A read that answers
-// with a failure has answered too: waiting for a read to hold data, a failed one held the first
-// focus back for ever. Each of the six reads counts, and so does each document's blocks read:
-// the case leaves one of each out in turn, answers the other, and then fails the one left out.
 test("the outline's reads are settled once each read and each document's blocks have answered, a failure among them", async () => {
   for (const last of ["messages", "blocks"] as const) {
     const issue = issueDetails();
@@ -192,12 +166,10 @@ test("the outline's reads are settled once each read and each document's blocks 
     try {
       const view = renderReads(issue, client, held);
       await waitFor(() => expect(api.listIssueMessages).toHaveBeenCalled());
-      // The read that is not the last answers.
       if (last === "messages") blocks.resolve([] as never);
       else messages.resolve([]);
       await waitInAct(20);
       expect(held.second?.readsSettled, `settled with the ${last} read still out`).toBe(false);
-      // The last fails.
       if (last === "messages") messages.reject(new Error("the messages' read failed"));
       else blocks.reject(new Error("the spec's blocks read failed"));
       await waitFor(() =>
@@ -213,10 +185,6 @@ test("the outline's reads are settled once each read and each document's blocks 
   }
 });
 
-/** One read the outline's rows come from, as a case of the two tests below fails it: the
- *  answer its source gives, the one row that answer draws (`row`, by its node id and the words
- *  it shows), the name the names read gives that row where its words come from there (`named`),
- *  the line and words its failure draws, and the key it is read under. */
 interface SourceCase {
   readonly answer: unknown;
   readonly issue: IssueDetails;
@@ -228,8 +196,6 @@ interface SourceCase {
   readonly source: keyof typeof SOURCE_LINES | "blocks";
 }
 
-/** Answers every source read, the case's own with its row's answer and each other one empty
- *  but the comments; a case changes only the read whose visible failure it exercises. */
 function stubSourceReads(entry: SourceCase) {
   function answer<T>(source: SourceCase["source"], empty: T): T {
     return entry.source === source ? (entry.answer as T) : empty;
@@ -259,7 +225,6 @@ function stubSourceReads(entry: SourceCase) {
   };
 }
 
-/** The real Conversation outline and a caller beside it, as with Contents or the view row. */
 function renderBodyAndReads(issue: IssueDetails, client: QueryClient, held: Held) {
   const route = { key: issue.key, kind: "conversation" } as const;
   return render(
@@ -274,8 +239,6 @@ function renderBodyAndReads(issue: IssueDetails, client: QueryClient, held: Held
   );
 }
 
-/** The case's row, visible with its source's words. A folded or unfocused row draws its first
- *  line, not `data-node-words`, so the words are read from the whole row. */
 function expectRow(container: HTMLElement, row: SourceCase["row"]): void {
   const drawn = container.querySelector<HTMLElement>(nodeRowSelectorOf(row.id));
   if (drawn === null) throw new Error(`the Conversation outline drew no row ${row.id}`);
@@ -283,8 +246,6 @@ function expectRow(container: HTMLElement, row: SourceCase["row"]): void {
   expect(drawn).toHaveTextContent(row.words);
 }
 
-/** A plan task block of a document, as the blocks read answers it: its words come from the
- *  names read, by its own address. */
 const TASK_BLOCK: ArtifactBlock = {
   attributes: [],
   from: 0,
@@ -295,7 +256,6 @@ const TASK_BLOCK: ArtifactBlock = {
   type: "plan_task",
 };
 
-/** A message thread a person began, which the outline draws as a turn. */
 const HELD_MESSAGE: MessageRead = {
   message: {
     author: { id: "alice", kind: "user" },
@@ -313,7 +273,6 @@ const HELD_MESSAGE: MessageRead = {
   replies: [],
 };
 
-/** Each source's own row, words and refresh key, including each role a document can play. */
 function sourceCases(): readonly SourceCase[] {
   const issue = issueDetails();
   const key = issue.key;
@@ -418,7 +377,6 @@ function sourceCases(): readonly SourceCase[] {
 test("each missing source draws its own failure and Retry, keeps its alert while retrying, and announces only a new failure", async () => {
   const cases = sourceCases();
   for (const entry of cases) {
-    // A held read beside the failed one, whose failed refresh must leave the failed read's line.
     const besideSource = entry.source === "results" ? "coverage" : "results";
     const beside = cases.find(({ source }) => source === besideSource);
     if (beside === undefined) throw new Error(`no ${besideSource} case to refresh`);

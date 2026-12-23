@@ -99,7 +99,6 @@ test(
         expect(configured).toContain(fallback);
         expect(all).toContain(fallback);
       } else {
-        // These rows tie on elapsed and handler time; localeCompare orders "a" before "Z".
         expect(configured).toContain("Ranked sample: request:a |");
         expect(all).toContain("Ranked sample: request:Z |");
       }
@@ -109,7 +108,6 @@ test(
       checkRecord(run.stdout);
     }
     expect(lineRun.stdout).toBe(arrayRun.stdout);
-    // The handler exit time in the Go line, not ingestion time, also survives the envelope.
     expect(logsFromFile(await Bun.file(cloud).text()).requests.map(({ at }) => at)).toEqual(
       logsFromFile(await Bun.file(local).text()).requests.map(({ at }) => at)
     );
@@ -395,7 +393,6 @@ if (process.argv.slice(2).join(" ") !== "merge-base --is-ancestor ${merge} ${ser
 `
     );
     await Promise.all([chmod(gcloud, 0o755), chmod(git, 0o755)]);
-    // Intercept the CLI's source reads before they can reach any network, even on a regression.
     await Bun.write(
       preload,
       `globalThis.fetch = async (url, options) => {
@@ -479,7 +476,7 @@ test(
       entry(10 - i, logStamp(boundary, fraction))
     );
     const older = Array.from({ length: 7 }, (_, i) => entry(7 - i, logStamp(boundary - 1)));
-    const padding = 20_000 - newer.length - 2; // Leave room for two of the three tied rows.
+    const padding = 20_000 - newer.length - 2;
     const ignored = {
       textPayload: `${requestText(1)} aborted=true`,
       timestamp: logStamp(boundary + 1),
@@ -540,7 +537,6 @@ test(
     const postExamples = Array.from({ length: 40 }, (_, i) =>
       pressExamples(i + 1, ROUTES.live)
     ).flat();
-    // Revalidate the configured login's p90 Inbox press on a route the first screen also reads.
     const postRequests = postExamples.map(({ request }) =>
       request.insertId === "press-inbox-open-18"
         ? { ...request, jsonPayload: { ...request.jsonPayload, status: 304 } }

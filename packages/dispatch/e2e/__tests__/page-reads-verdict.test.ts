@@ -40,12 +40,10 @@ test("a record of total 2,200,000 with refetch 1,100,000 is over", () => {
   expect(judged).toMatchObject({ broken: ["total_max"], verdict: "FAIL" });
   expect(judged.line).toContain("refetch_share=0.1122");
 
-  // A group short of the views asked for, with no record over the bound, is no pass.
   expect(judgeGroup(group({ views: 5 }), 20)).toMatchObject({ broken: [], verdict: "UNKNOWN" });
 });
 
 test("a named issue's one record over the bound fails at any count of views", () => {
-  // Its first screen's quantiles over 5 views are judged only at the count asked for.
   expect(
     judgeGroup(group({ first_screen_p90: 3_000, over: 2, total_max: 3_000_000, views: 5 }), 20)
   ).toMatchObject({ broken: ["total_max"], verdict: "FAIL" });
@@ -59,21 +57,16 @@ test("a quantile a group is held to that no record gave is UNKNOWN, never a pass
 });
 
 test("loads that drew no first screen count as slower than every drawn one; unreadable loads count in neither", () => {
-  // 3 of 20 not drawn (15%) breaks p90 and p99 though every drawn load was fast.
   expect(judgeGroup(group({ not_drawn: 3 }), 20)).toMatchObject({
     broken: ["first_screen_p90", "first_screen_p99"],
     verdict: "FAIL",
   });
-  // 1 of 20 (5%) breaks p99 alone.
   expect(judgeGroup(group({ not_drawn: 1 }), 20).broken).toEqual(["first_screen_p99"]);
-  // With 19 of 20 unreadable, the one readable load drew: it holds its bounds.
   expect(judgeGroup(group({ unreadable: 19 }), 20)).toMatchObject({ broken: [], verdict: "PASS" });
 });
 
 type FakeRecord = Record<string, string | number | boolean>;
 
-/** Datadog's aggregate over `records` as RUM answers it: the records the query's scope selects,
- *  bucketed by the query's group-by fields, each record that lacks one of them left out. */
 function aggregate(records: readonly FakeRecord[], query: RumQuery): RumAnswer {
   const kept = records.filter((record) => {
     if (query.query.includes("@context.view:board") && record.view !== "board") return false;
@@ -118,8 +111,6 @@ function aggregate(records: readonly FakeRecord[], query: RumQuery): RumAnswer {
   };
 }
 
-/** 25 records of each tab but Steps, and 25 of the Board with lanes off and with lanes on, as the
- *  page sends them: an issue's record has a tab and no lanes, a Board's lanes and no tab. */
 function records(): FakeRecord[] {
   const issue = ISSUE_TABS.filter((tab) => tab !== "steps").flatMap((tab) =>
     Array.from({ length: 25 }, (_value, index) => ({
@@ -156,7 +147,6 @@ test("each aggregate groups by one field every record of its kind carries, so ev
     `issue=CORE-1:${13 * (ISSUE_TABS.length - 1)}`,
   ]);
   const judged = groups.map((each) => judgeGroup(each, 20));
-  // The tab with no record is UNKNOWN; every other view holds its bounds.
   expect(judged.filter(({ verdict }) => verdict !== "PASS").map(({ line }) => line)).toEqual([
     "UNKNOWN view=issue tab=steps: 0 views",
   ]);

@@ -47,8 +47,6 @@ test("a user preference stays at its caller default until login, then follows th
     expect(window.localStorage.getItem(undefinedKey)).toBeNull();
 
     await act(async () => whoAmIResult.resolve({ event_head: "0", kind: "user", login: "alice" }));
-    // The click made while the identity was pending left the button at "board" already, so its
-    // text alone does not say the login has resolved: wait for alice's identity, then her value.
     await waitFor(() =>
       expect(queryClient.getQueryData<AuthenticatedUser>(["whoami"])).toEqual({
         event_head: "0",
@@ -72,8 +70,6 @@ test("a user preference stays at its caller default until login, then follows th
   }
 });
 
-/** A preference whose `read` folds two stored values into one, as the Board's panel folds an
- *  "expanded" stored while no filter is on into shut. */
 function FoldingProbe() {
   const [open, setOpen] = useUserPreference(
     "project.issue-filters",
@@ -96,7 +92,6 @@ test("a preference write whose value is already stored is not made", async () =>
   });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const key = userPreferenceStorageKey("alice", "project.issue-filters");
-  // The page's storage, swapped for one that keeps every write made to it.
   const storage = installCountingStorage({ [key]: "expanded" });
   const view = render(
     <QueryClientProvider client={queryClient}>
@@ -105,12 +100,9 @@ test("a preference write whose value is already stored is not made", async () =>
   );
 
   try {
-    // The signed-in identity, which is what lets the hook write at all.
     await waitFor(() => expect(queryClient.getQueryData(["whoami"])).toBeDefined());
-    // Shut by its read while "expanded" is stored: opening it would write "expanded" over itself.
     await user.click(screen.getByRole("button", { name: "shut" }));
     expect(storage.writes).toEqual([]);
-    // Closing it changes what is stored, so that write is made.
     await user.click(screen.getByRole("button", { name: "open" }));
     expect(storage.writes).toEqual([[key, "collapsed"]]);
   } finally {
@@ -120,7 +112,6 @@ test("a preference write whose value is already stored is not made", async () =>
   }
 });
 
-/** A client signed in as alice that never asks who is signed in again. */
 function aliceSignedIn(): QueryClient {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -129,8 +120,6 @@ function aliceSignedIn(): QueryClient {
   return client;
 }
 
-/** One reader of a preference: a button named `name` that shows the value the reader holds and
- *  writes `next` when it is pressed. `seen` is told each value the reader draws. */
 function Reader<T>({
   name,
   next,
@@ -165,13 +154,10 @@ function shown(name: string): string | null {
   return screen.getByRole("button", { name }).textContent;
 }
 
-/** The project's issue view, as `ProjectPage` reads it: the Board where "board" is stored, else
- *  the List. */
 function readView(stored: string | null): "board" | "list" {
   return stored === "board" ? "board" : "list";
 }
 
-/** Each preference's key for alice, written out, so a key that changed its form fails here. */
 const ALICE_KEYS: Record<UserPreference, string> = {
   "inbox.folded-groups": "dispatch.inbox.folded-groups:alice",
   "inbox.pane-width": "dispatch.inbox.pane-width:alice",
@@ -217,7 +203,6 @@ describe("a preference reaches every reader", () => {
 
       await user.click(writer);
       expect([shown("Writer"), shown("Other")]).toEqual(["board", "board"]);
-      // The same two buttons: neither reader was mounted again to take the write.
       expect(screen.getByRole("button", { name: "Writer" })).toBe(writer);
       expect(screen.getByRole("button", { name: "Other" })).toBe(other);
       expect(storage.writes).toEqual([[ALICE_KEYS["project.issue-view"], "board"]]);
@@ -240,8 +225,7 @@ describe("a preference reaches every reader", () => {
           read={(stored) => stored === "expanded"}
           write={write}
         />
-        {/* The Board's filter strip while no filter is on: its read shuts it whatever is
-            stored, so read over "expanded" it would say shut. */}
+        {}
         <Reader
           name="Folding"
           preference="project.issue-filters"
@@ -285,7 +269,6 @@ describe("a preference reaches every reader", () => {
     try {
       await user.click(screen.getByRole("button", { name: "Edges" }));
       expect(shown("Edges")).toBe("shown");
-      // The lanes keep what they drew.
       expect(shown("Lanes")).toBe("hidden");
       expect(storage.writes).toEqual([[ALICE_KEYS["project.board-edges"], "shown"]]);
     } finally {
@@ -322,7 +305,6 @@ describe("a preference reaches every reader", () => {
     try {
       await user.click(screen.getByRole("button", { name: "Writer" }));
       expect(shown("Other")).toBe('{"status":["done"]}');
-      // The object the writer handed over, not a copy read back from the stored text.
       expect(seenByOther.at(-1)).toBe(written);
     } finally {
       view.unmount();
@@ -363,7 +345,6 @@ describe("a preference reaches every reader", () => {
         )
       );
       expect(shown("Late")).toBe("its own read of board");
-      // The reader already there keeps the value written, and its mount.
       expect(shown("Writer")).toBe("board");
       expect(screen.getByRole("button", { name: "Writer" })).toBe(writer);
     } finally {
@@ -399,8 +380,6 @@ describe("a preference reaches every reader", () => {
     );
     try {
       expect([shown("View"), shown("Echo")]).toEqual(["list", "its own read of null"]);
-      // What another tab's write is to this one: the value changes under it, then the browser
-      // fires `storage` on this window.
       window.localStorage.setItem(key, "board");
       act(() => {
         window.dispatchEvent(
@@ -417,8 +396,6 @@ describe("a preference reaches every reader", () => {
 
   test("a pending or failed identity writes nothing to storage", async () => {
     const user = userEvent.setup();
-    // The unit network answers the sign-in read with Dispatch's own "no identity"
-    // (`network.ts`), so this client's identity has failed.
     const failed = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     await failed.prefetchQuery(whoAmIQuery());
     const pending = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -426,7 +403,6 @@ describe("a preference reaches every reader", () => {
       ["pending", pending],
       ["failed", failed],
     ] as const) {
-      // For the pending client the sign-in read never answers, so the identity stays pending.
       const held =
         state === "pending"
           ? spyOn(api, "whoAmI").mockReturnValue(Promise.withResolvers<AuthenticatedUser>().promise)
@@ -451,7 +427,6 @@ describe("a preference reaches every reader", () => {
       );
       try {
         await user.click(screen.getByRole("button", { name: "Writer" }));
-        // The readers of this tab hold the value written, and the browser keeps nothing of it.
         expect([shown("Writer"), shown("Other")], state).toEqual(["board", "board"]);
         expect(storage.writes, state).toEqual([]);
       } finally {
@@ -481,15 +456,12 @@ describe("a preference reaches every reader", () => {
         );
         const first = render(reader);
         try {
-          // Nothing stored: the reader holds what its read gives of nothing.
           expect(shown(preference), preference).toBe("its default");
           await user.click(screen.getByRole("button", { name: preference }));
-          // The text its write gives, under the key it has always had.
           expect(storage.writes, preference).toEqual([[key, `the text of ${preference}`]]);
         } finally {
           first.unmount();
         }
-        // A reader mounted after the write reads that text back from the same key.
         const again = render(reader);
         try {
           expect(shown(preference), preference).toBe(`the text of ${preference}`);
@@ -506,8 +478,6 @@ describe("a preference reaches every reader", () => {
     const user = userEvent.setup();
     const storage = installCountingStorage();
     let reads = 0;
-    // The Board's filter strip while no filter is on, as `IssueBoard` reads it: shut whatever is
-    // stored. Read again after its own write, the strip would shut as soon as it opened.
     const view = render(
       <QueryClientProvider client={aliceSignedIn()}>
         <Reader

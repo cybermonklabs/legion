@@ -12,7 +12,6 @@ import { fixture } from "../../web/src/__tests__/pmdoc-fixtures";
 import { decodeFrame, type WireFrame } from "../witness/doc-wire";
 import { contentUpdates, docOf, pendingIn, treeOf } from "../witness/shadow";
 
-/** A held update frame, encoded as the browser's Hocuspocus provider sends it. */
 function held(update: Uint8Array, at = 1): WireFrame {
   const encoder = createEncoder();
   writeVarString(encoder, "the-document");
@@ -31,7 +30,6 @@ function held(update: Uint8Array, at = 1): WireFrame {
   };
 }
 
-/** The update one local transaction emits, including its authored-mark formatting. */
 function changed(doc: Y.Doc, change: () => void): Uint8Array {
   const updates: Uint8Array[] = [];
   const remember = (update: Uint8Array) => updates.push(update);
@@ -48,7 +46,6 @@ function baseline(name: string): Uint8Array {
   return new Uint8Array(Buffer.from(fixture(name).yjs_update_v1_b64, "base64"));
 }
 
-/** Finds a fixture element without rebuilding its ids or its text. */
 function element(doc: Y.Doc, name: string): Y.XmlElement {
   const visit = (children: readonly unknown[]): Y.XmlElement | undefined => {
     for (const child of children) {

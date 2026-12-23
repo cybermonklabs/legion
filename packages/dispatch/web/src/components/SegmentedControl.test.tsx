@@ -4,7 +4,6 @@ import userEvent from "@testing-library/user-event";
 
 import { SegmentedControl, type SegmentedControlProps } from "./SegmentedControl";
 
-/** The Inbox's switch: its two parts, the second carrying the asks that wait for the reader. */
 const INBOX: SegmentedControlProps = {
   label: "Inbox section",
   onChange: () => undefined,
@@ -15,7 +14,6 @@ const INBOX: SegmentedControlProps = {
   value: "all",
 };
 
-/** The Issues tab's switch: its two layouts. */
 const LAYOUTS: SegmentedControlProps = {
   label: "Layout",
   onChange: () => undefined,
@@ -26,19 +24,15 @@ const LAYOUTS: SegmentedControlProps = {
   value: "table",
 };
 
-/** Each case runs with both switches, and each reads the second part, so a switch that drew its
- *  first part alone fails it by name. */
 const SWITCHES = [
   ["All and Blocked on you", INBOX],
   ["Table and Board", LAYOUTS],
 ] as const;
 
-/** The parts of the switch named `label`, in its order. */
 function partsOf(label: string): HTMLElement[] {
   return within(screen.getByRole("group", { name: label })).getAllByRole("button");
 }
 
-/** A part's own words, its count after them. */
 function wordsOf(part: (typeof INBOX.parts)[number]): string {
   return part.count === undefined || part.count === 0 ? part.label : `${part.label} ${part.count}`;
 }
@@ -84,7 +78,6 @@ test.each(SWITCHES)(
     try {
       const parts = partsOf(props.label);
       expect(parts.map((part) => part.getAttribute("aria-pressed"))).toEqual(["false", "true"]);
-      // Two differences and not a colour alone: a filled surface, and a heavier label.
       const [first, chosen] = parts.map((part) => part.className.split(/\s+/));
       expect(chosen).toContain("font-semibold");
       expect(first).toContain("font-medium");
@@ -119,7 +112,6 @@ test("a part shows its count beside its label, and none while the count is not k
 test("a part given a short label draws it in the narrow layout and keeps its full accessible name", () => {
   const [all, blocked] = INBOX.parts;
   const title = "Blocked on you: 3 items, oldest 2 days";
-  // With the page's title, as the Inbox names Blocked on you, and without one.
   for (const named of [title, undefined]) {
     const parts = [
       { ...all, short: "All" },

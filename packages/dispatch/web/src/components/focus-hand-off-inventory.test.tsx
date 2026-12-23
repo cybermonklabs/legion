@@ -55,26 +55,12 @@ import { ROW_MARKER } from "./row-marker";
 import { SelectionBar } from "./SelectionBar";
 import { useTableLayout } from "./table-layout";
 
-// The inventory of the component hand-offs' presses (`armHandOff`): every component that hands
-// its focus off arms that hand-off at its own root (`armOnPress`), so that a loss its press causes
-// is read as the reader's (`causedByReader`), and with nothing armed a loss is answered as the page
-// answered it before it had a hand-off. Each case draws the real component, makes one press of one
-// of its controls through the event path a reader's press takes - a click, a pick, or a key the
-// press acts at - and reads the hand-off at once: nothing of that control's was armed before the
-// press, and the press armed it, unless the case names an exception. DisplayMenu choices that
-// close the panel arm nothing. The pages' members are drawn on the pages themselves, in the
-// shell's main content, as their own test files draw them, and their cases at the end of this file
-// also follow the press to where its commit hands the focus.
-
-/** Puts back what a case replaced, after it. */
 const restores: (() => void)[] = [];
 afterEach(() => {
   for (const restore of restores.splice(0)) restore();
-  // A press a case left armed ends, so that none outlives its case.
   disarm();
 });
 
-/** Draws `tree`, unmounted after the case. */
 function draw(tree: ReactNode): void {
   const view = render(tree);
   restores.push(() => view.unmount());
@@ -91,13 +77,8 @@ function expectArms(control: Element, press: () => void = () => fireEvent.click(
   expect(causedByReader(control)).toBe(true);
 }
 
-/** The glyph a page hands an action. */
 const ICON = <svg aria-hidden="true" />;
 
-/** A page's control bar on its slots: a search box, Filter with its panel, a removable chip per
- *  name, Clear filters while any is on, the page's own action Archive all, which goes once it has
- *  run, Mark all read kept in More, which goes once it has run and takes More with it, and New
- *  message, the main action. Below 640 px of the bar's width every action is an item of More. */
 function FilterRow({ names }: { readonly names: readonly string[] }): ReactNode {
   const [on, setOn] = useState(names);
   const [archived, setArchived] = useState(false);
@@ -131,8 +112,6 @@ function FilterRow({ names }: { readonly names: readonly string[] }): ReactNode 
   );
 }
 
-/** Four chips of 100 px, by the words each draws, laid out as `ControlRow.test.tsx` lays them out
- *  (`layOutLine`): a 300 px line holds two of them beside `+2 more`. */
 const FOUR_CHIPS = { Alpha: 100, Beta: 100, Delta: 100, Gamma: 100 };
 
 test("ControlRow: a chip's ×, pressed on its glyph, arms the bar's hand-off", () => {
@@ -163,8 +142,6 @@ test("ControlRow: a chip in the panel +N more opens arms the bar's hand-off", as
   expectArms(within(panel).getByRole("button", { name: "Remove Delta filter" }));
 });
 
-// The Filter panel lists each chip at its top, a focus place of its own (`PanelChips`), whose root
-// arms the hand-off as the bar's does.
 test("ControlRow: a chip in the Filter panel arms the bar's hand-off", async () => {
   const user = userEvent.setup();
   draw(<FilterRow names={["Alpha", "Beta"]} />);
@@ -178,11 +155,6 @@ test("ControlRow: a page's action in the bar's line, which goes once it has run,
   expectArms(screen.getByRole("button", { name: "Archive all" }));
 });
 
-// An item of More shuts the menu and puts the reader back on More before it acts (`MoreMenu`), so
-// it arms the hand-off on More itself: More's going with its last action - Mark all read, kept
-// there - is the press's. Below 640 px of the bar's width an action of the line moves into More,
-// and its press there arms the same. More's own opening press holds nothing, so it has ended by
-// the item's press, a frame and a task later.
 test("ControlRow: an item of More - Mark all read, kept there, and an action the narrow bar moved there - arms the hand-off on More", async () => {
   const user = userEvent.setup();
   const sizes = installResizeObserver();
@@ -202,7 +174,6 @@ test("ControlRow: an item of More - Mark all read, kept there, and an action the
   }
 });
 
-/** A row that is not an issue, as `DataTable.test.tsx` draws one. */
 interface Deploy {
   readonly id: string;
   readonly service: string;
@@ -213,8 +184,6 @@ const DEPLOY_COLUMNS: ColumnDef<Deploy>[] = [
   { accessorFn: (row) => row.service, enableColumnFilter: false, header: "Service", id: "service" },
 ];
 
-/** A caller of the table core whose every row draws Roll back in its trailing cell, which goes
- *  once it has run while the row stays, as `DataTable.test.tsx`'s deploys do. */
 function Deploys(): ReactNode {
   const [sorting, setSorting] = useState<SortingState>([]);
   const [grouping, setGrouping] = useState<GroupingState>([]);
@@ -277,8 +246,6 @@ function Deploys(): ReactNode {
   );
 }
 
-/** Gives the box the rows scroll in, by its test id, a window's height for the case, as the unit
- *  DOM lays nothing out, and clears what the table stored once the case is over. */
 function scrollBoxHeight(testId: string): void {
   const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
   Object.defineProperty(HTMLElement.prototype, "clientHeight", {
@@ -295,14 +262,11 @@ function scrollBoxHeight(testId: string): void {
 }
 
 test("DataTable: a row's own action arms the table's hand-off", async () => {
-  // The unit DOM lays nothing out: the box the rows scroll in gets a window's height, so the
-  // table draws its rows.
   scrollBoxHeight("inventory-deploys-scroll");
   draw(<Deploys />);
   expectArms(await screen.findByRole("button", { name: "Roll back d2" }));
 });
 
-/** A trigger whose panel holds one control, as the search bar's filter panel holds its Author. */
 function AuthorPanel(): ReactNode {
   const [open, setOpen] = useState(false);
   return (
@@ -320,7 +284,6 @@ test("PanelTrigger: a control in the panel arms the panel's hand-off", async () 
   expectArms(within(panel).getByRole("button", { name: "Author" }));
 });
 
-/** The display menu at a row's end, which draws its panel through `PanelTrigger`. */
 function ViewMenu({
   closeOnChoice = false,
   onChoice = () => undefined,
@@ -384,8 +347,6 @@ test.each(["pointer", "Enter", "Space", "ArrowUp"] as const)(
   }
 );
 
-/** Three rows of a list, each carrying the row marker and its mark, and the bar over them with
- *  Clear selection, as `SelectionBar.test.tsx`'s marked table draws them. */
 function MarkedRows(): ReactNode {
   return (
     <>
@@ -411,9 +372,6 @@ test("SelectionBar: a row's mark, outside the bar, arms the bar's hand-off while
   expectArms(screen.getByRole("checkbox", { name: "Select CORE-2" }));
 });
 
-/** `MarkedRows` with one action in the bar, Move to, whose Escape clears the selection, as a
- *  page's keymap clears it from a control inside the bar; the bar hands its focus to the second
- *  row's mark. */
 function EscapableBar(): ReactNode {
   const [count, setCount] = useState(1);
   return (
@@ -442,8 +400,6 @@ function EscapableBar(): ReactNode {
   );
 }
 
-// Escape from a control inside the bar is the reader's own going of the bar (`SelectionBar`), so
-// the bar's root arms its hand-off on Escape, as no other component's root does: the bar that
 // Escape empties hands the focus to what the page names, not to the body.
 test("SelectionBar: Escape from a control inside the bar arms the bar's hand-off, and the bar it empties hands the focus to what returnFocus names", () => {
   draw(<EscapableBar />);
@@ -454,10 +410,6 @@ test("SelectionBar: Escape from a control inside the bar arms the bar's hand-off
   expect(screen.getByRole("checkbox", { name: "Select CORE-2" })).toHaveFocus();
 });
 
-/** The shell's pending-writes panel over one app's write queue, as
- *  `PendingWritesIndicator.test.tsx` draws it: CORE-1, which Dispatch refused, with Retry and
- *  Discard, and CORE-2, still out past its deadline, with Stop trying. Moves the fake clock the
- *  case installed. */
 async function drawPendingWrites(): Promise<void> {
   const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
@@ -494,13 +446,10 @@ for (const press of ["Stop trying", "Retry", "Discard"]) {
     restores.push(realClock);
     await drawPendingWrites();
     expectArms(within(screen.getByTestId("pending-writes")).getByRole("button", { name: press }));
-    // What the press started - Retry's attempt, which Dispatch refuses again - settles in `act`.
     await act(() => settle());
   });
 }
 
-/** The shell's main content, which a page is drawn in as the app draws it, after a link that
- *  stands for the shell's navigation; both go after the case. */
 function mainContent(): HTMLElement {
   const navigation = document.createElement("a");
   navigation.href = "/";
@@ -514,9 +463,6 @@ function mainContent(): HTMLElement {
   return main;
 }
 
-/** Draws `page` at `url` in the main content (`mainContent`), with the providers a page reads
- *  through, as the page's own test file draws it. Answers what unmounts it, which the case calls
- *  itself where the page's own timers must stop inside its body. */
 function drawPage(page: ReactNode, url: string, client = plainClient()): () => void {
   const view = render(
     <MemoryRouter initialEntries={[url]}>
@@ -537,22 +483,18 @@ function drawPage(page: ReactNode, url: string, client = plainClient()): () => v
   return unmount;
 }
 
-/** A query client that does not retry a read, as the pages' own test files read through. */
 function plainClient(): QueryClient {
   return new QueryClient({ defaultOptions: { queries: { retry: false } } });
 }
 
-/** Puts back `spies`, the case's answers to the reads of `api` a page makes, after the case. */
 function answering(...spies: { mockRestore(): void }[]): void {
   restores.push(() => {
     for (const spy of spies) spy.mockRestore();
   });
 }
 
-/** When the file loaded: the agents' activity is dated from it. */
 const now = Date.now();
 
-/** Two running agents, as `AgentsPage.test.tsx` lists them. */
 const AGENTS = [
   {
     capabilities: ["aside", "btw"],
@@ -597,7 +539,6 @@ async function drawAgents(): Promise<HTMLElement> {
   return region;
 }
 
-/** The Agents list's select-all checkbox, in its header (`SelectionHeader`). */
 function selectAll(region: HTMLElement): HTMLElement {
   return within(region).getByRole("checkbox", { name: "Select all matching agents" });
 }
@@ -614,12 +555,6 @@ test("AgentsPage: the header's Clear selection arms the header's hand-off", asyn
   expectArms(within(region).getByRole("button", { name: "Clear selection" }));
 });
 
-// The header's armed hand-off (`SelectionHeader`): Clear selection goes with the selection it
-// empties, and its focus goes to the select-all checkbox before it. While no row matches, that
-// checkbox is disabled and the header holds no other control, so the header's own hand-off walks
-// back over the main content it was in (`walkBackInRegion`) to the Filter button, and never out
-// to the navigation. The page's control row draws the search box first and the Filter button
-// after it (`ControlRow`), so the walk reaches the Filter button before the search box.
 test("AgentsPage: Clear selection hands its focus to the select-all checkbox, and with no row matching walks back to the Filter button", async () => {
   const user = userEvent.setup();
   const region = await drawAgents();
@@ -631,7 +566,6 @@ test("AgentsPage: Clear selection hands its focus to the select-all checkbox, an
   await user.keyboard("{Enter}");
   expect(within(region).queryByRole("button", { name: "Clear selection" })).toBeNull();
   expect(header).toHaveFocus();
-  // Every row selected, then a search that matches none of them: the checkbox is disabled.
   await user.click(header);
   await user.click(search);
   await user.paste("nothing matches this");
@@ -644,8 +578,6 @@ test("AgentsPage: Clear selection hands its focus to the select-all checkbox, an
   expect(screen.getByRole("link", { name: "Inbox" })).not.toHaveFocus();
 });
 
-/** The Delivery page's list view over one day, which needs no chart, as `DeliveryPage.test.tsx`
- *  draws it, and the same with a brush window set in it, so the header draws clear brush window. */
 const DELIVERY_URL =
   "/delivery?mode=list&from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
 const BRUSHED_URL = `${DELIVERY_URL}&ws=${encodeURIComponent("2024-06-01T06:00:00.000Z")}&we=${encodeURIComponent("2024-06-01T12:00:00.000Z")}`;
@@ -657,7 +589,6 @@ const EMPTY_FRESHNESS: DeliveryTimelineWithMeasures["freshness"] = {
   unfetchable_count: 0,
 };
 
-/** The measures of the page's window, with nothing in it (`DeliveryPage.test.tsx`'s). */
 const EMPTY_MEASURES: DeliveryMeasuresResponse = {
   window: { from: "2024-06-01T00:00:00Z", to: "2024-06-02T00:00:00Z" },
   computed_at: "2024-06-02T00:00:00Z",
@@ -715,7 +646,6 @@ const EMPTY_MEASURES: DeliveryMeasuresResponse = {
   freshness: EMPTY_FRESHNESS,
 };
 
-/** The page's timeline with nothing in it (`DeliveryPage.test.tsx`'s). */
 const EMPTY_TIMELINE: DeliveryTimelineWithMeasures = {
   color_counts: { repo: {}, author: {}, priority: {}, component: {}, parent_agent: {} },
   components: {},
@@ -742,10 +672,6 @@ const EMPTY_TIMELINE: DeliveryTimelineWithMeasures = {
   window: { from: "2024-06-01T00:00:00Z", to: "2024-06-02T00:00:00Z" },
 };
 
-/** The Delivery page at `url`, its live socket open and its timeline answered with nothing in it.
- *  Answers what unmounts it: the page's search debounce and its freshness tick are real timers,
- *  so a case unmounts it inside its own body, before a turn of the event loop could fire them
- *  outside `act` (`DeliveryPage.test.tsx`'s rows do the same). */
 async function drawDelivery(url: string): Promise<() => void> {
   const sockets = installFakeLiveSockets();
   restores.push(() => sockets.restore());
@@ -779,8 +705,6 @@ test("DeliveryPage: a pick in the header's Window list arms the header's hand-of
   }
 });
 
-/** An issue claimed by a person, as the issue page reads it, so today's issue header draws the
- *  claim with Release beside it (`IssueHeader.test.tsx`'s claimed issue). */
 const CLAIMED: IssueDetails = {
   ...claimIssue,
   artifacts: [],
@@ -802,7 +726,6 @@ test("IssueHeader: Release arms the Attention group's hand-off", async () => {
   restores.push(mockHeaderReads());
   answering(
     spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
-    // The release stays out: the case reads the arm, not what the release's answer does.
     spyOn(api, "releaseIssueClaim").mockReturnValue(new Promise(() => undefined))
   );
   drawPage(
@@ -818,11 +741,9 @@ test("IssueHeader: Release arms the Attention group's hand-off", async () => {
     `/issues/${CLAIMED.key}`
   );
   expectArms(await screen.findByRole("button", { name: `Release the claim on ${CLAIMED.key}` }));
-  // The release the press sent draws its pending state as it goes out, inside `act`.
   await act(() => settle());
 });
 
-/** An issue as the project List's listing answers it (`IssuesTable.test.tsx`'s). */
 function issue(key: string, overrides: Partial<IssueSummary> = {}): IssueSummary {
   return {
     key,
@@ -860,7 +781,6 @@ function issue(key: string, overrides: Partial<IssueSummary> = {}): IssueSummary
   };
 }
 
-/** An issue as a write answers it (`IssuesTable.test.tsx`'s). */
 function savedIssue(key: string): Issue {
   return {
     ...issue(key),
@@ -875,9 +795,6 @@ function savedIssue(key: string): Issue {
   };
 }
 
-/** The project List over `issues` at `search`, as `IssuesTable.test.tsx`'s `table()` draws it,
- *  in the shell's main content. `open` answers the listing of the open issues alone in place of
- *  `issues`, as a read the case holds out. */
 function drawList(issues: IssueSummary[], search = "", open?: Promise<IssueSummary[]>): void {
   const registry = answerRegistry([]);
   answering(
@@ -890,15 +807,12 @@ function drawList(issues: IssueSummary[], search = "", open?: Promise<IssueSumma
     registry.listAgentStates,
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" })
   );
-  // The unit DOM lays nothing out: the box the rows scroll in gets a window's height.
   scrollBoxHeight("issues-table-scroll");
   const client = plainClient();
   client.setQueryData(["whoami"], { event_head: "0", login: "alice", kind: "user" });
   drawPage(<IssuesTable listing={{ project: "CORE" }} />, `/projects/CORE/issues${search}`, client);
 }
 
-/** The List opened on its Done and Todo issues, its Status column filter opened, and the filter's
- *  text box, which holds the focus. */
 async function openStatusFilter(user: UserEvent, open?: Promise<IssueSummary[]>) {
   drawList(
     [issue("CORE-1"), issue("CORE-2", { status: "done" })],
@@ -931,8 +845,6 @@ test("the List: a column filter pick made by Enter in its text box arms the List
   expectArms(box, () => fireEvent.keyDown(box, { key: "Enter" }));
 });
 
-/** The List over CORE-1 with an interrupted Start next of it left in the browser's store, so the
- *  List draws the interrupted action's notice with Finish and Dismiss. */
 async function interruptedList(): Promise<HTMLElement> {
   localStorage.setItem(
     "dispatch.project-table.CORE",
@@ -951,8 +863,6 @@ async function interruptedList(): Promise<HTMLElement> {
   return screen.findByRole("region", { name: "Interrupted table action" });
 }
 
-/** The List over CORE-1 with a New epic from it refused as a possible duplicate, so the List draws
- *  the duplicate's notice with Create anyway and Cancel new epic. */
 async function duplicateEpicList(user: UserEvent): Promise<HTMLElement> {
   answering(
     spyOn(api, "createIssue").mockImplementation(async (input) => {
@@ -966,7 +876,6 @@ async function duplicateEpicList(user: UserEvent): Promise<HTMLElement> {
     }),
     spyOn(api, "send").mockResolvedValue(savedIssue("CORE-1"))
   );
-  // New epic asks no question before its create, so the create is the action's first write.
   drawList([issue("CORE-1")]);
   await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
   await user.click(screen.getByRole("button", { name: "New epic from these" }));
@@ -976,9 +885,6 @@ async function duplicateEpicList(user: UserEvent): Promise<HTMLElement> {
   return screen.findByRole("alert");
 }
 
-/** Waits until the List has settled what its notice's press started: the notice gone, and the
- *  promises the press's writes and reads chained, which the case's stubs answer at once, run as
- *  far as they go inside `act` (`settle`), so nothing of them lands after the case. */
 async function noticeSettled(region: HTMLElement): Promise<void> {
   await waitFor(() => expect(region.isConnected).toBe(false));
   await act(() => settle());
@@ -1001,12 +907,6 @@ for (const press of ["Create anyway", "Cancel new epic"]) {
   });
 }
 
-// The List's armed hand-off (`IssuesTable`): a column filter's pick that sends the List off to
-// read the issues it has not loaded takes the table's head away with the filter's own list, and
-// the List's hand-off walks back over the main content it was in (`walkBackInRegion`), from the
-// place the head left, to the control bar above the table, whose last control is the View menu,
-// never into the search box and never out to the navigation. By the pointer's pick, and by Enter
-// in the filter's text box.
 for (const way of ["a pointer's pick", "Enter in its text box"]) {
   test(`the List: a column filter pick by ${way} that sends the List to read its issues walks back to the toolbar's View menu`, async () => {
     const user = userEvent.setup();
@@ -1029,10 +929,6 @@ for (const way of ["a pointer's pick", "Enter in its text box"]) {
   });
 }
 
-// A notice's button that takes the notice away, by Enter, hands its focus on by the List's own
-// hand-off: the notices hold no other control, so it walks back over the main content to the
-// toolbar's nearest control before them that takes no typed text, the View menu, never into the
-// search box.
 for (const press of ["Finish", "Dismiss"]) {
   test(`the List: the interrupted action's ${press} hands its focus to the toolbar's View menu`, async () => {
     const user = userEvent.setup();

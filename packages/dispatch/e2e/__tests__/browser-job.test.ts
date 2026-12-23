@@ -1,10 +1,3 @@
-/** `e2e/tools/browser-job.sh`'s argument handling and its reading of the browser image from
- *  `.github/workflows/ci.yaml` (`e2e/tools/job/ci-anchor.sh`). Nothing here reaches a cluster, the
- *  catalog or GitHub: a refused argument must stop before any of them, which a PATH of stand-ins
- *  that record their own run shows, and a control run that gets past the arguments shows that the
- *  same stand-ins do record a call. The image rows run `--dry-run` in a repository of the test's
- *  own, whose commits hold ci.yaml with the anchor, with it moved, and without it. */
-
 import { afterAll, describe, expect, test } from "bun:test";
 import {
   chmodSync,
@@ -25,10 +18,6 @@ import { rowLimit, runBounded } from "./bounded-subprocess";
 
 const tools = fileURLToPath(new URL("../tools/", import.meta.url));
 const fixtures = fileURLToPath(new URL("./fixtures/browser-job/", import.meta.url));
-/** browser-job.sh and each file of job/ that it runs, sources or reads, as paths from this file. A
- *  repository of the test's own holds each where the real one sits. They are named one by one, and
- *  job/ is not copied whole, so that the structure census (web/scripts/census/groups/scripts.ts)
- *  finds the test that runs each of them. */
 const copiedTools = [
   "../tools/browser-job.sh",
   "../tools/job/catalog.sh",
@@ -41,8 +30,6 @@ const anchorReader = fileURLToPath(new URL("../tools/job/ci-anchor.sh", import.m
 const fixture = (name: string) => readFileSync(join(fixtures, name), "utf8");
 
 const root = mkdtempSync(join(tmpdir(), "browser-job-test-"));
-// The rows leave a few repositories of their own; on a loaded machine their removal outlasts the
-// hook's default of five seconds, which would fail a run whose rows all passed.
 afterAll(() => rmSync(root, { force: true, recursive: true }), 60_000);
 let made = 0;
 const scratch = () => {
@@ -58,8 +45,6 @@ const movedImage =
 const options =
   "--user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined";
 
-/** Each named command records its arguments and fails instead of reaching an external service
- * or touching the host. */
 function trapped(names = ["agent-secrets", "docker", "gcloud", "gh", "kubectl"]): {
   bin: string;
   called: string;
@@ -75,8 +60,6 @@ function trapped(names = ["agent-secrets", "docker", "gcloud", "gh", "kubectl"])
   return { bin, called };
 }
 
-/** A repository of the test's own holding `copiedTools`, with one commit per CI workflow.
- * A string names a commit that ships the helper; an object describes a pre-helper commit. */
 function repository(
   ...ciTexts: readonly (string | { workflow: string; runtimeSource: string })[]
 ): {
@@ -130,7 +113,6 @@ function repository(
     );
     shas.push(git("rev-parse", "HEAD"));
   }
-  // Run the current launcher, even when the selected commit predates its shared script.
   cpSync(helperSource, join(repo, helper));
   return { env, repo, shas };
 }
@@ -331,7 +313,6 @@ describe("ci-anchor.sh reads the browser image from ci.yaml", () => {
 });
 
 describe("browser-job.sh runs the image ci.yaml names at the commit it runs", () => {
-  /** The manifest's lines that set the container's image and the image runtime-inputs keys. */
   const imagesOf = (manifest: string) => ({
     browserImage: /- \{name: BROWSER_IMAGE, value: "([^"]*)"\}/.exec(manifest)?.[1],
     container: /^ {8}image: (\S+)$/m.exec(manifest)?.[1],
@@ -374,8 +355,6 @@ describe("browser-job.sh runs the image ci.yaml names at the commit it runs", ()
       expect(first.stdout).toContain(`- {name: BJ_COMMIT, value: "${shas[0]}"}`);
       expect(first.stdout).toContain(`- {name: BROWSER_CONTAINER_OPTIONS, value: "${options}"}`);
       expect(first.stdout).toContain("namespace: example-builds");
-      // A real-stack suite starts its file store under /tmp, which must be the claim, not the
-      // container's small root (the store then grows no volume and never gets ready).
       expect(first.stdout).toContain("- {name: work, mountPath: /tmp}");
 
       const moved = await dryRun(shas[1]);
@@ -387,7 +366,6 @@ describe("browser-job.sh runs the image ci.yaml names at the commit it runs", ()
       expect(none.stdout).toBe("");
       expect(none.stderr).toContain("defines no &browser-image");
 
-      // A patch that moves the anchor moves the image too, since CI runs the patched tree's.
       const patch = join(scratch(), "move.diff");
       const diff = Bun.spawnSync(
         ["git", "diff", shas[0], shas[1], "--", ".github/workflows/ci.yaml"],
@@ -497,9 +475,6 @@ test(
 );
 
 describe("browser-job.sh on a cluster of stand-ins: a Job is deleted on every end but an unread one", () => {
-  /** A run of browser-job.sh at a commit of a repository of the test's own, against the stand-ins
-   *  of fixtures/browser-job/fake-cluster.sh for kubectl, gcloud and gh, with `extra` in its
-   *  environment; answers the running child and the file each stand-in's call is written to. */
   function clusterRun(extra: Readonly<Record<string, string>>) {
     const { env, repo, shas } = repository(fixture("ci.yaml"));
     const dir = scratch();
@@ -544,11 +519,8 @@ describe("browser-job.sh on a cluster of stand-ins: a Job is deleted on every en
     return { called, proc };
   }
 
-  /** The calls the stand-ins wrote so far. */
   const calls = (called: string) => (existsSync(called) ? readFileSync(called, "utf8") : "");
 
-  /** Waits until a stand-in's call matches `pattern`: the stand-ins are processes of the run's,
-   *  and the file each writes is the only sign of where the run is, so the test reads for it. */
   async function until(called: string, pattern: RegExp): Promise<void> {
     const deadline = performance.now() + 30_000;
     while (!pattern.test(calls(called)) && performance.now() < deadline) await Bun.sleep(50);

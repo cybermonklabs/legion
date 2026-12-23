@@ -3,26 +3,12 @@ import { fileURLToPath } from "node:url";
 
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
-// `e2e/acceptance/model-aid-timing.sh` over the saved answers of `model-aid-timing.fixture/`, which
-// it reads in place of the network under FIXTURE. Each figure below is worked out by hand from the
-// fixture's own presses and runs: `ready` holds an after window of 10 shown Rewrites (12 presses)
-// and 5 shown Defines, and a before window of 3 shown Rewrites (4 presses) and 2 shown Defines;
-// `failed-fastest` is `ready` with five failed Rewrites faster than any shown one; `no-after` holds
-// the before window alone, and `no-before` the after window alone; `read-fails` holds an error
-// answer of the RUM read and no log lines; `no-build` holds two Rewrite actions that name no build;
-// `nothing-read` holds a whole RUM answer with no action and no log line, as a project or an
-// environment that holds no Dispatch answers; `queued` holds `ready`'s after window of runs, each
-// record carrying its queue time, as the build that writes it does.
-
 const script = fileURLToPath(new URL("../acceptance/model-aid-timing.sh", import.meta.url));
 const fixtures = fileURLToPath(new URL("../acceptance/model-aid-timing.fixture", import.meta.url));
 
 const WEB = { after: "/assets/index-AFTER111.js", before: "/assets/index-BEFORE00.js" };
 const SERVER = { after: "a".repeat(40), before: "b".repeat(40) };
 
-/** The script in `mode` over the fixture `name`, before window `before`, RUM environment `rumEnv`
- *  (prod unless given), and the aid AID where given: its exit status and the lines it printed. It
- *  prints nothing on stderr. */
 async function timing(
   mode: "server" | "visible",
   name: string,

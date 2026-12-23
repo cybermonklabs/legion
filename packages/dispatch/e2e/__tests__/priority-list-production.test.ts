@@ -1,30 +1,3 @@
-/** What `e2e/acceptance/priority-list-production.sh` decides, the probe of production's issue list
- *  filtered by a priority that the check c-both-plans-production runs: each look that waits (exit
- *  3) and the line it ends on, each look that cannot measure (exit 2), and the verdict a look
- *  reads from the probe's access log lines (exit 0 or 1).
- *
- *  Every row runs the script with stand-ins for each program that reaches past this host: `curl`,
- *  which answers Dispatch's /healthz, priorities and issue reads from the row's own table and
- *  records each request's User-Agent and URL; `gh`, which answers GitHub's compare with the row's
- *  status and records its arguments; `gcloud`, which answers the `logging read` of the fleet's
- *  announcement with the row's entries and each other one with the row's lines, the probe id its
- *  filter names put in each, and records its arguments; and `sleep`, which records its argument
- *  and returns at once. Each is a bash function the script's bash imports from its environment, so
- *  the script runs unchanged, calls each by the name it calls the program by, and starts no
- *  process for a request (`standIns` says why). So the script's 30 s pauses between reads of the
- *  log cost nothing, and the rows count them; the script itself holds no variable a test sets for
- *  its waits. The three-hour wait and the two-hour window are read against the host's own clock,
- *  from the time of the announcement and the FLEET_SINCE and PROBE_AT a row gives. DISPATCH_URL
- *  names a host no row reaches. What this file shares with `priorities-production.test.ts`, the
- *  stand-in `gh` among it, is `production-look-fixture.ts`'s. The probe's steps are
- *  `e2e/acceptance/lib.sh`'s, which `priorities-production.sh` runs too: this file holds the rows
- *  that test those steps, and `priorities-production.test.ts` the rows of what the summary's look
- *  adds.
- *
- *  A row that replays an earlier probe (PROBE_ID, PROBE_AT and PROBE_STOPPED given) has a `curl`
- *  that fails and is recorded where it runs, so the row holds that the look sent nothing.
- */
-
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -73,8 +46,6 @@ import {
 type Form = "page" | "open" | "whole";
 const forms: readonly Form[] = ["page", "open", "whole"];
 
-/** GET /api/v1/priorities as the stand-in answers it: the second priority holds the most open
- *  issues, 609, counted over every status of `work.by_status`. */
 const priorities = JSON.stringify({
   priorities: [
     { id: "small-priority", work: { by_status: { todo: 3, in_progress: 1, backlog: 0 } } },
@@ -88,37 +59,19 @@ const priorities = JSON.stringify({
   priority_work_parked: { count: 0, by_priority: {}, issues: [] },
 });
 
-/** What the stand-ins answer in one look. */
 interface Production {
-  /** /healthz's `fleet_commit`: `fleetSha` unless given, null where no one build serves. */
   readonly fleetCommit?: string | null;
-  /** The status GitHub's compare answers, or `unanswered` where `gh` fails. */
   readonly compare?: string;
-  /** The form every read of which curl times at 1.5 s; every other read takes 40 ms. */
   readonly slowForm?: Form;
-  /** The status every issue read answers, 200 unless given. */
   readonly issueStatus?: number;
-  /** Whether every issue read answers a list that holds no issue. */
   readonly noIssue?: boolean;
-  /** Whether this look must send nothing: `curl` then records the request and fails. */
   readonly sendsNothing?: boolean;
-  /** The text `gcloud logging read` answers, a line each, `@PROBE@` standing for the probe id. */
   readonly log?: readonly string[];
-  /** How many reads of the probe's lines answer nothing before the reads that answer `log`. */
   readonly lateReads?: number;
-  /** What `gcloud logging read` answers the read of the fleet's announcement (`Announcement`). */
   readonly announcement?: Announcement;
-  /** What the host's clock answers `date -u +%s`, where a row names it; else the clock's own. */
   readonly clock?: string;
 }
 
-/** The four stand-ins of a look, and `date` where the row names its clock, as its environment
- *  carries them (`standInFunctions`), and the log in `dir`/log. Each runs in the shell that calls
- *  it and starts no process: a look of 600 reads that started a process for each one took from
- *  1.9 s to 60.1 s in one leg of the repeated harness lane (run 45866491242, round 3), so its 60 s
- *  bound decided the row there. What the stand-ins record goes in `dir`, and lasts from one look
- *  of a row to the next; each also records the process and the subshell depth it ran in, which the
- *  row "each stand-in a look calls runs in the shell that calls it" reads. */
 function standIns(dir: string, production: Production): Record<string, string> {
   const time = (form: Form) => (production.slowForm === form ? "1.500000" : "0.040000");
   const status = production.issueStatus ?? 200;
@@ -169,9 +122,6 @@ function standIns(dir: string, production: Production): Record<string, string> {
   );
 }
 
-/** What one look did: what it printed, and what the stand-ins recorded so far in the row's
- *  directory, this look's and any earlier look's of the row: each request `curl` was asked for,
- *  the arguments of each `gh` and `gcloud` call, and each pause `sleep` was asked for. */
 interface Look extends Printed {
   readonly requests: readonly { readonly agent: string; readonly url: string }[];
   readonly gh: readonly string[];
@@ -179,9 +129,6 @@ interface Look extends Printed {
   readonly sleeps: readonly string[];
 }
 
-/** One look: the script run from the package root with the stand-ins of `production` in its
- *  environment, the required inputs with `inputs` over them (an undefined one taken away), and
- *  `label` as DISPATCH_E2E_CASE. */
 async function look(
   dir: string,
   label: string,
@@ -205,14 +152,11 @@ async function look(
   };
 }
 
-/** The host's clock around a look, in whole seconds: no earlier than the look's start and no later
- *  than its end. */
 function clock(): { from: number; to: () => number } {
   const from = Math.floor(Date.now() / 1000);
   return { from, to: () => Math.ceil(Date.now() / 1000) };
 }
 
-/** One access log line (`requestLine`) for a read of `form` by the probe `probe`. */
 function accessLine(
   form: Form,
   elapsed: number,
@@ -236,16 +180,12 @@ function accessLine(
   });
 }
 
-/** The lines of `form`, one for each time of `elapsed`. */
 function formLines(form: Form, elapsed: readonly number[]): string[] {
   return elapsed.map((ms) => accessLine(form, ms));
 }
 
-/** A log in which every read of the three forms took the times of `distinct`, interleaved. */
 const fastLog = distinct.flatMap((ms) => forms.map((form) => accessLine(form, ms)));
 
-/** Lines the gcloud filter may hand back that are no read of the probe's list. Each is over
- *  200 ms and answered 500, so counting any of them changes a verdict. */
 const otherLines = [
   accessLine("page", 9000, { status: 500, route: "/api/v1/issues/{key}" }),
   accessLine("open", 9000, { status: 500, method: "POST" }),
@@ -254,38 +194,32 @@ const otherLines = [
   "",
 ];
 
-/** The regular expressions of the check's `run`, each line it greps the log for. */
 const passingLines = [
   /^the open list: p90 [0-9]+ ms over 200 reads, at most 200 ms$/,
   /^the whole list: p90 [0-9]+ ms over 200 reads, at most 200 ms$/,
   /^the page of 50: p90 [0-9]+ ms over 200 reads, at most 200 ms$/,
 ];
 
-/** The lines of the verdict a look reads from the log, one or two for each form. */
 function verdict(run: Look): string[] {
   return run.lines.filter((line) => /^the (page of 50|open list|whole list): /.test(line));
 }
 
-/** The URL of each form's read of `largest-priority`. */
 const urls: Readonly<Record<Form, string>> = {
   page: `${dispatchUrl}/api/v1/issues?advances=largest-priority&limit=50`,
   open: `${dispatchUrl}/api/v1/issues?advances=largest-priority&open=true`,
   whole: `${dispatchUrl}/api/v1/issues?advances=largest-priority`,
 };
 
-/** The reads of the issue list a look sent, by form, in order; a read of no form's URL by its URL. */
 function readsOf(run: Look): string[] {
   return run.requests
     .filter(({ url }) => url.includes("/api/v1/issues?"))
     .map(({ url }) => forms.find((form) => urls[form] === url) ?? url);
 }
 
-/** The inputs of a look that has waited out the fleet's three hours. */
 function settled(): Record<string, string> {
   return { FLEET_SINCE: stamp(Math.floor(Date.now() / 1000) - 4 * 3600), FLEET_COMMIT: fleetSha };
 }
 
-/** The inputs of a look that replays a probe of `fleetSha` made `ago` seconds before now. */
 function replaying(ago: number, stopped = "none"): Record<string, string> {
   return {
     PROBE_ID: `${fleetSha}/${nonce}`,
@@ -405,9 +339,6 @@ for (const [label, production, inputs, wanted] of [
   );
 }
 
-/** The line that ends a look at a fleet that carries the merge before its three hours have run:
- *  the commit the fleet serves, the start of the three hours, the time they end, and that start
- *  and the commit again as the next look takes them. */
 const fleetLine =
   /^production's fleet serves ([0-9a-f]{40}), and its three hours start at (\S+): read again at or after (\S+) with FLEET_SINCE=\2 FLEET_COMMIT=\1$/;
 
@@ -497,9 +428,6 @@ for (const [label, inputs, nanoseconds, since] of [
   );
 }
 
-/** What the read of the fleet's announcement answers where it does not say when the fleet began to
- *  serve `fleetSha`. Each entry is `at`, four hours ago in every row, so a look that counted from
- *  it would not wait. */
 const silentAnnouncements: readonly (readonly [string, (at: number) => string[]])[] = [
   ["names another commit", (at) => [announcementEntry(at, anotherSha)]],
   [
@@ -695,10 +623,6 @@ test(
       { slowForm: "page", lateReads: 1, log: formLines("page", times(21, 150)) },
       settled()
     );
-    // Each line: the stand-in, its process ($BASHPID) and its subshell depth ($BASH_SUBSHELL).
-    // The script calls gh inside `$(...)`, one subshell down, and the other three in its own
-    // shell: gcloud once for the fleet's announcement and twice for the probe's lines. A stand-in
-    // that runs as an executable, or in a subshell of its own, changes its depth or its process.
     const shells = recorded(dir, "shells").map((line) => line.split(" "));
     const calls: Record<string, number> = {};
     for (const [name, , depth] of shells) {
@@ -1133,9 +1057,6 @@ test(
   rowLimit("short")
 );
 
-// A replay of a probe whose form stopped where the server was not slow owes a new probe, an hour
-// from now by the host's clock: a clock that answers no count of seconds there ends the look,
-// which cannot measure, rather than naming a time an hour after the epoch.
 test(
   "a clock that answers no count of seconds for the line a waiting look ends on cannot measure",
   async () => {

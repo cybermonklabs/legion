@@ -1,18 +1,3 @@
-/** The judge of `e2e/tools/planted-fault.ts`: what a run's records say of each test a planted fault
- *  is expected to fail.
- *
- *  `fixtures/planted-fault/run/` is a records directory in the layout `browser-job.sh --out`
- *  writes: `bazel-exit`, the BEP and `testlogs/<package>/<target>/test.xml`, with the merged
- *  report of the one browser target beside them as `report.json`. The BEP is kept as `bep.jsonl`,
- *  since it is JSON Lines, and each test reads a copy of the directory where it is `bep.json`, as
- *  `browser-job.sh` names it. Its report is five rows of
- *  `pipeline.e2e.ts` cut from run 50040966273's `e2e_full_shard_11`, with their results set to the
- *  cases below: one row failed twice with the assertion the fault plants, one failed twice another
- *  way, one failed and then passed, one passed and one skipped. Its Bun `test.xml` is the output of
- *  `bun test --reporter=junit` over a five-case file; its Go `test.xml` is written in rules_go's
- *  format (`<failure message="Failed">` holding the test's output, `<error>` for a test with no
- *  ending event). `fixtures/planted-fault/unstarted/` is the records of a run whose target failed
- *  analysis: Bazel exited 1, and its BEP holds no test result. */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { cpSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -36,7 +21,6 @@ const tool = fileURLToPath(new URL("../tools/planted-fault.ts", import.meta.url)
 const scratch = mkdtempSync(join(tmpdir(), "planted-fault-"));
 afterAll(() => rmSync(scratch, { force: true, recursive: true }), 60_000);
 
-/** A copy of a fixture's records, its BEP named as `browser-job.sh` names it. */
 function recordsOf(name: string): string {
   const copy = mkdtempSync(join(scratch, `${name}-`));
   cpSync(join(fixtures, name), copy, { recursive: true });
@@ -73,7 +57,6 @@ function judged(destinations: readonly Destination[], dir = run, reportsOf = rep
   return { code: exitCodeOf(outcomes), outcomes, text: outcomeLines(outcomes).join("\n") };
 }
 
-/** A copy of the run's records with one file replaced. */
 function runWith(file: string, body: string): string {
   const copy = mkdtempSync(join(scratch, "run-"));
   cpSync(run, copy, { recursive: true });
@@ -372,18 +355,10 @@ describe("the command line", () => {
   });
 });
 
-// A run that plants nothing tests the base and can only pass, so the tool refuses one before any
-// Job: a change the base already holds, and a change that does not apply to it. Each case runs the
-// tool in a repository of four commits: `file.txt` reads `a`, then `b`; then `other.txt` is added,
-// so the third commit still holds the second's change; then `file.txt` reads `c`. The tool starts a
-// Job as `bash e2e/tools/browser-job.sh`, so a stand-in `bash` first on PATH says, at once, that a
-// run went on to a Job; the real script would wait on a cluster.
 const hostGit = hostTool("git");
 describe.skipIf(skipWithout("git"))("a change planted in a repository", () => {
   const repository = join(scratch, "repository");
   const commits: string[] = [];
-  // The host's git configuration stays out: a global commit.gpgsign signs each commit, which takes
-  // seconds a commit on a loaded box and outlasts the hook's bound.
   const isolated = versionControlEnvironment(join(scratch, "home"));
   const git = (...args: string[]): string => {
     const spawned = Bun.spawnSync([hostGit as string, ...args], {

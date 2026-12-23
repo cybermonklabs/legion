@@ -9,17 +9,8 @@ import { expect } from "@playwright/test";
 import { type Item, listItems } from "./list-items";
 import { stubbed } from "./stub/stub-test";
 
-// No row takes a `scene`, so no seed ever runs and no recording is read or written.
 const test = stubbed(async () => ({}));
 
-/**
- * A decision block as `renderAskBlockShell` draws it, with lists of the app's own in its two
- * `contenteditable="false"` slots: in the header, a list standing for any the card may draw there,
- * and in the footer the card's record of the options (`AttributeRecord`), whose rows hold no
- * paragraph, beside a body the footer renders, such as a reply, whose list items open with a
- * paragraph as the document's do. The block's own option list is folded out of sight, as the card
- * folds it while the caret is elsewhere.
- */
 function decision(question: string, options: readonly string[]): string {
   const own = options.map((option) => `<li><p>${option}</p></li>`).join("");
   const recorded = options
@@ -36,12 +27,6 @@ function decision(question: string, options: readonly string[]): string {
   );
 }
 
-/**
- * A document's editor root as ProseMirror draws it, editable or read-only: an ordered list from 4
- * with an empty item two levels down, a bullet list with an empty item, a callout whose content
- * holds a list and a decision (that decision's slots stand inside the callout's content slot), a
- * non-editable node view whose explicitly editable content holds a list, and a decision.
- */
 function editorRoot(testId: string, editable: boolean): string {
   return (
     `<div aria-label="Document editor" contenteditable="${editable}" data-testid="${testId}" role="textbox">` +
@@ -93,8 +78,6 @@ test("listItems reads a document's items and no list of a block's slots, editabl
     ...options,
   ];
   for (const root of [page.getByTestId("editable"), page.getByTestId("read-only")]) {
-    // What the page draws, asserted so the reading below has these to leave out and keep: nine
-    // list items in the blocks' slots, and the decisions' own options out of sight.
     const slots =
       "[data-proof-block-summary], [data-dispatch-ask-header], [data-dispatch-ask-footer]";
     await expect(root.locator(slots).locator("li")).toHaveCount(9);
@@ -106,8 +89,6 @@ test("listItems reads a document's items and no list of a block's slots, editabl
     expect(await listItems(root.locator('[data-proof-block-type="callout"]'))).toEqual(inCallout);
     expect(await listItems(outer)).toEqual(options);
   }
-  // A scope that matches nothing reads at once. One that matches both roots, or a block and a
-  // block inside it, reads each item once, in document order.
   expect(await listItems(page.locator('[data-proof-block-type="table"]'))).toEqual([]);
   expect(await listItems(page.getByRole("textbox", { name: "Document editor" }))).toEqual([
     ...whole,

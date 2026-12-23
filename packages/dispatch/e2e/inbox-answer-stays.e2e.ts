@@ -25,7 +25,6 @@ import { asSession } from "./inbox-threads";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { expect, test } from "./test";
 
-// The rewrite fixtures contain an image; keep its load independent of external DNS.
 test.beforeEach(async ({ page }) => {
   await page.route(PICTURE_URL, (route) =>
     route.fulfill({
@@ -151,7 +150,6 @@ test("opening earlier replies leaves the reader at the fold", async ({ page }) =
 for (const width of [1280, 390]) {
   for (const method of ["keyboard", "menu"] as const) {
     // SLOW(>=2s): send a question back via b (with focus on the option) or the menu's Ask back,
-    // then verify the question-back reply and the waiting line do not shift Answer.
     test(`a question back via ${method} keeps Answer stable when the waiting line appears at ${width}px`, async ({
       page,
     }) => {
@@ -176,7 +174,6 @@ for (const width of [1280, 390]) {
       await expect(answer).toBeInViewport();
       const before = await answer.evaluate((element) => element.getBoundingClientRect().top);
       if (method === "keyboard") {
-        // b is a card key; focus the option so the press reaches the card, not the textarea.
         await option.focus();
         await page.keyboard.press("b");
       } else {
@@ -357,8 +354,6 @@ test("a reply preserves Answer after the question-changed warning appears", asyn
   }
 });
 
-/** A reply that the thread folds when a newer one arrives: long enough that the fold takes back
- *  more height than the newer reply adds. */
 const LONG_REPLY = "The mirror holds every ledger row, and the audit reads each one. ".repeat(8);
 
 for (const width of [1280, 390]) {
@@ -366,7 +361,6 @@ for (const width of [1280, 390]) {
   test(`a reply that folds a longer one keeps Answer still at the column's top at ${width}px`, async ({
     page,
   }) => {
-    // Tall enough that Answer is on screen at the column's top under the long reply.
     await page.setViewportSize({ width, height: 1500 });
     await createProject({ key: "SHRINK", name: "Shrink" });
     const issue = await createIssue({ project: "SHRINK", title: "Release" });

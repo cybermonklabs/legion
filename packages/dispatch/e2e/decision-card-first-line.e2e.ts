@@ -9,24 +9,6 @@
  *  server reads it as waiting on the reader's review, as the Decisions tab and the comments margin
  *  draw it from the server's decisions read. */
 
-// DOM contract:
-//
-// - The card's root is `[data-decision-card]`, the container its rule reads
-//   (`@container/decision-card`). Its first child is the bullet column, 18 px and a gap of 8 px,
-//   and its second holds the first line's row, whose first child is the heading, an `h3` that
-//   holds the decision's heading, and whose next is the end, a `p` holding the kind span
-//   (`DECISION_KIND_WORDS.agent`), the author span where the surface draws one (Dashboard's), and
-//   the time, a `<time>`.
-// - Dashboard: the item `dashboard-item-decision-<block id>` of the region "Waiting on you", in
-//   `#issue-dashboard-panel` on today's page and in `[data-issue-page]` on the new one.
-// - Today's Decisions tab: the `li[data-decision="<block id>"]` of `#issue-decisions-panel`.
-// - Today's comments margin: the `article` named `Decision: <heading>` in
-//   `[data-testid="margin-sheet"]`, one per statement the decision shapes. From 1280 px the
-//   margin is a column whose separator, labelled "Resize margin", carries `aria-valuenow` and
-//   `aria-valuemax`, and ArrowLeft on it widens the column by `MARGIN_WIDTH_STEP`; under 1280 px
-//   it is a sheet at the foot of the screen, which the button named "Open review panel (...)"
-//   opens.
-
 import {
   DECISION_KIND_WORDS,
   DECISION_LINE_WORDS,
@@ -46,7 +28,6 @@ import { expect, type Locator, type Page, test } from "./test";
 const CARD = "[data-decision-card]";
 const LOG = "decision-card-first-line";
 
-/** The seeded decision, the same in every row. */
 const PROJECT = "CARD";
 const HEADING = "Three shapes for nine statuses, shared with the new issue page";
 const DECISION_ID = "d-three-shapes";
@@ -60,41 +41,26 @@ const WRITER = {
   as: "agent",
 } as const;
 
-/** The card width from which the rule reads the heading's room: 32rem at the root's 16 px. */
 const WIDE_CARD = 512;
-/** The least the heading keeps beside the end: 20rem. */
 const HEADING_FLOOR = 320;
-/** The bullet column left of the row: the 18 px bullet and the 8 px gap after it. */
 const BULLET_COLUMN = 26;
-/** The heading row at which the Decisions tab's heading and end must share one line. */
 const SHARED_LINE_ROW = 640;
-/** The iPhone 13 profile's width, which the phone projects open every page at. */
 const PHONE_WIDTH = 390;
 
-/** The window widths a sweep reads: 360 px, then every 64 px up to 1912, then 1920. */
 const SWEEP: readonly number[] = [
   ...Array.from({ length: Math.floor((1912 - 360) / 64) + 1 }, (_, index) => 360 + index * 64),
   1920,
 ];
 
-/** Which main this run's server is, read once per worker. */
 const thisMain = mainOfThisRun();
 test.use({ signedIn: READER });
 
 interface Seeded {
-  /** The words the end names the decision's author by, where the surface draws an author. */
   readonly author: string;
-  /** The decision's block id, which Dashboard's item and the Decisions tab's entry carry. */
   readonly id: string;
   readonly key: string;
 }
 
-/** An issue of its own whose spec holds one requirement, and one agent decision that shapes it,
- *  written as the session `WRITER_TITLE` names, as the whole-words row of
- *  `ask-body-today.e2e.ts` writes its decision: tied to a statement, it waits for review, which
- *  is what puts it on Dashboard's "Waiting on you" list (`inReviewList`). The author the card
- *  draws is `seedDashboard`'s rule: the session where decisions are nodes, and "Author unknown"
- *  where the bare `decisions` member holds no author. */
 async function seed(): Promise<Seeded> {
   const holds = thisMain();
   const nodes = holds.decisionsAreNodes;
@@ -128,16 +94,11 @@ async function seed(): Promise<Seeded> {
   };
 }
 
-/** One surface a sweep reads the card on. */
 interface Surface {
-  /** The author the end names, where the surface draws one; undefined where it draws none. */
   readonly author: string | undefined;
   readonly card: Locator;
-  /** The surface, as the log and every failure name it. */
   readonly name: string;
-  /** What the surface needs at a window width before the card is read there. */
   readonly prepare?: (width: number) => Promise<void>;
-  /** The row, as the log and every failure name it. */
   readonly row: string;
 }
 
@@ -148,8 +109,6 @@ interface Box {
   readonly top: number;
 }
 
-/** A part of the end: its box, whether it stands inside the end, and its two widths, which say
- *  whether its words are cut. */
 interface Part {
   readonly box: Box;
   readonly clientWidth: number;
@@ -165,17 +124,14 @@ interface FirstLine {
   readonly heading: Box;
   readonly headingText: string;
   readonly kind: Part | null;
-  /** The root's font size, which 32rem and 20rem are read at. */
   readonly rem: number;
   readonly row: Box;
   readonly time: Part | null;
-  /** The window's width, as the page reads it. */
   readonly viewport: number;
 }
 
 type Layout = "beside" | "narrow" | "under";
 
-/** What one window width read, in the numbers the log and every failure name. */
 interface Step {
   readonly card: number;
   readonly end: number;
@@ -186,11 +142,6 @@ interface Step {
   readonly window: number;
 }
 
-/** The card's first line, every box of it read in one layout, as `readFirstLine` of
- *  `ask-body-today.e2e.ts` reads an ask's: a box read in a later layout can disagree with the
- *  others about where the line is. The kind, the author and the time are found by their words
- *  and their element anywhere in the card, so that they stand inside the end is read, not
- *  assumed. */
 function readFirstLine(
   card: Locator,
   author: string | undefined
@@ -245,7 +196,6 @@ function px(value: number): number {
   return Math.round(value * 10) / 10;
 }
 
-/** Whether two boxes share more than 0.5 px each way. */
 function overlaps(one: Box, two: Box): boolean {
   return (
     Math.min(one.right, two.right) - Math.max(one.left, two.left) > 0.5 &&
@@ -258,8 +208,6 @@ function drawnPart(part: Part | null, what: string, said: string): Part {
   return part;
 }
 
-/** Holds one read of the first line to the rule at its window width, and answers what it read.
- *  The step is logged before it is judged, so the Job's log holds the step that failed. */
 function judge(surface: Surface, window: number, read: FirstLine | { readonly missing: string }) {
   const at = `${surface.row} ${surface.name} window=${window}`;
   if ("missing" in read) throw new Error(`${at}: ${read.missing}`);
@@ -267,8 +215,6 @@ function judge(surface: Surface, window: number, read: FirstLine | { readonly mi
   const row = widthOf(read.row);
   const heading = widthOf(read.heading);
   const end = widthOf(read.end);
-  // Beside or under by the boxes themselves: the row aligns its items to the top, so an end beside
-  // the heading starts on its first line and an end under it starts below its last.
   const layout: Layout =
     card < WIDE_CARD ? "narrow" : read.end.top < read.heading.bottom - 1 ? "beside" : "under";
   const step: Step = { card, end, heading, layout, row, viewport: read.viewport, window };
@@ -276,8 +222,6 @@ function judge(surface: Surface, window: number, read: FirstLine | { readonly mi
   console.log(`${LOG} ${at} ${numbers} end-text=${JSON.stringify(read.endText)}`);
   const said = `${at} (${numbers})`;
 
-  // What decides the step's scope: the seeded decision's card, its first line as the contract
-  // above draws it, and the root's font, at which the rule's 32rem and 20rem are 512 and 320 px.
   expect(read.rem, `${said}: the root's font is not 16 px, so 32rem is not 512 px`).toBe(16);
   expect(read.headingText, `${said}: the first line's heading is not the seeded one`).toBe(HEADING);
   const kind = drawnPart(read.kind, `kind "${DECISION_KIND_WORDS.agent}"`, said);
@@ -308,7 +252,6 @@ function judge(surface: Surface, window: number, read: FirstLine | { readonly mi
       `${said}: the end starts left of the heading's right edge`
     ).toBeGreaterThanOrEqual(read.heading.right - 1);
   } else {
-    // Under the heading from 32rem of card, and under 32rem: the same three facts.
     expect(
       Math.abs(heading - row),
       `${said}: the heading does not take the whole row`
@@ -365,10 +308,6 @@ function judge(surface: Surface, window: number, read: FirstLine | { readonly mi
   return step;
 }
 
-/** The card's first line at the window's width now, read once the page has settled on it: a
- *  resize reaches React's effects - the margin's switch between its column and its sheet, a
- *  measure the page takes again - a frame or more after the window changed, so two reads a poll
- *  apart must agree. */
 async function measure(surface: Surface, window: number): Promise<Step> {
   const at = `${surface.row} ${surface.name} window=${window}`;
   await expect(surface.card, `${at}: the card is not drawn`).toBeVisible();
@@ -378,17 +317,12 @@ async function measure(surface: Surface, window: number): Promise<Step> {
   return judge(surface, window, read);
 }
 
-/** The window at `width`, the surface made ready there, and its card read. The page is not
- *  loaded again: a resize is what the card's own box answers. */
 async function stepAt(page: Page, surface: Surface, width: number): Promise<Step> {
   await page.setViewportSize(viewportAt(width));
   await surface.prepare?.(width);
   return measure(surface, width);
 }
 
-/** Every width of `SWEEP`, in order, and the widths at which the card was 512 px or wider, which
- *  the row records and must hold one of: a sweep that never reached a wide card read nothing of
- *  the rule. */
 async function sweep(page: Page, surface: Surface): Promise<readonly Step[]> {
   const steps: Step[] = [];
   for (const width of SWEEP) steps.push(await stepAt(page, surface, width));
@@ -403,9 +337,6 @@ async function sweep(page: Page, surface: Surface): Promise<readonly Step[]> {
   return steps;
 }
 
-/** The step whose heading row is `target` px (±1). The row is a function of the window, so it is
- *  found between two swept widths whose rows stand either side of `target`, by halving the
- *  window widths between them. */
 async function stepAtRow(
   page: Page,
   surface: Surface,
@@ -439,7 +370,6 @@ async function stepAtRow(
   );
 }
 
-/** Today's Dashboard of the seeded issue, and the decision's card in its list of what waits. */
 async function dashboardToday(page: Page, seeded: Seeded): Promise<Locator> {
   await page.goto(`/issues/${seeded.key}/dashboard`);
   const panel = page.locator("#issue-dashboard-panel");
@@ -462,9 +392,6 @@ async function decisionOnDashboard(root: Locator, seeded: Seeded): Promise<Locat
   return card;
 }
 
-/** The margin reads its widest in its own render, which a resize of the window does not cause,
- *  so a first press renders it again at the window's width before `aria-valuenow` and
- *  `aria-valuemax` are read. */
 async function widenMargin(page: Page, at: string): Promise<void> {
   const handle = marginResizeHandle(page);
   await expect(handle, `${at}: the margin draws no Resize margin separator`).toBeVisible();
@@ -491,8 +418,6 @@ async function widenMargin(page: Page, at: string): Promise<void> {
   );
 }
 
-/** Opens the comments margin's sheet, under 1280 px, unless it is open: the page has settled on
- *  one of the two before the branch. */
 async function openReviewPanel(page: Page, at: string): Promise<void> {
   const sheet = page.getByTestId("margin-sheet");
   const toggle = sheet.getByRole("button", { name: /Open review panel/ });
@@ -508,8 +433,6 @@ async function openReviewPanel(page: Page, at: string): Promise<void> {
   );
 }
 
-// Each width must give the heading 20rem beside the end, or the whole row with the end under it,
-// on today's Dashboard and on the new page's.
 // SLOW(>=2s): seed a decision the server indexes, then read Dashboard at 26 widths on two pages.
 test("on Dashboard the decision card's heading keeps 20rem beside its end, or takes the row", async ({
   page,
@@ -531,10 +454,6 @@ test("on Dashboard the decision card's heading keeps 20rem beside its end, or ta
   });
 });
 
-// The Decisions tab draws no author, so its end is the kind and the time alone: at a 640 px row
-// the heading keeps 20rem beside it, and the end must not wrap there. The tab's column is not
-// capped: it is the window less the shell's padding under 1280 px, and what the sidebar and the
-// margin leave from there, so some window width gives a 640 px row.
 // SLOW(>=2s): seed a decision the server indexes, then read the tab at 26 widths and halve to 640.
 test("on today's Decisions tab the decision card's heading and end share one line at a 640 px row", async ({
   page,
@@ -558,9 +477,6 @@ test("on today's Decisions tab the decision card's heading and end share one lin
   ).toBe("beside");
 });
 
-// The comments margin is the card's narrowest surface at its default 384 px; widened to its
-// widest, 60 % of the window, it gives the card more than 512 px from 1280 px up, and its sheet
-// under 1280 px gives the card the window less its padding.
 // SLOW(>=2s): seed a decision the server indexes, then widen the margin and read it at 26 widths.
 test("in today's comments margin the decision card's heading keeps 20rem beside its end, or takes the row", async ({
   page,
@@ -573,7 +489,6 @@ test("in today's comments margin the decision card's heading keeps 20rem beside 
   const name = "comments-margin";
   await sweep(page, {
     author: undefined,
-    // A decision is drawn beside each statement it shapes; this one shapes one.
     card: margin
       .getByRole("article", { exact: true, name: `Decision: ${HEADING}` })
       .first()
@@ -587,9 +502,6 @@ test("in today's comments margin the decision card's heading keeps 20rem beside 
   });
 });
 
-// A phone's card is under 32rem, where the heading stands on a line of its own and
-// the end under it from its left edge, each part of the end whole. WebKit, the engine iOS Safari
-// lays the card out in, runs it too (`webkit-iphone`).
 // SLOW(>=2s): seed a decision the server indexes, then load Dashboard, which waits on every read.
 test("on a phone the decision card on Dashboard keeps the heading on its own line and the end under it @phone @phone-only", async ({
   page,

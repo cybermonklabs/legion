@@ -25,9 +25,6 @@ function undeclared(phrase: string): readonly string[] {
   return wordsIn(phrase).filter((word) => !DECLARED_WORDS.includes(word));
 }
 
-/** The word of each phase, as the parent's "Words for the state" gives it, the word of
- *  `awaiting_children`, which Dashboard's phase track gives it (dispatch://INFRA-5702), and the
- *  word of `awaiting_merge`, the old value that daemons before contract 86 send. */
 const PHASE_READINGS: Readonly<Record<string, string>> = {
   admitted: "Admitted",
   awaiting_person: "Waiting on a person",
@@ -46,7 +43,6 @@ const PHASE_READINGS: Readonly<Record<string, string>> = {
   awaiting_merge: "Merging",
 };
 
-/** The word of each claim state, as the parent's "Words for the state" gives it. */
 const CLAIM_STATE_READINGS: Readonly<Record<string, string>> = {
   queued: "starting",
   launch_uncertain: "starting",
@@ -139,7 +135,6 @@ test("the block's words keep the rules of unasked words", () => {
   }
   expect(offenders).toEqual([]);
   expect(CONTROL_LABELS.legion.heading).toBe("Legion status");
-  // A row that finds the block by its heading does not find the list of Legion's agents.
   expect(CONTROL_LABELS.collaborators_legion).not.toContain(CONTROL_LABELS.legion.heading);
 });
 

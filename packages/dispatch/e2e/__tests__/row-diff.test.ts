@@ -1,10 +1,3 @@
-/** The row identity (e2e/tools/row-identity.ts) and the row diff (e2e/tools/row-diff.ts).
- *
- *  The two reports under fixtures/row-diff are cut from run 50040966273's merged blob reports
- *  (`e2e_full_shard_11` and `e2e_full_shard_101`): `base.json` holds ten rows of three files, one
- *  of them in a describe block, in chromium, iphone and stub. `head.json` is the same report after
- *  a change that dropped four pipeline rows and added one stubbed row in `pipeline.stub.e2e.ts`.
- *  `row-map.md` is a row map in the shape `bun e2e/tools/row-map.ts` prints it. */
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -50,8 +43,6 @@ const stubStageTiming = rowIdentity({
   project: "stub",
 });
 
-/** The moves the head's change would record: one row to a Go test, one deleted, one to the
- *  stubbed layer, and one to a DOM test that the head still runs on the real stack. */
 const moves: Readonly<Record<string, RowMove>> = {
   [pipelineApi]: { kind: "go", test: "TestPipelineAPIGivesTheSameNumbers" },
   [phoneColumn]: {
@@ -124,8 +115,6 @@ describe("a row's identity", () => {
     expect(() => parseRowIdentity("e2e/pipeline.e2e.ts › chromium")).toThrow(/four parts/);
   });
 
-  // A describe may have no title (ask-card-quote.e2e.ts holds one); Playwright's titlePath()
-  // leaves it out, so a report row's identity must too.
   test("a describe with no title adds nothing to a row's identity", () => {
     const rows = reportRows({
       config: { rootDir: "/w/legion/packages/dispatch/e2e" },
@@ -230,8 +219,6 @@ describe("the row diff", () => {
     expect(diff.deleted).toBe(1);
   });
 
-  // A hand-written key often loses the space after an empty case: read verbatim it would match no
-  // row, and a moved row the head still runs on the real stack would pass unread.
   test("a row-moves key without the space after its empty case names its row all the same", () => {
     const spelled = diffRows({ base, head, moves, movedTable, stubProjects });
     const trimmed = diffRows({
@@ -250,8 +237,6 @@ describe("the row diff", () => {
     expect(trimmed.stillReal.map((row) => row.id)).toEqual([railEntry]);
   });
 
-  // A key that lost its title's " @pr" names no row: the change's own key must name a base row,
-  // while a key the base already carried may name a row older than both runs.
   test("a key the change adds must name a base row; a key carried from the base need not", () => {
     const typo = pipeline("the Pipeline page shows each stage's timing and the failing jobs");
     const added = { ...moves, [typo]: { kind: "go" as const, test: "TestTiming" } };

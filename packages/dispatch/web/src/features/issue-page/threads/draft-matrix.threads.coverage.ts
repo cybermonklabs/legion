@@ -1,4 +1,3 @@
-/** Threads' composer census items and their rows in `draft-matrix.threads.test.tsx`. */
 import { answers, type CoverageEntry, cells } from "../../../__tests__/composer-census/coverage";
 
 const HOST = "Threads record";

@@ -91,9 +91,6 @@ test("the spec opens as a formatted, editable document with no source pane", asy
     expect(headerWeight).toBeGreaterThanOrEqual(600);
     expect(borderWidth).toBeGreaterThan(0);
     expect(paddingLeft).toBeGreaterThan(0);
-    // A cell holding an unbreakable token wraps instead of pushing the table into a horizontal
-    // scroll, and on a wide desktop the editor is the column's width (the library's `prose` class
-    // would cap it at 65ch, about 600px).
     expect(
       await table.evaluate((element) => element.scrollWidth - element.clientWidth)
     ).toBeLessThanOrEqual(1);
@@ -116,7 +113,6 @@ test("the spec opens as a formatted, editable document with no source pane", asy
   }
 });
 
-// On a phone the table may scroll inside its frame; the page must still fit the viewport.
 test("a spec whose table holds an unbreakable token keeps the page within the screen @phone @phone-only", async ({
   browser,
 }) => {
@@ -143,8 +139,6 @@ test("reading a document gives its headings ids without versioning it or crediti
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
-  // An agent writes the spec, as an architect does, so every heading in it reaches the reader
-  // without the id the editor derives.
   const issue = await createIssue(
     {
       project: "CORE",
@@ -159,9 +153,6 @@ test("reading a document gives its headings ids without versioning it or crediti
     await openSpecAndAwaitHeadingIds(page, issue.key, artifactId, text);
     await page.close();
   };
-  // A named version is written at once and names every pending author, so it is the next
-  // version only if the read minted none, and it names only its namer only if the read credited
-  // nobody.
   const nameVersion = async (summary: string) => {
     const named = await createNamedVersion(artifactId, summary, { login: "bob" });
     expect((named.authors ?? []).map(({ id }) => id)).toEqual(["bob"]);
@@ -173,7 +164,6 @@ test("reading a document gives its headings ids without versioning it or crediti
     await readAs(alice, "Ship it again.");
     expect(await nameVersion("after the first read")).toBe(2);
 
-    // An agent adds a heading, and the next reader's editor ids it.
     await editArtifact(
       artifactId,
       { ops: [{ after: "end", markdown: "## Rollout\n\nOne region first.", op: "insert" }] },
@@ -206,7 +196,6 @@ test("two users edit the same spec, see each other's text and cursor, and each v
 
   try {
     const [alicePage, bobPage] = await Promise.all([alice.newPage(), bob.newPage()]);
-    // The two readers' loads overlap: neither waits on the other to mount its editor.
     await Promise.all([
       alicePage.goto(`/issues/${issue.key}/spec`),
       bobPage.goto(`/issues/${issue.key}/spec`),
@@ -224,16 +213,10 @@ test("two users edit the same spec, see each other's text and cursor, and each v
     await typeAtEnd(bobPage, "hello from bob");
     await expect(aliceEditor).toContainText("hello from bob");
 
-    // Somewhere other than Alice's caret: a peer's caret on the focused local caret is not
-    // drawn, and a bare click can land at the end of her line.
     await placeCaret(bobPage, "after", "Use SQLite");
     await expect(cursorLabel(alicePage, "bob")).toBeVisible();
     await expect(cursorLabel(bobPage, "alice")).toBeVisible();
 
-    // The server cuts a version once the room's updates have been quiet for its settle delay
-    // (`DISPATCH_TEST_SETTLE_DELAY`, `e2e/run-server.sh`) and credits every connected peer with
-    // each update, so the typing can land in several automatic versions. The row checks each
-    // version after 1 up to the first that holds both texts.
     const upToBothTexts = async (): Promise<Version[]> => {
       const versions = ((await getArtifact(artifactId)).versions ?? []).filter(
         ({ number }) => number > 1
@@ -319,7 +302,6 @@ test("named versions, the version picker, and the diff stay current across users
       )
       .toMatchObject({ named: true, number: 3, summary: "Decided Postgres" });
 
-    // The picker's list names the version just named, with its summary.
     await expect(await openVersions(page)).toContainText("Version 3 — Decided Postgres");
     await page.keyboard.press("Escape");
     await pickVersion(page, 1);
@@ -403,9 +385,6 @@ test("reloading mid-edit reopens the same content", async ({ browser }) => {
     await typeAtEnd(alicePage, "before reload");
     await expect(bobEditor).toContainText("before reload");
     await alicePage.reload();
-    // The twin of documentCollaborationLive's gate (document.e2e.ts): the editor's textbox role
-    // is written at the end of the reload's admission chain, so wait for the reload's own socket
-    // and for the editor that sync builds before reading the text back.
     await expect.poll(aliceSockets).toBe(2);
     await expect(documentEditor(alicePage)).toBeAttached();
     await expect(documentEditor(alicePage)).toContainText("Use SQLite");
@@ -447,9 +426,6 @@ test("tab round-trips keep one document connection, the typed text, and the Conv
     const scrollPosition = await page.evaluate(() => window.scrollY);
     expect(scrollPosition).toBeGreaterThan(0);
 
-    // Three tabs sit between them — Spec, Verification, Plan, Steps, Conversation — and the
-    // arrow activates each tab it lands on, so the walk back mounts the three in between on the
-    // way.
     for (const from of ["Conversation", "Steps", "Plan", "Verification"]) {
       await page.getByRole("tab", { name: from }).press("ArrowLeft");
     }
@@ -468,7 +444,6 @@ test("tab round-trips keep one document connection, the typed text, and the Conv
 });
 
 // SLOW(>=2s): three visits to two documents, each mounting an editor, which is what one
-// connection has to survive.
 test("moving between issue documents leaves one open document connection, not one per visit", async ({
   browser,
 }) => {
@@ -494,12 +469,6 @@ test("moving between issue documents leaves one open document connection, not on
     await expect(documentEditor(page)).toContainText("First body.");
     await expect.poll(open).toBe(1);
 
-    // Reading around the tree the way a long-lived tab does — in-app navigation, no reload:
-    // each document the reader leaves must take its connection with it, or the tab accumulates
-    // live rooms until it stalls.
-    // Each return to the list moves the pointer off it first. A pointer left on the link it just
-    // followed rests on that link again once the list renders, and on a loaded machine rests long
-    // enough to open its preview card, which covers the next row and takes the click meant for it.
     for (let visit = 0; visit < 4; visit += 1) {
       await page.mouse.move(0, 0);
       await page.goBack();
@@ -516,11 +485,7 @@ test("moving between issue documents leaves one open document connection, not on
   }
 });
 
-// The invariant `preserveConnection: false` must preserve: now that destroying a document really
-// closes its socket, a dropped transport must still bring the mounted editor back rather than
-// end its session.
 // SLOW(>=2s): two browser contexts and the provider's own reconnect after the drop, which no
-// page clock can bring forward: the socket it reopens is a real one.
 test("a dropped document transport reconnects the mounted editor and leaves one connection", async ({
   browser,
 }) => {
@@ -553,7 +518,6 @@ test("a dropped document transport reconnects the mounted editor and leaves one 
     await expect(connectedDot(page)).toHaveText("connected");
     await expect.poll(open).toBe(1);
 
-    // The reconnected document is live in both directions, not merely re-opened.
     await typeAtEnd(page, "written after the drop");
     await expect(documentEditor(bobPage)).toContainText("written after the drop");
     await typeAtEnd(bobPage, "answered after the drop");
@@ -565,20 +529,9 @@ test("a dropped document transport reconnects the mounted editor and leaves one 
   }
 });
 
-/** How long a document socket that has delivered nothing is given before its provider closes it:
- *  `messageReconnectTimeout`, the HocuspocusProviderWebsocket default the editor's connection
- *  keeps (`packages/proof-editor/src/transport.ts`, `createDocumentConnection`). */
 const DOCUMENT_RECEIVE_TIMEOUT_MS = 30_000;
-/** How far past that timeout the rows below take an idle document, so the provider has had every
- *  chance to close its socket. */
 const PAST_THE_RECEIVE_TIMEOUT_MS = DOCUMENT_RECEIVE_TIMEOUT_MS + 12_000;
-/** How much of the page's clock one step of that wait spends. The provider's connection check and
- *  the awareness renewal whose echo is the message it measures its silence against both run on a
- *  tenth of the timeout, so a step that size fires each of them in turn rather than firing a
- *  half-minute of them at once with no socket traffic in between. */
 const PROVIDER_TIMER_STEP_MS = DOCUMENT_RECEIVE_TIMEOUT_MS / 10;
-/** How long each step then leaves for what those timers sent to come back: the clock is the
- *  page's, the round trip over the socket is not. */
 const PROVIDER_ECHO_MS = 100;
 
 for (const row of [
@@ -586,7 +539,6 @@ for (const row of [
   { key: "VIEW", reader: "a read-only viewer", readOnly: true },
 ]) {
   // SLOW(>=2s): fourteen clock steps through the provider's half-minute receive timeout, each
-  // leaving PROVIDER_ECHO_MS of real time for what those timers sent to come back.
   test(`an idle document provider stays on one connection past its receive timeout, as ${row.reader}`, async ({
     browser,
   }) => {
@@ -597,17 +549,12 @@ for (const row of [
       title: "Idle document connection",
     });
     if (row.readOnly) {
-      // A closed issue's document admits its socket read-only.
       await patchIssue(issue.key, { status: "done" });
     }
 
     const alice = await asUser(browser, "alice");
     try {
       const page = await alice.newPage();
-      // The half-minute below is the provider's own, measured on the page's timers, so the page's
-      // clock spends it rather than the run (`artifacts.e2e.ts`'s row "a mounted editor does not
-      // reconnect into a document made unreadable while its socket was down" drives the same
-      // connection).
       await page.clock.install();
       const sockets = countDocumentSockets(page, issue.primary_artifact_id);
       await page.goto(`/issues/${issue.key}/spec`);
@@ -620,9 +567,6 @@ for (const row of [
       await expect(connectedDot(page)).toHaveText("connected");
       await expect.poll(sockets).toBe(1);
 
-      // The provider closes a socket that has delivered nothing for DOCUMENT_RECEIVE_TIMEOUT_MS,
-      // and what keeps it open is what its own timers ask for, so the wait goes a step at a time
-      // with real time after each for the answer to land.
       const started = await page.evaluate(() => Date.now());
       for (let spent = 0; spent < PAST_THE_RECEIVE_TIMEOUT_MS; spent += PROVIDER_TIMER_STEP_MS) {
         await page.clock.runFor(PROVIDER_TIMER_STEP_MS);
@@ -631,8 +575,6 @@ for (const row of [
         // paced with `PROVIDER_ECHO_MS` of the wall clock before the next jump.
         await sleep(PROVIDER_ECHO_MS);
       }
-      // However little of the run that cost, the page itself has spent the whole timeout: a
-      // socket kept by a clock that never moved would prove nothing.
       const spentOnThePage = (await page.evaluate(() => Date.now())) - started;
       expect(spentOnThePage).toBeGreaterThanOrEqual(PAST_THE_RECEIVE_TIMEOUT_MS);
 
@@ -659,8 +601,6 @@ test("document marks and table alignment use classes rather than inline styles",
     session
   );
 
-  // Dispatch omits collaborative awareness below 1280 px, so exercise the peer selection in an
-  // explicit desktop context.
   const [alice, selectionAlice, selectionBob] = await Promise.all([
     asUser(browser, "alice"),
     asUser(browser, "alice", { viewport: { height: 900, width: 1440 } }),
@@ -698,9 +638,6 @@ test("document marks and table alignment use classes rather than inline styles",
   }
 });
 
-// Method names survive minification where class and import names do not: `getXmlFragment(`
-// as a definition (not a `.getXmlFragment(` call) is Yjs's `Doc`, and `permissionDeniedHandler`
-// is the Hocuspocus provider. Dispatch's own host code calls these; only the libraries define them.
 const editorTransportMarkers = [/[^.\w$]getXmlFragment\(/u, /permissionDeniedHandler/u];
 
 test("the Conversation tab downloads no editor transport; the Spec tab loads it on demand", async ({
@@ -810,9 +747,6 @@ test("clicking a Markdown dispatch:// link in the live editor navigates in-app w
     await page.goto(`/issues/${source.key}/spec`);
 
     const editor = documentEditor(page);
-    // The live editor keeps the author's own link text (`@legion/proof-editor` exposes no
-    // decoration hook to safely replace a live editable mark's rendered text) and surfaces the
-    // resolved target in the hover card instead.
     const link = editor.getByRole("link", { name: "the other issue" });
     await expect(link).toBeVisible();
     await link.hover();
@@ -820,7 +754,6 @@ test("clicking a Markdown dispatch:// link in the live editor navigates in-app w
     await page.keyboard.press("Escape");
     await expect(page.getByRole("tooltip")).toHaveCount(0);
 
-    // A full page reload would reset this marker; an in-app route change preserves it.
     await page.evaluate(() => {
       (window as unknown as { __e2eNavMarker?: boolean }).__e2eNavMarker = true;
     });
@@ -835,9 +768,6 @@ test("clicking a Markdown dispatch:// link in the live editor navigates in-app w
   }
 });
 
-// INFRA-536: `\&` is an escaped ampersand, so `\&amp;` is the text `&amp;`, not `&` - in the
-// browser editor's engine (remark/micromark), in the server's Go reading of the document, and in
-// what an agent reads back from the command line.
 test("a backslash before a character reference reads as its text in a document, a comment and the command line", async ({
   browser,
 }, testInfo) => {
@@ -856,19 +786,16 @@ test("a backslash before a character reference reads as its text in a document, 
     const editor = documentEditor(page);
     await expect.poll(() => editor.locator("p").allTextContents()).toEqual([text]);
 
-    // Stored as the canonical markdown for that text, which the engine reads back unchanged.
     const stored = (await getArtifactText(issue.primary_artifact_id)).markdown;
     expect(stored).toBe("Plain &amp;amp; end.\n");
     expect(engineParagraphs(stored)).toEqual([text]);
 
-    // A comment's body is rendered by the engine alone: the control for the document's reading.
     const comment = await createComment(issue.key, { body: written }, session);
     await page.goto(`/issues/${issue.key}/conversation`);
     await expect(
       page.locator(`[data-turn="comment:${comment.id}"]`).getByText(text, { exact: true })
     ).toBeVisible();
 
-    // The command runs outside the browser, so one project runs it.
     if (testInfo.project.name === "chromium") {
       const home = mkdtempSync(join(tmpdir(), "dispatch-cli-doc-read-"));
       try {
@@ -879,7 +806,6 @@ test("a backslash before a character reference reads as its text in a document, 
         expect(read.code, `${read.stdout}${read.stderr}`).toBe(0);
         const trailer = read.stdout.indexOf("Document token:");
         expect(trailer, read.stdout).toBeGreaterThan(-1);
-        // The stored markdown, its own line ending, then the blank line before the trailer.
         expect(read.stdout.slice(0, trailer)).toBe("Plain &amp;amp; end.\n\n\n");
       } finally {
         rmSync(home, { force: true, recursive: true });

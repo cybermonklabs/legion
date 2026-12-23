@@ -1,6 +1,3 @@
-/** Collector behaviour without browsers, servers or databases. Each describe starts only the runs
- *  its own rows read, one after another. Independent witnesses establish entry-to-settlement
- *  coverage; hook membership is never a second billable timer. */
 import { beforeAll, describe, expect, test } from "bun:test";
 import {
   chmodSync,
@@ -64,8 +61,6 @@ describe("a run with global hooks, a reporter and awaited module work", () => {
       }
       expect(observed.provenance).toBe("ci");
       expect(observed.ci).toEqual(fixtureCI);
-      // Each process records the invocation and CI identity it observed itself; the reader binds
-      // them to the header rather than trusting a worker's inherited handoff.
       const wire = readWire(standard.stderr);
       expect(new Set(wire.contexts.map((item) => item.pid))).toEqual(
         new Set(records.map((item) => item.pid))
@@ -145,7 +140,6 @@ describe("a run with global hooks, a reporter and awaited module work", () => {
       for (const event of hits) {
         const span = containing(testSpans(standard), event);
         expect(span.testFile).toEndWith("second.fixture.ts");
-        // The repeated import is a cached call: its module is not loaded again inside it.
         expect(
           eventsOf(observed, "load-start").filter(
             (item) => item.spanId === span.spanId && item.url.endsWith("/shared.ts")
@@ -264,7 +258,6 @@ describe("runs over one transform cache: fresh, primed, warm and corrupted", () 
       const cache = join(sourceRoot, "transform-cache");
       fresh = await runs.run("fresh", { sourceRoot });
       coldCache = cacheEvidence(cache);
-      // Prime the worker's distinct path through a REAL runner import; the observer never warms caches.
       await runs.run("primed", {
         sourceRoot,
         env: { MODULE_TIMING_HEAVY: join(sourceRoot, "worker-heavy.mts") },
@@ -274,7 +267,6 @@ describe("runs over one transform cache: fresh, primed, warm and corrupted", () 
       warmCache = cacheEvidence(cache);
       const entry = Object.keys(coldCache)[0];
       if (!entry) throw new Error("No real transform entry to corrupt");
-      // A fixture fault, not collector behavior: keep the valid header but corrupt its payload.
       writeFileSync(entry, `${readFileSync(entry, "utf8")}\n// deliberately corrupted payload\n`);
       corrupt = await runs.run("corrupt", { sourceRoot });
     },
@@ -515,10 +507,6 @@ describe.skipIf(withoutGit)("a fixture run under GitHub Actions whose git is slo
   beforeAll(async () => {
     mkdirSync(slowGit);
     const stand = join(slowGit, "git");
-    // The git-commit-info plugin's own calls (`git -c credential.interactive=false ...`) sleep
-    // past its 3000 ms limit, since only a call that exceeds it prints to stdout; at the limit
-    // the plugin kills the call, which `exec` makes the sleep itself. Every other call runs the
-    // host's git.
     writeFileSync(
       stand,
       [
@@ -532,14 +520,10 @@ describe.skipIf(withoutGit)("a fixture run under GitHub Actions whose git is slo
       ].join("\n")
     );
     chmodSync(stand, 0o755);
-    // The row reads the run or the error it threw, so a stdout that is no JSON report fails the
-    // row by name and not this hook.
     try {
       slow = await runs.run("git-slow", {
         env: {
           GITHUB_ACTIONS: "true",
-          // No pull-request event means no base fetch, so without captureGitInfo this exercises
-          // one 3-second git call rather than several.
           GITHUB_EVENT_PATH: undefined,
           PATH: `${slowGit}${delimiter}${process.env.PATH}`,
           MODULE_TIMING_GIT_CALLS: calls,
@@ -638,7 +622,6 @@ describe("processes that are no Playwright run", () => {
         [
           "bun",
           "--eval",
-          // Dynamic import is the subject: it lets the probe count hooks before config evaluation.
           `const hooks = process.listenerCount("exit"); await import(${JSON.stringify(join(dispatchPackage, "e2e/playwright.config.ts"))}); console.log(JSON.stringify({ handoff: process.env.DISPATCH_E2E_MODULE_TIMING_HANDOFF ?? null, exitHooks: process.listenerCount("exit") - hooks }));`,
         ],
         {
@@ -699,7 +682,6 @@ describe("the worker-exit fixture of the browser-free Playwright suite", () => {
       ],
       {
         ...process.env,
-        // A last-run path the caller's own environment holds, which the probe must not pass on.
         PLAYWRIGHT_LAST_RUN_OUTPUT_FILE: callerLastRun,
         ...Object.fromEntries(ciKeys.map((key) => [key, undefined])),
         CI: undefined,

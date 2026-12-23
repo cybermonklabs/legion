@@ -15,7 +15,6 @@ import {
 const readDisk = (path: string) =>
   existsSync(path) && statSync(path).isFile() ? readFileSync(path, "utf8") : undefined;
 
-/** tsconfig.base.json's mapping of the harness's package name, rooted at /. */
 const aliased = () => ({
   ...bundler,
   baseUrl: "/",

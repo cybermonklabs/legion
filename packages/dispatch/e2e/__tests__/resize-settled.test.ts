@@ -3,16 +3,6 @@ import type { Page } from "@playwright/test";
 
 import { resizeTo } from "../frames";
 
-// Like e2e/__tests__/traffic.test.ts, this file drives a helper of the suite through a stand-in
-// for the part of a page the helper touches, so it starts no browser. A walk of the new issue
-// page's widths reaches a width on one side of every breakpoint by a resize (`resizeTo`, through
-// `openAt`), and reads the page only once the resize has settled (`resizeSettled`): four frames
-// after the first frame that draws the new width, the latest frame the labels' walk reads a width
-// at. The rows of the four issue-page files pass on a quick machine with that wait taken out, so
-// this row holds the wait itself. The stand-in window draws the new width two frames after the
-// resize is asked for, as a browser can.
-
-/** The frames the stand-in window has drawn, and the frame it draws the resized width in. */
 let drawn = 0;
 let drawsWidthAt = Number.POSITIVE_INFINITY;
 const globals = globalThis as unknown as {

@@ -43,7 +43,6 @@ type Record = {
   settled_ms: number;
 };
 
-/** The page's `index`th first-load record, waiting up to 20 s for it, and its start in page time. */
 async function recordAt(page: Page, index: number): Promise<{ detail: Record; start: number }> {
   await expect
     .poll(() => page.evaluate(() => performance.getEntriesByName("dispatch.first-load").length), {
@@ -80,7 +79,6 @@ async function seedIssueWithSteps(): Promise<{ issue: string; empty: string; pro
   return { empty: empty.key, issue: seed.issue, project: seed.project };
 }
 
-/** Records the page's latest trusted press, as the record does, on the page's own clock. */
 async function watchPresses(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const w = window as unknown as { __press?: number };
@@ -142,7 +140,6 @@ test("with RUM off, presses start their loads, a document address records its ta
   await watchPresses(page);
   await page.setViewportSize({ height: 900, width: 1440 });
 
-  // A press on a tab, on a page that read no RUM config.
   await page.goto(`/issues/${seeded.issue}/dashboard`);
   expect((await recordAt(page, 0)).detail).toMatchObject({
     tab: "dashboard",
@@ -158,7 +155,6 @@ test("with RUM off, presses start their loads, a document address records its ta
   });
   expect(Math.abs(pressed.start - (press ?? Number.NaN))).toBeLessThanOrEqual(1);
 
-  // The spec's own document address draws the Spec tab, and records it.
   const issue = await getIssue(seeded.issue);
   const spec = (issue.artifacts ?? []).find((artifact) => artifact.primary === true);
   expect(spec).toBeDefined();
@@ -169,8 +165,6 @@ test("with RUM off, presses start their loads, a document address records its ta
     tab: "spec",
   });
 
-  // A press on a List row opens its issue. The List records nothing, so the issue's record is the
-  // page's first, and it starts at the press, not at the navigation that drew the List.
   await page.goto(`/projects/${seeded.project}`);
   await page.locator(`a[data-issue-link][href="/issues/${seeded.issue}"]`).click();
   const opened = await recordAt(page, 0);
@@ -178,9 +172,6 @@ test("with RUM off, presses start their loads, a document address records its ta
   expect(opened.detail).toMatchObject({ issue_key: seeded.issue, trigger: "press", view: "issue" });
   expect(Math.abs(opened.start - (rowPress ?? Number.NaN))).toBeLessThanOrEqual(1);
 
-  // The List records nothing; the Board records a press, and a load on reload. A record ends as
-  // left the moment its view goes, so the press on Board, which takes the List down, would write
-  // a record the List had started before the Board's own.
   await page.goto(`/projects/${seeded.project}`);
   await page.getByRole("button", { exact: true, name: "Board" }).click();
   expect((await recordAt(page, 0)).detail).toMatchObject({
@@ -194,10 +185,6 @@ test("with RUM off, presses start their loads, a document address records its ta
   expect((await recordAt(page, 0)).detail).toMatchObject({ trigger: "navigation", view: "board" });
   await context.close();
 
-  // The new issue page draws no tab panel, so it records no tab's load. Leaving it for Settings
-  // ends any record it had started as left, so one would be written by the time Settings draws.
-  // The page leaves once the issue has answered and drawn, so a record that starts then is seen
-  // too: its title names the issue only from that render.
   const outline = await asUser(browser, "alice");
   await withIssuePage(outline, "alice");
   const outlinePage = await outline.newPage();

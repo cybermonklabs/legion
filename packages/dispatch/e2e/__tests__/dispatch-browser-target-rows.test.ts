@@ -1,10 +1,3 @@
-/** The browser row reader of ci-ok (e2e/tools/dispatch-browser-target-rows.ts): a complete set of
- *  records passes, and each way the legs' evidence can fall short of the selected targets is a
- *  fault that names its target: a missing record, a duplicate record, a record of an unexpected
- *  label, a missing owed file, and a row the lane's legs did not run exactly once. A group whose
- *  run took more than GROUP_SECONDS is a warning that names it. An input it
- *  cannot read ends it with exit 2. Each case lays the evidence down as the test legs upload it,
- *  one directory per leg artifact, in a temporary directory, and reads it with the reader. */
 import { expect, test } from "bun:test";
 import { cpSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -36,7 +29,6 @@ const selection = [
   rowId(["", "chromium", "c.e2e.ts", "row c"]),
 ];
 
-/** The outputs a shard target leaves when its leg ran `ran` of the selection in `seconds`. */
 function shardOutputs(
   lane: string,
   shard: number,
@@ -58,15 +50,12 @@ const busOutputs: Record<string, string> = {
   "rows/alone-chromium-bus.txt": "41\n",
 };
 
-/** A target's outputs with one owed file left out, as a target that did not write it leaves them. */
 function without(outputs: Record<string, string>, file: string): Record<string, string> {
   return Object.fromEntries(Object.entries(outputs).filter(([name]) => name !== file));
 }
 
 type Evidence = Record<string, Record<string, Record<string, string>>>;
 
-/** The legs' evidence under a temporary directory: for each leg artifact, each label's record
- *  (a line of its ordinary/test-results.jsonl) and that target's outputs. */
 function withEvidence(evidence: Evidence, check: (dir: string) => void): void {
   const dir = mkdtempSync(join(tmpdir(), "target-rows-"));
   try {
@@ -175,9 +164,6 @@ test("a record's attempts in one leg are one record, not a duplicate", () => {
 
 test("a scheduled run's daily fresh pass of a leg is that leg's run, not a second record", () => {
   withEvidence(complete, (dir) => {
-    // ci-leg.sh's daily step reruns the leg's daily set from nothing and keeps its evidence
-    // beside the ordinary run's, in the same artifact: fresh/test-results.jsonl and
-    // fresh/testlogs/.
     for (const leg of ["bazel-bep-test-browser-1", "bazel-bep-test-browser-2"]) {
       cpSync(join(dir, leg, "ordinary"), join(dir, leg, "fresh"), { recursive: true });
     }

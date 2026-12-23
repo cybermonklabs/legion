@@ -1,7 +1,3 @@
-/** Job: bun test cannot determine a CI checkout's merge base with main or fetch missing commits
- *  without turning the checkout into a partial clone, so this module resolves and reads bases.
- */
-
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,9 +8,6 @@ type GitResult = {
   readonly stderr: string;
 };
 
-/** The variables that point git at another store, work tree or index, as `bazel/change-base.sh`
- *  names them: with one of them set, a census run in this checkout would read another
- *  repository, or this one through another index. */
 const repositoryVariables = new Set([
   "GIT_DIR",
   "GIT_WORK_TREE",
@@ -24,8 +17,6 @@ const repositoryVariables = new Set([
   "GIT_ALTERNATE_OBJECT_DIRECTORIES",
 ]);
 
-/** `env` less each variable of `repositoryVariables` and each name with no value, so the working
- *  directory alone names the repository git reads. */
 export function withoutRepositoryVariables(
   env: Readonly<Record<string, string | undefined>>
 ): Record<string, string> {
@@ -40,7 +31,6 @@ function gitEnv(env?: NodeJS.ProcessEnv): Record<string, string> {
   return { ...withoutRepositoryVariables(env ?? process.env), GIT_TERMINAL_PROMPT: "0" };
 }
 
-/** Runs git in `cwd` with the census's environment, its output as bytes. */
 export function spawnGit(cwd: string, args: readonly string[], env?: NodeJS.ProcessEnv) {
   return Bun.spawnSync(["git", ...args], {
     cwd,
@@ -60,14 +50,11 @@ function runGit(cwd: string, args: readonly string[], env?: NodeJS.ProcessEnv): 
   };
 }
 
-/** The error of a git command that failed: what the census could not do, and what git said, or
- *  its exit status where it said nothing. */
 export function gitError(what: string, exitCode: number, stderr: string, stdout = ""): Error {
   const detail = stderr.trim() || stdout.trim() || `exit ${exitCode}`;
   return new Error(`could not ${what}: ${detail}`);
 }
 
-/** Runs git and returns its output trimmed; throws, naming `what`, where it fails. */
 export function mustGit(
   cwd: string,
   args: readonly string[],
@@ -79,7 +66,6 @@ export function mustGit(
   return res.stdout.trim();
 }
 
-/** Find the repository root from any directory inside it. */
 export function findRepoRoot(cwd: string, env?: NodeJS.ProcessEnv): string {
   return mustGit(cwd, ["rev-parse", "--show-toplevel"], "find repository root", env);
 }
@@ -114,11 +100,6 @@ function originUrl(repoRoot: string, env?: NodeJS.ProcessEnv): string {
   );
 }
 
-/** Ensure `rev` is present locally as a commit with its tree, fetching it from `origin` in ONE
- *  request, with no `--filter` of the census's own, when absent. The fetch brings its blobs too,
- *  but in a checkout that is already a partial clone (the lint job's daemon API contract step
- *  fetches its base with `--filter=blob:none`) git applies that clone's filter, and `git archive`
- *  then fetches the blobs it reads in one batch. */
 function ensureCommit(
   repoRoot: string,
   rev: string,
@@ -146,10 +127,6 @@ function ensureCommit(
   return resolved;
 }
 
-/** Compute the merge base of `targetHeadSha` with `origin/main`.
- *  In a shallow checkout, fetches main and `targetHeadSha` treeless (`--filter=tree:0`) into a
- *  temporary bare repository so the checkout never becomes a partial clone, then ensures the
- *  resulting merge-base commit is fetched into `repoRoot` with its tree and blobs in one request. */
 function mergeBaseWithMain(
   repoRoot: string,
   targetHeadSha: string,
@@ -188,7 +165,6 @@ function mergeBaseWithMain(
       env
     );
     if (combined.exitCode !== 0) {
-      // Retry main alone first so an absent origin/main fails naming main clearly.
       mustGit(
         tempBare,
         ["fetch", "--no-tags", "--filter=tree:0", url, "+refs/heads/main:refs/remotes/origin/main"],
@@ -257,9 +233,6 @@ type ResolvedBase = {
   readonly label: string;
 };
 
-/** `mergeBaseWithMain`, whose failure also says how to name the base: a shallow clone of a commit
- *  origin does not hold (a local commit, a merge ref) answers "not our ref", and a box with no
- *  network cannot fetch `main` at all, and in both a person who knows the base can name it. */
 function mergeBaseWithMainOrName(
   repoRoot: string,
   targetHeadSha: string,
@@ -275,7 +248,6 @@ function mergeBaseWithMainOrName(
   }
 }
 
-/** Resolve the comparison base commit according to `--base`, `CENSUS_BASE`, or the event rule. */
 export function resolveBase(
   repoRoot: string,
   options: { readonly cliBase?: string; readonly env?: NodeJS.ProcessEnv }
@@ -309,9 +281,6 @@ type ResolvedHead = {
   readonly label: string;
 };
 
-/** Resolve the commit whose baselines are compared with the base: `--head`, `CENSUS_HEAD`, on
- *  `pull_request` the payload's `pull_request.head.sha`, or `undefined` when the checked tree
- *  itself is the head. */
 export function resolveHead(
   repoRoot: string,
   options: { readonly cliHead?: string; readonly env?: NodeJS.ProcessEnv }
@@ -333,10 +302,6 @@ export function resolveHead(
   return { sha: undefined, label: "the working tree" };
 }
 
-/** The UTF-8 text of each file under `repoRelDir` at `rev`, by its path from the repository root:
- *  one `git ls-tree` of the directory and one `git show` of each file it lists, so a directory the
- *  revision does not hold reads as no file. Throws on any git failure, so a failed read never
- *  becomes an empty or missing file. */
 export function readFilesAtRevision(
   repoRoot: string,
   rev: string,

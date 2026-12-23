@@ -39,8 +39,6 @@ const base: DeliveryPR = {
   url: "https://github.com/acme/widgets/pull/1",
 };
 
-/** `count` pull requests, newest merge first by number, so the default sort (merged, newest
- *  first) lists them as #1, #2, ... */
 function prs(count: number): DeliveryPR[] {
   return Array.from({ length: count }, (_, i) => ({
     ...base,
@@ -52,9 +50,6 @@ function prs(count: number): DeliveryPR[] {
   }));
 }
 
-/** The unit DOM has no layout engine, so the test supplies the two measurements the table reads:
- *  the height of the box the rows scroll in, which is the window it draws, and the height of a
- *  drawn row, which is what the virtualizer measures each one to be. */
 function measureBoxAt(height: number): () => void {
   const box = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
   const row = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
@@ -117,16 +112,12 @@ function renderList(
   return { ...view, update: (current: DeliveryPR[]) => view.rerender(list(current)) };
 }
 
-/** The rows drawn, by the id each carries. */
 function drawnRows(): string[] {
   return [...document.querySelectorAll<HTMLElement>("[data-pr-row]")].map(
     (row) => row.dataset.prRow ?? ""
   );
 }
 
-/** The scroll a browser would do and report: happy-dom lays nothing out and scrolls no box, so
- *  the test moves the box where the table asked to be taken and fires the event that follows,
- *  which is what draws the rows at that offset. */
 function scrolledTo(top: number): void {
   act(() => {
     const box = screen.getByTestId("delivery-pr-list");
@@ -166,9 +157,6 @@ test("arrowing past the last rendered row renders and focuses the next, and Home
   try {
     renderList(prs(200), { onSelect: (id) => opened.push(id) });
     const box = screen.getByTestId("delivery-pr-list");
-    // What the box scrolls, which happy-dom does not lay out: its 200 rows. The table asks the
-    // box to go no further than that (the virtualizer bounds each scroll it asks for by the box's
-    // scroll height), so without it every scroll the table asks for is to 0.
     Object.defineProperty(box, "scrollHeight", {
       configurable: true,
       get: () => 200 * ROW_HEIGHT_PX,
@@ -176,8 +164,6 @@ test("arrowing past the last rendered row renders and focuses the next, and Home
     const drawn = drawnRows().length;
     expect(drawn).toBeLessThan(200);
     const rows = () => [...document.querySelectorAll<HTMLElement>("[data-pr-row]")];
-    // No row is a Tab stop, as no row of the application's one table is: a row takes the focus
-    // from a press on it, and the arrows walk the rows from the row that holds it.
     expect(rows().filter((row) => row.tabIndex === 0).length).toBe(0);
     act(() => rows()[0]?.focus());
     expect(document.activeElement).toBe(rows()[0] as HTMLElement);
@@ -185,27 +171,17 @@ test("arrowing past the last rendered row renders and focuses the next, and Home
     await user.keyboard("{ArrowUp}");
     expect(document.activeElement).toBe(rows()[0] as HTMLElement);
 
-    // The arrows walk the rows of the first window, which are drawn, and the press past its last
-    // row asks the box to scroll to the row after it: as far as shows that row whole, its foot at
-    // the box's foot. happy-dom moves the box where the table asks and fires no event, so the box
-    // reads where the table asked before the test fires the scroll that follows.
     for (let i = 0; i < drawn; i += 1) {
       await user.keyboard("{ArrowDown}");
     }
     const next = (drawn + 1 - 10) * ROW_HEIGHT_PX;
     expect(box.scrollTop).toBe(next);
     scrolledTo(next);
-    // Each scroll ends on the table's own timer: inside `act`, before the row reads on
-    // (`endWindowScroll`), as at the Home below.
     await endWindowScroll();
-    // The row after the last one of the first window: the table scrolled to it, drew it, and
-    // put focus there.
     expect(document.activeElement?.getAttribute("data-pr-row")).toBe(`acme/widgets#${drawn + 1}`);
     expect(document.activeElement?.textContent).toContain(`feat: widget ${drawn + 1}`);
 
     await user.keyboard("{End}");
-    // The foot of the list: a row the window never held, which the table asks the box to show at
-    // its foot, so only the scroll that follows the key draws it.
     const foot = (200 - 10) * ROW_HEIGHT_PX;
     expect(box.scrollTop).toBe(foot);
     scrolledTo(foot);
@@ -214,7 +190,6 @@ test("arrowing past the last rendered row renders and focuses the next, and Home
     await user.keyboard("{Home}");
     expect(box.scrollTop).toBe(0);
     scrolledTo(0);
-    // The last scroll ends on the table's own timer: inside `act`, before the row reads on.
     await endWindowScroll();
     expect(document.activeElement?.getAttribute("data-pr-row")).toBe("acme/widgets#1");
 
@@ -319,9 +294,6 @@ test("the list shows merge-to-production lead times in minutes and hours", () =>
   }
 });
 
-// The rows' hover: the row carried it, but each cell of an unselected row painted the surface,
-// and a cell's background covers its row's, so the hover never showed. The row paints the surface
-// and its hover, and only a selected row's cells paint, in the selected colour.
 test("an unselected row's hover shows on every cell, and a selected row keeps its colour", () => {
   const restore = measureBoxAt(10 * ROW_HEIGHT_PX);
   try {
@@ -333,7 +305,6 @@ test("an unselected row's hover shows on every cell, and a selected row keeps it
     expect(plain).toHaveClass(...surfaceBg.split(" "), ...surfaceMutedHoverBg.split(" "));
     const plainCells = [...plain.querySelectorAll("td")];
     expect(plainCells.length).toBeGreaterThan(0);
-    // No cell of the unselected row paints a background over the row's, in any state or theme.
     expect(
       plainCells.flatMap((cell) => [...cell.classList].filter((name) => /(^|:)bg-/.test(name)))
     ).toEqual([]);
@@ -348,9 +319,6 @@ test("an unselected row's hover shows on every cell, and a selected row keeps it
   }
 });
 
-// Each row leads with its merge's dot, drawn in the `--color-series-*` token the window's colour
-// scale gives its value (here its repository), as a `var()` so the token's own value follows the
-// scheme; a value the scale holds no colour for takes the placeholder's grey token.
 test("renders merge colour dot with var(--color-series-*) and placeholder token", () => {
   const restore = measureBoxAt(10 * ROW_HEIGHT_PX);
   try {
@@ -374,10 +342,6 @@ test("renders merge colour dot with var(--color-series-*) and placeholder token"
   }
 });
 
-/** Presses `keys` (user-event's spelling) where the focus is, and answers whether the page took
- *  the press: a key nothing prevents is the browser's, which scrolls the page with an arrow. The
- *  listener that reads it is added to the window after the keymap's own, so it sees what the
- *  keymap did. */
 async function taken(user: UserEvent, keys: string): Promise<boolean> {
   let prevented = false;
   const read = (event: KeyboardEvent) => {
@@ -392,17 +356,12 @@ async function taken(user: UserEvent, keys: string): Promise<boolean> {
   return prevented;
 }
 
-// INFRA-3135's review round 1 (thread PRRT_kwDORFy7ds63p6zE): the arrows were the list's while
-// it held any row, so with the focus on the page's body, a header or a control outside the list
-// they moved the focus into it and the page no longer scrolled. A row that holds the focus is the
-// only place they are the list's, as before the shared table.
 test("Up and Down are the list's only while a row holds the focus, and the page's everywhere else", async () => {
   const user = userEvent.setup();
   const restore = measureBoxAt(10 * ROW_HEIGHT_PX);
   try {
     renderList(prs(3));
     const rows = () => [...document.querySelectorAll<HTMLElement>("[data-pr-row]")];
-    // The page's body, then a header's sort button: neither key is taken, and no row is focused.
     expect(document.activeElement).toBe(document.body);
     expect(await taken(user, "{ArrowDown}")).toBe(false);
     expect(await taken(user, "{ArrowUp}")).toBe(false);
@@ -413,7 +372,6 @@ test("Up and Down are the list's only while a row holds the focus, and the page'
     expect(await taken(user, "{ArrowUp}")).toBe(false);
     expect(document.activeElement).toBe(header);
 
-    // A row's own link, which Tab reaches: the focus is in a row, so the arrows walk the rows.
     act(() => rows()[0]?.querySelector("a")?.focus());
     expect(await taken(user, "{ArrowDown}")).toBe(true);
     expect(document.activeElement).toBe(rows()[1] as HTMLElement);
@@ -425,8 +383,6 @@ test("Up and Down are the list's only while a row holds the focus, and the page'
   }
 });
 
-// The same thread: `x` was registered for this list and listed in the shortcut help as "Select
-// or deselect the focused row", though the list selects nothing, so the key did nothing.
 test("the list registers no select key, so the shortcut help lists no x for it", async () => {
   const user = userEvent.setup();
   const restore = measureBoxAt(10 * ROW_HEIGHT_PX);
@@ -443,7 +399,6 @@ test("the list registers no select key, so the shortcut help lists no x for it",
       ["delivery-open", ["o"]],
       ["delivery-open-enter", ["Enter"]],
     ]);
-    // And on a focused row, `x` is the browser's.
     act(() => document.querySelector<HTMLElement>("[data-pr-row]")?.focus());
     expect(await taken(user, "x")).toBe(false);
   } finally {
@@ -452,13 +407,8 @@ test("the list registers no select key, so the shortcut help lists no x for it",
   }
 });
 
-// INFRA-3135's review round 1, R10: the List and the priorities table name their title column as
-// the one whose header stacks in a box under 640 px; the Delivery list named none, so on a phone
-// its Title header was drawn as no other table's is. It names its `title` too.
 test("the list stacks its title's header in a box under 640 px, and no other", () => {
   const restore = measureBoxAt(10 * ROW_HEIGHT_PX);
-  // On `Element.prototype`, which owns the method: bun's `mockRestore` leaves a copy on a
-  // prototype that only inherits it, which would hide every later test's spy on `Element`.
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: HTMLElement
   ) {

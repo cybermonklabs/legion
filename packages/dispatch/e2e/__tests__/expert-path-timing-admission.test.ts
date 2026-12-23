@@ -36,12 +36,9 @@ const stubDirs = temporaryDirectories("expert-path-timing-admission-stubs", {
 const stranger = "dispatch-77f9c8d7b-stranger";
 const foreign = "c".repeat(40);
 const asks = `Server GET ${ROUTES.ask}`;
-// Every list of All people counts below follows this order of the rows' Browser asset cells.
 const labels = [`${build}, ${otherBuild}`, firstBuild, secondBuild, UNATTRIBUTED_BUILD];
 const full = ["40", "20", "20", "0"];
 
-// Press 1 uses the first deployment's asset and press 40 the second's. A RUM mark and its request
-// line come from two clocks, so press 40's line can be written just after its draw.
 const sides = [
   {
     name: "before the window",
@@ -132,7 +129,6 @@ function deliveryPairs(markdown: string): string {
   return noteFigure(markdown, "- All people delivery logs:", /(\d+) matched Send/);
 }
 
-// Keeps the stamp's sub-millisecond digits, which the delivery parts are timed from.
 function shifted(text: string, ms: number): string {
   return stamp(Date.parse(`${text.slice(0, 23)}Z`) + ms).replace(/Z$/, text.slice(23));
 }
@@ -248,7 +244,6 @@ test(
     expect(deliveryPairs(foreignBuild.stdout)).toBe("0");
     const paired = { configured: "1", all: ["1", "1", "0", "0"] };
     const none = { configured: "0", all: ["0", "0", "0", "0"] };
-    // The fifth part times a listener line, which these runs leave out.
     for (const part of deliveryParts.slice(0, 4)) {
       expect(delivery(admitted.stdout, part)).toEqual(paired);
       expect(delivery(unmapped.stdout, part)).toEqual(none);

@@ -1,7 +1,3 @@
-/** Job: bun test and Playwright cannot classify the dispatch tree into the populations each census
- *  rule reads, so this module builds those populations from git.
- */
-
 import { lstatSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +5,6 @@ import { join } from "node:path";
 import { gitError, mustGit, spawnGit } from "./base";
 import { type CensusFile, compareCodeUnit, isCodeFile, type Population } from "./rule";
 
-/** Every population the census defines, in display order. */
 export const allPopulations: readonly Population[] = ["e2e"];
 
 export type PopulationFiles = ReadonlyMap<Population, readonly CensusFile[]>;
@@ -35,11 +30,6 @@ function classifyPaths(
   return populations;
 }
 
-/** Whether a path git listed stands on disk as a file the census reads. A path that is not there
- *  was deleted from the working tree, and is no file of the population. A path that is there and
- *  is not a regular file (a symlink, a dangling symlink, a directory) is UNKNOWN by name, since
- *  dropping it would take a file git lists out of the population with no word. A path the census
- *  cannot stat throws for the same reason. */
 function isFileOnDisk(path: string): boolean {
   const stat = lstatSync(path, { throwIfNoEntry: false });
   if (stat === undefined) return false;
@@ -49,8 +39,6 @@ function isFileOnDisk(path: string): boolean {
   return true;
 }
 
-/** The text of each path of `classified`, read from `rootDir`, each file read once even where two
- *  populations hold it. `keep` drops a path before it is read. */
 function hydrate(
   classified: ReadonlyMap<Population, readonly string[]>,
   rootDir: string,
@@ -74,8 +62,6 @@ function hydrate(
   return result;
 }
 
-/** Read populations from the working tree: tracked plus untracked non-ignored files, each that
- *  stands on disk as a file, so a tracked file deleted from the working tree is none. */
 export function readWorkingTreePopulations(
   repoRoot: string,
   needed: ReadonlySet<Population>
@@ -92,9 +78,6 @@ export function readWorkingTreePopulations(
   );
 }
 
-/** Read populations at a git revision: its paths from `git ls-tree`, and the text of each path a
- *  population holds from a `git archive` of those paths alone, extracted into a scratch directory
- *  under `$TMPDIR`, so the revision is read without checking it out. */
 export function readRevisionPopulations(
   repoRoot: string,
   rev: string,
@@ -139,7 +122,6 @@ export function readRevisionPopulations(
   }
 }
 
-/** Collect the deduplicated files for a rule's populations, in plain code-unit path order. */
 export function filesForRule(
   populations: PopulationFiles,
   reads: readonly Population[]

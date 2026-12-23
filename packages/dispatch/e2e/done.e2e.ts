@@ -70,25 +70,20 @@ import {
 } from "./test";
 import { asUser } from "./users";
 
-/** A screen the rows run at. */
 interface Size {
   readonly height: number;
   readonly width: number;
 }
 
 const WIDE: Size = { height: 900, width: 1440 };
-/** The reading column's own width, `READING_PANE_QUERY` (80rem). */
 const SPLIT: Size = { height: 900, width: 1280 };
 const TABLET: Size = { height: 1024, width: 768 };
-/** A phone's whole screen: `iphone`'s own page is the 664 px a browser's bars leave of it. */
 const PHONE: Size = { height: 844, width: 390 };
 
 function sizeOf(size: Size): string {
   return `${size.width}x${size.height}`;
 }
 
-/** The Done words of the design (dispatch://INFRA-8121/artifact/done-design-md), written here
- *  and not imported, so a row reads what the page says rather than what the page says it says. */
 const WORDS = {
   answered: "Answered",
   changed: "Answer changed",
@@ -101,11 +96,8 @@ const WORDS = {
   replaced: "Changed since",
 } as const;
 
-/** The markers `ShortRowFrame`, the Inbox's own short row, sets on every row it draws: line one
- *  (Title) and line two (Marks). A row drawn by a component of Done's own carries neither. */
 const ROW_MARKERS = ["data-inbox-row-head", "data-inbox-row-context"] as const;
 
-/** alice's page at `size`, with any further context options a row needs. */
 async function aliceAt(
   browser: Browser,
   size: Size,
@@ -117,7 +109,6 @@ async function aliceAt(
   return { context, page };
 }
 
-/** One row of the list, by the id it is drawn under (`data-inbox-row`). */
 function row(page: Page, id: string): Locator {
   return inboxList(page).locator(`[data-inbox-row="${id}"]`);
 }
@@ -127,23 +118,18 @@ const agreeOf = (item: Locator) => item.locator("button[data-done-agree]");
 const changeOf = (item: Locator) => item.locator("button[data-done-change]");
 const reasonOf = (item: Locator) => item.locator("[data-done-unchangeable]");
 const actLineOf = (item: Locator) => item.locator("[data-done-act-line]");
-/** The time a row's head draws: for an answered ask, the reader's newest act on it. */
 const actedOf = (item: Locator) => item.locator("[data-inbox-row-head] > time");
 
-/** The card an answered ask opens in the reading column, or in the reading view below 1280 px. */
 function answerCard(page: Page, askId: string): Locator {
   return inboxPane(page).locator(`[data-answer-card="${askId}"]`);
 }
 
-/** The Done control where the Inbox's head draws it: at the end of the header line from 768 px,
- *  and on a phone first in the panel Inbox options opens. */
 function doneControl(page: Page): Locator {
   return isPhone(page)
     ? page.getByRole("dialog", { name: "Inbox options" }).locator("[data-done-control]")
     : page.locator("[data-inbox-header-line] [data-done-control]");
 }
 
-/** Presses the Done control in the Inbox's head, and holds that the page then shows `shows`. */
 async function pressDone(page: Page, at: string, shows: "done" | "inbox"): Promise<void> {
   await showPhoneOptions(page);
   const control = doneControl(page);
@@ -161,8 +147,6 @@ async function pressDone(page: Page, at: string, shows: "done" | "inbox"): Promi
   await hidePhoneOptions(page);
 }
 
-/** Below 1280 px, takes the reader from an open reading view back to the list; on a phone the
- *  view's strip slides away while the item is scrolled down, so it is brought back first. */
 async function leaveReadingView(page: Page): Promise<void> {
   if (hasReadingPane(page)) return;
   const view = readingView(page);
@@ -183,8 +167,6 @@ async function leaveReadingView(page: Page): Promise<void> {
   await backToList(page);
 }
 
-/** Puts the row in the reader's hand, the row Done's keys act on: from 1280 px the row the
- *  column shows, which a pick selects; below that the focused row. */
 async function takeInHand(page: Page, id: string): Promise<void> {
   if (hasReadingPane(page)) {
     await selectRow(page, id);
@@ -194,7 +176,6 @@ async function takeInHand(page: Page, id: string): Promise<void> {
   await expect(row(page, id)).toBeFocused();
 }
 
-/** The ids the list draws, top to bottom, and where the box it scrolls in stands. */
 async function listPlace(page: Page): Promise<{ order: string[]; scroll: number }> {
   return {
     order: await drawnIds(inboxList(page)),
@@ -202,7 +183,6 @@ async function listPlace(page: Page): Promise<{ order: string[]; scroll: number 
   };
 }
 
-/** The time the row of `askId` draws as the reader's newest act on it, read before a save. */
 async function actedBefore(page: Page, askId: string, what: string): Promise<string> {
   // Read before the save starts, when nothing in flight can move the row's drawn time.
   const at = await actedOf(row(page, askId)).getAttribute("datetime");
@@ -210,10 +190,6 @@ async function actedBefore(page: Page, askId: string, what: string): Promise<str
   return at;
 }
 
-/** Holds that a save on `askId` left the list at `before`, its place, scroll position and row
- *  order, once the list draws the answers read that holds the save: the row's time then moves off
- *  `acted`. Until then the list draws the read from before the save, which keeps every place
- *  whatever the save does, so a place read then passes for a save that moves the row. */
 async function expectPlaceKept(
   page: Page,
   askId: string,
@@ -232,9 +208,6 @@ async function expectPlaceKept(
     .toEqual(before);
 }
 
-/** Where a row's act line stands against its line two, read in one pass: under it, starting at
- *  the text's indent, Agree before Change answer, and which of the two the row carries
- *  (`both`, `agree`, `change` or `none`), so a row missing one fails where it should carry both. */
 function placement(item: Locator) {
   return item.evaluate((node) => {
     const contextElement = node.querySelector("[data-inbox-row-context]");
@@ -263,22 +236,10 @@ function placement(item: Locator) {
   });
 }
 
-/** Each page's loaded Done rows, as its last walk of the whole list read them (`walkDone`). A
- *  document load forgets them, since the list it draws is drawn anew. */
 const walkedRows = new WeakMap<Page, readonly string[]>();
 
-/** The pages whose loads `walkDone` already listens for. */
 const watchedPages = new WeakSet<Page>();
 
-/** Walks the whole loaded list once (`loadedDoneIds`, which fails on a gap, a duplicate id, a
- *  changed total or a scroll that cannot reach a row) and keeps its ids for `showDoneRow`. A row
- *  walks once for each state of the list: after each document load, on its first `showDoneRow`,
- *  and after each action that changes which rows the list holds, such as a filter. A pointer
- *  save keeps the page, so the row walks once after it to show the list still holds every loaded
- *  row once, in its order; so do the presses of Agree, which mark a row and keep the page, with
- *  one walk after the last of them. A pick, which changes no row of the list, walks nothing. Each
- *  walk is a step of the row, `walk Done's loaded list`, so the row's blob report counts its
- *  walks. */
 async function walkDone(page: Page, expected?: number): Promise<string[]> {
   if (!watchedPages.has(page)) {
     watchedPages.add(page);
@@ -289,14 +250,10 @@ async function walkDone(page: Page, expected?: number): Promise<string[]> {
   return ids;
 }
 
-/** Bring one of the proven loaded rows into the window before operating on its own controls,
- *  from the list's last walk (`walkDone`). */
 async function showDoneRow(page: Page, id: string): Promise<void> {
   await showLoadedRow(page, walkedRows.get(page) ?? (await walkDone(page)), id);
 }
 
-/** Counts the main frame's navigations away from the Inbox from now on: a Change answer that
- *  opened the ask's own page lands one here, a pushed `?item=` lands none. */
 function watchPagesLeft(page: Page): string[] {
   const left: string[] = [];
   page.on("framenavigated", (frame: Frame) => {
@@ -305,8 +262,6 @@ function watchPagesLeft(page: Page): string[] {
   return left;
 }
 
-/** The change form Change answer opened for `askId`, in the Inbox: the card's change mode,
- *  seeded with the current answer, `current`, with no page between. */
 async function expectChangeForm(
   page: Page,
   left: readonly string[],
@@ -328,21 +283,17 @@ async function expectChangeForm(
   return card;
 }
 
-/** Saves `label` in the change form open on `card`, and waits for the form to close. */
 async function saveChange(card: Locator, label: string): Promise<void> {
   await card.getByRole("radio", { exact: true, name: label }).check();
   await card.getByRole("button", { exact: true, name: "Save answer" }).click();
   await expect(card.getByRole("button", { exact: true, name: "Save answer" })).toHaveCount(0);
 }
 
-/** What `GET /api/v1/me/agreements` holds for `askId`, read until it holds `want`. */
 async function expectMarks(askId: string, want: readonly Mark[], message: string): Promise<void> {
   await expect.poll(() => marksOn(askId), { message }).toEqual(want);
 }
 
 // SLOW(>=2s): seven answered asks (one through a settled spec), two personal tokens, a dismissed
-// thread and ten filler threads, then every claim of c-done-items read in one page at one width:
-// two saves of Change answer, a reload and the Answered by filter.
 async function doneItems(browser: Browser, size: Size): Promise<void> {
   test.setTimeout(240_000);
   const at = `done items at ${sizeOf(size)}`;
@@ -351,11 +302,8 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
   const { context, page } = await aliceAt(browser, size);
   try {
     await page.goto("/");
-    // R1: one control in the Inbox's head opens the one view.
     await pressDone(page, at, "done");
 
-    // The Inbox's own components, read off the Inbox: the question open again is an open
-    // question there, drawn by the Inbox's short row, its card in the reading pane.
     await pressDone(page, at, "inbox");
     const openQuestion = row(page, seed.reopened);
     await expect(
@@ -369,8 +317,6 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       ).toHaveCount(1);
     }
     await selectRow(page, seed.reopened);
-    // AskCard marks itself `data-testid="ask-<id>"` whether it draws an open question or the
-    // record of a settled one (`AskCard.tsx`), so that mark is the card's in both views.
     await expect(
       inboxPane(page).getByTestId(`ask-${seed.reopened}`),
       `${at}: the Inbox's reading pane draws the question with its card (AskCard)`
@@ -378,7 +324,6 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
     await leaveReadingView(page);
     await pressDone(page, at, "done");
 
-    // Done lists every seeded item, even when its window does not draw all of them together.
     const drawn = await walkDone(page, 18);
     for (const [id, what] of seed.names) {
       await showDoneRow(page, id);
@@ -398,7 +343,6 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       }
     }
 
-    // R2: the approve-token answer's row says so and names the agent; no other row says it.
     await showDoneRow(page, seed.proxy);
     const tokenWords = row(page, seed.proxy).locator("[data-done-handled][data-done-token]");
     await expect(
@@ -431,8 +375,6 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       `${at}: the token-without-approve answer: its row reads as the reader's own answer`
     ).toHaveText(WORDS.answered);
 
-    // R2: Answered by, An agent, through your token, shows exactly that one row. Which rows a
-    // filter keeps is the server's to decide, whatever the width, so it is read at 1440 px alone.
     if (size === WIDE) {
       const choices = await openField(page, "answered by");
       await choices.getByRole("option", { name: WORDS.agentFilter }).click();
@@ -458,7 +400,6 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       ).toEqual(drawn);
     }
 
-    // R4: the rows that can change offer Change answer; the others say main's reason.
     for (const id of [seed.browser, seed.proxy, seed.helper, seed.changed]) {
       await showDoneRow(page, id);
       await expect(changeOf(row(page, id)), `${at}: ${name(id)}: offers Change answer`).toHaveText(
@@ -481,7 +422,6 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
         `${at}: ${name(id)}: offers no Change answer`
       ).toHaveCount(0);
     }
-    // R3: Agree stands only while the reader's newest answer is the ask's current one.
     for (const id of [seed.browser, seed.proxy, seed.helper, seed.changed, seed.approval]) {
       await showDoneRow(page, id);
       await expect(agreeOf(row(page, id)), `${at}: ${name(id)}: offers Agree`).toHaveCount(1);
@@ -491,8 +431,6 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       await expect(agreeOf(row(page, id)), `${at}: ${name(id)}: offers no Agree`).toHaveCount(0);
     }
 
-    // The two controls stand where the design places them, and the view draws no other mark of
-    // disagreement: an act line holds Agree and Change answer, or main's reason, and nothing else.
     const answered = [
       seed.browser,
       seed.proxy,
@@ -502,8 +440,6 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       seed.closed,
       seed.approval,
     ];
-    // Agree stands while the reader's newest answer is current; Change answer where Dispatch
-    // changes it; main's reason in its place on the approval, the closed and the reopened question.
     const carries = (id: string) =>
       id === seed.approval ? "agree" : id === seed.closed || id === seed.reopened ? "none" : "both";
     for (const id of answered) {
@@ -528,8 +464,6 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       `${at}: Done draws no mark of disagreement`
     ).toHaveCount(0);
 
-    // R1 and R4: the replaced answer, in the record of the changed question's reading pane, which
-    // is the Inbox's own pane holding the Inbox's own card.
     await showDoneRow(page, seed.changed);
     await selectRow(page, seed.changed);
     await expect(
@@ -555,8 +489,6 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       WORDS.replaced
     );
     await leaveReadingView(page);
-    // An answer replaced and then closed, and one replaced and then opened again: the replaced
-    // answer still reads "Changed since", as main's Answered by you page drew it.
     for (const id of [seed.closed, seed.reopened]) {
       await showDoneRow(page, id);
       await selectRow(page, id);
@@ -571,8 +503,6 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       await leaveReadingView(page);
     }
 
-    // R3: Agree on the browser answer, one press; the mark stands after a reload, the route
-    // returns it on that answer's event id, and a second press takes it off. Then the keys.
     const [browserEvent] = await answerEvents(seed.browser);
     if (browserEvent === undefined) throw new Error("the browser answer has no event id");
     await showDoneRow(page, seed.browser);
@@ -626,9 +556,6 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       `${at}: the browser answer: the a key's mark is on that answer's event_id`
     );
 
-    // R3 and R4 on the approve-token answer, by key: a, then r and a save. The row then draws
-    // no mark, the route returns the old mark on the old answer followed by the change, and the
-    // list keeps its place.
     const [proxyEvent] = await answerEvents(seed.proxy);
     if (proxyEvent === undefined) throw new Error("the approve-token answer has no event id");
     await showDoneRow(page, seed.proxy);
@@ -644,9 +571,6 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       [{ change: null, current: true, event: proxyEvent }],
       `${at}: the approve-token answer: the route returns the mark on that answer's event_id`
     );
-    // The presses of Agree since the last load (Enter, then the a key on each answer) mark rows
-    // and keep the page: walk again, so a press that changes the list's rows, their order or the
-    // positions it announces fails here, as the walk after the pointer save does for that save.
     const beforeAgree = walkedRows.get(page) ?? [];
     expect(
       await walkDone(page, beforeAgree.length),
@@ -657,7 +581,6 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       press: () => page.keyboard.press("r"),
     });
 
-    // R3 and R4 on the browser answer, by Tab and Enter from Agree to Change answer.
     await changeAndKeepPlace(page, seed, seed.browser, browserEvent, at, {
       prepare: async () => {
         await agreeOf(row(page, seed.browser)).focus();
@@ -670,19 +593,13 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       press: () => page.keyboard.press("Enter"),
     });
 
-    // R4 by the pointer, at every width: one click of Change answer on the question whose
-    // answer was changed once, its current answer Hold saved back to Ship.
     await pointerChange(page, seed, seed.changed, at);
-    // The pointer save keeps the page, so its walk is the one before the save: walk again, so a
-    // save that drops or repeats a loaded row outside the window fails here.
     const beforeSave = walkedRows.get(page) ?? [];
     expect(
       await walkDone(page, beforeSave.length),
       `${at}: after the pointer save Done lists every loaded row once, in its order`
     ).toEqual(beforeSave);
 
-    // After both changes the view still draws no mark of disagreement: the changed rows say
-    // Answer changed, and their act lines hold Agree and Change answer alone.
     for (const id of [seed.proxy, seed.browser]) {
       await showDoneRow(page, id);
       await expect(
@@ -695,7 +612,6 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       `${at}: after the changes Done draws no mark of disagreement`
     ).toHaveCount(0);
 
-    // R3: a read of the Agree marks that fails says so on the page.
     await page.route(
       (url) => url.pathname === "/api/v1/me/agreements",
       (route) => route.fulfill({ body: "{}", contentType: "application/json", status: 500 })
@@ -710,10 +626,6 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
   }
 }
 
-/** Change answer on `askId`, opened by a key once `prepare` has put the row or the control in
- *  hand, saved as Hold: the form opens with no page between, the server holds the new answer,
- *  the list keeps its place, the row reads Answer changed with no mark, and the route returns
- *  the old mark on `oldEvent` followed by the change. */
 async function changeAndKeepPlace(
   page: Page,
   seed: DoneItems,
@@ -750,10 +662,6 @@ async function changeAndKeepPlace(
     agreeOf(row(page, askId)),
     `${what}: after Agree and then Change answer the row draws no mark`
   ).toHaveAttribute("aria-pressed", "false");
-  // The same from a fresh read of the marks: the page read them before the change, so only a
-  // read after it shows where the server keeps the mark - on the answer, or on the ask.
-  // Agree holds itself and draws no mark until the marks are read, so the check waits for the
-  // page's own read of them first: before it, the control would pass whatever the server holds.
   const marksRead = page.waitForResponse(
     (response) =>
       response.request().method() === "GET" &&
@@ -778,9 +686,6 @@ async function changeAndKeepPlace(
   );
 }
 
-/** Change answer on `askId` pressed once with the pointer, its answer Hold saved back to Ship:
- *  the form opens with no page between, the server holds the new answer, and the list keeps its
- *  place. The keys' presses are `changeAndKeepPlace`'s. */
 async function pointerChange(
   page: Page,
   seed: DoneItems,
@@ -829,8 +734,6 @@ test("done items at 390x844 @phone @phone-only", async ({ browser }) => {
   await doneItems(browser, PHONE);
 });
 
-/** Picks the Assignee filter's people as a reader does: ticks `pick`, unticks `untick`, and
- *  closes the popover and its panel. */
 async function assignTo(page: Page, pick: string, untick: string): Promise<void> {
   await openAssigneeFilter(page);
   await pickAssignee(page, pick);
@@ -840,7 +743,6 @@ async function assignTo(page: Page, pick: string, untick: string): Promise<void>
 }
 
 // SLOW(>=2s): two answered asks and a session's reply seeded, then Done read under three
-// selections of the Assignee filter, each picked in its popover.
 async function doneMembers(browser: Browser, size: Size): Promise<void> {
   test.setTimeout(120_000);
   const at = `done members at ${sizeOf(size)}`;
@@ -856,7 +758,6 @@ async function doneMembers(browser: Browser, size: Size): Promise<void> {
         message: `${at}: under the Assignee filter's default, You, Done lists the answered ask whose thread is not dismissed and the ask that waits on bob`,
       })
       .toEqual([...seed.names.values()].sort());
-    // The thread of the first is not dismissed: it stands in the Inbox as its Reply row.
     const threads = await listMyReplies({ state: "inbox" });
     expect(
       (threads.rows ?? []).some((thread) => thread.thread_id === seed.kept),
@@ -901,20 +802,13 @@ test("done members at 390x844 @phone @phone-only", async ({ browser }) => {
   await doneMembers(browser, PHONE);
 });
 
-/** One action of main's Dismissed view or Answered by you page (the inventory of
- *  dispatch://INFRA-6758/artifact/panels-design-md@v10, 3.3 and 3.4, read against main's code at
- *  the merge base 8added0b, and the review of INFRA-8121's Done against that code), and how the
- *  head's Done reaches it. */
 interface CensusAction {
   readonly id: string;
   readonly action: string;
-  /** Where main draws it, at the merge base. */
   readonly main: string;
   readonly reach: () => Promise<void>;
 }
 
-/** A thread back in alice's Inbox: the Inbox's own thread read (`state=inbox`, read or not, less
- *  what she dismissed) lists it. */
 async function expectBackInInbox(threadId: string): Promise<void> {
   await expect
     .poll(
@@ -927,14 +821,10 @@ async function expectBackInInbox(threadId: string): Promise<void> {
     .toBe(true);
 }
 
-/** Where the open row's head stands: in the reading pane or view, and on a phone under the
- *  reading view's More, which this opens (`headControls`). */
 function headOf(page: Page): Promise<Locator> {
   return isPhone(page) ? headControls(page) : Promise.resolve(inboxPane(page));
 }
 
-/** The row the Inbox's keys act on, by its id: the focused row, else the row the reading column
- *  shows (`aria-current`); null when there is none. */
 function rowInHand(page: Page): Promise<string | null> {
   return page.evaluate(
     () =>
@@ -946,8 +836,6 @@ function rowInHand(page: Page): Promise<string | null> {
   );
 }
 
-/** Presses the selection bar's Select all: in the bar from 768 px, under its More selection
- *  actions on a phone. */
 async function selectAll(page: Page): Promise<void> {
   const shown = page.getByRole("button", { exact: true, name: "Select all" });
   const folded = page.getByRole("button", { exact: true, name: "More selection actions" });
@@ -959,7 +847,6 @@ async function selectAll(page: Page): Promise<void> {
   await shown.click();
 }
 
-/** Picks one value of the Filter panel's field `field`, or takes it off, and shuts the panel. */
 async function toggleFieldValue(page: Page, field: string, value: RegExp): Promise<void> {
   const options = await openField(page, field);
   await options.getByRole("option", { name: value }).click();
@@ -970,9 +857,6 @@ async function toggleFieldValue(page: Page, field: string, value: RegExp): Promi
   await hidePhoneOptions(page);
 }
 
-/** The census of c-nothing-lost: every action of main's Dismissed view and Answered by you page,
- *  each reached on the head's Done. Each starts from Done's own address, so one that fails leaves
- *  the next its own start; the actions that take a thread out of Done each take their own. */
 function censusOf(page: Page, seed: Census): CensusAction[] {
   const done = async () => {
     await page.goto("/?show=done");
@@ -1093,8 +977,6 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
         await showMore.evaluate((button: HTMLElement) => button.focus({ preventScroll: true }));
         await page.keyboard.press("Enter");
         expect((await read).status()).toBe(200);
-        // The answer is loaded, but the window need not draw it until the reader scrolls to it.
-        // Walk overlapping half-viewports so no loaded row can be jumped over.
         await frameAndTask(page);
         for (let step = 0; step < seed.total; step += 1) {
           const drawn = await settledValue("the oldest loaded answer's drawn count", () =>
@@ -1121,9 +1003,6 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
             await inboxList(page).locator("[data-inbox-row]").first().getAttribute("aria-setsize")
           );
         for (const next of ["answers", "dismissed"] as const) {
-          // The press goes to the read that is behind once the page before it is drawn. Pressed
-          // sooner, Show more is still the button of that page: it reads the same read again,
-          // or holds the press while that read is out, and the next read is never sent.
           const before = await settledValue("Done's loaded row count", loaded);
           const read = page.waitForRequest((request) => {
             const url = new URL(request.url());
@@ -1134,8 +1013,6 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
                   url.searchParams.get("cursor") !== null;
           });
           await expect(showMore).toHaveText("Show more");
-          // Scrolling a filled window to its button loads the page automatically. Reach the
-          // same fallback by keyboard without scrolling, as main's Dismissed paging proof does.
           await showMore.evaluate((button: HTMLElement) => button.focus({ preventScroll: true }));
           await page.keyboard.press("Enter");
           await read;
@@ -1153,7 +1030,6 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
       main: "features/inbox/Inbox.tsx:1574-1579",
       reach: async () => {
         await done();
-        // "options" is in one row's words alone: the census question of eight options.
         await searchInbox(page, "options");
         await expect(row(page, seed.rich)).toBeVisible();
         await expect(row(page, thread(0).id)).toHaveCount(0);
@@ -1440,9 +1316,6 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
       },
     },
     {
-      // Main's Inbox panes give a reply no Edit or Delete of its own (8added0b AskThread.tsx's
-      // AskReply holds a Copy reference alone); what they draw of an edit and a deletion is the
-      // post's marks (refs/PostMarks.tsx), so those are what the head must still draw.
       action:
         "an edited reply's ' · edited' mark and a deleted reply's mark in a dismissed ask's thread",
       id: "T2",
@@ -1451,7 +1324,6 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
         await done();
         await selectRow(page, threadAskRow);
         const replies = inboxPane(page).getByTestId(`thread-${seed.threadAsk}`);
-        // alice's reply is the thread's first, so the fold over the earlier replies holds it.
         await replies.getByRole("button", { name: /^Show \d+ earlier repl/u }).click();
         const own = replies.locator("li[data-reply]").filter({ hasText: seed.words.ownReply });
         await expect(own).toContainText(/·\s*edited/u);
@@ -1616,7 +1488,6 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
 }
 
 // SLOW(>=2s): 201 dismissed threads, 54 answered questions and eight dismissed threads seeded,
-// then thirty-one actions reached one after another, two pages of each read among them.
 async function census(browser: Browser, size: Size, testInfo: TestInfo): Promise<void> {
   test.setTimeout(420_000);
   const at = `c-nothing-lost census at ${sizeOf(size)}`;

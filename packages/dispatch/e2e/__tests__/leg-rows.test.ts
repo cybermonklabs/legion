@@ -1,5 +1,3 @@
-/** `legRowFaults` (e2e/leg-rows.ts): each way the shard legs' lists can disagree is a fault that
- *  names its rows and legs, and lists that agree are none. */
 import { expect, test } from "bun:test";
 
 import { legRowFaults, rowId, shownRow } from "../leg-rows";

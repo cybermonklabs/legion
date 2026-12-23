@@ -19,12 +19,6 @@ import { useHandoffFold } from "./HistoryHandoff";
 import { IssueHistory } from "./IssueHistory";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 
-/**
- * A handoff's fields in the issue's history (`HistoryHandoff.tsx`, the plan's D11 and D12): a
- * list is one numbered entry for each item, an object each key with its value, each value inside
- * them by the same rule, an empty one None, and only the fold control folds them.
- */
-
 const KEY = "CORE-1";
 
 const LISTED: HandoffSummary = {
@@ -36,7 +30,6 @@ const LISTED: HandoffSummary = {
   version: 2,
 };
 
-// The reads a row spies on, each put back after it.
 let getHandoff: Mock<typeof api.getHandoff> | undefined;
 let summaries: Mock<typeof api.getIssueSummary> | undefined;
 let names: Mock<typeof api.getReferenceTargets> | undefined;
@@ -51,8 +44,6 @@ afterEach(() => {
   names?.mockRestore();
 });
 
-/** Brings the place of every handoff the history watches within one screen of Details' view, as
- *  the browser's observer reports it, and lets the read that sends land. */
 async function showHandoffs(near: IntersectionControl): Promise<void> {
   await act(async () => {
     for (const element of near.observed()) near.show(element);
@@ -136,9 +127,6 @@ function nestedIn(levels: number, inner: unknown): unknown {
   return value;
 }
 
-/** How deep `value` nests lists and objects: 0 for anything else, 1 for a list or an object
- *  holding none, and one more for each level inside. Measured by a loop with a stack of its own,
- *  so a value nested past the call stack's size is measured too; a value met twice is read once. */
 function nesting(value: unknown): number {
   let deepest = 0;
   const seen = new Set<object>();
@@ -239,9 +227,6 @@ describe("a handoff's values are drawn as lists and keys", () => {
     }
   });
 
-  // A value nested deeper than the page draws as lists and keys: its first 8 levels are lists and
-  // keys, and the value below them is its JSON text, in the box that bounds an entry's open
-  // height, so no handoff's nesting sets how deep the page's elements go.
   test("H10: a value nested past 8 levels draws 8 as lists and keys, and the rest as its JSON text in the box", async () => {
     const rest = nestedIn(4, "The bottom of the value.");
     const drawn = await drawBody({ nested: nestedIn(8, rest) });
@@ -269,9 +254,6 @@ describe("a handoff's values are drawn as lists and keys", () => {
     }
   });
 
-  // Any session can record a handoff nested 3,000 deep, about 20 KB of JSON, far under what the
-  // server takes. Drawn as lists and keys to the bottom it throws out of React (the call stack's
-  // size) for every reader of Details; past 8 levels it is the JSON text in the box.
   test("H11: a value nested 3,000 deep draws, with the levels past 8 as its JSON text in the box", async () => {
     const rest = nestedIn(3_000 - 8, "The bottom of the value.");
     const drawn = await drawBody({ nested: nestedIn(8, rest) });
@@ -282,8 +264,6 @@ describe("a handoff's values are drawn as lists and keys", () => {
       const text = value.querySelector("pre");
       expect(text?.className).toContain("max-h-64");
       expect(text?.className).toContain("overflow-auto");
-      // The text has no indent, so it is no longer than the body it comes from, however deep the
-      // value nests: an indent a level would make it millions of characters.
       expect(
         text?.textContent === JSON.stringify(rest),
         "the levels past 8 are not drawn as their JSON text"
@@ -296,13 +276,6 @@ describe("a handoff's values are drawn as lists and keys", () => {
     }
   });
 
-  // The most the server takes: 10,000 levels counting the body's own object, which any session
-  // can record on any open issue. `JSON.stringify` recurses once a level, and in Chrome's engine
-  // throws the call stack's size from about 4,500 levels, so the page gives it no list or object
-  // nested past the 8 levels it draws as lists and keys, neither to read the field's rows nor to
-  // write the text past those levels. JavaScriptCore, which runs these rows, does not throw there,
-  // so the row reads what each call was given; the browser row of `e2e/issue-page-m.e2e.ts` reads
-  // the page in Chrome's engine.
   test("H12: a value nested 9,999 deep, the server's most, draws with no JSON.stringify of a value nested past 8 levels", async () => {
     const depth = 9_999;
     const stringify = spyOn(JSON, "stringify");
@@ -330,13 +303,9 @@ describe("a handoff's values are drawn as lists and keys", () => {
     }
   });
 
-  // Each shape the bodies of two real issues held (`fixtures/handoff-bodies.json`): every key at
-  // the top is a field, every key of an object inside it is drawn, every item of a list inside it
-  // is one entry, and every string inside them is drawn as written.
   test("H5: each shape of the captured bodies draws every key", async () => {
     await warmMarkdownRenderer();
     expect(capturedBodies.length, "the fixture holds the captured shapes").toBeGreaterThan(5);
-    // The bodies cite issues by their addresses, which the renderer names by each one's title.
     summaries = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
       documents: [],
       key,
@@ -344,8 +313,6 @@ describe("a handoff's values are drawn as lists and keys", () => {
       status: "in_progress",
       title: "An issue",
     }));
-    // They cite documents too, which those summaries leave out, so each asks the names read
-    // whether a delete marked it, which answers it gone.
     names = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => ({
       targets: refs.map((ref) => ({ gone: true, kind: "artifact", name: "", ref })),
     }));
@@ -399,10 +366,6 @@ describe("a handoff's values are drawn as lists and keys", () => {
     }
   });
 
-  // A string field is drawn from the reading the server sent beside the body in the bodies
-  // answer (`field_trees`), not read again on the page: where the two differ, the tree's words
-  // are drawn. An entry that carries no trees - the first of an answer, whose trees alone would
-  // pass the answer's limit - is read by the renderer itself, from the words as stored.
   test("H8: a string field is drawn from the answer's tree", async () => {
     await warmMarkdownRenderer();
     const tree = displayTree("The **server's** reading of the summary.") as DisplayTree;
@@ -481,8 +444,6 @@ function HistoryWithHandoff(): ReactNode {
   );
 }
 
-/** Draws `HistoryWithHandoff`, every read but the bodies' answered, and returns what restores
- *  the reads and unmounts it. */
 function drawHistoryWithHandoff(
   handoffs: HandoffSummary[] = [LISTED],
   box?: HTMLElement
@@ -594,8 +555,6 @@ test("layout eligibility sends the waiting ids together, preserves a non-square 
     const box = document.createElement("div");
     box.style.overflowY = "auto";
     document.body.append(box);
-    // A wide root's observer margin is resolved against its width, not its height. h6 is
-    // therefore still in the observer's band even beyond the one-screen request filter.
     const rootRect = spyOn(box, "getBoundingClientRect").mockReturnValue(
       new DOMRect(0, 100, 1_200, 400)
     );
@@ -655,8 +614,6 @@ test("layout eligibility sends the waiting ids together, preserves a non-square 
         "waiting ids were requested before the drawn answer's 2 s wait"
       ).toHaveBeenCalledTimes(1);
       await tick(200);
-      // h7 measures near, but the observer has not admitted it. Layout must not add it and
-      // dispatch its own request ahead of h2-h5; both edge contacts and the 0x0 entry remain.
       expect(bodies.mock.calls).toEqual([
         [KEY, ["h1", "h2", "h3", "h4", "h5", "h6"]],
         [KEY, ["h2", "h3", "h4", "h5"]],
@@ -671,8 +628,6 @@ test("layout eligibility sends the waiting ids together, preserves a non-square 
       await tick(2_100);
       expect(bodies, "the layout-disqualified h6 was requested while far").toHaveBeenCalledTimes(2);
 
-      // No observer report accompanies this layout change. The earlier exclusion must not
-      // delete h6's waiting work or membership, or this wheel cannot request it.
       deferred.top = 600;
       await act(async () => {
         box.dispatchEvent(new Event("wheel"));

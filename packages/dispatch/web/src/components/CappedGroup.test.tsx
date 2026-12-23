@@ -9,8 +9,6 @@ function labels(count: number) {
   return Array.from({ length: count }, (_, index) => `label-${index + 1}`);
 }
 
-/** The entries the group draws, in order, leaving out its "+N" control as the layout measure
- *  does (`data-layout-more`). */
 function drawn(group: HTMLElement): string[] {
   return [...group.children]
     .filter((child) => !child.hasAttribute("data-layout-more"))
@@ -34,7 +32,6 @@ test("a group of ten draws all ten and no control", () => {
     expect(group).not.toBeNull();
     expect(drawn(group as HTMLElement)).toEqual(labels(10));
     expect(screen.queryByRole("button")).toBeNull();
-    // Ten is the rule's own cap, which the measure assumes when the group names none.
     expect(group).not.toHaveAttribute("data-layout-max");
   } finally {
     view.unmount();
@@ -56,7 +53,6 @@ test("a group of eleven draws ten and +1, which opens the rest in place and fold
 
     await user.click(more);
     expect(drawn(group as HTMLElement)).toEqual(labels(11));
-    // The same button, after every entry, so the press keeps its focus.
     const fewer = screen.getByRole("button", { name: "Show fewer labels" });
     expect(fewer).toBe(more);
     expect(fewer).toHaveFocus();
@@ -73,8 +69,6 @@ test("a group of eleven draws ten and +1, which opens the rest in place and fold
   }
 });
 
-// The closed control's name opens with the text it shows, so a voice reader who says "+2" presses
-// it (WCAG 2.5.3), and counts the whole group, never a "1 more" that would need a singular.
 test("a cap below ten is the group's own, the measure is told it, and the control's name starts with what it shows", () => {
   const view = render(<Labels count={5} max={3} />);
   try {
@@ -88,8 +82,6 @@ test("a cap below ten is the group's own, the measure is told it, and the contro
   }
 });
 
-// A cap above ten breaks the rule's cap, so the group declares it and the layout measure, which
-// reads a declared cap outside 1-10 as a breach, sees it.
 test("a cap above ten is declared to the measure too", () => {
   const view = render(<Labels count={12} max={11} />);
   try {
@@ -113,7 +105,6 @@ test("given a list name, the group is a named list whose control sits in an item
   try {
     const list = screen.getByRole("list", { name: "Selected agents" });
     expect(list).toHaveAttribute("data-layout-group", "agents");
-    // Ten entries and the item holding the control, which the measure leaves out by its mark.
     expect(drawn(list)).toEqual(labels(10));
     const items = within(list).getAllByRole("listitem");
     expect(items).toHaveLength(11);
@@ -131,8 +122,6 @@ test("given a list name, the group is a named list whose control sits in an item
   }
 });
 
-// A host that keeps the open state draws the group as it says, tells it of each press, and a
-// group drawn again from nothing - unmounted and mounted, as a windowed row is - comes back open.
 test("given open and onOpenChange, the group is opened by its host and comes back open", async () => {
   const user = userEvent.setup();
   const presses: boolean[] = [];

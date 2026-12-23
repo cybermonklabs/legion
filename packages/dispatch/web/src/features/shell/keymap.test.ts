@@ -23,7 +23,6 @@ import {
 interface Harness {
   advance: (ms: number) => void;
   keymap: Keymap;
-  /** Dispatches a keydown on `target` (default: body) and reports whether a binding claimed it. */
   press: (key: string, init?: KeyboardEventInit & { target?: Element }) => boolean;
 }
 
@@ -93,7 +92,6 @@ test("? matches the shifted character and $mod matches the platform's command ke
   expect(press("/")).toBe(false);
   expect(help.fired()).toBe(1);
 
-  // Away from a Mac `$mod` is Control alone; a row below reads both platforms.
   press("k", { ctrlKey: true });
   expect(press("k")).toBe(false);
   expect(search.fired()).toBe(1);
@@ -110,23 +108,17 @@ test("$mod+Alt+m preserves AltGr typing away from a Mac and matches Option's phy
   nonMac.keymap.register("global", [nonMacComment.definition]);
 
   expect(nonMac.press("m", { altKey: true, code: "KeyM", ctrlKey: true })).toBe(true);
-  // German AltGr+M is Ctrl+Alt with this µ key/code pair: it remains character input.
   expect(nonMac.press("µ", { altKey: true, code: "KeyM", ctrlKey: true })).toBe(false);
-  // AZERTY puts M where QWERTY has `;`: the character still matches.
   expect(nonMac.press("m", { altKey: true, code: "Semicolon", ctrlKey: true })).toBe(true);
   expect(nonMacComment.fired()).toBe(2);
 
   const mac = harness(true);
   const macComment = binding("comment", "$mod+Alt+m");
   mac.keymap.register("global", [macComment.definition]);
-  // Option turns M into µ on a Mac, so the character alone never names the chord there.
   expect(mac.press("µ", { altKey: true, code: "KeyM", metaKey: true })).toBe(true);
   expect(macComment.fired()).toBe(1);
 });
 
-// `$mod` is Cmd on a Mac and Control elsewhere, as tinykeys reads it. A Mac's text field keeps
-// Control+K, which deletes to the end of the line, so there `$mod+k` leaves Control+K to the
-// field, even for a binding that fires while the reader types.
 test("$mod+k fires on Cmd+K and not on Control+K on a Mac, and on Control+K and not on Cmd+K elsewhere", () => {
   const field = document.createElement("input");
   document.body.appendChild(field);
@@ -160,7 +152,6 @@ test("$mod+Alt+m wants both modifiers: Control, Command, Option or Shift alone n
   expect(press("M", { code: "KeyM", shiftKey: true })).toBe(false);
   expect(press("m", { code: "KeyM" })).toBe(false);
   expect(press("M", { altKey: true, code: "KeyM", ctrlKey: true, shiftKey: true })).toBe(false);
-  // Another key under the same modifiers.
   expect(press("n", { altKey: true, code: "KeyN", ctrlKey: true })).toBe(false);
   expect(comment.fired()).toBe(0);
 });
@@ -178,13 +169,11 @@ test("a combo without Alt matches by the character alone, so a layout that moves
     p0.definition,
   ]);
 
-  // Dvorak types `l` on the key QWERTY calls P: that press is `l`, not `p`.
   expect(press("l", { code: "KeyP" })).toBe(false);
   expect(press("p", { code: "KeyR" })).toBe(true);
   expect(press("P", { code: "KeyR", shiftKey: true })).toBe(true);
   expect(press("k", { code: "KeyV", ctrlKey: true })).toBe(true);
   expect(press("k", { code: "KeyK", ctrlKey: true })).toBe(true);
-  // AZERTY's top row types `à` unshifted where QWERTY has 0.
   expect(press("à", { code: "Digit0" })).toBe(false);
   expect(press("0", { code: "Digit0", shiftKey: true })).toBe(true);
   expect(priority.fired()).toBe(1);
@@ -212,10 +201,6 @@ test("a chord fires within the timeout, shows its pending prefix, and expires af
   expect(inbox.fired()).toBe(1);
 });
 
-// The page's watches over the reader's place read a key the registry acts on by what its binding
-// declares, before the registry's own listener answers it (`features/doc/readers-scroll.ts`):
-// so the reading has to be the registry's own resolution - the chord, the scope, `when()`, a
-// field - and has to run nothing and move no chord on.
 test("effectOf reads a press as the binding it would run declares, and runs nothing", () => {
   const { keymap, press } = harness();
   const status = binding("status", "s", { effect: "moves the reader" });
@@ -256,16 +241,12 @@ test("effectOf reads a press as the binding it would run declares, and runs noth
   expect(status.fired() + priority.fired() + tab.fired()).toBe(0);
   expect(keymap.pending()).toBe("");
 
-  // With the chord's first key pressed, the key that completes it reads as the chord's binding.
   press("t");
   expect(effectOf("c")).toBe("moves the reader");
   expect(tab.fired()).toBe(0);
   expect(keymap.pending()).toBe("t");
 });
 
-// `effectOf` passes over an input method's key as `handleKeyDown` does: an Escape that drops a
-// candidate in the row editor runs no binding, so a watch that reads the press by its binding
-// (`readers-scroll.ts`) must not read it as the row's `tree-leave-caret`, which moves the reader.
 test("effectOf reads an input method's key, marked composing or sent with keyCode 229, as no binding's", () => {
   const { keymap } = harness();
   const leave = binding("tree-leave-caret", "Escape", {
@@ -288,9 +269,6 @@ test("effectOf reads an input method's key, marked composing or sent with keyCod
   expect(leave.fired()).toBe(0);
 });
 
-// A component that stays mounted may declare what its key does and what it is called by its own
-// state - the Inbox's `y` by whether it lists or reads - with the key and its id unchanged: the
-// press and `?` read the binding as the component's newest render declares it.
 test("useKeymap reads a binding's effect and label as the newest render declares them", () => {
   const declared = (effect: ShortcutEffect, label: string): KeyBinding => ({
     effect,
@@ -338,8 +316,6 @@ test("registering a strict prefix of an existing sequence throws in strict mode"
   );
 });
 
-// Two keys are one press only as the platform reads `$mod`: on a Mac `$mod+k` is Cmd+K, so
-// `Meta+k x` begins with it and `Control+k x` does not; elsewhere the other way round.
 test("a prefix is read by the platform's $mod: Meta+k x begins $mod+k on a Mac, and Control+k x elsewhere", () => {
   for (const [isMac, begins, other] of [
     [true, "Meta+k x", "Control+k x"],
@@ -406,7 +382,6 @@ test("a page scope mounted while a dialog is open still cannot fire beneath it",
   keymap.register(DIALOG_SCOPE, [close.definition]);
   keymap.register("inbox", [next.definition]);
 
-  // `?` on /agents, then browser Back to `/`: the Inbox pushes its scope above the open dialog.
   const popDialog = keymap.pushScope(DIALOG_SCOPE);
   keymap.pushScope("inbox");
   expect(press("j")).toBe(false);
@@ -497,9 +472,6 @@ test("a checkbox, radio or button takes no text, so single keys still fire while
   }
 });
 
-/** An open panel as `AnchoredPanel` draws one: an element carrying the keymap's mark, holding the
- *  controls a panel holds - the display menu's radio, a filter panel's checkbox and buttons - one
- *  of them inside a group. The panel itself takes the focus where it holds no control. */
 function openPanel(): { controls: HTMLElement[]; panel: HTMLElement; radio: HTMLInputElement } {
   const panel = document.createElement("div");
   panel.setAttribute(PANEL_ATTRIBUTE, "");
@@ -520,9 +492,6 @@ function openPanel(): { controls: HTMLElement[]; panel: HTMLElement; radio: HTML
   return { controls: [radio, checkbox, button, grouped], panel, radio };
 }
 
-// INFRA-3135's review round 1, follow-up F5: the display menu and the filter panels replaced
-// selects, where a page's single keys did nothing, with radios and checkboxes, which take no
-// text; with a panel open, `j` on its radio walked the table behind it.
 test("a key pressed anywhere inside an open panel fires only inEditable bindings, whatever control of it holds the focus", () => {
   const { keymap, press } = harness();
   const next = binding("next", "j");
@@ -561,9 +530,6 @@ test("only a key pressed inside a panel is masked: a panel standing open with th
   }
 });
 
-// INFRA-3135's review round 2: an option list's trigger replaced a `<select>` or a text box,
-// where a page's single keys did nothing; a plain button, it let them through, so a digit on the
-// issue header's Assignee wrote the priority. Closed or open, the trigger takes a select's keys.
 test("a key pressed on an option list's trigger fires only inEditable bindings, open or closed", () => {
   const { keymap, press } = harness();
   const next = binding("next", "j");
@@ -587,7 +553,6 @@ test("a key pressed on an option list's trigger fires only inEditable bindings, 
     expect(next.fired()).toBe(0);
     expect(digit.fired()).toBe(0);
     expect(search.fired()).toBe(2);
-    // A trigger that opens a dialog - a filter panel's, the display menu's - is a plain button.
     expect(press("j", { target: panelTrigger }), "j on a panel's trigger").toBe(true);
     expect(next.fired()).toBe(1);
   } finally {
@@ -596,9 +561,6 @@ test("a key pressed on an option list's trigger fires only inEditable bindings, 
   }
 });
 
-// An input method's key acts on nothing of the page's: one pressed in a composition, marked
-// `isComposing`, and the one that ends it, which Safari sends unmarked with keyCode 229 (WebKit bug
-// 165004). The registry leaves both alone, and the same key unmarked fires its binding.
 test("an already-handled key (defaultPrevented) or an input method's, marked composing or sent with keyCode 229, is left alone", () => {
   const { keymap, press } = harness();
   const next = binding("next", "j");
@@ -611,7 +573,6 @@ test("an already-handled key (defaultPrevented) or an input method's, marked com
   } finally {
     document.body.removeEventListener("keydown", swallow);
   }
-  // The registry hears the page's keys on the window, as `KeymapProvider` binds it.
   const hear = (event: KeyboardEvent) => keymap.handleKeyDown(event);
   window.addEventListener("keydown", hear);
   try {
@@ -676,7 +637,6 @@ test("actions() lists each scope below the innermost dialog once, innermost scop
   keymap.register("global", [create.definition]);
   keymap.register("project", [toggleView.definition]);
   keymap.register(DIALOG_SCOPE, [closePalette.definition]);
-  // A page can push its scope twice (a panel kept mounted while hidden); one row all the same.
   keymap.pushScope("project");
   keymap.pushScope("project");
   keymap.pushScope(DIALOG_SCOPE);
@@ -689,8 +649,6 @@ test("actions() lists each scope below the innermost dialog once, innermost scop
 
 test("actions() orders a scope's rows by label, never by when its component registered them", () => {
   const { keymap } = harness();
-  // Registration order is mount timing: the same page reached by a navigation and by a reload
-  // registers its scopes in a different order, and the highlighted first row must not follow it.
   keymap.register("issue", [binding("set-p1", [], { label: "Set priority P1" }).definition]);
   keymap.register("global", [binding("go-inbox", "g i", { label: "Go to Inbox" }).definition]);
   keymap.register("issue", [binding("close", [], { label: "Close issue" }).definition]);
@@ -793,8 +751,6 @@ test("running an action fires its binding once with a keydown carrying its first
     action.run();
   }
 
-  // Sorted, so the assertion is about which key each binding received and that each ran once,
-  // not about the row order `actions()` chose (pinned by its own test above).
   expect([...fired].sort()).toEqual(["close:", "snooze:s"]);
 });
 
@@ -806,7 +762,6 @@ test("a row runs its binding only if the binding still applies when the row is c
   keymap.pushScope("issue");
   const [row] = keymap.actions();
 
-  // The issue was reopened elsewhere while the palette was open: the row's control has gone.
   closed = false;
   row?.run();
   expect(reopen.fired()).toBe(0);
@@ -823,7 +778,6 @@ test("a row does nothing once its binding's component has unregistered it", () =
   keymap.pushScope("issue");
   const [row] = keymap.actions();
 
-  // The issue header unmounted while the palette was open (the page fell to its error view).
   unregister();
   row?.run();
   expect(close.fired()).toBe(0);
@@ -860,7 +814,6 @@ test("conflicts names two bindings of one scope that one press fires while both 
       when: () => cardHeld,
     },
   ]);
-  // Another scope's `r`, and a different key, are no conflict.
   keymap.register("issue", [
     { effect: "moves nothing", id: "refresh", keys: "r", label: "Refresh", run: () => {} },
   ]);
@@ -870,7 +823,6 @@ test("conflicts names two bindings of one scope that one press fires while both 
   expect(keymap.conflicts()).toEqual([
     { first: "rewrite", keys: "r", scope: "ask", second: "rewrite" },
   ]);
-  // A binding whose `when()` stands down is no conflict.
   cardHeld = false;
   expect(keymap.conflicts()).toEqual([]);
 });
@@ -902,7 +854,6 @@ test("a fallback binding takes the press only where no other binding of its scop
   const ran: string[] = [];
   let rowHeld = true;
   keymap.pushScope(DIALOG_SCOPE);
-  // Registered first, as a dialog registers its Close before what it holds mounts.
   keymap.register(DIALOG_SCOPE, [
     {
       effect: "moves nothing",
@@ -959,12 +910,8 @@ test("conflicts counts in a text field only the bindings that fire in one", () =
   }
 });
 
-/** The single keys an ask card binds (`ask-card-keys.ts`): its menu's letters, `w`, `1`–`9` and
- *  Enter. */
 const CARD_KEYS = ["r", "b", "n", "a", "d", "w", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
 
-/** Presses `key` on the focused element, through the application's registry, as
- *  `KeymapProvider`'s listener does. */
 function pressInApp(key: string): void {
   const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key });
   (document.activeElement ?? document.body).dispatchEvent(event);
@@ -973,8 +920,6 @@ function pressInApp(key: string): void {
 
 test("no two card bindings can act at once in any scope, and the card's scope takes its keys before the page's", () => {
   const ran: string[] = [];
-  // Two open asks on one page, as a decision block and the margin draw one ask twice, each
-  // offering every action a card has: one option and the answer box.
   const cards = ["first", "second"].map((name) => {
     const element = document.body.appendChild(document.createElement("div"));
     element.setAttribute("data-ask-answering", "");
@@ -1004,15 +949,12 @@ test("no two card bindings can act at once in any scope, and the card's scope ta
     });
     return { box, element, release };
   });
-  // A card is in hand while it holds the focus. Each registers its keys in every scope a host
-  // puts them in: the card's own, and the dialog's, which the Inbox's drawer is.
   const hooks = cards.flatMap(({ element }) => {
     const held = () => (element.contains(document.activeElement) ? element : null);
     return (["ask", DIALOG_SCOPE] as const).map((scope) =>
       renderHook(() => useAskCardKeys(held, askCardLeadKeys(held), scope))
     );
   });
-  // The page under the cards binds the same keys in its own scope.
   const page = renderHook(() =>
     useKeymap(
       "issue",
@@ -1030,14 +972,12 @@ test("no two card bindings can act at once in any scope, and the card's scope ta
   const [first] = cards;
   if (first === undefined) throw new Error("no card was drawn");
   try {
-    // With the focus on either card, and on none, one press reaches one binding of a scope.
     for (const focus of [first.element, cards[1]?.element, document.body]) {
       focus?.focus();
       expect(
         appKeymap.conflicts().filter((conflict) => [...CARD_KEYS, "Enter"].includes(conflict.keys))
       ).toEqual([]);
     }
-    // The card holding the focus takes each key before the page, and the other card none.
     first.element.focus();
     for (const key of ["r", "b", "a", "n", "d", "w", "1"]) pressInApp(key);
     pressInApp("Enter");
@@ -1051,7 +991,6 @@ test("no two card bindings can act at once in any scope, and the card's scope ta
       "first option",
     ]);
     expect(document.activeElement).toBe(first.box);
-    // With no card in hand, the page's keys act.
     first.box.blur();
     ran.length = 0;
     pressInApp("r");
@@ -1069,12 +1008,6 @@ test("no two card bindings can act at once in any scope, and the card's scope ta
   }
 });
 
-/**
- * The browser and macOS keys Define's key avoids, as the four pages listed them: every shortcut
- * of each page that holds Ctrl and Alt, or Cmd with Option or Control, and a letter or a digit.
- * Each row cites its page; Firefox's live page served a bot challenge, so its copy on the
- * Internet Archive was read.
- */
 const BROWSER_AND_MACOS_KEYS: readonly {
   readonly page: string;
   readonly keys: readonly string[];
@@ -1132,18 +1065,13 @@ const BROWSER_AND_MACOS_KEYS: readonly {
   },
 ];
 
-/** The macOS page's Finder section binds Option+Cmd+Y, a Quick Look slideshow of the selected
- *  files, which acts in the Finder alone: named here, and not counted among the keys Define's
- *  key avoids. */
 const FINDER_ONLY_KEY = {
   key: "Option+Cmd+Y",
   page: "macOS, https://support.apple.com/en-us/102650, its Finder section",
 } as const;
 
-/** One press: its modifiers, sorted, and its key, lower case, as `Alt+Meta+y`. */
 type Press = string;
 
-/** The modifiers each page and each keymap writes, by the key the browser reports. */
 const MODIFIERS: Readonly<Record<string, readonly string[]>> = {
   $mod: ["Control", "Meta"],
   Mod: ["Control", "Meta"],
@@ -1156,8 +1084,6 @@ const MODIFIERS: Readonly<Record<string, readonly string[]>> = {
   Shift: ["Shift"],
 };
 
-/** The presses `key` names, its parts split on `separator`: two for a `$mod` (Control off a Mac,
- *  Meta on one), one otherwise, and none for a part that names no modifier this table knows. */
 function pressesOf(key: string, separator: "+" | "-"): Press[] {
   const parts = key.split(separator);
   const last = parts.pop();
@@ -1171,8 +1097,6 @@ function pressesOf(key: string, separator: "+" | "-"): Press[] {
   return presses.map((held) => [...new Set(held)].sort().concat(last.toLowerCase()).join("+"));
 }
 
-/** Every string a file holds that names a modified key in the form `pattern` matches, with its
- *  file, its comments taken out first. */
 function modifiedKeysIn(
   root: string,
   pattern: RegExp,
@@ -1193,15 +1117,10 @@ function modifiedKeysIn(
   return found;
 }
 
-// Define in a document's edit view is Ctrl+Alt+Y, Cmd+Alt+Y on a Mac: `doc/ProofDocument.tsx`'s
-// `define-selection-in-editor`, `$mod+Alt+y`. No
-// other binding of the app, and no key of the document editor's own keymaps, may take that press,
-// and no browser or macOS takes it in a browser window before the page hears it.
 test("Define's modified key binds nothing else and is no browser's or macOS's key", () => {
   const define = new Set(pressesOf("$mod+Alt+y", "+"));
   expect([...define].sort()).toEqual(["Alt+Control+y", "Alt+Meta+y"]);
 
-  // Every modified key the app's sources name, as the keymap reads one (`$mod+Alt+y`).
   const web = modifiedKeysIn(
     join(import.meta.dir, "..", ".."),
     /(["'`])((?:\$mod|Control|Ctrl|Meta|Alt|Shift)(?:\+[^"'`\s+]+)+)\1/g,
@@ -1214,7 +1133,6 @@ test("Define's modified key binds nothing else and is no browser's or macOS's ke
       .map(({ file, key }) => ({ file, key }))
   ).toEqual([{ file: join("features", "doc", "ProofDocument.tsx"), key: "$mod+Alt+y" }]);
 
-  // Every key the document editor's own keymaps name, as ProseMirror reads one (`Mod-Alt-y`).
   const editor = modifiedKeysIn(
     join(import.meta.dir, "..", "..", "..", "..", "..", "proof-editor", "src"),
     /(["'`])((?:Mod|Ctrl|Control|Cmd|Meta|Alt|Shift)(?:-[^"'`\s-]+)+)\1/g,
@@ -1226,7 +1144,6 @@ test("Define's modified key binds nothing else and is no browser's or macOS's ke
       .map(({ file, key }) => ({ file, key }))
   ).toEqual([]);
 
-  // No browser's or macOS's key, row by row.
   for (const { keys, page } of BROWSER_AND_MACOS_KEYS) {
     for (const key of keys) {
       const presses = pressesOf(key, "+");
@@ -1237,7 +1154,6 @@ test("Define's modified key binds nothing else and is no browser's or macOS's ke
       ).toEqual([]);
     }
   }
-  // The Finder's Option+Cmd+Y is the Mac's press of Define's key, and acts in the Finder alone.
   expect(pressesOf(FINDER_ONLY_KEY.key, "+"), FINDER_ONLY_KEY.page).toEqual(["Alt+Meta+y"]);
 });
 

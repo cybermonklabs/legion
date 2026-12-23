@@ -1,14 +1,7 @@
-/**
- * The draft matrix's coverage list, inline reply (INFRA-1503): each composer census item that
- * `draft-matrix.inline-reply.test.tsx` answers for, held to one of its tests or to one of the
- * numbered reasons below, as `__tests__/composer-census/coverage.ts` says.
- */
 import { answers, type CoverageEntry, cells } from "../../__tests__/composer-census/coverage";
 
-/** The host as the matrix file's titles name it. */
 const HOST = "inline reply";
 
-/** The numbered reasons, said here alone, which the matrix file's header points to. */
 const REASONS = {
   1: "1. The card's reply always answers its own thread's root on its own issue, so no move of the host's changes its address, and it is never elsewhere.",
   2: "2. An inline reply is compact, so it draws no Close (asserted absent below).",
@@ -25,9 +18,6 @@ const REASONS = {
   13: "13. A thread whose suggestion was accepted or rejected takes no new reply, so the card draws its reply composer only while no decided suggestion stands with no send of the reply held (`ThreadCard`'s `decidedWithNoSend`). A decision that lands while a reply is typed and never sent unmounts the composer, and the card draws that reply's words with Discard my draft, open or closed (`KeptReplyToDecided`), which `ThreadCard.test.tsx`'s 'unsent work' rows prove; a reply whose send is out or refused keeps its composer.",
 } as const;
 
-/** What a card's props carry that the rows and reasons answer for (`turnProps`, spread into each
- *  card): whether its thread is open inline, whether the docked composer answers its comment, its
- *  item, and its issue and send name. */
 const TURN_PROPS = [
   cells(`${HOST} · thread collapsed by the host, then opened`),
   cells(`${HOST} · Reply on its comment, then back`),

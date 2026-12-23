@@ -1,15 +1,8 @@
-/**
- * The draft matrix's coverage list, the new issue page's box: each composer census item that
- * `draft-matrix.issue-page-outline.test.tsx` answers for, held to one of its tests or to one of
- * the numbered reasons below, as `__tests__/composer-census/coverage.ts` says.
- */
 import { answers, type CoverageEntry, cells } from "../../__tests__/composer-census/coverage";
 
-/** The write line and the edit line as the matrix file's titles name them. */
 const HOST = "box";
 const EDITING = "box editing a comment";
 
-/** The numbered reasons, said here alone, which the matrix file's header points to. */
 const REASONS = {
   1: "1. Elsewhere needs a held refusal; the typed version is the Reply-on-another-row row, where a reply typed for one row is kept for it and its line names it.",
   2: "2. The box draws no Close (it is no anchored composer), no issue picker (a control its host counts as the reader's own move, `ownMoves`, is an Agents row's) and no phone thread view with a Back (it is the same one line at every width), so it makes none of those moves; its own controls are the target line's control and Escape, the own-move rows.",
@@ -29,14 +22,12 @@ const REASONS = {
 const WRITE_MOUNT = "WriteLine <MentionComposer mutationKey={writer.sendKey}>";
 const EDIT_MOUNT = "EditLine <MentionComposer mutationKey={mutationKey}>";
 
-/** The two rows whose typed cell takes away the target a draft is kept for. */
 const GONE_ROWS = [
   ...cells(`${HOST} · a reply kept for a row, then a read drops that row`, ["typed"]),
   ...cells(`${HOST} · a statement's comment kept, then a new version rewrites it`, ["typed"]),
 ];
 
 export const coverage: readonly CoverageEntry[] = [
-  // The write line's composer.
   ...answers(
     `WriteLine | ${WRITE_MOUNT} | address prop | kind={writesKinds ? writer.kind : "comment"}`,
     cells(`${HOST} · Question, then Comment again`),
@@ -74,7 +65,6 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${HOST} · the page reloaded, then back`)
   ),
 
-  // The edit line's composer.
   ...answers(
     `EditLine | ${EDIT_MOUNT} | address prop | edit={editing}`,
     cells(`${EDITING} · a Reply on another row, then Edit again`),
@@ -100,7 +90,6 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${EDITING} · the page reloaded, then Edit again`)
   ),
 
-  // The box, above the write line.
   ...answers(
     "IssueComposer | WriteLine | conditional | <div hidden={!writing}>",
     cells(`${HOST} · an edit opened, then ended`)
@@ -136,7 +125,6 @@ export const coverage: readonly CoverageEntry[] = [
   }),
   ...answers("IssueComposer | WriteLine | form | place={place}", { reason: REASONS[7] }),
 
-  // The box, above the edit line.
   ...answers(
     "IssueComposer | EditLine | key | <EditLine key={writer.editing.id}>",
     cells(`${EDITING} · Edit on another comment, then back`)
@@ -168,7 +156,6 @@ export const coverage: readonly CoverageEntry[] = [
   ),
   ...answers("IssueComposer | EditLine | form | place={place}", { reason: REASONS[7] }),
 
-  // The foot's contents, the foot slot and the page above the box.
   ...answers(
     "FootContents | IssueComposer | address prop | documentOpen={place.documentOpen}",
     cells(`${HOST} · a document opened, then back`)

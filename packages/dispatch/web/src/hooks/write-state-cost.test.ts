@@ -20,46 +20,19 @@ import { useKeyedWrite } from "../features/writes/useKeyedWrite";
 import { plainWrite, type Write, type Writes, writesOf } from "../features/writes/write-store";
 import { useSending } from "./useSending";
 
-// What holding writes and reading pending writes cost the mutation cache, and what one change of
-// the app's write store (`features/writes/write-store.ts`) costs the store's readers. The holders
-// are the app's own write hooks, each written as a surface writes it: options built inline, so each
-// render hands the hook a new options object, new functions and a new `mutationKey` array of the
-// same hash. The readers are the app's own: its reader of pending writes (`useSending`), the
-// reader of held comment edits each thread card has (`useHeldSendsUnder`), and each session's
-// reader of its held sends (`useHeldSendsTo`).
-//
-// The readers of pending writes are counted through the index they read (`api/pending-writes.ts`),
-// and through each search of the whole cache (`MutationCache.findAll`) beside it. The store's
-// readers are counted through the whole list (`Writes.rows`), through their picks
-// (`Writes.picked`), and through each write the store's lookup for a pick reads
-// (`countStoreReads`).
-
-/** The holder whose write the first row settles: the first one pressed, whose request goes out
- *  while every later press waits its turn behind it (`KeyedWriteHolder`). */
 const SETTLED = 0;
 
-/** The key of holder `index`'s writes: a new array at each call, of the same hash. */
 const holderKey = (index: number): readonly unknown[] => ["write-state-cost", `holder-${index}`];
 
-/** What a holder's write answers once it lands. */
 interface Renamed {
   readonly name: string;
 }
 
-/** What a holder hands the row: that it drew, with its press where it has one, and the request
- *  its write makes. */
 interface HolderRig {
   readonly drawn: (index: number, press?: (name: string) => void) => void;
   readonly request: (index: number) => Promise<Renamed>;
 }
 
-/**
- * A surface's keyed write, its options written inline. Its writes go in one scope with every other
- * holder's, as a board's moves go in the board's (`useBoardMoves`): the first press's request goes
- * out, and each later press is a pending mutation that waits its turn behind it. So the write
- * store holds one write however many holders are pressed, and the first row counts the mutation
- * cache's work alone; what a change of the store costs its readers is the other rows'.
- */
 function KeyedWriteHolder({ index, rig }: { index: number; rig: HolderRig }): null {
   const write = useKeyedWrite({
     inline: true,
@@ -80,8 +53,6 @@ function KeyedWriteHolders({ count, rig }: { count: number; rig: HolderRig }): R
   );
 }
 
-/** A reader of holder `index`'s pending writes, its key written inline as a surface writes it;
- *  it puts what it reads in `readings`. */
 function PendingReader({ index, readings }: { index: number; readings: boolean[] }): null {
   readings[index] = useSending(holderKey(index)).sending;
   return null;
@@ -118,28 +89,22 @@ function withClient(client: QueryClient) {
     createElement(QueryClientProvider, { client }, children);
 }
 
-/** The mutation records the readers read while the cache tells its listeners of one event. */
 interface Reads {
-  /** The mutations of the cache each `findAll` read: all of them, at each call. */
   findAll: number;
-  /** The mutations the index gave each reader that read through it. */
   index: number;
 }
 
-/** One event the cache told of, and what its listeners read while it told them. */
 interface Told {
   readonly event: MutationCacheNotifyEvent;
   readonly reads: Reads;
 }
 
-/** `event` as the rows print it: its type, its action's for an update, and its mutation's key. */
 function describeEvent(event: MutationCacheNotifyEvent): string {
   const key = event.mutation?.options.mutationKey;
   const of = key === undefined ? "" : ` of ${hashKey(key)}`;
   return event.type === "updated" ? `updated (${event.action.type})${of}` : `${event.type}${of}`;
 }
 
-/** Whether `event` is the settling of holder `index`'s write: its mutation's update to success. */
 function isSettleOf(event: MutationCacheNotifyEvent, index: number): boolean {
   const key = event.mutation?.options.mutationKey;
   return (
@@ -150,17 +115,9 @@ function isSettleOf(event: MutationCacheNotifyEvent, index: number): boolean {
   );
 }
 
-/**
- * Counts what the readers of `client`'s pending writes read during each event its mutation cache
- * tells of from now on, until `stop`. A subscriber of the cache records each event. The count of
- * an event is what is read while the cache tells its listeners of it (`notify`), which they do in
- * that call: each mutation of the cache that a `findAll` reads, and each mutation that the index
- * by key (`mutationsByKeyOf`) gives a reader.
- */
 function countReads(client: QueryClient) {
   const cache = client.getMutationCache();
   const told: Told[] = [];
-  /** The count of the event the cache is telling of now. */
   let open: Reads | undefined;
 
   const notify = cache.notify;
@@ -187,7 +144,6 @@ function countReads(client: QueryClient) {
   };
   const stopListening = cache.subscribe((event) => {
     if (open === undefined) throw new Error("the cache told of an event outside its notify");
-    // The count itself, not a copy: a listener the cache tells after this one adds to it.
     told.push({ event, reads: open });
   });
 
@@ -202,28 +158,16 @@ function countReads(client: QueryClient) {
   };
 }
 
-/** What one answer to a write's request cost the readers, with `holders` holders, readers and
- *  pending mutations. */
 interface SettleCost {
   readonly holders: number;
-  /** Every event the answer made, in order, with what was read during each. */
   readonly told: readonly Told[];
-  /** What was read during the event in which the answered write settled. */
   readonly reads: Reads;
 }
 
-/**
- * Draws `holders` keyed-write holders, each of a key of its own, and presses each once: the first
- * press's request stays out and every later press waits its turn behind it, so the cache holds
- * `holders` pending mutations, each of its own key. Then draws a reader of each holder's key
- * (`useSending`), answers the request of the first press, and counts what the readers read during
- * each event the cache tells of until the press that waited behind it is out in its place.
- */
 async function costOfSettle(holders: number): Promise<SettleCost> {
   const client = signedInClient();
   const wrapper = withClient(client);
   const presses: ((name: string) => void)[] = [];
-  /** The request of each holder whose press went out, held until the row answers it. */
   const requests = new Map<number, ReturnType<typeof Promise.withResolvers<Renamed>>>();
   const rig: HolderRig = {
     drawn: (index, press) => {
@@ -237,7 +181,6 @@ async function costOfSettle(holders: number): Promise<SettleCost> {
   };
   const writers = render(createElement(KeyedWriteHolders, { count: holders, rig }), { wrapper });
   const readings: boolean[] = [];
-  /** The readers' view, of which the row uses only its unmount. */
   let readers: { readonly unmount: () => void } | undefined;
   try {
     await act(async () => {
@@ -268,21 +211,16 @@ async function costOfSettle(holders: number): Promise<SettleCost> {
   } finally {
     readers?.unmount();
     writers.unmount();
-    // Drops the presses still waiting their turn, so none goes out once the preload stops the
-    // write that is out (`Writes.clear`).
     client.clear();
   }
 }
 
 const total = ({ findAll, index }: Reads): number => findAll + index;
 
-/** `reads` as the rows print them: each part, then their sum. */
 function describeReads(reads: Reads): string {
   return `${reads.findAll} by findAll + ${reads.index} through the index = ${total(reads)}`;
 }
 
-/** Builds the cached mutations without React holders, so the incoming consumers are the phase's
- *  only mutation readers and any read it counts is a scan of mutations they do not read. */
 async function expectIncomingReadersSkipUnrelated(): Promise<void> {
   const client = signedInClient();
   const cache = client.getMutationCache();
@@ -356,10 +294,6 @@ test("one mutation-cache event with N write holders, N readers of pending writes
   );
   expect(total(small.reads)).toBeGreaterThan(0);
   expect(ratio).toBeLessThanOrEqual(2.5);
-  // The answer makes two changes of the cache: the settling, then the press that waited behind it
-  // going on in its turn. Each of the two holders draws again after its change and hands its write
-  // hook options built anew, which the hook passes to its mutation's observer, so the cache tells
-  // of those options once for each of the two holders too, wherever React draws them.
   const changed = [
     `updated (success) of ${hashKey(holderKey(SETTLED))}`,
     `updated (continue) of ${hashKey(holderKey(SETTLED + 1))}`,
@@ -377,48 +311,15 @@ test("one mutation-cache event with N write holders, N readers of pending writes
   await expectIncomingReadersSkipUnrelated();
 });
 
-/** What the readers of a write store read while it told them of one change. */
 interface StoreReads {
-  /** The writes of each whole list a `rows()` call handed a reader: every write the store holds. */
   every: number;
-  /** The writes each pick handed out (`Writes.picked`). */
   picked: number;
-  /** The writes each pick's lookup read (`Writes.picked`): each write a field of which was read
-   *  while the store found the pick's writes, once for each lookup. */
   lookedUp: number;
 }
 
-/**
- * Counts the write records `writes`'s readers read from now on, until `stop`. A read is a write
- * record read for a reader, by its selection or by the store's lookup for it.
- *
- * A reader runs its selection over what the store hands it, so each hand-out counts whole, for
- * each call that makes it, even where the reader runs no selection over it, as one whose writes
- * did not change does with the array it read before: the whole list each `rows()` call hands
- * back, which a reader of every write reads, and the writes each pick hands back
- * (`Writes.picked`).
- *
- * The lookup that finds a pick's writes may read writes it does not hand back, so it is counted
- * from outside the store, however it finds them, as
- * `features/writes/write-store-lookup-reads.test.ts` counts it. Before each lookup, each write the
- * store holds (`rows()`, not counted) that has no counting getter yet gets one on each of its
- * fields, and a record counts once for each lookup that reads any of its fields while `picked`
- * runs. So a lookup that runs the pick over every write costs every write for each reader it runs
- * for. That `rows()` call leaves the store's list of every write made, so a lookup of every write
- * reads nothing to make it; what it hands back counts whole. A `rows()` call inside a lookup hands
- * no reader anything: the getters count what the lookup reads of it. The store's own work on a
- * change, as it moves its queue on and tells its listeners, runs no lookup and is not counted.
- *
- * Each hand-out and each lookup counts for the call that makes it, so a record read once for
- * several readers counts once: a lookup whose array the store keeps reads nothing for the next
- * reader of the same pick. No two readers of these rows share a selection: each runs its own
- * (`useWriteSelection`) over what it is handed.
- */
 function countStoreReads(writes: Writes) {
   const reads: StoreReads = { every: 0, lookedUp: 0, picked: 0 };
-  /** The records read inside the lookup that runs now, or `undefined` outside every lookup. */
   let lookup: Set<Write> | undefined;
-  /** Each record given counting getters, with what each of its fields held, for `stop`. */
   const instrumented = new Map<Write, Record<string, unknown>>();
   const instrument = (record: Write) => {
     if (instrumented.has(record)) return;
@@ -480,14 +381,11 @@ function countStoreReads(writes: Writes) {
 
 const storeTotal = ({ every, lookedUp, picked }: StoreReads): number => every + picked + lookedUp;
 
-/** What one change of the write store cost its readers, with `count` readers and `count` writes. */
 interface ChangeCost {
   readonly count: number;
   readonly reads: StoreReads;
 }
 
-/** Prints what the change cost the readers, named `readers`, at each size and the ratio of the two
- *  costs, and holds the ratio to 2.5. */
 function expectCostGrowsWithN(readers: string, small: ChangeCost, large: ChangeCost): void {
   for (const { count, reads } of [small, large]) {
     console.log(
@@ -505,19 +403,12 @@ function expectCostGrowsWithN(readers: string, small: ChangeCost, large: ChangeC
   expect(ratio).toBeLessThanOrEqual(2.5);
 }
 
-/** The write of the store the change rows change: the first holder's subject's, the save under
- *  the prefix, and the first session's send. */
 const CHANGED = 0;
 
-/** Dispatch's verdict on a write, which it is not tried again after: it stays, refused. */
 const verdict = new ApiError(400, { code: "INVALID_INPUT", error: "refused" });
 
-/** The subject holder `index` is drawn for, of which the store keeps one write. */
 const subjectOf = (index: number): string => `write-state-cost:subject-${index}`;
 
-/** A surface drawn for a subject of its own (`drawnFor`), its keyed write written as a surface
- *  writes it; it puts in `readings` whether a write of its subject it did not press is out in the
- *  store (`keptPending`). */
 function SubjectHolder({ index, readings }: { index: number; readings: boolean[] }): null {
   const write = useKeyedWrite({
     drawnFor: subjectOf(index),
@@ -537,19 +428,10 @@ function SubjectHolders({ count, readings }: { count: number; readings: boolean[
   );
 }
 
-/**
- * Keeps `count` writes out in a store, each of a subject of its own, its request held until the
- * row answers it, as a reload's take-up or another surface's press leaves a write of a subject
- * out. Then draws a holder drawn for each subject (`SubjectHolder`), which reads its subject's
- * write as out and not its own, and has Dispatch refuse the first subject's write: what the store
- * hands its readers from that change until React has drawn it is the cost.
- */
 async function costOfSubjectChange(count: number): Promise<ChangeCost> {
   const client = signedInClient();
   const writes = writesOf(client);
-  /** What refuses each write's request, held until the row answers it. */
   const refusers: ((refusal: Error) => void)[] = [];
-  /** How each write's press ended: its refusal, or `undefined` for a landing. */
   const ended: Promise<unknown>[] = [];
   for (let index = 0; index < count; index += 1) {
     const answer = Promise.withResolvers<unknown>();
@@ -596,12 +478,8 @@ async function costOfSubjectChange(count: number): Promise<ChangeCost> {
   }
 }
 
-/** The name every comment edit's save sits beneath, followed by the comment's id: the prefix each
- *  thread card reads its comments' held edits under (`ThreadCard`'s `COMMENT_EDIT_SEND_KEY`). */
 const COMMENT_EDIT_SEND_KEY: MutationKey = ["comment-edit"];
 
-/** A thread card's reader of its comments' held edits (`useHeldSendsUnder`); it puts in
- *  `readings` how the first of them stands. */
 function HeldEditsReader({
   index,
   readings,
@@ -625,14 +503,6 @@ function HeldEditsReaders({
   );
 }
 
-/**
- * Makes `count` writes in a store as thread cards make them: first the save of one comment's edit
- * under the prefix (`HeldSends.send`), its host's save held until the row answers it, then a read
- * mark of each other thread, a quiet write on its thread's line as `useSendMarkOnce` makes one,
- * its request held unanswered. Then draws `count` readers of the prefix (`HeldEditsReader`), each
- * reading the save as out, and has Dispatch refuse the save: what the store hands its readers from
- * that change until React has drawn it is the cost.
- */
 async function costOfPrefixChange(count: number): Promise<ChangeCost> {
   const client = signedInClient();
   const writes = writesOf(client);
@@ -654,7 +524,6 @@ async function costOfPrefixChange(count: number): Promise<ChangeCost> {
     replyTo: null,
     sendKey: "send-edit",
   });
-  /** The answer to each read mark's request, which never comes. */
   const unanswered = Promise.withResolvers<never>().promise;
   for (let index = CHANGED + 1; index < count; index += 1) {
     void writes
@@ -716,7 +585,6 @@ test("one write-store change with N readers of one key prefix and N writes, one 
 
 const sessionOf = (index: number): string => `write-state-cost-session-${index}`;
 
-/** Each session reads its own held sends, through the same hook as `useSessionSends`. */
 function SessionReader({
   index,
   readings,
@@ -740,8 +608,6 @@ function SessionReaders({
   );
 }
 
-/** Sends one message to each session, draws a reader of each session's sends, then has Dispatch
- *  refuse the first message. Counts what the readers read through the resulting React commit. */
 async function costOfSessionChange(count: number): Promise<ChangeCost> {
   const client = signedInClient();
   const writes = writesOf(client);

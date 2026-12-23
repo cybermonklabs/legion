@@ -1,9 +1,5 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-/** The element holding the keyboard focus in `page`, read once: its tag and its name as a reader
- *  hears it - its own `aria-label`, else its first label, else its placeholder, else the first 40
- *  characters of its text - and whether it takes typed text, as a `<textarea>`, a content-editable
- *  element and an `<input>` of a text-entry type do. */
 export function focusHolder(page: Page): Promise<{ name: string; takesText: boolean }> {
   return page.evaluate(() => {
     const active = document.activeElement;
@@ -24,9 +20,6 @@ export function focusHolder(page: Page): Promise<{ name: string; takesText: bool
   });
 }
 
-/** The element holding the focus in `page`, in words for a failure: the page's body, or its tag,
- *  its role, its accessible name as its label or its text gives it, its test id, and the Inbox
- *  row it is in. */
 export function describeFocus(page: Page): Promise<string> {
   return page.evaluate(() => {
     const active = document.activeElement;
@@ -50,13 +43,10 @@ export function describeFocus(page: Page): Promise<string> {
   });
 }
 
-/** Whether `target` holds the focus. */
 export function holdsFocus(target: Locator): Promise<boolean> {
   return target.evaluate((node) => node === document.activeElement);
 }
 
-/** One frame and one task on, by when the page has drawn what it last read and its components'
- *  hand-offs have placed the focus. */
 export function frameAndTask(page: Page): Promise<void> {
   return page.evaluate(() => {
     const done = Promise.withResolvers<void>();
@@ -65,8 +55,6 @@ export function frameAndTask(page: Page): Promise<void> {
   });
 }
 
-/** Presses Tab from where the focus is, at most `limit` times, until `target` holds it.
- *  Fails, naming `what` and where the focus is, unless it gets there. */
 export async function tabTo(
   page: Page,
   target: Locator,
@@ -84,7 +72,6 @@ export async function tabTo(
   ).toBe(true);
 }
 
-/** The locator's label while it holds focus, or the tag of the element that holds it instead. */
 export function focusLabel(locator: Locator, label: string): Promise<string | undefined> {
   return locator.evaluate(
     (element, name) =>
@@ -93,10 +80,6 @@ export function focusLabel(locator: Locator, label: string): Promise<string | un
   );
 }
 
-/**
- * Each call presses Tab until its target holds focus and returns the presses it took.
- * A walk spends at most `presses` over all its calls.
- */
 export function tabWalk(
   page: Page,
   presses: number

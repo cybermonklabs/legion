@@ -15,8 +15,6 @@ afterEach(() => {
   for (const restore of restores.splice(0).reverse()) restore();
 });
 
-/** A clock advanced by each store read makes a stale quiet window fail deterministically,
- *  without a duration assertion that a loaded runner can accidentally satisfy. */
 function rig() {
   let now = 100_000;
   let reads = 0;
@@ -41,8 +39,6 @@ function rig() {
   return { driving, reads: () => reads };
 }
 
-/** A writer's wire on connection `writer#1`, admitted writable, that has sent no frame; `extra`
- *  replaces any of its logs. */
 function quietWire(extra: Partial<Pick<DocWire, "closes" | "navigations">> = {}): DocWire {
   return {
     admissions: [{ connection: "writer#1", scope: "read-write" }],
@@ -54,9 +50,6 @@ function quietWire(extra: Partial<Pick<DocWire, "closes" | "navigations">> = {})
   } as unknown as DocWire;
 }
 
-// Each read of the store moves the rig's clock 500 ms, so a settle with nothing moving and no
-// change ends on its second read, where the fingerprint repeats. Each of the settle's terms below
-// must hold it past that.
 test("a writer's close holds the settle a whole quiet window past the close", async () => {
   const row = rig();
   const close = { at: Date.now() + 1_000, by: "page", code: 1000, connection: "writer#1" };
@@ -91,7 +84,6 @@ test("a writer's admission that changes between reads keeps the settle from endi
   const row = rig();
   row.driving.pages.set("A", { wire: quietWire() } as surfaces.DocumentPage);
   let reads = 0;
-  // The first four reads each find another admission; from the fifth on it holds.
   const admission = spyOn(surfaces, "admissionOf").mockImplementation(() => {
     reads++;
     return { connection: reads <= 4 ? `writer#${reads}` : "writer#5", synced: true };
@@ -101,9 +93,6 @@ test("a writer's admission that changes between reads keeps the settle from endi
   expect(row.reads()).toBeGreaterThanOrEqual(6);
 });
 
-/** Serves each process's re-check counts: its n-th read answers the n-th `[passes, closed]` of
- *  `served`, and every later read the last. Each process names a live window of `window` ms, so
- *  the wait for a pass gets three times that. `onRead` runs before each read answers. */
 function rechecks(
   served: Readonly<Partial<Record<DispatchProcess, readonly (readonly [number, number])[]>>>,
   {
@@ -123,7 +112,6 @@ function rechecks(
   restores.push(() => spy.mockRestore());
 }
 
-/** Counts each replacement `awaitRecheck` waits for, with the connection it replaces. */
 function admissions() {
   const replaced: (string | undefined)[] = [];
   const spy = spyOn(surfaces, "awaitAdmission").mockImplementation(
@@ -182,10 +170,6 @@ test("the wait ends once every process counted a pass, and a pass that closed no
   expect(replaced).toEqual([]);
 });
 
-// Which closes of a writer's connection from before the wait count as the re-check's, and make the
-// wait take the replacement connection's answer: the server's 4412, and its 1006 or its end with no
-// code where the page missed the close frame. The page has opened its replacement already, so the
-// wait takes that one's answer, not the closed connection's.
 for (const [what, close] of [
   ["the server's 4412", { by: "server", code: 4412 }],
   ["the server's 1006", { by: "server", code: 1006 }],

@@ -10,7 +10,6 @@ const projectTabs = [
   { id: "documents", label: "Documents" },
 ] as const;
 
-/** The issue's ten tabs, one of them counted, which no phone width holds on one line. */
 const issueTabs = [
   { id: "spec", label: "Spec" },
   { id: "verification", label: "Verification" },
@@ -24,8 +23,6 @@ const issueTabs = [
   { id: "collaborators", label: "Collaborators" },
 ] as const;
 
-/** A tablist whose parent takes each selection at once, as both pages that use `Tabs` do: they
- *  navigate on select (`IssueTabs`, `ProjectPage`). */
 function SelectingTabs<Id extends string>({
   ariaLabel = "Project",
   idPrefix = "project",
@@ -99,10 +96,6 @@ test("a counted tab shows the count as a pill and is named `<label> <count>`", (
   }
 });
 
-// The issue's ten tabs outrun a phone and the issue page beside its comment margin. The tablist
-// wraps onto a further line there rather than scrolling (dispatch://INFRA-5200, the layout rule's
-// 4: nothing scrolls sideways), so it is no scroll box, and every tab stays a tab of it, reached
-// from the keyboard as before. `e2e/artifacts.e2e.ts` reads the lines it wraps onto in a browser.
 test("the issue's tablist wraps its tabs rather than scrolling them, and the keyboard still reaches each", async () => {
   const user = userEvent.setup();
   const view = render(

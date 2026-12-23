@@ -121,7 +121,6 @@ test("the same first transcript row cannot time two accepts; stale and unknown h
   );
   const otherTurn = required(input.transcript.turns[1]);
   input.transcript.stale.add(otherTurn.host);
-  // Only the second session uses the stale host.
   input.transcript.turns[0] = userTurn(accepted.session, accepted.at + 20, 1, "current");
   const matches = deliveryMatches([...input.events, overlap], window.to, input.transcript);
   expect(matches[0]?.turn).toBe("ambiguous");
@@ -198,9 +197,6 @@ test(
       cli([...readFlags, "--log-file", local]),
       cli([...readFlags, "--log-file", structured]),
     ]);
-    // Accept entry is 60.5 + 3n, store is 30.25 + n and estimated receipt is 55.25 + 2n.
-    // The offset on listener 20 crosses midnight and adds 0.500001 ms to its interval.
-    // The two middle listener intervals for all people are then 50.500001 and 51 ms.
     const expectedFigures = [
       [92, 114.5, 120.5, 122, 168.5, 180.5],
       [40.75, 48.25, 50.25, 50.75, 66.25, 70.25],

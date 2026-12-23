@@ -1,27 +1,3 @@
-/** The stand-in Dispatch the tailnet leg's tests run against, as a process of its own, so a test
- *  worker's event loop that something holds never holds its answers.
- *  `outside-agent-tailnet-stand-ins.ts` starts it with its settings
- *  in the environment, `OUTSIDE_STAND_IN_DISPATCH` (JSON): a nonce, the state directory, the
- *  pinned commit, the full member's login and the repository of the GitHub proxy's read.
- *
- *  It binds a port of the kernel's choosing (port 0) and writes it to `<state>/dispatch-port`, so
- *  no port a parent chose and closed can be taken by another process before it binds. It answers
- *  `GET /_ready` (unrecorded) with the nonce, so the parent knows the answer is its own child's
- *  and not another run's stand-in's. Its /healthz names the pinned commit and fleet_commit.
- *  It answers the full member's browser session (cookie `session=full`) on the routes the
- *  leg's controls read, and refuses that cookie's write whose Origin is not its own origin, 403
- *  `ORIGIN_REFUSED` with the words `invalid request origin`, as Dispatch's router does; it answers
- *  the full member's personal
- *  token (`Authorization: Bearer <fullToken>`) on whoami, the credential-grants list
- *  (`<state>/full-grants.json`) and the GitHub proxy's read, and 401 to anything else.
- *  Its access list names the test person on the agents' path; in a browser gate's run
- *  (`<state>/browser`) the list
- *  is `<state>/listed`, which the owner's routes by cookie change: PUT and DELETE
- *  `/api/v1/projects/EXAMPLE/access/people/<address>` (DELETE leaves `<state>/removed`) and POST
- *  `.../invitations`, which makes a link (kept in `<state>/links`) for an address the list names
- *  and answers 409 PERSON_NOT_LISTED for any other. It appends each request it answers,
- *  `METHOD path`, to `<state>/dispatch-seen`. */
-
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -39,7 +15,6 @@ const settings = JSON.parse(process.env.OUTSIDE_STAND_IN_DISPATCH ?? "{}") as Se
 const seen = join(settings.state, "dispatch-seen");
 const listFile = join(settings.state, "listed");
 const browserGate = existsSync(join(settings.state, "browser"));
-/** The people the access list names now. */
 const people = (): string[] =>
   browserGate
     ? readFileSync(listFile, "utf8")
@@ -148,6 +123,5 @@ const server = Bun.serve({
     return Response.json({ code: "NOT_FOUND" }, { status: 404 });
   },
 });
-// The port, written whole: a reader sees no file or the whole number, never a part of it.
 writeFileSync(join(settings.state, "dispatch-port.writing"), String(server.port));
 renameSync(join(settings.state, "dispatch-port.writing"), join(settings.state, "dispatch-port"));

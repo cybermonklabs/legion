@@ -17,15 +17,12 @@ import type { ControlSize } from "./control-names";
 import { useDataTable } from "./DataTable";
 import { type LayoutColumns, useTableLayout } from "./table-layout";
 
-/** A row that is not an issue. */
 interface Deploy {
   id: string;
   region: string;
   service: string;
 }
 
-/** A column of free text, whose funnel opens a text box (`PanelTrigger`), and a column of
- *  values, whose funnel opens a list of them (`MultiSelect`). */
 const COLUMNS: ColumnDef<Deploy>[] = [
   {
     accessorFn: (row) => row.service,
@@ -105,7 +102,6 @@ afterEach(() => {
 
 test("the funnel keeps the 44 px target at every width at the comfortable size, and gives it up from md only at the compact size", () => {
   const view = render(<Funnels />);
-  // What each funnel draws under `css`: a window below `md` (`SIZE_CSS` alone), or from it.
   const drawn = (css: string) =>
     [
       screen.getByRole("button", { name: "Filter Service" }),
@@ -126,9 +122,6 @@ test("the funnel keeps the 44 px target at every width at the comfortable size, 
   }
 });
 
-// The Delivery page's column filters, while the read for a new narrowing is out: the counts on
-// screen are the previous answer's, so nothing has counted the values yet. Each value is drawn
-// with no count beside it, never a 0, and the values those counts name are still offered.
 test("a value filter whose counts nothing has counted yet draws no count beside a value, and the counts once they are counted", () => {
   const regions = () => optionNames(screen.getByRole("listbox", { name: "Region options" }));
   const view = render(<Funnels counted={false} open="region" />);

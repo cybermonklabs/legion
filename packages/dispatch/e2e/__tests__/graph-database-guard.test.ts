@@ -10,8 +10,6 @@ const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 const directories = temporaryDirectories("graph-database-guard");
 const drivers = ["node-projects.sh", "graph-store.sh", "graph-sizing.sh"];
 
-// Run each real driver only through its guard. Its first HTTP call leaves a marker and fails,
-// so a bad URL can reach neither a real server nor a database even if the guard lets it through.
 async function drive(driver: string, databaseUrl: string) {
   const bin = directories();
   const marker = join(bin, "http-started");
@@ -91,8 +89,6 @@ const refusals = [
 for (const driver of drivers) {
   for (const databaseUrl of [
     "postgres://user@127.0.0.1:5433/mine?sslmode=disable",
-    // The hostaddr and service rows below name the host localhost: this row shows that the host
-    // passes, so those two are refused for their override.
     ...(driver === "node-projects.sh" ? ["postgresql://localhost/mine"] : []),
   ]) {
     test(
@@ -105,9 +101,6 @@ for (const driver of drivers) {
     );
   }
 
-  // Every driver hands DATABASE_URL unchanged to lib.sh's one loopback_database_url, so
-  // node-projects.sh's rows hold each shape the guard refuses, and each other driver's one row
-  // shows that it calls the guard before its first HTTP request.
   for (const { shape, databaseUrl } of driver === "node-projects.sh" ? refusals : [hostOverride]) {
     test(
       `${driver} refuses ${shape} before any HTTP request`,

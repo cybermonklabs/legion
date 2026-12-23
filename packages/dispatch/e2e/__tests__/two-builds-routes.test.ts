@@ -3,14 +3,6 @@ import { expect, test } from "bun:test";
 import { ROUTES, type RouteEntry } from "../../web/src/route-data";
 import { type WalkRoutePath, walkRoutes } from "../two-builds-routes";
 
-// The two-builds walk (e2e/two-builds.multiprocess.e2e.ts) asks the other build's process only
-// for the chunks the routes it visits load, so a page of the router with no row in `walkRoutes`
-// is a page whose chunk a rolling release can fail to serve unseen. These rows hold `walkRoutes`
-// to the router's own route list, `ROUTES` of web/src/route-data.ts: one row for every path,
-// including redirects with their destination page. They import the list and read no source file.
-
-/** Every entry of ROUTES read through the shape each satisfies, so `redirectTo`, which one entry
- *  has, reads as optional and the count is a number rather than the tuple's length. */
 const entries: readonly RouteEntry[] = ROUTES;
 const walk: readonly { readonly page: string; readonly path: string }[] = walkRoutes;
 
@@ -55,8 +47,6 @@ test("H3: every lazy entry's component is the page of a row of walkRoutes", () =
 });
 
 test("H4: WalkRoutePath stays a union of the router's literal paths", () => {
-  // tsc holds this row, which passes under bun: the line compiles, and the directive is then an
-  // error, only where WalkRoutePath has widened to string.
   // @ts-expect-error "/no-such-route" is no path of ROUTES.
   const unknown: WalkRoutePath = "/no-such-route";
   expect(walk.map((route) => route.path)).not.toContain(unknown);

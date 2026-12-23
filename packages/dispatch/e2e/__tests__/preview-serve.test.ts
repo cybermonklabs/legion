@@ -1,9 +1,3 @@
-/** e2e/preview/serve.sh's `serve` and e2e/preview/tailnet-join.sh, run against stand-ins first on
- *  PATH: `kubectl` (the MultiKueue manager and one build worker), `curl` and `tailscale`. The
- *  serving Job runs as builds/dispatch-preview-serve and its pod joins the tailnet as
- *  tag:dispatch-preview with its own projected token, through the client id of its cluster's
- *  issuer (theorem-labs/agent-infra's root/dispatchpreviewtailnet.go). No Tailscale API key is
- *  read, minted or put in the Job. */
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -17,12 +11,10 @@ const centralIssuer =
   "https://container.googleapis.com/v1/projects/theorem-agent-infra/locations/us-central1/clusters/theorem-us-central1";
 const dispatchClient = "kDispatchServeClient1";
 const centralClient = "kCentralServeClient2";
-/** A key of Tailscale's API-key shape, put together here so the file holds none. */
 const apiKey = ["tskey", "api", "kAbCdEfGh1CNTRL", "0123456789abcdef"].join("-");
 
 let dir: string;
 
-/** A stand-in first on PATH: `name` runs `body` as a bash script. */
 async function standIn(name: string, body: string): Promise<void> {
   const path = join(dir, "bin", name);
   await writeFile(path, `#!/usr/bin/env bash\n${body}\n`);
@@ -55,8 +47,6 @@ beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "preview-serve-"));
   await mkdir(join(dir, "bin"));
   await mkdir(join(dir, "logs"));
-  // The manager is the current context and one worker runs the Job. Each create's manifest is
-  // kept, since serve.sh removes its own copy.
   await standIn(
     "kubectl",
     `printf '%s\\n' "$*" >> "$STUB_DIR/kubectl.log"
@@ -76,8 +66,6 @@ case "$*" in
 esac`
   );
   await standIn("curl", `printf '%s\\n' "$*" >> "$STUB_DIR/curl.log"\nexit 22`);
-  // tailscale prints what it is given, sleeps STUB_TAILSCALE_SLEEP seconds and exits
-  // STUB_TAILSCALE_EXIT.
   await standIn(
     "tailscale",
     `printf '%s\\n' "$*" >> "$STUB_DIR/tailscale.log"
@@ -140,7 +128,6 @@ test("serve creates a Job of builds/dispatch-preview-serve with its tailnet toke
   expect(result.stdout).toContain(
     "PREVIEW-READY job=dispatch-preview-serve-abcde https://dispatch-preview-infra-6968.example.ts.net/"
   );
-  // No call to Tailscale's API, and the API key reaches neither the Job nor any command.
   expect(await readOr(join(dir, "curl.log"), "")).toBe("");
   const created = await readFile(join(dir, "created.yaml"), "utf8");
   const kubectl = await readFile(join(dir, "kubectl.log"), "utf8");
@@ -195,8 +182,6 @@ test("serve refuses to start without the client id of each worker's issuer, befo
   expect(malformed.stderr).toContain("PREVIEW_TAILSCALE_CLIENT_ID_CENTRAL");
 });
 
-/** A ServiceAccount token of issuer `iss`, as the kubelet projects it: a JWT whose payload's
- *  base64url text holds - or _. Its signature is no concern of the pod. */
 function projectedToken(iss: string): string {
   const header = { alg: "RS256", kid: "k1" };
   const payload = {
@@ -251,7 +236,6 @@ for (const [issuer, client] of [
       "--accept-dns=false",
       "--accept-routes=false",
     ]);
-    // The token goes to tailscale as a file, and into no argument and no output.
     for (const text of [result.tailscale, result.stdout, result.stderr])
       expect(text).not.toContain(token);
   });

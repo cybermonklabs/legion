@@ -111,7 +111,6 @@ test(TITLE, async ({ browser }, testInfo) => {
     await expect(card.getByRole("radio", { name: /^gRPC/ })).toBeVisible();
     const words = card.locator("[data-ask-question] .dispatch-markdown");
     await expect(words).toHaveCount(1);
-    // The base control must reach the content and layout checks even if its bad markup hides `p`.
     await expect(words.locator("p").first()).toBeAttached();
     await expect(words).not.toHaveAttribute("data-markdown-pending", "true");
     await expect(words).not.toHaveAttribute("data-markdown-fallback", "true");

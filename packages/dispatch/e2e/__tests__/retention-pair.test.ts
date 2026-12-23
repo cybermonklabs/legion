@@ -1,15 +1,3 @@
-/** `e2e/tools/retention-pair.ts`: the walk that finds the newest earlier release whose web dist,
- *  paired with A's, holds witnesses both ways, where the given pair lacks them.
- *
- *  Each row runs the tool in a git repository of its own, made by a real git with real tags and a
- *  real `origin/main`, because the tool reads git's tag list and ancestry. The builder is the
- *  tool's `--builder` seam: a stand-in that records each call, then copies the dist the row
- *  planned for that tag into `<out>/web` and writes `COMMIT` beside it, as
- *  `build-dispatch-build.sh` lays out a build, or prints the lines the row planned and exits 1.
- *  The dists are synthetic: an `index.html` that names an entry chunk, and lazy files whose bytes
- *  the row sets, so each candidate pairs with A the way its row needs.
- */
-
 import { beforeAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -31,8 +19,6 @@ const standIns = temporaryDirectory("retention-pair-builder");
 const builder = join(standIns, "build-dispatch-build.sh");
 const makeDirectory = temporaryDirectories("retention-pair");
 
-/** The environment of every git and every tool run below: the suite's own home and no git
- *  configuration of the host's, with the identity a commit and an annotated tag need. */
 let gitEnvironment: Record<string, string> = {};
 
 beforeAll(() => {
@@ -74,14 +60,11 @@ git rev-parse "$commit^{commit}" >"$out/COMMIT"
   );
 });
 
-/** A synthetic web dist: the entry chunk its `index.html` names, and its lazy files with their
- *  bytes, each under `assets/`. */
 interface Synthetic {
   readonly entry: string;
   readonly lazy: Readonly<Record<string, string>>;
 }
 
-/** A candidate's build that fails, printing these lines. */
 interface Fails {
   readonly fails: string;
 }
@@ -90,7 +73,6 @@ const a: Synthetic = {
   entry: "index-a.js",
   lazy: { "Shared-1.js": "in both", "OnlyA-1.js": "in A alone" },
 };
-/** The candidates, each named for how it pairs with A. */
 const oneBuild = a;
 const entryOnly: Synthetic = { entry: "index-r.js", lazy: a.lazy };
 const noWitnessFromA: Synthetic = {
@@ -115,35 +97,24 @@ function writeDist(dir: string, dist: Synthetic): void {
   }
 }
 
-/** The history a row's repository holds. */
 interface History {
-  /** main's commits, oldest first, each with the tags it carries; `origin/main` is the last. */
   readonly main: readonly (readonly string[])[];
-  /** HEAD is `origin/main` itself, or a commit of a branch one past it. */
   readonly head: "origin/main" | "branch";
-  /** Tags on a commit of a side branch that main never merged. */
   readonly unmerged?: readonly string[];
-  /** Whether the tags are annotated, whose own object is not their commit, or lightweight. */
   readonly annotated?: boolean;
 }
 
-/** B as a row gives it: a dist alone, which names no commit, or a build directory that
- *  `build-dispatch-build.sh` would have written for the release `release`. */
 type GivenB = Synthetic | { readonly dist: Synthetic; readonly release: string };
 
 interface Walk {
   readonly code: number;
   readonly stdout: string;
   readonly stderr: string;
-  /** The tags the builder was asked for, in order. */
   readonly built: readonly string[];
   readonly out: string;
-  /** Each tag's commit. */
   readonly commits: ReadonlyMap<string, string>;
 }
 
-/** Makes the row's repository (none where `history` is undefined), its dists and the plan of each
- *  candidate's build, then runs the tool once and answers what it did. */
 async function walk(scene: {
   readonly history?: History;
   readonly b: GivenB;
@@ -159,7 +130,6 @@ async function walk(scene: {
   }
   const aDist = join(makeDirectory("a"), "dist");
   writeDist(aDist, a);
-  // A build directory holds its dist as `web/` with `COMMIT` beside it; a bare dist is `dist/`.
   const bRoot = makeDirectory("b");
   const bDist = join(bRoot, "release" in scene.b ? "web" : "dist");
   writeDist(bDist, "release" in scene.b ? scene.b.dist : scene.b);
@@ -180,8 +150,6 @@ async function walk(scene: {
   return { code, stdout, stderr, built, out, commits };
 }
 
-/** Writes `history` into a new repository at `dir` with one bounded git script, and answers each
- *  tag's commit. */
 async function tagged(dir: string, history: History): Promise<Map<string, string>> {
   const tag = (name: string) =>
     history.annotated === true ? `git tag -a -m ${name} ${name}` : `git tag ${name}`;
@@ -218,12 +186,10 @@ async function tagged(dir: string, history: History): Promise<Map<string, string
   return commits;
 }
 
-/** The line `tail -n 1` reads from the tool's stdout, which is what a CI step takes. */
 function lastLine(stdout: string): string | undefined {
   return stdout.replace(/\n$/, "").split("\n").at(-1);
 }
 
-/** The line of `stdout` that passes over `tag`. */
 function passedOver(stdout: string, tag: string): string | undefined {
   return stdout.split("\n").find((line) => line.startsWith(`passed over ${tag} (`));
 }
@@ -240,7 +206,6 @@ test(
     expect(run.stdout).toContain("B→A witnesses (1): /assets/OnlyR-1.js");
     expect(run.built).toEqual([]);
     expect(existsSync(run.out)).toBe(false);
-    // The CI step reads an empty last line as "no retention pair is needed".
     expect(lastLine(run.stdout)).toBe("");
   },
   rowLimit("short")
@@ -249,8 +214,6 @@ test(
 test(
   "the walk takes the newest earlier release with witnesses both ways and names each candidate it passed over",
   async () => {
-    // B equals A and names no commit, so the walk starts at the newest release whose commit is
-    // not HEAD. Read as text, v35.9.0 and v35.8.0 would sort above v35.11.0 and v35.10.1.
     const run = await walk({
       history: {
         main: [
@@ -303,8 +266,6 @@ test(
 test(
   "a walk starts below B's own release when B names its commit",
   async () => {
-    // B is the build of v35.10.0, and differs from A in its entry chunk alone. The newer release
-    // and B's own would each qualify, so a walk that started above B would take one of them.
     const run = await walk({
       history: {
         main: [
@@ -357,8 +318,6 @@ test(
 
     expect(run.code).toBe(1);
     expect(run.built).toEqual(["legion-envoy-v35.10.0"]);
-    // The builder's own output reaches stderr as it runs, so the build's last lines are read
-    // from the UNKNOWN verdict onward, where the tool repeats them.
     const verdict = run.stderr.slice(run.stderr.indexOf("UNKNOWN"));
     expect(run.stderr).toContain("UNKNOWN");
     expect(verdict).toContain(
@@ -424,8 +383,6 @@ test(
 test(
   "a walk that finds none down to the floor fails, naming every candidate",
   async () => {
-    // v30.10.0 would qualify, but it is below the floor, legion-envoy-v30.11.0, so it is never
-    // built.
     const run = await walk({
       history: {
         main: [

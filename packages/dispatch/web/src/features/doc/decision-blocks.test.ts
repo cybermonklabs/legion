@@ -4,7 +4,6 @@ import { join } from "node:path";
 
 import { cutDecisionBlocks } from "./decision-blocks";
 
-/** One of the decision-block fixtures this cut and the Go server's share. */
 function fixture(name: string): string {
   return readFileSync(
     join(import.meta.dir, "../../../../../contracts/fixtures/decision-blocks", name),
@@ -107,9 +106,6 @@ test("a tilde fence, a fence inside a quote and a fence nothing closes are kept 
   expect(cutDecisionBlocks(quoted)).toBe(quoted);
   const unclosed = "Before.\n\n```\n:::ask{#x}\nQ?\n:::\n";
   expect(cutDecisionBlocks(unclosed)).toBe(unclosed);
-  // A fence whose info string holds a backtick is not one to CommonMark, but the renderer writes
-  // a code block's language that way and nothing else opens a line with such a run, so the lines
-  // it encloses are code and a block written inside them stays.
   const backtickInfo = "``` `lang`\n:::ask{#x}\nQ?\n:::\n```\n\nAfter.\n";
   expect(cutDecisionBlocks(backtickInfo)).toBe(backtickInfo);
 });

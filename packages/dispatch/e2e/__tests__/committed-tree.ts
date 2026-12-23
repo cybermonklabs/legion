@@ -1,8 +1,3 @@
-/** The small repository a census row builds and commits: `check-programs.test.ts`,
- *  `census-names.test.ts` and `census-structure.test.ts` each write the few files a row's claim
- *  needs and run their census over it. `bun test` collects only files with a `test` or `spec`
- *  token in their names, so this module runs nowhere of its own. */
-
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
@@ -11,10 +6,6 @@ export type Tree = Readonly<Record<string, string>>;
 
 export const json = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
 
-/** A repository of its own holding `tree`, committed, so `git ls-files` lists every file. Git
- *  stands in it, with none of this process's `GIT_*` variables and none of the host's
- *  configuration (`versionControlEnvironment`), and commits under an identity of the command's.
- *  `scratch` is the test file's own maker of temporary directories. */
 export function committed(scratch: () => string, tree: Tree): string {
   const dir = scratch();
   const repo = join(dir, "repo");

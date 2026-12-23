@@ -2,8 +2,6 @@ import { expect, test } from "bun:test";
 
 import { expectNoneOf } from "../none-of";
 
-/** The message Playwright's `expect` puts on the error a failed clause throws, with the control
- *  characters its reporter colours the diff with dropped. */
 function refusal(clause: () => void): string {
   try {
     clause();
@@ -18,8 +16,6 @@ const diagrams = [
   { drawn: true, near: true },
 ];
 
-// The whole of this helper: a row that measured nothing fails, where the same clause written as
-// `expect(nothing.filter(…)).toEqual([])` is green.
 test("a clause that measured nothing fails, naming the count it needed and what it is about", () => {
   const message = refusal(() =>
     expectNoneOf([], {
@@ -63,8 +59,6 @@ test("an item that matches fails, with how many of how many matched and what the
   );
 });
 
-// A clause that needs none of its items is the empty measurement this helper exists to refuse,
-// so it is refused at the call rather than passing over nothing.
 test("a clause that asks for no items at all is refused", () => {
   expect(() =>
     expectNoneOf([], {

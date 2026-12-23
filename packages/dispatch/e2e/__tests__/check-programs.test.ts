@@ -5,34 +5,20 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { rowLimit, runBounded } from "./bounded-subprocess";
 import { committed, json, type Tree } from "./committed-tree";
 
-// `scripts/check-programs.ts`, the census, run as `check:programs` runs it, over a small
-// repository each row commits: the census reads the tracked files through `git ls-files`, the
-// programs through TypeScript's parse of the project files, and the projects CI compiles through
-// the test targets of the two packages' BUILD.bazel files and the package scripts they run, so
-// each row writes stand-ins of those BUILD files and the few manifest, project and source files
-// its claim needs, and reads the lines the census printed.
-
 const script = fileURLToPath(new URL("../../scripts/check-programs.ts", import.meta.url));
 const scratch = temporaryDirectories("check-programs");
 
-/** A stand-in BUILD.bazel: each call of `calls`, one target each. */
 function build(...calls: string[]): string {
   return `load("//bazel/bun:defs.bzl", "bun_script_test")\n\n${calls.join("\n")}`;
 }
 
-/** A `bun_script_test` target named `name`, with `attributes`, each a Starlark `key = value`. */
 function target(name: string, ...attributes: string[]): string {
   const lines = [`name = ${JSON.stringify(name)}`, ...attributes, 'data = glob(["**"])'];
   return `bun_script_test(\n${lines.map((line) => `    ${line},\n`).join("")})\n`;
 }
 
-/** The one target of each package's stand-in BUILD.bazel in `clean`: `bun run typecheck`. */
 const typecheckBuild = build(target("typecheck"));
 
-/** A tree whose every tracked TypeScript file is a root of one program CI compiles: a solution
- *  with two references, one of them to a directory, which the package's typecheck target builds
- *  with `tsc -b`, and the editor's check program named by its `typecheck` script, which the
- *  editor's typecheck target runs. */
 const clean: Tree = {
   "packages/dispatch/BUILD.bazel": typecheckBuild,
   "packages/dispatch/package.json": json({
@@ -59,7 +45,6 @@ const clean: Tree = {
   "packages/proof-editor/src/editor.ts": "export const editor = 1;\n",
 };
 
-/** What the census prints of `clean`'s programs, in the order it reads them. */
 const cleanPrograms = [
   "program packages/dispatch/web/tsconfig.app.json, root files: 2",
   "program packages/dispatch/e2e/tsconfig.json, root files: 1",
@@ -69,8 +54,6 @@ const cleanPrograms = [
 const counts = (files: number, held: number): string =>
   `tracked TypeScript files of the two packages: ${files}, in a program: ${held}`;
 
-/** The census over `repo`: its exit status and the lines it printed, the repository's path in
- *  them written `<repo>`. It prints nothing on stderr. */
 async function census(repo: string): Promise<{ code: number; lines: string[] }> {
   const { code, stderr, stdout } = await runBounded({
     argv: [process.execPath, script, "--repo", repo],
@@ -116,8 +99,6 @@ test(
   rowLimit("short")
 );
 
-// The parse keeps the `.ts` of two files whose names differ only in their extension and drops the
-// other, so the `.tsx` and the `.d.ts` are each in no program as well as one half of a pair.
 test(
   "CP4: two tracked files whose names differ only in their extension are named as a pair and fail",
   async () => {
@@ -141,7 +122,6 @@ test(
   rowLimit("short")
 );
 
-// The package's typecheck target names its own `tsc -b` and builds only the app's program.
 test(
   "CP5: a program no CI target compiles fails",
   async () => {
@@ -163,8 +143,6 @@ test(
   rowLimit("short")
 );
 
-// A second target compiles the solution as a project of its own (`-p .`), which is no program once
-// it has references.
 test(
   "CP6: a project a CI target compiles that is no program fails",
   async () => {
@@ -211,7 +189,6 @@ test(
   rowLimit("short")
 );
 
-// The typecheck target's `tsc -b` builds the solution, so a reference added to it is compiled too.
 test(
   "CP8: a reference added to the solution is read as a program",
   async () => {
@@ -271,8 +248,6 @@ test(
   rowLimit("short")
 );
 
-// The census reads a target's script from a literal alone, so one it cannot read refuses the
-// census rather than leaving a step out.
 test(
   "CP15: a CI target whose script is no literal is UNKNOWN and fails",
   async () => {
@@ -312,9 +287,6 @@ test(
   rowLimit("short")
 );
 
-// A tsc given --noCheck writes outputs and checks nothing (packages/dispatch's
-// typecheck:declarations runs one), so a target that runs one compiles no program, through `-p`
-// or `-b`, whatever the case of the option.
 test(
   "CP17: a CI target whose tsc is given --noCheck compiles no program and fails",
   async () => {
@@ -341,9 +313,6 @@ test(
   rowLimit("short")
 );
 
-// `noCheck` in a project's own options, or in a file it extends, makes tsc check nothing in that
-// program, whether a `tsc -b` walk reaches it (the app's, through the dispatch typecheck script)
-// or a `tsc -p` names it (the editor's, through its script).
 test(
   "CP19: a program whose options set noCheck is no program CI compiles, and fails",
   async () => {

@@ -1,8 +1,3 @@
-// The rows `act-warnings.test.ts` runs in a child `bun test` to prove the act rule of `setup.ts`
-// against React's own messages. The file's name matches no test pattern, so the suite never runs
-// it; a run names it by a path starting with `./`, which Bun needs to run such a file. Each row
-// sets the state of a component of its own, so which row fails, and why, does not depend on the
-// order the rows run in.
 import { afterAll, expect, test } from "bun:test";
 import { until } from "@legion/test-fixtures/wait";
 import { act, render, screen, waitFor } from "@testing-library/react";
@@ -43,9 +38,6 @@ test("a state set outside act fails its row", () => {
   held.set(1);
 });
 
-// The one sanctioned silencing of `console.error` drops React's line from the log, so the
-// whole-output count `act-warnings.test.ts` reads finds none for this row, and still records the
-// message, so the rule fails this row by its name.
 test("a state set outside act fails its row while console.error is quiet", () => {
   const held = heldCount();
   render(<CountSetWhileQuiet held={held} />);
@@ -57,22 +49,16 @@ test("a state set outside act fails its row while console.error is quiet", () =>
   }
 });
 
-// Testing Library turns the act environment off while it waits. React's own `act` leaves it off,
-// where Testing Library's would turn it on again, so the update inside it draws React's "not
-// configured" message in place of passing.
 test("an act inside a waitFor callback fails its row", async () => {
   const held = heldCount();
   render(<CountSetInWaitFor held={held} />);
   await waitFor(() => {
-    // React's act over a synchronous callback has nothing to wait for: the row's verdict is the
-    // message the update draws.
     void reactAct(() => {
       held.set(1);
     });
   });
 });
 
-/** Sets its own state from a timer its first effect starts, 20 ms after it mounts. */
 function LateTimerCount() {
   const [landed, setLanded] = useState(false);
   useEffect(() => {
@@ -82,12 +68,6 @@ function LateTimerCount() {
   return <p>{landed ? "landed" : "waiting"}</p>;
 }
 
-// An update after the file's last row, whatever order the rows ran in: Bun runs this before the
-// preload's `afterAll`, and the hook waits for the timer's update to land. A row's component
-// cannot give this case, because Testing Library's cleanup after each row unmounts it before its
-// timer fires, and React then prints nothing; so this hook mounts its own component on a root it
-// unmounts itself. The wait is `until`'s plain poll of the text, not Testing Library's `waitFor`,
-// which would turn the act environment off and so silence the message this case is for.
 afterAll(async () => {
   const container = document.body.appendChild(document.createElement("div"));
   const root = createRoot(container);

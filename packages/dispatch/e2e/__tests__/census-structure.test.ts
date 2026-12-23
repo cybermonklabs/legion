@@ -8,17 +8,9 @@ import { type CensusHit, type CensusResult, runCensus } from "../../web/scripts/
 import { rowLimit, runBounded } from "./bounded-subprocess";
 import { committed } from "./committed-tree";
 
-// The runner of `web/scripts/census/census.ts`, run in this process over a directory of group
-// files each row writes, each of which answers a fixed result: the rows hold what the runner does
-// with the groups it finds and the results they give. CS7 runs the command over its own groups,
-// for what it does with its arguments before any group runs, and the `names` group's own rows
-// (`census-names.test.ts`) hold the command as CI runs it.
-
 const script = fileURLToPath(new URL("../../web/scripts/census/census.ts", import.meta.url));
 const scratch = temporaryDirectories("census-structure");
 
-/** A group file named `name` whose run answers `result`, with the repository it was handed as
- *  the name of one more count, so a row reads that the runner hands each group the root. */
 function group(name: string, result: CensusResult): string {
   return (
     `export default {\n  name: ${JSON.stringify(name)},\n  async run(root) {\n` +
@@ -27,8 +19,6 @@ function group(name: string, result: CensusResult): string {
   );
 }
 
-/** A directory of the group files `groups`, by name, and the repository the rows hand the runner,
- *  which no group reads. */
 function directory(groups: Readonly<Record<string, CensusResult>>): {
   groups: string;
   root: string;
@@ -42,8 +32,6 @@ function directory(groups: Readonly<Record<string, CensusResult>>): {
   return { groups: groupsDirectory, root: join(dir, "repo") };
 }
 
-/** The runner over `groups` with the flags `names`: its exit status and the lines it printed, the
- *  repository's path in them written `<repo>`. */
 async function census(
   { groups, root }: { groups: string; root: string },
   names: readonly string[]
@@ -53,7 +41,6 @@ async function census(
   return { code, lines: lines.map((line) => line.replaceAll(root, "<repo>")) };
 }
 
-/** A group file named `name`, scoped or not, whose run counts each prefix its options hand it. */
 function pathsGroup(name: string, scoped: boolean): string {
   return (
     `export default {\n  name: ${JSON.stringify(name)},\n  scoped: ${scoped},\n` +
@@ -63,7 +50,6 @@ function pathsGroup(name: string, scoped: boolean): string {
   );
 }
 
-/** A directory of the group files `scoped` and `plain`, made by `pathsGroup`. */
 function pathsDirectory(): string {
   const groupsDirectory = join(scratch(), "groups");
   mkdirSync(groupsDirectory);
@@ -72,7 +58,6 @@ function pathsDirectory(): string {
   return groupsDirectory;
 }
 
-/** The runner over `groups` with the flags `names` and the prefixes `paths`. */
 async function scopedCensus(
   groups: string,
   names: readonly string[],
@@ -92,7 +77,6 @@ const clean = (filesRead: number, kind: string): CensusResult => ({
   counts: { [kind]: filesRead },
 });
 
-/** What the runner prints of a group made by `clean`. */
 const cleanLines = (name: string, filesRead: number, kind: string): string[] => [
   `group ${name}`,
   `files read: ${filesRead}`,
@@ -100,8 +84,6 @@ const cleanLines = (name: string, filesRead: number, kind: string): string[] => 
   "count root <repo>: 1",
 ];
 
-// Two group files, written in the other order than their names', each run in the order of the
-// names.
 test("CS1: with no --group the runner runs every group file of the directory", async () => {
   const groups = directory({ beta: clean(2, "bees"), alpha: clean(1, "apples") });
   expect(await census(groups, [])).toEqual({
@@ -122,7 +104,6 @@ test("CS2: --group runs only the named groups, in the order of the flags", async
   });
 });
 
-// The name it knows is not run either: a run that names a group with no file runs nothing.
 test("CS3: a --group name with no group file fails and prints the name", async () => {
   const groups = directory({ alpha: clean(1, "apples"), beta: clean(2, "bees") });
   expect(await census(groups, ["alpha", "nope"])).toEqual({
@@ -168,8 +149,6 @@ test("CS5: a group that reports a hit fails", async () => {
   });
 });
 
-// `CensusHit` is the type the groups build their hits in, so a result whose hits are written in
-// it is a group's result. Two hits, so the order is read too.
 test("CS6: a group's hits, each a CensusHit, print their path and detail in their order", async () => {
   const hits: CensusHit[] = [
     { path: "web/src/b.ts", detail: "the first hit" },
@@ -226,8 +205,6 @@ test("CS11: a scoped group gets each --paths prefix, and with no --paths every g
   });
 });
 
-/** The census command with the arguments `args`, run in the repository `repo`: its exit status
- *  and the lines it printed. It prints nothing on stderr. */
 async function command(
   repo: string,
   args: readonly string[]
@@ -242,11 +219,6 @@ async function command(
   return { code, lines: stdout.trimEnd().split("\n") };
 }
 
-// The repository holds no group directory, so the groups each run lists are those beside
-// `census.ts`, whichever groups are there. The name with no group file lists them through the
-// runner, and each malformed flag through the command's own listing, so the two lists agree where
-// the command hands the runner the directory it lists. The `--group` with no name follows one
-// that names a group, which does not run.
 test(
   "CS7: a --group with no name after it or an empty one, and an unknown flag, exit 2 naming the argument and the groups; a --group name with no group file exits 1",
   async () => {

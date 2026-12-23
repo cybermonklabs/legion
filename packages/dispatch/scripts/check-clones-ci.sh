@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# Run the clone scan in the Bun runner's copy against the change base's clone baseline, which the
-# target declares: @dispatch_clone_base (bazel/change_base.bzl) holds the baseline's bytes at the
-# change base, or the no-base fact, and CHANGE_BASE_STATE names its state file as a runfiles path.
-# The gate asks git for its files and for its base, so the copy becomes a repository of its own,
-# with an empty index: the scan's `git ls-files --others` then lists every file the target declares
-# under its roots, as the checkout's index would, since the target declares no .gitignore. This
-# script commits the base's baseline, at its path and alone, through an index of its own, and
-# hands the gate that commit. It reads no history or index of the checkout's and fetches nothing.
 set -euo pipefail
 
 baseline=packages/dispatch/web/scripts/jscpd-baseline.json
@@ -35,8 +27,6 @@ case "$state" in
     read_paths=$(< "$base/paths")
     [ "$read_paths" = "$baseline" ] ||
       fail "the change-base repository reads $(paste -sd ' ' <<< "$read_paths") at the base, and the gate's baseline is $baseline: name that path in MODULE.bazel's dispatch_clone_base"
-    # A baseline the head moved away from the path the repository reads would leave the ratchet a
-    # base with no baseline, which passes any head.
     [ -f "$baseline" ] ||
       fail "the head holds no $baseline, the path the change-base repository reads at the base: a moved baseline moves in MODULE.bazel's dispatch_clone_base too, and a missing one is written with \`bun run check:clones --update-baseline\`"
     index=$(mktemp -d)

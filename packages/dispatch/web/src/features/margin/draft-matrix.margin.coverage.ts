@@ -1,14 +1,7 @@
-/**
- * The draft matrix's coverage list, margin thread (INFRA-1503): each composer census item that
- * `draft-matrix.margin.test.tsx` answers for, held to one of its tests or to one of the numbered
- * reasons below, as `__tests__/composer-census/coverage.ts` says.
- */
 import { answers, type CoverageEntry, cells } from "../../__tests__/composer-census/coverage";
 
-/** The host as the matrix file's titles name it. */
 const HOST = "margin thread";
 
-/** The numbered reasons, said here alone, which the matrix file's header points to. */
 const REASONS = {
   1: "1. A thread's reply always answers its own thread's root, so no move of the host's changes its address, and it is never elsewhere.",
   2: "2. The margin's card draws no collapse of its own: the desktop list closes it only by opening another thread (the second row), and the phone only by Back (the first row).",
@@ -33,7 +26,6 @@ const REASONS = {
   21: "21. `MarginColumn` mounts the margin on the first route where the margin draws - a route with a margin, the new issue page's Details, or any route below the compact layout - and keeps it mounted from then on (`useMarginNeeded`). Before that no composer of the margin exists, and every compose, reply and editor the margin holds is on a route where it draws, which mounted it already; so the latch mounts none of them late, and once set it unmounts none.",
 } as const;
 
-/** The rows that end a newer compose offering the earlier compose's draft beside its field. */
 const OFFER_CLOSED = `${HOST} · a compose offering an earlier draft, then Close (the margin's compose)`;
 const OFFER_ESCAPED = `${HOST} · a compose offering an earlier draft, then Escape (the margin's compose)`;
 const OFFER_ISSUE_CLOSED = `${HOST} · a suggestion compose offering an earlier draft, then its issue closed (the margin's compose)`;
@@ -64,8 +56,6 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${HOST} · document left, then back (the margin's compose)`),
     cells(`${HOST} · phone · panel closed, document left, then back (the margin's compose)`)
   ),
-  // The send the reader stopped, set aside for the newer compose, which the slot hands that
-  // compose to offer (`stoppedAside`): the offer rows' stopped cells.
   ...answers(
     "MarginComposerSlot | MarginComposerSlot <MentionComposer mutationKey={sendKey}> | address prop | stoppedAside={stoppedAside}",
     cells(OFFER_CLOSED, ["stopped"]),
@@ -376,8 +366,6 @@ export const coverage: readonly CoverageEntry[] = [
     "ThreadCard | ThreadCard <MentionComposer mutationKey={replyMutationKey}> | lifetime | <MentionComposer mutationKey={replyMutationKey}>",
     cells(`${HOST} · the page reloaded, then back`)
   ),
-  // The new issue page's Details (#4189): the margin in a drawer, and the box that draws the
-  // page's fill there.
   ...answers("SheetBody | MarginComposerSlot | conditional | <div hidden={hidden}>", {
     reason: REASONS[4],
   }),
@@ -416,7 +404,6 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[15],
   }),
   ...answers("DetailsDrawer | MarginSheet | address prop | model={model}", { reason: REASONS[15] }),
-  // On a phone a closed Details draws no thread view (`MarginSheet`'s `phoneThread`).
   ...answers(
     "DetailsDrawer | MarginSheet | address prop | drawer",
     cells(`${HOST} · phone · Details closed, then reopened (phone thread view)`)
@@ -436,8 +423,6 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[15] }
   ),
   ...answers("DetailsDrawer | - | form | (isPhoneViewport) ? …", { reason: REASONS[15] }),
-  // The page's fill of the margin's slot (`DetailsFill`), which draws the margin's content inside
-  // Details.
   ...answers("DetailsFill | MarginComposerSlot | conditional | (documentUp) ? …", {
     reason: REASONS[17],
   }),

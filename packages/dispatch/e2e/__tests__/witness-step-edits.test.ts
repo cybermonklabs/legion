@@ -13,7 +13,6 @@ function caseStep(id: string, writer = "A"): WitnessStep {
   return step;
 }
 
-/** Rewrites fixture nodes without changing the shared fixture objects; null removes a node. */
 function rewrite(
   tree: DocumentJSON,
   change: (node: DocumentJSON) => DocumentJSON | null
@@ -34,8 +33,6 @@ const removeAlpha = rewrite(list, (node) =>
   node.type === "paragraph" && textOf(node) === "ALPHA" ? null : node
 );
 
-// A vanished word alone is not a paragraph deletion. An empty paragraph or a lifted block is
-// an unexercised producer, not the step that the concurrent paragraph-delete case measures.
 test("paragraph deletion qualifies only when the paragraph element alone is gone", () => {
   const step = caseStep("L-checked-heading-only");
   expect(editShown(step, list, removeAlpha)).toBeUndefined();
@@ -88,7 +85,6 @@ test("API paragraph deletion checks its target despite a peer typing in another 
   expect(apiEditShown(step, list, keptTarget)).toContain("still holds ALPHA");
 });
 
-/** `table` with its header row gone and, where `promoted`, its first body row made the header. */
 function withoutHeader(promoted: boolean): DocumentJSON {
   return rewrite(table, (node) => {
     if (node.type !== "table") return node;
@@ -174,16 +170,11 @@ test("a cell split is two paragraphs in the original cell, not a paragraph after
   expect(editShown(caseStep("C-enter"), table, table)).toContain("changed nothing");
 });
 
-// The drag of Intro onto B1 as Chromium's drop leaves the writer's own tree: Intro's paragraph
-// kept and empty, a new cell holding Intro immediately before B1's cell, B1's paragraph in the
-// next cell, and one empty cell appended to the header row and to the first body row. The new
-// cell carries the block id B1's cell had; B1's paragraph keeps its own in a cell of a new id.
 const dragStep = caseStep("C-drag");
 const [intro, grid] = table.content ?? [];
 const [[h1, h2], [a1, a2], [b1, b2]] = (grid.content ?? []).map((row) => [...(row.content ?? [])]);
 const b1Paragraph = b1.content?.[0] ?? { type: "paragraph" };
 
-/** A cell of `type` with block id `id`, holding one paragraph of `runs`. */
 function cellOf(type: string, id: string, runs: readonly DocumentJSON[] = []): DocumentJSON {
   return {
     attrs: { blockId: id },
@@ -192,7 +183,6 @@ function cellOf(type: string, id: string, runs: readonly DocumentJSON[] = []): D
   };
 }
 
-/** The table seed's document with `source` for Intro's paragraph and the table's rows `rows`. */
 function dragTree(source: DocumentJSON, rows: readonly (readonly DocumentJSON[])[]): DocumentJSON {
   const templates = grid.content ?? [];
   return {

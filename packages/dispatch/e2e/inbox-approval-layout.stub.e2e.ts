@@ -19,30 +19,16 @@ import { stubbed } from "./stub/stub-test";
 
 const test = stubbed(() => seedLayoutStress({ boundMs: expectTimeout }));
 
-// The row measures text, so it draws it as the layout rows do: in the pinned faces
-// (`e2e/layout-check.ts`), in `en-US` and UTC, so a run on any machine reads the heights CI reads.
 test.use({ locale: "en-US", timezoneId: "UTC" });
 
-/** One frame of the opened approval: how tall the pane's content and the request's question are,
- *  and whether the document's text is drawn yet. */
 interface Frame {
   readonly content: number;
   readonly drawn: boolean;
   readonly question: number;
 }
 
-/** How many frames are read once the document's text is drawn: what the text brings after its
- *  first frame (a change mark, a picture) is still part of the opening. */
 const FRAMES_AFTER_DRAWN = 30;
 
-/** Opens the stress layer's approval at `width`, a minute after the seed as the layout rows hold
- *  the clock, and answers every frame of its pane from the first one that draws the request's
- *  question until `FRAMES_AFTER_DRAWN` frames after its document's text is drawn. The frames are
- *  read in the page from before the press, by one evaluation that answers once they are all read.
- *  From the press on, the page also records every `error` event its window takes, on the root
- *  element: a `ResizeObserver` that resizes what it watches inside its own notification can raise
- *  one there, and it reaches neither the console nor Playwright's page errors. The record is put
- *  in once the page has loaded, before the press. */
 async function framesOfOpening(page: Page, scene: LayoutSeed, width: number): Promise<Frame[]> {
   await page.clock.setFixedTime(new Date(Date.parse(scene.seededAt) + 60_000));
   await page.setViewportSize({ height: 900, width });
@@ -89,7 +75,6 @@ async function framesOfOpening(page: Page, scene: LayoutSeed, width: number): Pr
   return opening;
 }
 
-/** Each frame whose content is shorter than the tallest before it, by more than a rounding. */
 function drops(frames: readonly Frame[]): string[] {
   let tallest = 0;
   return frames.flatMap((frame, at) => {
@@ -101,7 +86,6 @@ function drops(frames: readonly Frame[]): string[] {
   });
 }
 
-/** Answers once `count` frames have been drawn, so a resize has been laid out and observed. */
 async function framesDrawn(page: Page, count: number): Promise<void> {
   await page.evaluate((left) => {
     const { promise, resolve } = Promise.withResolvers<void>();
@@ -116,18 +100,8 @@ async function framesDrawn(page: Page, count: number): Promise<void> {
   }, count);
 }
 
-/** The box under the request's question and its replies, which holds the skeleton and then the
- *  document. */
 const BOX = "[data-approval-held]";
 
-/** The box's height once ten frames have laid out and observed each change of its width, in two
- *  steps: `window`, at the open width and after the reader resizes the window to each of
- *  `widths`; and `column`, before, with the box's own column narrowed to seven tenths, and with
- *  it let go again. The column's step is the one built to show an observer resizing what it
- *  watches. On the window step the floor that wrote inside its own notification raised no loop
- *  error in these runs, and on the column step it did; the reading here is that a window resize
- *  also changes elements higher up the page that other observers watch, so Chromium delivers
- *  the box's next notification in the same step instead of skipping it. */
 async function heightsResized(
   page: Page,
   widths: readonly number[]
@@ -152,8 +126,6 @@ async function heightsResized(
   return { column, window };
 }
 
-/** Where each layout opens the request, and the widths the reader then resizes the window to:
- *  wider, then back. The document reflows at each, so the floor is let go and starts again. */
 const PHASES = [
   { open: 360, resized: [420, 360] },
   { open: 1440, resized: [1920, 1440] },

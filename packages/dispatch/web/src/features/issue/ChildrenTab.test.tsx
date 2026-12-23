@@ -8,15 +8,10 @@ import type { IssueDetails } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ChildrenTab } from "./ChildrenTab";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-// An issue with children draws the map of its tree above the list, which reads the map
-// route: every row answers that read, since a request nothing answers fails its row. The answer
-// is empty unless the row gives its own, so no row but the map's own reads a card.
 let getIssueMap: Mock<typeof api.getIssueMap>;
 
 beforeEach(() => {
@@ -112,29 +107,18 @@ function renderChildren() {
   );
 }
 
-/** Lets the map's chunk finish loading inside act. The tab draws the map above the list through a
- *  lazy boundary (`ChildrenTab`'s `IssueMap`), so the first row in the file to draw it starts
- *  loading the chunk, and a row that reads only the list can end before the chunk has loaded.
- *  React reports a suspended chunk that finishes loading outside act (`pingSuspendedRoot`),
- *  whether or not the tab is still mounted: an "update outside act" with no component, after the
- *  row's body. */
 async function loadMapChunk(): Promise<void> {
   await act(async () => {
-    // The chunk the lazy boundary loads. A static import would load it before the rows begin,
-    // where the web-cold lane (`hold-lazy-loads.ts`) cannot hold it back.
     await import("../issue-map/IssueMap");
   });
 }
 
 test("ChildrenTab shows each child's subtree progress, activity, and PR link", async () => {
-  // The GitHub App cannot read the repository: GitHubLink must still render the link itself.
   const githubRest = spyOn(api, "githubRest").mockRejectedValue(
     new ApiError(404, { code: "GITHUB_APP_NOT_INSTALLED", error: "no installation" })
   );
   const view = renderChildren();
   try {
-    // Read as the tab first draws: when this row is the first in the file to draw it, the map's
-    // chunk is still loading, and the list must not wait for it.
     screen.getByText("1/2 done");
     screen.getByText("0/1 done");
 
@@ -210,7 +194,6 @@ test("an issue with no children draws no map, and reads none", async () => {
   );
   try {
     screen.getByText("No child issues");
-    // Long enough for the map's chunk to have loaded and read, had the tab drawn it.
     await settle();
     expect(screen.queryByTestId("issue-map")).toBeNull();
     expect(getIssueMap).not.toHaveBeenCalled();
@@ -237,7 +220,6 @@ test("a hidden Children tab does not read its first child's map until it becomes
     view.rerender(draw(false, []));
     await act(async () => {
       view.rerender(draw(false, [child]));
-      // Wait for the lazy boundary, so an unfinished import cannot hide an unwanted read.
       await import("../issue-map/IssueMap");
     });
     expect(getIssueMap).not.toHaveBeenCalled();

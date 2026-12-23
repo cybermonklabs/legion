@@ -1,30 +1,3 @@
-/**
- * The census group `design`: the design rules of `@legion/design/checks` over the app's source,
- * which `bun run census:ui` runs.
- *
- * It reads the scripts (`.js`, `.jsx`, `.ts`, `.tsx`, with their `c` and `m` forms) and stylesheets
- * (`.css`) git tracks under packages/dispatch/web/src and packages/proof-editor/src that exist in
- * the working tree, but no test file: the spec leaves out only the foundation's own source,
- * packages/design/src, and test files. A test file is one the app's build leaves out as one
- * (web/tsconfig.app.json): a name with `.test.`, `.spec.`, `.e2e.`, `.coverage.`, `fixture` or
- * `-in-build`, or a file under a directory `__tests__`; and a file under a directory `fixtures`
- * or `__fixtures__`, which holds the data tests read and which the app never imports. Their classes compile against the app's
- * stylesheet, packages/dispatch/web/src/styles.css, which alone of them defines theme tokens, and
- * a value may name the tokens that file and the package's theme, packages/design/src/theme.css,
- * declare.
- *
- * The pending list is the lines of the files of packages/dispatch/web/design-pending, one
- * entry each: a path from the repository's root, a directory ending in `/` or one file. A finding
- * in a file an entry covers is printed under each entry that covers it and fails nothing; every
- * other finding is a hit. A missing or empty pending directory holds no entry. The group is
- * scoped: with `--paths <prefix>` it reads only the files under those prefixes, and every finding
- * there is a hit, pending or not.
- *
- * It prints the pending findings and the files that draw the package's card header, row and
- * tooltip, and counts each rule's findings and each pending entry's. After the hits it prints how
- * to fix them, and after a run that read no file, the roots a prefix must be under.
- */
-
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { designRuleNames, designViolations, themeTokens } from "@legion/design/checks";
@@ -38,10 +11,8 @@ const STYLESHEET = "packages/dispatch/web/src/styles.css";
 const THEME = "packages/design/src/theme.css";
 const PENDING = "packages/dispatch/web/design-pending";
 const MARK = "design-allow";
-/** The package's compositions and control whose callers the browser checks read from the census. */
 const DRAWN = ["CardHeader", "Row", "Tooltip"];
 
-/** What the group prints after its hits: how to fix them, where the reader of a failed run is. */
 const FIX_ADVICE = [
   "fix: write each held finding with a class of the scale its rule names (the rule's words end each hit line), and choose between whole classes rather than building one",
   "fix: a deliberate exception is a comment `// design-allow <rule>: <reason>` on the line above the finding, which silences one finding of that rule and which the reviewer reads; the typography plugin's `prose` needs one at each use",
@@ -53,11 +24,9 @@ const SOURCE = /\.([cm]?[jt]sx?|css)$/;
 const TEST_NAME = /\.(test|spec|e2e|coverage)\.|fixture|-in-build/;
 const TEST_DIRECTORIES = new Set(["__tests__", "fixtures", "__fixtures__"]);
 
-/** Whether `entry`, a directory ending in `/` or a path, covers `path`. */
 const covers = (entry: string, path: string) =>
   entry.endsWith("/") ? path.startsWith(entry) : path === entry || path.startsWith(`${entry}/`);
 
-/** Whether `path` is a source file the group reads, not a test's. */
 function isSource(path: string): boolean {
   const parts = path.split("/");
   return (
@@ -67,7 +36,6 @@ function isSource(path: string): boolean {
   );
 }
 
-/** Each entry of the pending list, with the name of the file that holds it, in the files' order. */
 function pendingEntries(root: string): { file: string; entry: string }[] {
   let names: string[];
   try {
@@ -88,7 +56,6 @@ function pendingEntries(root: string): { file: string; entry: string }[] {
     );
 }
 
-/** For each name of DRAWN, the files that import it from `@legion/design` and draw it as JSX. */
 function drawnBy(files: readonly { path: string; text: string }[]): Map<string, string[]> {
   const callers = new Map(DRAWN.map((name) => [name, [] as string[]]));
   for (const file of files) {
@@ -132,8 +99,6 @@ const group: CensusGroup = {
   scoped: true,
   async run(repoRoot, { paths }) {
     const listed = await git(["ls-files", "-z", "--", ...ROOTS], repoRoot);
-    // A tracked file the working tree has deleted (git's index keeps it until the deletion is
-    // staged, and jj's until `jj new`) is gone from the change, so it is not read.
     const files = listed
       .split("\0")
       .filter(

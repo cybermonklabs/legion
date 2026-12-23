@@ -11,13 +11,10 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { PersonPage } from "./PersonPage";
 
-// The line draws through the shared renderer, whose Markdown engine loads lazily, and the rows
-// run in random order, so the file loads the engine before its first row.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** The issue the node's line names, as its summary read answers it. */
 const named: IssueReferenceSummary = {
   documents: [],
   key: "CORE-9",
@@ -26,9 +23,6 @@ const named: IssueReferenceSummary = {
   title: "Warm the cache",
 };
 
-/** One comment alice wrote, as a Dispatch from before `title_tree` sends it: the first line of
- *  its text, which holds a mark and a reference, and no tree of that line, so the page reads the
- *  line's own parse. */
 const node: PersonNode = {
   created_at: "2026-11-20T09:00:00Z",
   href: "/issues/CORE-1/comments/comment-1",
@@ -38,10 +32,6 @@ const node: PersonNode = {
   title: "Ask **dispatch://CORE-9** first.",
 };
 
-// The reading list's `person-node-title`: the line is drawn by the renderer, never as the
-// characters its author typed. Its mark is drawn as a mark, so no `**` shows, and its reference
-// reads as its target, a link to that issue: the issue's status mark and its key on one line, its
-// title in the link's accessible name alone.
 test("a node's line is drawn through the renderer, its marks drawn and a reference read as its target", async () => {
   const listPersonNodes = spyOn(api, "listPersonNodes").mockResolvedValue({
     limit: 50,
@@ -88,8 +78,6 @@ test("a node's line is drawn through the renderer, its marks drawn and a referen
   }
 });
 
-// The line is read with its own issue as the text's source: a role reference reads as the role
-// the issue its comment is on records, read by that issue.
 test("a role the line's issue records reads as that role, read by the issue its comment is on", async () => {
   const listPersonNodes = spyOn(api, "listPersonNodes").mockResolvedValue({
     limit: 50,
@@ -145,7 +133,6 @@ test("a role the line's issue records reads as that role, read by the issue its 
   }
 });
 
-/** One comment of the person's, by its id, with `overrides` over a standing comment's fields. */
 function commentNode(id: string, overrides: Partial<PersonNode> = {}): PersonNode {
   return {
     created_at: "2026-11-20T00:00:00Z",
@@ -171,7 +158,6 @@ function renderPage(rows: PersonNode[]) {
       </QueryClientProvider>
     </MemoryRouter>
   );
-  /** The row of the node `id`, by the path its Open link goes to. */
   const row = (id: string) =>
     view.container
       .querySelector(`ul[aria-label="Person nodes"] a[href="/issues/CORE-1/comments/${id}"]`)
@@ -207,9 +193,6 @@ test("a row whose comment its author edited says so after its kind, and one nobo
   }
 });
 
-// The line is drawn from the reading the person nodes read sends of it (`title_tree`), never a
-// parse of the title: drawn from the title's markdown, the row would read `Thursday` where the
-// tree reads `Friday`.
 test("a node's line is drawn from the tree the person nodes read sends of it", async () => {
   const page = renderPage([
     commentNode("comment-treed", {
@@ -229,18 +212,12 @@ test("a node's line is drawn from the tree the person nodes read sends of it", a
 });
 
 test("a row whose comment its author deleted keeps its place as the deleted line, with none of its old words", async () => {
-  // With the engine loaded a title paints in the same pass as the deleted line, so a title the
-  // row drew would be on the page when the check below first passes.
   await warmMarkdownRenderer();
   const page = renderPage([
     commentNode("comment-deleted", {
       deleted_at: "2026-11-20T01:00:00Z",
       deleted_by: { id: "alice", kind: "user" },
-      // An edit before the delete: the deleted line says what became of the text, and no edited
-      // mark stands beside it.
       edited_at: "2026-11-20T00:30:00Z",
-      // The title stays beside the marks, so only the row's own reading of the marks keeps it
-      // off the page.
       title: "Hold the deploy until Monday.",
     }),
   ]);
@@ -252,7 +229,6 @@ test("a row whose comment its author deleted keeps its place as the deleted line
       expect(row?.textContent).not.toContain("Hold the deploy until Monday.");
     });
     const row = page.row("comment-deleted");
-    // The words are the deleted line's own (`DeletedBody`), in the title's place.
     expect(row?.querySelector("[data-post-deleted]")?.textContent ?? "").toContain(
       "Deleted by alice"
     );
@@ -263,9 +239,6 @@ test("a row whose comment its author deleted keeps its place as the deleted line
   }
 });
 
-// The person nodes read sends `title_piece` beside `title_tree` for a first line after its
-// text's first byte, where a leading U+FEFF is text, and omits it for a line that starts the text,
-// where the mark is a byte order mark the server drops.
 for (const whole of [true, false]) {
   test(`a ${whole ? "whole" : "piece"} node's line reads its references by the extent the person nodes read names`, async () => {
     const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({

@@ -1,7 +1,3 @@
-/** e2e/preview/preview-proxy.ts, run as its own process in front of a recording fake target: it
- *  answers a tailnet member's own device alone (the one source `tailscale serve` names in
- *  `Tailscale-User-Login`), and forwards that request with the target's Host and Origin and
- *  without the identity and forwarding headers. */
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { Server, Subprocess } from "bun";
 
@@ -37,7 +33,6 @@ beforeEach(async () => {
     stdin: "ignore",
     stdout: "pipe",
   });
-  // The proxy's first line names the port the OS gave it.
   const reader = proxy.stdout.getReader();
   let text = "";
   while (!/\n/.test(text)) {

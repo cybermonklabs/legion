@@ -1,37 +1,3 @@
-/** What `e2e/acceptance/replace-blocks.sh` does with the DATABASE_URL it is given before it starts
- *  anything: its guard.
- *
- *  The driver's `bun run dispatch:local` truncates and reseeds the database it is given, so the
- *  guard refuses a DATABASE_URL that reaches the pod's shared test database, the one
- *  LEGION_TEST_PG_DSN names. It parses neither string: it asks the server each string reaches for
- *  `current_database()` and `inet_server_port()` through psql, refuses a string it gets no answer
- *  through, and refuses a DATABASE_URL whose database has the shared database's name unless both
- *  servers answered a port and the ports differ. A refusal exits 2 and names the variable and the
- *  reason, and prints no part of either connection string, since stderr reaches whatever log
- *  keeps it.
- *
- *  Every row that runs the driver puts a `bun` of its own first on PATH, which leaves a marker
- *  file and exits 1, so a guard that lets a string through starts no real Dispatch and truncates
- *  nothing, and every refusal row asserts the marker is absent and the reason the guard gave.
- *  The reason is what makes a refusal the guard's: the driver refuses before its guard, with the
- *  same exit 2 and nothing started, when a command it requires is not on PATH
- *  (require_commands). LEGION_TEST_PG_DSN passes through to the driver where it is set, so the
- *  guard compares with the shared database in a pod.
- *
- *  Every row that runs the driver skips where psql is not on PATH: the driver requires it before
- *  its guard and the guard asks each server through it. The rows that need a server also skip
- *  where LEGION_TEST_PG_DSN names none, and fail so under GITHUB_ACTIONS, since
- *  //packages/dispatch:bun_test_harness_cached starts its own Postgres; the two of them the guard
- *  lets through run on a scratch database they make and drop on that server. The refusal rows
- *  that need none hold strings psql gets no answer through: a database named `mine`, which the
- *  pod's server does not hold, a port nothing listens on, or a string libpq refuses outright. One
- *  more row reads two source files and runs nothing.
- *  Four rows put a stand-in psql first on PATH instead and need neither: it records what each read
- *  handed it, so they hold how a string reaches psql. A postgres:// URL reaches it without its
- *  password, which psql gets in PGPASSWORD alone; a key=value string with a password key is
- *  refused before psql runs, naming its variable; one with none reaches psql as it is.
- */
-
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -46,28 +12,11 @@ import { masked, rowLimit, runBounded } from "./bounded-subprocess";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 const driverPath = join(dispatchPackage, "e2e/acceptance/replace-blocks.sh");
-/** Where the hand-over message e2e/local-instance.ts prints is written (`handOverMessage`). */
 const handOverPath = join(dispatchPackage, "e2e/local-instance-support.ts");
 
-/** LEGION_TEST_PG_DSN as this run has it, quotes and all, which `drive` hands the driver
- *  unchanged, so the guard reads it through the driver's own strip of its quotes. */
 const exportedServer = process.env.LEGION_TEST_PG_DSN ?? "";
-/** The pod's shared test database, and the server the rows that need one make a database on. An
- *  issue pod names it, a developer names it, and //packages/dispatch:bun_test_harness_cached
- *  starts one (its postgres_bun service). It is LEGION_TEST_PG_DSN with one `"` or `'` taken off
- *  its start and one off its end, each whether or not the other was there. That is the same rule
- *  as the driver's own
- *  strip of it, `${shared_dsn#[\"\']}` then `${shared_dsn%[\"\']}` in
- *  e2e/acceptance/replace-blocks.sh, before its guard reads it, so every row here reads the string
- *  the driver reads. */
 const server = exportedServer.replace(/^["']/, "").replace(/["']$/, "");
-/** Whether psql, a program, is missing from this host's PATH. The driver's DATABASE_URL branch
- *  requires it before its guard runs, so without it every row that runs the driver would see that
- *  refusal and not the guard's: they skip, on any host. */
 const withoutPsql = skipWithout("psql");
-/** With psql there and no server named, the rows that need a server skip outside CI and fail
- *  under GITHUB_ACTIONS, naming the variable (hostGate): the CI target starts the server, so a skip
- *  there would be a pass that tested nothing, and the remote cache would keep it. */
 const postgres = hostGate({
   reason:
     withoutPsql || server !== ""
@@ -76,36 +25,21 @@ const postgres = hostGate({
 });
 const databaseTest: HostGate["test"] = withoutPsql ? test.skip : postgres.test;
 
-/** The first line of the hand-over message e2e/local-instance.ts prints once the instance is up
- *  (`handOverMessage` in e2e/local-instance-support.ts), the message that holds DATABASE_URL. The
- *  fixture log below is built from it, and a row ties it to the line the message writes and to
- *  the line the driver's cut names. */
 const handOverHeading = "Dispatch local instance is up.";
 
-/** The user and the host of a postgres:// URL, which `withPassword` puts around a password. */
 type Authority = { user: string; host: string };
 
-/** The authority every row that needs no server writes: nothing answers for the database `mine`
- *  there, in this pod or in CI. */
 const localAuthority: Authority = { user: "legion_test", host: "127.0.0.1:5433" };
 
-/** The shared server's user and host, and its database's name as the URL spells it, read from
- *  LEGION_TEST_PG_DSN. Only the rows that need a server call it. */
 function sharedServer(): { authority: Authority; database: string } {
   const url = new URL(server);
   return { authority: { user: url.username, host: url.host }, database: url.pathname.slice(1) };
 }
 
-/** A postgres:// URL whose userinfo carries `password`. The URL is built here rather than written
- *  whole, so the source holds no `user:password@host` literal for a credential scanner to stop on:
- *  every password in this file is made up for the row that names it. */
 function withPassword(password: string, rest: string, authority = localAuthority): string {
   return `postgres://${authority.user}:${password}@${authority.host}/${rest}`;
 }
 
-/** A database on the shared server for one row alone, and the URL that reaches it:
- *  LEGION_TEST_PG_DSN with only its database changed. It is made by `create database` and dropped
- *  by `dropDatabase`. */
 async function withScratchDatabase(
   use: (scratch: { name: string; url: string }) => Promise<void>
 ): Promise<void> {
@@ -121,17 +55,8 @@ async function withScratchDatabase(
 }
 
 const fakeBunDirectories = temporaryDirectories("replace-blocks-fake-bun");
-/** A directory for the fixture log the failed-start row hands `tail`, one per row. */
 const logDirectories = temporaryDirectories("replace-blocks-log");
 
-/** The driver run from the package root with `databaseUrl`, LEGION_TEST_PG_DSN as this run has it
- *  where it has one, `label` as DISPATCH_E2E_CASE, and no other Dispatch, Envoy or libpq variable,
- *  so what it does is the guard's own. The driver never reads DISPATCH_E2E_CASE, and its scrub
- *  unsets it with every other DISPATCH_ variable: the runs differ only in DATABASE_URL, which the
- *  cost line names without its value, so `label`, one per case, is what tells their cost lines
- *  apart. A `bun` of the row's own stands first on PATH: it leaves a marker file, prints `log` as
- *  the instance's output, and exits 1, so a string the guard lets through starts nothing.
- *  `started` is whether that `bun` ran. */
 async function drive(
   label: string,
   databaseUrl: string,
@@ -165,34 +90,17 @@ async function drive(
   return { code, stdout, stderr, started: existsSync(marker) };
 }
 
-/** What a row's failure says of a driver that ended, whatever its exit code: that code and its
- *  whole stderr. A driver its short bound stopped never reaches here: `runBounded` throws before
- *  `drive` returns, and the row fails with that message, which names the child, the bound and the
- *  time waited. Each refusal of the driver's writes its reason on its stderr, naming the variable
- *  or the command it refused, so the failure says which refusal fired, or that none did. The
- *  stderr is read through `masked`, as a cost line's command is: a run that wrote a connection
- *  string there would otherwise carry its password into the failure, and the run's output reaches
- *  whatever log keeps it. */
 function driverSaid({ code, stderr }: { code: number; stderr: string }): string {
   return ` The driver exited ${code}, and its stderr read:\n${masked(stderr) || "(nothing)"}`;
 }
 
-/** The reason the driver's `unread_dsn` gives for a DATABASE_URL psql got no answer through. */
 const unreadReason =
   "DATABASE_URL could not be read: psql, asking through it which database it reaches, got no answer this run can read.";
 
-/** The reason the driver's `shared_database` gives for a DATABASE_URL that reaches a database
- *  named `database`, as LEGION_TEST_PG_DSN does. */
 function sharedReason(database: string): string {
   return `DATABASE_URL reaches a database named ${database}, as LEGION_TEST_PG_DSN does`;
 }
 
-/** The reason the guard owes `url`, a string for the shared database on the shared server that
- *  carries a made-up password. Whether the server takes that password decides it. A server that
- *  trusts the loopback, as this pod's does, answers through the string, so the run would have
- *  reached the shared database and must name it; one that checks passwords answers nothing, so
- *  the string reaches no database and the run refuses it as unread. Asked here with psql and the
- *  flags the driver's read gives it, rather than assumed. */
 async function sharedDatabaseRefusal(url: string): Promise<string> {
   const asked = await runBounded({
     argv: ["psql", "-XAtqw", `--dbname=${url}`, "-c", "select 1"],
@@ -204,13 +112,6 @@ async function sharedDatabaseRefusal(url: string): Promise<string> {
     : unreadReason;
 }
 
-/** A refusal row: the driver, run under `label` (`drive`), exits 2, the fake `bun` never ran,
- *  stderr gives `reason`, one of the guard's own two (unreadReason, sharedReason), and stderr holds
- *  none of `secrets`. The reason is what makes the refusal the guard's: the driver's
- *  require_commands also exits 2 and starts nothing when a command the driver needs is not on
- *  PATH, and a row that asserted the rest alone would pass without the guard running. Where stderr
- *  gives another reason, the row's failure shows the first line of stderr in its place, and its
- *  message the exit code and the whole stderr (`driverSaid`). */
 async function expectRefusal(
   label: string,
   databaseUrl: string,
@@ -286,27 +187,19 @@ for (const { label, shape, databaseUrl, secret } of [
   test.skipIf(withoutPsql)(
     `a refusal writes no password to stderr: ${shape}`,
     async () => {
-      // A key=value string with a password key is refused before psql runs; every other string
-      // here reaches psql, which gets no answer through it.
       const reason = label.startsWith("keyword")
         ? keywordPasswordReason("DATABASE_URL")
         : unreadReason;
       await expectRefusal(label, databaseUrl, reason, [secret]);
     },
-    // The driver, a bounded child under the short bound.
     rowLimit("short")
   );
 }
 
-/** The reason the driver's `refuse_keyword_password` gives for the variable `name`. */
 function keywordPasswordReason(name: string): string {
   return `${name} holds a password key, which psql would carry in its arguments`;
 }
 
-/** The driver run as `drive` runs it, with `env` for its connection strings and a stand-in psql
- *  first on PATH beside the fake `bun`: it records each call's arguments and the PGPASSWORD it was
- *  given, and exits 1, so the guard reads no answer and refuses, and the run ends there. No server
- *  is needed. `calls` holds one entry per psql call. */
 async function driveWithStandIn(
   label: string,
   env: { DATABASE_URL: string; LEGION_TEST_PG_DSN?: string }
@@ -429,12 +322,9 @@ test(
 test.skipIf(withoutPsql)(
   "a refusal of a string no reader can parse names the reason and none of the string",
   async () => {
-    // A person who meant user:password and left the host out: libpq reads `qq` as the port,
-    // refuses it as no integer, and connects nowhere, so the guard refuses what it could not read.
     const afterScheme = "zz-unparseable:qq";
     await expectRefusal("unparseable", `postgres://${afterScheme}`, unreadReason, [afterScheme]);
   },
-  // The driver, a bounded child under the short bound.
   rowLimit("short")
 );
 
@@ -445,19 +335,12 @@ databaseTest(
     const url = withPassword("sekrit", `?db%6Eame=${shared.database}`, shared.authority);
     await expectRefusal("shared-percent-escape", url, await sharedDatabaseRefusal(url), ["sekrit"]);
   },
-  // The psql that asks whether the server takes the password, then the driver, each a bounded
-  // child under the short bound.
   rowLimit("short", "short")
 );
 
 databaseTest(
   "a password that hides a dbname= keyword is refused for the shared database the server names",
   async () => {
-    // The reviewer's string: libpq reads everything before the `@` as the userinfo, so it
-    // connects to the database in the path, the shared one, while a reader of the text finds
-    // `dbname=mine` in what looks like a query.
-    // Named `hidden`: the public leak check refused this line's first push, written as an
-    // assignment to `password`, as a credential, though the value is made up.
     const hidden = "x?a=b&dbname=mine&";
     const shared = sharedServer();
     const url = withPassword(hidden, shared.database, shared.authority);
@@ -467,8 +350,6 @@ databaseTest(
       "dbname=mine",
     ]);
   },
-  // The psql that asks whether the server takes the password, then the driver, each a bounded
-  // child under the short bound.
   rowLimit("short", "short")
 );
 
@@ -492,18 +373,9 @@ databaseTest(
       ).toEqual({ code: 1, starting: true, started: true });
     });
   },
-  // The driver, a bounded child under the short bound. The scratch database's create and drop go
-  // through `sqlAt`, the psql edge no bound reaches, inside the 30 000 ms the limit adds for the
-  // row's own work.
   rowLimit("short")
 );
 
-/** The log a start leaves when the driver's read misses the signed-in line and the instance then
- *  stops: what came before the hand-over, then the hand-over message itself, as
- *  e2e/local-instance.ts once wrote it, holding DATABASE_URL whole, twice (it now leaves out a
- *  password the run gave; the cut is held to the worse case). The signed-in line is left out of
- *  it, which is the read missing it: with that line the driver takes the run for started and
- *  prints no log at all. */
 function stoppedInstanceLog(databaseUrl: string): { log: string; handOver: string[] } {
   const handOver = [
     handOverHeading,
@@ -544,9 +416,6 @@ databaseTest(
   async () => {
     await withScratchDatabase(async (scratch) => {
       const { log, handOver } = stoppedInstanceLog(scratch.url);
-      // The control: the last ten lines of that log, as a plain tail reads them, hold the URL, so
-      // a row that finds none of it in stderr has seen the leak it guards against and not a log
-      // too short to carry it.
       const logFile = join(logDirectories(), "instance.log");
       writeFileSync(logFile, log);
       const tail = await runBounded({
@@ -575,8 +444,5 @@ databaseTest(
       ).toEqual({ code: 1, started: true, stopped: true, printedUrl: false, printedHandOver: [] });
     });
   },
-  // Two bounded children one after the other, `tail` then the driver, each under the short
-  // bound. The scratch database's create and drop go through `sqlAt`, the psql edge no bound
-  // reaches, inside the 30 000 ms the limit adds for the row's own work.
   rowLimit("short", "short")
 );

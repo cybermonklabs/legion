@@ -13,8 +13,6 @@ import { liveSocketFor } from "../../api/live-socket";
 import type { Agent } from "../../api/types";
 import { useAgentWorkspace } from "../agent-view/agent-workspace";
 import { MountedLiveViews } from "../agent-view/MountedLiveViews";
-// The host loads the view's own module lazily; loading it with this file keeps that module graph
-// out of the live view row's `findBy` wait (`MountedLiveViews.test.tsx` says the same).
 import "../agent-view/AgentConversationPage";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -30,7 +28,6 @@ import {
   useSelectionBarKeys,
 } from "./quote-reply";
 
-// The live view's turns draw through the shared renderer, whose Markdown engine loads lazily.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -40,7 +37,6 @@ afterEach(() => {
   cleanup();
 });
 
-/** A text a reader may quote, or, with `quote` null, one whose thread takes no reply now. */
 function Text({
   children,
   define,
@@ -48,7 +44,6 @@ function Text({
   quote,
 }: {
   children: ReactNode;
-  /** Where the text offers Define, as an ask's words do. */
   define?: () => (() => void) | undefined;
   id: string;
   quote: ((blocks: readonly string[]) => void) | null;
@@ -64,7 +59,6 @@ function Text({
   );
 }
 
-/** Selects every word under the element `id` names. */
 function selectIn(container: HTMLElement, id: string): void {
   const element = container.querySelector(`[data-testid="${id}"]`);
   if (element === null) throw new Error(`no ${id}`);
@@ -109,7 +103,6 @@ test("no selection, and a selection outside every such text, quotes nothing", ()
 });
 
 test("a thread that takes no reply now offers none, whatever text stands around it", () => {
-  // A decided suggestion's thread, or one whose send is out, inside a page that quotes.
   const outer: (readonly string[])[] = [];
   const { container } = render(
     <Text id="page" quote={(blocks) => outer.push(blocks)}>
@@ -143,7 +136,6 @@ test("text inside a document stays out, read or edited", () => {
 });
 
 test("a thread drawn in a document's own column still quotes its words", () => {
-  // The slot under the block a comment is anchored to: the thread's words are its own.
   const { container } = render(
     <div className="ProseMirror">
       <p>The document's paragraph.</p>
@@ -169,23 +161,17 @@ test("while a field has the focus, the words selected are the reader's own", () 
   selectIn(container, "comment");
   container.querySelector<HTMLTextAreaElement>('[data-testid="box"]')?.focus();
   expect(quotableSelection()).toBeNull();
-  // Ticking an option takes no typed text, so the selection is still the reader's to quote.
   container.querySelector<HTMLInputElement>('[data-testid="option"]')?.focus();
   selectIn(container, "comment");
   expect(quotableSelection()).not.toBeNull();
 });
 
-/** A page that draws texts a reader may quote, with its own scope and the selection bar's keys,
- *  as the issue page has them. */
 function Page({ children }: { children: ReactNode }): ReactNode {
   useKeymapScope("issue");
   useSelectionBarKeys("issue");
   return children;
 }
 
-// The selection bar offers Define (`d`) over an ask's words on every page that draws an ask,
-// and a selection made with the mouse leaves the focus where the press put it, outside the ask's
-// card, whose own `d` acts only while the focus is inside it: the page's `d` defines the words.
 test("on a page, d defines the selected words of an ask wherever the focus is, and of nothing else", async () => {
   const user = userEvent.setup();
   const defined: string[] = [];
@@ -211,18 +197,15 @@ test("on a page, d defines the selected words of an ask wherever the focus is, a
   selectIn(container, "ask");
   await user.keyboard("d");
   expect(defined).toEqual(["ask"]);
-  // When a target's define returns undefined for the current selection, Define is not offered.
   selectIn(container, "anchored-quote");
   expect(quotableSelection()?.define).toBeUndefined();
   await user.keyboard("d");
   expect(defined).toEqual(["ask"]);
-  // A comment offers no Define, so `d` over its words does nothing.
   selectIn(container, "comment");
   await user.keyboard("d");
   expect(defined).toEqual(["ask"]);
 });
 
-/** The session whose live view the last row opens. */
 const SESSION = "01a0e090-4848-7473-acc5-fc96e6a646d3";
 
 const sessionAgent: Agent = {
@@ -239,7 +222,6 @@ const sessionAgent: Agent = {
   title: "Planner",
 };
 
-/** A turn the session streamed, as its replay carries it. */
 const streamedTurn: AgentStreamFrame = {
   kind: "message",
   message: {
@@ -253,8 +235,6 @@ const streamedTurn: AgentStreamFrame = {
   v: 1,
 };
 
-/** The live views as the shell mounts them (`app.tsx`): the address the router holds opens the
- *  session it names. */
 function LiveViews(): ReactNode {
   const workspace = useAgentWorkspace("sami", false);
   return (
@@ -271,11 +251,6 @@ function LiveViews(): ReactNode {
   );
 }
 
-// A session's live view (`agent-view/MountedLiveViews.tsx`, whose transcript
-// `agent-view/AgentThread.tsx` draws) is the reader's conversation with the session, not a
-// thread a reply quotes into: none of its turns registers a quote target, so words selected in
-// it offer no Quote reply, and `q` puts nothing in any box - the view's own, or a reply box of a
-// text elsewhere on the page that does take a quote.
 test("a session's live view offers no Quote reply", async () => {
   const user = userEvent.setup();
   const sockets = installFakeLiveSockets();
@@ -289,8 +264,6 @@ test("a session's live view offers no Quote reply", async () => {
       read_through: input.read_through ?? undefined,
       unread_replies: 0,
     })),
-    // The live view reads the session's earlier turns (`useAgentStream`); it has none, so the
-    // view holds the one streamed turn alone.
     spyOn(api, "getAgentStreamHistory").mockResolvedValue({
       frames: [],
       kind: "history",
@@ -390,7 +363,6 @@ test("useQuoteIntake takes a waiting quote on mount, takes later quotes through 
   const view = render(<Box label="v1" />);
   expect(log).toEqual(["v1:first quote"]);
 
-  // Re-render with a new callback closure; a later quote runs the newest callback after earlier effects.
   view.rerender(<Box label="v2" />);
   act(() => {
     screen.getByRole("button", { name: "Quote" }).click();

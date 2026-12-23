@@ -12,7 +12,6 @@ test("a step takes the page's size: the comfortable padding and 44 px by default
     </StepButton>
   );
   const view = render(step());
-  // What the step draws under `css`: a window below `md` (`SIZE_CSS` alone), or from it.
   const drawn = (css: string) => sizeUnder(screen.getByRole("button", { name: "Next ›" }), css);
   try {
     const comfortable = { minHeight: "44px", padding: "8px 12px 8px 12px" };

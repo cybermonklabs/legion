@@ -28,15 +28,7 @@ import { rowLimit, runBounded } from "./bounded-subprocess";
 const SCRIPT = fileURLToPath(new URL("../../web/scripts/page-weight.ts", import.meta.url));
 const scratch = temporaryDirectories("page-weight");
 
-// web/scripts/page-weight.ts (`bun run measure:page-weight`), the measure of dispatch://INFRA-5939's
-// page-weight tasks, and the logic it reads its runs with (`page-weight-readings.ts`). A fixture of
-// small readings written by hand drives them; no browser. The last rows run the command for its
-// refusals and its exit status.
-
 test("decodeLines splits a source map's segments by line", () => {
-  // Each segment's fields are deltas: its column, its source, the source's line and column. Line
-  // one: column 0 of source 0, then column 2 (E, +2) of source 1 (C, +1). Line two: one field, so
-  // no source.
   expect(decodeLines("AAAA,ECAA;A")).toEqual([
     [
       [0, 0],
@@ -47,7 +39,6 @@ test("decodeLines splits a source map's segments by line", () => {
   expect(() => decodeLines("A!")).toThrow("mappings: no base-64 digit at 1");
 });
 
-/** A build directory holding `assets/<name>` with `code`, and its map where `map` is given. */
 function chunkFile(name: string, code: string, map?: { sources: string[]; mappings: string }) {
   const out = scratch();
   mkdirSync(join(out, "assets"));
@@ -60,8 +51,6 @@ function chunkFile(name: string, code: string, map?: { sources: string[]; mappin
 }
 
 test("the modules of a file sum to its size", () => {
-  // Line one: "a" from the app's module, "b" from React; the break is the bundler's; line two,
-  // "cd", from the app's module again (the source index steps back by one).
   const out = chunkFile("x.js", "ab\ncd", {
     mappings: "AAAA,CCAA;ADAA",
     sources: [
@@ -94,8 +83,6 @@ const read = (path: string, bytes: number, status = 200): Sent => ({
   status,
 });
 
-/** A reading of the settings page from `sent`, each file one module named for its chunk, over a
- *  load that settled with no error unless `load` says otherwise. */
 function settingsReading(
   sent: Sent[],
   load: Partial<PageWeightReading["load"]> = {}
@@ -110,7 +97,6 @@ function settingsReading(
   );
 }
 
-/** The base run: the entry, the margin's chunk, one read. */
 const BASE = [
   settingsReading([
     js("assets/index-AbCdEfGh.js", 100),
@@ -118,12 +104,10 @@ const BASE = [
     read("/api/v1/settings?a=1", 30),
   ]),
 ];
-/** The head run: the margin's chunk gone, the entry one byte larger, the read's query changed. */
 const HEAD = [
   settingsReading([js("assets/index-ZzZzZzZz.js", 101), read("/api/v1/settings?a=2", 30)]),
 ];
 
-/** What `compare` prints and exits with over `base` and `head` under `expectations`. */
 function compared(
   expectations: readonly PageWeightExpectation[],
   base: readonly PageWeightReading[] = BASE,
@@ -145,9 +129,6 @@ test("compare names a file that one run fetched and the other did not", () => {
   });
 });
 
-// A load that reloads fetches the same files twice: no file is only in one run, so the count
-// must show it, and the pair cannot be judged until both sides are browsed again to a clean pair,
-// so the target is UNKNOWN whatever its expectations, and with none too.
 test("a target one run fetched a file more times than the other is UNKNOWN and exits 2", () => {
   const reloaded = [
     settingsReading([
@@ -237,8 +218,6 @@ test("a reading with no 2xx /api/ answer is UNKNOWN, never PASS", () => {
   expect(lines[0]).toEndWith("verdict=UNKNOWN");
 });
 
-// A load that broke downloads less and reads less, so its smaller bytes would pass a check that a
-// change cut them. The shell's own reads still answer 2xx, so the 2xx test alone cannot see it.
 test("a load whose navigation failed is UNKNOWN", () => {
   const failed = [
     settingsReading([js("assets/index-ZzZzZzZz.js", 101), read("/api/v1/settings?a=2", 30)], {
@@ -288,8 +267,6 @@ test("a head read refused where the base answered the same read is UNKNOWN", () 
   );
 });
 
-// A change that adds a query to a read (a page of comments rather than all of them) must still be
-// held UNKNOWN when production refuses the new read, or its smaller JSON would pass.
 test("a head read refused on a route the base answered with another query is UNKNOWN", () => {
   const base = [
     settingsReading([js("assets/index-AbCdEfGh.js", 100), read("/api/v1/issues/X/comments", 900)]),
@@ -331,9 +308,6 @@ test("a head read refused with another query of the same path is UNKNOWN", () =>
   );
 });
 
-// Production may refuse one read on both sides, a reference to a block deleted since, while it
-// answers that route's other reads: a refusal the base run had too says nothing of the change, so
-// a run compared with itself must still pass.
 test("a read refused alike in both runs is not held UNKNOWN", () => {
   const both = [
     settingsReading([
@@ -360,15 +334,11 @@ test("a target with an unfilled placeholder is skipped as UNKNOWN", () => {
   expect(lines).toContain("  UNKNOWN settings: UNKNOWN in the head run: no --login");
 });
 
-// An expectation that holds no check passes on any run, so it is refused rather than read.
 test("an expectation with no check, or a file that is no array, is refused", () => {
   expect(parseExpectations([{ targets: ["settings"] }])).toHaveProperty("error");
   expect(parseExpectations({ settings: {} })).toHaveProperty("error");
 });
 
-// A misspelt bound, a range with no bound, a check that is no object, a target list with no
-// target and a file with no expectation would each pass on any run, so each is refused, and
-// `compare` exits 2 on it (the command row below).
 test("a check with an unknown key, no bound or a value that is not an object is refused and exits 2", () => {
   for (const expectations of [
     [],
@@ -391,13 +361,10 @@ test("a check with an unknown key, no bound or a value that is not an object is 
   ).not.toHaveProperty("error");
 });
 
-/** The run's key, which the browser's context holds as a cookie, and the host it serves on. */
 const KEY = "run-key";
 const HOST = "local";
 const KEYED = `page-weight-key=${KEY}; s=1`;
 
-/** The server's answer to `request` over a build of one entry file, what it recorded, and what
- *  it sent on to Dispatch. */
 async function served(request: Request, forwarding = true) {
   const out = chunkFile("index-AbCdEfGh.js", "entry();");
   writeFileSync(join(out, "index.html"), "<!doctype html>");
@@ -422,9 +389,6 @@ async function served(request: Request, forwarding = true) {
   return { forwarded, recorded, response };
 }
 
-// The server reads Dispatch as this session through the proxy's socket, so only the browser this
-// run started may use it: any other process on the host, or a page whose name a DNS rebinding
-// points at 127.0.0.1, gets 403 and nothing is sent.
 test("a read without the run's key, or for another host, is refused with 403 and never sent", async () => {
   for (const request of [
     new Request(`http://${HOST}/api/v1/issues/CORE-1`, { headers: { cookie: "s=1" } }),
@@ -504,8 +468,6 @@ test(
   rowLimit("short", "short")
 );
 
-// A run that failed would leave an earlier run's readings there for `compare` to judge, so a
-// directory that holds files is refused before any browser starts, and nothing in it is touched.
 test(
   "an --out that exists and is not empty is refused with exit 2, and its files are unchanged",
   async () => {
@@ -523,8 +485,6 @@ test(
   rowLimit("short")
 );
 
-// An error compare does not expect (a missing run, a missing expectation file) would otherwise
-// exit 1, which says an expectation failed, and a control that must exit 1 would pass unread.
 test(
   "compare over a missing readings.json exits 2",
   async () => {
@@ -535,8 +495,6 @@ test(
   rowLimit("short")
 );
 
-// `chains` answers "no static chain" only for a module the build holds: a misspelt name would
-// otherwise read as proof that the module left the entry.
 test(
   "chains prints each matching module's chain, and a name no module matches exits 2",
   async () => {
@@ -572,8 +530,6 @@ test(
   rowLimit("short", "short", "short")
 );
 
-// The row above writes the graph by hand, so it would still pass where the plugin of
-// page-weight.vite.config.ts wrote another shape, or put a dynamic import among the static ones.
 test(
   "chains reads the module graph that page-weight.vite.config.ts writes",
   async () => {
@@ -588,7 +544,6 @@ test(
       throw new Error("page-weight.vite.config.ts holds no page-weight-module-graph plugin");
     }
     const web = "/x/packages/dispatch/web";
-    // Each module's static imports, then its dynamic ones.
     const imports: Record<string, [string[], string[]]> = {
       [`${web}/index.html`]: [[`${web}/src/main.tsx`], []],
       [`${web}/src/lazy-tools.ts`]: [[], []],
@@ -657,7 +612,6 @@ test(
   rowLimit("short", "short", "short", "short")
 );
 
-// A misspelt option would run `compare` with no expectations at all and exit 0.
 test(
   "compare with an option it does not take exits 2",
   async () => {

@@ -7,13 +7,6 @@ import type { Subprocess } from "bun";
 import { readLauncherConfig } from "../fake-broker-launcher";
 import { jwkThumbprint } from "../fake-broker-token";
 
-// The fake broker's launcher routes (e2e/fake-broker-launcher.ts) as scripts/e2e/lib/kind-broker.sh
-// runs them: over https under a CA of the test's own. The daemon logs in at
-// POST /v1/launcher-credentials/token with its ServiceAccount token and a request object its key
-// signs, then enrols, revokes and asks about its pods' keys at /v1/enrollments under launcher proofs
-// of that key; a pod renews and reads itself under a session proof of its own key. Each case pairs
-// the answer a route gives with a planted control the route must refuse.
-
 const podAudience = "cipher";
 const daemonAccount = "system:serviceaccount:legion:legion-daemon";
 const workerAccount = "system:serviceaccount:legion:legion-worker";
@@ -25,7 +18,6 @@ let base = "";
 let ca = "";
 let work = "";
 
-/** A ServiceAccount token as the cluster issues one, unsigned: the fake reads the claims alone. */
 function serviceToken(subject: string, podUID = "", lifetime = 3600): string {
   const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
   const now = Math.floor(Date.now() / 1000);
@@ -59,8 +51,6 @@ async function newKey(): Promise<Key> {
   return { privateKey, jwk, jkt: await jwkThumbprint(jwk) };
 }
 
-/** A compact ES256 JWS of typ over claims, embedding signer's public key, as envoy's record.Sign and
- *  proof.Sign write one; key, when given, signs it in place of signer (a planted forgery). */
 async function jws(typ: string, claims: object, signer: Key, key: Key = signer): Promise<string> {
   const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
   const signed = `${encode({ alg: "ES256", typ, jwk: signer.jwk })}.${encode(claims)}`;
@@ -349,8 +339,6 @@ describe("the enrolments", () => {
       status: 401,
       body: expect.objectContaining({ code: "LAUNCHER_INVALID" }),
     });
-    // A key of its own that signs a proof naming the daemon's credential: the signature verifies,
-    // and only the credential's bound key refuses it.
     const thief = await enrol(await newKey(), lid, podBody("pod-uid-2", pod.jkt));
     expect(thief).toEqual({
       status: 401,

@@ -18,7 +18,6 @@ import { useDataTable } from "./DataTable";
 import { Pager } from "./Pager";
 import { type LayoutColumns, useTableLayout } from "./table-layout";
 
-/** A row that is not an issue: the pager counts whatever its table holds. */
 interface Deploy {
   id: string;
   service: string;
@@ -36,7 +35,6 @@ const LAYOUT_COLUMNS: LayoutColumns = {
 
 const ALL_ROWS = Number.MAX_SAFE_INTEGER;
 
-/** Twelve deploys: three pages of five, two of ten, or one of every row. */
 const DEPLOYS: Deploy[] = Array.from({ length: 12 }, (_, index) => ({
   id: `d${index + 1}`,
   service: `service ${index + 1}`,
@@ -138,9 +136,6 @@ test("Rows per page opens a list whose text box narrows the page sizes, and a pi
   }
 });
 
-// A `<select>` set to the value it holds fires no change when that value is picked again. The
-// list opens on the size a page holds, so Enter at once picks that size, and the table is asked
-// for no new pagination: it neither builds new pages nor tells its page to write them.
 test("a pick of the size a page holds sets nothing", async () => {
   const user = userEvent.setup();
   const paged = mock();

@@ -6,13 +6,6 @@ import type { Subprocess } from "bun";
 
 import { fakeBrokerAnswer, jwkThumbprint } from "../fake-broker-token";
 
-// The fake broker's pod exchange (e2e/fake-broker-exchange.ts) as scripts/e2e/lib/kind-broker.sh
-// runs it: over https under a CA of the test's own, with a pod exchange configured. The daemon
-// registers a pod's session at POST /v1/oauth/exchange/pod-sessions and releases it at
-// .../release under its own ServiceAccount token; the pod trades its exchange token at
-// POST /v1/oauth/token beside a DPoP proof of its role's key. Each case pairs the answer the
-// route gives with a planted control the route must refuse.
-
 const podAudience = "cipher";
 const exchangeAudience = "legion-broker-exchange";
 const daemonAccount = "system:serviceaccount:legion:legion-daemon";
@@ -26,7 +19,6 @@ let base = "";
 let ca = "";
 let work = "";
 
-/** A ServiceAccount token as the cluster issues one, unsigned: the fake reads the claims alone. */
 function serviceToken(subject: string, audience: string, podUID = "", lifetime = 3600): string {
   const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
   const now = Math.floor(Date.now() / 1000);
@@ -134,12 +126,10 @@ afterAll(() => {
   rmSync(work, { recursive: true, force: true });
 });
 
-/** A call to the fake over https, trusting the test's CA alone. */
 function call(path: string, init: RequestInit = {}): Promise<Response> {
   return fetch(`${base}${path}`, { ...init, tls: { ca } } as RequestInit);
 }
 
-/** A role's key and a DPoP proof of it, as the pod's broker client signs one. */
 async function roleKey(): Promise<{ jwk: JsonWebKey; dpop: string; jkt: string }> {
   const { privateKey, publicKey } = await crypto.subtle.generateKey(
     { name: "ECDSA", namedCurve: "P-256" },
@@ -213,7 +203,6 @@ const daemonToken = () => serviceToken(daemonAccount, podAudience);
 describe("the fake broker over https", () => {
   test("answers a client that trusts the run's CA, and no client that does not", async () => {
     expect((await call("/healthz")).status).toBe(200);
-    // Control: the system's roots do not hold the run's CA, so a plain fetch fails its handshake.
     let refused = "";
     try {
       await fetch(`${base}/healthz`);
@@ -243,7 +232,6 @@ describe("POST /v1/oauth/exchange/pod-sessions", () => {
     });
     const expires = Date.parse(String(body.expires_at));
     expect(expires - before).toBeGreaterThan(23 * 3600 * 1000);
-    // A write of a lower generation changes nothing and is answered the row unchanged.
     const { jkt: other } = await roleKey();
     const lower = await register(daemonToken(), {
       pod_token: serviceToken(rolesAccount, podAudience, "pod-reg-1"),
@@ -253,7 +241,6 @@ describe("POST /v1/oauth/exchange/pod-sessions", () => {
     });
     expect(lower.status).toBe(200);
     expect(lower.body).toMatchObject({ thumbprint: jkt, generation: 3 });
-    // A write naming no key keeps the live row's.
     const keyless = await register(daemonToken(), {
       pod_token: serviceToken(rolesAccount, podAudience, "pod-reg-1"),
       session: "reg-session-1",
@@ -366,7 +353,6 @@ describe("POST /v1/oauth/exchange/pod-sessions", () => {
         code,
       });
     }
-    // The name is bound to the registrar that registered it first, for good.
     expect(
       (await register(daemonToken(), { pod_token: pod, session: "ref-held", thumbprint: jkt }))
         .status
@@ -386,7 +372,6 @@ describe("a pod's trade at POST /v1/oauth/token", () => {
   test("is admitted only under a live registration bound to the proof's key, and names the entry's project and person", async () => {
     const role = await roleKey();
     const exchangeToken = serviceToken(rolesAccount, exchangeAudience, "pod-trade-1");
-    // Control: before the registration the trade is the refusal a later trade cures.
     const early = await podTrade(exchangeToken, "trade-session-1", role.dpop);
     expect(early.status).toBe(400);
     expect(early.body.error).toBe("invalid_grant");
@@ -415,7 +400,6 @@ describe("a pod's trade at POST /v1/oauth/token", () => {
       session: "trade-session-1",
     });
     expect(answer.scope).toBeUndefined();
-    // Control: a sibling role's key is refused the session for good.
     const sibling = await roleKey();
     const stolen = await podTrade(exchangeToken, "trade-session-1", sibling.dpop);
     expect(stolen.status).toBe(400);
@@ -423,7 +407,6 @@ describe("a pod's trade at POST /v1/oauth/token", () => {
     expect(String(stolen.body.error_description).startsWith("pod_session_not_registered:")).toBe(
       false
     );
-    // Control: another pod of the account holds no registration of the session.
     const otherPod = await podTrade(
       serviceToken(rolesAccount, exchangeAudience, "pod-trade-2"),
       "trade-session-1",
@@ -432,7 +415,6 @@ describe("a pod's trade at POST /v1/oauth/token", () => {
     expect(String(otherPod.body.error_description).startsWith("pod_session_not_registered:")).toBe(
       true
     );
-    // Control: the pod's token for the registration's audience is not one the exchange trades.
     const wrongAudience = await podTrade(
       serviceToken(rolesAccount, podAudience, "pod-trade-1"),
       "trade-session-1",
@@ -457,7 +439,6 @@ describe("a pod's trade at POST /v1/oauth/token", () => {
       projects: ["ACME"],
       scope: "legion-status",
     });
-    // Control: a role pod may not take the name an entry fixes, even with a registration of it.
     expect(
       (
         await register(daemonToken(), {
@@ -475,7 +456,6 @@ describe("a pod's trade at POST /v1/oauth/token", () => {
     expect(taken.status).toBe(400);
     expect(taken.body.access_token).toBeUndefined();
     expect(String(taken.body.error_description)).toContain("belongs to another identity");
-    // Control: the fixed account trades under no other name.
     const elsewhere = await podTrade(
       serviceToken(daemonPodAccount, exchangeAudience, "pod-daemon-1"),
       "legion-daemon:OTHER",
@@ -513,7 +493,6 @@ describe("POST /v1/oauth/exchange/pod-sessions/release", () => {
     expect(String(after.body.error_description).startsWith("pod_session_not_registered:")).toBe(
       false
     );
-    // The registrar's next write of the pod and the name makes that registration live again.
     expect(
       (
         await register(daemonToken(), {
@@ -542,7 +521,6 @@ describe("POST /v1/oauth/exchange/pod-sessions/release", () => {
         code,
       });
     }
-    // Control: another registrar's release touches no registration of this one's.
     expect(
       (await release(serviceToken(otherDaemon, podAudience), { sessions: ["reg-session-1"] })).body
     ).toEqual({ sessions: 1, released: 0 });

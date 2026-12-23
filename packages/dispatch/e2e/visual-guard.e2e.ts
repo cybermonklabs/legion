@@ -45,8 +45,6 @@ test("the visual review's guard lets the seeded read mark through and stops a pl
   });
   const spec = issue.primary_artifact_id ?? "";
   const readMark = `/api/v1/me/documents/${spec}/read`;
-  // The spec's read at the version its tab shows, written before the page opens, as the visual
-  // seed writes its own spec's (markWhatTheShotPagesRead): the one mark the guard lets through.
   const version = Math.max(...((await getArtifact(spec)).versions ?? []).map((v) => v.number));
   await putDocumentRead(spec, version);
   const alice = await asUser(browser, "alice");
@@ -59,15 +57,10 @@ test("the visual review's guard lets the seeded read mark through and stops a pl
     );
     await page.goto(`/issues/${issue.key}/spec`);
     await expect(documentEditor(page)).toContainText(SEEDED_LINE);
-    // The passes: the Spec tab records its read of the version it shows, exactly the mark written
-    // above, and the server takes it; and the editor stamps the heading's id as it loads the spec,
-    // which the guard drops as derived rather than naming.
     expect((await markSent).status()).toBeLessThan(300);
     await expect.poll(() => writes.derived).toBeGreaterThan(0);
     expect(writes.stopped).toEqual([]);
 
-    // A planted POST, as a page that wrote as it drew would send it: stopped before it leaves the
-    // browser, and named.
     const planted = await page.evaluate(async (key) => {
       try {
         const response = await fetch(`/api/v1/issues/${key}/comments`, {
@@ -85,8 +78,6 @@ test("the visual review's guard lets the seeded read mark through and stops a pl
       expect.stringMatching(new RegExp(`^POST /api/v1/issues/${issue.key}/comments `, "u")),
     ]);
 
-    // A read mark the seed never wrote, on the route a seeded one takes: the spec's read moved
-    // back to version 0, which the server would take (putDocumentRead). Stopped, and named.
     const movedBack = await page.evaluate(async (target) => {
       try {
         const response = await fetch(target, {
@@ -102,7 +93,6 @@ test("the visual review's guard lets the seeded read mark through and stops a pl
     expect(movedBack).toBe("stopped");
     expect(writes.stopped.slice(1)).toEqual([`PUT ${readMark} {"version":0}`]);
 
-    // A typed edit: the editor's Yjs update is stopped on the document socket, and named.
     await typeAtEnd(page, PLANTED_WORDS);
     await expect(documentEditor(page)).toContainText(PLANTED_WORDS);
     await expect
@@ -112,7 +102,6 @@ test("the visual review's guard lets the seeded read mark through and stops a pl
     await alice.close();
   }
 
-  // Bob opens the spec without the guard to check that the server's document has no typed edit.
   const bob = await asUser(browser, "bob");
   try {
     const page = await bob.newPage();
@@ -141,8 +130,6 @@ test("the visual review's guard stops a planted live-socket frame and a planted 
 
     const frame = JSON.stringify({ sub: "planted-visual-frame", type: "planted-write" });
     const unsubscribeRefusal = "an unsubscribe frame names its sub";
-    // The server refuses an unsubscribe with no sub after it reads all earlier frames on this
-    // socket. That reply lets the row check for a refusal of the planted frame without a timer.
     const refusals = await page.evaluate(
       async ({ frame, unsubscribeRefusal, webBuildParam }) => {
         const url = new URL("/ws/live", location.href);
@@ -180,7 +167,6 @@ test("the visual review's guard stops a planted live-socket frame and a planted 
       }
     });
 
-    // Replay the original cookie so the check reads the server's session, not the page's jar.
     expect((await fetch(whoami, { headers })).status).toBe(200);
     expect(logout).toBe("stopped");
     expect({ refusals, stopped: writes.stopped }).toEqual({

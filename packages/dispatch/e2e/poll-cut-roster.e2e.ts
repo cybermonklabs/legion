@@ -35,9 +35,6 @@ import {
   someAnswers,
 } from "./wire-reads";
 
-/** The fields of each row of `GET /api/v1/agents` (`Agent` in
- *  `packages/contracts/schemas/dispatch-openapi.json`): its eleven required fields, and
- *  `tmux_place` only for a session in a pane, which this row seeds none of. */
 const AGENT_LIST_FIELDS = [
   "capabilities",
   "dir",
@@ -54,8 +51,6 @@ const AGENT_LIST_FIELDS = [
 
 const HEARTBEAT_MS = 90_000;
 
-/** What a session's state mark says in full: its title on the old issue page, where tooltips
- *  carry it, or its accessible name inside `NoTooltips` (`AgentStateMark`). */
 async function markReading(agent: Locator): Promise<string> {
   const mark = agent.getByRole("img").first();
   // Every caller reads this inside `expect.poll`, which asks again until the mark settles.
@@ -63,14 +58,10 @@ async function markReading(agent: Locator): Promise<string> {
 }
 
 // SLOW(>=2s): the issue's Conversation over five session writes, three polls moved on the page's
-// clock, the agents list read from the page, and New thread opened on the Threads view.
 test("a page reads the states of the sessions it draws: a heartbeat, a join and a leave answer 304, an unresponsive session is drawn with its seen time, and the full list answers every field of every session", async ({
   browser,
 }) => {
   const seeded = Date.now();
-  // Each session's heartbeat is fixed at its `last_seen`, so the fake listener answers the same
-  // one on every read until a step moves it (`asSeen` stamps a read's own time only on a seed that
-  // sets none).
   const builder = boxSession("roster-builder", "Builder", { last_seen: seeded - 150_000 });
   const reviewer = boxSession("roster-reviewer", "Reviewer", { last_seen: seeded - 120_000 });
   const leaving = boxSession("roster-leaving", "Leaves unseen", { last_seen: seeded - 30_000 });
@@ -127,7 +118,6 @@ test("a page reads the states of the sessions it draws: a heartbeat, a join and 
     }
     expect(reads.sent(AGENTS), `step 1: ${describeReads(reads.sent(AGENTS))}`).toEqual([]);
 
-    // Mark after every earlier states read ends, so no counted read saw only part of the writes.
     await setLiveSessions([builder, reviewer, joining]);
     await setSessionLastSeen(builder.session_id, (builder.last_seen ?? seeded) + HEARTBEAT_MS);
     await setSessionLastSeen(reviewer.session_id, (reviewer.last_seen ?? seeded) + HEARTBEAT_MS);

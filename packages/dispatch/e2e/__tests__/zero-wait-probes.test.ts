@@ -7,40 +7,26 @@ import { minimumReasonWords, reasonWords, suiteFiles } from "../fixed-waits";
 import { specFiles } from "../no-browser-rows";
 import { type DecidingProbe, probesOfFiles, refusedProbes } from "../zero-wait-probes";
 
-// Like e2e/__tests__/fixed-waits.test.ts, this file imports no Playwright config and starts no
-// subprocess: it reads the suite from its own source, so the whole file is a parse of the suite.
 const e2eDirectory = fileURLToPath(new URL("..", import.meta.url));
 
 const scannedFiles = suiteFiles(e2eDirectory);
 const realProbes = probesOfFiles(e2eDirectory, scannedFiles);
-// The rule is run over the suite once, here, because two tests below read the result: the one
-// that asserts it and the one that prints the evidence line only when it held.
 const realRefused = refusedProbes(realProbes);
 
-/** The planted controls, read by name rather than by pointing `suiteFiles` at their directory:
- *  they are no part of the suite, and half of them are written to be refused. */
 const fixture = "__tests__/fixtures/zero-wait-probes.fixture.ts";
 const fixtureProbes = probesOfFiles(e2eDirectory, [fixture]);
 const fixtureLines = readFileSync(join(e2eDirectory, fixture), "utf8").split("\n");
 
-/** One planted probe the scan reads as deciding a path, by the line the fixture writes it on. */
 function planted(line: number): DecidingProbe {
   const found = fixtureProbes.find((probe) => probe.line === line);
   if (found === undefined) throw new Error(`${fixture} holds no deciding probe on line ${line}`);
   return found;
 }
 
-// A scan over no file would satisfy the rule below without reading a probe. Whether it finds the
-// probes it reads is held by the planted rows below, since the real suite may come to hold none.
 test("the scan reads files of the real suite", () => {
   expect(scannedFiles.length).toBeGreaterThan(0);
 });
 
-// The files are `suiteFiles`' of e2e/fixed-waits.ts, so what they cover is asserted rather than
-// assumed: every spec e2e/no-browser-rows.ts reads for the row rule is read here too, and so are
-// the helpers beside them, where most probes and every wrapper of the suite stand. The two sets it
-// leaves are asserted as well: `__tests__`, whose controls are written to be refused, and
-// `harness-*.ts`, the run's starter.
 test("the scan reads every spec of the suite, and the helpers beside them", () => {
   const scanned = new Set(scannedFiles);
   expect(specFiles(e2eDirectory).filter((file) => !scanned.has(file))).toEqual([]);
@@ -53,15 +39,6 @@ test("every probe of the suite that decides a path reads a settled state or says
   expect(realRefused.map((refusal) => refusal.why)).toEqual([]);
 });
 
-// Every shape the rule refuses, each read at its line: an `if`, a `const` read later in a
-// ternary, `test.skip`, a `for` loop's bound, a wrapper called in an `if`, an `if` under a
-// comment too short to be a reason, the two `if`s whose only branch throws, the branches that are
-// no `if`, and then one probe per position of the grammar, per binding, per read of a name
-// written above or beside its binding, per step of the climb, per way a name's value reaches a
-// position, per form of a call whose result decides, in place and through a name, per read of
-// the evaluate family and of `boundingBox`, and a compound assignment that reads a bound name,
-// which the rows below read one group at a time. Nothing else of the fixture is refused, so none
-// of the shapes planted to pass is.
 test("each planted refusal is refused at its line, for what its answer decides", () => {
   expect(
     refusedProbes(fixtureProbes).map(({ probe }) => [probe.line, probe.name, probe.position])
@@ -154,7 +131,6 @@ test("each planted refusal is refused at its line, for what its answer decides",
     [423, "count", "let n -> while@424"],
   ]);
 
-  // The refusal names the file, the line, the probe, what it decides, and both ways out.
   const [bare] = refusedProbes([planted(30)]);
   expect(bare.why).toStartWith(
     `${fixture}:30 isVisible (if) decides a path on one instant's answer and has no reason on ` +
@@ -165,9 +141,6 @@ test("each planted refusal is refused at its line, for what its answer decides",
   expect(bare.why).toContain("on the line directly above the probe");
 });
 
-// What a short comment does, which is the question the word count answers: seven words is one
-// short of the measure, so the probe is refused for saying too little rather than for saying
-// nothing, and the failure reads differently from the one above it.
 test("a planted probe under a comment of seven words is refused for what it leaves out", () => {
   expect(planted(44).reason).toBe("One read of this instant is enough.");
   expect(reasonWords(planted(44).reason)).toHaveLength(minimumReasonWords - 1);
@@ -178,7 +151,6 @@ test("a planted probe under a comment of seven words is refused for what it leav
   );
 });
 
-// The same probe under one word more is kept: it still decides a path, and its writer said why.
 test("a planted probe under a reason of eight words is kept", () => {
   expect(planted(72).name).toBe("isChecked");
   expect(planted(72).position).toBe("if");
@@ -186,13 +158,6 @@ test("a planted probe under a reason of eight words is kept", () => {
   expect(refusedProbes([planted(72)])).toEqual([]);
 });
 
-// A branch need not be an `if`. A `switch` picks its case by the answer, read in place or
-// through a `const`. A statement whose `&&` runs a click only where a probe said yes is an `if`
-// written as an expression, and in a chain every operand before the last decides whether the
-// rest runs. A name assigned a probe's answer decides wherever a condition reads it afterwards:
-// an `if` below it, or the `while` above it that is tested again after the body assigned it. Each
-// line is held to what it plants, the condition lines too, so a fixture edit that moved one
-// cannot pass for the scan reading it.
 test("a `switch`, a statement's `&&` and an assigned name are refused at their lines", () => {
   const lines: [number, string][] = [
     [94, "switch (await menu.getAttribute("],
@@ -211,7 +176,6 @@ test("a `switch`, a statement's `&&` and an assigned name are refused at their l
   expect(planted(109).position).toBe("&&");
   expect(planted(114).position).toBe("= shown -> if@115");
   expect(planted(120).position).toBe("= open -> while@118");
-  // Both probes of the chain are read, and the click after them is no probe.
   expect(
     fixtureProbes.filter((probe) => probe.line === 111).map((probe) => [probe.name, probe.position])
   ).toEqual([
@@ -225,18 +189,11 @@ test("a `switch`, a statement's `&&` and an assigned name are refused at their l
   );
 });
 
-// A probe that is only the last operand of a statement's `&&` decides nothing: the statement
-// throws its answer away, and nothing after it runs on that answer. Its line is held to the
-// statement it plants, so a fixture edit that moved it cannot pass for the scan skipping it.
 test("a probe that is only the last operand of a statement's `&&` is no instance", () => {
   expect(fixtureLines[129 - 1]).toContain("open && (await menu.isVisible());");
   expect(fixtureProbes.filter((probe) => probe.line === 129)).toEqual([]);
 });
 
-// An `if` whose only branch is a `throw` is the condition of an `if` like any other: a zero-wait
-// read that throws fails the row on one instant's answer, the same flake as a wrong branch. So a
-// `getAttribute` it reads, through a `const` or in place, is refused. Each line is held to what it
-// plants, so a fixture edit that moved one cannot pass for the scan reading it.
 test("a probe read by an `if` whose only branch throws is refused", () => {
   const lines: [number, string][] = [
     [62, "const state = await menu.getAttribute("],
@@ -249,12 +206,6 @@ test("a probe read by an `if` whose only branch throws is refused", () => {
   expect(planted(65).position).toBe("if");
 });
 
-// The shapes planted to pass as no deciding probe at all: one read again by `expect.poll` or by
-// `expect(...).toPass` until it holds, one the page runs in `page.evaluate`, whose own answer
-// decides nothing, one handed to `expect(...)`, and the probe a wrapper returns. Each line is
-// held to the probe it plants, so a fixture edit that moved one cannot pass for the scan skipping
-// it. The last assertion lists every line the scan reads a deciding probe on, so no planted pass
-// is read as one.
 test("a probe a retry or the page reads, or that decides no path, is no instance", () => {
   const passes: [number, string][] = [
     [23, "return menu.isVisible();"],
@@ -273,10 +224,6 @@ test("a probe a retry or the page reads, or that decides no path, is no instance
   ]);
 });
 
-/** Holds each planted line to the text it plants and the probe on it to the position the scan
- *  reads, so a fixture edit that moved a case cannot pass for the scan reading it. A case whose
- *  position is the empty string is a line that holds no probe, such as the `if` a binding's
- *  position names. */
 function expectPlanted(cases: readonly (readonly [number, string, string])[]): void {
   for (const [line, text, position] of cases) {
     expect(fixtureLines[line - 1]).toContain(text);
@@ -284,12 +231,6 @@ function expectPlanted(cases: readonly (readonly [number, string, string])[]): v
   }
 }
 
-// The positions are the grammar's places where a value decides what runs next, so the fixture
-// plants a probe in each: the conditions of `if`, `while`, `do...while`, `for` and `?:`, a
-// `switch`'s discriminant and a `case`, the iterable of a `for...of` and a `for...in`, the left of
-// an `&&`, `||` or `??` whose right operand runs code, as a statement and as a `return`, the target
-// of an `||=` that reads a bound name, what a `?.` that a call follows reads, and the source of a
-// destructuring whose default runs code.
 test("a probe in each position where the grammar lets a value decide is refused there", () => {
   expectPlanted([
     [138, "if (await menu.isVisible())", "if"],
@@ -315,11 +256,6 @@ test("a probe in each position where the grammar lets a value decide is refused 
   ]);
 });
 
-// A probe's answer bound to a name decides where a position reads the name, however it is bound:
-// a declaration, a parameter's or a pattern element's default, or an assignment of any operator
-// to a name or a pattern. Each binding below is read by the `if` on the line after it, but the
-// parameter's, which the body reads. A logical assignment's own target is a read as well: it
-// decides whether the right side runs, on whatever the name held before.
 test("a probe's answer bound to a name in each way is refused where an `if` reads it", () => {
   expectPlanted([
     [182, "const visible = await menu.isVisible();", "const visible -> if@183"],
@@ -341,13 +277,6 @@ test("a probe's answer bound to a name in each way is refused where an `if` read
   ]);
 });
 
-// A position reads a name wherever its scope writes it, above the binding or below it, since the
-// check reads no order of running: an `if` above an assignment in a loop's body runs after it on
-// the next turn, an `if` of a function nested in the binding's runs after it when called, a loop
-// above a function declared below it reads what a call of that function assigned, and a loop's
-// condition reads the `var` its body declared on the turn before. A closure that assigns a name
-// its outer function declares is read against that function, and an assignment's value is the
-// answer itself, so an `if` on it decides by the probe.
 test("a probe is refused where its name's scope reads it, wherever the read is written", () => {
   expectPlanted([
     [235, "if (seen) break;", ""],
@@ -365,9 +294,6 @@ test("a probe is refused where its name's scope reads it, wherever the read is w
   ]);
 });
 
-// The climb carries the answer through what computes a value from it on the way to the
-// position: a property and an element read on it, arithmetic, a template literal, `as` and a
-// non-null `!`.
 test("a probe reached through each step of the climb is refused at its `if`", () => {
   expectPlanted([
     [249, "if ((await rows.all()).length > 1)", "if"],
@@ -379,13 +305,6 @@ test("a probe reached through each step of the climb is refused at its `if`", ()
   ]);
 });
 
-// What WHAT IT DOES NOT SEE names passes: an answer passed into a function that branches on it,
-// an answer handed to `expect`, a callback `forEach` runs once per element, an answer kept in a
-// property, in an array literal's element and stored into an element, a name copied from a bound
-// name and one computed from it, an answer that `??` only replaces with a literal, a call's
-// result returned and an answer returned. Each line is held to what it plants, so a fixture edit
-// that moved one cannot pass for the scan skipping it, and no line of the function or of the
-// callee it hands an answer to holds a deciding probe.
 test("a probe whose answer goes only through a named limit is no instance", () => {
   const passes: [number, string][] = [
     [284, "await clickWhen(menu, await menu.isVisible());"],
@@ -412,11 +331,6 @@ test("a probe whose answer goes only through a named limit is no instance", () =
   expect(fixtureProbes.filter((probe) => probe.line >= 273 && probe.line <= 309)).toEqual([]);
 });
 
-// A name bound to an answer reaches a position through the steps an answer written there takes,
-// a call among them: walked through `items.slice(1)`, a `.length` compared and the left of an
-// `&&` each carry it on to the position, which refuses it as it refuses the same answers in
-// place, the walk over `.slice(1)` of the answer in place beside its bound form. Each line is
-// held to what it plants, so a fixture edit that moved one cannot pass for the scan reading it.
 test("a bound name reaches a position wherever an answer written in its place would", () => {
   expectPlanted([
     [341, "const items = await rows.all();", "const items -> for-of@342"],
@@ -429,11 +343,6 @@ test("a bound name reaches a position wherever an answer written in its place wo
   ]);
 });
 
-// A call on the answer whose result decides is refused in both forms, on a name bound to the
-// answer and on the answer in place: a method called on it, an optional call on it, `Boolean` of
-// it, an argument of a call, of a `new` and of a spread, a tagged template it is written into,
-// and a key. Each line is held to what it plants, so a fixture edit that moved one cannot pass
-// for the scan reading it.
 test("a call whose result decides is refused through a bound name and in place", () => {
   expectPlanted([
     [361, "const value = await menu.inputValue();", "const value -> if@362"],
@@ -463,10 +372,6 @@ test("a call whose result decides is refused through a bound name and in place",
   ]);
 });
 
-// The evaluate family and `boundingBox` answer for the page as it stands, as `getAttribute`
-// does, so each decides a path where its answer stands in a position: the iterable of a
-// `for...of` and the condition of an `if`, each with no wait before it. Each line is held to
-// what it plants, so a fixture edit that moved one cannot pass for the scan reading it.
 test("an `evaluateAll`, `evaluate` or `boundingBox` read is refused where it decides", () => {
   expectPlanted([
     [397, "for (const id of await rows.evaluateAll(", "for-of"],
@@ -478,10 +383,6 @@ test("an `evaluateAll`, `evaluate` or `boundingBox` read is refused where it dec
   ]);
 });
 
-// A function literal passed to `evaluate` runs in the page, so a read its body branches on is
-// the DOM's own and no probe, and the call's own answer, thrown away here, decides nothing. Each
-// line is held to what it plants, so a fixture edit that moved one cannot pass for the scan
-// skipping it.
 test("a branch inside a function `evaluate` runs in the page is no instance", () => {
   const passes: [number, string][] = [
     [414, "await page.evaluate(() => {"],
@@ -491,10 +392,6 @@ test("a branch inside a function `evaluate` runs in the page is no instance", ()
   expect(fixtureProbes.filter((probe) => probe.line >= 411 && probe.line <= 417)).toEqual([]);
 });
 
-// A compound assignment reads its target before it writes it, so its left side carries the
-// name's value on: in `while ((n -= 1) >= 0)` the `n` bound to a count reaches the `while`. Each
-// line is held to what it plants, so a fixture edit that moved one cannot pass for the scan
-// reading it.
 test("a compound assignment carries a bound answer on to its position", () => {
   expectPlanted([
     [423, "let n = await rows.count();", "let n -> while@424"],
@@ -502,10 +399,6 @@ test("a compound assignment carries a bound answer on to its position", () => {
   ]);
 });
 
-// `Promise.all` is named like `locator.all()`, but it waits for the promises it is handed and
-// reads no page, so a loop over its answer, in place or through a `const`, is no instance. Each
-// line is held to the loop it plants, so a fixture edit that moved one cannot pass for the scan
-// skipping it.
 test("a loop over `Promise.all` is no instance", () => {
   const passes: [number, string][] = [
     [79, "for (const box of await Promise.all(["],
@@ -516,8 +409,6 @@ test("a loop over `Promise.all` is no instance", () => {
   expect(fixtureProbes.filter((probe) => probe.line >= 79 && probe.line <= 86)).toEqual([]);
 });
 
-// The evidence a reader of CI records for this check. It prints the result the rule's own test
-// asserts, so the line is there only when the rule held in this run.
 test("the suite's deciding probes are reported for the record", () => {
   if (realRefused.length === 0) {
     console.log(

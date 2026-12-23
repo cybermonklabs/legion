@@ -11,15 +11,8 @@ import {
 
 import { DocWire, decodeFrame, type WireEnd } from "../witness/doc-wire";
 
-// The witness's document-socket gate (`DocWire`, e2e/witness/doc-wire.ts), one row for each line
-// of the plan's "The gate's state table", against a fake pair of socket ends that keep what each
-// was sent and how each was closed. Frames are built the way a Hocuspocus peer writes them, as
-// e2e/__tests__/visual-guard.test.ts builds them, so nothing a row checks comes from the code
-// under test. The last row holds the gate's strict decoding.
-
 const DOCUMENT = "the-document";
 
-/** A frame of `DOCUMENT`: its name, the message type, then what `fields` writes. */
 function frame(type: number, fields: (encoder: Encoder) => void): Buffer {
   const encoder = createEncoder();
   writeVarString(encoder, DOCUMENT);
@@ -28,7 +21,6 @@ function frame(type: number, fields: (encoder: Encoder) => void): Buffer {
   return Buffer.from(toUint8Array(encoder));
 }
 
-/** A Yjs update frame carrying `text` typed into a fresh document. */
 function update(text: string): Buffer {
   const doc = new Y.Doc();
   doc.getText("t").insert(0, text);
@@ -38,7 +30,6 @@ function update(text: string): Buffer {
   });
 }
 
-/** The server's authentication answer granting `scope`. */
 function authenticated(scope: string): Buffer {
   return frame(2, (encoder) => {
     writeVarUint(encoder, 2);
@@ -46,7 +37,6 @@ function authenticated(scope: string): Buffer {
   });
 }
 
-/** One end of a fake socket: what it was sent, and each close it was asked for. */
 class FakeEnd implements WireEnd {
   readonly sent: (string | Buffer)[] = [];
   readonly closed: { code?: number; reason?: string }[] = [];
@@ -58,7 +48,6 @@ class FakeEnd implements WireEnd {
   }
 }
 
-/** A gate of page `A` and one connection through it, between a fake page and a fake server. */
 function opened(wire = new DocWire("A", () => 1_000)) {
   const page = new FakeEnd();
   const server = new FakeEnd();
@@ -211,7 +200,6 @@ test("any state, the page closes: the server's side is closed, and the close is 
   const first = opened(wire);
   first.connection.pageClosed(1000, "the page left");
   expect(first.server.closed).toEqual([{ code: 1000, reason: "the page left" }]);
-  // 1006 is a code a browser never lets a script send, so the server's side closes with none.
   const second = opened(wire);
   second.connection.pageClosed(1006, undefined);
   expect(second.server.closed).toEqual([{}]);

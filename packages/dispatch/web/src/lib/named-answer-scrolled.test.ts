@@ -13,10 +13,6 @@ import {
 } from "./browser-timings";
 import * as rum from "./rum";
 
-// After an answer in the issue's Conversation card, the tab scrolls the window to the latest entry
-// once the completion has drawn, and that scroll can come before the second frame of the draw.
-// The person saw the completion, so the press keeps its mark, as a first screen keeps its paint
-// when content scrolls away.
 test("a named answer whose completion the page scrolls away after it draws keeps its mark", async () => {
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
   const mark = spyOnTimingMarks();
@@ -58,7 +54,6 @@ test("a named answer whose completion the page scrolls away after it draws keeps
     timing.received(response);
     timing.answered(response, { answer: { at }, id, state: "answered" });
 
-    // The completion draws on screen, and in the next frame the page has scrolled it away.
     let scrolled = false;
     const result = document.createElement("p");
     result.dataset.askAnswerAt = at;
@@ -93,7 +88,6 @@ test("a named answer whose completion the page scrolls away after it draws keeps
   }
 });
 
-// The control: a completion that never reaches the screen is no result the person saw.
 test("a named answer whose completion never draws on screen gives no mark", async () => {
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
   const mark = spyOnTimingMarks();

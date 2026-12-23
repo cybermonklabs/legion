@@ -234,7 +234,7 @@ trap plant_term DEBUG
     if (!existsSync(record)) return [];
     const pid = Number(readFileSync(record, "utf8"));
     if (!processRunning(pid)) return [];
-    process.kill(pid, "SIGKILL"); // Clean up only after observing the leak.
+    process.kill(pid, "SIGKILL");
     return [{ shard, pid }];
   });
   expect(readFileSync(join(root, "registered"), "utf8").trim()).toBe(registered);

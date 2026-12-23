@@ -5,24 +5,16 @@ import userEvent from "@testing-library/user-event";
 import { ChangeView } from "./ChangeView";
 import * as changeSet from "./change-set";
 
-/**
- * The marks a block carries, in order: `del` for what the earlier version held, `ins` for what
- * the later one gained. Everything else the block holds is unmarked.
- */
 function marks(block: Element | null): (string | null)[] {
   return Array.from(block?.querySelectorAll("del, ins") ?? []).map((mark) => mark.textContent);
 }
 
-/** Every block the view shows, as its `data-change` and its text, in the order it renders. */
 function blocks(container: HTMLElement): [string | null, string | null][] {
   return Array.from(container.querySelectorAll("[data-change]")).map((block) => [
     block.getAttribute("data-change"),
     block.textContent,
   ]);
 }
-
-// Every view is unmounted by hand: the suite's preload registers no testing-library cleanup, and
-// a view left in the shared document reaches every later test that looks for one.
 
 test("a word change inside a paragraph marks the words alone", () => {
   const view = render(
@@ -209,7 +201,6 @@ test("opening a fold diffs no changed block the view already diffed", async () =
   );
   try {
     const card = within(view.container).getByTestId("change-view");
-    // One word diff per changed pair, and none for the blocks both versions hold.
     const diffed = changedWords.mock.calls.length;
     expect(diffed).toBe(3);
 

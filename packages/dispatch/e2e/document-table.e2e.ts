@@ -42,7 +42,6 @@ test("a document table whose cell names an issue with a long title is no wider t
   });
 
   await withAlice(browser, async (page) => {
-    // A 900 px document column, beside the sidebar and the comment margin.
     await page.setViewportSize({ height: 900, width: 1652 });
     await pinFontFaces(page);
     await page.goto(`/issues/${document.key}/spec`);

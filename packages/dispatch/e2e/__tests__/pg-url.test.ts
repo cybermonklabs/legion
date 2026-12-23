@@ -12,16 +12,8 @@ import { socketUrl } from "../harness-postgres";
 import { databaseAddress, splitDatabaseUrl, withDatabase, withTcpAddress } from "../pg-url";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
-/** The directory the libpq socket row's sink listens in, under the row's own: its space and `+`
- *  are what `socketUrl` must encode and libpq must decode back to the path. */
 const socketDirectory = "socket +dir";
-/** The sink's socket file in it, the one libpq dials for the URL's port. */
 const sinkSocket = ".s.PGSQL.5432";
-/** The rows' directories go under TMPDIR when the sink's socket path fits there and under /tmp
- *  otherwise, which says so (`socketRoot`): `socketUrl` refuses a path past the 107 bytes a socket
- *  path holds on Linux, as libpq does (`socketPathRefusal`), and a directory holding a comma, and a
- *  TMPDIR can be long or hold one. The maker names a directory <prefix>-XXXXXX; the socket goes
- *  under one made with no suffix. */
 const prefix = "pg-url";
 const scratch = temporaryDirectories(prefix, {
   root: socketRoot("pg-url.test.ts's libpq sink", (root) =>
@@ -121,8 +113,6 @@ test.each([
   }
 });
 
-// Keep the existing split's refusal boundary when reading or rewriting a URL. Its shared
-// corpus remains untouched: the shell, Python and TypeScript password split still own it.
 const corpus = (await Bun.file(
   new URL("../../../envoy/scripts/fixtures/pg-url.json", import.meta.url)
 ).json()) as {
@@ -141,9 +131,6 @@ test.each(corpus.refused)("rewriting keeps the shared corpus refusal: $url", ({ 
   expect(() => withTcpAddress(url, "127.0.0.1", 5434)).toThrow(message);
 });
 
-/** A connection destination, not a PostgreSQL substitute: libpq's own parser must reach this
- *  socket and send the named user/database/options. End at startup, before authentication or
- *  queries; a real PostgreSQL run of the pair and relay is still required. */
 async function startupSink(path?: string) {
   const startups: Record<string, string>[] = [];
   const clients: Socket[] = [];
@@ -207,7 +194,6 @@ async function connectLibpq(url: string) {
     },
     from: import.meta.url,
   });
-  // The destination closes after startup, so libpq must fail there, not hang waiting for a DB.
   expect(result.code).not.toBe(0);
   return result;
 }

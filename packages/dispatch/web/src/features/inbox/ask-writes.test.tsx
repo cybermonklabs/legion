@@ -1,9 +1,3 @@
-/**
- * What an Inbox keeps of an ask write once it has landed (`useAskWrites`). A kind whose surfaces
- * read nothing of a landed press keeps none. The answers and the declines keep one only while a
- * surface is drawn for its ask (`useOutstandingAnswerWrites`), which reads its landing.
- */
-
 import { expect, test } from "bun:test";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
@@ -24,20 +18,16 @@ import {
   useOutstandingAnswerWrites,
 } from "./outstanding-answers";
 
-/** Dispatch's own client, signed in as alice, around `children`. */
 function signedIn(): ({ children }: { children: ReactNode }) => ReactNode {
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   return ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
 }
 
-/** The ask a press of the first case is of. */
 function askOf({ askId }: { readonly askId: string }): string {
   return askId;
 }
 
-// A snooze or a hand-on reads nothing of a press once it has landed, so its entry goes as it
-// lands: the entries would otherwise grow by one for each ask written while the Inbox stays.
 test("a landed press of a kind that keeps no landed press leaves no entry behind", async () => {
   const { result, unmount } = renderHook(
     () =>
@@ -59,25 +49,19 @@ test("a landed press of a kind that keeps no landed press leaves no entry behind
   }
 });
 
-/** The ask the answer cases write. */
 const ASK: Ask = issueAsk({ id: "ask-1" });
 
-/** What an answer case reads of what it draws: the Inbox's answers, and the press of the surface
- *  drawn for `ASK` while it is drawn. */
 interface Seen {
   press?: (press: AskPress) => void;
   writes?: OutstandingAnswerWrites;
 }
 
-/** The Inbox's answers, with a surface drawn for `ASK` while `drawn`. Its write goes out as the
- *  answer's request, which the case answers on its route (`answerAskAnswers`). */
 function Answers({ drawn, seen }: { drawn: boolean; seen: Seen }): ReactNode {
   const writes = useOutstandingAnswerWrites();
   seen.writes = writes;
   return drawn ? <AnswerSurface seen={seen} writes={writes} /> : null;
 }
 
-/** A surface drawn for `ASK` in the Inbox's answers (`useInboxAnswerWrite`). */
 function AnswerSurface({
   seen,
   writes,
@@ -93,8 +77,6 @@ function AnswerSurface({
   return null;
 }
 
-// A card drawn for the ask reads the answer's landing (`isSuccess`, `submittedAt`), so the
-// landed answer stays while one is drawn. The last card drawn for the ask going lets it go.
 test("a landed answer stays while a surface is drawn for its ask, and goes with the last one", async () => {
   const seen: Seen = {};
   const answered = answerAskAnswers().mockResolvedValue(ASK);
@@ -112,8 +94,6 @@ test("a landed answer stays while a surface is drawn for its ask, and goes with 
   }
 });
 
-// The card that pressed went while the answer was out, and no card is drawn for the ask when it
-// lands: nothing reads the landing, so it leaves no entry behind.
 test("an answer that lands with no surface drawn for its ask leaves no entry behind", async () => {
   const seen: Seen = {};
   const answer = Promise.withResolvers<Ask>();

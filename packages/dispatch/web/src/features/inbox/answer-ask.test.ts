@@ -16,7 +16,6 @@ test("builds an answer with its reviewed revision and its text as written", () =
   });
 });
 
-// An indent at the start makes indented code or nests a list, so the text keeps its whitespace.
 test("keeps the whitespace around a text that opens with indented code or an indented list", () => {
   for (const text of ["\n    code\n1) b  \n", "   - a\n   - b"]) {
     expect(answerAskInput({ edited_at: null }, [], text).text).toBe(text);

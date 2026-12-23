@@ -1,76 +1,4 @@
 #!/usr/bin/env bash
-# Drives Dispatch's CI reconcile pass end to end as an operator reads it (INFRA-3663, W2-C): the
-# deployed envoy-dispatch's `ci reconcile pass` lines and the GitHub requests it sends for each
-# head, beside the real GitHub webhook listener, which marks the records it writes, across a real
-# process restart. It starts, each on a port the kernel or the OS chooses:
-#
-#   - the two fakes run-server.sh needs, e2e/fake-envoy.ts and e2e/fake-github.ts, the GitHub
-#     stand-in that answers each head's check runs and check suites and counts each check-runs read
-#     by commit (GET /__fixture/requests);
-#   - packages/envoy's natsd, a NATS server with JetStream (lib-processes.sh's start_nats);
-#   - the real envoy-listener over that NATS (start_ci_listener), healthy before it takes H0's signed
-#     `check_run` delivery, which writes H0's record with the webhook mark, so Dispatch's passes run
-#     beside a listener that marks records;
-#   - this head's envoy-dispatch (or DISPATCH_E2E_SERVER_BIN's) through run-server.sh, with that
-#     NATS and a CI reconcile pass every 20 s from its start (DISPATCH_TEST_CI_RECONCILE_INTERVAL,
-#     DISPATCH_TEST_CI_RECONCILE_AT_START), over the run's empty database, which it migrates.
-#
-# It then stages seven open rows of pull_request_heads with psql, as `ci-check.sh` stages a head,
-# each event an hour ago (past UnreadGrace) and checked now (so the delivery reconcile reads none),
-# one head each, as the fake answers it:
-#
-#   H0 #90 marking      a completed run listing 90, whose signed delivery the listener recorded
-#   H1 #91 named        a completed run and a completed GitHub Actions suite, each listing 91
-#   H2 #92 empty        nothing
-#   H3 #93 fork         a completed run and suite listing no pull request (the pull request's head
-#                       is fork-owner/widgets)
-#   H4 #94 running      an in_progress run listing 94
-#   H5 #95 head-branch  a completed run listing nothing, a completed suite on refs/pull/95/head
-#   H6 #96 parent-pr    no run, two completed suites of another App on legion/topic-96, each
-#                       listing 96 of upstream/widgets: what GitHub answered for the stored row
-#                       cybermonklabs/oh-my-pi#22415, a parent repository's pull request
-#
-# Each row below prints `== <row>`, then `ok <row>`, or `FAIL <row> at <assertion>` with a line
-# for each assertion that failed. Every row runs, whatever an earlier row did, and the driver exits
-# 1 after the last row where any row failed. "Reads of Hn" is the fake's count of check-runs reads
-# of Hn's commit (`.check_runs["acme/widgets"]["<sha>"]`); a head's stamp is its row's ci_read_sha,
-# ci_record_expires_at, and ci_record_expires_at - now().
-#
-#   beside-marking-listener  H0 is stamped with 0 reads (carried-no-read); every pass line of
-#                            process 1 reads listener_marks=true (marks)
-#   named-stamped            H1: 1 read, ci_read_sha = H1, a deadline 7 d +- 10 min on (stamped)
-#   empty-stamped            H2: 1 read, stamped, a deadline 7 d +- 10 min on (stamped)
-#   head-branch-stamped      H5: 1 read, stamped (stamped)
-#   fork-waits               H3: 1 read, ci_read_sha null (unstamped); process 1's log holds `ci
-#                            reconcile reads a head again later` naming pr=93 (wait-line)
-#   parent-pr-waits          H6: 1 read, ci_read_sha null (unstamped)
-#   running-waits            H4: 1 read, ci_read_sha null (unstamped); process 1's log holds `ci
-#                            reconcile repaired a head's CI record` naming pr=94 (recorded)
-#   pass-line                over process 1's pass lines, sum(heads_answered) = 3 and
-#                            sum(heads_waiting) = 3 (counts); 3 lines `ci reconcile stamped a head
-#                            from its read`, 2 with answer=names_pull_request and 1 with
-#                            answer=empty (stamp-lines)
-#   no-read-within-process   after 2 more pass lines of process 1, H0-H6 reads unchanged (no-reads);
-#                            every pass line of process 1, those 2 among them, still reads
-#                            listener_marks=true (marks); and those 2 add nothing to pass-line's
-#                            sums and stamp lines (counted-nothing)
-#   restart-keeps-stamps     process 1 stopped and process 2 booted the same way; after 2 pass
-#                            lines of process 2, H0, H1, H2 and H5 reads unchanged
-#                            (no-reads-after-restart)
-#   restart-forgets-waits    the control: H3, H4 and H6 each read exactly once more (read-again),
-#                            which shows the instrument sees a read after a restart
-#
-# Inputs: DATABASE_URL (an empty database on this machine that the run created and may drop; the
-# server migrates it and this driver reads and writes its rows), and optionally
-# DISPATCH_E2E_SERVER_BIN (the envoy-dispatch to serve, default $TMPDIR/bin/envoy-dispatch, this
-# head's build; the fakes, natsd and the listener are always this tree's) and
-# CI_RECONCILE_READS_EVIDENCE_DIR, which gets `requests-<row>.json` (the fake's GET
-# /__fixture/requests after each row), `heads.txt` (the seven rows after process 1's rows and
-# after process 2's), and process-1.log, process-2.log, listener.log and nats.log. Each unmet input
-# is exit 2. It stops every process it started when it exits, so the run can drop its database.
-#
-# acceptance/README.md ("ci-reconcile-reads.sh") names the negative controls, each of which fails
-# at named rows.
 
 # shellcheck disable=SC2016 # the single-quoted jq filters and SQL name jq and psql variables
 set -euo pipefail
@@ -97,13 +25,11 @@ require_local_database
 require_server_bin
 readonly evidence="${CI_RECONCILE_READS_EVIDENCE_DIR:-}"
 readonly repo=acme/widgets
-# The heads of the rows, by pull request number, each a commit of its own.
 declare -A sha
 for number in 90 91 92 93 94 95 96; do
   sha[$number]="$(printf 'c1ec0de%033x' "$number")"
 done
 readonly -A sha
-# The bucket's MaxAge (internal/bus/stream.go, the CI state bucket fixturebuckets makes): seven days.
 readonly max_age_seconds=$((7 * 24 * 3600))
 
 work_dir
@@ -124,14 +50,12 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# --- the rows' bookkeeping ----------------------------------------------------------------------
 
 failed_rows=()
 rows=0
 row=""
 row_failure=""
 
-# begin ROW: prints the row's line and starts its assertions.
 begin() {
   row="$1"
   rows=$((rows + 1))
@@ -139,13 +63,11 @@ begin() {
   printf '== %s\n' "$row"
 }
 
-# miss ASSERTION OBSERVED: records that ASSERTION of the row failed, the first one naming the row.
 miss() {
   [[ -n "$row_failure" ]] || row_failure="$1"
   printf '  %s: %s\n' "$1" "$2"
 }
 
-# finish: prints the row's verdict and keeps the requests the fake counted after it.
 finish() {
   if [[ -n "$row_failure" ]]; then
     printf 'FAIL %s at %s\n' "$row" "$row_failure"
@@ -157,9 +79,6 @@ finish() {
   [[ -z "$evidence" ]] || cp "$work/requests.json" "$evidence/requests-$row.json"
 }
 
-# read_requests: the fake's GET /__fixture/requests, in $work/requests.json. Where the fake does
-# not answer 200 with its counts, the file holds no `check_runs`, so every read of it is `unread`,
-# never a count of 0.
 read_requests() {
   local status
   status="$(curl -sS --max-time 10 -o "$work/requests.json" -w '%{http_code}' \
@@ -169,20 +88,15 @@ read_requests() {
   fi
 }
 
-# reads_in FILE N: the check-runs reads of head N's commit in FILE, a read_requests answer, or
-# `unread` where FILE holds no counts.
 reads_in() {
   jq -r --arg repo "$repo" --arg sha "${sha[$2]}" \
     'if (.check_runs | type) == "object" then (.check_runs[$repo][$sha] // 0 | tostring) else "unread" end' "$1"
 }
 
-# reads N: the check-runs reads of head N's commit in the last read_requests.
 reads() {
   reads_in "$work/requests.json" "$1"
 }
 
-# stamp N: head N's row as `<ci_read_sha>|<seconds from now to ci_record_expires_at>`, the seconds
-# `infinity` for a deadline of infinity and empty for none, and `absent` where no row is stored.
 stamp() {
   env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE psql -X "$database_url" -Atqc "
     select coalesce((select coalesce(ci_read_sha, '') || '|' || case
@@ -193,13 +107,10 @@ stamp() {
     printf 'psql failed: %s' "$(<"$work/psql")"
 }
 
-# pass_lines LOG: every `ci reconcile pass` line of LOG.
 pass_lines() {
   grep -F 'msg="ci reconcile pass"' "$1" 2>/dev/null || true
 }
 
-# sum_field LOG FIELD: the sum of FIELD, read as a whole word, over LOG's pass lines; a line that
-# lacks FIELD adds nothing.
 sum_field() {
   local total=0 line pattern="(^| )$2=([0-9]+)( |$)"
   while IFS= read -r line; do
@@ -208,13 +119,10 @@ sum_field() {
   printf '%s' "$total"
 }
 
-# count_lines LOG TEXT: how many lines of LOG hold TEXT.
 count_lines() {
   grep -cF -- "$2" "$1" 2>/dev/null || true
 }
 
-# wait_passes LOG COUNT LIMIT: waits, polling each second for at most LIMIT seconds, until LOG holds
-# at least COUNT pass lines.
 wait_passes() {
   local waited=0
   while [[ "$(pass_lines "$1" | wc -l)" -lt "$2" && "$waited" -lt "$3" ]]; do
@@ -223,7 +131,6 @@ wait_passes() {
   done
 }
 
-# write_heads WHEN: appends the seven rows as they stand, WHEN, to the evidence's heads.txt.
 write_heads() {
   [[ -n "$evidence" ]] || return 0
   {
@@ -234,14 +141,11 @@ write_heads() {
   } >>"$evidence/heads.txt"
 }
 
-# --- setup --------------------------------------------------------------------------------------
 
 start_fakes
 start_nats
 start_ci_listener
 
-# The repository: no Commit statuses granted, so no read lists statuses. Seven open pull requests,
-# #93's head in a fork, and one head's CI each.
 jq -n --arg repo "$repo" \
   --arg h0 "${sha[90]}" --arg h1 "${sha[91]}" --arg h2 "${sha[92]}" --arg h3 "${sha[93]}" \
   --arg h4 "${sha[94]}" --arg h5 "${sha[95]}" --arg h6 "${sha[96]}" '
@@ -282,8 +186,6 @@ status="$(curl -sS --max-time 10 -o "$work/body" -w '%{http_code}' -X PUT -H 'Co
 [[ "$status" == 200 ]] || fail setup "seed the fake GitHub with the seven heads" "it answered $status: $(cat "$work/body" 2>/dev/null)"
 pass setup "seeded the fake GitHub with $repo's seven heads"
 
-# H0's signed check_run delivery, which the listener writes into H0's record with the webhook mark.
-# The listener needs the run's head_sha, id and name (contracts.GithubCIObservation).
 post_github_webhook check_run h0-ci-ok "$(jq -cn --arg sha "${sha[90]}" '{
   action: "completed",
   check_run: {id: 9001, name: "ci-ok", head_sha: $sha, status: "completed", conclusion: "success",
@@ -293,8 +195,6 @@ post_github_webhook check_run h0-ci-ok "$(jq -cn --arg sha "${sha[90]}" '{
   repository: {name: "widgets", owner: {login: "acme"}, full_name: "acme/widgets", default_branch: "main"},
   sender: {login: "ci", type: "Bot"}}')"
 
-# Process 1 migrates the run's empty database as it boots, so the rows are staged once it serves:
-# its first pass, at its start, may find none, and the pass 20 s on takes them up.
 DISPATCH_E2E_NATS_URLS="$nats_url" DISPATCH_TEST_CI_RECONCILE_INTERVAL=20s DISPATCH_TEST_CI_RECONCILE_AT_START=1 \
   boot_server setup process-1 "$server_bin"
 for number in 90 91 92 93 94 95 96; do
@@ -308,10 +208,7 @@ SQL
 done
 pass setup "staged the seven open rows of $repo, each event an hour ago"
 
-# --- process 1 ----------------------------------------------------------------------------------
 
-# Process 1's passes, until each of H1-H6 has one read and the pass that read them has logged its
-# line, polled each second for at most 180 s.
 waited=0
 while [[ "$waited" -lt 180 ]]; do
   read_requests
@@ -337,8 +234,6 @@ unmarked="$(pass_lines "$work/process-1.log" | grep -cv -E '(^| )listener_marks=
   miss marks "$unmarked of process 1's $pass_count pass lines do not read listener_marks=true"
 finish
 
-# want_stamped N [deadline]: head N has 1 read and its row is stamped at its commit; with
-# `deadline`, its deadline is 7 days on, give or take 10 minutes.
 want_stamped() {
   local got seconds
   got="$(stamp "$1")"
@@ -351,7 +246,6 @@ want_stamped() {
   fi
 }
 
-# want_unstamped N: head N has 1 read and its row is stored with no ci_read_sha.
 want_unstamped() {
   local got
   got="$(stamp "$1")"
@@ -359,9 +253,6 @@ want_unstamped() {
   [[ "$got" == "|"* ]] || miss unstamped "H$(($1 - 90))'s row is $got, want a stored row with no ci_read_sha"
 }
 
-# want_reads ASSERTION BEFORE MORE WHAT N...: each head N has MORE reads more, in the last
-# read_requests, than in BEFORE, an earlier read_requests answer; WHAT says when. Counts the fake
-# did not answer fail the assertion, never compare equal.
 want_reads() {
   local assertion="$1" before="$2" more="$3" what="$4" number earlier now
   shift 4
@@ -404,8 +295,6 @@ grep -F "msg=\"ci reconcile repaired a head's CI record\"" "$work/process-1.log"
   miss recorded "process 1's log holds no line ci reconcile repaired a head's CI record naming pr=94"
 finish
 
-# pass_totals: process 1's totals so far, `<sum(heads_answered)> <sum(heads_waiting)> <stamp
-# lines> <of them answer=names_pull_request> <of them answer=empty>`.
 pass_totals() {
   printf '%s %s %s %s %s' "$(sum_field "$work/process-1.log" heads_answered)" \
     "$(sum_field "$work/process-1.log" heads_waiting)" \
@@ -439,7 +328,6 @@ unmarked="$(pass_lines "$work/process-1.log" | grep -cv -E '(^| )listener_marks=
 finish
 write_heads "after process 1's rows"
 
-# --- process 2: a restart -----------------------------------------------------------------------
 
 cp "$work/requests.json" "$work/requests-before-restart.json"
 baseline_stop_pid "$server_pid"

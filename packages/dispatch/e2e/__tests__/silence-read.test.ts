@@ -2,10 +2,6 @@ import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 
 import { readUntilSilent, type SilenceRead } from "../silence-read";
 
-// The probe's `--compare` read, on Bun's fake timers and a GET these rows answer piece by piece,
-// so each row moves the deadline with `jest.advanceTimersByTime` and reads where it starts over
-// without spending real time on it.
-
 const route = "/api/v1/delivery/timeline?from=a&to=b";
 const withinMs = 3_000;
 const silent = `the read of ${route} received nothing for 3 s (--read-within)`;
@@ -14,23 +10,15 @@ beforeEach(() => {
   jest.useFakeTimers();
 });
 
-// A fake clock left behind stops the timers of every file the same worker runs after this one.
 afterEach(() => {
   jest.useRealTimers();
 });
 
-/** Sends the next piece of a body, or ends it when given null. */
 type Give = (piece: string | null) => void;
 
-/** A GET answered by hand. An abort of the read fails the headers while they are still to come
- *  and the body while it is being read, as `fetch` does. */
 interface HandGet {
-  /** What the read calls in place of `fetch`. */
   request(signal: AbortSignal): Promise<Response>;
-  /** Sends the headers. */
   answer(): void;
-  /** Resolves once the read asks for the next piece of the body, which it does only after it has
-   *  handled the piece before, with the call that sends that piece. */
   asked(): Promise<Give>;
 }
 
@@ -57,7 +45,6 @@ function handGet(): HandGet {
         stream = controller;
       },
     },
-    // No piece is pulled before the read asks for one.
     { highWaterMark: 0 }
   );
   return {
@@ -78,8 +65,6 @@ function handGet(): HandGet {
   };
 }
 
-/** One read under way: the read itself, and the wait for its next ask, which fails with what the
- *  read rejected with when the read ends first. */
 interface Reading {
   readonly reading: Promise<SilenceRead>;
   asked(): Promise<Give>;
@@ -101,7 +86,6 @@ function startRead(get: HandGet): Reading {
   };
 }
 
-/** Answers whether `waiting` has settled yet, without awaiting it. */
 function watch(waiting: Promise<unknown>): () => boolean {
   let settled = false;
   const done = () => {
@@ -111,12 +95,8 @@ function watch(waiting: Promise<unknown>): () => boolean {
   return () => settled;
 }
 
-/** One macrotask turn, on a `setImmediate` that Bun's fake clock leaves real: it comes only once
- *  every promise the read chained has run as far as it goes. */
 const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-/** Moves the fake clock to the deadline and checks the read has failed by then, so a read whose
- *  timer is set past its `--read-within` fails on this line rather than waiting for good. */
 async function failsAtDeadline(read: Reading): Promise<void> {
   const settled = watch(read.reading);
   jest.advanceTimersByTime(withinMs);
@@ -133,7 +113,6 @@ test("the deadline starts over on the headers and on each piece, so a long read 
   const read = startRead(get);
   const pieces = ['{"prs":', "[1,", "2,", "3]}"];
 
-  // Each wait stops one millisecond short of the deadline, and the read's whole length passes it.
   jest.advanceTimersByTime(withinMs - 1);
   get.answer();
   for (const piece of pieces) {

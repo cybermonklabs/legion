@@ -6,19 +6,6 @@ import { oklchToSrgb8 } from "./contrast";
 import { type ColorNotation, type ColorUse, findColors } from "./css-colors";
 import * as P from "./palette";
 
-/**
- * `styles.css` writes its hand-written colour literals as the values of its `--color-*` tokens:
- * those of its `@theme` blocks (the classes' shadows and scrim, Markdown's link blue, the colours
- * of the file's own rules and the issue page's palette), those of its `@theme static` block,
- * which a script reads, and the dark values the dark scheme's `:root` gives them. Each literal
- * is annotated with the matching palette swatch so a token's value cannot silently drift from
- * the rendered theme.
- * The reader checks 3-, 4-, 6- and 8-digit hex, escaped hex, `rgb()`, `rgba()`, `hsl()`,
- * `hsla()`, `oklch()`, `oklab()` and CSS named colours in colour declarations and SVG paints.
- * It also checks six-digit hex and `rgb()` in other declarations. It ignores data URIs
- * used as masks. The pin accepts only annotated six-digit hex or `rgb()`.
- */
-
 const STYLES_CSS_PATH = join(import.meta.dir, "..", "styles.css");
 const stylesCss = readFileSync(STYLES_CSS_PATH, "utf8");
 
@@ -29,12 +16,8 @@ for (const value of Object.values(P)) {
   }
 }
 
-/** The notations the pin can check against a swatch. Every other notation fails, however it is
- * annotated: each literal is read by a human against `palette.ts`, and a second notation for the
- * same colour is a second thing to keep in sync. */
 const PINNED_NOTATIONS: readonly ColorNotation[] = ["hex6", "rgb"];
 
-/** The colours that fail the pin: an unannotated one, or one in a notation it cannot check. */
 function unpinned(uses: readonly ColorUse[]): readonly ColorUse[] {
   return uses.filter((use) => use.annotation === null || !PINNED_NOTATIONS.includes(use.notation));
 }
@@ -42,12 +25,9 @@ function unpinned(uses: readonly ColorUse[]): readonly ColorUse[] {
 interface ReaderCase {
   readonly name: string;
   readonly css: string;
-  /** Not `readonly`: `toEqual`'s expected value is a mutable array. */
   readonly found: { literal: string; notation: ColorNotation }[];
 }
 
-/** An SVG data URI, written as `styles.css` writes one (`%3C`-escaped, single-quoted
- * attributes), with the paint attributes a case needs. */
 function dataUri(attributes: string): string {
   return svgDataUri(`%3Crect ${attributes}/%3E`);
 }
@@ -56,7 +36,6 @@ function svgDataUri(body: string): string {
   return `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E${body}%3C/svg%3E")`;
 }
 
-/** The notations the pin checks, each in a declaration that sets a colour. */
 const NOTATION_CASES: readonly ReaderCase[] = [
   {
     name: "a 3-digit hex",
@@ -175,8 +154,6 @@ const NOTATION_CASES: readonly ReaderCase[] = [
     ],
   },
   {
-    // The pin counts every custom property as a colour declaration, including names that
-    // start with an underscore or a digit.
     name: "a custom property whose name starts with an underscore",
     css: "a { --_bg: #aabbcc; }",
     found: [{ literal: "#aabbcc", notation: "hex6" }],
@@ -187,8 +164,6 @@ const NOTATION_CASES: readonly ReaderCase[] = [
     found: [{ literal: "#aabbcc", notation: "hex6" }],
   },
   {
-    // The same name written as CSS escapes it: `\31` is `1`, and the space ends the escape
-    // rather than the name, so the property is `--1x` again.
     name: "a custom property whose name is escaped",
     css: "a { --\\31 x: #aabbcc; }",
     found: [{ literal: "#aabbcc", notation: "hex6" }],
@@ -231,7 +206,6 @@ const NOTATION_CASES: readonly ReaderCase[] = [
   },
 ];
 
-/** What a colour notation looks like but is not a colour anyone wrote. */
 const EXEMPTION_CASES: readonly ReaderCase[] = [
   {
     name: "a fragment reference",
@@ -371,7 +345,6 @@ test("every color literal in the file carries a swatch-name annotation", () => {
 });
 
 test("every swatch comment in styles.css belongs to a detected colour", () => {
-  // Count independently of the declaration scanner, which could skip a pin silently.
   const written = [
     ...stylesCss.matchAll(/;[ \t]*\/\*\s*([\w-]+)(?:\s+at\s+[\d.]+%\s+alpha)?\s*\*\//g),
   ]

@@ -18,19 +18,8 @@ import {
 } from "./settled";
 import { stubbed } from "./stub/stub-test";
 
-// No row takes a `scene`, so no seed ever runs and no recording is read or written.
 const test = stubbed(async () => ({}));
 
-/** The click helpers' bounds for these rows, a tenth to a twentieth of the suite's (`clickBounds`):
- *  a tenth of its state read and probe, a fifteenth of its click bound, a twentieth of its
- *  judgment bound, and a 3.1 s deadline. They keep the suite's relations: the deadline leaves more
- *  than one probe window after two click bounds and a state read (2.6 s), so a probe still starts
- *  after a retry, and it ends before two click bounds and a whole probe would (3.5 s), so that
- *  probe is cut to the deadline, as the suite's 40 s cuts its 15 s probe after two 15 s clicks. The
- *  deadline stands near the top of that span, since a loaded leg only reports the clicks later,
- *  which shortens what is left after them. The probe window is half the suite's 1 s: it is the
- *  least time a probe measures silence in, and it outlasts the 250 ms Playwright takes to report a
- *  click the deadline cuts, so no probe starts after such a click. */
 const fast: ClickBounds = {
   clickActionTimeoutMs: 1_000,
   judgmentTimeoutMs: 750,
@@ -40,32 +29,20 @@ const fast: ClickBounds = {
   rendererProbeTimeoutMs: 1_500,
 };
 
-/** A click handler's hold that ends inside `fast`'s click bound. */
 const recoveringHoldMs = fast.clickActionTimeoutMs / 2;
 
-/** A click handler's hold that outlasts `fast`'s click bound and the probe after it, by half a
- *  second. */
 const wedgingHoldMs = fast.clickActionTimeoutMs + fast.rendererProbeTimeoutMs + 500;
 
-/** Renderer work queued ahead of a probe: it leaves the probe one probe window of its bound to
- *  answer in. */
 const busyProbeMs = fast.rendererProbeTimeoutMs - fast.preflightWindowMs;
 
-/** How long past its bound a timed row lets a helper take to report: a leg whose workers are all
- *  busy can delay the timers and the driver by hundreds of milliseconds. */
 const reportSlackMs = 1_500;
 
-/** A row that times a failure times it on `fast`, so this reads the suite's own bounds against
- *  the project's action timeout: a wait before the click ends inside the post-trial deadline, and
- *  that deadline leaves 5 s of the action timeout to report the failure (`e2e/README.md`). */
 function expectSuiteBoundsUnderActionTimeout(testInfo: TestInfo): void {
   const { postTrialTimeoutMs, preflightWindowMs, rendererProbeTimeoutMs } = clickBounds;
   expect(preflightWindowMs + rendererProbeTimeoutMs).toBeLessThan(postTrialTimeoutMs);
   expect(postTrialTimeoutMs + 5_000).toBeLessThanOrEqual(testInfo.project.use.actionTimeout ?? 0);
 }
 
-/** Draws a Details button and its panel as the issue header lays them out, with a click handler
- *  that holds the renderer for `blockForMs` and then opens the panel unless `opens` is false. */
 async function drawDetails(
   page: Page,
   drawing: { blockForMs?: number; opens?: boolean } = {}
@@ -84,9 +61,7 @@ async function drawDetails(
       button.addEventListener("click", () => {
         button.setAttribute("data-clicks", String(Number(button.getAttribute("data-clicks")) + 1));
         const until = performance.now() + blockForMs;
-        while (performance.now() < until) {
-          // Deliberately block the renderer after Playwright dispatches the click.
-        }
+        while (performance.now() < until) {}
         if (!opens) return;
         button.setAttribute("aria-expanded", "true");
         panel.hidden = false;
@@ -95,7 +70,6 @@ async function drawDetails(
 }
 
 test("Details still opens when its click returns", async ({ page }) => {
-  // A busy click handler recovers inside `fast`'s click bound.
   await drawDetails(page, { blockForMs: recoveringHoldMs });
 
   await expect(await openIssueDetails(page, fast)).toBeVisible();
@@ -125,7 +99,6 @@ test("Details reports a responsive renderer when its click does not land", async
   );
 });
 
-// The completed click leaves Details shut, so its state is read for `fast`'s judgment bound.
 test("Details reports a completed click that leaves Details shut", async ({ page }) => {
   await drawDetails(page, { opens: false });
 
@@ -157,14 +130,11 @@ test("Details probes a renderer that stops while verifying a completed click", a
   button.click = async (options) => {
     await click(options);
     if (options?.trial) return;
-    // Start the hold without awaiting it: the click above has already completed.
     void page
       .evaluate(
         (holdMs) => {
           const until = performance.now() + holdMs;
-          while (performance.now() < until) {
-            // Deliberately block the subsequent state read and probe, and half a second more.
-          }
+          while (performance.now() < until) {}
         },
         fast.landingTimeoutMs + fast.rendererProbeTimeoutMs + 500
       )
@@ -177,7 +147,6 @@ test("Details probes a renderer that stops while verifying a completed click", a
   await expect(button).toHaveAttribute("data-clicks", "1");
 });
 
-// The dispatched click leaves Details shut, so its state is read for `fast`'s judgment bound.
 test("Details never retries a dispatched click with earlier visibility failures", async ({
   page,
 }) => {
@@ -187,7 +156,6 @@ test("Details never retries a dispatched click with earlier visibility failures"
   button.click = async (options) => {
     await click(options);
     if (options?.trial) return;
-    // A single Playwright action can wait for visibility, dispatch, then time out.
     throw new errors.TimeoutError(
       "locator.click: Timeout 1000ms exceeded.\nCall log:\n" +
         "  - attempting click action\n" +
@@ -207,7 +175,6 @@ for (const scenario of [
   { name: "recovers", failures: 1, dispatched: "1" },
   { name: "still fails", failures: 2, dispatched: "0" },
 ] as const) {
-  // When both attempts fail, each timeout must exhaust its state check before retrying.
   test(`Details retries only once when a pre-dispatch visibility failure ${scenario.name}`, async ({
     page,
   }) => {
@@ -302,8 +269,6 @@ test("the generic click helper reports a renderer that stops answering", async (
 test("Details opens when its state arrives seconds after a completed click", async ({ page }) => {
   await drawDetails(page, { opens: false });
   const button = page.getByRole("button", { exact: true, name: "Details" });
-  // The panel opens three of `fast`'s state reads after a click that returned, inside its
-  // judgment bound, while the renderer answers.
   await button.evaluate((element, delay) => {
     element.addEventListener("click", () => {
       setTimeout(() => {
@@ -324,14 +289,11 @@ test("Details reports a renderer that stopped answering before its click, before
 }, testInfo) => {
   await drawDetails(page);
   const button = page.getByRole("button", { exact: true, name: "Details" });
-  // A helper that waited for the renderer to answer again would report only once the hold ends.
   const holdMs = fast.preflightWindowMs + fast.rendererProbeTimeoutMs + reportSlackMs + 500;
   await page.evaluate((ms) => {
     setTimeout(() => {
       const until = performance.now() + ms;
-      while (performance.now() < until) {
-        // Deliberately hold the renderer before the helper's first read of the control.
-      }
+      while (performance.now() < until) {}
     }, 0);
   }, holdMs);
 
@@ -371,7 +333,6 @@ test("the generic click helper retries once when a pre-dispatch delay ends its c
   await expect(page.getByTestId("issue-details")).toBeVisible();
 });
 
-// A second click could open what the first one's late input closes.
 test("the generic click helper never retries a dispatched click", async ({ page }) => {
   await drawDetails(page);
   const button = page.getByRole("button", { exact: true, name: "Details" });
@@ -381,7 +342,6 @@ test("the generic click helper never retries a dispatched click", async ({ page 
     if (options?.trial) return click(options);
     attempts += 1;
     await click(options);
-    // A single Playwright action can wait for visibility, dispatch, then time out.
     throw new errors.TimeoutError(
       "locator.click: Timeout 1000ms exceeded.\nCall log:\n" +
         "  - attempting click action\n" +
@@ -403,14 +363,11 @@ test("Details reports a renderer that stopped answering before its state is read
   page,
 }, testInfo) => {
   await drawDetails(page);
-  // A helper that waited for the renderer to answer again would report only once the hold ends.
   const holdMs = fast.preflightWindowMs + fast.rendererProbeTimeoutMs + reportSlackMs + 500;
   await page.evaluate((ms) => {
     setTimeout(() => {
       const until = performance.now() + ms;
-      while (performance.now() < until) {
-        // Deliberately hold the renderer before the opener's first read of Details.
-      }
+      while (performance.now() < until) {}
     }, 0);
   }, holdMs);
 
@@ -424,8 +381,6 @@ test("Details reports a renderer that stopped answering before its state is read
   expectSuiteBoundsUnderActionTimeout(testInfo);
 });
 
-// A held control, as `components/held-press.ts` holds one while its write is out: actionable at
-// its trial click, then disabled while the page answers, so the real click never finishes.
 for (const helper of ["clickWithRendererDiagnosis", "clickExpandedControl"] as const) {
   // SLOW(>=2s): The real click runs to `fast`'s click bound twice before the helper names why it did not finish.
   test(`${helper} names a click that never finishes after its trial, before the action timeout`, async ({
@@ -456,8 +411,6 @@ for (const helper of ["clickWithRendererDiagnosis", "clickExpandedControl"] as c
   test(`${helper} keeps its post-trial deadline when a held control's retry wedges the renderer`, async ({
     page,
   }, testInfo) => {
-    // The retry's click lands as the retry starts, about one click bound after the trial, so a
-    // hold of the rest of the deadline and half a second outlasts it by half a second at least.
     await drawDetails(page, {
       blockForMs: fast.postTrialTimeoutMs - fast.clickActionTimeoutMs + 500,
     });
@@ -467,13 +420,10 @@ for (const helper of ["clickWithRendererDiagnosis", "clickExpandedControl"] as c
     let attempts = 0;
     button.click = async (options) => {
       if (!options?.trial) attempts += 1;
-      // Enabled here as the retry starts, not on a page timer, so the retry's first actionability
-      // check finds it enabled rather than wherever Playwright's re-checks of a disabled control fall.
       if (attempts === 2) await button.evaluate((element) => element.removeAttribute("disabled"));
       await click(options);
       if (!options?.trial) return;
       trialPassedAt = Date.now();
-      // Disabled through the first real click, so only its retry lands.
       await button.evaluate((element) => element.setAttribute("disabled", ""));
     };
 
@@ -486,8 +436,6 @@ for (const helper of ["clickWithRendererDiagnosis", "clickExpandedControl"] as c
       (error: unknown) => (error instanceof Error ? error.message : String(error))
     );
     expect(message).toContain("the renderer stopped answering after its click did not finish");
-    // The probe after the retry is cut to the deadline. One that kept its whole bound would end
-    // less than a second past the deadline, too close for a timing on a loaded leg to tell apart.
     expect(Number(/did not answer within (\d+) ms$/u.exec(message)?.[1])).toBeLessThan(
       fast.rendererProbeTimeoutMs
     );
@@ -521,12 +469,9 @@ test("a held control with slow answering probes keeps the generic helper's post-
   page.evaluate = (async (...args: Parameters<Page["evaluate"]>) => {
     if (trialPassedAt === undefined) return evaluate(...args);
     const started = Date.now();
-    // Queue real renderer work ahead of the actual probe, rather than delaying or inventing its answer.
     void evaluate((busyMs) => {
       const until = performance.now() + busyMs;
-      while (performance.now() < until) {
-        // The renderer is busy, but answers the queued probe inside its silence bound.
-      }
+      while (performance.now() < until) {}
     }, busyProbeMs).catch(() => undefined);
     const answer = await evaluate(...args);
     probeDurations.push(Date.now() - started);
@@ -541,8 +486,6 @@ test("a held control with slow answering probes keeps the generic helper's post-
       fast.postTrialTimeoutMs + reportSlackMs
     );
     expectSuiteBoundsUnderActionTimeout(testInfo);
-    // One probe, between the two clicks: the retry leaves less than a probe window before the
-    // deadline, so a helper that let the probe after it run would probe twice.
     expect(probeDurations).toHaveLength(1);
     for (const duration of probeDurations) {
       expect(duration).toBeGreaterThan(busyProbeMs * 0.9);
@@ -588,14 +531,9 @@ test("clickExpandedControl passes a held control that its retry opens in the las
   page.evaluate = (async (...args: Parameters<Page["evaluate"]>) => {
     if (trialPassedAt !== undefined && !queued) {
       queued = true;
-      // Real renderer work ahead of the first probe after the trial starts the retry late enough
-      // that the deadline, not `fast`'s click bound, ends its budget, so the retry can wait for the
-      // last second inside it.
       void evaluate((busyMs) => {
         const until = performance.now() + busyMs;
-        while (performance.now() < until) {
-          // The renderer is busy, but answers the queued probe inside its silence bound.
-        }
+        while (performance.now() < until) {}
       }, busyProbeMs).catch(() => undefined);
     }
     return evaluate(...args);

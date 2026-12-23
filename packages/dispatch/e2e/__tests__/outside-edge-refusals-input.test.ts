@@ -1,9 +1,3 @@
-/** What `e2e/acceptance/outside-edge-refusals.sh` refuses before it probes anything: an input, a
- *  list line, a tool missing or too old, and a shell that is not bash. Each refused run must print
- *  its one `UNKNOWN:` line, exit 2, and send the stand-in edge no request. The fixtures, and the
- *  stand-in each row starts, are `outside-edge-refusals-fixtures.ts`'s.
- */
-
 import { describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -24,11 +18,6 @@ import { bash, closedPort, curl, verdict } from "./outside-path-reach-fixtures";
 const { check, directoryOf, listFile, planLists } = edgeFixtures(import.meta.url);
 
 describe(`${scriptName}: the inputs it refuses`, () => {
-  /** One input the script refuses before it probes anything: the variables a row sets on top of
-   *  the plan's lists and a stand-in address (`null` unsets one, and `list:<text>` is a file
-   *  holding that text), and what it prints. In `env`, `{routed}` and `{refusals}` stand for the
-   *  plan's two files; in `says`, for the two files the run was given, and `{address}` for the
-   *  stand-in's address. */
   const refusedInputs: { name: string; env: Record<string, string | null>; says: string }[] = [
     {
       name: "no OUTSIDE_EDGE_ADDRESS",
@@ -75,9 +64,6 @@ describe(`${scriptName}: the inputs it refuses`, () => {
       },
       says: "line 1 of {refusals} is not 'name method sni host path [405:marker]': a GET dispatch.edge.example dispatch.tailnet.example /x 405:broker extra",
     },
-    // The sixth field is a method refusal, `405:<marker>`, and nothing else: any other status,
-    // a 4xx included, would let a line take an answer the edge forwarded, such as a backend's own
-    // 401 or 404, for its refusal; and `none` is the word a probe line prints for no marker.
     ...[
       "405",
       "405:",
@@ -146,8 +132,6 @@ describe(`${scriptName}: the inputs it refuses`, () => {
       },
       says: "line 1 of {refusals}: the path /x#y is not an absolute path of URL characters",
     },
-    // The Gateway API refuses a route whose path holds `//` or an encoded slash, so no route can be
-    // planted for such a line: each is refused before any probe.
     ...["/a//b", "/a%2fb", "/a%2Fb"].map((path) => ({
       name: `the path ${path}`,
       env: {
@@ -155,11 +139,6 @@ describe(`${scriptName}: the inputs it refuses`, () => {
       },
       says: `line 1 of {refusals}: the path ${path} holds '//' or an encoded slash, which no route can name, so none could be planted for it`,
     })),
-    // A dot segment before any `?`, `.` or `..` with each `%2e` or `%2E` read as `.`: RFC 3986
-    // makes `%2e` the same as `.`, so an edge may read the path as the one it reduces to, and curl
-    // without `--path-as-is` sends it so (curl 8.14.1 sends `/v1/..?x=1` as `/?x=1`, `/a/.?q=1` as
-    // `/a/?q=1` and `/v1/%2e%2e/admin` as `/admin`). Each is refused before any probe, and the
-    // stand-in sees no request.
     ...[
       "/a/../blocked",
       "/a/./b",
@@ -205,8 +184,6 @@ describe(`${scriptName}: the inputs it refuses`, () => {
       says: "line 1 of {refusals} holds byte 0xC3, which is not printable ASCII or a tab: write the list in ASCII, with LF or CRLF line endings",
     },
     {
-      // bash's `read -d ''` stops at a NUL, so the line holding it is named from the count of the
-      // LFs before it.
       name: "a NUL byte",
       env: {
         OUTSIDE_EDGE_REFUSALS:
@@ -256,7 +233,6 @@ describe(`${scriptName}: the inputs it refuses`, () => {
           await edge.stop();
         }
       },
-      // The script, a bounded child under the short bound: it stops before any probe.
       rowLimit("short")
     );
   }
@@ -280,14 +256,9 @@ describe(`${scriptName}: the inputs it refuses`, () => {
       expect(run.stdout, said(run)).toContain("Is a directory");
       expect(run.code, said(run)).toBe(2);
     },
-    // The script, a bounded child under the short bound: it stops before any probe.
     rowLimit("short")
   );
 
-  // curl 8.4.0 is the oldest the script takes: before it, `--max-filesize` does not bound a body
-  // whose length the answer did not give first, so such a body past 1 MiB would be read whole. The
-  // row's `curl` answers `--version` as the version it names and hands every other call to the
-  // host's curl. 8.10.1 is taken, so the version is compared as numbers, not as text.
   for (const { version, taken } of [
     { version: "7.88.1", taken: false },
     { version: "8.3.0", taken: false },
@@ -334,8 +305,6 @@ describe(`${scriptName}: the inputs it refuses`, () => {
           await edge.stop();
         }
       },
-      // The script, a bounded child under the bound of a run that probes: a curl it takes is
-      // probed with.
       rowLimit("edgeRun")
     );
   }
@@ -352,7 +321,6 @@ describe(`${scriptName}: the inputs it refuses`, () => {
         expect(run.stdout, said(run)).toBe(`UNKNOWN: run this with bash: bash ${scriptName}\n`);
         expect(run.code, said(run)).toBe(2);
       },
-      // The script, a bounded child under the short bound: it stops at its first lines.
       rowLimit("short")
     );
   }

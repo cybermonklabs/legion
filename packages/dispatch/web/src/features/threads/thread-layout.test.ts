@@ -3,7 +3,6 @@ import { expect, test } from "bun:test";
 import { earlierRepliesLabel, threadLayout } from "./thread-layout";
 import type { ThreadOrder } from "./thread-order";
 
-/** Six replies, oldest first, named by their place in the thread. */
 const REPLIES = [1, 2, 3, 4, 5, 6].map((place) => ({ id: `reply-${place}` }));
 
 function ids(replies: readonly { readonly id: string }[]): string[] {
@@ -60,8 +59,6 @@ test("an unread reply is never folded: the fold stops at the oldest unread one",
   }
 });
 
-// The reply read before an unread one is kept with it: the fold is a prefix of the thread, so
-// what it holds is always the oldest stretch of the conversation.
 test("a read reply older than an unread one stays with it", () => {
   const layout = threadLayout({
     collapse: true,

@@ -1,13 +1,3 @@
-/**
- * The composer census (INFRA-1503), its lifetimes: the tree ends and starts again. A page reload
- * does that to every host at once, whoever starts it: the browser's own reload, and the app's,
- * which `features/shell/DeploymentResilience.tsx` starts after a deploy (`reloadForChunkFailure`
- * for a chunk the new build no longer serves, and the Reload of its new-version notice), and
- * every other `location.reload()` the app makes. So each mount is one lifetime item, whatever
- * ends its tree: what a reload means for a draft (the held sends and the drafts kept in
- * `sessionStorage`) is the same whichever reload it was, and the reloads are named in the item's
- * words only.
- */
 import * as ts from "typescript";
 
 import { type Program, text, where } from "./program";
@@ -19,11 +9,9 @@ export interface LifetimeItem {
   readonly expression: string;
   readonly at: string;
   readonly mounts: readonly string[];
-  /** The reloads that end the tree, the browser's first. */
   readonly reloads: readonly string[];
 }
 
-/** The name of the top-level declaration a node is part of. */
 function declarationOf(node: ts.Node): string {
   let current: ts.Node = node;
   while (!ts.isSourceFile(current.parent)) current = current.parent;
@@ -40,8 +28,6 @@ function declarationOf(node: ts.Node): string {
   return "(the module)";
 }
 
-/** A reload as its reader meets it: the control whose press starts it, with the words on that
- *  control, or the function that starts it on its own. */
 function reloadName(call: ts.CallExpression): string {
   const owner = declarationOf(call);
   for (let current: ts.Node = call; !ts.isSourceFile(current); current = current.parent) {
@@ -65,7 +51,6 @@ function reloadName(call: ts.CallExpression): string {
   return owner;
 }
 
-/** Every `location.reload()` of the app, named, with where it is. */
 function appReloads(program: Program): string[] {
   const found: string[] = [];
   for (const mod of program.mods.values()) {
@@ -85,7 +70,6 @@ function appReloads(program: Program): string[] {
   return found;
 }
 
-/** One lifetime item per mount, about the mount itself. */
 export function readLifetimes(trees: Trees): LifetimeItem[] {
   const reloads = ["the browser's own reload", ...appReloads(trees.program)];
   return trees.mounts.map((mount) => ({

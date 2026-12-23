@@ -41,8 +41,6 @@ test("in-flight reads and bytes are counted per answer, in the window asked for"
       reads: [{ at: 1_200, bytes: 700, path: "/api/v1/issues/CORE-1" }],
     });
 
-    // A read ended twice, as a transport that reports a failure after a partial body might, is
-    // counted once.
     endRead(second, 900);
     expect(observedBetween(1_300, Number.POSITIVE_INFINITY).reads).toHaveLength(1);
   } finally {

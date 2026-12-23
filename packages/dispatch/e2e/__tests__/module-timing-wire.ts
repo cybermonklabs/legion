@@ -1,7 +1,3 @@
-/** Timing frames written and found by code that shares nothing with the producer
- *  (`e2e/tools/module-timing-preload.cjs`) or the reader's frame classification
- *  (`e2e/tools/module-timing-records.ts`), so a negative control re-signed here, or a framing
- *  assertion made here, cannot repeat either one's mistake. */
 import { createHash } from "node:crypto";
 import { stripVTControlCharacters } from "node:util";
 import type {
@@ -25,8 +21,6 @@ export interface WireBlock {
   observations: WireItem[];
 }
 
-/** A block whose END covers the header and each payload exactly as given, in that order, each
- *  followed by LF, and counts each kind given. */
 export function signFrames(header: string, frames: readonly WireFrame[]): string {
   const hash = createHash("sha256").update(`${header}\n`);
   for (const frame of frames) hash.update(`${frame.payload}\n`);
@@ -56,7 +50,6 @@ export function writeBlock(block: WireBlock): string {
   ]);
 }
 
-/** The wire form of a read block: each process identity and each distinct cache state once. */
 export function encodeBlock(block: ModuleTimingBlock): WireBlock {
   const { records, observations, ...header } = block;
   const contexts = new Map<string, WireItem>();
@@ -100,9 +93,6 @@ export function encodeBlock(block: ModuleTimingBlock): WireBlock {
   };
 }
 
-/** Each frame of a log: a line whose message, once a GitHub Actions timestamp (and the
- *  `gh run view --log` job and step columns before it) and their one separating space are
- *  removed, begins with the marker. */
 export function framedLines(log: string): WireFrame[] {
   const frames: WireFrame[] = [];
   for (const raw of log.split("\n")) {
@@ -124,7 +114,6 @@ export function framedLines(log: string): WireFrame[] {
   return frames;
 }
 
-/** The wire parts of the first whole block of a log, as written, without validating them. */
 export function readWire(log: string): WireBlock {
   const frames = framedLines(log);
   const begin = frames.findIndex((frame) => frame.kind === "BEGIN");

@@ -27,23 +27,14 @@ import { median } from "./shard-split";
 import { type BrowserContext, expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-/** Run on one worker in `chromium-alone` so the two medians measure the page, not other tests. */
 const SLOWER_AT_MOST = 1.25;
-/** Pairs loaded before the counted ones and left out of both medians: on CI's runners the first
- *  loads of each list run slower than the loads after them. */
 const WARMUP_PAIRS = 6;
-/** Pairs whose loads the two medians are taken over. Both counts are even, so each list goes first
- *  in as many pairs as it goes second. */
 const COUNTED_PAIRS = 32;
 
-/** Start and end, in ms from navigation, of each read the first row waits on, from the page's own
- *  resource timings, so a reading that grew shows which read grew with it; null for a read with no
- *  finished resource timing when the load is read. */
 type ReadTimes = Readonly<
   Record<"whoami" | "inbox" | "dismissed", readonly [number, number] | null>
 >;
 
-/** One timed load of one list. */
 interface Reading {
   readonly list: "5,000" | "250";
   readonly opening: Opening;
@@ -52,7 +43,6 @@ interface Reading {
   readonly second: boolean;
 }
 
-/** Record the time from navigation until the first row is in the DOM. */
 async function noteFirstRow(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const watch = new MutationObserver(() => {
@@ -97,7 +87,6 @@ function countedOf(readings: readonly Reading[], list: Reading["list"]): Reading
   return readings.filter((reading) => reading.list === list && reading.pair >= WARMUP_PAIRS);
 }
 
-/** One list's line of the report: its counted loads, their first responses, then its warm-ups. */
 function listLine(readings: readonly Reading[], list: Reading["list"]): string {
   const counted = countedOf(readings, list);
   const warmups = readings.filter(
@@ -106,9 +95,6 @@ function listLine(readings: readonly Reading[], list: Reading["list"]): string {
   const times = (of: readonly Reading[]) =>
     of.map(({ opening }) => opening.ms.toFixed(1)).join(", ");
   const middle = median(counted.map(({ opening }) => opening.ms));
-  // A reading is a whole number of tenths of a millisecond, Chromium's clock step for a page that is
-  // not cross-origin isolated, so the median of an even count is exact at two places and a reader
-  // can recompute it from the readings listed.
   return `${list} dismissed: median ${middle.toFixed(2)} ms to the first row over ${times(counted)}; first response ${counted
     .map(({ opening }) => opening.bytes)
     .join(", ")} bytes; warm-up ${times(warmups)}`;
@@ -129,7 +115,6 @@ async function expectEmptyInbox(login: string): Promise<void> {
   expect(asks, `${login}'s Inbox asks`).toHaveLength(0);
 }
 
-// The two readers' Inboxes are empty, so the loads differ only in the size of their Dismissed lists.
 // SLOW(>=2s): 5,250 threads seeded and dismissed, 76 timed loads, three more pages and 30 selection steps.
 test("the Dismissed view draws a window of its rows over thousands dismissed", async ({
   browser,
@@ -139,15 +124,12 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
   await createProject({ key: "CORE", name: "Core" });
   const pile = await createIssue({ project: "CORE", title: "Mirror retries" });
   const short = await createIssue({ project: "CORE", title: "Lease handover" });
-  // Each thread's other writer is a session, so neither person is in the other's threads.
   await seedDismissedThreads({ count: 5_000, issueKey: pile.key, prefix: "Mirror" });
   await seedDismissedThreads({ count: 250, issueKey: short.key, login: "bob", prefix: "Lease" });
   expect.soft(await countDismissedThreads("alice"), "alice's dismissed threads").toBe(5_000);
   expect.soft(await countDismissedThreads("bob"), "bob's dismissed threads").toBe(250);
   await expectEmptyInbox("alice");
   await expectEmptyInbox("bob");
-  // Vacuumed and analyzed before the first load, so the planner reads both lists with statistics
-  // that hold the seeded rows, and the seed's writes count toward no automatic vacuum or analyze.
   await sql("vacuum (analyze) comments, user_threads");
 
   const alice = await asUser(browser, "alice");
@@ -155,8 +137,6 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
   try {
     const page = await timedPage(alice);
     const bobPage = await timedPage(bob);
-    // Each pair loads both lists, one load at a time, and the pairs alternate which list goes first,
-    // so drift over the run and a load's place in its pair fall on both lists alike.
     const readings: Reading[] = [];
     const lists: readonly (readonly [Reading["list"], Page])[] = [
       ["5,000", page],
@@ -167,7 +147,6 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
       for (const [place, [list, target]] of (pair % 2 === 0 ? lists : swapped).entries()) {
         const opening = await openDismissed(target);
         readings.push({ list, opening, pair, reads: await readTimes(target), second: place === 1 });
-        // Off the view at once, so its socket, timers and reading pane run through no other load.
         await target.goto("about:blank");
       }
     }
@@ -202,7 +181,6 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
     const box = inboxList(page);
     await expectWindowBounds(page, box, opened.ids);
 
-    // The end of the loaded rows reads the first cursor once and loads 400 rows.
     const second = page.waitForResponse((response) => isDismissedPage(response, opened.cursor));
     await box.evaluate((scroller) => {
       scroller.scrollTop = scroller.scrollHeight;
@@ -211,8 +189,6 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
     await expect.poll(async () => (await readWindow(box)).loaded).toBe(400);
     expect(nextPages).toEqual([opened.cursor]);
 
-    // Focusing Show more brings the end of the list into view, loading another page. Enter on
-    // that same button then reads from the cursor the last page answered.
     const more = box.locator('[data-inbox-show-more="done"]');
     const third = page.waitForResponse((response) =>
       isDismissedPage(response, secondAnswer.next_cursor ?? undefined)
@@ -229,7 +205,6 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
     await expect.poll(async () => (await readWindow(box)).loaded).toBe(800);
     expect(nextPages).toEqual([opened.cursor, secondAnswer.next_cursor, thirdAnswer.next_cursor]);
 
-    // `j` from the first row to the 30th: the selected row is drawn and in view at each step.
     await box.evaluate((scroller) => {
       scroller.scrollTop = 0;
     });

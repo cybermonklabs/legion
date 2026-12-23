@@ -5,15 +5,6 @@ import { join } from "node:path";
 
 import { ISSUE_TABS } from "../../web/src/features/refs/page-routes";
 
-// The RUM reader (`e2e/acceptance/page-reads-rum.sh`) end to end against a stand-in `pup` that
-// answers `pup rum aggregate` as Datadog does for a group-by: an event that lacks any of the
-// group-by's attributes is in no bucket. Read live on 2026-12-17 against the Dispatch RUM
-// application, over the 2,793 `dispatch.first-screen` actions of 7 days: `--group-by
-// @context.render_source` gave two buckets (1,283 and 1,510); `--group-by
-// @context.render_source,@context.no_such_field` gave none. The records are shaped as
-// `lib/first-load.ts` writes them: an issue tab's record carries `tab` and no `lanes`, the Board's
-// carries `lanes` and no `tab`. (The acceptance review of #10119 wrote this case.)
-
 const script = join(import.meta.dir, "../acceptance/page-reads-rum.sh");
 
 const FAKE_PUP = `#!/usr/bin/env bun

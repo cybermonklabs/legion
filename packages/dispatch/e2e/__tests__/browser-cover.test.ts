@@ -1,8 +1,3 @@
-/** `e2e/tools/browser-cover/`, BrowserSelect's coverage Job, and `e2e/tools/replay/`, the inputs
- *  the browser suite's baseline was replayed from (INFRA-8839). Nothing here reaches a cluster:
- *  `render.sh` prints the Job that `run.sh` would create, and the rows read that Job, and each
- *  recorded input as the program that reads it does (`selection-replay.ts` and `replay.py`). */
-
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,14 +7,12 @@ import { fileURLToPath } from "node:url";
 import { readChanges } from "../tools/selection-replay";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
-/** A path from this file, as an absolute one. */
 const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 const scratch = mkdtempSync(join(tmpdir(), "browser-cover-test-"));
 afterAll(() => rmSync(scratch, { force: true, recursive: true }));
 
 describe("render.sh prints the Job of one browser-cover shard", () => {
   const sha = "0123456789abcdef0123456789abcdef01234567";
-  /** Each plant, as a path from this file, and the name the pod receives it under. */
   const plants = [
     ["../tools/browser-cover/plant/assemble.py", "assemble.py"],
     ["../tools/browser-cover/plant/closure.ts.plant", "closure.ts"],
@@ -45,7 +38,6 @@ describe("render.sh prints the Job of one browser-cover shard", () => {
       expect({ code: ran.code, stderr: ran.stderr }).toEqual({ code: 0, stderr: "" });
       const job = ran.stdout;
 
-      // Every line of the template that holds no value is in the Job, and no value is left.
       const template = readFileSync(at("../tools/browser-cover/job.template.yaml"), "utf8");
       const jobLines = new Set(job.split("\n"));
       const fixedLines = template.split("\n").filter((line) => !line.includes("@"));
@@ -64,7 +56,6 @@ describe("render.sh prints the Job of one browser-cover shard", () => {
         expect(job).toContain(filled);
       }
 
-      // The container runs pod.sh whole, each of its lines under the args' block scalar.
       const pod = readFileSync(at("../tools/browser-cover/pod.sh"), "utf8");
       const script = pod
         .replace(/\n$/, "")
@@ -73,7 +64,6 @@ describe("render.sh prints the Job of one browser-cover shard", () => {
         .join("\n");
       expect(job).toContain(`        - |\n${script}\n        - browser-cover\n`);
 
-      // BS_PLANTS unpacks to each plant, byte for byte, under the name the pod runs it by.
       const encoded = /- \{name: BS_PLANTS, value: "([A-Za-z0-9+/=]+)"\}/.exec(job)?.[1] ?? "";
       expect(encoded).not.toBe("");
       const dir = mkdtempSync(join(scratch, "render-"));

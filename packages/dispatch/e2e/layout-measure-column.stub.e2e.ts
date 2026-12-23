@@ -22,14 +22,10 @@ import {
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { stubbed } from "./stub/stub-test";
 
-// No row takes a `scene`, so no seed ever runs and no recording is read or written.
 const test = stubbed(async () => ({}));
 
 const cappedSection = `<section data-testid="capped" style="max-width: 200px">${LONG}</section>`;
 
-/** Each way a column stops short of the room it is laid out in - its page, the test id of the
- *  block that stops short, and its name - and so the one breach it must be reported as: the
- *  outermost block that stops short, never a block it holds. */
 const cappedCases: readonly (readonly [body: string, testId: string, name: string])[] = [
   [cappedSection, "capped", "a column held to a maximum width"],
   [
@@ -114,7 +110,6 @@ const cappedColumns: readonly DrawnBreach[] = cappedCases.map(([body, testId, na
   name,
 }));
 
-/** Every block the column rule leaves to its own width, on one page: none may be reported. */
 const fullColumns = [
   `<section><h1>Settings</h1><p>${LONG}</p><div><p>a block in a block</p></div></section>`,
   '<div style="border: 1px solid; padding: 16px"><p>a block that fills a box</p></div>',
@@ -122,11 +117,8 @@ const fullColumns = [
   '<div style="display: flex; gap: 8px"><div style="width: 100px">a</div><div style="max-width: 120px">b</div></div>',
   '<div style="display: flex; flex-direction: column; align-items: flex-start"><div>short</div></div>',
   '<div style="display: grid; justify-items: start"><div>short in a grid</div></div>',
-  // A block a column flexbox centres by its auto margins, at its own width and under no cap.
   '<div style="display: flex; flex-direction: column"><div style="margin: 0 auto">centred</div></div>',
-  // An indent a column gives a block below the region's own columns.
   '<section><p style="margin-left: 24px">an indented line under a checkbox</p></section>',
-  // A fieldset's legend keeps its own width.
   '<fieldset style="border: 0; display: grid; margin: 0; min-width: 0; padding: 0"><legend>Fields</legend><div>a field</div></fieldset>',
   '<div style="display: grid; grid-template-columns: 1fr 1fr"><div>a</div><div>b</div></div>',
   '<span style="display: inline-block; width: 100px">a chip</span>',
@@ -137,13 +129,10 @@ const fullColumns = [
   '<section style="display: none; max-width: 100px">not drawn</section>',
   '<details><summary>More</summary><section style="max-width: 100px">folded</section></details>',
   `<a href="#main-content" style="clip-path: inset(50%); height: 44px; overflow: hidden; position: absolute; white-space: nowrap; width: 44px">Skip to content</a>`,
-  // Screen-reader-only words in the flow, clipped to a pixel.
   '<p style="clip-path: inset(50%); height: 1px; overflow: hidden; white-space: nowrap; width: 1px">for a screen reader</p>',
-  // A picture, an icon and a form control drawn as blocks keep their own widths.
   '<svg height="20" style="display: block" width="100"></svg>',
   `<img alt="" height="10" src="data:image/png;base64,${ONE_PIXEL_PNG}" style="display: block" width="100">`,
   '<input aria-label="A code" style="display: block; width: 100px">',
-  // Audio, an embed and an object, which Tailwind's preflight draws as blocks, keep theirs too.
   '<audio controls style="display: block; width: 100px"></audio>',
   '<embed style="display: block; height: 10px; width: 100px" type="text/plain">',
   '<object aria-label="An object" style="display: block; height: 10px; width: 100px"></object>',
@@ -163,7 +152,6 @@ test("the layout measure holds each column to the room it is laid out in, the pa
   );
   expect(full.columns).toBeGreaterThan(0);
 
-  // A block the region holds and no label names is named by its path, so two of them are two.
   const unnamed = await measure(
     page,
     '<section style="max-width: 200px">words</section><div style="max-width: 100px">words</div>',
@@ -173,17 +161,14 @@ test("the layout measure holds each column to the room it is laid out in, the pa
     'capped-column main[data-testid="main-content"] > section',
     'capped-column main[data-testid="main-content"] > div',
   ]);
-  // Each breach tells the person who trips it the one fix.
   for (const breach of unnamed.breaches) {
     expect(breach.detail).toMatch(/: remove the fixed maximum width from this container$/);
   }
 
-  // The rule is read only where a row asks for it.
   const unasked = await measure(page, cappedSection);
   expect(unasked.breaches).toEqual([]);
   expect(unasked.columns).toBeUndefined();
 
-  // The page's own region is held to the room its parent leaves beside navigation.
   const capped = await measure(
     page,
     `<section>words</section>${entries(120)}`,
@@ -193,7 +178,6 @@ test("the layout measure holds each column to the room it is laid out in, the pa
   expect(capped.breaches.map((breach) => `${breach.kind} ${breach.locator}`)).toEqual([
     'capped-column [data-testid="main-content"]',
   ]);
-  // A capped region leaves the walk below it unread, and is still no reading that compared none.
   expect(
     judgeReading({ route: "settings", width: 360 }, capped).map((failure) => failure.type)
   ).toEqual(["breach"]);
@@ -201,8 +185,6 @@ test("the layout measure holds each column to the room it is laid out in, the pa
     "beside navigation and open panels: remove the fixed maximum width from this container"
   );
 
-  // A column a negative margin pulls past the region's room fails the reading, though the cap it
-  // holds is left unread.
   const pulled = await measure(
     page,
     '<section style="margin-right: -16px"><div style="max-width: 100px">words</div></section>' +
@@ -214,7 +196,6 @@ test("the layout measure holds each column to the room it is laid out in, the pa
     judgeReading({ route: "settings", width: 360 }, pulled).map((failure) => failure.type)
   ).toEqual(["past-room"]);
 
-  // Navigation beside the region takes its room; navigation above it takes none.
   const beside = await measureBody(
     page,
     '<div style="display: flex"><nav style="width: 100px">Navigation</nav>' +
@@ -233,9 +214,7 @@ test("the layout measure holds each column to the room it is laid out in, the pa
     'capped-column [data-testid="main-content"]',
   ]);
 
-  // A reading held to the column rule that compared no column fails.
   const place = { route: "settings", width: 360 } as const;
-  // A page whose region holds only a table and inline words: no column for the rule to compare.
   const none = await measure(
     page,
     `<table><tr><td>only a table</td></tr></table>${entries(120)}`,
@@ -243,6 +222,5 @@ test("the layout measure holds each column to the room it is laid out in, the pa
   );
   expect(none.columns).toBe(0);
   expect(failureIdentities(judgeReading(place, none))).toEqual([{ place, type: "no-column" }]);
-  // No region at all reads no column either.
   expect((await measureBody(page, `<div>${entries(120)}</div>`, true)).columns).toBe(0);
 });

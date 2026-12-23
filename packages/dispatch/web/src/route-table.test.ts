@@ -30,20 +30,8 @@ import { ROUTES, type RouteEntry, type RouteId } from "./route-data";
 import { RouteRedirect } from "./route-redirect";
 import { ROUTE_COMPONENTS, ROUTE_LOADERS, routeAt } from "./route-table";
 
-// The route table of the web app as data (route-data.ts) and the component the router draws for
-// each of its entries (route-table.tsx). A program that reads the routes imports ROUTES rather
-// than parsing app.tsx, so these rows hold every entry to what the router really draws: one id
-// and one path each, a component for every id, the module and export each component loads, its
-// form (lazy or eager), the literal paths against the constants app.tsx named for them, and the
-// redirects. They read no source file: each binding is checked by loading the module the entry
-// names. Each failing row names the entry.
-
-/** Every entry of ROUTES read through the shape each satisfies, so fields such as
- *  `redirectTo` read as optional and the count is a number rather than the tuple's length. */
 const entries: readonly (RouteEntry & { readonly id: RouteId })[] = ROUTES;
 
-/** `$$typeof`, the tag React gives a component object (lazy, memo, forwardRef), and undefined
- *  for anything else, a function component included. */
 function reactTag(value: unknown): unknown {
   return typeof value === "object" && value !== null && "$$typeof" in value
     ? value.$$typeof
@@ -52,9 +40,6 @@ function reactTag(value: unknown): unknown {
 
 const LAZY_TAG = Symbol.for("react.lazy");
 
-/** The exports of the module `entry` names, loaded by its absolute path below web/src. The path
- *  is the entry's own data, so the import is computed: a static import would hold nothing about
- *  what the entry says. */
 async function exportsOf(entry: RouteEntry): Promise<Record<string, unknown>> {
   try {
     return await import(join(import.meta.dir, entry.module));
@@ -263,8 +248,6 @@ for (const entry of redirects) {
   });
 }
 
-/** Where the router stands and how it came there, drawn for the row to read, with the router's
- *  `navigate` held so the row goes Back as the browser does, with no control of the page. */
 function Address({ steering }: { steering: { navigate?: NavigateFunction } }): ReactNode {
   const location = useLocation();
   const navigationType = useNavigationType();
@@ -335,7 +318,6 @@ test("T12: every entry's module is a path below web/src with its extension, and 
   ).toEqual([]);
 });
 
-// T13: tsc refuses this entry if a field added to RouteEntry is required.
 void ({
   id: "x",
   paths: ["/x"],
@@ -344,9 +326,6 @@ void ({
   load: "lazy",
 } satisfies RouteEntry);
 
-// The shell starts the Markdown engine's load on these routes alone (`main.tsx` for the first
-// route, `app.tsx` after a move), whose first screen draws Markdown; every other route downloads
-// none of it.
 test("T14: the entries whose first screen draws Markdown are exactly the eight that say so", () => {
   expect(entries.filter((entry) => entry.markdown === true).map((entry) => entry.id)).toEqual([
     "inbox",
@@ -360,9 +339,6 @@ test("T14: the entries whose first screen draws Markdown are exactly the eight t
   ]);
 });
 
-// `main.tsx` starts the Markdown engine's load before the first render when the first route draws
-// Markdown, so the engine downloads beside the page's own chunk and before its reads (the stub row
-// of `e2e/shell-chunks.stub.e2e.ts` that orders the two); the shell's effect covers later moves.
 test("T15: routeAt answers the entry the router draws at a path, with its Markdown mark", () => {
   expect(routeAt("/issues/CORE-1/spec")).toMatchObject({ id: "issue", markdown: true });
   expect(routeAt(INBOX_PATH)?.markdown).toBe(true);

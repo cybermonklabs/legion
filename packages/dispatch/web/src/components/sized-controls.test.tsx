@@ -20,11 +20,6 @@ import { PanelTrigger } from "./PanelTrigger";
 import { SearchBox } from "./SearchBox";
 import { type LayoutColumns, useTableLayout } from "./table-layout";
 
-// Spec v8, R2: "Each control takes its size from the page, comfortable or compact, as a value the
-// page passes and never as a copy of the component". Each R8 row here draws one of the bar's
-// controls at `compact` and at `comfortable`, and fails on what it draws, the classes of every
-// element, which are the same where the size is not read.
-
 interface Deploy {
   id: string;
   region: string;
@@ -96,9 +91,6 @@ afterEach(() => {
   localStorage.clear();
 });
 
-/** Every element `tree` draws, in order, by its tag and its classes. Read from the render's own
- *  container, which is taken out of the document afterwards, so a second render reads none of
- *  the first's. */
 function drawnClasses(tree: ReactNode): string[] {
   const view = render(tree);
   try {
@@ -111,8 +103,6 @@ function drawnClasses(tree: ReactNode): string[] {
   }
 }
 
-// Include controls that only appear for certain layouts, such as +N more.
-
 const ICON = <svg aria-hidden="true" />;
 
 function ColumnsMenuAt({ size }: { size: ControlSize }): ReactNode {
@@ -120,7 +110,6 @@ function ColumnsMenuAt({ size }: { size: ControlSize }): ReactNode {
   return <ColumnsMenu columns={model.table.getAllLeafColumns()} size={size} />;
 }
 
-/** Each control the bar draws, drawn alone at `size`. */
 const BAR_CONTROLS: readonly (readonly [string, (size: ControlSize) => ReactNode])[] = [
   [
     "SearchBox",
@@ -170,7 +159,6 @@ test("Clear filters, More and +N more are in the bar's height scope at either si
       screen.getByRole("button", { name }).closest('[data-control="control-row"]')
     ).not.toBeNull();
   for (const size of ["compact", "comfortable"] as const) {
-    // Wide, with something to clear and an action kept in More.
     const wide = render(
       <ControlRow
         actions={[{ icon: ICON, label: "Mark all read", more: true, onPress: () => undefined }]}
@@ -191,7 +179,6 @@ test("Clear filters, More and +N more are in the bar's height scope at either si
     } finally {
       wide.unmount();
     }
-    // Narrow, with chips and no trigger: one `+N more` stands in the line.
     const restoreLayout = layOutBar({ width: 390 });
     const narrow = render(
       <ControlRow

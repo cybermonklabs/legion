@@ -58,17 +58,10 @@ import type {
 } from "./table-controls-coverage";
 import { assertNoSidewaysScroll, assertPageFits } from "./unclipped";
 
-/** One project of six issues, each holding an open ask and a label, with three artifacts on the
- *  first, and one priority with one issue in flight under it: every surface below has a list
- *  with a first row and a narrowing that keeps it. */
 const test = stubbed(seedSurfaces);
 
-/** The share of the two columns the Inbox's reading pane takes, which is
- *  `DEFAULT_PANE_WIDTH` in `web/src/features/inbox/PaneDivider.tsx` - a file this change does
- *  not touch, so it is the share the pane has at the commit before it. */
 const PANE_SHARE = 0.6;
 
-/** One part of a header line as the row reads it: what it is, and its box. */
 interface HeaderLinePart {
   readonly what: string;
   readonly height: number;
@@ -77,9 +70,6 @@ interface HeaderLinePart {
   readonly top: number;
 }
 
-/** The header line `root` draws, read: its parts in their order and its own height, in one pass,
- *  and its search box's room for its placeholder (`placeholderRoom`). A heading is named by its
- *  tag, so the page's `h1` reads as one. */
 async function headerLineOf(root: Locator): Promise<
   PlaceholderRoom & {
     readonly height: number;
@@ -109,18 +99,12 @@ async function headerLineOf(root: Locator): Promise<
   return { ...drawn, ...(await placeholderRoom(line)) };
 }
 
-/** `k-one-row`'s reading of a header line at `where`: the parts `expected` in that order from its
- *  start, each after the one before it, every part centred on the same line within 1 px, the line as
- *  tall as its tallest part within 1 px, so it is one line, and room in its search box for the
- *  whole placeholder. */
 async function expectOneHeaderLine(
   root: Locator,
   where: string,
   expected: readonly string[],
   spot: CoverageSpot
 ): Promise<void> {
-  // Every caller waited for its surface's first row before this, so the header line is drawn,
-  // and the expect below fails unless it holds the parts `expected`, which the loop then walks.
   const line = await headerLineOf(root);
   spot.ran("the surface draws one header line");
   const said = `${where}: the header line, ${Math.round(line.height)}px tall, holds ${line.parts
@@ -161,18 +145,10 @@ async function expectOneHeaderLine(
   spot.ran("the header line's search box shows its whole placeholder");
 }
 
-/** The page's header line: its `h1`, the search box, and the Done control, whose glyph is a part
- *  of its words. */
 const PAGE_HEADER_LINE = ['h1 "Inbox"', "search box", 'button "☑Done"'] as const;
 
-/** The drawer's header line: its title, the search box, and the Done control and its close button
- *  together in one part. */
 const DRAWER_HEADER_LINE = ['h2 "Inbox"', "search box", 'span "☑DoneClose"'] as const;
 
-/**
- * A wide window can still contain a narrow drawer. Check the drawer and bar separately
- * so a bar that fits the window but overflows the drawer fails.
- */
 async function expectDrawerNotSideways(
   drawer: Locator,
   where: string,
@@ -196,17 +172,8 @@ async function expectInboxHeaderLine(
   if (drawer) await expectDrawerNotSideways(surface.root, where, spot);
 }
 
-/** The height each size draws a control at from `md` up and at 1280 px and over, where
- *  `web/src/styles.css` stops raising every button to 44 px (`@media (max-width: 1279px)`): the
- *  three recipes of `controlPadding` in `web/src/components/control-names.ts`, whose `min-h-11`
- *  is 44 px, whose compact `md:min-h-8` is 32 px and whose toolbar `xl:h-8.5` is 34 px, at
- *  Tailwind's 4 px a step. A column filter's funnel takes the compact two (`glyphTarget`, in the
- *  same file). */
 const CONTROL_HEIGHT: Record<ControlSize, number> = { comfortable: 44, compact: 32, toolbar: 34 };
 
-/** The padding of the selection bar's own box at each size - top, right, bottom and left - as
- *  `BAR_BOX` in `web/src/components/SelectionBar.tsx` draws it: `px-4 py-2`, and `px-2 py-1` at
- *  the compact and toolbar sizes. */
 const BAR_PADDING: Record<ControlSize, string> = {
   comfortable: "8px 16px 8px 16px",
   compact: "4px 8px 4px 8px",
@@ -244,12 +211,6 @@ class Coverage {
   }
 }
 
-/** The census of R1 read against itself on a drawn page: two shared panel triggers at the same
- *  place between `top` and the top of the list's first row, one inside the open question's card
- *  the Inbox's reading column draws (`[data-ask-card]`) and one outside it. Each is moved by as
- *  much as its own box misses that place, whatever box it is laid out in, and both are read to
- *  stand between the two lines before the census is. Answers what `straysBetween` then names of
- *  the two. */
 async function probedStrays(surface: Surface, top: number, spot: CoverageSpot): Promise<string[]> {
   const bottom = await topOf(surface.firstRow);
   const card = surface.root.locator("[data-ask-card]").first();
@@ -309,8 +270,6 @@ async function expectSingleControlRow(
 ): Promise<void> {
   const { name } = surface;
   const plain = spot.under("no narrowing on");
-  // The phone Inbox has its own k-one-row case for its bar, which holds no search box
-  // until the search icon is pressed.
   const where = `${name} at ${size.width}x${size.height}`;
   await expect(surface.row, `${where}: not exactly one control row`).toHaveCount(1);
   plain.ran("one control row");
@@ -318,10 +277,6 @@ async function expectSingleControlRow(
   measured.push(`${where}: control row ${height}px`);
   expect(height, `${where}: the control row has no height`).toBeGreaterThan(0);
   plain.ran("the control row has a height");
-  // The Inbox and its drawer draw their search box in the header line, beside the title (R8),
-  // and the header line and the control row are the two places between the title and the
-  // first row that may draw a search box, a panel trigger or a chip. So there the line's box
-  // is the page's search box, and the strays are read from under the line.
   const headed = INBOXES.includes(name) && !(phone && name === "Inbox");
   const line = surface.root.locator(HEADER_LINE);
   if (headed) {
@@ -343,8 +298,6 @@ async function expectSingleControlRow(
     `${where} (control row ${height}px): ${strays.join("; ")} is drawn between the title and the first row and is outside the control row${headed ? " and the header line" : ""}`
   ).toEqual([]);
   plain.ran("no stray control outside the control row");
-  // The census's own control: a panel trigger inside the open question's card the reading
-  // column draws is no stray, and the same trigger at the same place outside the card is one.
   if (name === "Inbox" && !phone) {
     const probed = await probedStrays(surface, top, plain);
     expect(
@@ -353,7 +306,6 @@ async function expectSingleControlRow(
     ).toEqual(['panel-trigger "probe outside the card"']);
     plain.ran("the census names the probe outside the card alone");
   }
-  // At the phone's own width the bar must not widen the page.
   if (phone) {
     await assertPageFits(page);
     plain.ran("the page fits the phone");
@@ -378,7 +330,7 @@ async function expectOneRowAndBarOnEachPage(
           searchTerm: SURFACE_SEARCH_TERM,
         });
         await expectSingleControlRow(page, surface, size, phone, measured, spot);
-        if (phone && name === "Inbox") continue; // Its bar and strip are read below.
+        if (phone && name === "Inbox") continue;
         const headed = INBOXES.includes(name);
         const where = `the ${name} at ${size.width}x${size.height}`;
         const line = spot.under("header line");
@@ -388,10 +340,6 @@ async function expectOneRowAndBarOnEachPage(
         }
         await expectOneBarOn(page, name, scene, size, phone, { spot, surface });
         if (!headed) continue;
-        // `expectOneBarOn` ends with the bar's six narrowings on (`narrowBar`): the six of the
-        // Inbox's address, or the drawer's six picks of `INBOX_PICKS`. Filter counts the six again
-        // before the line is measured under them, so a narrowing left off fails here rather than
-        // passing as a line measured under fewer.
         const six = line.under("6 narrowings on");
         await expect(surface.firstRow).toBeVisible();
         six.ran("the first row is drawn");
@@ -416,15 +364,7 @@ test("each page draws every shared control its design gives it, and no other", a
     const surface = await openSurface(page, name, scene, {
       searchTerm: SURFACE_SEARCH_TERM,
     });
-    // An issue's Artifacts tab draws its two actions as `bar-action`s where its bar is 640 px wide
-    // or wider and as items of **More** below (R8), so the one of the two its bar's width does not
-    // give it is not looked for. The Inbox's bar below 640 px, the drawer's at every window this
-    // row drives, holds its display menu among **More**'s items, which **More** opens over the
-    // page rather than in the surface, so there **View** is read as an item of **More** instead.
-    // Below 640 px of a bar with a trigger its chips stand at the top of the Filter panel, which
-    // also opens over the page, so there the chip is read in the panel.
     const readLayout = async () => {
-      // Let the bar's ResizeObserver apply the layout for its new width after each UI change.
       await nextFrames(page);
       const width = await surface.row.evaluate((node) => node.getBoundingClientRect().width);
       const narrow = width < NARROW_BELOW;
@@ -451,10 +391,6 @@ test("each page draws every shared control its design gives it, and no other", a
       ).toBeVisible();
       await page.keyboard.press("Escape");
     }
-    // Every control the page draws as it opens, read before anything is pressed, so a page
-    // pointed at a copy of a control is named here rather than found missing by the act that
-    // would have driven it. The chip and the selection bar are not among them: a chip is drawn
-    // only under a narrowing and a selection bar only under a selection.
     const resting = opened.viewInMore ? await readLayout() : opened;
     for (const wanted of resting.expected) {
       if (wanted === CONTROL.chip || wanted === CONTROL.selectionBar) continue;
@@ -491,8 +427,6 @@ test("each page draws every shared control its design gives it, and no other", a
   }
 });
 
-// R8 draws Filter in the bar's own look. Compare the whole trigger between the Inbox and the
-// Board, and compare the Board and List on the properties their two sizes share.
 test("one search box and chip across the Inbox and the Board, one bar trigger across the Board and the List, and the List's compact row behaving alike", async ({
   page,
   scene,
@@ -501,8 +435,6 @@ test("one search box and chip across the Inbox and the Board, one bar trigger ac
     control(scope, which)
       .first()
       .evaluate(async (node) => {
-        // A narrowing put on tints the trigger through a CSS transition, so the style is read
-        // once every transition of the control has ended, and never a colour between two.
         const running = () =>
           node.getAnimations().filter((animation) => animation.playState === "running");
         for (let now = running(); now.length > 0; now = running()) {
@@ -514,8 +446,6 @@ test("one search box and chip across the Inbox and the Board, one bar trigger ac
           border: `${style.borderTopWidth} ${style.borderColor}`,
           font: `${style.fontFamily} ${style.fontSize} ${style.fontWeight}`,
           height: Math.round(node.getBoundingClientRect().height),
-          // The leading corner: a trigger with Clear filters beside it in its group squares its
-          // trailing ones, and the Board, which has no Clear filters, keeps all four round.
           radius: style.borderTopLeftRadius,
         };
       });
@@ -525,7 +455,6 @@ test("one search box and chip across the Inbox and the Board, one bar trigger ac
     const row = controlRow(surface.root);
     return {
       chip: await drawnStyle(row, CONTROL.chip),
-      // The Inbox's search box stands in its header line, the Board's in its control row (R8).
       search: await drawnStyle(
         name === "Inbox" ? surface.root.locator(HEADER_LINE) : row,
         CONTROL.searchBox
@@ -540,8 +469,6 @@ test("one search box and chip across the Inbox and the Board, one bar trigger ac
   expect(board.trigger, "the Board's panel trigger is not the Inbox's").toEqual(inbox.trigger);
   expect(board.chip, "the Board's chip is not the Inbox's").toEqual(inbox.chip);
 
-  // The List's bar draws the toolbar size, so it is read for behaviour and for the shape of each
-  // accessible name rather than for size, and its trigger for all but its height.
   const listed = await look("project List");
   const { height: _boardHeight, ...boardTrigger } = board.trigger;
   const { height: _listHeight, ...listTrigger } = listed.trigger;
@@ -562,7 +489,6 @@ test("one search box and chip across the Inbox and the Board, one bar trigger ac
     "aria-label",
     REMOVE_CHIP
   );
-  // And it behaves as the Board's does: the press takes that narrowing off and the chip goes.
   const chips = await control(row, CONTROL.chip).count();
   await chip.click();
   await expect(control(row, CONTROL.chip)).toHaveCount(chips - 1);
@@ -572,9 +498,7 @@ test("each page's pager, selection bar and column filters take the size the page
   page,
   scene,
 }) => {
-  // At 1440 px the two sizes draw apart (`CONTROL_HEIGHT`); below 1280 px every button is 44 px.
   await page.setViewportSize({ height: 900, width: 1440 });
-  /** Reads that every element `elements` finds, and it finds one at least, is `size` tall. */
   const expectSized = async (what: string, elements: Locator, size: ControlSize) => {
     await expect(elements.first(), `${what}: none is drawn`).toBeVisible();
     const drawn = await elements.evaluateAll((nodes) =>
@@ -591,22 +515,17 @@ test("each page's pager, selection bar and column filters take the size the page
       `${what}: ${off.join(", ")}, where the ${size} size is ${CONTROL_HEIGHT[size]}px`
     ).toEqual([]);
   };
-  /** Marks the surface's first row and hands back the selection bar that draws. */
   const markOne = async (surface: Surface) => {
     if (surface.select === undefined) throw new Error(`${surface.name} offers no selection`);
     await surface.select();
     return control(surface.root, CONTROL.selectionBar);
   };
-  /** The padding of a box, top, right, bottom and left. */
   const paddingOf = (box: Locator) =>
     box.evaluate((node) => {
       const style = getComputedStyle(node);
       return `${style.paddingTop} ${style.paddingRight} ${style.paddingBottom} ${style.paddingLeft}`;
     });
 
-  // The List passes `compact` to its table, which hands it on to the Pager and to each column's
-  // filter (`IssuesTable.tsx`, `DataTable.tsx`), and to its selection bar and every action in
-  // it (`IssueTableSelection`, `issues-table-page.tsx`).
   const list = await openSurface(page, "project List", scene);
   await expectSized(
     "the List's pager",
@@ -624,10 +543,6 @@ test("each page's pager, selection bar and column filters take the size the page
     BAR_PADDING.compact
   );
 
-  // The Inbox passes no size, so its selection bar is the comfortable one, and so is each action
-  // the page puts in it (`BAR_CONTROL_CLASS`, `Inbox.tsx`). The bar's Snooze pick keeps the look
-  // of every row's Snooze badge and is no such action; Dismiss is drawn for a marked thread
-  // alone, and every seeded row is an ask.
   const inbox = await openSurface(page, "Inbox", scene);
   for (const absent of [CONTROL.pager, CONTROL.columnFilter]) {
     await expect(control(inbox.root, absent), `the Inbox draws a ${absent}`).toHaveCount(0);
@@ -659,21 +574,14 @@ test("the Inbox is rows with their marks and no table, and opening one opens the
     await page.locator("table").count(),
     "the Inbox draws a table, so its items are a grid of columns rather than rows"
   ).toBe(0);
-  // Each item is one row element, carrying its own marks rather than a cell per field.
   const marked = await rows.evaluateAll((nodes) =>
     nodes.map((node) => node.querySelectorAll("td").length)
   );
   expect(marked, "an Inbox row holds table cells").toEqual(marked.map(() => 0));
 
-  // One click on the row's age selects it, which is the gesture `e2e/inbox-pane.ts` uses: it
-  // is the one part of a short row that is neither the owner link nor a control.
   await rows.first().locator("time").first().click();
   const pane = page.getByTestId("inbox-pane");
   await expect(pane, "opening an item opened no reading pane").toBeVisible();
-  // The list is the grid's first column, the divider its second and the pane its third. The
-  // list's own box reaches 20 px left of its column into the page's inset, so that its rows'
-  // checkboxes are not clipped (`Inbox.tsx`): the list's width is the column's, the grid's own
-  // first track.
   const share = await pane.evaluate((node) => {
     const columns = node.closest<HTMLElement>("div.grid");
     const tracks = columns === null ? [] : getComputedStyle(columns).gridTemplateColumns.split(" ");
@@ -689,7 +597,6 @@ test("the Inbox is rows with their marks and no table, and opening one opens the
 });
 
 // SLOW(>=2s): eight pages at each width with and without narrowings, including the Inbox header
-// checks and six Filter panel picks in the drawer at each width.
 test("k-one-row: each page on the bar's slots draws one bar of one line above its list or table, its search box first or in the Inbox's header line, its placeholder whole @phone", async ({
   page,
   scene,
@@ -705,7 +612,6 @@ test("k-one-row: each page on the bar's slots draws one bar of one line above it
 });
 
 // SLOW(>=2s): eight pages, each read at rest and under one, two, three or six narrowings, and the
-// priorities page's three issue-list bars read at rest and with their chips.
 test("k-bar: each page on the bar's slots draws its design's controls and no other, quiet at rest, with its trigger's count, its chips and its panel's list @phone", async ({
   page,
   scene,
@@ -717,7 +623,7 @@ test("k-bar: each page on the bar's slots draws its design's controls and no oth
     for (const size of widthsOf(page, testInfo)) {
       if (!phone) await page.setViewportSize(size);
       for (const name of STUBBABLE_SURFACES) {
-        if (phone && name === "Inbox") continue; // New message and Options are read below.
+        if (phone && name === "Inbox") continue;
         await expectBarDesign(page, name, scene, size, phone, coverage.at(name, size));
       }
     }
