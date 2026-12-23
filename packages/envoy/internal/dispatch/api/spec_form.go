@@ -636,6 +636,13 @@ func (f SpecForm) approvalDocuments(ctx context.Context, tx pgx.Tx, request *mod
 // same request is. A document that no root covers reads nothing more. NewSpecForm sets it as the
 // gate of the process's document service.
 func (f SpecForm) carryBreaksForm(ctx context.Context, tx pgx.Tx, request *model.AskApproval, document model.AskApprovalDocument) (bool, error) {
+	if _, read := cachedViewerFrom(ctx, false); !read && len(f.roots) != 0 {
+		var err error
+		ctx, err = deferredCarryViewer(ctx, tx, request, document)
+		if err != nil {
+			return false, err
+		}
+	}
 	_, err := f.approvalDocuments(ctx, tx, request, document, "approved")
 	var refusal *specFormRefusal
 	if errors.As(err, &refusal) {
@@ -655,7 +662,8 @@ type specFormJudge struct {
 	// skip is every document the call names: the version it names stands in for an approved one.
 	skip map[string]bool
 	// base is the context every document shares, read at the first judgment.
-	base *specform.Context
+	base           *specform.Context
+	namesByProject map[string][]string
 	// approved is what the approved covered documents under each root hold, read at the first
 	// judgment under it.
 	approved map[string]approvedSpec
@@ -714,7 +722,7 @@ func (j *specFormJudge) read(ctx context.Context, document *specFormDocument) (s
 // the root's whole list with its whole record of what Dispatch could not read
 // (approvedSpec.read): only the comparisons read the versions that the call names.
 func (j *specFormJudge) judge(ctx context.Context, document *specFormDocument, extracted specform.Extracted) error {
-	context, err := j.baseContext(ctx)
+	context, err := j.baseContext(ctx, document.artifact.Project)
 	if err != nil {
 		return err
 	}
@@ -788,25 +796,42 @@ func documentPages(artifact model.Artifact) []string {
 	return text.DocumentPages(owner)
 }
 
-// baseContext is what Check knows of the system for every document: the project keys, the
-// emails of the people who signed in, and the server's origins.
-func (j *specFormJudge) baseContext(ctx context.Context) (specform.Context, error) {
+func (j *specFormJudge) baseContext(ctx context.Context, project string) (specform.Context, error) {
+	viewer, restricted := restrictedPersonViewer(ctx)
 	if j.base == nil {
 		projects, err := specFormStrings(ctx, j.q, `select key from projects`)
 		if err != nil {
 			return specform.Context{}, fmt.Errorf("read the project keys: %w", err)
 		}
-		people, err := specFormStrings(ctx, j.q, `select email from people`)
-		if err != nil {
-			return specform.Context{}, fmt.Errorf("read the people: %w", err)
-		}
 		j.base = &specform.Context{
 			IsProjectKey: func(key string) bool { return slices.Contains(projects, key) },
-			PersonNames:  people,
 			Origins:      j.form.origins,
 		}
+		if !restricted {
+			people, err := specFormStrings(ctx, j.q, `select email from people`)
+			if err != nil {
+				return specform.Context{}, fmt.Errorf("read the people: %w", err)
+			}
+			j.base.PersonNames = people
+		}
 	}
-	return *j.base, nil
+	base := *j.base
+	if restricted {
+		names, read := j.namesByProject[project]
+		if !read {
+			var err error
+			names, err = projectNamedPeople(ctx, j.q, viewer, project, nil)
+			if err != nil {
+				return specform.Context{}, err
+			}
+			if j.namesByProject == nil {
+				j.namesByProject = make(map[string][]string)
+			}
+			j.namesByProject[project] = names
+		}
+		base.PersonNames = names
+	}
+	return base, nil
 }
 
 // specFormMarkdown is the markdown of version of artifact as q sees it, with the schema version

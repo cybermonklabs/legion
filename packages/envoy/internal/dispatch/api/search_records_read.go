@@ -83,13 +83,9 @@ func realCallerSQL(alias string) string {
 // A record that names none belongs to no project, so only an open reader sees it
 // (access.OpenClause), never a restricted member.
 //
-// A record whose caller names a person is seen only by a reader the person rule lets see that
-// person (access.PersonClause): a person's browser (caller kind user), a personal agent token
-// (kind token, by its owner) and a broker token acting for a person (kind broker-token, by that
-// person). A broker token's writer that names no person - a service (serviceLoginPrefix) or a
-// results token's run (brokerResultsWriterPrefix) - adds no rule. A record whose caller is a
-// session is seen only by a reader the session rule lets see that session (access.SessionClause).
-// Any other caller kind adds no rule.
+// Search words can identify someone who has never written in any project. A restricted
+// viewer may read only its own searches: those recorded for its person, including tokens
+// acting for it, or for its own session. Open viewers keep the session visibility rule.
 func searchRecordSeenSQL(alias, viewerParam string) string {
 	open := access.OpenClause(viewerParam)
 	kept := `coalesce(` + alias + `.filters->'projects', '[]'::jsonb)`
@@ -98,19 +94,24 @@ func searchRecordSeenSQL(alias, viewerParam string) string {
 	// Uncorrelated, so the statement runs it once for the page and its count, not once a row.
 	everyProject := access.EveryProjectClause(viewerParam)
 	caller, kind := alias+".caller_id", alias+".caller_kind"
-	person := access.PersonClause(caller, viewerParam)
+	ownPerson := caller + ` = (` + access.ViewerPerson(viewerParam) + `)`
+	ownSession := caller + ` = (` + viewerParam + `::jsonb->>'session')`
+	service := `starts_with(` + caller + `, ` + store.QuoteLiteral(serviceLoginPrefix) + `)`
+	resultsWriter := `starts_with(` + caller + `, ` + store.QuoteLiteral(brokerResultsWriterPrefix) + `)`
 	return `((case when ` + alias + `.filters ? 'projects' or ` + alias + `.filters ? 'number_project'
 		then not exists (select from ` + named + ` as named (key) where not (` + access.ProjectClause("named.key", viewerParam) +
 		` or (` + open + ` and not ` + access.HiddenPrivateProjectClause("named.key", viewerParam) + `)))
 		else ` + open + ` end)
 	and (coalesce((` + alias + `.filters->>'project_count')::int, 0) <= jsonb_array_length(` + kept + `) or ` + everyProject + `)
 	and (case
-		when ` + kind + ` in (` + store.QuoteLiteral(accesslog.KindUser) + `, ` + store.QuoteLiteral(accesslog.KindToken) + `) then ` + person + `
-		when ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindBrokerToken) + `
-			then starts_with(` + caller + `, ` + store.QuoteLiteral(serviceLoginPrefix) + `)
-				or starts_with(` + caller + `, ` + store.QuoteLiteral(brokerResultsWriterPrefix) + `) or ` + person + `
-		when ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindSession) + ` then ` + access.SessionClause(caller, viewerParam) + `
-		else true end))`
+		when ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindSession) + ` then
+			case when ` + open + ` then ` + access.SessionClause(caller, viewerParam) + `
+			else ` + ownSession + ` end
+		when ` + open + ` then true
+		when ` + kind + ` in (` + store.QuoteLiteral(accesslog.KindUser) + `, ` + store.QuoteLiteral(accesslog.KindToken) + `) then ` + ownPerson + `
+		when ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindBrokerToken) + ` then
+			` + ownPerson + ` and not (` + service + ` or ` + resultsWriter + `)
+		else false end))`
 }
 
 // searchRecordsList is the read's page: 100 records where a request names no limit, and 500 at

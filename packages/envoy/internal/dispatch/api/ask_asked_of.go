@@ -72,13 +72,15 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 		writeError(w, r, apicode.InvalidAsk, "asked_of must be a person's email")
 		return model.Ask{}, false
 	}
-	// Who the ask is handed to, canonicalised and held to having signed in
-	// (400 ASSIGNEE_NOT_ALLOWED), resolved before the transaction opens: allowedLogin reads the
-	// shared pool, which refuses a second connection to a caller already holding one
-	// (poolguard.ErrNestedAcquire), so it cannot run under the transaction below - the reason
-	// rewordAsk resolves its acting person before it begins. A caller naming nobody who has
-	// signed in is therefore told so before the ask is read.
-	askedOf, err := s.allowedLogin(r.Context(), named)
+	// Resolve the name before opening the transaction: a second pool acquisition while
+	// holding the write transaction is refused.
+	askedOf, err := s.allowedProjectLogin(r.Context(), named, func() (string, error) {
+		if hidesID(r.Context(), askID) {
+			return "", nil
+		}
+		project, _, err := askProject(r.Context(), s.deps.Store.Pool, askID)
+		return project, err
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false

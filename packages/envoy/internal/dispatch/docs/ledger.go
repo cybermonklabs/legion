@@ -528,6 +528,17 @@ func QueuedVersionMarkdown(ctx context.Context, tx pgx.Tx, artifactID string, nu
 	return ledger.PendingVersionMarkdown(artifactID, number)
 }
 
+// QueuedVersionAuthors returns the authors of a version that the carry gate can judge
+// before the transaction's write phase inserts it. The caller must not modify the slice.
+func QueuedVersionAuthors(ctx context.Context, tx pgx.Tx, artifactID string, number int) ([]model.Actor, bool) {
+	if ledger := queueFor(ctx, tx); ledger != nil && !ledger.sealed {
+		if pending, ok := ledger.latest[artifactID]; ok && pending.Number == number {
+			return pending.Authors, true
+		}
+	}
+	return nil, false
+}
+
 // queuedVersion records pending as the latest version of artifactID, which this transaction has
 // queued and not yet written (latestVersion, PendingVersionMarkdown).
 func (l *Ledger) queuedVersion(artifactID string, pending latestVersionRow) {

@@ -17,15 +17,18 @@ import (
 // parseIssueAssignee decodes the tri-state `assignee` field of an issue write. Absent →
 // (nil, false): leave it alone. JSON null → (nil, true): clear it, which only an update does; a
 // create reads null as naming nobody, as it reads an absent field, and fills the default unless
-// unassigned is true. A string → its canonical email, which must name a person who has signed in
-// (400 ASSIGNEE_NOT_ALLOWED otherwise). Anything else → 400 INVALID_ISSUE.
-func (s *server) parseIssueAssignee(ctx context.Context, raw json.RawMessage) (assignee *string, provided bool, err error) {
+// unassigned is true. A string must name a signed-in person, and on a restricted member's
+// issue update it must name someone already visible in that issue's project.
+func (s *server) parseIssueAssignee(ctx context.Context, raw json.RawMessage, issueKey string) (assignee *string, provided bool, err error) {
 	return decodeTriState(raw, nil, func(raw json.RawMessage) (*string, error) {
 		var login string
 		if err := json.Unmarshal(raw, &login); err != nil {
 			return nil, errorf(apicode.InvalidIssue, "assignee must be a person's email or null")
 		}
-		canonical, err := s.allowedLogin(ctx, login)
+		canonical, err := s.allowedProjectLogin(ctx, login, func() (string, error) {
+			project, _, err := issueProject(ctx, s.deps.Store.Pool, issueKey)
+			return project, err
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -45,6 +48,30 @@ func (s *server) allowedLogin(ctx context.Context, login string) (string, error)
 		return "", errorf(apicode.AssigneeNotAllowed, "%q has not signed in to Dispatch", strings.TrimSpace(login))
 	}
 	return canonical, nil
+}
+
+// Resolve the target only for a restricted caller, and before beginning the write's
+// transaction: the visibility and name reads use the same pool as the write.
+func (s *server) allowedProjectLogin(ctx context.Context, login string, targetProject func() (string, error)) (string, error) {
+	viewer, restricted := restrictedPersonViewer(ctx)
+	if !restricted {
+		return s.allowedLogin(ctx, login)
+	}
+	canonical := model.CanonicalLogin(login)
+	if canonical != "" {
+		project, err := targetProject()
+		if err != nil {
+			return "", err
+		}
+		people, err := projectNamedPeople(ctx, s.deps.Store.Pool, viewer, project, []string{canonical})
+		if err != nil {
+			return "", err
+		}
+		if len(people) != 0 {
+			return canonical, nil
+		}
+	}
+	return "", errorf(apicode.AssigneeNotAllowed, "%q is not an available assignee on this project", strings.TrimSpace(login))
 }
 
 // signedIn reports whether canonical, a canonical login, names a person who has signed in; a blank

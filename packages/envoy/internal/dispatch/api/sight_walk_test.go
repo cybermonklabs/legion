@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 // hiddenMarkers is what of HIDDEN's fixture an answer can name: HIDDEN's key, which every key of
@@ -552,7 +553,14 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 				checkLeaks(route, call, login, response)
 				switch {
 				case !refused, call.short:
-				case route.Sight == sightPath:
+				case route.Sight == sightProjectSettings && login == sightRestricted:
+					missing := f.serve(route, f.missingCall(route, call), login)
+					if response.Code != http.StatusForbidden || gateRefusalOf(response).Code != apicode.RestrictedMember.Name() ||
+						missing.Code != response.Code || missing.Body.String() != response.Body.String() {
+						t.Errorf("%s as the limited member: hidden project %d %s, missing project %d %s; want one RESTRICTED_MEMBER refusal",
+							name, response.Code, response.Body.String(), missing.Code, missing.Body.String())
+					}
+				case route.Sight == sightPath || route.Sight == sightProjectSettings:
 					// A row the caller does not see answers as the same call at a row nobody
 					// holds: one status, one set of headers, and one body once the two rows'
 					// values are one placeholder. That is the gate's 404 for both, or, on a row the

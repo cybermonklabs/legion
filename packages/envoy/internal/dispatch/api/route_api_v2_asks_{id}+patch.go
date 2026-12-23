@@ -16,6 +16,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"who has signed in (400 ASSIGNEE_NOT_ALLOWED otherwise), which needs the person scope: the ask waits on them " +
 			"from now on, wherever its issue goes, and naming the assignee of its own issue empties the field instead, so the " +
 			"ask follows its issue again; either way the row records who handed it on and when (asked_of_by, asked_of_at). " +
+			limitedAssigneeDescription +
 			"A body naming both, or neither, is 400 INVALID_ASK. A bearer names its session in actor on a reword; a hand-on " +
 			"is the person's act, recorded as the person the credential acts for, and a token the secrets broker minted " +
 			"for a person's pod, which acts for its person but is not the person, is refused it, 403 PERSON_POD_TOKEN. " +

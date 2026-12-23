@@ -1652,6 +1652,9 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// told to continue is handled as it is for every other early answer.
 		handler = s.gateRouteScopes(route.OAuthScopes, handler)
 	}
+	if route.Sight == sightProjectSettings {
+		handler = s.holdOpenViewer("limited members cannot change project settings", handler)
+	}
 	// Outside the scope gate and every layer inside it, so a request that sends as_of to a row
 	// that holds no history, or an as_of the row cannot read, is refused before anything the row
 	// does: before the row's own scopes, an id prefix's lookup, the stored-text check, the

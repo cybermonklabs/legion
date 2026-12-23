@@ -627,6 +627,14 @@ func (s *server) createStoredMessage(
 	// read-mark statement after the insert sees session replies that held the root first.
 	quote, occurrence := replyQuote(message.ReplyBlock)
 	var event model.Event
+	mention := inbox.MentionWrite{ThreadID: root, Kind: "message", IssueKey: issueKey, ID: messageID, At: createdAt, Author: actor}
+	var mentionTargets []string
+	if input.mentionPeople != nil {
+		mentionTargets, err = visiblePersonMentions(ctx, tx, mention, bodyPersonMentions(input.Body, s.deps.Origins), nil)
+		if err != nil {
+			return model.Message{}, nil, err
+		}
+	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		if block != nil && (!marksAgentRead || parent.ID != root) {
 			queueReplyParentMessageLock(b, parent.ID)
@@ -642,10 +650,8 @@ func (s *server) createStoredMessage(
 			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		`, messageID, issueKey, author, input.Body, input.Target, input.InReplyTo, message.RepliesToBlock, quote, occurrence, createdAt)
-		if input.mentionPeople != nil {
-			inbox.RecordMentions(b, inbox.MentionWrite{
-				ThreadID: root, Kind: "message", IssueKey: issueKey, ID: messageID, At: createdAt, Author: actor,
-			}, bodyPersonMentions(input.Body, s.deps.Origins), nil, mentionedPeople(input.mentionPeople))
+		if len(mentionTargets) != 0 {
+			inbox.RecordMentions(b, mention, mentionTargets, nil, mentionedPeople(input.mentionPeople))
 		}
 		// A direct Send's request key commits with its message (message_send_request_keys), so
 		// the author's read finds the key as soon as it finds the message.

@@ -26,18 +26,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// refusedByTheGate reports whether response is the gate's own answer to a caller route's class
-// refuses: on a sightPath route the 404 of a row the caller does not see or nobody holds
-// (sightNotFound), and on every other class 403 RESTRICTED_MEMBER.
+// refusedByTheGate recognizes the class's own 404 or 403. A project setting keeps the
+// usual hidden-project 404 for full members and refuses limited members without a lookup.
 func refusedByTheGate(route apiRoute, response *httptest.ResponseRecorder) bool {
-	code, message := apicode.RestrictedMember, ""
-	if route.Sight == sightPath {
-		notFound, noun := sightNotFound(route)
-		code, message = notFound, noun+" not found"
-	}
-	name, status, _ := codePair(route.Version, code)
 	refusal := gateRefusalOf(response)
-	return response.Code == status && refusal.Code == name && (message == "" || refusal.Error == message)
+	restricted, forbidden, _ := codePair(route.Version, apicode.RestrictedMember)
+	if route.Sight == sightProjectSettings && response.Code == forbidden && refusal.Code == restricted {
+		return true
+	}
+	if route.Sight == sightPath || route.Sight == sightProjectSettings {
+		notFound, noun := sightNotFound(route)
+		name, status, _ := codePair(route.Version, notFound)
+		return response.Code == status && refusal.Code == name && refusal.Error == noun+" not found"
+	}
+	return response.Code == forbidden && refusal.Code == restricted
 }
 
 // sightWalkWant is what one viewer, at a browser, is to meet on one row: the gate's refusal, or
@@ -48,6 +50,11 @@ func refusedByTheGate(route apiRoute, response *httptest.ResponseRecorder) bool 
 // restricted member at all.
 func sightWalkWant(route apiRoute, login string, hiddenPrivate bool) (refused bool) {
 	switch route.Sight {
+	case sightProjectSettings:
+		if login == sightRestricted {
+			return true
+		}
+		fallthrough
 	case sightPath:
 		if route.ProjectOf == projectPathSession {
 			return hiddenPrivate || login == sightRestricted
@@ -129,6 +136,11 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 						if runs != 0 && !marked || refusedByTheGate(route, response) {
 							t.Errorf("%s (%s) at %s as %s: ran %d times (marked hidden %t), answered %d %s; want the hidden-target check's answer of a missing row",
 								name, route.Sight, path, login, runs, marked, response.Code, response.Body.String())
+						}
+					case refused && route.Sight == sightProjectSettings && login == sightRestricted:
+						if runs != 0 || response.Code != http.StatusForbidden || gateRefusalOf(response).Code != apicode.RestrictedMember.Name() {
+							t.Errorf("%s at %s as %s: ran %d times, answered %d %s; want 403 RESTRICTED_MEMBER",
+								name, path, login, runs, response.Code, response.Body.String())
 						}
 					case refused:
 						if runs != 0 || !refusedByTheGate(route, response) {
