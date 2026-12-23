@@ -80,8 +80,7 @@ func acceptanceEdgesIssues(t *testing.T) *timelineFixture {
 // acceptanceEdgesMigration is the migration of the views these tests read.
 const acceptanceEdgesMigration = "20261222070702_acceptance_edges.up.sql"
 
-// acceptanceEdgesStore is a migrated store holding the fixture above, its edges stored by a refresh
-// after it (refreshBlockers), the refreshes' schedules held.
+// acceptanceEdgesStore is a migrated store holding the fixture above.
 func acceptanceEdgesStore(t *testing.T) *telemetrytest.Store {
 	t.Helper()
 	store := migratedStore(t)

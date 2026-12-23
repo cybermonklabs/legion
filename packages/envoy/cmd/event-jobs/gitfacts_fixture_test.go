@@ -318,7 +318,6 @@ func (f *fakeGitStore) newestRuns(repository string) map[uint64]gitPRRunRow {
 	return newest
 }
 
-// prRuns reads each row's state_at, and its run_at where it has none, as the column's default does.
 func (f *fakeGitStore) prRuns(_ context.Context, repository string) ([]prRun, error) {
 	var runs []prRun
 	for _, run := range f.newestRuns(repository) {

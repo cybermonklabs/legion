@@ -117,8 +117,6 @@ type reviewItem struct {
 	SubmittedMillis int64  `json:"submitted_ms"`
 }
 
-// prRun is a pull request's newest events.git_pr_runs row. StateMillis is its state_at: the time of
-// the source of the state it records.
 type prRun struct {
 	PR          uint64 `json:"pr"`
 	StateMillis int64  `json:"state_ms"`
@@ -1256,8 +1254,6 @@ type gitApprovalRow struct {
 	Dismissed    uint8  `json:"dismissed"`
 }
 
-// gitPRRunRow is an events.git_pr_runs row. StateAt is the time of the source of State, which
-// runList compares a stored item's received_at with.
 type gitPRRunRow struct {
 	Repo    string `json:"repo"`
 	PR      uint64 `json:"pr"`

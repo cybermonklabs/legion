@@ -9,13 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// Each pull request Dispatch credits to an issue is one of the issue's pull requests, whether or not
-// the store holds a GitHub delivery of it (INFRA-979 R62). TL-7 has three credits: acme/widgets#7,
-// opened and merged, and acme/widgets#9 and acme/secret#3, of which the store holds no delivery.
-// events.issue_pull_requests gives all three, #9 and #3 with GitHub's fields empty: no time, no
-// wait, no queue removal and no queue stay. legion_reader, once TL is public and a snapshot names
-// acme/secret as private PV's, reads #7 and #9 and not #3 from TL-7's stored row. The control is
-// the view made again with the INNER JOIN it had, which drops #9 and #3.
 func TestAnIssuesPullRequestsKeepEveryCreditedPullRequest(t *testing.T) {
 	store := migratedStore(t)
 	holdTimelineRefreshes(t, store)

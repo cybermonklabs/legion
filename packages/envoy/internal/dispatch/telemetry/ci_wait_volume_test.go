@@ -124,9 +124,7 @@ FROM numbers(500000)`,
 }
 
 // removeCIJobIndexFilter recreates the production view without only its
-// indexed IN clause, so the control takes the same join over the whole table:
-// the set form events.issue_ci_jobs_of, which events.issue_ci_jobs reads, as
-// its newest migration writes it.
+// indexed IN clause, so the control takes the same join over the whole table.
 func removeCIJobIndexFilter(t *testing.T, store *telemetrytest.Store) func() {
 	t.Helper()
 	original := timelineStatement(t, "CREATE OR REPLACE VIEW events.issue_ci_jobs_of\n")

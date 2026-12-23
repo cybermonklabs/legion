@@ -340,18 +340,15 @@ func newReadBarrier(t *testing.T, target string, runners int) string {
 // public projects and private repositories those views read; githubUseEngine, which it reads
 // through github_use_hourly and github_refused_hourly; the deployment's repository list,
 // code_repositories, which can name private projects and repositories and has no view; the
-// timeline's tables and views, each view of which it reads through its public view, and the stored
-// tree facts, tree_fact_rows, which it reads through issue_roots_public and first_starts_public;
-// the views of the versions, prompts and blockers migration, of the acceptance and edges migration
-// and of the project deploys migration, each of which it reads through its public view; the
-// prerequisite edges migration's records and waits, which it reads only as edges through
-// issue_blocked_by_edges_public; the stored blocker waits and edges and their rules
-// (storedBlockerObjects), which it reads through the blocker views' public views; the step and
-// repository CI views, each of which it reads through its public view, and their inputs; the
-// review rounds' table and view, the view of which it reads
-// through its public view; and Dispatch's views (dispatchReadViews), each read through its public
-// view too. events.github_rate's malformed count, events.github_rate_malformed, names no project,
-// and legion_reader reads it.
+// timeline's tables and views, each view of which it reads through its public view; the views
+// of the versions, prompts and blockers migration, of the acceptance and edges migration and of the
+// project deploys migration, each of which it reads through its public view; the prerequisite
+// edges migration's records and waits, which it reads only as edges through
+// issue_blocked_by_edges_public; the step and repository CI views, each of which it reads
+// through its public view, and their inputs; the review rounds' table and view, the view of
+// which it reads through its public view; and Dispatch's views (dispatchReadViews), each read
+// through its public view too. events.github_rate's malformed count,
+// events.github_rate_malformed, names no project, and legion_reader reads it.
 var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", "dispatch_events_history", "dispatch_records", "project_visibility", "project_visibility_ranked", "public_projects",
 	"private_repositories", "legion_state_events", "legion_worker_events", "github_deliveries", "envoy_delivery_ends",
 	"ci_jobs", "ci_runs", "ci_markers", "github_rate", "github_rate_hour_cells", "github_rate_stream_hours", "github_rate_stream_days",
@@ -363,16 +360,9 @@ var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", 
 	versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, prerequisiteEdgesObjects, repositoryCIViews, reviewRoundsViews, dispatchReadViews, storedCIObjects,
 	storedBlockerObjects)
 
-// storedCIObjects are the table and views of 20261223060000_stored_ci_segments that legion_reader does
-// not read: the CI rows the CI refresh stores, the set forms of the CI views that it reads, the design
-// gates' set form the timeline refresh reads, and the stored visit segments the two segment views read.
 var storedCIObjects = []string{"issue_ci_rows", "pull_request_heads_of", "issue_ci_run_attempts_of", "issue_ci_jobs_of", "issue_ci_runs_of",
 	"issue_ci_summary_of", "issue_design_gate_holds_of", "stored_visit_segments"}
 
-// storedBlockerObjects are the tables and views of 20261223110000_blocker_waits_stored that
-// legion_reader does not read: the rules of the blocker waits and the blocked-by edges, which the
-// refreshes read, and the snapshots they store, which legion_reader reads through
-// issue_blocker_waits_public, issue_blocker_waits_summary_public and issue_blocked_by_edges_public.
 var storedBlockerObjects = []string{"issue_blocker_waits_rules", "issue_blocked_by_edges_rules", "issue_blocker_wait_rows", "issue_blocked_by_edge_rows"}
 
 // timelineViews are the views of the timeline migration, 20261222030000_issue_timeline, of the
@@ -933,8 +923,8 @@ func TestTheViewsKeepAProjectOutUntilItsVisibilityIsKnown(t *testing.T) {
 	}
 }
 
-// busInRows are the messages of every case of testdata/one-record and one refused_message_end,
-// which no case publishes yet, as rows of events.bus_in in JSONEachRow, and how many there are.
+// busInRows returns the shared one-record cases and a refused delivery as
+// JSONEachRow for events.bus_in, plus their row count.
 func busInRows(t *testing.T) (string, int) {
 	t.Helper()
 	type row struct {

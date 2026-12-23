@@ -464,6 +464,7 @@ func wholeFileMerges(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			s := newWholeSplit(t, tc.m, tc.base, tc.main, tc.branch)
 			o := runCarry(t, carry.Options{Dir: s.dir, Target: "main"})
 			if o.err != nil || o.code != 0 {
@@ -484,6 +485,7 @@ func wholeFileMerges(t *testing.T) {
 	}
 
 	t.Run("a clean whole-file merge", func(t *testing.T) {
+		t.Parallel()
 		m := joinedGuideMap()
 		s := newWholeSplit(t, m, wholeGuide,
 			edited(t, wholeGuide, "  value 1c\n\nentry beta\n", "  value 1c\n"),
@@ -507,6 +509,7 @@ func wholeFileMerges(t *testing.T) {
 	})
 
 	t.Run("a first entry that main adds where the merge base and the branch hold none", func(t *testing.T) {
+		t.Parallel()
 		m := joinedGuideMap()
 		base := "Preamble.\n\nbody 1\nbody 2\nbody 3\nbody 4\nbody 5\nbody 6\nbody 7\nbody 8\nbody 9\nbody 10\n"
 		main := edited(t, base, "body 2\n", "body 2\nentry alpha\n")
@@ -523,6 +526,7 @@ func wholeFileMerges(t *testing.T) {
 	})
 
 	t.Run("two entries added at one point, one by each side", func(t *testing.T) {
+		t.Parallel()
 		main := edited(t, wholeGuide, "  value 2c\n\n", "  value 2c\n\nentry delta\n  value 4\n\n")
 		w := wholeMap{m: joinedGuideMap(), base: wholeGuide, main: main, branch: edited(t, wholeGuide, "  value 2c\n\n", "  value 2c\n\nentry epsilon\n  value 5\n\n")}
 		s := newWholeSplits(t, w)
@@ -532,6 +536,7 @@ func wholeFileMerges(t *testing.T) {
 	})
 
 	t.Run("conflicted whole-file merges of two maps, finished as the last Next line says", func(t *testing.T) {
+		t.Parallel()
 		mainWhole := edited(t, boundaryMain, "  value 1c\n", "  value 1c on main\n", "  value 2b\n", "  value 2b on main\n")
 		branchWhole := edited(t, boundaryBranch, "Read each entry.\n", "Read each entry twice.\n")
 		notes := splittest.JoinedMap("20261201160000-notes", "docs/notes.md", "docs/notes", "^entry ")
@@ -581,6 +586,7 @@ func wholeFileMerges(t *testing.T) {
 			testrepo.RequireJJ(t)
 			for _, mode := range []string{"--colocate", "--no-colocate"} {
 				t.Run(mode, func(t *testing.T) {
+					t.Parallel()
 					ws := filepath.Join(t.TempDir(), "ws")
 					testrepo.JJ(t, filepath.Dir(ws), "git", "clone", mode, s.dir, ws)
 					testrepo.JJ(t, ws, "new", s.head)
@@ -696,6 +702,7 @@ func wholeFileMerges(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			s := newWholeSplit(t, tc.m, wholeGuide, boundaryMain, boundaryBranch)
 			tc.layout(t, &s)
 			o := runCarry(t, carry.Options{Dir: s.dir, Target: "main"})

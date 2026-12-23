@@ -12,18 +12,8 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// hostStartWait bounds the credential wait of the starts TestAHostsListenerReadsTheStreamAndMakesNone
-// runs: each start meets no refusal of its credential, so the bound only shortens a start that
-// waits one out, as an owning start under the host's grant would wait out the refusal of its
-// create.
 const hostStartWait = 5 * time.Second
 
-// A host's listener (ENVOY_LISTENER_ROLE=host) connects as the user that every session on its
-// host shares, whose grant (natsgrant.Host) holds no create or update of any stream, so it owns
-// none: its start reads the notification stream and changes nothing of it. On a server that holds
-// no stream the start ends at once naming the missing stream, having sent no create; a listener
-// with a user of its own (natsgrant.Listener), which owns the stream, then creates it, and the
-// host's listener's start connects and leaves the stream's configuration as it found it.
 func TestAHostsListenerReadsTheStreamAndMakesNone(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv.
 	hostSeed, hostPublic := testnats.User(t)

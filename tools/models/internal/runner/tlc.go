@@ -17,9 +17,11 @@ import (
 )
 
 const (
-	tlcStackSize  = "-Xss515m"
-	tlcCollector  = "-XX:+UseParallelGC"
-	tlaProperties = "INIT q_init\nNEXT q_step\n"
+	tlcStackSize          = "-Xss515m"
+	tlcCollector          = "-XX:+UseParallelGC"
+	tlaProperties         = "INIT q_init\nNEXT q_step\n"
+	serverHost            = "127.0.0.1"
+	statisticsOptInDomain = "-Dutil.ExecutionStatisticsCollector.domain=["
 )
 
 type tlaKey struct{ dir, file, module string }
@@ -149,7 +151,7 @@ func (q *search) transpile(ctx context.Context, dir, file, module string, limit 
 		return "", out, fmt.Errorf("quint compile --target=tlaplus %s: %s", module, out.Problem)
 	}
 	args := []string{q.env["QUINT"], "compile", "--target=tlaplus", "--main", module,
-		"--invariant", "true", "--apalache-version", q.apalache, fmt.Sprintf("--server-endpoint=localhost:%d", proc.Port()), "--verbosity=0", file}
+		"--invariant", "true", "--apalache-version", q.apalache, fmt.Sprintf("--server-endpoint=%s:%d", serverHost, proc.Port()), "--verbosity=0", file}
 	out = q.session.captureHeld(ctx, checker.Command{Args: args, Dir: dir, Env: q.env, Timeout: limit, Deadline: deadline, SplitStderr: true})
 	if tool := verdict.Fetched(out); tool != "" {
 		return "", out, fmt.Errorf("quint compile --target=tlaplus %s: Quint tried to fetch %s", module, tool)
@@ -209,7 +211,7 @@ func (q *search) runTLC(ctx context.Context, m *tlaModule, module string, c tlcC
 		return checker.Output{Code: -1, Problem: manifest.OneLine(err.Error())}
 	}
 	args := []string{filepath.Join(q.env["JAVA_HOME"], "bin", "java"),
-		"-Xmx" + cmp.Or(q.bounds.Heap, "1G"), tlcStackSize, tlcCollector, "-Djava.io.tmpdir=" + meta,
+		"-Xmx" + cmp.Or(q.bounds.Heap, "1G"), tlcStackSize, tlcCollector, "-Djava.io.tmpdir=" + meta, statisticsOptInDomain,
 		"-cp", q.jar(), "tlc2.TLC", "-deadlock", "-workers", cmp.Or(q.bounds.Workers.String(), "1"),
 		"-metadir", meta, main}
 	return q.session.captureSlots(ctx, checker.Command{Args: args, Dir: m.dir, Env: q.env, Timeout: limit}, q.workers)

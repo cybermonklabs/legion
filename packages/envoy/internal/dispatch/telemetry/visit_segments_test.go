@@ -78,8 +78,6 @@ func TestStageVisitSegmentsAddUpToTheVisit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The segments read the issue's stored rows: its timeline row (visits, the queue's stays, design
-	// gates) and its CI row (the CI's intervals).
 	refreshTimeline(t, store)
 	refreshCI(t, store)
 

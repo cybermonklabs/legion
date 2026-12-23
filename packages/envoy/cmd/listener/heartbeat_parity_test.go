@@ -1,8 +1,5 @@
 package main
 
-// The answer an unchanged heartbeat gives, against the answer a full registration of the same
-// body gives.
-
 import (
 	"encoding/json"
 	"io"
@@ -21,29 +18,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// TestAnUnchangedHeartbeatAnswersWhatTheFullRegistrationAnswered compares, byte for byte, the
-// answer of a heartbeat that takes the unchanged path, by registerBody's two oracles, with the
-// answer a full registration of the same body gives at the same moment, inside
-// store.InterestRefreshAge of the row's last write: that full registration is made on a second
-// listener of the same server, which keeps nothing of the session, holds no durable binding and so
-// runs the full path, as its own two oracles show, and it comes after the heartbeat, so its writes
-// move nothing the heartbeat's decision reads. Each answer has gap false. The rows: a private topic,
-// a topic no stream subject captures, a topic in the old form of its name, a GitHub repository no
-// event of which the stream holds, whose warning the answering listener's cache keeps, a stored
-// topic of another project an edge listener drops, a topic the consumer filter leaves out, and a
-// session whose first answer had gap true.
-//
-// Two rows hold the cases in which the uncaptured warnings differ, each on a listener whose client
-// reads the deployed subjects again quickly. In the roll row the kept answer warned a topic only a
-// subject this build does not compile captures, and a newer build's start then adds that subject
-// while the listener's periodic read of the subjects is held at a relay (testnats.UnansweredRelay):
-// the unchanged answer equals the kept answer, sends no read of the deployed subjects, and differs
-// from a full registration's answer in that topic's warning alone; once the held read is answered,
-// the next heartbeat runs the full path and answers what a full registration does. In the
-// failed-read row every read of the deployed subjects goes unanswered at the relay, for a NATS user
-// that may read the stream: the unchanged answer keeps the kept warning and sends no read, while a
-// full registration on a listener whose read goes unanswered the same way warns of no topic, and
-// the two differ in nothing else.
+// If this test fails because it is brittle, delete it.
 func TestAnUnchangedHeartbeatAnswersWhatTheFullRegistrationAnswered(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -67,15 +42,11 @@ func TestAnUnchangedHeartbeatAnswersWhatTheFullRegistrationAnswered(t *testing.T
 	}
 }
 
-// fullOn is a registration of s on rig, a second listener of c's server, which must take the full
-// path by registerBody's two oracles, read on c's wire.
 func (c *causeCase) fullOn(t *testing.T, rig *causeRig, s *causeSession, what string) subscribeAnswer {
 	t.Helper()
 	return (&causeCase{url: c.url, a: rig, wire: c.wire}).register(t, s, what, wantFullPath)
 }
 
-// requireSameAnswer fails the row unless unchanged, an unchanged heartbeat's answer, is full's, a
-// full registration's of the same body, byte for byte, with gap false.
 func requireSameAnswer(t *testing.T, unchanged, full subscribeAnswer) {
 	t.Helper()
 	if unchanged.Delivery == nil || unchanged.Delivery.Gap == nil || *unchanged.Delivery.Gap {
@@ -86,8 +57,6 @@ func requireSameAnswer(t *testing.T, unchanged, full subscribeAnswer) {
 	}
 }
 
-// requireDifferInWarningAlone fails the row unless unchanged warns warning, full does not, and the
-// two answers are the same but for that warning.
 func requireDifferInWarningAlone(t *testing.T, unchanged, full subscribeAnswer, warning string) {
 	t.Helper()
 	decode := func(answer subscribeAnswer) map[string]any {
@@ -115,9 +84,6 @@ func requireDifferInWarningAlone(t *testing.T, unchanged, full subscribeAnswer, 
 	}
 }
 
-// parityRow registers s in full on c's listener and checks its first answer with first, sends the
-// heartbeat that must take the unchanged path, and then registers the same body in full on a
-// second listener of the server and requires the two answers the same, byte for byte.
 func parityRow(t *testing.T, c *causeCase, s *causeSession, first func(subscribeAnswer)) {
 	t.Helper()
 	second := c.second(t, causeRigConfig{})
@@ -127,7 +93,6 @@ func parityRow(t *testing.T, c *causeCase, s *causeSession, first func(subscribe
 	requireSameAnswer(t, unchanged, c.fullOn(t, second, s, "a second listener's full registration of the same body"))
 }
 
-// requireWarnedWith fails the row unless answer holds a warning beginning with prefix.
 func requireWarnedWith(t *testing.T, answer subscribeAnswer, prefix string) {
 	t.Helper()
 	if !slices.ContainsFunc(answer.Warnings, func(warning string) bool { return strings.HasPrefix(warning, prefix) }) {
@@ -158,8 +123,6 @@ func parityRowLegacy(t *testing.T) {
 	parityRow(t, c, s, func(answer subscribeAnswer) { requireWarnedWith(t, answer, legacy+" is the old form of") })
 }
 
-// parityRowRepository answers the warning from the answering listener's cache
-// (repositoryWarningCache) and the second listener's from its own lookup.
 func parityRowRepository(t *testing.T) {
 	c := newCauseCase(t, causeRigConfig{})
 	c.a.deps.repositoryWarnings = &repositoryWarningCache{}
@@ -174,18 +137,12 @@ func parityRowLeftOut(t *testing.T) {
 	parityRow(t, c, s, func(answer subscribeAnswer) { requireWarnedWith(t, answer, outside+" was not registered") })
 }
 
-// parityRowGap registers a session whose resume point is below the stream's first sequence, as
-// TestSessionConsumerResumePointBelowTheStreamsFirstSequenceIsAnsweredAGap builds it: the
-// registration that creates its consumer is answered gap true, and every answer after it, its
-// consumer standing, gap false.
 func parityRowGap(t *testing.T) {
 	c := newCauseCase(t, causeRigConfig{})
 	s := newCauseSession(t, "parity_gap", "notifications.team.parity")
 	agent := contracts.LegacyAgentSubject(s.id)
 	gone := c.a.store(t, agent)
 	kept := c.a.store(t, agent)
-	// The session answers the frame of the message the purge keeps, which its new consumer
-	// delivers, so its relay never pauses on it.
 	startSessionStandIn(t, c.url, s.id, answerDone)
 	if err := c.a.harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: kept}); err != nil {
 		t.Fatalf("purge the stream below %d: %v", kept, err)
@@ -198,10 +155,6 @@ func parityRowGap(t *testing.T) {
 	})
 }
 
-// parityRowEdgeDropped registers at an edge listener serving PRIV a session whose interest row
-// another listener stored with a subject of no project: the first registration drops it from the
-// row and warns of it, and neither the unchanged heartbeat nor a second edge listener's full
-// registration after it, whose row no longer holds it, does.
 func parityRowEdgeDropped(t *testing.T) {
 	const slack, privIssues = "notifications.slack.>", "notifications.dispatch.issue.PRIV.>"
 	url := testnats.URL(t)
@@ -219,11 +172,6 @@ func parityRowEdgeDropped(t *testing.T) {
 	requireSameAnswer(t, unchanged, full)
 }
 
-// parityRowRoll is the roll row: the answering listener's client reads the stream's info through a
-// relay that holds its periodic read of the deployed subjects while the newer build's subject
-// lands, and reads them every 100 ms otherwise; its keeper's read of the stream waits past the row.
-// The wire at the server sees no read the relay holds, so a read in the unchanged heartbeat's
-// window is one the heartbeat sent.
 func parityRowRoll(t *testing.T) {
 	if bus.StreamCaptures(rollTopic) {
 		t.Fatalf("this build compiles a subject capturing %s; the row needs a topic only a newer build's subject captures", rollTopic)
@@ -233,8 +181,6 @@ func parityRowRoll(t *testing.T) {
 	relay := testnats.StartUnansweredRelayOn(t, url, testnats.StreamInfo(bus.Stream))
 	quiet := []bus.ConnectOption{bus.WithKeepInterval(backgroundReadsHeld)}
 	c := newCauseCaseOn(t, url, causeRigConfig{clientURL: relay.URL(), clientOptions: append(slices.Clone(quiet), bus.WithStreamSubjectsRefresh(100*time.Millisecond))})
-	// The second listener's client reads the stream on no period of its own within the row, so
-	// the wire's reads of the stream's info in the unchanged heartbeat's window are the heartbeat's.
 	second := c.second(t, causeRigConfig{clientOptions: append(slices.Clone(quiet), bus.WithStreamSubjectsRefresh(backgroundReadsHeld))})
 	c.wire.syncRig(t, second.sessionConsumerRig)
 	client := c.a.harness.client
@@ -276,11 +222,6 @@ func parityRowRoll(t *testing.T) {
 	}
 }
 
-// parityRowFailedRead is the failed-read row: the answering listener's client and a second
-// listener's both read the stream's info through one relay that, once armed, leaves every read of
-// the deployed subjects unanswered. Neither client reads the subjects or the stream on a period of
-// its own within the row, and the second one's read ends at the bus's own wait
-// (bus.WithRequestWait(0)), inside its registration's budget.
 func parityRowFailedRead(t *testing.T) {
 	if bus.StreamCaptures(rollTopic) {
 		t.Fatalf("this build compiles a subject capturing %s; the row needs a topic no stream subject captures", rollTopic)

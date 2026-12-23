@@ -595,9 +595,6 @@ func TestGitFactsBackfillsTheNamedPullRequests(t *testing.T) {
 	}
 }
 
-// TestGitHubClientWaitsOutARateLimit has GitHub refuse a read for its spent primary limit, then
-// for a secondary limit, then answer it: the client waits as long as each answer says and reads
-// again. The control: a 403 that names no rate limit fails at once.
 func TestGitHubClientWaitsOutARateLimit(t *testing.T) {
 	t.Parallel()
 	reset := time.Now().Add(90 * time.Second).Unix()
@@ -646,9 +643,6 @@ func TestGitHubClientWaitsOutARateLimit(t *testing.T) {
 	}
 }
 
-// TestGitHubClientWaitsOnceForARefusedReadUnderTheReserve has GitHub refuse a read for its spent
-// limit, then answer the read again and the next one without rate headers: the client with a
-// reserve waits once, for the refusal, and the reserve does not wait again for the same reset.
 func TestGitHubClientWaitsOnceForARefusedReadUnderTheReserve(t *testing.T) {
 	t.Parallel()
 	reset := time.Now().Add(time.Hour).Unix()
@@ -752,11 +746,6 @@ func (f *fakeGitStore) fixRow(stamp string, id uint64) (gitReturnFixRow, bool) {
 	return gitReturnFixRow{}, false
 }
 
-// TestGitFactsKeepsABackfilledFixEndpointOnLaterRuns has a reviewer request changes and then
-// approve, both before the store's first item, so the backfill reads both from GitHub. A later run
-// with nothing new keeps the fix after the request ending at the approval's commit, as the
-// backfill had it. The control: the head, where a run that forgot the approval would end the fix,
-// changes production lines.
 func TestGitFactsKeepsABackfilledFixEndpointOnLaterRuns(t *testing.T) {
 	t.Parallel()
 	x := newFactsFixture(t)
@@ -784,10 +773,6 @@ func TestGitFactsKeepsABackfilledFixEndpointOnLaterRuns(t *testing.T) {
 	}
 }
 
-// TestGitFactsReadsAClosedPullRequestAgainWhenItsLastFactsWereRefused closes a pull request after
-// a fix pushed on a requested change, and has the store refuse the return fixes of the run that
-// reads the close. That run writes no git_pr_runs row for it, so the next run reads it again and
-// writes the fix. The control: the fix row from before the close ends at the old head.
 func TestGitFactsReadsAClosedPullRequestAgainWhenItsLastFactsWereRefused(t *testing.T) {
 	t.Parallel()
 	h := buildFactsHistory(t)
@@ -817,8 +802,6 @@ func TestGitFactsReadsAClosedPullRequestAgainWhenItsLastFactsWereRefused(t *test
 	}
 }
 
-// TestGitHubClientRetriesARateLimitedReadWithTheTokenItHoldsThen rewrites the token file while
-// the client waits out a rate limit: the read it sends again carries the new token.
 func TestGitHubClientRetriesARateLimitedReadWithTheTokenItHoldsThen(t *testing.T) {
 	t.Parallel()
 	file := filepath.Join(t.TempDir(), "token")
@@ -858,8 +841,6 @@ func gitWrapper(t *testing.T, script string) string {
 	return path
 }
 
-// TestGitFactsFetchesWithTheTokenTheFileHoldsAtEachFetch rewrites the token file between two runs
-// of one job: each fetch carries the token the file holds when it starts.
 func TestGitFactsFetchesWithTheTokenTheFileHoldsAtEachFetch(t *testing.T) {
 	t.Parallel()
 	h := buildFactsHistory(t)
@@ -894,9 +875,6 @@ func TestGitFactsFetchesWithTheTokenTheFileHoldsAtEachFetch(t *testing.T) {
 	}
 }
 
-// TestGitFactsFindsTheOnsetWhenAConflictComesBack has the base bring #1's conflict, revert it, and
-// bring it again: the onset is the first commit that conflicts. The control: a bisection of the
-// same commits lands on the last one, since the middle ones do not conflict.
 func TestGitFactsFindsTheOnsetWhenAConflictComesBack(t *testing.T) {
 	t.Parallel()
 	h := buildFactsHistory(t)
@@ -918,10 +896,6 @@ func TestGitFactsFindsTheOnsetWhenAConflictComesBack(t *testing.T) {
 	}
 }
 
-// TestGitFactsFailsTheRepositoryWhenAReviewedCommitCannotBeFetched has the fetch of a reviewed
-// commit that only the remote holds fail as a network failure does: the repository fails, so the
-// next run reads it again. The control: a reviewed commit the remote does not have is skipped and
-// the run is ok.
 func TestGitFactsFailsTheRepositoryWhenAReviewedCommitCannotBeFetched(t *testing.T) {
 	t.Parallel()
 	h := buildFactsHistory(t)
@@ -946,8 +920,6 @@ func TestGitFactsFailsTheRepositoryWhenAReviewedCommitCannotBeFetched(t *testing
 	}
 }
 
-// TestGitFactsCountsAFixWithALineLongerThanAnyBuffer has a fix add one line of 65 MiB, longer than
-// the 64 MiB a line scanner held: the run reads it as one production line.
 func TestGitFactsCountsAFixWithALineLongerThanAnyBuffer(t *testing.T) {
 	t.Parallel()
 	x := newFactsFixture(t)
@@ -965,11 +937,6 @@ func TestGitFactsCountsAFixWithALineLongerThanAnyBuffer(t *testing.T) {
 	}
 }
 
-// TestGitFactsCountsACommentBehindLongIndentationAsAComment has a fix add one comment line whose
-// indentation is longer than the 64 KiB chunk git's patch is read in, one whose `//` is split
-// across the chunk's end, one indented with a no-break space (U+00A0, which strings.TrimSpace
-// removes), and one whose no-break space a chunk's end splits: each counts as a comment, not
-// production. The control: the same fix with code after the indentation counts as production.
 func TestGitFactsCountsACommentBehindLongIndentationAsAComment(t *testing.T) {
 	t.Parallel()
 	edge := strings.Repeat(" ", 64<<10-2)

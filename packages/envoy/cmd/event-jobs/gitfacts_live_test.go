@@ -16,8 +16,6 @@ import (
 
 var testLoginSecret = regexp.MustCompile(`CREATE USER IF NOT EXISTS (\w+) IDENTIFIED WITH sha256_password BY '([^']+)'`)
 
-// TestGitFactsLive runs the job on a store with Legion's migrations and the test copy of the
-// deployment's git facts objects, as its login, over the scripted repository of the unit tests.
 func TestGitFactsLive(t *testing.T) {
 	ctx := t.Context()
 	live := telemetrytest.Start(t, telemetrytest.EnvOptions())
@@ -62,7 +60,6 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 
 	h := buildFactsHistory(t)
 	seq := 0
-	// deliver stores a delivery the listener sent at received and the store wrote at written.
 	deliver := func(t *testing.T, kind, action string, number uint64, received, written time.Time, payload map[string]string) {
 		t.Helper()
 		seq++
@@ -149,7 +146,6 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 	if !t.Run("AForcePushDropsAMergeFromTheCurrentView", func(t *testing.T) {
 		rebased := h.remote.commitOn(h.b1, factsAt(3.2), "first, rebased", map[string]string{"f1.txt": lines("f1", 1, 3)})
 		h.remote.pull(1, rebased)
-		// The store writes the synchronize after the next run's stamp; that run reads it all the same.
 		deliver(t, "pr", "synchronize", 1, factsAt(3.2), factsAt(4.5), map[string]string{"state": "open", "merged": "false", "head_sha": rebased})
 		asked := h.github.count()
 		if err := jobAt(4).run(ctx); err != nil {
@@ -164,7 +160,6 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 		if got := count(t, "SELECT count() FROM events.git_merges_current WHERE pr = 3"); got != "1" {
 			t.Fatalf("#3's current merges = %s, want its one", got)
 		}
-		// #1's state is the synchronize's, as of its send time; #3's, with no item, the backfill's.
 		for pr, want := range map[int]string{1: factsStamp(3.2), 3: factsStamp(3)} {
 			if got := count(t, "SELECT toString(state_at) FROM events.git_pr_runs FINAL WHERE pr = "+strconv.Itoa(pr)); got != want {
 				t.Fatalf("#%d's state_at = %q, want %q", pr, got, want)
