@@ -762,7 +762,7 @@ go_tagged_test(
     timeout = "moderate",
     of = "dispatch_test",
     deadline = 300,
-    shard_count = 8,
+    shard_count = 6,
     tag = "multiprocess",
 )
 
