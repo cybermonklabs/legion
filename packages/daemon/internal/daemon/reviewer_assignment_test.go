@@ -421,7 +421,9 @@ func testReviewAssignmentReturnsToOwnPullRequest(t *testing.T, replace bool) {
 	own := record.PullRequest{Issue: issue, Repo: repo, Number: ownPullRequest, Branch: "legion/CAPTURE-1",
 		Base: "main", State: record.PullRequestOpen, HeadSHA: ownHead, Failing: []string{}, Generation: 1}
 	seedLinks(t, rig.pool, issue, nil, own)
-	writeRecords(t, rig.pool, assignReviewBeside(issue, 42, assignedHead, ownPullRequest))
+	if !replace {
+		writeRecords(t, rig.pool, assignReviewBeside(issue, 42, assignedHead, ownPullRequest))
+	}
 
 	var reviews githubReviews
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -465,10 +467,13 @@ func testReviewAssignmentReturnsToOwnPullRequest(t *testing.T, replace bool) {
 
 	rig.handle(supervise.RequestSpawn{Claim: rig.token})
 	rig.ready()
-	if head := rig.machine.Claim().ReviewLaunchHead; head != assignedHead {
-		t.Fatalf("the reviewer initially launched at %s, want the side head %s", head, assignedHead)
-	}
 	head, number := assignedHead, 42
+	if replace {
+		head, number = ownHead, ownPullRequest
+	}
+	if got := rig.machine.Claim().ReviewLaunchHead; got != head {
+		t.Fatalf("the reviewer initially launched at %s, want %s", got, head)
+	}
 	resumes := 0
 	deliver := func(task string) {
 		rig.handle(supervise.RequestDeliver{Claim: rig.token, Task: task, Phase: phase.Reviewing, Generation: 1})
@@ -477,7 +482,22 @@ func testReviewAssignmentReturnsToOwnPullRequest(t *testing.T, replace bool) {
 			resumes = count
 		}
 	}
+	var earlier api.ReviewSubmitResponse
 	if replace {
+		deliver("approve the issue's own pull request")
+		rig.handle(supervise.StreamTurnStart{Claim: rig.token})
+		earlier = submit(api.ReviewSubmitRequest{Event: record.ReviewApprove, Head: rig.machine.Claim().ReviewLaunchHead})
+		if earlier.Head != ownHead || earlier.ReviewID == 0 {
+			t.Fatalf("the earlier own review = %+v, want a review ID at %s", earlier, ownHead)
+		}
+		rig.handle(supervise.StreamTurnEnd{Claim: rig.token})
+		writeRecords(t, rig.pool, assignReviewBeside(issue, 42, assignedHead, ownPullRequest))
+		deliver("review the side pull request")
+		if got := rig.machine.Claim().ReviewLaunchHead; got != assignedHead {
+			t.Fatalf("the side review launched at %s, want %s", got, assignedHead)
+		}
+		rig.handle(supervise.StreamTurnStart{Claim: rig.token}, supervise.StreamTurnEnd{Claim: rig.token})
+
 		sup, _ := newOutboxSupervisor(t, "capture", t.TempDir())
 		architect := noticeGrant(t, t.Context(), sup, grants, linkedIssue(t, rig.pool, issue), claim.RoleArchitect)
 		assigner := api.NewServer("127.0.0.1", 0, api.Options{
@@ -488,7 +508,6 @@ func testReviewAssignmentReturnsToOwnPullRequest(t *testing.T, replace bool) {
 		if out := post(assigner, "/legion/v1/reviews/assign", req); out.Code != http.StatusOK {
 			t.Fatalf("replace the abandoned side assignment = %d %s, want 200", out.Code, out.Body)
 		}
-		head, number = ownHead, ownPullRequest
 	}
 	deliver("review the assigned pull request")
 	if got := rig.machine.Claim().ReviewLaunchHead; got != head {
@@ -497,13 +516,15 @@ func testReviewAssignmentReturnsToOwnPullRequest(t *testing.T, replace bool) {
 	rig.handle(supervise.StreamTurnStart{Claim: rig.token})
 	review := api.ReviewSubmitRequest{Event: record.ReviewComment, Body: "I reviewed the assigned pull request."}
 	if replace {
-		// The tool names a target only for a side review.
-		review.Head = rig.machine.Claim().ReviewLaunchHead
+		// Re-use the earlier approval, with only the tool-provided launch head.
+		review = api.ReviewSubmitRequest{Event: record.ReviewApprove, Head: rig.machine.Claim().ReviewLaunchHead}
 	} else {
 		review.PullRequest = &api.ReviewPullRequest{Repo: repo, Number: number}
 	}
 	if got := submit(review); got.Head != head || got.ReviewID == 0 {
 		t.Fatalf("assigned review = %+v, want a review ID at %s", got, head)
+	} else if replace && got != earlier {
+		t.Fatalf("the replacement returned %+v, want the earlier approval %+v", got, earlier)
 	} else if retried := submit(review); retried != got {
 		t.Fatalf("retried assigned review = %+v, want the original review %+v", retried, got)
 	}

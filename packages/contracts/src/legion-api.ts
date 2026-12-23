@@ -3848,9 +3848,9 @@ export function legionReviewBodyMissing(event: string, body: string | undefined)
  * names a target explicitly. With no target, the daemon uses the task's own pull request. An
  * explicit target can be the task's own pull request, an open one linked to the task, or the
  * assigned pull request (`REVIEW_PULL_REQUEST_NOT_ASSIGNED` otherwise). A matching active
- * assignment supplies the built-in reviewer's head for a named target. Once GitHub confirms the
- * review at the assigned head, the daemon records the review and clears that assignment in the
- * same transaction. The daemon also refuses a role that submits
+ * assignment supplies the built-in reviewer's head for a named target. The daemon clears the
+ * exact matching assignment in the transaction that records the confirmed review or returns
+ * the review already recorded for the identical request. The daemon also refuses a role that submits
  * no review this way (`REVIEW_ROLE_FORBIDDEN`), an event that is none of the three
  * (`REVIEW_EVENT_INVALID`), a task with no pull request (`REVIEW_NO_PULL_REQUEST`), a changed head
  * (`REVIEW_HEAD_MOVED`), ambiguous recovery of a lost create (`REVIEW_SUBMISSION_AMBIGUOUS`) and
@@ -4225,7 +4225,7 @@ export const LegionChildRequest = z.strictObject({
  * the issue's last one, at the issue's generation and its tree's run. The built-in reviewer
  * launches at the assigned head even when the issue's own pull request is open. Recording or
  * linking the target does not change the assignment. Submitting the assigned review clears it.
- * To replace an unfinished side review, assign the issue's own pull request at its current head.
+ * To replace an unfinished side review, assign the reviewer's task pull request at its current head.
  * If the head changes before the reviewer submits, assign the new head. This also retries a
  * reviewer that failed on the moved head (`assigned_head_moved`). A stopping daemon records the
  * assignment but refuses that retry with 503 `DAEMON_STOPPING`. The issue's tree architect alone can assign it

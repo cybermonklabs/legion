@@ -5,9 +5,10 @@ package api
 // pull request without preventing its review. The built-in reviewer launches at the active
 // assignment even while its task's own pull request is open. A named submission uses the
 // matching assignment's head instead of an own or linked record's head. An unnamed submission
-// still targets the task's own pull request. When the built-in reviewer submits at the assigned
-// head, the daemon records the review and clears that assignment in the same transaction.
-// To replace an unfinished side review, the architect can assign the issue's own pull request.
+// still targets the task's own pull request. A confirmed submission clears its exact matching
+// assignment in the transaction that records or reads back the review. A replay of the same
+// request uses the existing review instead of posting another. To replace an unfinished side
+// review, the architect can assign the reviewer's task pull request.
 // The request and answer shapes do not change.
 const linkedReviewAssignmentContract = 20261223001920
 

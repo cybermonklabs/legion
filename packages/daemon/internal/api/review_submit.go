@@ -28,8 +28,8 @@ import (
 
 // ReviewSubmitRequest is the body of `POST /legion/v1/reviews/submit`: the grant of the role that
 // submits the review, its event (record.ReviewApprove, ReviewRequestChanges or ReviewComment), its
-// body, required for every event but an approval, its inline findings, and the pull request it is
-// of, where it is not the grant's task's own.
+// body, required for every event but an approval, its inline findings, and an optional pull
+// request. If none is named, the review is of the task's own pull request.
 type ReviewSubmitRequest struct {
 	GrantID     string             `json:"grantId"`
 	Head        string             `json:"head,omitempty"`
@@ -109,7 +109,8 @@ type githubReviewCreate struct {
 // to create it, under a key the same request makes again (reviewRequestKey). A retry excludes
 // those earlier reviews and recovers only one exact, unowned review by the review App; ambiguous
 // recovery is refused. The transaction that applies the review to the workflow records its
-// GitHub ID and completes its matching assignment (submissionRecorder). A lock on each pull
+// GitHub ID and completes its matching assignment (submissionRecorder). Returning a confirmed
+// review for the same request also completes its matching assignment. A lock on each pull
 // request prevents a submission from mistaking another request's in-flight create for its own.
 // A supplied head must match the selected head. When the reviewer names a pull request, a
 // matching active assignment supplies that head instead of the current own or linked head.
@@ -193,6 +194,13 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	if err := store.Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		submitted, err = s.records.StartSubmittedReview(ctx, tx, submitted)
+		if assigned := target.assignment; err == nil && submitted.ReviewID != 0 && assigned != nil &&
+			submitted.Entry == entry && submitted.Number == assigned.Number && submitted.Head == assigned.Head &&
+			strings.EqualFold(submitted.Repo, assigned.Repo) {
+			// An identical confirmed review fulfills this assignment, even if the architect
+			// recorded it after the review. Delete only the assignment selected by this request.
+			return s.records.CompleteReviewAssignment(ctx, tx, *assigned)
+		}
 		return err
 	}); err != nil {
 		s.logRequestFailure(r, err, "api: record a review submission", "issue", grant.Issue)
