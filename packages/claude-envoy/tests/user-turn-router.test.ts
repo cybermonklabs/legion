@@ -6971,6 +6971,48 @@ test("in a terminal session, a refusal that wrote nothing clears the handoff rec
   }
 })
 
+// Dispatch takes a handoff record's clear only from the session that accepted the Send, which a
+// /clear moves to a new id. A refusal that wrote nothing after such a /clear clears the record as
+// the session that accepted the Send, so Dispatch takes the clear. Control: the clear posted as the
+// session's current id.
+test("in a terminal session, a refusal that wrote nothing after a /clear clears the handoff record as the session that accepted the Send", async () => {
+  let current = SESSION
+  const calls: string[] = []
+  type HandoffInput = Parameters<DispatchClient["recordMessageDeliveryHandoff"]>[2]
+  const session = await harness({
+    link: fakeMod({
+      "session.message": () => {
+        current = "ses_cleared"
+        return { as: "row", deny: "the session is busy", wrote: "nothing" }
+      },
+    }).link,
+    sessionId: () => current,
+    dispatch: async () =>
+      ({
+        acceptMessageDelivery: async () => ({ ...accepted("ship it"), write_receipt: "pending" }),
+        recordMessageDeliveryHandoff: async (
+          _id: string,
+          _attempt: number,
+          input: HandoffInput,
+        ) => {
+          calls.push(`record as ${input.actor.id}`)
+          return accepted("ship it")
+        },
+        clearMessageDeliveryHandoff: async (_id: string, _attempt: number, input: HandoffInput) => {
+          calls.push(`clear as ${input.actor.id}`)
+          return accepted("ship it")
+        },
+      }) as unknown as DispatchClient,
+  })
+  try {
+    await session.router.route(frame(personSends("ship it"))).catch(() => undefined)
+    await session.router.idle()
+    expect(calls).toEqual([`record as ${SESSION}`, `clear as ${SESSION}`])
+  } finally {
+    await session.close()
+  }
+})
+
 test("in a terminal session, a refusal's clear that fails is owed, asked again after a restart, and the next offer's record waits for it", async () => {
   const key = `${MESSAGE}#1`
   const directory = turnDirectory()
@@ -11528,6 +11570,7 @@ async function handoffSession(directory: string, clock: { at: number }) {
   const waits: number[] = []
   const retries: (() => void)[] = []
   let host: InboxReceiptsHost | undefined
+  const asks = new Map<string, { readonly asked: Promise<"refused" | undefined>; ended: boolean }>()
   const stored = (id: string) => ({
     message_id: id,
     body: "ship it",
@@ -11611,9 +11654,33 @@ async function handoffSession(directory: string, clock: { at: number }) {
         () => undefined,
       )
     },
-    handedOver: (messageId: string) => {
+    /** Has the bridge ask for the handoff record of attempt 1 of `messageId`, or, while that ask
+     *  waits for its next try, makes each try that waits; answers `wait` where the ask then waits
+     *  for a next try, else what the ask answered. */
+    handedOver: async (messageId: string): Promise<"refused" | "wait" | undefined> => {
       if (host === undefined) throw new Error("the router bound no receipts host")
-      return host.handedOver([messageId, inboxAttemptUUID({ messageId, attempt: 1 })])
+      let ask = asks.get(messageId)
+      if (ask === undefined) {
+        const asked = host.handedOver([messageId, inboxAttemptUUID({ messageId, attempt: 1 })])
+        const started = { asked, ended: false }
+        const end = (): void => {
+          started.ended = true
+        }
+        void asked.then(end, end)
+        ask = started
+        asks.set(messageId, ask)
+      } else {
+        for (const retry of retries.splice(0)) retry()
+      }
+      const current = ask
+      const before = retries.length
+      await until(
+        "the ask's answer or its next try",
+        () => current.ended || retries.length > before,
+      )
+      if (!current.ended) return "wait"
+      asks.delete(messageId)
+      return await current.asked
     },
     tryAgain: async (): Promise<void> => {
       if (retries.length === 0) throw new Error("no late try of a handoff record waits")
@@ -11692,11 +11759,11 @@ test("Dispatch's 200 to the late handoff record of a Send handed over at the rou
   expect(await session.handedOver(MESSAGE)).toBe("wait")
   clock.at += HANDOFF_ROUTE_RECHECK_MS
   expect(await session.handedOver(MESSAGE)).toBeUndefined()
-  expect(session.waits).toHaveLength(1)
+  expect(session.waits).toEqual([1_000, 2_000])
   session.answer(() => "as it stands")
   await session.tryAgain()
   expect(session.recorded).toEqual([MESSAGE])
-  expect(session.waits).toHaveLength(1)
+  expect(session.waits).toEqual([1_000, 2_000])
   expect(session.warnings.filter((line) => line.includes(HANDOFF_TAKEN))).toHaveLength(1)
   await session.router.idle()
 })
@@ -11752,7 +11819,7 @@ for (const [answer, error] of WAITING_HANDOFF_ANSWERS) {
     expect(session.recorded).toEqual([MESSAGE])
     expect(session.state.canRecover(`${MESSAGE}#1`)).toBe(true)
     expect(session.replies).toEqual([])
-    expect(session.waits).toEqual([])
+    expect(session.waits).toEqual([1_000, 2_000, 4_000])
     expect(session.warnings.filter((line) => line.includes(HANDOFF_TAKEN))).toHaveLength(1)
     expect(
       session.warnings.filter(
@@ -11762,6 +11829,22 @@ for (const [answer, error] of WAITING_HANDOFF_ANSWERS) {
     await session.router.idle()
   })
 }
+
+// The tries of a handoff record that waits are 1 s apart, then twice the wait before, up to 30 s,
+// on the router's one timer.
+test("a handoff record that waits is asked again after 1 s, each wait doubling up to 30 s", async () => {
+  const session = await handoffSession(turnDirectory(), { at: Date.now() })
+  await session.accept(MESSAGE)
+  session.answer(() => new DispatchServiceError("INTERNAL", 500, "internal server error"))
+  for (let tries = 1; tries <= 7; tries += 1) {
+    expect(await session.handedOver(MESSAGE)).toBe("wait")
+  }
+  session.answer(() => undefined)
+  expect(await session.handedOver(MESSAGE)).toBeUndefined()
+  expect(session.asked).toHaveLength(8)
+  expect(session.waits).toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000])
+  await session.router.idle()
+})
 
 test("a Send first held for its handoff record six minutes into a run of 404 NO_ROUTE answers is handed over at that run's ten-minute mark, and its record taken late", async () => {
   const clock = { at: Date.now() }

@@ -16,7 +16,7 @@ import {
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { ModCallArguments, ModCallName, ModCallResults } from "../hooks/mod-protocol"
-import { startChannelSession } from "../src/envoy-channel-server"
+import { DELIVERY_FAILED_LINE, startChannelSession } from "../src/envoy-channel-server"
 import { createInboxNotifier, INBOX_CAPABILITIES } from "../src/legion-inbox"
 import { type ModLink, ModRequestFailedError, ModRequestNotSentError } from "../src/mod-link"
 import { modSession } from "../src/mod-session"
@@ -1249,7 +1249,8 @@ async function stderrDuring(act: () => Promise<void>): Promise<string[]> {
 // comes again. Past the third offer and inside Dispatch's minute the mod answers: the Send is
 // accepted once as the person's turn and handed over once, and no failure notice is shown.
 // Controls: today's give-up at the third offer (`admission-read-gives-up`); the read's failure
-// counted as a failed offer (`admission-read-counted`).
+// counted as a failed offer (`admission-read-counted`); the relay's "a delivery failed" line beside
+// its own line at each offer.
 test("in a tmux terminal session, a Send whose admission read the silent mod never answers is offered again past the third offer, then accepted once and handed over once when the mod answers", async () => {
   const messageId = "55555555-5555-4555-8555-555555555555"
   let silent = true
@@ -1280,6 +1281,7 @@ test("in a tmux terminal session, a Send whose admission read the silent mod nev
       ),
     )
     expect(lines.filter((line) => line.includes("consumer delivery: frame 1 failed"))).toEqual([])
+    expect(lines.filter((line) => line.startsWith(DELIVERY_FAILED_LINE))).toEqual([])
     expect(
       terminal.notifier.notifications.filter((shown) =>
         shown.content.includes("message not shown"),

@@ -143,7 +143,7 @@ export interface InboxReceiptsHost {
   ): Promise<void>
   unread(hold: InboxHold, reason: string, taken: InboxTakenReport | undefined): Promise<void>
   taken(hold: InboxHold, taken: InboxTakenReport): Promise<void>
-  handedOver(hold: InboxHold): Promise<"refused" | "wait" | undefined>
+  handedOver(hold: InboxHold): Promise<"refused" | undefined>
 }
 
 export interface InboxReceipts {
@@ -226,8 +226,7 @@ export class InboxDropError extends Error {
 }
 
 const RECEIPTS_RECONNECT_MS = 250
-export const RECEIPTS_BACKOFF_MAX_MS = 30_000
-export const HANDOFF_RETRY_MS = 1_000
+const RECEIPTS_BACKOFF_MAX_MS = 30_000
 const REFUSALS_REMEMBERED = 3_000
 
 const RECEIPTS_READS = ["transcript_unread", "taken", "rehand", "handoff"] as const
@@ -337,7 +336,6 @@ export interface InboxNotifierOptions {
   readonly signal?: AbortSignal
   readonly log?: (text: string) => void
   readonly reopenAfter?: (reopen: () => void, ms: number) => () => void
-  readonly retryHandoffAfter?: (retry: () => void, ms: number) => () => void
   readonly waiting?: string | undefined
   readonly now?: () => number
 }
@@ -353,12 +351,7 @@ export function createInboxNotifier(
   receiptsVariable?: string,
   options: InboxNotifierOptions = {},
 ): InboxNotifier {
-  const {
-    signal,
-    log,
-    reopenAfter = reopenWithTimer,
-    retryHandoffAfter = reopenWithTimer,
-  } = options
+  const { signal, log, reopenAfter = reopenWithTimer } = options
   const rows: InboxRows = attemptRows === socketPath ? "attempt" : "message"
   const takesReceipts = receiptsVariable === socketPath
   const announces = options.waiting === socketPath
@@ -389,7 +382,6 @@ export function createInboxNotifier(
   let receipts: Socket | undefined
   let reconnect: (() => void) | undefined
   const handoffs = new Map<string, Promise<"refused" | undefined>>()
-  const handoffRetries = new Set<() => void>()
   let failures = 0
   const unanswered = new Map<string, Promise<void>[]>()
   const receiptsNeeded = (): boolean => holds.size > 0 || unanswered.size > 0
@@ -598,17 +590,7 @@ export function createInboxNotifier(
     const key = holdKey(hold[0], hold[1])
     const asking = handoffs.get(key)
     if (asking !== undefined) return asking
-    const recording = (async (): Promise<"refused" | undefined> => {
-      for (let wait = HANDOFF_RETRY_MS; ; wait = Math.min(wait * 2, RECEIPTS_BACKOFF_MAX_MS)) {
-        const handoff = await recorder.handedOver(hold)
-        if (handoff !== "wait") return handoff
-        const waited = Promise.withResolvers<void>()
-        const cancel = retryHandoffAfter(waited.resolve, wait)
-        handoffRetries.add(cancel)
-        await waited.promise
-        handoffRetries.delete(cancel)
-      }
-    })().finally(() => handoffs.delete(key))
+    const recording = recorder.handedOver(hold).finally(() => handoffs.delete(key))
     handoffs.set(key, recording)
     return recording
   }
@@ -736,8 +718,6 @@ export function createInboxNotifier(
   signal?.addEventListener("abort", () => {
     reconnect?.()
     reconnect = undefined
-    for (const cancel of handoffRetries) cancel()
-    handoffRetries.clear()
     receipts?.destroy()
     receipts = undefined
   })

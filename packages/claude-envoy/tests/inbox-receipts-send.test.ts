@@ -20,13 +20,13 @@ import { actOnAttempt, resetUserTurnAcceptsForTests } from "@legion/pi-shared/ac
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { until } from "@legion/test-fixtures/wait"
+import { span, until } from "@legion/test-fixtures/wait"
 import {
   claudeTranscriptRowSync,
   type NativeRowSync,
   type RowSyncFiles,
 } from "../src/claude-transcript"
-import { startChannelSession } from "../src/envoy-channel-server"
+import { DELIVERY_FAILED_LINE, startChannelSession } from "../src/envoy-channel-server"
 import { inboxAttemptUUID, inboxUserUUID } from "../src/inbox-uuid"
 import { createInboxNotifier, INBOX_CAPABILITIES } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
@@ -123,7 +123,9 @@ interface Line {
  *  answer with a code, as an answer coded transcript_unread carries it where evidence other than
  *  the Send's row proves the take. As the bridge does, it sends a taken line only on a receipts
  *  connection whose opening line lists taken in its reads. `refuseWith` sets the words of a
- *  refusal with no code. */
+ *  refusal with no code. `loseNextHandoffAck` has the connection the next ack of a handoff line
+ *  comes on end before the bridge reads that ack, as a dropped connection loses it, so the line
+ *  stays owed. */
 async function bridge(
   path: string,
   code: string | undefined,
@@ -136,6 +138,7 @@ async function bridge(
   let dropping: string | undefined
   let refusingOthers = false
   let askingHandoffs = false
+  let losingHandoffAck = false
   let takenReport: object | undefined
   let refusalText = "Claude Code did not take this delivery"
   /** The row id the bridge takes a person's Send's line under, where not the line's own. */
@@ -174,6 +177,11 @@ async function bridge(
           }
         }
         if (line.kind === "ack") {
+          if (losingHandoffAck && (line.of === "handoff" || line.of === "handoff_refused")) {
+            losingHandoffAck = false
+            socket.destroy()
+            return
+          }
           const acked = owed.findIndex(
             (receipt) =>
               receipt["id"] === line.id &&
@@ -295,6 +303,9 @@ async function bridge(
     askHandoffs: () => {
       askingHandoffs = true
     },
+    loseNextHandoffAck: () => {
+      losingHandoffAck = true
+    },
     reportTake: (taken: object) => {
       takenReport = taken
     },
@@ -381,6 +392,11 @@ const acceptedAsNoUserTurnAtDispatch = new Set<string>()
  *  recovery of the attempt then says. */
 const writtenAtDispatch = new Set<string>()
 
+/** The session whose accept of each scratch directory's Send Dispatch took first, across the
+ *  panes of one directory: as Dispatch does, it takes that attempt's handoff record, write receipt
+ *  and taken receipt only from it. */
+const acceptingAtDispatch = new Map<string, string>()
+
 /** A pane session behind the bridge's inbox at `directory`, with a Dispatch that records each
  *  write of the Send's attempt. `nativeRows` are the user row ids the restore's read of Claude
  *  Code's transcript finds, or the read itself; `rowSync`, where given, is the server's sync of a
@@ -396,9 +412,10 @@ const writtenAtDispatch = new Set<string>()
  *  pending, as a Dispatch that serves the handoff record answers a session that records its
  *  handoffs; `holdHandoffsPending` changes that for the answers after it. `acceptWithoutReceipts`
  *  has each accept after it answered with no write receipt, as a Dispatch older than write
- *  receipts answers it. With `manualRetries`, the inbox's retry timer of a held handoff record and
- *  the router's of a late one try again only at `tryAgain`, which resolves once a record is asked
- *  again; otherwise each is its own. */
+ *  receipts answers it. With `manualRetries`, the router's retry timer of a handoff record or a
+ *  taken receipt that waits tries again only at `tryAgain` or `retryNow`; otherwise each is its
+ *  own. `postsAs`, where given, is the session the router posts as from its start, as after a
+ *  /clear before a restart; it is the session the pane's identity names otherwise. */
 async function pane(
   directory: string,
   nativeRows?: ReadonlySet<string> | (() => Promise<ReadonlySet<string>>),
@@ -418,6 +435,7 @@ async function pane(
     handoffPending = false,
     manualRetries = false,
     clock,
+    postsAs,
   }: {
     readonly stops?: boolean
     /** Gates the saves of a bridge's take (`saveLateWrites`, `confirmTake`). */
@@ -436,6 +454,7 @@ async function pane(
     readonly handoffPending?: boolean
     readonly manualRetries?: boolean
     readonly clock?: () => number
+    readonly postsAs?: string
   } = {},
 ) {
   const lifetime = new AbortController()
@@ -443,14 +462,6 @@ async function pane(
   const notifier = createInboxNotifier(path, path, path, {
     signal: lifetime.signal,
     log: (line) => warnings.push(line),
-    ...(manualRetries
-      ? {
-          retryHandoffAfter: (retry: () => void) => {
-            retries.push(retry)
-            return () => undefined
-          },
-        }
-      : {}),
   })
   const nats = new FakeNats()
   const dispatchCalls: unknown[][] = []
@@ -464,18 +475,18 @@ async function pane(
   /** What Dispatch answers each handoff record with, to the request's path, through the real
    *  client's write (`answerHandoffsWith`), taking the record where that answer is undefined;
    *  undefined while it takes each record. */
-  let handoffAnswer: ((path: string) => Response | undefined) | undefined
+  let handoffAnswer:
+    | ((path: string) => Response | undefined | Promise<Response | undefined>)
+    | undefined
   /** Each handoff record Dispatch took. */
   const handoffsRecorded: unknown[][] = []
   let pendingHandoffs = handoffPending
   let withoutReceipts = false
-  /** The tries of owed handoff records that wait for `tryAgain`, with manual retries. */
+  /** The tries of owed handoff records and taken receipts that wait for `tryAgain` or
+   *  `retryNow`, with manual retries. */
   const retries: (() => void)[] = []
   /** The session the router posts as, which a /clear moves (`clearSession`). */
-  let currentSession = SESSION
-  /** The session whose accept Dispatch took first: as Dispatch does, it takes a write or taken
-   *  receipt of the attempt only from it. */
-  let acceptingSession: string | undefined
+  let currentSession = postsAs ?? SESSION
   /** Dispatch's refusal of the next `left` taken receipts (`refuseTaken`). */
   let takenRefusal: { readonly error: () => Error; left: number } | undefined
   /** Dispatch's refusal of the next `left` write receipts (`refuseWritten`). */
@@ -503,7 +514,9 @@ async function pane(
           "attempt 1 was requested more than a minute ago",
         )
       }
-      acceptingSession ??= input.actor?.id
+      if (!acceptingAtDispatch.has(directory) && input.actor?.id !== undefined) {
+        acceptingAtDispatch.set(directory, input.actor.id)
+      }
       if (withoutReceipts) {
         acceptedWithoutReceiptAtDispatch.add(directory)
         const { write_receipt: _receipt, ...legacy } = accepted(id)
@@ -542,6 +555,7 @@ async function pane(
       input?: { readonly actor?: { readonly id?: string }; readonly taken?: unknown },
     ) => {
       await writePosts?.before
+      const acceptingSession = acceptingAtDispatch.get(directory)
       if (acceptingSession !== undefined && input?.actor?.id !== acceptingSession) {
         throw new DispatchServiceError(
           "ACCEPT_FORBIDDEN",
@@ -574,6 +588,14 @@ async function pane(
       input: Parameters<DispatchClient["recordMessageDeliveryHandoff"]>[2],
     ) => {
       dispatchCalls.push(["handoff", id, attempt])
+      const acceptingSession = acceptingAtDispatch.get(directory)
+      if (acceptingSession !== undefined && input.actor.id !== acceptingSession) {
+        throw new DispatchServiceError(
+          "ACCEPT_FORBIDDEN",
+          403,
+          "only the accepting session may record its handoff",
+        )
+      }
       if (handoffRefusals > 0) {
         handoffRefusals -= 1
         throw new Error("Dispatch is not answering")
@@ -585,7 +607,7 @@ async function pane(
           "http://dispatch.test",
           bearerCredential(fixtureSecret("dsp")),
           keyedLayer(async (request: Request | string | URL) => {
-            const answered = answer(
+            const answered = await answer(
               new URL(request instanceof Request ? request.url : request).pathname,
             )
             if (answered !== undefined) return answered
@@ -727,6 +749,7 @@ async function pane(
             stopWaits += 1
             return stopsSettled()
           },
+          signal: lifetime.signal,
           ...(manualRetries
             ? {
                 retryAfter: (retry: () => void) => {
@@ -751,7 +774,9 @@ async function pane(
     refuseHandoffs: (count: number) => {
       handoffRefusals = count
     },
-    answerHandoffsWith: (answer: ((path: string) => Response | undefined) | undefined) => {
+    answerHandoffsWith: (
+      answer: ((path: string) => Response | undefined | Promise<Response | undefined>) | undefined,
+    ) => {
       handoffAnswer = answer
     },
     handoffsRecorded,
@@ -772,6 +797,14 @@ async function pane(
         "the handoff record asked again",
         () => dispatchCalls.filter(([call]) => call === "handoff").length > asking,
       )
+    },
+    /** Makes each try of a handoff record or a taken receipt that waits, and waits for nothing. */
+    retryNow: () => {
+      for (const retry of retries.splice(0)) retry()
+    },
+    /** Aborts the plugin's stop signal, the first step of its stop. */
+    stop: () => {
+      lifetime.abort()
     },
     /** Moves the session the router posts as to `next`, as Claude Code's /clear does. */
     clearSession: (next: string) => {
@@ -1757,13 +1790,13 @@ const LATE_TAKES = [
 /** The pane and the bridge of a Send the bridge says transcript_unread of with no report, on
  *  `surface`: the answer to its line, or the receipts line of the Send it held take_unrecorded,
  *  once recovery has posted the cannot-tell reply; and the Send's line. */
-async function unreadUnreported(surface: "answer" | "line") {
+async function unreadUnreported(surface: "answer" | "line", options?: Parameters<typeof pane>[2]) {
   const directory = scratch()
   const inbox = await bridge(
     join(directory, "inbox.sock"),
     surface === "answer" ? "transcript_unread" : "take_unrecorded",
   )
-  const session = await pane(directory)
+  const session = await pane(directory, undefined, options)
   try {
     const sent =
       surface === "answer"
@@ -1923,14 +1956,32 @@ const FINAL_REFUSALS = [
 
 // A taken line whose taken receipt Dispatch refused for good is then acknowledged once with
 // nothing posted, stderr says why, and the receipts connection stays open and acknowledges a
-// handoff line after it.
-for (const [refusal, error] of FINAL_REFUSALS) {
+// handoff line after it. So is one whose report Dispatch's own 400 refuses, as its check of a
+// report's form (`takenProblem` in `message_write_receipts.go`) does for forms the plugin's schema
+// takes: every later post of that report gets the same 400. Control: the rethrow that ends the
+// receipts connection at each such post.
+for (const [refusal, error] of [
+  ...FINAL_REFUSALS,
+  [
+    "its own 400 MESSAGE_INPUT",
+    () =>
+      new DispatchServiceError(
+        "MESSAGE_INPUT",
+        400,
+        "taken with reason row_unsaved carries no other field",
+      ),
+  ],
+] as const) {
   test(`a taken line whose taken receipt Dispatch refuses with ${refusal} is acknowledged once with nothing posted, as a handoff line after it is`, async () => {
     const { inbox, session } = await unreadUnreported("answer")
     try {
       session.refuseTaken(error, Number.POSITIVE_INFINITY)
       await inbox.taken()
-      await until("the taken line's acknowledgement", () => inbox.takenAcks().length === 1)
+      await until(
+        "the taken line's acknowledgement, or a reopened receipts connection",
+        () => inbox.takenAcks().length === 1 || inbox.receipts.length > 1,
+      )
+      expect(inbox.receipts).toHaveLength(1)
       await handoffAcknowledged(inbox)
       await actOnAttempt(KEY, () => undefined)
       expect(session.posts).toEqual([["reply", CANNOT_TELL.result]])
@@ -1944,6 +1995,46 @@ for (const [refusal, error] of FINAL_REFUSALS) {
     }
   })
 }
+
+// A taken receipt that Dispatch's router answers 404 NO_ROUTE, as a build older than the route or
+// an older replica during a rolling deploy does, waits for a Dispatch that serves the route, which
+// then shows the take: the taken line stays unacknowledged on the open receipts connection, which
+// acknowledges a handoff line after it, stderr says so once, and the receipt posts once the route
+// answers, which the line's one ack follows. Control: the rethrow that ends the receipts
+// connection at each such post.
+test("a taken line whose taken receipt Dispatch's router answers 404 NO_ROUTE waits on the open receipts connection, which acknowledges a handoff line after it, and its receipt posts once the route answers", async () => {
+  const { inbox, session } = await unreadUnreported("answer", { manualRetries: true })
+  try {
+    session.refuseTaken(() => new DispatchServiceError("NO_ROUTE", 404, "no route for POST"), 2)
+    await inbox.taken()
+    await until(
+      "the taken receipt's next try, or a reopened receipts connection",
+      () => session.retriesWaiting() > 0 || inbox.receipts.length > 1,
+    )
+    expect(inbox.receipts).toHaveLength(1)
+    await handoffAcknowledged(inbox)
+    expect(inbox.takenAcks()).toEqual([])
+    session.retryNow()
+    await until("the taken receipt's next try", () => session.retriesWaiting() > 0)
+    expect(inbox.takenAcks()).toEqual([])
+    session.retryNow()
+    await until("the taken line's acknowledgement", () => inbox.takenAcks().length === 1)
+    await actOnAttempt(KEY, () => undefined)
+    expect(session.posts).toEqual([
+      ["reply", CANNOT_TELL.result],
+      ["taken", MESSAGE, 1, TAKEN_ROW_UNSAVED],
+    ])
+    expect(inbox.takenAcks()).toHaveLength(1)
+    expect(inbox.receipts).toHaveLength(1)
+    expect(
+      session.warnings.filter((line) =>
+        line.includes(`has no route for the taken receipt of attempt ${KEY}`),
+      ),
+    ).toHaveLength(1)
+  } finally {
+    await session.close()
+  }
+})
 
 // A taken receipt whose post ends short of Dispatch's answer may still be taken by a later post,
 // so its line is not acknowledged: the connection reopens, the bridge sends the line again, and
@@ -2082,39 +2173,55 @@ for (const [refusal, error] of FINAL_REFUSALS) {
 
 // A write receipt whose post at a watched Send's settled line ends short of Dispatch's answer may
 // still be taken by a later post, so its watch stays saved, and the restarted plugin posts it once.
-test("a watched Send whose write receipt fails short of Dispatch's answer at the bridge's settled line keeps its watch saved, and the restarted plugin posts the receipt once", async () => {
-  const directory = scratch()
-  const inbox = await bridge(join(directory, "inbox.sock"), "take_unrecorded")
-  const first = await pane(directory)
-  try {
-    await unreadAtBridge(first, inbox)
-    first.refuseWritten(() => new Error("Dispatch gave no answer"), 1)
-    await inbox.settle()
-    await until("the failed write receipt", () =>
-      first.warnings.some((line) =>
-        line.includes(`could not confirm the native write of attempt ${KEY}`),
-      ),
-    )
-    await actOnAttempt(KEY, () => undefined)
-    expect(await first.savedLateWrites()).toEqual([
-      expect.objectContaining({ key: KEY, take: true }),
-    ])
-  } finally {
-    await first.close()
-    resetUserTurnAcceptsForTests()
-  }
-  const second = await pane(directory)
-  try {
-    await until("the write receipt", () => second.posts.some(([post]) => post === "written"))
-    await until("the watch's end saved", async () => (await second.savedLateWrites()) === undefined)
-    expect([...first.posts, ...second.posts]).toEqual([
-      ["reply", CANNOT_TELL.result],
-      ["written", MESSAGE, 1],
-    ])
-  } finally {
-    await second.close()
-  }
-})
+// The watch saves the session that accepted the Send, since Dispatch takes the receipt only from
+// it, so a restart that posts as another session, as after a /clear, posts it as that one too.
+// Control: the restored watch posting as the restart's session.
+for (const postsAs of [undefined, "ses_cleared"] as const) {
+  test(`a watched Send whose write receipt fails short of Dispatch's answer at the bridge's settled line keeps its watch saved, and the restarted plugin${postsAs === undefined ? "" : " that posts as another session"} posts the receipt once`, async () => {
+    const directory = scratch()
+    const inbox = await bridge(join(directory, "inbox.sock"), "take_unrecorded")
+    const first = await pane(directory)
+    try {
+      await unreadAtBridge(first, inbox)
+      first.refuseWritten(() => new Error("Dispatch gave no answer"), 1)
+      await inbox.settle()
+      await until("the failed write receipt", () =>
+        first.warnings.some((line) =>
+          line.includes(`could not confirm the native write of attempt ${KEY}`),
+        ),
+      )
+      await actOnAttempt(KEY, () => undefined)
+      expect(await first.savedLateWrites()).toEqual([
+        expect.objectContaining({ key: KEY, actor: SESSION, take: true }),
+      ])
+    } finally {
+      await first.close()
+      resetUserTurnAcceptsForTests()
+    }
+    const second = await pane(directory, undefined, postsAs === undefined ? {} : { postsAs })
+    try {
+      await until(
+        "the write receipt, or its failure",
+        () =>
+          second.posts.some(([post]) => post === "written") ||
+          second.warnings.some((line) => line.includes("could not confirm the native write")),
+      )
+      expect(
+        second.warnings.filter((line) => line.includes("could not confirm the native write")),
+      ).toEqual([])
+      await until(
+        "the watch's end saved",
+        async () => (await second.savedLateWrites()) === undefined,
+      )
+      expect([...first.posts, ...second.posts]).toEqual([
+        ["reply", CANNOT_TELL.result],
+        ["written", MESSAGE, 1],
+      ])
+    } finally {
+      await second.close()
+    }
+  })
+}
 
 // The bridge's refused line of a watched Send says whether a Stop withdrew it (`withdrawn`): a
 // Stop's cancel that Claude Code dropped it at, or a restart's withdrawal of a Send a Stop
@@ -5484,7 +5591,11 @@ test("a Send whose owed handoff record Dispatch's router answers 404 NO_ROUTE ho
 // Dispatch's own refusal of a Send's handoff record for good gives the Send up: the plugin answers
 // the bridge's handoff line handoff_refused, never with the handoff ack, retires the reservation
 // with no reply owed, and says why; the bridge then retires the line unwritten, and the line behind
-// it goes on. Control: the plain handoff ack, under which the bridge writes the Send.
+// it goes on. The Send's own frame, which the bridge then refuses, settles at that first offer as
+// given up: no later offer accepts it again or asks for its record, and no failure notice or failed
+// delivery shows, since the spec names no text for it. Control: the plain handoff ack, under which
+// the bridge writes the Send; and the bridge's refusal thrown as a failed offer, which the relay
+// offers again and, at its third, shows the session a failure notice of.
 for (const [refusal, answer] of [
   [
     "404 MESSAGE_NOT_FOUND",
@@ -5502,10 +5613,15 @@ for (const [refusal, answer] of [
       ),
   ],
 ] as const) {
-  test(`a Send whose handoff record Dispatch refuses with its own ${refusal} has its handoff line acknowledged handoff_refused, is given up with no reply, and the line behind it goes on`, async () => {
+  test(`a Send whose handoff record Dispatch refuses with its own ${refusal} has its handoff line acknowledged handoff_refused, is given up with no reply, its frame settled at its first offer with no notice, and the line behind it goes on`, async () => {
     const directory = scratch()
     const inbox = await bridge(join(directory, "inbox.sock"), "ok")
     inbox.askHandoffs()
+    const written: string[] = []
+    const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      written.push(String(chunk))
+      return true
+    })
     const session = await pane(directory, undefined, { manualRetries: true })
     session.answerHandoffsWith(answer)
     try {
@@ -5522,8 +5638,29 @@ for (const [refusal, answer] of [
         inbox.lines.filter((line) => line.kind === "ack" && line.of?.startsWith("handoff")),
       ).toEqual([{ kind: "ack", id: sent.id, uuid: sent.uuid, of: "handoff_refused" }])
       expect(await session.nats.settled("_INBOX.agent")).toBe("done")
+      const offers = [
+        await session.nats.settled("_INBOX.send"),
+        await session.deliver(2),
+        await session.deliver(3),
+      ]
+      expect({
+        offers,
+        lines: inbox.sends().length,
+        accepts: session.dispatchCalls.filter(([call]) => call === "accept").length,
+        records: handoffCalls(session).length,
+        notices: inbox.notices().length,
+        stderr: written.filter(
+          (line) => line.startsWith(DELIVERY_FAILED_LINE) || line.includes("does not come again"),
+        ),
+      }).toEqual({
+        offers: ["done", "done", "done"],
+        lines: 1,
+        accepts: 1,
+        records: 1,
+        notices: 0,
+        stderr: [],
+      })
       expect(writtenLines(inbox)).toEqual(["evt-42"])
-      expect(handoffCalls(session)).toEqual([["handoff", MESSAGE, 1]])
       expect(session.retriesWaiting()).toBe(0)
       expect(session.state().canRecover(KEY)).toBe(false)
       expect(session.replies).toEqual([])
@@ -5531,6 +5668,118 @@ for (const [refusal, answer] of [
       expect(said).toHaveLength(1)
       expect(said[0]).toContain(MESSAGE)
     } finally {
+      await session.close()
+      stderr.mockRestore()
+    }
+  })
+}
+
+// The bridge keeps no record of a handoff_refused ack, so where its connection ends before it
+// reads the ack, it asks for the Send's record again on the next one. That Send was given up, its
+// reservation retired, so the plugin answers handoff_refused again and asks Dispatch nothing:
+// asked, Dispatch's router could answer 404 NO_ROUTE from an older replica, which reads as a record
+// no Send owes, and the bridge would write the Send Dispatch refused. Control: the plain
+// handoff_refused answer with no memory of the refusal.
+test("a Send whose handoff record Dispatch refused for good, whose handoff_refused ack the bridge lost with its connection, is answered handoff_refused again, asking Dispatch nothing, and never written", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+  inbox.askHandoffs()
+  inbox.loseNextHandoffAck()
+  const session = await pane(directory)
+  session.answerHandoffsWith((path) =>
+    handoffCalls(session).length === 1
+      ? Response.json(
+          {
+            code: "ACCEPT_FORBIDDEN",
+            error: "only the session that accepted this attempt records its handoff",
+          },
+          { status: 403 },
+        )
+      : noHandoffRoute(path),
+  )
+  try {
+    session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+    session.nats.emitRelay(SESSION, {
+      subject: directSubject,
+      raw: deliveryRaw,
+      seq: 2,
+      reply: "_INBOX.agent",
+    })
+    expect(await session.nats.settled("_INBOX.agent")).toBe("done")
+    const sent = await until("the bridge's line of the Send", () => inbox.send())
+    expect(inbox.receipts).toHaveLength(2)
+    expect(
+      inbox.lines.filter((line) => line.kind === "ack" && line.of?.startsWith("handoff")),
+    ).toEqual([
+      { kind: "ack", id: sent.id, uuid: sent.uuid, of: "handoff_refused" },
+      { kind: "ack", id: sent.id, uuid: sent.uuid, of: "handoff_refused" },
+    ])
+    expect(writtenLines(inbox)).toEqual(["evt-42"])
+    expect(handoffCalls(session)).toEqual([["handoff", MESSAGE, 1]])
+    expect(session.state().canRecover(KEY)).toBe(false)
+  } finally {
+    await session.close()
+  }
+})
+
+// Dispatch takes a Send's handoff record only from the session that accepted the Send, which a
+// /clear moves to a new id. A record that a transient failure held is asked again, after such a
+// /clear, as the session that accepted the Send, so Dispatch takes it and the Send is written once.
+// Control: the record asked again as the session's current id, which Dispatch refuses for good.
+test("a Send whose handoff record a transient failure held gets it at the next try after a /clear, asked as the session that accepted it, and is written once", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+  inbox.askHandoffs()
+  const session = await pane(directory, undefined, { manualRetries: true })
+  session.refuseHandoffs(1)
+  try {
+    session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+    await nextTryOrAnswer(session, inbox)
+    expect(handoffAcks(inbox)).toEqual([])
+    session.clearSession("ses_cleared")
+    await session.tryAgain()
+    expect(await session.nats.settled("_INBOX.send")).toBe("done")
+    expect(writtenLines(inbox)).toEqual([MESSAGE])
+    expect(session.handoffsRecorded).toEqual([[MESSAGE, 1]])
+    expect(handoffAcks(inbox)).toHaveLength(1)
+    expect(session.warnings.filter((line) => line.includes(HANDOFF_REFUSED))).toEqual([])
+  } finally {
+    await session.close()
+  }
+})
+
+// At the plugin's stop no Send held for its handoff record is asked for again: a try armed before
+// the stop asks Dispatch nothing, and an ask in flight at the stop that Dispatch answers with a
+// failure arms no next try. Control: a next try the stop does not reach.
+for (const when of ["armed before the stop", "in flight at the stop"] as const) {
+  test(`a Send held for its handoff record has it asked no more after the plugin's stop, with its try ${when}`, async () => {
+    const directory = scratch()
+    const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+    inbox.askHandoffs()
+    const session = await pane(directory, undefined, { manualRetries: true })
+    const answering = Promise.withResolvers<void>()
+    session.answerHandoffsWith(async () => {
+      if (handoffCalls(session).length === 2) await answering.promise
+      return Response.json({ code: "INTERNAL", error: "internal server error" }, { status: 500 })
+    })
+    try {
+      session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+      await nextTryOrAnswer(session, inbox)
+      expect(session.retriesWaiting()).toBe(1)
+      if (when === "armed before the stop") {
+        session.stop()
+        session.retryNow()
+      } else {
+        await session.tryAgain()
+        session.stop()
+        answering.resolve()
+      }
+      await span(200, "an ask or a next try that never comes leaves no state to wait for")
+      expect(handoffCalls(session)).toHaveLength(when === "armed before the stop" ? 1 : 2)
+      expect(session.retriesWaiting()).toBe(0)
+      expect(handoffAcks(inbox)).toEqual([])
+    } finally {
+      answering.resolve()
       await session.close()
     }
   })
