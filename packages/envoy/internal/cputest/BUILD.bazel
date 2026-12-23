@@ -6,6 +6,8 @@ go_library(
         "cputest.go",
         "process_unix.go",
         "process_windows.go",
+        "thread_unix.go",
+        "thread_windows.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cputest",
     visibility = ["//packages/envoy:__subpackages__"],
