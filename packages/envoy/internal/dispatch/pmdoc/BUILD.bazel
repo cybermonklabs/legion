@@ -293,6 +293,7 @@ go_test(
         "walk_test.go",
         "web_fixtures_test.go",
         "whole_addresses_test.go",
+        "workspace_attribute_test.go",
         "writer_spelling_test.go",
         "ytext_ranges_test.go",
     ],

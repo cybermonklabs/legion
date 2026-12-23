@@ -265,9 +265,11 @@ func dispatchClaimKey(body string) string {
 // selected by ReadWindow. Only the selected layer keeps a HeadRef. Review mode holds no
 // approval-check unread mark; withWindowApprovalCheck adds the check-mode evidence separately.
 func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
-	pr := mergewindow.PullRequest{Number: p.Head.Number, Head: p.Head.HeadSHA, HeadRef: p.Head.HeadRef, BaseRef: p.Head.BaseRef}
-	if !p.SelectedLayer {
-		pr.HeadRef = ""
+	pr := mergewindow.PullRequest{
+		Number: p.Head.Number, Head: p.Head.HeadSHA, StoredHeadRef: p.Head.HeadRef, BaseRef: p.Head.BaseRef,
+	}
+	if p.SelectedLayer {
+		pr.HeadRef = p.Head.HeadRef
 	}
 	for _, r := range p.Reviews {
 		switch r.State {

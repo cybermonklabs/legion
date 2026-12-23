@@ -222,6 +222,25 @@ bun_test(
     script = None,
 )
 
+# Job test-arm64: the tests of the drivers beside scripts/e2e/lib (`bun test` of each
+# scripts/e2e/*.test.ts from the root): the write counter's, the several-merges judge's, the shared
+# runner's, the single-node rig's and the production rehearsal's. They sit beside the drivers they
+# test, which the stage scripts run by path, and //scripts/e2e/lib:bun_test runs `bun test
+# scripts/e2e/lib`, which reaches no file outside that directory. The single-node rig's test loads
+# the rig's functions through lib/script-functions.ts, which imports @legion/test-fixtures.
+bun_test(
+    name = "bun_test_e2e_drivers",
+    srcs = glob(["e2e/*.test.ts"]),
+    bun_args = ["--timeout=120000"] + ["scripts/" + test for test in glob(["e2e/*.test.ts"])],
+    data = [
+        ":e2e_files",
+        "//packages/test-fixtures:srcs",
+        "//scripts/e2e/lib:all_files",
+    ],
+    directory = "",
+    script = None,
+)
+
 # Job test-arm64: the typecheck for the guide layout and link tests.
 bun_script_test(
     name = "typecheck_guide_layout",
