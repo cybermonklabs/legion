@@ -1831,6 +1831,9 @@ func (s *server) liveSocketViewer(r *http.Request) (*http.Request, model.Viewer,
 // gave it. Any other end, a sign-in's or a personal token's refusal among them, is a request's
 // resolution's own answer (callerStillResolves, optionalActor), and is answered as it is.
 func socketCheckRefusal(r *http.Request, ended error) error {
+	if !errors.Is(ended, identity.ErrNoIdentity) {
+		return errCheckPastBound
+	}
 	if _, broker := ciphertoken.Presented(r); errors.Is(ended, errCheckPastBound) || broker && errors.Is(ended, identity.ErrCredentialExpired) {
 		return errCheckPastBound
 	}
