@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -132,7 +133,7 @@ func (f namedPersonFixture) checkMention(t *testing.T, response *httptest.Respon
 
 var generatedMentionValue = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})`)
 
-func normalizedMentionResponse(t *testing.T, response *httptest.ResponseRecorder, login string) string {
+func normalizedMentionResponse(t *testing.T, response *httptest.ResponseRecorder, project, login string) string {
 	t.Helper()
 	body := decodeBody[map[string]any](t, response)
 	if _, ok := body["opened_event_id"]; ok {
@@ -149,28 +150,34 @@ func normalizedMentionResponse(t *testing.T, response *httptest.ResponseRecorder
 	if err != nil {
 		t.Fatalf("normalize successful mention response: %v", err)
 	}
-	return generatedMentionValue.ReplaceAllString(strings.ReplaceAll(string(encoded), "dispatch://person/"+login, "dispatch://person/<submitted email>"), "<generated value>")
+	normalized := strings.NewReplacer(project, "<test project>", "dispatch://person/"+login, "dispatch://person/<submitted email>").Replace(string(encoded))
+	return generatedMentionValue.ReplaceAllString(normalized, "<generated value>")
 }
 
-// Earlier writes affect related-item advice. Give each compared request the same starting rows,
-// so normalizing generated values does not have to hide a difference in the advice itself.
-func markdownMentionResponse(t *testing.T, version string, route namedPersonRoute, login string) string {
+// The related-item check searches the target's project, so earlier comparison writes must
+// live in another project. Reuse the database and create a fresh project for each request.
+func (f namedPersonFixture) markdownMentionResponse(t *testing.T, version string, route namedPersonRoute, index int, login string) string {
 	t.Helper()
-	f := newNamedPersonFixture(t)
-	id := f.issue
+	project := fmt.Sprintf("CMP%d", index)
+	id := f.project(t, project)
+	for _, member := range []string{accessRestricted, namedPersonSilent, namedPersonInvited} {
+		namedPersonStatus(t, "list comparison project member", f.send(t, http.MethodPut,
+			"/api/v2/projects/"+project+"/access/persons/"+member, nil, accessOwner), http.StatusOK)
+	}
+	f.makePrivate(t, project)
 	switch {
 	case strings.HasPrefix(route.path, "/artifacts/"):
-		document := f.send(t, http.MethodPost, "/api/v1/projects/"+namedPersonProject+"/artifacts",
+		document := f.send(t, http.MethodPost, "/api/v1/projects/"+project+"/artifacts",
 			map[string]string{"name": "notes.md", "content": "# Notes\n\nA project document."}, accessOwner)
 		namedPersonStatus(t, "seed mention target document", document, http.StatusCreated)
 		id = decodeBody[artifactUploadResponse](t, document).Artifact.ID
 	case strings.HasPrefix(route.path, "/asks/"):
-		id = f.openAsk(t, f.issue)
+		id = f.openAsk(t, id)
 	}
 	response := f.send(t, route.method, version+strings.Replace(route.path, "{id}", id, 1),
 		route.input(login), accessRestricted)
 	namedPersonStatus(t, "submit Markdown mention", response, route.ok)
-	return normalizedMentionResponse(t, response, login)
+	return normalizedMentionResponse(t, response, project, login)
 }
 
 type namedPersonRefusedTarget struct {
@@ -338,11 +345,12 @@ func (f namedPersonFixture) checkNamedPersonRoute(t *testing.T, version string, 
 		accept(accessOwner, namedPersonUnlisted, false)
 
 		if route.mentionEvent != "" && !route.explicitMention {
-			unknown := markdownMentionResponse(t, version, route, namedPersonUnknown)
-			for _, named := range outside {
+			comparison := newNamedPersonFixture(t)
+			unknown := comparison.markdownMentionResponse(t, version, route, 0, namedPersonUnknown)
+			for i, named := range outside {
 				accept(accessRestricted, named, false)
 				if named != namedPersonUnknown {
-					known := markdownMentionResponse(t, version, route, named)
+					known := comparison.markdownMentionResponse(t, version, route, i, named)
 					if known != unknown {
 						t.Errorf("Markdown write naming %s changed the response relative to an unknown person:\ngot  %s\nwant %s", named, known, unknown)
 					}

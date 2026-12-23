@@ -16,7 +16,7 @@ import (
 // authors and any source decisions a copy applies, not the standing approval's author.
 // With multiple limited contributors, use only projects all of them can see and no one
 // contributor's own identity.
-func deferredCarryViewer(ctx context.Context, tx pgx.Tx, request *model.AskApproval, document model.AskApprovalDocument) (context.Context, error) {
+func deferredCarryViewer(ctx context.Context, tx pgx.Tx, document model.AskApprovalDocument) (context.Context, error) {
 	authors, queued := docs.QueuedVersionAuthors(ctx, tx, document.ArtifactID, document.Version)
 	if !queued {
 		err := tx.QueryRow(ctx, `select authors from public.artifact_versions where artifact_id = $1 and number = $2`,
@@ -36,16 +36,8 @@ func deferredCarryViewer(ctx context.Context, tx pgx.Tx, request *model.AskAppro
 	if len(logins) == 0 {
 		return ctx, nil
 	}
-	ids := []string{document.ArtifactID}
-	if request != nil {
-		for _, other := range request.Documents {
-			if other.ArtifactID != document.ArtifactID {
-				ids = append(ids, other.ArtifactID)
-			}
-		}
-	}
 	var limited, sees []string
-	if err := tx.QueryRow(ctx, carryContributorsSQL, logins, ids).Scan(&limited, &sees); err != nil {
+	if err := tx.QueryRow(ctx, carryContributorsSQL, logins).Scan(&limited, &sees); err != nil {
 		return ctx, fmt.Errorf("read the carried version's limited authors and their projects: %w", err)
 	}
 	if len(limited) == 0 {
@@ -61,11 +53,9 @@ func deferredCarryViewer(ctx context.Context, tx pgx.Tx, request *model.AskAppro
 var carryContributorsSQL = `
 with limited as (
 	select email from public.people where email = any($1::text[]) and member_kind = 'restricted'
-), target_projects as (
-	select distinct project_key from public.artifacts where id = any($2::uuid[])
 )
 select array(select email from limited), array(
-	select p.key from target_projects t join public.projects p on p.key = t.project_key
+	select p.key from public.projects p
 	where exists (select from limited)
 	and not exists (select from limited person where not coalesce(` +
 	accessrule.PersonSeesProjectSQLIn("public.", "person.email", "'restricted'", "p") + `, false))
