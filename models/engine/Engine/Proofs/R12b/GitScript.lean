@@ -51,28 +51,28 @@ private theorem fitScript (reads : Bool) : FitsInputs (run reads) sharedInput :=
   unfold FitsInputs NativeInputsFit
   refine ⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, rfl⟩
   · intro n entry
-    trace_index n <;> simp_all (disch := omega)
+    trace_index n <;> simp (disch := omega)
   · intro n entry
-    trace_index n <;> simp_all (disch := omega) <;>
+    trace_index n <;> simp (disch := omega) <;>
       (intro _ equal; cases equal <;> simp_all)
   · intro n id
-    trace_index n <;> simp_all (disch := omega)
+    trace_index n <;> simp (disch := omega)
   · intro n stop
-    trace_index n <;> simp_all (disch := omega)
+    trace_index n <;> simp (disch := omega)
   · intro n id
-    trace_index n <;> simp_all (disch := omega) [Seen]
+    trace_index n <;> simp (disch := omega) [Seen]
   · intro n ask
-    trace_index n <;> simp_all (disch := omega) [Seen]
+    trace_index n <;> simp (disch := omega) [Seen]
   · intro n episode
-    trace_index n <;> simp_all (disch := omega) [Seen]
+    trace_index n <;> simp (disch := omega) [Seen]
   · intro n episode
-    trace_index n <;> simp_all (disch := omega)
+    trace_index n <;> simp (disch := omega)
   · intro n id
-    trace_index n <;> simp_all (disch := omega)
+    trace_index n <;> simp (disch := omega)
   · intro n
-    trace_index n <;> simp_all (disch := omega)
+    trace_index n <;> simp (disch := omega)
   · intro n e
-    trace_index n <;> simp_all (disch := omega)
+    trace_index n <;> simp (disch := omega)
   · intro n req
     trace_index n <;> simp_all
   · intro n req
@@ -82,7 +82,7 @@ private theorem fitScript (reads : Bool) : FitsInputs (run reads) sharedInput :=
   · intro n e
     trace_index n <;> simp_all
   · intro n e
-    trace_index n <;> simp_all (disch := omega) [Seen] <;>
+    trace_index n <;> simp (disch := omega) [Seen] <;>
       (intro equal; cases equal; trivial)
   · intro index command entered _
     exact ⟨index, arrives index command entered⟩
@@ -99,9 +99,9 @@ private theorem committedStop (reads : Bool) : NewStop (run reads) 7 stopReceipt
 theorem runCausal (reads : Bool) : CausalInputs (run reads) sharedInput := by
   refine ⟨fitScript reads, ?_, ?_, ?_⟩
   · intro n id
-    trace_index n <;> simp_all (disch := omega)
+    trace_index n <;> simp (disch := omega)
   · intro n stop
-    trace_index n <;> simp_all (disch := omega)
+    trace_index n <;> simp (disch := omega)
     intro same
     subst stop
     exact ⟨7, by decide, committedStop reads⟩
