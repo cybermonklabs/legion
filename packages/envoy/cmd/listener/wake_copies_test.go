@@ -24,10 +24,12 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -746,5 +748,93 @@ func TestTheListenerReadyReportStaysOnTheSharedSubjectAcrossARestart(t *testing.
 		if !strings.HasPrefix(report.msgID, "legion.wake.") || report.item.DedupeKey != report.msgID || report.item.EventID != keyedEventID(report.msgID) {
 			t.Errorf("the listener_ready report %v is not stored under a key of its own (legion.wake.<id>) with the event id made of it", report)
 		}
+	}
+}
+
+func TestHostWakeAcknowledgesTheOriginalUnderAProjectPublishDeny(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		host bool
+	}{
+		{"host-acknowledges", true},
+		{"both-copies-control-redelivers", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			client := deniedGrantClientOwnedWith(t, nil, nil,
+				"notifications.legion.*.wake", "private.*.notifications.legion.*.wake")
+			const target = "ses_host_wake_target"
+			const durable = "host-wake-proof"
+			subject := contracts.LegacyAgentSubject(target)
+			js := client.JS()
+			sub, err := js.PullSubscribe(subject, durable, natsgo.BindStream(bus.Stream), natsgo.ManualAck(), natsgo.AckWait(time.Minute))
+			if err != nil {
+				t.Fatal(err)
+			}
+			item := listenerTestEnvelope(subject, "host-wake-original")
+			if _, err := client.PublishStoredAck(ctx, subject, item, item.DedupeKey); err != nil {
+				t.Fatal(err)
+			}
+			read := legionEntryRead{made: true, entry: &legionagents.Entry{LegionProject: "acme"}}
+			const delay = time.Millisecond
+			met := metrics.New()
+			store := wakeStore{sharedOnly: row.host}
+			cfg := listenerDeliveryHandlerConfig{
+				client: client, logger: logging.NewWithWriter("test", &lockedBuffer{}),
+				wakeStore: store, deferredUnplaceable: newUnplaceableDeferrals(delay),
+				unplaceableRetryWindow: delay, attemptCache: dedupe.New[bus.MsgKey](time.Minute),
+				messagesDelivered: met.NewCounter("test_delivered", "Delivery outcomes"),
+				messagesNAKed:     met.NewCounter("test_naked", "Messages given back"),
+			}
+			take := func() (*natsgo.Msg, *natsgo.MsgMetadata) {
+				t.Helper()
+				msgs, err := sub.Fetch(1, natsgo.Context(ctx))
+				if err != nil || len(msgs) != 1 {
+					t.Fatalf("pull original message: got %d, error %v", len(msgs), err)
+				}
+				metadata, err := msgs[0].Metadata()
+				if err != nil {
+					t.Fatal(err)
+				}
+				return msgs[0], metadata
+			}
+			msg, first := take()
+			reportNoRecordWake(cfg, deliveryMessage{mode: durableDelivery, msg: msg, metadata: first}, item, target, read)
+			if row.host {
+				testwait.Eventually(t, "JetStream acknowledges the original message", func() bool {
+					info, err := js.ConsumerInfo(bus.Stream, durable, natsgo.Context(ctx))
+					return err == nil && info.AckFloor.Stream == first.Sequence.Stream &&
+						info.NumAckPending == 0 && info.Delivered.Consumer == 1
+				})
+			} else {
+				repeated, second := take()
+				if second.NumDelivered != 2 || second.Sequence.Stream != first.Sequence.Stream {
+					t.Fatalf("control's next delivery = %+v, want redelivery of stream sequence %d", second, first.Sequence.Stream)
+				}
+				reportNoRecordWake(cfg, deliveryMessage{mode: durableDelivery, msg: repeated, metadata: second}, item, target, read)
+			}
+			copies := storedWakeCopies(t, client, wakeKindAgent, target)
+			if len(copies) != 1 || len(copies[bus.LegionWakeTopic]) != 1 {
+				t.Fatalf("wakes = %v, want exactly one shared copy", copies)
+			}
+
+			const role = "legion-acme-acme-1-reviewer"
+			logs := &lockedBuffer{}
+			reporter := newWakeReporter(ctx, client)
+			reporter.store = store
+			reportRoleWake(&listenerDeps{wakes: reporter}, logging.NewWithWriter("test", logs), role, false)
+			want := "legion wake report not published"
+			if row.host {
+				want = "legion wake report published"
+			}
+			testwait.Eventually(t, "the route reports the wake outcome under the same policy", func() bool {
+				return strings.Contains(logs.String(), want)
+			})
+			if copies := storedWakeCopies(t, client, wakeKindRole, role); len(copies) != 1 || len(copies[bus.LegionWakeTopic]) != 1 {
+				t.Fatalf("route wakes = %v, want one shared copy", copies)
+			}
+		})
 	}
 }
