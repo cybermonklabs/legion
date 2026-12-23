@@ -134,6 +134,9 @@ func DaemonConsumerName(project string, kind DaemonConsumerKind) string {
 // DaemonHandoffName uses the normalized project token, not the full project key.
 func DaemonHandoffName(token string) string { return daemonDurablePrefix + token + "-answers" }
 
+// FixedAlternateName is the second name in a fixed consumer pair.
+func FixedAlternateName(logical string) string { return logical + "%2" }
+
 func checkDispatchKey(logical string) error {
 	if logical != DispatchDeliveryDurable && logical != DispatchJobDurable {
 		return fmt.Errorf("%w: %q is no key of the store of %s, whose keys are %s and %s", ErrInvalidKey, logical, DispatchFamily, DispatchDeliveryDurable, DispatchJobDurable)

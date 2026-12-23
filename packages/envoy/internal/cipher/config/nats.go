@@ -103,6 +103,9 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 	if err != nil {
 		return NATSCallout{}, err
 	}
+	if err := attachFixedWakeRetirements(getenv(NATSFixedWakeRetireVariable), services); err != nil {
+		return NATSCallout{}, err
+	}
 	rawAccount := strings.TrimSpace(getenv(NATSAccountVariable))
 	account, err := ParseNATSAccount(rawAccount)
 	if err != nil {

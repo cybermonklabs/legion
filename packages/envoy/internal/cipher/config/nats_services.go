@@ -19,6 +19,40 @@ import (
 // NATSServicesVariable is the setting ParseNATSServices reads.
 const NATSServicesVariable = "BROKER_NATS_SERVICES"
 
+const NATSFixedWakeRetireVariable = "BROKER_NATS_FIXED_WAKE_RETIRE"
+
+// FixedWakeRetirement names the fixed daemon and issuer selected by the deployment.
+// The verified exchange list still has to name this project at connection time.
+type FixedWakeRetirement struct{ Project, Issuer string }
+
+// attachFixedWakeRetirements reads project=account=issuer=fixed rows, never subjects.
+func attachFixedWakeRetirements(raw string, services []NATSService) error {
+	projects := make(map[string]bool)
+	for i, row := range strings.Fields(raw) {
+		fields := strings.Split(row, "=")
+		bad := func(reason string) error {
+			return fmt.Errorf("%s entry %d: %s", NATSFixedWakeRetireVariable, i+1, reason)
+		}
+		if len(fields) != 4 || fields[2] == "" || fields[3] != "fixed" || oauthwire.ValidProjects(fields[:1]) != nil {
+			return bad("expected project=ServiceAccount=issuer=fixed")
+		}
+		project, account, issuer := fields[0], fields[1], fields[2]
+		index := slices.IndexFunc(services, func(s NATSService) bool {
+			return s.Kind == NATSDaemon && !s.AllProjects && boot.IsPodKind(s.Account.Kind) &&
+				s.Account.Address == account && slices.Contains(s.Issuers, issuer)
+		})
+		if index < 0 {
+			return bad("account and issuer need a matching scoped Kubernetes daemon in BROKER_NATS_SERVICES")
+		}
+		if projects[project] || services[index].WakeRetirement.Project != "" {
+			return bad("project or daemon account appears twice")
+		}
+		projects[project] = true
+		services[index].WakeRetirement = FixedWakeRetirement{Project: project, Issuer: issuer}
+	}
+	return nil
+}
+
 // NATSServiceKind is which kind of service a BROKER_NATS_SERVICES entry names.
 type NATSServiceKind string
 
@@ -130,6 +164,8 @@ type NATSService struct {
 	// Projects lists the project keys in an edge-listener or proof-frontier entry, sorted and
 	// unique. It is nil when the entry lists no keys.
 	Projects []string
+	// WakeRetirement is nonzero only for an explicitly eligible scoped fixed daemon.
+	WakeRetirement FixedWakeRetirement
 	// Text is the entry as the setting gives it, which every refusal naming the entry quotes.
 	Text string
 }

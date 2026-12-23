@@ -78,6 +78,52 @@ func DaemonEarlierConsumers(project string) []string {
 	return []string{daemonConsumerPrefix + project + "-dispatch-server"}
 }
 
+// DaemonWakeRetirementAllows gives only the two literal deletes for a fixed project wake pair.
+func DaemonWakeRetirementAllows(project string) ([2]string, error) {
+	if !daemonProjectKey.MatchString(project) {
+		return [2]string{}, fmt.Errorf("natsgrant: invalid daemon project %q", project)
+	}
+	name := consumernames.DaemonConsumerName(project, consumernames.DaemonProjectWake)
+	return [2]string{
+		daemonConsumerCall("DELETE", name),
+		daemonConsumerCall("DELETE", consumernames.FixedAlternateName(name)),
+	}, nil
+}
+
+// CheckScopedDaemonDeletes checks the final scoped grant, including wildcards
+// and allows added after the initial grant was scoped.
+func CheckScopedDaemonDeletes(grant Permissions, projects []string, retireProject string) error {
+	var pair [2]string
+	if retireProject != "" {
+		var err error
+		pair, err = DaemonWakeRetirementAllows(retireProject)
+		if err != nil {
+			return err
+		}
+		if len(projects) != 1 || projects[0] != retireProject {
+			return fmt.Errorf("retirement project is not the daemon's only exchange project")
+		}
+		for _, allow := range pair {
+			if !slices.Contains(grant.Publish, allow) {
+				return fmt.Errorf("the scoped daemon grant lacks a fixed wake retirement allow")
+			}
+		}
+	}
+	for _, allow := range grant.Publish {
+		if !bus.SubjectsOverlap(allow, jsAPI+"CONSUMER.DELETE.>") {
+			continue
+		}
+		if retireProject != "" && (allow == pair[0] || allow == pair[1]) ||
+			slices.ContainsFunc(projects, func(project string) bool {
+				return allow == daemonConsumerCall("DELETE", daemonConsumerPrefix+project+"-dispatch-server")
+			}) {
+			continue
+		}
+		return fmt.Errorf("the scoped daemon grant has an unauthorized consumer DELETE allow")
+	}
+	return nil
+}
+
 // DaemonGenerationGrant holds a fresh consumer's connection to the exact physical name
 // it opens. The connection name can select a generation, not a project or filter.
 func DaemonGenerationGrant(projects []string, account, connection string) (Permissions, error) {

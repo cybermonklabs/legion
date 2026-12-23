@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const (
@@ -701,6 +702,11 @@ func admit(account string, req Request, decision Decision, refused *Refusal) (*j
 	}
 	if refused := guard(decision.Grant); refused != nil {
 		return nil, refused
+	}
+	if decision.scopedDaemonProjects != nil {
+		if err := natsgrant.CheckScopedDaemonDeletes(decision.Grant, decision.scopedDaemonProjects, decision.wakeRetirementProject); err != nil {
+			return nil, refuse(labelHeldToProjects, "invalid scoped daemon consumer DELETE grant").because(err)
+		}
 	}
 	user := jwt.NewUserClaims(req.UserNkey)
 	user.Audience = account

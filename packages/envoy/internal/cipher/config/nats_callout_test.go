@@ -60,6 +60,48 @@ func entryTexts(services []NATSService) string {
 // and the shared Envoy bearer is gone, its variables refused naming the account token file that
 // replaces it.
 // If this test fails because it is brittle, delete it.
+func TestWakeRetirementSettingRefusesUntrustedShapes(t *testing.T) {
+	user, issuer, curve, _ := natsSeeds(t)
+	const account = "system:serviceaccount:example-ns:example-daemon"
+	const valid = "ACME=" + account + "=first=fixed"
+	for _, row := range []struct{ name, services, setting string }{
+		{"wildcard", "daemon/-/-=" + account + "=first", "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*"},
+		{"unknown mode", "daemon/-/-=" + account + "=first", "ACME=" + account + "=first=unknown"},
+		{"missing mode", "daemon/-/-=" + account + "=first", "ACME=" + account + "=first="},
+		{"competing owner", "daemon/-/-=" + account + "=first daemon/-/-=system:serviceaccount:example-ns:other=first", valid + " ACME=system:serviceaccount:example-ns:other=first=fixed"},
+		{"wrong issuer", "daemon/-/-=" + account + "=second", valid},
+		{"unscoped", "daemon/-/*=" + account + "=first", valid},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			e := namedIssuersEnv()
+			e["BROKER_NATS_URLS"] = "nats://hub-a:4222"
+			e["BROKER_NATS_K8S_AUDIENCE"] = "example-envoy-nats"
+			e["BROKER_NATS_SEED_FILE"], e["BROKER_NATS_ISSUER_SEED_FILE"], e["BROKER_NATS_XKEY_SEED_FILE"] = user, issuer, curve
+			e["BROKER_NATS_SERVICES"] = row.services
+			e["BROKER_NATS_FIXED_WAKE_RETIRE"] = row.setting
+			_, err := Load(env(e))
+			if err == nil || !strings.Contains(err.Error(), "BROKER_NATS_FIXED_WAKE_RETIRE") {
+				t.Fatalf("expected retirement setting refusal, got %v", err)
+			}
+		})
+	}
+	t.Run("fixed owner from deployment", func(t *testing.T) {
+		e := namedIssuersEnv()
+		e["BROKER_NATS_URLS"] = "nats://hub-a:4222"
+		e["BROKER_NATS_K8S_AUDIENCE"] = "example-envoy-nats"
+		e["BROKER_NATS_SEED_FILE"], e["BROKER_NATS_ISSUER_SEED_FILE"], e["BROKER_NATS_XKEY_SEED_FILE"] = user, issuer, curve
+		e["BROKER_NATS_SERVICES"] = "daemon/-/-=" + account + "=first"
+		e["BROKER_NATS_FIXED_WAKE_RETIRE"] = valid
+		cfg, err := Load(env(e))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(cfg.NATS.Services) != 1 || cfg.NATS.Services[0].WakeRetirement != (FixedWakeRetirement{Project: "ACME", Issuer: "first"}) {
+			t.Fatalf("fixed wake retirement was not attached to the named daemon service")
+		}
+	})
+}
+
 func TestNATSCalloutSettings(t *testing.T) {
 	user, account, curve, seeds := natsSeeds(t)
 	full := func() map[string]string {

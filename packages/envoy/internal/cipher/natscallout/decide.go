@@ -129,7 +129,10 @@ type Decision struct {
 	// Expires is when the user expires: when the credential it was issued for does, and for a
 	// session or the operator no later than ten minutes after the decision (sessionLife,
 	// operatorLife).
-	Expires time.Time
+	Expires              time.Time
+	scopedDaemonProjects []string
+	// Only this verified fixed daemon may omit the two wake DELETE denies.
+	wakeRetirementProject string
 }
 
 // The credential kinds a request is decided as, the kind label of the decision counter.
@@ -545,15 +548,26 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		return decideOperator(ctx, deps, *entry, caller.Expiry)
 	}
 	var grant natsgrant.Permissions
+	var decision Decision
 	if entry.Kind == config.NATSDaemon && !entry.AllProjects && deps.DaemonProjects != nil {
 		projects, ok := deps.DaemonProjects(caller.Account.Address)
 		if !ok || len(projects) == 0 {
 			return Decision{}, refuse(labelHeldToProjects, "daemon account has no exchange projects")
 		}
+		decision.scopedDaemonProjects = projects
 		if strings.HasPrefix(req.ClientName, "legion-go-") && strings.Contains(req.ClientName, "/") {
 			grant, err = natsgrant.DaemonGenerationGrant(projects, caller.Account.Address, req.ClientName)
 		} else {
 			grant, err = natsgrant.WithinProjects(natsgrant.Daemon(), projects, caller.Account.Address)
+			row := entry.WakeRetirement
+			if err == nil && len(projects) == 1 && projects[0] == row.Project && caller.Issuer == row.Issuer {
+				allows, err := natsgrant.DaemonWakeRetirementAllows(row.Project)
+				if err != nil {
+					return Decision{}, refuse(labelHeldToProjects, "invalid daemon wake retirement project").because(err)
+				}
+				grant.Publish = append(grant.Publish, allows[:]...)
+				decision.wakeRetirementProject = row.Project
+			}
 		}
 		if err != nil {
 			return Decision{}, refuse(labelHeldToProjects, "daemon account's exchange projects cannot scope its grant").because(err)
@@ -564,5 +578,6 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	if err != nil {
 		return Decision{}, err
 	}
-	return outsideTheHold(ctx, deps, Decision{Name: entry.Name(), Grant: grant, Expires: caller.Expiry})
+	decision.Name, decision.Grant, decision.Expires = entry.Name(), grant, caller.Expiry
+	return outsideTheHold(ctx, deps, decision)
 }
