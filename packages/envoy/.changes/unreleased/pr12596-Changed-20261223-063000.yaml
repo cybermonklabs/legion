@@ -1,5 +1,5 @@
 kind: Changed
-body: 'An empty Dispatch database starts from a new baseline of the first 722 migrations, so a cold migration applies it and 33 files; a step-off boot starts such a database from that baseline too, and on a database that records versions it holds back a baseline that covers an optional index the database lacks until the background build records it. The baseline command replays on template0, keeps database passwords out of client arguments, and answers "no answer" for a read that fails. The cold migration command gains --calibrate, which measures the figures its block bound is set from.'
+body: 'An empty Dispatch database starts from a new baseline of the first 722 migrations, so a cold migration applies it and only the files above it; a step-off boot starts such a database from that baseline too, and on a database that records versions it holds back a baseline that covers an optional index the database lacks until the background build records it. The baseline command replays on template0, keeps database passwords out of client arguments, and answers "no answer" for a read that fails. The cold migration command gains --calibrate, which measures the figures its block bound is set from.'
 time: 2026-12-23T06:30:00Z
 custom:
     Issue: pr12596
