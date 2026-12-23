@@ -2,6 +2,8 @@ import Engine.Proofs.R12b.Admission
 import Engine.Proofs.FairContinuation.All
 import Engine.Proofs.R12b.SettledCoverage
 
+noncomputable section
+
 namespace Engine.V7.Proofs.R12b
 
 open Engine.V6 Contracts
@@ -611,7 +613,7 @@ def sample (faulty : Bool) : Nat → RuleRunner.State
 def sender (faulty : Bool) : Nat → RuleRunner.SenderState
   | 9 => if faulty then offerMail else {}
   | 10 => if faulty then arriveMail else {}
-  | n + 11 => if faulty then consumeMail else {}
+  | _ + 11 => if faulty then consumeMail else {}
   | _ => {}
 
 def signal (faulty : Bool) (n : Nat) : Option RuleRunner.SenderAction :=
@@ -722,7 +724,7 @@ private theorem badStep (n : Nat) (within : n < 8) :
   · exact releaseBad
   · omega
 
-def prefix (faulty : Bool) : FairContinuation.Prefix (rules faulty) 11 where
+def blockerPrefix (faulty : Bool) : FairContinuation.Prefix (rules faulty) 11 where
   state := sample faulty
   owner := owner faulty
   event := event faulty
@@ -731,9 +733,9 @@ def prefix (faulty : Bool) : FairContinuation.Prefix (rules faulty) 11 where
   valid n bound := by
     cases faulty with
     | false =>
-      refine ⟨goodStep n bound, rfl, ?_⟩
+      have actual := goodStep n bound
       rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later <;>
-        first | exact Or.inr (Or.inl trivial) | omega
+        first | exact ⟨actual, rfl, Or.inr (Or.inl trivial)⟩ | omega
     | true =>
       by_cases beforeMail : n < 8
       · have actual := badStep n beforeMail
@@ -749,7 +751,7 @@ theorem sharedBeforeBlockerEdit (n : Nat) (before : n ≤ 3) :
     sample false n = sample true n ∧ sender false n = sender true n := by
   rcases n with _ | _ | _ | _ | later <;> first | exact ⟨rfl, rfl⟩ | omega
 
-#print axioms prefix
+#print axioms blockerPrefix
 #print axioms sharedBeforeBlockerEdit
 
 private theorem settledNoCandidate (faulty : Bool) (i : IssueId) (row : Issue) (route : Admission.Route) :
