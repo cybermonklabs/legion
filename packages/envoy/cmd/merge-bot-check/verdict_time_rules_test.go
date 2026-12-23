@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -143,6 +144,7 @@ func TestOnMainAppliesTheConditions(t *testing.T) {
 		{"another branch", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/release"}, nil)}}, false, ""},
 		{"main excluded", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, []string{"refs/heads/main"})}}, false, ""},
 		{"no ref name condition", rulesetState{Enforcement: "active"}, false, ""},
+		{"ref filter without inclusions", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs(nil, []string{"refs/heads/release"})}}, false, ""},
 		{"evaluate", rulesetState{Enforcement: "evaluate", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil)}}, false, ""},
 		{"disabled", rulesetState{Enforcement: "disabled", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil)}}, false, ""},
 		{"tags", rulesetState{Enforcement: "active", Target: "tag", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil)}}, false, ""},
@@ -151,14 +153,25 @@ func TestOnMainAppliesTheConditions(t *testing.T) {
 		{"repository properties", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil), RepositoryProperty: json.RawMessage(`{"include":[]}`)}}, false,
 			"its conditions name repository ids or properties, which the check cannot apply"},
 		{"a pattern the check cannot read", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/["}, nil)}}, false,
-			`its pattern "refs/heads/[" is one the check cannot read`},
-		{"a pattern across path segments", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/**/*"}, nil)}}, false,
-			`its pattern "refs/heads/**/*" is one the check cannot read`},
+			`"refs/heads/["`},
+		{"zero intervening path segments", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/**/*"}, nil)}}, true, ""},
+		{"a terminal double star does not cross a slash", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/**"}, nil)}}, false, ""},
+		{"a negated set includes main", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/[!z]ain"}, nil)}}, true, ""},
+		{"a negated set excludes main", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/[!m]ain"}, nil)}}, false, ""},
+		{"an inner bracket and caret are literal set members", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/[m[^]ain"}, nil)}}, true, ""},
+		{"an unread exclusion is not a non-match", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/release"}, []string{"refs/heads/["})}}, false,
+			`"refs/heads/["`},
+		{"an unread inclusion is not hidden by a match", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL", "~UNKNOWN"}, nil)}}, false,
+			`"~UNKNOWN"`},
+		{"repository syntax is unchanged", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil), RepositoryName: refs([]string{"wid**"}, nil)}}, false,
+			`its pattern "wid**" is one the check cannot read`},
 	} {
-		on, err := tc.state.onMain("acme/widgets")
-		if on != tc.on || errorText(err) != tc.err {
-			t.Errorf("%s: on main %t, error %q; want %t, %q", tc.name, on, errorText(err), tc.on, tc.err)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			on, err := tc.state.onMain("acme/widgets")
+			if on != tc.on || (err != nil) != (tc.err != "") || !strings.Contains(errorText(err), tc.err) {
+				t.Errorf("on main %t, error %q; want %t, error containing %q", on, errorText(err), tc.on, tc.err)
+			}
+		})
 	}
 }
 

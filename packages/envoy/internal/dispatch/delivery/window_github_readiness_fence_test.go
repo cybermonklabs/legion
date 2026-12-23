@@ -217,6 +217,49 @@ func TestReadinessFenceAppliesRulesetRefConditionsBeforeComparingAppPins(t *test
 	}
 }
 
+// TestReadinessFenceMatchesRulesetPatterns checks when the window can verify
+// a ruleset's contribution to the effective branch rules.
+func TestReadinessFenceMatchesRulesetPatterns(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, branch, condition string
+		effective, verified     bool
+	}{
+		{"known-exclusion", "main", `"include":["~ALL"],"exclude":["refs/heads/main"]`, false, true},
+		{"known-non-match", "main", `"include":["refs/heads/release"],"exclude":["refs/heads/other"]`, false, true},
+		{"unknown-exclusion", "main", `"include":["refs/heads/release"],"exclude":["refs/heads/["]`, false, false},
+		{"unknown-inclusion", "main", `"include":["refs/heads/["],"exclude":["refs/heads/main"]`, false, false},
+		{"unknown-after-match", "main", `"include":["~ALL","~UNKNOWN"]`, true, false},
+		{"missing-includes", "main", `"exclude":["refs/heads/release"]`, false, false},
+		{"null-includes", "main", `"include":null,"exclude":["refs/heads/release"]`, false, false},
+		{"missing-includes-matching-rules", "main", `"exclude":["refs/heads/release"]`, true, true},
+		{"empty-includes", "main", `"include":[],"exclude":["refs/heads/release"]`, false, true},
+		{"missing-includes-known-exclusion", "main", `"exclude":["refs/heads/main"]`, false, true},
+		{"globstar", "qa/a/b", `"include":["refs/heads/qa/**/*"]`, true, true},
+		{"single-star", "qa/a/b", `"include":["refs/heads/qa/*"]`, false, true},
+		{"slash-in-set", "main", `"include":["refs/heads/[m/]ain"]`, true, true},
+		{"inner-bracket", "main", `"include":["refs/heads/[m[^]ain"]`, true, true},
+		{"unicode-star-does-not-split-a-rune", "€", `"include":["refs/heads/*??"]`, false, true},
+		{"unicode-two-runes", "€a", `"include":["refs/heads/*??"]`, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var policy windowReadinessPolicy
+			body := `{"id":71,"target":"branch","enforcement":"active","conditions":{"ref_name":{` +
+				tc.condition + `}},"rules":[{"type":"required_status_checks"}]}`
+			if err := json.Unmarshal([]byte(body), &policy); err != nil {
+				t.Fatal(err)
+			}
+			var effective []githubapp.BranchRuleEvidence
+			if tc.effective {
+				effective = []githubapp.BranchRuleEvidence{{Type: "required_status_checks"}}
+			}
+			if got := policy.matches(tc.branch, effective); got != tc.verified {
+				t.Errorf("verified = %t, want %t", got, tc.verified)
+			}
+		})
+	}
+}
+
 // TestReadinessFenceKeepsNewRequiredRunsUntilPolicyIsVerified retains check
 // events while it cannot yet determine which new runs the rules require.
 func TestReadinessFenceKeepsNewRequiredRunsUntilPolicyIsVerified(t *testing.T) {
