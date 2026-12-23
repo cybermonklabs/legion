@@ -80,7 +80,9 @@ func TestTheWindowsStackLendingNamesEveryEligibleReadyUpperLayer(t *testing.T) {
 // Completion stores their relation with the time after posting the verdicts, not the pass's
 // start: the clock moves only when the test moves it, and the post of #1's success moves it a
 // second. The next completed pass replaces the stack read, and once #2 loses approval a completed
-// pass clears the repository's lending.
+// pass clears the repository's lending. Each of those completions appends the lending it leaves on
+// REPO, a project that names the repository as its default and holds no issue, under the pass's
+// merge-window lease.
 func TestAPassStoresTheStackLendingOfItsReadyUpperLayers(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -89,6 +91,18 @@ func TestAPassStoresTheStackLendingOfItsReadyUpperLayers(t *testing.T) {
 	h.Evaluator.Clock = h.Clock
 	w := &writes{h: h}
 	l1, l2 := openReadyStack(t, h)
+	h.Exec(`insert into projects (key, name, default_assignee, default_repo) values ('REPO', 'Repo', 'alice', $1)`, mergewindowtest.Repo)
+	requireLendingEvents := func(want int) {
+		t.Helper()
+		var got int
+		if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from events where type = $1 and project_key = 'REPO'`,
+			mergewindow.StackLendingChangedEventType).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Fatalf("%d stack lending events on REPO, want %d: one for each completed pass that changed the lending", got, want)
+		}
+	}
 	started := h.Clock.Now()
 	var postedAt time.Time
 	h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: l1, Conclusion: "success", After: func() {
@@ -101,6 +115,7 @@ func TestAPassStoresTheStackLendingOfItsReadyUpperLayers(t *testing.T) {
 	}
 	w.require(t, "a ready stack", create(l1, "success", freeTitle(1)), create(l2, "success", freeTitle(2)))
 	requireStackLending(t, h, postedAt, h.Clock.Now(), readyStackLending)
+	requireLendingEvents(1)
 	h.Clock.Advance(time.Second)
 	h.Stack(2, 4, "main")
 	before := h.Clock.Now()
@@ -109,11 +124,13 @@ func TestAPassStoresTheStackLendingOfItsReadyUpperLayers(t *testing.T) {
 	replaced := readyStackLending
 	replaced.Stack.Number = 4
 	requireStackLending(t, h, before, after, replaced)
+	requireLendingEvents(2)
 	h.Dismiss(2)
 	before = h.Clock.Now()
 	h.Pass()
 	after = h.Clock.Now()
 	requireStackLending(t, h, before, after)
+	requireLendingEvents(3)
 }
 
 // TestAPassThatCannotCompleteItsStackLendingKeepsTheLastCompletedLendingAndRunsAgain: a

@@ -449,6 +449,31 @@ step_test(
     ],
 )
 
+# Job test-arm64: the Dispatch server's concurrent write tests with the advisory-lock registry's
+# recorder on, then the registry package's tests, which judge the recorded lock order against
+# advisorystore.Order and KnownCycles (.github/scripts/dispatch-lock-order.sh). The host go runs
+# them over this module's tree and the workspace files, on the leg's Postgres, which the target
+# inherits as an external test; the records and each package's log are its undeclared outputs.
+# keep
+step_test(
+    name = "dispatch_lock_order",
+    timeout = "long",
+    command = [
+        "bash",
+        "../../.github/scripts/dispatch-lock-order.sh",
+    ],
+    data = [
+        ":tree",
+        "//.github/scripts:dispatch-lock-order.sh",
+        "//:go_work",
+    ],
+    deadline = 2400,
+    directory = "packages/envoy",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
 # The files of the module that go list reads to load a package, test files among them (it parses
 # each file's header to classify it), whatever their build tags: each Go, cgo, assembly, SWIG or
 # syso file, and each go.mod and go.sum, since a go.mod below a directory moves it out of the

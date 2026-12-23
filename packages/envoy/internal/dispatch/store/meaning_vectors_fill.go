@@ -6,6 +6,8 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgerrcode"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // ErrMeaningVectorsFillPaused asks the caller to retry a paused batch or one that yielded to a writer.
@@ -37,8 +39,8 @@ func (s *Store) FillMeaningVectorsBatch(ctx context.Context) (MeaningVectorsFill
 		return MeaningVectorsFillBatchResult{}, fmt.Errorf("read WAL before meaning vector batch: %w", err)
 	}
 	var result MeaningVectorsFillBatchResult
-	if err := s.Pool.QueryRow(ctx, `select written, done, paused from public.meaning_vectors_fill_batch(200)`).
-		Scan(&result.Written, &result.Done, &result.Paused); err != nil {
+	var err error
+	if result.Written, result.Done, result.Paused, err = advisorystore.FillMeaningVectorsBatch(ctx, s.Pool, 200); err != nil {
 		state := ReadSQLState(err)
 		if state.Is(pgerrcode.LockNotAvailable) {
 			return result, fmt.Errorf("%w: %w", ErrMeaningVectorsFillPaused, err)

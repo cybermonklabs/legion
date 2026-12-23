@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -379,7 +380,8 @@ func joinTrees(ctx context.Context, pool *store.Pool, fixture Fixture) error {
 	}
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		batch := &pgx.Batch{}
-		legion.QueueLockObservations(batch)
+		var locks advisorystore.Batch
+		legion.QueueLockObservations(batch, &locks)
 		store.QueueExec(batch, "write the tree of the later roots the sampler saw", `
 			insert into legion_observations (project, issue_key, field, value, observed_at)
 			select project_key, key, $1, to_jsonb($2::text), created_at
@@ -387,7 +389,7 @@ func joinTrees(ctx context.Context, pool *store.Pool, fixture Fixture) error {
 			where key = any($3)
 				and exists (select from legion_observations seen where seen.issue_key = issues.key)`,
 			legion.FieldTree, root, later)
-		return tx.SendBatch(ctx, batch).Close()
+		return locks.Send(ctx, tx, batch).Close()
 	})
 }
 
@@ -1427,7 +1429,8 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 	// facts consumer pages the table by id.
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		batch := &pgx.Batch{}
-		legion.QueueLockObservations(batch)
+		var locks advisorystore.Batch
+		legion.QueueLockObservations(batch, &locks)
 		store.QueueExec(batch, "write the observations of "+s.spec.Project, `
 			insert into legion_observations (project, issue_key, field, value, observed_at)
 			select $1, issue, field, value::jsonb, at
@@ -1435,7 +1438,7 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 				as seeded(issue, field, value, at)`,
 			s.spec.Project, s.rows.observeIssues, s.rows.observeFields, s.rows.observeValues,
 			s.rows.observeAt)
-		return tx.SendBatch(ctx, batch).Close()
+		return locks.Send(ctx, tx, batch).Close()
 	})
 }
 

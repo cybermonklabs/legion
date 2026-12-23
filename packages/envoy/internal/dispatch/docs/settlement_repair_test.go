@@ -469,7 +469,7 @@ func TestARoomThatFailsWhileASettlementCommitsIntoItRecovers(t *testing.T) {
 	settled := settleUnderPause(t, service, pause, artifactID, generation)
 	service.failRoom(artifactID, errors.New("injected room failure"))
 	waitFor(t, 10*time.Second, "the failed room's eviction to retire its worker or wait for the repair's commit", func() bool {
-		return closeWaitsForRepair() || lockWaits(t, context.Background(), service.store, "select pg_advisory_lock(%") > 0
+		return closeWaitsForRepair() || lockWaits(t, context.Background(), service.store, documentRoomLockWait) > 0
 	})
 	pause.let()
 	testcleanup.Add(t, func() {

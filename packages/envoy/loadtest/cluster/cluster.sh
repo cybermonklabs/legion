@@ -872,7 +872,7 @@ endpoints() {
     -url "http://dispatch.$NS.svc:8766" -token-file "$JOB_SECRETS/dispatch-token"
     -listener "http://listener.$NS.svc:9020" -listener-token-file "$JOB_SECRETS/listener-token"
     -nats "nats://nats.$NS.svc:4222" -nats-mon "http://nats-0.nats-headless.$NS.svc:8222"
-    -pprof "http://dispatch-pprof.$NS.svc:6061" -metrics "http://dispatch-metrics.$NS.svc:6062"
+    -pprof "http://dispatch-pprof.$NS.svc:6061" -metrics "http://dispatch.$NS.svc:8766"
     -pg-file "$JOB_SECRETS/pg-url" -nats-server-name nats-0
   )
 }

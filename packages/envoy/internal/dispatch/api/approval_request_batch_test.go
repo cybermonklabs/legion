@@ -185,7 +185,7 @@ func countedApprovalRequest(t *testing.T, handler http.Handler, artifactID strin
 //     ask's row of the forms queue, and the clear of the queues that delete relays to
 //     (refs.ItemIndexing.queueRecordIndexed); the ask.opened event in four statements - the
 //     issue's owner lock, which this transaction holds already, the issue's row with the
-//     transaction id (events.lockEventOwner), the insert, which moves the issue's last_seq, and
+//     transaction id (store.QueueOwnerRow), the insert, which moves the issue's last_seq, and
 //     the event's own id written into its payload; the reference stamps of the references and of
 //     the parts; the ask's authored_by and the base attributes the node write stated - its
 //     visibility, its state and its project - appended under that event (graphstore.QueueCaused);

@@ -386,7 +386,7 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 					var target *pgx.Conn
 					gate.Arm(func(data pgx.TraceQueryStartData) bool { return data.SQL == "select 1" }, func(_ context.Context, conn *pgx.Conn) {
 						target = conn
-						conn.PgConn().Conn().(*fatalPgErrorConn).armFatal(t, ended.code, ended.message)
+						fatalConnOf(t, conn.PgConn().Conn()).armFatal(t, ended.code, ended.message)
 					})
 					before := counter.Count()
 					if err := database.Pool.PingHealthWithin(ctx, time.Second); err != nil {
@@ -748,6 +748,23 @@ func (c *fatalPgErrorConn) armFatal(t testing.TB, code, message string) {
 	c.armed = true
 	c.reply = frame
 	c.mu.Unlock()
+}
+
+// fatalConnOf finds the fatalPgErrorConn beneath conn: the registry's write clock wraps a
+// connection's final conn, and exposes the conn it wraps through NetConn, as *tls.Conn does.
+func fatalConnOf(t testing.TB, conn net.Conn) *fatalPgErrorConn {
+	t.Helper()
+	for {
+		if fatal, ok := conn.(*fatalPgErrorConn); ok {
+			return fatal
+		}
+		wrapper, ok := conn.(interface{ NetConn() net.Conn })
+		if !ok {
+			t.Fatalf("no fatalPgErrorConn beneath the connection's %T", conn)
+			return nil
+		}
+		conn = wrapper.NetConn()
+	}
 }
 
 func (c *fatalPgErrorConn) Write(p []byte) (int, error) {

@@ -74,12 +74,12 @@ func (r *crossRankTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 
 // TraceBatchStart records each statement of a batch a marked request sends, when the batch starts,
 // as TraceQueryStart records a lone statement: the owner locks go as a batch
-// (store.LockOwnersAndRead), and so does each lock wait, its lock between the lift and the restore
-// of the session's default statement_timeout (store.ExecLockWait). A batch holding the statement
-// pause names is held once it ends (TraceBatchEnd), with its lock taken, as a lone statement is
-// held once it ends (TraceQueryEnd). The statements are read from the batch at its start, since
-// pgx reports a batched statement (TraceBatchQuery) only when its result is read, after any lock
-// it waits for is granted.
+// (store.LockOwnersAndRead), and so does each registry take that waits, its lock between the lift
+// and the restore of the session's default statement_timeout (advisorystore's lockwait.go). A batch
+// holding the statement pause names is held once it ends (TraceBatchEnd), with its lock taken, as a
+// lone statement is held once it ends (TraceQueryEnd). The statements are read from the batch at
+// its start, since pgx reports a batched statement (TraceBatchQuery) only when its result is read,
+// after any lock it waits for is granted.
 func (r *crossRankTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	name, _ := ctx.Value(crossRankRequest{}).(string)
 	if name == "" || data.Batch == nil {

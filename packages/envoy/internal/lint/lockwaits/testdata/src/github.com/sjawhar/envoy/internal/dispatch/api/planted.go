@@ -7,7 +7,7 @@ import (
 )
 
 func plantedAdvisoryLock(ctx context.Context, tx pgx.Tx, id string) error {
-	_, err := tx.Exec(ctx, "select pg_advisory_xact_lock($1)", id) // want `^lockwaits: internal/dispatch/api/planted\.go plantedAdvisoryLock takes a lock that waits, outside the lock-wait helpers and on neither list: select pg_advisory_xact_lock\(\$1\)\. Send it through store\.ExecLockWait, store\.QueueLockWait or WriteBatch\.QueueLockWait, or name it in lockwaits\.Exemptions with its reason$`
+	_, err := tx.Exec(ctx, "select pg_advisory_xact_lock($1)", id) // want `^lockwaits: internal/dispatch/api/planted\.go plantedAdvisoryLock takes a lock that waits, outside the lock-wait helpers and on neither list: select pg_advisory_xact_lock\(\$1\)\. Take an advisory lock through its advisorystore row without Embed, send a row's or a table's lock through store\.ExecLockWait or WriteBatch\.QueueLockWait, or name it in lockwaits\.Exemptions with its reason$`
 	return err
 }
 

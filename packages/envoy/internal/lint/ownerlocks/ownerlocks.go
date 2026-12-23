@@ -53,11 +53,11 @@ var Analyzer = &analysis.Analyzer{
 
 // OwnerRowLockSites are the places allowed a row lock on an owner table, keyed by the file of the
 // module that declares them, each named as sqltext names where a statement is: a function, a
-// method as "Recv.Name", or a package-level value. They are the events' lockEventOwner, which
+// method as "Recv.Name", or a package-level value. They are the store's QueueOwnerRow, which
 // takes the row at the no-key-update level when the transaction appends, under the owner's
 // advisory lock it takes first.
 var OwnerRowLockSites = map[string][]string{
-	"internal/dispatch/events/broker.go": {"lockEventOwner"},
+	"internal/dispatch/store/ownerlock.go": {"QueueOwnerRow"},
 }
 
 var ownerLockTables = []string{"issues", "artifacts", "projects", "asks"}
@@ -119,7 +119,7 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 			if rowLockClause.MatchString(statement.Text) && ownerRowTable.MatchString(statement.Text) && !ownerRowLockSite(site.Path, statement) {
 				seen[offence] = true
-				report.Reportf(pass, statement.Expr.Pos(), "%s takes a row lock on %s outside the owner lock's own owner-row locks (ownerlocks.OwnerRowLockSites: events.lockEventOwner): %q. "+
+				report.Reportf(pass, statement.Expr.Pos(), "%s takes a row lock on %s outside the owner lock's own owner-row locks (ownerlocks.OwnerRowLockSites: store.QueueOwnerRow): %q. "+
 					"Take the owner's advisory lock (store.LockOwner, LockOwners, LockOwnersShared or TryLockOwners) and read the row plainly in the statement after it",
 					place(statement), strings.Join(ownerRowTables, ", "), statement.Text)
 			}

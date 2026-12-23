@@ -5,6 +5,8 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // clickHouseMigrationLockKey is the session-level advisory key Dispatch's ClickHouse migration
@@ -13,7 +15,7 @@ import (
 // processes.registryLock gives. It is a key of its own, not migrationLockKey, so a ClickHouse
 // that is slow or down never holds Dispatch's Postgres migrations, nor the auto-deployer's read
 // of them, behind it.
-const clickHouseMigrationLockKey int64 = 0x4348534348454D41
+const clickHouseMigrationLockKey = advisorystore.ClickHouseMigrationKey
 
 // clickHouseKeyName is how the log lines and errors name clickHouseMigrationLockKey.
 const clickHouseKeyName = "the ClickHouse migration advisory lock"
@@ -26,7 +28,7 @@ func (s *Store) WithClickHouseMigrationKey(ctx context.Context, fn func(context.
 	if s == nil || s.Pool == nil {
 		return errors.New("take " + clickHouseKeyName + ": store pool required")
 	}
-	return s.withSessionKey(ctx, clickHouseMigrationLockKey, clickHouseKeyName, func(ctx context.Context, _ *pgxpool.Conn) error {
+	return s.withSessionKey(ctx, advisorystore.LockClickHouseMigration(), clickHouseMigrationLockKey, clickHouseKeyName, func(ctx context.Context, _ *pgxpool.Conn) error {
 		return fn(ctx)
 	})
 }

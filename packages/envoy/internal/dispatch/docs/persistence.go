@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -261,7 +262,7 @@ func isUnowedAppend(ctx context.Context) bool {
 }
 
 func lockDocumentRoom(ctx context.Context, tx pgx.Tx, room string) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext($1))`, room); err != nil {
+	if _, err := advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Transaction).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock document room: %w", err)
 	}
 	// kept for one release: roll-window-attributes
@@ -828,17 +829,12 @@ func (p *PgVersioned) lockRoom(ctx context.Context, room string, wait bool, sour
 	}
 	defer release()
 	if wait {
-		// One pipeline on a connection outside a transaction: Postgres runs the lift and the lock
-		// in one implicit transaction, so the transaction-local lift ends with the wait.
-		batch := &pgx.Batch{}
-		batch.Queue(store.LiftDefaultStatementTimeout)
-		batch.Queue(`select pg_advisory_lock(hashtext($1))`, room)
-		if err := conn.SendBatch(ctx, batch).Close(); err != nil {
+		if _, err := advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Session).Exec(ctx, conn); err != nil {
 			return fmt.Errorf("lock document room: %w", err)
 		}
 	} else {
-		var locked bool
-		if err := conn.QueryRow(ctx, `select pg_try_advisory_lock(hashtext($1))`, room).Scan(&locked); err != nil {
+		locked, err := advisorystore.LockDocumentRoom(room, advisorystore.Tried, advisorystore.Session).Try(ctx, conn)
+		if err != nil {
 			return fmt.Errorf("lock document room: %w", err)
 		}
 		if !locked {
@@ -850,7 +846,7 @@ func (p *PgVersioned) lockRoom(ctx context.Context, room string, wait bool, sour
 }
 
 func freeRoomLock(logger *slog.Logger, conn *pgxpool.Conn, room string) {
-	if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock(hashtext($1))`, room); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
+	if err := duty.FreeSessionLock(conn, advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Session).Unlock()); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
 		logTo(logger).Error("dispatch: free the document room lock", "room", room, "error", err)
 	}
 }

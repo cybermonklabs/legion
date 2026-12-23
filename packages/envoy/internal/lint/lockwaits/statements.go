@@ -13,6 +13,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/astread"
+	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
@@ -70,28 +71,26 @@ type rangeLoop struct {
 	uses []*ast.Ident
 }
 
-// file is one file in scope as the rule reads it: its sites, every statement of each location,
-// lock or not, its calls and ranges over a call, and the locals each of its functions folds
-// (foldableLocals), where it folds one.
+// file is one file in scope as the rule reads it: its sites, its calls and ranges over a call, and
+// the locals each of its functions folds (foldableLocals), where it folds one.
 type file struct {
-	syntax     *ast.File
-	rel        string
-	sites      []site
-	statements map[string][]string
-	calls      []call
-	ranges     []rangeLoop
-	locals     map[ast.Node]foldedLocals
+	syntax *ast.File
+	rel    string
+	sites  []site
+	calls  []call
+	ranges []rangeLoop
+	locals map[ast.Node]foldedLocals
 }
 
 // helperNames are the lock-wait helpers, as a call names them by its selector's name or a bare
-// identifier (astread.CalledName): store.ExecLockWait, store.ExecLockWaitTag, store.QueueLockWait
-// and (*store.WriteBatch).QueueLockWait.
+// identifier (astread.CalledName): store.ExecLockWait, store.ExecLockWaitTag and
+// (*store.WriteBatch).QueueLockWait.
 var helperNames = []string{"ExecLockWait", "ExecLockWaitTag", "QueueLockWait"}
 
 // readFile reads syntax, the file at rel, a module-relative path, whose statements sqltext folds as
 // statements.
 func (r *reader) readFile(syntax *ast.File, statements []sqltext.Statement, rel string) *file {
-	f := &file{syntax: syntax, rel: rel, statements: map[string][]string{}, locals: map[ast.Node]foldedLocals{}}
+	f := &file{syntax: syntax, rel: rel, locals: map[ast.Node]foldedLocals{}}
 	for _, declared := range syntax.Decls {
 		if function, ok := declared.(*ast.FuncDecl); ok {
 			if locals := r.foldableLocals(function); len(locals) > 0 {
@@ -109,7 +108,6 @@ func (r *reader) readFile(syntax *ast.File, statements []sqltext.Statement, rel 
 				s.location, s.kind = statement.value+"."+field, inAField
 			}
 		}
-		f.statements[s.location] = append(f.statements[s.location], s.statement)
 		if seen[s] || !takesALockThatWaits(s.statement, r.lockFunctions) {
 			continue
 		}
@@ -117,10 +115,99 @@ func (r *reader) readFile(syntax *ast.File, statements []sqltext.Statement, rel 
 		s.at = statement.at
 		f.sites = append(f.sites, s)
 	}
+	for _, embedded := range r.embeddedTakes(syntax, f.locals) {
+		s := site{file: rel, location: embedded.function, kind: inAFunction, statement: embedded.statement}
+		if seen[s] {
+			continue
+		}
+		seen[s] = true
+		s.at = embedded.at
+		f.sites = append(f.sites, s)
+	}
 	for _, declared := range syntax.Decls {
 		r.readCalls(f, declared)
 	}
 	return f
+}
+
+// registryPackage is the advisory lock registry, whose files the rule does not read (inScope):
+// each of its statements is a take a caller makes through one of its take paths (Take.Exec, Scan,
+// Query and Try, Batch.Send), which send every take that waits between the statements that lift
+// the session's default statement_timeout around it, its own rule (advisorystore's lockwait.go,
+// held by its TestEveryTakeThatWaitsWaitsPastTheRolesDefault). The one take that goes out without
+// the lift is a take a caller embeds in a statement of its own (Take.Embed), which is a site of
+// the rule at that caller (embeddedTakes).
+const registryPackage = "internal/dispatch/store/advisorystore"
+
+// statementTimeoutSpelled is how an embedded take's statement renders a call of
+// store.StatementTimeoutSetting (embeddedTakeTexts): the `set local` it spells, its bound a gap.
+const statementTimeoutSpelled = "set local statement_timeout = ?"
+
+// embeddedTakes are the registry takes syntax's functions embed in a statement of their own: each
+// call of advisorystore's Take.Embed whose statement renders to text (embeddedTakeTexts), named
+// by its function, with that statement normalised. Such a take goes out without the lift
+// (Take.Embed), so each is a site the rule holds to the two lists, whatever its statement shows:
+// the take's own lock is a fragment the statement reads at run time (Take.Fragment), which renders
+// as a gap. An Embed whose statement is no text the rule renders is beyond its reach.
+func (r *reader) embeddedTakes(syntax *ast.File, locals map[ast.Node]foldedLocals) []located {
+	var takes []located
+	for _, declared := range syntax.Decls {
+		function, ok := declared.(*ast.FuncDecl)
+		if !ok {
+			continue
+		}
+		ast.Inspect(function, func(node ast.Node) bool {
+			called, ok := node.(*ast.CallExpr)
+			if !ok || len(called.Args) == 0 || !r.embedsATake(called) {
+				return true
+			}
+			for _, text := range r.embeddedTakeTexts(called.Args[0], locals[function]) {
+				takes = append(takes, located{function: function.Name.Name, statement: normalSQL(text), at: called.Pos()})
+			}
+			return true
+		})
+	}
+	return takes
+}
+
+// embedsATake reports whether called calls the Embed method of advisorystore's Take.
+func (r *reader) embedsATake(called *ast.CallExpr) bool {
+	method, ok := calleeObject(r.pass.TypesInfo, called).(*types.Func)
+	if !ok || method.Name() != "Embed" || method.Signature().Recv() == nil {
+		return false
+	}
+	receiver := method.Signature().Recv().Type()
+	if pointer, ok := receiver.(*types.Pointer); ok {
+		receiver = pointer.Elem()
+	}
+	named, ok := receiver.(*types.Named)
+	return ok && named.Obj().Name() == "Take" && named.Obj().Pkg() != nil &&
+		named.Obj().Pkg().Path() == report.ModulePath+"/"+registryPackage
+}
+
+// embeddedTakeTexts is the text argumentTexts renders of an embedded take's statement, with each
+// call of StatementTimeoutSetting its `+` chain concatenates spelled as the setting it writes
+// (statementTimeoutSpelled), so a statement that bounds its own lock reads so.
+func (r *reader) embeddedTakeTexts(expression ast.Expr, locals foldedLocals) []string {
+	return r.argumentTexts(withStatementTimeoutsSpelled(ast.Unparen(expression)), locals)
+}
+
+// withStatementTimeoutsSpelled is expression with each call of StatementTimeoutSetting its `+`
+// chain concatenates put in place as a literal of statementTimeoutSpelled.
+func withStatementTimeoutsSpelled(expression ast.Expr) ast.Expr {
+	switch node := expression.(type) {
+	case *ast.CallExpr:
+		if astread.CalledName(node.Fun) == "StatementTimeoutSetting" {
+			return &ast.BasicLit{ValuePos: node.Pos(), Kind: token.STRING, Value: strconv.Quote(statementTimeoutSpelled)}
+		}
+	case *ast.ParenExpr:
+		return withStatementTimeoutsSpelled(node.X)
+	case *ast.BinaryExpr:
+		if node.Op == token.ADD {
+			return &ast.BinaryExpr{X: withStatementTimeoutsSpelled(node.X), OpPos: node.OpPos, Op: token.ADD, Y: withStatementTimeoutsSpelled(node.Y)}
+		}
+	}
+	return expression
 }
 
 // lockStatements is each statement of syntax as sqltext folds it (statements), named by the
@@ -271,18 +358,11 @@ func (r *reader) readCalls(f *file, declared ast.Decl) {
 }
 
 // liftsTheDefault reports whether called lifts the session's default statement_timeout for the
-// statement queued after it by hand: a store.QueueLiftDefaultStatementTimeout, or a Queue of
-// store.LiftDefaultStatementTimeout.
+// statement queued after it by hand: a store.QueueLiftDefaultStatementTimeout. A Queue of
+// store.LiftDefaultStatementTimeout does not: the lift it queues runs after pgx prepared the
+// statements behind it, under the session's default (advisorystore's lockwait.go).
 func liftsTheDefault(called *ast.CallExpr) bool {
-	switch astread.CalledName(called.Fun) {
-	case "QueueLiftDefaultStatementTimeout":
-		return true
-	case "Queue":
-		return slices.ContainsFunc(called.Args, func(arg ast.Expr) bool {
-			return astread.CalledName(ast.Unparen(arg)) == "LiftDefaultStatementTimeout"
-		})
-	}
-	return false
+	return astread.CalledName(called.Fun) == "QueueLiftDefaultStatementTimeout"
 }
 
 // rangeOverACall is loop where it ranges over a call's answer into a named element, with each use

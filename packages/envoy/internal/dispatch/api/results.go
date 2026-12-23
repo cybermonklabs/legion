@@ -130,8 +130,10 @@ type checkResultDryRun struct {
 // resultRequest is a result's body as the record and its dry run have judged it before anything
 // is written (readResultRequest): the input and its actor, the issue it is recorded on, the check
 // it names, the one repository the check's issue resolves to, the linked repository the commit is
-// taken to be of (refuseUnknownCommit, nil where it is taken to be repo's), and the rule the
-// pull-request body line keeps words by.
+// taken to be of (refuseUnknownCommit, nil where it is taken to be repo's), the rule the
+// pull-request body line keeps words by, and the one project the request's credential names,
+// which the record asks about the check's project again under its locks
+// (recordResultUnderOwnerLocks).
 type resultRequest struct {
 	issueKey         string
 	input            checkResultInput
@@ -140,6 +142,7 @@ type resultRequest struct {
 	repo             *string
 	linkedCommitRepo *string
 	words            lineWords
+	callerProject    string
 }
 
 // POST /api/v1/issues/{key}/results  (any authenticated actor)
@@ -177,7 +180,7 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	// holds for it have not moved since, which the locked half re-reads and judges; the one
 	// re-read a moved pair needs runs there too, with every lock given back.
 	written, err := s.recordResultWithFreshWords(
-		r.Context(), request.issueKey, request.check, request.input, request.linkedCommitRepo, request.actor)
+		r.Context(), request.issueKey, request.check, request.input, request.linkedCommitRepo, request.actor, request.callerProject)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -365,7 +368,8 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	// The check may be on an issue of another project, which a parent of another project puts
 	// above the recording issue, and the result is appended to that issue. The pre-handler
 	// check read only the path's issue, so a credential scoped to one project is asked about
-	// such a check here, before anything is written (refuseUncoveredCheck).
+	// such a check here, before anything is written, and again under the owner locks, where the
+	// answer decides (refuseUncoveredCheck, recordResultUnderOwnerLocks).
 	if err := refuseUncoveredCheck(r.Context(), pool, callerProject, check.IssueKey, input.Check); err != nil {
 		return refused(err)
 	}
@@ -432,7 +436,7 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	}
 	return resultRequest{
 		issueKey: issueKey, input: input, actor: actor, check: check,
-		repo: checkRepo, linkedCommitRepo: linkedCommitRepo, words: words,
+		repo: checkRepo, linkedCommitRepo: linkedCommitRepo, words: words, callerProject: callerProject,
 	}, true
 }
 
@@ -444,7 +448,8 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 // private project that the credential does not name answers as a check that does not exist,
 // unknownCheck of check, the value the body names, for the record and its dry run. resolveCheck
 // has left out such a check already, so this check refuses one only where its project became
-// private between the two reads.
+// private since that read: readResultRequest asks it on the pool, and the record asks it again
+// under the owner locks (recordResultUnderOwnerLocks), where the answer decides.
 func refuseUncoveredCheck(ctx context.Context, q queryer, caller, checkIssue, check string) error {
 	if caller == "" {
 		return nil
@@ -508,10 +513,11 @@ type recordedCheckResult struct {
 //
 // linkedCommitRepo is what the row keeps as commit_repo (recordCheckResult): the linked
 // repository refuseUnknownCommit answered, or nil. A redo writes the same one, since it is the
-// commit's answer and no rewording of the check moves it.
+// commit's answer and no rewording of the check moves it. caller is the one project the
+// request's credential names, which each attempt asks about the check's project under its locks.
 func (s *server) recordResultWithFreshWords(
 	ctx context.Context, issueKey string, check resolvedCheck, input checkResultInput,
-	linkedCommitRepo *string, actor model.Actor,
+	linkedCommitRepo *string, actor model.Actor, caller string,
 ) (recordedCheckResult, error) {
 	refusal := errorf(apicode.CheckContended,
 		"check %s was reworded at each of %d attempts while this request waited to lock its issues, so nothing was recorded: read the check and retry",
@@ -537,7 +543,7 @@ func (s *server) recordResultWithFreshWords(
 		},
 		func(ctx context.Context, resolution checkResolution) (recordedCheckResult, error) {
 			written, found, err := s.recordResultUnderOwnerLocks(
-				ctx, issueKey, check.checkBlockRef, resolution, input, linkedCommitRepo, actor)
+				ctx, issueKey, check.checkBlockRef, resolution, input, linkedCommitRepo, actor, caller)
 			locked = found
 			return written, err
 		},
@@ -545,16 +551,17 @@ func (s *server) recordResultWithFreshWords(
 }
 
 // recordResultUnderOwnerLocks is the locked half of that cycle - resolveThenLock's `write` - and
-// the only place this route opens a transaction: it takes both issues' owner locks, re-reads
-// under them the version and digest the index holds for the check, judges the result by the
-// resolution those confirm, writes the row and its event and commits.
+// the only place this route opens a transaction: it takes both issues' owner locks, asks again
+// under them whether caller's credential covers the check's project, re-reads the version and
+// digest the index holds for the check, judges the result by the resolution those confirm, writes
+// the row and its event and commits.
 //
 // A resolution the locks contradict is errStaleResolution, with the transaction's deferred
 // rollback run before the error reaches resolveThenLock and nothing written; the version and
 // digest the locks found come back beside it, for the redo to read the words of.
 func (s *server) recordResultUnderOwnerLocks(
 	ctx context.Context, issueKey string, check checkBlockRef, resolved checkResolution,
-	input checkResultInput, linkedCommitRepo *string, actor model.Actor,
+	input checkResultInput, linkedCommitRepo *string, actor model.Actor, caller string,
 ) (recordedCheckResult, indexedCheck, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -570,6 +577,12 @@ func (s *server) recordResultUnderOwnerLocks(
 	// lockIssueOwners is the one key order every writer of two issues takes. It is the owner
 	// lock and not the issue rows, so this read phase holds no transaction id.
 	if _, err := lockIssueOwners(ctx, tx, issueKey, check.IssueKey); err != nil {
+		return recordedCheckResult{}, indexedCheck{}, err
+	}
+	// The check's project can have turned private since readResultRequest asked about it on the
+	// pool. Asked again under the locks, as a retraction asks it (refuseRetractionOfUncoveredCheck),
+	// this answer decides, before anything is read for the row or written.
+	if err := refuseUncoveredCheck(ctx, tx, caller, check.IssueKey, input.Check); err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
 	recordingOpen, checkOpen, err := issuesOpenForResult(ctx, tx, issueKey, check.IssueKey)
