@@ -32,7 +32,7 @@ import (
 )
 
 // Every file in migrations, so pgmigrate.Load judges each one; pgmigratetest.CheckEmbedsEveryFile
-// states why the pattern is all:migrations and holds the tree to it.
+// states why the pattern is all:migrations.
 //
 //go:embed all:migrations
 var migrationFiles embed.FS
