@@ -770,12 +770,12 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 	if fetched.CompletedAt == nil {
 		return true, nil
 	}
-	fetchedJobs, err := ListWorkflowRunJobs(ctx, clock, github, owner, repo, runID)
+	fetchedJobs, whole, err := ListWorkflowRunJobs(ctx, clock, github, owner, repo, runID)
 	if err != nil {
 		return true, fmt.Errorf("fetch jobs of run %d: %w", runID, err)
 	}
 	jobs := RunJobs(repoFull, runID, fetchedJobs, settings.Production())
-	return true, UpsertRunJobs(ctx, pool, repoFull, runID, fetched.RunAttempt, jobs, JobsComplete(jobs))
+	return true, UpsertRunJobs(ctx, pool, repoFull, runID, fetched.RunAttempt, jobs, listedAfterEnd(fetched.RunAttempt, whole))
 }
 
 const maxCommitPages = 5

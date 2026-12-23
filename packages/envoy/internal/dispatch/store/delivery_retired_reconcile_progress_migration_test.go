@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-const deliveryRetiredReconcileProgressVersion = 20261223204624
+const deliveryRetiredReconcileProgressVersion = 20261223225026
 
 // The progress of the merged-pull-request search, the deploy-run listing and the deploy backfills
 // goes, and the progress of the pull-request checks listing and its backfill stays.
@@ -18,6 +18,7 @@ func TestTheRetiredReconcileProgressMigrationKeepsOnlyTheStepsStillRun(t *testin
 		"merged_pull_requests/installation/7", "merged_pull_requests/installation/8",
 		"runs/deploy", "backfill/runs/deploy", "backfill/created_at/deploy",
 		"runs/pr_checks", "backfill/runs/pr_checks",
+		"runs/deploy/production",
 	} {
 		if _, err := store.Pool.Exec(ctx, `insert into delivery_reconcile_progress (step, scope, through) values ($1, 'acme/widgets', now())`, step); err != nil {
 			t.Fatalf("seed %s before the migration: %v", step, err)

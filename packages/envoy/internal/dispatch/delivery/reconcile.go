@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -320,19 +321,36 @@ func runsProgressScope(repoFull, workflowPath string) string {
 	return repoFull + " " + workflowPath
 }
 
-func (r *Reconcile) stepSince(ctx context.Context, step, scope string, now time.Time) (time.Time, error) {
-	floor := now.Add(-BackfillWindow)
-	through, err := ReconcileProgressThrough(ctx, r.pool, step, scope)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("read %s progress: %w", step, err)
+func runsStepScope(repoFull, workflowPath string, production Production) string {
+	applyStep := "none"
+	if production.ApplyStep != nil {
+		applyStep = strconv.Quote(*production.ApplyStep)
 	}
+	return fmt.Sprintf("%s production=%q apply=%s", runsProgressScope(repoFull, workflowPath), production.JobNames, applyStep)
+}
+
+func sinceThrough(through, now time.Time) time.Time {
+	floor := now.Add(-BackfillWindow)
 	if through.IsZero() {
-		return floor, nil
+		return floor
 	}
 	if since := through.Add(-reconcileOverlap); since.After(floor) {
-		return since, nil
+		return since
 	}
-	return floor, nil
+	return floor
+}
+
+func (r *Reconcile) runsStepSince(ctx context.Context, kind DeliveryRunKind, repoFull, workflowPath, scope string, now time.Time) (time.Time, error) {
+	through, err := ReconcileProgressThrough(ctx, r.pool, checksRunsStep, scope)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read %s progress: %w", checksRunsStep, err)
+	}
+	if through.IsZero() {
+		if through, err = previousRunsProgress(ctx, r.pool, kind, repoFull, runsProgressScope(repoFull, workflowPath), now); err != nil {
+			return time.Time{}, fmt.Errorf("read %s progress: %w", previousRunsStep(kind), err)
+		}
+	}
+	return sinceThrough(through, now), nil
 }
 
 func boundedFanOut[T any](ctx context.Context, concurrency int, items []T, fn func(ctx context.Context, item T) error) error {
@@ -534,16 +552,14 @@ func (r *Reconcile) completePartialPullRequest(ctx context.Context, pr DeliveryP
 
 const runsWindow = 100
 
-const checksRunsStep = "runs/pr_checks"
+const checksRunsStep = "runs/pr_checks/production"
 
-func completedRunIDs(runs []FetchedRun) []int64 {
-	ids := make([]int64, 0, len(runs))
-	for _, run := range runs {
-		if run.CompletedAt != nil {
-			ids = append(ids, run.RunID)
-		}
-	}
-	return ids
+func previousRunsStep(kind DeliveryRunKind) string {
+	return "runs/" + string(kind)
+}
+
+type jobReads struct {
+	read, skipped int
 }
 
 func (r *Reconcile) reconcileChecksWorkflow(ctx context.Context, owner, repo string, settings DeliverySettings, until time.Time) error {
@@ -551,9 +567,13 @@ func (r *Reconcile) reconcileChecksWorkflow(ctx context.Context, owner, repo str
 	if sameWorkflow(workflowPath, settings.DeployWorkflowPath) {
 		return nil
 	}
+	var reads jobReads
+	defer func() {
+		slog.Info("dispatch delivery: reconcile workflow run jobs", "jobs_read", reads.read, "jobs_skipped", reads.skipped)
+	}()
 	production := settings.Production()
-	scope := runsProgressScope(repoFull, workflowPath)
-	since, err := r.stepSince(ctx, checksRunsStep, scope, until)
+	scope := runsStepScope(repoFull, workflowPath, production)
+	since, err := r.runsStepSince(ctx, DeliveryRunKindPRChecks, repoFull, workflowPath, scope, until)
 	if err != nil {
 		return err
 	}
@@ -563,15 +583,15 @@ func (r *Reconcile) reconcileChecksWorkflow(ctx context.Context, owner, repo str
 	blocked := false
 
 	visit := func(windowUntil time.Time, runs []FetchedRun) error {
-		jobsUnfetchable, err := ListUnfetchableRunIDs(ctx, r.pool, repoFull, completedRunIDs(runs))
+		skipJobs, err := ListRunIDsSkippingJobs(ctx, r.pool, repoFull, runs)
 		if err != nil {
 			blocked = true
-			return fmt.Errorf("list unfetchable PR-checks run jobs: %w", err)
+			return fmt.Errorf("list PR-checks runs whose jobs the pass skips: %w", err)
 		}
 		windowFailed := false
 		for _, run := range runs {
 			attempted++
-			err := r.storeListedCheckRun(ctx, owner, repo, repoFull, production, run, jobsUnfetchable)
+			err := r.storeListedCheckRun(ctx, owner, repo, repoFull, production, run, skipJobs, &reads)
 			if err == nil {
 				continue
 			}
@@ -606,17 +626,23 @@ func (r *Reconcile) reconcileChecksWorkflow(ctx context.Context, owner, repo str
 	return nil
 }
 
-func (r *Reconcile) storeListedCheckRun(ctx context.Context, owner, repo, repoFull string, production Production, run FetchedRun, jobsUnfetchable map[int64]bool) error {
+func (r *Reconcile) storeListedCheckRun(ctx context.Context, owner, repo, repoFull string, production Production, run FetchedRun, skipJobs map[int64]bool, reads *jobReads) error {
 	if err := UpsertRun(ctx, r.pool, StoredRun(repoFull, DeliveryRunKindPRChecks, run)); err != nil {
 		return fmt.Errorf("upsert run: %w", err)
 	}
 	if run.CompletedAt == nil {
 		return nil
 	}
-	if jobsUnfetchable[run.RunID] {
+	if skipJobs[run.RunID] {
+		if reads != nil {
+			reads.skipped++
+		}
 		return nil
 	}
-	fetchedJobs, err := ListWorkflowRunJobs(ctx, r.clock, r.github, owner, repo, run.RunID)
+	if reads != nil {
+		reads.read++
+	}
+	fetchedJobs, whole, err := ListWorkflowRunJobs(ctx, r.clock, r.github, owner, repo, run.RunID)
 	if err != nil {
 		if errors.Is(err, ErrRunNotFound) || errors.Is(err, githubapp.ErrNoInstallation) {
 			if markErr := MarkRunJobsUnfetchable(ctx, r.pool, repoFull, run.RunID, err.Error()); markErr != nil {
@@ -627,7 +653,7 @@ func (r *Reconcile) storeListedCheckRun(ctx context.Context, owner, repo, repoFu
 		return fmt.Errorf("list jobs: %w", err)
 	}
 	jobs := RunJobs(repoFull, run.RunID, fetchedJobs, production)
-	return UpsertRunJobs(ctx, r.pool, repoFull, run.RunID, run.RunAttempt, jobs, JobsComplete(jobs))
+	return UpsertRunJobs(ctx, r.pool, repoFull, run.RunID, run.RunAttempt, jobs, listedAfterEnd(run.RunAttempt, whole))
 }
 
 func mapRunConclusionPtr(raw *string) *DeliveryRunConclusion {
