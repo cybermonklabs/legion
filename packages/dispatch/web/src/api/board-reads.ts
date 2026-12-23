@@ -1,8 +1,9 @@
 import type { IssueStatus } from "@legion/contracts";
 import type { PageOfIssueSummary } from "@legion/contracts/dispatch-api-v2";
+import { retryNoRoute } from "@legion/contracts/dispatch-api-constants";
 import { type InfiniteData, infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 
-import { api } from "./client";
+import { api, ApiError, notOfferedYetError } from "./client";
 import type { Query } from "./paths";
 import { boardMovesSettled } from "./queries";
 
@@ -40,18 +41,34 @@ function readCell(
   offset: number,
   signal: AbortSignal
 ) {
-  return api.get(
-    "/api/v2/issues",
-    {},
-    {
-      ...filters,
-      project: [project],
-      status: [status],
-      ...(lane === undefined ? {} : { priority: [lane === null ? "none" : String(lane)] }),
-      limit,
-      offset,
+  const attempt = () =>
+    api.get(
+      "/api/v2/issues",
+      {},
+      {
+        ...filters,
+        project: [project],
+        status: [status],
+        ...(lane === undefined ? {} : { priority: [lane === null ? "none" : String(lane)] }),
+        limit,
+        offset,
+      },
+      { signal }
+    );
+  return retryNoRoute(
+    attempt,
+    (error) => {
+      if (
+        !(error instanceof ApiError) ||
+        error.status !== 400 ||
+        error.code !== "QUERY_KEY_UNKNOWN"
+      ) {
+        return false;
+      }
+      const key = error.body.key;
+      return typeof key === "string" && key !== "label" && Object.hasOwn(filters, key);
     },
-    { signal }
+    { signal, exhausted: notOfferedYetError }
   );
 }
 
