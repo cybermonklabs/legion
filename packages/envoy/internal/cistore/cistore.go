@@ -2695,29 +2695,49 @@ func MergeStates(states ...State) State {
 		Checks: map[string]Check{}, Suites: map[string]Suite{}}
 	byApp := map[string]map[string]AppRun{}
 	const verification = checknames.DispatchVerificationCheck
-	// Ordinary checks fold as before. For marked results, first retain the current
-	// generation of each physical record, then compare results across those records.
-	var generations map[string]uint64
+	// Generations compare observations of the same run in the same record. After a
+	// record expires, a newer run ID from the recreated key still takes precedence.
+	type source struct {
+		key string
+		id  checkRunID
+	}
+	var generations map[source]uint64
 	if len(states) > 1 {
 		for _, st := range states {
-			if !st.Checks[verification].Verification && len(st.ChecksByApp[verification]) == 0 {
-				continue
+			var key string
+			keep := func(run AppRun) {
+				if !run.Verification {
+					return
+				}
+				if generations == nil {
+					generations = make(map[source]uint64)
+				}
+				if key == "" {
+					key = Key(st.Owner, st.Repo, st.Number, st.SHA)
+				}
+				ref := source{key, run.CheckRunID}
+				generations[ref] = max(generations[ref], st.Generation)
 			}
-			if generations == nil {
-				generations = make(map[string]uint64)
+			keep(st.Checks[verification].appRun())
+			for _, run := range st.ChecksByApp[verification] {
+				keep(run)
 			}
-			key := Key(st.Owner, st.Repo, st.Number, st.SHA)
-			generations[key] = max(generations[key], st.Generation)
 		}
 	}
 	for _, st := range states {
-		var olderVerification bool
-		if len(generations) > 0 {
-			current := VerificationUpdate{Generation: generations[Key(st.Owner, st.Repo, st.Number, st.SHA)]}
-			olderVerification = (VerificationUpdate{Generation: st.Generation}).CompareRecordGeneration(current) < 0
+		var key string
+		olderVerification := func(id checkRunID) bool {
+			if len(generations) == 0 {
+				return false
+			}
+			if key == "" {
+				key = Key(st.Owner, st.Repo, st.Number, st.SHA)
+			}
+			current := VerificationUpdate{Generation: generations[source{key, id}]}
+			return (VerificationUpdate{Generation: st.Generation}).CompareRecordGeneration(current) < 0
 		}
 		for name, check := range st.Checks {
-			if name == verification && check.Verification && olderVerification {
+			if name == verification && check.Verification && olderVerification(check.CheckRunID) {
 				continue
 			}
 			held, ok := merged.Checks[name]
@@ -2737,7 +2757,7 @@ func MergeStates(states ...State) State {
 			runs := byApp[name]
 			ranksAbove := appRunRanksAbove(name)
 			for app, run := range appRuns {
-				if name == verification && run.Verification && olderVerification {
+				if name == verification && run.Verification && olderVerification(run.CheckRunID) {
 					continue
 				}
 				runs = foldAppRun(runs, app, run, ranksAbove)
