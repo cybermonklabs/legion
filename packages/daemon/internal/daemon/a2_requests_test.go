@@ -20,6 +20,8 @@ func newEngineRequestFixture(t *testing.T) (*workflowRuntime, *fake.Runtime, *en
 	pool := isolatedOutboxPool(t)
 	sup, rt := newOutboxSupervisor(t, "test", t.TempDir())
 	w := &workflowRuntime{pool: pool, dispatchProject: "TEST", records: record.NewStore(), outbox: &outbox{supervisor: sup}, log: quietLogger()}
+	w.outbox.pool, w.outbox.records = pool, w.records
+	w.outbox.now, w.outbox.log = w.clockNow, w.log
 	ctx := pg.Worker(t.Context(), pg.ClassFacts)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{IssueKey: "TEST-215", Project: "TEST", Status: "in_progress", Revision: 10,

@@ -197,11 +197,27 @@ func (w *workflowRuntime) applySequencedEngineEvent(ctx context.Context, wire []
 		return w.applyA2SessionRequest(ctx, fact)
 	}
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return projectEngineEvent(ctx, tx, event)
+		if err := projectEngineEvent(ctx, tx, event); err != nil {
+			return err
+		}
+		if fact, ok := event.Value.(*engineevent.RequestAnsweredEngine); ok {
+			at, err := time.Parse(time.RFC3339Nano, fact.CommittedAt)
+			if err != nil {
+				return fmt.Errorf("decode Dispatch request answer time: %w", err)
+			}
+			return w.outbox.applyEngineAnswer(ctx, tx, fact.IssueKey, fact.Payload, at)
+		}
+		return nil
 	}); err != nil {
 		return err
 	}
 	if event.Type == engineevent.EngineEventWorkObligationOpened {
+		w.signalEngineWait()
+	}
+	if fact, ok := event.Value.(*engineevent.RequestAnsweredEngine); ok {
+		if fact.Payload.Answer == "refused" {
+			w.outbox.wake(fact.IssueKey, record.OutboxKindRoleMessage)
+		}
 		w.signalEngineWait()
 	}
 	return nil

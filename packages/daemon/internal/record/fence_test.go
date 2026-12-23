@@ -403,6 +403,7 @@ var openTables = map[string]string{
 	"engine_obligations":          "the Dispatch engine obligation projection, ordered by project event sequence",
 	"engine_watermarks":           "the last committed Dispatch journal page or snapshot applied by each project reader",
 	"engine_rank":                 "one rank per Dispatch project, ordered by Dispatch's rank revision",
+	"engine_requests":             "the request ID and terminal state serialize each engine answer",
 	"session_attempts":            "engine-owned session intents; the attempt row fences the launch and its receipt",
 	"declared_waits":              "engine-owned waits serialized by the session attempt row",
 	"blocker_merge_reads":         "the evidence a blocker's Dispatch and GitHub reads write, by project and blocker; the daemon's own record of an issue is issues'",

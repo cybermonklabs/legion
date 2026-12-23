@@ -84,7 +84,7 @@ func TestEngineLaunchBindsStartingBeforeReady(t *testing.T) {
 	}))
 	defer server.Close()
 	client := dispatch.New(server.URL, 1, nil)
-	w.dispatch, w.engineFacts = client, client
+	w.outbox.dispatch = client
 	start, err := w.prepareEngineLaunch(ctx, c)
 	if err != nil || start.AttemptID != wanted.ID || start.SessionID == "" {
 		t.Fatalf("prepared attempt: %+v, error %v", start, err)
@@ -119,6 +119,7 @@ func TestEngineLaunchBindsStartingBeforeReady(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	revision.Store(11)
 	if err := w.recordEngineReceipt(ctx, c); err != nil {
 		t.Fatal(err)
 	}
@@ -141,6 +142,9 @@ func TestEngineLaunchBindsStartingBeforeReady(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := w.recordEngineEnd(ctx, c, record.SessionEnded, "voluntary"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.outbox.RunOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if len(facts) != 1 {
@@ -252,7 +256,7 @@ func TestEngineRelaunchFailsTheReceiptedArchitectAttempt(t *testing.T) {
 		fmt.Fprintf(rw, `{"request_id":%q,"request_kind":"session_fact","answer":"committed","reason":null,"current_revision":10,"result":null}`, fact.RequestID)
 	}))
 	defer server.Close()
-	w.engineFacts = dispatch.New(server.URL, 1, nil)
+	w.outbox.dispatch = dispatch.New(server.URL, 1, nil)
 	sup := w.outbox.supervisor
 	sup.deps.EngineSpecs = specs{}
 	sup.deps.PrepareEngineLaunch = w.prepareEngineLaunch
