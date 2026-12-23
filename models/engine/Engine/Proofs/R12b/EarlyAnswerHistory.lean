@@ -369,7 +369,7 @@ theorem earlyPrefixSameHistory (merge : OpaqueMerge.State) (n : Nat) :
 #print axioms earlyPrefix
 #print axioms earlyPrefixSameHistory
 
-private def registeredUnanswered (merge : OpaqueMerge.State) : RuleRunner.State :=
+def registeredUnanswered (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := declared merge
   capture s registerEvent (withWorld s { (world s) with daemon := { (world s).daemon with
     personWaits := put (world s).daemon.personWaits 0 (some 2) } })
@@ -390,24 +390,29 @@ private theorem registerUnanswered (merge : OpaqueMerge.State) :
     · rintro i ⟨kind, id⟩ captured
       cases kind <;> cases captured
 
-private def prematureRules : Rules := { fleet := .releasesSlotOnRegisteredWait }
-private def releaseLabel : TimedFleet.Event := .base (.admission (.release reservation.id))
+def prematureRules : Rules := { fleet := .releasesSlotOnRegisteredWait }
+def releaseLabel : TimedFleet.Event := .base (.admission (.release reservation.id))
+
+def afterWaitFork (merge : OpaqueMerge.State) (faulty : Bool) : RuleRunner.State :=
+  let s := registeredUnanswered merge
+  if faulty then capture s releaseLabel (Audit.releaseRegisteredSlot s.fleet reservation)
+  else capture s .tick { s.fleet with now := s.fleet.now + 1 }
 
 private theorem tickWaiting (merge : OpaqueMerge.State) :
-    ∃ t, RuleRunner.Step Original (registeredUnanswered merge) .daemon (.fleet .tick) t ∧
-      reservation ∈ (fleet t).occupied := by
+    RuleRunner.Step Original (registeredUnanswered merge) .daemon (.fleet .tick) (afterWaitFork merge false) ∧
+      reservation ∈ (fleet (afterWaitFork merge false)).occupied := by
   let s := registeredUnanswered merge
   let t : TimedFleet.State := { s.fleet with now := s.fleet.now + 1 }
   have move : TimedFleet.Step s.fleet .daemon .tick t := .tick _
-  refine ⟨capture s .tick t, ?_, List.mem_cons_self ..⟩
+  refine ⟨?_, List.mem_cons_self ..⟩
   apply liftFleet false move rfl rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩
   refine ⟨stable rfl, ?_, ?_⟩
   · rintro _ ⟨kind, _⟩ _ captured; cases kind <;> cases captured
   · rintro _ ⟨kind, _⟩ captured; cases kind <;> cases captured
 
 private theorem releasesWaiting (merge : OpaqueMerge.State) :
-    ∃ t, RuleRunner.Step prematureRules (registeredUnanswered merge) .daemon (.fleet releaseLabel) t ∧
-      (timed t).current key ∧ reservation ∉ (fleet t).occupied := by
+    RuleRunner.Step prematureRules (registeredUnanswered merge) .daemon (.fleet releaseLabel) (afterWaitFork merge true) ∧
+      (timed (afterWaitFork merge true)).current key ∧ reservation ∉ (fleet (afterWaitFork merge true)).occupied := by
   let s := registeredUnanswered merge
   let t := TimedFleet.Audit.releaseRegisteredSlot s.fleet reservation
   have unique : ∀ other ∈ (fleet s).occupied, other.key.issue = reservation.key.issue → other = reservation := by
@@ -423,7 +428,7 @@ private theorem releasesWaiting (merge : OpaqueMerge.State) :
     refine ⟨stable rfl, ?_, ?_⟩
     · rintro _ ⟨kind, _⟩ _ captured; cases kind <;> cases captured
     · rintro _ ⟨kind, _⟩ captured; cases kind <;> cases captured
-  exact ⟨capture s releaseLabel t, .fleet _ actual (modeUnattached rfl) rfl trivial (Or.inl rfl)
+  exact ⟨.fleet _ actual (modeUnattached rfl) rfl trivial (Or.inl rfl)
     ⟨trivial, trivial⟩ drain, ⟨issue, rfl, rfl, Or.inl rfl⟩, fun absent => by cases absent⟩
 
 private theorem keepsPrematureFleet {s t : RuleRunner.State} {p e}
@@ -462,13 +467,119 @@ theorem prematureReleaseAtRegisteredWait (merge : OpaqueMerge.State) :
       RuleRunner.Step Original s .daemon (.fleet .tick) good ∧ reservation ∈ (fleet good).occupied ∧
       RuleRunner.Step prematureRules s .daemon (.fleet releaseLabel) bad ∧
       (timed bad).current key ∧ reservation ∉ (fleet bad).occupied := by
-  obtain ⟨good, tick, keeps⟩ := tickWaiting merge
-  obtain ⟨bad, release, current, removed⟩ := releasesWaiting merge
-  exact ⟨registeredUnanswered merge, good, bad,
+  obtain ⟨tick, keeps⟩ := tickWaiting merge
+  obtain ⟨release, current, removed⟩ := releasesWaiting merge
+  exact ⟨registeredUnanswered merge, afterWaitFork merge false, afterWaitFork merge true,
     .next (.next (.next (.next .initial (author merge false)) (commit merge false)) (declare merge false))
       (registerUnanswered merge), prematureRegister merge,
     ⟨ask, rfl, rfl, rfl, rfl, rfl, issue, rfl, rfl, Or.inl rfl⟩,
     rfl, List.mem_cons_self .., rfl, tick, keeps, release, current, removed⟩
+
+def releaseRule (faulty : Bool) : Rules := if faulty then prematureRules else Original
+
+private theorem prematureGrantBoot (merge : OpaqueMerge.State) (n : Nat) (bound : n < 6) :
+    RuleRunner.Step prematureRules (RuleRunner.grantLaunchState merge n) (RuleRunner.grantLaunchOwner n)
+      (RuleRunner.grantLaunchEvent n) (RuleRunner.grantLaunchState merge (n + 1)) := by
+  have move := RuleRunner.grantLaunchStep merge n bound
+  rcases n with _ | _ | _ | _ | _ | _ | later
+  · exact keepsPrematureFleet move ⟨trivial, trivial⟩
+  · cases move
+    exact .eligibility _ _ (by assumption) (.native (Audit.originalStep (by assumption)))
+      (by assumption) (by assumption) (by assumption) (by assumption)
+  · exact keepsPrematureFleet move ⟨trivial, trivial⟩
+  · exact keepsPrematureFleet move ⟨trivial, trivial⟩
+  · exact keepsPrematureFleet move ⟨trivial, trivial, prematureRules.permitsEpochZero _ _ rfl,
+      Or.inl ⟨issue, rfl, rfl, rfl, rfl, rfl⟩, fun _ _ _ absent => by cases absent⟩
+  · apply keepsPrematureFleet move
+    refine ⟨trivial, trivial, ?_⟩
+    intro a found
+    have shape : (⟨key, .architect, .pending⟩ : Attempt) = a := Option.some.inj found
+    subst a
+    exact ⟨Or.inl ⟨issue, rfl, rfl, Or.inl rfl⟩, prematureRules.permitsEpochZero _ _ rfl⟩
+  · omega
+
+private theorem prematureTakesReady {s t : RuleRunner.State} {p id}
+    (actual : RuleRunner.Step Original s p (.acceptReady id) t) :
+    RuleRunner.Step prematureRules s p (.acceptReady id) t := by
+  cases actual
+  expose_names
+  have legal := ‹Original.authorizesReady _ _›
+  have kept : prematureRules.authorizesReady s ticket :=
+    ⟨Or.inl (legal.1.resolve_right (by intro fault; cases fault.1)), legal.2⟩
+  exact .acceptReady _ _ _ _ (by assumption) (by assumption) (by assumption) kept
+    (by assumption) (by assumption) (by assumption) (by assumption)
+
+def releaseSample (merge : OpaqueMerge.State) (faulty : Bool) : Nat → RuleRunner.State
+  | 12 => registeredUnanswered merge
+  | 13 => afterWaitFork merge faulty
+  | n => bootSample merge n
+
+def releaseOwner (n : Nat) : Part := if n < 11 then bootOwner n else .daemon
+
+def releaseEvent (faulty : Bool) : Nat → RuleRunner.Event
+  | 11 => .fleet registerEvent
+  | 12 => .fleet (if faulty then releaseLabel else .tick)
+  | n => bootEvent n
+
+private theorem releaseStep (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) (bound : n < 13) :
+    RuleRunner.Step (releaseRule faulty) (releaseSample merge faulty n) (releaseOwner n)
+      (releaseEvent faulty n) (releaseSample merge faulty (n + 1)) := by
+  have grant (i : Nat) (earlier : i < 6) :
+      RuleRunner.Step (releaseRule faulty) (RuleRunner.grantLaunchState merge i) (RuleRunner.grantLaunchOwner i)
+        (RuleRunner.grantLaunchEvent i) (RuleRunner.grantLaunchState merge (i + 1)) := by
+    cases faulty
+    · exact RuleRunner.grantLaunchStep merge i earlier
+    · exact prematureGrantBoot merge i earlier
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later
+  · exact grant 0 (by decide)
+  · exact grant 1 (by decide)
+  · exact grant 2 (by decide)
+  · exact grant 3 (by decide)
+  · exact grant 4 (by decide)
+  · exact grant 5 (by decide)
+  · cases faulty <;> exact .ingress _ _ rfl
+  · cases faulty
+    · exact (configuredArchitectStarts merge).2
+    · exact prematureTakesReady (configuredArchitectStarts merge).2
+  · cases faulty
+    · exact author merge false
+    · exact keepsPrematureFleet (author merge false)
+        ⟨trivial, ask, rfl, ⟨issue, rfl, rfl, Or.inl rfl⟩, originalSlot merge, ⟨rfl, rfl⟩,
+          Or.inl ⟨⟨issue, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩⟩
+  · cases faulty
+    · exact commit merge false
+    · exact keepsPrematureFleet (commit merge false) ⟨trivial, trivial⟩
+  · cases faulty
+    · exact declare merge false
+    · exact keepsPrematureFleet (declare merge false)
+        ⟨trivial, ask, rfl, rfl, ⟨issue, rfl, rfl, Or.inl rfl⟩, originalSlot merge, ⟨rfl, rfl⟩,
+          Or.inl ⟨⟨issue, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩⟩
+  · cases faulty
+    · exact registerUnanswered merge
+    · exact keepsPrematureFleet (registerUnanswered merge)
+        ⟨trivial, 2, ask, rfl, rfl, rfl, rfl, ⟨issue, rfl, rfl, Or.inl rfl⟩, originalSlot merge⟩
+  · cases faulty
+    · exact (tickWaiting merge).1
+    · exact (releasesWaiting merge).1
+  · omega
+
+def registeredReleasePrefix (merge : OpaqueMerge.State) (faulty : Bool) :
+    FairContinuation.Prefix (releaseRule faulty) 13 where
+  state := releaseSample merge faulty
+  sender := fun _ => {}
+  owner := releaseOwner
+  event := releaseEvent faulty
+  senderEvent := fun _ => none
+  valid n prior := by
+    refine ⟨releaseStep merge faulty n prior, rfl, ?_⟩
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later
+    all_goals first
+      | (cases faulty <;> first
+          | exact Or.inr (Or.inl (show True from trivial))
+          | exact Or.inr (Or.inr ⟨.ready 3, rfl, Or.inl rfl⟩))
+      | omega
+
+#print axioms registeredReleasePrefix
 
 #print axioms prematureReleaseAtRegisteredWait
 

@@ -21,8 +21,8 @@ structure CutQuiet (s : RuleRunner.State) (mail : SenderState) : Prop where
   noAdmitted : ∀ key, ¬ (fleet s).hasAdmittedSlot key
   noAge : ∀ key, (fleet s).engine.eligibleSince key = none
   noRetry : ∀ key, (fleet s).engine.retries key = none
-  noWait : ∀ i, (world s).daemon.personWaits i = none
-  noAsk : ∀ id, (world s).agents.personAskIntents id = none
+  noWake : ∀ i id, (world s).daemon.personWaits i = some id → (world s).dispatch.personAnswers id ≠ some ()
+  askCommitted : ∀ id ask, (world s).agents.personAskIntents id = some ask → (world s).dispatch.personAsks id ≠ none
   noReport : ∀ id, (world s).agents.reports id = none
   noDecision : ∀ id, (world s).agents.decisions id = none
   noWork : ∀ id, (fleet s).workRequests id = none
@@ -121,8 +121,8 @@ private theorem noDaemonBase {s mail action next} (q : CutQuiet s mail)
     case engine event =>
       cases event <;> try simp at selected
       case wakePersonWait =>
-        obtain ⟨_, _, _, waiting, _⟩ := guard
-        exact impossible (q.noWait _) waiting
+        obtain ⟨id, _, _, waiting, answered, _⟩ := guard
+        exact q.noWake _ id waiting answered
       case nudgeArchitect =>
         cases move
         cases ‹V7.Step _ _ _ _›
@@ -178,7 +178,7 @@ private theorem noDispatchBase {s mail action next} (q : CutQuiet s mail)
       cases move
       cases ‹V7.Step _ _ _ _›
       cases ‹Move _ _ _ _›
-      exact impossible (q.noAsk _) (by assumption)
+      exact q.askCommitted _ _ (by assumption) (by assumption)
     all_goals
       cases move
       cases ‹V7.Step _ _ _ _› <;> first
@@ -207,7 +207,7 @@ private theorem noNativeTimed {s mail p e t rules} (q : CutQuiet s mail)
 /-- The settled arms share service coverage. The selected fault changes
 only the admissibility of its own service, not the clock schedule. -/
 inductive Profile where
-  | original | staleBlocker | unsolicited | lostSlot | stopRace | protectedVerdict | preGrant
+  | original | staleBlocker | unsolicited | lostSlot | stopRace | protectedVerdict | preGrant | prematureRelease
 
 def Profile.rules : Profile → Rules
   | .original => Original
@@ -217,6 +217,7 @@ def Profile.rules : Profile → Rules
   | .stopRace => { admission := .commitsStoppedGrant }
   | .protectedVerdict => { admission := .missesProtectedVerdict }
   | .preGrant => { fleet := .startsBeforeGrant }
+  | .prematureRelease => { fleet := .releasesSlotOnRegisteredWait }
 
 private theorem noTimedOffer {s mail p e event t} {profile : Profile} (q : CutQuiet s mail)
     (move : RuleRunner.Step profile.rules s p event t) (label : timedEvent event = some e)
@@ -228,6 +229,8 @@ private theorem noTimedOffer {s mail p e event t} {profile : Profile} (q : CutQu
     case startsBeforeGrant =>
       obtain ⟨res, _, _, _, asked, waiting, _⟩ := ‹s.fleet.grantInFlight _›
       exact q.grantAnswered res.id res asked waiting
+    case releasesSlotOnRegisteredWait =>
+      exact q.noAdmitted _ ⟨_, (by assumption), rfl, (by assumption)⟩
     all_goals first
       | exact noNativeTimed q (by assumption) selected release (by assumption)
       | exact slotImpossible q _ (by assumption)
@@ -395,7 +398,7 @@ private theorem quietAtClock {s mail} (q : CutQuiet s mail) (n : Nat) : CutQuiet
   { unattached := q.unattached, ungapped := q.ungapped, untracked := q.untracked,
     unbuffered := q.unbuffered, unqueued := q.unqueued, ready := q.ready, noReleaseActor := q.noReleaseActor,
     ended := q.ended, noCandidate := q.noCandidate, noAdmitted := q.noAdmitted, noAge := q.noAge,
-    noRetry := q.noRetry, noWait := q.noWait, noAsk := q.noAsk, noReport := q.noReport,
+    noRetry := q.noRetry, noWake := q.noWake, askCommitted := q.askCommitted, noReport := q.noReport,
     noDecision := q.noDecision, noWork := q.noWork, noParentPending := q.noParentPending,
     noParentOwed := q.noParentOwed, noParentChoice := q.noParentChoice, noParentDecision := q.noParentDecision,
     noFailure := q.noFailure, noWorkerDue := q.noWorkerDue, noSavedReady := q.noSavedReady,

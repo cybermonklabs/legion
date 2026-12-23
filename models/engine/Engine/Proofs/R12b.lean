@@ -28,3 +28,4 @@ import Engine.Proofs.R9A.ReleaseService
 import Engine.Proofs.R12b.StopRaceCertificate
 import Engine.Proofs.R12b.RankVerdict
 import Engine.Proofs.R12b.UncommittedGrant
+import Engine.Proofs.R12b.PrematureRelease
