@@ -89,7 +89,7 @@ func TestARejectionOfAnAttesterWhoseOwnWorkIsOnMainReturnsNothing(t *testing.T) 
 				t.Fatalf("C's reviewer's row after the rejection = completed %v, verdict %q, decision %s; want its completion at %v and its "+
 					"verdict pass kept, and the request for changes", row.CompletedAt, row.Verdict, joinWaitDecision(row), stepClock)
 			}
-			if len(told) != 1 || !strings.Contains(told[0], "task c's pull request at head head-c") || !strings.Contains(told[0], "The workflow sent none of it back") {
+			if len(told) != 1 || !strings.Contains(told[0], "task c's pull request at head head-c") || !strings.Contains(told[0], "Nothing was sent back") {
 				t.Fatalf("C's reviewer was told %q; want one notice naming the review at head-c and saying the work was not sent back", told)
 			}
 			prefix := fmt.Sprintf("%s:%d:c:", f.issue.Key, f.issue.Generation)
@@ -160,7 +160,7 @@ func TestALinkedRejectionReturnsNoImplementingTaskWhoseOwnWorkIsOnMain(t *testin
 					"pass %d (was %d); want it as it was", linkedPR, c.Place, before.Place, c.State, before.State, c.StepWait, before.StepWait,
 					c.Counts.Pass, before.Counts.Pass)
 			}
-			if len(told) != 1 || !strings.Contains(told[0], linkedPR+" at head head-6990") || !strings.Contains(told[0], "The workflow sent none of it back") {
+			if len(told) != 1 || !strings.Contains(told[0], linkedPR+" at head head-6990") || !strings.Contains(told[0], "Nothing was sent back") {
 				t.Fatalf("C's reviewer was told %q; want one notice naming the review of %s at head-6990 and saying the work was not sent back", told, linkedPR)
 			}
 		})
@@ -207,7 +207,7 @@ func TestARejectionOfATaskWhoseOwnWorkIsOnMainReturnsNothingOnAPlanThatDoesNotAt
 				return
 			}
 			if got != phase.Reviewing || len(moves) != 0 || len(told) != 1 ||
-				!strings.Contains(told[0], "pull request at head "+headOne) || !strings.Contains(told[0], "The workflow sent none of it back") {
+				!strings.Contains(told[0], "pull request at head "+headOne) || !strings.Contains(told[0], "Nothing was sent back") {
 				t.Fatalf("after a request for changes to merged work: phase %s, moves back %v, told %q; "+
 					"want reviewing, no moves back, and one notice of the review at head %s", got, moves, told, headOne)
 			}
@@ -289,7 +289,7 @@ func TestARequestForChangesOnMergedWorkWhoseRunNamesNoPullRequestReturnsNothing(
 				}
 				return
 			}
-			if got != phase.Reviewing || pass != 0 || len(told) != 1 || !strings.Contains(told[0], "The workflow sent none of it back") {
+			if got != phase.Reviewing || pass != 0 || len(told) != 1 || !strings.Contains(told[0], "Nothing was sent back") {
 				t.Fatalf("after the request for changes on merged #42 the issue is in %s with %d implementer passes, told %q; "+
 					"want reviewing, none, and one notice telling the reviewer the work counts as merged", got, pass, told)
 			}

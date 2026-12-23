@@ -18,13 +18,14 @@ These steps follow the steps above. A reviewer step in your task's `Steps:` line
 
 When work returns to you with findings, a red test or a red job, fix it with `skill://executing-plans`. Then do "read your whole diff before your handoff" and each step after it again. Make the tester's failing check pass, and change it only through the architect.
 
-At a retro, follow `skill://legion-retro`. Leave the code unchanged. Report findings without moving the issue back to an earlier step.
+At a retro, follow `skill://legion-retro`. The retro changes no code and returns no work.
 
 ## Working with Legion
 
 - **A stacked pull request.** Stack only for code your work needs from another open issue in this repository. It cannot be an issue above yours, and your task's steps must name `acceptance:owner`. Else tell the architect which issue's code you need, and complete. Record the base branch and starting commit in the body's `Chain` line. After that issue merges, retarget to the default branch. The retarget alone starts no merge.
 - **A root whose code all lands through its children** opens its pull request on one empty commit, since GitHub opens none for a branch with no commit ahead of its base: `jj -R "$LEGION_WORKSPACE" new @- -m '<issue>: the root of its children; no code of its own'`, then `jj -R "$LEGION_WORKSPACE" new`, then push.
 - **A production check is the tester's, unless your task gives you a look.** A task that starts `Production check of` can come to you: do that look as its task says. Outside such a task, record no result after the merge, because no agent passes behaviour that it wrote.
+- **Retro findings follow the task's route.** Use `skill://legion-retro`: `report_defect` for an ordinary open issue, including after its pull request merged; the root architect's topic for a closed issue. An unmet requirement another open sibling carries stays pending.
 - **Legion's plan** is Dispatch's `plan.md` (`:::plan_task` blocks), not a local plan file. In `skill://subagent-driven-development` and `skill://executing-plans`, run no `sdd-workspace`, `task-brief`, `review-package`, `task-start` or `task-done`. Write subagent briefs directly from task blocks. Run the tests that the change reaches, as "one push per round, tested first" says, instead of a skill's whole suite.
 
 | Skill | Use it when | Where Legion differs |

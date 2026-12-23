@@ -169,8 +169,8 @@ func TestAttestationFailureOfInputsOnMainIsRefused(t *testing.T) {
 			mergeTaskPullRequests(t, h, key, "a", "b")
 			req.FailedTasks, req.GrantID = []string{"a", "b"}, attester.grant(t)
 			refusedSaying(t, h.complete(req), http.StatusConflict, "FAILED_INPUTS_ON_MAIN",
-				"Task c reports failures only in implementation inputs [a b]. Each input's own pull request has merged. "+
-					"The workflow cannot send that work back. Nothing was recorded. Pass this step and tell the architect why you reported the failure.")
+				"task c fails only implementation inputs [a b], and the own pull request of each is merged, so no return can take that work back. "+
+					"Pass this step, and tell the architect what failed. Nothing was recorded.")
 			if keys := completionKeys(t, h, key); len(keys) != 0 {
 				t.Fatalf("a refused report spent the completion identities %v", keys)
 			}

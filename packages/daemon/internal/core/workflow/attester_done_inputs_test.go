@@ -202,8 +202,8 @@ func TestAFailureOfInputsOnMainIsRefused(t *testing.T) {
 	start := doneAttesting(PullRequestMerged, PullRequestMerged)
 	got, effects := Step(start, NewReport(200, cFails("a", "b")))
 	want := []Effect{refuse(1, 409, "FAILED_INPUTS_ON_MAIN",
-		"Task c reports failures only in implementation inputs [a b]. Each input's own pull request has merged. "+
-			"The workflow cannot send that work back. Nothing was recorded. Pass this step and tell the architect why you reported the failure.")}
+		"task c fails only implementation inputs [a b], and the own pull request of each is merged, so no return can take that work back. "+
+			"Pass this step, and tell the architect what failed. Nothing was recorded.")}
 	if !reflect.DeepEqual(effects, want) {
 		t.Fatalf("the failure of inputs on main emitted %+v, want %+v", effects, want)
 	}

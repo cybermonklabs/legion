@@ -529,7 +529,7 @@ func (st *stepping) tellRejection(t Task, row Row, other int) {
 		if kind == ToldLinkedUndecided {
 			return linkedUndecidedWords(pull, head, t.ID)
 		}
-		return MergedWorkReviewWords(pull, head, t.ID, failed)
+		return failureOnMainWords(pull, head, t.ID, failed)
 	})
 }
 

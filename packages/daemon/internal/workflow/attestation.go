@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -611,7 +610,9 @@ func (e *Engine) rejectionReturnsWork(ctx context.Context, tx pgx.Tx, s TaskScop
 		return false, err
 	}
 	sorted := slices.Sorted(slices.Values(failed))
-	body := coreworkflow.MergedWorkReviewWords(pull, head, s.walk.Task, sorted)
+	body := fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every implementation task that step fails, %s, "+
+		"counts as merged, so no return can take that work back. Nothing was sent back. "+
+		"Approve the pull request, then pass this step, and tell the architect what failed.", pull, head, s.walk.Task, strings.Join(sorted, ", "))
 	return false, e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})
 }
 
@@ -641,7 +642,8 @@ func (e *Engine) tellOwnWorkOnMain(ctx context.Context, tx pgx.Tx, s TaskScope, 
 	if err != nil || !fresh {
 		return err
 	}
-	body := coreworkflow.MergedWorkReviewWords(pull, head, s.walk.Task, []string{s.walk.Task})
+	body := fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every task that step fails, %v, counts as merged, so no return can take that work back. Nothing was sent back. "+
+		"Approve the pull request, then pass this step, and tell the architect what failed.", pull, head, s.walk.Task, []string{s.walk.Task})
 	return e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})
 }
 

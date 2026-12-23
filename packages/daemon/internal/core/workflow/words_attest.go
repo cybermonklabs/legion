@@ -90,21 +90,21 @@ func oldHeadWords(head, task, source string) string {
 }
 
 func onMainWords(task string, failed []string) string {
-	return fmt.Sprintf("Task %s reports failures only in implementation inputs %v. Each input's own pull request has merged. "+
-		"The workflow cannot send that work back. Nothing was recorded. Pass this step and tell the architect why you reported the failure.", task, failed)
+	return fmt.Sprintf("task %s fails only implementation inputs %v, and the own pull request of each is merged, so no return can take that work back. "+
+		"Pass this step, and tell the architect what failed. Nothing was recorded.", task, failed)
 }
 
 // ownOnMainWords refuses a failure that would send back a task whose work counts as merged
 // (ownOnMainFailure).
 func ownOnMainWords(task string) string {
-	return fmt.Sprintf("Task %s's work counts as merged. The workflow cannot send it back. Nothing was recorded. "+
-		"If you are reviewing, approve the pull request you reviewed for this step. Pass this step and tell the architect why you tried to fail it.", task)
+	return fmt.Sprintf("task %s's work counts as merged, so no return can take that work back. "+
+		"Pass this step (a reviewer approves the pull request first, since a review that requests changes fails the step), and tell the architect what failed. Nothing was recorded.", task)
 }
 
-// MergedWorkReviewWords tells the reviewer that the tasks a review fails already count as merged.
-func MergedWorkReviewWords(pull, head, task string, failed []string) string {
-	return fmt.Sprintf("A review of %s at head %s requested changes in task %s's step. The work of the following tasks counts as merged: %v. "+
-		"The workflow sent none of it back. Approve the pull request you reviewed. Pass this step and tell the architect what the review found.", pull, head, task, failed)
+// failureOnMainWords tells the reviewer that the tasks a review fails already count as merged.
+func failureOnMainWords(pull, head, task string, failed []string) string {
+	return fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every task that step fails, %v, counts as merged, so no return can take that work back. Nothing was sent back. "+
+		"Approve the pull request, then pass this step, and tell the architect what failed.", pull, head, task, failed)
 }
 
 // linkedUndecidedWords is the words told the reviewer of task where a review of the linked pull

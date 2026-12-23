@@ -556,7 +556,7 @@ func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold, 
 		parent, returns.Held.named(), hold.Cause, parent, openChildNames(hold.Open)) + childCycleSentences(hold.Open)
 	back := returnClause(returns)
 	reason += fmt.Sprintf(" The wait ends when no child under %[1]s is open: each one released and run until it leaves the workflow, closed, moved to icebox, or moved out from under %[1]s to an issue outside its tree or to no parent."+
-		" Then %[1]s resumes automatically%[4]s. The task names each finished child whose own pull request merged during the wait. Resuming does not require a separate merge of the base branch into the task branch. Each testing round of %[1]s runs on its head merged with the tip of the pull request's base branch."+
+		" Then %[1]s goes back to the start it held by itself%[4]s, on a task that names each child that merged during the wait; the return asks for no forward merge, and each testing round of %[1]s runs on its head merged with the tip of the pull request's base branch."+
 		" It holds no admission slot while it waits, and request_backward_move, sign_off and stop_task on it are refused (%[2]s)."+
 		" %[3]s",
 		parent, waitingOnChildren, childrenLeave, back)
@@ -1324,9 +1324,9 @@ func (w Walk) startAt(place record.TaskPlace, at phase.Phase) waitStart {
 // returnClause names the step where the issue resumes after it has waited for its children.
 func returnClause(r childrenReturn) string {
 	if !r.moves() {
-		return " at the step it was waiting to start"
+		return ""
 	}
-	return fmt.Sprintf(" at %s, or at %s if its own pull request merged during the wait", r.Back.named(), r.Held.named())
+	return fmt.Sprintf(", as %s unless its pull request merged meanwhile", r.Back.named())
 }
 
 // returnStarts is what a rebuilt return task says it starts (returnTask): the start r goes back

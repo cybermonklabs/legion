@@ -272,10 +272,10 @@ func msRefusedUnchanged(words string) func(t *testing.T, start, got State, effec
 }
 
 const (
-	msFailureOnMainA  = "role_message to=v body=A review of o/r#13 at head l1 requested changes in task c's step. The work of the following tasks counts as merged: [a]. The workflow sent none of it back. Approve the pull request you reviewed. Pass this step and tell the architect what the review found."
-	msFailureOnMainM  = "role_message to=v body=A review of o/r#13 at head l1 requested changes in task m's step. The work of the following tasks counts as merged: [m]. The workflow sent none of it back. Approve the pull request you reviewed. Pass this step and tell the architect what the review found."
+	msFailureOnMainA  = "role_message to=v body=A review of o/r#13 at head l1 requested changes in task c's step, and every task that step fails, [a], counts as merged, so no return can take that work back. Nothing was sent back. Approve the pull request, then pass this step, and tell the architect what failed."
+	msFailureOnMainM  = "role_message to=v body=A review of o/r#13 at head l1 requested changes in task m's step, and every task that step fails, [m], counts as merged, so no return can take that work back. Nothing was sent back. Approve the pull request, then pass this step, and tell the architect what failed."
 	msLinkedUndecided = "role_message to=v body=A review of o/r#13 at head l1 requested changes in task c's step, and task c's own pull request holds no review decision of this round, so the request names no task that step fails. Nothing was recorded. Review task c's own pull request: approve it, or request changes there and name the tasks that fail."
-	msOwnOnMainWords  = "Task m's work counts as merged. The workflow cannot send it back. Nothing was recorded. If you are reviewing, approve the pull request you reviewed for this step. Pass this step and tell the architect why you tried to fail it."
+	msOwnOnMainWords  = "task m's work counts as merged, so no return can take that work back. Pass this step (a reviewer approves the pull request first, since a review that requests changes fails the step), and tell the architect what failed. Nothing was recorded."
 )
 
 func TestMergedStandsTable(t *testing.T) {
