@@ -2297,6 +2297,21 @@ type Machine struct {
 	// (takeAck, forgetSend, beginTurn, promptResulted), except a turn taken for a send still out
 	// (turnBySend), which leaves it for that send's outcome to read. It is memory only.
 	unansweredPrompt unansweredSend
+	// asked is the pending task an ask of the claim's own session was answered with (AskTask): its
+	// delivery id and the news of the approved design the answered text carried. The session's
+	// plugin starts its next turn with that text, so that turn is the task's (turnAnswers,
+	// turnByAsk) and no prompt of the task goes meanwhile (sendPending). Every turn's start ends it
+	// (beginTurn), and so does everything that forgets the agent's prompts (forgetSend, at a let-go
+	// of the process; build, from the store). A mark naming a delivery the claim no longer holds names
+	// nothing. It is memory only: a restart forgets it, and the session's plugin asks again.
+	asked askedTask
+	// askConfirmed is the pending delivery an asked turn confirmed (turnByAsk, AskCarried), and
+	// askRetired the copy of such a delivery that its turn's end retired, until the next turn
+	// starts (beginTurn). That turn ran no prompt of the daemon's, so only its turn-outcome report
+	// says the provider refused it, in either order with its end: the report takes the task back,
+	// as a refused prompt's result does (unpromptedTurnEnded, takeBackAsked). Memory only.
+	askConfirmed string
+	askRetired   *Delivery
 	// unsaved is a pending delivery the store's row does not hold as memory holds it — a write of
 	// it the store did not take (saved), a row another write the daemon never heard of left under
 	// another id (retirePending), or the copy of an unconfirmed task's news that letGo dropped in
@@ -3171,7 +3186,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.shimCopy = restoredShimCopy(c)
 	m.completedTask = ""
 	m.workAdvance = WorkAdvance{}
-	m.askFirst, m.unansweredAsks = false, 0
+	m.askFirst, m.unansweredAsks, m.asked, m.askConfirmed, m.askRetired = false, 0, askedTask{}, "", nil
 	m.held, m.heldLaunch, m.staleRelaunch, m.turnRepoint, m.busyTurn = nil, false, nil, nil, false
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.replaced, m.carried = "", false, "", "", sentences{}
 	m.compacting, m.lostCompaction, m.heldStopBack = nil, nil, ""
@@ -4524,12 +4539,13 @@ func (m *Machine) stoppingProcess() func() {
 // goroutines and changes none of them. The sections that defer it are Handle, which every event
 // and every timer of this package comes through, ReleaseUncertainLaunch, markRound
 // (PodUpdateTold), PublishUpdateAsk, StartedBy, EntryGiven, RetireStoppedTask, RetireLookTask,
-// ReleaseNames, ReadProcess, ReviewHeadHolds, Retree, ForgetLaunchFailures, TakeReadmission and
-// the refresh gate's reclaimCredit; each but Handle names itself as it takes mu (Machine.section),
-// so a wake it drops names it as the cause (decisionCause). The sections that take mu without it
-// are Claim, OnDurableState, Wait, compaction, HoldForPodReplacement and the two goroutine tails in
-// delivery.go and secrets.go. It is that rule a section added later has to keep, rather than this
-// list of the sections there are now.
+// AskTask, ForgetAsk, AskCarried, ReleaseNames, ReadProcess, ReviewHeadHolds, Retree,
+// ForgetLaunchFailures, TakeReadmission and the refresh gate's reclaimCredit; each but Handle
+// names itself as it takes mu (Machine.section), so a wake it drops names it as the cause
+// (decisionCause). The sections that take mu without it are Claim, OnDurableState, Wait,
+// compaction, HoldForPodReplacement and the two goroutine tails in delivery.go and secrets.go. It
+// is that rule a section added later has to keep, rather than this list of the sections there are
+// now.
 func (m *Machine) unlock() {
 	if m.evicted.Load() {
 		m.section = ""
@@ -8300,9 +8316,10 @@ func (m *Machine) disarmAll() {
 }
 
 // forgetSend drops everything the machine knew about talking to the agent it had: a new process,
-// or none, has no memory of the old one's prompts.
+// or none, has no memory of the old one's prompts, nor of the task its session asked for.
 func (m *Machine) forgetSend() {
 	m.send, m.helloDuringSend, m.askFirst, m.heldSend, m.refusedEarly, m.unansweredPrompt = nil, false, false, "", nil, unansweredSend{}
+	m.asked = askedTask{}
 }
 
 // write runs one store write of a decision under the claim-write deadline (bounded), derived from

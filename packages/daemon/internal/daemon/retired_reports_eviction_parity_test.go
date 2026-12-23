@@ -108,6 +108,8 @@ func TestEveryRetiredReportMatchesBeforeAndAfterEviction(t *testing.T) {
 			claim.ActivityRequest{ClaimToken: token, SessionID: "ses-fixed", Secret: wrongSecret, Activity: claim.SessionActivity{At: time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)}}},
 		{"owed, recorded session", "/legion/v1/claims/owed", api.OwedRequest{ClaimToken: token, SessionID: "ses-fixed", Secret: wrongSecret}},
 		{"owed, other session", "/legion/v1/claims/owed", api.OwedRequest{ClaimToken: token, SessionID: "ses-other", Secret: wrongSecret}},
+		{"task, recorded session", "/legion/v1/claims/task", api.ClaimTaskRequest{ClaimToken: token, SessionID: "ses-fixed", Secret: wrongSecret}},
+		{"task, other session", "/legion/v1/claims/task", api.ClaimTaskRequest{ClaimToken: token, SessionID: "ses-other", Secret: wrongSecret}},
 		{"wait", "/legion/v1/claims/wait",
 			api.WaitRequest{ClaimToken: token, SessionID: "ses-fixed", Secret: wrongSecret, WaitingOn: "ci", WakeAt: "2026-12-18T00:00:00Z"}},
 		{"wait news", "/legion/v1/claims/wait-news", api.WaitNewsRequest{ClaimToken: token, SessionID: "ses-fixed", Secret: wrongSecret, WaitID: "w1"}},

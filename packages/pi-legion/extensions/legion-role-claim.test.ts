@@ -8,6 +8,7 @@ import {
   HEARTBEAT_RETRY_MIN_MS,
 } from "@legion/envoy-client/envoy-settings";
 import type { ZodNumberProperty, ZodStringProperty } from "@legion/pi-shared/pi-types";
+import { DEFAULT_STALL_LIMITS } from "@legion/pi-shared/stall-limits";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { captureEnvironment, type EnvironmentRestore } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -329,6 +330,10 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
   // session measures on (INFRA-927).
   expect(registrations).toHaveLength(0);
   expect(intervals).toHaveLength(3);
+  // The one managed timer the boot armed: the architect's resume reminder, which asks the daemon
+  // for the task it records for the architect when it is due (p-plugin-resend P4).
+  expect(retries.map((retry) => retry.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
+  const bootTimers = retries.length;
 
   // The first turn: `legion.ts` answers `agent_start` by telling the claim session its turn has
   // started, and the claim runs behind that signal, awaited by nothing of the host.
@@ -354,9 +359,10 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
   // the pass fails: the pane arms the one extra call a failed heartbeat buys on the host's
   // managed timer, at the shared draw, and says so — rather than throwing for want of one.
   expect(await heartbeatOutage.promise).toContain("retrying once in");
-  expect(retries).toHaveLength(1);
-  expect(retries[0]?.delayMs).toBeGreaterThanOrEqual(HEARTBEAT_RETRY_MIN_MS);
-  expect(retries[0]?.delayMs).toBeLessThanOrEqual(HEARTBEAT_RETRY_MAX_MS);
+  const heartbeatRetries = retries.slice(bootTimers);
+  expect(heartbeatRetries).toHaveLength(1);
+  expect(heartbeatRetries[0]?.delayMs).toBeGreaterThanOrEqual(HEARTBEAT_RETRY_MIN_MS);
+  expect(heartbeatRetries[0]?.delayMs).toBeLessThanOrEqual(HEARTBEAT_RETRY_MAX_MS);
   // What that call then does is pi-envoy's to pin (`envoy.test.ts`, "a registration that times
   // out is retried once inside forty seconds"); here it is enough that the pane armed it on the
   // host rather than throwing inside the heartbeat.

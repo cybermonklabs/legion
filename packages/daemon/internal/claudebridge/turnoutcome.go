@@ -130,8 +130,10 @@ func (r *turnReports) reserve() uint64 {
 // otherwise. prompted is whether the turn ran the daemon's prompt, whose prompt_result then judges
 // it: the report of a turn that ran none is marked unprompted, which is what has the daemon judge
 // it. It reports under sequence where the turn reserved one (reserve), else under the next, and
-// returns at once with the sequence it used, 0 for a pane that reports to nobody.
-func (r *turnReports) turnEnded(sequence uint64, refusal string, status int, prompted bool) uint64 {
+// returns at once with the sequence it used, 0 for a pane that reports to nobody. carried is the
+// delivery id of an answered task a line of the turn carried (bridge.turnCarried), "" for every
+// other turn; an unprompted report names it, so a refusal of that turn alone takes the task back.
+func (r *turnReports) turnEnded(sequence uint64, refusal string, status int, prompted bool, carried string) uint64 {
 	if r == nil {
 		return 0
 	}
@@ -144,6 +146,9 @@ func (r *turnReports) turnEnded(sequence uint64, refusal string, status int, pro
 		Sequence:   sequence,
 		Outcome:    claim.TurnClean,
 		Unprompted: !prompted,
+	}
+	if !prompted {
+		request.Carried = carried
 	}
 	if refusal != "" {
 		request.Outcome, request.Message = claim.TurnRefused, refusal

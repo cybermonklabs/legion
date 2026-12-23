@@ -2806,7 +2806,11 @@ export type LegionReadyRequestBody = z.output<typeof LegionReadyRequest>;
  * result's `code`): `cyber_policy` alone, OpenAI's refusal of the content of the one request it
  * answers, which fails nothing, whatever its status, a 4xx among them (a daemon before LINUX-2309
  * failed an `unprompted` turn's claim for it under cause `cyber_policy`). A daemon before
- * contract entry 20261125174608 (cyber-policy) refuses a body that carries it. */
+ * contract entry 20261125174608 (cyber-policy) refuses a body that carries it. `carried` is the
+ * `deliveryId` of a task `POST /legion/v1/claims/task` answered that this turn carried (the
+ * request's own `carried` word): a refused report that names it takes that task back, and a
+ * refusal of any other turn takes nothing back. A daemon before contract entry 20261222014610
+ * (claim-task) refuses a body that carries it. */
 const turnOutcomeFields = {
   generation: z.number().int().positive(),
   sequence: z.number().int().positive(),
@@ -2815,6 +2819,7 @@ const turnOutcomeFields = {
   httpStatus: z.number().int().min(100).max(599).optional(),
   unprompted: z.boolean().optional(),
   code: z.literal("cyber_policy").optional(),
+  carried: nonEmptyString.optional(),
 };
 
 /** `claim.AgentCaller`'s report: the producer inside the agent's own session — pi-legion's
@@ -2986,6 +2991,53 @@ export const LegionOwedResponse = z
   });
 
 export type LegionOwed = z.output<typeof LegionOwedResponse>;
+
+/** `api.ClaimTaskRequest`, the body of `POST /legion/v1/claims/task`: a live role's session asking,
+ * between its turns, for the task the daemon records for its claim's step. It carries what
+ * `claims/owed` carries — the claim, the session the claim records, and the registration's secret,
+ * each required and non-empty, as the daemon's own reading of the body requires them (a body
+ * without one is undecodable, 400) — and no generation. The daemon refuses an unknown claim, a
+ * wrong secret or an unrecorded session with `Invalid session secret`, and a stale plugin with
+ * the stale-contract 409, as it refuses an owed request. A failed or retired claim, asked from
+ * the session it records with the secret of its last launch, is answered that nothing is to
+ * start; with another secret it is refused `Invalid session secret`. `forget` is the `deliveryId`
+ * of an earlier answer the plugin could not put in front of its agent: the request then asks for
+ * no task, and the daemon ends that answer's claim at once, so its own sends of the task go on and
+ * the task stays pending for the next ask. `carried` is the `deliveryId` of an earlier answer whose text the
+ * plugin saw start or join its agent's turn: the request then asks for no task, and the daemon
+ * confirms that delivery by that turn, the only way a turn the daemon's own prompt did not start
+ * is taken for an answered task. */
+export const LegionClaimTaskRequest = z.strictObject({
+  claimToken: nonEmptyString,
+  sessionId: nonEmptyString,
+  secret: nonEmptyString,
+  forget: nonEmptyString.optional(),
+  carried: nonEmptyString.optional(),
+});
+
+export type LegionClaimTaskRequestBody = z.output<typeof LegionClaimTaskRequest>;
+
+/** `api.ClaimTaskResponse`, the body `POST /legion/v1/claims/task` answers: the task the daemon
+ * records for the asking claim's step, as the daemon's own send of it would read, and empty when
+ * there is nothing to start — a declared wait stands, the claim owes no step, or the claim has
+ * failed or retired. The answer is per claim: of a task with several open steps, each claim is
+ * answered its own step's task. `deliveryId` names the pending delivery the task is, and is
+ * present only then, so never beside an empty task. The phase reminder sends a task between turns
+ * (`packages/pi-shared/src/phase-reminder.ts`); one that names a `deliveryId` it sends only where
+ * no turn started or ended while it was read, and otherwise names it back as `forget`, as it does
+ * where its send failed at once. The field is optional because only a pending delivery's task
+ * carries it. */
+export const LegionClaimTaskResponse = z
+  .object({
+    task: z.string(),
+    deliveryId: nonEmptyString.optional(),
+  })
+  .refine((body) => body.deliveryId === undefined || body.task !== "", {
+    message:
+      "deliveryId names the pending delivery a task is, so it never stands beside an empty task",
+  });
+
+export type LegionClaimTask = z.output<typeof LegionClaimTaskResponse>;
 
 /** `api.ReleaseRecord` — one issue pod the daemon released: the run it released, the roles whose
  * claims it suspended (sorted, as the store holds them), when the release completed, and the size
@@ -4749,9 +4801,16 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
   // failed the claim on every turn it reports.
   LegionTurnOutcomeResponse: ["refusedRun", "failed"],
   // `pi-shared/src/phase-reminder.ts` decides whether a due reminder goes out by `owes`, names
-  // the work it gives by `work`, and sends the architect notice to `architect`, as the stall
-  // watch's notice does (`pi-legion/src/stall-evidence.ts`, contract entry 20261125181104).
-  LegionOwedResponse: ["owes", "work", "architect", "wait", "wait.id"],
-  LegionWaitResponse: ["wait", "wait.id"],
+  // the work it gives by `work`, sends the architect notice to `architect`, as the stall watch's
+  // notice does (`pi-legion/src/stall-evidence.ts`, contract entry 20261125181104), and arms a
+  // worker's timer in a standing wait at its `wait.wakeAt`.
+  LegionOwedResponse: ["owes", "work", "architect", "wait", "wait.id", "wait.wakeAt"],
+  // `pi-shared/src/phase-reminder.ts` sends a due timer's task by `task`; one that names
+  // `deliveryId` it sends only where no turn overtook the read, else names it back as `forget`,
+  // as it does where its send failed at once.
+  LegionClaimTaskResponse: ["task", "deliveryId"],
+  // `pi-shared/src/phase-reminder.ts` keeps the wait the owed answer names by `wait.id`, and arms
+  // a worker's timer in it at `wait.wakeAt`; the owed answer's `wait` is this answer's shape.
+  LegionWaitResponse: ["wait", "wait.id", "wait.wakeAt"],
   LegionWaitNewsResponse: ["ended", "updateAsk"],
 };

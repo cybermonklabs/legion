@@ -94,6 +94,10 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// of an issue's status to coordinate with, and the server takes a set of its own.
 	var acceptance api.AcceptanceJudge
 	var issueLocks *issuelock.Locks
+	// The workflow's engine answers the half of a claim's ask for its task that the record holds
+	// (api.ClaimTaskReader); a daemon without one leaves it the nil interface, which answers those
+	// claims no task.
+	var claimTasks api.ClaimTaskReader
 	// The workflow core's runner decides a phase worker's completion; a daemon without a workflow
 	// applies it through the handlers alone.
 	var completions workflowcore.CompletionRunner
@@ -129,6 +133,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		giveUps = replays
 		stateRun = workflow.stateRun
 		acceptance, issueLocks, completions = workflow.engine, workflow.issueLocks, workflow.runner
+		claimTasks = workflow.engine
 		workingCopyArg = workflow.engine.WorkingCopyArg
 		repositoryRoles = workflow.repositoryRoleDefinitions()
 	}
@@ -217,6 +222,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		StatusWriteRead:         p.statusWriteRead,
 		AfterSignOffStatusWrite: p.afterSignOffStatusWrite,
 		Acceptance:              acceptance,
+		ClaimTasks:              claimTasks,
 		Completions:             completions,
 		IssueLocks:              issueLocks,
 		Pause:                   pauses,

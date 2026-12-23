@@ -478,7 +478,7 @@ func (s *server) turnOutcome(w http.ResponseWriter, r *http.Request) {
 	answer, err := m.HandleTurnOutcome(ctx, supervise.RequestTurnOutcome{
 		Claim: token, Generation: req.Generation, Sequence: req.Sequence,
 		Refused: req.Outcome == claim.TurnRefused, Message: req.Message,
-		HTTPStatus: status, Unprompted: req.Unprompted, Code: code,
+		HTTPStatus: status, Unprompted: req.Unprompted, Code: code, Carried: req.Carried,
 	})
 	if err != nil {
 		var refused *supervise.RefusedError

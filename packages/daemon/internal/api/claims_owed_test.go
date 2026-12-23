@@ -830,6 +830,44 @@ func TestClaimOwedIsNothingForARoleWhosePhaseAnotherRoleWorks(t *testing.T) {
 	}
 }
 
+// The owed answer names a wait an architect declared on its run while the wait stands, as it names
+// a phase worker's: the daemon ends a wait with a prompt of its own that no news report answers, so
+// the architect's plugin learns of that end from this answer alone (owedCheck in
+// packages/pi-shared/src/phase-reminder.ts). The architect of an issue in accepting runs the open
+// run of the owner's acceptance, on which it declares the wait. Its control: once the wait has
+// ended, the answer names none. Its plant (prs1-plant-arch-wait.patch, run off-box): the route
+// reading no wait for an architect, under which the first read names none.
+func TestClaimOwedNamesAnArchitectsStandingWait(t *testing.T) {
+	h, _, _ := newEntryHarness(t)
+	seedIssueAt(t, h, "LEGION-208", phase.Accepting)
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	generation := issueGeneration(t, h, architect.issue)
+	var runs bool
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		_, runs, err = record.NewStore().RunOfClaim(ctx, tx, architect.issue, generation, architect.token)
+		return err
+	}); err != nil {
+		t.Fatalf("read the run of %s: %v", architect.token, err)
+	}
+	if !runs {
+		t.Fatalf("the architect of LEGION-208 in accepting runs no run at generation %d, so no wait stands on one: this test proves nothing", generation)
+	}
+	run := standingRunWait(t, h, architect, "wait-architect", time.Now().UTC().Add(time.Hour))
+	if got := architect.owed(t).Wait; got == nil || got.ID != "wait-architect" {
+		t.Fatalf("the architect whose wait stands is told the wait %+v, want wait-architect", got)
+	}
+
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := record.NewStore().EndRunWait(ctx, tx, run.Ref, "wait-architect", "news", "test-news", time.Now().UTC())
+		return err
+	}); err != nil {
+		t.Fatalf("end the wait: %v", err)
+	}
+	if got := architect.owed(t).Wait; got != nil {
+		t.Fatalf("the architect whose wait ended is told the wait %+v, want none", got)
+	}
+}
+
 // checkerAtStep is the running steps of an issue whose task a stands at the checker's step 2,
 // which runs as step (record.RunningStep, as a read of its plan rows answers it).
 var checkerAtStep = []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Role: "checker",
@@ -1023,7 +1061,9 @@ func TestClaimOwedReadsTheRelaunchDeliveryAsNoWork(t *testing.T) {
 // completion route takes a phase's completion from such a claim unless its report names its check
 // (checkOpenedAt). So a tester that served a look of a check that has since closed, and holds a
 // confirmed testing task in testing again, a root reopened in its linger, owes the testing phase,
-// not nothing; while the check still holds its served look open, it owes that look.
+// not nothing; while the check still holds its served look open, it owes that look. The kind
+// owedOf answers beside each answer is the one the task route reads (claimTask's D4): the phase
+// for the first, the look for the second, though the tester's phase terms hold in both.
 func TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed(t *testing.T) {
 	opened := time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)
 	closed := opened.Add(2 * time.Hour)
@@ -1045,11 +1085,11 @@ func TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed(t *testing
 		position.check = &record.ProductionCheck{Issue: "LEGION-208", OpenedAt: opened, ClosedAt: closedAt, Role: claim.RoleTester, Looks: 2, LookOpen: closedAt == nil}
 		return position
 	}
-	if got, want := owedBy(tester, check(&closed), ""), (OwedResponse{Owes: true, Work: "the testing phase of LEGION-208"}); got != want {
-		t.Errorf("a tester whose served look's check closed, holding a confirmed testing task in testing, owes %+v, want %+v", got, want)
+	if got, kind := owedOf(tester, check(&closed), ""); got != (OwedResponse{Owes: true, Work: "the testing phase of LEGION-208"}) || kind != owedPhase {
+		t.Errorf("a tester whose served look's check closed, holding a confirmed testing task in testing, owes %+v of kind %d, want the testing phase, of kind %d", got, kind, owedPhase)
 	}
-	if got, want := owedBy(tester, check(nil), ""), (OwedResponse{Owes: true, Work: "the production check of LEGION-208"}); got != want {
-		t.Errorf("a tester whose served look the check still holds open owes %+v, want %+v", got, want)
+	if got, kind := owedOf(tester, check(nil), ""); got != (OwedResponse{Owes: true, Work: "the production check of LEGION-208"}) || kind != owedLook {
+		t.Errorf("a tester whose served look the check still holds open owes %+v of kind %d, want the production check, of kind %d", got, kind, owedLook)
 	}
 }
 

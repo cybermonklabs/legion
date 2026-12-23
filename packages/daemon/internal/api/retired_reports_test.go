@@ -452,6 +452,10 @@ func TestAFailedStoreReadAnswersEachSecretlessRoute500Once(t *testing.T) {
 			func(token claim.Token, _ string) any {
 				return OwedRequest{ClaimToken: token, SessionID: "ses_implementer", Secret: "wrong"}
 			}},
+		{"task", "/legion/v1/claims/task", "could not read the claim of a task request", "could not read the claim of the task request",
+			func(token claim.Token, _ string) any {
+				return ClaimTaskRequest{ClaimToken: token, SessionID: "ses_implementer", Secret: "wrong"}
+			}},
 		{"activity", "/legion/v1/claims/activity", "could not read the claim of a report", "could not read the claim of the report",
 			func(token claim.Token, _ string) any {
 				return claim.ActivityRequest{ClaimToken: token, SessionID: "ses_implementer", Secret: "wrong",

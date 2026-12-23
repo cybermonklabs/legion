@@ -195,6 +195,13 @@ func (c BootCaller) named() bool { return c.BootToken != "" }
 // the plugin has moved the session to the next model of its chain.
 // It takes any other word as no code, with a warning that names it (api's turnOutcome).
 //
+// Carried is the delivery id of a task the claims/task route answered that the producer says this
+// turn carried, and nothing for every other turn. pi-legion takes it from its phase reminder at the
+// turn's settled end; the Claude bridge names the delivery the inbox line that started or joined
+// the turn named (claudebridge's InboxDelivery.Carried), which the phase hook sets. A refused
+// Unprompted report that names it takes that task back (supervise's unpromptedTurnEnded), so a
+// refusal of another turn never does.
+//
 // The caller is exactly one of AgentCaller and BootCaller, embedded so that each is a shape of
 // its own on the wire as well as in Go (@legion/contracts' LegionTurnOutcomeRequest is the same
 // union).
@@ -208,6 +215,7 @@ type TurnOutcomeRequest struct {
 	HTTPStatus int    `json:"httpStatus,omitempty"`
 	Unprompted bool   `json:"unprompted,omitempty"`
 	Code       string `json:"code,omitempty"`
+	Carried    string `json:"carried,omitempty"`
 }
 
 // Caller is the identity the body named, and false when it named both or neither: each says who
