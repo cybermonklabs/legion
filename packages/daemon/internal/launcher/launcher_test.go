@@ -971,29 +971,31 @@ func TestARolesExitIsReportedWithTheShimsOwnStatus(t *testing.T) {
 // "At once" is read from the roles, not from a clock: each role's handler says it has its SIGTERM
 // and then waits for the case to let it finish, and the case lets them only once both have said
 // so. A launcher that stopped the roles one after another would leave the second without its
-// SIGTERM until the first had ended. A case that fails before it lets the handlers finish lets
-// them in its cleanup, before the fleet's cleanup stops the container, so no role's process
-// outlives the case.
+// SIGTERM while the first waits. The case's wait for both handlers runs past one grace, so the
+// first role is killed at the end of its grace, the second has its SIGTERM only then, and the case
+// lets the second finish: the first never wrote that it finished, and the row fails on that once
+// the launcher has ended both roles. The launcher must leave within one stop grace of the moment
+// the case lets the handlers finish, so a launcher that waits a grace on anything past its roles
+// fails here. A case that fails before it lets the handlers finish lets them in its cleanup,
+// before the fleet's cleanup stops the container, so no role's process outlives the case.
 //
-// No span shorter than the case's give-up decides the verdict. The case reads its give-up once,
-// waitBound, before it starts the fleet, so that each role-init's alarm comes after it: the alarm
-// roleInitHelperLaunch takes from reentryEnd falls reentrySpan after its launch, or reentryMargin
-// before the binary's deadline where that is sooner. The fleet's stop grace is that same span, so
-// no role's grace ends before the give-up. The wait for both handlers and the wait for the launcher
-// to leave each end at its fact or at the give-up. A serial stop thus fails at the give-up, its
-// second role still without its SIGTERM. The give-up comes within one grace of the moment the case
-// lets the handlers finish, so a launcher that waits a grace on anything past its roles fails here,
-// and so does one that never leaves.
+// No bound decides the verdict on a loaded machine. The wait for both handlers runs until
+// waitBound runs out. The grace is half of that, three minutes at most before the halving:
+// it is how long a serial stop takes to fail here, and how long a launcher may wait past its
+// roles unseen (the gap below). The wait for the launcher to leave is one grace from the release,
+// or waitBound if that is sooner. The case once gave the fleet a grace of 6 s: the roles'
+// teardown after their handlers end is all that is left, but on a loaded dev box under the race
+// detector it took longer than 6 s with nothing wrong (2026-11-21), and before that a stop held
+// to 2.5 s for two handlers of 1.5 s each broke the same way (3.4 s in all on a loaded dev box).
 //
-// The gap this leaves: a launcher that waits past its roles and still leaves before the give-up
-// passes, as one that waits 30 s does. No order of events shows such a wait, only a bound does, and
-// any bound short enough to see a few seconds is one a loaded machine reaches.
+// The gap this leaves: a launcher that waits less than one grace (90 s at most) past its roles
+// and then leaves passes, as one that waits 30 s does. No order of events shows such a wait, only
+// a bound does, and any bound short enough to see a few seconds is one a loaded machine reaches.
 //
 //nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestTheContainersStopEndsEveryRoleWithinOneStopGrace(t *testing.T) {
 	requireRoleNamespaces(t)
-	grace := waitBound(t)
-	giveUp := time.Now().Add(grace)
+	grace := min(waitBound(t), 3*time.Minute) / 2
 	f := newFleet(t, grace, "tester", "reviewer")
 	const handler = `trap 'printf termed > /tmp/termed; while [ ! -e /tmp/go ]; do /bin/sleep 0.01; done; printf done > /tmp/finished; exit 0' TERM
 printf ready > /tmp/ready
@@ -1018,37 +1020,27 @@ while :; do /bin/sleep 600 & wait; done
 	}
 
 	f.cancel()
-	stopped := time.Now()
-	var missing []string
-	if !testwait.Holds(time.Until(giveUp), testwait.Poll, func() bool {
-		missing = missing[:0]
+	testwait.WithinPolling(t, waitBound(t), testwait.Poll, "both roles to be in their SIGTERM handlers at the same time", func() bool {
 		for _, role := range roles {
 			if _, err := os.Stat(f.roleTmp(role, "termed")); err != nil {
-				missing = append(missing, role)
+				return false
 			}
 		}
-		return len(missing) == 0
-	}) {
-		cause := "the launcher stops the roles one after another or sends no SIGTERM"
-		if !stopped.Before(giveUp) {
-			cause = "the start of the fleet and its roles took the whole give-up, so the case looked once, at the container's stop"
-		}
-		t.Fatalf("no termed marker from %s %s after the container's stop, when the case gave up (one stop grace is %s): %s; the launcher's log: %s",
-			strings.Join(missing, " or "), time.Since(stopped).Round(time.Millisecond), grace.Round(time.Millisecond), cause, f.stderr.String())
-	}
+		return true
+	})
 	for _, role := range roles {
 		if err := os.WriteFile(f.roleTmp(role, "go"), nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	leave := time.Until(giveUp)
+	leave := min(grace, waitBound(t))
 	var err error
 	select {
 	case err = <-f.result:
 		f.result <- err
 	case <-time.After(leave):
-		t.Fatalf("the launcher had not left %s after the case let both roles finish their handlers, when the case gave up (one stop grace is %s): it waits on something past its roles; its log: %s",
-			leave.Round(time.Millisecond), grace.Round(time.Millisecond), f.stderr.String())
+		t.Fatalf("the launcher had not left %s after the case let both roles finish their handlers (one stop grace is %s): it waits on something past its roles; its log: %s",
+			leave, grace, f.stderr.String())
 	}
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("the launcher returned %v, want its context's end", err)
