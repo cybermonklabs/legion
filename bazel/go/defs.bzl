@@ -30,6 +30,10 @@ Each also declares its package's `test_files`, once: every file of the package b
 and its top-level documents (TEST_EXCLUDED: BUILD, BUILD.bazel, *.md at the package's top; a
 document under testdata or another directory is a fixture and stays).
 
+Each also declares its package's sleep_rule test, once, where it holds a TypeScript test file the
+sleep rule of the TypeScript tests reads (packages/test-fixtures/sleep-rule/sleep_rule.bzl), so a
+package that gains its first such file gets the test with no edit.
+
 go_test also holds its package's `test_files` and //:bazel_pins (.bazelversion) in its data.
 rules_go puts no source of the package in a test's runfiles, and a test runs in its package's
 directory of them, so a test that reads a file beside it (its own sources, a fixture, an extract)
@@ -99,6 +103,7 @@ and that reader reads either).
 wrapper.sh runs the inner for a tagged or checked test, and says how.
 """
 
+load("//packages/test-fixtures/sleep-rule:sleep_rule.bzl", "sleep_rule_test")
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load(
     "@rules_go//go:def.bzl",
@@ -213,8 +218,12 @@ CONTEXT_EXCLUDED = ["**/*_test.go", "**/testdata/**"]
 # fixture of the package's tests.
 TEST_EXCLUDED = ["BUILD", "BUILD.bazel", "*.md"]
 
-def all_files():
-    """The package's filegroups and their recursive aggregates, once."""
+def all_files(include_sleep_rule = True):
+    """The package's filegroups and their recursive aggregates, once.
+
+    Also declares the sleep_rule test where it holds a TypeScript test file in the rule's scope,
+    unless include_sleep_rule is False.
+    """
     if not native.existing_rule("all_files"):
         native.filegroup(
             name = "all_files",
@@ -249,6 +258,8 @@ def all_files():
         )
     if not native.existing_rule("tree"):
         _aggregates()
+    if include_sleep_rule and not native.existing_rule("sleep_rule"):
+        sleep_rule_test()
     if (native.package_name() == "packages/envoy" or native.package_name().startswith("packages/envoy/")) and not native.existing_rule("envoy_gofmt_subtree"):
         envoy_source_checks()
     if (native.package_name() == "tools" or native.package_name().startswith("tools/")) and not native.existing_rule("tools_gofmt_subtree"):
