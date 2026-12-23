@@ -40,11 +40,6 @@ func (p *preparedWrites) of(t *testing.T, key string) intake.DispatchIssue {
 	return found[0]
 }
 
-// A route's own status write says who asked for it on the fact it gives the write
-// (intake.DispatchIssue.Requester): the controller's set_status is the controller's, the same
-// route with the operator's grant (`legion issue status`) is a person's, and rerun_child and
-// release_children are an architect's. Only the operator's names the person who asked
-// (PersonActor): Dispatch records every such write as the daemon's own.
 func TestTheRoutesOwnWriteSaysWhoAsked(t *testing.T) {
 	t.Parallel()
 	harnessWith := func(t *testing.T) (*harness, []intake.Handler, *statusRecorder, *preparedWrites) {

@@ -15,7 +15,7 @@ from daemon_go_job_test_selection import select, selectors  # noqa: E402
 
 CLI = "//packages/daemon/cmd/legion"
 CLI_PREFIX = "LEGION_TEST_FIXTURE_"
-# These consumers take a relative path under RUNFILES_DIR, not an absolute path.
+
 RELATIVE = {"LEGION_TEST_POSTGRES16", "LEGION_TEST_POSTGRES18", "LEGION_TEST_PGBOUNCER", "DISPATCH_MIGRATION_BASE_STATE"}
 NON_EXECUTABLE = {"LEGION_TEST_DISPATCH_JS", "DISPATCH_MIGRATION_BASE_STATE"}
 STANDALONE_NAMES = {"GH_PILOT_TEST_RUNFILES": "GH_PILOT_TEST_BIN", "QUALITY_TEST_BINARY_RUNFILE": "QUALITY_TEST_BINARY"}
@@ -84,11 +84,11 @@ def fixture_labels(graph, packages, notices):
 
 
 def build_outputs(bazel, config, targets, env):
-    # Build actions already run in the build pod, which does not grant nested sandbox privileges.
+
     subprocess.run([*bazel, "build", *config, "--spawn_strategy=local", "--keep_going", *targets],
                    stdout=sys.stderr, check=False, env=env)
     wanted = "set(" + " ".join(map(json.dumps, targets)) + ")"
-    # cquery --output=files omits the label. Read both from the same configured targets.
+
     expr = '"\\t".join([str(target.label)] + [file.path for file in target.files.to_list()])'
     cquery = [*bazel, "cquery", *config, "--keep_going"]
     files = subprocess.run([*cquery, "--output=starlark", f"--starlark:expr={expr}", wanted],
@@ -102,7 +102,7 @@ def build_outputs(bazel, config, targets, env):
     for label in targets:
         outputs = by_label.get(label)
         if outputs is None:
-            # The configured target behind a Bazel alias prints its own label, not the alias.
+
             outputs = subprocess.run([*cquery, "--output=files", label], stdout=subprocess.PIPE,
                                      text=True, check=False, env=env).stdout.splitlines()
         candidates = (root / name for name in outputs)
@@ -155,8 +155,8 @@ def migration_build_env(ref, notices):
     env = os.environ.copy()
     if not ref or env.get("LEGION_BASE_SHA"):
         return env
-    # Like edited-migrations-base.sh on a branch dispatch, compare to the merge base with main.
-    # A Job testing a commit already on main has no branch change base.
+
+
     base = subprocess.run(["git", "merge-base", ref, "refs/remotes/origin/main"],
                           stdout=subprocess.PIPE, text=True, check=False)
     if base.returncode == 0 and (commit := base.stdout.strip()) and commit != ref:

@@ -50,14 +50,6 @@ func carriedRootForProject(t *testing.T, pool *pgxpool.Pool, project, key string
 	seedMirrorIn(t, pool, project, key, "todo")
 }
 
-// A handed-over root that carries a phase that keeps a slot takes a row, because a started issue
-// holds one while it stands in such a phase, and implementing is one (record.KeepsSlot), unless
-// it waits on another issue (blockers.waitsOf), which this root does not. So the cap does hold
-// such a root back: its tree is opened on the pass that finds a row free, and not before.
-//
-// The fixture: the cap's one row is held by a tree already at work, a released child of that
-// tree stands at admitted waiting for its own first phase, and the handed-over root ranks
-// behind that child. Both want a row and the cap has none.
 func TestAHandedOverRootCarryingAWorkerPhaseWaitsForAFreeRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -101,13 +93,6 @@ func TestAHandedOverRootCarryingAWorkerPhaseWaitsForAFreeRow(t *testing.T) {
 	}
 }
 
-// A handed-over root that carries a phase whose work is already done takes no row: its own
-// issue has left the workflow (record.KeepsSlot, record.InWorkflow), and the grant reads the
-// phase the entry carries (admit's slotFor), which for a root whose tree is opened is the phase
-// its record carries. Holding it back would bound nothing and leave its tree closed, so it opens
-// at once with the cap full, and the pass after it deletes nothing. What its promotion then
-// starts of the run it carries is the opening's own business (admit's startMidPhaseMembers), and
-// takes no row here either.
 func TestAHandedOverRootCarryingAFinishedPhaseTakesNoRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -140,12 +140,6 @@ func loggedLines(rig wakeRig, level, message string) []string {
 	return lines
 }
 
-// R3: a wake report that comes while a release has stopped the role's process and has not yet
-// recorded the claim as released is applied again every 30 seconds until the release ends, for
-// at most 15 minutes after the report. A cancelled release's queued start brings the role back
-// with no wake of its own, and a wake for a claim in no release is applied once. A wake taken
-// minutes after its report records the take's time as the resume's time, so the stuck rule does
-// not count the wait.
 func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -547,10 +541,6 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 	})
 }
 
-// R4: a woken role reads a text that is true whether or not Envoy stored the message that woke
-// it. The CI settlement and backstop texts do not change. The release's preamble says what the
-// role finds of its workspace in the words of WorkspaceAfterRelease: the release took the pod only
-// because the workspace held nothing that origin does not hold, and it kept no copy of any work.
 func TestAWokenRoleReadsATrueWakeText(t *testing.T) {
 	t.Parallel()
 	preamble := "Your issue's pod had been released while it was idle, and this wake brought it back. " +

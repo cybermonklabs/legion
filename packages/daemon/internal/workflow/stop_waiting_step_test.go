@@ -46,26 +46,6 @@ func stoppedWaiters(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, func(st
 	return pool, engine, root, apply
 }
 
-// A stop of a step that waits ends its wait and stops no other step. Task m runs its step of the
-// implementer keyed k; task y's step, of agent k too, waits for k, and task d's step, which needs
-// c, waits for its join. The owner stops y and d: both are stopped and their rows hold no wait, no
-// step_stop is queued (a step that waited was never delivered, so there is no process of it to
-// stop), and m's step goes on, since k still does it. The end of d's join, which arrives after the
-// stop, starts nothing. The end of d's join while d is held, its step still waiting for that join
-// (a hold keeps the wait, record's HoldTask), starts nothing and leaves d held and waiting; after
-// d's release, which keeps the wait too, the same end starts d's step. A later version that changes
-// y and d starts each again at its first step, where each waits for its join, since each starts on
-// a branch of its own: d again, and y, whose step waited for agent k.
-//
-// The faults it catches are a stop that keeps the wait, so the row of y still waits for agent k
-// (its control: StopTask without the clearing of the wait, record's endsStepWait), and an end of a
-// join that starts the step whatever the state of its task (its control: the guard of taskJoined
-// without its check of the task's state, its wait, its branch and its needs, under which the end
-// of d's join after the stop applies and the stopped task refuses its wait's end). At the row after
-// the stop, the guard's check of the task's state is never the only refusal: the stop ended d's
-// wait. The held row is the one where that check alone refuses the end; without it, the end applies
-// and fails there, since the store ends the wait of a running task only (record's SetStepWait), and
-// nothing starts.
 func TestAStopOfAStepThatWaitsStartsNothingAndStopsNothingElse(t *testing.T) {
 	t.Parallel()
 	lateEnd := func(root record.Issue) intake.TaskJoined {

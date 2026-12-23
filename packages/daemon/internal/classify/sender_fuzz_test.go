@@ -292,6 +292,7 @@ func onTimeIndex(onTimeAt []int, steps []sentStep, j int) int {
 // long mode), LEGION_RUN_FUZZ_SEED the seed, as for the run's own fuzz: a value neither empty nor a
 // positive number fails the test rather than running none of it.
 func TestEveryOrderOfASendersMovesIsJudgedAsTheOracleJudgesThem(t *testing.T) {
+	t.Parallel()
 	iters, seed := 2000, uint64(11)
 	if s := os.Getenv("LEGION_RUN_FUZZ_ITERS"); s != "" {
 		value, err := strconv.Atoi(s)

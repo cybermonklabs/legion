@@ -1,13 +1,3 @@
-// session_hidden_ids_test.go: a session's own routes that take a request id or a grant id — GET
-// /v1/requests/{id}, POST /v1/requests/{id}/cancel, POST /v1/grants/{id}/values and POST
-// /v1/grants/{id}/revoke — read, before their owner check, whether the request or grant touches
-// a private project the calling session cannot see (requests.Machine.HideRequestFromSession): one
-// its own credential does not name, or whose list no longer holds the session's person. Such an id
-// answers every session but the one that holds it exactly as an id nothing has, whoever owns it,
-// so 403 NOT_YOURS only ever says that an id exists in a project the caller sees. The session that
-// holds it reads, cancels, releases and revokes it as before. A pod's credential names the project
-// its operator's entry maps its account to, so the next pod of a claim reads and cancels a
-// private project's request of the claim only when its own account maps to that project.
 package api_test
 
 import (

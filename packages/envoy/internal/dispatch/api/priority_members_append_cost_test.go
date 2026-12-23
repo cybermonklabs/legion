@@ -32,52 +32,7 @@ const (
 	appendCostFills          = 5
 )
 
-// TestAnAppendWaitsAtMostOneFillBatchWithThePairStored holds what the trigger
-// issues_priority_members_pair (20261206010101), which writes each append's newest-event pair onto
-// its issue's rows of priority_members under priority_members_lock at the append's commit, does to
-// an append, and prints what it costs.
-//
-// Each append is the one a production client makes, PATCH /api/v1/issues/{key} with a new title,
-// which appends the issue's issue.updated event through the broker (events/broker.go,
-// QueueAppendWithLogins), on the corpus of production's counts (seedPrioritiesReadCorpus), to the
-// 40 open issues with the most rows in priority_members (a closed issue refuses a patch). Each arm
-// runs with the trigger disabled on the test's own clone (`alter table issues disable trigger
-// issues_priority_members_pair`) or enabled, on the same server, the same rows and the same load.
-// It prints one line for each arm,
-//
-//	append-cost: arm=<arm> appends=<n> p50=<ms> p90=<ms> p99=<ms> max=<ms>
-//
-// and, for each pair of arms, how much the p90 with the trigger exceeds the p90 without it. The
-// arms, printed and held to no bound (the architect accepted the cost as measured,
-// dispatch://INFRA-1098/comment/7205c172-4629-482d-adf5-b3b54db7bd72):
-//   - serial-without and serial-with: one client, appendCostRounds interleaved rounds of
-//     appendCostEach appends.
-//   - concurrent-without and concurrent-with: appendCostRate appends a second in all, for
-//     appendCostSpan, in appendCostConcurrentRuns runs of the two arms, the first run without the
-//     trigger first, the next with it first, and so on: each run's pair, the two arms over every
-//     run with how many of their appends took more than appendCostSlow, and the runs' differences
-//     sorted with their median.
-//   - concurrent5-without and concurrent5-with: the same at appendCostBusiestRate appends a second
-//     in all, for appendCostBusiestSpan each.
-//
-// It holds two things:
-//   - An append waits for at most one batch of the fill of the fields. The arms
-//     during-fill-without and during-fill-with append at appendCostRate while the fill
-//     (store.FillPriorityMembersFields), set back to its start, runs its batches back to back,
-//     each of which holds priority_members_lock for store.PriorityMembersBatch issues,
-//     appendCostFills fills for each arm in alternate order. The test reads each batch's time as
-//     the time between two moves of the fill's cursor, and an append's wait for a batch as the
-//     longest append of during-fill-with less the longest of during-fill-without, which ran
-//     beside the same fills without waiting for them, and fails where that wait is longer than the
-//     longest batch.
-//   - After the appends and the fills, the census of the corpus reads no pair held otherwise than
-//     the walk and no row whose stored values are not its issue's.
-//
-// It runs when DISPATCH_APPEND_COST is 1 and skips otherwise: it takes minutes of wall clock,
-// which no ordinary run of this package should pay.
-//
 // If this test fails because it is brittle, delete it.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it times appends against each other in wall-clock time, which the parallel tests' load on the same server would stretch unevenly.

@@ -15,12 +15,6 @@ func movedDaysAgo(t *testing.T, db *store.Store, id int64) {
 		confirmed_at=confirmed_at - interval '2 days',failure_posted_at=failure_posted_at - interval '2 days' where id=$1`, id)
 }
 
-// GET /api/v2/merge-bot/journal lists a row on each UTC day it is open at that day's start, its
-// merge neither confirmed nor its failure posted, though no time of the row names that day: a
-// stack merge GitHub runs on a day after the bot stopped its landing (landing.stop leaves the row
-// for a later sweep) is in that day's answer, with no landing time yet, so a reader of that one day
-// finds the row the merge belongs to. A row settled before the day's start is not in its answer,
-// also one whose failure a release before failure_posted_at posted, and nor is a drained row.
 func TestMergeBotJournalListsARowOnEachDayItIsOpen(t *testing.T) {
 	t.Parallel()
 	handler, db := newTestHandlerWithStore(t)
@@ -106,11 +100,6 @@ func TestMergeBotJournalListsARowOnEachDayItIsOpen(t *testing.T) {
 	}
 }
 
-// GET /api/v2/merge-bot/journal answers, for each layer of a row, landed_at, when the bot recorded
-// that layer landed (null for a layer that did not merge), and lists the row on the UTC day each of
-// its layers landed, though no other time of the row names that day and the row was not open at its
-// start, as for a merge the bot found done and journalled after GitHub made it: a reader of a day's
-// merges needs no read of the days around it.
 func TestMergeBotJournalAnswersWhenEachLayerLandedAndListsTheRowThatDay(t *testing.T) {
 	t.Parallel()
 	handler, db := newTestHandlerWithStore(t)

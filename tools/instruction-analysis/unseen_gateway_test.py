@@ -121,7 +121,7 @@ class GatewayTest(WireTest):
         self.assertEqual(self.gateway.live(FIRST, self.params), self.reply({'answer': SECRET_REPLY}, MODEL))
         requests = [{'custom_id': ident, 'params': self.params} for ident in (FIRST, SECOND)]
         self.assertEqual(self.gateway.create_batch(requests), BATCH)
-        # Batch collection can take place in a later process.
+
         gateway = self.from_environment(self.trace)
         self.assertEqual(gateway.batch_status(BATCH), 'ended')
         self.assertEqual(gateway.batch_results(BATCH), {

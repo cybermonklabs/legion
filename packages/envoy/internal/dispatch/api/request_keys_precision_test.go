@@ -18,10 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// INFRA-258. A transaction that only locked rows - a claim's SELECT ... FOR UPDATE - is given a
-// transaction id as a write is, and wrote nothing: its commit marks no key. A request whose write
-// failed after such a commit made nothing, so its next attempt runs the request again rather than
-// being told KEY_COMMITTED for a write that never landed.
 func TestALockOnlyTransactionMarksNothing(t *testing.T) {
 	t.Parallel()
 	var rig *keyedRig
@@ -57,10 +53,6 @@ func TestALockOnlyTransactionMarksNothing(t *testing.T) {
 	}
 }
 
-// A COMMIT that fails after the mark - a deferred constraint the write broke - rolls the mark back
-// with the write: the key is not marked committed, and the next attempt runs the request again. A
-// mark taken in a statement of its own before the COMMIT would stay, and every repeat would be told
-// KEY_COMMITTED for a write that never landed.
 func TestACommitThatFailsAfterTheMarkLeavesNoMark(t *testing.T) {
 	t.Parallel()
 	var rig *keyedRig
@@ -110,12 +102,7 @@ func TestACommitThatFailsAfterTheMarkLeavesNoMark(t *testing.T) {
 	}
 }
 
-// The 24-hour window through the loop that keeps it: a pass of the maintenance loop deletes a key
-// past IdempotencyKeyTTL and keeps one inside it, so a repeat of a day-old press is still answered
-// from its key and one past the window is a new write.
-//
 // If this test fails because it is brittle, delete it.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
@@ -170,8 +157,6 @@ func TestTheMaintenanceLoopKeepsAKeyForItsWholeWindow(t *testing.T) {
 	}
 }
 
-// A replay carries every header the first answer's handler set, not its Content-Type alone, so a
-// header a write answers with (a Location) reaches the client that asks again too.
 func TestAReplayCarriesTheFirstAnswersHeaders(t *testing.T) {
 	t.Parallel()
 	rig := newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
@@ -190,10 +175,6 @@ func TestAReplayCarriesTheFirstAnswersHeaders(t *testing.T) {
 	}
 }
 
-// A write that committed its recovery point and then answered a refusal - a delivery Dispatch could
-// not record, say - is replayed as the resource it made, and nothing of the refusal's body is
-// merged into it: only the members a write's answer carries beside the resource (its advice) are
-// ever kept from the first answer.
 // If this test fails because it is brittle, delete it.
 func TestARecoveredReplayKeepsNothingOfARefusal(t *testing.T) {
 	t.Parallel()
@@ -219,10 +200,6 @@ func TestARecoveredReplayKeepsNothingOfARefusal(t *testing.T) {
 	}
 }
 
-// A replay that reads a recovered create's resource again (writeRefreshed) answers the audience its
-// first answer stored read again, and keeps one that answer called unknown: the events that answer
-// named need not be every event the write reached its audience through, so a known audience read
-// from them alone would tell the client those events' recipients, or nobody, were all it reached.
 // If this test fails because it is brittle, delete it.
 func TestARecoveredReplayKeepsAnUnknownAudience(t *testing.T) {
 	t.Parallel()
@@ -247,8 +224,6 @@ func TestARecoveredReplayKeepsAnUnknownAudience(t *testing.T) {
 	}
 }
 
-// request_keys holds its rows to their states: an answered key holds no lease, and nothing of an
-// answer is stored without its status.
 // If this test fails because it is brittle, delete it.
 func TestARequestKeysRowIsOneOfItsStates(t *testing.T) {
 	t.Parallel()

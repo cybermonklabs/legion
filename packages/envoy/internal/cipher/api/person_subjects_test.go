@@ -1,6 +1,3 @@
-// person_subjects_test.go drives POST /v1/person-subjects/revoke, the route Dispatch's server
-// calls when another Google account takes an address, and the machine-login approval it holds to
-// the account that approves, on the same real broker api_test.go mounts.
 package api_test
 
 import (

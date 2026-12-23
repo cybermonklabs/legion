@@ -212,13 +212,6 @@ func waitForTheGroupToGo(t testing.TB, pids []int) {
 	})
 }
 
-// `legion worker-shim host <op>` answers each op it makes from the one request the daemon writes
-// on its standard input: who it is (self-test), whether this user may read a path (can-read),
-// what a program printed and exited with (run), and, of the workspace op, the act the request
-// names, which the prepare-review row reads. The helper is alone here — the daemon's end is the
-// switch, which the round-trip below runs — so each row writes the request itself. The
-// self-test's helper still runs after its answer, while the daemon reads its /proc entry, and
-// exits 0 once the daemon replies, or once its input ends with no reply, writing nothing more.
 func TestWorkerShimHostAnswersEachOp(t *testing.T) {
 	t.Parallel()
 
@@ -365,10 +358,6 @@ func TestWorkerShimHostAnswersEachOp(t *testing.T) {
 	})
 }
 
-// A helper ends the process group of every child it started as soon as the daemon closes its
-// input. That close is the only stop there is: the daemon runs as another user and may signal no
-// process of the pane user's. The run's child starts a child of its own, and both write their
-// pids, so the row reads that the whole group went and not the one process the helper holds.
 func TestWorkerShimHostEndsItsGroupWhenItsInputCloses(t *testing.T) {
 	t.Parallel()
 	tools, where := t.TempDir(), t.TempDir()
@@ -395,10 +384,6 @@ func TestWorkerShimHostEndsItsGroupWhenItsInputCloses(t *testing.T) {
 	waitForTheGroupToGo(t, group)
 }
 
-// The helper ends its program's whole group at the request's own deadline. The row never closes
-// the helper's input, so nothing but the helper's own timer can end the group, and the answer
-// names the deadline. Through the switch the daemon also closes the helper's input at that
-// deadline, and the two race, so the switch's row reads only that the group ended.
 func TestWorkerShimHostEndsItsGroupAtItsRequestsDeadline(t *testing.T) {
 	t.Parallel()
 	endsTheGroupAtTheDeadline(t, t, "sleeps-in-its-group", sleepsInItsGroup)
@@ -507,9 +492,6 @@ func (f *fatalRecorder) Logf(format string, args ...any) {
 	f.TB.Logf(format, args...)
 }
 
-// Deadline is the test binary's deadline as a testwait wait reads it when it begins (Until's
-// giveUpAt): testwait.Margin and recordedWaitSpan from that moment, so the wait, whose
-// testwait.DefaultSpan is longer, gives up recordedWaitSpan after it began.
 func (f *fatalRecorder) Deadline() (time.Time, bool) {
 	return time.Now().Add(testwait.Margin + recordedWaitSpan), true
 }
@@ -612,21 +594,6 @@ func paneDir(t *testing.T, under, name string, mode os.FileMode) string {
 }
 
 // If this test fails because it is brittle, delete it.
-// The daemon's real switch and the real helper, over the real protocol: one op per row, each
-// request written by the switch and each answer read by it.
-//
-// The daemon's environment here holds the three credentials a tmux daemon carries — its database
-// URL, its database password and its own NATS seed — and the switch is given the environment the
-// daemon computes for the pane user from it (tmux.PaneUserEnvironment, which drops those three
-// with everything else Legion owns, drops the names of the daemon's own account, and gives the
-// pane user's own HOME, USER and LOGNAME), which is what every helper runs under. The last row
-// reads that none of the three reached the helper.
-//
-// The `warm-codegraph` row reads the detached build too, which is the `warm-codegraph-run` op:
-// the helper has ended by then, and that process holds the lease and makes the codegraph calls.
-// The `carry-session` row runs the daemon's own end of that op (tmux.SendSession), since the
-// session travels on the helper's input part by part, as the workspace rows run the daemon's
-// own answerer (daemon.PaneAct).
 func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 	t.Parallel()
 	account, sudo, legion := paneUserForTheSwitch(t)

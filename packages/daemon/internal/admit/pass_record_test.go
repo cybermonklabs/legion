@@ -96,14 +96,6 @@ func tickRolledBack(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	}
 }
 
-// An admission pass that gives out or takes back a slot writes one record line once its fact
-// commits: the slots in use after the pass, the cap, each slot it gave out with the kind of
-// entry its issue stood as, each slot it took back with the path that took it, and each candidate
-// of the line it passed over with its kind, its place in the line and why. The line is written
-// through the daemon's own JSON handler, as cmd/legion's daemon logger writes it, so what a reader
-// of a window decodes is what this decodes. A pass that moves no slot writes none, and so does a
-// pass whose transaction rolls back, whose slots never moved. A pass over a thousand candidates
-// still writes one line, under the 256 KiB a log entry may hold.
 func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -279,11 +271,6 @@ func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 	})
 }
 
-// A tree whose own root is admitted again while its project is paused gives back every slot of
-// its generation before (releaseTreeSlots), and that release writes the record line of a pass
-// that took slots back: each slot with the re-admission's own reason, the slots left in use after
-// it, and nothing given out, since a paused project promotes nothing. The release still raises no
-// slot-free wake: the project is paused, and its resume tells the controller of the capacity.
 func TestAReadmissionDuringAPauseRecordsTheSlotsItTakesBack(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

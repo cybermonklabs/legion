@@ -1,8 +1,3 @@
-// results_each_head_test.go holds GET /api/v1/issues/{key}/results to the rule of each open head
-// for a `before_merge` check: each open head has one state, that state comes only from the
-// results at its own commit, and a pass of the check stands only when each open head reads yes.
-// Each test reads the route's answer as JSON into the types of this file, not into the server's
-// own, so it builds at a commit before the rule and fails there on its own assertion.
 package api
 
 import (
@@ -117,9 +112,6 @@ func eachHeadSame(got, want []string) bool {
 	return slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want)))
 }
 
-// TestEachOpenHeadHoldsTheStateOfItsOwnResults: R2. #70 is open at H1 and #71 at H2. The tester's
-// pass of k1 at H1 makes H1 yes, and H2, which holds no result, no for no_result. The tester's
-// fail at H2 then makes H2 no for its fail, and H1 stays yes.
 func TestEachOpenHeadHoldsTheStateOfItsOwnResults(t *testing.T) {
 	t.Parallel()
 	rig := newHeadRuleRig(t)
@@ -140,9 +132,6 @@ func TestEachOpenHeadHoldsTheStateOfItsOwnResults(t *testing.T) {
 	}
 }
 
-// TestTheStateAtAHeadComesOnlyFromItsCommit: R3. The state belongs to the commit: two pull
-// requests at one head share it, a pull request that moves to a new head takes that head's state,
-// and the old commit keeps its own, which a read at that commit still gives.
 func TestTheStateAtAHeadComesOnlyFromItsCommit(t *testing.T) {
 	t.Parallel()
 	rig := newHeadRuleRig(t)
@@ -179,11 +168,6 @@ func TestTheStateAtAHeadComesOnlyFromItsCommit(t *testing.T) {
 	}
 }
 
-// TestAPassStandsForTheCheckOnlyWhenEachOpenHeadReadsYes: R7. Three open heads and one merged
-// head. Passes at two open heads leave the third at no, a pass at the third makes the check's
-// answer yes, and a pass at the merged head alone stands for nothing. Each case has a rig of its
-// own, so a fault in one case reads as that case's failure, and the passes at the open heads are
-// read with no pass at the merged head beside them.
 func TestAPassStandsForTheCheckOnlyWhenEachOpenHeadReadsYes(t *testing.T) {
 	t.Parallel()
 	open := []string{eachHeadH1, eachHeadH2, eachHeadH3}
@@ -244,10 +228,6 @@ func TestAPassStandsForTheCheckOnlyWhenEachOpenHeadReadsYes(t *testing.T) {
 	})
 }
 
-// TestTheRolesOfAHeadAreThePassesAtThatHead: R6. The implementer's pass is at H1 and the tester's
-// at H2. Each head names the one role whose pass counts there and that pass's id, and the check
-// answers yes with no role, since no role passed at each head. The tester's pass at H1 too makes
-// the check's answer name the tester, and H1's results then hold both passes.
 func TestTheRolesOfAHeadAreThePassesAtThatHead(t *testing.T) {
 	t.Parallel()
 	rig := newHeadRuleRig(t)

@@ -19,11 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TraceCacheEnv names a per-run trace directory shared by replay packages and fault trees.
-// Run keys an entry by the pinned tools' versions and contents, the run options, the inherited
-// QUINT_ variables and the sources the pinned parser resolves (traceKey). Unset, every call
-// generates its own traces. The LEGION_TEST_ prefix lets this test input survive the daemon
-// tests' fixtureenv.Guard environment cleanup.
 const TraceCacheEnv = "LEGION_TEST_MODEL_TRACE_CACHE"
 
 func (q QuintRunner) cached(t testing.TB, cache string, opts RunOptions) []Trace {

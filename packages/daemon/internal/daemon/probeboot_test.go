@@ -20,10 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 )
 
-// probeBootConfig is a Kubernetes daemon's configuration over the cluster at server, with the whole
-// workflow configured, whose Postgres cannot be reached, whose NATS listens nowhere and whose
-// Dispatch counts every request it gets: a probe-boot that opened its store, connected to NATS or
-// asked Dispatch anything would fail or show it.
 func probeBootConfig(t *testing.T, server string) (config.Config, *atomic.Int32) {
 	t.Helper()
 	t.Setenv("LEGION_TEST_PG_DSN", "postgres://legion:legion@127.0.0.1:1/legion?sslmode=disable&connect_timeout=1")
@@ -34,16 +30,12 @@ func probeBootConfig(t *testing.T, server string) (config.Config, *atomic.Int32)
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	t.Cleanup(dispatch.Close)
-	// On dispatch_token_broker, as every daemon that configures dispatch_url is (readBoot): a
-	// probe-boot trades nothing and reads no Dispatch credential, so the broker is never asked.
 	cfg.DispatchURL, cfg.DispatchTokenBroker = dispatch.URL, true
 	cfg.NatsURLs = []string{"nats://127.0.0.1:1"}
 	cfg.Projects = map[string]config.Project{cfg.Project: {}}
 	return cfg, &dispatched
 }
 
-// agentSandboxCluster is an API server with Agent Sandbox installed and no Sandbox in the
-// namespace, recording each request it is sent.
 func agentSandboxCluster(t *testing.T, requests *[]string, mu *sync.Mutex) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -73,8 +65,6 @@ func agentSandboxCluster(t *testing.T, requests *[]string, mu *sync.Mutex) *http
 	return server
 }
 
-// recordedProber is the image probe probeBoot is handed: it records what it was built from and
-// probed with, and answers report.
 type recordedProber struct {
 	report bootprobe.ImageReport
 	probed []sandbox.ImageProbe
@@ -85,8 +75,6 @@ func (p *recordedProber) ProbeImage(_ context.Context, probe sandbox.ImageProbe)
 	return p.report, nil
 }
 
-// probe-boot runs the Kubernetes runtime's boot probe and refuses any other runtime by name.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (probeBootConfig).
 func TestProbeBootRefusesARuntimeWithoutTheSandboxProbe(t *testing.T) {
 	cfg, _ := probeBootConfig(t, "https://127.0.0.1:1")
@@ -97,8 +85,6 @@ func TestProbeBootRefusesARuntimeWithoutTheSandboxProbe(t *testing.T) {
 	}
 }
 
-// probe-boot reads the configuration's files as boot does, so a file boot refuses refuses it too.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (probeBootConfig).
 func TestProbeBootRefusesWhatBootRefusesOfTheFilesItNames(t *testing.T) {
 	cfg, _ := probeBootConfig(t, "https://127.0.0.1:1")
@@ -109,9 +95,6 @@ func TestProbeBootRefusesWhatBootRefusesOfTheFilesItNames(t *testing.T) {
 	}
 }
 
-// A cluster without Agent Sandbox is refused by name, as boot refuses it, before any probe; the
-// cluster is only read, and Dispatch is asked nothing.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (probeBootConfig).
 func TestProbeBootRefusesAClusterWithoutAgentSandboxBeforeAnyProbe(t *testing.T) {
 	var mu sync.Mutex
@@ -150,12 +133,6 @@ func TestProbeBootRefusesAClusterWithoutAgentSandboxBeforeAnyProbe(t *testing.T)
 	}
 }
 
-// On a cluster boot's check passes, probe-boot runs the cluster check and then the image probe a
-// booting daemon runs (sandboxBootOf, one value for both), on a runtime built from the Options boot
-// reads and holding no token source, store or connections, and it answers the probe's report. The
-// prober is built only once the check's last read, the census's Sandbox list, has been made. It
-// opens no store (its Postgres cannot be reached), connects to no NATS and asks Dispatch nothing.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (probeBootConfig).
 func TestProbeBootRunsTheDaemonsImageProbeAfterTheClusterCheck(t *testing.T) {
 	var mu sync.Mutex

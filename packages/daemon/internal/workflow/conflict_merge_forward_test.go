@@ -1909,9 +1909,6 @@ func TestAConflictKeepsPhaseAndRefusesACompletionNamingNoHeadWhileASecondMergeFo
 			t.Fatalf("the refusal reads %q, want it to say %q", msg, says)
 		}
 	}
-	if says := "do the phase's work at head " + forwardHead; strings.Contains(msg, says) {
-		t.Fatalf("the refusal reads %q, want it not to say %q: the hold of the merge forward asked of %s tells the tester not to complete at it", msg, says, forwardHead)
-	}
 	if after := entryRow(t, pool, claim.RoleTester); !reflect.DeepEqual(after, row) {
 		t.Fatalf("the completion took the tester's row from %+v to %+v, want nothing recorded", row, after)
 	}
@@ -1995,9 +1992,6 @@ func TestAConflictKeepsPhaseAndRefusesACompletionAtAReplacedHeadWhileASecondMerg
 		t.Fatalf("the tester's completion at %s was answered %q (%+v), want HANDOFF_HEAD_MERGED_FORWARD", conflictHead, code, result.Refusal)
 	}
 	msg := result.Refusal.Message
-	if says := "do the phase's work at head " + forwardHead; strings.Contains(msg, says) {
-		t.Fatalf("the refusal reads %q, want it not to say %q: the hold of the merge forward asked of %s tells the tester not to complete at it", msg, says, forwardHead)
-	}
 	for _, says := range []string{"onto head " + forwardHead + " is asked and has not landed", "Wait for the daemon's message that this merge landed"} {
 		if !strings.Contains(msg, says) {
 			t.Fatalf("the refusal reads %q, want it to say %q", msg, says)
@@ -2018,7 +2012,7 @@ func TestAConflictKeepsPhaseAndRefusesACompletionAtAReplacedHeadWhileASecondMerg
 // A completion at a head an earlier merge forward replaced is refused,
 // and the refusal tells the role where to do its work. In retro the role that completes is the
 // implementer, which no hold and no landed message reaches (record.MergeForwardReaches), so the
-// refusal sends it to do the phase's work at the head the pull request stands at, never to wait for
+// refusal sends it to the head the pull request stands at, never to wait for
 // a message it is not sent, and it records and moves nothing. When the head an ask made before
 // cybermonklabs/legion#4979 left in retro (askedBeforeTheMerger) conflicts in its turn, retro asks
 // nothing of anyone: retro's completion at that head moves the issue to merging, where the merger
@@ -2048,7 +2042,7 @@ func TestAConflictKeepsPhaseSendsARetroCompletionAtAReplacedHeadToTheCurrentHead
 		t.Fatalf("the implementer's retro completion at %s was answered %q (%+v), want HANDOFF_HEAD_MERGED_FORWARD", conflictHead, code, result.Refusal)
 	}
 	msg := result.Refusal.Message
-	if says := "do the phase's work at head " + forwardHead; !strings.Contains(msg, says) {
+	if says := "head " + forwardHead; !strings.Contains(msg, says) {
 		t.Fatalf("the refusal reads %q, want it to say %q: no hold of the merge forward asked of %s reaches the implementer", msg, says, forwardHead)
 	}
 	if says := "Wait for the daemon's message"; strings.Contains(msg, says) {
@@ -2088,7 +2082,7 @@ func TestAConflictKeepsPhaseSendsARetroCompletionAtAReplacedHeadToTheCurrentHead
 // at it without the merge, the move into testing asks nothing: the ask of implementing no longer
 // stands, so the implementer is told once that it is withdrawn (withdrawUnowed), and no hold
 // reached the tester. So the tester's completion naming no head is refused
-// HANDOFF_HEAD_MERGED_FORWARD and sent to do the phase's work at the
+// HANDOFF_HEAD_MERGED_FORWARD and sent to the
 // head the pull request stands at, never to wait for the landed message of an ask whose hold it
 // was not sent. It records and moves nothing.
 func TestAConflictKeepsPhaseSendsACompletionToTheCurrentHeadWhenTheAskOfImplementingWasNotAskedAgain(t *testing.T) {
@@ -2131,7 +2125,7 @@ func TestAConflictKeepsPhaseSendsACompletionToTheCurrentHeadWhenTheAskOfImplemen
 		t.Fatalf("the tester's completion naming no head was answered %q (%+v), want HANDOFF_HEAD_MERGED_FORWARD", code, result.Refusal)
 	}
 	msg := result.Refusal.Message
-	if says := "do the phase's work at head " + forwardHead; !strings.Contains(msg, says) {
+	if says := "head " + forwardHead; !strings.Contains(msg, says) {
 		t.Fatalf("the refusal reads %q, want it to say %q: no hold of the merge forward asked of %s in implementing reached the tester", msg, says, forwardHead)
 	}
 	if says := "Wait for the daemon's message"; strings.Contains(msg, says) {

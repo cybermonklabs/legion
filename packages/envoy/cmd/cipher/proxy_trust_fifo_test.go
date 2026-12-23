@@ -1,10 +1,5 @@
 //go:build unix
 
-// packages/envoy/cmd/cipher/proxy_trust_fifo_test.go
-//
-// A named pipe or a device that the command's settings name: opening a named pipe for reading
-// waits for a writer that may never come, so the bundle writer opens one without waiting, and
-// reads what a writer sends.
 package main
 
 import (

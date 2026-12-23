@@ -1,8 +1,3 @@
-// token_login_roster_limiter_test.go drives POST /v1/launcher-credentials/token for a person's pod
-// of a role namespace, on the real broker api_test.go mounts, while the namespace's roster group
-// has no fresh read: the route's own answer is 503 ROSTER_UNAVAILABLE (roster_unavailable_test.go
-// pins that answer at the writer), and this file pins what such an answer costs the pod's source
-// address, which only the route decides.
 package api_test
 
 import (

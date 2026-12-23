@@ -46,8 +46,6 @@ func answerOf(t *testing.T, what string, args []string) claimsAnswer {
 	return testwait.Receive(t, what, done)
 }
 
-// Each subcommand takes a --wait that bounds the whole call, and a call that reaches it is
-// refused with a reason naming the bound rather than hanging.
 func TestEveryClaimsSubcommandAnswersWithinItsWait(t *testing.T) {
 	t.Parallel()
 	port := slowDaemon(t)
@@ -77,12 +75,6 @@ func TestEveryClaimsSubcommandAnswersWithinItsWait(t *testing.T) {
 	}
 }
 
-// The bound covers the whole call, not each request of it: a suspend the daemon answers 202 and
-// then holds is refused once the command's own minute-or-less is gone, counted from its first
-// request rather than restarted by each list it makes. The lists it made say so without a clock:
-// one every suspendPoll of the call's own clock, whose every wait returns at once (steppedClock),
-// so a call held to its 10 s makes 10 s / suspendPoll of them, no more and no fewer. The
-// refusal names the claim's state and why a held suspension can outlast the stop timeout.
 func TestTheWaitBoundsTheWholeSuspendCall(t *testing.T) {
 	t.Parallel()
 	port, lists := heldSuspendDaemon(t, heldWorking)
