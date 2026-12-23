@@ -312,6 +312,7 @@ go_test(
         "decision_restore_test.go",
         "decision_retirement_probe_test.go",
         "decision_rollback_updates_test.go",
+        "decision_step_cadence_test.go",
         "decision_step_catch_up_test.go",
         "decision_step_interrupted_test.go",
         "decision_step_lock_steps_test.go",
@@ -477,7 +478,6 @@ go_test(
         "room_recovery_test.go",
         "room_release_test.go",
         "room_residency_test.go",
-        "room_server_backoff_test.go",
         "room_server_test.go",
         "room_settle_and_store_order_test.go",
         "room_sync_lanes_test.go",
@@ -487,7 +487,6 @@ go_test(
         "schema_repair_test.go",
         "schema_switch_socket_test.go",
         "served_origins_test.go",
-        "service_leak_check_test.go",
         "service_leak_test.go",
         "service_shutdown_test.go",
         "service_test.go",
@@ -498,7 +497,6 @@ go_test(
         "settlement_read_invariant_test.go",
         "settlement_render_once_test.go",
         "settlement_repair_test.go",
-        "settlement_stages_test.go",
         "settlement_tree_read_bench_test.go",
         "settlement_tree_read_lock_test.go",
         "settlement_tree_read_test.go",
@@ -512,7 +510,7 @@ go_test(
         "socket_end_test.go",
         "socket_record_test.go",
         "statement_timing_test.go",
-        "status_frames_capture_test.go",
+        "status_frame_page_test.go",
         "store_writer_lock_steps_test.go",
         "stored_attribute_reads_test.go",
         "stored_text_earlier_renderer_test.go",
@@ -551,6 +549,7 @@ go_test(
         "version_schema_admission_test.go",
         "waits_on_person_test.go",
         "websocket_test.go",
+        "workspace_room_test.go",
         "write_corpus_reads_test.go",
         "write_corpus_test.go",
         "write_hold_test.go",
@@ -591,7 +590,7 @@ go_test(
     # part takes none from docs_test.
     race_memory_limit_kb = 8388608,  # keep
     services = ["postgres"],  # keep
-    shards = 8,  # keep
+    shards = 32,  # keep
     # Use the largest reservation of the former groups until CI measures the new shards.
     tags = [
         "resources:memory:3900",
