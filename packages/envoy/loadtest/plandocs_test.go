@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -38,13 +40,17 @@ func planDocsFixture(t *testing.T) (seedFile, runConfig) {
 	return seed, runConfig{sessions: 12, events: 40, warmup: 2 * time.Second, duration: 8 * time.Second, mix: mix, rngSeed: 1}
 }
 
-// Capture the real run's in-window events before the writer sends them. Counting
-// those events independently checks both the artifact attribution and totals.
+// Sample the schedule the writer actually runs, with arrivals far in the past
+// so the walk does not wait. Do not use the document planner's planWrites helper.
 func plannedWritesForTest(cfg runConfig, seed seedFile) []docVersions {
 	step := newStep(cfg, seed, log.New(io.Discard, "", 0), 0)
 	step.openWindow(time.Unix(1_700_000_000, 0))
 	byArtifact := make(map[string]docVersions)
-	step.planWrites(step.pops[0], func(event eventPlan, measured bool) {
+	pop := step.pops[0]
+	var marker int64
+	openLoop(context.Background(), cfg.rngSeed, pop.eventStream, step.ratePlan(pop.events), step.winStart, step.winEnd, func(rng *rand.Rand, _ time.Time, measured bool) {
+		marker++
+		event := planEvent(rng, pop, cfg, marker)
 		if !measured || event.kind != kindUpload && event.kind != kindEdit {
 			return
 		}
@@ -134,7 +140,7 @@ func TestPlanDocsScheduledCountsMatchRun(t *testing.T) {
 		t.Errorf("scheduled plan = %+v, observed run writes = %+v", got, want)
 	}
 	output.Reset()
-	if err := runPlanDocs(append(args, "-duration", "9s"), &output); err == nil || !strings.Contains(err.Error(), "differs from the -schedule total") || output.Len() != 0 {
+	if err := runPlanDocs(append(args, "-duration", "9s"), &output); err == nil || !strings.Contains(err.Error(), "-duration 9s differs from the -schedule total 8s") || output.Len() != 0 {
 		t.Errorf("conflicting duration: error %v, output %q; want refusal before output", err, output.String())
 	}
 }

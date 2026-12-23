@@ -2,9 +2,8 @@ package main
 
 import (
 	"errors"
+	"maps"
 	"math/rand/v2"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -20,19 +19,22 @@ func TestRouteMixRendersEachPlaceholder(t *testing.T) {
 		t.Fatal(err)
 	}
 	issue := seedIssue{Key: "LGA-7", ArtifactID: "artifact-1"}
-	want := map[string]bool{
-		"/api/v1/issues/LGA-7":                         true,
-		"/api/v1/issues?project=LGB":                   true,
-		"/api/v1/artifacts/artifact-1/text":            false,
-		"/api/v1/references?to=dispatch%3A%2F%2FLGA-7": false,
+	want := map[string]struct {
+		path   string
+		person bool
+	}{
+		"browser GET /api/v1/issues/{key}":             {"/api/v1/issues/LGA-7", true},
+		"browser GET /api/v1/issues?project={project}": {"/api/v1/issues?project=LGB", true},
+		"pod GET /api/v1/artifacts/{artifact_id}/text": {"/api/v1/artifacts/artifact-1/text", false},
+		"cli GET /api/v1/references?to={key_ref}":      {"/api/v1/references?to=dispatch%3A%2F%2FLGA-7", false},
 	}
 	for _, route := range mix.Routes {
 		path := route.render(issue, "LGB")
-		person, found := want[path]
-		if !found || route.Person != person {
-			t.Errorf("observed request %q with person=%t, want one of %v", path, route.Person, want)
+		expected, found := want[route.Name]
+		if !found || path != expected.path || route.Person != expected.person {
+			t.Errorf("%s: observed request %q with person=%t, want %+v", route.Name, path, route.Person, expected)
 		}
-		delete(want, path)
+		delete(want, route.Name)
 	}
 	if len(want) != 0 {
 		t.Errorf("routes never rendered %v", want)
@@ -78,13 +80,10 @@ func TestCommittedDefaultRouteMixParses(t *testing.T) {
 	}
 }
 
+const specLoopRouteFixture = "routes-spec-loop-2026-11-03.txt"
+
 func TestSpecLoopRouteMixParses(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "loop-routes.txt")
-	const config = "3 loop agent GET /api/v1/issues/{key}/comments\n1 loop agent GET /api/v1/artifacts/{review_index_artifact_id}/text\n"
-	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	mix, err := loadRouteMix(path)
+	mix, err := loadRouteMix(specLoopRouteFixture)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,27 +91,41 @@ func TestSpecLoopRouteMixParses(t *testing.T) {
 	if err := checkRouteMixSeed(mix, seed); err != nil {
 		t.Fatal(err)
 	}
-	rng := rand.New(rand.NewPCG(3, 2))
-	counts := make(map[string]int)
-	for i := range 100 {
-		route := mix.pick((float64(i) + 0.5) / 100)
-		counts[route.renderLoop(seed, 0, rng)]++
+	// D1's seven route shares total 99%. Use 990 evenly spaced draws so
+	// each tenth of a percentage point in the mix has one expected draw.
+	want := map[string]int{
+		"GET /api/v1/issues/{key}/comments":                             137,
+		"GET /api/v1/search?q={search_term}&project={project}":          137,
+		"GET /api/v1/search?q={status_term}&project={project}":          136,
+		"GET /api/v1/artifacts/{review_page_artifact_id}/text":          240,
+		"GET /api/v1/issues/{key}/comments?artifact={part_artifact_id}": 210,
+		"GET /api/v1/artifacts/{review_index_artifact_id}/text":         100,
+		"GET /api/v1/issues/{key}/artifacts/{part_slug}/text":           30,
 	}
-	if len(counts) != 2 || counts["/api/v1/issues/LOOP-1/comments"] != 75 || counts["/api/v1/artifacts/review-index/text"] != 25 {
-		t.Fatalf("observed requests %v, want 75 issue reads and 25 review-index reads", counts)
+	const draws = 990
+	counts := make(map[string]int, len(want))
+	for i := range draws {
+		route := mix.pick((float64(i) + 0.5) / draws)
+		if route.Caller != "loop" || route.Person {
+			t.Fatalf("route %s did not select the loop driver's agent identity", route.Name)
+		}
+		counts["GET "+route.Template]++
+	}
+	if !maps.Equal(counts, want) {
+		t.Fatalf("observed route draws %v, want D1's shares %v", counts, want)
 	}
 }
 
 func routeLoopSeed() *loopSeed {
 	seed := &loopSeed{
 		Project:     "LOOP",
-		SearchTerms: []string{"alpha beta"},
-		StatusTerms: []string{"resolved"},
+		SearchTerms: []string{"alpha beta", "beta", "gamma"},
+		StatusTerms: []string{"resolved", "needs review"},
 		Proposals: []loopSeedProposal{{
 			Key:         "LOOP-1",
 			IDs:         3,
-			Parts:       []loopSeedPart{{ArtifactID: "part-1", Slug: "intro.md"}},
-			ReviewPages: []loopSeedPage{{ArtifactID: "review-page"}},
+			Parts:       []loopSeedPart{{ArtifactID: "part-1", Slug: "intro.md"}, {ArtifactID: "part-2", Slug: "details.md"}},
+			ReviewPages: []loopSeedPage{{ArtifactID: "review-page"}, {ArtifactID: "review-page-2"}},
 			ReviewIndex: "review-index",
 		}},
 	}
@@ -122,27 +135,50 @@ func routeLoopSeed() *loopSeed {
 
 func TestLoopRouteMixRendersEachPlaceholder(t *testing.T) {
 	seed := routeLoopSeed()
-	for template, want := range map[string]string{
-		"/api/v1/issues/{key}/comments":                             "/api/v1/issues/LOOP-1/comments",
-		"/api/v1/search?q={search_term}&project={project}":          "/api/v1/search?q=alpha+beta&project=LOOP",
-		"/api/v1/search?q={status_term}&project={project}":          "/api/v1/search?q=resolved&project=LOOP",
-		"/api/v1/artifacts/{review_page_artifact_id}/text":          "/api/v1/artifacts/review-page/text",
-		"/api/v1/issues/{key}/comments?artifact={part_artifact_id}": "/api/v1/issues/LOOP-1/comments?artifact=part-1",
-		"/api/v1/artifacts/{review_index_artifact_id}/text":         "/api/v1/artifacts/review-index/text",
-		"/api/v1/issues/{key}/artifacts/{part_slug}/text":           "/api/v1/issues/LOOP-1/artifacts/intro.md/text",
-	} {
-		t.Run(template, func(t *testing.T) {
-			mix, err := parseRouteMix("loop", "1 loop agent GET "+template)
-			if err != nil {
-				t.Fatal(err)
+	mix, err := loadRouteMix(specLoopRouteFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkRouteMixSeed(mix, seed); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{
+		"/api/v1/issues/{key}/comments":                             {"/api/v1/issues/LOOP-1/comments"},
+		"/api/v1/search?q={search_term}&project={project}":          {"/api/v1/search?q=alpha+beta&project=LOOP", "/api/v1/search?q=beta&project=LOOP", "/api/v1/search?q=gamma&project=LOOP"},
+		"/api/v1/search?q={status_term}&project={project}":          {"/api/v1/search?q=resolved&project=LOOP", "/api/v1/search?q=needs+review&project=LOOP"},
+		"/api/v1/artifacts/{review_page_artifact_id}/text":          {"/api/v1/artifacts/review-page/text", "/api/v1/artifacts/review-page-2/text"},
+		"/api/v1/issues/{key}/comments?artifact={part_artifact_id}": {"/api/v1/issues/LOOP-1/comments?artifact=part-1", "/api/v1/issues/LOOP-1/comments?artifact=part-2"},
+		"/api/v1/artifacts/{review_index_artifact_id}/text":         {"/api/v1/artifacts/review-index/text"},
+		"/api/v1/issues/{key}/artifacts/{part_slug}/text":           {"/api/v1/issues/LOOP-1/artifacts/intro.md/text", "/api/v1/issues/LOOP-1/artifacts/details.md/text"},
+	}
+	for _, route := range mix.Routes {
+		expected, found := want[route.Template]
+		if !found {
+			t.Fatalf("unexpected loop template %q", route.Template)
+		}
+		delete(want, route.Template)
+		t.Run(route.Template, func(t *testing.T) {
+			seen := make(map[string]bool, len(expected))
+			for _, path := range expected {
+				seen[path] = false
 			}
-			if err := checkRouteMixSeed(mix, seed); err != nil {
-				t.Fatal(err)
+			rng := rand.New(rand.NewPCG(3, 2))
+			for range 64 {
+				path := route.renderLoop(seed, 0, rng)
+				if _, found := seen[path]; !found {
+					t.Fatalf("request path %q, want one of %q", path, expected)
+				}
+				seen[path] = true
 			}
-			if got := mix.pick(0.5).renderLoop(seed, 0, rand.New(rand.NewPCG(3, 2))); got != want {
-				t.Fatalf("request path %q, want %q", got, want)
+			for path, reached := range seen {
+				if !reached {
+					t.Errorf("no draw reached %q", path)
+				}
 			}
 		})
+	}
+	if len(want) != 0 {
+		t.Errorf("missing loop templates: %v", want)
 	}
 }
 
@@ -160,15 +196,15 @@ func TestLoopRouteMixIsRefusedWithoutALoopSeed(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := checkRouteMixSeed(mix, nil); err == nil || !strings.Contains(err.Error(), "{"+hole+"}") {
-				t.Fatalf("without a loop seed: %v, want refusal naming {%s}", err, hole)
+			if err := checkRouteMixSeed(mix, nil); err == nil || !strings.Contains(err.Error(), "{"+hole+"}") || !strings.Contains(err.Error(), "-loop-seed") {
+				t.Fatalf("without a loop seed: %v, want refusal naming {%s} and -loop-seed", err, hole)
 			}
 			if err := checkRouteMixSeed(mix, routeLoopSeed()); err != nil {
 				t.Fatal(err)
 			}
 		})
 	}
-	mix, err := loadRouteMix("routes-spec-loop-2026-11-03.txt")
+	mix, err := loadRouteMix(specLoopRouteFixture)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,8 +214,8 @@ func TestLoopRouteMixIsRefusedWithoutALoopSeed(t *testing.T) {
 	}
 	seed.Proposals[0].ReviewPages = nil
 	seed.prepare()
-	if err := checkRouteMixSeed(mix, seed); err == nil || !strings.Contains(err.Error(), "{review_page_artifact_id}") {
-		t.Fatalf("without review pages: %v, want refusal naming the missing record", err)
+	if err := checkRouteMixSeed(mix, seed); err == nil || !strings.Contains(err.Error(), "{review_page_artifact_id}") || !strings.Contains(err.Error(), "a review page") {
+		t.Fatalf("without review pages: %v, want refusal naming the placeholder and missing record", err)
 	}
 }
 
@@ -196,6 +232,7 @@ func TestArtifactIDIsDrawnForAPartUnderALoopSeed(t *testing.T) {
 		t.Fatalf("issue request path = %q", got)
 	}
 	seed := routeLoopSeed()
+	seed.Proposals[0].Parts = seed.Proposals[0].Parts[:1]
 	seed.Proposals = append([]loopSeedProposal{{Key: "LOOP-2", IDs: 100}}, seed.Proposals...)
 	seed.prepare()
 	if err := checkRouteMixSeed(mix, seed); err != nil {
@@ -209,8 +246,8 @@ func TestArtifactIDIsDrawnForAPartUnderALoopSeed(t *testing.T) {
 	}
 	seed.Proposals = seed.Proposals[:1]
 	seed.prepare()
-	if err := checkRouteMixSeed(mix, seed); err == nil || !strings.Contains(err.Error(), "{artifact_id}") {
-		t.Fatalf("without any part: %v, want refusal naming {artifact_id}", err)
+	if err := checkRouteMixSeed(mix, seed); err == nil || !strings.Contains(err.Error(), "{artifact_id}") || !strings.Contains(err.Error(), "a part document") {
+		t.Fatalf("without any part: %v, want refusal naming {artifact_id} and the missing part document", err)
 	}
 }
 

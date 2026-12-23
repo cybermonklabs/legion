@@ -2,9 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -171,12 +171,18 @@ func (f *stepFixture) write(t *testing.T, name string) string {
 	return dir
 }
 
-func (f *stepFixture) check(t *testing.T, name string) ([]stepClause, int) {
+func (f *stepFixture) readCheck(t *testing.T, name string) *stepCheck {
 	t.Helper()
 	sc, err := readStepCheck(f.write(t, name))
 	if err != nil {
 		t.Fatalf("step-check: %v", err)
 	}
+	return sc
+}
+
+func (f *stepFixture) check(t *testing.T, name string) ([]stepClause, int) {
+	t.Helper()
+	sc := f.readCheck(t, name)
 	clauses := sc.clauses()
 	return clauses, printStepCheck(io.Discard, sc, clauses)
 }
@@ -230,8 +236,10 @@ func TestStepCheckPassesAConformingStep(t *testing.T) {
 			t.Errorf("conforming step has %q verdict %q: %s", clause.name, clause.verdict, clause.reading)
 		}
 	}
-	wantClause(t, clauses, "R5 unit sessions on one proposal", "ok", "28", "30")
-	wantClause(t, clauses, "R8 (c)", "ok", "180 ms", "120,000")
+	wantClause(t, clauses, "R5 baseline target", "ok", "writes 4.00/s", "reads 60.00/s")
+	wantClause(t, clauses, "R5 loop target", "ok", "writes 7.00/s", "reads 77.00/s", "unit starts 3.50/s")
+	wantClause(t, clauses, "R5 unit sessions on one proposal", "ok", "most on one proposal 28, bound 30")
+	wantClause(t, clauses, "R8 (c)", "ok", "p99 from arrival 180 ms over 120,000 receipts")
 	if err := runStepCheck([]string{dir}); err != nil {
 		t.Errorf("the command refused a conforming step: %v", err)
 	}
@@ -361,12 +369,18 @@ func TestStepCheckFailsTheCriterionTheMissingPoolSampleIsJudgedOn(t *testing.T) 
 func TestStepCheckFlagsAProposalOverTheBound(t *testing.T) {
 	f := newStepFixture()
 	f.sum.LoopSessions.MostOnOneProposal = 31
-	out, failed := f.check(t, "2x-over-the-bound")
-	wantClause(t, out, "R5 unit sessions on one proposal", "FAIL", "most on one proposal 31, bound 30")
-	if failed != 1 {
-		t.Errorf("%d clauses failed, want the bound alone: %+v", failed, out)
+	sc := f.readCheck(t, "2x-over-the-bound")
+	clauses := sc.clauses()
+	wantClause(t, clauses, "R5 unit sessions on one proposal", "FAIL", "most on one proposal 31, bound 30")
+	var report strings.Builder
+	if failed := printStepCheck(&report, sc, clauses); failed != 1 {
+		t.Errorf("%d clauses failed, want the bound alone: %+v", failed, clauses)
 	}
-
+	_, verdict, found := strings.Cut(report.String(), "\nstep-check 2x-over-the-bound: ")
+	var failed, total int
+	if n, err := fmt.Sscanf(verdict, "%d of %d clauses failed", &failed, &total); !found || n != 2 || err != nil || failed != 1 || total < failed {
+		t.Errorf("printed verdict = %q, want 1 of the judged clauses failed", verdict)
+	}
 }
 
 func TestStepCheckFlagsAnR8CriterionWithNoVerdict(t *testing.T) {
@@ -440,13 +454,13 @@ func TestStepCheckReportsNoNegativeLoss(t *testing.T) {
 	e.IssueTopicReceipts = e.ExpectedIssueTopicReceipts + boundary
 	e.Missing = e.ExpectedIssueTopicReceipts - e.IssueTopicReceipts
 
-	out, _ := f.check(t, "2x-boundary-receipts")
-	reading := findStepCheckClause(t, out, "R6 notifications expected, received, lost and duplicate").reading
-	_, loss, found := strings.Cut(reading, ", lost ")
-	digits, _, ended := strings.Cut(loss, ", duplicate ")
-	got, err := strconv.Atoi(strings.ReplaceAll(digits, ",", ""))
-	if !found || !ended || err != nil || got != 17 {
-		t.Fatalf("reported loss %q from %q, want the 17 losses in another class", digits, reading)
+	sc := f.readCheck(t, "2x-boundary-receipts")
+	lost, boundaryPairs, duplicate := countStepNotifications(&sc.step.sum.Events)
+	if lost != 17 || boundaryPairs != 145 || duplicate != 9 {
+		t.Fatalf("notification totals: lost %d, boundary %d, duplicate %d; want 17, 145, 9", lost, boundaryPairs, duplicate)
+	}
+	if clause := sc.notificationCountsClause(); clause.verdict != clauseOK {
+		t.Errorf("a complete notification reading was refused: %+v", clause)
 	}
 }
 
@@ -455,26 +469,34 @@ func TestStepCheckReadsCriterionFFromWhatTheStepHolds(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		change func(*stepFixture)
-		want   string
+		want   stepFileState
 	}{
-		{"no cgroup.json", func(f *stepFixture) { f.cgroup = nil }, "the step has no cgroup.json"},
+		{"no cgroup.json", func(f *stepFixture) { f.cgroup = nil }, filesNoCgroup},
 		{"a cgroup.json of no role", func(f *stepFixture) {
 			f.cgroup.Roles = map[string]cgroupRole{}
 			// A run that names a generator role the sampler read no series for is an error and
 			// no reading at all (curves.go markVoid), which would never reach a clause; this
 			// step recorded no generator, so the file is read as it stands.
 			f.sum.Config.GeneratorRole = ""
-		}, "no role at all"},
+		}, filesNoRoles},
 		{"a cgroup.json that did not sample Dispatch", func(f *stepFixture) {
 			delete(f.cgroup.Roles, dispatchRoleName)
-		}, "holds no " + dispatchRoleName + " role"},
+		}, filesNoDispatch},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newStepFixture()
 			c.change(f)
-			out, _ := f.check(t, "2x-"+strings.ReplaceAll(c.name, " ", "-"))
-			wantClause(t, out, clause, "FAIL", c.want)
-
+			sc := f.readCheck(t, "2x-"+strings.ReplaceAll(c.name, " ", "-"))
+			if got := stepFiles(sc.step); got != c.want {
+				t.Errorf("step file evidence = %v, want %v", got, c.want)
+			}
+			result := findStepCheckClause(t, sc.clauses(), clause)
+			if result.verdict != clauseFail {
+				t.Errorf("criterion (f) accepted incomplete files: %+v", result)
+			}
+			if strings.Contains(result.reading, "cgroup.json is there") {
+				t.Errorf("criterion (f) reports complete cgroup evidence: %q", result.reading)
+			}
 		})
 	}
 }

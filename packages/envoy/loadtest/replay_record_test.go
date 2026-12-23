@@ -67,6 +67,20 @@ func TestReplayRecordFromReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(b, &fields); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{
+		"inputs", "window_s", "cpu_source", "dispatch_cpu_s", "cores_full_rate", "idle_cores_before",
+		"cores_full_rate_idle_corrected", "drain_cpu_s", "writes", "skipped_missing_dep", "substitutes",
+		"edits", "inflight_at_end", "timeouts", "saturated", "saturated_reasons", "saturation_cores",
+		"saturation_cores_from", "roster",
+	} {
+		if _, present := fields[field]; !present {
+			t.Errorf("the replay JSON record omits %q", field)
+		}
+	}
 	var got struct {
 		Source string   `json:"cpu_source"`
 		CPU    *float64 `json:"dispatch_cpu_s"`
@@ -104,10 +118,9 @@ func TestReplaySaturationRules(t *testing.T) {
 		{"a timeout", cores(0, 20), 1, 0, []string{"timeouts"}},
 		{"20 in flight", cores(0, 20), 0, 20, []string{}},
 		{"21 in flight", cores(0, 20), 0, 21, []string{"inflight_at_end"}},
-		{"all three", cores(5, 5), 2, 30, []string{"dispatch_cpu", "inflight_at_end", "timeouts"}},
+		{"all three", cores(5, 5), 2, 30, []string{"dispatch_cpu", "timeouts", "inflight_at_end"}},
 	} {
 		sat, reasons := replaySaturation(c.cores, 2, c.timeouts, c.inflight)
-		slices.Sort(reasons)
 		if sat != (len(c.want) > 0) || !slices.Equal(reasons, c.want) {
 			t.Fatalf("%s: saturated %v %v, want %v", c.name, sat, reasons, c.want)
 		}
