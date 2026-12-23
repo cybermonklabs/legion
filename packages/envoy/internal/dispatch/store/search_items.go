@@ -441,6 +441,20 @@ const SearchItemsQueueBatch = 500
 // 5.3 to 6.1 s.
 const SearchItemsBatchBytes = 250 << 10
 
+// SearchItemsGINEntryBudget (E) is the most GIN entries one item chunk pass enters, counted as
+// lexemes times the GINs each lexeme goes into, and SearchItemsRowLexemeBound (T) the most lexemes
+// an item's row holds in its vector: an item over it is owed its search chunks (migration
+// 20261223041226) and matched from them, and search_items_small_search holds the rows within it.
+// Charged at 0.687 ms a read, 1 s fixed plus E x b x 0.687 ms stays within 4.5 s with b, the reads a
+// lexeme, about 1.8 on the fixture's small batches and about 2.8 on a production GIN one level
+// deeper; at T one item fits E in both GINs of search_items. Either may be lowered, never raised
+// past that margin; a lower T needs the item fill to walk again, since rows written under the old
+// bound hold vectors between the two. SQL reads T as search_items_row_lexeme_bound().
+const (
+	SearchItemsGINEntryBudget = 1500
+	SearchItemsRowLexemeBound = 750
+)
+
 // searchItemsQueueChunk is how many queue rows a batch reads and sizes at a time
 // (drainSearchItemsQueue): it reads no chunk past the one whose item fills its budget, so a burst
 // of long items costs each batch the sizes of at most one chunk it does not write, rather than of

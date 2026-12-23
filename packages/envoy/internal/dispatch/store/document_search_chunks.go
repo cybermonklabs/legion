@@ -4,22 +4,27 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 )
 
 // The passes of an owner's search chunks (migration 20261221070000): the build of each owed owner
-// (BuildOwedSearchChunks: its plan, its chunk passes and its swap), and the fill of the states of the
-// documents stored before the migration and the cutover (StepDocumentSearchChunks). Each transaction
-// is bounded as the issue spec passes' are (issueSpecSearchBounds: 1 ms lock_timeout, 5 s
-// transaction_timeout) and sized by the lexemes it enters in the chunk GIN, so none waits inside
-// itself and none outlasts the server's 5 s rule cold.
+// (BuildOwedSearchChunks: its plan, its chunk passes and its swap, or an item's release back to its
+// row), the fill of the states of the documents stored before the migration and the cutover
+// (StepDocumentSearchChunks), and the fill that owes each item stored over SearchItemsRowLexemeBound
+// before search_items_chunk_owed (StepItemSearchChunks). Each transaction is bounded as the issue
+// spec passes' are (issueSpecSearchBounds: 1 ms lock_timeout, 5 s transaction_timeout) and sized by
+// the lexemes it enters in a chunk GIN, so none waits inside itself and none outlasts the server's
+// 5 s rule cold.
 
-// SearchChunkLexemeBudget is the most lexemes one transaction enters in the chunk GIN, the one bound
-// of a chunk pass and of a fill batch: each lexeme is one index entry, the page reads a cold write
-// pays. At 2,000 the slowest of either measured 3.3 s wall cold, charged 2.5 s at 0.687 ms a read; at
-// 4,000 a chunk pass of the largest spec measured 5.03 s and a fill batch 5.31 s. A bucket holds at
-// most half of it, so a pass writes one or two whole buckets.
+// SearchChunkLexemeBudget is the most lexemes one transaction enters in the document chunk GIN, the
+// one bound of a document's chunk pass and of a document fill batch: each lexeme is one index entry,
+// the page reads a cold write pays. At 2,000 the slowest of either measured 3.3 s wall cold, charged
+// 2.5 s at 0.687 ms a read; at 4,000 a chunk pass of the largest spec measured 5.03 s and a fill
+// batch 5.31 s. A bucket holds at most half of it, so a pass writes one or two whole buckets. An
+// item's build has SearchItemsGINEntryBudget instead (searchChunkBudget).
 const SearchChunkLexemeBudget = 2000
 
 // documentSearchStoredBytesALexeme is the fewest stored bytes a lexeme of a document vector takes
@@ -90,6 +95,38 @@ const searchChunkOwedGone = `
 	delete from search_chunk_owed o where o.kind = $1 and o.id = $2
 		and not (select s.present from search_chunk_source(o.kind, o.id, o.number) s)`
 
+// searchChunkItemGone deletes the state, the chunks and the build of an item whose search_items row
+// is gone, which no reader joins to a row any longer; a document's go with its removal.
+const searchChunkItemGone = `
+	with gone as (select where $1 <> 'document' and not exists (select from search_items s where s.kind = $1 and s.id = $2)),
+	chunks as (delete from search_chunks c using gone where c.kind = $1 and c.id = $2),
+	state as (delete from search_chunk_state st using gone where st.kind = $1 and st.id = $2),
+	build as (delete from search_chunk_builds b using gone where b.kind = $1 and b.id = $2)
+	select exists (select from gone)`
+
+// searchChunkRelease gives an item back to its row: where the vector its build planned holds at
+// most $3 lexemes and is its search_items row's own, the row's GIN arm matches it, so this deletes
+// its state, its chunks, its build and the owed rows the plan read, and answers whether it did. An
+// item whose row holds an empty search keeps its chunks whatever its size.
+const searchChunkRelease = `
+	with b as (
+		select b.kind, b.id, b.seen from search_chunk_builds b join search_items s on s.kind = b.kind and s.id = b.id
+		where b.kind = $1 and b.id = $2 and length(b.vector) <= $3 and s.search = b.vector),
+	chunks as (delete from search_chunks c using b where c.kind = b.kind and c.id = b.id),
+	state as (delete from search_chunk_state st using b where st.kind = b.kind and st.id = b.id),
+	owed as (delete from search_chunk_owed o using b where o.seq = any(b.seen)),
+	build as (delete from search_chunk_builds x using b where x.kind = b.kind and x.id = b.id)
+	select exists (select from b)`
+
+// searchChunkBudget is the most lexemes one transaction of an owner's build enters in its chunk GIN:
+// a document's SearchChunkLexemeBudget, an item's SearchItemsGINEntryBudget.
+func searchChunkBudget(kind string) int {
+	if kind == "document" {
+		return SearchChunkLexemeBudget
+	}
+	return SearchItemsGINEntryBudget
+}
+
 // searchChunkGiveBack gives the claimed owner back, due after $3 seconds, and counts a failure where
 // $4: due now puts it behind every owner due before it, so a build of many passes takes one pass a
 // turn. A row another transaction holds is left as it is, without a wait.
@@ -105,6 +142,8 @@ type SearchChunkBuild struct {
 	Claimed bool
 	// Planned is whether the unit planned the owed source.
 	Planned bool
+	// Released is whether the unit gave an item back to its row (searchChunkRelease).
+	Released bool
 	// Written is how many chunks the unit wrote.
 	Written int
 	// Swapped is whether the unit swapped the owner's state.
@@ -113,12 +152,13 @@ type SearchChunkBuild struct {
 
 // BuildOwedSearchChunks takes the owner due first (searchChunkClaim) and makes one unit of its build,
 // each a transaction of its own: the plan of its owed source where its build plans another or none,
-// where the source holds at most SearchChunkLexemeBudget lexemes with its chunks and its swap in the
-// same transaction; else the next chunk pass; else the swap. An owner left to build is given back
-// due now, behind every other due owner, so no build of many passes holds a small save's behind all
-// of them. A unit that met a held row gives its owner back a second later and answers
-// ErrSearchChunksBusy; one that failed otherwise, later the more it failed. A unit that dies rolls
-// back whole, and its claim lapses after its window.
+// where the source holds at most its budget's lexemes (searchChunkBudget) with its chunks and its
+// swap in the same transaction, and where an item's plan is its row's own vector within
+// SearchItemsRowLexemeBound with its release; else the next chunk pass; else the swap. An owner left
+// to build is given back due now, behind every other due owner, so no build of many passes holds a
+// small save's behind all of them. A unit that met a held row gives its owner back a second later
+// and answers ErrSearchChunksBusy; one that failed otherwise, later the more it failed. A unit that
+// dies rolls back whole, and its claim lapses after its window.
 func (s *Store) BuildOwedSearchChunks(ctx context.Context) (SearchChunkBuild, error) {
 	var kind, id string
 	err := s.Pool.QueryRow(ctx, searchChunkClaim).Scan(&kind, &id)
@@ -166,6 +206,7 @@ func searchChunkUnit(ctx context.Context, tx pgx.Tx, kind, id string, build *Sea
 	if _, err := tx.Exec(ctx, issueSpecSearchBounds); err != nil {
 		return false, err
 	}
+	budget := searchChunkBudget(kind)
 	var current bool
 	err := tx.QueryRow(ctx, searchChunkBuildCurrent, kind, id).Scan(&current)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -173,22 +214,30 @@ func searchChunkUnit(ctx context.Context, tx pgx.Tx, kind, id string, build *Sea
 	}
 	if !current {
 		var lexemes int32
-		err := tx.QueryRow(ctx, searchChunkPlan, kind, id, SearchChunkLexemeBudget).Scan(&lexemes)
+		err := tx.QueryRow(ctx, searchChunkPlan, kind, id, budget).Scan(&lexemes)
 		if errors.Is(err, pgx.ErrNoRows) {
-			_, err = tx.Exec(ctx, searchChunkOwedGone, kind, id)
+			if _, err := tx.Exec(ctx, searchChunkOwedGone, kind, id); err != nil {
+				return false, err
+			}
+			_, err = tx.Exec(ctx, searchChunkItemGone, kind, id)
 			return false, err
 		}
 		if err != nil {
 			return false, err
 		}
 		build.Planned = true
-		if lexemes > SearchChunkLexemeBudget {
+		if kind != "document" {
+			if err := tx.QueryRow(ctx, searchChunkRelease, kind, id, SearchItemsRowLexemeBound).Scan(&build.Released); err != nil || build.Released {
+				return false, err
+			}
+		}
+		if int(lexemes) > budget {
 			return false, nil
 		}
 	}
 	var remaining int32
 	if err := tx.QueryRow(ctx, `select written_buckets, remaining_buckets from search_chunk_pass($1, $2, $3::integer)`,
-		kind, id, SearchChunkLexemeBudget).Scan(&build.Written, &remaining); err != nil {
+		kind, id, budget).Scan(&build.Written, &remaining); err != nil {
 		return false, err
 	}
 	if remaining > 0 {
@@ -397,4 +446,143 @@ scan:
 	}
 	_, err = tx.Exec(ctx, `update search_chunk_cutover set fill_cursor = $1 where family = 'document'`, next)
 	return filled, len(large), err
+}
+
+// ItemSearchChunksStep is what one StepItemSearchChunks did.
+type ItemSearchChunksStep struct {
+	// Owed is the items over SearchItemsRowLexemeBound the step owed their builds.
+	Owed int
+	// Done is the fill done, the last step there is.
+	Done bool
+}
+
+// itemSearchKinds are the kinds of search_items an item fill walks, in the order of its primary key.
+var itemSearchKinds = []string{"ask", "comment", "issue", "message"}
+
+// itemSearchFillRows is how many search_items rows of one kind an item fill batch reads past its
+// cursor, and itemSearchFillBytes the stored bytes of their vectors it reads the lexeme counts of:
+// pg_column_size reads each from the row without its TOAST, and a count reads the TOAST pages,
+// 256 pages of 8 KB for 2 MiB, under 0.2 s charged at 0.687 ms a read.
+const (
+	itemSearchFillRows  = 500
+	itemSearchFillBytes = 2 << 20
+)
+
+// itemSearchCutoverRow locks the item family's cutover row without waiting and reads the fill's
+// cursor, the kind it walks and the last id it read, joined by a space.
+const itemSearchCutoverRow = `
+	select fill_cursor, filled_at is not null
+	from search_chunk_cutover where family = 'item' for no key update nowait`
+
+// itemSearchFillCandidates reads the next $3 rows of kind $1 past the id $2, with the stored bytes
+// of each one's vector.
+const itemSearchFillCandidates = `
+	select s.id, pg_column_size(s.search)::bigint from search_items s
+	where s.kind = $1 and s.id > $2 order by s.id limit $3`
+
+// itemSearchFillOwe owes each item of kind $1 among $2 whose vector holds more than $3 lexemes and
+// that has neither a state nor an owed row its build. Its owed row holds no vector: the fill takes
+// no search items key, so its row's place among the writes' is not known, and the build reads the
+// latest write's vector, else the row's.
+const itemSearchFillOwe = `
+	insert into search_chunk_owed (kind, id, owed_at, next_attempt_at)
+	select s.kind, s.id, clock_timestamp(), clock_timestamp() from search_items s
+	where s.kind = $1 and s.id = any($2::text[]) and length(s.search) > $3
+		and not exists (select from search_chunk_state st where st.kind = s.kind and st.id = s.id)
+		and not exists (select from search_chunk_owed o where o.kind = s.kind and o.id = s.id)`
+
+// StepItemSearchChunks makes one step of the item fill, a transaction of its own that first locks
+// the item family's cutover row without waiting: it owes every item stored with a vector over
+// SearchItemsRowLexemeBound before search_items_chunk_owed owed each write of one, so every item
+// over the bound has a state or an owed row once the fill is done. A batch reads one kind's rows past
+// the cursor, at most itemSearchFillRows and their vectors within itemSearchFillBytes, its first
+// whatever its size, and owes those over the bound; the kind's last batch moves the cursor to the
+// next kind, and the last kind's records the fill done. It takes no search items key and writes no
+// search_items row. A cutover row another step holds answers ErrSearchChunksBusy.
+func (s *Store) StepItemSearchChunks(ctx context.Context) (ItemSearchChunksStep, error) {
+	var step ItemSearchChunksStep
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		step = ItemSearchChunksStep{}
+		if _, err := tx.Exec(ctx, issueSpecSearchBounds); err != nil {
+			return err
+		}
+		var cursor *string
+		var filled bool
+		if err := tx.QueryRow(ctx, itemSearchCutoverRow).Scan(&cursor, &filled); err != nil {
+			return err
+		}
+		if filled {
+			step.Done = true
+			return nil
+		}
+		var err error
+		step.Owed, step.Done, err = itemSearchFillBatch(ctx, tx, cursor)
+		return err
+	})
+	if IsLockNotAvailable(err) {
+		return ItemSearchChunksStep{}, fmt.Errorf("%w: %w", ErrSearchChunksBusy, err)
+	}
+	if err != nil {
+		return ItemSearchChunksStep{}, fmt.Errorf("step the item search fill: %w", err)
+	}
+	return step, nil
+}
+
+// itemSearchFillBatch is one item fill batch in tx, which holds the cutover row, from cursor: it
+// answers the items it owed and whether it recorded the fill done.
+func itemSearchFillBatch(ctx context.Context, tx pgx.Tx, cursor *string) (int, bool, error) {
+	kind, after := itemSearchKinds[0], ""
+	if cursor != nil {
+		kind, after, _ = strings.Cut(*cursor, " ")
+	}
+	at := slices.Index(itemSearchKinds, kind)
+	if at < 0 {
+		return 0, false, fmt.Errorf("the item search fill's cursor names kind %q, which it does not walk", kind)
+	}
+	rows, err := tx.Query(ctx, itemSearchFillCandidates, kind, after, itemSearchFillRows)
+	if err != nil {
+		return 0, false, err
+	}
+	type candidate struct {
+		id    string
+		bytes int64
+	}
+	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (candidate, error) {
+		var c candidate
+		return c, row.Scan(&c.id, &c.bytes)
+	})
+	if err != nil {
+		return 0, false, err
+	}
+	more := len(read) == itemSearchFillRows
+	var ids []string
+	var bytes int64
+	for _, c := range read {
+		if len(ids) > 0 && bytes+c.bytes > itemSearchFillBytes {
+			more = true
+			break
+		}
+		ids = append(ids, c.id)
+		bytes += c.bytes
+	}
+	owed := 0
+	if len(ids) > 0 {
+		tag, err := tx.Exec(ctx, itemSearchFillOwe, kind, ids, SearchItemsRowLexemeBound)
+		if err != nil {
+			return 0, false, err
+		}
+		owed = int(tag.RowsAffected())
+	}
+	if !more && at+1 == len(itemSearchKinds) {
+		_, err := tx.Exec(ctx, `update search_chunk_cutover set filled_at = now() where family = 'item'`)
+		return owed, true, err
+	}
+	var next string
+	if more {
+		next = kind + " " + ids[len(ids)-1]
+	} else {
+		next = itemSearchKinds[at+1] + " "
+	}
+	_, err = tx.Exec(ctx, `update search_chunk_cutover set fill_cursor = $1 where family = 'item'`, next)
+	return owed, false, err
 }

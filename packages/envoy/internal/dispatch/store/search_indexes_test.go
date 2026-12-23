@@ -124,15 +124,16 @@ func TestBuildSearchIndexesBuildsEachMissingIndexOnceAndThenNone(t *testing.T) {
 // none once BuildSearchIndexes has built them, and exactly the two of them the test drops after
 // that, each by its own bit, so the set says which indexes are missing and not just that one is.
 // No set holds the name of an index that is none of searchIndexes, such as search_items' primary
-// key, nor of one of searchIndexes that no search of the present reads, on another table or the
-// related-item check's post index: the first reading and the last find such an index missing too.
+// key, nor of one of searchIndexes that no search of the present reads around, on another table,
+// the related-item check's post index or the small items' partial GIN index: the first reading and
+// the last find such an index missing too.
 func TestMissingSearchIndexesNamesEachIndexThatIsNotBuilt(t *testing.T) {
 	t.Parallel()
 	store := withoutSearchIndexes(t)
 	ctx := context.Background()
 	var onSearchItems []string
 	for _, index := range searchIndexes {
-		if index.Table == "search_items" && index.Name != SearchItemsPostSearchIndex {
+		if index.Table == "search_items" && index.Name != SearchItemsPostSearchIndex && index.Name != SearchItemsSmallSearchIndex {
 			onSearchItems = append(onSearchItems, index.Name)
 		}
 	}
@@ -161,12 +162,13 @@ func TestMissingSearchIndexesNamesEachIndexThatIsNotBuilt(t *testing.T) {
 	}
 	requireMissing(nil, "once every search index is built")
 	dropped := []string{onSearchItems[1], onSearchItems[len(onSearchItems)-1]}
-	for _, name := range append(slices.Clone(dropped), SearchDocumentsNewestIndex, SearchItemsPostSearchIndex) {
+	unread := []string{SearchDocumentsNewestIndex, SearchItemsPostSearchIndex, SearchItemsSmallSearchIndex}
+	for _, name := range append(slices.Clone(dropped), unread...) {
 		if _, err := store.Pool.Exec(ctx, "drop index "+name); err != nil {
 			t.Fatalf("drop %s: %v", name, err)
 		}
 	}
-	requireMissing(dropped, "with "+strings.Join(dropped, " and ")+" dropped, and "+SearchDocumentsNewestIndex+" and "+SearchItemsPostSearchIndex)
+	requireMissing(dropped, "with "+strings.Join(dropped, " and ")+" dropped, and "+strings.Join(unread, ", "))
 }
 
 // A build cut short leaves an INVALID index of its name, which IF NOT EXISTS alone would skip over

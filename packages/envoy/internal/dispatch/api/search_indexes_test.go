@@ -68,16 +68,17 @@ func (w searchIndexWorld) query(q, keywordsOnly string) string {
 // versions, with and without keywords_only, while the named indexes are built. Only keyword-only
 // answers are checked for the mark and hits: the meaning half can mark its answer differently.
 // Keyword-only answers carry the index-building mark until every index of search_items a search
-// reads is built: the search reads no other, and not the related-item check's post index
-// (store.MissingSearchIndexes). They find the issue once its own bm25 index or the three name
-// indexes are built, and the comment once its own index is built. A kind-narrowed search excludes
-// the other kind. A query of conditions alone finds the issue once the btree index of each kind's
-// newest items is built.
+// reads is built: the search reads no other, and neither the related-item check's post index nor
+// the small items' partial GIN index (store.MissingSearchIndexes). They find the issue once its own
+// bm25 index or the three name indexes are built, and the comment once its own index is built. A
+// kind-narrowed search excludes the other kind. A query of conditions alone finds the issue once
+// the btree index of each kind's newest items is built.
 func (w searchIndexWorld) requireAnswersFrom(t *testing.T, built map[string]bool, state string) {
 	t.Helper()
 	complete := true
 	for _, index := range store.SearchIndexes() {
-		complete = complete && (index.Table != "search_items" || index.Name == store.SearchItemsPostSearchIndex || built[index.Name])
+		complete = complete && (index.Table != "search_items" || index.Name == store.SearchItemsPostSearchIndex ||
+			index.Name == store.SearchItemsSmallSearchIndex || built[index.Name])
 	}
 	mark := contracts.SearchDegradedIndexesBuilding
 	if complete {

@@ -927,7 +927,7 @@
     },
     {
       "id": "document-search-build",
-      "title": "a unit of an owner's search chunk build (store.BuildOwedSearchChunks: the claim, the plan, a chunk pass of at most SearchChunkLexemeBudget lexemes, the swap; 1 ms lock_timeout, 5 s transaction_timeout)",
+      "title": "a unit of an owner's search chunk build (store.BuildOwedSearchChunks: the claim, the plan, an item's release or a gone item's delete, a chunk pass of at most SearchChunkLexemeBudget lexemes for a document or SearchItemsGINEntryBudget for an item, the swap; 1 ms lock_timeout, 5 s transaction_timeout)",
       "role": "census",
       "kinds": [],
       "statements": ["\\bsearch_chunk_(owed|builds|plan|pass|swap)\\b"],
@@ -935,7 +935,7 @@
     },
     {
       "id": "document-search-step",
-      "title": "a step of the document search passes or of document-search-rebuild (store.StepDocumentSearchChunks: the cutover or a fill batch; store.StepDocumentSearchRebuild: its start, a rebuild batch, its swap or its drop; the cutover row NOWAIT, 1 ms lock_timeout, 5 s transaction_timeout)",
+      "title": "a step of the document search passes, of the item search fill or of document-search-rebuild (store.StepDocumentSearchChunks: the cutover or a fill batch; store.StepItemSearchChunks: a batch owing the items over the row bound; store.StepDocumentSearchRebuild: its start, a rebuild batch, its swap or its drop; the cutover row NOWAIT, 1 ms lock_timeout, 5 s transaction_timeout)",
       "role": "census",
       "kinds": [],
       "statements": ["\\bsearch_chunk_cutover\\b"],

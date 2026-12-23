@@ -70,3 +70,25 @@ func RunDocumentSearchChunkPasses(ctx context.Context, database *store.Store) {
 		}
 	}
 }
+
+// RunItemSearchChunkFill makes the item fill, one step at a time (store.StepItemSearchChunks: each
+// item stored over store.SearchItemsRowLexemeBound before search_items_chunk_owed is owed its
+// build), until the fill is done or ctx ends. It takes no lease: each step locks the item family's
+// cutover row without waiting, so the processes of a roll take turns, step by step. A failed step is
+// logged and tried again after issueSpecSearchBusyRetry.
+func RunItemSearchChunkFill(ctx context.Context, database *store.Store) {
+	for ctx.Err() == nil {
+		step, err := database.StepItemSearchChunks(ctx)
+		switch {
+		case err != nil:
+			if ctx.Err() == nil && !errors.Is(err, store.ErrSearchChunksBusy) {
+				slog.Error("dispatch: a step of the item search fill failed; it is tried again", "error", err)
+			}
+			if clock.Real().Sleep(ctx, duty.Jittered(issueSpecSearchBusyRetry)) != nil {
+				return
+			}
+		case step.Done:
+			return
+		}
+	}
+}

@@ -327,6 +327,11 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"pull_request_heads": {"ShareRowExclusiveLock"},
 		},
 		"20261222110000_backlink_marks_unnotified": {},
+		// The search items chunk trigger takes SHARE ROW EXCLUSIVE on search_items, under a lock_timeout
+		// of 500 ms, which no read waits on.
+		"20261223041226_search_items_chunk_owed": {
+			"search_items": {"ShareRowExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

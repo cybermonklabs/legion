@@ -306,7 +306,7 @@ var WritingSQLFunctions = []string{
 	"search_coverage_artifacts_refresh", "search_coverage_count_embeddings",
 	"search_coverage_count_rows", "search_coverage_issue_classes", "search_coverage_issue_refresh",
 	"search_coverage_issues_refresh", "search_coverage_truncated", "search_items_bm25_counts_write",
-	"search_items_queue_by_id", "sync_route_roster_session_projects",
+	"search_items_chunk_owed", "search_items_queue_by_id", "sync_route_roster_session_projects",
 	"user_agent_thread_dismissed_clear", "user_threads_ask", "user_threads_comment",
 	"user_threads_message", "user_threads_record",
 }

@@ -133,6 +133,11 @@ func (startup *startupState) startStoreLoops() {
 	// once the fill is done and the cutover set (api.RunDocumentSearchChunkPasses).
 	// Boot fill.
 	go api.RunDocumentSearchChunkPasses(ctx, database)
+	// The fill that owes each item stored over the row bound before search_items_chunk_owed its
+	// build, one step at a time under the item family's cutover row, which each step takes without
+	// waiting; the loop ends once the fill is done (api.RunItemSearchChunkFill).
+	// Boot fill.
+	go api.RunItemSearchChunkFill(ctx, database)
 	// The search indexes, where the boot did not build them before serving
 	// (buildSearchIndexesAtBoot): the task takes no lease, since the build's own advisory key keeps
 	// a second process from building beside it, and it tries again every minute until every index

@@ -4,10 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -533,5 +538,333 @@ func TestAChunkHoldsTheLexemesOfItsDigestThoughTheSourceChangedAfterThePlan(t *t
 	buildAllOwedDocumentSearch(t, ctx, store)
 	if shape := documentSearchStateShape(t, ctx, store, document); shape != [5]bool{true, true, true, true, true} {
 		t.Fatalf("after the rewrite's undo the state is [latest plan no-orphan union nothing-left] = %v; want all true", shape)
+	}
+}
+
+// seedItemRow writes an item's search_items row whole, as the worker of this release or of the one
+// before writes it, its vector its text's.
+func seedItemRow(t *testing.T, ctx context.Context, store *Store, kind, id, text string) {
+	t.Helper()
+	if _, err := store.Pool.Exec(ctx, `insert into search_items (kind, id, project_key, written_at, node_kind, node_id, text, search)
+		values ($1, $2, 'SI', now(), $1, $2, $3, to_tsvector('english', $3))
+		on conflict (kind, id) do update set text = excluded.text, search = excluded.search`, kind, id, text); err != nil {
+		t.Fatalf("write the search row of %s %s: %v", kind, id, err)
+	}
+}
+
+// itemOwed reads the item's owed rows and the lexemes of the latest one's vector, -1 where it holds
+// none.
+func itemOwed(t *testing.T, ctx context.Context, store *Store, kind, id string) (rows, latest int) {
+	t.Helper()
+	if err := store.Pool.QueryRow(ctx, `select count(*), coalesce((select length(o.vector) from search_chunk_owed o
+			where o.kind = $1 and o.id = $2 order by o.seq desc limit 1), -1)
+		from search_chunk_owed where kind = $1 and id = $2`, kind, id).Scan(&rows, &latest); err != nil {
+		t.Fatalf("read the owed rows of %s %s: %v", kind, id, err)
+	}
+	return rows, latest
+}
+
+// itemStateShape reads whether the item has a state, and whether that state's vector is its row's,
+// its digests are its vector's plan at an item's budget, and its chunks are exactly its non-empty
+// buckets holding exactly its vector's lexemes.
+func itemStateShape(t *testing.T, ctx context.Context, store *Store, kind, id string) [4]bool {
+	t.Helper()
+	var shape [4]bool
+	if err := store.Pool.QueryRow(ctx, `
+		select exists (select from search_chunk_state where kind = $1 and id = $2),
+			coalesce((select st.vector = s.search from search_chunk_state st join search_items s on s.kind = st.kind and s.id = st.id
+				where st.kind = $1 and st.id = $2), false),
+			coalesce((select st.digests = (select p.plan_digests from search_chunk_plan(st.vector, $3::integer) p)
+				from search_chunk_state st where st.kind = $1 and st.id = $2), false),
+			coalesce((select (select count(*) from search_chunks c where c.kind = st.kind and c.id = st.id)
+					= (select count(*) from unnest(st.digests) d where d is not null)
+				and (select array_agg(l order by l collate "C") from search_chunks c cross join unnest(tsvector_to_array(c.lexemes)) l
+					where c.kind = st.kind and c.id = st.id and c.buckets = st.buckets and c.digest = st.digests[c.bucket + 1])
+					is not distinct from (select array_agg(l order by l collate "C") from unnest(tsvector_to_array(st.vector)) l)
+				from search_chunk_state st where st.kind = $1 and st.id = $2), false)`,
+		kind, id, SearchItemsGINEntryBudget).Scan(&shape[0], &shape[1], &shape[2], &shape[3]); err != nil {
+		t.Fatalf("read the search state of %s %s: %v", kind, id, err)
+	}
+	return shape
+}
+
+// itemLeftovers counts the item's chunks, owed rows and build.
+func itemLeftovers(t *testing.T, ctx context.Context, store *Store, kind, id string) int {
+	t.Helper()
+	var rows int
+	if err := store.Pool.QueryRow(ctx, `select (select count(*) from search_chunks where kind = $1 and id = $2)
+		+ (select count(*) from search_chunk_owed where kind = $1 and id = $2)
+		+ (select count(*) from search_chunk_builds where kind = $1 and id = $2)`, kind, id).Scan(&rows); err != nil {
+		t.Fatalf("count what %s %s left: %v", kind, id, err)
+	}
+	return rows
+}
+
+// The SQL bound search_items_chunk_owed reads is the store's, which the partial GIN index and the
+// item build read.
+func TestTheTriggersRowLexemeBoundIsTheStores(t *testing.T) {
+	t.Parallel()
+	var bound int
+	if err := openTestStore(t).Pool.QueryRow(context.Background(), `select search_items_row_lexeme_bound()`).Scan(&bound); err != nil {
+		t.Fatalf("read the trigger's bound: %v", err)
+	}
+	if bound != SearchItemsRowLexemeBound {
+		t.Errorf("search_items_row_lexeme_bound() = %d; want SearchItemsRowLexemeBound, %d", bound, SearchItemsRowLexemeBound)
+	}
+}
+
+// Every write of an item row, by either release, owes the item its chunks where they match it: a row
+// over the bound, and every write or delete of a row whose item has a state, so a rewrite of a
+// complete item, even one that shrinks it within the bound, leaves it owed with the vector it wrote.
+// A row within the bound of an item with no state, and a document's row, owe nothing.
+func TestEveryWriteOfAnItemRowOwesItWhereItsChunksMatchIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	over := wideSpec("Quokka", SearchItemsRowLexemeBound)
+	require := func(what, kind, id string, rows, latest int) {
+		t.Helper()
+		if gotRows, gotLatest := itemOwed(t, ctx, store, kind, id); gotRows != rows || gotLatest != latest {
+			t.Fatalf("after %s %s %s has %d owed rows, the latest holding %d lexemes; want %d and %d",
+				what, kind, id, gotRows, gotLatest, rows, latest)
+		}
+	}
+	seedItemRow(t, ctx, store, "comment", "c1", over)
+	require("a row over the bound", "comment", "c1", 1, SearchItemsRowLexemeBound+1)
+	seedItemRow(t, ctx, store, "comment", "c2", wideSpec("Quokka", SearchItemsRowLexemeBound-1))
+	require("a row at the bound", "comment", "c2", 0, -1)
+	seedItemRow(t, ctx, store, "document", "d1", over)
+	require("a document's row over the bound", "document", "d1", 0, -1)
+	buildAllOwedDocumentSearch(t, ctx, store)
+	require("the build", "comment", "c1", 0, -1)
+	seedItemRow(t, ctx, store, "comment", "c1", wideSpec("Quokka", 9))
+	require("a rewrite of the complete item within the bound", "comment", "c1", 1, 10)
+	buildAllOwedDocumentSearch(t, ctx, store)
+	seedItemRow(t, ctx, store, "comment", "c2", wideSpec("Quokka", 19))
+	require("a rewrite within the bound of an item with no state", "comment", "c2", 0, -1)
+	seedItemRow(t, ctx, store, "comment", "c1", over)
+	require("a rewrite past the bound", "comment", "c1", 1, SearchItemsRowLexemeBound+1)
+	buildAllOwedDocumentSearch(t, ctx, store)
+	if _, err := store.Pool.Exec(ctx, `delete from search_items where kind = 'comment' and id = 'c1'`); err != nil {
+		t.Fatal(err)
+	}
+	require("the delete of the complete item's row", "comment", "c1", 1, -1)
+}
+
+// A write of an item row owes by an insert alone: a transaction that holds the item's state and its
+// owed rows, as a swap holds them until it commits, keeps no write of the row waiting, and the
+// write's owed row is there beside them.
+func TestAWriteOfAnItemRowWaitsForNoBuildThatHoldsItsRows(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	seedItemRow(t, ctx, store, "comment", "c1", wideSpec("Quokka", SearchItemsRowLexemeBound))
+	buildAllOwedDocumentSearch(t, ctx, store)
+	seedItemRow(t, ctx, store, "comment", "c1", wideSpec("Okapi", SearchItemsRowLexemeBound))
+	hold, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hold.Rollback(ctx) }()
+	var held int
+	if err := hold.QueryRow(ctx, `select (select count(*) from (select from search_chunk_state where kind = 'comment' and id = 'c1' for update) s)
+		+ (select count(*) from (select from search_chunk_owed where kind = 'comment' and id = 'c1' for update) o)`).Scan(&held); err != nil || held != 2 {
+		t.Fatalf("hold the item's state and owed row: %d held (%v); want 2", held, err)
+	}
+	write, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = write.Rollback(ctx) }()
+	if _, err := write.Exec(ctx, `set local lock_timeout = '2s'`); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	_, err = write.Exec(ctx, `update search_items set text = 'The axolotl stays in the lake.', search = to_tsvector('english', 'The axolotl stays in the lake.')
+		where kind = 'comment' and id = 'c1'`)
+	if waited := time.Since(started); err != nil || waited > time.Second {
+		t.Fatalf("a write of the row beside its held state and owed row answered %v after %s; want it done at once", err, waited)
+	}
+	if err := write.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if rows, latest := itemOwed(t, ctx, store, "comment", "c1"); rows != 2 || latest != 3 {
+		t.Fatalf("the write left %d owed rows, the latest holding %d lexemes; want 2 and its own 3", rows, latest)
+	}
+}
+
+// search_items_chunk_owed's migration waits at most half a second for a writer of search_items, a
+// worker batch of the release before that may hold the table for seconds, and gives up for the
+// runner to try again rather than hold every write behind it meanwhile.
+func TestTheSearchItemsChunkTriggerMigrationWaitsHalfASecondForAWriter(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, 20261222110000)
+	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := slices.IndexFunc(migrations, func(m pgmigrate.Migration) bool { return m.Name == "20261223041226_search_items_chunk_owed.up.sql" })
+	if at < 0 {
+		t.Fatal("no migration 20261223041226_search_items_chunk_owed")
+	}
+	writer, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Rollback(ctx) }()
+	if _, err := writer.Exec(ctx, `lock table search_items in row exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `set local statement_timeout = '3s'`); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	_, err = tx.Exec(ctx, migrations[at].SQL)
+	if waited := time.Since(started); !IsLockNotAvailable(err) || waited > 2*time.Second {
+		t.Fatalf("the migration beside a writer of search_items answered %v after %s; want a lock timeout within 2 s", err, waited)
+	}
+}
+
+// An item over the bound is built from the vector its latest write left: its state holds that vector
+// under its plan's digests and its chunks exactly its lexemes. A rewrite past the bound builds it
+// again; one within the bound gives it back to its row, with no state, chunk, build or owed row
+// left; and a delete of its row takes its state and chunks with it.
+func TestAnItemIsBuiltFromItsLatestWriteAndGoesBackToItsRowWithinTheBound(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	built := [4]bool{true, true, true, true}
+	require := func(what string, want [4]bool, leftovers int) {
+		t.Helper()
+		buildAllOwedDocumentSearch(t, ctx, store)
+		if shape, left := itemStateShape(t, ctx, store, "issue", "SI-1"), itemLeftovers(t, ctx, store, "issue", "SI-1"); shape != want || (!want[0] && left != leftovers) {
+			t.Fatalf("after %s the state is [stands vector digests chunks] = %v with %d chunks, owed rows and builds left; want %v and %d",
+				what, shape, left, want, leftovers)
+		}
+	}
+	seedItemRow(t, ctx, store, "issue", "SI-1", wideSpec("Quokka", SearchItemsRowLexemeBound))
+	require("its first write past the bound", built, 0)
+	seedItemRow(t, ctx, store, "issue", "SI-1", wideSpec("Okapi", SearchItemsRowLexemeBound+200))
+	require("a rewrite past the bound", built, 0)
+	seedItemRow(t, ctx, store, "issue", "SI-1", wideSpec("Okapi", SearchItemsRowLexemeBound-1))
+	require("a rewrite at the bound", [4]bool{}, 0)
+	seedItemRow(t, ctx, store, "issue", "SI-1", wideSpec("Quokka", SearchItemsRowLexemeBound))
+	require("a rewrite past the bound again", built, 0)
+	if _, err := store.Pool.Exec(ctx, `delete from search_items where kind = 'issue' and id = 'SI-1'`); err != nil {
+		t.Fatal(err)
+	}
+	require("the delete of its row", [4]bool{}, 0)
+}
+
+// No unit of an item's build enters more than SearchItemsGINEntryBudget lexemes in the chunk GIN,
+// though a document's budget is larger: an item of 3,500 lexemes is built in passes of whole buckets
+// within it.
+func TestEveryUnitOfAnItemsBuildEntersAtMostTheEntryBudget(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	seedItemRow(t, ctx, store, "issue", "SI-1", wideSpec("Quokka", 3499))
+	entered := func() int {
+		t.Helper()
+		var n int
+		if err := store.Pool.QueryRow(ctx, `select coalesce(sum(length(lexemes)), 0) from search_chunks where kind = 'issue' and id = 'SI-1'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	units := 0
+	for before := entered(); ; units++ {
+		build, err := store.BuildOwedSearchChunks(ctx)
+		if err != nil {
+			t.Fatalf("build the item: %v", err)
+		}
+		if !build.Claimed {
+			break
+		}
+		after := entered()
+		if after-before > SearchItemsGINEntryBudget {
+			t.Fatalf("unit %d entered %d lexemes in the chunk GIN; want at most SearchItemsGINEntryBudget, %d", units+1, after-before, SearchItemsGINEntryBudget)
+		}
+		before = after
+		if units > 100 {
+			t.Fatal("the item's build never ended")
+		}
+	}
+	if shape := itemStateShape(t, ctx, store, "issue", "SI-1"); shape != [4]bool{true, true, true, true} || units < 4 {
+		t.Fatalf("after %d units the state is [stands vector digests chunks] = %v; want all true after a plan, several passes and a swap", units, shape)
+	}
+}
+
+// The item fill owes, once, each item stored over the bound before search_items_chunk_owed owed its
+// writes, walking the kinds one after another, and nothing else: an item within the bound, a
+// document, and an item owed already keep what they had. The builds then give every item over the
+// bound its state.
+func TestTheItemFillOwesEachItemStoredOverTheBoundOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	exec := func(statement string, args ...any) {
+		t.Helper()
+		if _, err := store.Pool.Exec(ctx, statement, args...); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	over, under := wideSpec("Quokka", SearchItemsRowLexemeBound), wideSpec("Quokka", SearchItemsRowLexemeBound-1)
+	exec(`alter table search_items disable trigger search_items_chunk_owed`)
+	for _, row := range [][3]string{
+		{"ask", "a1", over}, {"comment", "c1", over}, {"comment", "c2", under}, {"issue", "SI-1", over},
+		{"message", "m1", under}, {"message", "m2", over}, {"document", "d1", over},
+	} {
+		seedItemRow(t, ctx, store, row[0], row[1], row[2])
+	}
+	exec(`alter table search_items enable trigger search_items_chunk_owed`)
+	exec(`insert into search_chunk_owed (kind, id, vector, owed_at, next_attempt_at)
+		select kind, id, search, now(), now() from search_items where kind = 'message' and id = 'm2'`)
+	owed := 0
+	for steps := 1; ; steps++ {
+		step, err := store.StepItemSearchChunks(ctx)
+		if err != nil {
+			t.Fatalf("step the item fill: %v", err)
+		}
+		owed += step.Owed
+		if step.Done {
+			break
+		}
+		if steps > 20 {
+			t.Fatal("the item fill never ended")
+		}
+	}
+	rows, err := store.Pool.Query(ctx, `select kind || ' ' || id, count(*)::text || case when bool_and(vector is null) then ' without a vector' else '' end
+		from search_chunk_owed group by kind, id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	var owner, what string
+	if _, err := pgx.ForEachRow(rows, []any{&owner, &what}, func() error { got[owner] = what; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"ask a1": "1 without a vector", "comment c1": "1 without a vector", "issue SI-1": "1 without a vector", "message m2": "1",
+	}
+	if !maps.Equal(got, want) || owed != 3 {
+		t.Fatalf("the fill owed %d items, leaving owed rows %v; want 3, leaving %v", owed, got, want)
+	}
+	buildAllOwedDocumentSearch(t, ctx, store)
+	for _, item := range [][2]string{{"ask", "a1"}, {"comment", "c1"}, {"issue", "SI-1"}, {"message", "m2"}} {
+		if shape := itemStateShape(t, ctx, store, item[0], item[1]); shape != [4]bool{true, true, true, true} {
+			t.Errorf("after the fill's builds %s %s's state is [stands vector digests chunks] = %v; want all true", item[0], item[1], shape)
+		}
 	}
 }

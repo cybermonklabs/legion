@@ -1,6 +1,8 @@
 -- 20261221070000_document_search_chunks.up.sql - an owner's search lexemes written in chunks by
 -- queued passes and read once complete, so no write enters an owner's lexemes in a GIN inside its own
--- transaction. An owner is (kind, id): here a document, 'document' and its artifact id as text.
+-- transaction. An owner is (kind, id): a document, 'document' and its artifact id as text, or an item
+-- of search_items over its lexeme bound, its kind ('issue', 'comment', 'ask', 'message') and its id
+-- there, whose owed rows search_items_chunk_owed (20261223041226) and the item fill write.
 --
 -- A version insert upserted its document's document_search row (20261101182454), whose new vector
 -- took one document_search_vector entry for each of its lexemes inside the save's transaction:
@@ -62,6 +64,9 @@ create table search_chunk_owed (
   kind text not null check (kind in ('document', 'issue', 'comment', 'ask', 'message')),
   id text not null,
   number integer,
+  -- An item's vector as the write that owed it left the row; null for a document, whose source is
+  -- its version, for a delete, and for the item fill's row, which says nothing of the vector.
+  vector tsvector,
   owed_at timestamptz not null,
   next_attempt_at timestamptz not null,
   attempts integer not null default 0
@@ -102,6 +107,9 @@ create table search_chunks (
 );
 create index search_chunks_document_lexemes on search_chunks using gin (lexemes) with (fastupdate = off)
   where kind = 'document';
+-- An item's chunks are read inside a project, as the related-item check reads a project's posts.
+create index search_chunks_item_lexemes on search_chunks using gin (project_key, lexemes) with (fastupdate = off)
+  where kind <> 'document';
 
 -- artifact_id is a document's key as its readers join it, so a probe from artifacts reads one index
 -- entry rather than casting every state's id.
@@ -115,6 +123,9 @@ create table search_chunk_state (
   project_key text not null default '',
   buckets integer not null,
   digests bytea[] not null,
+  -- An item's vector as its build's plan read it, which a reader tests a match on where the chunks
+  -- alone do not decide it; null for a document, whose vector is its version's.
+  vector tsvector,
   swapped_at timestamptz not null,
   primary key (kind, id)
 );
@@ -133,7 +144,7 @@ create table search_chunk_cutover (
   rebuild_cursor text,
   rebuild_filled_at timestamptz
 );
-insert into search_chunk_cutover (family) values ('document');
+insert into search_chunk_cutover (family) values ('document'), ('item');
 
 create table server_process_search_chunks (
   instance uuid primary key,
@@ -153,7 +164,10 @@ $$;
 
 -- What an owner's build splits: present is whether the owner's source stands, vector its vector,
 -- created_at the time its readers window it by, and project_key the project its chunks are keyed by.
--- A document's source is its version p_number.
+-- A document's source is its version p_number. An item's is its search_items row, and its vector the
+-- latest of its owed rows that holds one, else the row's own: an owed row with a vector is a write's
+-- (the worker's or search_items_chunk_owed's), each holding the search items key to its commit, so
+-- the latest by seq is the latest write.
 create function search_chunk_source(p_kind text, p_id text, p_number integer,
   out present boolean, out vector tsvector, out created_at timestamptz, out project_key text)
 language plpgsql stable as $$
@@ -163,8 +177,16 @@ begin
   if p_kind = 'document' then
     select true, v.search, v.created_at into present, vector, created_at
       from artifact_versions v where v.artifact_id = p_id::uuid and v.number = p_number;
-    present := coalesce(present, false);
+  else
+    select true, coalesce((select o.vector from search_chunk_owed o
+                            where o.kind = p_kind and o.id = p_id and o.vector is not null
+                            order by o.seq desc limit 1), s.search),
+           coalesce(s.project_key, '')
+      into present, vector, project_key
+      from search_items s where s.kind = p_kind and s.id = p_id;
   end if;
+  present := coalesce(present, false);
+  project_key := coalesce(project_key, '');
 end;
 $$;
 
@@ -242,12 +264,13 @@ begin
     return query select false, m;
     return;
   end if;
-  insert into search_chunk_state (kind, id, number, version, created_at, project_key, buckets, digests, swapped_at)
-  values (b.kind, b.id, b.number, b.version, b.created_at, b.project_key, b.buckets, b.digests, clock_timestamp())
+  insert into search_chunk_state (kind, id, number, version, created_at, project_key, buckets, digests, vector, swapped_at)
+  values (b.kind, b.id, b.number, b.version, b.created_at, b.project_key, b.buckets, b.digests,
+          case when b.kind <> 'document' then b.vector end, clock_timestamp())
   on conflict (kind, id) do update
      set number = excluded.number, version = excluded.version, created_at = excluded.created_at,
          project_key = excluded.project_key, buckets = excluded.buckets, digests = excluded.digests,
-         swapped_at = excluded.swapped_at
+         vector = excluded.vector, swapped_at = excluded.swapped_at
    where case when excluded.kind = 'document' then excluded.number >= search_chunk_state.number
               else excluded.version >= search_chunk_state.version end;
   get diagnostics n = row_count;
