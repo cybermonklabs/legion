@@ -212,6 +212,75 @@ theorem conclusionKeepsDutySource {rules : Rules} (r : Runner rules) {m issue ge
 
 #print axioms conclusionKeepsDutySource
 
+private theorem checkedNativeDutyDrain {s t : RuleRunner.State} {p i e}
+    (step : RuleRunner.Step Original s p (.drain e) t) (boundAt : e.cutoverIssue = some i) :
+    Original.permitsNativeDutyDrain s i e := by
+  cases step
+  expose_names
+  have same := Option.some.inj (identified.symm.trans boundAt)
+  subst i
+  exact duties
+
+private theorem checkedAttachedDutyDrain {s t : RuleRunner.State} {p i e}
+    (step : RuleRunner.Step Original s p (.mode e) t) (boundAt : s.modeIssue = some i) :
+    Original.permitsAttachedDutyDrain s i e := by
+  cases step
+  expose_names
+  have same := Option.some.inj (bound.symm.trans boundAt)
+  subst i
+  exact duties
+
+/-- Either route to the actual switch checks the old typed cut, not
+the new decider's debt table. -/
+theorem conclusionChecksTypedCoverage (r : Runner Original) {m issue old : Nat}
+    {owner target : OpaqueModeDrain.Mode} {abort : Bool} {limits : NativeTiming.Limits}
+    (configured : (r.state m).native.limits = some limits)
+    (cutover : CutoverConclusion r m issue (old + 1) owner target abort) :
+    (r.state m).native.dutyDrain.covered (timed (r.state m)) issue owner old := by
+  obtain ⟨_, label, phase, stamp, _⟩ := cutover
+  unfold IssueDrainPhase at phase
+  have uniform : r.policy m = Original := by simp [Runner.policy]
+  cases abort <;> rcases label with taken | ⟨attach, taken⟩
+  · have edge := r.nativeStepAt m _ taken (by intro _ h; cases h)
+    rw [uniform] at edge
+    simpa [RuleRunner.Rules.permitsNativeDutyDrain, RuleRunner.Rules.permitsDutyConclusion, configured, phase, stamp]
+      using checkedNativeDutyDrain edge rfl
+  · have edge := r.nativeStepAt m _ taken (by intro _ h; cases h)
+    rw [uniform] at edge
+    have agrees := edge.attachedControlAgreesAtPhaseEdge configured attach rfl
+    simpa [RuleRunner.Rules.permitsAttachedDutyDrain, RuleRunner.Rules.permitsDutyConclusion,
+      configured, ← agrees.1, ← agrees.2.1, phase, stamp] using checkedAttachedDutyDrain edge attach
+  · have edge := r.nativeStepAt m _ taken (by intro _ h; cases h)
+    rw [uniform] at edge
+    simpa [RuleRunner.Rules.permitsNativeDutyDrain, RuleRunner.Rules.permitsDutyConclusion, configured, phase, stamp]
+      using checkedNativeDutyDrain edge rfl
+  · have edge := r.nativeStepAt m _ taken (by intro _ h; cases h)
+    rw [uniform] at edge
+    have agrees := edge.attachedControlAgreesAtPhaseEdge configured attach rfl
+    simpa [RuleRunner.Rules.permitsAttachedDutyDrain, RuleRunner.Rules.permitsDutyConclusion,
+      configured, ← agrees.1, ← agrees.2.1, phase, stamp] using checkedAttachedDutyDrain edge attach
+
+/-- If an A2 cut has no earlier final row, its covered switch cannot
+settle the frozen debt without a proposal of the exact addressed duty. -/
+theorem coveredSnapshotNeedsProposal (r : Runner Original) {m issue old : Nat}
+    {target : OpaqueModeDrain.Mode} {abort : Bool} {limits : NativeTiming.Limits}
+    {duty : NativeDuties.Duty} {debt : NativeDutyDrain.Debt}
+    (configured : (r.state m).native.limits = some limits)
+    (cutover : CutoverConclusion r m issue (old + 1) .a2 target abort)
+    (frozen : (r.state m).native.dutyDrain.growingCuts (issue, old) = none)
+    (snapshot : (r.state m).native.dutyDrain.snapshots (issue, old, duty) = some debt)
+    (fresh : (r.state m).native.dutyDrain.dispositions (issue, old, duty) = none) :
+    ∃ proposal, (r.state m).native.dutyDrain.proposals (issue, old, duty) = some proposal := by
+  have checked := conclusionChecksTypedCoverage r configured cutover
+  have resolves := checked.1 duty debt ((NativeDutyDrain.State.frozenCut frozen).trans snapshot)
+  cases h : (r.state m).native.dutyDrain.proposals (issue, old, duty)
+  · rw [NativeDutyDrain.State.resolveWithoutProposal fresh h] at resolves
+    cases resolves
+  · exact ⟨_, rfl⟩
+
+#print axioms conclusionChecksTypedCoverage
+#print axioms coveredSnapshotNeedsProposal
+
 /-- A carry proposal is credited only when a covered switch from the
 same drain records the final disposition and installs the same debt. -/
 theorem nativeCarrySettlesAtExactConclusion (r : Runner Original) {n fence proposed settled old : Nat}
