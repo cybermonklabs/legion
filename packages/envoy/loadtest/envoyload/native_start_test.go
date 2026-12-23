@@ -1,11 +1,14 @@
 package envoyload
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"maps"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -18,6 +21,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -227,6 +231,40 @@ func TestFanOutsUserDeletesFromItsMailboxesAlone(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("the server refused no delete of ENVOY_NOTIFICATIONS")
+	}
+}
+
+// The record names the projects fan-out was started with (cluster.native_setup.projects): under a
+// context cap of 3, the workload's project and those of a session's contexts 1 and 2, as
+// ENVOY_FANOUT_PROJECTS names them to each replica.
+func TestTheRecordNamesTheProjectsFanOutWasStartedWith(t *testing.T) {
+	t.Parallel()
+	w := &loadWorkload{oc: &ObserverContext{WorkDir: t.TempDir()}, native: newNativeWorkload(&EffectiveRun{Native: &EffectiveNative{
+		Setup: NativeSetup{Layout: NativeLayoutScan, Partitions: 2}, Settings: NativeSettings{ContextCap: 3}}})}
+	env, err := w.nativeFanoutEnv(fanoutInstanceID(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"LOAD", "LOADC1", "LOADC2"}
+	if got := strings.Split(env["ENVOY_FANOUT_PROJECTS"], ","); !slices.Equal(got, want) {
+		t.Errorf("fan-out is started with the projects %v, want %v", got, want)
+	}
+	setup := workloadRaw(w.native.setupRecord(NativeStreamLimits{Mailboxes: 1 << 20, Notifications: 2 << 20, Control: 1 << 20}, nil, map[string]any{}))
+	var record struct {
+		Projects []string `json:"projects"`
+	}
+	if err := json.Unmarshal(setup, &record); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(record.Projects, want) {
+		t.Errorf("the record's native setup names the projects %v, want %v, those fan-out is started with", record.Projects, want)
+	}
+	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(setup))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := resultsSchema(t, "#/$defs/cluster/properties/native_setup").Validate(doc); err != nil {
+		t.Errorf("the record's native setup %s violates the schema: %v", setup, err)
 	}
 }
 
@@ -471,6 +509,135 @@ func TestANativeGitHubSourceNamesTheRepositoryOfItsSubjectInItsPayload(t *testin
 		if err != nil || !named || owner+"/"+name != want || envelope.Source != "github" || envelope.Topic != subject {
 			t.Errorf("the source stored on %s is from %q on %q and names the repository %s/%s (%t, %v), want one from github on its subject that names %s",
 				subject, envelope.Source, envelope.Topic, owner, name, named, err, want)
+		}
+	}
+}
+
+// projectOps answers the driver's project; contextsOf, the one call this file makes, reads nothing
+// else of a session's operations.
+type projectOps struct{ NativeSessionOps }
+
+func (projectOps) Project() string { return workloadProject }
+
+// The driver keys a context by its session and its scope's projects (native.ContextID), so a
+// session the plan gives several contexts must give each its own projects, or the driver starts
+// none of them.
+func TestEachContextOfAPlannedSessionStartsAsAContextOfItsOwn(t *testing.T) {
+	t.Parallel()
+	schedule := Schedule{Sessions: []ProfileSession{{ID: 0, Contexts: 1}, {ID: 1, Contexts: 3}}, AbsentSessions: []int{1, 2, 3}}
+	plan, err := planNative(&schedule, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	driver, err := NewNativeSessions(NativeSessionsConfig{Ops: projectOps{}, Seed: 20903})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sid := range slices.Sorted(maps.Keys(plan.contexts)) {
+		want := len(plan.contexts[sid])
+		contexts, err := driver.contextsOf(SessionSpec{ID: sid, Contexts: plan.contexts[sid]})
+		if err != nil || len(contexts) != want {
+			t.Errorf("session %s starts %d contexts (%v), want %d of its own", sid, len(contexts), err, want)
+			continue
+		}
+		for _, c := range contexts {
+			if !slices.Contains(c.projects, workloadProject) {
+				t.Errorf("a context of session %s sees %v, without the workload's project %s", sid, c.projects, workloadProject)
+			}
+		}
+	}
+}
+
+// standInAnswer is one answer of the broker stand-in, its project left out.
+type standInAnswer struct {
+	Status int
+	Body   map[string]any
+}
+
+// Every context of a session sees the copies its first context sees. The broker stand-in the run
+// starts, as fan-out's Cipher and its Dispatch, answers LOADC1 and LOADC2, the projects of a
+// session's contexts 1 and 2 alone, as it answers LOAD: the same visibility and revision on
+// Dispatch's membership route and the same repositories on the broker's. And for sessions of three
+// contexts, each message the plan lays out, of a topic family, of GitHub and of direct mail, is
+// eligible for all three contexts of a session or for none, by the ledger the run made beside that
+// stand-in.
+func TestEveryContextOfASessionSeesTheCopiesOfItsFirst(t *testing.T) {
+	t.Parallel()
+	github := []RecipientBucket{{Recipients: 1, Share: 0.5}, {Recipients: 2, Share: 0.5}}
+	profile := ResolvedProfile{Axes: ProfileAxes{RecipientsPerMessageByFamily: &FamilyRecipientsAxis{Value: map[string][]RecipientBucket{nativeGitHubFamily: github}}}}
+	w := &loadWorkload{apiToken: "context-projects-bearer",
+		oc:     &ObserverContext{WorkDir: t.TempDir(), Run: &EffectiveRun{Phases: []EffectivePhase{{Profiles: []ResolvedProfile{profile}}}}},
+		native: newNativeWorkload(&EffectiveRun{Native: &EffectiveNative{Settings: NativeSettings{ContextCap: 3}}})}
+	server, _, err := w.startBroker()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+	client := &http.Client{Transport: &http.Transport{}}
+	t.Cleanup(client.CloseIdleConnections)
+	answers := func(project string) map[string]standInAnswer {
+		t.Helper()
+		got := map[string]standInAnswer{}
+		for route, path := range map[string]string{"membership": dispatchMembershipPrefix + project + dispatchMembershipSuffix, "repositories": brokerRepositoriesPath + "?project=" + project} {
+			request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, w.brokerURL+path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Header.Set("Authorization", "Bearer "+w.apiToken)
+			response, err := client.Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			answer := standInAnswer{Status: response.StatusCode}
+			err = json.NewDecoder(response.Body).Decode(&answer.Body)
+			_ = response.Body.Close()
+			if err != nil {
+				t.Fatalf("the stand-in's %s answer for %s: %v", route, project, err)
+			}
+			delete(answer.Body, "project")
+			got[route] = answer
+		}
+		return got
+	}
+	load := answers(workloadProject)
+	if load["membership"].Status != http.StatusOK || load["repositories"].Status != http.StatusOK {
+		t.Fatalf("the stand-in answers LOAD %v, want its visibility and its repositories", load)
+	}
+	for _, project := range []string{"LOADC1", "LOADC2"} {
+		if got := answers(project); !reflect.DeepEqual(got, load) {
+			t.Errorf("the stand-in answers %s %v, want LOAD's %v", project, got, load)
+		}
+	}
+
+	schedule := Schedule{}
+	for id := range 4 {
+		schedule.Sessions = append(schedule.Sessions, ProfileSession{ID: id, Contexts: 3})
+	}
+	draws := []struct {
+		family string
+		r      int
+	}{{"team", 2}, {"legion", 1}, {"team", 0}, {nativeGitHubFamily, 1}, {nativeGitHubFamily, 2}, {"agent", 1}, {"envoy_kept", 1}, {"agent", 0}}
+	for _, d := range draws {
+		schedule.Messages = append(schedule.Messages, ProfileMessage{Family: d.family, FamilyRecipients: &d.r})
+	}
+	plan, err := planNative(&schedule, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for sid, contexts := range plan.contexts {
+		for k, c := range contexts {
+			w.native.ledger.Registered(sid, strconv.Itoa(k), c.Projects, c.Follows, NativeRegistration{})
+		}
+	}
+	for i, m := range schedule.Messages {
+		reach := planTestReach(w.native.ledger, m.Subject)
+		for sid, n := range reach {
+			if n != 3 {
+				t.Errorf("the %s message on %s is eligible for %d of session %s's 3 contexts, want all of them or none", m.Family, m.Subject, n, sid)
+			}
+		}
+		if r := draws[i].r; len(reach) != r {
+			t.Errorf("the %s message drawn to %d on %s is eligible for %d sessions, want %d", m.Family, r, m.Subject, len(reach), r)
 		}
 	}
 }

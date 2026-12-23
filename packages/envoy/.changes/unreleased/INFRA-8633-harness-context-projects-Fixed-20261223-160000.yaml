@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The Envoy delivery harness's native run starts a session of several contexts: each context after
+  a session's first sees a project of its own, `LOADC<k>`, beside the workload's `LOAD`, since the
+  driver keys a context by its session and its scope's projects and refused a session whose
+  contexts shared one scope. Fan-out starts with `LOAD` and each `LOADC<k>` below
+  `native_inputs.context_cap` (`ENVOY_FANOUT_PROJECTS`), the broker stand-in answers each
+  `LOADC<k>` as it answers `LOAD`, public at revision 1 with the same repositories, so no context's
+  eligibility differs from its session's first, and the record names the projects fan-out started
+  with (`cluster.native_setup.projects`).
+time: 2026-12-23T16:00:00Z
+custom:
+    Issue: INFRA-8633

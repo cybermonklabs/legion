@@ -52,6 +52,32 @@ func nativeAbsentSessionID(n int) string { return fmt.Sprintf("%s%08d", nativeAb
 // nativeNoRecipientProject is the project of direct mail drawn to no recipient: no context sees it.
 const nativeNoRecipientProject = workloadProject + "R0"
 
+// nativeContextProjects are the projects of a session's context k: the workload's, which every
+// message of the session is under, and for each context after the first a project of its own that
+// no message is under, since a context's id is its session's and its scope's projects
+// (native.ContextID), so two contexts of one session with one scope would be one context.
+func nativeContextProjects(k int) []string {
+	if k == 0 {
+		return []string{workloadProject}
+	}
+	return []string{workloadProject, workloadProject + "C" + strconv.Itoa(k)}
+}
+
+// nativeFanoutProjects are the projects of every context a session can hold under contextCap, each
+// once: the projects fan-out starts with and the broker stand-in answers. The stand-in answers each
+// as it answers the workload's, so no context's eligibility differs from its session's first.
+func nativeFanoutProjects(contextCap int) []string {
+	var projects []string
+	for k := range max(contextCap, 1) {
+		for _, project := range nativeContextProjects(k) {
+			if !slices.Contains(projects, project) {
+				projects = append(projects, project)
+			}
+		}
+	}
+	return projects
+}
+
 // nkeyUser is one nkey user of the native accounts.
 type nkeyUser struct{ seed, public string }
 
@@ -82,17 +108,14 @@ func (u nkeyUser) option() (nats.Option, error) {
 
 // nativeWorkload is a native run's state in the load workload.
 type nativeWorkload struct {
-	run       *EffectiveNative
-	operators map[string]nkeyUser
-	writer    nkeyUser
-	fanout    nkeyUser
-	sessions  map[string]nkeyUser
-	accounts  string
-	// repositories are the repositories the broker stand-in answers for the workload's project:
-	// one for each GitHub audience a step can use.
-	repositories []string
-	ledger       *nativeLedger
-	storeConns   map[string]*nats.Conn
+	run        *EffectiveNative
+	operators  map[string]nkeyUser
+	writer     nkeyUser
+	fanout     nkeyUser
+	sessions   map[string]nkeyUser
+	accounts   string
+	ledger     *nativeLedger
+	storeConns map[string]*nats.Conn
 	// trace is the run's trace of every request fan-out's replicas send (startRequestTrace), nil
 	// before their first start.
 	trace *requestTrace
@@ -359,9 +382,16 @@ func (w *loadWorkload) provisionNative(ctx context.Context, cluster map[string]a
 		}
 		streams[stream] = s.CachedInfo().Config
 	}
-	cluster["native_setup"] = map[string]any{"layout": w.native.run.Setup.Layout, "partitions": w.native.run.Setup.Partitions,
-		"stream_limits": limits, "changes": changes, "streams": streams, "fanout_grant": w.native.fanoutGrant()}
+	cluster["native_setup"] = w.native.setupRecord(limits, changes, streams)
 	return nil
+}
+
+// setupRecord is the record's cluster.native_setup: the arm's layout and partitions, the projects
+// fan-out starts with, the byte limits and changes the setup applied, the configuration of the
+// streams fan-out writes as their leaders answered it, and fan-out's grant.
+func (n *nativeWorkload) setupRecord(limits NativeStreamLimits, changes []reconcile.Change, streams map[string]any) map[string]any {
+	return map[string]any{"layout": n.run.Setup.Layout, "partitions": n.run.Setup.Partitions, "projects": nativeFanoutProjects(n.run.Settings.ContextCap),
+		"stream_limits": limits, "changes": changes, "streams": streams, "fanout_grant": n.fanoutGrant()}
 }
 
 // FanoutStreamRead is a stream fan-out writes as its leader answered STREAM.INFO at a native step's
@@ -406,9 +436,9 @@ func readFanoutStreams(ctx context.Context, conn func(stream string) *nats.Conn)
 	return reads
 }
 
-// nativeFanoutEnv names the run's servers, fan-out's isolated account user, its holder, the broker
-// stand-in as its Cipher and its Dispatch, its arm, the measured version's native inputs, and the
-// decision trace of the phase it starts in.
+// nativeFanoutEnv names the run's servers, fan-out's isolated account user, its holder, its
+// projects, the broker stand-in as its Cipher and its Dispatch, its arm, the measured version's
+// native inputs, and the decision trace of the phase it starts in.
 func (w *loadWorkload) nativeFanoutEnv(instanceID string) (map[string]string, error) {
 	seed := filepath.Join(w.oc.WorkDir, "fanout-credentials")
 	if err := os.WriteFile(seed, []byte(w.native.fanout.seed), 0o600); err != nil {
@@ -428,7 +458,7 @@ func (w *loadWorkload) nativeFanoutEnv(instanceID string) (map[string]string, er
 		"ENVOY_FANOUT_CREDENTIALS_FILE":    seed,
 		"ENVOY_FANOUT_HOLDER":              instanceID,
 		"ENVOY_FANOUT_PARTITIONS":          strconv.FormatUint(uint64(setup.Partitions), 10),
-		"ENVOY_FANOUT_PROJECTS":            workloadProject,
+		"ENVOY_FANOUT_PROJECTS":            strings.Join(nativeFanoutProjects(w.native.run.Settings.ContextCap), ","),
 		"ENVOY_FANOUT_CIPHER_URL":          w.brokerURL,
 		"ENVOY_FANOUT_CIPHER_TOKEN_FILE":   w.brokerFile,
 		"ENVOY_FANOUT_DISPATCH_URL":        w.brokerURL,
@@ -1042,7 +1072,7 @@ func planNative(schedule *Schedule, raise uint32) (*nativePlan, error) {
 	add := func(sid string, count int) {
 		contexts := make([]SessionContext, max(count, 1))
 		for k := range contexts {
-			contexts[k] = SessionContext{Projects: []string{workloadProject}}
+			contexts[k] = SessionContext{Projects: nativeContextProjects(k)}
 		}
 		plan.contexts[sid] = contexts
 		universe = append(universe, sid)

@@ -976,15 +976,22 @@ func (w *loadWorkload) startBroker() (*http.Server, net.Listener, error) {
 		}
 		identities[user.InstanceID] = identity
 	}
-	repositories := map[string][]string{workloadProject: {"example/load"}}
+	projects, repositories := []string{workloadProject}, []string{"example/load"}
 	if w.native != nil {
-		// fanoutproto's partition-0 authority writer reads the workload's project's repositories
+		// fanoutproto's partition-0 authority writer reads each of its projects' repositories
 		// here, as Cipher's: each GitHub audience's, whose events every context follows by the plan.
+		projects = nativeFanoutProjects(w.native.run.Settings.ContextCap)
 		_, _, audiences := nativeMaxima(w.oc.Run.Phases, w.native.run.Settings.ContextCap)
-		repositories[workloadProject] = append(repositories[workloadProject], audiences...)
-		w.native.ledger = newNativeLedger(repositories)
+		repositories = append(repositories, audiences...)
 	}
-	w.broker, err = NewBrokerStandIn(BrokerStandInConfig{BearerToken: w.apiToken, Identities: identities, ProjectRepos: repositories, PublicProjects: []string{workloadProject}})
+	projectRepos := make(map[string][]string, len(projects))
+	for _, project := range projects {
+		projectRepos[project] = repositories
+	}
+	if w.native != nil {
+		w.native.ledger = newNativeLedger(projectRepos)
+	}
+	w.broker, err = NewBrokerStandIn(BrokerStandInConfig{BearerToken: w.apiToken, Identities: identities, ProjectRepos: projectRepos, PublicProjects: projects})
 	if err != nil {
 		return nil, nil, err
 	}

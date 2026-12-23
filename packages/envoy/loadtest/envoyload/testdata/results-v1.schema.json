@@ -854,12 +854,18 @@
           }
         },
         "native_setup": {
-          "$comment": "A native run's provisioning: the arm's layout and partitions, the byte limits and changes it applied, the configuration of the streams fan-out writes, ENVOY_CONTROL, ENVOY_MAILBOXES and ENVOY_NOTIFICATIONS, as their leaders answered it (ENVOY_NOTIFICATIONS refuses every delete, purge and message TTL), and fan-out's user's grant, which holds no delete of ENVOY_NOTIFICATIONS.",
+          "$comment": "A native run's provisioning: the arm's layout and partitions, the projects fan-out was started with (ENVOY_FANOUT_PROJECTS: the workload's project, then the project of each context after a session's first, up to native_inputs.context_cap, each an authority read of every pass), the byte limits and changes it applied, the configuration of the streams fan-out writes, ENVOY_CONTROL, ENVOY_MAILBOXES and ENVOY_NOTIFICATIONS, as their leaders answered it (ENVOY_NOTIFICATIONS refuses every delete, purge and message TTL), and fan-out's user's grant, which holds no delete of ENVOY_NOTIFICATIONS. A record whose harness named no projects has none.",
           "type": "object",
           "required": ["layout", "partitions", "stream_limits", "changes", "streams", "fanout_grant"],
           "properties": {
             "layout": { "enum": ["scan", "router"] },
             "partitions": { "type": "integer", "minimum": 1 },
+            "projects": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9]{1,9}$" }
+            },
             "stream_limits": { "type": "object" },
             "changes": { "type": ["array", "null"] },
             "streams": { "type": "object", "additionalProperties": { "type": "object" } },
