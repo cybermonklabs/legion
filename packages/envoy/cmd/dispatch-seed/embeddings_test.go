@@ -31,8 +31,10 @@ type seededEmbedding struct {
 type seededEmbeddingKey struct{ table, kind, id string }
 
 func TestTheSeedLeavesEveryItemsEmbeddingState(t *testing.T) {
+	t.Parallel()
 	for _, dropped := range []bool{false, true} {
 		t.Run(fmt.Sprintf("dropped=%t", dropped), func(t *testing.T) {
+			t.Parallel()
 			db := storetest.Open(t)
 			ctx := t.Context()
 			if dropped {
@@ -42,7 +44,7 @@ func TestTheSeedLeavesEveryItemsEmbeddingState(t *testing.T) {
 			_, err := db.Pool.Exec(ctx, `insert into search_upkeep_marks (source, key) values ('keyword', 'untouched')`)
 			seedRequire(t, err)
 			var output bytes.Buffer
-			run, err := seed(ctx, db, newSizes(0.001), &output)
+			run, err := seed(ctx, db, newSizes(minScale), &output)
 			seedRequire(t, err)
 			checkSeedMarks(t, db)
 			var notDue int
