@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "document_ref": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/EnginePlanDocumentRef"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "plan_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "source": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "plan_revision",
+    "source",
+    "document_ref"
+  ],
+  "type": "object"
+}

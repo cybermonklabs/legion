@@ -193,6 +193,10 @@ func (p *Provider) pod(ctx context.Context, raw string, token map[string]any, se
 		return exchange.Claims{}, err
 	}
 	claims.LegionStatus = isLegionDaemon(entry)
+	if entry.Project != "" && entry.Session == oauthwire.LegionRuntimeSessionPrefix+entry.Project {
+		// A previous verifier rejects a scoped named token with no person instead of treating it as a worker.
+		claims.LegionRuntime, claims.Person, claims.Service = true, "", account
+	}
 	if entry.IssueCreatePod != "" {
 		// The API server binds the signed pod name to its UID and account.
 		podName, _ := boundPod["name"].(string)

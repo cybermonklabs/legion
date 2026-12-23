@@ -29,10 +29,13 @@ type KeyFile struct {
 // pane user asks that user whether it can read (the daemon's readTmux): the configuration file
 // where the file itself holds the database URL or an App key (ConfigFile), each of the daemon's
 // own NATS files that is set, the operator bearer's file, the App operations account token files,
-// the database connection's password file and client key, the PostgreSQL service file,
-// the Google credentials file a configured alert route selects, and the daemon's own environment
-// through /proc. The pane seed, the Envoy token and the Dispatch token are every pane's by design
-// and are no keys of the daemon's.
+// the machine identity token file the daemon trades at the secrets broker for its own session and
+// registers each Oh My Pi pane's session with (AGENT_SECRETS_MACHINE_TOKEN_FILE, which a pane that
+// read it could trade as the daemon), the database connection's password file and client key, the
+// PostgreSQL service file, the Google credentials file a configured alert route selects, and the
+// daemon's own environment through /proc. The pane seed, the Envoy token and the Dispatch token
+// dispatch_token_file holds, which a pane that trades no Dispatch session of its own presents, are
+// the panes' by design and are no keys of the daemon's.
 //
 // lookup is the daemon's own environment, the form boot reads it in: the variables that name a
 // file or a service here, and HOME, from which the defaults the driver falls back to are made
@@ -46,8 +49,9 @@ type KeyFile struct {
 // two home defaults exist on some hosts and not others, and a file nobody has is no key.
 //
 // The settings are written out here because the packages that own those names import this one
-// (internal/natsauth's DaemonSeedFileKey and ServiceTokenFileKey), and the keys are the key
-// table's own (keytable.go).
+// (internal/natsauth's DaemonSeedFileKey and ServiceTokenFileKey) or are the secrets broker's
+// client, which the loader has no other use for (envoy's cipherclient.MachineTokenFileVar), and
+// the keys are the key table's own (keytable.go).
 func DaemonKeyFiles(cfg Config, lookup func(string) (string, bool)) []KeyFile {
 	value := func(name string) string { value, _ := lookup(name); return value }
 	home := value("HOME")
@@ -93,8 +97,10 @@ func DaemonKeyFiles(cfg Config, lookup func(string) (string, bool)) []KeyFile {
 		{"nats_daemon_service_token_file", cfg.NatsDaemonServiceTokenFile},
 		{"NATS_DAEMON_SERVICE_TOKEN_FILE", value("NATS_DAEMON_SERVICE_TOKEN_FILE")},
 		{"operator_token_file", cfg.OperatorTokenFile},
+		{"dispatch.runtime_token_file", cfg.DispatchRuntimeTokenFile},
 		{"github_apps.implement.app_operations_token_file", cfg.GitHubApps.Implement.AppOperationsTokenFile},
 		{"github_apps.review.app_operations_token_file", cfg.GitHubApps.Review.AppOperationsTokenFile},
+		{"AGENT_SECRETS_MACHINE_TOKEN_FILE", value("AGENT_SECRETS_MACHINE_TOKEN_FILE")},
 		service,
 		password,
 		clientKey,

@@ -82,6 +82,18 @@ func TestAStoredWildcardHandsNoFrameOfAProjectMadePrivate(t *testing.T) {
 	}
 }
 
+func TestASharedListenerKeepsEngineFramesOutOfAnIssueWatch(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	standIn := startSessionStandIn(t, rig.url, privIntruder, answerDone)
+	token := rig.namedToken(privIntruder, "INFRA")
+	requireStatus(t, rig.subscribe(t, token, privIntruder, "notifications.dispatch.>"), http.StatusOK, "the broad Dispatch watch")
+	rig.storeEvent(t, contracts.DispatchEngineProjectSubject("INFRA", "rank.committed"))
+	rig.storeEvent(t, contracts.DispatchEngineSubject("INFRA", "INFRA-1", "issue.status_changed"))
+	marker, _ := rig.storeEvent(t, infraEvent)
+	standIn.noneBefore(t, marker)
+}
+
 // The verdict itself, for each registration entry and each state of the copy: a frame of PRIV to a
 // session whose entry says a broker token naming only INFRA registered it is dropped while the
 // copy reads PRIV private, and given back while the copy cannot be acted on; so is one to a session

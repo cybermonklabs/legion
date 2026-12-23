@@ -1,0 +1,42 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "accepted_commit": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "evidence_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "receipt_revision": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "standing": {
+      "type": "string"
+    },
+    "task_id": {
+      "type": "string"
+    },
+    "work_round": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "task_id",
+    "work_round",
+    "evidence_id",
+    "accepted_commit",
+    "standing",
+    "receipt_revision"
+  ],
+  "type": "object"
+}

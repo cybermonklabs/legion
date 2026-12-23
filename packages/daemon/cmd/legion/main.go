@@ -783,6 +783,16 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	fmt.Fprintf(stdout, "admission: %d issues hold a slot, cap %d, %d waiting; %d live trees; %d issues\n",
 		len(state.Admission.Active), state.Admission.Cap, len(state.Admission.Waiting),
 		len(state.Admission.Trees), len(state.Issues))
+	for _, attempt := range state.EngineAttempts {
+		fmt.Fprintf(stdout, "engine attempt %s: %s %s %s", attempt.AttemptID, attempt.Issue, attempt.Role, attempt.State)
+		if attempt.RequestID != "" {
+			fmt.Fprintf(stdout, " request %s", attempt.RequestID)
+		}
+		if attempt.SessionID != "" {
+			fmt.Fprintf(stdout, " session %s", attempt.SessionID)
+		}
+		fmt.Fprintln(stdout)
+	}
 	// What the slots in use are spent on, as the daemon wrote it (api.Admission.Slots, its line):
 	// one sentence the tick notice carries too, printed as it stands so the two never differ. A
 	// daemon that serves no reading, one before the contract that added it, prints no line.

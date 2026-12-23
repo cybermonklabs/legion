@@ -2775,7 +2775,8 @@ func issueRowSelect(subjects, links, where, advances, components, progress strin
 		       i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, ` + issueClaimColumns + `,
 		       ` + progressColumns + `,
 		       ` + issueComponentsColumns + `,
-		       ` + refs.IssueRepoColumns + `, to_char(i.due_date, 'YYYY-MM-DD')` + links + `
+		       ` + refs.IssueRepoColumns + `, to_char(i.due_date, 'YYYY-MM-DD'),
+		       i.run_epoch, i.mode, i.mode_epoch, i.mode_state` + links + `
 		from issues i
 		` + progress + `
 		` + issueAdvancesJoin + `
@@ -2891,7 +2892,7 @@ func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, 
 	targets = append(targets, progress.targets()...)
 	targets = append(targets, components.targets()...)
 	targets = append(targets, repo.targets()...)
-	targets = append(targets, &issue.DueDate)
+	targets = append(targets, &issue.DueDate, &issue.RunEpoch, &issue.Mode, &issue.ModeEpoch, &issue.ModeState)
 	if err := row.Scan(append(targets, extra...)...); err != nil {
 		return model.Issue{}, model.IssueProgress{}, err
 	}

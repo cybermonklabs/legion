@@ -2,22 +2,27 @@
 
 `dispatch_token_broker: true` in `legion.yaml` ends the one Dispatch token that the daemon and every role it starts share (dispatch://INFRA-4425).
 The daemon trades its own pod identity at the secrets broker for a token of its own, and each role in a pod that carries the exchange identity trades that identity for a token of its own session, so a launch into such a pod carries no Dispatch token.
+Under `runtime: tmux` each Oh My Pi pane trades for a token of its own session too, under a registration its daemon writes (below).
 A daemon that configures `dispatch_url` needs the setting: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades here.
 So a daemon without `dispatch_token_broker: true` refuses to boot, under `runtime: tmux` as under `runtime: kubernetes`, and `legion config check` and `legion probe-image`, which run the same boot reads (`readBoot`), refuse its file the same way:
 
 ```text
-dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the panes' bearer) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes
+dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the bearer each Claude Code pane presents, where each Oh My Pi pane trades a session of its own) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes
 ```
 
 The shared bearer `dispatch_token_file` names is never the daemon's own credential.
 The setting changes the Dispatch credential alone: the daemon and every pod present the Envoy bearer `envoy_token_file` names, unless the file is left out ([The daemon's own Envoy credential](the-daemons-own-envoy-credential-no-envoy_token_file.md#the-daemons-own-envoy-credential-no-envoy_token_file)).
 
 Under `runtime: kubernetes` the loader takes the setting beside `dispatch_url` and `runtime.kubernetes.agent_secrets.exchange_audience`, and never beside `dispatch_token_file`.
-Under `runtime: tmux` it takes the setting beside `dispatch_url` and `dispatch_token_file`, and needs no exchange audience: a pane has no identity to trade, so the file stays the bearer every pane presents, and the daemon's own calls present only its traded token.
-A pane inherits none of the daemon's machine identity (`AGENT_SECRETS_MACHINE_IDENTITY` and the names beside it; [deployment.md](../deployment.md), the `runtime.tmux` table).
+Under `runtime: tmux` it takes the setting beside `dispatch_url` and `dispatch_token_file`, and needs no exchange audience; the daemon's own calls present only its traded token.
+Each refusal names the setting.
+Each Oh My Pi pane trades for a token of its own Oh My Pi session, proved with a key of its own: before the pane opens, the daemon registers that session and the key at the secrets broker under the box's machine identity (`POST /v1/oauth/exchange/pane-sessions`), and the pane is told `DISPATCH_TOKEN_BROKER=1` and `AGENT_SECRETS_MACHINE_IDENTITY=pane` in place of `DISPATCH_TOKEN_FILE` ([deployment.md](../deployment.md), "What a pane's Dispatch credential is").
+A Claude Code pane still presents the bearer `dispatch_token_file` names, which is why the loader requires the file under tmux.
+A pane inherits none of the daemon's machine identity (`AGENT_SECRETS_MACHINE_IDENTITY` and the names beside it; [deployment.md](../deployment.md), the `runtime.tmux` table), and the broker admits a pane's trade only under the registration its daemon wrote.
 The local Dispatches of the e2e harness, the skill-scenario rig and the daemon package's tests each run a broker that mints the daemon's token on such a trade (`packages/dispatch/e2e/fake-broker.ts`, `packages/daemon/internal/daemon/scratch_broker_test.go`).
 A tmux daemon that writes the deployed Dispatch needs a broker entry that fixes `legion-daemon:<PROJECT>` for its machine's identity; the google provider sets no `legion-status` today (`resolveDispatchTokenBroker`, `packages/daemon/internal/config/stage3.go`).
-Each refusal names the setting.
+Its panes need that entry to name a person and to be no job entry: each pane's token acts for that person, and the broker refuses a pane registration under any other entry `403 MACHINE_REFUSED`.
+The broker's `BROKER_PANE_REGISTRARS` must list that machine identity too: the broker refuses a registration from any other `403 PANE_REGISTRAR_NOT_LISTED`, and the daemon fails the start of a pane whose registration is refused, so until the list names the machine no Oh My Pi pane starts.
 `legion config check` reads the configuration file, and the transition token's file where one is named, and needs none of the variables below, because the trade is the boot's alone.
 
 A deployment that sets it also gives the daemon these:

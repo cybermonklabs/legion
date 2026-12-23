@@ -278,8 +278,9 @@ type IssueCloseBasisEngine struct {
 	ModeEpoch   int64           `json:"mode_epoch"`
 	CommittedAt string          `json:"committed_at"`
 	Payload     struct {
-		Holds         bool  `json:"holds"`
-		BasisRevision int64 `json:"basis_revision"`
+		Holds               bool   `json:"holds"`
+		BasisRevision       int64  `json:"basis_revision"`
+		VerificationVersion *int64 `json:"verification_version"`
 	} `json:"payload"`
 }
 
@@ -299,7 +300,7 @@ type IssueCloseBasisArchitect struct {
 		BasisRevision       int64                  `json:"basis_revision"`
 		Unmet               []EngineCloseCondition `json:"unmet"`
 		WorkRecordRevision  int64                  `json:"work_record_revision"`
-		VerificationVersion int64                  `json:"verification_version"`
+		VerificationVersion *int64                 `json:"verification_version"`
 	} `json:"payload"`
 }
 

@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/alertline"
@@ -56,6 +57,8 @@ type workflowRuntime struct {
 	admission          *admit.Admission
 	handlers           []intake.Handler
 	dispatch           dispatch.Client
+	engineFeed         jetstream.Consumer
+	engineWaitChanged  chan struct{}
 	// runner is the workflow core's runner (workflowcore.RunnerUnder, under coreLimits), which
 	// decides what a phase worker's completion advances and is told each delivery of a task it owed.
 	runner *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]

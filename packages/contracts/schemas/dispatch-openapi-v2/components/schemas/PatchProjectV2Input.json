@@ -16,6 +16,17 @@
         "string"
       ]
     },
+    "default_mode": {
+      "enum": [
+        "a1",
+        "a2",
+        null
+      ],
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "default_repository": {
       "anyOf": [
         {

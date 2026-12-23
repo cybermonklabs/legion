@@ -346,7 +346,7 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 	factories = append(factories, compose.DPoPTokenFactory,
 		compose.RFC8693TokenExchangeGrantFactory, exchangeAccessTokenTypeFactory,
 		compose.RFC8693RefreshTokenTypeFactory, c.Exchange.customJWTTypeFactory,
-		c.Exchange.registeredSessionTypeFactory, compose.RFC8693ActorTokenValidationFactory)
+		c.Exchange.registeredSessionTypeFactory, paneSessionTypeFactory, compose.RFC8693ActorTokenValidationFactory)
 	provider := compose.Compose(cfg, store, strategy, factories...)
 	reservations := map[string]string{}
 	for _, reservation := range c.Exchange.Registry.Policy().Reservations() {

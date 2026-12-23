@@ -19,19 +19,21 @@ import (
 
 // WaitRequest declares a wait for the authenticated session's current stored run.
 type WaitRequest struct {
-	ClaimToken claim.Token `json:"claimToken"`
-	SessionID  string      `json:"sessionId"`
-	Secret     string      `json:"secret"`
-	WaitingOn  string      `json:"waitingOn"`
-	WakeAt     string      `json:"wakeAt"`
+	ClaimToken claim.Token            `json:"claimToken"`
+	SessionID  string                 `json:"sessionId"`
+	Secret     string                 `json:"secret"`
+	WaitingOn  string                 `json:"waitingOn"`
+	WakeAt     string                 `json:"wakeAt"`
+	WaitID     string                 `json:"wait_id,omitempty"`
+	EndsOn     []record.WaitPredicate `json:"ends_on,omitempty"`
 }
 
-// WaitView identifies the stored run as well as its declaration and work stamps.
+// WaitView identifies the declaration and, for a phase wait, the stored run and its work stamps.
 type WaitView struct {
 	ID            string      `json:"id"`
 	Issue         string      `json:"issue"`
 	Generation    uint64      `json:"generation"`
-	Task          string      `json:"task"`
+	Task          string      `json:"task,omitempty"`
 	Kind          string      `json:"kind"`
 	Position      int         `json:"position"`
 	Attempt       int64       `json:"attempt"`
@@ -72,6 +74,10 @@ func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 	}
 	held, ok := s.waitClaim(w, r, req.ClaimToken, req.SessionID, req.Secret)
 	if !ok {
+		return
+	}
+	if req.EndsOn != nil {
+		s.waitForEngineEvents(w, r, held, req, wakeAt)
 		return
 	}
 	var run record.Run

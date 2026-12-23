@@ -49,8 +49,16 @@ No process the run starts inherits an App credential: the two broker secrets and
 
 - `counter-control`: the counter's own controls on the live rig ([daemon-writes.md](daemon-writes.md#controls)), on one issue whose architect is told to register nothing.
 
-The plan is the issue's document `plan-md`, version 1, and the deployment's `instructions` tell the architect to register it unchanged and to stop on a refusal.
-The design gate is off, so the architect's `register_gate` opens the issue's work at once.
+- [`architect-a2`](lib/architect-a2.md): one planned implementation step and one pull request to `main`.
+  The architect binds the pull request, then requests a retro and a merger after the implementation report.
+  The merger records the agreed `after_merge` check only after Dispatch confirms the protected merge.
+  Verified close must be refused before the merge and again after the merge while the check is pending.
+  The proof removes the task terminal event from a second copy of the captured facts and requires the judge to fail on that copy.
+  Run it with `bash scripts/e2e/engine-cases.sh architect-a2 --source CHECKOUT`.
+  A2 is supported only on the rig until E16; do not set it on a production project.
+
+For `two-merges`, the plan is the issue's document `plan-md`, version 1, and the deployment's `instructions` tell the architect to register it unchanged and to stop on a refusal.
+The design gate is off for every scenario, so `two-merges` needs no human answer to the architect's `register_gate`.
 A run fails at once when the daemon gives up the architect's claim before it answers, and when the relay has ended before a runner call or ends while the runner waits, with the relay's last line.
 A run whose plan registers fails when the issue does not reach `done` within 90 minutes, or when the listener took none of the relay's deliveries.
 

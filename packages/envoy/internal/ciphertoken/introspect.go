@@ -195,6 +195,7 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 		ReadOnly:     shape == shapeReadOnly,
 		ResultsOnly:  shape == shapeResults,
 		ApproveOnly:  shape == shapeApproveOnly,
+		LegionRuntime: shape == shapeLegionRuntime,
 		CI:           run,
 		Cut:          cut,
 		Held:         answer.Held,

@@ -2,8 +2,8 @@ kind: Changed
 body: |-
     A tmux daemon takes `dispatch_token_broker: true`: it trades its machine identity at the
     secrets broker for a Dispatch token of its own session, `legion-daemon:<project>`, and keeps
-    `dispatch_token_file`, which the setting requires under tmux, as the bearer every pane
-    presents. The daemon's own calls never present that file, a pane is never given the traded
+    `dispatch_token_file`, which the setting requires under tmux, as the bearer each Claude Code
+    pane presents (an Oh My Pi pane trades a session of its own). The daemon's own calls never present that file, a pane is never given the traded
     token, and a pane inherits none of the machine identity the daemon trades
     (`AGENT_SECRETS_MACHINE_IDENTITY`, `AGENT_SECRETS_MACHINE_AUDIENCE`, `AGENT_SECRETS_POOL_ACCOUNT`,
     `AGENT_SECRETS_POOL_AUDIENCE`). Under kubernetes nothing changes. Rollback: a release before

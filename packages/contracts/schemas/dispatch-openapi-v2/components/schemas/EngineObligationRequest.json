@@ -1,0 +1,39 @@
+{
+  "properties": {
+    "authority_epoch": {},
+    "deadline": {
+      "type": "string"
+    },
+    "expected_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "mode_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "owed_since": {
+      "type": "string"
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "run_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "source_id": {
+      "type": "string"
+    },
+    "subject_issue": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "type": "object"
+}

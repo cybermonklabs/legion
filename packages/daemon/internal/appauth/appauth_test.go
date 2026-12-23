@@ -337,6 +337,26 @@ func planOf43(_ context.Context, issue string, role claim.Role) (Planned, error)
 	return map[claim.Role]Planned{"coder": {Defines: true, Type: plan.TypeImplementation}, "prober": {Defines: true, Type: plan.TypeTesting}}[role], nil
 }
 
+func TestRetroGetsAReadOnlyLeaseEvenAfterAReviewer(t *testing.T) {
+	t.Parallel()
+	const owner = "sjawhar"
+	repo := ghrepo.MustParse(owner + "/legion")
+	bundles := GitHubBundles(sourceOf(ownerTokens{}, installedEverywhere(repo.String())),
+		servesOneOf(repo.String()), ghrepo.Renames{}, nil, nil, RoleApps{}, quietBundleLog())()
+	for _, row := range []struct {
+		role claim.Role
+		want string
+	}{{claim.RoleReviewer, "review-token-for-sjawhar"}, {"retro", "review-read-for-sjawhar"}, {claim.RoleReviewer, "review-token-for-sjawhar"}} {
+		bundle, err := bundles.Bundle(t.Context(), "LEGION-43", row.role, repo)
+		if err != nil {
+			t.Fatalf("%s's bundle: %v", row.role, err)
+		}
+		if got := bundleTokens(t, bundle)[owner]; got != row.want {
+			t.Errorf("%s's token: got %q, want %q", row.role, got, row.want)
+		}
+	}
+}
+
 // A role the issue's plan defines gets its gh files minted as the App of its type: on LEGION-43,
 // coder (implementation) holds the implement App's write token and prober (testing) the review
 // App's. The plan is the issue's own, so coder asked for on LEGION-44, whose plan defines none, is

@@ -1,0 +1,55 @@
+{
+  "properties": {
+    "actions": {
+      "items": {},
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "authority_epoch": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "defer": {
+      "items": {
+        "$ref": "#/components/schemas/EngineObligationDeferral"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "expected_record_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "expected_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "mode_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "obligation_ids": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "run_epoch": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "type": "object"
+}

@@ -292,6 +292,7 @@ app_credential_unsets() {
   local name
   app_key_unsets=()
   for name in "$@"; do
+    [ -n "$name" ] || continue
     app_key_unsets+=(-u "$name" -u "${name}_READ")
   done
   for name in "$default_implement_app_secret" "${default_implement_app_secret}_READ" LEGION_REVIEW_APP \

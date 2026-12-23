@@ -107,6 +107,8 @@ const (
 	// The daemon's DaemonSession (packages/daemon/internal/dispatch/client.go), in a separate Go
 	// module, must use the same prefix.
 	LegionDaemonSessionPrefix = "legion-daemon:"
+	ScopeLegionRuntime = "legion-runtime"
+	LegionRuntimeSessionPrefix = "legion-runtime:"
 	// PersonPodSessionPrefix opens every session name the broker gives a person's pod of a role
 	// namespace, pod/<UID> (podperson.SessionName), which only that pod's own enrolment is given:
 	// no request, registration or enrolment may state a name that opens it
@@ -208,6 +210,14 @@ const (
 	// person half of a sign-in on a machine; the machine half is ActorTokenTypeMachine, which
 	// the same request carries. Broker-defined for the reason SubjectTokenTypeKubernetes is.
 	SubjectTokenTypePerson = "urn:envoy:params:oauth:token-type:person-google-identity"
+	// SubjectTokenTypePaneSession is the subject_token_type of a tmux pane's trade: its
+	// subject_token is no token but the machine identity of the box's daemon, exactly as POST
+	// /v1/oauth/exchange/pane-sessions answered it ("machine"), and the trade names the pane's
+	// session and carries a DPoP proof of the pane's own key. A pane never holds the box's machine
+	// token; the exchange admits its trade only under a live registration the daemon wrote, with
+	// that machine token, for that machine, session and key. Broker-defined for the reason
+	// SubjectTokenTypeKubernetes is.
+	SubjectTokenTypePaneSession = "urn:envoy:params:oauth:token-type:pane-session"
 	// ActorTokenTypeMachine is the actor_token_type a machine presents its own Google identity
 	// token under while the person signed in on it trades theirs (RFC 8693 Section 2.1). It is
 	// the very token SubjectTokenTypeGoogle names, under a type of its own because what it

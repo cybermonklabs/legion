@@ -1,0 +1,24 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "late": {
+      "type": "boolean"
+    },
+    "outcome": {
+      "type": "string"
+    },
+    "recorded_at": {
+      "type": "string"
+    },
+    "report_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "report_id",
+    "outcome",
+    "late",
+    "recorded_at"
+  ],
+  "type": "object"
+}

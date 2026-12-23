@@ -1,0 +1,5 @@
+kind: Added
+body: Use `dispatch project-update --default-mode` to choose the workflow mode for new issues, and `dispatch read --issue KEY --json` to inspect an issue's recorded mode and epochs.
+time: 2026-12-23T07:20:32Z
+custom:
+  Issue: INFRA-3570

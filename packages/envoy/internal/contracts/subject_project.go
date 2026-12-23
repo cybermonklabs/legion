@@ -21,6 +21,12 @@ const (
 	keptPrefix      = "notifications.envoy.kept."
 )
 
+const DispatchEngineTopicPrefix = "notifications.dispatch.engine."
+
+func IsDispatchEngineTopic(topic string) bool {
+	return strings.HasPrefix(topic, DispatchEngineTopicPrefix)
+}
+
 var projectKey = regexp.MustCompile(ProjectKeyPattern)
 
 // isLiteral reports whether token names one value: it is neither empty nor a wildcard.
@@ -115,6 +121,8 @@ func init() {
 		{family: "notifications.dispatch.document.>", read: func(rest []string) (string, string) { return projectOfToken(rest[0]), "" }},
 		{family: "notifications.dispatch.project.>", read: func(rest []string) (string, string) { return projectOfToken(rest[0]), "" }},
 		{family: "notifications.dispatch.record.>", read: func(rest []string) (string, string) { return projectOfToken(rest[0]), "" }},
+		{family: DispatchEngineTopicPrefix + ">", read: func(rest []string) (string, string) { return projectOfToken(rest[0]), "" }},
+
 		// Dispatch's own start (startup.Subject), which is no project's.
 		{family: "notifications.dispatch.server.>", read: noProject},
 		// One session's messages: the new form names a project, the old form none.

@@ -1002,7 +1002,8 @@ func ServiceMachineID(id string) bool {
 // only reads: it can create, change or delete nothing. It also receives role-lane delivery
 // exceptions and JetStream API replies. Those replies arrive on `_INBOX.>`, so the daemon's user
 // receives every reply any client on the server gets, key-value reads and watch updates included,
-// such as the listener's envoy_roles and envoy_sessions watchers.
+// such as the listener's envoy_roles and envoy_sessions watchers. It also subscribes to Dispatch's
+// engine feed; the existing stream reads still serve builds that run the legacy intake.
 //
 // It holds no subject of the Legion task bucket.
 func Daemon() Permissions {
@@ -1018,6 +1019,7 @@ func Daemon() Permissions {
 		Subscribe: []string{
 			bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">",
 			inboxes,
+			contracts.DispatchEngineTopicPrefix + ">",
 		},
 	}
 }

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/handle"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -28,8 +29,9 @@ import (
 )
 
 // prepareTmux is what panes on this host need beyond readBoot's: the plugin gate on the OMP
-// invocation readBoot resolved, the panes' Dispatch bearer (bootReads.paneDispatchToken, never the
-// daemon's traded token) written where every pane reads it, and the provider keys resolved from
+// invocation readBoot resolved, the Dispatch bearer each Claude Code pane presents
+// (bootReads.paneDispatchToken, never the daemon's traded token; each Oh My Pi pane trades a
+// session of its own) written where those panes read it, and the provider keys resolved from
 // secretsd into the files every pane's shim reads. The worker stream is a unix socket under the
 // state directory (decision 2 — no configuration key). The runtime gets a Launcher for each backend
 // readBoot resolved (tmuxReads.launches); the gate and the model-fallback read are Oh My Pi's,
@@ -104,7 +106,8 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchT
 		}
 		// The role overlays first: a cheap read whose refusal names the operator's file, before the
 		// plugin gate's slower load probes. Then whether the pane's Oh My Pi takes the
-		// --resume-in-cwd every resume carries, once the plugin gate has seen it load.
+		// --resume-in-cwd every resume carries, and under dispatch_token_broker the --session-id
+		// every fresh pane starts with, once the plugin gate has seen it load.
 		p.gate = func(ctx context.Context) error {
 			if err := checkPaneRoleOverlays(ctx, cfg, image, log); err != nil {
 				return err
@@ -112,7 +115,7 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchT
 			if err := verify(ctx); err != nil {
 				return err
 			}
-			return checkPaneResumeInCWD(ctx, cfg, image)
+			return checkPaneSessionFlags(ctx, cfg, image)
 		}
 		if reads.pane != nil {
 			// Under a pane user the boot goes on past a gate that refuses (below), so each launch
@@ -175,22 +178,32 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchT
 	return nil
 }
 
-// checkPaneResumeInCWD is the boot gate's read of whether the host's Oh My Pi, run as a pane runs
+// checkPaneSessionFlags is the boot gate's read of whether the host's Oh My Pi, run as a pane runs
 // it (image: the configured invocation behind omp_launch_prefix, under the pane's environment),
 // takes --resume-in-cwd, which every Oh My Pi resume a pane makes carries (tmux's innerCommand), so
 // the resumed session runs in the pane's launch directory and not in the directory it was saved
-// in. One `--help` read answers it (capabilities.ReadOmpSessionFlags). Help that lists no such
-// flag refuses the boot, and so does help that could not be read, since an Oh My Pi that does not
-// take the flag stops at it and no resumed role would start: the refusal names the invocation as
-// Image.Shown has it, never a launch-prefix argument, and its version, or that the version could
-// not be read. A deployment that runs no role on Oh My Pi resumes none (config.Backends) and
-// reads nothing; the architect runs on Oh My Pi alone, so every deployment reads it today.
-func checkPaneResumeInCWD(ctx context.Context, cfg config.Config, image capabilities.Image) error {
+// in; and, under dispatch_token_broker, --session-id, which every fresh Oh My Pi pane then starts
+// with, naming the session its launch registered at the secrets broker before the pane opened
+// (tmux's newPaneIdentity). One `--help` read answers both (capabilities.ReadOmpSessionFlags). Help
+// that lists no such flag refuses the boot, and so does help that could not be read, since an Oh
+// My Pi that does not take a flag stops at it and no role handed it would start: the refusal names
+// the invocation as Image.Shown has it, never a launch-prefix argument, and its version, or that
+// the version could not be read. A deployment that runs no role on Oh My Pi resumes none
+// (config.Backends) and reads nothing; the architect runs on Oh My Pi alone, so every deployment
+// reads it today.
+func checkPaneSessionFlags(ctx context.Context, cfg config.Config, image capabilities.Image) error {
 	if !slices.Contains(cfg.Backends(), runtime.BackendOmp) {
 		return nil
 	}
 	flags, err := capabilities.ReadOmpSessionFlags(ctx, image)
-	if err == nil && flags.ResumeInCWD == bootprobe.OmpFlagTaken {
+	missing, why := "", resumeInCWDWhy
+	switch {
+	case err != nil:
+	case flags.ResumeInCWD != bootprobe.OmpFlagTaken:
+		missing = "--resume-in-cwd"
+	case cfg.DispatchTokenBroker && flags.SessionID != bootprobe.OmpFlagTaken:
+		missing, why = "--session-id", sessionIDWhy
+	default:
 		return nil
 	}
 	shown := image.Shown
@@ -203,14 +216,26 @@ func checkPaneResumeInCWD(ctx context.Context, cfg config.Config, image capabili
 	} else {
 		version = "version " + version
 	}
-	const why = "every Oh My Pi resume a pane makes carries --resume-in-cwd, so the session runs in the pane's launch directory rather than in the directory it was saved in, " +
+	if err != nil {
+		read := "--resume-in-cwd"
+		if cfg.DispatchTokenBroker {
+			read, why = "--resume-in-cwd and --session-id", resumeInCWDWhy+"; and "+sessionIDWhy
+		}
+		return fmt.Errorf("boot gate: the daemon could not read whether the configured Oh My Pi invocation %s, %s, takes %s: %v; %s", shown, version, read, err, why)
+	}
+	return fmt.Errorf("boot gate: the configured Oh My Pi invocation %s, %s, does not take %s (its help lists no such flag); %s", shown, version, missing, why)
+}
+
+// resumeInCWDWhy and sessionIDWhy are why the boot gate holds the pane's Oh My Pi to each flag, and
+// the remedy (checkPaneSessionFlags).
+const (
+	resumeInCWDWhy = "every Oh My Pi resume a pane makes carries --resume-in-cwd, so the session runs in the pane's launch directory rather than in the directory it was saved in, " +
 		"and an Oh My Pi without the flag stops at it, so no resumed role would start: install an Oh My Pi that takes --resume-in-cwd " +
 		"(the cybermonklabs/oh-my-pi releases from v18.18.6-sami.20261203-024609; the release's .omp-pin names one) and point omp_invocation or LEGION_OMP_PATH at it"
-	if err != nil {
-		return fmt.Errorf("boot gate: the daemon could not read whether the configured Oh My Pi invocation %s, %s, takes --resume-in-cwd: %v; %s", shown, version, err, why)
-	}
-	return fmt.Errorf("boot gate: the configured Oh My Pi invocation %s, %s, does not take --resume-in-cwd (its help lists no such flag); %s", shown, version, why)
-}
+	sessionIDWhy = "under dispatch_token_broker every fresh Oh My Pi pane starts with --session-id <id>, the session its launch registers at the secrets broker before the pane opens, " +
+		"and an Oh My Pi without the flag stops at it, so no fresh role would start: install an Oh My Pi that takes --session-id " +
+		"(the cybermonklabs/oh-my-pi releases from v18.18.6-sami.20261117-074351; the release's .omp-pin names one) and point omp_invocation or LEGION_OMP_PATH at it, or unset dispatch_token_broker"
+)
 
 // checkPaneRoleOverlays is the boot gate's read of the overlays each role names beyond the
 // operator's own (config.Config.OverlayRoles: Legion's, then each role the deployment defines),
@@ -301,6 +326,11 @@ func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.
 		_ func() bool) (runtime.Runtime, error) {
 		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, reads, log)
 		opts.StreamAddress, opts.Conns, opts.LaunchGate = streamAddress, listener, launchGate
+		opts.SessionWork = runtime.SessionWork{
+			Resolver: handle.New(cfg.DispatchURL, cfg.DispatchRuntimeTokenFile),
+			Prompts:  p.prompts,
+			Models:   cfg.ListedModels(),
+		}
 		if tokens != nil {
 			// The two records the credentials write, shared by both as the Kubernetes runtime's
 			// three share them (appauth.Installed and appauth.LeftOut, kubernetes.go's
@@ -376,6 +406,7 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 		NatsURLs:                cfg.NatsURLs,
 		DispatchURL:             cfg.DispatchURL,
 		DispatchTokenFile:       dispatchTokenFile,
+		DispatchTokenBroker:     cfg.DispatchTokenBroker,
 		Launchers:               launchers,
 		StopGrace:               cfg.WorkerStopTimeout,
 		ProbeInterval:           cfg.ProbeInterval,

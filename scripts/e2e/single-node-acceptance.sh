@@ -13,9 +13,10 @@ set -Eeuo pipefail
 . "$(dirname "$0")/lib/subreaper.sh"
 
 usage() {
-  printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control|engine-events --source CHECKOUT [--kit DIR] [--expect EXPECTATION]' \
+  printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control|architect-a2|engine-events --source CHECKOUT [--kit DIR] [--expect EXPECTATION]' \
     '  two-merges:      --expect refused (register_plan refuses the plan) or two-merges' \
     '  counter-control: the counter'\''s own controls; takes no --expect' \
+    '  architect-a2: one A2 issue, one protected merge and a verified close' \
     '  engine-events:  prove the daemon broker read and the NATS engine grant; takes no --expect'
 }
 scenario='' source_root='' kit='' expect=''
@@ -35,7 +36,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 case "$scenario:$expect" in
-  two-merges:refused | two-merges:two-merges | counter-control: | engine-events:) ;;
+  two-merges:refused | two-merges:two-merges | counter-control: | architect-a2: | engine-events:) ;;
   *) usage >&2; exit 2 ;;
 esac
 [ -d "$source_root/packages/daemon" ] || { echo "--source must name a Legion checkout" >&2; exit 2; }
@@ -113,6 +114,8 @@ fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/omp-home.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/workflow.sh
 . "$root/scripts/e2e/lib/workflow.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/architect-a2.sh
+. "$root/scripts/e2e/lib/architect-a2.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/leftovers.sh
 . "$root/scripts/e2e/lib/leftovers.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/model-endpoint.sh
@@ -332,6 +335,7 @@ teardown() {
   stop_pid "$dispatch_pid"
   stop_pid "$dispatch_identity_issuer_pid"
   stop_pid "$dispatch_broker_pid"
+  stop_pid "${dispatch_github_pid:-}"
   stop_pid "$daemon_keeper_pid"
   # The shell is a child subreaper (lib/subreaper.sh), so the walk passes another session's process
   # whose environment it cannot read by its line of parents (run_descendant). A line that changes
@@ -478,13 +482,12 @@ role_app_entry() {
     "$(printf '%s%s' "$dispatch_broker_client_preamble" "$(app_token_command "$3")" | jq -Rs .)"
 }
 
-# Both role Apps are broker secrets. The review App is another App than the implement App, since
-# GitHub refuses an App's approval of a pull request that App opened.
+# The two-merges scenario needs a second App because GitHub refuses self-approval.
 write_role_apps() {
   {
     printf 'github_apps:\n'
     role_app_entry implement "$implement_app_id" "$implement_app_secret"
-    if [ "$scenario" = engine-events ]; then
+    if [ "$scenario" = architect-a2 ] || [ "$scenario" = engine-events ]; then
       printf '  one_app_for_both_roles: true\n'
     else
       role_app_entry review "$review_app_id" "$review_app_secret"
@@ -493,13 +496,17 @@ write_role_apps() {
 }
 
 write_legion_config() {
+  local out=${1:-"$work/legion.yaml"} runtime_token_file=${2:-}
+  if [ -z "$runtime_token_file" ] && [ "$scenario" = architect-a2 ]; then
+    runtime_token_file=$work/architect-a2-runtime-credential
+  fi
   local -a pane_env=()
   [ -z "$model_base_url" ] || pane_env+=("ANTHROPIC_BASE_URL=$model_base_url")
   {
-    scratch_legion_config
+    scratch_legion_config "$runtime_token_file"
     cat "$work/github-apps.yaml"
     scratch_pane_env "${pane_env[@]}"
-  } >"$work/legion.yaml"
+  } >"$out"
 }
 
 start_daemon() {
@@ -718,9 +725,9 @@ review_app_id=${SINGLE_NODE_REVIEW_APP_ID:-}
 review_app_secret=${SINGLE_NODE_REVIEW_APP_SECRET:-}
 [[ $implement_app_id =~ ^[1-9][0-9]*$ ]] && [[ $implement_app_secret =~ ^[A-Z][A-Z0-9_]*$ ]] ||
   fail "SINGLE_NODE_IMPLEMENT_APP_ID and SINGLE_NODE_IMPLEMENT_APP_SECRET must name the implement App and its broker github-app secret"
-if [ "$scenario" = engine-events ]; then
+if [ "$scenario" = architect-a2 ] || [ "$scenario" = engine-events ]; then
   review_app_id=$implement_app_id
-  review_app_secret=$implement_app_secret
+  review_app_secret=
 else
   [[ $review_app_id =~ ^[1-9][0-9]*$ ]] && [[ $review_app_secret =~ ^[A-Z][A-Z0-9_]*$ ]] ||
     fail "SINGLE_NODE_REVIEW_APP_ID and SINGLE_NODE_REVIEW_APP_SECRET must name the review App and its broker github-app secret"
@@ -739,8 +746,9 @@ if [ "$model_route" = key-file ]; then
   rm -f "$work/agent-model-key"
 fi
 write_role_apps
-if [ "$scenario" = engine-events ]; then
+if [ "$scenario" = architect-a2 ] || [ "$scenario" = engine-events ]; then
   check_github_apps implement
+  implement_app_login=$(jq -er .implement <<<"$github_app_logins")
 else
   read_app_logins
 fi
@@ -793,12 +801,18 @@ start_docker_postgres
 (umask 077 && printf '%s/legion?sslmode=disable\n' "$pg_url" >"$work/store-dsn")
 note "Postgres on 127.0.0.1:$port_pg (container $rig_postgres_id)"
 dispatch_identity_start
-dispatch_broker_start
+case "$scenario" in
+  architect-a2) dispatch_broker_start "$project" ;;
+  *) dispatch_broker_start ;;
+esac
 claim_nats_host "$work" || fail "no loopback address could be claimed for NATS and the listener (above)"
 listener_host=$nats_host
 start_envoy
 note "Envoy: compose project $compose_project, NATS on $nats_host:$port_nats, the listener on $listener_host:$port_listener"
-start_scratch_dispatch "$kit/envoy-dispatch"
+case "$scenario" in
+  architect-a2) architect_a2_start_dispatch ;;
+  *) start_scratch_dispatch "$kit/envoy-dispatch" ;;
+esac
 dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Single-node acceptance $project" '{key:$key,name:$name}')" >/dev/null
 dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "$repo" '{repo:$repo}')" >/dev/null
 # The plugins are packed from --source, which needs its own packages installed.
@@ -809,7 +823,11 @@ for package in pi-envoy pi-legion; do
   (cd "$source_root" && bash scripts/e2e/lib/install-plugin-profile.sh --package "$package" --profile "$profile" --home "$omp_home" \
     --dest "$work/$package" --omp "$pin") >"$work/$package.manifest"
 done
-case $scenario in counter-control) instructions_for_control ;; *) instructions_for_work ;; esac
+case $scenario in
+  counter-control) instructions_for_control ;;
+  architect-a2) architect_a2_setup; architect_a2_instructions ;;
+  *) instructions_for_work ;;
+esac
 start_daemon
 bun "$root/scripts/e2e/daemon-writes.ts" install --dsn-file "$work/store-dsn" >/dev/null
 start_process relay bun "$root/scripts/e2e/lib/github-relay.ts" --repo "$repo" --prefix "legion/$project-" \
@@ -937,6 +955,7 @@ run_engine_events() {
 case $scenario in
   two-merges) begin two-merges; run_two_merges; pass ;;
   counter-control) run_counter_control ;;
+  architect-a2) begin architect-a2; run_architect_a2; pass ;;
   engine-events) begin engine-events; run_engine_events; pass ;;
 esac
 

@@ -62,6 +62,23 @@ func TestATaskQueuedBeforeReadyIsDeliveredOnceAtReady(t *testing.T) {
 	h.wantBudgets(Budgets{})
 }
 
+func TestPendingPhaseTaskIsNotDeliveredAfterA2OwnsTheIssue(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.launch()
+	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
+	h.connect()
+	h.register()
+
+	h.m.mu.Lock()
+	h.m.deps.EngineOwnsIssue = func(_ context.Context, issue string) (bool, error) {
+		return issue == h.m.claim.Issue, nil
+	}
+	h.m.mu.Unlock()
+	h.ready()
+	h.wantPrompts(0)
+}
+
 // The phase entry a confirmed task's retire leaves on the claim, durably, beside the run: the
 // worker goes on working that entry in whatever turn comes next — one an Envoy notice starts,
 // with no delivery behind it — and the completion it reports there is still that entry's. A

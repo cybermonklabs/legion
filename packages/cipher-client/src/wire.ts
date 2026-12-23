@@ -70,6 +70,11 @@ export const SUBJECT_TOKEN_TYPE_GOOGLE = "urn:envoy:params:oauth:token-type:goog
  *  under (`oauthwire.SubjectTokenTypeGitHub`), which the broker answers from the workflow's entry. */
 export const SUBJECT_TOKEN_TYPE_GITHUB = "urn:envoy:params:oauth:token-type:github-workflow-run";
 
+/** The `subject_token_type` a tmux pane trades under (`oauthwire.SubjectTokenTypePaneSession`): its
+ *  subject token is the registrar's machine subject, which proves nothing alone, and the broker
+ *  admits the trade only for the session and DPoP key that registrar registered for the pane. */
+export const SUBJECT_TOKEN_TYPE_PANE = "urn:envoy:params:oauth:token-type:pane-session";
+
 /** The `subject_token_type` a person presents their own Google identity token under, which only a
  *  sign-in carries. */
 export const SUBJECT_TOKEN_TYPE_PERSON = "urn:envoy:params:oauth:token-type:person-google-identity";

@@ -148,6 +148,7 @@ func brokerTokenVerifier(boot bootConfig, database *store.Store, serverURL strin
 		ServesResults:     true,
 		ServesApproveOnly: true,
 		ServesDelegation:  true,
+		ServesLegionRuntime: true,
 	})
 }
 

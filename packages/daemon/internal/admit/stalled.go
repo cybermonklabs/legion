@@ -190,6 +190,18 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	if len(candidates) == 0 {
 		return nil
 	}
+	candidateKeys := make([]string, len(candidates))
+	for i, candidate := range candidates {
+		candidateKeys[i] = candidate.Key
+	}
+	owned, err := record.EngineOwnedIssues(ctx, tx, candidateKeys)
+	if err != nil {
+		return err
+	}
+	candidates = slices.DeleteFunc(candidates, func(root record.Issue) bool { return owned[root.Key] })
+	if len(candidates) == 0 {
+		return nil
+	}
 	// Step 2: the measure the rule decides on. The quiet time is counted from no earlier than
 	// the end of the project's latest pause (floor, stallFloor.count), as the architect-stalled
 	// arms count theirs: a pause stops every role of a tree, so a tree quiet only while the pause

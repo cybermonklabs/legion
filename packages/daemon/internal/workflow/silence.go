@@ -48,6 +48,9 @@ const workerSilentNotice record.NoticeKind = "worker-silent"
 // A silence of an architect's claim is an owner's (ownerSilent): no worker is started for it, and
 // what it can owe is the acceptance of the owner's its issue stands in.
 func (e *Engine) workerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerSilent) (intake.Result, error) {
+	if owns, err := record.EngineOwnsIssue(ctx, tx, fact.Issue); err != nil || owns {
+		return intake.Result{}, err
+	}
 	if fact.Role == claim.RoleArchitect {
 		return e.ownerSilent(ctx, tx, fact)
 	}
@@ -339,6 +342,9 @@ func workerSilentRecord(issue record.Issue, role claim.Role, current phase.Phase
 // spent on that moment. A claim refused for good while its stretch stands costs one fact
 // transaction a sweep, each minute, for as long as the stretch does.
 func (e *Engine) workerBackgroundStalled(ctx context.Context, tx pgx.Tx, fact intake.WorkerBackgroundStalled) (intake.Result, error) {
+	if owns, err := record.EngineOwnsIssue(ctx, tx, fact.Issue); err != nil || owns {
+		return intake.Result{}, err
+	}
 	read, err := e.phaseWorkerRecord(ctx, tx, fact.Issue, fact.Generation, fact.Role, fact.Claim)
 	if err != nil || read == nil {
 		return intake.Result{}, err

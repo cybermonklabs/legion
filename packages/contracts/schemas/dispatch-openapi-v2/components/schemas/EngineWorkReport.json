@@ -1,0 +1,94 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "attests": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "author": {
+      "$ref": "#/components/schemas/EngineWorkReportAuthor"
+    },
+    "evidence": {
+      "$ref": "#/components/schemas/EngineReportEvidence"
+    },
+    "failed_tasks": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "late": {
+      "type": "boolean"
+    },
+    "obligation_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "outcome": {
+      "type": "string"
+    },
+    "rating": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/EngineReportRating"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "recorded_at": {
+      "type": "string"
+    },
+    "report_id": {
+      "type": "string"
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "session_attempt": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "summary": {
+      "type": "string"
+    },
+    "task_id": {
+      "type": "string"
+    },
+    "work_round": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "report_id",
+    "task_id",
+    "request_id",
+    "session_attempt",
+    "obligation_id",
+    "outcome",
+    "work_round",
+    "recorded_at",
+    "late",
+    "author",
+    "summary",
+    "evidence",
+    "attests",
+    "failed_tasks",
+    "rating"
+  ],
+  "type": "object"
+}

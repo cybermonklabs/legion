@@ -492,6 +492,10 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 		}
 		state.ProjectRelease = &view
 	}
+	state.EngineAttempts, err = readEngineAttemptState(ctx, tx, s.project)
+	if err != nil {
+		return api.State{}, nil, err
+	}
 	return state, claims, nil
 }
 

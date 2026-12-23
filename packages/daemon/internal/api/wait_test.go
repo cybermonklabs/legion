@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -578,4 +579,66 @@ func TestAMergersDeclaredWaitIsOnItsMergeRunAndInItsOwedAnswer(t *testing.T) {
 		t.Fatalf("the waiting merger is told %+v, want its merge still owed", owed)
 	}
 	requireWaitOnMergeRun(t, "the owed answer", owed.Wait, wait.ID, run)
+}
+
+func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
+	h, _, _ := newEntryHarness(t)
+	const issue = "LEGION-208"
+	seedIssueAt(t, h, issue, phase.Planning)
+	architect := newLiveClaim(t, h, issue, claim.RoleArchitect)
+	at := time.Now().UTC().Truncate(time.Second)
+	ctx := t.Context()
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{IssueKey: issue, Project: "LEGION", Status: "in_progress",
+			Mode: "a2", Revision: 10, RunEpoch: 1, ModeEpoch: 1, AppliedEventSeq: 10}); err != nil {
+			return err
+		}
+		attempt := record.SessionAttempt{ID: "00000000-0000-4000-8000-000000000001", Issue: issue, Role: "architect",
+			Revision: 10, RunEpoch: 1, ModeEpoch: 1, Claim: string(architect.token), IntentAt: at}
+		if _, _, err := record.WantSessionAttempt(ctx, tx, attempt); err != nil {
+			return err
+		}
+		if _, _, err := record.StartSessionAttempt(ctx, tx, attempt.ID, 1, architect.session); err != nil {
+			return err
+		}
+		_, _, err := record.RunSessionAttempt(ctx, tx, attempt.ID, 1, architect.session, at)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	req := WaitRequest{ClaimToken: architect.token, SessionID: architect.session, Secret: architect.secret,
+		WaitingOn: "worker report", WaitID: "architect-report", WakeAt: at.Add(time.Hour).Format(time.RFC3339),
+		EndsOn: []record.WaitPredicate{{Type: "work.obligation_opened"}}}
+	foreign := req
+	foreign.SessionID = "unrelated-session"
+	wantRefusal(t, h.request(http.MethodPost, "/legion/v1/claims/wait", foreign, nil),
+		claim.SameAgentRefusal.Status, claim.SameAgentRefusal.Message)
+	blank := req
+	blank.WaitingOn = " "
+	refused(t, h.request(http.MethodPost, "/legion/v1/claims/wait", blank, nil), http.StatusBadRequest, "WAIT_TEXT_REQUIRED")
+	far := req
+	far.WakeAt = at.Add(24*time.Hour + time.Minute).Format(time.RFC3339)
+	refused(t, h.request(http.MethodPost, "/legion/v1/claims/wait", far, nil), http.StatusBadRequest, "WAIT_TOO_FAR")
+	var count int
+	if err := h.store.Pool().QueryRow(ctx, "select count(*) from declared_waits").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("a refusal recorded %d waits: %v", count, err)
+	}
+	response := h.request(http.MethodPost, "/legion/v1/claims/wait", req, nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("architect declaration: %d: %s", response.Code, response.Body)
+	}
+	var body struct {
+		Wait map[string]any `json:"wait"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if task, exists := body.Wait["task"]; exists {
+		t.Fatalf("an A2 wait must omit the A1 task key, got task=%#v: %s", task, response.Body)
+	}
+	var answer WaitResponse
+	decodeInto(t, response, &answer)
+	if answer.Wait == nil || answer.Wait.ID != req.WaitID || answer.Wait.TakenEntry != 0 {
+		t.Fatalf("architect declaration should have no phase entry: %+v", answer.Wait)
+	}
 }
