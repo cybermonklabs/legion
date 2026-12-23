@@ -1005,7 +1005,7 @@
                           "type": "array",
                           "items": {
                             "type": "string",
-                            "enum": ["person", "approve", "p0", "issue-create"]
+                            "enum": ["person", "approve", "p0", "settings", "issue-create"]
                           }
                         },
                         "agent": { "type": "string" },
@@ -1036,7 +1036,7 @@
                           "type": "array",
                           "items": {
                             "type": "string",
-                            "enum": ["person", "approve", "p0", "issue-create"]
+                            "enum": ["person", "approve", "p0", "settings", "issue-create"]
                           }
                         },
                         "agent": { "type": "string" },
@@ -1149,7 +1149,7 @@
                           "type": "array",
                           "items": {
                             "type": "string",
-                            "enum": ["person", "approve", "p0", "issue-create"]
+                            "enum": ["person", "approve", "p0", "settings", "issue-create"]
                           }
                         },
                         "agent": { "type": "string" },
@@ -1194,7 +1194,7 @@
                               "type": "array",
                               "items": {
                                 "type": "string",
-                                "enum": ["person", "approve", "p0", "issue-create"]
+                                "enum": ["person", "approve", "p0", "settings", "issue-create"]
                               }
                             },
                             "agent": { "type": "string" },
@@ -1225,7 +1225,7 @@
                               "type": "array",
                               "items": {
                                 "type": "string",
-                                "enum": ["person", "approve", "p0", "issue-create"]
+                                "enum": ["person", "approve", "p0", "settings", "issue-create"]
                               }
                             },
                             "agent": { "type": "string" },
@@ -1331,7 +1331,7 @@
                                   "type": "array",
                                   "items": {
                                     "type": "string",
-                                    "enum": ["person", "approve", "p0", "issue-create"]
+                                    "enum": ["person", "approve", "p0", "settings", "issue-create"]
                                   }
                                 },
                                 "agent": { "type": "string" },
@@ -1362,7 +1362,7 @@
                                   "type": "array",
                                   "items": {
                                     "type": "string",
-                                    "enum": ["person", "approve", "p0", "issue-create"]
+                                    "enum": ["person", "approve", "p0", "settings", "issue-create"]
                                   }
                                 },
                                 "agent": { "type": "string" },
@@ -1472,7 +1472,7 @@
                                   "type": "array",
                                   "items": {
                                     "type": "string",
-                                    "enum": ["person", "approve", "p0", "issue-create"]
+                                    "enum": ["person", "approve", "p0", "settings", "issue-create"]
                                   }
                                 },
                                 "agent": { "type": "string" },
@@ -1503,7 +1503,7 @@
                                   "type": "array",
                                   "items": {
                                     "type": "string",
-                                    "enum": ["person", "approve", "p0", "issue-create"]
+                                    "enum": ["person", "approve", "p0", "settings", "issue-create"]
                                   }
                                 },
                                 "agent": { "type": "string" },
@@ -1670,7 +1670,7 @@
                       "type": "array",
                       "items": {
                         "type": "string",
-                        "enum": ["person", "approve", "p0", "issue-create"]
+                        "enum": ["person", "approve", "p0", "settings", "issue-create"]
                       }
                     },
                     "agent": { "type": "string" },

@@ -799,9 +799,12 @@ describe("operator project-update", () => {
   });
 
   test("refuses the retired proven-sessions flag without sending a write", async () => {
-    const fetchImpl = (() => {
-      throw new Error("a refused command must not contact Dispatch");
-    }) as typeof fetch;
+    const fetchImpl = Object.assign(
+      async () => {
+        throw new Error("a refused command must not contact Dispatch");
+      },
+      { preconnect: fetch.preconnect }
+    ) satisfies typeof fetch;
     const result = await run([...args, "--proven-sessions", "on"], omp, "", { fetchImpl });
     expect(result.code).toBe(2);
     expect(result.stdout).toStartWith("dispatch project-update was not called:");

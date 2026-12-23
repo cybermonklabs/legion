@@ -404,7 +404,7 @@ describe("the dispatch command surface", () => {
   // If this test fails because it is brittle, delete it.
   test("dispatch --help lists every command as a row, and an unknown command's refusal names each", () => {
     const outside = COMMANDS_OUTSIDE_THE_SPECS.map(({ name }) => name);
-    expect(outside).toEqual(["proxy", "login", "envoy-credential"]);
+    expect(outside).toEqual(["proxy", "login", "envoy-credential", "project-update"]);
     const names = [...dispatchToolSpecs.map((spec) => commandName(spec.name)), ...outside];
     const rows = commandsHelp(hostlessTools)
       .split("\n")
@@ -1437,6 +1437,7 @@ test("issue JSON read prints the recorded mode and epochs without reading the ev
 
   expect(JSON.parse((await result).text)).toEqual(issue);
   expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
+    "GET /api/v1/whoami",
     "GET /api/v1/issues/CORE-1",
   ]);
 });
