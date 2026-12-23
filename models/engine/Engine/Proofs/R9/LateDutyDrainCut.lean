@@ -1242,5 +1242,145 @@ theorem growingTailFirstCarryOffTape (merge : OpaqueMerge.State) (sender : RuleR
 
 #print axioms lateDutyObstructsReadyDrain
 
+private def frozenReservation : Admission.Reservation := ⟨3, lateKey, ⟨1, 0⟩, .needsGrant⟩
+
+theorem fixedLateCutoverOwed (merge : OpaqueMerge.State) (r : Runner Original) (n : Nat)
+    (before : r.state n = fixedCut merge) (after : r.state (n + 1) = fixedLateFinished merge)
+    (owner : r.owner n = .dispatch) (finish : r.event n = .drain (.finishSwitch 0 1 .a1)) :
+    CutoverOwed r n lateKey := by
+  have held : frozenReservation ∈ (fleet (fixedCut merge)).occupied := by
+    change frozenReservation ∈ [frozenReservation]
+    simp
+  have pending : ∀ id, ¬ NativeDrain.HeldPendingGrant (fixedCut merge).fleet 0 id := by
+    intro id
+    rintro ⟨res, member, same, _, _, _, unanswered, _⟩
+    change res ∈ [frozenReservation] at member
+    obtain rfl := List.mem_singleton.mp member
+    change 3 = id at same
+    subst id
+    cases unanswered
+  refine ⟨fixedCheckedRow, .a2, .a1, frozenReservation, ?_, rfl, ?_, rfl, ?_, ?_, n, Nat.le_refl _, ?_, ?_⟩
+  · rw [before]
+    rfl
+  · rw [before]
+    exact held
+  · rw [before]
+    rfl
+  · rw [before]
+    rfl
+  · intro k first last
+    obtain rfl : k = n := Nat.le_antisymm last first
+    rw [before]
+    exact ⟨⟨⟨fixedCheckedRow, rfl, rfl, rfl⟩, held, rfl⟩, rfl, rfl⟩
+  · left
+    refine ⟨false, ?_, ?_⟩
+    · unfold CutoverConclusion
+      dsimp only
+      rw [before, after]
+      exact ⟨owner, Or.inl finish, rfl, rfl, fixedOrdinaryCovered merge, rfl, rfl, rfl, rfl, rfl,
+        fun id awaiting => (pending id awaiting).elim⟩
+    · rw [after]
+      exact ⟨⟨{ fixedCheckedRow with stepless := false }, rfl, rfl, rfl⟩, held, rfl⟩
+
+theorem growingLateCutoverNeverEnds (merge : OpaqueMerge.State) (sender : RuleRunner.SenderState)
+    (r : Runner growing) (n : Nat)
+    (state : ∀ k, r.state (n + k) = (growingLateTail merge sender).state k)
+    (event : ∀ k, r.event (n + k) = (growingLateTail merge sender).event k) :
+    ¬ CutoverOwed r n lateKey := by
+  rintro ⟨row, old, target, res, _, _, _, _, _, _, m, later, _, outcome⟩
+  have noDrain (k : Nat) (e : NativeDrain.Event) : r.event (n + k) ≠ .drain e := by
+    rw [event]
+    rcases (growingLateTailEventCases merge sender k).2.2 with ⟨_, _, _, _, step⟩ | ⟨_, _, step⟩ | step <;>
+      rw [step] <;> intro impossible <;> cases impossible
+  rcases outcome with ⟨abort, conclusion, _⟩ | terminal
+  · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+    rcases conclusion.2.1 with native | ⟨attachment, _⟩
+    · exact noDrain k _ native
+    · rw [state] at attachment
+      change (lateTailState merge k).modeIssue = _ at attachment
+      unfold lateTailState at attachment
+      split at attachment <;>
+        have absent := (stage merge (k / 3)).unattached
+        all_goals rw [absent] at attachment <;> cases attachment
+  · obtain ⟨k, after, _, release, _⟩ := terminal.2.2.1
+    obtain ⟨sample, rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_trans later (Nat.le_of_lt after))
+    unfold Seen at release
+    rw [event] at release
+    rcases (growingLateTailEventCases merge sender sample).2.2 with ⟨_, _, _, _, step⟩ | ⟨_, _, step⟩ | step <;>
+      rw [step] at release <;> cases release
+
+#print axioms fixedLateCutoverOwed
+#print axioms growingLateCutoverNeverEnds
+
+theorem growingLateFailsR9B (merge : OpaqueMerge.State) (sender : RuleRunner.SenderState)
+    (r : Runner growing) (b : Boundary) (n : Nat)
+    (state : ∀ k, r.state (n + k) = (growingLateTail merge sender).state k)
+    (event : ∀ k, r.event (n + k) = (growingLateTail merge sender).event k) :
+    ¬ r9B r b := by
+  have cut : r.state n = lateChecked merge := state 0
+  have notOwned : ¬ RuleRunner.nativeDeciderOwns (lateChecked merge).native.drain (lateChecked merge).fleet lateKey := by
+    rintro ⟨_, _, _, _, phase, _⟩
+    cases phase
+  have noChoice (since : Nat) : ¬ (lateChecked merge).native.choice.candidate lateKey since := by
+    intro candidate
+    repeat' first
+      | exact candidate
+      | rcases candidate with ⟨candidate, _⟩ | ⟨⟨_, attempt, _, impossible⟩, _, _, _⟩
+      | cases impossible
+  intro noStranding
+  have row : (world (r.state n)).dispatch.issues lateKey.issue = some fixedCheckedRow := by rw [cut]; rfl
+  have working : Working (r.state n) lateKey := by
+    rw [cut]
+    left
+    exact ⟨frozenReservation, List.mem_singleton.mpr rfl, rfl, Or.inr ⟨_, rfl⟩⟩
+  rcases noStranding.1 n lateKey fixedCheckedRow working row rfl (by intro h; cases h)
+      (by intro stop h; cases h) with executable | release | waiting | draining | legacy
+  · rcases executable with grant | architect | pending | wake | terminal | work | live | worker | choice
+    · unfold PendingGrant at grant
+      rw [cut] at grant
+      obtain ⟨res, held, _, _, _, unanswered, _⟩ := grant
+      change res ∈ [frozenReservation] at held
+      obtain rfl := List.mem_singleton.mp held
+      cases unanswered
+    · exact notOwned (cut ▸ architect.1.2.2)
+    · rw [cut] at pending
+      obtain ⟨_, _, impossible, _⟩ := pending
+      cases impossible
+    · rw [cut] at wake
+      obtain ⟨_, ⟨_, impossible, _⟩, _⟩ := wake
+      cases impossible
+    · rw [cut] at terminal
+      obtain ⟨_, _, impossible, _⟩ := terminal
+      cases impossible
+    · rw [cut] at work
+      obtain ⟨_, _, impossible, _⟩ := work
+      cases impossible
+    · rw [cut] at live
+      obtain ⟨_, ⟨_, impossible⟩, _⟩ := live
+      cases impossible
+    · obtain ⟨_, owed, _⟩ := worker
+      exact notOwned (cut ▸ owed.2.2.2.1)
+    · unfold PendingChoice at choice
+      rw [cut] at choice
+      obtain ⟨since, candidate, _⟩ := choice
+      exact noChoice since candidate
+  · rcases release.1 with architect | ⟨_, worker⟩ | ⟨_, _, _, pending⟩
+    · exact notOwned (cut ▸ architect.2.2)
+    · exact notOwned (cut ▸ worker.2.2.2.1)
+    · unfold PendingStart at pending
+      rw [cut] at pending
+      cases pending.1
+  · rw [cut] at waiting
+    obtain ⟨_, ⟨_, impossible, _⟩, _⟩ := waiting
+    cases impossible
+  · exact growingLateCutoverNeverEnds merge sender r n state event draining
+  · rw [cut] at legacy
+    obtain ⟨other, _, found, _, legacyMode, _⟩ := legacy
+    have same : other = fixedCheckedRow := Option.some.inj found.symm
+    subst other
+    cases legacyMode
+
+#print axioms growingLateFailsR9B
+
 end
 end Engine.V7.Contracts.Proofs.R9
