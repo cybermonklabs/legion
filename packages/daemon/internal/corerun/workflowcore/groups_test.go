@@ -123,8 +123,10 @@ func TestAnOperatorRetryWaitingForChildrenDropsItsRunningAgent(t *testing.T) {
 					ArtifactID: "retry-plan", GivenBy: "legion-l-l-7-architect", GivenAt: now}
 				rows := []record.PlanTask{{Issue: key, Generation: generation, Task: task, PlanVersion: 1,
 					BlockText: "Test the work.", State: record.TaskRunning, Place: contractStep(1)}}
+				// A retained agent name reserved for another role runs on the tester's claim: only
+				// a built-in role's name is reserved (pods.ClaimNameReserved).
 				steps := []record.PlanStep{
-					{Issue: key, Generation: generation, Task: task, Position: 1, Role: "tester", Type: plan.TypeTesting, AgentKey: "x", Agent: "x"},
+					{Issue: key, Generation: generation, Task: task, Position: 1, Role: "tester", Type: plan.TypeTesting, AgentKey: "x", Agent: "implementer"},
 					{Issue: key, Generation: generation, Task: task, Position: 2, Role: "reviewer", Type: plan.TypeReview, AgentKey: "y", Agent: "y"},
 				}
 				if err := records.PutPlan(ctx, tx, v, rows, steps); err != nil {
@@ -158,11 +160,8 @@ func TestAnOperatorRetryWaitingForChildrenDropsItsRunningAgent(t *testing.T) {
 			var before, after workflow.State
 			var effects []workflow.Effect
 			var event workflow.Event
-			roles := plan.BuiltinRoles()
-			// A retained agent name reserved for another role runs on the tester's claim.
-			roles["x"] = plan.RoleDef{Name: "x", Type: plan.TypeReview}
 			flow := engine.New(records, engine.Config{Project: project, Clock: func() time.Time { return now },
-				Deployment: plan.Deployment{Roles: roles}}, nil, func(_ record.Store, flow *engine.Engine) engine.CoreEvents {
+				Deployment: plan.Deployment{Roles: plan.BuiltinRoles()}}, nil, func(_ record.Store, flow *engine.Engine) engine.CoreEvents {
 				adapter := workflowcore.New(records, flow)
 				probe := &changedCore{ComposedCore: workflowcore.Composed(adapter)}
 				probe.step = func(ctx context.Context, tx pgx.Tx, subject string, s composed.WorkflowState, e composed.WorkflowEvent) (
@@ -183,12 +182,12 @@ func TestAnOperatorRetryWaitingForChildrenDropsItsRunningAgent(t *testing.T) {
 			if err != nil || result.Refusal != nil {
 				t.Fatalf("operator retry = %+v, %v; want taken", result, err)
 			}
-			wantOccupant := workflow.AgentOccupant{Task: task, Place: 1, Agent: "x", ClaimAgent: "tester"}
+			wantOccupant := workflow.AgentOccupant{Task: task, Place: 1, Agent: "implementer", ClaimAgent: "tester"}
 			if event.Kind != workflow.EventRetry || event.At != 200 || event.Retry.Role != workflow.Tester ||
 				event.Retry.Claim != string(worker) ||
 				before.Generation != generation || before.LastEffect != 5 || !before.RunningAgentsKnown ||
 				!reflect.DeepEqual(before.RunningAgents, []workflow.AgentOccupant{wantOccupant}) {
-				t.Fatalf("retry event %+v at %d and input generation=%d lastEffect=%d occupants=%+v; want retry of %s at 200 and (a,1,x,tester) in generation 3 at effect 5",
+				t.Fatalf("retry event %+v at %d and input generation=%d lastEffect=%d occupants=%+v; want retry of %s at 200 and (a,1,implementer,tester) in generation 3 at effect 5",
 					event.Retry, event.At, before.Generation, before.LastEffect, before.RunningAgents, worker)
 			}
 			if len(before.Tasks) != 1 {
@@ -427,10 +426,8 @@ func TestALinkedPullRequestsDecisionIsReadAndWritten(t *testing.T) {
 	}
 }
 
-// What the step reads of the plan is the record's: the roles it defines, each task's needs and
-// join, the owner's retro, and the state and head of each task's own pull request and whether it
-// merged into another issue's branch; and an issue whose status is out of the workflow reads as out
-// of it.
+// The core reads each task's needs, join, owner's retro and pull request from the record.
+// An issue with a status outside the workflow is marked out of the workflow.
 func TestThePlansFactsAndTheWorkflowStatusAreTheRecords(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Reviewing, nil)
@@ -443,8 +440,7 @@ func TestThePlansFactsAndTheWorkflowStatusAreTheRecords(t *testing.T) {
 		if _, err := tx.Exec(ctx, `update issues set status = 'backlog' where key = $1`, issueKey); err != nil {
 			return err
 		}
-		return record.NewStore().PutPlanRoles(ctx, tx, issueKey, 7, 0, []record.PlanRole{{Issue: issueKey, Generation: 7, Role: "prober",
-			PlanVersion: 0, Type: plan.TypeTesting, Model: "m", Prompt: "probe it"}})
+		return nil
 	})
 	s := r.load(workflow.NewReport(0, workflow.Report{Key: "read", Role: "reviewer", Task: "default"}))
 	task := s.Tasks[0]
@@ -454,8 +450,8 @@ func TestThePlansFactsAndTheWorkflowStatusAreTheRecords(t *testing.T) {
 		t.Errorf("the task reads %+v, want need b, its join blocked, no owner's retro and its own pull request open at h4 asking b2 merged forward, "+
 			"merged into another issue's base", task)
 	}
-	if !s.PullRequest.MergedIntoIssueBase || !s.OutOfWorkflow || !reflect.DeepEqual(s.PlanRoles, []string{"prober"}) {
-		t.Errorf("the state reads the pull request merged into another issue's base %v, out of the workflow %v and the plan's roles %v; want both and [prober]",
-			s.PullRequest.MergedIntoIssueBase, s.OutOfWorkflow, s.PlanRoles)
+	if !s.PullRequest.MergedIntoIssueBase || !s.OutOfWorkflow {
+		t.Errorf("the state reads the pull request merged into another issue's base %v, out of the workflow %v; want both",
+			s.PullRequest.MergedIntoIssueBase, s.OutOfWorkflow)
 	}
 }

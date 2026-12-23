@@ -114,9 +114,9 @@ go_library(
     importpath = "github.com/sjawhar/envoy/loadtest",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/cipheroauth",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/asks",
@@ -125,7 +125,6 @@ go_library(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/nettimeout",
-        "//packages/envoy/internal/oauthrefusal",
         "//packages/envoy/listenerwire",
         "//packages/envoy/loadtest/listenerclient",
         "//packages/envoy/natsconn",
@@ -185,6 +184,7 @@ go_test(
     name = "loadtest_test",
     srcs = [
         "cloudsqlcpu_test.go",
+        "events_test.go",
         "guard_test.go",
         "loopseed_check_test.go",
         "loopseed_export_test.go",
@@ -278,6 +278,18 @@ filegroup(
         "//scripts/e2e/lib:reads_envoy_loadtest",
     ],
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
+)
+
+# Job test-x86_64: migration and build-record paths over fakes, without a stack.
+# keep
+harness_test(
+    name = "stack_test",
+    src = "stack.test.sh",
+    data = [
+        "testdata/build-record-before-migrate-step.json",
+        "testdata/build-record-migrate-step.json",
+        ":common_scripts",
+    ],
 )
 
 # Exercise marker encoding and isolation between runs without a database.
