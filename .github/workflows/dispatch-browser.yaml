@@ -83,18 +83,18 @@ jobs:
       - name: Restore the shard's test outputs
         if: always()
         run: .github/scripts/dispatch-browser-shard-outputs.sh "${{ matrix.shard }}" "$RUNNER_TEMP/bazel-test/${{ inputs.job }}-shard-${{ matrix.shard }}/bep.json"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: ${{ inputs.job }}-blob-shard-${{ matrix.shard }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/leg-report
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: ${{ inputs.job }}-record-shard-${{ matrix.shard }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/dispatch-e2e-record
       # why: .github/ci-notes/dispatch-browser.md#shard-traces
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: ${{ inputs.job }}-test-results-shard-${{ matrix.shard }}-${{ github.run_attempt }}
@@ -157,20 +157,20 @@ jobs:
           PROJECT: ${{ matrix.project }}
         run: echo "dir=$(bazel info --config=ci bazel-testlogs)/packages/dispatch/e2e_${PROJECT//-/_}/test.outputs" >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/dispatch-browser.md#alone-blobs
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: ${{ inputs.job }}-blob-alone-${{ matrix.project }}-${{ github.run_attempt }}
           path: |
             ${{ steps.outputs.outputs.dir }}/blob-report
             ${{ steps.outputs.outputs.dir }}/rows
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: ${{ inputs.job }}-record-alone-${{ matrix.project }}-${{ github.run_attempt }}
           path: ${{ steps.outputs.outputs.dir }}/dispatch-e2e-record
       # why: .github/ci-notes/dispatch-browser.md#alone-traces
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: ${{ inputs.job }}-test-results-alone-${{ matrix.project }}-${{ github.run_attempt }}
@@ -258,20 +258,20 @@ jobs:
           done
           printf '%s\n' "$total" > "$out/rows/alone-chromium-layout.txt"
       # why: .github/ci-notes/dispatch-browser.md#alone-blobs
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: ${{ inputs.job }}-blob-alone-chromium-layout-${{ github.run_attempt }}
           path: |
             ${{ steps.outputs.outputs.dir }}/blob-report
             ${{ steps.outputs.outputs.dir }}/rows
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: ${{ inputs.job }}-record-alone-chromium-layout-${{ github.run_attempt }}
           path: ${{ steps.outputs.outputs.dir }}/dispatch-e2e-record
       # why: .github/ci-notes/dispatch-browser.md#alone-traces
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: ${{ inputs.job }}-test-results-alone-chromium-layout-${{ github.run_attempt }}
@@ -391,7 +391,7 @@ jobs:
           --test_env=LC_ALL --test_env=LANG
           //packages/dispatch:e2e_multiprocess
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-traces
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: ${{ inputs.job }}-multiprocess-test-results-${{ github.run_attempt }}
@@ -423,7 +423,7 @@ jobs:
         id: outputs
         if: failure()
         run: echo "dir=$(bazel info --config=ci bazel-testlogs)/packages/dispatch/e2e_verified_github/test.outputs" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: ${{ inputs.job }}-verified-github-test-results-${{ github.run_attempt }}
@@ -454,7 +454,7 @@ jobs:
         id: outputs
         if: failure()
         run: echo "dir=$(bazel info --config=ci bazel-testlogs)/packages/dispatch/e2e_multiprocess_witness/test.outputs" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: ${{ inputs.job }}-multiprocess-witness-test-results-${{ github.run_attempt }}
@@ -497,7 +497,7 @@ jobs:
         id: outputs
         if: failure()
         run: echo "dir=$(bazel info --config=ci bazel-testlogs)/packages/dispatch/e2e_embedder/test.outputs" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: ${{ inputs.job }}-embedder-test-results-${{ github.run_attempt }}
@@ -542,7 +542,7 @@ jobs:
           --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=LC_ALL --test_env=LANG
           //packages/dispatch:e2e_visual
       # why: .github/ci-notes/dispatch-browser.md#visual-uploads
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: ${{ inputs.job }}-visual-${{ github.run_attempt }}
@@ -576,7 +576,7 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#why-every-legs-blob-report-is-downloaded-without-merge-multiple-and-the-two-layouts-it-lands-in
       - name: Download every leg's blob report
         id: download-blobs
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: ${{ inputs.job }}-blob-*
           path: ${{ runner.temp }}/blobs
@@ -595,7 +595,7 @@ jobs:
         working-directory: packages/dispatch
       - name: Upload the merged report
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ inputs.job }}-report-${{ github.run_attempt }}
           path: |

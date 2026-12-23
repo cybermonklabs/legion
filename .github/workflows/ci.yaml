@@ -106,7 +106,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/ci-targets/gate.sh
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-gate-${{ github.run_attempt }}
           path: ${{ runner.temp }}/ci-gate-record/gate.json
@@ -160,7 +160,7 @@ jobs:
           jq --arg event "$GITHUB_EVENT_NAME" --arg sha "$GITHUB_SHA" --arg ref "$GITHUB_REF" '{event_name: $event, sha: $sha, ref: $ref, pull_request: (.pull_request | if . then {number} else null end), inputs: .inputs}' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/event-fields/event-fields.json"
       - name: Keep dispatch inputs
         if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: event-fields
           path: ${{ runner.temp }}/event-fields
@@ -208,7 +208,7 @@ jobs:
       # overwrite: a re-run of targets replaces the earlier attempt's artifact, which
       # upload-artifact would otherwise refuse.
       - name: Keep the selection for the legs and ci-ok
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-targets
           path: ${{ runner.temp }}/ci-targets
@@ -284,7 +284,7 @@ jobs:
       - id: setup-go
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         continue-on-error: true
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: packages/daemon/go.mod
           go-download-base-url: https://go.dev/dl
@@ -361,7 +361,7 @@ jobs:
       - name: Keep the quality report for its publisher
         if: ${{ !cancelled() && github.event_name == 'pull_request' && vars.QUALITY_REPORT != 'off' }}
         continue-on-error: true
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: quality-report
           path: ${{ runner.temp }}/quality
@@ -416,7 +416,7 @@ jobs:
         timeout-minutes: 2
         run: .github/scripts/fetch-main-history.sh
       - name: Download this run's selection
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ci-targets
           path: ${{ runner.temp }}/ci-targets
@@ -497,7 +497,7 @@ jobs:
         run: .github/scripts/fetch-main-history.sh
       - &selection
         name: Download this run's selection
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ci-targets
           path: ${{ runner.temp }}/ci-targets
@@ -724,7 +724,7 @@ jobs:
         if: ${{ !cancelled() }}
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: &upload-with
           name: bazel-bep-${{ github.job }}-${{ matrix.leg }}
           path: ${{ runner.temp }}/leg
@@ -871,7 +871,7 @@ jobs:
       - *setup-bun
       # The docs site's build runs on Node 24.
       - if: steps.restores.outputs.empty != 'true'
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       # The host tools the x86_64 class's tests run, gated as on the arm64 legs. Oh My Pi is no
@@ -998,7 +998,7 @@ jobs:
       # why: .github/ci-notes/ci-job-test-arm64.md#the-evidence-upload
       - name: Keep this leg's evidence
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: *upload-with
       - *verdict
       - *failed-targets

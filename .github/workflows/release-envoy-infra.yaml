@@ -82,7 +82,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: packages/envoy/infra/go.mod
           go-download-base-url: https://go.dev/dl
@@ -255,7 +255,7 @@ jobs:
           echo "envoy-infra --version: $cli_version"
           test "$cli_version" = "$VERSION"
       # The archives, exactly as built and smoke-tested, for publish.
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.version.outputs.skip != 'true'
         with:
           name: envoy-infra-assets
@@ -297,7 +297,7 @@ jobs:
           ref: ${{ env.RELEASE_SHA }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: envoy-infra-assets
           path: assets
@@ -451,7 +451,7 @@ jobs:
           ref: ${{ env.RELEASE_SHA }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: aws-provider-assets
           path: assets
@@ -545,7 +545,7 @@ jobs:
           tar -C "$layout" --dereference -cf "$RUNNER_TEMP/nats-hub.oci.tar" .
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "nats-hub image index: $digest"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nats-hub-oci
           path: ${{ runner.temp }}/nats-hub.oci.tar
@@ -599,12 +599,12 @@ jobs:
           fi
           echo "attested=$attested" >> "$GITHUB_OUTPUT"
           echo "$IMAGE@$DIGEST attested: $attested"
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: steps.attested.outputs.attested != 'true'
         with:
           name: nats-hub-oci
           path: ${{ runner.temp }}/oci
-      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         if: steps.attested.outputs.attested != 'true'
         with:
           registry: ghcr.io
