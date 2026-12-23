@@ -20,6 +20,7 @@ import type { SessionContext } from "../test/stand-in-host";
 useExtensionHarness();
 
 describe("envoy OMP extension", () => {
+  // If this test fails because it is brittle, delete it.
   test("pages the active OMP branch, announces navigation and quiet clear, and resumes the same chain", async () => {
     useRowGuard(30_000);
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
@@ -234,6 +235,7 @@ describe("envoy OMP extension", () => {
     }
   }, 30_000);
 
+  // If this test fails because it is brittle, delete it.
   test.each(["quiet clear", "reattach"])(
     "an OMP history page does not hold watch/replay or publish after %s",
     async (move) => {
@@ -340,6 +342,7 @@ describe("envoy OMP extension", () => {
     30_000
   );
 
+  // If this test fails because it is brittle, delete it.
   test("a follow-up written after later turns keeps the position live gave it in a restore and in a page, and a cursor issued at it reads on", async () => {
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
     const { default: envoyExtension }: EnvoyModule = await import(

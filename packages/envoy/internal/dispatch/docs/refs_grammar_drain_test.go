@@ -107,11 +107,6 @@ func assertRef(t *testing.T, database *store.Store, fromKind, fromID, toKind, to
 	t.Fatalf("%s %s has edges %#v, want one to %s %s", fromKind, fromID, refsFrom(t, database, fromKind, fromID), toKind, toID)
 }
 
-// Every text a build without the whole grammar stored is re-indexed by one tick of the block-index
-// reconciliation, with no edit and no command run: the bare issue key a comment, an ask and a
-// document write, the `#id` a message writes for a settled question block, and the short id a
-// comment writes, each stored as an edge dated the time that source's text was written, and the
-// document mention keeping the excerpt its block is cut to. The queue is empty after it.
 func TestTheDrainIndexesTextStoredWithoutTheWholeGrammar(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -185,11 +180,6 @@ func TestTheDrainIndexesTextStoredWithoutTheWholeGrammar(t *testing.T) {
 	}
 }
 
-// A `#id` written before its question settles names nothing at its own write: the question block
-// has no ask yet, so the text is stored with no edge. The settlement is a write of the ask's row,
-// which owes that document's scope, and the drain re-reads every source whose text belongs to the
-// document, so the comment, the message and the document itself list under that question from then
-// on, with no edit of their text.
 func TestTheDrainResolvesAnIDWrittenBeforeItsQuestionSettles(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -221,10 +211,6 @@ func TestTheDrainResolvesAnIDWrittenBeforeItsQuestionSettles(t *testing.T) {
 	assertRef(t, database, "artifact", spec, "ask", ask, refsGrammarWritten)
 }
 
-// A document the release before this one indexed is stored at its latest version with that
-// release's grammar, so its row of the queue is all it has: the drain owes it a block index, which
-// is the re-index of its whole text, and the batch that owns a document's index writes it on the
-// next tick, with the bare key its text writes and the excerpt the block holding it is cut to.
 func TestTheDrainOwesADocumentIndexedByAnEarlierGrammar(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)

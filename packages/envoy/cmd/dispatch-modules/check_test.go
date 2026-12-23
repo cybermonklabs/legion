@@ -446,9 +446,6 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 	})
 }
 
-// TestCheckRefusesALineCommittedBetweenTheMarkers plants a line between each pair of markers of the
-// fixture's lint file, whose sections lint fills in its copy, and holds that check and check
-// --exact fail, naming that section alone; a blank line there passes.
 // If this test fails because it is brittle, delete it.
 func TestCheckRefusesALineCommittedBetweenTheMarkers(t *testing.T) {
 	t.Parallel()

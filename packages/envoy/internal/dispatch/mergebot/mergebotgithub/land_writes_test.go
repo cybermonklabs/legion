@@ -43,7 +43,6 @@ func landClientForApp(t *testing.T, slug string, handle http.HandlerFunc, option
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Error(err)
 			}
-			// The bot's writes carry the broker's grants, so no repository-scoped token is minted.
 			if len(body.RepositoryIDs) > 0 {
 				t.Errorf("a repository-scoped token was minted: %+v", body)
 				w.WriteHeader(http.StatusBadRequest)
@@ -63,9 +62,6 @@ func landClientForApp(t *testing.T, slug string, handle http.HandlerFunc, option
 	return c
 }
 
-// EventRuns lists ci.yaml's runs of one event at the exact commit that the bot's App started: a
-// staging's push runs, with the branch each ran on, and never a run of another event, another
-// commit or another actor, such as a person's push of the same commit to the same branch.
 func TestEventRunsListsTheEventsRunsAtTheExactCommit(t *testing.T) {
 	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/repos/acme/widgets/actions/workflows/ci.yaml/runs" || r.URL.Query().Get("event") != mergebot.StagingRunEvent || r.URL.Query().Get("head_sha") != head {
@@ -83,9 +79,6 @@ func TestEventRunsListsTheEventsRunsAtTheExactCommit(t *testing.T) {
 	}
 }
 
-// The bot's commits are pushed with a token of the App WithWriterApp names, so the push runs are
-// that App's: where it is not the reads' own App, a run of the writer App is kept, and a run of
-// the reads' own App or of any other account is not.
 func TestEventRunsKeepsTheWriterAppsRunsWhereItIsNotTheReadsApp(t *testing.T) {
 	main := landClientForApp(t, "legion-envoy", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/repos/acme/widgets/actions/workflows/ci.yaml/runs" {
@@ -120,8 +113,6 @@ func TestEventRunsKeepsTheOriginalAttemptAfterARerun(t *testing.T) {
 	}
 }
 
-// The bot reads a commit's root tree, its parents and when it was committed: the committer date
-// of the squash commit its own merge call made is when that layer landed.
 func TestLandReadsTheCommitsTreeParentsAndCommitterDate(t *testing.T) {
 	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/repos/acme/widgets/git/commits/"+head {
@@ -137,9 +128,6 @@ func TestLandReadsTheCommitsTreeParentsAndCommitterDate(t *testing.T) {
 	}
 }
 
-// The bot's merges squash and pin the tested head, under the land profile's placeholder, and the
-// stack merge sends no merge_action: GitHub refuses a GitHub App the merge_queue action. A 4xx answer
-// merged nothing; a 5xx leaves the merge's outcome unknown.
 func TestLandWritesSquashMergesPinnedToTheTestedHead(t *testing.T) {
 	var bodies []map[string]any
 	status := http.StatusOK
@@ -197,11 +185,6 @@ func TestLandWritesSquashMergesPinnedToTheTestedHead(t *testing.T) {
 	}
 }
 
-// The airlock proxy answers 407 GRANT_NOT_LIVE inside a tunnel it already opened when the grant has
-// ended since; GitHub saw nothing, so a merge so answered is never a refusal of GitHub's: a squash
-// merge's outcome is unknown and the next step merges with a new grant, and a stack's call is one
-// never sent (TestLandWritesTakeAStackCallThatNeverReachedGitHubAsNotSent). A 405 from GitHub stays
-// a refusal.
 func TestLandWritesTakeAnEndedGrantsProxyAnswerAsUnknown(t *testing.T) {
 	status := http.StatusProxyAuthRequired
 	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -230,15 +213,12 @@ func TestLandWritesTakeAnEndedGrantsProxyAnswerAsUnknown(t *testing.T) {
 	}
 }
 
-// refusedGrants is a broker that grants nothing.
 type refusedGrants struct{}
 
 func (refusedGrants) Grant(context.Context, string) (brokertokens.Grant, error) {
 	return brokertokens.Grant{}, errors.New("broker: GITHUB_MERGE_BOT_LAND is not granted")
 }
 
-// dialRefused refuses the connection of each merge-async call before the request is sent, as a
-// refused dial to GitHub or to the airlock proxy does, and sends every other request on.
 type dialRefused struct{ next http.RoundTripper }
 
 func (d dialRefused) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -248,8 +228,6 @@ func (d dialRefused) RoundTrip(r *http.Request) (*http.Response, error) {
 	return d.next.RoundTrip(r)
 }
 
-// A refused grant, a proxy's 407, and a refused connection before the request was sent prove
-// that no request reached GitHub. A GitHub 405 is a refusal and a 502 leaves the outcome unknown.
 func TestLandWritesTakeAStackCallThatNeverReachedGitHubAsNotSent(t *testing.T) {
 	status := http.StatusProxyAuthRequired
 	handle := func(w http.ResponseWriter, r *http.Request) {

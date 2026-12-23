@@ -8,7 +8,6 @@ import (
 	"time"
 )
 
-// Warming only the active large issues leaves the small and quiet lists to their first read.
 func TestAStartingServerWarmsTheCommentListsOfActiveLargeIssues(t *testing.T) {
 	t.Parallel()
 	world, _ := newAsOfThreadWorld(t, "WARMC")

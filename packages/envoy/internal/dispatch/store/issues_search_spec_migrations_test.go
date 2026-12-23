@@ -6,11 +6,6 @@ import (
 	"testing"
 )
 
-// The pair that puts an issue's primary document in the issue's own keyword vector:
-// 20261105145242 redefines the issues trigger's function and re-indexes the issues stored before
-// it, and 20261105145243 adds the trigger on artifact_versions that keeps the vector current.
-// 20261124034909 makes that trigger re-vector an issue once for a statement's versions, and
-// 20261128062654 makes 0140's trigger beside it enqueue the issue's embedding text once.
 const (
 	beforeIssuesSearchSpec  = 20261103070013
 	issuesSearchSpec        = 20261105145242
@@ -18,8 +13,6 @@ const (
 	embeddingsEnqueueLatest = 20261128062654
 )
 
-// seedIssueWithSpec writes one issue, its primary document and one version of it, at whatever
-// schema the caller has migrated to, and returns the issue's key.
 func seedIssueWithSpec(t *testing.T, ctx context.Context, store *Store, number int, title, spec string) string {
 	t.Helper()
 	if _, err := store.Pool.Exec(ctx, `
@@ -45,7 +38,6 @@ func seedIssueWithSpec(t *testing.T, ctx context.Context, store *Store, number i
 	return key
 }
 
-// matchesIssue reads whether one issue's keyword vector matches query.
 func matchesIssue(t *testing.T, ctx context.Context, store *Store, key, query string) bool {
 	t.Helper()
 	var matches bool
@@ -57,8 +49,6 @@ func matchesIssue(t *testing.T, ctx context.Context, store *Store, key, query st
 	return matches
 }
 
-// rankIssue reads ts_rank_cd of one issue's keyword vector against query, the rank api/search.go
-// orders the issue arm by.
 func rankIssue(t *testing.T, ctx context.Context, store *Store, key, query string) float32 {
 	t.Helper()
 	var rank float32
@@ -70,10 +60,6 @@ func rankIssue(t *testing.T, ctx context.Context, store *Store, key, query strin
 	return rank
 }
 
-// 20261105145242 on a database that already holds issues: an issue whose title shares no word
-// with its primary document is found by that document's words once the migration has re-indexed
-// it, and the words of its key and title still outrank them, so the spec rides at a lower weight
-// rather than at the title's.
 func TestIssuesSearchSpecMigrationReindexesTheIssuesStoredBeforeIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -113,8 +99,6 @@ func TestIssuesSearchSpecMigrationReindexesTheIssuesStoredBeforeIt(t *testing.T)
 	}
 }
 
-// 20261105145243's trigger re-indexes an issue when its primary document gains a version, which
-// is the only write that changes the issue's vector without touching the issue's own row.
 func TestTheIssuesSearchTriggerIndexesAVersionWrittenAfterIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -141,16 +125,6 @@ func TestTheIssuesSearchTriggerIndexesAVersionWrittenAfterIt(t *testing.T) {
 	}
 }
 
-// One statement that inserts many versions of an issue's primary document re-vectors the issue
-// once (20261124034909), where 20261105145243's trigger re-vectored it for each version, every
-// time over the same latest version. The issue ends with the vector the schema before the change
-// wrote, byte for byte, so the change is the count alone. Each re-vector is an update of the
-// issue's search, which 20261101182522's trigger records in search_term_queue, so the queue
-// counts them. The second case's latest version holds no markdown (an image), which fires no
-// trigger; the version below it still re-vectors the issue, over that image version as before.
-// The third inserts a version below one the document already holds: it re-vectors nothing, where
-// the old body rewrote the vector the stored latest version already gave, so the vector is the
-// same only because it was current; no writer inserts below the latest.
 func TestAMultiVersionInsertReVectorsItsIssueOnce(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -219,12 +193,6 @@ func TestAMultiVersionInsertReVectorsItsIssueOnce(t *testing.T) {
 	}
 }
 
-// countEmbeddingsEnqueues makes every later call of embeddings_enqueue in store's database leave a
-// row in embedding_enqueues and then do what it did before: the function the triggers call by name
-// is renamed, and a function of its old name records the call and calls the renamed one. The table
-// is an ordinary one of the test's own database, not a temporary one, which would belong to the
-// one connection that made it, where the triggers run on whichever connection of the pool the
-// insert takes.
 func countEmbeddingsEnqueues(t *testing.T, ctx context.Context, store *Store) {
 	t.Helper()
 	if _, err := store.Pool.Exec(ctx, `
@@ -240,23 +208,6 @@ func countEmbeddingsEnqueues(t *testing.T, ctx context.Context, store *Store) {
 	}
 }
 
-// 20261128062654 makes one statement that inserts many versions of an issue's primary document
-// enqueue the issue's embedding text once, where 0140's trigger enqueued it for each version, every
-// time over the same latest version. The test opens two databases, one at the schema before the
-// migration and one at the latest, and its subtests run in order on them, so the template of the
-// schema before, which whichever test asks for it first builds, is paid in this setup and in no
-// subtest. The two databases are the test's own and it touches nothing another test shares, so it
-// runs in parallel with the package's other tests.
-//
-// Each insert case then writes an issue of its own in both databases, and counts the calls of
-// embeddings_enqueue its insert makes for that issue (countEmbeddingsEnqueues). The issue's
-// embeddings row ends with the text and the hash the schema before left, so the change is the
-// count alone. 0140's trigger has no `when`, so in the second case the latest version, an image,
-// fires it as the seven below it do: before, each of the eight enqueued the text the image leaves,
-// the title alone; after, the image's firing alone does. The third inserts a version below one the
-// document already holds: it enqueues nothing, where the old body enqueued the stored latest
-// version's text again, which embeddings_enqueue skipped since its hash was unchanged; no writer
-// inserts below the latest.
 func TestTheEnqueueOnceMigrationEnqueuesAMultiVersionInsertOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -292,8 +243,6 @@ func TestTheEnqueueOnceMigrationEnqueuesAMultiVersionInsertOnce(t *testing.T) {
 						t.Fatalf("write the version the insert lands below: %v", err)
 					}
 				}
-				// The seed and the setup call embeddings_enqueue too, so the count is the difference
-				// across the insert.
 				count := `select count(*) from embedding_enqueues where kind = 'issue' and id = $1`
 				var queued int
 				if err := store.Pool.QueryRow(ctx, count, key).Scan(&queued); err != nil {

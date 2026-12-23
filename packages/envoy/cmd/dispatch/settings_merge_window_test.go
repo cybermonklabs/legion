@@ -22,8 +22,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_MERGE_BOT_CI":                 retiredMergeBotCISetting,
 })
 
-// retiredMergeBotCISetting is DISPATCH_MERGE_BOT_CI as the boot reads it: unset, nothing is logged;
-// set, one warning names it and why no setting replaces it, and the boot goes on.
 func retiredMergeBotCISetting(t *testing.T) {
 	log := &logtest.Recorder{}
 	logtest.SetDefault(t, log)

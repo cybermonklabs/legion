@@ -1,21 +1,5 @@
 package legionfacts
 
-// This file holds the base's pass under test: every issue_facts and issue_filings row after
-// the base's whole pass and four narrow passes on one fixed history, at one fixed clock.
-// testdata/fa1a7917-pass.json was recorded by main's own code at fa1a7917, not by this head.
-// Only this test file was copied into a copy of that commit; its existing test helpers supply
-// the seed, consumer, table reads, comparison and JSON encoding. No production file changed:
-//
-//	d=$(mktemp -d "$TMPDIR/base-fa1a7917.XXXXXX") && git archive fa1a7917 | tar -x -C "$d"
-//	cp packages/envoy/internal/dispatch/legionfacts/base_pass_oracle_test.go "$d/packages/envoy/internal/dispatch/legionfacts/"
-//	(cd "$d/packages/envoy" && DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" LEGIONFACTS_RECORD_BASE_PASS=1 \
-//		go test -count=1 -run '^TestAPassWritesTheBasesFactsAndFilings$' -v ./internal/dispatch/legionfacts/)
-//	cp "$d/packages/envoy/internal/dispatch/legionfacts/testdata/fa1a7917-pass.json" packages/envoy/internal/dispatch/legionfacts/testdata/
-//
-// Run from the workspace root. A second recording must write the same bytes. All timestamps
-// that reach a stored row come from the fixed history or the consumer's clock (oneTreeNow),
-// including updated_at and as_of; no column is removed or rounded for the comparison.
-
 import (
 	"encoding/json"
 	"fmt"
@@ -37,18 +21,11 @@ const (
 
 var basePassFile = filepath.Join("testdata", "fa1a7917-pass.json")
 
-// basePassCases names the inputs of the four pages beyond SeedOneTree's history.
-// The retitled session's old issue is outside that tree: an event inside the tree must not
-// hide a missing worked-issues answer by recomputing its old issue through the tree scope.
 type basePassCases struct {
 	child, waiting, blocked, left, filed, unfiled, runIssue string
 	plan                                                    workflowstore.PlanWrite
 }
 
-// basePassFixture adds observations whose two fields interleave, with each field's older mark
-// inserted after its newer one; a second-generation plan with several versions, a tasks tuple
-// with no version, two versions at one moment and a version with no tasks; and sessions whose
-// old filings do and do not have stored rows after the whole read.
 func basePassFixture(t *testing.T) (*consumer, basePassCases) {
 	t.Helper()
 	run, oneTree := newOneTree(t)
@@ -104,13 +81,10 @@ func basePassFixture(t *testing.T) (*consumer, basePassCases) {
 	return run, cases
 }
 
-// basePassActor is a fixed session and title, including the titles that the retitle page changes.
 func basePassActor(session, title string) string {
 	return fmt.Sprintf(`{"kind":"session","id":%q,"origin":{"session_title":%q}}`, session, title)
 }
 
-// appendBasePlanTuple writes the historical tuple shapes PutPlan does not itself make.
-// Both reads must preserve these shapes, not assume every tasks tuple has exactly one version.
 func appendBasePlanTuple(t *testing.T, run *consumer, plan, kind, value string, at time.Time) {
 	t.Helper()
 	run.exec(t, "append the plan's "+kind+" tuple", `
@@ -119,11 +93,8 @@ func appendBasePlanTuple(t *testing.T, run *consumer, plan, kind, value string, 
 	`, plan, kind, value, at, fmt.Sprintf(`{"kind":"session","id":%q}`, "legion-daemon:"+run.fixture.Project))
 }
 
-// TestAPassWritesTheBasesFactsAndFilings compares every column of every row with the rows the
-// base's own consumer wrote on this history: a whole read, an event on one issue, an admission
-// move, retitled and unchanged sessions with old filings, then a plan write and a checker run.
-// Its fixture deliberately makes the changed observations, plans and session reads nonempty.
 func TestAPassWritesTheBasesFactsAndFilings(t *testing.T) {
+	t.Parallel()
 	run, cases := basePassFixture(t)
 	if changed := run.pass(t); len(changed) == 0 {
 		t.Fatal("the whole read changed no row, so it computed nothing to compare")
@@ -172,11 +143,9 @@ func TestAPassWritesTheBasesFactsAndFilings(t *testing.T) {
 	run.at = run.at.Add(narrowAfter)
 	run.writeEventAs(t, cases.child, basePassActor("s-base-retitled", "Legion reviewer · "+cases.child),
 		"comment.created", `{}`, run.at.Add(-time.Minute))
-	// The controller's old filings already have rows and its title does not change.
 	run.writeEventAs(t, cases.child,
 		basePassActor("s-controller-"+run.fixture.Project, "Legion controller · "+run.fixture.Project),
 		"comment.created", `{}`, run.at.Add(-50*time.Second))
-	// This session's old filing has no row: its first Legion title makes the page owe one.
 	run.writeEventAs(t, cases.child, basePassActor("s-base-unfiled", "Legion tester · "+cases.child),
 		"comment.created", `{}`, run.at.Add(-40*time.Second))
 	narrow("retitle", cases.left)
@@ -234,7 +203,6 @@ func TestAPassWritesTheBasesFactsAndFilings(t *testing.T) {
 	}
 }
 
-// readBasePass reads the recording and refuses an empty recording or one from another commit.
 func readBasePass(t *testing.T) mainPass {
 	t.Helper()
 	raw, err := os.ReadFile(basePassFile)
@@ -251,8 +219,6 @@ func readBasePass(t *testing.T) mainPass {
 	return pass
 }
 
-// TestThePassComparisonNamesTheRowThatDiffers checks the recorded rows, not a second model of
-// the facts: removing a row and changing a column must name each project, issue and value.
 func TestThePassComparisonNamesTheRowThatDiffers(t *testing.T) {
 	want := readBasePass(t).Passes
 	if difference := passesDifference(want, want); difference != "" {

@@ -12,13 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The subcommands that parse, render or write documents hold them to the block schema the store's
-// type nodes build, as the server does, not to the file this binary embeds: backfill-block-ids,
-// backfill-anchor-blocks, backfill-graph-store and rebuild-refs open their database through
-// openMigrated, which installs the store's schema after its migration run. The store here
-// declares a typed block, claim, that the file does not, so a command holds claim as a typed block
-// only where it read the store.
-//
 //nolint:paralleltest // it installs pmdoc's process-wide block schema.
 func TestTheDocumentSubcommandsInstallTheStoresSchema(t *testing.T) {
 	ctx := context.Background()
@@ -34,7 +27,6 @@ func TestTheDocumentSubcommandsInstallTheStoresSchema(t *testing.T) {
 		t.Fatalf("add the claim type to the store: %v", err)
 	}
 
-	// Each run starts from the file's schema, which the hook also puts back once the test is over.
 	pmdoctest.UseBlockSchema(t, file)
 	var out bytes.Buffer
 	opened, ok := openMigrated(ctx, "backfill-block-ids", databaseURL, &out)
@@ -47,12 +39,6 @@ func TestTheDocumentSubcommandsInstallTheStoresSchema(t *testing.T) {
 	}
 }
 
-// backfill-files moves file bytes and parses no document, so it opens its database without the
-// block schema (openMigratedWithoutBlockSchema) and runs on a store whose types this build cannot
-// install, where a document subcommand refuses to start. The store here declares a typed block,
-// claim, with a render no build serves, so the install refuses the store's schema: the document
-// subcommand's open shows that refusal, and backfill-files then moves the row's bytes all the same.
-//
 //nolint:paralleltest // it sets environment variables for the whole process; and it installs pmdoc's process-wide block schema.
 func TestBackfillFilesRunsOnAStoreWhoseSchemaThisBuildCannotInstall(t *testing.T) {
 	ctx := context.Background()
@@ -66,7 +52,6 @@ func TestBackfillFilesRunsOnAStoreWhoseSchemaThisBuildCannotInstall(t *testing.T
 			now(), '{"kind": "system", "id": "subcommand-schema-test"}'::jsonb, 0)`, pmdoc.BuiltSchemaVersion()); err != nil {
 		t.Fatalf("add a claim type no build renders to the store: %v", err)
 	}
-	// A refused install installs nothing; the hook puts the file's schema back should one install.
 	pmdoctest.UseBlockSchema(t, decodeSchema(t, pmdoc.SchemaJSON()))
 
 	var refusal bytes.Buffer

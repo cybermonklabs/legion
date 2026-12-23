@@ -22,8 +22,6 @@ function topOfDocument(view: EditorView): string[] {
   );
 }
 
-/** The offsets of `word` in the text of the document's block at `index`, as a host computes them
- *  from the block's text alone. */
 function wordRange(view: EditorView, index: number, word: string): { from: number; to: number } {
   const text = view.state.doc.child(index).textContent;
   const from = text.indexOf(word);
@@ -55,8 +53,6 @@ test("an inline decoration marks the characters its offsets name, and a block en
 });
 
 test("an inline decoration counts a block's own text, not its document positions", async () => {
-  // The image takes no character of the block's text and two positions in the document, and the
-  // emphasis makes "bold" a text node of its own: an offset after both still lands on its word.
   await withMarksEditor("![shot](shot.png)A *bold* claim here.", ({ handle, view }) => {
     handle.setChangeDecorations({
       text: [{ blockIndex: 0, className: ADDED, range: wordRange(view, 0, "claim") }],
@@ -68,9 +64,6 @@ test("an inline decoration counts a block's own text, not its document positions
 });
 
 test("an inline decoration counts the newline a hard break draws in the block's text", async () => {
-  // Commonmark's `hardbreak` declares `leafText: () => "\n"`, so the block's text counts one
-  // character for the break where its text nodes count none: a host reading its offsets off
-  // that text - the approval column's marks do - names characters one further on per break.
   await withMarksEditor("Line one  \nthe canary word.", ({ handle, view }) => {
     expect(view.state.doc.child(0).textContent).toBe("Line one\nthe canary word.");
 
@@ -143,7 +136,6 @@ test("a widget with an offset is drawn at that point inside the block's text", a
       ]);
       const widget = view.dom.querySelector(`.${REMOVED_WORDS}`);
       expect(widget?.parentElement?.tagName.toLowerCase()).toBe("p");
-      // Inside a block's text only an inline element belongs.
       expect(widget?.tagName.toLowerCase()).toBe("span");
       expect(widget?.getAttribute("contenteditable")).toBe("false");
       expect(view.state.doc.textContent).toBe("The plan ships today.Second kept.");
@@ -167,10 +159,6 @@ test("a widget whose offset the block's text does not reach draws nothing", asyn
   });
 });
 
-// INFRA-575: a paragraph a version replaced by a rule or an image pairs as a changed block, and
-// its lost words arrive as a widget at an offset into a block whose text holds no run at all.
-// There is no position inside such a block to draw them at, so they are drawn before it rather
-// than dropped: an approver who is shown the changed-block bar must be shown what it lost.
 test("a widget with an offset in a block with no text of its own is drawn at that block's start", async () => {
   await withMarksEditor(
     "First kept.\n\n---\n\nSecond kept.",
@@ -223,11 +211,6 @@ test("both lists are drawn again after setMarkdown replaces the document", async
   );
 });
 
-// INFRA-575 asked whether a document `setMarkdown` builds carries a block id on an untyped block,
-// since an entry that named its block by id would need one. It does: the block-id plugin stamps
-// every identified block of a document it is given, a plain paragraph the import parser built
-// included, so the ids are fresh ones rather than the replaced document's. The two methods above
-// name a block by its index among the document's top-level blocks, so nothing here depends on it.
 test("a document setMarkdown builds carries a block id on a plain paragraph", async () => {
   await withMarksEditor(
     "Seeded through the collab document.",

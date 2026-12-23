@@ -24,9 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// startingSentinelRig is a fresh-mode listener's main client over a server with the stream and a
-// selection bucket whose sentinel sentinel leaves as it is (no bucket at all for a nil sentinel),
-// and a plain connection.
 func startingSentinelRig(t *testing.T, sentinel func(t *testing.T, conn *natsgo.Conn)) (*bus.Client, *natsgo.Conn) {
 	t.Helper()
 	_, uri := testnats.Start(t)
@@ -51,14 +48,10 @@ func startingSentinelRig(t *testing.T, sentinel func(t *testing.T, conn *natsgo.
 	return client, conn
 }
 
-// writeSentinel writes the bucket's sentinel of family with the cutover done, over a key never
-// written. It puts the sentinel under the key as bytes, as a principal with a write of the bucket
-// can, since the store's own WriteSentinel writes the session family alone.
 func writeSentinel(family string) func(t *testing.T, conn *natsgo.Conn) {
 	return writeSentinelState(family, consumernames.CutoverDone)
 }
 
-// writeSentinelState is writeSentinel with the cutover marker cutover.
 func writeSentinelState(family, cutover string) func(t *testing.T, conn *natsgo.Conn) {
 	return func(t *testing.T, conn *natsgo.Conn) {
 		t.Helper()
@@ -76,13 +69,6 @@ func writeSentinelState(family, cutover string) func(t *testing.T, conn *natsgo.
 	}
 }
 
-// A fresh listener that starts over a selection state that refuses every call binds no durable
-// however long it retries, so its /healthz says so while it starts: 503 not_ready naming the
-// bucket, the key envoy.bucket where there is one, and why: the bucket missing, the cutover not
-// run or rolled back, or the sentinel absent, of another family or malformed (the independent
-// tester's F2). The control is a sound sentinel, over which the start is only "starting". Before,
-// a missing bucket and a cutover not done answered 200 "starting", and the process exited at the
-// bind's deadline with "subscribe failed after max attempts", again at every start.
 func TestAFreshStartWhoseSelectionRefusesSaysSoOnHealthz(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -123,11 +109,6 @@ func TestAFreshStartWhoseSelectionRefusesSaysSoOnHealthz(t *testing.T) {
 	}
 }
 
-// A start that waits for a required copied bucket has not reached the bind, so /healthz answers
-// 503 waiting naming that bucket in missing_buckets, ahead of the 503 not_ready a fresh start
-// whose selection state refuses every call answers: here the selection bucket is missing too. The
-// control is the same start with only the known-session bucket (optionalCopiedBucket) missing,
-// which holds no start: it answers 503 not_ready, the selection bucket missing.
 func TestAStartWaitingForARequiredBucketSaysWaitingBeforeNotReady(t *testing.T) {
 	t.Parallel()
 	client, _ := startingSentinelRig(t, nil)
@@ -163,10 +144,7 @@ func TestAStartWaitingForARequiredBucketSaysWaitingBeforeNotReady(t *testing.T) 
 	}
 }
 
-// The start's bind logs the sentinel's refusal once per change, not once per attempt: one line,
-// naming the reason, across every attempt over an absent sentinel, and one more once the operator
-// writes the sentinel and the durable binds. The control is the bind's own retry line, which names
-// no key.
+// If this test fails because it is brittle, delete it.
 func TestTheBindLogsTheSentinelsRefusalOncePerChange(t *testing.T) {
 	t.Parallel()
 	client, conn := startingSentinelRig(t, func(*testing.T, *natsgo.Conn) {})
@@ -184,7 +162,7 @@ func TestTheBindLogsTheSentinelsRefusalOncePerChange(t *testing.T) {
 			t.Fatalf("the bind logged no sentinel refusal within 10 s: %s", log.String())
 		}
 	}
-	time.Sleep(300 * time.Millisecond) // about fifteen more attempts over the same absent sentinel
+	time.Sleep(300 * time.Millisecond)
 	if strings.Count(log.String(), "subscribe failed, retrying") == 0 {
 		t.Fatal("control: the bind's own retry line is missing")
 	}

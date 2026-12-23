@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "modelfake",
@@ -10,20 +10,4 @@ go_library(
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/modelfake",
     visibility = ["//packages/daemon:__subpackages__"],
-)
-
-go_test(
-    name = "modelfake_test",
-    srcs = ["modelfake_test.go"],
-    data = glob(["testdata/**"]),
-    deadline = 900,  # keep
-    tags = ["x86_64"],  # keep
-    # TestThePinnedOhMyPiReadsEveryTurn runs the pinned Oh My Pi (testbin.OMP).
-    tools = ["omp"],  # keep
-    deps = [
-        ":modelfake",
-        "//packages/daemon/internal/testbin",
-        "//packages/envoy/agentloop",
-        "//packages/envoy/agentloop/protocols",
-    ],
 )

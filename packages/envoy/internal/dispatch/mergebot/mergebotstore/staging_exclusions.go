@@ -6,12 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// Exclusions have no age expiry. The current candidates bound the lookup through each reason's
-// partial index on the departure table's repository, number and head keys:
-// merge_bot_staging_left_excluded, merge_bot_staging_left_stale_stack and
-// merge_bot_staging_left_failed_alone. A failed_alone departure is its whole unit's: it excludes a
-// head only while every failed_alone row of its staging still names a candidate at its head, so a
-// new head on any layer, or a layer gone from the candidates, releases the unit.
 const excludedHeadsQuery = `with wanted as (select * from unnest($2::int[],$3::text[]) as keys(number,head))
  select l.number,l.head from wanted
  join merge_bot_staging_left l on l.repo=$1 and l.number=wanted.number and l.head=wanted.head

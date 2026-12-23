@@ -9,11 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 )
 
-// A file that names no prepush_repositories key, names it with no value, or writes
-// `prepush_repositories: []` trusts no repository: the list is empty, so the file the Kubernetes
-// runtime writes into every role's gh bundle (ghconfig.RenderPrepushRepositories) is empty, and
-// the push step reads no destination from it (ghconfig.ReadPrepushRepositories), so no push runs
-// the step.
 func TestPrepushRepositoriesDefaultToNone(t *testing.T) {
 	for _, body := range []string{"", "prepush_repositories:\n", "prepush_repositories: []\n"} {
 		cfg, err := Load(writeConfigFile(t, minimalFile+body), noEnv)
@@ -37,11 +32,6 @@ func TestPrepushRepositoriesDefaultToNone(t *testing.T) {
 	}
 }
 
-// A file that names the key trusts what it names, each URL as written and in file order: a
-// github.com repository in each spelling git writes one in, and another host's repository by its
-// URL, in either of git's two network forms, in git's host form with an "@" in its path's first
-// segment, and as an ssh URL with a user of its own: the user of an ssh URL or of git's host form
-// is no credential, and an "@" after the host form's ":" is the path's own (prepushCredential).
 func TestAnAddedPrepushRepositoryIsKept(t *testing.T) {
 	want := []string{
 		"https://github.com/cybermonklabs/legion.git",
@@ -65,13 +55,6 @@ func TestAnAddedPrepushRepositoryIsKept(t *testing.T) {
 	}
 }
 
-// An entry that is no repository URL is refused at load, which the daemon's boot and `legion
-// config check` both run, naming the key and the entry's index and never the entry, since a value
-// that is no URL need not be one at all, and a token pasted where the URL goes is not: a value
-// that is no list, an entry that is no string, a bare name, an owner and name with no host, a
-// local path, a file URL, a host with no path, a github.com URL that names no owner and name, an
-// empty entry, one holding a space or a line break, which the file of one URL a line could not
-// hold, git's host form with no host, and a token.
 func TestAPrepushEntryThatIsNoURLIsRefusedByItsKey(t *testing.T) {
 	const rule = " must be a repository URL: a github.com repository as https://github.com/<owner>/<name>.git, ssh://git@github.com/<owner>/<name>.git or git@github.com:<owner>/<name>.git, or another host's as <scheme>://<host>/<path> or <host>:<path>, with no space or control character"
 	token := fakeTokens()[3].text
@@ -106,10 +89,6 @@ func TestAPrepushEntryThatIsNoURLIsRefusedByItsKey(t *testing.T) {
 	}
 }
 
-// An entry that holds a credential is refused at load, by its key and index alone, as one that is
-// no URL is, since the daemon would write it into every role's Secret and gh bundle: a password
-// after the user, in an https, an ssh, a git or a git+ssh URL and in git's host form, and any user
-// of an http or https URL, a token standing in as the user among them.
 func TestAPrepushEntryWithACredentialIsRefusedByItsKey(t *testing.T) {
 	const rule = " must hold no credential: no password after its user, and no user at all in an http or https URL"
 	token := fakeTokens()[3].text

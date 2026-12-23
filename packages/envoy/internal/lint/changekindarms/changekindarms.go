@@ -1,24 +1,3 @@
-// Package changekindarms holds the rule that the live hub's classifier of a delivery change has an
-// arm of its own for every kind of change: each constant of package internal/dispatch/delivery
-// whose name starts ChangeKind (internal/dispatch/delivery/changes.go) is named by a case of a
-// switch on <x>.Kind among the top-level statements of touchedBy or touchedByDeliveryRow in
-// internal/dispatch/api/delivery_live_hub_intake.go.
-//
-// The two classifiers decide which open views a change in the delivery log wakes. They may share
-// an arm among kinds, but a kind that neither names falls to the arm for a kind nobody declared,
-// which wakes every view that reads the delivery rows: a new kind would then recompute views it
-// cannot move, or, if the fallback changes, leave stale the views it can, and nothing would say
-// so. The rule reports:
-//
-//   - each such constant that no case names, at the declaration of touchedBy, or at the package
-//     clause of the package's first file where that file declares no touchedBy;
-//   - an import of delivery that declares no such constant, since the rule then holds nothing.
-//
-// The constants are read from the scope of the delivery package the pass imports, and a case
-// names one where it is a selector whose name go/types resolves to that constant: a string literal
-// of the same value names none. The classifiers are the methods and plain functions of those names
-// that delivery_live_hub_intake.go declares, and only a switch statement of their body's own list
-// counts, not one nested in another statement. The rule is judged in package api's own pass.
 package changekindarms
 
 import (
@@ -34,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
-// Analyzer reports each ChangeKind constant of delivery that no top-level switch on a change's
-// Kind in touchedBy or touchedByDeliveryRow names, and a delivery with no such constant.
 var Analyzer = &analysis.Analyzer{
 	Name: "changekindarms",
 	Doc:  "reports a ChangeKind constant of internal/dispatch/delivery that no case of a top-level switch on <x>.Kind in touchedBy or touchedByDeliveryRow (internal/dispatch/api/delivery_live_hub_intake.go) names, and a delivery package that declares no such constant",

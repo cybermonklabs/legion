@@ -46,7 +46,6 @@ func TestTwoBotsClaimOneOutcomeStepPerIntervalUsingDatabaseTime(t *testing.T) {
 	if got := count(); got != 1 {
 		t.Fatalf("two pods repeated the outcome read within one interval: %d; want 1", got)
 	}
-	// A pod clock far ahead cannot expire the database's claim.
 	now.set(botPassAt.Add(48 * time.Hour))
 	for _, bot := range []*mergebot.Bot{b, a} {
 		bot.OnPass(t.Context(), botRepo)
@@ -55,7 +54,6 @@ func TestTwoBotsClaimOneOutcomeStepPerIntervalUsingDatabaseTime(t *testing.T) {
 	if got := count(); got != 1 {
 		t.Fatalf("pod clocks expired the database claim: %d reads; want 1", got)
 	}
-	// Age the claim in the database, then let a clock-behind pod take the next step.
 	expireOutcomeClaim(t, pool)
 	now.set(botPassAt.Add(-48 * time.Hour))
 	for _, bot := range []*mergebot.Bot{b, a} {
@@ -88,8 +86,6 @@ func TestIssueResultReadsCarryTheMergeBotCaller(t *testing.T) {
 	}
 }
 
-// expireOutcomeClaim models an elapsed interval without sleeping or bypassing
-// the production claim. The next step must still acquire it using database time.
 func expireOutcomeClaim(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	tag, err := pool.Exec(t.Context(), `update merge_bot_outcome_claims

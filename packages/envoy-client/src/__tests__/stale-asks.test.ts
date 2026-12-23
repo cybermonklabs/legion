@@ -169,6 +169,7 @@ describe("sanitizeAskQuestionHead", () => {
 });
 
 describe("which asks are due", () => {
+  // If this test fails because it is brittle, delete it.
   test("a question 25 hours old with no stamp is named with its age and id", () => {
     const old = ask(1, 25);
     const result = evaluateStaleAsks(snapshot([old]), EMPTY, options());
@@ -280,6 +281,7 @@ describe("the instructions follow each due ask's case", () => {
     });
   }
 
+  // If this test fails because it is brittle, delete it.
   test("a person's reply to a question is answered in its thread first", () => {
     const prompt = promptOf([ask(1, 25, personReplied)]);
     expect(prompt).toContain("[REPLY, QUESTION]");
@@ -302,6 +304,7 @@ describe("the instructions follow each due ask's case", () => {
     expect(prompt).not.toContain("[MOVED]");
   });
 
+  // If this test fails because it is brittle, delete it.
   test("the closing names the threshold's age and the session's own asks", () => {
     const prompt = promptOf([ask(1, 3)], { thresholdSeconds: 2 * HOUR_SECONDS });
     expect(prompt).toContain("named here again only after another 2h");

@@ -7,9 +7,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The argument rule gives the caller's own argument list back when no string in it needs the
-// rule, a leading pgx option included, and otherwise a copy in which each string that needs it
-// is a *string to the same text: the caller's list is not written.
 func TestTheArgumentRuleGivesAStringWithANULAsAPointerAndLeavesEveryOtherArgument(t *testing.T) {
 	t.Parallel()
 	clean := []any{pgx.QueryExecModeSimpleProtocol, "kept", 7, []byte{0x00}, nil, (*string)(nil)}

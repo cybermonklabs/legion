@@ -7,15 +7,8 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// issueSessionsTable is 20261204124950_issue_sessions, the migration that creates the
-// issue_sessions derived table.
 const issueSessionsTable = 20261204124950
 
-// What each migration of the document-search table and of session_titles' trigger and fill
-// locks above ACCESS SHARE, as pgmigrate.TouchedTables reads it from the text. Each trigger's
-// migration touches the table it is created on alone (the function's own write is its body,
-// which runs on later writes and not in the migration); each fill's progress table names nothing
-// but itself, because each fill reads its source outside every migration.
 func TestTheTriggerMigrationsTouchOnlyWhatTheyMustLock(t *testing.T) {
 	t.Parallel()
 	for _, migration := range []struct {

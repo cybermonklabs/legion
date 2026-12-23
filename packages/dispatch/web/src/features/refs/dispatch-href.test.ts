@@ -3,10 +3,6 @@ import { DISPATCH_HREF_REFERENCES } from "@legion/contracts/dispatch-href";
 
 import { parseDispatchReference, referenceRouteFromHref } from "./routes";
 
-// The SPA's half of the shared golden table: every dashboard href Dispatch emits must name the
-// same thing to the URL parser as its `dispatch://` reference does to the reference parser.
-// `envoy-client`'s `dispatch-execute.test.ts` walks the same table for the agent-side parser, so
-// a new href shape cannot reach one parser and not the other.
 test.each(DISPATCH_HREF_REFERENCES.map((row) => [row.href, row.ref] as const))(
   "%s names the same reference as %s",
   (href, ref) => {

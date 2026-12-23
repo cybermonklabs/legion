@@ -18,51 +18,38 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/groups"
 )
 
-// The identities: the reader account a deployment names, the pod's own token that calls IAM, and
-// the token IAM mints for the reader account. Each is an example-project name, since the
-// repository is public.
 const (
 	readerAccount = "group-reader@example-project.iam.gserviceaccount.com"
 	defaultToken  = "pod-default-token-5d2e"
 	mintedToken   = "minted-directory-token-8a41"
 )
 
-// mintPath is generateAccessToken's path, the account between its fixed parts.
 var mintPath = regexp.MustCompile(`^/v1/projects/-/serviceAccounts/([^/]+):generateAccessToken$`)
 
-// refusal is a Google refusal a stand-in answers: its status and its JSON body.
 type refusal struct {
 	status int
 	body   string
 }
 
-// The refusals the reader's log line must name the reason of. The mint's is IAM's answer to a
-// caller that holds no Token Creator on the reader account; the Directory's is the Admin SDK's
-// answer to a token it does not take, as it answers a GKE pod's own metadata-server token.
 var (
 	mintDenied               = refusal{http.StatusForbidden, `{"error":{"code":403,"message":"Permission 'iam.serviceAccounts.getAccessToken' denied on resource (or it may not exist).","status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"IAM_PERMISSION_DENIED","domain":"iam.googleapis.com","metadata":{"permission":"iam.serviceAccounts.getAccessToken"}}]}}`}
 	directoryUnauthenticated = refusal{http.StatusUnauthorized, `{"error":{"code":401,"message":"Request had invalid authentication credentials. Expected OAuth 2 access token, login cookie or other valid authentication credential.","errors":[{"message":"Invalid Credentials","domain":"global","reason":"authError","location":"Authorization","locationType":"header"}],"status":"UNAUTHENTICATED"}}`}
 )
 
-// mintCall is one generateAccessToken request as the IAM stand-in read it.
 type mintCall struct {
 	method, account, bearer, contentType string
 	scope                                []string
 	lifetime                             string
 }
 
-// iam is a stand-in of IAM's generateAccessToken: it mints mintedToken for any account, ending
-// expiresIn after the real clock's now (the token source's reuse reads the real clock, not a
-// test's), or answers refused when it is set, and records each request.
 type iam struct {
 	server *httptest.Server
 
 	mu        sync.Mutex
 	refused   *refusal
 	expiresIn time.Duration
-	// noExpiry makes the mint answer a token with no expireTime.
-	noExpiry bool
-	mints    []mintCall
+	noExpiry  bool
+	mints     []mintCall
 }
 
 func newIAM(t *testing.T) *iam {
@@ -96,12 +83,10 @@ func newIAM(t *testing.T) *iam {
 	return g
 }
 
-// podToken is the pod's own credential, the bearer every mint carries.
 func podToken() oauth2.TokenSource {
 	return oauth2.StaticTokenSource(&oauth2.Token{AccessToken: defaultToken, TokenType: "Bearer"})
 }
 
-// source is the directory token for account over the stand-in, minted with the pod's own token.
 func (g *iam) source(account string) oauth2.TokenSource {
 	return g.sourceWith(account, podToken())
 }
@@ -122,18 +107,12 @@ func (g *iam) minted() []mintCall {
 	return slices.Clone(g.mints)
 }
 
-// noToken is a pod credential that gives no token, as application default credentials do on a
-// machine with none.
 type noToken struct{}
 
 func (noToken) Token() (*oauth2.Token, error) {
 	return nil, errors.New("google: could not find default credentials, read from " + defaultToken)
 }
 
-// TestTheTokenIsTheReaderAccountsWithTheMemberReadScope pins the directory token: the mint is for
-// the reader account the deployment names, it asks for the one member-read scope for an hour,
-// with the pod's own token as its bearer, and the token answered is the minted one, ending when
-// IAM says it ends.
 func TestTheTokenIsTheReaderAccountsWithTheMemberReadScope(t *testing.T) {
 	g := newIAM(t)
 	token, err := g.source(readerAccount).Token()
@@ -162,9 +141,6 @@ func TestTheTokenIsTheReaderAccountsWithTheMemberReadScope(t *testing.T) {
 	}
 }
 
-// TestTheTokenCarriesTheScopesItIsGiven: a token source given scopes, as the broker's account for a
-// person's pods' cluster is (cloud-platform, and userinfo.email so GKE names the account by its
-// email), mints the account's token with those scopes, in that order, and no other.
 func TestTheTokenCarriesTheScopesItIsGiven(t *testing.T) {
 	scopes := []string{"https://www.googleapis.com/auth/cloud-platform", "https://www.googleapis.com/auth/userinfo.email"}
 	g := newIAM(t)
@@ -177,9 +153,6 @@ func TestTheTokenCarriesTheScopesItIsGiven(t *testing.T) {
 	}
 }
 
-// TestTheMintedTokenIsReusedUntilItEnds: a token that has most of its hour left is handed out
-// again with no second mint, and one about to end is minted again, so a read never sends the
-// Directory a token past the end IAM gave it.
 func TestTheMintedTokenIsReusedUntilItEnds(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -205,10 +178,6 @@ func TestTheMintedTokenIsReusedUntilItEnds(t *testing.T) {
 	}
 }
 
-// TestEachTokenRefusalNamesItsCause: no reader account is ErrNoDirectoryAccount and mints
-// nothing; a pod credential that gives no token mints nothing; a mint IAM refuses names Google's
-// reason; and a mint answered with no end is refused, so no token outlives its hour. None of them
-// hands out a token, and no refusal quotes one.
 func TestEachTokenRefusalNamesItsCause(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

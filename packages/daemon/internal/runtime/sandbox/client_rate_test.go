@@ -35,40 +35,28 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// fakeLimiter is a client-side rate limiter (flowcontrol.RateLimiter) with x/time/rate's Wait rule,
-// which client-go's token bucket follows: a Wait takes the next free slot, qps of them a second
-// with no burst, and is refused at once, taking none, when that slot lies past its context's
-// deadline. Its clock runs speedup times faster than the wall clock, so a queue a deployment waits
-// 30 s on costs the test 30 s / speedup; a deadline is compared with the wait the limiter models.
 type fakeLimiter struct {
 	qps, speedup float64
 	epoch        time.Time
 	mu           sync.Mutex
-	// next is the next free slot, in modeled time since epoch.
-	next time.Duration
-	// held is how long, in wall-clock time, the limiter held the last Wait it did not refuse: the
-	// timer it set that caller, which is what a test asserting a request outlasted its queue reads
-	// rather than the span of the call itself.
-	held time.Duration
+	next         time.Duration
+	held         time.Duration
 }
 
 func newFakeLimiter(qps, speedup float64) *fakeLimiter {
 	return &fakeLimiter{qps: qps, speedup: speedup, epoch: time.Now()}
 }
 
-// now is the modeled time since epoch.
 func (l *fakeLimiter) now() time.Duration {
 	return time.Duration(float64(time.Since(l.epoch)) * l.speedup)
 }
 
-// backlog is how long, in modeled time, a Wait made now would wait.
 func (l *fakeLimiter) backlog() time.Duration {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return max(l.next-l.now(), 0)
 }
 
-// heldLast is the wall-clock hold the limiter imposed on the last Wait it did not refuse.
 func (l *fakeLimiter) heldLast() time.Duration {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -103,16 +91,10 @@ func (l *fakeLimiter) TryAccept() bool { return false }
 func (l *fakeLimiter) Stop()           {}
 func (l *fakeLimiter) QPS() float32    { return float32(l.qps) }
 
-// withClientLimiter puts limit in front of the requests a launch and a launcher's hello make
-// through the runtime's requests' clients, as client-go's REST client puts its configured limiter
-// in front of each request it sends (limited).
 func withClientLimiter(limit flowcontrol.RateLimiter) rigOption {
 	return func(g *rig, _ *Options) { g.limit = limit }
 }
 
-// limited is client-go's wait on a client's rate limiter before a request (rest/request.go,
-// Request.tryThrottleWithInfo): on the request's own context, and before the client's own
-// timeout starts; a refusal is wrapped as client-go wraps it, a context error is not.
 func limited(ctx context.Context, limit flowcontrol.RateLimiter) error {
 	err := limit.Wait(ctx)
 	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
@@ -121,8 +103,6 @@ func limited(ctx context.Context, limit flowcontrol.RateLimiter) error {
 	return err
 }
 
-// limitedKube is a typed client behind limit. Each Secret get is told to asked before limit sees
-// it: what the runtime asked for, whether or not the limiter let it through.
 type limitedKube struct {
 	kubernetes.Interface
 	limit flowcontrol.RateLimiter
@@ -201,7 +181,6 @@ func (p limitedPods) List(ctx context.Context, opts metav1.ListOptions) (*corev1
 	return p.PodInterface.List(ctx, opts)
 }
 
-// limitedDynamic is a dynamic client behind limit, for the Sandboxes the runtime reads and writes.
 type limitedDynamic struct {
 	dynamic.Interface
 	limit flowcontrol.RateLimiter
@@ -263,9 +242,6 @@ func (s limitedSandboxes) Delete(ctx context.Context, name string, opts metav1.D
 	return s.ResourceInterface.Delete(ctx, name, opts, subresources...)
 }
 
-// reconnectingPods are what a daemon restart finds of pods live issues, LEGION-300 on: each issue's
-// Running Sandbox, its running pod and every role's launcher Secret bound to that pod; and the
-// hello of each role's launcher, with its own token.
 func reconnectingPods(t *testing.T, pods int) ([]k8sruntime.Object, []shimwire.LauncherHello) {
 	t.Helper()
 	var objects []k8sruntime.Object
@@ -299,16 +275,6 @@ func reconnectingPods(t *testing.T, pods int) ([]k8sruntime.Object, []shimwire.L
 	return objects, hellos
 }
 
-// After a daemon restart every live role's launcher says hello again while the launches the
-// previous daemon left unfinished run again (LEGION-723), and both wait on the client's one rate
-// limiter: each hello reads its role's launcher Secret, each launch makes its requests. Here 150
-// stand-in launchers retry one second after every refusal, faster than a real launcher's backoff,
-// behind a limiter whose 30 s hold 60 requests — client-go's default 5 a second with a burst of 10 held 160,
-// which production's 154 hellos and its launches' own requests overran. Each launcher's Secret is
-// read once, however often its launcher says hello, every launcher is accepted, and the three
-// launches in flight, two roles of one issue and one of another, wait their turn on the limiter and
-// start their roles, charged no launch failure.
-//
 //nolint:paralleltest // its rate limiter's clock runs at 100 times the wall clock, so a scheduling delay other tests' load makes drains the backlog the test must see form.
 func TestLaunchesInFlightAtARestartOutwaitTheReconnectingLaunchersReads(t *testing.T) {
 	const pods, speedup = 25, 100
@@ -372,9 +338,6 @@ func TestLaunchesInFlightAtARestartOutwaitTheReconnectingLaunchersReads(t *testi
 	}
 }
 
-// After a restart, a launcher Secret whose read failed is not read again for credentialRetry: the
-// launcher's hellos meanwhile are refused without a request, and the first hello after it reads the
-// Secret again and is accepted.
 func TestAFailedLauncherCredentialReadHoldsOffTheNextForTheRetryInterval(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -421,9 +384,6 @@ func TestAFailedLauncherCredentialReadHoldsOffTheNextForTheRetryInterval(t *test
 	}
 }
 
-// A launch into a kept pod reads its roles' Secrets to check their binding (launcherBound) and holds
-// each bound one, so the launcher it waits for is accepted at once, inside the hold-off its own
-// failed read set.
 func TestAKeptPodsBindingCheckLiftsItsLaunchersHoldOff(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -460,10 +420,6 @@ func TestAKeptPodsBindingCheckLiftsItsLaunchersHoldOff(t *testing.T) {
 	}
 }
 
-// What the runtime holds of a launcher Secret is its Sandbox's alone: a failed read's hold-off does
-// not keep a later Sandbox of the same name from reading at once, it lifts once credentialRetry has
-// passed, and a read's credential does not undo the credential a binding write of the same Sandbox
-// holds.
 func TestALauncherSecretsHoldOffAndCredentialAreItsSandboxsAlone(t *testing.T) {
 	t.Parallel()
 	const name = "legion-legion-legion-208-tester-boot"
@@ -503,9 +459,6 @@ func TestALauncherSecretsHoldOffAndCredentialAreItsSandboxsAlone(t *testing.T) {
 	}
 }
 
-// A read still in flight for a deleted Sandbox never drops the credential its same-name successor's
-// launch bound: that read's credential does not replace it, so a hello of the successor's pod whose
-// read began before the binding finds the binding afterwards, not the unbound Secret it read.
 func TestAReadOfADeletedSandboxNeverEvictsItsSuccessorsBinding(t *testing.T) {
 	t.Parallel()
 	const name = "legion-legion-legion-208-tester-boot"
@@ -520,9 +473,6 @@ func TestAReadOfADeletedSandboxNeverEvictsItsSuccessorsBinding(t *testing.T) {
 	}
 }
 
-// A read for a deleted Sandbox that lands after the runtime forgot it leaves nothing its same-name
-// successor reads: the successor holds nothing until its own read, which it then holds, before any
-// launch of it binds.
 func TestASuccessorHoldsItsOwnReadsWhateverALateReadOfItsPredecessorLeft(t *testing.T) {
 	t.Parallel()
 	const name = "legion-legion-legion-208-tester-boot"
@@ -539,9 +489,6 @@ func TestASuccessorHoldsItsOwnReadsWhateverALateReadOfItsPredecessorLeft(t *test
 	}
 }
 
-// The runtime's two client sets share one limiter at 50 requests a second with a burst of 100,
-// whatever rate the caller's configuration names; the requests' clients bound each request by
-// apiTimeout, and the informers' have no timeout, which would end a watch.
 func TestTheRuntimesClientsShareOneLimiterAtTheDaemonsRate(t *testing.T) {
 	t.Parallel()
 	rc := &rest.Config{Host: "https://192.0.2.1", QPS: 5, Burst: 10, Timeout: time.Minute}
@@ -578,14 +525,6 @@ func TestTheRuntimesClientsShareOneLimiterAtTheDaemonsRate(t *testing.T) {
 	}
 }
 
-// The informers list and watch on the informers' clients, and every other request goes through the
-// requests' clients: here a launch's read and create of its Sandbox (ensureSandbox), the create
-// sent through the mark client, which New builds over the requests' configuration (markClient), so
-// it stands here over the requests' dynamic fake. Swapped, every watch would end at the requests'
-// timeout and no other request would have one. start waits for each informer's first list alone
-// (synced), and each reflector sends its watch after that list, so the test waits until the three
-// watches are sent, to whichever client, before it reads what each client was sent: a watch sent
-// to the wrong client then fails the comparison, naming both.
 func TestTheInformersWatchOnTheirClientsAndALaunchsRequestsGoThroughTheRequests(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -643,20 +582,6 @@ func TestTheInformersWatchOnTheirClientsAndALaunchsRequestsGoThroughTheRequests(
 	}
 }
 
-// A request's own timeout starts once the client's limiter lets it go (client-go's
-// Request.request), which is what lets a launch wait out a queue longer than apiTimeout: here the
-// limiter holds a request of the requests' client twice its timeout, and it succeeds. A timeout
-// that covered the queue would end the request where it stands, so the queue is what the row
-// reads — the hold the limiter itself imposed (heldLast), which must outlast the timeout for the
-// request's success to say anything — and not the span of the call, which also carries a loopback
-// round trip a loaded machine makes slow. The timeout is a second rather than the 50 ms it was
-// so that an ordinary round trip ends well inside it and only the queue can spend it. That is a
-// wider bound, not independence from the machine: it is the product's own timeout rather than a
-// wall clock this test chose, and it is proven at the load this row is sized for - two and eight
-// busy loops on these cores, 30 runs of 30 - while starvation past that (thirty-two loops, eight
-// times the cores) can still spend a second on the round trip, which is outside what the row
-// claims rather than a mode it rules out.
-//
 //nolint:paralleltest // the limiter's 2 s queue must still hold more than the request's 1 s timeout when the request enters it, and the loopback answer must come within that second: spans other tests' load would move.
 func TestARequestsTimeoutStartsOnceTheClientsLimiterLetsItGo(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -665,8 +590,6 @@ func TestARequestsTimeoutStartsOnceTheClientsLimiterLetsItGo(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	requests := requestConfig(&rest.Config{Host: server.URL})
-	// One slot every two seconds: the Wait below takes the free one, and the request waits out the
-	// next.
 	limit := newFakeLimiter(0.5, 1)
 	if err := limit.Wait(context.Background()); err != nil {
 		t.Fatal(err)
@@ -684,11 +607,8 @@ func TestARequestsTimeoutStartsOnceTheClientsLimiterLetsItGo(t *testing.T) {
 	}
 }
 
-// sameClients is c as both of a runtime's client sets, for a test whose fakes need not tell the
-// informers' requests from the others.
 func sameClients(c kubeClients) runtimeClients { return runtimeClients{informers: c, requests: c} }
 
-// askedSecret counts a Secret get the runtime asked for (secretGetsAsked).
 func (g *rig) askedSecret(name string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()

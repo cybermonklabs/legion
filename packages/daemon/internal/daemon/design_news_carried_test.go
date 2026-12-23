@@ -22,26 +22,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The cases here hold to one rule, the whole way from the fact to the told row: a confirmation
-// raises what the prompt of the turn it confirms carried, never what the task holds when the turn
-// starts. A send renders a task's news again from the record, so a later send can carry an opening
-// an earlier prompt did not, and the turn that starts can be that earlier prompt's: after a
-// restart, after a resend Oh My Pi answers busy, or after the gate closed and opened again. A send
-// that never reached the agent carried nothing, and a task retired before its turn's result said
-// the turn ran gives its news back. Each case runs through the daemon's own parts, as the
-// newsPathRig cases do.
-
 const (
-	// carriedOpened is the opening sentence of the rig's gate at version 4 of its spec.
 	carriedOpened = "The design gate of LEGION-800 opened: a person approved version 4 of its spec document (artifact-800)"
-	// pathChecks is the Verification document a rig's root registers beside its spec.
-	pathChecks = "artifact-800-checks"
+	pathChecks    = "artifact-800-checks"
 )
 
-// reviewerBetweenTurns moves key from testing into reviewing, has its reviewer take the phase task
-// that move starts and end its turn on it, and answers the reviewer's machine, connection and
-// token. The move queued the reconcile of the tree's news, which has not run: the phase start
-// carried none of the news the reviewer is owed, since what changed is not recorded yet.
 func (r *newsPathRig) reviewerBetweenTurns(key string) (*supervise.Machine, *fake.Conn, claim.Token) {
 	r.t.Helper()
 	token := mustClaimToken(r.t, key, claim.RoleReviewer)
@@ -57,9 +42,6 @@ func (r *newsPathRig) reviewerBetweenTurns(key string) (*supervise.Machine, *fak
 	return reviewer, conn, token
 }
 
-// queueNewsTask runs the reconcile the move into reviewing queued, which records what changed and
-// queues the news-only start of key's reviewer, and runs that start, which hands the reviewer its
-// news task: sent at once to a reviewer between turns, or held behind a turn the reviewer is in.
 func (r *newsPathRig) queueNewsTask(key string) {
 	r.t.Helper()
 	if got := r.run(ofKind(record.OutboxKindDesignChanges)); len(got) == 0 {
@@ -70,10 +52,6 @@ func (r *newsPathRig) queueNewsTask(key string) {
 	}
 }
 
-// closeAndReopen is a person requesting changes to version 4 of the root's spec, which closes the
-// gate and tells every holder so, and then approving version 4 again, which opens it while the
-// reviewer is still owed news, so the reviewer is sent no opened message and its row owes the
-// opening.
 func (r *newsPathRig) closeAndReopen() {
 	r.t.Helper()
 	r.dispatchEvent(intake.DispatchArtifactChangesRequested, 4)
@@ -81,9 +59,6 @@ func (r *newsPathRig) closeAndReopen() {
 	r.run(ofKind(record.OutboxKindRoleMessage))
 }
 
-// restartDaemon is the daemon stopped and booted again: a supervisor of its own, with the same
-// dependencies and a connection directory of its own, restores every claim the store holds, as the
-// boot does (supervisor.restore), and the outbox runs its rows against it from here on.
 func (r *newsPathRig) restartDaemon() {
 	r.t.Helper()
 	st, ok := r.sup.deps.Store.(*store.Store)
@@ -106,9 +81,6 @@ func (r *newsPathRig) restartDaemon() {
 	r.sup, r.conns, r.runner.supervisor = sup, deps.Conns.(*fake.Conns), sup
 }
 
-// reconnect is the shim of key's role connecting to the booted daemon, its agent in a turn where
-// streaming says so: the connection registers, and the machine and the connection are answered. A
-// hello, posted by the caller, is what sends the task the claim holds.
 func (r *newsPathRig) reconnect(key string, role claim.Role, streaming bool) (*supervise.Machine, *fake.Conn) {
 	r.t.Helper()
 	token := mustClaimToken(r.t, key, role)
@@ -122,8 +94,6 @@ func (r *newsPathRig) reconnect(key string, role claim.Role, streaming bool) (*s
 	return machine, conn
 }
 
-// hello is the shim of machine's claim saying hello on its connection, which sends what the claim
-// holds; it waits for the send's outcome.
 func (r *newsPathRig) hello(machine *supervise.Machine) {
 	r.t.Helper()
 	held := machine.Claim()
@@ -133,8 +103,6 @@ func (r *newsPathRig) hello(machine *supervise.Machine) {
 	testwait.Returns(r.t, string(held.Token)+"'s machine's decisions in flight to end", machine.Wait)
 }
 
-// sweepNews is the entry sweep's backstop for news of the approved design, as its tick runs it
-// (queueOwedDesignNews): a design_changes row for each tree owed news that no row will reconcile.
 func (r *newsPathRig) sweepNews() {
 	r.t.Helper()
 	w := &workflowRuntime{pool: r.pool, records: r.records, gatedSteps: config.DesignGateRootIssues.Steps(), dispatchProject: "LEGION",
@@ -144,13 +112,6 @@ func (r *newsPathRig) sweepNews() {
 	}
 }
 
-// An earlier daemon sent the reviewer its news task, the change list of version 4 and no opening,
-// and Oh My Pi acknowledged it; the daemon stopped before the task's turn started. The gate then
-// closed and opened again while the reviewer was still owed that news, so its row owes the opening
-// and no opened message went. The booted daemon's send renders the task again, which takes the
-// owed opening on, and only then asks the agent whether the turn it is in is the task's. The agent
-// answers that it is streaming, and that turn is the earlier prompt's, which carried no opening:
-// the confirmation raises the version that prompt told and leaves the opening owed.
 func TestARestartsConfirmationOfATaskSentWithoutTheOpeningLeavesTheOpeningOwed(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
@@ -179,16 +140,6 @@ func TestARestartsConfirmationOfATaskSentWithoutTheOpeningLeavesTheOpeningOwed(t
 	r.wantTold("after the restart's confirmation of a task sent without the opening", pathRoot, record.AudienceHolder, 4, true)
 }
 
-// The reviewer's news task, the change list of version 4 and no opening, is acknowledged, and its
-// turn does not start within the wait (noTurn): the task goes back to waiting under its id, and
-// the first prompt stays outstanding. The gate closes and opens again meanwhile, so the reviewer's
-// row owes the opening. The next trigger sends the task again, rendered with the opening; the shim
-// still holds the first prompt's record, so it answers that send from the record, and the agent,
-// preparing the first prompt's turn, says it is streaming, so the claim is recorded working for
-// that turn. That turn starts and confirms the task. The two prompts of its id carried different
-// news, and no answer says which the agent read, so the confirmation credits none (supervise's
-// creditNews): the reviewer stays at version 3, owing the opening, and the next news task tells
-// version 4 and the opening.
 func TestALateTurnOfAFirstPromptLeavesTheOpeningItsResendRenderedOwed(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
@@ -247,13 +198,6 @@ func TestALateTurnOfAFirstPromptLeavesTheOpeningItsResendRenderedOwed(t *testing
 	r.wantTold("after the confirmation of the task that told version 4 and the opening", pathRoot, record.AudienceHolder, 4, false)
 }
 
-// The reviewer is in a turn of its own when the reconcile queues its news task, and the gate
-// closes and opens again while the task waits, so the task, sent at the turn's end, carries the
-// opening. Before that task's turn starts the gate closes and opens again: the reviewer is told the
-// close, and the reopening owes it a new opening, which no message tells. The task's turn confirms
-// it: the version it told is raised, and the new opening stays owed. The reviewer is then told the
-// reopening by a task of its own, which the sweep's reconcile queues once the reviewer holds no
-// task, and that task's confirmation clears it.
 func TestAConfirmationOfAnOpeningACloseAndReopeningReplacedLeavesTheReopeningOwedAndItIsTold(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
@@ -292,12 +236,6 @@ func TestAConfirmationOfAnOpeningACloseAndReopeningReplacedLeavesTheReopeningOwe
 	r.wantTold("after the confirmation of the task that told the reopening", pathRoot, record.AudienceHolder, 4, false)
 }
 
-// The reviewer's news task meets a transport error before its prompt reaches the agent. The daemon
-// restarts, and the agent of the booted daemon is in a turn of its own, an Envoy message's, when
-// its first turn start is read: that turn is not the task's, so it confirms nothing and raises
-// nothing. The turn's end sends the task, and the turn its prompt starts confirms it. The task
-// keeps its id across the restart, and every prompt of that id carried the same news, which the
-// delivery's row keeps (supervise's Delivery.ShimRecord), so that confirmation raises it.
 func TestARestartNeverConfirmsANewsTaskWhoseSendFailedBeforeItsPrompt(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
@@ -336,11 +274,6 @@ func TestARestartNeverConfirmsANewsTaskWhoseSendFailedBeforeItsPrompt(t *testing
 	r.wantTold("after the turn the news task's prompt started", pathRoot, record.AudienceHolder, 4, false)
 }
 
-// The reviewer's news task is confirmed by its turn, which raises what it told. While that turn
-// runs, an operator gives the reviewer a task, which takes the confirmed task's place. The turn then
-// ends in a provider error, whose result names a task the claim no longer holds, so the fence drops
-// it as stale and nothing takes the news back there. The retirement gave it back: the reviewer is
-// owed the news again, and once its operator's task is done, the sweep's reconcile sends it again.
 func TestAConfirmedNewsTaskANewerTaskReplacedBeforeItsTurnsResultGivesItsNewsBack(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
@@ -386,18 +319,6 @@ func TestAConfirmedNewsTaskANewerTaskReplacedBeforeItsTurnsResultGivesItsNewsBac
 	r.wantTold("after the confirmation of the news sent again", pathRoot, record.AudienceHolder, 4, false)
 }
 
-// The reviewer's news task is sent, and Oh My Pi takes its prompt and runs its turn to its end,
-// but the reviewer's machine is handed that turn's start and end before the send's
-// acknowledgement: the stream's frames reach it on the stream's queue, and the acknowledgement on
-// the send's own goroutine, in whatever order the two are scheduled. The turn's start is taken for
-// the task's while the send is in flight, which confirms it, and its end retires nothing while
-// that send has had no answer. The prompt's result, decided after the acknowledgement or before
-// it, says the turn ran, which makes the credit of the news final: the reviewer took version 4
-// once, and the sweep queues no reconcile to tell it again. A task retired at that end has its
-// result dropped as stale and gives the news back, and the reviewer is told version 4 twice.
-// A pause held over that turn also waits: a stop before the result would delete the delivery's
-// only credit for version 4. The result folds the credit into the told row before the pause
-// stops the claim and the delivery is retired.
 func TestANewsTaskWhoseTurnEndsBeforeItsSendIsAcknowledgedIsToldOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -411,8 +332,6 @@ func TestANewsTaskWhoseTurnEndsBeforeItsSendIsAcknowledgedIsToldOnce(t *testing.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
-			// The case holds the news task's send at the door while its turn starts and ends, so
-			// the send's own deadline is a hang guard here and no part of what the case reads.
 			r.sup.deps.Timeouts.RPC = testwait.Remaining(t)
 			flag := &orderPause{}
 			if tc.pause {
@@ -504,8 +423,6 @@ func TestANewsTaskWhoseTurnEndsBeforeItsSendIsAcknowledgedIsToldOnce(t *testing.
 	}
 }
 
-// checksEvent applies a Dispatch event of the root's Verification document (pathChecks) through
-// the engine and then admission, as dispatchEvent applies one of its spec.
 func (r *newsPathRig) checksEvent(kind intake.DispatchArtifactKind, version int) {
 	r.t.Helper()
 	r.marks++
@@ -516,14 +433,6 @@ func (r *newsPathRig) checksEvent(kind intake.DispatchArtifactKind, version int)
 	applyFact(r.t, r.pool, "dispatch", fmt.Sprintf("checks-%s-%d-%d", kind, version, r.marks), fact, r.engine, r.admission)
 }
 
-// A child's reviewer holds a news task (spec 3 to 4, no opening), waiting behind a turn of its
-// own. A Verification version closes the gate and its approval opens it while the reviewer is
-// still owed spec 4, so its row owes the opening. Another Verification version closes the gate,
-// which settles that opening, and the news task is sent while the gate is closed, so it says
-// nothing of an opening, and its confirmation raises spec to 4. The Verification document is
-// approved: the reviewer is owed nothing now, so it is sent the opened message, which settles the
-// opening too. A version of the spec that changes ask blocks alone, which Dispatch carries
-// approved, then sends the reviewer nothing: the reconcile raises what it took.
 func TestAnOpenedMessageAndACloseSettleTheOpeningSoADecisionOnlyVersionSendsNothing(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Implementing},
@@ -549,7 +458,6 @@ func TestAnOpenedMessageAndACloseSettleTheOpeningSoADecisionOnlyVersionSendsNoth
 		return nil
 	})
 
-	// Step 1: the news task waits behind a turn of the reviewer's own.
 	reviewer, conn, token := r.reviewerBetweenTurns(pathChild)
 	ownTurn(r.ctx, t, reviewer, token)
 	r.queueNewsTask(pathChild)
@@ -557,14 +465,11 @@ func TestAnOpenedMessageAndACloseSettleTheOpeningSoADecisionOnlyVersionSendsNoth
 		t.Fatalf("the news task carries %+v, want spec 4 and no opening", news)
 	}
 
-	// Step 2: a Verification version closes the gate, and its approval opens it.
 	r.checksEvent(intake.DispatchArtifactVersion, 2)
 	r.checksEvent(intake.DispatchArtifactApproved, 2)
 	r.run(ofKind(record.OutboxKindRoleMessage))
 	r.wantTold("at the opening", pathChild, record.AudienceHolder, 3, true)
 
-	// Step 3: another Verification version closes the gate, and the news task is sent while it is
-	// closed.
 	r.checksEvent(intake.DispatchArtifactVersion, 3)
 	r.run(ofKind(record.OutboxKindRoleMessage))
 	before := len(conn.Prompts())
@@ -579,15 +484,12 @@ func TestAnOpenedMessageAndACloseSettleTheOpeningSoADecisionOnlyVersionSendsNoth
 		t.Fatalf("the reviewer took spec %d after the news task's confirmation, want 4", took)
 	}
 
-	// Step 4: the Verification document is approved, and the reviewer, owed nothing, is sent the
-	// opened message.
 	r.checksEvent(intake.DispatchArtifactApproved, 3)
 	r.run(ofKind(record.OutboxKindRoleMessage))
 	if published := r.publishedTo(token); len(published) == 0 || !strings.HasPrefix(published[len(published)-1], "The design gate of LEGION-800 opened") {
 		t.Fatalf("the reviewer's role messages = %q, want the opened message last", published)
 	}
 
-	// Step 5: an ask-only version of the spec, which Dispatch carries approved, sends nothing.
 	r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
 		if pair.ArtifactID == pathDoc && pair.To == 5 {
 			return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}, nil
@@ -609,22 +511,6 @@ func TestAnOpenedMessageAndACloseSettleTheOpeningSoADecisionOnlyVersionSendsNoth
 	r.wantTold("after the carried ask-only version", pathChild, record.AudienceHolder, 5, false)
 }
 
-// A restart and a close and reopening together. The reviewer's news task carries the opening, and
-// Oh My Pi acknowledges it; before its turn starts, the gate closes and opens again, and the daemon
-// is restarted. The booted daemon's send renders the task again with the new opening, and asks the
-// agent, which is in the earlier prompt's turn: that turn's confirmation raises what that prompt
-// carried and leaves the new opening owed. Because the restart's question confirmed on the agent's
-// word with no result recorded, the turn's end holds the task and its standing credit through the
-// bound rather than retiring it at once. Once the bound passes with no result (restoredResultDue),
-// the machine takes the confirmation back — giving the news credit back — and sends the task again
-// itself, under the id it keeps, rendered with both version 4 and the reopening, with no sweep
-// needed. The shim still holds the earlier prompt, which Oh My Pi acknowledged, and answers that
-// send from its record. The earlier prompt and the resend carried different news to one process,
-// which the delivery's row kept across the restart (supervise's Delivery.ShimRecord), so the
-// resend's confirmation credits no news: the reviewer stays at version 3, owing the opening. The
-// next news task tells version 4 and the reopening, and its confirmation clears it. (Before the
-// rule that no answer changes the daemon's copy of the shim's record, this test credited version 4
-// with the first opening at the resend's confirmation, from the earlier prompt's record.)
 func TestARestartBetweenAReopeningAndTheTurnOfATaskThatCarriedTheEarlierOpening(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
@@ -653,9 +539,6 @@ func TestARestartBetweenAReopeningAndTheTurnOfATaskThatCarriedTheEarlierOpening(
 	r.wantTold("after the restart's confirmation of the task that carried the earlier opening", pathRoot, record.AudienceHolder, 4, true)
 
 	conn.SetStreaming(false)
-	// The turn ends with no StreamPromptResult behind it (unlike endTurn, which posts the prompt's
-	// own clean result and would settle the doubt): the task and its credit are held through the
-	// bound, waiting for that result.
 	if err := restored.Handle(r.ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
 		t.Fatalf("end the turn of %s: %v", token, err)
 	}

@@ -15,12 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// pushOf is a repository whose base the destination holds on its main, the base writing the
-// files held, and head, the commit the push adds, on that base, which makes edit's change to the
-// working tree, where edit is not nil, and then writes the files added, each path to its content.
-// head has the one parent, base: a merge's fixtures are mergefiles_test.go's (mergePushOf,
-// octopusRepo). It answers too the URL the push is made to, the destination's path
-// (destinationAt).
 func pushOf(t *testing.T, held, added map[string]string, edit func(t *testing.T, repo string)) (repo, base, head, destination string) {
 	t.Helper()
 	home, root := t.TempDir(), t.TempDir()
@@ -38,36 +32,17 @@ func pushOf(t *testing.T, held, added map[string]string, edit func(t *testing.T,
 	return repo, base, head, destinationAt(t, fixture, repo, base+":refs/heads/main")
 }
 
-// A file is binary by its own content, a zero byte in its first 8000 bytes, and by git's own diff,
-// which then decides from its attributes and drivers (diff_filespec_is_binary). -diff, binary and
-// the rest of .gitattributes, the pushed commit's own included, change nothing for a file with no
-// zero byte, where git's own diff would write "Binary files ... differ" for it. A binary file adds
-// no line, and a line added to one adds none. Each file with a zero byte is binary or text as
-// git's diff decides that file: diff set, a driver whose diff.<name>.binary is false, and the
-// default driver's diff.default.binary false, for no attribute or a driver no diff.<name> key
-// defines, make it text; a driver the config defines (binary true or auto, or any other key),
-// python and -diff leave it binary. The parent's file is decided so too, on its own: where only
-// it is binary, every line of the commit's text file is added, though git's patch of the commit
-// shows "Binary files ... differ", and a line the commit keeps of a text parent's file adds none.
-// The glob and icase pathspec settings a hook can inherit change no answer.
 func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
 	t.Parallel()
 	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
 	refused := []string{"notes.lock: " + leakguardtest.RulesHostClass}
 	for _, tc := range []struct {
-		name        string
-		held, added map[string]string
-		// config is the repository's own config the case sets, each key to its value, with git
-		// config <key> <value> in the pushed repository after pushOf; nil for none.
-		config map[string]string
-		// numstatBound, where it is not 0, stands in for the guard's bound of path bytes a numstat
-		// call takes.
+		name         string
+		held, added  map[string]string
+		config       map[string]string
 		numstatBound int
-		// env is what the guard's environment holds beyond the test's own, as a hook's
-		// environment does, passed to guardWith as its extra entries.
-		env []string
-		// want is the report, and nil where the push passes.
-		want []string
+		env          []string
+		want         []string
 	}{
 		{
 			name:  "a file the commit's .gitattributes marks -diff",
@@ -88,9 +63,6 @@ func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
 			held:  map[string]string{"notes.lock": "\x00\n"},
 			added: map[string]string{"notes.lock": "\x00\n" + named},
 		},
-		// The parent's file holds a zero byte and a line naming the host, and the destination's
-		// .gitattributes sets diff on it, so git's diff calls it text: git's patch of such a
-		// commit shows the added line alone, so the kept line passes and the added one is refused.
 		{
 			name:  "a line the commit keeps in a file with a zero byte the parent holds, whose path .gitattributes sets diff on",
 			held:  map[string]string{".gitattributes": "notes.lock diff\n", "notes.lock": "\x00\n" + named},
@@ -102,17 +74,12 @@ func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
 			added: map[string]string{"notes.lock": "\x00\n" + named + "a second line names " + leakguardtest.RulesHost + "\n"},
 			want:  refused,
 		},
-		// The parent's binary file gives no line to compare with, so every line of the text file is
-		// added: each side is decided alone, though git's patch shows "Binary files ... differ".
 		{
 			name:  "a line the parent's binary file holds too, in the text file that replaces it",
 			held:  map[string]string{"notes.lock": "\x00\n" + named},
 			added: map[string]string{"notes.lock": named + "a line of ordinary prose\n"},
 			want:  refused,
 		},
-		// A file the destination holds, which .gitattributes marks -diff or binary, is compared
-		// with the parent's when the commit changes it, where git's own diff of it would write
-		// "Binary files ... differ" and no line: the line the commit adds is read all the same.
 		{
 			name:  "a line added to a file the destination holds, which .gitattributes marks -diff",
 			held:  map[string]string{".gitattributes": "notes.lock -diff\n", "notes.lock": "a line of ordinary prose\n"},
@@ -125,9 +92,6 @@ func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
 			added: map[string]string{"notes.lock": "a line of ordinary prose\n" + named},
 			want:  refused,
 		},
-		// git reads a file as binary where a zero byte is in its first 8000 bytes, wherever in
-		// them it is (xdiff-interface.c's buffer_is_binary), and as text where the first is past
-		// them.
 		{
 			name:  "a file whose first zero byte is at 300, inside its first 8000 bytes",
 			added: map[string]string{"notes.lock": named + strings.Repeat("a", 300-len(named)) + "\x00\n"},
@@ -194,8 +158,6 @@ func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
 			added:  map[string]string{".gitattributes": "notes.lock -diff\n", "notes.lock": named + strings.Repeat("a", 300-len(named)) + "\x00\n"},
 			config: map[string]string{"diff.unset.binary": "false"},
 		},
-		// One numstat call a path: a.lock, b.lock and d.lock are text under diff, c.bin binary by
-		// its content, so a call left out would read c.bin as text, and only d.lock names the host.
 		{
 			name: "more files with a zero byte than one numstat call takes, the last naming the host",
 			added: map[string]string{".gitattributes": "*.lock diff\n", "a.lock": "\x00a\n", "b.lock": "\x00b\n",
@@ -203,10 +165,6 @@ func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
 			numstatBound: 1,
 			want:         []string{"d.lock: " + leakguardtest.RulesHostClass},
 		},
-		// A hook inherits the global pathspec settings git --glob-pathspecs push and git
-		// --icase-pathspecs push export to it. The guard's numstat call runs with
-		// --literal-pathspecs, which git refuses beside a global glob or icase setting, and git's
-		// patch of the commit names no pathspec, so neither setting changes what it shows.
 		{
 			name:  "a file whose first zero byte is at 300, whose path .gitattributes sets diff on, under GIT_GLOB_PATHSPECS=1",
 			added: map[string]string{".gitattributes": "notes.lock diff\n", "notes.lock": named + strings.Repeat("a", 300-len(named)) + "\x00\n"},
@@ -231,6 +189,7 @@ func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			repo, base, head, destination := pushOf(t, tc.held, tc.added, nil)
 			for _, key := range slices.Sorted(maps.Keys(tc.config)) {
 				fixturegit.Isolated(t, t.TempDir()).Run(repo, "git", "config", key, tc.config[key])
@@ -244,13 +203,6 @@ func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
 	}
 }
 
-// blobRecord is the PATH entry of a stand-in git that runs the real git for every call, and keeps
-// in the file record the objects each cat-file --batch is asked for, one a line, each kept before
-// git reads it, so that the asks of every batch are kept in the order they were made: what of a
-// commit the guard reads. Each commit's object comes first, asked by the push's own batch before
-// the commit's files are listed, for the headers git show does not format (Guard.commitRecords),
-// and the commit's files follow. The cat-file --batch-check that says what the destination holds
-// (Guard.advertised) is no batch of objects and is not kept. No batch, no file.
 func blobRecord(t *testing.T) (path, record string) {
 	t.Helper()
 	bin := t.TempDir()
@@ -266,8 +218,6 @@ exec "$git" "$@"
 	return pathWith(bin), record
 }
 
-// asked are the objects record holds (blobRecord), in the order they were asked for, and none
-// where no batch was asked for any.
 func asked(t *testing.T, record string) []string {
 	t.Helper()
 	blobs, err := os.ReadFile(record)
@@ -277,18 +227,6 @@ func asked(t *testing.T, record string) []string {
 	return strings.Fields(string(blobs))
 }
 
-// A commit of one parent reads its files bounded. A binary file adds no line, whatever its size,
-// whether the commit's file is binary or the parent's file it replaces is. A text file above the
-// bound refuses the push as a setup failure that names the file and its size, whether it is the
-// commit's own or the parent's file the commit's is compared with: a file passed over, or read in
-// part, would pass its lines unread. A rename or a mode change that leaves such a file as the
-// parent has it adds no line, and nothing of the file is read: no change of the commit has a blob
-// to read, so cat-file is asked for the commit's object alone. A text file at the bound is
-// read, a text file that replaces a binary one adds every line it has, and of a commit that
-// changes a binary file and a text file, the text file alone adds a line. A file with a zero byte
-// that a diff attribute makes text is bounded as any text file is. A text file above the bound
-// beside a file held back for git's diff refuses the push with no numstat started. The bound here
-// is 64 bytes, and the objects the guard asks for are kept (blobRecord).
 func TestACommitsFileAboveTheBoundRefusesThePush(t *testing.T) {
 	t.Parallel()
 	big := strings.Repeat("a line of ordinary prose\n", 4)
@@ -308,18 +246,11 @@ func TestACommitsFileAboveTheBoundRefusesThePush(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		held, added map[string]string
-		// edit is the change the commit makes to the working tree beyond added, nil for none.
-		edit func(t *testing.T, repo string)
-		// failure is the setup failure for the commit, nil where there is none.
-		failure func(commit string) string
-		// want is the report, and nil where the push passes or fails.
-		want []string
-		// readsNoFile is whether the guard asks cat-file for no file of the commit, its object alone.
+		edit        func(t *testing.T, repo string)
+		failure     func(commit string) string
+		want        []string
 		readsNoFile bool
-		// noNumstat is whether a stand-in git, first on PATH in place of blobRecord's, fails
-		// every git diff-tree --numstat with a fatal: line and exit 128 and runs the real git for
-		// every other call, so that the setup failure shows that no numstat was started.
-		noNumstat bool
+		noNumstat   bool
 	}{
 		{
 			name:  "a binary file above the bound, which the commit changes beside a text file",
@@ -421,20 +352,10 @@ exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
 	}
 }
 
-// A blob cat-file does not answer refuses the push as a setup failure that names the commit and
-// the file's path and quotes what cat-file answered: "<id> missing" for the parent's file of a
-// commit that adds a line to it, which the repository lacks, and git's own failure, its standard
-// error quoted, for a stand-in cat-file that, asked for a blob first, writes a fatal: line and
-// exits 128 without answering, as a partial clone's failed fetch does, and runs the real cat-file
-// for any other batch, the push's batch of commit objects among them. What cat-file wrote on its
-// standard error follows its own failure, named as its: a stand-in that writes an error: line and
-// then runs the real cat-file, which answers "<id> missing" for the blob the repository lacks.
 func TestABlobCatFileDoesNotAnswerRefusesNamingTheCommitAndThePath(t *testing.T) {
 	t.Parallel()
 	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
 	const failed = "LEAK CHECK SETUP ERROR: the push to origin: what the push adds could not be read: "
-	// read is the setup failure of the push of head onto base, under a guard whose environment
-	// holds extra too.
 	read := func(t *testing.T, repo, base, head, destination string, extra ...string) string {
 		t.Helper()
 		guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, extra...)
@@ -488,9 +409,6 @@ exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
 	})
 }
 
-// A git diff-tree --numstat that fails (Guard.binaries), here a stand-in that writes a fatal: line
-// and exits 128, refuses the push as a setup failure named by git's command, diff-tree, with its
-// standard error quoted.
 func TestAFailedNumstatRefusesNamedByGitsCommand(t *testing.T) {
 	t.Parallel()
 	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
@@ -510,12 +428,6 @@ exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
 	}
 }
 
-// A file no line can be taken from is never asked of cat-file, so git neither writes it nor, in a
-// partial clone, fetches it: the parent's file of a commit whose own file is binary. Such a file
-// the repository lacks refuses nothing, since no line of it would be read: the commit here is
-// pushed from a repository its parent's file has been removed from, and passes. The objects the
-// guard asks for are kept (blobRecord), and are the commit's object, asked first, then the
-// commit's own file alone.
 func TestAFileNoLineCanBeTakenFromIsNotAskedFor(t *testing.T) {
 	t.Parallel()
 	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
@@ -539,13 +451,6 @@ func TestAFileNoLineCanBeTakenFromIsNotAskedFor(t *testing.T) {
 	}
 }
 
-// A record of a file names the file: a path's record carries the path as its Path, and a line's
-// record the path and the line of the commit's file it stands at, counted from 1, as its
-// FirstLine. The identities and the message come first, then each file's records in path order,
-// the record of its path, where it adds or renames the file, before its lines in the file's order,
-// and a blank line is no record. Of a commit that changes a binary file beside a rename, the rename
-// alone adds lines, and a submodule adds its path alone: it has no blob of this repository's to
-// read a line from.
 func TestAFilesRecordsCarryItsPath(t *testing.T) {
 	t.Parallel()
 	home, root := t.TempDir(), t.TempDir()
@@ -569,7 +474,6 @@ func TestAFilesRecordsCarryItsPath(t *testing.T) {
 	write("README.md", "one\nthe second\nthree\nfour\nfive\n")
 	write("new.md", "first\n\nthird\n")
 	edit := fixture.Run(repo, "git", "commit-tree", tree(), "-p", base, "-m", "an edit")
-	// mixed changes a binary file and renames README.md with a line added.
 	remove(t, filepath.Join(repo, "new.md"))
 	write("README.md", "one\ntwo\nthree\nfour\n")
 	write("image.bin", "\x00one\n")
@@ -580,13 +484,10 @@ func TestAFilesRecordsCarryItsPath(t *testing.T) {
 	}
 	write("NOTES.md", "one\ntwo\nthree\nfour\nfive\n")
 	mixed := fixture.Run(repo, "git", "commit-tree", tree(), "-p", binaries, "-m", "a rename beside a binary file")
-	// submodule adds a submodule at vendor/lib, at the base's commit.
 	fixture.Run(repo, "git", "read-tree", base)
 	fixture.Run(repo, "git", "update-index", "--add", "--cacheinfo", "160000,"+base+",vendor/lib")
 	submodule := fixture.Run(repo, "git", "commit-tree", fixture.Run(repo, "git", "write-tree"), "-p", base, "-m", "a submodule")
 
-	// file is the record of a path the commit adds or renames a file to, and line the record of
-	// a line it adds to the file at path, which stands at line at of that file.
 	file := func(path string) Record { return Record{Label: path, Text: path, Path: path} }
 	line := func(path, text string, at int) Record {
 		return Record{Label: path, Text: text, Path: path, FirstLine: at}
@@ -647,35 +548,18 @@ func TestAFilesRecordsCarryItsPath(t *testing.T) {
 	}
 }
 
-// A commit's added lines are the lines of each file it changes that the file it is compared with
-// does not hold: the parent's file at the same path for a file it modifies, and the file it is
-// renamed from for one it renames. A line the commit adds that the parent's file already holds
-// elsewhere is no line the destination lacks, and adds no record, whatever line of the file it
-// lands at; the same line added to a file whose parent's file does not hold it is read. A rename
-// that leaves its file as it is reads nothing, and leaves no other rename unread: a pure rename of
-// c to a, beside a rename of a/x to q, where a/x is a file in the directory c's new path names,
-// still reads the line q adds. A line of the parent's file longer than the reader's buffer is
-// handed over whole: a line split there would leave the commit's same line unmatched, and the push
-// would be refused.
 func TestACommitsLinesAreReadFromItsBlobs(t *testing.T) {
 	t.Parallel()
 	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
-	// prose is the file the changed rename moves: enough of it that git still finds the rename
-	// once the commit has added named to it, which takes half of the new file to be the old one's.
 	const prose = "one line of ordinary prose\ntwo lines of ordinary prose\nthree lines of ordinary prose\n" +
 		"four lines of ordinary prose\nfive lines of ordinary prose\n"
-	// long is a line longer than the reader's buffer that names a host at its end.
 	long := strings.Repeat("a long line of nothing ", 192<<10/23) + leakguardtest.RulesHost
 	for _, tc := range []struct {
 		name        string
 		held, added map[string]string
-		// edit is the change the commit makes to the working tree beyond added, nil for none.
-		edit func(t *testing.T, repo string)
-		// renames are the renames git finds in the commit, each "<from> -> <to>", in the order
-		// diff-tree lists them, and nil for a case that rests on none.
-		renames []string
-		// want is the report, and nil where the push passes.
-		want []string
+		edit        func(t *testing.T, repo string)
+		renames     []string
+		want        []string
 	}{
 		{
 			name:  "a line the parent's file holds elsewhere",
@@ -733,18 +617,8 @@ func TestACommitsLinesAreReadFromItsBlobs(t *testing.T) {
 	}
 }
 
-// movedFiles is how many files the commit TestACommitThatMovesThousandsOfFilesIsReadForItsLine
-// moves: past the some 11,000 from which a read that wrote one pathspec for each moved path could
-// not start git, and above the 11,647 files of cybermonklabs/oh-my-pi.
 const movedFiles = 12500
 
-// A commit that moves thousands of files whole is read for the line it adds, and nothing of the
-// files it moves is read. A commit's lines are read from its blobs, so what the read costs grows
-// with the files it changes, and no git's command line grows with the files it moves. The commit
-// here moves movedFiles files from one directory to another and adds a line naming a host to a
-// text file beside them: it is refused for that line, and cat-file is asked for the commit's
-// object first, then for that file's two blobs alone, the commit's and then its parent's. The
-// trees are written with plumbing, one blob for every moved file.
 func TestACommitThatMovesThousandsOfFilesIsReadForItsLine(t *testing.T) {
 	t.Parallel()
 	home, root := t.TempDir(), t.TempDir()
@@ -763,10 +637,6 @@ func TestACommitThatMovesThousandsOfFilesIsReadForItsLine(t *testing.T) {
 	moved := blob("moved", "a line of ordinary prose\n")
 	notes := blob("notes", "one\n")
 	named := blob("named", "one\nthe runner answers at "+leakguardtest.RulesHost+"\n")
-	// tree is the tree of movedFiles files under dir, each the one moved blob, and of notes.md as
-	// the blob notesAt, written from an index of its own. update-index reads the entries on its
-	// standard input, which a shell gives it from a file: the fixture's runner feeds a command
-	// nothing.
 	tree := func(dir, notesAt string) string {
 		t.Helper()
 		var entries strings.Builder

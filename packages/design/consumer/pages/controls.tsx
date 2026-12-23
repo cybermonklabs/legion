@@ -38,7 +38,6 @@ function Section({ heading, children }: { heading: string; children: ReactNode }
   );
 }
 
-/** Every control of the package in each of its states, each row of controls on one line. */
 export function Page() {
   const [presses, setPresses] = useState(0);
   const press = () => setPresses((count) => count + 1);

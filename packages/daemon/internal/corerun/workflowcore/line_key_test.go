@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The core copies the plan key into workflow.LineStep.Key so a move-back refusal can list the
-// steps as role:key (plan.Words). For `implementer checker:k linter acceptance:owner`, the keys
-// are "", "k", "", and "owner". The retro and merge are not plan steps and have no key.
 func TestTheLineStepCarriesThePlanKeyOfItsStep(t *testing.T) {
 	t.Parallel()
 	words := []struct {

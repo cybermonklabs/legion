@@ -174,7 +174,7 @@ var pointing = []string{
 func run(ctx context.Context, dir string, program string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, program, args...)
 	cmd.Dir = dir
-	for _, kv := range os.Environ() {
+	for _, kv := range append(os.Environ(), gitx.CommandEnv(ctx)...) {
 		if name, _, _ := strings.Cut(kv, "="); !slices.Contains(pointing, name) {
 			cmd.Env = append(cmd.Env, kv)
 		}

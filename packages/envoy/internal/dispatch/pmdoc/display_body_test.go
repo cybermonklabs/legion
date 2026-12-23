@@ -6,12 +6,8 @@ import (
 	"testing"
 )
 
-// legionFooterBody is formatted Markdown ending in the `<!-- legion: … -->` footer an agent's
-// session appends to what it writes, as a block of its own.
 const legionFooterBody = "**Bold** text\n\n<!-- legion: {\"session\":\"s1\",\"phase\":\"retro\"} -->"
 
-// bodyHTMLValues is every `html` node's value in doc, in document order: the literal characters a
-// body draws where its author wrote raw HTML (raw-html-import.test.ts's rawHtmlOf).
 func bodyHTMLValues(doc *Node) []string {
 	var values []string
 	Walk(doc, func(node *Node) bool {
@@ -24,8 +20,6 @@ func bodyHTMLValues(doc *Node) []string {
 	return values
 }
 
-// bodyBlocks is each of doc's blocks as the text it reads, raw HTML included: what a reader sees
-// (raw-html-import.test.ts's blocksOf, which this is held to row for row).
 func bodyBlocks(doc *Node) []string {
 	blocks := make([]string, 0, len(doc.Children))
 	for _, block := range doc.Children {
@@ -34,9 +28,6 @@ func bodyBlocks(doc *Node) []string {
 	return blocks
 }
 
-// askReplies are five agent replies to an ask, each formatted Markdown ending in the footer its
-// session appends. They are raw-html-import.test.ts's own ASK_REPLIES, written there rather than
-// copied from production.
 var askReplies = []string{
 	"Taking **option B**: the migration runs in one transaction, so a failed step leaves no half-written table.\n\n<!-- legion: {\"session\":\"01HQ8F3K2M4N5P6Q7R8S9T0V\",\"phase\":\"implementer\"} -->",
 	"The deploy is held: `migrate --check` reports two pending revisions on staging.\n\n- `0042_add_session_index`\n- `0043_backfill_actor`\n\nI run them after the review.\n\n<!-- legion: {\"session\":\"01HQ8F3K2M4N5P6Q7R8S9T0W\",\"phase\":\"tester\"} -->",
@@ -45,21 +36,12 @@ var askReplies = []string{
 	"Merged as `a1b2c3d`. The production check is `dispatch read --issue CORE-1` on the dashboard, which now shows the comment **formatted** rather than as its own source.\n\n<!-- legion: {\"session\":\"01HQ8F3K2M4N5P6Q7R8S9T0Z\",\"phase\":\"merger\"} -->",
 }
 
-// A body read for display draws an HTML comment as nothing and every other raw HTML as its own
-// characters, block and inline alike, exactly as the browser draws a body it parses itself
-// (remarkRawHtmlAsText): each row is a case of proof-editor's raw-html-import.test.ts, held to the
-// blocks that test holds the browser's parse to, and each tree is one the schema takes. The comment
-// shapes are the browser's own: `<!-->` and `<!--->` close at once, `--!>` closes as `-->` does,
-// an opener never closed takes the rest of the value, and a comment dropped between `<!` and `--`
-// leaves an opener that is read as one.
 func TestDisplayBodyDrawsAnHTMLCommentAsNothingAndOtherRawHTMLAsText(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, markdown string
-		// blocks is what each of the tree's blocks reads (bodyBlocks); html, where set, is every
-		// raw HTML value left, in order, and nil where none may be.
-		blocks []string
-		html   []string
+		blocks         []string
+		html           []string
 	}{
 		{"a block comment ending a body", legionFooterBody, []string{"Bold text"}, nil},
 		{"a body that is nothing but a comment", "<!-- legion: {\"session\":\"s1\"} -->", []string{""}, nil},
@@ -110,9 +92,6 @@ func TestDisplayBodyDrawsAnHTMLCommentAsNothingAndOtherRawHTMLAsText(t *testing.
 	}
 }
 
-// The footer body keeps its formatting in the body reading, the strong mark on its first word,
-// and the same text read as a document keeps the comment as the node it writes back byte for
-// byte: DisplayLatest serves documents, which hold an HTML comment as their author wrote it.
 func TestDisplayBodyKeepsTheMarksAndTheDocumentReadingKeepsTheComment(t *testing.T) {
 	t.Parallel()
 	body := ReadForDisplay(legionFooterBody, DisplayBody)
@@ -132,8 +111,6 @@ func TestDisplayBodyKeepsTheMarksAndTheDocumentReadingKeepsTheComment(t *testing
 	}
 }
 
-// Each ask reply reads, as a body, as formatted text with no comment and no footer word in it, and
-// keeps its words (raw-html-import.test.ts's last row).
 func TestDisplayBodyReadsEachAskReplyWithoutItsFooter(t *testing.T) {
 	t.Parallel()
 	for _, reply := range askReplies {
@@ -151,12 +128,6 @@ func TestDisplayBodyReadsEachAskReplyWithoutItsFooter(t *testing.T) {
 	}
 }
 
-// A typed block is weighed against its content rule without the comment block the body reading
-// drops, as the browser weighs it: remarkRawHtmlAsText runs before remarkDecideTypedBlocks. An ask
-// holding its question, its options and then a comment block fits `paragraph+ bullet_list?` once
-// the comment is gone, so the body reading keeps it typed - where a rewrite of the converted tree
-// would come too late, the document reading having drawn the ask as its fence lines for the
-// paragraph after its list.
 func TestDisplayBodyKeepsATypedBlockOnlyACommentBlockBroke(t *testing.T) {
 	t.Parallel()
 	const markdown = ":::ask{#q1 urgency=\"low\" multiple=\"true\" state=\"open\"}\nWhich transport?\n\n* REST\n* gRPC\n\n<!-- legion: {\"session\":\"s1\"} -->\n:::"
@@ -195,8 +166,6 @@ func TestDisplayBodyKeepsATypedBlockOnlyACommentBlockBroke(t *testing.T) {
 	}
 }
 
-// withoutHTMLComments is the browser's withoutComments read for read (raw-html.ts): the rows are
-// the shapes that scan tells apart, each with what the browser answers for it.
 func TestDisplayBodyDropsCommentsAsTheBrowsersScanDoes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ value, want string }{
@@ -225,8 +194,6 @@ func TestDisplayBodyDropsCommentsAsTheBrowsersScanDoes(t *testing.T) {
 	}
 }
 
-// The trim is JavaScript's String.prototype.trim (jsWhitespace), not Go's unicode.IsSpace: U+FEFF
-// goes and U+0085 stays, and every space of the category Zs goes.
 func TestDisplayBodyTrimsAsJavaScriptTrims(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ value, want string }{
@@ -241,34 +208,20 @@ func TestDisplayBodyTrimsAsJavaScriptTrims(t *testing.T) {
 	}
 }
 
-// commentsAgainstEachOther is a body any commenter can write: HTML comments written against each
-// other, `<!---->` repeated, at about size characters.
 func commentsAgainstEachOther(size int) string {
 	return strings.Repeat("<!---->", size/len("<!---->"))
 }
 
-// commentsAgainstEachOtherFull is the 280,000-character body raw-html-import.test.ts holds the
-// browser's scan to.
 const commentsAgainstEachOtherFull = 280_000
 
-// A body of comments written against each other costs its length, not its length squared: any
-// commenter can write one. The row counts the scan at two sizes growthStep apart: the statements
-// it runs, the bytes it allocates and the bytes its searches for an opener or a closer reach
-// (ScanWork). A scan that starts over for each comment, for either its opener or its closer,
-// reads about growthStep² times as many bytes at the larger size and fails.
 func TestDisplayBodyIsLinearInItsComments(t *testing.T) {
 	runLinearRow(t)
 }
 
-// displayBodyCommentShapes is TestDisplayBodyIsLinearInItsComments's one leaf, which fails when
-// anything of the body draws.
 func displayBodyCommentShapes() []countedShape {
 	leaf := linearShape("dropping comments written against each other", "withoutHTMLComments", "byte")
-	// Five comments (35 bytes) are the smallest input with a nonzero allocation count.
-	// The harness rejects four comments (28 bytes) because the counted build allocates nothing.
 	const small = 36
 	leaf.sizes = [2]int{small, small * growthStep}
-	// Go 1.27.3 reading.
 	leaf.reading = countedReading{past: 4.714285714285714, most: 5.527777777777778, scanMost: 0.9444444444444444, pastMost: 18.857142857142858, bytesPastMost: 3.8095238095238093, targetC: 0.5, bytesTargetC: 0.5}
 	leaf.prepare = func(t *testing.T, size int) (int, int, func() countedResult) {
 		body := commentsAgainstEachOther(size)
@@ -283,8 +236,6 @@ func displayBodyCommentShapes() []countedShape {
 	return []countedShape{leaf}
 }
 
-// The same body at its full size draws as nothing: the scan answers no text, and the body reading
-// draws the one empty paragraph a document holding nothing is (displayDocument).
 func TestDisplayBodyDrawsCommentsWrittenAgainstEachOtherAsNothing(t *testing.T) {
 	t.Parallel()
 	body := commentsAgainstEachOther(commentsAgainstEachOtherFull)

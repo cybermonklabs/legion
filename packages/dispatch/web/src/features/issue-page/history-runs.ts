@@ -8,15 +8,12 @@ export function runsOf(input: HistoryInput, recorded: ReadonlyMap<string, Dispat
   const handoffs = new Map((input.handoffs ?? []).map((handoff) => [handoff.id, handoff]));
   const runs: { at: string; id: string; report: string | null; row: StepRow; task: string }[] = [];
   if (input.runs !== undefined) {
-    // The row and the task of each run as the steps model reads them, by the id of its record.
     const rowsById = new Map(
       stepTasks(input.runs).flatMap(({ rows, task }) =>
         rows.map((row) => [row.id, { row, task }] as const)
       )
     );
     for (const { steps } of input.runs.tasks ?? []) {
-      // Each run's place, from the task's last run back, so that a run with no time of its own
-      // finds the place of the run after it.
       let next: string | undefined;
       for (const record of [...(steps ?? [])].reverse()) {
         const reported =

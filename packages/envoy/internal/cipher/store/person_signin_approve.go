@@ -19,9 +19,6 @@ var (
 	ErrSignInApproveExpired        = errors.New("store: the sign-in's approve request expired before it was decided")
 )
 
-// ApproveRequest is a box sign-in's request for approve. State reads as expired if the deadline
-// has passed while the request is still pending. A trade learns the Code only when it opens the
-// request. LookupSignInApprove also reads the sign-in's revocation time, if revoked.
 type ApproveRequest struct {
 	ID             string
 	Person         string
@@ -69,8 +66,6 @@ func openSignInApprove(ctx context.Context, tx pgx.Tx, in SignInTrade) (*Approve
 	return nil, errors.New("store: could not draw an unused sign-in approve code in five attempts")
 }
 
-// signInApproveForTrade reads the existing request without its code, while the trade holds the
-// sign-in row lock. A sign-in made without an approve request has no request to read.
 func signInApproveForTrade(ctx context.Context, tx pgx.Tx, person, thumbprint string) (*ApproveRequest, error) {
 	r := &ApproveRequest{Person: person, Thumbprint: thumbprint}
 	err := tx.QueryRow(ctx, `select r.id, `+approveRequestStateSQL+`, r.created_at, r.expires_at, r.decided_at
@@ -85,8 +80,6 @@ func signInApproveForTrade(ctx context.Context, tx pgx.Tx, person, thumbprint st
 	return r, nil
 }
 
-// LookupSignInApprove reads an approve request by its normalized code and joins the sign-in it
-// belongs to, including when the code is no longer decidable. An unknown code is pgx.ErrNoRows.
 func (s *Store) LookupSignInApprove(ctx context.Context, code string) (*ApproveRequest, error) {
 	var r ApproveRequest
 	err := s.Pool.QueryRow(ctx, `select r.id, r.person, r.thumbprint, s.machine_account, s.revoked_at,
@@ -100,11 +93,6 @@ func (s *Store) LookupSignInApprove(ctx context.Context, code string) (*ApproveR
 	return &r, nil
 }
 
-// DecideSignInApproveTx decides the request for id in the caller's transaction and returns its
-// stored state. The caller supplies a normalized code and rolls back on error. The sign-in
-// lock serializes the decision with a revoke and comes first in case a legacy sign-in deletion
-// cascades to the request. A second decision reads the first one's state under the request lock.
-// The optional check runs under both locks after the binding and state checks, before any write.
 func DecideSignInApproveTx(ctx context.Context, tx pgx.Tx, id, approver, code string, approve bool, check func() error) (string, error) {
 	var revoked bool
 	if err := tx.QueryRow(ctx, `select revoked_at is not null from person_signins

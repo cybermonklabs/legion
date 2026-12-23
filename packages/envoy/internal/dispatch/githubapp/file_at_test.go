@@ -12,17 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 )
 
-// fileAtCommit is the commit the refs below name.
 const fileAtCommit = "89abcdef0123456789abcdef0123456789abcdef"
 
-// fileAtRequest is a GraphQL request as FileAtRefs sends it.
 type fileAtRequest struct {
 	Query     string            `json:"query"`
 	Variables map[string]string `json:"variables"`
 }
 
-// fileAtServer is a client whose GitHub answers every GraphQL request with status and body,
-// keeping each request it was sent in sent, with its method, path and Authorization header.
 func fileAtServer(t *testing.T, status int, body string, sent *[]string, requests *[]fileAtRequest) *Client {
 	t.Helper()
 	return branchServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -41,14 +37,12 @@ func fileAtServer(t *testing.T, status int, body string, sent *[]string, request
 	})
 }
 
-// blobOf is a candidate's answer: the commit it names, with the file at its path, of text.
 func blobOf(commit, text string) map[string]any {
 	return map[string]any{"oid": commit, "file": map[string]any{"object": map[string]any{
 		"byteSize": len(text), "isBinary": false, "isTruncated": false, "text": text,
 	}}}
 }
 
-// answerOf is GitHub's GraphQL answer of repository and errors (none where nil).
 func answerOf(t *testing.T, repository any, errs []any) string {
 	t.Helper()
 	answer := map[string]any{"data": map[string]any{"repository": repository}}
@@ -62,7 +56,6 @@ func answerOf(t *testing.T, repository any, errs []any) string {
 	return string(body)
 }
 
-// notFoundFile is GitHub's error entry for a path the commit of alias holds no file at.
 func notFoundFile(alias string) map[string]any {
 	return map[string]any{
 		"type": "NOT_FOUND", "path": []string{"repository", alias, "file"},
@@ -70,10 +63,6 @@ func notFoundFile(alias string) map[string]any {
 	}
 }
 
-// FileAtRefs reads every candidate in one GraphQL request under the installation token, each ref
-// and path a variable of its own beside the repository's owner and name, and answers the first
-// candidate whose ref names a commit holding its path as a file: here the second, since the first
-// ref names no commit and the second's commit holds no file at the third's path.
 func TestFileAtRefsReadsEveryCandidateInOneRequest(t *testing.T) {
 	const content = "package main\n"
 	var sent []string
@@ -121,15 +110,6 @@ func TestFileAtRefsReadsEveryCandidateInOneRequest(t *testing.T) {
 	}
 }
 
-// Each answer that holds no lines is an error a caller tells apart: no ref that names a commit is
-// ErrNoBranch; a commit that holds no file at the path, or a directory there, is a *NoFileError
-// naming that commit and path, a fact a caller may keep, and a repository GitHub answers none of,
-// with no error entry but its NOT_FOUND of the repository itself, is ErrRepositoryUnreadable
-// alone, which may change; a file GitHub names larger than notes.MaxFileSize is
-// notes.ErrFileTooLarge, and a binary or cut-short one, or one whose text is not as long as the
-// byteSize GitHub names, ErrNotText, each with the commit it is at; and any other error entry,
-// beside a repository or beside none (a GraphQL failure that left it null), or a status but 200,
-// is an error of neither kind.
 func TestFileAtRefsTellsEachAnswerWithNoLinesApart(t *testing.T) {
 	directory := map[string]any{"oid": fileAtCommit, "file": map[string]any{"object": map[string]any{}}}
 	binary := blobOf(fileAtCommit, "")
@@ -192,12 +172,6 @@ func TestFileAtRefsTellsEachAnswerWithNoLinesApart(t *testing.T) {
 	}
 }
 
-// A file within notes.MaxFileSize reads whole however GitHub escapes its text, and so do two
-// candidates that both name one: here a tag v1 whose commit holds fix/main.go and a branch v1/fix
-// whose commit holds main.go, each a file of notes.MaxFileSize control characters, which GitHub's
-// JSON spells in six bytes each (\u0001). The answer, two texts of 6 MiB, is over the 2 MiB a
-// file's REST read takes and over what one candidate's bound would hold, and FileAtRefs answers the
-// first.
 func TestFileAtRefsReadsAFileAtTheBoundWhoseTextEscapesSixfold(t *testing.T) {
 	content := strings.Repeat("\x01", notes.MaxFileSize)
 	candidates := []RefFile{{Ref: "v1", Path: "fix/main.go"}, {Ref: "v1/fix", Path: "main.go"}}
@@ -218,8 +192,6 @@ func TestFileAtRefsReadsAFileAtTheBoundWhoseTextEscapesSixfold(t *testing.T) {
 	}
 }
 
-// The bound is finite: an answer one byte past fileAtRefsResponseLimit is a
-// *ResponseTooLargeError, which FileAtRefs reads no further than that byte.
 func TestFileAtRefsRefusesAnAnswerPastItsBound(t *testing.T) {
 	candidates := []RefFile{{Ref: "main", Path: "main.go"}}
 	limit := fileAtRefsResponseLimit(candidates)

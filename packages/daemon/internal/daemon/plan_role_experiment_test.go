@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// Both a model a role of the plan names and an experiment arm drawn for the role reach its launch:
-// an issue whose plan defines prober on model m-plan, drawn into an arm of an experiment that names
-// no roles, launches prober with the model m-plan and with the arm, whose overlay each runtime
-// names last in PI_CONFIG_FILES (runtime.SpawnSpec.Variants). The control is a prober of no model,
-// which launches on the default model (a spec's Model "", which each runtime passes as
-// `--model @default`) with the same arm.
 func TestAPlanRolesModelAndAnExperimentArmBothReachItsLaunch(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())

@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// causePath is the path a registration takes.
 type causePath int
 
 const (
@@ -32,9 +31,6 @@ const (
 	causeUnchanged
 )
 
-// causeWant is what a row requires of one registration: its path, its status, and for a refusal
-// the reason the full path's consumer call answers, which is the second oracle where that call
-// sends nothing.
 type causeWant struct {
 	path   causePath
 	status int
@@ -46,7 +42,6 @@ var (
 	wantUnchangedPath = causeWant{path: causeUnchanged, status: http.StatusOK}
 )
 
-// causeBody is a registration's body, keyed by the JSON paths subscribeFieldClasses names.
 type causeBody map[string]any
 
 func (b causeBody) clone() causeBody {
@@ -64,7 +59,6 @@ func (b causeBody) clone() causeBody {
 	return out
 }
 
-// with is b with the field at path, a top-level field or one of delivery's, set to value.
 func (b causeBody) with(path string, value any) causeBody {
 	out := b.clone()
 	if parent, field, nested := strings.Cut(path, "."); nested {
@@ -80,8 +74,6 @@ func (b causeBody) with(path string, value any) causeBody {
 	return out
 }
 
-// causeSession is a session a row registers: its id, the name of its consumer, the body its
-// heartbeats send and the broker caller they present, none for nil.
 type causeSession struct {
 	id, consumer string
 	body         causeBody
@@ -114,8 +106,6 @@ func (s *causeSession) encoded(t *testing.T, body causeBody) string {
 	return string(encoded)
 }
 
-// causeHook is a hook of a rig's session delivery that a row sets and clears while the rig runs:
-// the delivery's own hook field is set once, before any goroutine reads it, to call this one.
 type causeHook struct {
 	fn atomic.Pointer[func(sessionID string)]
 }
@@ -134,40 +124,24 @@ func (h *causeHook) call(sessionID string) {
 	}
 }
 
-// causeHooks are the hooks of a rig's session delivery the rows reach (sessionDelivery's fields
-// of the same names).
 type causeHooks struct {
 	afterStoredRowRead, afterFilterUpdate, beforeRepairPlan, afterRepairPlan causeHook
 	beforeConsumerDelete, beforeDeleteRepair, afterDeleteRepairFence         causeHook
 	beforeNextPull                                                           causeHook
 }
 
-// causeRigConfig is what a row asks of a rig beyond the relay rig's own.
 type causeRigConfig struct {
 	clientOptions  []bus.ConnectOption
 	storeOptions   []store.OpenOption
 	sessionOptions []session.SessionRegistryOption
 	knownOptions   []session.KnownSessionsOption
-	// clientURL is where the rig's main client connects, a proxy of the server where a row takes
-	// that connection off NATS alone; empty is the server itself. The session-consumer connection
-	// and the test's view of the consumers stay on the server.
-	clientURL string
-	// interestURL is where a connection of the interest registry's own goes, a proxy of the server
-	// where a row freezes the registry's reads apart from the main client; empty keeps the
-	// registry on the main client's connection.
-	interestURL string
-	// deliveryURL is where the rig's session-consumer connection goes, a relay of the server where
-	// a row drops one of its consumer calls (testnats.StartUnansweredRelayOn); empty is the server
-	// itself.
-	deliveryURL string
-	// relayClock controls receipt and retry deadlines without shortening production durations.
-	relayClock *clocktest.Fake
-	// grantNow replaces the clock of the delivery's no-grant backoff where set.
-	grantNow func() time.Time
+	clientURL      string
+	interestURL    string
+	deliveryURL    string
+	relayClock     *clocktest.Fake
+	grantNow       func() time.Time
 }
 
-// causeRig is one listener of a row: a relay rig whose routes read its own known-session store and
-// count on its own productionCheckCounters, read through met.
 type causeRig struct {
 	*relayRig
 	met   *metrics.Registry
@@ -175,8 +149,6 @@ type causeRig struct {
 	hooks *causeHooks
 }
 
-// newCauseRig builds a listener on the server at url; one that owns holds its machine's durable
-// binding and relays the sessions it registers.
 func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *causeRig {
 	t.Helper()
 	clientURL := url
@@ -198,10 +170,6 @@ func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *cause
 	counters := newProductionCheckCounters(met)
 	consumers.deps.checkCounters = counters
 	consumers.deps.consumers.checkCounters = counters
-	// The rows assert which path each registration takes, not how soon, so the routes' bounds -
-	// the known-session write's 1 s among them (knownRecordWriteBound) - are held until the test's
-	// give-up, while Now reads the wall clock: a race build on a loaded runner once stretched a
-	// first registration's known write past 1 s, which is the machine's verdict, not the row's.
 	consumers.deps.clock = heldBoundsToTheGiveUp(t)
 	if cfg.grantNow != nil {
 		consumers.deps.consumers.now = cfg.grantNow
@@ -228,7 +196,6 @@ func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *cause
 	return &causeRig{relayRig: relay, met: met, known: known, hooks: hooks}
 }
 
-// send serves one request on the rig's routes, presenting caller where it is not nil.
 func (r *causeRig) send(method, path, body string, caller *ciphertoken.Caller) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(method, path, strings.NewReader(body))
 	if caller != nil {
@@ -239,7 +206,6 @@ func (r *causeRig) send(method, path, body string, caller *ciphertoken.Caller) *
 	return recorder
 }
 
-// postOK posts body to path and fails the row unless the rig answers 200.
 func (r *causeRig) postOK(t *testing.T, path, body string) {
 	t.Helper()
 	if recorder := r.send(http.MethodPost, path, body, nil); recorder.Code != http.StatusOK {
@@ -247,21 +213,17 @@ func (r *causeRig) postOK(t *testing.T, path, body string) {
 	}
 }
 
-// registrations reads the rig's registration counter by path.
 func (r *causeRig) registrations(t *testing.T) (full, unchanged int64) {
 	t.Helper()
 	return registrationsOn(t, r.met)
 }
 
-// registrationsOn reads envoy_listener_registrations_total by path on met, a listener's own
-// productionCheckCounters' registry.
 func registrationsOn(t *testing.T, met *metrics.Registry) (full, unchanged int64) {
 	t.Helper()
 	return termCounter(t, met, "envoy_listener_registrations_total", `{path="full"}`),
 		termCounter(t, met, "envoy_listener_registrations_total", `{path="unchanged"}`)
 }
 
-// logCount counts the rig's log lines that carry line and name sessionID.
 func (r *causeRig) logCount(line, sessionID string) int {
 	count := 0
 	for entry := range strings.Lines(r.harness.logs.String()) {
@@ -272,8 +234,6 @@ func (r *causeRig) logCount(line, sessionID string) int {
 	return count
 }
 
-// causeCase is one row's run: a is the listener that answers the session's registrations and holds
-// its machine's durable binding, and lastFrom the wire's log length when the last registration began.
 type causeCase struct {
 	url      string
 	a        *causeRig
@@ -293,11 +253,6 @@ func newCauseCaseOn(t *testing.T, url string, cfg causeRigConfig, wireSubjects .
 	return c
 }
 
-// second builds rig B: a listener of the same server that does not hold the durable binding, whose
-// session delivery holds the rewrites main gives every listener (wireSessionRewrites). A cause B
-// meets for a session A answers reaches A through B's rewrite of the session's entry, which runs on
-// goroutines of B's own, so a row awaits B's rewrites before A's next heartbeat. B's session bucket
-// keeps the wrap a row asks for in cfg, which newRewriteRigWith's own wrap would replace.
 func (c *causeCase) second(t *testing.T, cfg causeRigConfig) *causeRig {
 	t.Helper()
 	b := newCauseRig(t, c.url, false, cfg)
@@ -305,15 +260,11 @@ func (c *causeCase) second(t *testing.T, cfg causeRigConfig) *causeRig {
 	return b
 }
 
-// register sends s's heartbeat to rig A and requires want of it.
 func (c *causeCase) register(t *testing.T, s *causeSession, what string, want causeWant) subscribeAnswer {
 	t.Helper()
 	return c.registerBody(t, s, s.body, what, want)
 }
 
-// registerBody sends body as s's registration to rig A, reads the path it took by both oracles and
-// requires want of it: the status, and the path by the counter and by the wire, or for a refusal by
-// its reason.
 func (c *causeCase) registerBody(t *testing.T, s *causeSession, body causeBody, what string, want causeWant) subscribeAnswer {
 	t.Helper()
 	encoded := s.encoded(t, body)
@@ -325,11 +276,6 @@ func (c *causeCase) registerBody(t *testing.T, s *causeSession, body causeBody, 
 	return answer
 }
 
-// registerOnWire runs send, one registration of s on rig, whose productionCheckCounters met reads,
-// reads the path it took by both of registerBody's oracles on wire and requires want of it. Both
-// ends of its window fence rig's actual producers. It answers the registration's answer and the
-// wire's log length when the registration began. A listener whose requests go through more than
-// its routes, an edge listener's credential among them, sends its own way.
 func registerOnWire(t *testing.T, wire *causeWire, rig *sessionConsumerRig, met *metrics.Registry, s *causeSession, what string, want causeWant, send func() *httptest.ResponseRecorder) (subscribeAnswer, int) {
 	t.Helper()
 	from := wire.syncRig(t, rig)
@@ -376,8 +322,6 @@ func registerOnWire(t *testing.T, wire *causeWire, rig *sessionConsumerRig, met 
 	return answer, from
 }
 
-// keep registers s in full, waits for its relay to pull from the consumer that registration
-// created, and sends the heartbeat that must find it kept.
 func (c *causeCase) keep(t *testing.T, s *causeSession) {
 	t.Helper()
 	c.register(t, s, "the first registration", wantFullPath)
@@ -385,19 +329,12 @@ func (c *causeCase) keep(t *testing.T, s *causeSession) {
 	c.register(t, s, "the heartbeat before the cause", wantUnchangedPath)
 }
 
-// fullThenUnchanged requires the registration after cause to take the full path and the one after
-// it the unchanged path.
 func (c *causeCase) fullThenUnchanged(t *testing.T, s *causeSession, cause string) {
 	t.Helper()
 	c.register(t, s, "the registration after "+cause, wantFullPath)
 	c.register(t, s, "the heartbeat after the full registration that followed "+cause, wantUnchangedPath)
 }
 
-// fullThenUnchangedAfterRestart is fullThenUnchanged for a cause that leaves the session with no
-// consumer, so the full registration creates it again and that restarts A's relay, whose restart
-// reads the consumer on a goroutine of its own (sessionRelays.restart). The heartbeat is sent only
-// once the restart's pull, which follows that read, is on the wire, so the restart's read is not
-// counted as the heartbeat's. The restarted relay's first pull is not one holdBetweenPulls holds.
 func (c *causeCase) fullThenUnchangedAfterRestart(t *testing.T, s *causeSession, cause string) {
 	t.Helper()
 	c.register(t, s, "the registration after "+cause, wantFullPath)
@@ -405,16 +342,10 @@ func (c *causeCase) fullThenUnchangedAfterRestart(t *testing.T, s *causeSession,
 	c.register(t, s, "the heartbeat after the full registration that followed "+cause, wantUnchangedPath)
 }
 
-// holdBetweenPulls keeps A's relay from hearing B's consumer delete. The server ends the current
-// pull at its normal expiry; the hook then holds the next request until the row ends, or until the
-// row calls the release it answers. No message or reconnect is used to force the gap, since either
-// could restart the consumer and mark A.
 func (c *causeCase) holdBetweenPulls(t *testing.T, s *causeSession) (release func()) {
 	t.Helper()
 	reached, held := make(chan struct{}), make(chan struct{})
 	var hold, released sync.Once
-	// The hook runs on the relay's goroutine, so it waits on the test's bound without a call that
-	// ends the test there.
 	bound := testwait.Context(t)
 	c.a.hooks.beforeNextPull.set(func(sessionID string) {
 		if sessionID == s.id {
@@ -440,7 +371,6 @@ func (c *causeCase) holdBetweenPulls(t *testing.T, s *causeSession) (release fun
 	return release
 }
 
-// awaitCachedRow waits until rig A's copy of s's interest row holds what holds checks.
 func (c *causeCase) awaitCachedRow(t *testing.T, s *causeSession, what string, holds func(topics []string) bool) {
 	t.Helper()
 	testwait.Eventually(t, "the answering listener's copy of the interest row of "+s.id+" to show "+what, func() bool {
@@ -449,7 +379,6 @@ func (c *causeCase) awaitCachedRow(t *testing.T, s *causeSession, what string, h
 	})
 }
 
-// awaitLog waits until rig's log holds more than before lines carrying line for s.
 func awaitCauseLog(t *testing.T, rig *causeRig, s *causeSession, line string, before int) {
 	t.Helper()
 	testwait.Eventually(t, fmt.Sprintf("the listener's line %q for %s", line, s.id), func() bool {
@@ -457,8 +386,6 @@ func awaitCauseLog(t *testing.T, rig *causeRig, s *causeSession, line string, be
 	})
 }
 
-// requireCauseLogged fails the row unless rig wrote line for s since it held before such lines:
-// the line of a plant that runs inside the request that made it.
 func requireCauseLogged(t *testing.T, rig *causeRig, s *causeSession, line string, before int) {
 	t.Helper()
 	if rig.logCount(line, s.id) <= before {
@@ -466,9 +393,6 @@ func requireCauseLogged(t *testing.T, rig *causeRig, s *causeSession, line strin
 	}
 }
 
-// js is a JetStream context of the row's own on the server, which plays the server's own acts and
-// an earlier build's writes. The wire follows its connection so a planting read of the stream
-// cannot arrive inside a later heartbeat's no-stream-read window.
 func (c *causeCase) js(t *testing.T) natsgo.JetStreamContext {
 	t.Helper()
 	conn := testnats.Connect(t, c.url)

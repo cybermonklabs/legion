@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Open a project's Access tab to see its owner, visibility, and access list. Project owners and
+  Dispatch administrators can manage the list and transfer ownership. If the server does not yet
+  allow switching to private, Dispatch explains the refusal and keeps the project public.
+  Administrators see each person's member kind in Settings. If Dispatch does not yet allow
+  making a person a limited member, Settings explains the refusal and keeps them a full member.
+  Limited members must choose at least one project when creating an agent token.
+time: 2026-12-21T07:15:43Z
+custom:
+    Issue: INFRA-7414

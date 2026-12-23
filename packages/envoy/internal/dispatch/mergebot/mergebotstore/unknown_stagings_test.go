@@ -72,7 +72,7 @@ func TestStartStagingCannotRaceANewUnitHold(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	s := New(pool)
 	first := mergebot.Staging{Repo: "acme/widgets", ID: uuid.Must(uuid.NewV7()), Group: uuid.Must(uuid.NewV7()), BaseSHA: "base", Members: []mergebot.Member{{Number: 1, Head: "head-1"}}}
-	if ok, err := s.StartStaging(t.Context(), first); err != nil || !ok {
+	if ok, err := s.StartStaging(t.Context(), first, nil); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	tx, err := pool.Begin(t.Context())
@@ -93,7 +93,7 @@ func TestStartStagingCannotRaceANewUnitHold(t *testing.T) {
 		err error
 	}
 	done := make(chan answer, 1)
-	go func() { ok, err := s.StartStaging(ctx, next); done <- answer{ok, err} }()
+	go func() { ok, err := s.StartStaging(ctx, next, nil); done <- answer{ok, err} }()
 	tick := time.NewTicker(time.Millisecond)
 	defer tick.Stop()
 	for {

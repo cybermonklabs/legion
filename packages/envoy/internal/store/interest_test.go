@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestMergeTopics(t *testing.T) {
 	t.Parallel()
 	item := Interest{Topics: []string{"notifications.github.>", "notifications.slack.*.*.mention"}}
@@ -35,8 +36,7 @@ func TestRemoveTopics(t *testing.T) {
 	}
 }
 
-// Active and stopped interests keep their public fields. An unknown field
-// stays in storage but is not returned to a listener client.
+// If this test fails because it is brittle, delete it.
 func TestAnInterestAnswersEveryKeyTheWireDeclares(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

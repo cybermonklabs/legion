@@ -27,13 +27,9 @@ type Store interface {
 // Subject is one store as StoreContract's open makes it for a row: empty, with no sentinel and no
 // record.
 type Subject struct {
-	Store Store
-	// Family is the family the store keeps, which its sentinel must name.
-	Family string
-	// SentinelKey is the key the store keeps its sentinel under (StoreState.Key).
+	Store       Store
+	Family      string
 	SentinelKey string
-	// PutSentinel puts data under the sentinel's key as it is, past the store's own encoding, as a
-	// principal with a write of the store's bucket or table can.
 	PutSentinel func(t *testing.T, data []byte)
 }
 
@@ -177,7 +173,6 @@ func malformedSentinel(t *testing.T, s Subject) {
 	}
 }
 
-// anotherFamily is a family a store of family does not keep.
 func anotherFamily(family string) string {
 	if family == consumernames.DispatchFamily {
 		return consumernames.SessionFamily

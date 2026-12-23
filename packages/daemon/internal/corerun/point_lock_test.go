@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// endingTally removes an obligation and keeps the transaction open until the test releases it.
 type endingTally struct {
 	pointTally
 	ends   string
@@ -50,9 +49,6 @@ func (p pointWaitPool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.
 	return tx, err
 }
 
-// Delivery must not read the obligation until the apply that ends it commits. The usual path
-// waits at the barrier. A holder without the barrier forces delivery to wait at the subject
-// row as well, so moving PointEvent ahead of the row lock would still fail this test.
 func TestAPointWhoseObligationAnApplyEndsWhileItsDeliveryWaitsOnTheLockIsNotDelivered(t *testing.T) {
 	t.Parallel()
 	t.Run("project barrier", func(t *testing.T) {

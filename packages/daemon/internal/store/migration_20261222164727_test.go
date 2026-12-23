@@ -6,12 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// The first publish migration adds outbox.first_publish, null on every row it finds, since no
-// release before it keeps a row's first publish. Its way back, which an operator runs with every
-// daemon of the database stopped before the release before starts, drops the column and deletes
-// the migration's own version row, and deletes no outbox row: the store stands as it stood before
-// the migration, every row it held still queued, and the next Migrate adds the column again, null
-// on every row.
 func TestTheOutboxFirstPublishMigrationAndItsWayBack(t *testing.T) {
 	t.Parallel()
 	const version = 20261222164727

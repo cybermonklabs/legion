@@ -97,6 +97,7 @@ func wantTrimLog(t *testing.T, capture *logtest.Recorder, changed, unchanged []s
 
 // A release trims a stored one-line value, preserves a multiline value, and passes
 // the normalized input to the minter without touching the minted result.
+// If this test fails because it is brittle, delete it.
 func TestTheBrokerTrimsAStoredValuesTrailingLineEnding(t *testing.T) {
 	t.Parallel()
 	const pem = "-----BEGIN KEY-----\nabc\n-----END KEY-----\n"
@@ -117,8 +118,6 @@ func TestTheBrokerTrimsAStoredValuesTrailingLineEnding(t *testing.T) {
 	}
 
 	t.Run("a-minted-types-input", func(t *testing.T) {
-		// The input is a value the github-app decoder reads, which the policy serves; the stored
-		// value is that with a line ending, which the rule removes before the minter sees it.
 		const secret, token = "MINTED_INPUT_KEY", "minted-token\n"
 		input := policytest.TypeValue(policy.TypeGitHubApp)
 		stored := input + "\n"

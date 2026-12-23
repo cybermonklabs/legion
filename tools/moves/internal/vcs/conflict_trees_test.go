@@ -11,7 +11,7 @@ import (
 
 func threeWay(t *testing.T, base map[string]string, upstream, branch func(dir string)) (*gitx.Repo, Merge) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := testrepo.Context(context.Background())
 	dir := testrepo.Init(t, base)
 	b := testrepo.Git(t, dir, "rev-parse", "HEAD")
 	upstream(dir)
@@ -54,11 +54,9 @@ func write(t *testing.T, files map[string]string) func(string) {
 	return func(dir string) { testrepo.Write(t, dir, files) }
 }
 
-// Each conflicted path is at merge-tree's version of each side, the base at stage 1, the branch
-// at stage 3 and the target at stage 2; every other path is as m.Tree holds it.
 func TestConflictTreesThreeStages(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	r, m := threeWay(t, map[string]string{"f.txt": "l1\nl2\nl3\n", "g.txt": "g\n"},
 		write(t, map[string]string{"f.txt": "l1\nU\nl3\n", "u.txt": "u\n"}),
 		write(t, map[string]string{"f.txt": "l1\nH\nl3\n", "h.txt": "h\n"}))
@@ -81,11 +79,9 @@ func TestConflictTreesThreeStages(t *testing.T) {
 	}
 }
 
-// A forced path's base is a sentinel blob, differing from both sides, also where a side holds the
-// first sentinel's very bytes; the sides stay as merge-tree reported them.
 func TestConflictTreesSentinelBase(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	first := "legion-carry: no common base for f.txt (0)\n"
 	r, m := threeWay(t, map[string]string{"f.txt": "l1\nl2\nl3\n"},
 		write(t, map[string]string{"f.txt": "l1\nU\nl3\n"}),
@@ -106,12 +102,9 @@ func TestConflictTreesSentinelBase(t *testing.T) {
 	}
 }
 
-// A one-stage entry: the target renames old/ to new/ and the branch adds old/c.txt, which
-// merge-tree reports at new/c.txt with the branch's version alone. Only the branch tree holds it,
-// and a forced base holds a sentinel there.
 func TestConflictTreesOneStageEntry(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	r, m := threeWay(t, map[string]string{"old/a.txt": "a\n", "old/b.txt": "b\n"},
 		func(dir string) { testrepo.Git(t, dir, "mv", "old", "new") },
 		write(t, map[string]string{"old/c.txt": "c by the branch\n"}))
@@ -135,11 +128,9 @@ func TestConflictTreesOneStageEntry(t *testing.T) {
 	}
 }
 
-// A three-stage conflict where the branch empties the file: the branch tree holds the empty
-// blob, and a forced base's sentinel differs from it.
 func TestConflictTreesEmptySide(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	r, m := threeWay(t, map[string]string{"f.txt": "l1\nl2\nl3\n"},
 		write(t, map[string]string{"f.txt": "l1\nU\nl3\n"}),
 		write(t, map[string]string{"f.txt": ""}))

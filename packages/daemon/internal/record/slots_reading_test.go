@@ -8,6 +8,7 @@ import (
 )
 
 func TestTheSlotsReadingCountsOnlyHoldersBelowTheFirstWaiterInTheDecision(t *testing.T) {
+	t.Parallel()
 	holders := []SlotHolder{
 		{Issue: Issue{Key: "ACME-4"}, State: HolderWorking},
 		{Issue: Issue{Key: "ACME-5"}, State: HolderWorking},
@@ -16,7 +17,7 @@ func TestTheSlotsReadingCountsOnlyHoldersBelowTheFirstWaiterInTheDecision(t *tes
 	below := []RankHolder{
 		{Issue: "ACME-4", BelowFirst: true},
 		{Issue: "ACME-5"},
-		{Issue: "ACME-7", BelowFirst: true}, // No longer holds a slot.
+		{Issue: "ACME-7", BelowFirst: true},
 	}
 	for _, tc := range []struct {
 		name string
@@ -42,13 +43,8 @@ func TestTheSlotsReadingCountsOnlyHoldersBelowTheFirstWaiterInTheDecision(t *tes
 	}
 }
 
-// The slots reading counts its P0 holders with the count `admission.p0Holders` is: HoldersOf adds
-// each slot's issue through SlotHolders.Add, which reads Issue.StartsNow, so a holder is P0 by the
-// priority Dispatch resolves for it where Dispatch sent one, and by its own priority otherwise,
-// and never by its tree root's. The two counts are read over the same holders in each row. Every
-// holder is also a slot in use and is counted in one of the five states, a P0 holder too, so the
-// slots in use can be more than the cap, and the line says how many of them are P0.
 func TestTheSlotsReadingCountsP0HoldersAsAdmissionP0HoldersDoes(t *testing.T) {
+	t.Parallel()
 	resolved := func(p Priority, from string) Resolved { return Resolved{Priority: p, From: from, Known: true} }
 	holder := func(key string, own Priority, dispatch Resolved) SlotHolder {
 		return SlotHolder{Issue: Issue{Key: key, Tree: key, Priority: own, Resolved: dispatch}, State: HolderIdle}

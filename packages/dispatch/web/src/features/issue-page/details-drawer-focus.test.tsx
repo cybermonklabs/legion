@@ -12,8 +12,6 @@ import { IssueIdentityRow } from "./IssueIdentityRow";
 import { type MarginDrawer, useMarginDrawer, useMarginDrawerState } from "./margin-slot";
 import { useFollowing } from "./slots/following";
 
-/** The new page's Details control (`IssueIdentityRow.tsx`: the request, then the open), and an
- *  open with no request, as `Shift+M` makes one. */
 function Controls(): ReactNode {
   const details = useMarginDrawer();
   return (
@@ -44,14 +42,6 @@ function renderBesideDetails(): RenderResult {
   );
 }
 
-// R14 and decision 584: the new page's Details control opens Details and leaves the focus where
-// it is, since Details follows the focus there. Without `leaveFocusOnNextOpen` the drawer put
-// the focus on its Close as it opened, taking the focus off Dashboard's answer box, so the
-// browser row "Details on a focused ask reads that ask and its references" failed on "opening
-// Details took the focus off the question". The request is the control's open alone: an open
-// after it by anything else focuses Close again. Closing gives the focus back as main does, which
-// happy-dom cannot show (a hidden button keeps the focus there), so part D's browser row
-// "the frame draws an icon rail, Details over the page and the Contents pane @phone" holds it.
 test("the Details control leaves the focus where it is as Details opens, and asks it of that open alone", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
@@ -75,7 +65,6 @@ test("the Details control leaves the focus where it is as Details opens, and ask
     await user.click(control);
     expect(details.hasAttribute("hidden"), "the Details control left Details open").toBe(true);
 
-    // The control's request was its own open's: an open by a key after it focuses Close.
     await user.click(screen.getByRole("button", { name: "Open via key" }));
     expect(details.hasAttribute("hidden"), "the key opened no Details").toBe(false);
     expect(document.activeElement, "an open after the control's kept the focus where it was").toBe(
@@ -87,8 +76,6 @@ test("the Details control leaves the focus where it is as Details opens, and ask
   }
 });
 
-// R14: opening Details on the new page by anything but the Details control - `Shift+M`, which
-// calls `setOpen(true)` with no request - puts the focus on its Close, as main does.
 test("opening Details on the new page without the control's request puts the focus on its Close", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);

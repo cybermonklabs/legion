@@ -20,16 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// goingModelBearer is the bearer the model's endpoint presents to the fake model. The model loop
-// under test is the production one, so it signs each call; a static token is the whole
-// credential this test needs, and no deployment's own is read.
 const goingModelBearer = "going-test-bearer"
 
-// newGoingModelAnswerer is the answerer a deployment runs - going.NewAnswerer over agentloop's
-// openai-chat model - pointed at goingtest's chat-completions model over httptest. The model is
-// the one thing faked: the search, the bodies, the filter, the model loop's route, its sign-in
-// and its reading of the stream are production's, and nothing here calls a service or names a
-// real model endpoint.
 func newGoingModelAnswerer(t *testing.T, replies ...goingtest.Reply) (*going.Answerer, *goingtest.Model) {
 	t.Helper()
 	model := goingtest.NewModel(t, replies...)
@@ -47,35 +39,21 @@ func newGoingModelAnswerer(t *testing.T, replies ...goingtest.Reply) (*going.Ans
 	return answerer, model
 }
 
-// liveGoingFrame is one frame of a stream as a reader on a real connection saw it: the event's
-// name and the data it carried.
 type liveGoingFrame struct {
 	name string
 	data string
 }
 
-// liveGoingStream is one run's stream on a real HTTP server, read frame by frame as the server
-// flushes each, on a goroutine of its own, so a test reads what had reached a reader by a point it
-// chooses, such as while the model is held (goingtest.Reply.Hold). It is a real connection and not
-// httptest.NewRecorder because a recorder buffers the whole response: nothing of what reached a
-// reader before the run ended survives it. Each read's one bound is the test binary's deadline
-// (testwait.Receive), so a stream that never sends the frame a test reads for fails that read by
-// name rather than hanging the package.
 type liveGoingStream struct {
-	reads <-chan liveGoingRead
-	// frames is every frame read so far, in order.
+	reads  <-chan liveGoingRead
 	frames []liveGoingFrame
 }
 
-// liveGoingRead is one frame the stream's reader read, or, once the stream stopped, the error it
-// stopped on.
 type liveGoingRead struct {
 	frame liveGoingFrame
 	err   error
 }
 
-// openLiveGoingStream opens run id's stream as login, on a goroutine that reads it until it stops
-// or the test ends.
 func openLiveGoingStream(t *testing.T, server *httptest.Server, id, login string) *liveGoingStream {
 	t.Helper()
 	ctx := t.Context()
@@ -128,8 +106,6 @@ func openLiveGoingStream(t *testing.T, server *httptest.Server, id, login string
 	return &liveGoingStream{reads: reads}
 }
 
-// next waits for the stream's next frame, or for the error it stopped on, what saying what the
-// test reads for.
 func (s *liveGoingStream) next(t *testing.T, what string) liveGoingRead {
 	t.Helper()
 	read := testwait.Receive(t, what, s.reads)
@@ -139,8 +115,6 @@ func (s *liveGoingStream) next(t *testing.T, what string) liveGoingRead {
 	return read
 }
 
-// until reads frames up to the first one named name and answers it. A stream that stops first
-// fails the test, naming what it was read for.
 func (s *liveGoingStream) until(t *testing.T, name, what string) liveGoingFrame {
 	t.Helper()
 	for {
@@ -154,8 +128,6 @@ func (s *liveGoingStream) until(t *testing.T, name, what string) liveGoingFrame 
 	}
 }
 
-// rest reads the stream to its end and answers every frame it carried, those read before
-// included. A stream that does not end on its terminal frame fails the test.
 func (s *liveGoingStream) rest(t *testing.T) []liveGoingFrame {
 	t.Helper()
 	for {
@@ -169,7 +141,6 @@ func (s *liveGoingStream) rest(t *testing.T) []liveGoingFrame {
 	}
 }
 
-// answerText is everything the text frames carried, which is the answer a reader saw.
 func answerText(t *testing.T, frames []liveGoingFrame) string {
 	t.Helper()
 	var out strings.Builder
@@ -186,7 +157,6 @@ func answerText(t *testing.T, frames []liveGoingFrame) string {
 	return out.String()
 }
 
-// decodeGoingFrameData reads one frame's data into value.
 func decodeGoingFrameData(t *testing.T, frame liveGoingFrame, value any) {
 	t.Helper()
 	if err := json.Unmarshal([]byte(frame.data), value); err != nil {
@@ -194,7 +164,6 @@ func decodeGoingFrameData(t *testing.T, frame liveGoingFrame, value any) {
 	}
 }
 
-// firstGoingFrame is the first frame of that name, and fails the test when the stream holds none.
 func firstGoingFrame(t *testing.T, frames []liveGoingFrame, name string) liveGoingFrame {
 	t.Helper()
 	for _, frame := range frames {
@@ -206,7 +175,6 @@ func firstGoingFrame(t *testing.T, frames []liveGoingFrame, name string) liveGoi
 	return liveGoingFrame{}
 }
 
-// goingFrameNames is every frame's name, in order, for a failure to read.
 func goingFrameNames(frames []liveGoingFrame) []string {
 	names := make([]string, len(frames))
 	for index, frame := range frames {
@@ -230,26 +198,16 @@ func goingFrameNames(frames []liveGoingFrame) []string {
 func TestGoingAnswersFromWhatDispatchHoldsWhileTheModelIsStillWriting(t *testing.T) {
 	t.Parallel()
 	const project = "GOA"
-	// The project's first issue, as seedGoingProject creates it: the reply the fake model is built
-	// with has to name the hit before the row exists, and the seeded key is checked against it
-	// below rather than assumed. The model links a hit by the reference number the call gave it,
-	// its rank in the seed, and search ranks the issue first (below), so the reply links reference 1.
 	const issueKey = project + "-1"
 	const href = "/issues/" + issueKey
 	const linkText = "The pelican migration"
 	link := "[" + linkText + "](1)"
-	// held holds the model after the frames that write the answer's first words until the test
-	// has read those words from the stream (release), so no clock decides whether they came
-	// before the end.
 	held := make(chan struct{})
 	release := sync.OnceFunc(func() { close(held) })
 	answerer, model := newGoingModelAnswerer(t, goingtest.Reply{
 		Final: &goingtest.Final{
 			Answer: "The pelicans arrive in spring, and the note Dispatch holds says so: " + link + ".",
 		},
-		// Six runes a frame over the Final object that answer is written in: the first five frames
-		// write `{"answer":"The pelicans arrive`, the object's opening and the answer's first words,
-		// and the model is held there until the test has read those words from the stream.
 		Chunk:     6,
 		HoldAfter: 5,
 		Hold:      held,
@@ -261,14 +219,8 @@ func TestGoingAnswersFromWhatDispatchHoldsWhileTheModelIsStillWriting(t *testing
 	}
 	server := httptest.NewServer(rig.handler)
 	testcleanup.Add(t, server.Close)
-	// Registered after the model, the rig and this server, so it runs before their cleanups: the
-	// rig's wait for its background work and the model's server both wait on the held reply, so a
-	// row that fails before it releases the model still ends.
 	testcleanup.Add(t, release)
 
-	// Every word of the question that is not a stopword is one the seeded issue is indexed under,
-	// so search ranks the issue itself - the item with a body and an href the answer can link -
-	// and not only the document beside it.
 	const words = "what is the pelican migration?"
 	response := rig.ask(t, "alice", map[string]any{"words": words, "project": project})
 	if response.Code != http.StatusCreated {
@@ -276,10 +228,6 @@ func TestGoingAnswersFromWhatDispatchHoldsWhileTheModelIsStillWriting(t *testing
 	}
 	run := decodeBody[askedRun](t, response)
 
-	// When it arrived, and not only what: the first text frame is readable while the model is
-	// still held with the rest of its reply unwritten. A stream that handed its reader the answer
-	// only once the reply had ended would send no text here, and this read would wait until the
-	// test binary's deadline.
 	stream := openLiveGoingStream(t, server, run.ID, "alice")
 	stream.until(t, contracts.GoingEventText, "the answer's first text frame, while the model holds the rest of its reply")
 	release()
@@ -289,8 +237,6 @@ func TestGoingAnswersFromWhatDispatchHoldsWhileTheModelIsStillWriting(t *testing
 		t.Fatalf("the stream ended with %s %s, want %s: %v", ended.name, ended.data, contracts.GoingEventEnd, goingFrameNames(frames))
 	}
 
-	// What the answer says, and what it links: the item frame names the issue search found, and
-	// the markdown of the link reaches the reader whole.
 	item := firstGoingFrame(t, frames, contracts.GoingEventItem)
 	var cited struct {
 		ID    string `json:"id"`
@@ -302,9 +248,6 @@ func TestGoingAnswersFromWhatDispatchHoldsWhileTheModelIsStillWriting(t *testing
 	if cited.Kind != "issue" || cited.ID != issueKey || cited.Href != href || cited.Title != issueTitle {
 		t.Errorf("the item frame is %+v, want the seeded issue (issue %s %s %q)", cited, issueKey, href, issueTitle)
 	}
-	// A text frame carries plain text: the link the model wrote reaches the reader as its own
-	// visible text, and the link itself is the item frame above. So the answer still names the
-	// item it used, and no target of the model's is ever written into the text.
 	answer := answerText(t, frames)
 	if !strings.Contains(answer, linkText) {
 		t.Errorf("the answer reads %q, want the linked item's own text %q in it", answer, linkText)
@@ -320,8 +263,6 @@ func TestGoingAnswersFromWhatDispatchHoldsWhileTheModelIsStillWriting(t *testing
 		}
 	}
 
-	// What the model was given: one call, carrying the question and the issue's own stored text,
-	// which is what goingItemText reads for the hit and what goingBodies hands the answerer.
 	requests := model.Requests()
 	if len(requests) != 1 {
 		t.Fatalf("the model served %d calls, want the one this answer needed", len(requests))
@@ -392,8 +333,6 @@ func TestGoingRequestUnderOneKeyRecordsOneRun(t *testing.T) {
 		t.Fatalf("the answerer was asked %v, want the one question", asked)
 	}
 
-	// The key answers the run and nothing of the answer: the frames are the stream's, which is a
-	// GET of its own, and both answers of the POST carry the run row alone.
 	for _, body := range []string{first.Body.String(), repeat.Body.String()} {
 		if strings.Contains(body, "Once, ") || strings.Contains(body, contracts.GoingEventText) {
 			t.Errorf("the POST answered %s, want the run row with no part of the answer in it", body)
@@ -445,7 +384,6 @@ func TestGoingAnswerWritesOneBarCardRecord(t *testing.T) {
 	}
 	run := decodeBody[askedRun](t, response)
 	frames := rig.awaitTerminal(t, run.ID)
-	// The run logs its record as the answerer returns, in the detached work the POST started.
 	served.detached.Wait()
 	records := runRecords(t, logged, "bar-card")
 	want := map[string]string{"run": run.ID, "build": "3482759d", "outcome": "answered", "input_tokens": "1200", "output_tokens": "40"}
@@ -531,9 +469,6 @@ func TestGoingAnswerEndedUnderItsAnswerKeepsItsTokens(t *testing.T) {
 	t.Parallel()
 	logged, logger := serverLog()
 	hold := make(chan struct{})
-	// In a project the search finds nothing in, a no-answer reply is the answer the run accepts,
-	// which the answerer holds back until its model call has ended: so the run's first frame is
-	// written only after the call reported its tokens.
 	answerer, model := newGoingModelAnswerer(t, goingtest.Reply{
 		Final: &goingtest.Final{Answer: "Dispatch holds no answer to that question."},
 		Usage: json.RawMessage(`{"prompt_tokens":1200,"completion_tokens":40,"total_tokens":1240}`),

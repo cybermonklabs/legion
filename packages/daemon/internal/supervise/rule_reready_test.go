@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// A second ready while a launch-time hold is pending completes that hold; it must not publish ready
-// and release catch-up/notice work to a claim that is being stopped.
 func TestARereadyCompletesThePendingLaunchTimeHold(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

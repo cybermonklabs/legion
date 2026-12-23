@@ -17,19 +17,10 @@ import (
 	"github.com/sjawhar/envoy/programfile"
 )
 
-// plantedCommand is what the planted process runs once nsenter has joined role-init's user
-// namespace, and childScript the forced failure's child, run as `sh -c childScript sh <pid file>`,
-// which writes its own pid first. Their sleeps differ, so a record tells the two apart by command.
 var plantedCommand = []string{"sleep", "600"}
 
 const childScript = `echo $$ >"$1"; exec /bin/sleep 1800`
 
-// The files of a forced failure's directory (layOutFault): bin/git, the copy of this program that
-// stands first on role-init's PATH; the path of the image's git it hands each call to; the marker
-// of the provision's first fetch; the pid the child writes; and, for the planted launch, the hold
-// the harness sets, the marker the git writes once it holds the first fetch, and the release the
-// harness writes once the planted process stands in role-init's user namespace. faultFailure is the
-// line the git prints when it fails the fetch.
 const (
 	faultRealGit = "real-git"
 	faultFirst   = "first-fetch"
@@ -40,9 +31,6 @@ const (
 	faultFailure = "reviewclonereplay as git: the forced failure fails the provision's first fetch"
 )
 
-// faultRecord is what a forced failure's git left: whether it met the provision's first fetch, the
-// pid its child wrote (in role-init's PID namespace), and, for the planted launch, whether the
-// harness set the hold, the git held the fetch and the harness released it.
 type faultRecord struct {
 	FirstFetch bool   `json:"first_fetch"`
 	ChildPID   string `json:"child_pid"`
@@ -51,8 +39,6 @@ type faultRecord struct {
 	Released   bool   `json:"released"`
 }
 
-// layOutFault makes a forced failure's directory: this program copied to bin/git, the image's git
-// it hands each call to, and, for the planted launch, the hold.
 func layOutFault(dir, self, git string, hold bool) error {
 	bin := filepath.Join(dir, "bin")
 	if err := os.MkdirAll(bin, 0o755); err != nil {
@@ -85,8 +71,6 @@ func readFault(dir string) *faultRecord {
 	}
 }
 
-// plantedProcess is the process the planted launch starts in role-init's user namespace, and the
-// end of the harness's wait for it.
 type plantedProcess struct {
 	cmd    *exec.Cmd
 	done   chan struct{}
@@ -94,12 +78,6 @@ type plantedProcess struct {
 	record plantRecord
 }
 
-// plant waits for the forced failure's git to hold the provision's first fetch, then starts one
-// process in role-init's user namespace alone, keeping the container's PID namespace, which
-// role-init's kill(-1) does not reach: `nsenter --user=/proc/<role-init>/ns/user
-// --preserve-credentials sleep 600`. It releases the fetch once that process stands in role's
-// namespace, or once it gives up, so the provision then fails with the process running. ended is
-// role-init's end.
 func plant(fault string, roleInit int, role nsID, ended <-chan struct{}) *plantedProcess {
 	p := &plantedProcess{}
 	defer func() { _ = os.WriteFile(filepath.Join(fault, faultRelease), nil, 0o644) }()
@@ -154,9 +132,6 @@ func plant(fault string, roleInit int, role nsID, ended <-chan struct{}) *plante
 	}
 }
 
-// end reaps the planted process once the rule's kill has ended it. Where the rule did not find it,
-// the harness ends it by the pid it kept, and says so: the launch's checks fail then, since the
-// rule did not report it.
 func (p *plantedProcess) end() {
 	if p.cmd != nil {
 		select {
@@ -172,12 +147,6 @@ func (p *plantedProcess) end() {
 	}
 }
 
-// faultGit is this program run as the forced failure's git (the package comment): it hands every
-// call to the image's git by exec, so the git runs as this process with its arguments, streams and
-// environment, but the provision's first fetch, the call that first makes faultFirst. There it
-// starts its child (startChild); where the harness set the hold, it says it reached the fetch and
-// waits for the harness's release; and it fails the fetch, printing faultFailure. Its own failures
-// exit 2 with a line that names them.
 func faultGit() {
 	refuse := func(what string, err error) {
 		fmt.Fprintf(os.Stderr, "reviewclonereplay as git: %s: %v\n", what, err)
@@ -218,10 +187,6 @@ func faultGit() {
 	refuse("run "+git, err)
 }
 
-// startChild starts the forced failure's child (childScript) in a session of its own, beyond every
-// process group the provision's runner ends, in /, with /dev/null for its standard streams, so it
-// holds none of the pipes the runner reads this process through, and answers once the child has
-// written its pid in pidFile.
 func startChild(pidFile string) error {
 	child := exec.Command("/bin/sh", "-c", childScript, "sh", pidFile)
 	child.Dir = "/"

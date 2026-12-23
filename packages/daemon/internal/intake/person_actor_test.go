@@ -17,16 +17,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A route's own status write says who asked for it (Requester), and the person who asked through
-// the operator's grant (PersonActor), on the event OwnStatusWrite makes. Both reach the handlers
-// when the fact api's recordOwnStatusWrite builds applies to a recorded issue, where the event the
-// view was prepared in place of is what applies.
 func TestAnOwnWriteSaysWhoAsked(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	counted := testpg.ForProject(pool)
 	ctx := context.Background()
-	// ACME-1 stands done, as its close leaves it.
 	recordtest.Seed(t, pool, record.Issue{Key: "ACME-1", Tree: "ACME-1", Project: "ACME", Title: "ACME-1",
 		Generation: 1, Status: "done", Rank: "A", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}, phase.Done)
 	var seen []DispatchIssue
@@ -61,10 +56,6 @@ func TestAnOwnWriteSaysWhoAsked(t *testing.T) {
 	}
 }
 
-// A decoded Dispatch issue event names the person who wrote it (PersonActor) only where its actor
-// is a user with an id: a session, Dispatch's own system actor, a user with no id and an event
-// with no actor name none. Each shape is a captured event (testdata/dispatch) with its actor
-// replaced, and each kind of issue event is read: an update, a creation and a close.
 func TestADecodedIssuePreservesItsPersonActor(t *testing.T) {
 	t.Parallel()
 	const captured = `"actor":{"kind":"user","id":"smoke"}`

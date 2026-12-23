@@ -8,14 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// The owner half of an issue's repository is read as GitHub serves logins, not as GitHub's
-// sign-up form accepts new ones: the form's rule binds new accounts alone, and GitHub still
-// serves a login with a doubled hyphen, one ending in a hyphen and a managed user's
-// `_<shortcode>`, whose repositories an issue has to be able to name. This is the rule the
-// daemon reads the same names by (packages/daemon/internal/ghrepo's ownerName), and these rows
-// are the ones that tell the two readings apart, which the grammar's own test does not hold.
-// What the looser reading still refuses is here beside them: an owner that opens with something
-// other than a letter or a digit, and one past GitHub's 39 characters.
 func TestAnOwnerGitHubServesIsTakenThoughTheSignUpFormWouldRefuseIt(t *testing.T) {
 	t.Parallel()
 	for value, want := range map[string]string{

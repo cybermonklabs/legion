@@ -1,26 +1,3 @@
-// Command natsmem measures what each holder of nats-server's memory costs on a JetStream cluster
-// of three servers, for the hub's memory formula (hubSizing in infra/gcp/clusteredhub.go): the idle
-// server, one Nats-Msg-Id in a stream's duplicate map, the meta group and one stream's and one idle
-// bucket's Raft group, one entry of the subject index, one durable consumer, one idle bucket, the
-// block cache's peak in a read of a whole stream, and a backup's peak on the stream's leader. It
-// writes one JSON result (Result), which is committed as infra/gcp/testdata/natsmem-<date>.json.
-//
-// It runs on a cluster of its own, three nats-server processes of production's version, never on
-// production's: it refuses a cluster that holds any stream when it starts, and it deletes every
-// stream and bucket it made when it ends. It reads each server through its monitoring endpoint
-// (/varz, /jsz) and, where the server's profiling port is open, its heap profile
-// (/debug/pprof/heap), which every cost but the idle memory is read from; without one, every cost
-// is a rise of /varz mem. The counts, sizes and rate are read on the day of the run and given as
-// flags; with $rate ten times ENVOY_NOTIFICATIONS' busiest hour, for example:
-//
-//	natsmem -nats nats://n1:4222,nats://n2:4222,nats://n3:4222 \
-//	  -monitor http://n1:8222,http://n2:8222,http://n3:8222 \
-//	  -profile http://n1:6060,http://n2:6060,http://n3:6060 \
-//	  -per-id-count 2064165 -message-bytes 1670 -raft-rate "$rate" \
-//	  -subject-counts 1600000,1628350 -subject-length 200 -subject-length-from ENVOY_CI_REVISIONS \
-//	  -out natsmem-2026-12-10.json
-//
-// natsmem -h lists every flag.
 package main
 
 import (

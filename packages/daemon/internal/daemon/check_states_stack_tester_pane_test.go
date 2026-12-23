@@ -16,7 +16,6 @@ import (
 
 const statesTesterPaneStack = "tester-pane"
 
-// statesPaneTarget is the issue whose tester runs in the pane, and the pull request it tests.
 type statesPaneTarget struct {
 	issue *statesIssue
 	pull  statesPull
@@ -36,8 +35,6 @@ func init() {
 	registerStatesStack(statesTesterPaneStack, startStatesTesterPane)
 }
 
-// startStatesTesterPane checks what the pane runs, the real Oh My Pi (LEGION_OMP_PATH) and the
-// checkout's dispatch CLI under bun, before it starts anything.
 func startStatesTesterPane(r *statesProof) {
 	t := r.t
 	omp := os.Getenv(liveOmpPathEnv)
@@ -73,8 +70,6 @@ func startStatesTesterPane(r *statesProof) {
 	r.pane = &statesTesterPane{runtime: rt, model: model, work: work, root: root}
 }
 
-// prepareStatesTesterPane makes target's pull request known to the GitHub stand-in and arms the
-// model stand-in for the tester of target's issue, whose handoff_complete names that head.
 func (r *statesProof) prepareStatesTesterPane(target statesPaneTarget) {
 	p := r.pane
 	p.target = target

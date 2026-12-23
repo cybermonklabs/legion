@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// slowWrites holds the write carrying the period read while slow is set: it counts the write on
-// stalled and passes it on once the test closes release.
 type slowWrites struct {
 	net.Conn
 	slow    *atomic.Bool
@@ -34,12 +32,6 @@ func (c slowWrites) Write(b []byte) (int, error) {
 	return c.Conn.Write(b)
 }
 
-// Two ticks due one period apart must both run even if the first period read stalls. The first
-// tick is due 50 ms before the current database hour. Only the write carrying the period read
-// stalls, after the gate would measure the time since due and before PostgreSQL reads its clock,
-// and it stays stalled until the database's clock has run those 50 ms past where it stood once the
-// write stalled. Using now() less that elapsed time would count the first tick in the second
-// tick's period, causing the gate to refuse the second tick.
 func TestExclusiveCountsATickStalledAfterItsMeasureInThePeriodItWasDueIn(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -54,11 +46,8 @@ func TestExclusiveCountsATickStalledAfterItsMeasureInThePeriodItWasDueIn(t *test
 	letReadGo := sync.OnceFunc(func() { close(release) })
 	config := database.Pool.Config()
 	config.MaxConns = 1
-	// The connection must be plaintext so slowWrites.Write sees the period read's SQL
-	// rather than TLS records when the DSN prefers or requires TLS.
 	config.ConnConfig.TLSConfig = nil
 	config.ConnConfig.Fallbacks = nil
-	// Exec mode sends the SQL in the same write as Bind and Execute, even after warm-up.
 	config.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
 	config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 		conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
@@ -74,11 +63,8 @@ func TestExclusiveCountsATickStalledAfterItsMeasureInThePeriodItWasDueIn(t *test
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the stalling leases pool to come back, so the pool closes", leases.Close)
 	})
-	// Registered after the pool's close, so it runs before it: a row that failed while the period
-	// read was stalled still lets that read go, and its connection come back to the pool.
 	t.Cleanup(letReadGo)
 
-	// Open the lease connection before stalling the period read.
 	if !duty.Exclusive(ctx, nil, leases, name+"-warmup", tickDue, period, func(context.Context) {}) {
 		t.Fatal("the unstalled warmup tick did not run")
 	}
@@ -99,9 +85,6 @@ func TestExclusiveCountsATickStalledAfterItsMeasureInThePeriodItWasDueIn(t *test
 		return 0, false
 	})
 	stalledAt := databaseNow(t, database)
-	// The gate measured the time since due before the stalled write, so no later than stalledAt;
-	// once the database's clock has run early past stalledAt, now() less that measure lands at or
-	// past the boundary.
 	testwait.Until(t, "the database's clock to run as far past the stall as the first tick was due before its period's boundary", func() (time.Duration, bool) {
 		ran := databaseNow(t, database).Sub(stalledAt)
 		return ran, ran >= early

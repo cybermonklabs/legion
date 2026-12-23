@@ -242,6 +242,7 @@ test("with nobody signed in, a caller acting as no session and one acting as AGE
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a client the factory failed to make is not kept: a store the person corrected is read with no restart", async () => {
   const broker = signInBroker();
   const dispatch = stubDispatch();

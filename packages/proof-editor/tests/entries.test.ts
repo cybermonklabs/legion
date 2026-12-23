@@ -1,18 +1,3 @@
-/**
- * The package's entries, read as a consumer reads them, through `@legion/proof-editor` and its
- * subpaths: every key of `package.json#exports` resolves, the editing entry builds an editor, the
- * headless entry parses with no DOM, and the display entry draws a shown document - the server's
- * display tree, its marks and the host's decorations - with no editor.
- *
- * Each entry is imported inside its row, so a missing entry fails that row by name and the rows
- * that do not need it still run.
- *
- * "No editor" is held two ways over the whole of each draw, the import and the schema included:
- * `Editor.make` throws, and the happy-dom window counts the `MutationObserver`s built on it, of
- * which every ProseMirror `EditorView` builds one for its `DOMObserver`, a view destroyed at once
- * included.
- */
-
 import { expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -28,7 +13,6 @@ const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.
   exports: Record<string, unknown>;
 };
 
-/** The entries the package must export: each key its `exports` map must hold. */
 const REQUIRED_ENTRIES = [
   ".",
   "./display",
@@ -49,10 +33,6 @@ const REQUIRED_ENTRIES = [
   "./indexed-db",
 ];
 
-/**
- * Runs `run` with `Editor.make` throwing and every `MutationObserver` built on `window` counted,
- * and answers what `run` answered, the observers built and the calls `Editor.make` took.
- */
 async function withEditorTrap<T>(
   window: Window,
   run: () => Promise<T> | T
@@ -86,7 +66,6 @@ async function withEditorTrap<T>(
   }
 }
 
-/** The text of every element of `root` carrying `className`, in document order. */
 function drawn(root: ParentNode, className: string): string[] {
   return Array.from(root.querySelectorAll(`.${className}`), (element) => element.textContent ?? "");
 }
@@ -124,8 +103,6 @@ test("editing entry (.) constructs an editor and exposes handle API", async () =
   );
   await withDomWindow(async (window) => {
     const root = window.document.body.appendChild(window.document.createElement("div"));
-    // Configured as Dispatch's margin configures it, and as `withMarksEditor` does: the host
-    // draws mark threads itself, so the editor installs no popover.
     const handle = await createProofEditor(root as unknown as HTMLElement, {
       heatMapMode: "hidden",
       onMarkClick: () => {},
@@ -185,8 +162,6 @@ test("display entry draws a Go display tree (a-marked-snippet) with server marks
       const schema = await createDisplaySchema({
         searchHighlightToDOM: () => ["mark", { "data-search-highlight": "" }, 0],
       });
-      // "Stop the deploy and watch the port it listens on.": "deploy and" runs from offset 9 to
-      // 19, across the end of the highlighted "deploy", and offset 20 stands before "watch".
       return drawDisplayTree(snippet, {
         changeDecorations: {
           text: [

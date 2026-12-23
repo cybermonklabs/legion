@@ -50,6 +50,7 @@ func (g *goneOnFirstAsk) States(ctx context.Context, _ []string) (map[string]pro
 // (fallbackUnreadMessage). Each row of the table is a different read of the list: the reader's
 // own pending rows, rows whose responsible person is someone else (the fallback), and the grant
 // list.
+// If this test fails because it is brittle, delete it.
 func TestAListWhoseCallerWentAwayLogsNothingOfTheRowsItLeftOff(t *testing.T) {
 	t.Parallel()
 	const rows = 5

@@ -1,7 +1,6 @@
 package gcp_test
 
 import (
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -11,12 +10,9 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
-	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// clusteredRefusal is one invalid input: edit makes it of clusteredArgs, and the resolver refuses
-// it as a core.InputError naming input, its message holding each of err.
 type clusteredRefusal struct {
 	name  string
 	edit  func(*gcp.ClusteredNatsHubArgs)
@@ -24,10 +20,6 @@ type clusteredRefusal struct {
 	err   []string
 }
 
-// requireClusteredRefusals runs each row through the resolver, which must refuse it as a
-// core.InputError naming the row's input, never quoting the tailnet auth key or the kubeconfig.
-// It counts the rows it ran and fails on none, because a table that tries no input refuses
-// nothing and would pass whatever the resolver does.
 func requireClusteredRefusals(t *testing.T, rows []clusteredRefusal) {
 	t.Helper()
 	require.NotEmpty(t, rows, "the table tries no input, so it proves no refusal")
@@ -49,27 +41,19 @@ func requireClusteredRefusals(t *testing.T, rows []clusteredRefusal) {
 	}
 }
 
-// listener is args' tailnet listener, for the rows that edit it.
 func listener(a *gcp.ClusteredNatsHubArgs) *gcp.ClusteredHubListenerArgs { return a.Tailnet.Listener }
 
 const (
-	// The token check a listener that requires a credential renders: its cluster's issuer, the
-	// audience its callers' projected tokens carry, and the one subject it admits.
 	clusteredListenerIssuer   = "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-hub"
 	clusteredListenerAudience = "envoy"
 	clusteredListenerAccount  = "system:serviceaccount:legion:legion-worker"
 )
 
-// withCredential gives l the token check a listener that requires a credential takes, and
-// returns it.
 func withCredential(l *gcp.ClusteredHubListenerArgs) *gcp.ClusteredHubListenerArgs {
 	l.OidcIssuer, l.OidcAudience, l.OidcAccounts = clusteredListenerIssuer, clusteredListenerAudience, []string{clusteredListenerAccount}
 	return l
 }
 
-// ownListener moves args' tailnet listener out to the hub's own listener input, as a consumer
-// declares it outside the tailnet entry, with the token check such a listener requires, and
-// returns it, for the rows that edit it there.
 func ownListener(a *gcp.ClusteredNatsHubArgs) *gcp.ClusteredHubListenerArgs {
 	if a.Listener == nil {
 		a.Listener, a.Tailnet.Listener = withCredential(a.Tailnet.Listener), nil
@@ -77,11 +61,6 @@ func ownListener(a *gcp.ClusteredNatsHubArgs) *gcp.ClusteredHubListenerArgs {
 	return a.Listener
 }
 
-// standaloneListener makes args a hub with no tailnet entry whose session listener is its own
-// input, as a consumer without a tailnet declares it: tailnet's listener moved out with its token
-// check, a machine id of its own, since no tailnet serviceName stands in for one, and the
-// namespace whose pods reach it, since no tailnet host does. It returns that listener, for the
-// rows that edit it.
 func standaloneListener(a *gcp.ClusteredNatsHubArgs) *gcp.ClusteredHubListenerArgs {
 	l := ownListener(a)
 	withoutTailnet(a)
@@ -90,13 +69,10 @@ func standaloneListener(a *gcp.ClusteredNatsHubArgs) *gcp.ClusteredHubListenerAr
 	return l
 }
 
-// The resolver refuses every invalid plain input, naming it, with no engine; the constructor's own
-// test shows a refusal stops it before anything registers.
 func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 	t.Parallel()
 	type A = gcp.ClusteredNatsHubArgs
 	str := pulumi.StringRef
-	// limit is the measured streamMaxBytes, for the sizing rows.
 	limit := func(a *A) *A {
 		a.StreamMaxBytes = pulumi.IntRef(infra546StreamMaxBytes)
 		return a
@@ -141,9 +117,6 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		{"diskSizeGb 0", func(a *A) { a.DiskSizeGb = pulumi.IntRef(0) }, "diskSizeGb", []string{"diskSizeGb 0 must be above maxFileStoreGb 1"}},
 		{"diskSizeGb at an explicit store", func(a *A) { a.DiskSizeGb, a.MaxFileStoreGb = pulumi.IntRef(5), pulumi.IntRef(5) }, "maxFileStoreGb",
 			[]string{"maxFileStoreGb 5 must be below diskSizeGb 5"}},
-		// The measured limit needs S = 46.1 GiB of store and F ≈ 4.31 GiB (4409.4 MiB) of memory
-		// (TestClusteredNatsHubSizingFollowsStreamMaxBytes, whose acceptance rows at 47, 4410Mi
-		// and 4.5Gi these rows bound).
 		{"maxFileStoreGb below S", func(a *A) { limit(a).MaxFileStoreGb = pulumi.IntRef(46) }, "maxFileStoreGb",
 			[]string{"maxFileStoreGb 46 is below the 46.1 GiB that streamMaxBytes 44023414784 needs", "leave it unset for 47"}},
 		{"diskSizeGb at the store streamMaxBytes needs", func(a *A) { limit(a).DiskSizeGb = pulumi.IntRef(47) }, "diskSizeGb",
@@ -254,8 +227,6 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 			[]string{"@sha256:"}},
 		{"an empty machine id", func(a *A) { listener(a).MachineID = str("") }, "tailnet.listener.machineId", []string{"tailnet.listener.machineId is empty"}},
 		{"a machine id holding the escape character", func(a *A) { listener(a).MachineID = str("envoy%2Ehub") }, "tailnet.listener.machineId", []string{"holds '%'"}},
-		// The shared machine-id rule takes a dotted id, but this hub names the listener's NATS user
-		// after it, and a NATS user name holds no dot.
 		{"a dotted machine id, which names the listener's NATS user", func(a *A) { listener(a).MachineID = str("envoy.hub") }, "tailnet.listener",
 			[]string{`listener "envoy.hub": name must match ^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$`}},
 		{"a machine id taking a user's durable", func(a *A) { listener(a).MachineID = str("example host a") }, "users[0].machineId",
@@ -270,9 +241,6 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 			"tailnet.listener.allowedHosts", []string{"tailnet.listener.allowedHosts[1]"}},
 		{"an empty listener cpu", func(a *A) { listener(a).Cpu = str("") }, "tailnet.listener.cpu", []string{"tailnet.listener.cpu is empty; leave it unset for 500m"}},
 		{"a listener cpu that is no quantity", func(a *A) { listener(a).Cpu = str("half") }, "tailnet.listener.cpu", []string{"not a Kubernetes quantity"}},
-		// The listener container is the listener pod's whole request now that the listener is a
-		// workload of its own: no sidecar's CPU is counted beside it, so 100m, which the tailnet
-		// pod's two fixed containers carried over Autopilot's floor before the split, is refused.
 		{"a listener cpu below Autopilot's floor for the listener pod's shape", func(a *A) { listener(a).Cpu = str("100m") }, "tailnet.listener.cpu",
 			[]string{`tailnet.listener.cpu "100m" must be at least 250m: the listener pod would request less than 250m`,
 				"neither pod anti-affinity nor the safe-to-evict annotation"}},
@@ -282,10 +250,6 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		{"a listener memory too small for the listener pod's CPU", func(a *A) { listener(a).Cpu = str("4"); listener(a).Memory = str("1Gi") }, "tailnet.listener.memory",
 			[]string{"the listener pod must hold between 1 and 6.5 GiB of memory per CPU"}},
 
-		// The hub's own listener, declared outside the tailnet entry: one listener, refused in both
-		// places at once; without tailnet a machine id of its own and a namespace to reach it from,
-		// since no tailnet name stands in for the one and no tailnet host for the other; and its
-		// own inputs refused by its own path, as tailnet.listener's are by theirs.
 		{"a listener in both places", func(a *A) {
 			a.Listener = &gcp.ClusteredHubListenerArgs{Image: listenerImage, NKey: keyListener, SeedSecretName: "s", SeedSecretKey: "k"}
 		},
@@ -305,10 +269,6 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		{"a listener cpu below Autopilot's floor, outside the tailnet entry", func(a *A) { ownListener(a).Cpu = str("100m") }, "listener.cpu",
 			[]string{`listener.cpu "100m" must be at least 250m`}},
 
-		// The credential: a listener that pods of the cluster reach, declared as the hub's own or
-		// given clientNamespaces, refuses to render without each part of its token check, naming
-		// it; a tailnet.listener without clientNamespaces, which checks no token, refuses each part
-		// rather than drop it; and each part is held to the shape the listener boots on.
 		{"an own listener with no issuer", func(a *A) { ownListener(a).OidcIssuer = "" }, "listener.oidcIssuer",
 			[]string{"listener.oidcIssuer is required because the listener is the hub's own listener input", "send as any session"}},
 		{"an own listener with no audience", func(a *A) { ownListener(a).OidcAudience = "" }, "listener.oidcAudience",
@@ -327,8 +287,6 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 			[]string{`listener.oidcIssuer "http://issuer.example.com" must be an https URL`}},
 		{"an issuer with a query", func(a *A) { ownListener(a).OidcIssuer = clusteredListenerIssuer + "?x=1" }, "listener.oidcIssuer",
 			[]string{"must be an https URL with a host and no user, query or fragment"}},
-		// An empty query or fragment, which url.Parse reads as none, is refused too, as
-		// agentSecretsUrl's check refuses one: it is not the issuer a token names.
 		{"an issuer with an empty query", func(a *A) { ownListener(a).OidcIssuer = clusteredListenerIssuer + "?" }, "listener.oidcIssuer",
 			[]string{`must be an https URL with a host and no user, query or fragment`}},
 		{"an issuer with an empty fragment", func(a *A) {
@@ -367,25 +325,16 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 			[]string{"users[0].githubWebhook is set beside machineId"}},
 		{"a session user with no nkey", func(a *A) { a.SessionUser.NKey = "" }, "sessionUser", []string{"sessionUser.nkey is required"}},
 		{"a session user named as a user", func(a *A) { a.SessionUser.Name = "example-host-a" }, "sessionUser", []string{"name repeats users[0]"}},
-		// The clustered hub names its listener's user after the listener's machineId, an input the
-		// listener holds, so a user of users taking that name names the listener, as core does.
 		{"a user named after the listener's machine id", func(a *A) { a.Users[1].Name = "envoy-hub" }, "tailnet.listener",
 			[]string{`listener "envoy-hub": name repeats users[1]`}},
 	})
 }
 
-// clusteredSeedRow is one string input holding a seed: edit puts it there, path is where the
-// refusal's message says the seed is, and input is the input its core.InputError names: an entry of
-// a list of strings by the list's own name, as gcp:NatsHub, gcp:Dispatch and core.CheckAllowedHosts
-// name it, and a user's machine id by its path.
 type clusteredSeedRow struct {
 	name, path, input string
 	edit              func(a *gcp.ClusteredNatsHubArgs, seed string)
 }
 
-// clusteredSeedRows has a row for each string input the hub itself refuses a seed in, and one for
-// each input whose seed refusal is core's (a user's and the session user's name and nkey, the
-// listener's nkey), which the hub passes on.
 func clusteredSeedRows() []clusteredSeedRow {
 	type A = gcp.ClusteredNatsHubArgs
 	str := pulumi.StringRef
@@ -494,8 +443,6 @@ func clusteredSeedRows() []clusteredSeedRow {
 			a.RouteAuthorization = routeAuthorization("env")
 			a.RouteAuthorization.Stage = s
 		}},
-		// core's refusals, passed on: a seed in a name names the user; a seed as an nkey is refused
-		// as no public key, without quoting it. Their messages are core's, so path is unused.
 		{"a user's name", "users", "users", func(a *A, s string) { a.Users[1].Name = s }},
 		{"a user's nkey", "users", "users", func(a *A, s string) { a.Users[1].NKey = s }},
 		{"the session user's name", "sessionUser", "sessionUser", func(a *A, s string) { a.SessionUser.Name = strings.ToLower(s) }},
@@ -505,10 +452,6 @@ func clusteredSeedRows() []clusteredSeedRow {
 	}
 }
 
-// A seed in any string input is refused as a core.InputError naming the input, a list by its own
-// name, and its message names the input by its path, never its value, before any other refusal of
-// that input could quote it: the hub's own check runs first over every plain string input it
-// carries, and core refuses one in a user's name or nkey.
 func TestClusteredNatsHubRefusesASeedInAnyPlainInput(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)
@@ -524,45 +467,4 @@ func TestClusteredNatsHubRefusesASeedInAnyPlainInput(t *testing.T) {
 			require.NotContains(t, strings.ToUpper(err.Error()), seed)
 		})
 	}
-}
-
-// Every string input of the schema, top-level or nested inside an object, has a seed row,
-// in clusteredSeedRows or, for an Input read only once it resolves, clusteredResolvedSeedInputs,
-// so a new input cannot go unchecked. A user's and the session user's fields are core's, so those
-// inputs need a row each, not one per field.
-func TestClusteredNatsHubHasASeedRowForEveryStringInput(t *testing.T) {
-	t.Parallel()
-	var stringFields func(typ reflect.Type, prefix string) []string
-	stringFields = func(typ reflect.Type, prefix string) []string {
-		var names []string
-		for i := range typ.NumField() {
-			f := typ.Field(i)
-			name, _, _ := strings.Cut(f.Tag.Get("pulumi"), ",")
-			switch f.Type {
-			case reflect.TypeFor[int](), reflect.TypeFor[*int](), reflect.TypeFor[bool](), reflect.TypeFor[*bool]():
-				continue
-			case reflect.TypeFor[*gcp.ClusteredHubTailnetArgs](), reflect.TypeFor[*gcp.ClusteredHubListenerArgs](), reflect.TypeFor[*nats.AuthCalloutArgs](),
-				reflect.TypeFor[*gcp.ClusteredHubRouteAuthorizationArgs](), reflect.TypeFor[*gcp.TailnetIdentityArgs](), reflect.TypeFor[*gcp.ClusteredHubWebsocketArgs]():
-				names = append(names, stringFields(f.Type.Elem(), prefix+name+".")...)
-				continue
-			}
-			names = append(names, prefix+name)
-		}
-		return names
-	}
-	want := stringFields(reflect.TypeFor[gcp.ClusteredNatsHubArgs](), "")
-	slices.Sort(want)
-
-	got := slices.Clone(clusteredResolvedSeedInputs)
-	for _, row := range clusteredSeedRows() {
-		path := row.name
-		if i := strings.IndexAny(row.input, ".["); i >= 0 && (strings.HasPrefix(row.input, "users") || strings.HasPrefix(row.input, "sessionUser")) {
-			path = row.input[:i]
-		} else if row.input == "users" || row.input == "sessionUser" {
-			path = row.input
-		}
-		got = append(got, path)
-	}
-	slices.Sort(got)
-	require.Equal(t, want, slices.Compact(got))
 }

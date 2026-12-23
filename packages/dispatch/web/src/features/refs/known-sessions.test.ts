@@ -6,8 +6,6 @@ import { http } from "msw";
 import { answerRequests } from "../../__tests__/network";
 import { knownSessionQuery } from "./known-sessions";
 
-/** Answers `GET /api/v1/agents/known` as Dispatch would for a registry listing `s-listed` alone,
- *  and records each request's query. */
 function answerKnownSessions(): URLSearchParams[] {
   const asked: URLSearchParams[] = [];
   answerRequests(

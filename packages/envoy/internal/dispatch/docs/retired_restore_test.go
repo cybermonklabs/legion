@@ -6,19 +6,6 @@ import (
 	"testing"
 )
 
-// The decisions restore leaves an issue for a later pass while a document of it owes its block
-// index (restoreIssueDecisions' owing read, errBlockIndexOwed), and that read leaves a retired
-// document out: a retired document takes no new version (retiredWriteRefusal), and the block
-// index's owed pass is to leave it as it stands, so its null version is a debt no pass
-// pays, and an issue held back by it would be left on every pass for as long as the document
-// stands.
-//
-// DOC-1's spec holds the answered ask q-store, its decisions document a section citing that ask,
-// and its notes, a third document, owe their block index. A first pass leaves DOC-1 for its block
-// index and writes nothing, so the owing read reads the shape. The notes are then retired, their
-// version still null, and the next pass writes the section as a reading into q-store's block and
-// retires the decisions document. With the retirement test taken out of the owing read, the
-// retired notes leave DOC-1 again.
 func TestARetiredDocumentThatOwesItsBlockIndexHoldsNoRestoreBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

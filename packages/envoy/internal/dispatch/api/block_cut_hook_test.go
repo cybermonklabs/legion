@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// blockCutPaths is the block-cut hook's two paths for the document whose id is document: its
-// /api/v1 path and its /api/v2/_test one.
 func blockCutPaths(document string) []string {
 	return []string{
 		"/api/v1/artifacts/" + document + "/_test/block-cut",
@@ -18,8 +16,6 @@ func blockCutPaths(document string) []string {
 	}
 }
 
-// blockCutDocument creates project, and in it a project document of two paragraphs, and answers
-// the document and the ids of its two blocks.
 func blockCutDocument(t *testing.T, handler http.Handler, project string) (model.Artifact, []string) {
 	t.Helper()
 	createReferenceAPIProject(t, handler, project)
@@ -31,15 +27,11 @@ func blockCutDocument(t *testing.T, handler http.Handler, project string) (model
 	return document, []string{blocks[0].ID, blocks[1].ID}
 }
 
-// storedBlockCut is what the database holds of one block of a document: the excerpt and the
-// text_sha256 of its document_blocks row, how many texts document_block_texts records of it, and
-// the latest of them, "" where none is recorded or the latest records it deleted.
 type storedBlockCut struct {
 	excerpt, sum, latest string
 	texts                int
 }
 
-// readBlockCut is what database holds of block block of the document whose id is document.
 func readBlockCut(t *testing.T, database *store.Store, document, block string) storedBlockCut {
 	t.Helper()
 	var held storedBlockCut

@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// keyIDRows are TestTheHoldJournal's rows of a journal that verifies under a listed key whose
-// entries name log entries signed by a key the list no longer holds: the refusal names that log
-// entry, the key id that signed it and the step-4 repair, not a fork or a cut log, and listing the
-// key again, verify-only, stores the restore. A journal the new key wrote last over a hold that
-// began under the old key is that journal when the old key leaves the list before step 4.
 func TestHoldJournalRemovedVerificationKey(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -19,77 +19,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The case group merged-head-ci: Dispatch keeps the CI runs of each merged pull request's final
-// head in its table ci_merged_head_runs, from the listener's CI record of that
-// head, through the real listener's GitHub webhook route and the real envoy-dispatch's delivery
-// intake. Every GitHub delivery is posted to the listener, signed; every row of the table is read
-// with psql from Dispatch's own database. The group files no issue: its pull requests name none.
-//
-//   - merge-keeps: #a opens at H, a commit of 64 hexadecimal digits as a SHA-256 repository names
-//     one (sha256Head). acme-unit's terminal success, under acme/widgets, and acme-lint's
-//     terminal failure, under Acme/Widgets, reach the listener, which records them under the two
-//     spellings (record-held) and settles #a. While #a is open Dispatch keeps nothing at H
-//     (open-keeps-nothing). GitHub then holds #a merged, and its closed delivery (merged true, at H)
-//     reaches the listener: Dispatch stores #a merged at H and keeps one row per run name at H, each
-//     the run the record holds under its two keys folded (rows-equal-record), written by the merge
-//     of #a (rows-written).
-//   - redelivery: the same closed delivery, under the same delivery id, reaches the listener again,
-//     and then the same body under a new delivery id, which Dispatch's head write claims
-//     (redelivery-reached-dispatch): no row of H changes, written_at included (no-row-changed).
-//   - unmerged-close: #b opens at H2, acme-unit's terminal success there is recorded and settled, and
-//     #b closes with merged false: Dispatch stores #b closed and keeps nothing at H2
-//     (unmerged-keeps-nothing).
-//   - rerun-after-merge: acme-unit is rerun at H after the merge. While the rerun goes on the record
-//     holds it and no row moves (no-move-without-settlement); its terminal success reaches the
-//     listener, which settles #a, and acme-unit's row moves to the rerun, written by the settlement,
-//     while acme-lint's row stays as it was (row-moves-to-rerun). Its check_run deliveries list #a,
-//     as the rig's checkRunHook lists every pull request.
-//   - rerun-as-github-sends: acme-lint, which failed at the merge, is rerun at H after the merge and
-//     passes, and its terminal delivery is posted as GitHub sends a check run of a merged pull
-//     request's head: GitHub lists only open pull requests on a check run ("Pull requests that are
-//     open with a head_sha or head_branch that matches the check", GitHub's REST description of
-//     check-run.pull_requests), so pull_requests is empty and the check suite's head_branch is #a's
-//     branch. The listener writes such a delivery onto every record it holds of that commit
-//     (cistore's RecordHeld), which re-arms #a's record and settles it, and the settlement, which
-//     names H, moves acme-lint's row to the rerun's success, written by that settlement
-//     (row-moves-to-rerun).
-//   - unheld-commit: the same delivery at H3, a commit no pull request of the run heads, with the
-//     branch merged-head/c: the listener makes no record there (no-record-at-the-commit), since a
-//     record keyed by no pull request could never settle on a pull request's subject, and no
-//     settlement names H3 (no-settlement).
-//   - restart: Dispatch is stopped and started again on its database: every row reads as before
-//     (rows-survive-restart).
-//   - record-expired: the record of #a at H leaves the bucket at its age limit
-//     (statesRecordLifetime): every row reads as before (rows-outlive-record).
-
-// statesMergedHeadGroup is the group's name, which CHECK_STATES_E2E_CASES names it by.
 const statesMergedHeadGroup = "merged-head-ci"
 
-// statesMergedHeadRows is the rows of the group, in the order a run makes them.
 var statesMergedHeadRows = []string{"merge-keeps", "redelivery", "unmerged-close", "rerun-after-merge", "rerun-as-github-sends", "unheld-commit", "restart", "record-expired"}
 
-// The group files no issue and drives its pull requests on liveRepo; it runs after
-// ci-results-from-record, as it did when the cases were one list. Its rows wait on two restarts
-// and on its record's age limit, so it takes 15 minutes of the run's deadline.
 func init() {
 	registerStatesCase(statesCase{Name: statesMergedHeadGroup, Order: 15, Bound: 15 * time.Minute, Repo: liveRepo, Run: (*statesProof).mergedHeadCI})
 }
 
-// statesLintJob is the second CI job of merge-keeps, recorded under the second spelling.
 const statesLintJob = "acme-lint"
 
-// statesOtherSpelling is liveRepo as a webhook may spell it, which keys a second record of a head.
 const statesOtherSpelling = "Acme/Widgets"
 
-// statesDeliveryDurable is Dispatch's durable of GitHub envelopes on statesNotifications
-// (bus.DispatchDeliveryDurable), which this module cannot import.
 const statesDeliveryDurable = "delivery-events"
 
-// statesNotifications is the stream the listener stores GitHub envelopes on (bus.Stream).
 const statesNotifications = "ENVOY_NOTIFICATIONS"
 
-// mergedHeadRun is what the group drives: its two pull requests, their heads, and the runs and
-// delivery ids it posted.
 type mergedHeadRun struct {
 	a, b           statesPull
 	unit, lint     statesRun
@@ -99,7 +44,6 @@ type mergedHeadRun struct {
 	keptBeforeStop []keptRow
 }
 
-// keptRow is one row of ci_merged_head_runs as psql prints it.
 type keptRow struct {
 	repo, checkKey, name, checkRunID, status, conclusion, url, appID, observedAt, pullRequest, source, writtenAt string
 }
@@ -109,13 +53,10 @@ func (k keptRow) String() string {
 		k.url, k.appID, k.observedAt, k.pullRequest, k.source, k.writtenAt)
 }
 
-// recordRun is one check of the CI record as the listener wrote it.
 type recordRun struct {
 	name, checkRunID, status, conclusion, url, appID, observedAt string
 }
 
-// mergedHeadCI makes the group: every row, in statesMergedHeadRows, each after the one before
-// whatever it did, and the group's own line.
 func (r *statesProof) mergedHeadCI() {
 	started := time.Now()
 	fmt.Printf("== %s\n", statesMergedHeadGroup)
@@ -154,16 +95,11 @@ func (r *statesProof) mergedHeadCI() {
 	fmt.Printf("ok %s (%ds)\n", statesMergedHeadGroup, int(time.Since(started).Seconds()))
 }
 
-// sha256Head is the commit a SHA-256 repository names for word of this run: 64 lower-case
-// hexadecimal digits, as GitHub writes a commit of such a repository, where headCommit writes the
-// 40 of a SHA-1 repository's. #a's merged head H is one, so the group holds a 64-digit head through
-// the listener's record, its held write and Dispatch's kept rows.
 func sha256Head(issue, word string) string {
 	sum := sha256.Sum256([]byte(issue + " " + word))
 	return hex.EncodeToString(sum[:])
 }
 
-// mergedHeadRunOf is a new check run of name, in status, with conclusion where it is completed.
 func mergedHeadRunOf(name, status, conclusion string) statesRun {
 	statesRunIDs++
 	run := statesRun{id: statesRunIDs, name: name, status: status, conclusion: conclusion, startedAt: time.Now().Add(-time.Minute)}
@@ -173,7 +109,6 @@ func mergedHeadRunOf(name, status, conclusion string) statesRun {
 	return run
 }
 
-// mergeKeeps is the row merge-keeps (the group's comment).
 func (r *statesProof) mergeKeeps(m *mergedHeadRun) {
 	from := time.Now()
 	pull, head := m.a, m.a.head
@@ -222,7 +157,6 @@ func (r *statesProof) mergeKeeps(m *mergedHeadRun) {
 		pull.number, strings.Join(keys, " and "), pull.number)
 }
 
-// mergedRedelivery is the row redelivery (the group's comment).
 func (r *statesProof) mergedRedelivery(m *mergedHeadRun) {
 	head := m.a.head
 	if m.mergeDelivery == "" {
@@ -256,7 +190,6 @@ func (r *statesProof) mergedRedelivery(m *mergedHeadRun) {
 		resent, r.claims(resent), indent(after))
 }
 
-// unmergedClose is the row unmerged-close (the group's comment).
 func (r *statesProof) unmergedClose(m *mergedHeadRun) {
 	from := time.Now()
 	pull, head := m.b, m.b.head
@@ -285,7 +218,6 @@ func (r *statesProof) unmergedClose(m *mergedHeadRun) {
 		pull.number, run.id, delivery, pull.number)
 }
 
-// rerunAfterMerge is the row rerun-after-merge (the group's comment).
 func (r *statesProof) rerunAfterMerge(m *mergedHeadRun) {
 	head := m.a.head
 	before, raw := r.keptRuns(head)
@@ -346,7 +278,6 @@ func (r *statesProof) rerunAfterMerge(m *mergedHeadRun) {
 		m.a.number, settled.subject, done.id)
 }
 
-// rerunAsGitHubSends is the row rerun-as-github-sends (the group's comment).
 func (r *statesProof) rerunAsGitHubSends(m *mergedHeadRun) {
 	head := m.a.head
 	before, raw := r.keptRuns(head)
@@ -371,8 +302,6 @@ func (r *statesProof) rerunAsGitHubSends(m *mergedHeadRun) {
 		statesLintJob, rerun.id, m.a.branch, lintBefore.checkRunID, lintBefore.conclusion)
 	want := strconv.FormatInt(rerun.id, 10)
 	deadline := time.Now().Add(statesWait)
-	// The kept row and the driver's own read of the settlement off the bus are two observers of
-	// one settlement, neither ordered after the other, so the row waits for both.
 	for {
 		rows, now := r.keptRuns(head)
 		settled := r.bus.settlementsAt(head, terminal)
@@ -399,7 +328,6 @@ func (r *statesProof) rerunAsGitHubSends(m *mergedHeadRun) {
 	}
 }
 
-// unheldCommit is the row unheld-commit (the group's comment).
 func (r *statesProof) unheldCommit(m *mergedHeadRun) {
 	head := sha256Head(r.cfg.Project+"-merged-head", "H3")
 	if keys := r.recordKeysAt(m.a.head); len(keys) == 0 {
@@ -427,8 +355,6 @@ func (r *statesProof) unheldCommit(m *mergedHeadRun) {
 		statesHold)
 }
 
-// recordKeysAt is every key of the CI record's bucket that ends in head: each record of that
-// commit, under any spelling of the repository and any pull request.
 func (r *statesProof) recordKeysAt(head string) []string {
 	all, err := r.ciRecords.Keys()
 	if err != nil && !errors.Is(err, nats.ErrNoKeysFound) {
@@ -443,7 +369,6 @@ func (r *statesProof) recordKeysAt(head string) []string {
 	return keys
 }
 
-// keptAcrossRestart is the row restart (the group's comment).
 func (r *statesProof) keptAcrossRestart(m *mergedHeadRun) {
 	head := m.a.head
 	before, raw := r.keptRuns(head)
@@ -462,7 +387,6 @@ func (r *statesProof) keptAcrossRestart(m *mergedHeadRun) {
 	r.note("psql, ci_merged_head_runs at H after the restart, as before it:\n%s", indent(raw))
 }
 
-// keptPastRecord is the row record-expired (the group's comment).
 func (r *statesProof) keptPastRecord(m *mergedHeadRun) {
 	head := m.a.head
 	before, raw := r.keptRuns(head)
@@ -486,9 +410,6 @@ func (r *statesProof) keptPastRecord(m *mergedHeadRun) {
 	r.note("psql, ci_merged_head_runs at H once the record expired, as before:\n%s", indent(raw))
 }
 
-// psql runs query on Dispatch's own database with psql, unaligned, tuples only, fields split by |.
-// psql is killed at the end of testwait's span from this call, and Wait then gives a child that
-// still holds its output a second before it closes the pipe.
 func (r *statesProof) psql(query string) (string, error) {
 	command := exec.CommandContext(testwait.Context(r.t), "psql", "-X", "-q", "-A", "-t", "-F", "|", "-v", "ON_ERROR_STOP=1", "-d", r.dispatch.database, "-c", query)
 	command.WaitDelay = time.Second
@@ -496,8 +417,6 @@ func (r *statesProof) psql(query string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-// keptRuns is every row ci_merged_head_runs holds at head, read with psql, in check key order, and
-// psql's own text of them. A failed read ends the row.
 func (r *statesProof) keptRuns(head string) ([]keptRow, string) {
 	raw, err := r.psql(fmt.Sprintf(`select repo, check_key, name, check_run_id, status, conclusion, url, app_id, observed_at, pull_request, source,
 		to_char(written_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
@@ -520,8 +439,6 @@ func (r *statesProof) keptRuns(head string) ([]keptRow, string) {
 	return rows, raw
 }
 
-// awaitKept waits up to statesWait for the rows at head to hold what want asks, and ends the row at
-// assertion, naming what psql read, where they do not.
 func (r *statesProof) awaitKept(head, assertion string, want func([]keptRow) bool) []keptRow {
 	deadline := time.Now().Add(statesWait)
 	for {
@@ -536,8 +453,6 @@ func (r *statesProof) awaitKept(head, assertion string, want func([]keptRow) boo
 	}
 }
 
-// headRow is the state and head Dispatch's pull_request_heads holds of liveRepo's pull request
-// number, read with psql.
 func (r *statesProof) headRow(number int) (state, head string) {
 	raw, err := r.psql(fmt.Sprintf(`select state, head_sha from pull_request_heads where lower(repo) = lower('%s') and number = %d`, liveRepo, number))
 	if err != nil {
@@ -547,7 +462,6 @@ func (r *statesProof) headRow(number int) (state, head string) {
 	return state, head
 }
 
-// claims is how many effects Dispatch's applied_deliveries holds of delivery.
 func (r *statesProof) claims(delivery string) int {
 	raw, err := r.psql(fmt.Sprintf(`select count(*) from applied_deliveries where delivery_id like '%%%s%%'`, delivery))
 	if err != nil {
@@ -560,8 +474,6 @@ func (r *statesProof) claims(delivery string) int {
 	return count
 }
 
-// awaitClaim waits up to statesWait for Dispatch's head write to claim delivery
-// (applied_deliveries), which it does once the envelope reached its delivery intake.
 func (r *statesProof) awaitClaim(delivery, assertion string) {
 	deadline := time.Now().Add(statesWait)
 	for r.claims(delivery) == 0 {
@@ -572,9 +484,6 @@ func (r *statesProof) awaitClaim(delivery, assertion string) {
 	}
 }
 
-// awaitIntakeIdle waits up to statesWait until Dispatch's delivery durable holds no envelope it
-// has not been sent and none it has not acknowledged: every envelope stored by then is handled,
-// and none is handed back.
 func (r *statesProof) awaitIntakeIdle(assertion string) {
 	deadline := time.Now().Add(statesWait)
 	last := ""
@@ -595,8 +504,6 @@ func (r *statesProof) awaitIntakeIdle(assertion string) {
 	}
 }
 
-// awaitSettlement waits up to statesWait for the listener's settlement of pull request number at
-// or after from, and ends the row at assertion where none comes.
 func (r *statesProof) awaitSettlement(number int, from time.Time, assertion string) statesSettlement {
 	deadline := time.Now().Add(statesWait)
 	for {
@@ -610,8 +517,6 @@ func (r *statesProof) awaitSettlement(number int, from time.Time, assertion stri
 	}
 }
 
-// subjectMessages is how many envelopes of liveRepo's pull request number the notification stream
-// holds (`notifications.github.<owner>.<name>.pr.<n>`).
 func (r *statesProof) subjectMessages(number int) uint64 {
 	owner, name, _ := strings.Cut(liveRepo, "/")
 	subject := fmt.Sprintf("notifications.github.%s.%s.pr.%d", owner, name, number)
@@ -622,9 +527,6 @@ func (r *statesProof) subjectMessages(number int) uint64 {
 	return info.State.Subjects[subject]
 }
 
-// recordRuns is the CI record of pull request number at head under every key of the bucket that
-// holds it (each spelling of the repository), folded as the settler folds the keys: of two copies
-// of a check, the higher check run id, then the later observed_at. keys is the keys read.
 func (r *statesProof) recordRuns(number int, head string) (map[string]recordRun, []string) {
 	all, err := r.ciRecords.Keys()
 	if err != nil && !errors.Is(err, nats.ErrNoKeysFound) {
@@ -671,7 +573,6 @@ func (r *statesProof) recordRuns(number int, head string) (map[string]recordRun,
 	return folded, keys
 }
 
-// recordRunAbove is whether a ranks above b: the higher check run id, then the later observed_at.
 func recordRunAbove(a, b recordRun) bool {
 	ai, _ := strconv.ParseUint(a.checkRunID, 10, 64)
 	bi, _ := strconv.ParseUint(b.checkRunID, 10, 64)
@@ -681,8 +582,6 @@ func recordRunAbove(a, b recordRun) bool {
 	return a.observedAt > b.observedAt
 }
 
-// awaitRecord waits up to statesWait for the record of pull request number at head to hold what
-// want asks, and ends the row at assertion where it does not.
 func (r *statesProof) awaitRecord(number int, head, assertion string, want func(map[string]recordRun, []string) bool) (map[string]recordRun, []string) {
 	deadline := time.Now().Add(statesWait)
 	for {
@@ -697,8 +596,6 @@ func (r *statesProof) awaitRecord(number int, head, assertion string, want func(
 	}
 }
 
-// wantRowsEqualRecord ends the row at assertion unless kept holds one row for each check of record,
-// and nothing else, each the record's run, written by pull request number through source.
 func (r *statesProof) wantRowsEqualRecord(assertion string, kept []keptRow, record map[string]recordRun, keys []string, number int, source string) {
 	if len(kept) != len(record) {
 		r.fail(assertion, "%d rows are kept at the head, want the record's %d (keys %s): %s", len(kept), len(record), strings.Join(keys, ", "), recordLines(record))
@@ -713,7 +610,6 @@ func (r *statesProof) wantRowsEqualRecord(assertion string, kept []keptRow, reco
 	}
 }
 
-// rowIn is whether rows holds row, every field alike.
 func rowIn(row keptRow, rows []keptRow) bool {
 	for _, held := range rows {
 		if held == row {
@@ -723,7 +619,6 @@ func rowIn(row keptRow, rows []keptRow) bool {
 	return false
 }
 
-// recordLines is runs, one check per part, for a line.
 func recordLines(runs map[string]recordRun) string {
 	var parts []string
 	for key, run := range runs {
@@ -736,7 +631,6 @@ func recordLines(runs map[string]recordRun) string {
 	return strings.Join(parts, "; ")
 }
 
-// indent is text with each line indented under a note.
 func indent(text string) string {
 	if text == "" {
 		return "      (no row)"

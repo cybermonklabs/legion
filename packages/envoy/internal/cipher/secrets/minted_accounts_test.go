@@ -11,15 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 )
 
-// TestEachGitHubMinterNamesEveryAccountItMintedFor: a github-app and a github-installations
-// release name in Minted.Accounts every account they minted a token for, sorted and in lower case
-// as LeftOut's keys are, whether or not the cut left anything out on it, and no account of the
-// scope they minted nothing for. LeftOut names only the accounts whose cut left something out, so
-// the broker's log of left-out permissions (requests' noteLeftOut) reads Accounts to know that an
-// entry logged on an account is no longer left out. GitHub lists Acme-Org's installation under its
-// login in capitals, and the stored value keys it so; both name it acme-org.
-//
-// The named revert: leave Accounts unset, and every row names no account.
 func TestEachGitHubMinterNamesEveryAccountItMintedFor(t *testing.T) {
 	key, err := testAppKey()
 	if err != nil {
@@ -68,17 +59,6 @@ func TestEachGitHubMinterNamesEveryAccountItMintedFor(t *testing.T) {
 	}
 }
 
-// TestEachGitHubMinterNamesEachAccountsInstallation: a github-app, a github-app-kms and a
-// github-installations release name in Minted.Scopes, by each account they minted a token for, in
-// lower case as Accounts names it, the installation that account's token is of, in the
-// installations form and in a bare token's alike, and no account of the scope they minted nothing
-// for. The App's own JSON Web Token names none: it is of no installation. The airlock proxy names
-// the installation a call went out under from it, and requests' routed release puts each
-// account's token in that account's slot with it (AirlockSecret.GitHubScopes). GitHub lists
-// Acme-Org's installation under its login in capitals, and the stored value keys it so; both name
-// it acme-org.
-//
-// The named revert: leave Scopes unset in any one minter, and its rows name no installation.
 func TestEachGitHubMinterNamesEachAccountsInstallation(t *testing.T) {
 	key, err := testAppKey()
 	if err != nil {

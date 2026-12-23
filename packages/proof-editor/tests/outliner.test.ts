@@ -54,7 +54,6 @@ function paragraph(doc: Node, text: string): { node: Node; pos: number } {
   return result;
 }
 
-/** The list item whose first paragraph reads `text`. */
 function listItem(doc: Node, text: string): OutlineNode {
   const $pos = doc.resolve(paragraph(doc, text).pos);
   if ($pos.parent.type.name !== "list_item" || $pos.index() !== 0)
@@ -62,7 +61,6 @@ function listItem(doc: Node, text: string): OutlineNode {
   return { node: $pos.parent, pos: $pos.before() };
 }
 
-/** Select from the start of the text block reading `text` to the end of the one reading `last`. */
 function select(view: EditorView, text: string, last = text): void {
   const block = paragraph(view.state.doc, text);
   const end = paragraph(view.state.doc, last);
@@ -223,9 +221,6 @@ test("folds write no Yjs update or undo step, map across edits, and reveal aroun
   );
 });
 
-// A list item's fold hides only blocks below the top level. With the fold set the document's
-// only decorations, its unfold leaves the view an empty set to compare with that fold set, and
-// the view draws the item again only where the two compare unequal.
 for (const [place, seed] of [
   ["alone in its document", "- Parent\n  - Child\n"],
   ["with a sibling item", "- Parent\n  - Child\n- Sibling\n"],
@@ -315,7 +310,6 @@ for (const nested of [false, true]) {
               expect(pulseEnds).toHaveLength(pulse + 1);
               pulseEnds[pulse]?.();
             }
-            // Neither ending the pulse nor selecting the now-visible card closes its folds.
             expect(outlineFoldsKey.getState(view.state)?.folds.size).toBe(0);
             expect(view.dom.querySelector(`[${OUTLINE_HIDDEN_ATTR}]`)).toBeNull();
             expect(Y.encodeStateAsUpdate(ydoc)).toEqual(before);
@@ -332,10 +326,6 @@ for (const nested of [false, true]) {
   }
 }
 
-// A host focuses its target again each time the drawing around it grows, with `reveal: false`
-// (Dispatch's `refocusWhenSettled`). A reader who folds the target again after the first focus
-// opened its fold - in a read-only document, where that click moves neither the focus nor the
-// selection and so ends no such watch - keeps the fold: the refocus scrolls to it and pulses.
 for (const target of ["mark", "block"] as const) {
   test(`focus${target === "mark" ? "Mark" : "Block"} with reveal false keeps a fold the reader closed again after the first focus, and scrolls to that fold`, async () => {
     await withMarksEditor(
@@ -373,10 +363,8 @@ for (const target of ["mark", "block"] as const) {
           opened.mockRestore();
           expect(outlineFoldsKey.getState(view.state)?.folds.size).toBe(0);
 
-          // The reader folds the section again.
           expect(toggleFold(view, paragraph(view.state.doc, "Heading").pos)).toBe(true);
           const element = drawn();
-          // The first hidden element in document order is the fold's outermost hidden block.
           const fold = view.dom.querySelector<HTMLElement>(`[${OUTLINE_HIDDEN_ATTR}]`);
           if (fold === null) throw new Error("the section is not folded");
           expect(fold.contains(element)).toBe(true);
@@ -402,7 +390,6 @@ for (const target of ["mark", "block"] as const) {
   });
 }
 
-// happy-dom lays nothing out, so each box is the one stated.
 test("a position a fold hides is measured at its hidden block, without coordsAtPos, and a visible one by coordsAtPos", async () => {
   await withMarksEditor("# First\n\nVisible words\n\n# Last\n\nHidden words\n", ({ view }) => {
     expect(toggleFold(view, paragraph(view.state.doc, "Last").pos)).toBe(true);
@@ -428,11 +415,6 @@ test("a position a fold hides is measured at its hidden block, without coordsAtP
   });
 });
 
-/** Records what a fold must keep unmeasured while `run` runs: each `coordsAtPos` of a position
- *  inside a hidden block, and each box read of an element inside a hidden block. The outermost
- *  hidden block is the fold's anchor, which may be measured, and so may a visible position: the
- *  action bar measures a visible selection end with `coordsAtPos`. Each native scroll is recorded
- *  with its target. happy-dom lays out and scrolls nothing. */
 function watchFoldReads(
   view: EditorView,
   run: () => void
@@ -481,8 +463,6 @@ for (const kind of ["range", "node"] as const) {
     await withMarksEditor(
       "# Heading\n\n- Parent\n  - Hidden words\n\n# End\n",
       ({ view, ydoc, depths }) => {
-        // This range starts on a visible line and ends inside two folds. Neither fold may
-        // collapse it to a caret or open merely because a keymap asks to show the selection.
         select(view, "Heading", "Hidden words");
         toggleFold(view, listItem(view.state.doc, "Parent").pos);
         toggleFold(view, paragraph(view.state.doc, "Heading").pos);
@@ -667,7 +647,6 @@ test("staged link and list-item creation gates refuse the new mark and task inpu
         )
       ).not.toBe(true);
       expect(Y.encodeStateAsUpdate(ydoc)).toEqual(staged);
-      // A plain Enter after the box makes no task either: it reads the same gate.
       caretIn(view, "[ ]", 3);
       expect(press(view, "Enter", { keyCode: 13 })).toBe(true);
       expect(listItem(view.state.doc, "[ ]").node.attrs.checked).toBeNull();
@@ -828,7 +807,6 @@ for (const action of ["move", "link", "task"] as const) {
           expectShared(withPeerEdit(before));
           expect(manager.undoStack).toHaveLength(0);
           expect(manager.redoStack).toHaveLength(1);
-          // An empty shared stack must not undo through the independent ProseMirror history.
           expect(press(view, "z", { ctrlKey: true })).toBe(true);
           expectShared(withPeerEdit(before));
           expect(press(view, "z", { ctrlKey: true, shiftKey: true })).toBe(true);
@@ -1012,8 +990,6 @@ for (const pending of ["Undo", "Redo"] as const) {
             beforeInput("historyUndo");
             expectShared(withoutLocal);
           }
-          // The next batch removes an unknown block through ySyncPluginKey, not a peer origin.
-          // That conversion repair must neither add an undo step nor clear the pending redo.
           const refused = new Y.XmlElement("quokka_block");
           peer.getXmlFragment("prosemirror").insert(view.state.doc.childCount, [refused]);
           Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer));
@@ -1120,7 +1096,6 @@ test("Undo of a move after a peer reversed the moved blocks puts each back once 
       const peer = new Y.Doc();
       try {
         Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
-        // A peer moves "Two" above "One": the same block, by its ID, in a new element.
         const fragment = peer.getXmlFragment("prosemirror");
         const two = fragment.get(3);
         if (!(two instanceof Y.XmlElement)) throw new Error("Missing peer block Two");
@@ -1167,7 +1142,6 @@ test("Undo skips a move whose blocks a peer separated and moves no block between
         peer.getXmlFragment("prosemirror").insert(3, [between]);
         Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer));
         expect(blockTexts(view.state.doc)).toEqual(["typed First", "Last", "One", "Peer", "Two"]);
-        // The stale move entry is dropped, and the same Undo takes back the typing before it.
         expect(press(view, "z", { ctrlKey: true })).toBe(true);
         expect(blockTexts(view.state.doc)).toEqual(["First", "Last", "One", "Peer", "Two"]);
         expect(manager?.undoStack).toHaveLength(0);
@@ -1180,8 +1154,6 @@ test("Undo skips a move whose blocks a peer separated and moves no block between
   );
 });
 
-/** Refuse each local edit that changes the block with `id`, as the issue page's row hold refuses
- *  each edit outside its row's block; the shared document's own transactions pass. */
 function refuseChangesTo(view: EditorView, id: string): void {
   const held = (doc: Node): Node | undefined => {
     let found: Node | undefined;
@@ -1214,7 +1186,6 @@ for (const refused of ["cut", "paste"] as const) {
         expect(manager?.redoStack).toHaveLength(1);
         const moved = listItem(view.state.doc, "Moved");
         const child = listItem(view.state.doc, "Child");
-        // The cut removes "Moved"; the paste puts it into "Held"'s own list.
         const frozen = refused === "cut" ? moved : listItem(view.state.doc, "Held");
         refuseChangesTo(view, frozen.node.attrs.blockId);
         const before = view.state.doc;
@@ -1241,19 +1212,16 @@ for (const refused of ["cut", "paste"] as const) {
   });
 }
 
-/** The text of each block a fold draws hidden, in document order. */
 function hiddenTexts(view: EditorView): string[] {
   return [...view.dom.querySelectorAll("[data-outline-hidden]")].map(
     (element) => element.textContent ?? ""
   );
 }
 
-/** The position of each of the reader's folds. */
 function foldedAt(view: EditorView): number[] {
   return [...(outlineFoldsKey.getState(view.state)?.folds.keys() ?? [])];
 }
 
-/** Put the caret `offset` characters into the text block reading `text`. */
 function caretIn(view: EditorView, text: string, offset: number): void {
   const block = paragraph(view.state.doc, text);
   view.dispatch(
@@ -1262,7 +1230,6 @@ function caretIn(view: EditorView, text: string, offset: number): void {
   view.focus();
 }
 
-/** The drawn text block that holds the caret. */
 function caretBlock(view: EditorView): Element {
   const dom = view.nodeDOM(view.state.selection.$from.before());
   if (!(dom instanceof window.Element)) throw new Error("Missing caret block");
@@ -1280,7 +1247,6 @@ test("a whole-document selection over a closed fold stays one, drawn on the page
         view.dispatch(view.state.tr.setSelection(new AllSelection(view.state.doc)));
       };
       const ends = () => [page.anchorNode, page.anchorOffset, page.focusNode, page.focusOffset];
-      // With nothing folded, ProseMirror draws its ends at the editor's own boundaries.
       selectAll();
       expect(ends()).toEqual([view.dom, 0, view.dom, view.dom.childNodes.length]);
       expect(toggleFold(view, paragraph(view.state.doc, "Heading").pos)).toBe(true);
@@ -1291,7 +1257,6 @@ test("a whole-document selection over a closed fold stays one, drawn on the page
       const start = view.domAtPos(first.pos + 1);
       const end = view.domAtPos(last.pos + 1 + "Last words".length);
       expect(ends()).toEqual([start.node, start.offset, end.node, end.offset]);
-      // The observer takes that range as the one the view drew: reading the page changes nothing.
       view.dom.ownerDocument.dispatchEvent(new window.Event("selectionchange"));
       (view as unknown as { domObserver: { flush(): void } }).domObserver.flush();
       expect(view.state.selection).toBeInstanceOf(AllSelection);
@@ -1310,7 +1275,6 @@ test("another reader's typing leaves a whole-document selection over a closed fo
       const page = alice.dom.ownerDocument.getSelection();
       if (!page) throw new Error("the page has no selection");
       expect(page.anchorNode?.textContent).toBe("Intro");
-      // Bob types at the end of the last block, which Alice's selection holds and no fold hides.
       const last = paragraph(bob.state.doc, "Last words");
       const at = last.pos + 1 + "Last words".length;
       bob.dispatch(bob.state.tr.insertText("!", at, at));
@@ -1318,7 +1282,6 @@ test("another reader's typing leaves a whole-document selection over a closed fo
       expect(blockTexts(alice.state.doc).at(-1)).toBe("Last words!");
       expect(alice.state.selection).toBeInstanceOf(AllSelection);
       expect(hiddenTexts(alice)).toEqual(["First hidden", "Second hidden"]);
-      // Delete over it leaves the one empty paragraph a whole-document selection leaves.
       expect(press(alice, "Backspace", {})).toBe(true);
       expect(blockTexts(alice.state.doc)).toEqual([""]);
     }
@@ -1355,7 +1318,6 @@ test("a paragraph moved up from below a folded heading's hidden blocks lands abo
     "Before\n\n# Heading\n\nHidden\n\n# Next\n",
     ({ view }) => {
       expect(toggleFold(view, paragraph(view.state.doc, "Heading").pos)).toBe(true);
-      // A block that enters the section after the fold is not one the fold hides.
       const { schema } = view.state;
       view.dispatch(
         view.state.tr.insert(
@@ -1396,8 +1358,6 @@ test("the fold restore after a move applies the caret rule and never hides the c
       dispatchAsOwnUndoStep(view, tr);
       expect(toggleFold(view, listItem(view.state.doc, "Parent").pos)).toBe(true);
       expect(hiddenTexts(view)).toEqual(["Child"]);
-      // Undo puts the caret's item back into the folded item's list. Its paste opens that fold,
-      // and the restore after the paste must not close it again over the caret.
       expect(press(view, "z", { ctrlKey: true })).toBe(true);
       expect(listItem(view.state.doc, "Parent").node.textContent).toBe("ParentChildMoved");
       const caret = caretBlock(view);
@@ -1411,7 +1371,6 @@ test("the fold restore after a move applies the caret rule and never hides the c
 
 test("on a touch screen a mouse shows the control of the block under it and touch keeps the caret's", async () => {
   await withMarksEditor("Caret\n\nPointed\n", ({ view }) => {
-    // A laptop with a touch screen: any-pointer: coarse matches while its mouse is in use.
     (window as unknown as HappyDomWindow).happyDOM.settings.navigator.maxTouchPoints = 1;
     expect(window.matchMedia("(any-pointer: coarse)").matches).toBe(true);
     const caret = paragraph(view.state.doc, "Caret").node.attrs.blockId;
@@ -1422,7 +1381,6 @@ test("on a touch screen a mouse shows the control of the block under it and touc
     expect(controls?.dataset.outlineBlockId).toBe(caret);
     const under = view.nodeDOM(pointed.pos);
     if (!(under instanceof window.Element)) throw new Error("Missing pointed block");
-    // happy-dom lays nothing out: its hit test names the block the pointer is over.
     document.elementFromPoint = () => under;
     const move = (pointerType: string) =>
       view.dom.dispatchEvent(
@@ -1432,7 +1390,6 @@ test("on a touch screen a mouse shows the control of the block under it and touc
     expect(controls?.dataset.outlineBlockId).toBe(caret);
     move("mouse");
     expect(controls?.dataset.outlineBlockId).toBe(pointed.node.attrs.blockId);
-    // Touch is the input in use again: the control serves the caret's block alone.
     move("touch");
     expect(controls?.dataset.outlineBlockId).toBe(caret);
   });
@@ -1442,10 +1399,8 @@ test("a drop after a folded heading lands after the blocks its fold hides and ab
   await withMarksEditor(
     "# Heading\n\nHidden\n\n## Child\n\nChild body\n\n# Next\n\nMoved\n",
     ({ view }) => {
-      // "Child body" is hidden by both folds.
       expect(toggleFold(view, paragraph(view.state.doc, "Child").pos)).toBe(true);
       expect(toggleFold(view, paragraph(view.state.doc, "Heading").pos)).toBe(true);
-      // A block that enters the section after the fold is drawn, and no fold hides it.
       const { schema } = view.state;
       view.dispatch(
         view.state.tr.insert(
@@ -1480,9 +1435,6 @@ test("a drop after a folded heading lands after the blocks its fold hides and ab
   );
 });
 
-/** Fold the heading reading "Heading", then press Enter at the end of its line and type
- *  "Inserted": the new block stands between the heading and the blocks its fold hides, and the
- *  fold, which holds only the blocks it had, does not hide it. */
 function insertBelowFoldedHeading(view: EditorView): void {
   expect(toggleFold(view, paragraph(view.state.doc, "Heading").pos)).toBe(true);
   caretIn(view, "Heading", "Heading".length);
@@ -1627,7 +1579,6 @@ test("a block moved down past a heading typed among a fold's hidden blocks lands
       const heading = paragraph(view.state.doc, "Heading");
       expect(toggleFold(view, heading.pos)).toBe(true);
       const { schema } = view.state;
-      // The typed heading's section ends at "Third hidden", which the fold hides.
       view.dispatch(
         view.state.tr.insert(
           paragraph(view.state.doc, "Second hidden").pos,
@@ -1661,7 +1612,6 @@ test("a block moved down past a heading typed among a fold's hidden blocks lands
   );
 });
 
-/** A peer's new paragraph reading `text`, with a block ID of its own. */
 function peerParagraph(text: string): Y.XmlElement {
   const element = new Y.XmlElement("paragraph");
   element.setAttribute("blockId", `peer-${text.replaceAll(" ", "-")}`);
@@ -1669,8 +1619,6 @@ function peerParagraph(text: string): Y.XmlElement {
   return element;
 }
 
-/** Applies `change`, which a peer makes in its own copy of the shared document, to `ydoc` as the
- *  room brings it: one update, which y-prosemirror puts in the editor as another reader's. */
 function fromPeer(ydoc: Y.Doc, change: (fragment: Y.XmlFragment, peer: Y.Doc) => void): void {
   const peer = new Y.Doc();
   try {
@@ -1687,7 +1635,6 @@ test("a block moved up from below a fold's hidden blocks lands above the reader'
     "# Heading\n\nFirst hidden\n\nSecond hidden\n\n# Next\n\nNext body\n",
     ({ view, ydoc }) => {
       insertBelowFoldedHeading(view);
-      // The reader's own block below the blocks the fold hides is drawn, and the fold stays.
       const { schema } = view.state;
       view.dispatch(
         view.state.tr.insert(
@@ -1709,7 +1656,6 @@ test("a block moved up from below a fold's hidden blocks lands above the reader'
       ]);
       expect(hiddenTexts(view)).toEqual(["First hidden", "Second hidden"]);
       expect(foldedAt(view)).toEqual([paragraph(view.state.doc, "Heading").pos]);
-      // A peer's block in the same place opens the fold whole.
       fromPeer(ydoc, (fragment) => fragment.insert(5, [peerParagraph("Peer new")]));
       expect(blockTexts(view.state.doc)).toEqual([
         "Heading",
@@ -1760,8 +1706,6 @@ test("a peer's deletion of a block a fold holds opens that fold whole", async ()
   );
 });
 
-// Each peer move reaches the room as its cut, then its paste (`dispatchMove`): the blocks from
-// `from` to `to` of the shared fragment, put back at `at` of the fragment the cut leaves.
 for (const { name, from, to, at, result } of [
   {
     name: "a held block below the next section",
@@ -1818,7 +1762,6 @@ for (const { name, from, to, at, result } of [
   });
 }
 
-/** Fold the heading reading "Folded" in `peerFoldDocument`, with the caret in the next heading. */
 function foldPeerSection(view: EditorView): void {
   caretIn(view, "Next", 0);
   expect(toggleFold(view, paragraph(view.state.doc, "Folded").pos)).toBe(true);
@@ -1830,7 +1773,6 @@ test("a peer's Enter inside a hidden paragraph opens the fold whole", async () =
     peerFoldDocument,
     ({ view, ydoc }) => {
       foldPeerSection(view);
-      // The peer splits "Hidden two" after "Hidden ": its second half is a new block.
       fromPeer(ydoc, (fragment, peer) => {
         peerText(peer, 2).delete(7, 3);
         fragment.insert(3, [peerParagraph("two")]);
@@ -1878,8 +1820,6 @@ test("a peer's key move of a block into a folded section opens the fold whole af
     peerFoldDocument,
     ({ view, ydoc }) => {
       foldPeerSection(view);
-      // The peer moves "Next body" up past "Next", to the end of the folded section: the cut
-      // takes it from the next section, and the paste puts it in the folded one.
       let moved: Y.XmlElement[] = [];
       fromPeer(ydoc, (fragment) => {
         moved = fragment.slice(5, 6).map((element) => {
@@ -1918,9 +1858,6 @@ test("a peer's typing inside a hidden paragraph keeps the fold closed", async ()
   );
 });
 
-/** The blocks of the first batch of a progressive build, its first eight
- *  (`FIRST_BATCH_BLOCKS` in `src/progressive-build.ts`): the section of "Folded" runs to their
- *  end. */
 const firstBatchTexts = [
   "Title",
   "Intro",
@@ -1932,9 +1869,6 @@ const firstBatchTexts = [
   "Hidden five",
 ];
 
-// A fold the reader makes while the document still loads. Each batch of the build after the
-// first (`place` in `src/progressive-build.ts`) is the rest of the document arriving, not another
-// reader's change: it opens no fold, and a folded section hides the blocks the batch adds to it.
 for (const { name, rest, hidden } of [
   {
     name: "stays folded over the next batch's blocks in its section and shows a block after it",
@@ -2031,21 +1965,15 @@ test("typing above a folded heading, the reader's and a peer's, moves the fold w
   );
 });
 
-/** The texts of the large section `twoFoldsDocument` holds. */
 const largeSection = Array.from({ length: 50 }, (_, index) => `Hidden ${index + 1}`);
 
-/** A small section and a large one to fold, with visible blocks between and after them. The
- *  shared fragment holds "Before fold" at index 3, "Folded" at 4 and "Below" at `belowIndex`. */
 const twoFoldsDocument = `## Top\n\nTop hidden\n\n## Between\n\nBefore fold\n\n## Folded\n\n${largeSection.join("\n\n")}\n\n## Below\n\nVisible below\n\nLast\n`;
 const belowIndex = largeSection.length + 5;
 
-/** The top-level blocks of `twoFoldsDocument`, with `between` in place of "Before fold" and
- *  `after` in place of "Visible below" and "Last". */
 function twoFoldsTexts(between: string[], after: string[]): string[] {
   return ["Top", "Top hidden", "Between", ...between, "Folded", ...largeSection, "Below", ...after];
 }
 
-/** Fold "Top" and "Folded" in `twoFoldsDocument`, with the caret in "Between". */
 function foldTwoSections(view: EditorView): void {
   caretIn(view, "Between", 0);
   expect(toggleFold(view, paragraph(view.state.doc, "Top").pos)).toBe(true);
@@ -2053,15 +1981,10 @@ function foldTwoSections(view: EditorView): void {
   expect(hiddenTexts(view)).toEqual(["Top hidden", ...largeSection]);
 }
 
-/** The decorations of the top-level blocks the reader's folds hide, in document order. */
 function topHidden(view: EditorView): readonly Decoration[] {
   return outlineFoldsKey.getState(view.state)?.decorations.top ?? [];
 }
 
-/** Runs `change`, then holds that both folds of `twoFoldsDocument` stay closed over the same
- *  blocks, and that the fold set was mapped through the change rather than built again: each
- *  decoration of a hidden block that ends before the change is still the same object, where a
- *  set built again makes every decoration anew. */
 function keepsFoldsMapped(view: EditorView, change: () => void): void {
   const doc = view.state.doc;
   const drawn = topHidden(view);
@@ -2079,8 +2002,6 @@ function keepsFoldsMapped(view: EditorView, change: () => void): void {
   expect(unmoved.filter((decoration, index) => now[index] !== decoration)).toEqual([]);
 }
 
-/** A change outside every fold of `twoFoldsDocument`, as the reader makes it and as another
- *  reader's change brings it, with the top-level blocks it leaves. */
 interface OutsideChange {
   change: string;
   texts: string[];
@@ -2126,7 +2047,6 @@ const outsideChanges: OutsideChange[] = [
   },
   {
     change: "paste of two blocks between two folded sections",
-    // The paste's first block joins the paragraph the caret ends, and its second follows it.
     texts: twoFoldsTexts(["Before foldPasted one", "Pasted two"], ["Visible below", "Last"]),
     reader(view) {
       caretIn(view, "Before fold", "Before fold".length);
@@ -2139,8 +2059,6 @@ const outsideChanges: OutsideChange[] = [
   },
 ];
 
-// A change that lies wholly outside every fold keeps each fold closed, and the fold set is mapped
-// through it, not built again with a decoration for each block the folds hide.
 for (const { change, texts, reader, peer } of outsideChanges) {
   test(`the reader's ${change} keeps every fold closed and maps the fold set without building it again`, async () => {
     await withMarksEditor(
@@ -2177,18 +2095,12 @@ test("the reader's retyping of the heading that ends a folded section to a lower
       view.dispatch(
         view.state.tr.setNodeMarkup(below.pos, undefined, { ...below.node.attrs, level: 3 })
       );
-      // The change starts at the block that ends the section, so the full walk decides, and
-      // builds the set again: "Top hidden" is drawn by a new decoration.
       expect(topHidden(view)[0]).not.toBe(drawn[0]);
-      // The section now runs to the document's end. The reader's own change keeps the fold
-      // closed over the blocks it held, and the blocks the section gained stay drawn.
       expect(foldedAt(view)).toEqual([
         paragraph(view.state.doc, "Top").pos,
         paragraph(view.state.doc, "Folded").pos,
       ]);
       expect(hiddenTexts(view)).toEqual(["Top hidden", ...largeSection]);
-      // A peer's Enter in a block the section gained puts a block in the folded section, which
-      // opens the fold.
       fromPeer(ydoc, (fragment) => {
         peerTextAt(fragment, belowIndex + 1).delete(8, 5);
         fragment.insert(belowIndex + 2, [peerParagraph("below")]);
@@ -2211,8 +2123,6 @@ test("a peer's retyping of the heading that ends a folded section to a lower lev
     twoFoldsDocument,
     ({ view, ydoc }) => {
       foldTwoSections(view);
-      // A number, as the schema's `level` is and as y-prosemirror writes it from a heading node;
-      // Yjs types an element's attributes as strings unless told otherwise.
       fromPeer(ydoc, (fragment) =>
         (
           peerElement(fragment, belowIndex) as Y.XmlElement<Record<string, string | number>>
@@ -2231,7 +2141,6 @@ test("a peer's Enter inside a large folded section opens that fold and keeps the
     twoFoldsDocument,
     ({ view, ydoc }) => {
       foldTwoSections(view);
-      // The peer splits "Hidden 25" after "Hidden ": its second half is a new block.
       fromPeer(ydoc, (fragment) => {
         peerTextAt(fragment, 29).delete(7, 2);
         fragment.insert(30, [peerParagraph("25")]);
@@ -2254,7 +2163,6 @@ test("a peer's deletion that collapses the reader's selection inside a hidden pa
     peerFoldDocument,
     ({ view, ydoc }) => {
       foldPeerSection(view);
-      // A selection over "two" in a hidden paragraph: the caret rule leaves a range alone.
       const hidden = paragraph(view.state.doc, "Hidden two");
       view.dispatch(
         view.state.tr.setSelection(
@@ -2262,7 +2170,6 @@ test("a peer's deletion that collapses the reader's selection inside a hidden pa
         )
       );
       expect(foldedAt(view)).toEqual([paragraph(view.state.doc, "Folded").pos]);
-      // The peer deletes "two", and the reader's selection collapses to a caret inside it.
       fromPeer(ydoc, (_fragment, peer) => peerText(peer, 2).delete(7, 3));
       expect(view.state.selection.empty).toBe(true);
       expect(foldedAt(view)).toEqual([]);
@@ -2274,14 +2181,12 @@ test("a peer's deletion that collapses the reader's selection inside a hidden pa
 
 const peerItemDocument = "- Parent\n\n  First child\n\n  Second child\n\n- Next item\n";
 
-/** Fold the list item reading "Parent" in `peerItemDocument`, with the caret in the next item. */
 function foldPeerItem(view: EditorView): void {
   caretIn(view, "Next item", 0);
   expect(toggleFold(view, listItem(view.state.doc, "Parent").pos)).toBe(true);
   expect(hiddenTexts(view)).toEqual(["First child", "Second child"]);
 }
 
-/** The element at `path`, a list of child indices, in a peer's copy of the shared fragment. */
 function peerElement(fragment: Y.XmlFragment, ...path: number[]): Y.XmlElement {
   let element: Y.XmlFragment | Y.XmlElement = fragment;
   for (const index of path) {
@@ -2293,7 +2198,6 @@ function peerElement(fragment: Y.XmlFragment, ...path: number[]): Y.XmlElement {
   return element;
 }
 
-/** The text of the paragraph at `path` in a peer's copy of the shared fragment. */
 function peerTextAt(fragment: Y.XmlFragment, ...path: number[]): Y.XmlText {
   const text = peerElement(fragment, ...path).get(0);
   if (!(text instanceof Y.XmlText)) throw new Error(`Missing peer text ${path}`);
@@ -2345,8 +2249,6 @@ test("a peer's typing inside a hidden child of a folded list item keeps the fold
   );
 });
 
-/** A peer's new list item reading `text`, with the attributes of the list item `like` and block
- *  IDs of its own: the item a peer's Enter at the end of `like` makes, with their typing. */
 function peerListItem(like: Y.XmlElement, text: string): Y.XmlElement {
   const item = new Y.XmlElement("list_item");
   for (const [name, value] of Object.entries(like.getAttributes())) {
@@ -2364,7 +2266,6 @@ test("a peer's Enter inside a hidden child of a folded list item opens the fold 
       caretIn(view, "After", 0);
       expect(toggleFold(view, listItem(view.state.doc, "Parent").pos)).toBe(true);
       expect(hiddenTexts(view)).toEqual(["Child oneChild two"]);
-      // The peer's Enter after "Child two" makes an item in the nested list the fold hides.
       fromPeer(ydoc, (fragment) => {
         const nested = peerElement(fragment, 0, 0, 1);
         nested.insert(2, [peerListItem(peerElement(nested, 1), "Child new")]);
@@ -2381,8 +2282,6 @@ test("a peer's Enter inside a hidden child of a folded list item opens the fold 
 
 const peerNestedDocument = "# Folded\n\nIntro\n\n- One\n  - Nested one\n  - Nested two\n\n# Next\n";
 
-/** Fold the heading reading "Folded" in `peerNestedDocument`, with the caret in the next
- *  heading. The shared fragment holds the list at index 2, and its nested list at 2, 0, 1. */
 function foldNestedSection(view: EditorView): void {
   caretIn(view, "Next", 0);
   expect(toggleFold(view, paragraph(view.state.doc, "Folded").pos)).toBe(true);
@@ -2445,7 +2344,6 @@ test("typing above a folded section that holds a folded list item, the reader's 
       caretIn(view, "Above", 5);
       expect(toggleFold(view, listItem(view.state.doc, "One").pos)).toBe(true);
       expect(toggleFold(view, paragraph(view.state.doc, "Folded").pos)).toBe(true);
-      // The section's blocks are on the top level, and the item's nested list is below it.
       const texts = ["Intro", "OneNested oneNested two", "Nested oneNested two"];
       expect(hiddenTexts(view)).toEqual(texts);
       const drawn = [...view.dom.querySelectorAll("[data-outline-hidden]")];
@@ -2489,12 +2387,10 @@ test("the reader's own Enter at the end of a folded heading's line keeps the fol
   );
 });
 
-/** The text of each top-level block, in order. */
 function blockTexts(doc: Node): string[] {
   return doc.children.map((node) => node.textContent);
 }
 
-/** A peer's paragraph text at `index` of the shared fragment. */
 function peerText(peer: Y.Doc, index: number): Y.XmlText {
   const element = peer.getXmlFragment("prosemirror").get(index);
   if (!(element instanceof Y.XmlElement)) throw new Error(`Missing peer block ${index}`);
@@ -2510,7 +2406,6 @@ test("a peer's concurrent edit to the block a move passes stays in that block", 
       const peer = new Y.Doc();
       try {
         Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
-        // The peer types in "Last" before it has seen the move: the two edits are concurrent.
         const last = peerText(peer, 2);
         expect(last.toString()).toBe("Last");
         last.insert(last.length, " typed by peer");

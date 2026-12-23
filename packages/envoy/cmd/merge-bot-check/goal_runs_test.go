@@ -88,8 +88,6 @@ func TestGoalRunSliceRequiresACompletePopulation(t *testing.T) {
 	}
 }
 
-// The goal check counts the bot's runs: ci.yaml's push runs on the bot's staging branches and the
-// queue's merge group runs. A push of another branch, and a dispatch, are not the bot's.
 func TestGoalRunsListTheBotsPushRuns(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
@@ -113,9 +111,6 @@ func TestGoalRunsListTheBotsPushRuns(t *testing.T) {
 	}
 }
 
-// The bot's group runs are ci.yaml's push runs on its staging refs (mergebot.StagingRunEvent
-// "push", ci.yaml's push trigger on automation/merge-bot/**), with no merge group. A window of
-// those runs alone is judged for cancellations; a push of another branch is no group run.
 // If this test fails because it is brittle, delete it.
 func TestGoalJudgesAWindowOfStagingPushRunsAlone(t *testing.T) {
 	t.Parallel()
@@ -149,15 +144,6 @@ func TestGoalJudgesAWindowOfStagingPushRunsAlone(t *testing.T) {
 	}
 }
 
-// The budget holds only the client that carries one, which collectGoal sets: every other
-// subcommand's client has none and reads on after a response that says no calls remain. A budgeted
-// client sends nothing while the core budget is at goalBudgetFloor or under it: after a response
-// that leaves exactly 5000, its next read waits for the reset and a second more, since GitHub names
-// the reset in whole seconds of its own clock; here the budget resets half a second into the
-// second it names, and no read comes before that. A reset the response names that is already past
-// by this clock, 10 seconds, still holds the next read a second, since it has not always passed by
-// GitHub's: here the budget resets half a second after the response. A core read GitHub refuses
-// with none left is sent again after the reset.
 // If this test fails because it is brittle, delete it.
 func TestGoalBudgetHoldsOnlyAClientThatCarriesIt(t *testing.T) {
 	t.Parallel()
@@ -224,9 +210,6 @@ func TestGoalBudgetHoldsOnlyAClientThatCarriesIt(t *testing.T) {
 	}
 }
 
-// goalWait holds a reset already past by this clock a second, since GitHub names resets in whole
-// seconds of its own clock. The wait is measured on goalWait alone, with no HTTP round trip, so a
-// loaded machine cannot make a wait of nothing look like a second.
 // If this test fails because it is brittle, delete it.
 func TestGoalWaitHoldsAResetAlreadyPastASecond(t *testing.T) {
 	t.Parallel()
@@ -290,11 +273,6 @@ func (b *goalSearchBudget) serve(w http.ResponseWriter) bool {
 	return true
 }
 
-// The budget goal holds at is the core budget, which a response whose X-RateLimit-Resource is core,
-// or that names no resource, sets. Another resource's calls left are not the core budget's: after
-// a core response's 6000, a search response's 5 left and a graphql response's 0 leave it at 6000,
-// while a core response's 4999, or the 4999 of a response that names no resource, set it. Each
-// response names a reset of now, so a hold from a wrong reading ends within a second.
 func TestGoalBudgetNotesOnlyTheCoreBudget(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -328,12 +306,6 @@ func TestGoalBudgetNotesOnlyTheCoreBudget(t *testing.T) {
 	}
 }
 
-// A search waits, while the latest search response said the shared search budget was spent, until
-// a second after that budget's reset, and a search GitHub refused because it was spent (403 or
-// 429, none left) is sent again after the reset; a core read is not held by a spent search budget.
-// With 1 call left the second search waits and none is refused, also when the budget resets half a
-// second into the second its reset names; when another session takes the calls left after the
-// first search, the second is refused once and then read. Once read, the next search is not held.
 // If this test fails because it is brittle, delete it.
 func TestGoalSearchesWaitForTheSearchReset(t *testing.T) {
 	t.Parallel()
@@ -393,10 +365,6 @@ func TestGoalSearchesWaitForTheSearchReset(t *testing.T) {
 	}
 }
 
-// A request is sent again only when GitHub refused it for a spent budget: 403 or 429 with no call
-// left, of the search budget, or of the core budget (X-RateLimit-Resource core, or none named).
-// Another resource's refusal, a refusal with calls left (a secondary limit or a permission) and an
-// answer with no call left are not, and a client with no budget sends nothing again.
 func TestGoalBudgetResendsOnlyARequestRefusedForASpentBudget(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -429,10 +397,6 @@ func TestGoalBudgetResendsOnlyARequestRefusedForASpentBudget(t *testing.T) {
 	}
 }
 
-// A budget's reset is the one its response names. A search response that says the search budget
-// is spent and names no readable reset holds the next search a minute, GitHub's search window; a
-// core response that names none holds the next read, once the core budget is at the floor, an
-// hour, GitHub's core window. Neither sends a request into a spent budget.
 func TestGoalBudgetReadsEachBudgetsReset(t *testing.T) {
 	t.Parallel()
 	named := time.Now().Add(30 * time.Minute).Truncate(time.Second)
@@ -469,9 +433,6 @@ func TestGoalBudgetReadsEachBudgetsReset(t *testing.T) {
 	}
 }
 
-// A token whose core budget is goalBudgetFloor an hour or less never has calls above the floor, so a
-// wait for its reset would never end: the next request is refused at once, naming the limit. A
-// limit above the floor holds and goes on (TestGoalBudgetHoldsOnlyAClientThatCarriesIt).
 func TestGoalBudgetRefusesATokenWhoseLimitIsAtTheFloor(t *testing.T) {
 	t.Parallel()
 	var requests atomic.Int64
@@ -497,9 +458,6 @@ func TestGoalBudgetRefusesATokenWhoseLimitIsAtTheFloor(t *testing.T) {
 	}
 }
 
-// A hold for the core budget's reset can last an hour, so it ends with its context, as a signal
-// ends the run: with 4999 left until a reset an hour on, a read whose context ends after 200
-// milliseconds returns the context's error at once and sends nothing.
 // If this test fails because it is brittle, delete it.
 func TestGoalBudgetHoldEndsWithItsContext(t *testing.T) {
 	t.Parallel()
@@ -549,11 +507,6 @@ func goalTokenScript(t *testing.T) (command string, runs func() int) {
 	}
 }
 
-// goal's --github-token-command gives the GitHub token, since an App installation token lasts an
-// hour and a run that waits for the core budget's reset takes hours. The command runs for the first
-// token, again once the token reaches its renewal time (goalTokenRenewal, here reached after the
-// first read), after a hold for a reset, and once on a 401, after which the request is sent once
-// more with the new token; a second 401 is an error, and no more requests follow it.
 // If this test fails because it is brittle, delete it.
 func TestGoalTokenCommandRenewsTheToken(t *testing.T) {
 	t.Parallel()
@@ -628,8 +581,6 @@ func TestGoalTokenCommandRenewsTheToken(t *testing.T) {
 	}
 }
 
-// A token command that fails, or prints no token, is an error naming its exit alone, never what it
-// printed; a client with no token command never renews its token and reads a 401 as an error.
 func TestGoalTokenCommandFailsByItsExitAlone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ command, err string }{
@@ -655,11 +606,6 @@ func TestGoalTokenCommandFailsByItsExitAlone(t *testing.T) {
 	}
 }
 
-// searchPRs takes the search's total_count from its first page, with no separate count request,
-// since GitHub's search budget is 30 calls a minute: 150 results take their two pages of 100 and
-// nothing else. A first page marked incomplete or past GitHub's 1000-result cap is refused, and so
-// is a page with no items (held -1 leaves them out) and a search that reads fewer pull requests than
-// its total_count.
 func TestSearchPRsTakesTheTotalFromTheFirstPage(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -709,9 +655,6 @@ func TestSearchPRsTakesTheTotalFromTheFirstPage(t *testing.T) {
 	}
 }
 
-// pullStack reads GitHub's stack object through GraphQL: null is a pull request in no stack, a
-// stack gives its number and its trunk (baseRefName), and a stack with no trunk, an answer with no
-// pull request, or an error answer is an error, never a stack or no stack.
 // If this test fails because it is brittle, delete it.
 func TestGoalPullStackReadsGraphQLsStackObject(t *testing.T) {
 	t.Parallel()

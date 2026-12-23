@@ -14,7 +14,6 @@ function decodeAll(pieces: readonly string[]): StreamEvent[] {
 const rewritePath = "/api/v1/asks/a/rewrites/stream";
 const goingPath = "/api/v2/going-requests/r1/stream";
 
-/** A draft stream as `draftstream.Serve` writes one, with an id on each frame. */
 const draftFrames =
   'id: 1\nevent: draft\ndata: {"body":"Ship "}\n\n' +
   'id: 2\nevent: draft\ndata: {"body":"Ship it?"}\n\n' +
@@ -52,8 +51,6 @@ test("an id holds until replaced, an event with no name is a message, and commen
   expect(decodeAll(["event: draft\ndata: {}\n\n"])).toEqual([{ data: "{}", name: "draft" }]);
 });
 
-/** A body the test feeds piece by piece, which tells whether its reader cancelled it. A piece
- *  given after the cancel is dropped, as a cancelled body takes none. */
 function heldBody() {
   const bytes = new TextEncoder();
   let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
@@ -76,9 +73,7 @@ function heldBody() {
     give: (piece: string) => {
       try {
         controller?.enqueue(bytes.encode(piece));
-      } catch {
-        // The reader cancelled the body, which closed it.
-      }
+      } catch {}
     },
   };
 }
@@ -165,7 +160,6 @@ test("an abort stops the read: no event after it reaches the reader, and the bod
   readStream.mockRestore();
 });
 
-/** Dispatch's answer stream as `writeGoingFrame` writes it. */
 const frames =
   'id: 1\nevent: text\ndata: {"text":"Two "}\n\n' +
   'id: 2\nevent: item\ndata: {"kind":"issue","id":"DEMO-1","href":"/issues/DEMO-1","title":"t"}\n\n' +
@@ -183,7 +177,6 @@ const expected = [
 
 test("frames split anywhere across the pieces the network delivers decode as the whole stream does", () => {
   expect(decodeAll([frames])).toEqual(expected);
-  // Every split point: a frame cut inside its field name, its JSON, between its two newlines.
   for (let at = 1; at < frames.length; at += 1) {
     expect(decodeAll([frames.slice(0, at), frames.slice(at)])).toEqual(expected);
   }
@@ -221,7 +214,6 @@ function bodyOf(pieces: readonly string[]): ReadableStream<Uint8Array> {
   });
 }
 
-/** `api.eventStream` answering each open with the next of `bodies`, recording what it was asked. */
 function serve(...bodies: (ReadableStream<Uint8Array> | Error)[]) {
   const opens: { path: string; lastEventId: string | undefined }[] = [];
   const spy = spyOn(api, "eventStream").mockImplementation(async (path, _signal, lastEventId) => {
@@ -344,7 +336,6 @@ test("an event handler that throws cancels the body it was reading, which is sti
       cancelled = true;
     },
     start(controller) {
-      // A live stream: one frame in, and the body neither ends nor fails.
       controller.enqueue(new TextEncoder().encode('id: 1\nevent: text\ndata: {"text":"a"}\n\n'));
     },
   });

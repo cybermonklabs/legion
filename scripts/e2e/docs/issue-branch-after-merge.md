@@ -4,7 +4,7 @@
 
   an issue's branch row once the issue's pull request has merged, driven against the whole daemon booted with `dispatch_url` at the real Dispatch server this checkout builds, over a PostgreSQL the caller names and a `nats-server` of the run's own, with GitHub's `acme/widgets` a real bare git repository whose refs the daemon's branch rows read and write, each implementer's workspace a colocated jj clone of it, and each completion the `legion` tool's `handoff_complete` as the plugin makes it, with the real `findHandoffReport`:
   an issue whose own pull request merged into main and whose branch was deleted has no branch made again when its task starts again, and the completion at the merged head is taken;
-  an issue whose pull request merged into another issue's branch keeps its own branch, and the completion there is refused `HANDOFF_NO_PULL_REQUEST`;
+  an issue whose own pull request merged into another issue's branch keeps its existing head branch, and the completion at its merged head is taken;
   a next change whose branch is missing has it made at the head of the base its merge went into.
   No GitHub, no cluster
 
@@ -33,7 +33,7 @@ before them the script refuses a host with no `bun`, no `node_modules`, no `git`
 The driver boots the whole daemon on the owner's rig (`seededOwnerStepsRig`, of [`owner-steps.sh`](./owner-steps.md#owner-stepssh)) over four issues of one project of the run's own, each at admitted with no design gate.
 Before the boot it builds each arm's history, on origin with git in the bare repository (`githubtest.GitRepo`) and in the daemon's store:
 the first issue's pull request squash-merged into main as GitHub squashes, a new commit of the same tree on main whose parent is main's head before it, its branch deleted and `refs/pull/<n>/head` kept at the pull request's head, and the record of that pull request merged into main;
-the second issue's pull request merged into the fourth issue's branch with a merge commit, its own branch kept at the pull request's head, and the record of that pull request merged into the fourth's branch (`MergedIntoIssueBase`);
+the second issue's own pull request merged into the fourth issue's branch with a merge commit, its head branch kept at the pull request's head, and the record of that pull request merged;
 the third issue's pull request squash-merged into main and its branch deleted as the first's, and the record of the issue as the start of a next change leaves it (`StartNextChange`): generation 2, its next change open there, the merge its branch starts from and the merge snapshot naming that pull request, and no pull request row.
 Each arm then gives its issue a plan, one task `a` of the implementer then the tester, and opens its gate, which starts the issue's task: the first step's start queues the issue's branch row, and the implementer's start waits for it.
 The branch row has settled once the implementer's task is delivered and the outbox holds no unfinished `issue_branch` row of the issue.
@@ -42,7 +42,7 @@ Each completion is one run of `scripts/e2e/issue-branch-after-merge.ts` under bu
 | step | driven by | read back as |
 | :--- | :--- | :--- |
 | `arm-one-no-branch-after-own-merge-completion-at-merged-head-taken` | the first issue's plan and gate; once the branch row settled, a colocated `jj git clone` of origin standing on the merged head as the plugin tells an implementer whose branch GitHub deleted (`git fetch origin +<head>:refs/tags/legion-merged/<KEY>`, `jj git import`, `jj new <head>`), `jj git fetch`, and the plugin's completion with an implement report naming that head | origin holds no `legion/<KEY>`; the completion carries the merged head as `commit` beside the report; the daemon takes it, and the issue moves into `testing` |
-| `arm-two-merge-into-another-issue-refused` | the second issue's plan and gate; once the branch row settled, a clone with `jj git fetch` and `jj new legion/<KEY>@origin`, and the plugin's completion with a report naming the merged head | `legion/<KEY>` still on origin at the merged head; the completion carries that head as `commit`; the daemon refuses it `409 HANDOFF_NO_PULL_REQUEST`, and for three seconds the issue stays in `implementing` |
+| `arm-two-merge-into-another-issue-taken` | the second issue's plan and gate; once the branch row settled, a clone with `jj git fetch` and `jj new legion/<KEY>@origin`, and the plugin's completion with a report naming the merged head | `legion/<KEY>` still on origin at the merged head; the completion carries that head as `commit`; the daemon takes it and the issue moves into `testing` |
 | `arm-three-next-change-branch-at-base` | the third issue's plan and gate at its generation 2 | `legion/<KEY>` on origin at main's head, read at the same moment, which the step prints beside the merged head |
 
 What the proof stands in for lies outside the branch's path and the completion's:

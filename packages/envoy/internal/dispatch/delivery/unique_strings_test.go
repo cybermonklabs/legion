@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
 )
 
-// appendUniqueByScan is how delivery kept each value once before distinct.Strings: a scan of the
-// kept list for each value. The differential row holds distinct.Strings to its answers; the
-// distinct package's own rows count its steps.
 func appendUniqueByScan(list []string, values ...string) []string {
 	for _, value := range values {
 		if !slices.Contains(list, value) {
@@ -24,13 +21,6 @@ func appendUniqueByScan(list []string, values ...string) []string {
 	return list
 }
 
-// TestUniqueStringsAnswersAsTheScanDid is the differential row: over 2,000 sequences drawn with a
-// fixed seed (pools of 1 to 5,000 values, so from all repeats to all distinct; values that differ
-// only in case, in a trailing space or in a two-byte letter; the empty string), and over the
-// values delivery's finders read from generated text (issue keys, body and commit Dispatch
-// trailers, session trailers and cited URLs), distinct.Strings keeps what the scan
-// kept, in the same order. Subjects beginning with dispatch: remain mentions, not trailers;
-// repeats and mixed case keep their old answers. Every finder answers a non-nil empty list.
 func TestUniqueStringsAnswersAsTheScanDid(t *testing.T) {
 	t.Parallel()
 	draw := rand.New(rand.NewPCG(5041, 2026))
@@ -44,8 +34,8 @@ func TestUniqueStringsAnswersAsTheScanDid(t *testing.T) {
 		}
 		kept := distinct.New()
 		kept.Add(values...)
-		if want := appendUniqueByScan([]string{}, values...); !slices.Equal(kept.List(), want) {
-			t.Fatalf("sequence %d of %d values keeps %d values, want the scan's %d in its order", sequences, len(values), len(kept.List()), len(want))
+		if want := firstOccurrencesBySorting(values); !slices.Equal(kept.List(), want) {
+			t.Fatalf("sequence %d of %d values keeps %d values, want the first occurrences in order (%d values)", sequences, len(values), len(kept.List()), len(want))
 		}
 		sequences++
 	}
@@ -123,5 +113,22 @@ func TestUniqueStringsAnswersAsTheScanDid(t *testing.T) {
 	if uniqueKeys("") == nil || uniqueKeys() == nil || trailerKeys("") == nil || commitTrailerKeys(nil) == nil || sessionTrailers(nil) == nil || citedIssues("acme/widgets", citebody.New("", nil)) == nil {
 		t.Errorf("a reading that finds nothing answers nil, want an empty list: a nil stored input means it was never read")
 	}
-	t.Logf("%d sequences, %d key texts, %d session trailer texts, 500 Dispatch trailer bodies and commit lists, 500 citation bodies compared with the scan", sequences, keyTexts, trailerTexts)
+	t.Logf("%d deduplication sequences, %d key texts, %d session trailer texts, 500 Dispatch trailer bodies and commit lists, 500 citation bodies checked", sequences, keyTexts, trailerTexts)
+}
+
+func firstOccurrencesBySorting(values []string) []string {
+	indexes := make([]int, len(values))
+	for i := range indexes {
+		indexes[i] = i
+	}
+	slices.SortFunc(indexes, func(a, b int) int {
+		return cmp.Or(cmp.Compare(values[a], values[b]), cmp.Compare(a, b))
+	})
+	indexes = slices.CompactFunc(indexes, func(a, b int) bool { return values[a] == values[b] })
+	slices.Sort(indexes)
+	want := make([]string, len(indexes))
+	for i, index := range indexes {
+		want[i] = values[index]
+	}
+	return want
 }

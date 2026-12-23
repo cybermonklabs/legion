@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// linkDuringRead is c-unread's link step: X of B, above both of A's waiting issues in the one board
-// order, comes to wait on N2 while A's answer for its line is held. A must not take that answer as
-// current: it reads again, so N2 ranks first by X's place and takes the slot that frees.
 func (p *deliveryRankProof) linkDuringRead() {
 	board := p.board()
 	a, b := board.project("A", 1), board.project("B", 1)
@@ -35,7 +32,6 @@ func (p *deliveryRankProof) linkDuringRead() {
 	a.line(n1, n2)
 
 	held := proxy.hold(p.t)
-	// Trigger a read without changing who waits or the order by board rank.
 	a.patch(n1.Key, asPerson, map[string]any{"priority": 1})
 	stale := p.rankDecision(p.snapshot(held, n1.Key, n2.Key))
 	if _, found := stale.ReadSet.Issues[x.Key]; found {
@@ -49,7 +45,6 @@ func (p *deliveryRankProof) linkDuringRead() {
 	if err := json.Unmarshal(event.Payload, &payload); err != nil || !slices.Equal(payload.Blockers, []string{n2.Key}) {
 		p.t.Fatalf("Dispatch link event: %s, %v; want %s blocked by %s", event.Payload, err, x.Key, n2.Key)
 	}
-	// ForeignIssue has no issue row in A. The mark commits with the rank input fact.
 	id := fmt.Sprintf("rank:%s:%s", a.cfg.Project, event.factID())
 	testwait.WithinPolling(p.t, 10*time.Second, 50*time.Millisecond, "A to commit "+id, func() bool {
 		applied, err := intake.Applied(p.t.Context(), a.pool, "dispatch", []string{id})
@@ -81,7 +76,6 @@ func (p *deliveryRankProof) linkDuringRead() {
 		}
 		p.note("legion state shows N2 first under board rank alone at %s; Dispatch read X at sequence %d", readAt, reread.ReadSet.Issues[x.Key])
 	}
-	// Even if the stale answer stood as current, free the slot to see which issue starts.
 	a.free(holder, "backlog")
 	winner := a.wait("a candidate to take the freed slot", func(s api.State) bool {
 		active := holders(s)
@@ -112,7 +106,6 @@ func (p *deliveryRankProof) holderDuringRead() {
 	p.checkHolderSlots(a, n1.Key, 1, g.Key)
 
 	held := proxy.hold(p.t)
-	// Trigger a read without changing who waits or the order by board rank.
 	a.patch(n1.Key, asPerson, map[string]any{"priority": 1})
 	stale := p.rankDecision(p.snapshot(held, n1.Key))
 	if stale.First != n1.Key || !belowFirst(stale, g.Key) {
@@ -123,7 +116,6 @@ func (p *deliveryRankProof) holderDuringRead() {
 	p.note("A committed the move of %s above %s at sequence %d before releasing the answer", g.Key, n1.Key, moved.LastSeq)
 	held.open()
 
-	// Inspect the first current answer: the held answer itself must not pass this check.
 	after := a.wait("a current answer after release of the pre-move read", func(s api.State) bool {
 		return rankCurrent(s, n1.Key) && !s.Admission.Rank.ReadAt.Before(stale.ReadAt)
 	})
@@ -143,11 +135,6 @@ func (p *deliveryRankProof) holderDuringRead() {
 	p.checkHolderSlots(a, n1.Key, 0, g.Key)
 }
 
-// waitingDuringRead is c-unread's waiting step: a prerequisite finishes while the answer read for
-// the issues that waited for a slot before is held, so one more issue waits for a slot. The daemon
-// takes that answer, which still ranks the line, but counts no holders below the first waiting
-// issue from it, and reads again before the slots line names the new first waiter. A second hold
-// keeps the reread back, so the state shows the held answer taken without that count.
 func (p *deliveryRankProof) waitingDuringRead() {
 	board := p.board()
 	a := board.project("A", 1)
@@ -169,7 +156,6 @@ func (p *deliveryRankProof) waitingDuringRead() {
 	}
 
 	held := proxy.hold(p.t)
-	// Trigger a read without changing who waits or the order by board rank.
 	a.patch(n2.Key, asPerson, map[string]any{"priority": 1})
 	stale := p.rankDecision(p.snapshot(held, n1.Key, n2.Key))
 	if stale.First != n2.Key || !belowFirst(stale, g.Key) {
@@ -218,13 +204,6 @@ func (p *deliveryRankProof) waitingDuringRead() {
 	p.checkHolderSlots(a, n1.Key, 1, g.Key)
 }
 
-// scopeExpiry is c-scope's expiry step. The branch's Dispatch takes no input that the caller
-// cannot read and always answers hidden_inputs false, but during a roll a daemon of this change can
-// still read from the earlier release, which ranks with such inputs and says so. So the step runs
-// that release itself (earlierServer), which ranks a new project priority first: its decision for
-// A, read with a credential that names A alone, lets the private P1 lender lift D above E and sets
-// hidden_inputs. A's daemon must read again 55 to 75 s later and get the same read set, while B's
-// decision, which has no hidden input, is never read again.
 func (p *deliveryRankProof) scopeExpiry() {
 	board, credentials := p.scopedRankBoard(p.earlierServer())
 	board.note("the earlier release %s serves the step's database at %s", p.builds.commit, board.server.base)
@@ -242,8 +221,6 @@ func (p *deliveryRankProof) scopeExpiry() {
 			sign(req)
 		}
 	})
-	// A's daemon trades for its own project's token and signs each proof for the proxy's URL, as
-	// B's does for its own proxy; aProxy signs only the test's own requests, which carry token.
 	board.server.acceptProofsAt(aProxy.url)
 	a.cfg.DispatchURL = aProxy.url
 	var bReads atomic.Int64

@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// ApplyIn applies in the transaction its caller holds open, under the subject lock Apply takes:
-// two applies of one subject in that one transaction mint their ids in order and each sees the
-// other's write, and an apply of the same subject in a second transaction waits for the first
-// transaction to commit and then sees its writes, as two Applies of one subject do. A ctx that
-// carries no open transaction applies nothing.
 func TestApplyInAppliesInTheCallersTransactionUnderTheSubjectLock(t *testing.T) {
 	t.Parallel()
 	pool := tallyPool(t)
@@ -88,9 +83,6 @@ func TestApplyInAppliesInTheCallersTransactionUnderTheSubjectLock(t *testing.T) 
 	}
 }
 
-// nestingTally is the tally core whose carrier of its first ask applies a second ask to the same
-// subject in the carrier's own transaction (ApplyIn), as the workflow engine's start, inside the
-// carrier of a start the workflow core owed, applies the settle before that start.
 type nestingTally struct {
 	tally
 	runner *corerun.Runner[tallyState, tallyEvent, tallyEffect]
@@ -106,11 +98,6 @@ func (c *nestingTally) Carry(ctx context.Context, tx pgx.Tx, subject string, at 
 	return err
 }
 
-// A carrier's apply to its own subject in the same transaction mints after the outer apply's ids:
-// the outer add mints its answer and its ask at ids 1 and 2, the inner one, applied by the ask's
-// carrier, at 3 and 4, and the subject's minted id after both is 4. An inner apply that read the
-// subject's minted id from before the outer apply would mint its ask at 2 again, which the queue
-// refuses.
 func TestACarriersApplyToItsOwnSubjectMintsAfterTheOuterApply(t *testing.T) {
 	t.Parallel()
 	pool := tallyPool(t)

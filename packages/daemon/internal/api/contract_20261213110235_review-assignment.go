@@ -49,9 +49,6 @@ import "github.com/sjawhar/legion/daemon/internal/supervise"
 // value moves; the merge route's checks of an approval do not change.
 const reviewAssignmentContract = 20261213110235
 
-// assignedHeadMovedCause is `assigned_head_moved` as the four cause fields of a claim view take it,
-// a value this entry adds to each of those rows of answers.go's failureCauses, as
-// cyberPolicyCause adds `cyber_policy`.
 var assignedHeadMovedCause = []EnumeratedValue{{Value: string(supervise.CauseAssignedHeadMoved), Since: reviewAssignmentContract}}
 
 func init() {

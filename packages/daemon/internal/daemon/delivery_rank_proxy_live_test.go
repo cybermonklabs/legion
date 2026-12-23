@@ -30,9 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// rankExchange is one answer of the rank route that passed the proxy: its status and body, the
-// Dispatch process that answered it (upstream, the base URL the proxy forwarded to) and when the
-// proxy took it.
 type rankExchange struct {
 	status   int
 	body     []byte
@@ -46,15 +43,11 @@ type rankGate struct {
 	completed chan error
 	snapshot  rankExchange
 	once      sync.Once
-	// skip is how many rank answers pass before the one this gate holds.
-	skip int
+	skip      int
 }
 
 func (g *rankGate) open() { g.once.Do(func() { close(g.release) }) }
 
-// rankProxy forwards Dispatch calls unchanged to its upstream, which route moves from one Dispatch
-// process to another, except for a one-shot answer hold or an explicit refusal of the rank route.
-// A held answer already contains the server's snapshot.
 type rankProxy struct {
 	url      string
 	mu       sync.Mutex
@@ -64,16 +57,12 @@ type rankProxy struct {
 	rank     []rankExchange
 }
 
-// dispatchProxy is newRankProxy in front of the board's Dispatch, which then takes the DPoP proofs
-// a daemon on dispatch_token_broker behind it signs for the proxy's URL
-// (scratchDispatch.acceptProofsAt).
 func (b *rankBoardRig) dispatchProxy(decorate func(*http.Request)) *rankProxy {
 	proxy := newRankProxy(b.t, b.server.base, decorate)
 	b.server.acceptProofsAt(proxy.url)
 	return proxy
 }
 
-// rankUpstream is the context key of the upstream the proxy chose for one request.
 type rankUpstream struct{}
 
 func newRankProxy(t *testing.T, base string, decorate func(*http.Request)) *rankProxy {
@@ -147,7 +136,6 @@ func newRankProxy(t *testing.T, base string, decorate func(*http.Request)) *rank
 	return p
 }
 
-// route forwards every request the proxy takes from now on to the Dispatch process at base.
 func (p *rankProxy) route(t *testing.T, base string) {
 	t.Helper()
 	upstream, err := url.Parse(base)
@@ -178,7 +166,6 @@ func (p *rankProxy) hold(t *testing.T) *rankGate {
 	return p.holdAfter(t, 0)
 }
 
-// holdAfter arms a hold that lets skip rank answers pass and holds the next.
 func (p *rankProxy) holdAfter(t *testing.T, skip int) *rankGate {
 	t.Helper()
 	p.mu.Lock()
@@ -192,7 +179,6 @@ func (p *rankProxy) holdAfter(t *testing.T, skip int) *rankGate {
 	return g
 }
 
-// openLive refuses a proof in which the held request timed out before the answer was released.
 func (g *rankGate) openLive(t *testing.T) {
 	t.Helper()
 	g.open()
@@ -256,9 +242,6 @@ func (r *rankProject) putWorkerHolder(title string) scratchIssue {
 	return working
 }
 
-// A refused read keeps the decision read before it, which still orders the line: the slot that
-// frees during the refusal goes to that decision's first issue, the refusal stays the unread
-// reason, and the next issue waits. Once Dispatch answers again, the daemon takes the fresh read.
 func (p *deliveryRankProof) refusal() {
 	a, b, proxy := p.unreadBoards(2)
 	a.boot()
@@ -304,9 +287,6 @@ func (p *deliveryRankProof) refusal() {
 	a.newWinner(n1, working.Key)
 }
 
-// The returned decision must survive a title-only event while its response is in flight: the
-// daemon takes it with no unread state and starts the issue it ranks first.
-// A second response is held so a retry cannot conceal a rejected first decision.
 func (p *deliveryRankProof) unrelatedDuringRead() {
 	a, _, proxy := p.unreadBoards(1)
 	a.boot()
@@ -330,15 +310,8 @@ func (p *deliveryRankProof) unrelatedDuringRead() {
 	a.newWinner(first)
 }
 
-// dispatchWithoutRankRevisions is main at 7a913c8d (#8570), the last main this change merged whose
-// Dispatch writes no rank_revision: legacyDuringRead's older Dispatch. It must hold #8570's edit
-// of migration 20261105121325_text_trees, since a Dispatch built before that edit refuses the
-// database this change's Dispatch created ("migrations refused, none applied").
 const dispatchWithoutRankRevisions = "7a913c8d36643612665aa5bfd7969b87892a30bb"
 
-// An old Dispatch event lacks a revision. It must fence the answer by the legacy sequence: the
-// daemon keeps that answer with the change as its unread reason, starts the issue it ranks, and
-// reads again.
 func (p *deliveryRankProof) legacyDuringRead() {
 	p.buildBaseAt(dispatchWithoutRankRevisions)
 	board := p.board()
@@ -348,8 +321,6 @@ func (p *deliveryRankProof) legacyDuringRead() {
 	a.boot()
 	holder := a.putWorkerHolder("Slot holder")
 	first := a.file("Waiting issue", 2, nil)
-	// The old process starts before the answer is held, so its boot does not outlast the
-	// daemon's request deadline. It shares the first server's signing key, as a rollout does.
 	key, err := os.ReadFile(filepath.Join(board.server.home, ".local", "share", "dispatch", "signing-key"))
 	if err != nil {
 		p.t.Fatalf("read the first Dispatch process's signing key: %v", err)
@@ -397,15 +368,6 @@ func (p *deliveryRankProof) legacyDuringRead() {
 	a.newWinner(first)
 }
 
-// ancestorDuringRead is c-event's ancestor step on the one board order: the priority of a foreign
-// lender's grandparent changes while A's answer is held. The lender, of Q, waits on A's second
-// issue, so the answer reads it and its project; an ancestor's priority is no rank input of the
-// one board order, so the answer reads neither the lender's parent nor its grandparent and carries
-// no revision of either. Dispatch still advances the grandparent's revision, for the release
-// before the one board order, and A's durable acknowledges the grandparent's event before the
-// answer goes. The daemon takes the answer as current, with no unread reason, and starts the issue
-// it ranks first. A second hold keeps the next read back, so a reread cannot stand in for the held
-// answer.
 func (p *deliveryRankProof) ancestorDuringRead() {
 	board := p.board()
 	a, foreign := board.project("A", 1), board.project("Q", 1)
@@ -418,8 +380,6 @@ func (p *deliveryRankProof) ancestorDuringRead() {
 	parent := foreign.create(asSession, "Priority parent", map[string]any{"parent": grand.Key, "force": true})
 	lender := foreign.create(asSession, "Priority lender", map[string]any{"parent": parent.Key, "blocked_by": []string{second.Key}, "force": true})
 	board.order(first, second, lender)
-	// The line's first answered read names Q, which the reader does not hear yet, so the reader
-	// drops it and reads again once it hears Q (fetchWatchedDeliveryRank); the hold takes that read.
 	held := p.holdForNewLine(a, proxy, holder, func() { a.todo(first, second) }, 1, first.Key, second.Key)
 	retry := proxy.hold(p.t)
 	answer := p.rankDecision(held.snapshot)
@@ -496,15 +456,11 @@ func (p *deliveryRankProof) ancestorDuringRead() {
 	p.note("the answer read before %s changed priority stands as current, with no unread reason, and started %s", grand.Key, first.Key)
 	retry.open()
 	a.newWinner(first)
-	// The read the start asks for ranks what still waits by the one board order, and the slot the
-	// first issue holds goes to it next.
 	a.line(second)
 	a.free(first, "backlog")
 	a.newWinner(second)
 }
 
-// A board move while the answer is in flight fences it: the daemon keeps it with the move as its
-// unread reason, starts the issue it ranks first, and the reread ranks the line the move left.
 func (p *deliveryRankProof) moveDuringRead() {
 	a, b, proxy := p.unreadBoards(1)
 	a.boot()
@@ -536,7 +492,6 @@ func (p *deliveryRankProof) moveDuringRead() {
 	a.newWinner(n2)
 }
 
-// waitIssueApplied waits for the daemon to commit the issue fact from Dispatch.
 func (r *rankProject) waitIssueApplied(issue scratchIssue) {
 	r.t.Helper()
 	r.waitIssueAppliedWithin(issue, 10*time.Second)
@@ -555,8 +510,6 @@ func (r *rankProject) waitIssueAppliedWithin(issue scratchIssue, bound time.Dura
 	})
 }
 
-// Work that comes back while the answer is in flight is new to the line, so it waits for the
-// fresh read while the answer's first ranked issue takes the free slot.
 func (p *deliveryRankProof) returnDuringRead() {
 	a, b, proxy := p.unreadBoards(1)
 	returned := a.file("Returned work", 2, nil)
@@ -589,13 +542,6 @@ func (p *deliveryRankProof) returnDuringRead() {
 	a.returnedWinner(returned)
 }
 
-// holdForNewLine frees the holder's slot while the line is empty, then holds the answer to the
-// read that the issues joining the line ask for, after skip answered reads pass. Each issue joins
-// with a Dispatch write of its own, and a read that answered for the first alone would start it,
-// so the proxy refuses every read until all of them wait; the stored decision ranks none of them
-// (record.LineFacts.RankRanked), so none starts while the reads are refused or the answer is held,
-// and the slot stands free. The held answer lists no holder, so the freeing is no part of what
-// makes it stale.
 func (p *deliveryRankProof) holdForNewLine(a *rankProject, proxy *rankProxy, holder scratchIssue, join func(), skip int, order ...string) *rankGate {
 	p.t.Helper()
 	a.free(holder, "backlog")
@@ -639,9 +585,6 @@ func (p *deliveryRankProof) holdForNewLine(a *rankProject, proxy *rankProxy, hol
 	return held
 }
 
-// oldDispatch runs the daemon against a Dispatch before the reader release, which answers the
-// rank route 404: the daemon records the read unread, and its line takes the order before that
-// release (record.RankReasonNoRoute), so it starts the one root waiting for the one slot.
 func (p *deliveryRankProof) oldDispatch() {
 	board := p.oldBoard()
 	a := board.project("A", 1)
@@ -662,9 +605,6 @@ func rankRequestBody(issues ...string) map[string][]string {
 	return map[string][]string{"returned": {}, "starting": append([]string{}, issues...)}
 }
 
-// projectWrite is c-compat's write step: a project PATCH that names rank_order beside gated_steps
-// writes the steps and changes nothing by rank_order. It answers no rank_order member, and the
-// project's row of project_rank_orders does not take the value the PATCH named.
 func (p *deliveryRankProof) projectWrite() {
 	board := p.board()
 	r := board.project("A", 1)

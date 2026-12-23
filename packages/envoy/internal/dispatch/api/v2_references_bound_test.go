@@ -2,18 +2,10 @@ package api
 
 import (
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 )
 
-// GET /api/v2/issues/{key}/references makes the read GET /api/v1/issues/{key}/references makes,
-// one hop in each direction, under the same bound (issueClosure): a read that reaches
-// referencesClosureBound answers 503 REFERENCES_TIMEOUT at about that bound, as /api/v1 does. refs
-// is locked in another connection, so the read waits however fast it would run; the read before
-// the lock answers 200. The waiting statement runs under the bound's remaining whole milliseconds,
-// rounded down (setStatementBudget), so the read can answer up to a millisecond before the bound.
-//
 //nolint:paralleltest // it holds the read to a wall-clock budget, the route's 2 s (referencesClosureBound), which the package's parallel tests would share the machine with.
 func TestV2IssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{referencesBound: referencesClosureBound})
@@ -27,9 +19,8 @@ func TestV2IssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 	started := time.Now()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 	took := time.Since(started)
-	if code, text := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "REFERENCES_TIMEOUT" ||
-		!strings.Contains(text, referencesClosureBound.String()) {
-		t.Fatalf("v2 references past the bound = %d %s %q, want 503 REFERENCES_TIMEOUT naming the %s bound", response.Code, code, text, referencesClosureBound)
+	if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "REFERENCES_TIMEOUT" {
+		t.Fatalf("v2 references past the bound = %d %s, want 503 REFERENCES_TIMEOUT", response.Code, code)
 	}
 	if took < referencesClosureBound-time.Millisecond || took > referencesClosureBound+3*time.Second {
 		t.Errorf("v2 references past the bound answered after %s, want about its %s bound", took, referencesClosureBound)

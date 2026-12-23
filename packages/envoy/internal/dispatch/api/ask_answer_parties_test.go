@@ -14,15 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// recordedParties is what one ask.answered event records of the parties its answer's text names:
-// the routes it holds, and whether its payload carries the field at all.
 type recordedParties struct {
 	targets []string
 	present bool
 }
 
-// answeredParties is what each ask.answered event of askID records of the parties its answer's
-// text names, oldest first.
 func answeredParties(t *testing.T, database *store.Store, askID string) []recordedParties {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -54,8 +50,6 @@ func answeredParties(t *testing.T, database *store.Store, askID string) []record
 	return recorded
 }
 
-// answerWithText answers askID as alice with the Ship option and text, and fails unless the route
-// takes it. replaces is the `at` of the answer a change replaces, nil for a first answer.
 func answerWithText(t *testing.T, handler http.Handler, askID, text string, replaces *string) model.Ask {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
@@ -67,13 +61,6 @@ func answerWithText(t *testing.T, handler http.Handler, askID, text string, repl
 	return decodeBody[model.Ask](t, response)
 }
 
-// The answer route records with the answer the agents and the roles its text names, read by
-// a comment's rules, for the outbox to send the answer to. A mention link as the dashboard writes
-// one names its party; a person is not told; a reference inside code names nobody; a party named
-// twice is one; an address no route reads names nobody, and the answer is taken all the same; and
-// eleven agents, past a comment's cap of ten, are each recorded, with no refusal. An answer that
-// names no agent and no role records no field at all. With the party read taken out of the
-// answer route, every row that names an agent or a role records nothing.
 func TestAnAnswerRecordsTheAgentsAndRolesItsTextNames(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -119,8 +106,6 @@ func TestAnAnswerRecordsTheAgentsAndRolesItsTextNames(t *testing.T) {
 	}
 }
 
-// A changed answer records the parties its new text names, and the answer it replaced keeps its
-// own: each ask.answered event carries the parties of the text it carries.
 func TestAChangedAnswerRecordsThePartiesOfItsNewText(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -141,10 +126,6 @@ func TestAChangedAnswerRecordsThePartiesOfItsNewText(t *testing.T) {
 	}
 }
 
-// PUT /api/v2/asks/{id}/state with state answered answers through recordAnswer, as POST
-// /api/v1/asks/{id}/answer does, so an answer it takes records the agents and the roles its text
-// names by the same rules: a named agent is recorded, a reference inside code names nobody. With
-// the party read taken out of recordAnswer, this answer records nothing.
 func TestAnAnswerThroughTheV2StateRouteRecordsTheAgentsItsTextNames(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -166,9 +147,6 @@ func TestAnAnswerThroughTheV2StateRouteRecordsTheAgentsItsTextNames(t *testing.T
 	}
 }
 
-// The review route answers an open approval request with the review's reason as the answer's
-// text, through the answer transition with no party read (reviews.go), so a reason that names an
-// agent and a role records neither: only the answer route tells the parties a text names.
 func TestAReviewsAnswerOfAnApprovalRequestRecordsNoParty(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)
@@ -193,12 +171,6 @@ func TestAReviewsAnswerOfAnApprovalRequestRecordsNoParty(t *testing.T) {
 	}
 }
 
-// An approve-only token's answer names nobody: Dispatch serves that token no comment and no
-// message, so recordAnswer reads no party out of its text. The token's answer of an approval
-// request, through POST /api/v1/asks/{id}/answer and through PUT /api/v2/asks/{id}/state, is
-// taken, its ask.answered event carries the text that names an agent, and the event records no
-// named_targets. With the approve-only condition taken out of recordAnswer, each answer records
-// the agent.
 func TestAnApproveOnlyTokensAnswerRecordsNoParty(t *testing.T) {
 	t.Parallel()
 	rig := newApproveOnlyRig(t, testServerOptions{})

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"flag"
 	"os"
 	"strings"
 	"testing"
@@ -11,20 +12,14 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// tooLargeNoticeFixture is where the notices the relay builds are recorded for the session's
-// side (packages/envoy-client/src/__tests__/relay-too-large-notice.test.ts), which renders each as
-// the plugins render a frame.
+var update = flag.Bool("update", false, "write packages/contracts/fixtures/relay-too-large-notice.json from this tree instead of comparing with it")
+
 const tooLargeNoticeFixture = "../../../contracts/fixtures/relay-too-large-notice.json"
 
-// tooLargeNoticeRecord is the fixture: a case for each form of the notice of one fixed message.
 type tooLargeNoticeRecord struct {
 	Cases []tooLargeNoticeCase `json:"cases"`
 }
 
-// tooLargeNoticeCase is one notice the relay sends a session, beside what a reader checks it by,
-// each taken from the message it stands for and not from the notice: the session it is sent to,
-// the subject the message was stored on, its stream sequence and its size, its event id, topic,
-// repo and trace id, and whether the notice is the bare one, which carries none of those four.
 type tooLargeNoticeCase struct {
 	Name      string `json:"name"`
 	Session   string `json:"session"`
@@ -39,17 +34,6 @@ type tooLargeNoticeCase struct {
 	Notice    string `json:"notice"`
 }
 
-// The notice the relay sends a session in place of a frame too large to publish is an envelope of
-// the shared schema, so every client build reads it as it reads any message. This row
-// records the builder's own notices of one fixed message - a GitHub event stored at a fixed stream
-// sequence of a fixed stream, with a fixed trace id, whose body puts its relay frame past the
-// production default max payload of 1 MiB - in its full form and its bare one, for the session's
-// side to render (relay-too-large-notice.test.ts), and holds each to contracts.Envelope.Validate.
-// The fixture keeps the notices alone, never the message, so the message's size costs it nothing.
-// The builder reads no clock (tooLargeMessage), so the issue time the relay would stamp is the one
-// input the row fixes for it, and nothing else is left to normalize. The fixture must hold this
-// tree's notices: `go test -count=1 -run '^TestTheTooLargeNoticeFixtureIsTheBuildersOwn$'
-// ./cmd/listener/ -update` rewrites it.
 func TestTheTooLargeNoticeFixtureIsTheBuildersOwn(t *testing.T) {
 	t.Parallel()
 	const (

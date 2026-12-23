@@ -10,8 +10,6 @@ export type SwitchProps = Omit<
   readonly label: string;
 };
 
-/** Under forced colours the thumb is drawn in the text's colour, as the track's background is
- *  dropped: the thumb's place shows off and on. */
 export function Switch({ label, id, onKeyDown, ...props }: SwitchProps) {
   const ownId = useId();
   const controlId = id ?? ownId;

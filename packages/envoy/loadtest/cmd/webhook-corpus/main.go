@@ -1,34 +1,3 @@
-// Command webhook-corpus makes the load corpus of webhook deliveries that the intake's load runs
-// replay, and the mix file it is made at, and scans one JSON body as it scans its inputs (README.md
-// beside this file).
-//
-//	webhook-corpus -mix <file> -seed <n> -out <dir> [-payloads <dir>] [-slack <dir>] [-schemas <dir>]
-//	webhook-corpus mix -read <file> -reading <text> -out <file>
-//	webhook-corpus scan [<body.json> | -]
-//
-// The first form writes 10,000 mixed deliveries, two minute templates (2 MiB and 25 MiB),
-// and 289 CI-lane bodies totaling 604,604,194 bytes. All supplemental bodies are check_run
-// deliveries padded in output.text. Inputs are scrubbed recorded GitHub examples, Slack's
-// published callback, schema-checked GitHub derivations and a documented-field Slack mention.
-// Each delivery has a body file and a signed deliveries.jsonl entry. manifest.json lists every
-// file's sha256 and the test signing secret.
-// The same inputs and seed give the same bytes. Unsafe input strings and invalid derivations
-// are refused.
-//
-// The mix builder reads one Prometheus HTTP API vector: delivery counts by route, event, action
-// and hook, and body-size buckets by route and le. It requires action on every delivery series,
-// keeps the listener's event/action labels and sums hooks. It reports other-action and
-// schema-less GitHub pairs and Slack kinds without a generator body with their original-read
-// shares. Retained shares normalize separately; route-only histograms include excluded deliveries.
-//
-// The first two exit 0 when they wrote what they say, 1 on a refusal or a failure, having written
-// no manifest or mix file, and 2 on a usage error.
-//
-// The scan command runs the scan the generator runs on its inputs (scan.go) on one JSON body, the
-// file's or standard input's, and prints each finding as <field>: <what>, the field a jq path. It
-// exits 0 when it found nothing, 1 when it found something, and 2 on a usage error, a file it
-// cannot read or a body that is not one JSON value. scripts/scrub-github-fixture runs it on each
-// body it would write.
 package main
 
 import (

@@ -7,13 +7,6 @@ import (
 	"testing"
 )
 
-// directiveLikeTextFixture is testdata/directive-like-text.json, which the browser editor's
-// writers and strict reader are held to as well
-// (packages/proof-editor/tests/directive-like-text.test.ts). Each row puts a text in a block - its
-// context's markdown with the word directiveLikeTextPlace read and replaced by the text - and
-// gives the bytes each writer writes for that document, so each language reads the other writer's
-// bytes as well as its own. Each reading is a markdown and whether a reader refuses it, which
-// both readers answer alike.
 type directiveLikeTextFixture struct {
 	Contexts map[string]string `json:"contexts"`
 	Rows     []struct {
@@ -28,7 +21,6 @@ type directiveLikeTextFixture struct {
 	} `json:"readings"`
 }
 
-// readDirectiveLikeTextFixture reads testdata/directive-like-text.json.
 func readDirectiveLikeTextFixture(t *testing.T) directiveLikeTextFixture {
 	t.Helper()
 	raw, err := os.ReadFile("testdata/directive-like-text.json")
@@ -42,17 +34,8 @@ func readDirectiveLikeTextFixture(t *testing.T) directiveLikeTextFixture {
 	return fixture
 }
 
-// directiveLikeTextPlace is the word of a context's markdown that a row's text replaces.
 const directiveLikeTextPlace = "PLACE"
 
-// Both readers refuse a paragraph line that, past the whitespace it opens with, reads as a
-// directive: a colon, a character a directive's name can start with and a `{` on the line, a leaf
-// directive, or three colons that open no typed block (browserLineReason). A text that would be
-// written as such a line is written with that colon escaped, wherever the line starts: a block's
-// first line, a line after a hard break, a line after a no-break space, which only the browser
-// editor's reading trims. A text that reads back as written keeps the bytes it always had:
-// `10:30`, `ratio 3:2`, `at 10:30 {x}`, a line `:30 min`, a setext heading's line after a no-break
-// space. Each writer's bytes read back as the document that was written, in this reader.
 func TestDirectiveLikeTextReadsBackFromEitherWriter(t *testing.T) {
 	t.Parallel()
 	fixture := readDirectiveLikeTextFixture(t)
@@ -90,13 +73,6 @@ func TestDirectiveLikeTextReadsBackFromEitherWriter(t *testing.T) {
 	}
 }
 
-// The readings put a directive-like line under a task item's checkbox, in a quote, in a list, in
-// a footnote, on the checkbox's line or on the next one. Where the checkbox ends its line, the
-// next line continues the paragraph, and the block parser refuses it where it reads as a
-// directive past its containers' prefixes and less than four columns of indentation
-// (unsupportedDirectiveParser), a quote's marker before it or not. The server's write path reads
-// LF, CRLF and lone CR as line endings (LineFeeds). Parse of that text refuses each reading the
-// fixture says is refused, and no other.
 func TestDirectiveLikeReadingsAgree(t *testing.T) {
 	t.Parallel()
 	fixture := readDirectiveLikeTextFixture(t)
@@ -111,8 +87,6 @@ func TestDirectiveLikeReadingsAgree(t *testing.T) {
 	}
 }
 
-// placeDirectiveLikeText puts text in place of directiveLikeTextPlace in each text node of doc
-// that holds it, and answers how many it changed.
 func placeDirectiveLikeText(doc *Node, text string) int {
 	placed := 0
 	Walk(doc, func(node *Node) bool {

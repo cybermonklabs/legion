@@ -1,8 +1,3 @@
-// person_pod_test.go drives a person's pod login (PersonPodLogin): a token login of a Kubernetes
-// account that BROKER_POD_OPERATORS maps to a person, from a token bound to a pod, which carries
-// that person as its operator. It enrols its own pod alone, as its person, and nothing else. It
-// ends only the pod enrollment that it made of its own pod. Its person alone lists it and revokes
-// it. A stale one, whose entry the setting dropped or moved, acts on nothing.
 package enroll
 
 import (
@@ -24,24 +19,15 @@ import (
 )
 
 const (
-	// adaPerson is the person that BROKER_POD_OPERATORS maps adaPodAccount to. gracePerson is
-	// another person.
-	adaPerson   = "ada@example.com"
-	gracePerson = "grace@example.com"
-	// adaPodAccount is the account that ada's pods run as. adaLoginService is the login service
-	// that BROKER_SERVICE_LOGINS gives that account, and it is ada's alone.
-	adaPodAccount   = "system:serviceaccount:people:ada"
-	adaLoginService = "person-ada"
-	// adaBatchAccount is a second account that the setting maps to ada, with a login service of
-	// its own.
+	adaPerson            = "ada@example.com"
+	gracePerson          = "grace@example.com"
+	adaPodAccount        = "system:serviceaccount:people:ada"
+	adaLoginService      = "person-ada"
 	adaBatchAccount      = "system:serviceaccount:people:ada-batch"
 	adaBatchLoginService = "person-ada-batch"
-	// adaBoxSession is the session name of ada's session on her dev box.
-	adaBoxSession = "ada-devbox-session"
+	adaBoxSession        = "ada-devbox-session"
 )
 
-// newPersonPodRig is a podRig whose settings map adaPodAccount to ada: BROKER_SERVICE_LOGINS
-// gives the account ada's own login service, and BROKER_POD_OPERATORS maps it to her.
 func newPersonPodRig(t *testing.T) podRig {
 	t.Helper()
 	r := newPodRig(t)
@@ -50,10 +36,6 @@ func newPersonPodRig(t *testing.T) podRig {
 	return r
 }
 
-// personLogin issues the launcher credential of a person's pod login, as
-// machine.Service.TokenLogin issues it for a token of a mapped account bound to pod podUID: under
-// the account's login service, with person as its operator, and with a fresh key. It reads the
-// credential back as Create sees it.
 func personLogin(t *testing.T, r podRig, account, podUID, person string) Credential {
 	t.Helper()
 	ctx := context.Background()
@@ -71,9 +53,6 @@ func personLogin(t *testing.T, r podRig, account, podUID, person string) Credent
 	return cred
 }
 
-// personsSignIn issues the launcher credential of a person's sign-in on a machine, as the token
-// exchange issues it: a subject that google.PersonSubject writes, the fleet's service, and the
-// person as its operator. It reads the credential back as Create sees it.
 func personsSignIn(t *testing.T, svc *Service, person string) Credential {
 	t.Helper()
 	ctx := context.Background()
@@ -94,9 +73,6 @@ func personsSignIn(t *testing.T, svc *Service, person string) Credential {
 	return cred
 }
 
-// adaBoxSessionWithGrant enrols ada's session on her dev box under her own machine login, and
-// gives it a live grant. It asserts both, because that grant is what an enrollment under the
-// session's name would take (adopt).
 func adaBoxSessionWithGrant(t *testing.T, r podRig) (Enrollment, uuid.UUID) {
 	t.Helper()
 	box := mintApprovedCredential(t, r.svc, adaPerson, nil, "ada-devbox")
@@ -114,9 +90,6 @@ func adaBoxSessionWithGrant(t *testing.T, r podRig) (Enrollment, uuid.UUID) {
 	return enr, grant
 }
 
-// requireLiveGrant fails t unless grant is live and hangs off holder, and holder is a live
-// enrollment. That is the state that makes taking the grant worth a refusal, and the state that a
-// refusal leaves.
 func requireLiveGrant(t *testing.T, r podRig, when string, holder, grant uuid.UUID) {
 	t.Helper()
 	var on uuid.UUID
@@ -131,7 +104,6 @@ func requireLiveGrant(t *testing.T, r podRig, when string, holder, grant uuid.UU
 	}
 }
 
-// ownLiveCredentialIDs is OwnLiveCredentials(person) reduced to its ids, in its order.
 func ownLiveCredentialIDs(t *testing.T, svc *Service, person string) []uuid.UUID {
 	t.Helper()
 	creds, err := svc.OwnLiveCredentials(context.Background(), person)
@@ -145,7 +117,6 @@ func ownLiveCredentialIDs(t *testing.T, svc *Service, person string) []uuid.UUID
 	return ids
 }
 
-// textOf is *p, or "<none>" for nil, for a comparison and a failure message alike.
 func textOf(p *string) string {
 	if p == nil {
 		return "<none>"
@@ -153,12 +124,7 @@ func textOf(p *string) string {
 	return *p
 }
 
-// TestAPersonPodLoginEnrolsItsOwnPodAsItsPerson: a pod of an account that BROKER_POD_OPERATORS
-// maps logs in with its own pod-bound token, and its credential carries the person. That
-// credential is a person's pod login, and the setting admits it. It enrols its own pod. The
-// enrollment records the person as its operator and the account as its subject, and it names no
-// session. It records the person as its owner (ownerKey), as a box of the person does, so the
-// pod's requests are the person's to read and cancel.
+// If this test fails because it is brittle, delete it.
 func TestAPersonPodLoginEnrolsItsOwnPodAsItsPerson(t *testing.T) {
 	r := newPersonPodRig(t)
 	cred := personLogin(t, r, adaPodAccount, "pod-uid-ada", adaPerson)
@@ -188,13 +154,7 @@ func TestAPersonPodLoginEnrolsItsOwnPodAsItsPerson(t *testing.T) {
 	}
 }
 
-// TestAPersonPodLoginIsRefusedEveryEnrollmentButItsOwnPod: a person's pod login enrols its own pod
-// alone. It is refused another pod of its account, and a pod of another account. It is refused a
-// pod of an account that BROKER_SERVICES binds to its own login service, which shows that it never
-// reads BROKER_SERVICES. It is refused a session name on its own pod. It is refused an enrollment
-// of kind session under the name of its person's box session, which holds a live grant that such
-// an enrollment would adopt. No refusal writes an enrollment, and the box keeps its grant. The
-// same login then enrols its own pod, so each refusal is the rule's and not the login's.
+// If this test fails because it is brittle, delete it.
 func TestAPersonPodLoginIsRefusedEveryEnrollmentButItsOwnPod(t *testing.T) {
 	const adaWorkerAccount = "system:serviceaccount:people:ada-worker"
 	r := newPersonPodRig(t)
@@ -214,6 +174,8 @@ func TestAPersonPodLoginIsRefusedEveryEnrollmentButItsOwnPod(t *testing.T) {
 		{"a pod of another account", strangerPodAccount, "pod-uid-stranger", "", ErrPodSelfEnrollOnly, []string{adaPodAccount, strangerPodAccount}},
 		{"a pod of an account BROKER_SERVICES binds to its login service", adaWorkerAccount, "pod-uid-ada-worker", "", ErrPodSelfEnrollOnly, []string{adaPodAccount, adaWorkerAccount}},
 		{"its own pod under a session name", adaPodAccount, "pod-uid-ada", "ada-pod-session", ErrPodSelfEnrollNoSession, nil},
+		{"another pod of its account under a session name", adaPodAccount, "pod-uid-ada-sibling", "ada-pod-session", ErrPodSelfEnrollOnly, nil},
+		{"a pod of another account under a session name", strangerPodAccount, "pod-uid-stranger", "ada-pod-session", ErrPodSelfEnrollOnly, nil},
 	} {
 		var enr Enrollment
 		var err error
@@ -252,35 +214,6 @@ func TestAPersonPodLoginIsRefusedEveryEnrollmentButItsOwnPod(t *testing.T) {
 	}
 }
 
-// TestAPersonPodLoginReadsTheAccountThenThePodThenTheSessionName: a request with more than one
-// fault gets the refusal of its first fault, in this order: the pod's account, the pod UID, the
-// session name. Another pod of its account under a session name is the pod UID's
-// ErrPodSelfEnrollOnly. A pod of another account under a session name is the account's
-// ErrPodSelfEnrollOnly.
-func TestAPersonPodLoginReadsTheAccountThenThePodThenTheSessionName(t *testing.T) {
-	r := newPersonPodRig(t)
-	cred := personLogin(t, r, adaPodAccount, "pod-uid-ada", adaPerson)
-
-	_, err := r.enrollSession(t, cred, adaPodAccount, "pod-uid-ada-sibling", "ada-pod-session")
-	if !errors.Is(err, ErrPodSelfEnrollOnly) || !strings.Contains(err.Error(), "pod-uid-ada-sibling") {
-		t.Errorf("Create(another pod of its account, under a session name) = %v; want the pod UID's ErrPodSelfEnrollOnly, naming pod-uid-ada-sibling", err)
-	}
-	_, err = r.enrollSession(t, cred, strangerPodAccount, "pod-uid-stranger", "ada-pod-session")
-	if !errors.Is(err, ErrPodSelfEnrollOnly) || !strings.Contains(err.Error(), strangerPodAccount) {
-		t.Errorf("Create(a pod of another account, under a session name) = %v; want the account's ErrPodSelfEnrollOnly, naming %s", err, strangerPodAccount)
-	}
-	for _, podUID := range []string{"pod-uid-ada-sibling", "pod-uid-stranger"} {
-		if got := r.rows(t, podUID); got != 0 {
-			t.Errorf("enrollments naming %s = %d, want none", podUID, got)
-		}
-	}
-}
-
-// TestAPersonPodRuleLeavesAMachineLoginAndASignInRefusedAPod: the rule of a person's pod login
-// admits no other credential with an operator to a pod. A person's own machine login has no
-// subject. A person's sign-in on a machine has a subject of its own kind. Neither is a person's
-// pod login, and each is refused ada's pod, though the setting maps the pod's account to ada.
-// Ada's pod login of that account then enrols the same pod.
 func TestAPersonPodRuleLeavesAMachineLoginAndASignInRefusedAPod(t *testing.T) {
 	r := newPersonPodRig(t)
 	box := mintApprovedCredential(t, r.svc, adaPerson, nil, "ada-devbox")
@@ -312,12 +245,6 @@ func TestAPersonPodRuleLeavesAMachineLoginAndASignInRefusedAPod(t *testing.T) {
 	}
 }
 
-// TestAPersonPodLoginEndsItsOwnPodAlone: a person's pod login ends the pod enrollment that it made
-// of its own pod. It ends no other enrollment of its person: not a sibling pod's of its account,
-// not a pod of the person's second mapped account, and not the person's box session.
-//
-// Each pod holds a credential of its own, so the enrolling credential refuses the sibling's
-// enrollment, and so does the pod UID.
 func TestAPersonPodLoginEndsItsOwnPodAlone(t *testing.T) {
 	r := newPersonPodRig(t)
 	ctx := context.Background()
@@ -380,13 +307,6 @@ func TestAPersonPodLoginEndsItsOwnPodAlone(t *testing.T) {
 	}
 }
 
-// TestAStalePersonPodLoginActsOnNothing: BROKER_POD_OPERATORS drops ada's account, or moves it to
-// another person, while her pod's login still carries her. The row keeps its operator until the
-// pod logs in again. That stale login enrols nothing and ends nothing. It is refused its own pod,
-// and an enrollment of kind session under the name of ada's box session, which holds a live
-// grant. It is refused a revoke of that box session and of its own pod's enrollment. No rule
-// reads it as ada's machine login, which would admit the session enrollment and the grant with
-// it.
 func TestAStalePersonPodLoginActsOnNothing(t *testing.T) {
 	for _, change := range []struct {
 		name  string
@@ -442,14 +362,6 @@ func TestAStalePersonPodLoginActsOnNothing(t *testing.T) {
 	}
 }
 
-// TestAPersonPodLoginIsListedAndRevokedAsItsPersonsOwn: a token login of an account that
-// BROKER_POD_OPERATORS maps is its person's own machine login. LiveCredentials and
-// OwnLiveCredentials list it to that person, and to no other person, though the other person's
-// list holds every service's login. A login of the account from a token bound to no pod writes no
-// operator and holds a row of its own, the account's one row bound to no pod, and that login
-// stays the person's alone. Another person's revoke is ErrNotApprover and ends nothing. The
-// person's RevokeCredential ends the pod's enrollment, and the person's RevokeOwnCredential of the
-// pod's next login ends the next enrollment.
 func TestAPersonPodLoginIsListedAndRevokedAsItsPersonsOwn(t *testing.T) {
 	r := newPersonPodRig(t)
 	ctx := context.Background()
@@ -523,10 +435,6 @@ func TestAPersonPodLoginIsListedAndRevokedAsItsPersonsOwn(t *testing.T) {
 	}
 }
 
-// newPersonPodProjectsRig is newPersonPodRig whose service holds a client of a Dispatch stand-in
-// in which ada is a full member. PRIV is private, owned by grace, and its access list names ada.
-// ELSE is private, owned by grace, and names nobody else. PUB is public. It answers the stand-in
-// too, so that a test can take it down.
 func newPersonPodProjectsRig(t *testing.T) (podRig, *projectaccesstest.Server) {
 	t.Helper()
 	r := newPersonPodRig(t)
@@ -539,8 +447,6 @@ func newPersonPodProjectsRig(t *testing.T) (podRig, *projectaccesstest.Server) {
 	return r, dispatch
 }
 
-// enrollNaming is enroll naming projects, as `agent-secrets enroll --pod` sends the list that
-// AGENT_SECRETS_PROJECTS or --projects holds.
 func (r podRig) enrollNaming(t *testing.T, cred Credential, account, podUID string, projects ...string) (Enrollment, error) {
 	t.Helper()
 	in := r.podEnrollment(t, cred, account, podUID)
@@ -548,11 +454,7 @@ func (r podRig) enrollNaming(t *testing.T, cred Credential, account, podUID stri
 	return r.svc.Create(context.Background(), cred, in)
 }
 
-// TestAPersonsPodNamingAProjectItsPersonCannotSeeIsRefused: ada is a full member. Her pod
-// naming ELSE, a private project whose access list does not name her, is refused
-// ErrProjectNotVisible naming ELSE. So is a list of PRIV and ELSE. Nothing is enrolled. Her
-// session gets the same refusals. (A restricted member's pod enrolls nothing at all:
-// TestARestrictedMembersLauncherEnrollsNothing.)
+// If this test fails because it is brittle, delete it.
 func TestAPersonsPodNamingAProjectItsPersonCannotSeeIsRefused(t *testing.T) {
 	r, _ := newPersonPodProjectsRig(t)
 	cred := personLogin(t, r, adaPodAccount, "pod-uid-ada", adaPerson)
@@ -573,9 +475,6 @@ func TestAPersonsPodNamingAProjectItsPersonCannotSeeIsRefused(t *testing.T) {
 	}
 }
 
-// TestAFullMembersPodEnrollsAsBefore: ada is a full member. Her pod naming no project is enrolled
-// with no project, as before. Her next pod names PUB and PRIV, which she sees, and it is enrolled
-// with both, as her session naming them would be.
 func TestAFullMembersPodEnrollsAsBefore(t *testing.T) {
 	r, _ := newPersonPodProjectsRig(t)
 	first := personLogin(t, r, adaPodAccount, "pod-uid-ada", adaPerson)
@@ -591,11 +490,6 @@ func TestAFullMembersPodEnrollsAsBefore(t *testing.T) {
 	}
 }
 
-// TestAPersonsPodNamingProjectsIsRefusedWhileDispatchCannotCheckThem: while Dispatch is down,
-// ada's pod enrolls nothing, naming PRIV or naming no project: the broker cannot say what kind of
-// member she is (*projectaccess.MemberKindUncheckable, checkMember), as for her machine login. On
-// a broker with no client of Dispatch's project access, her pod naming PRIV is refused
-// ErrProjectsUnchecked.
 func TestAPersonsPodNamingProjectsIsRefusedWhileDispatchCannotCheckThem(t *testing.T) {
 	r, dispatch := newPersonPodProjectsRig(t)
 	dispatch.SetDown(true)

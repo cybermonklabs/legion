@@ -48,7 +48,7 @@ class StandInDispatch:
         self.asked.append(path)
         if path not in self.routes:
             raise dispatch_read.DispatchRefused(404, "not found")
-        # A fresh decode for every call, as an answer off the wire is.
+
         return json.loads(json.dumps(self.routes[path]))
 
 
@@ -240,11 +240,11 @@ DSN = "postgres://tester@127.0.0.1:5999/postgres"
 
 
 COPY = re.compile(r"^copy (\w+) \([^)]*\) from stdin with \(format text\);\n", re.M)
-# A backslash of COPY's text format and what it escapes, as PostgreSQL reads them
-# (CopyReadAttributesText in copyfromparse.c): one to three octal digits, an x and one or two hex
-# digits, or any one character, a raw tab and a raw newline included.
+
+
+
 ESCAPE = re.compile(rb"\\(?:([0-7]{1,3})|x([0-9A-Fa-f]{1,2})|(.))", re.S)
-# The letters that escape a control character; any other character escaped stands for itself.
+
 CONTROLS = {b"b": b"\b", b"f": b"\f", b"n": b"\n", b"r": b"\r", b"t": b"\t", b"v": b"\v"}
 FIELD = re.compile(rb"((?:\\.|[^\\\t\n\r])*)([\t\n]|\Z)", re.S)
 
@@ -278,8 +278,8 @@ def unescape(escape):
         return bytes([int(octal, 8) & 0o377])
     if hexadecimal:
         return bytes([int(hexadecimal, 16)])
-    # A backslash and a period end the data: PostgreSQL 18 refuses one that is not alone on its
-    # line, and an earlier server stops reading there.
+
+
     if character == b".":
         raise AssertionError("an end-of-copy marker inside a row")
     return CONTROLS.get(character, character)
@@ -315,7 +315,7 @@ class CopyTextFormatTest(unittest.TestCase):
         scripts = []
 
         def kept(dsn, *arguments, **options):
-            # newline="" keeps each CR the script holds, as psql reads it.
+
             with open(arguments[arguments.index("-f") + 1], newline="") as handle:
                 scripts.append(handle.read())
 
@@ -326,8 +326,8 @@ class CopyTextFormatTest(unittest.TestCase):
 
     def test_each_awkward_value_is_one_field_of_one_line_and_reads_back_exact(self):
         for what, value in AWKWARD:
-            # Alone in a one-column row, where a value written as it stands would be a whole line of
-            # the data, and between an empty string and a NULL.
+
+
             for row in ([value], ["", value, None]):
                 with self.subTest(what=what, row=row):
                     script = self.written(row)

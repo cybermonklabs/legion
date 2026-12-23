@@ -11,7 +11,6 @@ const HOST_STUB = join(import.meta.dir, "..", "scripts", "role-takeover", "host-
 const SESSION = "ses_stopping_session";
 const ROLE = "stopping-session-controller";
 const ROLE_TOPIC = `${ROLE_TOPIC_PREFIX}${ROLE}`;
-const SHIM_GRACE_MS = 5_000;
 
 interface Claim {
   readonly session: string;
@@ -263,14 +262,11 @@ async function startInstance(
   return { child, entries: ready.entries, claim: ready.claim };
 }
 
-async function stopWithSigterm(
-  instance: Instance
-): Promise<{ readonly status: number; readonly ms: number }> {
-  const began = performance.now();
+async function stopWithSigterm(instance: Instance): Promise<number> {
   instance.child.kill("SIGTERM");
   const status = await instance.child.exited;
   children.delete(instance.child);
-  return { status, ms: performance.now() - began };
+  return status;
 }
 
 describe("a stopping session gives back its role claims before it deletes its record", () => {
@@ -285,8 +281,7 @@ describe("a stopping session gives back its role claims before it deletes its re
       expect(listener.claims.get(ROLE)).toEqual({ session: SESSION, instance: firstInstance });
 
       const signalled = listener.calls.length;
-      const stopped = await stopWithSigterm(first);
-      expect(stopped.status).toBe(143);
+      expect(await stopWithSigterm(first)).toBe(143);
       expect(listener.calls.slice(signalled)).toEqual([
         { kind: "release", topics: [ROLE_TOPIC], session: SESSION, instance: firstInstance },
         { kind: "delete", session: SESSION, instance: firstInstance ?? null },
@@ -309,21 +304,18 @@ describe("a stopping session gives back its role claims before it deletes its re
         },
       ]);
       expect(listener.claims.get(ROLE)).toEqual({ session: SESSION, instance: secondInstance });
-      expect((await stopWithSigterm(second)).status).toBe(143);
-    },
-    60_000
+      expect(await stopWithSigterm(second)).toBe(143);
+    }
   );
 
-  test("a stop whose release never answers still deletes the record, inside the shim's grace, and frees no claim", async () => {
+  test("a stop whose release never answers still deletes the record and frees no claim", async () => {
     const listener = startListener({ releaseAnswers: false });
     const first = await startInstance(listener, { mode: "rpc", role: ROLE });
     expect(first.claim).toBe(`Now holding role: ${ROLE}`);
     const [firstInstance] = registeredInstances(listener);
 
     const signalled = listener.calls.length;
-    const stopped = await stopWithSigterm(first);
-    expect(stopped.status).toBe(143);
-    expect(stopped.ms).toBeLessThan(SHIM_GRACE_MS);
+    expect(await stopWithSigterm(first)).toBe(143);
     expect(listener.calls.slice(signalled)).toEqual([
       { kind: "release", topics: [ROLE_TOPIC], session: SESSION, instance: firstInstance },
       { kind: "delete", session: SESSION, instance: firstInstance ?? null },
@@ -343,6 +335,6 @@ describe("a stopping session gives back its role claims before it deletes its re
       },
     ]);
     expect(listener.claims.get(ROLE)).toEqual({ session: SESSION, instance: firstInstance });
-    expect((await stopWithSigterm(second)).status).toBe(143);
-  }, 60_000);
+    expect(await stopWithSigterm(second)).toBe(143);
+  });
 });

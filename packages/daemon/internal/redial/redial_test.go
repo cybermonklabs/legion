@@ -11,7 +11,6 @@ import (
 
 var start = time.Date(2026, 12, 19, 15, 10, 20, 0, time.UTC)
 
-// step is one failure a case counts: when, with what, and the line and count Failed must answer.
 type step struct {
 	at       time.Duration
 	err      error
@@ -19,7 +18,6 @@ type step struct {
 	failures int
 }
 
-// run counts each step's failure on l and fails t on the first answer that is not the step's.
 func run(t *testing.T, l *Log, steps []step) {
 	t.Helper()
 	for _, s := range steps {
@@ -31,8 +29,6 @@ func run(t *testing.T, l *Log, steps []step) {
 
 var refused = errors.New("dial 10.0.0.1:7000: dial tcp 10.0.0.1:7000: connect: connection refused")
 
-// The first failure is logged, the same failure again within the minute is not, and from a minute
-// after the last line on, one line says the failures go on.
 func TestTheFirstFailureIsLoggedThenTheSameOneOnceAMinute(t *testing.T) {
 	var l Log
 	run(t, &l, []step{
@@ -48,8 +44,6 @@ func TestTheFirstFailureIsLoggedThenTheSameOneOnceAMinute(t *testing.T) {
 	}
 }
 
-// A failure whose text differs from the one before it is logged at once, and the minute to the
-// next line counts from it.
 func TestAFailureOfAnotherTextIsLoggedAtOnceAndTheMinuteCountsFromIt(t *testing.T) {
 	var l Log
 	closed := errors.New("hello acknowledgement: EOF")
@@ -65,7 +59,6 @@ func TestAFailureOfAnotherTextIsLoggedAtOnceAndTheMinuteCountsFromIt(t *testing.
 	}
 }
 
-// A connection starts the count again: the next failure is the first, logged, whatever its text.
 func TestAConnectionStartsTheCountAgain(t *testing.T) {
 	var l Log
 	run(t, &l, []step{
@@ -82,8 +75,6 @@ func TestAConnectionStartsTheCountAgain(t *testing.T) {
 	}
 }
 
-// Two sockets the far side reset alike read as one failure, though each names its own local port;
-// a reset by another far side is another failure.
 func TestTwoSocketsResetAlikeReadAsOneFailure(t *testing.T) {
 	reset := func(localPort, port int) error {
 		return fmt.Errorf("hello acknowledgement: %w", &net.OpError{Op: "read", Net: "tcp",
@@ -98,8 +89,6 @@ func TestTwoSocketsResetAlikeReadAsOneFailure(t *testing.T) {
 	})
 }
 
-// A DNS timeout can embed the resolver socket's local port in a DNSError's text. Changing that
-// port does not change the failure; a different DNS server or cause still does.
 func TestDNSTimeoutsIgnoreTheResolverSocketsLocalPort(t *testing.T) {
 	for _, operation := range []string{"read udp", "write udp", "read tcp", "write tcp"} {
 		t.Run(operation, func(t *testing.T) {

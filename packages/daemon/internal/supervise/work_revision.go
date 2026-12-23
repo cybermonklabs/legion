@@ -9,14 +9,10 @@ import (
 var errWorkRevisionPending = errors.New("work invalidation remains to be recorded")
 
 var (
-	// ErrWorkAdvanceTooLarge means the proposed revision does not fit the store's bigint.
 	ErrWorkAdvanceTooLarge = errors.New("work revision does not fit a bigint")
-	// ErrWorkAdvanceInvalid means an operation sequence or its current revision is invalid.
-	ErrWorkAdvanceInvalid = errors.New("invalid work revision operation")
+	ErrWorkAdvanceInvalid  = errors.New("invalid work revision operation")
 )
 
-// Apply validates the pending operations and returns the revision and last operation they leave.
-// changed is false when the full sequence already committed.
 func (advance WorkAdvance) Apply(current WorkRevision, last string, proposed WorkRevision) (revision WorkRevision, operation string, changed bool, err error) {
 	if len(advance.IDs) == 0 {
 		return current, last, false, nil
@@ -47,8 +43,6 @@ func (advance WorkAdvance) Apply(current WorkRevision, last string, proposed Wor
 	return proposed, advance.IDs[len(advance.IDs)-1], true, nil
 }
 
-// invalidateWork records a real loss or an interrupted assignment. The operation's id stays
-// unchanged across an owed write, so a committed write whose reply was lost is not counted twice.
 func (m *Machine) invalidateWork(id string) {
 	if id == "" || id == m.claim.WorkRevisionOp || slices.Contains(m.workAdvance.IDs, id) {
 		return
@@ -62,7 +56,6 @@ func (m *Machine) invalidateWork(id string) {
 	m.completedTask = ""
 }
 
-// confirmWork drops the prefix the successful claim transaction recorded.
 func (m *Machine) confirmWork(written WorkAdvance) {
 	if len(written.IDs) == 0 || len(written.IDs) > len(m.workAdvance.IDs) ||
 		written.Base != m.workAdvance.Base || !slices.Equal(written.IDs, m.workAdvance.IDs[:len(written.IDs)]) {
@@ -77,8 +70,6 @@ func (m *Machine) confirmWork(written WorkAdvance) {
 	}
 }
 
-// rereadWork keeps later invalidations across a rebuild. Operations already present on the row
-// are removed; the rest stay owed and make the local certificate ineligible until written.
 func (m *Machine) rereadWork(row *Claim) WorkAdvance {
 	advance := m.workAdvance
 	if len(advance.IDs) == 0 {

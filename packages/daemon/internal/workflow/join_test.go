@@ -10,14 +10,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// seedJoinedDefaultPlan writes a stored join without passing through public plan registration.
-// The real default fixture stays tied to the serial project default.
 func seedJoinedDefaultPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
 	seedDefaultReviewJoin(t, pool, key, generation, false)
 }
 
-// seedDefaultReviewJoin stores either join order without using the public plan loader.
 func seedDefaultReviewJoin(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, reviewerFirst bool) {
 	t.Helper()
 	version := record.PlanVersion{Issue: key, Generation: generation, Source: record.PlanSourceDefault, GivenAt: stepClock}
@@ -29,10 +26,6 @@ func seedDefaultReviewJoin(t *testing.T, pool *pgxpool.Pool, key string, generat
 	})
 }
 
-// reviewJoinSteps is task's stored steps `planner implementer tester+reviewer acceptance:owner`,
-// the tester and the reviewer in either order, with extra, steps of the task's own, between the
-// join and the acceptance. The public plan loader takes no join, so the steps are written as the
-// store holds them.
 func reviewJoinSteps(key string, generation uint64, task string, reviewerFirst bool, extra ...record.PlanStep) []record.PlanStep {
 	steps := []record.PlanStep{
 		{Role: "planner", Type: plan.TypePlanning, Agent: "planner"},

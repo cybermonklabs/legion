@@ -85,7 +85,6 @@ func TestListIssueCommentsSince(t *testing.T) {
 		if query.Get("since") != "2026-02-25T00:00:00Z" || query.Get("per_page") != "100" {
 			t.Errorf("listing query = %v, want RFC3339 since and per_page=100", query)
 		}
-		// Send one distinct captured comment per page. Only Link says there are more.
 		switch query.Get("page") {
 		case "1":
 			w.Header().Set("Link", fmt.Sprintf(`<%s?per_page=100&page=2>; rel="next"`, githubtest.URL(r, "/repositories/10/issues/59/comments")))
@@ -192,8 +191,6 @@ func checkCloseEndpointErrors(t *testing.T, method, path, token string, call fun
 							w.Header().Add(name, value)
 						}
 					}
-					// The capture is from an unspent bucket. Exhaust it to exercise a limit 403
-					// whose message alone would be an ordinary refusal.
 					w.Header().Set("X-RateLimit-Remaining", "0")
 				}
 				w.WriteHeader(row.status)

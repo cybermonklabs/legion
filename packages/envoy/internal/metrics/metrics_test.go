@@ -10,7 +10,6 @@ import (
 	"testing"
 )
 
-// scrape returns the registry's exposition text.
 func scrape(t *testing.T, r *Registry) string {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -18,10 +17,6 @@ func scrape(t *testing.T, r *Registry) string {
 	return recorder.Body.String()
 }
 
-// An optional gauge whose function reports no value still names itself (HELP and TYPE), so the
-// series is known to the scraper, but writes no sample line: the reader sees the value as missing,
-// never as a number the function could not stand behind. A value it does report, zero included,
-// is written as a sample.
 func TestAnOptionalGaugeWritesNoSampleWhenItsFunctionReportsNone(t *testing.T) {
 	var value atomic.Int64
 	var known atomic.Bool
@@ -52,8 +47,6 @@ func TestAnOptionalGaugeWritesNoSampleWhenItsFunctionReportsNone(t *testing.T) {
 	}
 }
 
-// A nil gauge, a field a test's handler config leaves unset, takes a set and stores nothing, as a
-// nil counter takes an add; a registered gauge's set is its next scrape's sample.
 func TestANilGaugeTakesASetAndStoresNothing(t *testing.T) {
 	var unset *Gauge
 	unset.Set(7)
@@ -64,10 +57,6 @@ func TestANilGaugeTakesASetAndStoresNothing(t *testing.T) {
 	}
 }
 
-// A declared counter writes its sample line at 0 from its declaration on, a labelled series as
-// well as a bare one, where a counter nothing declared writes its HELP and TYPE lines and no
-// sample until its first increment, which Add(0) is not. A later increment counts from that 0,
-// and a second declaration resets nothing. A nil counter takes a declaration as it takes an add.
 func TestADeclaredCounterReadsZeroBeforeItsFirstIncrement(t *testing.T) {
 	var unset *Counter
 	unset.Declare()
@@ -96,9 +85,6 @@ func TestADeclaredCounterReadsZeroBeforeItsFirstIncrement(t *testing.T) {
 	}
 }
 
-// A float gauge writes each value its function computes at the scrape as the text format writes a
-// float: a fraction as it is, a value that is not a number as NaN, never as a zero, and the
-// infinities as +Inf and -Inf. An int64 gauge beside it keeps its integer sample.
 func TestAFloatGaugeWritesNaNAsNaN(t *testing.T) {
 	var value atomic.Uint64
 	r := New()
@@ -127,10 +113,6 @@ func TestAFloatGaugeWritesNaNAsNaN(t *testing.T) {
 	}
 }
 
-// A gauge set writes, at each scrape, one sample for each series its function answers then, in
-// the order of their label text whatever order the function answered them in, and nothing for a
-// series it has stopped answering: a series leaves the scrape with no call to delete it. An empty
-// set still names itself, so a scraper knows the metric and reads no series of it.
 func TestAGaugeSetWritesTheSeriesItsFunctionAnswersAtEachScrape(t *testing.T) {
 	var mu sync.Mutex
 	var current []GaugeSample
@@ -165,10 +147,6 @@ func TestAGaugeSetWritesTheSeriesItsFunctionAnswersAtEachScrape(t *testing.T) {
 	}
 }
 
-// A gauge group's samples come from one call of its function on each scrape, so a scrape never
-// pairs one gauge's sample from one state with another's from the next, as separate gauge
-// functions read one after another can. A family the call answers no sample for still names
-// itself, as an optional gauge does.
 func TestAGaugeGroupWritesEveryFamilyFromOneCallAtEachScrape(t *testing.T) {
 	var calls atomic.Int64
 	r := New()
@@ -191,10 +169,6 @@ func TestAGaugeGroupWritesEveryFamilyFromOneCallAtEachScrape(t *testing.T) {
 	}
 }
 
-// A label value is written as the text format requires, whichever metric carries it: a
-// backslash as \\, a double quote as \" and a line feed as \n. A value that is text the store
-// holds - a secret's id, an owner tag - can hold any of them, and unescaped each would end the
-// value or the sample's line early.
 func TestALabelValueIsEscapedAsTheTextFormatRequires(t *testing.T) {
 	for _, row := range []struct{ name, value, want string }{
 		{"a backslash", `projects/1/secrets/a\b`, `projects/1/secrets/a\\b`},
@@ -221,10 +195,6 @@ func TestALabelValueIsEscapedAsTheTextFormatRequires(t *testing.T) {
 	}
 }
 
-// A label value holding none of the three characters the text format escapes is written as it
-// is, so the listener's and Dispatch's scrapes, whose label values are fixed words of their own,
-// read byte for byte as the text pinned here. One registry with each kind of metric those two
-// register, pinned whole.
 func TestAPlainLabelValueIsWrittenAsItIs(t *testing.T) {
 	r := New()
 	received := r.NewCounter("envoy_messages_received_total", "Total messages received")
@@ -256,10 +226,6 @@ func TestAPlainLabelValueIsWrittenAsItIs(t *testing.T) {
 	}
 }
 
-// A declared series renders at 0 before its first rise, so a reader of the counter's rise from
-// the start reads it from the declaration. One Inc renders 1, and a Declare after it leaves the 1;
-// a series nothing declared and nothing raised does not render, and neither does an Add of 0,
-// which creates no series.
 func TestADeclaredSeriesRendersAtZeroBeforeItsFirstRise(t *testing.T) {
 	t.Parallel()
 	r := New()

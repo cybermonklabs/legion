@@ -7,17 +7,10 @@ import (
 	"testing"
 )
 
-// planStepTogetherVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const planStepTogetherVersion = 20261203062644
 
-// planStepTogetherRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const planStepTogetherRelease = "the release that runs the steps a plan joins with + together"
 
-// planStepsBelow is the write of the steps of task $1 of the test's plan at generation 1 in the
-// columns of plan_steps below this migration: an insert in the columns the release before's
-// PutPlan names and no other, the tester then the reviewer.
 var planStepsBelow = []string{
 	`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
 	values ('LEGION-208', 1, $1, 1, 'tester', 'testing', '', 'tester')`,
@@ -25,37 +18,12 @@ var planStepsBelow = []string{
 	values ('LEGION-208', 1, $1, 2, 'reviewer', 'review', '', 'reviewer')`,
 }
 
-// planStepsStand is each step of the plan, as text in task and place order, by the columns below
-// this migration: its place, its role, its type and its agent.
 const planStepsStand = `select task || ' ' || position::text || ' ' || role || ' ' || type || ' ' || quote_literal(agent)
 	from plan_steps where issue = 'LEGION-208' order by task, position`
 
-// planStepsJoined is whether each step of the plan runs together with the step before it, as text
-// in task and place order.
 const planStepsJoined = `select task || ' ' || position::text || ' together ' || together::text
 	from plan_steps where issue = 'LEGION-208' order by task, position`
 
-// 20261203062644 adds plan_steps.together, the mark of a step that runs together with the step at
-// the place before it (record.PlanStep.Together), which a plan writes as `+` between the two
-// steps' words. The database is migrated through every version below this one, with the steps of
-// task a written by plain SQL in the columns those versions hold, the planner, the implementer, the
-// tester, the reviewer and the owner's acceptance: together is unknown before the migration, which
-// is what shows the fixture is the shape below it. No release before this one joined steps, so
-// each step the migration finds keeps its place and its role and reads as not joined. Steps
-// written in the columns below the migration (the release before's PutPlan, which names no mark)
-// are still written after it, and read as not joined. The check refuses a mark on the first step
-// of a task, which runs together with no step before it, and takes one on the reviewer's step,
-// after the tester's. The way back the migration's header gives, run after the reviewer's step was
-// marked, drops the column with its check and deletes the version row, leaves each step where it
-// stood, and the same write of steps lands after it. Migrate then adds the column again, with no
-// step joined. The way back runs again with no error, as each project's session of a rollback
-// runs it: where the column is gone, and where plan_steps is gone, which the way back of
-// 20261117034837 drops.
-//
-// The fault it catches is a column added with no default, which refuses the release before's write
-// of a step on a database the two releases share (its control: together boolean not null with no
-// default, under which that write fails), a check that takes a join at the first step, and a way
-// back that leaves the column standing.
 func TestMigrationPlanStepTogether(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -154,8 +122,6 @@ func TestMigrationPlanStepTogether(t *testing.T) {
 		t.Fatalf("the steps after the roll forward read %v, want %v: the way back drops what the release before neither writes nor reads", got, want)
 	}
 
-	// The way back of 20261117034837 drops plan_steps, and a project's session after the first
-	// runs this way back again once the table is gone.
 	if err := exec(wayBack); err != nil {
 		t.Fatalf("run the way back to drop the column again: %v", err)
 	}

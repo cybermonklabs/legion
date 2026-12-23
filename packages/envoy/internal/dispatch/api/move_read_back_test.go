@@ -5,19 +5,12 @@ import (
 	"testing"
 )
 
-// A move of one of the document's own blocks to beside a block inside a typed block, a list item
-// or a quote lands it inside that parent, under the id it had. The read-back of that move names no
-// block removed: the document still holds the moved block, and a read-back that says it removed it
-// tells the caller its text is gone, so the caller may write it again and hold it twice. The
-// read-back names the moved block as moved into the parent, by the parent's type and id, never as
-// removed or emptied, since the document holds it, and shows the parent the block landed in,
-// holding it (INFRA-6228 R3, INFRA-4345 R13).
+// If this test fails because it is brittle, delete it.
 func TestTheReadBackOfAMoveIntoAParentNamesNoBlockRemoved(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name, spec, anchor, holds string
-		// parent is the type of the block the moved paragraph lands in, as the read-back names it.
-		parent string
+		parent                    string
 	}{
 		{
 			name: "into a requirement", spec: "Moved.\n\n:::requirement{#r1}\nThe read succeeds.\n:::\n\nAfter.\n",
@@ -45,9 +38,6 @@ func TestTheReadBackOfAMoveIntoAParentNamesNoBlockRemoved(t *testing.T) {
 			if markdown := documentMarkdown(t, handler, issue.PrimaryArtifactID); !strings.Contains(markdown, test.holds) {
 				t.Fatalf("document after the move = %q, want it to hold %q", markdown, test.holds)
 			}
-			// The read-back is its entries one blank line apart, and a line naming a block opens with
-			// the block's id and type. The moved paragraph is named as moved into the block it landed
-			// in, by that block's type and id, and never as removed or emptied: the document holds it.
 			into := moved + " paragraph: moved into " + test.parent + " "
 			named := false
 			for _, entry := range strings.Split(edited.Written, "\n\n") {

@@ -125,7 +125,6 @@ test("tester probe returning to today's issue page through another tab's stored 
       );
     });
 
-    // No Reply press occurs in this tab: only the other tab changes the stored page choice.
     await choice.uncheck();
     await expect(choice).not.toBeChecked();
     await expect(issuePage(page)).toHaveCount(0);
@@ -157,7 +156,7 @@ test("tester probe returning to today's issue page through another tab's stored 
       };
     });
     console.log(
-      "TESTER-HELD-REPLY-PREFERENCE " + testInfo.project.name + " " + JSON.stringify(observed)
+      `TESTER-HELD-REPLY-PREFERENCE ${testInfo.project.name} ${JSON.stringify(observed)}`
     );
     await expectStillOnBody(
       page,

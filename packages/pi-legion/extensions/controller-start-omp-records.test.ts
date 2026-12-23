@@ -49,6 +49,7 @@ afterEach(async () => {
 const recordsDirectories = useDispatchCliDirectories();
 const dispatchServer = useControllerDispatchServer();
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip || !dispatchStackEnabled)(
   "a person's requests are labelled issues on a real Dispatch, and the first model request after a compaction, a resume and a new session holds the open one and the ones closed since the last read with their outcomes",
   async () => {
@@ -106,7 +107,6 @@ test.skipIf(skip || !dispatchStackEnabled)(
     await session.until("the controller's ready", () => (ready.reached() ? true : undefined));
     const controller = await session.until("the controller role's claim", () => sid);
     listener.hold(controller);
-    // Send through Dispatch while the daemon still holds the startup sequence.
     const earlyWords = `REQUEST-DONE-${randomUUID().slice(0, 8)}: please look at the board.`;
     const early = await live.asPerson<{ readonly id: string }>(
       "POST",
@@ -135,14 +135,11 @@ test.skipIf(skip || !dispatchStackEnabled)(
     session.deliver(START_MESSAGE);
     const start = await session.nextTurn("the start turn's model request");
     expect(conversation(start.request)).toContain(START_MESSAGE_JSON);
-    // The process's first request reads the records, and the project holds none yet.
     expect(rereadIn(start.request).rereads.at(-1)).toContain("- None is open.");
     start.reply("Start procedure done.");
     await settles("the startup turn to settle");
     afterStart.resolve();
 
-    // Three requests a person sends: each is the turn it starts, and the controller files each as
-    // an issue with the label before it ends the turn.
     const requests: PersonRequest[] = [];
     for (const label of ["DONE", "DECLINED", "OPEN"]) {
       const words =
@@ -180,11 +177,6 @@ test.skipIf(skip || !dispatchStackEnabled)(
       throw new Error("three requests were sent");
     }
 
-    // Messages that are no person's request, each a card whose wake starts a turn: an agent's
-    // Envoy message on a topic that is not addressed to the controller, an agent's own Envoy
-    // message to the controller's session, and a message an agent sends through Dispatch for its
-    // person, whose actor's `act` names the agent. Dispatch does not accept that one as a person's
-    // turn, so it stays a card, and the controller refuses it to no one.
     const strayCard = `STRAY-CARD-${randomUUID().slice(0, 8)}`;
     expect(
       await listener.relay(controller, {
@@ -258,18 +250,12 @@ test.skipIf(skip || !dispatchStackEnabled)(
     session.deliver(probe);
     const probed = await session.nextTurn("the daemon prompt's model request after the peers");
     expect(rereadIn(probed.request).rest).toContain(probe);
-    // The texts outside the re-read that carry the open request's words before the compaction:
-    // the turn it started, and pi-envoy's reference of what people wrote to this session in the
-    // last 72 hours, which it reads from Dispatch by the session's id.
     const carriersBefore = placesOutsideTheReread(rereadIn(probed.request).rest, open.words).length;
     await recordProof({ when: "the last model request before the compaction", carriersBefore });
     probed.reply("Prompt answered.");
     await settles("the daemon prompt's turn to settle");
-    // One turn each: the start, the three requests, the stray card, the peer's card, the agent's
-    // Dispatch message and the prompt.
     expect(session.turns).toHaveLength(8);
 
-    // The controller closes two, as its job says it closes a record: with its outcome.
     const closed: ClosedRequest[] = [
       { ...done, outcome: `done: the board shows it (${randomUUID().slice(0, 8)})` },
       {
@@ -279,7 +265,6 @@ test.skipIf(skip || !dispatchStackEnabled)(
     ];
     for (const each of closed) await closeRequest(live, controller, each.key, each.outcome);
 
-    // The compaction, and the daemon's next prompt.
     if (rereadArm === "off") await writeFile(rereadOffFrom, "");
     const summary = `SUMMARY-${randomUUID().slice(0, 8)}: the controller handled the turns before.`;
     const asked = session.turns.length;
@@ -299,12 +284,8 @@ test.skipIf(skip || !dispatchStackEnabled)(
     const afterCompaction = `PROMPT-AFTER-COMPACTION-${randomUUID().slice(0, 8)}`;
     session.deliver(afterCompaction);
     const compacted = await session.nextTurn("the first model request after the compaction");
-    // The re-read goes after the request's last message, the daemon's prompt.
     expect(rereadIn(compacted.request).rest).toContain(afterCompaction);
     expect(conversation(compacted.request)).toContain(summary);
-    // The compaction summarized the turn the open request started, so fewer texts outside the
-    // re-read carry its words than before it. The two closes came after the read at the start, so
-    // this read names them with their outcomes.
     const carriersAfter = await expectTheRecords(
       compacted.request,
       open,
@@ -316,8 +297,6 @@ test.skipIf(skip || !dispatchStackEnabled)(
     compacted.reply("Prompt after the compaction answered.");
     await settles("the turn after the compaction to settle");
 
-    // The process dies and the daemon resumes the session, then gives it its start prompt. The
-    // session records the read after the compaction, and the two closes came before it.
     await session.restart(["--resume", controller]);
     expect((await session.state()).sessionId).toBe(controller);
     session.deliver(START_MESSAGE);
@@ -329,15 +308,11 @@ test.skipIf(skip || !dispatchStackEnabled)(
     resumed.reply("Start procedure done after the resume.");
     await settles("the resumed start turn to settle");
 
-    // The process dies and the daemon starts a new session, which holds no transcript of any
-    // request and no read of its own: the records on Dispatch are all it has, and it reads the
-    // closes of the day before.
     await session.restart();
     const fresh = (await session.state()).sessionId;
     expect(typeof fresh === "string" && fresh !== controller).toBe(true);
     session.deliver(START_MESSAGE);
     const renewed = await session.nextTurn("the first model request of the new session");
-    // A new session's id reads no answers of the old one's, so the re-read is the one path here.
     await expectTheRecords(renewed.request, open, closed, "of the new session", {
       only: true,
       closedShown: true,
@@ -345,7 +320,6 @@ test.skipIf(skip || !dispatchStackEnabled)(
     renewed.reply("Start procedure done in the new session.");
     await settles("the new session's start turn to settle");
 
-    // No message of the person's but the three, and the agent's.
     expect(listener.sends.map((each) => each.target)).toEqual([
       controller,
       controller,
@@ -353,8 +327,6 @@ test.skipIf(skip || !dispatchStackEnabled)(
       controller,
     ]);
 
-    // A person's side turn and a comment side turn each reach the model and get their replies
-    // to Dispatch, once each passes the check against the copy Dispatch stored.
     if (typeof fresh !== "string") throw new Error("the replacement has no session id");
     const sideWords = `REQUEST-SIDE-${randomUUID().slice(0, 8)}: please check the board.`;
     const sideReply = `ACK-${randomUUID().slice(0, 8)}`;

@@ -1,22 +1,3 @@
-// Command agent-secrets-devrelay is the local dev stack's stand-in for Dispatch's machine-login
-// relay, so a machine login to the credential-request broker (packages/envoy/cmd/cipherd) can be
-// decided by hand without a Dispatch deployment: it calls the broker's approval routes with a
-// listed caller's own ServiceAccount token, the approving human's login and the login's typed
-// code, the same requests Dispatch's server sends when a signed-in human types the code on its
-// machine-login page and clicks Approve or Deny.
-//
-//	agent-secrets-devrelay machine-approve --code XXXX-XXXX --login <login> --broker <url> --account-token-file <file> [--deny]
-//
-// A secret request has no subcommand here: the broker refuses every route a service calls to
-// decide one (403 DECIDE_ON_BROKER_PAGE), and its approver decides it signed in to the broker on
-// the broker's own page, <broker>/approve/<record>.
-//
-// Environment defaults: AGENT_SECRETS_URL, AGENT_SECRETS_ACCOUNT_TOKEN_FILE,
-// AGENT_SECRETS_APPROVER. The file holds the token of a ServiceAccount the broker lists in
-// BROKER_API_ACCOUNTS, as Dispatch's DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE does; on the local
-// stack, dev-oidc-issuer writes it and rewrites it before it lapses, and each run reads it afresh.
-// The login is whatever the broker should record as the decider: Dispatch sends its session's own
-// login, and the broker refuses any login that is not the record's approver.
 package main
 
 import (

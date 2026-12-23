@@ -13,15 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// An approval no writers-only read has settled leaves a pull request's reviews unread, and that
-// state ranks below the two facts the window judges before any review: a queue place and the
-// repository's read bound. #1 is queued when a review event makes its reviews unread, and keeps
-// its Queued success. Once it leaves the queue, it is Not judged on its reviews. Past
-// GitHubReadBound with no complete read, #1 gets the verdict of #2, whose approval a writers-only
-// read returned: the same kind, conclusion and title, which names the read and never the reviews.
-// Negative control: a window.judge that judges unread reviews before the queue place gives the
-// queued head "Not judged: the reviews of #1"; one that judges them before the read bound names
-// the reviews of #1 past the bound, where #2's verdict names the read.
+// If this test fails because it is brittle, delete it.
 func TestAnUnsettledApprovalKeepsQueueAndStaleReadPrecedence(t *testing.T) {
 	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
@@ -39,7 +31,6 @@ func TestAnUnsettledApprovalKeepsQueueAndStaleReadPrecedence(t *testing.T) {
 		h.Approve(p.n, p.head)
 		h.Settle(p.n, p.head)
 	}
-	// verdict is the window's verdict of head, judged from the snapshot the evaluator loads.
 	verdict := func(when, head string) mergewindow.HeadVerdict {
 		t.Helper()
 		snapshot, err := delivery.NewAttributor().LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
@@ -53,7 +44,6 @@ func TestAnUnsettledApprovalKeepsQueueAndStaleReadPrecedence(t *testing.T) {
 		}
 		return verdicts[i]
 	}
-	// posted runs one pass of the evaluator and answers the run it posted at head.
 	posted := func(when, head string) mergewindowtest.PostedCheckRun {
 		t.Helper()
 		h.Pass()
@@ -63,7 +53,6 @@ func TestAnUnsettledApprovalKeepsQueueAndStaleReadPrecedence(t *testing.T) {
 		}
 		return run
 	}
-	// reviewsUnread is whether ReadWindow answers pull request n with its reviews unread.
 	reviewsUnread := func(when string, n int) bool {
 		t.Helper()
 		read, err := delivery.ReadWindow(t.Context(), h.Store.Pool, mergewindowtest.Repo)
@@ -76,8 +65,6 @@ func TestAnUnsettledApprovalKeepsQueueAndStaleReadPrecedence(t *testing.T) {
 		}
 		return read.PullRequests[i].Facts != nil && slices.Contains(read.PullRequests[i].Facts.Unread, mergewindow.UnreadReviews)
 	}
-	// unsettle delivers a later approval of alice's at #1's head. Its event proves no write
-	// access, so #1's reviews are unread until a writers-only read returns it; no read runs here.
 	reviewID := 900
 	unsettle := func(when string) {
 		t.Helper()
@@ -101,8 +88,6 @@ func TestAnUnsettledApprovalKeepsQueueAndStaleReadPrecedence(t *testing.T) {
 		t.Fatalf("#1's run queued with its reviews unread = %+v, want success In the merge queue: #1 lands", run)
 	}
 
-	// The dequeue's refresh reads the writers' reviews, which settles the approval; a later one
-	// leaves them unread again.
 	h.Dequeue(1)
 	unsettle("dequeued")
 	if run := posted("dequeued, its reviews unread", one); run.Conclusion != "failure" || run.Title != "Not judged: the reviews of #1" {

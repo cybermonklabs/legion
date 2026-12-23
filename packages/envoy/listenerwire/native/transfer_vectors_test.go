@@ -1,8 +1,5 @@
 //go:build natslive
 
-// The transfer vectors, packages/contracts/fixtures/envoy-native/transfer.json, which
-// src/envoy-native-transfer.test.ts runs too.
-
 package native_test
 
 import (
@@ -18,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// transferStateVector is a valid transfer state: its key, the identities whose digests it names,
-// its exact bytes, the record decoded from them and, for a committed, open or activated state, its
-// followed subjects with their topic keys.
 type transferStateVector struct {
 	recordVector
 	SourceStreamID string `json:"source_stream_id"`
@@ -89,7 +83,6 @@ func readTransferVectors(t *testing.T) transferVectors {
 	return vectors
 }
 
-// transferFields is t as plain JSON values, in the names its encoding holds.
 func transferFields(t native.Transfer) map[string]any {
 	m := map[string]any{
 		"v":             float64(native.TransferVersion),
@@ -118,10 +111,8 @@ func transferFields(t native.Transfer) map[string]any {
 	return m
 }
 
-// fieldOrder is the field order every state's encoding keeps, each field present in its state.
 var fieldOrder = []string{"v", "state", "transfer", "session", "source_stream", "profile", "start", "floor_unknown", "reason", "topics", "transition", "role_cut"}
 
-// jsonKeys is the names of the JSON object raw holds, in the order they are written.
 func jsonKeys(t *testing.T, raw []byte) []string {
 	t.Helper()
 	decoder := json.NewDecoder(strings.NewReader(string(raw)))
@@ -143,9 +134,6 @@ func jsonKeys(t *testing.T, raw []byte) []string {
 	return keys
 }
 
-// largestTransfer is the largest legal committed state: a session id at NativeSessionIDMaxBytes,
-// every number at JSONSequenceMax, the longest reason word, TransferMaxTopics topics and a commit
-// time with nine fractional digits.
 func largestTransfer(t *testing.T) native.Transfer {
 	t.Helper()
 	topics := make([]string, native.TransferMaxTopics)
@@ -171,14 +159,6 @@ func largestTransfer(t *testing.T) native.Transfer {
 	}
 }
 
-// Each transfer state decodes to its record and encodes back to its exact bytes, in the stated
-// field order, naming its source stream and profile version by their SHA-256 digests, under the
-// key <sid>, whose subject $KV.envoy_transfers.<sid> answers no project; every refused value is
-// refused, for its reason where it names one, among them a committed state with no transition
-// identity, an open or activated state with no role-side cut, a prepared one with a start, a body
-// that is not UTF-8 and a state that names its source stream or profile version in full; the
-// transition reason names its transfer alone; and the largest legal committed, open and activated
-// states fit their exported maxima.
 func TestTransferVectors(t *testing.T) {
 	t.Parallel()
 	vectors := readTransferVectors(t)
@@ -243,7 +223,6 @@ func TestTransferVectors(t *testing.T) {
 		}
 	}
 
-	// The size case.
 	if native.TransferCommittedMaxBytes != 41880 || native.TransferActivatedMaxBytes != native.TransferCommittedMaxBytes+14+2*native.TransferRoleCutMaxBytes || native.TransferOpenMaxBytes != native.TransferActivatedMaxBytes-5 || native.TransferMaxBytes != native.TransferActivatedMaxBytes {
 		t.Errorf("the transfer maxima are %d, %d and %d (any state %d), off their derivation", native.TransferCommittedMaxBytes, native.TransferOpenMaxBytes, native.TransferActivatedMaxBytes, native.TransferMaxBytes)
 	}
@@ -283,13 +262,6 @@ func TestTransferVectors(t *testing.T) {
 	}
 }
 
-// Each transfer topic key is t.<tkey>.<topic>: its tkey the length-prefixed digest of
-// envoy-transfer-key-v1, the session id and the transfer id, shared by every subject of one
-// transfer and another for each transfer, and its topic the subject's topic digest. As a subject it
-// is 151 bytes at every session id up to the native bound, and its value is the subject, of at most
-// SubjectMaxBytes; a session id one byte past the bound is refused, and the transfer key stays the
-// session id alone. A committed, open or activated state names its followed subjects by those
-// digests, each under its topic key.
 func TestTransferTopicKeyVectors(t *testing.T) {
 	t.Parallel()
 	vectors := readTransferVectors(t)
@@ -384,7 +356,6 @@ func TestTransferTopicKeyVectors(t *testing.T) {
 			t.Errorf("%s: DecodeTransfer = %+v, %v; want a commit of %d topics", row.Name, transfer, err, len(row.Followed))
 			continue
 		}
-		// The same state naming its followed subjects in place of their digests is refused.
 		if len(row.Followed) > 0 {
 			var state map[string]any
 			if err := json.Unmarshal([]byte(row.Value), &state); err != nil {

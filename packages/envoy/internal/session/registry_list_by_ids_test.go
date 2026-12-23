@@ -6,8 +6,6 @@ import (
 	"time"
 )
 
-// TestSessionRegistryListByIDsSelectsOnlyNamedSessions checks cache lookup and state filtering
-// against a clock the test advances across both windows while the bucket still holds the rows.
 func TestSessionRegistryListByIDsSelectsOnlyNamedSessions(t *testing.T) {
 	t.Parallel()
 	clock := &heldClock{now: time.Now()}

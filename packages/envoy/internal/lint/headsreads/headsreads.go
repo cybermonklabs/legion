@@ -1,34 +1,3 @@
-// Package headsreads holds plan D30's inventory of the reads of pull_request_heads on the results
-// path of package internal/dispatch/delivery, and plan D32's rule that a read-only read keeps
-// nothing after its request.
-//
-// Each head read of the results path is one statement for both of its callers, a writer's results
-// read and a read-only caller's, with one function that takes the request's answers (HeadAnswers):
-// resultsHeadsReads, the census of internal/dispatch/delivery/read_only_fold_test.go, names each
-// with its function and its statement, and TestEachHeadsReadOnTheResultsPathIsOneStatement there
-// runs each and holds it to sending that one statement. A second copy of a writer's read, or a
-// second entry point of one, would be a read no test holds to the writer's statement; and an
-// answer kept past its request would make a read-only read answer what another request learned.
-// The rule reads the package's non-test files, as go build selects them, by name, and reports:
-//
-//   - a type but answerShapes that holds an answer shape, directly or through another such type,
-//     and every function or method that takes one, as a parameter or as its receiver;
-//   - a field of a type the server holds for the process that processHolds does not name, and a
-//     field it names that the type does not hold;
-//   - a function or method that takes the request's answers and that the registry
-//     (resultsHeadsReads, answeredReads) does not name;
-//   - a name in the registry that the package does not declare;
-//   - a read whose statement is not a constant or variable of the package, or is not reached from
-//     the read's function, or is reached from another exported function: a second entry point.
-//
-// A name is read as every declaration of the package it could refer to, so a method call reaches
-// every method of that name, and a keyed field of a literal of a package struct type, where that
-// type declares the field a headsStatement, is read as a declaration of its own: a constructor
-// that builds a read's statement into its type runs nothing, and the method that reads the field
-// runs it.
-//
-// The censuses are a test file's, so the rule is judged in the pass of package delivery whose files
-// hold its test files; the package's plain pass reports nothing.
 package headsreads
 
 import (
@@ -45,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// Analyzer reports each break of the heads reads' inventory of package delivery, and each type,
-// field or function of its non-test files that keeps a request's answers past it.
 var Analyzer = &analysis.Analyzer{
 	Name: "headsreads",
 	Doc:  "reports, in the non-test files of internal/dispatch/delivery, a type that keeps a request's answers past it, a field of a process-held type processHolds does not name, a function taking HeadAnswers that resultsHeadsReads and answeredReads do not name, a stale entry of those censuses, and a heads read whose statement its one function does not reach or another exported function reaches",

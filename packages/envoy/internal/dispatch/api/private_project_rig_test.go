@@ -12,31 +12,107 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+func TestIssueActivityRespectsTheChildsProject(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	parent := rig.issue(t, brokerTestProject, "Public parent", nil)
+	child := rig.issue(t, privateTestProject, "Child in another project", nil)
+	patch := func(fields map[string]any) *httptest.ResponseRecorder {
+		return rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+child, fields)
+	}
+	requireTaken(t, "link the child", patch(map[string]any{"parent": parent}), http.StatusOK)
+	requireTaken(t, "change the child's status", patch(map[string]any{"status": "in_progress"}), http.StatusOK)
+	requireTaken(t, "unlink the child", patch(map[string]any{"parent": nil}), http.StatusOK)
+
+	paths := []string{
+		"/api/v1/issues/" + parent + "/events",
+		"/api/v2/issues/" + parent + "/events",
+	}
+	tags := make([]string, len(paths))
+	assertChild := func(t *testing.T, response *httptest.ResponseRecorder) {
+		t.Helper()
+		requireTaken(t, "read the visible child's events", response, http.StatusOK)
+		for _, text := range []string{child, `"in_progress"`, `"child.added"`, `"child.removed"`, `"child.status"`} {
+			if !strings.Contains(response.Body.String(), text) {
+				t.Fatalf("visible child activity lacks %q: %s", text, response.Body)
+			}
+		}
+	}
+	for i, path := range paths {
+		open := rig.send(t, scopedToken, http.MethodGet, path, nil)
+		assertChild(t, open)
+		tags[i] = open.Header().Get("ETag")
+		if tags[i] == "" {
+			t.Fatalf("public activity feed %s has no validator", path)
+		}
+	}
+	rig.makePrivate(t)
+	requireTaken(t, "read the private child without access",
+		rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+child, nil), http.StatusNotFound)
+	for i, path := range paths {
+		t.Run(path, func(t *testing.T) {
+			assertChild(t, rig.asPerson(t, http.MethodGet, path, nil))
+			request := rig.caller.presenting(t, http.MethodGet, path, scopedToken, nil)
+			request.Header.Set("If-None-Match", tags[i])
+			conditional := rig.serve(request)
+			if conditional.Code != http.StatusOK || conditional.Header().Get("ETag") == tags[i] {
+				t.Errorf("after closing the child's project, %s answered %d with ETag %q; want a fresh page",
+					path, conditional.Code, conditional.Header().Get("ETag"))
+			}
+			v2 := strings.HasPrefix(path, "/api/v2/")
+			assertParentOnly := func(response *httptest.ResponseRecorder) {
+				t.Helper()
+				requireTaken(t, "read the parent's visible activity", response, http.StatusOK)
+				var items []model.Event
+				if v2 {
+					page := decodeBody[page[model.Event]](t, response)
+					items = page.Items
+					if page.Total != 1 {
+						t.Errorf("parent-only activity total = %d; want 1", page.Total)
+					}
+				} else {
+					items = decodeBody[[]model.Event](t, response)
+				}
+				if len(items) != 1 || items[0].Type != "issue.created" ||
+					strings.Contains(response.Body.String(), child) || strings.Contains(response.Body.String(), `"in_progress"`) {
+					t.Errorf("parent-only activity reader got %s; want only the parent's creation", response.Body)
+				}
+			}
+			assertParentOnly(rig.send(t, scopedToken, http.MethodGet, path, nil))
+			assertParentOnly(conditional)
+			sort := "?order=desc"
+			if v2 {
+				sort = "?sort=-seq"
+			}
+			assertParentOnly(rig.send(t, scopedToken, http.MethodGet, path+sort+"&limit=1", nil))
+		})
+	}
+	batch := "/api/v2/events/pages?issue=" + parent + "&events_limit=1"
+	inside := rig.asPerson(t, http.MethodGet, batch, nil)
+	if inside.Code != http.StatusOK || !strings.Contains(inside.Body.String(), `"child.removed"`) {
+		t.Fatalf("latest activity of the parent for the authorized reader: %d %s", inside.Code, inside.Body)
+	}
+	outside := rig.send(t, scopedToken, http.MethodGet, batch, nil)
+	if outside.Code != http.StatusOK || !strings.Contains(outside.Body.String(), `"issue.created"`) {
+		t.Errorf("latest activity in the projected page: got %d %s, want the parent's creation",
+			outside.Code, outside.Body)
+	}
+}
+
 const (
-	// privateTestProject is the project each test makes private.
 	privateTestProject = "PRIV"
-	// scopedToken names brokerTestProject alone, so it does not name privateTestProject.
-	scopedToken = "a-token-naming-its-own-project"
-	// namingToken names privateTestProject alone.
-	namingToken = "a-token-naming-the-private-project"
-	// missingIssue is an issue key that no issue holds.
-	missingIssue = "NONE-1"
-	// missingProject is a project key that no project holds.
-	missingProject = "NONE"
-	// missingResult is a result id that no result holds.
-	missingResult = "5d4a3b2c-1e0f-4a9b-8c7d-6e5f4a3b2c1d"
+	scopedToken        = "a-token-naming-its-own-project"
+	namingToken        = "a-token-naming-the-private-project"
+	missingIssue       = "NONE-1"
+	missingProject     = "NONE"
+	missingResult      = "5d4a3b2c-1e0f-4a9b-8c7d-6e5f4a3b2c1d"
 )
 
-// privateProjectRig is the broker-token rig with the projects brokerTestProject and
-// privateTestProject, both public until makePrivate, and the two broker tokens scopedToken and
-// namingToken, both of one key and one session.
 type privateProjectRig struct {
 	*brokerTokenRig
 	caller *brokerCaller
 }
 
-// newPrivateProjectRig builds the rig on a server built from serving, each option applied to its
-// broker-token verifier's options.
 func newPrivateProjectRig(t *testing.T, serving testServerOptions, options ...func(*ciphertoken.Options)) *privateProjectRig {
 	t.Helper()
 	rig := &privateProjectRig{brokerTokenRig: newBrokerTokenRigOn(t, serving, options...), caller: newBrokerCaller(t)}
@@ -53,7 +129,6 @@ func newPrivateProjectRig(t *testing.T, serving testServerOptions, options ...fu
 	return rig
 }
 
-// issue is the key of an issue a person files in project with title and fields.
 func (rig *privateProjectRig) issue(t *testing.T, project, title string, fields map[string]any) string {
 	t.Helper()
 	body := map[string]any{"project": project, "title": title, "force": true}
@@ -63,8 +138,6 @@ func (rig *privateProjectRig) issue(t *testing.T, project, title string, fields 
 	return createdIssue(t, "file "+title, rig.asPerson(t, http.MethodPost, "/api/v1/issues", body)).Key
 }
 
-// makePrivate makes privateTestProject private, with the test's person as its owner, in one
-// transaction of the rig's database.
 func (rig *privateProjectRig) makePrivate(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
@@ -85,15 +158,11 @@ func (rig *privateProjectRig) makePrivate(t *testing.T) {
 	}
 }
 
-// send is the request of the rig's caller under token.
 func (rig *privateProjectRig) send(t *testing.T, token, method, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	return rig.serve(rig.caller.presenting(t, method, path, token, body))
 }
 
-// written is what a refused write must leave as it was: the status, the parent and the last_seq
-// of each issue of keys, the rows of issues, issue_links, check_results, check_result_retractions,
-// going_requests and near_copy_checks, and the events, comments and asks of each issue of keys.
 func (rig *privateProjectRig) written(t *testing.T, keys ...string) string {
 	t.Helper()
 	var held string
@@ -115,10 +184,6 @@ func (rig *privateProjectRig) written(t *testing.T, keys ...string) string {
 	return held
 }
 
-// refusedAsMissing fails t unless private, the write to the private project's target, answers
-// status and code, and answers exactly what missing, the same write to a target that does not
-// exist, answers, once missingTarget is read as privateTarget in missing's body. Neither write may
-// change what written reads of keys.
 func (rig *privateProjectRig) refusedAsMissing(t *testing.T, keys []string, status int, code, privateTarget, missingTarget string, private, missing func() *httptest.ResponseRecorder) {
 	t.Helper()
 	before := rig.written(t, keys...)
@@ -140,7 +205,6 @@ func (rig *privateProjectRig) refusedAsMissing(t *testing.T, keys []string, stat
 	}
 }
 
-// requireTaken fails t unless response answers status.
 func requireTaken(t *testing.T, what string, response *httptest.ResponseRecorder, status int) {
 	t.Helper()
 	if response.Code != status {

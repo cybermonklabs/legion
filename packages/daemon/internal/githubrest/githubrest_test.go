@@ -16,9 +16,6 @@ import (
 	"time"
 )
 
-// Post sends its body as JSON with the installation token, reads a 2xx answer such as GitHub's
-// 201 Created, and gives any other answer back as an *Answer naming the method, the path and the
-// status, so a caller can tell GitHub's refusal from a failed request.
 func TestPostSendsJSONAndAnswersWithTheStatus(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var sent struct {
@@ -52,9 +49,6 @@ func TestPostSendsJSONAndAnswersWithTheStatus(t *testing.T) {
 	}
 }
 
-// GetRaw asks for GitHub's raw media type with the installation token and answers the body as
-// GitHub sent it, which is no JSON, and it sends its GET whole even on a client with ETags: a 404,
-// as any answer other than 2xx, is an *Answer naming the path without its query.
 func TestGetRawAnswersTheBodyGitHubSentUnderTheRawMediaType(t *testing.T) {
 	const file = "# Not JSON\n\n{ a brace and a \"quote\"\n"
 	var conditional atomic.Bool
@@ -133,13 +127,6 @@ func TestGetRawBoundedStopsAtTheFirstExcessByte(t *testing.T) {
 	}
 }
 
-// RetryAfter reads GitHub's rate limit from the error a call returns, wrapped or not: an *Answer
-// for an answer other than 2xx. It names how long GitHub asks the caller to wait and the budget
-// the limit spent: a Retry-After, a limit that reports no primary budget spent, or one whose
-// message names the secondary limit, whatever x-ratelimit-remaining says, is GitHub's secondary
-// limit, which every call of the token meets; a primary limit spends the budget
-// x-ratelimit-resource names, or the REST API's core budget when it names none. Any other error is
-// no limit.
 func TestRetryAfterNamesTheBudgetALimitSpent(t *testing.T) {
 	reset := strconv.FormatInt(time.Now().Add(10*time.Minute).Unix(), 10)
 	const limited = `{"message":"API rate limit exceeded"}`
@@ -184,9 +171,6 @@ func TestRetryAfterNamesTheBudgetALimitSpent(t *testing.T) {
 	}
 }
 
-// GetPages and GetListPages follow GitHub's next pages wherever GitHub names them on the API's own
-// origin, its /repositories/<id>/ form included, and an answer on such a page names that page's
-// path. A next page on another host is refused before the token is sent there.
 func TestGetPagesFollowsNextPagesOnTheAPIsOriginOnly(t *testing.T) {
 	var elsewhere atomic.Int32
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -255,8 +239,6 @@ func TestGetPagesFollowsNextPagesOnTheAPIsOriginOnly(t *testing.T) {
 	}
 }
 
-// A list GitHub answers as an object's field is read from that field, and an answer without it is
-// an error naming the field, never an empty list a caller would read as nothing required or run.
 func TestGetListPagesRefusesAnAnswerWithoutTheField(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/repos/acme/widgets/actions/runs" {
@@ -279,9 +261,6 @@ func TestGetListPagesRefusesAnAnswerWithoutTheField(t *testing.T) {
 	}
 }
 
-// GitHub's secondary rate limit can answer a 403 with only its message to say so: no retry-after,
-// and x-ratelimit-remaining well above 0. That answer is a rate limit, waited the minute GitHub's
-// documentation names for a limit that names no wait. A 403 whose message is anything else is not.
 func TestASecondaryRateLimitNamedOnlyByItsMessageIsARateLimit(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -312,9 +291,6 @@ func TestASecondaryRateLimitNamedOnlyByItsMessageIsARateLimit(t *testing.T) {
 	}
 }
 
-// A 403 naming x-ratelimit-reset far in the future - a host clock behind GitHub's, or a limit
-// GitHub's documentation allows up to an hour out - waits no longer than an hour, GitHub's primary
-// rate limit's window, rather than stretching the nak delay and the held limit out past it.
 func TestARateLimitsResetFarInTheFutureWaitsNoLongerThanAnHour(t *testing.T) {
 	reset := strconv.FormatInt(time.Now().Add(6*time.Hour).Unix(), 10)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -334,9 +310,6 @@ func TestARateLimitsResetFarInTheFutureWaitsNoLongerThanAnHour(t *testing.T) {
 	}
 }
 
-// Every answer other than 2xx carries its rate-limit headers as GitHub sent them, which decide
-// nothing: a 403 naming the primary limit in its body alone, with calls left in its headers, is no
-// rate limit to this client, as before, and still carries what GitHub said for its caller's log.
 func TestAnAnswerCarriesTheRateLimitHeadersGitHubSent(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("X-RateLimit-Limit", "15000")
@@ -360,19 +333,6 @@ func TestAnAnswerCarriesTheRateLimitHeadersGitHubSent(t *testing.T) {
 	}
 }
 
-// Limit reads an answer another client received as this client reads its own. Whether the answer
-// is GitHub's rate limit is RateLimited's rule: a 429, or a 403 with X-RateLimit-Remaining: 0, a
-// Retry-After, or a message naming the secondary limit (spelled "rate limit" or "rate-limit") or
-// GitHub's abuse detection mechanism. Which limit it is, is spent's rule, which never reads the
-// status: the secondary limit where the message names it, whatever X-RateLimit-Remaining says
-// (octokit's throttling plugin reads a message saying "secondary rate" before that header, and
-// this package reads the older "abuse detection mechanism" the same way), or where the answer has
-// a Retry-After or no X-RateLimit-Remaining: 0; and otherwise the core limit (or the budget
-// X-RateLimit-Resource names). So only a 429 or a 403 with X-RateLimit-Remaining: 0, no Retry-After
-// and no such message is the core limit. The wait is retryAfter's, the one this client's own
-// Answer carries: the Retry-After, else until the reset where no requests are left, as GitHub's
-// documentation asks of the secondary limit too, else a minute. An answer that is no limit asks
-// for no wait.
 func TestLimitSaysWhichLimitAnAnswerIs(t *testing.T) {
 	now := time.Date(2026, 11, 15, 16, 0, 0, 0, time.UTC)
 	reset := strconv.FormatInt(now.Add(10*time.Minute).Unix(), 10)
@@ -419,9 +379,6 @@ func TestLimitSaysWhichLimitAnAnswerIs(t *testing.T) {
 		{name: "a 429 naming the secondary limit with no requests left and no Retry-After", status: http.StatusTooManyRequests,
 			headers: map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset, "X-RateLimit-Resource": "core"},
 			body:    secondary, limited: true, budget: BudgetSecondary, wait: 10 * time.Minute},
-		// A Retry-After past what a time.Duration holds in nanoseconds wrapped negative when its
-		// seconds were multiplied whole, and a caller slept the negative wait as none. The seconds
-		// are clamped to a day first (maxRetryAfter).
 		{name: "a Retry-After past what a duration holds", status: http.StatusForbidden,
 			headers: map[string]string{"Retry-After": "9223372037"}, body: `{"message":"invented"}`,
 			limited: true, budget: BudgetSecondary, wait: maxRetryAfter},
@@ -444,11 +401,6 @@ func TestLimitSaysWhichLimitAnAnswerIs(t *testing.T) {
 	}
 }
 
-// GitHub's answer that a query ran out of its time is read from the answer's body, however the
-// caller wrapped the answer (NamesTimeout); an error that only quotes the words, and GitHub's
-// other answers, are not it. Answered says which outcomes are GitHub's answers: its data, an
-// answer other than 2xx and GraphQL errors, wrapped or not; a deadline, or any error that carries
-// no answer of GitHub's, is none.
 func TestATimeoutAndAnAnswerAreReadFromGitHubsAnswer(t *testing.T) {
 	timedOut := &Answer{Method: http.MethodPost, Path: "/graphql", Status: http.StatusBadGateway,
 		Body: `{"message":"We couldn't respond to your request in time. Sorry about that. Please try resubmitting your request and contact us if the problem persists."}`}

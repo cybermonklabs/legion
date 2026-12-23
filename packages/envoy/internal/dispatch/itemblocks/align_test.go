@@ -7,12 +7,10 @@ import (
 	"testing"
 )
 
-// live is a stored paragraph at position, holding text.
 func live(id, text string, position int) Stored {
 	return Stored{ID: id, Type: "paragraph", Hash: Hash(text), Position: position}
 }
 
-// removed is a stored paragraph removed while it held text.
 func removed(id, text string) Stored {
 	return Stored{ID: id, Type: "paragraph", Hash: Hash(text), Position: -1}
 }
@@ -25,8 +23,6 @@ func paragraphs(texts ...string) []Block {
 	return blocks
 }
 
-// storedAfter is what an item holds once ids name next's blocks: each block of next live at its
-// position, and every other block of stored removed with the hash it last held.
 func storedAfter(stored []Stored, next []Block, ids []string) []Stored {
 	var out []Stored
 	for index, block := range next {
@@ -72,9 +68,6 @@ func TestAlign(t *testing.T) {
 	}
 }
 
-// A body the parser refuses splits at blank lines, and the blocks whose text is unchanged keep
-// their ids by text. A loose list splits into one piece per item in the fallback: the pieces take
-// new ids and the list's is removed, and an edit back to the parsed body restores it by rule 2.
 func TestAlignKeepsIdsAcrossASwitchToTheFallback(t *testing.T) {
 	align := func(stored []Stored, body string, counter int) ([]Stored, []string, int) {
 		t.Helper()
@@ -110,7 +103,6 @@ func TestAlignKeepsIdsAcrossASwitchToTheFallback(t *testing.T) {
 }
 
 func TestCarry(t *testing.T) {
-	// carry splits body, carries each id at the offset of its text in body, and aligns.
 	carry := func(stored []Stored, body string, counter int, spans ...Carried) ([]string, int) {
 		t.Helper()
 		carried, err := ReadCarried(stored, body, spans)
@@ -141,7 +133,6 @@ func TestCarry(t *testing.T) {
 			[]Carried{{"b1", 0}, {"b2", 7}, {"b3", 14}}, []string{"b1", "b3"}, 4,
 		},
 		{
-			// Align would mint an id for the reworded block; the carried span keeps it.
 			"a carried id whose block moved keeps it", abc, "Gamma moved.\n\nAlpha.\n\nBeta.",
 			[]Carried{{"b3", 0}, {"b1", 14}, {"b2", 22}}, []string{"b3", "b1", "b2"}, 4,
 		},
@@ -159,8 +150,6 @@ func TestCarry(t *testing.T) {
 			[]Carried{{"b1", 8}}, []string{"b3", "b1"}, 4,
 		},
 		{
-			// A span starting in the blank lines after Beta. belongs to Beta.'s range, where b2
-			// already stands: a join. Nothing takes b3 back by its text.
 			"a span starting in the blank lines belongs to the block before them", abc, "Alpha.\n\nBeta.\n\nGamma.",
 			[]Carried{{"b1", 0}, {"b2", 8}, {"b3", 13}}, []string{"b1", "b2", "b4"}, 5,
 		},

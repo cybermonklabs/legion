@@ -2,8 +2,6 @@ package runtime
 
 import "testing"
 
-// A trailing credential segment, optionally followed by _FILE, or PRIVATE_KEY anywhere, in any
-// case — and nothing that merely contains one of those words.
 func TestIsSecretLikeName(t *testing.T) {
 	for name, want := range map[string]bool{
 		"ANTHROPIC_API_KEY":          true,

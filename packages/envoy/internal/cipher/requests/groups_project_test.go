@@ -1,6 +1,3 @@
-// groups_project_test.go holds the sites where a Google group's rule and a private Dispatch
-// project's rule both decide: a group's secret tagged with a private project is listed, decided,
-// and revoked by a member only while the member may also see the project.
 package requests
 
 import (

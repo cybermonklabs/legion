@@ -13,8 +13,6 @@ import (
 	"testing"
 )
 
-// Both builds share dependency storage during a roll. Servers before link merges ignore new
-// PATCH members, so the CLI must not mistake their unchanged answer for an applied change.
 func TestTwoBuildsKeepADependencyBothWays(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
@@ -63,8 +61,6 @@ func TestTwoBuildsKeepADependencyBothWays(t *testing.T) {
 			jsonBody(t, map[string]any{"blocked_by": want}), http.StatusOK)
 
 		home := t.TempDir()
-		// read has no --json. Its exit status shows that this CLI takes an issue answer with no
-		// needs. api prints the previous server's answer, whose blocked_by must hold the target.
 		cli.runOK(t, previous, builds.buildName(previous), home, "read", "--issue", issue)
 		answered := cli.runOK(t, previous, builds.buildName(previous), home, "api", "--path", path)
 		requireDependency(t, "the "+builds.buildName(previous)+", as "+cli.name+"'s dispatch api prints it,",
@@ -105,9 +101,6 @@ func TestTwoBuildsKeepADependencyBothWays(t *testing.T) {
 		}
 		reset(t)
 
-		// The retired flags send nothing. Their runs go to a front that counts each request and
-		// answers it 500 without passing it on, so a regression that sent the retired write fails
-		// the count and cannot replace the shared issue's list.
 		var requests atomic.Int64
 		front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			requests.Add(1)
@@ -137,7 +130,6 @@ func TestTwoBuildsKeepADependencyBothWays(t *testing.T) {
 			})
 		}
 
-		// Same-tree pairings and later releases can already support link merges.
 		supportsMerges := func(server *dispatchProcess) bool {
 			body := jsonBody(t, map[string]any{
 				"title": "A dependency changed by the current CLI", "needs_add": []string{},

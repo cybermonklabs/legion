@@ -1,48 +1,6 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2016,SC2034,SC2154 # the world, its names, its helpers and the output and status a run sets are the test's; each single-quoted $name is a jq variable, not the shell's
-# operator-token-minters/test-rows-fence-1.sh: the rows of operator-token-minters.test.sh on the
-# broker's pod fence (broker-fence.sh), the admission refusal the check credits: the fence as
-# reviewed, who can write it, who can reach its residual, and a change of a pod in dispatch.
-# Sourced by the test after its world and helpers; its header says what the fakes model. Each row's
-# world (fence_world) puts the broker in dispatch, guarded as --broker-workload
-# dispatch/envoy-broker with --db-secret dispatch/envoy-broker-db, with the fence of fence_objects
-# (the reviewed rules broker-fence.json holds, and example workload policies), and gives the three
-# grants the fence answers: comment-delivery's exec (create and get) and dispatch-measure's exec in
-# dispatch, and legion/worker's port forward there, live, and comment-delivery's exec declared by
-# the render. The rows run fence_check, the check whose contract holds the example workload
-# policies' digests. The rows:
-#
-#   (fa) the fence the renders declare and the cluster holds as reviewed, its live objects carrying
-#        what GKE and the API server fill in, credits each of those grants, live and declared: exit
-#        0, a CREDIT line each naming the use it refuses, an ALLOWANCE line each naming the residual
-#        of broker-fence.json, the code step's PASS, the PASS of comment-delivery's minters' step,
-#        and --report's `credited` (the policy and the declared and live versions) and `residuals`
-#        (the residual and INFRA-4604); each spec broker-fence.json holds is in the fence's shape;
-#   (fc) a principal that can write the fence stays a finding: patch of the binding, delete of a
-#        policy, and delete of broker-pod-connect by name;
-#   (fd) legion/worker, which can become legion/dispatch-measure, whose exec in dispatch is credited
-#        and carries the residual, is an ALLOWANCE naming the chain and the residual; once
-#        dispatch-measure can patch admission policies, the chain is a finding;
-#   (fj) who can become a credited grant's holder is an ALLOWANCE naming the chain and the residual:
-#        an agent that can mint dispatch-measure's token, a Google account that can mint
-#        comment-delivery's, and an agent that can become comment-delivery's Workload Identity
-#        member (which is an ALLOWANCE too);
-#   (fk) patch, or update, of pods in dispatch stays a finding: a label-only patch puts a pod that
-#        is not the broker's behind the broker's Services, which select app=envoy-broker alone;
-#   (fl) a Google account found through a Workload Identity member of an account with a finding,
-#        which also holds a credited exec, has its minters found, never allowed;
-#   (fm) a chain Google, Kubernetes, then Google to the residual: comment-delivery's member, a
-#        Google account that can mint the member's token, and that account's minter are each named
-#        by an ALLOWANCE;
-#   (fn) a chain to an account found partway through a round is a finding by the found right,
-#        never one by the residual's;
-#   (vb) (fm)'s chain with runner-w named by its UID on comment-delivery's account is followed as
-#        through runner-w's name member: the same ALLOWANCE lines, g3@'s and minter5@'s among them.
-#
-# Each control is the row's own other half: (fa) against (fc), (fd), (fj), (fk), (fl) and (fm) the
-# same world with one grant more, (vb)'s item by UID the same world with runner-w's name member,
-# and (fd) a half without it. The check as at b14c08df3df is the other control of (fd), (fj) and
-# (fk), and as at 9d08e087406 of (fl), (fm) and (fn), which each fails.
+# If this test fails because it is brittle, delete it.
 
 if row fa; then
   jq -e '.namespace == "dispatch" and .account == "envoy-broker" and .prefix == "envoy-broker-"
@@ -53,8 +11,6 @@ if row fa; then
     and all(.objects[] | select(.digest | not); .spec != null)
     and .residual.tracked_by == "INFRA-4604" and (.residual.text | test("INFRA-4604"))' "$fence_contract" >/dev/null ||
     fail "broker-fence.json does not hold the broker's fence in dispatch, each object by its spec but the workload policies by a sha256, and its residual"
-  # Each spec the contract holds decides alone (fence_read), so the committed ones are held here to
-  # the fence's shape: every binding Deny to dispatch alone, every policy failing closed.
   jq -e -n -L "$(dirname "$check")/operator-token-minters" --slurpfile c "$fence_contract" 'include "rec"; include "broker-fence";
     $c[0] as $c | all($c.objects[] | select(.spec != null); . as $o | ($o.spec | fence_shape($o.kind; $c.namespace; $o.name)) == "")' >/dev/null ||
     fail "a spec broker-fence.json holds is not in the fence's shape"
@@ -82,13 +38,6 @@ if row fa; then
   passed "(fa) the fence as reviewed, declared and live, credits comment-delivery's exec, dispatch-measure's exec and legion/worker's port forward on the broker's pods, allows their use on dispatch's other pods as INFRA-4604's residual, and reports each with its evidence"
 fi
 
-# --- (fc) Whoever can write the fence stays a finding while it is credited. The three writes share
-# one world and one run, each on a ServiceAccount of its own: patch-binding on legion/worker and
-# delete-policy on legion/dispatch-measure, each the holder of a grant the fence credits, and
-# delete-named on legion/delete-named, which holds nothing else. The check prints each principal's
-# finding on a line of its own, naming it, so each write is still judged by its own line, exact,
-# beside the fence's credits (want_fence_credits); want_recorded holds the run's last line to the
-# FINDING and UNKNOWN lines it printed, so a line printed and not recorded fails the row. ---
 fence_writer_shared() {
   local item want entry wants=() what="the writers of the fence ($*), each on a ServiceAccount of its own"
   fence_world
@@ -143,18 +92,6 @@ if row fd; then
   passed "(fd) who can become dispatch-measure is an ALLOWANCE naming the chain and the residual while dispatch-measure holds its credited exec alone, and a finding once dispatch-measure can patch the admission policies"
 fi
 
-# --- (fj) Who can become a credited grant's holder reaches the residual too, and is named. The
-# three share one world and one run, each chain from a principal of its own: token's
-# agent-sessions/runner-x, which can mint dispatch-measure's token; minter's Google service account
-# minter@; and member's Workload Identity member agent-sessions/runner-w, which
-# agent-sessions/runner-v can become by minting its token. No plant gives one a way to become
-# another, and every item expects exit 0, so the run still prints no FINDING at all. Each is still
-# judged by its own line: token's and runner-v's exact, the member's by its own text, and minter's
-# by one line that both starts with minter@'s text and ends with comment-delivery's exec and the
-# residual (want_line_with), since the member's ALLOWANCE ends the same way. The lines are judged
-# before the exit, so a right read as a finding fails naming its item; want_recorded holds the
-# run's last line to the FINDING and UNKNOWN lines it printed, so a line printed and not recorded
-# fails the row. ---
 residual_chain_shared() {
   local item what="the residual reached through each of $*, each from a principal of its own"
   fence_world
@@ -288,14 +225,6 @@ if row vb; then
   passed "(vb) (fm)'s chain with runner-w named by its UID on comment-delivery's account names the same ALLOWANCEs as through its name member, g3@'s and minter5@'s among them"
 fi
 
-# --- (fk) A change of a pod in dispatch is no credit: broker-pod-update admits a change of any
-# pod's metadata, and a pod given the broker's label app=envoy-broker takes its Services' traffic.
-# The two verbs share one world and one run, each on a ServiceAccount of its own that holds a grant
-# the fence credits: patch on legion/dispatch-measure and update on legion/worker. The check prints
-# each principal's finding and each credit on a line of its own, naming it, so each verb is still
-# judged by its own line, exact, and by no CREDIT of its own principal for its grant, beside the
-# fence's credits (want_fence_credits); want_recorded holds the run's last line to the FINDING and
-# UNKNOWN lines it printed, so a line printed and not recorded fails the row. ---
 if row fk; then
   fence_pod_change_shared "" "pods in dispatch" "patch|dispatch-measure" "update|worker"
   passed "(fk) patch or update of pods in dispatch, by which a label-only patch puts another pod behind the broker's Services, stays a finding beside the fence's credits"

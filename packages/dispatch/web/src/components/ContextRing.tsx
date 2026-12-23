@@ -14,41 +14,25 @@ import {
 } from "../theme/shell-classes";
 import { usePanelDismiss } from "./usePanelDismiss";
 
-/** The two figures a session's `context` frame carries (INFRA-812). */
 export interface ContextUsage {
-  /** The current model's context window, in tokens. */
   readonly contextWindow: number;
-  /** Context tokens the conversation holds now, as the host estimates them. */
   readonly tokens: number;
 }
 
-/** A share this high is nearly full: the ring turns amber and the panel says what follows. */
 const NEARLY_FULL_PERCENT = 80;
 
-/** The ring's geometry: a 16 px box, so a 6 px radius leaves room for the 2.5 px stroke. */
 const RADIUS = 6;
 const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
 
-/** Both figures are counts a person reads at a glance: 68000 is `68,000`. */
 const count = new Intl.NumberFormat("en-US");
 
-/** What the panel says about a window that is filling, and about one that is nearly full. The
- *  panel carries no control: compacting the session from here would drive the agent. */
 const FILLING_TEXT =
   "When it is nearly full the session drops its oldest turns, so give it less to read, or give the next piece of work to another agent.";
 const NEARLY_FULL_TEXT =
   "This window is nearly full. The session drops its oldest turns from here on, so give it less to read, or give the next piece of work to another agent.";
-/** What the open panel says while the session reports no window: the reader opened the panel,
- *  so it stays open and says what is missing rather than closing by itself. */
 const NO_READING_TEXT =
   "The session is not reporting its context window now. Its next reading shows here.";
 
-/**
- * The share of the window in use, as a whole percent: 68,000 of 200,000 is 34. A session that
- * published no figures has no share, and neither has a window of zero or a count that is not a
- * finite number — a ring drawn at 0 percent would report a figure the session never gave, which
- * is the one thing R3 forbids. A host that counts more tokens than the window holds reads 100.
- */
 export function contextShare(usage: ContextUsage | undefined): number | undefined {
   if (usage === undefined) return undefined;
   const { contextWindow, tokens } = usage;
@@ -58,25 +42,11 @@ export function contextShare(usage: ContextUsage | undefined): number | undefine
 }
 
 export interface ContextRingProps {
-  /** The host changes whether the panel is open. */
   readonly onOpenChange: (open: boolean) => void;
   readonly open: boolean;
-  /** The session's newest `context` frame, or undefined for a session that published none. */
   readonly usage: ContextUsage | undefined;
 }
 
-/**
- * How much of its context window a session fills, as a ring with the share beside it, and a
- * panel holding the tokens, the window and what a nearly full window means (INFRA-812, R3). It
- * holds no width of its own beyond its own content, so the live view's row keeps it, in its
- * Window group, at the right edge of the message box at every width.
- *
- * The host owns `open`, as `MultiSelect`'s does. Escape closes the panel wherever the focus is,
- * and so does a pointer press outside it. A session that reports no window draws no ring, since a
- * ring at 0 percent would report a figure the session never gave; but a panel the reader opened
- * is the reader's, so while it is open the ring stays, reading "No reading", and the panel says
- * the window is not reported until the next reading fills it.
- */
 export function ContextRing({ onOpenChange, open, usage }: ContextRingProps): ReactNode {
   const share = contextShare(usage);
   const triggerRef = useRef<HTMLButtonElement>(null);

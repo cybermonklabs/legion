@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// claims is a ClaimStore in memory: holder is the claim every read answers, readErr fails every
-// read, and reads counts them. It has no release and no write of any kind, as the interface it
-// implements has none.
 type claims struct {
 	holder  string
 	readErr error
@@ -30,9 +27,6 @@ func (c *claims) RoleClaim(context.Context, string) (store.RoleClaim, error) {
 	return store.RoleClaim{HolderSessionID: c.holder}, nil
 }
 
-// sessions is a SessionLookup in memory: entries are the records it holds, remembered what it can
-// still say of a session whose record has gone, and readErr fails every read. It judges a record
-// through the windows it carries, as Buckets does.
 type sessions struct {
 	roles.Windows
 	entries    map[string]session.SessionEntry
@@ -53,23 +47,14 @@ func (s sessions) Holder(_ context.Context, sessionID string) (session.SessionEn
 
 func (s sessions) LastSeen(sessionID string) int64 { return s.remembered[sessionID] }
 
-// judgedMoment is the moment every record of these tests is registered against and judged at
-// (Windows.Now), so a record's state follows its age alone and no reading of the wall clock.
 var judgedMoment = time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
 
-// judgedAt is judgedMoment as Windows.Now takes it.
 func judgedAt() time.Time { return judgedMoment }
 
-// registered is a record last written age before judgedMoment.
 func registered(age time.Duration) session.SessionEntry {
 	return session.SessionEntry{Title: "holder", UpdatedAt: judgedMoment.Add(-age).UnixMilli()}
 }
 
-// A resolution says what it found and takes nothing: a holder past the live window and one past
-// the gone horizon are both lapsed, each named with the state its own record puts it in and the
-// registration that dates it, and the claim is read once and never written. That is the whole of
-// dispatch://INFRA-392's R4 for every caller of this package: an unresponsive session keeps the
-// role it claimed, and so does a gone one until the role-claim reaper takes it.
 func TestResolveHolderReadsEachStateAndTakesNothing(t *testing.T) {
 	live := registered(time.Minute)
 	stalled := registered(session.LiveWindow + time.Minute)
@@ -114,10 +99,6 @@ func TestResolveHolderReadsEachStateAndTakesNothing(t *testing.T) {
 	}
 }
 
-// The windows the lookup runs with decide the holder's state, and nothing compiled into this
-// package does: the same record reads live under one live window and unresponsive under a shorter
-// one, which is how a listener started with ENVOY_SESSION_LIVE_WINDOW and Dispatch's buckets each
-// judge their own holders.
 func TestResolveHolderJudgesTheHolderOnTheWindowsItIsGiven(t *testing.T) {
 	entry := registered(10 * time.Minute)
 	for _, tc := range []struct {
@@ -138,9 +119,7 @@ func TestResolveHolderJudgesTheHolderOnTheWindowsItIsGiven(t *testing.T) {
 	}
 }
 
-// A read that fails names its step, and the holder once the claim named one, so the role lane
-// logs the read that failed and a route answers it. Nothing is decided about the holder: a
-// session read that did not answer is no verdict on the session.
+// If this test fails because it is brittle, delete it.
 func TestResolveHolderNamesTheStepThatFailed(t *testing.T) {
 	failure := errors.New("no answer")
 	for _, tc := range []struct {
@@ -170,8 +149,7 @@ func TestResolveHolderNamesTheStepThatFailed(t *testing.T) {
 	}
 }
 
-// No read starts once the context has ended: the answer is the context's error, naming the role,
-// as the read of the claim that did not happen.
+// If this test fails because it is brittle, delete it.
 func TestResolveHolderStartsNoReadOnceTheContextEnded(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

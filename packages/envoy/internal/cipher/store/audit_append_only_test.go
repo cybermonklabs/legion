@@ -13,14 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
-// TestTheAuditTableRefusesEveryChangeToItsRows: migration 0054's trigger holds audit to appends.
-// Every UPDATE, DELETE and TRUNCATE of it is refused with SQLSTATE 23514, a statement that matches
-// no row included, from the broker's own login, which owns the table, and from a role granted every
-// right on it, which the trigger does not ask about. The row the test appended reads as it was
-// written after every refusal, and an INSERT and a SELECT still pass for both.
-//
-// Control, in the test: with the trigger dropped, every one of those statements passes, so it is
-// the trigger that refuses them.
 func TestTheAuditTableRefusesEveryChangeToItsRows(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := t.Context()

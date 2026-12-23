@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// An outage is any 5xx, a 408 and a 429, and nothing else: no success, no redirect and no other
-// 4xx. The 4xx on either side of 408 and of 429 are listed so a range written one off fails here.
 func TestAnOutageIsEvery5xxA408AndA429(t *testing.T) {
 	for _, status := range []int{
 		http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusInternalServerError,

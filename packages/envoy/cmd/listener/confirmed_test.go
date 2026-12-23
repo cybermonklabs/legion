@@ -28,9 +28,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// publishTo publishes item to subject over core NATS and flushes, as a router that forwards an
-// envelope while it keeps its own topic does (bus.Client.PublishCoreContext). The stream captures
-// agent subjects, so a forward copy published to one is stored there.
 func publishTo(t *testing.T, client *bus.Client, subject string, item contracts.Envelope) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -42,10 +39,6 @@ func publishTo(t *testing.T, client *bus.Client, subject string, item contracts.
 	}
 }
 
-// publishDeps is the harness's stores as main hands them to the /v1 routes, with the delivery
-// handlers' own config and a confirmation record of the route's own, as main wires the publish
-// route. Its routes' bounds are held (holdRouteBounds): the rows that take it assert what a route
-// answers, not how soon, and a row that asserts a bound sets a clock of its own in its clock field.
 func (h listenerDeliveryHarness) publishDeps(t *testing.T) *listenerDeps {
 	t.Helper()
 	return holdRouteBounds(&listenerDeps{
@@ -57,8 +50,6 @@ func (h listenerDeliveryHarness) publishDeps(t *testing.T) *listenerDeps {
 	})
 }
 
-// newConfirmedRecord is the publish route's own confirmation record as main makes it, stopped
-// when the test ends.
 func newConfirmedRecord(t *testing.T) *dedupe.Cache[bus.MsgKey] {
 	t.Helper()
 	confirmed := dedupe.New[bus.MsgKey](10 * time.Minute)
@@ -66,26 +57,6 @@ func newConfirmedRecord(t *testing.T) *dedupe.Cache[bus.MsgKey] {
 	return confirmed
 }
 
-// withRoleClaimDrain gives d what POST /v1/roles/set needs beyond its stores, as main wires it.
-//
-// The delivery configuration a route runs a kept-lane drain on: a config over d's stores with
-// the dedupe cache and the attempt cache the drain judges a forward against (beforeForward),
-// startRoleForward over d's client on the real clock as the forward, a logger, a delivered counter, the drain's
-// kept-expired, dead-letter and undecodable counters, the dead letter's publish as main.go sets
-// it (client.PublishStoredAs), the guards two drains of one role take (roleKeepGuards) and the
-// listener's clock, time.Now as main.go sets it. POST /v1/roles/set hands this config to the
-// handovers it starts - a granted claim's, for the role it took (runTakenRoleDrain), and one for
-// each other role of a claimant it read not live before its refresh (runKeptRoleDrain) - and so
-// does POST /v1/interests/subscribe for a registration that makes its session live again while
-// its row or the role claim copy names a role for it (runKeptRoleDrain), so a test that claims a
-// role through the one route, or registers a role lane or a session that holds a claim through
-// the other, needs it.
-//
-// Neither route needs anything of the live window here: each reads that window from d's own
-// session registry, the claim route when it weighs a standing claim's renewal (roleSetHandler,
-// through session.SessionRegistry.Windows) and the registration route when it reads whether the
-// session was live (listenerDeps.registerPass), so a test's routes and its registry are held to
-// one window with nothing to keep in step by hand.
 func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 	t.Helper()
 	cache := dedupe.New[bus.MsgKey](10 * time.Minute)
@@ -117,8 +88,6 @@ func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 		roleKeepDrains:      newRoleKeepGuards(),
 		followedWakes:       &followedWakeMemo{},
 		now:                 time.Now,
-		// Whether the rig's NATS user holds the session consumers' calls, asked of the server at
-		// each call: the rig opens no session delivery, whose answer main.go wires.
 		consumerGrant: answeredBy(func(ctx context.Context) (bool, error) {
 			err := d.client.ProbeConsumerCalls(ctx)
 			return err == nil, err
@@ -127,8 +96,6 @@ func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 	return d
 }
 
-// withPublishRoute gives d what the publish route needs beyond its stores, as main wires it: the
-// delivery config a kept copy's drain runs on (withRoleClaimDrain) and a confirmation record.
 func withPublishRoute(t *testing.T, d *listenerDeps) *listenerDeps {
 	t.Helper()
 	withRoleClaimDrain(t, d)
@@ -136,19 +103,6 @@ func withPublishRoute(t *testing.T, d *listenerDeps) *listenerDeps {
 	return d
 }
 
-// startStandIn is a session process on a NATS connection of its own to the test's server, as
-// pi-envoy and claude-envoy hold one: it subscribes to its agent subject and hands over every frame
-// it receives. It answers nothing, as those hosts answer nothing: a role forward counts as
-// delivered once the stream acknowledged storing it (startRoleForward).
-//
-// Its NATS callback hands each frame over on the returned channel, which holds 16, in the order
-// the frames came, for as long as the test runs. A test may stop reading or never read, and the
-// callback then waits to hand a frame over, so that wait also ends at the test's cleanup: the
-// cleanup ends the subscription, closes released, which ends a hand-over that waits, and then
-// joins every callback that began before it (running), bounded by the shared wait
-// (testwait.Returns). A callback that begins after the cleanup marked the stand-in ended returns
-// at once. No callback calls t: it records a frame it cannot decode, and the cleanup reports each
-// one once the callbacks are joined, while the test still runs.
 func startStandIn(t *testing.T, uri, sessionID string) <-chan contracts.Envelope {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
@@ -204,8 +158,6 @@ func startStandIn(t *testing.T, uri, sessionID string) <-chan contracts.Envelope
 	return frames
 }
 
-// claimRoleFor registers sessionID as a live self-subscribed session advertising capabilities and
-// gives it role.
 func claimRoleFor(t *testing.T, registry *store.Registry, sessions *session.SessionRegistry, sessionID, role string, capabilities []string) {
 	t.Helper()
 	if _, _, err := sessions.PutWithin(testwait.Context(t), sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: capabilities}, nil); err != nil {
@@ -216,7 +168,6 @@ func claimRoleFor(t *testing.T, registry *store.Registry, sessions *session.Sess
 	}
 }
 
-// publishThrough sends body to the publish route and returns its answer and how long it took.
 func publishThrough(d *listenerDeps, body string) (*httptest.ResponseRecorder, time.Duration) {
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(body))
@@ -226,9 +177,6 @@ func publishThrough(d *listenerDeps, body string) (*httptest.ResponseRecorder, t
 	return recorder, time.Since(started)
 }
 
-// expectFrames reads want frames from frames, each through the shared wait, and fails on a frame
-// past them that has already come. A caller proves that no later frame comes either by a state
-// read or by a marker published after the code under test's forwards (noFurtherFrame).
 func expectFrames(t *testing.T, frames <-chan contracts.Envelope, want int) []contracts.Envelope {
 	t.Helper()
 	got := make([]contracts.Envelope, 0, want)
@@ -243,15 +191,6 @@ func expectFrames(t *testing.T, frames <-chan contracts.Envelope, want int) []co
 	return got
 }
 
-// noFurtherFrame fails when the stand-in for sessionID, whose frames come on frames, has been sent
-// a frame past those its caller has read. It proves the absence with a marker rather than a
-// window: once the code under test has made every forward it makes - a route once it has
-// answered, a handover once its listener is idle for the role - it publishes a marker envelope on
-// sessionID's agent subject on publisher, the connection that code forwards on, and waits through
-// the shared wait for the stand-in's next frame, which must be the marker. NATS hands one
-// connection's publishes to a subscriber in the order they were made, so every forward published
-// before the marker reaches the stand-in before it. The stream captures agent subjects and stores
-// the marker as well, so a caller that counts what that subject holds counts it first.
 func noFurtherFrame(t *testing.T, publisher *natsgo.Conn, sessionID string, frames <-chan contracts.Envelope) {
 	t.Helper()
 	subject := contracts.LegacyAgentSubject(sessionID)
@@ -266,14 +205,6 @@ func noFurtherFrame(t *testing.T, publisher *natsgo.Conn, sessionID string, fram
 	}
 }
 
-// nothingHeardBefore fails when sub has been handed a message by the time it is called. sub is
-// subscribed on the connection the code under test publishes on, and that code has returned. It
-// proves the absence with a marker rather than a window: it publishes a marker, on sub's own
-// connection (natsgo.Msg.Respond publishes on the connection its Sub is bound to), to a subject
-// sub hears (markerSubject), and waits for sub's next message through the shared wait's context,
-// which must be the marker. One connection keeps the order of its publishes, so a message the code
-// published on it before this call reaches sub before the marker. what names what sub must not
-// have been handed, for the failure.
 func nothingHeardBefore(t *testing.T, sub *natsgo.Subscription, what string) {
 	t.Helper()
 	token := "marker " + id.New()
@@ -291,9 +222,6 @@ func nothingHeardBefore(t *testing.T, sub *natsgo.Subscription, what string) {
 	}
 }
 
-// markerSubject is a subject that a subscription to subscribed hears: subscribed with each
-// wildcard token replaced by a token of the marker's own. A probe of one literal subject gets its
-// marker on that subject, and the marker's body tells it apart from anything else published there.
 func markerSubject(subscribed string) string {
 	tokens := strings.Split(subscribed, ".")
 	for i, token := range tokens {
@@ -304,24 +232,11 @@ func markerSubject(subscribed string) string {
 	return strings.Join(tokens, ".")
 }
 
-// noException fails when any delivery exception was published before it is called: the route
-// answers its sender and publishes none. probe is subscribed on the connection the code under test
-// publishes its exceptions on (exceptionProbe's is on that client's own), and the code has
-// returned, so a marker published on that connection (nothingHeardBefore) reaches probe after any
-// exception it published. A handler a test subscribes on NATS runs on the subscription's goroutine,
-// so such a test waits for it to return for the message under test first (returnedFor).
 func noException(t *testing.T, probe *natsgo.Subscription) {
 	t.Helper()
 	nothingHeardBefore(t, probe, "a delivery exception")
 }
 
-// returnedFor wraps handler, which a test subscribes on a NATS subscription, and returns the
-// channel that is closed once handler has returned for the message whose envelope's event id is
-// eventID. NATS runs a subscription's handler on a goroutine of its own, which nothing else the
-// test reads waits for: the handler keeps a message or reports a wake, which the test sees, and
-// may then publish an exception before it returns, after a marker the test published once it saw
-// the keep (noException). A test that receives from the channel first (testwait.Receive) calls
-// noException once everything the handler published for that message was published.
 func returnedFor(handler natsgo.MsgHandler, eventID string) (natsgo.MsgHandler, <-chan struct{}) {
 	returned := make(chan struct{})
 	var once sync.Once
@@ -334,9 +249,6 @@ func returnedFor(handler natsgo.MsgHandler, eventID string) (natsgo.MsgHandler, 
 	}, returned
 }
 
-// exceptionProbe subscribes to every exception lane on client's own connection, the one the code
-// under test publishes its exceptions on when it holds client, and flushes, so the probe hears
-// every exception published after it returns.
 func exceptionProbe(t *testing.T, client *bus.Client) *natsgo.Subscription {
 	t.Helper()
 	probe, err := client.Conn.SubscribeSync(bus.ExceptionTopicPrefix + ">")
@@ -350,8 +262,6 @@ func exceptionProbe(t *testing.T, client *bus.Client) *natsgo.Subscription {
 	return probe
 }
 
-// A live holder answers no receipt, so its forward counts as delivered once the stream stored it:
-// the sender is answered 200 after the one forward, and the holder is not sent the envelope again.
 func TestPublishRouteAnswersStoredOnceTheHoldersForwardIsKept(t *testing.T) {
 	t.Parallel()
 	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
@@ -376,15 +286,10 @@ func TestPublishRouteAnswersStoredOnceTheHoldersForwardIsKept(t *testing.T) {
 			t.Fatalf("frame %d: event %s dedupe key %s topic %s, want the answered event %s under %s on its role topic", i+1, frame.EventID, frame.DedupeKey, frame.Topic, answer.EventID, roleForwardDedupePrefix+"publish.stored-1")
 		}
 	}
-	// The route has answered, so it has made every forward it makes.
 	noFurtherFrame(t, harness.client.Conn, "ses_holder", frames)
 	noException(t, probe)
 }
 
-// A holder whose session holds no NATS connection - its process is down, or it reads its messages
-// from its own JetStream consumer - is answered 200 all the same: the stream holds the forward on
-// the holder's agent subject, where the holder's consumer delivers it with acknowledgement and
-// redelivery. Nothing answers a receipt there, and the send waits for none.
 func TestPublishRouteStoresTheForwardForAHolderThatIsNotConnected(t *testing.T) {
 	t.Parallel()
 	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
@@ -422,12 +327,6 @@ func TestPublishRouteStoresTheForwardForAHolderThatIsNotConnected(t *testing.T) 
 	noException(t, probe)
 }
 
-// The publish route names its role forward with the forward's own Nats-Msg-Id (bus.ForwardMsgID
-// of the forward's dedupe key and the holder's agent subject), so the stream, which captures
-// agent subjects, keeps one copy of the message for its holder however often the route sends it.
-// Two sends of one idempotency key through two routes - a second listener, which holds no record
-// of the first one's confirmation - forward the envelope to the holder twice, and the stream
-// stores that one copy.
 func TestPublishRouteStoresOneCopyOfARoleForwardSentTwice(t *testing.T) {
 	t.Parallel()
 	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
@@ -443,7 +342,6 @@ func TestPublishRouteStoresOneCopyOfARoleForwardSentTwice(t *testing.T) {
 			t.Fatalf("send %d: status %d after %s, want 200; body %s", send+1, recorder.Code, elapsed, recorder.Body.String())
 		}
 	}
-	// Both sends forwarded, so the stream took the message twice and stored it under one name.
 	for i, frame := range expectFrames(t, frames, 2) {
 		if frame.DedupeKey != roleForwardDedupePrefix+"publish.stored-once-1" {
 			t.Fatalf("forward %d: dedupe key %s, want %s", i+1, frame.DedupeKey, roleForwardDedupePrefix+"publish.stored-once-1")
@@ -453,15 +351,11 @@ func TestPublishRouteStoresOneCopyOfARoleForwardSentTwice(t *testing.T) {
 	if count := storedForwards(t, harness.client, subject); count != 1 {
 		t.Fatalf("the stream holds %d messages on %s after two forwards of publish.stored-once-1, want the one copy their Nats-Msg-Id keeps", count, subject)
 	}
-	// Both routes have answered, so they have made every forward they make.
 	noFurtherFrame(t, harness.client.Conn, "ses_one_copy", frames)
 	noException(t, probe)
 }
 
-// A role-claim read that cannot finish, the server having stopped answering under a live
-// connection, ends the send's first resolution at sendRequestBudget with the answer GET
-// /v1/roles/<role> gives the same stalled read - the bus-unavailable 503 with Retry-After: 1,
-// naming the read - rather than holding the sender past its window.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it requires the 503 at sendRequestBudget (3.5 s) and inside 4.5 s, a bound one second past what it waits for.
 func TestPublishRouteAnswersBusUnavailableWhenTheClaimReadStalls(t *testing.T) {
@@ -503,8 +397,7 @@ func TestPublishRouteAnswersBusUnavailableWhenTheClaimReadStalls(t *testing.T) {
 	}
 }
 
-// A holder that does not advertise the payload's delivery mode is refused as /v1/messages/send
-// refuses it, naming the holder, and is sent nothing.
+// If this test fails because it is brittle, delete it.
 func TestPublishRouteRefusesADeliveryModeTheHolderDoesNotAdvertise(t *testing.T) {
 	t.Parallel()
 	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
@@ -519,12 +412,9 @@ func TestPublishRouteRefusesADeliveryModeTheHolderDoesNotAdvertise(t *testing.T)
 	if body := recorder.Body.String(); body != `{"error":"session ses_aside_only () does not advertise steer","reason":"capability","holder":"ses_aside_only"}`+"\n" {
 		t.Fatalf("body %q", body)
 	}
-	// The route has answered, so it has made every forward it makes.
 	noFurtherFrame(t, harness.client.Conn, "ses_aside_only", frames)
 }
 
-// A sender that holds the role itself is answered 200 and nothing is sent, to the holder or on the
-// role lane, as the role lane skips an echo.
 func TestPublishRouteSendsNothingToASenderHoldingTheRole(t *testing.T) {
 	t.Parallel()
 	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
@@ -548,14 +438,10 @@ func TestPublishRouteSendsNothingToASenderHoldingTheRole(t *testing.T) {
 	if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil || answer.Holder != "ses_self" {
 		t.Fatalf("answer %s (%v), want holder ses_self", recorder.Body.String(), err)
 	}
-	// The route has answered, so it has published all it publishes, on the client the lane probe
-	// listens on too.
 	noFurtherFrame(t, harness.client.Conn, "ses_self", frames)
 	nothingHeardBefore(t, lane, "the send on the role lane")
 }
 
-// A re-send under the key of a message its holder already confirmed is answered 200 and not
-// forwarded again: the holder took it once.
 func TestPublishRouteDoesNotForwardARepeatKeyItsHolderConfirmed(t *testing.T) {
 	t.Parallel()
 	harness, held := heldSessionHarness(t, setupPublishTestClient(t))
@@ -563,10 +449,6 @@ func TestPublishRouteDoesNotForwardARepeatKeyItsHolderConfirmed(t *testing.T) {
 	claimRoleFor(t, harness.registry, harness.sessions, "ses_holder", role, nil)
 	frames := startStandIn(t, testnats.URL(t), "ses_holder")
 	deps := harness.publishDeps(t)
-	// The route's own confirmation record, as main makes it but on the clock the row holds: the
-	// repeat must find the first send's confirmation inside the record's ten minutes, and on the
-	// real clock a row slowed past them, which a run's deadline leaves room for, would forward the
-	// repeat again.
 	deps.confirmed = dedupe.NewWithClock[bus.MsgKey](10*time.Minute, held.Now)
 	t.Cleanup(deps.confirmed.Stop)
 	body := `{"topic":"` + contracts.RoleTopicPrefix + role + `","message":"once","idempotency_key":"repeat-1"}`
@@ -584,17 +466,9 @@ func TestPublishRouteDoesNotForwardARepeatKeyItsHolderConfirmed(t *testing.T) {
 	if err := json.Unmarshal(repeat.Body.Bytes(), &answer); err != nil || answer.Holder != "ses_holder" || answer.DedupeKey != "publish.repeat-1" {
 		t.Fatalf("repeat answer %s (%v), want holder ses_holder under publish.repeat-1", repeat.Body.String(), err)
 	}
-	// Both sends have been answered, so the route has made every forward it makes for either: a
-	// second forward of the first send, or one of the repeat, comes before the marker.
 	noFurtherFrame(t, harness.client.Conn, "ses_holder", frames)
 }
 
-// A forward copy the stream stored on a session's agent subject reaches every listener's durable,
-// which decides it as a message on that agent subject (storedForwardDelivery) and delivers it to
-// nobody, so a session subscribed to the copy's own topic is not given the message a second time.
-// The copy's session here has no record, so the durable waits once and then reports its wake,
-// which takes two deliveries. A durable that acknowledged every stored forward copy at its first
-// delivery, whatever its holder's state, left a holder whose process had ended never woken for it.
 func TestDurableDecidesAStoredForwardCopyByItsSubjectAndDeliversNothing(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)

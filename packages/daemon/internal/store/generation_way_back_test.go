@@ -43,7 +43,6 @@ func TestTheGenerationWayBackLeavesStateChangesTheReleaseBeforeDecodes(t *testin
 		{"other project's mixed change", other, change(other, "LEGIONARY-2", phase, generation), nil, true},
 	}
 
-	// For these payloads, the earlier decoder differs only in the fields it accepts.
 	unknownGeneration := errors.New("the earlier release does not recognize the generation state field")
 	decodeBefore := func(row record.OutboxRow) (record.OutboxPayload, error) {
 		payload, err := record.DecodeOutboxPayload(row)

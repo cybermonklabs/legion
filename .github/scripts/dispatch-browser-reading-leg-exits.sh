@@ -111,7 +111,8 @@ while IFS="$(printf '\t')" read -r id conclusion leg name; do
     # call wrote is read instead, and a call that wrote nothing is said so. Its stdin is
     # /dev/null, so it cannot read the list of unhappy jobs this loop reads.
     ( cd "$GITHUB_WORKSPACE/packages/dispatch" &&
-      PLAYWRIGHT_JSON_OUTPUT_NAME="$work/report.json" bunx playwright merge-reports --reporter=json "$work/in" > /dev/null < /dev/null ) || true
+      PLAYWRIGHT_JSON_OUTPUT_NAME="$work/report.json" bunx playwright merge-reports \
+        --config e2e/playwright.merge.config.cjs --reporter=json "$work/in" > /dev/null < /dev/null ) || true
     if [ ! -f "$work/report.json" ]; then
       text="job $id ($name) ended $conclusion and its blob report could not be read, so what it ran is unknown"
     else

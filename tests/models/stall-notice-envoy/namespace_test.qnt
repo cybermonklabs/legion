@@ -39,7 +39,6 @@ module namespace_test {
     .expect(stuckAt("A",0)).then(requestNamespace).then(discoverNamespace).then(confirm)
     .then(publishNamespace).then(deliverNamespace).expect(received("A",1,0))
 
-  // This mutation does not change an observer. A real read must expose the wrong address.
   action plantGuessedTarget = all {
     env'={...env,namespace:{...env.namespace,bindings:env.namespace.bindings.set("A",env.namespace.normalized)}},
     gh'=gh,net'=net,rec'=rec,inflight'=inflight,subs'=subs,session'=session,live'=live,stream'=stream,inbox'=inbox,watch'=watch,

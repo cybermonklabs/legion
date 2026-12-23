@@ -10,17 +10,9 @@ import (
 	"github.com/sjawhar/envoy/positions"
 )
 
-// Each write refuses, before it sends anything, what names no one key or no record the codec
-// takes: the writes are handed no connection, so a request would fail as an *Outage
-// (nats.ErrInvalidConnection), never as the *Refused each row requires. A delete at revision 0,
-// which would name a key whose subject holds nothing, is refused, and so are a session id that is
-// no one subject token, a legacy position the codec refuses, a native position whose mailbox
-// subject is no session context's and a native position the codec refuses.
 func TestEachWriteRefusesWhatNamesNoOneKeyBeforeAnyRequest(t *testing.T) {
 	ctx := context.Background()
 	legacy := native.LegacyPosition{SourceStreamID: "n7Kd2pQwZr9xLmTa", SourceSeq: 1187}
-	// refusedBeforeSending requires err to be the refusal of a write this package made before
-	// sending it.
 	refusedBeforeSending := func(t *testing.T, err error, what string) {
 		t.Helper()
 		require.Error(t, err, what)

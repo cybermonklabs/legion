@@ -5,10 +5,6 @@ import (
 	"testing"
 )
 
-// TestAWorkflowRunsReadOfASHA256CommitIsOneCommits: the web app reads the workflow runs of one
-// commit by its whole id, which is 64 hex digits in a SHA-256 repository. The proxy forwards that
-// read as it forwards one at 40 digits, and still refuses any other length. It fails at main,
-// which takes 40 digits alone.
 func TestAWorkflowRunsReadOfASHA256CommitIsOneCommits(t *testing.T) {
 	t.Parallel()
 	for query, want := range map[string]bool{

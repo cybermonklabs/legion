@@ -13,9 +13,6 @@ type StreamSnapshot struct {
 	chunks        [][]byte
 }
 
-// SnapshotStream snapshots stream on conn through the raw JetStream API
-// ($JS.API.STREAM.SNAPSHOT), which nats.go does not wrap, acknowledging each chunk. Each request
-// and each chunk waits until ctx ends; the caller sets that bound.
 func SnapshotStream(ctx context.Context, conn *natsgo.Conn, stream string) (StreamSnapshot, error) {
 	inbox := natsgo.NewInbox()
 	chunks, err := conn.SubscribeSync(inbox)
@@ -55,14 +52,6 @@ func SnapshotStream(ctx context.Context, conn *natsgo.Conn, stream string) (Stre
 	}
 }
 
-// RestoreStream restores snap as stream on conn through the raw JetStream API
-// ($JS.API.STREAM.RESTORE), each request waiting until ctx ends; the caller sets that bound. It
-// returns an error unless the server answers the end of the data with none: a restore the server
-// refuses at its start, as it refuses one while a stream of that name exists, and a restore that
-// fails later, which can still leave a stream behind (nats-server v2.15.1 stream_backup.go,
-// RestoreStreamV2 makes the stream it built active on its way out). nats-server v2.15.1 gives the
-// restored stream the time of the restore as its creation time, not the snapshot's; the stream
-// keeps the snapshot's configuration, its metadata among it, and the snapshot's sequences.
 func RestoreStream(ctx context.Context, conn *natsgo.Conn, stream string, snap StreamSnapshot) error {
 	request, err := json.Marshal(map[string]any{"config": snap.config, "state": snap.state})
 	if err != nil {

@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// controllerOwnerUpgradeLeases can refuse every read mint while still recording the attempt.
-// Clearing refuse lets the same installation answer on a later refresh.
 type controllerOwnerUpgradeLeases struct {
 	namedLeases
 	refuse     atomic.Bool
@@ -34,11 +32,6 @@ func (l *controllerOwnerUpgradeLeases) ReadToken(ctx context.Context, app appaut
 	return lease, nil
 }
 
-// A narrowed daemon could launch a controller with no gh directory even though the review App
-// was installed on an owner unrelated to any project repository. The upgraded daemon must discover
-// that owner through an actual bundle mint, then replace the controller's fixed empty projection at
-// its next launch. The boot proof alone is not enough: a missing or refused installation cannot
-// furnish a replacement's directory and must not cause repeated replacements.
 func TestControllerOwnerUpgradeReplacesOnlyAfterSuccessfulMint(t *testing.T) {
 	t.Parallel()
 	const owner = "outside"
@@ -55,8 +48,6 @@ func TestControllerOwnerUpgradeReplacesOnlyAfterSuccessfulMint(t *testing.T) {
 		{name: "all mints refused", installed: true, refuse: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// This stand-in is the narrowed daemon's result with no project repositories. Its
-			// boot proof already knows the owner, but its controller launch minted no bundle.
 			oldInstalled, oldLeft := appauth.NewInstalled(), appauth.NewLeftOut()
 			oldInstalled.RecordProof(appauth.Review, []string{owner})
 			g := newRig(t, nil, withOptions(func(o *Options) {
@@ -149,7 +140,6 @@ func TestControllerOwnerUpgradeReplacesOnlyAfterSuccessfulMint(t *testing.T) {
 					return
 				}
 
-				// Once the previously refused installation mints, it must become actionable.
 				leases.refuse.Store(false)
 				r2.refreshGitHubCredentials(g.ctx)
 				drifted = r2.driftedInPod(g.pod(loc.Sandbox.Name), claim.RoleController)

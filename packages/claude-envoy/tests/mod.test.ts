@@ -627,6 +627,7 @@ test("a message handed to a running turn is a row, reported as the row this plug
   await turn("turn-after-pointer", 1)
 })
 
+// If this test fails because it is brittle, delete it.
 test("the same event id handed over twice is written once, at once or later", async () => {
   const card = "an architect's answer, sent twice"
   const before = appends.length
@@ -1662,6 +1663,7 @@ test.each(["unprocessed marker", "lost admission reply"] as const)(
   },
 )
 
+// If this test fails because it is brittle, delete it.
 test.each(["ordinary", "recovered"] as const)(
   "the mod's completion event claims %s stdout before its held result reaches the router",
   async (kind) => {

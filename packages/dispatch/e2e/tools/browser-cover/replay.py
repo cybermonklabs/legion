@@ -36,7 +36,6 @@ FULL_LANE = {"chromium", "iphone", "webkit", "webkit-iphone", "firefox", "firefo
 CHROMIUM = {"chromium", "iphone", "chromium-plain-http", "chromium-plain-http-sign-out", "stub", "stub-phone",
             "stub-layout"}
 
-# ---- CI timings: every full-lane row of the report, by (project, spec, title).
 ci_rows = []
 for line in open(rows_tsv):
     project, file, title, seconds, status, attempts = line.rstrip("\n").split("\t")
@@ -49,9 +48,7 @@ rows_by_spec = defaultdict(list)
 for r in ci_rows:
     rows_by_spec[r["spec"]].append(r)
 
-# ---- Coverage results.
 shards = [json.load(open(os.path.join(results_dir, f))) for f in sorted(os.listdir(results_dir)) if f.endswith(".json")]
-# The measurement's own socket (plant/cover_control.go), which every flush runs: not the tree's.
 PLANT = {"github.com/sjawhar/envoy/cmd/dispatch/zz_browserselect_cover.go"}
 golist = {}
 closure = {}
@@ -80,7 +77,6 @@ for shard in shards:
         })
 meta = [s["meta"] for s in shards]
 
-# Go file -> package dir, and the dispatch server's packages with their files.
 GO_MODULE_PREFIX = "github.com/sjawhar/envoy/"
 
 
@@ -89,8 +85,6 @@ def go_repo_path(path: str) -> str:
 
 
 server_pkgs = {p["dir"]: p["files"] for p in golist.get("dispatch", [])}
-# Every file a browser-stack program compiles or embeds, to its package: a migration under
-# store/migrations is the store package's embed, not a package of its own.
 file_pkg = {}
 for packages in golist.values():
     for p in packages:
@@ -118,7 +112,6 @@ for binary, packages in golist.items():
                 other_bin_pkgs.setdefault(p["dir"], set()).add(binary)
 startup_pkgs = {os.path.dirname(go_repo_path(f)) for f in startup_go}
 
-# ---- Per spec reach.
 spec_reach = defaultdict(lambda: {"jsA": set(), "jsB": set(), "css": set(), "goPkgs": set(), "goFiles": set(),
                                   "rows": 0, "chromiumRows": 0, "goRows": 0, "stack": None})
 chunk_sources = chunks_web
@@ -141,9 +134,6 @@ for spec, reach in spec_reach.items():
         reach["goPkgs"] |= startup_pkgs
         reach["goFiles"] |= {go_repo_path(f) for f in startup_go}
 
-# Web universe: every source a page chunk's map names. A web worker's script runs outside any
-# page's coverage (Playwright's coverage reads pages only), so a source only workers hold has no
-# measured reach.
 web_sources = set()
 page_sources = set()
 worker_sources = set()
@@ -166,7 +156,6 @@ for name, sources in chunk_sources.items():
         entry_sources |= sources
 
 
-# ---- Harness closure reads (e2e/browser-reads.bzl), at the measured commit.
 @functools.lru_cache(maxsize=None)
 def git_show(path: str) -> str | None:
     r = subprocess.run(["git", "-C", REPO, "show", f"{SHA}:{path}"], capture_output=True, text=True)
@@ -211,8 +200,6 @@ for spec, entry in closure.items():
 ALL_SPECS = sorted(set(rows_by_spec) | set(spec_reach))
 REAL_SPECS = [s for s in ALL_SPECS if not s.endswith(".stub.e2e.ts")]
 STUB_SPECS = [s for s in ALL_SPECS if s.endswith(".stub.e2e.ts")]
-# A spec with no coverage of its own (it failed to load the hook, or none of its rows ran in
-# Chromium) is selected by any web or server change.
 NO_WEB_COVERAGE = {s for s in ALL_SPECS if not spec_reach[s]["jsA"]}
 NO_GO_COVERAGE = {s for s in REAL_SPECS if not spec_reach[s]["goRows"]}
 
@@ -349,8 +336,6 @@ for key, s in summary["sets"].items():
 print("full lane:", TOTAL_ROWS, "rows", round(TOTAL_SECONDS), "row-seconds; specs", len(ALL_SPECS),
       "; without web coverage", len(NO_WEB_COVERAGE), "; real without Go coverage", len(NO_GO_COVERAGE))
 
-# ---- What makes a selection wide: for each change that selects 90% of the row-seconds or more,
-# the rules among its paths that alone select 90% or more.
 def wide_rules(set_name, variant):
     counts = Counter()
     for change in changes[set_name]:
@@ -380,8 +365,6 @@ summary["structure"] = structure
 json.dump(summary, open(os.path.join(out_dir, "replay.json"), "w"), indent=1)
 print("structure:", json.dumps(structure))
 
-# ---- The defects: does the selection of each defect's own merge-group change hold the rows that
-# failed, and through which changed paths?
 if len(sys.argv) > 5:
     summary["defects"] = []
     for defect in json.load(open(sys.argv[5])):

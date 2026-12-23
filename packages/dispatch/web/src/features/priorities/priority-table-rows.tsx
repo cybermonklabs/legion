@@ -4,13 +4,6 @@ import { DataTableCells, type LineProps } from "../../components/DataTable";
 import { selectedCardBg } from "../../theme/classes";
 import { focusVisibleRing } from "../../theme/shell-classes";
 
-/**
- * One row of the priorities table: the shared cells, and, while the table's order is the
- * reader's to drag, the drop that lands another row here. The row carries `data-priority-row`
- * and `data-priority-group` (`PRIORITY_ROW_ATTRIBUTE` and `PRIORITY_GROUP_ATTRIBUTE`), which
- * the table's own keys walk it by and its box measures its height from. The row being dragged is
- * painted to its left edge, its pinned cells with it (`DataTableCells`' `highlight`).
- */
 export function TableBodyRow<Row_>({
   dragging,
   index,
@@ -19,11 +12,8 @@ export function TableBodyRow<Row_>({
   onDrop,
   row,
 }: LineProps & {
-  /** The row the reader is dragging now, if any: only then is this row a drop target. */
   dragging: string | undefined;
-  /** What a reader hears the row called. */
   label: string;
-  /** Lands the dragged row at this one's place. */
   onDrop: (onto: string) => void;
   row: Row<Row_>;
 }): ReactNode {
@@ -42,7 +32,6 @@ export function TableBodyRow<Row_>({
       }}
       onDrop={(event) => {
         if (dragging === undefined) return;
-        // The drag carries the id as text, which a browser would otherwise open as a search.
         event.preventDefault();
         if (dragging !== row.id) onDrop(row.id);
       }}

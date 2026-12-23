@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The booted daemon records a failed start of a step's worker against that step's live obligation,
-// through the machines' Deps that openSupervision builds. The planner's completion starts the
-// implementer's step, which the workflow core owes. The runtime refuses that worker's first spawn
-// and holds its second, and while the second is held the store holds the refusal as the start error
-// of the implementer step's owed start (core_start_errors), which the alert point and the outage
-// issue quote. A machine whose Deps.RecordStartFailure is nil records nothing there.
 func TestTheDaemonRecordsAFailedStartAgainstTheStepsLiveObligation(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
@@ -27,8 +21,6 @@ func TestTheDaemonRecordsAFailedStartAgainstTheStepsLiveObligation(t *testing.T)
 	held, let := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(let) })
 	t.Cleanup(release)
-	// The fake records each Spawn before it runs this hook, so the newest call is the one asking. The
-	// planner's launch and every other claim's pass through.
 	var tries atomic.Int32
 	hold := func(ctx context.Context) error {
 		if calls := r.rt.CallsOf("Spawn"); calls[len(calls)-1].Spec.Claim != implementer {
@@ -51,8 +43,6 @@ func TestTheDaemonRecordsAFailedStartAgainstTheStepsLiveObligation(t *testing.T)
 	r.plan()
 	testwait.Receive(t, "the implementer's second spawn, after the refused first", held)
 
-	// The machine records the failure before it tries the launch again, so the row stands by the
-	// second spawn; the bound only allows for a first write the store did not take.
 	var recorded string
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the refused spawn recorded against the implementer step's live obligation", func() bool {
 		err := r.st.Pool().QueryRow(context.Background(), `select s.last_error from core_start_errors s

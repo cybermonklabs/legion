@@ -27,21 +27,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// Dispatch's message or mention for a role no session holds, whose Legion agent registry holds no
-// entry for the role while its project answers, is published on the role's topic for the role's
-// first holder (publishForRole in cybermonklabs/legion#2230). It names no source session, and
-// names the Dispatch post it delivers (listenerwire.PublishRequest.DispatchPost), which the
-// listener takes from Dispatch's own principal alone: such a copy is kept, wakes the role, reaches
-// the role's first holder, and ends with an expiry notice to Dispatch rather than a dead letter.
-
-// deliveredPost is the Dispatch post these tests' publishes deliver.
 var deliveredPost = listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4c"}
 
-// dispatchRolePublish is the body of Dispatch's publish of its delivery of deliveredPost for
-// role's first holder, with the fields Dispatch's listener client writes for it (PublishToRole and
-// deliveryBody in cybermonklabs/legion#2230): from dispatch, naming no source session, the
-// delivery's frame whole as its payload, the key the post and the delivery mode make,
-// expects_reply optional, on role's topic, keep written out, and the post.
 func dispatchRolePublish(role string) listenerwire.PublishRequest {
 	post := deliveredPost
 	return listenerwire.PublishRequest{
@@ -56,8 +43,6 @@ func dispatchRolePublish(role string) listenerwire.PublishRequest {
 	}
 }
 
-// publishAs is one POST /v1/messages/publish of body to handler, as a client on this machine sends
-// it, presenting authorize as its Authorization header when it is not empty.
 func publishAs(handler http.Handler, body []byte, authorize string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", bytes.NewReader(body))
 	request.Host = "127.0.0.1:9020"
@@ -70,25 +55,11 @@ func publishAs(handler http.Handler, body []byte, authorize string) *httptest.Re
 	return recorder
 }
 
-// refusedForDispatchPost fails the test unless response is the 403 naming the field dispatch_post.
 func refusedForDispatchPost(t *testing.T, what string, response *httptest.ResponseRecorder) {
 	t.Helper()
 	requireRefusalNaming(t, what, response.Code, response.Body.String(), http.StatusForbidden, dispatchPostField)
 }
 
-// Dispatch's delivery to a Legion role no session holds and the registry holds no entry for,
-// while its project answers, is published over HTTP on Dispatch's projected token to the real
-// publish route behind its real API auth, in the body Dispatch's listener client writes for it
-// (dispatchRolePublish): answered 202 kept, the kept copy naming no source session and naming the
-// post as its source_event_id, the role's wake reported, and the session that claims the role
-// first handed the copy once. The same body from any other caller cannot name the post: the shared
-// token, a session's broker token, another service's identity token, and Dispatch's own token at a
-// listener that names no Dispatch principal are each answered 403 naming dispatch_post, and
-// nothing is kept for any of them. The same publish from Dispatch's principal with no post and no
-// keep time, under source dispatch, is the 400 naming source that every such publish under that
-// source gets (publisherSourceRefusal), and keeps nothing. The control is the rule for every
-// publish that names no post: a publish that names no post and no source session is answered 404,
-// and nothing is kept, here Dispatch's principal's under source agent.
 func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)
@@ -141,8 +112,6 @@ func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *
 			body, "Bearer "+dispatchToken))
 	assertNothingKept(t, client, role)
 
-	// With no post, the publish under source dispatch is refused for its source, even from
-	// Dispatch's principal, and keeps nothing.
 	unnamed := dispatchRolePublish(control)
 	unnamed.DispatchPost = nil
 	plain, err := json.Marshal(unnamed)
@@ -153,8 +122,6 @@ func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *
 	requireRefusalNaming(t, "Dispatch's publish under source dispatch naming no post", refused.Code, refused.Body.String(), http.StatusBadRequest, "source")
 	assertNothingKept(t, client, control)
 
-	// Control: a publish that names no post and no source session is answered 404, and nothing is
-	// kept, here Dispatch's principal's under source agent.
 	unnamed.Source = "agent"
 	asAgent, err := json.Marshal(unnamed)
 	if err != nil {
@@ -217,9 +184,6 @@ func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *
 	if forwarded.EventID != result.EventID || forwarded.SourceEventID != kept.SourceEventID {
 		t.Fatalf("the first holder received event %s (source event %s), want the kept %s", forwarded.EventID, forwarded.SourceEventID, result.EventID)
 	}
-	// What keeps a second claim from forwarding the copy again is the cursor the first claim's
-	// handover leaves: past the copy, with no claim of it outstanding. It is read once that
-	// handover is over.
 	awaitKeptHandoversIdle(t, d.delivery, role)
 	cursor, err := client.ReadKeptRoleCursor(ctx, role)
 	if err != nil {
@@ -230,9 +194,6 @@ func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *
 			role, cursor.Cursor, keptCopy.Sequence)
 	}
 	claim("second")
-	// Once the second claim's handover is over too, the holder's agent subject holds every forward
-	// either handover stored, and a marker published after them on the client they forward on
-	// reaches the stand-in before any frame they did not send.
 	awaitKeptHandoversIdle(t, d.delivery, role)
 	if count := storedForwards(t, client, contracts.LegacyAgentSubject(holder)); count != 1 {
 		t.Fatalf("the stream holds %d messages on %s's agent subject after two claims of %s, want the one forward of the kept copy", count, holder, role)
@@ -240,20 +201,11 @@ func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *
 	noFurtherFrame(t, client.Conn, holder, frames)
 }
 
-// Dispatch's own principal publishing a post that is no delivery Dispatch makes for a role's first
-// holder is answered 400 naming dispatch_post (refuseDispatchPost), and nothing is kept for the
-// role: one row for each thing such a delivery must be, each the kept body (dispatchRolePublish)
-// with that one thing changed - a topic that is not a role's, a source other than dispatch, a
-// source_session named, and a post that is no comment or message or whose id is no UUID in lower
-// case. The control is the kept body itself, for a role of its own, answered 202 and kept, so the
-// rows' refusals are their own change's and not the rig's.
 func TestRefuseDispatchPostRejectsInvalidPublishesWith400(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)
 	useDispatchPrincipal(d, rigDispatchPrincipal)
 	withLegionAgent(t, d, legionAgentEntry("ses_post_400_other_role", "INFRA-310", "reviewer"))
-	// publish is one POST /v1/messages/publish of request whose credential proved Dispatch's own
-	// principal, as the API auth hands such a request to the route.
 	publish := func(t *testing.T, request listenerwire.PublishRequest) *httptest.ResponseRecorder {
 		t.Helper()
 		body, err := json.Marshal(request)
@@ -304,9 +256,6 @@ func TestRefuseDispatchPostRejectsInvalidPublishesWith400(t *testing.T) {
 	}
 }
 
-// keptForDispatch publishes, through l's publish route on Dispatch's own principal, Dispatch's
-// delivery of post to role in the delivery mode the payload names, and fails unless the route
-// answered 202 kept. It returns the copy the role's kept lane holds for it.
 func (r *hourRig) keptForDispatch(l *hourListener, role, mode string) laneCopy {
 	r.t.Helper()
 	useDispatchPrincipal(l.route, rigDispatchPrincipal)
@@ -334,10 +283,6 @@ func (r *hourRig) keptForDispatch(l *hourListener, role, mode string) laneCopy {
 	return r.copyOf(role, answer.EventID)
 }
 
-// assertDeliveryNoticeOf fails unless notices is the one expiry notice of held, the copy of
-// Dispatch's delivery of deliveredPost on role's kept lane, naming the post as its source event
-// and stored under the copy's own message id, and saying that the copy's forward may have reached
-// a holder exactly when forwardUnconfirmed is set.
 func assertDeliveryNoticeOf(t *testing.T, notices []storedNotice, role string, held laneCopy, forwardUnconfirmed bool) {
 	t.Helper()
 	if len(notices) != 1 {
@@ -359,14 +304,6 @@ func assertDeliveryNoticeOf(t *testing.T, notices []storedNotice, role string, h
 	}
 }
 
-// A copy of Dispatch's delivery of a post that the publish route kept names no source session, so
-// the walk that ends it sends no dead letter: it tells Dispatch with one expiry notice on the
-// role's expiry subject naming the copy and the post, under the copy's own message id, which
-// Dispatch settles the delivery's attempt by. It does so at the end of the copy's hour, for a copy
-// no walk reached for hours as for any, and inside the hour when the role's live holder does not
-// take the copy's delivery mode, so the attempt does not wait queued for good. The copy is the
-// listener's own (kept_by listener). At this change's base the route answers such a publish 404,
-// keeping nothing, and a walk tells nobody of a listener copy that names no session.
 func TestADispatchDeliverysKeptCopyEndsWithANoticeToDispatch(t *testing.T) {
 	t.Parallel()
 	t.Run("a the copy's hour ends: one notice naming the post, and no dead letter", func(t *testing.T) {
@@ -406,9 +343,6 @@ func TestADispatchDeliverysKeptCopyEndsWithANoticeToDispatch(t *testing.T) {
 		rig := newHourRig(t)
 		const role = "hour-delivery-stale"
 		held := rig.keptForDispatch(rig.listeners[0], role, "btw")
-		// Every claim reads older than bus.KeptRoleClaimWindow under the clock moved 3 h on, so the
-		// second listener's guard is held for the row and one walk judges the copy, as row (b) of
-		// TestAnOutboxCopyWhoseHourEndsIsToldToDispatch holds it.
 		release, taken := rig.listeners[1].cfg.roleKeepDrains.hold(context.Background(), role)
 		if !taken {
 			t.Fatalf("take role %s's handover guard on the second listener", role)
@@ -460,9 +394,6 @@ func TestADispatchDeliverysKeptCopyEndsWithANoticeToDispatch(t *testing.T) {
 	})
 }
 
-// writeForwardClaim writes onto role's drain cursor the claim a walk leaves when it ends after it
-// claimed the copy stored at seq to forward it and before it confirmed the forward: the stream may
-// hold that forward, so the copy may have reached the session that held the role then.
 func (r *hourRig) writeForwardClaim(role string, seq uint64) {
 	r.t.Helper()
 	current, err := r.client().ReadKeptRoleCursor(r.ctx, role)
@@ -478,28 +409,13 @@ func (r *hourRig) writeForwardClaim(role string, seq uint64) {
 	}
 }
 
-// The notice of a copy of Dispatch's delivery says whether the copy's forward may have reached a
-// holder (bus.KeptCopyExpiry.ForwardUnconfirmed), however many walks took the claim over before
-// the one whose confirm landed, and whichever way the copy ended: a walk claimed it to forward it
-// and no walk confirmed the forward, so the stream may hold that forward, and Dispatch must not
-// tell a person who retries the delivery that nothing took it. The first walk's publish of the
-// notice fails with an error that can pass, so a second walk takes the claim over; the claim both
-// find names the copy's end and, for a copy whose forward was claimed, the qualifier
-// (keptRoleDrop.claimReason). A delivery mode refusal's claim is read back as one, so the walk
-// that takes it over reports no expired copy: nothing is counted on envoy_role_kept_expired_total
-// and no drop line names the keep window, though the copy's hour had not ended when it was refused.
 func TestADeliverysNoticeKeepsWhatItsClaimSaidWhenAnotherWalkTakesTheClaimOver(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// refused is whether the role's live holder, which takes btw alone, refuses the copy's
-		// steer, which ends the copy inside its hour; otherwise nobody holds the role and the
-		// copy's hour ends.
+		name    string
 		refused bool
-		// forward is whether a walk claimed the copy to forward it and no walk confirmed that.
 		forward bool
-		// claim is the dead_letter value of the claim the notice's publish finds on the cursor.
-		claim string
+		claim   string
 	}{
 		{"the hour ends on a copy no walk claimed", false, false, "expired"},
 		{"the hour ends on a copy whose forward was claimed", false, true, "expired_unconfirmed"},
@@ -517,31 +433,39 @@ func TestADeliverysNoticeKeepsWhatItsClaimSaidWhenAnotherWalkTakesTheClaimOver(t
 				mode = "steer"
 			}
 			held := rig.keptForDispatch(rig.listeners[0], role, mode)
-			if tc.forward {
-				rig.writeForwardClaim(role, held.sequence)
-			}
-			seam := failingOnce(role, nil)
+			rig.settle(role)
+			listener := rig.listeners[1]
+			clk := listener.driveClock(t)
+			failed := make(chan struct{})
+			seam := failingOnce(role, func() { close(failed) })
 			seam.installExpiryNotices(t, rig)
-			// Holding the clock at the copy's stored time plus 30 minutes, or plus an hour and a
-			// minute, makes every claim read older than bus.KeptRoleClaimWindow to the listeners the
-			// moment it is written, which lets a walk take the claims over. It would let the first
-			// listener's sweep take over the notice's claim while the second listener's walk
-			// publishes, so the first listener's guard is held for the whole row: both walks are the
-			// second listener's.
 			release, taken := rig.listeners[0].cfg.roleKeepDrains.hold(context.Background(), role)
 			if !taken {
 				t.Fatalf("take role %s's handover guard on the first listener", role)
 			}
 			defer release()
+			if tc.forward {
+				rig.writeForwardClaim(role, held.sequence)
+			}
 			if tc.refused {
 				rig.holdClock(held.stored.Add(30 * time.Minute))
 			} else {
 				rig.holdClock(held.stored.Add(time.Hour + time.Minute))
 			}
-			rig.sweep()
+			var pass <-chan error
 			if tc.refused {
-				rig.claim(rig.listeners[1], holder, role,
+				rig.sweep()
+				rig.claim(listener, holder, role,
 					session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: []string{"btw"}})
+			} else {
+				pass = rig.startPass(1)
+			}
+			testwait.Receive(t, "the first expiry notice publish, which fails", failed)
+			passHandoverPause(t, clk, roleKeepDrainRetryPause)
+			if pass != nil {
+				testwait.Receive(t, "the second listener's pass to finish after the retry", pass)
+			} else {
+				awaitKeptHandoversIdle(t, &listener.cfg, role)
 			}
 			rig.waitPassed(role, held.sequence)
 			rig.waitReported(role, expiryNoticeLine, 1)
@@ -567,12 +491,6 @@ func TestADeliverysNoticeKeepsWhatItsClaimSaidWhenAnotherWalkTakesTheClaimOver(t
 	}
 }
 
-// The claim a walk writes for the notice of a copy of Dispatch's delivery (keptRoleDrop.claimReason)
-// is read back by the walk that takes it over (keptCopyClaimOf) as the end it was made for, and
-// that walk judges the copy as the first did, whatever its age on its own clock and whoever holds
-// the role now: the notice's reason is the delivery mode or the hour, a forward that may have
-// reached a holder stays a notice that says so (bus.KeptCopyExpiry.ForwardUnconfirmed), and a
-// delivery mode refusal is reported as no expired copy by the walk that takes its claim over.
 func TestADeliverysNoticeClaimIsTakenOverForTheReasonItWasMade(t *testing.T) {
 	t.Parallel()
 	const role = "delivery-claimed-role"
@@ -587,8 +505,6 @@ func TestADeliverysNoticeClaimIsTakenOverForTheReasonItWasMade(t *testing.T) {
 	stored.Data = data
 	forward := bus.KeptRoleCursor{Kept: 6, Claiming: 7}
 	const refuser = "ses_delivery_claim_holder"
-	// judged is the judgement of a walk for holder - refuser, a live holder that takes btw alone,
-	// or none - of the copy under cursor's claim, by a clock at after the keep.
 	judged := func(holder string, cursor bus.KeptRoleCursor, at time.Duration) keptCopyVerdict {
 		return judgeKeptRoleCopy(listenerDeliveryHandlerConfig{}, role, holder, session.SessionEntry{Capabilities: []string{"btw"}}, stored,
 			keptCopyClaimOf(cursor, stored.Sequence), func() time.Time { return stored.Time.Add(at) }, func(bus.MsgKey, string) bool { return false })
@@ -600,11 +516,8 @@ func TestADeliverysNoticeClaimIsTakenOverForTheReasonItWasMade(t *testing.T) {
 		at        time.Duration
 		reason    deadLetterReason
 		forwarded bool
-		// reported is whether the walk's own judgement reports the copy: an expired copy or the
-		// refusal of a holder, and not a delivery mode claim taken over.
-		reported bool
-		// claim is the dead_letter value the claim of that notice carries.
-		claim string
+		reported  bool
+		claim     string
 	}{
 		{"a copy no walk claimed, read after its hour", "", bus.KeptRoleCursor{Kept: 6}, time.Hour + time.Minute, deadLetterExpired, false, true, "expired"},
 		{"a forward's claim taken over after the hour", "", forward, time.Hour + time.Minute, deadLetterExpired, true, true, "expired_unconfirmed"},
@@ -632,29 +545,13 @@ func TestADeliverysNoticeClaimIsTakenOverForTheReasonItWasMade(t *testing.T) {
 	}
 }
 
-// A walk whose forward of a copy failed releases its claim, so the role's next walk reads the copy
-// at once, and the release keeps what the claim said of the copy's forward: where the walk had
-// taken over a forward's claim another walk left, or its own forward may have stored the copy
-// (mayHaveStored), the stream may hold a forward of it, and the release names the copy as one
-// whose forward may have reached the holder (roleKeepLaneCursor.release,
-// bus.KeptRoleCursor.ForwardUnconfirmed), which the next walk reads as a forward's claim
-// (keptCopyClaimOf). When the hour of that copy of Dispatch's delivery then ends, the walk that
-// drops it tells Dispatch so (bus.KeptCopyExpiry.ForwardUnconfirmed), and a person who retries the
-// delivery is not told that nothing took it. The control is a first forward that failed storing
-// nothing: its release names no forward, and its notice says none may have reached a holder. With
-// the release writing only the cursor the claim replaced, the first two rows' notices say none.
 func TestAReleasedForwardClaimStillSaysItsForwardMayHaveReachedAHolder(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		role string
-		// claimed is whether a walk before the failing one claimed the copy to forward it and
-		// ended with neither its forward confirmed nor its claim released.
-		claimed bool
-		// failure is what the failing walk's forward answers.
-		failure error
-		// forwarded is whether the copy's forward may have reached a holder, which the release
-		// and the notice both say.
+		name      string
+		role      string
+		claimed   bool
+		failure   error
 		forwarded bool
 	}{
 		{"a forward's claim taken over, whose forward then fails", "released-forward-taken-over", true, errors.New("nats: connection closed"), true},
@@ -676,16 +573,12 @@ func TestAReleasedForwardClaimStillSaysItsForwardMayHaveReachedAHolder(t *testin
 			}
 			ctx := testwait.Context(t)
 			if tc.claimed {
-				// The cursor a walk leaves when it ends with the copy claimed to forward it,
-				// written as the bytes a walk writes.
 				claim := []byte(fmt.Sprintf(`{"kept":0,"claiming":%d}`, kept.sequence))
 				if _, err := harness.client.PublishCursorAt(ctx, bus.KeptRoleCursorSubject(tc.role), claim, 0); err != nil {
 					t.Fatalf("write the forward's claim an ended walk left: %v", err)
 				}
 			}
 			claimRoleWith(t, harness, holder, tc.role, liveRoleActEntry)
-			// walk reads role's kept lane head and walks it once with cfg, for forHolder (empty
-			// for a walk with no live holder), by a clock at after now.
 			walk := func(cfg listenerDeliveryHandlerConfig, forHolder string, at time.Duration) error {
 				t.Helper()
 				lane := keptLane{role: tc.role}
@@ -697,8 +590,6 @@ func TestAReleasedForwardClaimStillSaysItsForwardMayHaveReachedAHolder(t *testin
 				return err
 			}
 
-			// Inside the copy's hour, and past the window of any claim on it, the walk for the
-			// live holder claims the copy to forward it, and its forward fails.
 			failing := harness.config
 			failing.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error { return tc.failure })
 			if err := walk(failing, holder, bus.KeptRoleClaimWindow+time.Minute); !errors.Is(err, tc.failure) {
@@ -717,7 +608,6 @@ func TestAReleasedForwardClaimStillSaysItsForwardMayHaveReachedAHolder(t *testin
 					released.Cursor, want)
 			}
 
-			// After the copy's hour, the walk drops it and tells Dispatch.
 			var notices []bus.KeptCopyExpiry
 			ending := harness.config
 			ending.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error {

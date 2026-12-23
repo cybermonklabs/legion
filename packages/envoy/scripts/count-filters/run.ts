@@ -1,4 +1,3 @@
-/** Runs the HTTP driver on an isolated real Dispatch; the launcher owns readiness and its DB. */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,10 +12,6 @@ try {
     binary: process.env.DISPATCH_COUNT_FILTERS_BINARY,
   });
   try {
-    // The driver writes the private project's access rows, which no HTTP route writes, so it
-    // needs the stack's database. The shared stack gives out no DSN: the stack's database is a
-    // database of its own on the test server this runner was given (`ownDatabase` replaces only
-    // the URL's path), so the runner reads the database's name and puts it on that server's URL.
     const databaseName = await stack.readDatabase(
       async (database) =>
         (await database<{ name: string }[]>`select current_database() as name`)[0]?.name

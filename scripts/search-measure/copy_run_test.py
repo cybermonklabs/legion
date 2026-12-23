@@ -424,8 +424,8 @@ class ManifestTest(CommandTest):
                     self.assertTrue(mount["readOnly"])
 
     def test_a_gateway_build_on_the_fake_token_source_keeps_no_identity(self):
-        # cp-gateway-token's runs: the file is written from the fake source, so the run asks the
-        # metadata server for nothing and reaches no gateway.
+
+
         rows = DEV | {"DISPATCH_RERANK_CHAT_TOKEN_FILE": "{gateway_token_file}"}
         manifest = self.manifest(spec(builds=[build(rows=rows)], test={"token_source": "A"}))
         template = pod(manifest)
@@ -799,7 +799,7 @@ class RefusalTest(CommandTest):
             self.refused(spec(), "--manager-kubeconfig must name a readable file")
 
     def test_every_credential_setting_of_cmd_dispatch_is_refused(self):
-        # Credential inventory from packages/envoy/cmd/dispatch/settings.go, including its _FILE forms.
+
         for name in ("DISPATCH_SIGNIN_CLIENT_SECRET", "NATS_NKEY_SEED", "NATS_NKEY_SEED_FILE",
                      "NATS_SERVICE_TOKEN_FILE", "ENVOY_TOKEN", "ENVOY_ACCOUNT_TOKEN_FILE",
                      "DISPATCH_APP_PEM_B64", "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE",

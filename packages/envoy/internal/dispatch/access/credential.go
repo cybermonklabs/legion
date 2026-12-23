@@ -38,7 +38,7 @@ type Credential struct {
 //
 // VisibleProjectsSQL is its SQL twin for reads, which TestTheListRuleIsOneInGoAndSQL holds equal to
 // it over every combination. Each check in internal/dispatch/api builds the credential with its
-// list and Restricted, its person's member kind from the request's one read of what it sees (api's
+// list and Restricted, its person's member kind from the request's read of what it sees (api's
 // listedCredential; withinProjectScope also reads a results token as restricted), and asks it of
 // the project each write names with that project's visibility, which each check reads in the
 // statement or the transaction that reads the project, before the write. The project check of a
@@ -46,8 +46,9 @@ type Credential struct {
 // (api's secondProjectResolverFor), and a status change asks it once more for the issue it names,
 // under its planner's owner locks (api's planStatusChangeUnderLocks). seenBy calls it the same way
 // to leave out of an answer each issue that the caller cannot see: the issues of a 409
-// PARENT_STATUS_CONFLICT (seenConflictIssues), the children of a 409 FOREIGN_CHILD_OPEN and the
-// checks that a result's check value matches.
+// PARENT_STATUS_CONFLICT (seenConflictIssues) and the children of a 409 FOREIGN_CHILD_OPEN.
+// seesAnswerProject calls it, through listedCredential, for the checks a result's check value
+// matches (resolveCheck) and for a result's check when the server retries or writes it.
 func CredentialCovers(cred Credential, project string, private bool) bool {
 	if cred.Browser {
 		return true

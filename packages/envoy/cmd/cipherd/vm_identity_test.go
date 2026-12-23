@@ -23,21 +23,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// exampleVMAccount is the one VM service account these rows bind, a placeholder: no real account,
-// project or instance name appears in a test.
 const exampleVMAccount = "example-fleet@example-project.iam.gserviceaccount.com"
 
-// vmConfig loads the broker's configuration with cluster as its one cluster issuer, a bare URL,
-// and, when audience is set, one VM service: example-fleet, run by exampleVMAccount in
-// example-project as example-vm-*.
 func vmConfig(t *testing.T, cluster, audience string) config.Config {
 	t.Helper()
 	return vmConfigWith(t, cluster, audience, nil)
 }
 
-// vmConfigWith is vmConfig with each entry of extra set over the environment above: a test that
-// lists other machines sets the settings, as a deployment does, rather than the fields they parse
-// to, which the providers hold.
 func vmConfigWith(t *testing.T, cluster, audience string, extra map[string]string) config.Config {
 	t.Helper()
 	env := map[string]string{
@@ -70,11 +62,6 @@ func vmConfigWith(t *testing.T, cluster, audience string, extra map[string]strin
 	return cfg
 }
 
-// TestTheEnrollmentServiceReadsTheMachineServicesFromThePolicy pins where the broker's
-// enrollment and request decisions read BROKER_VM_SERVICES from: the identity registry's policy,
-// which lists each machine's account for its service. AuthenticateLauncher reads it, without which
-// a machine's own launcher credential stops authenticating at its next call, and so do the request
-// decisions, without which a machine's session is never its fleet's.
 func TestTheEnrollmentServiceReadsTheMachineServicesFromThePolicy(t *testing.T) {
 	t.Parallel()
 	cfg := vmConfig(t, localCluster(t).URL(), "example-vm-audience")
@@ -87,8 +74,6 @@ func TestTheEnrollmentServiceReadsTheMachineServicesFromThePolicy(t *testing.T) 
 	}
 }
 
-// openIdentities is the identity registry cmd/cipherd opens for cfg until t ends, its Google
-// and GitHub issuers' key sets named and never read.
 func openIdentities(t *testing.T, cfg config.Config) *identity.Registry {
 	t.Helper()
 	identities, err := identityboot.Open(t.Context(), cfg.Identity, func(_ context.Context, issuer string) (*oidc.Keys, error) {
@@ -100,9 +85,6 @@ func openIdentities(t *testing.T, cfg config.Config) *identity.Registry {
 	return identities.Registry
 }
 
-// localCluster is a cluster issuer this process serves, for a row that opens the identity
-// registry, whose boot reads each cluster issuer over HTTP: a placeholder host would leave that
-// read waiting on a name no resolver holds.
 func localCluster(t *testing.T) *oidctest.Issuer {
 	t.Helper()
 	cluster := oidctest.New(t)
@@ -110,12 +92,6 @@ func localCluster(t *testing.T) *oidctest.Issuer {
 	return cluster
 }
 
-// TestTheRequestMachineCarriesWhoIsResponsible pins the two things the broker hands the request
-// decisions to find the person a shared secret's request is listed for: each fleet's person by
-// account (BROKER_VM_EXCHANGE_ACCOUNTS, read through the identity registry's policy), an entry
-// that names none naming nobody, and the broker's one read of Dispatch (judgeDispatch), which
-// answers a Legion pod's issue's assignee, only where BROKER_JUDGE_DISPATCH_URL is set, and is
-// the very read main gives the model judge.
 // If this test fails because it is brittle, delete it.
 func TestTheRequestMachineCarriesWhoIsResponsible(t *testing.T) {
 	t.Parallel()
@@ -124,8 +100,9 @@ func TestTheRequestMachineCarriesWhoIsResponsible(t *testing.T) {
 		"BROKER_VM_SERVICES":          "example-fleet=" + exampleVMAccount + " example-fleet=" + otherAccount,
 		"BROKER_VM_EXCHANGE_ACCOUNTS": exampleVMAccount + "=ACME=ada@example.com",
 	})
-	if dispatch := judgeDispatch(cfg); dispatch != nil {
-		t.Fatalf("judgeDispatch = %#v with no BROKER_JUDGE_DISPATCH_URL; want none", dispatch)
+	off, err := judgeDispatch(cfg.JudgeDispatchSettings, cfg.PublicURL, nil)
+	if err != nil || off != nil {
+		t.Fatalf("judgeDispatch = %#v, %v with no BROKER_JUDGE_DISPATCH_URL; want none", off, err)
 	}
 	policy := openIdentities(t, cfg).Policy()
 	for account, want := range map[string]string{exampleVMAccount: "ada@example.com", otherAccount: ""} {
@@ -133,16 +110,19 @@ func TestTheRequestMachineCarriesWhoIsResponsible(t *testing.T) {
 			t.Fatalf("the policy's person of %s = %q, want %q", account, person, want)
 		}
 	}
-	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, judgeDispatch(cfg), nil)
+	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, off, nil)
 	if m.Assignees != nil {
 		t.Fatalf("request Machine's Assignees = %#v with no BROKER_JUDGE_DISPATCH_URL; want none", m.Assignees)
 	}
 
 	cfg.JudgeDispatchURL = "https://dispatch.internal.example"
-	cfg.JudgeDispatchTokenFile = filepath.Join(t.TempDir(), "dispatch-token")
-	dispatch := judgeDispatch(cfg)
-	if dispatch == nil || dispatch.BaseURL != cfg.JudgeDispatchURL || dispatch.Account == nil {
-		t.Fatalf("judgeDispatch = %#v; want a read of Dispatch at %s", dispatch, cfg.JudgeDispatchURL)
+	cfg.JudgeDispatchExchangeTokenFile = filepath.Join(t.TempDir(), "exchange-token")
+	if failed, err := judgeDispatch(cfg.JudgeDispatchSettings, cfg.PublicURL, nil); err == nil || failed != nil {
+		t.Fatalf("judgeDispatch with no local exchange = %#v, %v; want refusal", failed, err)
+	}
+	dispatch, err := judgeDispatch(cfg.JudgeDispatchSettings, cfg.PublicURL, localJudgeExchange{handler: http.NewServeMux()})
+	if err != nil || dispatch == nil || dispatch.BaseURL != cfg.JudgeDispatchURL || dispatch.HTTP == nil {
+		t.Fatalf("judgeDispatch = %#v, %v; want a read of Dispatch at %s", dispatch, err, cfg.JudgeDispatchURL)
 	}
 	m = newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, dispatch, nil)
 	if got, ok := m.Assignees.(*judge.Dispatch); !ok || got != dispatch {
@@ -150,9 +130,6 @@ func TestTheRequestMachineCarriesWhoIsResponsible(t *testing.T) {
 	}
 }
 
-// TestThePolicyServesTheVMServicesSecrets: the policy loader's services are BROKER_SERVICES' and
-// BROKER_VM_SERVICES', sorted and each once, so a secret a machine service owns is that
-// service's and not refused as owner-tag-malformed.
 func TestThePolicyServesTheVMServicesSecrets(t *testing.T) {
 	t.Parallel()
 	if got, want := serviceNames(vmConfig(t, "https://cluster.example", "example-vm-audience")), []string{"example-fleet", "example-service"}; !slices.Equal(got, want) {
@@ -163,9 +140,6 @@ func TestThePolicyServesTheVMServicesSecrets(t *testing.T) {
 	}
 }
 
-// TestDeviceSignInWithNoVMServicesIsRefusedAtBoot drives the real binary: a person's device
-// sign-in needs a VM service for the machine's actor token, even when a Google API caller uses
-// the same audience. The refusal comes before the broker reaches its database or binds.
 func TestDeviceSignInWithNoVMServicesIsRefusedAtBoot(t *testing.T) {
 	t.Parallel()
 	out := runRefusedBroker(t, buildBroker(t),
@@ -180,11 +154,6 @@ func TestDeviceSignInWithNoVMServicesIsRefusedAtBoot(t *testing.T) {
 	}
 }
 
-// TestAGoogleAudienceWithNoGoogleCallerIsRefusedAtBoot drives the real binary: an audience that
-// no Google caller would ever present a token for — no google: entry in BROKER_API_ACCOUNTS, no
-// VM service and no google: edge-listener entry in BROKER_NATS_SERVICES — refuses the boot,
-// naming the audience and all three ways to give it a caller, before the broker reaches its
-// database or binds.
 func TestAGoogleAudienceWithNoGoogleCallerIsRefusedAtBoot(t *testing.T) {
 	t.Parallel()
 	out := runRefusedBroker(t, buildBroker(t),
@@ -197,9 +166,6 @@ func TestAGoogleAudienceWithNoGoogleCallerIsRefusedAtBoot(t *testing.T) {
 	}
 }
 
-// TestWithNoGoogleAudienceTheBootLogHoldsNoGoogleLine drives the real binary with the cluster's
-// issuer and no Google audience: it boots, and its boot log names neither Google's issuer nor a VM
-// identity line.
 // If this test fails because it is brittle, delete it.
 func TestWithNoGoogleAudienceTheBootLogHoldsNoGoogleLine(t *testing.T) {
 	t.Parallel()
@@ -226,13 +192,6 @@ func TestWithNoGoogleAudienceTheBootLogHoldsNoGoogleLine(t *testing.T) {
 	}
 }
 
-// TestTheSettingsNameOnlyAnAudienceAMachineCanTradeFor drives the real binary twice. A broker that
-// lists a VM service publishes BROKER_GOOGLE_OIDC_AUDIENCE as google_exchange_audience in GET
-// /v1/settings, and one whose only Google caller is an API account publishes none, since its
-// exchange refuses every machine and a client that read the audience would mint, trade and be
-// refused on every command. Neither names a Kubernetes exchange audience, though both set
-// BROKER_EXCHANGE_K8S_AUDIENCE: a pod's trade there mints no launcher credential, so no machine
-// could register a session under it.
 func TestTheSettingsNameOnlyAnAudienceAMachineCanTradeFor(t *testing.T) {
 	t.Parallel()
 	cluster, github, google := oidctest.New(t), oidctest.New(t), oidctest.New(t)

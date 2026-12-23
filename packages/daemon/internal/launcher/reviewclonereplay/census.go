@@ -13,14 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
-// The places the counting rule puts a process of the role.
 const (
 	placeRoleInit = "role-init"
 	placeNested   = "nested"
 )
 
-// nsID names a namespace by the device and inode of its file, as the launcher's sweep compares
-// them (sameStat).
 type nsID struct{ dev, ino uint64 }
 
 func nsOfPath(path string) (nsID, error) {
@@ -39,8 +36,6 @@ func nsOfFile(file *os.File) (nsID, error) {
 	return nsID{dev: uint64(stat.Dev), ino: stat.Ino}, nil
 }
 
-// procStat is the state and the parent of the process or thread whose stat file is path, read
-// after the last `)`, since the command name before it may hold spaces and parentheses.
 func procStat(path string) (state byte, parent int, ok bool) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -60,10 +55,6 @@ func procStat(path string) (state byte, parent int, ok bool) {
 
 func liveState(state byte) bool { return state != 'Z' && state != 'X' }
 
-// userNamespaceLink is the user namespace link of the live process pid: its own, or a live
-// thread's where its thread-group leader has exited ahead of its other threads, as the launcher's
-// sweep reads it (inUserNamespace, liveTask). It is false for a process that is gone or has no live
-// thread, a zombie among them.
 func userNamespaceLink(pid int) (string, bool) {
 	dir := "/proc/" + strconv.Itoa(pid)
 	state, _, ok := procStat(dir + "/stat")
@@ -85,8 +76,6 @@ func userNamespaceLink(pid int) (string, bool) {
 	return "", false
 }
 
-// ownPIDs is the harness's own known processes: itself and each of its ancestors, the Job's shell
-// among them, which no count includes.
 func ownPIDs() map[int]bool {
 	known := map[int]bool{}
 	for pid := os.Getpid(); pid > 0 && !known[pid]; {
@@ -114,8 +103,6 @@ func procPIDs() ([]int, error) {
 	return pids, nil
 }
 
-// countContainer is how many live processes the container runs but known, -1 where /proc cannot be
-// listed.
 func countContainer(known map[int]bool) int {
 	pids, err := procPIDs()
 	if err != nil {
@@ -144,8 +131,6 @@ func peakContainer(known map[int]bool, stop <-chan struct{}) int {
 	}
 }
 
-// process is one process a census names: its pid in the container, its command name and command
-// line, the place the counting rule put it, and the error that kept its user namespace unread.
 type process struct {
 	PID     int    `json:"pid"`
 	Comm    string `json:"comm"`
@@ -166,14 +151,8 @@ func describe(pid int) process {
 	return p
 }
 
-// namespaces are the user namespaces the counting rule places a process by: the harness's own, the
-// container's, and role-init's, held open from role-init's start; role is zero before a launch.
 type namespaces struct{ own, role nsID }
 
-// censusRecord is one count of the container's live processes but the harness's own: Role by the
-// counting rule, Container all of them. Where the census is detailed, Processes are the role's,
-// each with its place, Others the rest, and Unread those whose user namespace could not be read,
-// which Container counts and Role does not, so the two counts then disagree.
 type censusRecord struct {
 	Role      int       `json:"role"`
 	Container int       `json:"container"`
@@ -202,7 +181,7 @@ func takeCensus(known map[int]bool, ns namespaces, detailed bool) censusRecord {
 		id, err := nsOfPath(link)
 		switch {
 		case err != nil && fault.ProcError(fault.ProcAlive, err).Class == fault.Gone:
-			continue // it ended since the listing
+			continue
 		case err != nil:
 			census.Container++
 			if detailed {
@@ -233,7 +212,6 @@ func takeCensus(known map[int]bool, ns namespaces, detailed bool) censusRecord {
 	return census
 }
 
-// peakRecord is the most processes a census counted while a launch ran, by each count.
 type peakRecord struct {
 	Role      int `json:"role"`
 	Container int `json:"container"`

@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// testPasswords are the logins' passwords the users.d golden holds the digests of.
 var testPasswords = eventstore.Passwords{
 	Schema: "schemaPassword0", BusWriter: "connectPassword0", Reader: "readPassword0", DispatchReader: "dispatchPassword0",
 }
@@ -33,8 +32,6 @@ func readGolden(t *testing.T, name string) string {
 	return string(b)
 }
 
-// The goldens are the files the server and the access-sync sidecar run, which a change reviews
-// whole: config.d's legion.xml, users.d's users.xml for testPasswords, and access-sync.sh.
 func TestTheServersFilesMatchTheirGoldens(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, readGolden(t, "config.d-legion.xml.golden"), eventstore.ConfigXML())
@@ -42,7 +39,6 @@ func TestTheServersFilesMatchTheirGoldens(t *testing.T) {
 	require.Equal(t, readGolden(t, "access-sync.sh.golden"), eventstore.AccessSync())
 }
 
-// node is one element of an XML document, with its attributes, its text and its child elements.
 type node struct {
 	XMLName xml.Name
 	Attrs   []xml.Attr `xml:",any,attr"`
@@ -57,7 +53,6 @@ func parseXML(t *testing.T, document string) node {
 	return root
 }
 
-// child is n's one child element named name, at the path names.
 func child(t *testing.T, n node, names ...string) node {
 	t.Helper()
 	for _, name := range names {
@@ -98,9 +93,6 @@ func (n node) texts() []string {
 	return texts
 }
 
-// The image's users.xml gives user default no password and every network (::/0): users.d replaces
-// default's networks whole, with loopback alone, so only a process inside the server's pod reaches
-// the administrator.
 func TestUsersXMLLimitsDefaultToLoopback(t *testing.T) {
 	t.Parallel()
 	def := child(t, parseXML(t, eventstore.UsersXML(testPasswords)), "users", "default")
@@ -112,9 +104,6 @@ func TestUsersXMLLimitsDefaultToLoopback(t *testing.T) {
 	require.Equal(t, []string{"networks", "access_management"}, def.names(), "default keeps the image's password and profile")
 }
 
-// Each login holds its password's SHA-256 alone and the grants telemetry names: the schema login
-// telemetry.SchemaGrants, the reader telemetry.BusWriterGrants itself, and each read login its
-// role.
 func TestUsersXMLHoldsEachLoginsDigestAndGrants(t *testing.T) {
 	t.Parallel()
 	document := eventstore.UsersXML(testPasswords)
@@ -143,11 +132,6 @@ func TestUsersXMLHoldsEachLoginsDigestAndGrants(t *testing.T) {
 	}
 }
 
-// The server's overrides: the HTTP and native ports on every address and neither the MySQL nor the
-// PostgreSQL port; the interserver port, without which the Replicated database engine refuses to
-// run, and distributed DDL, without which an ON CLUSTER statement is refused; Keeper inside the
-// server and the macros the Replicated paths take; and access entities in replicated storage ahead
-// of users.xml, the whole list replaced, so no local_directory of the image's stays.
 func TestConfigXMLOverridesTheImagesConfig(t *testing.T) {
 	t.Parallel()
 	root := parseXML(t, eventstore.ConfigXML())
@@ -172,9 +156,6 @@ func TestConfigXMLOverridesTheImagesConfig(t *testing.T) {
 	require.True(t, strings.HasPrefix(child(t, root, "keeper_server", "log_storage_path").Text, eventstore.DataDir+"/"), "Keeper's log is on the data volume")
 }
 
-// The reader runs telemetry's nkey configuration unchanged, and its environment sets every
-// variable that configuration reads without a default, the password apart, and no other
-// LEGION_READER_ variable.
 func TestTheReaderRunsTelemetrysNkeyConfiguration(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, string(telemetry.ReaderNkeyConfig), eventstore.ReaderConfig())
@@ -202,8 +183,6 @@ func TestTheReaderRunsTelemetrysNkeyConfiguration(t *testing.T) {
 	require.Equal(t, set, required)
 }
 
-// A URL Redpanda Connect would split, or that holds nothing, a control character or an nkey seed,
-// is refused naming natsUrls and the URL's index, never quoting it.
 func TestReaderEnvRefusesAURLItCannotJoin(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)
@@ -229,10 +208,6 @@ func TestReaderEnvRefusesAURLItCannotJoin(t *testing.T) {
 	}
 }
 
-// accessSyncRound runs access-sync.sh for one round against a stand-in clickhouse-client, which
-// answers the server's state (the databases, roles and role grants counted) and records each query,
-// and a stand-in sleep, which ends the script at its pause by the TERM it traps. It returns the
-// queries and the script's output.
 func accessSyncRound(t *testing.T, databases, roles, held string) (queries []string, output string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -262,8 +237,6 @@ esac
 	return strings.Split(strings.TrimSpace(string(recorded)), "\n"), string(out)
 }
 
-// One round makes the database only while the server has none, and reloads users only while the
-// three roles exist and a read login does not hold its role.
 func TestAccessSyncMakesTheDatabaseAndReloadsUsersOnlyWhenNeeded(t *testing.T) {
 	t.Parallel()
 	const create = "CREATE DATABASE IF NOT EXISTS events ENGINE = Replicated('/clickhouse/databases/events', '{shard}', '{replica}')"

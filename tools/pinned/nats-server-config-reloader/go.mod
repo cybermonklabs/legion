@@ -1,5 +1,6 @@
-// The NATS config reloader, which the natslive tests of
-// packages/envoy/infra/gcp/clusteredhub_live_test.go build with
+// The NATS config reloader, which //bazel/tools:nats_server_config_reloader builds from this
+// module for the natslive tests of packages/envoy/infra/gcp (bazel/go/module_command.bzl), and
+// which those tests, run by hand with go test, build with
 // `go build github.com/nats-io/nack/cmd/nats-server-config-reloader` here (GOWORK=off: no Go
 // workspace of the repository lists this module), at the release chart 2.15.1 runs by default
 // (its values.yaml's reloader.image.tag, 0.24.0). nack publishes no release binary. The tool

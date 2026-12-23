@@ -29,7 +29,6 @@ func TestSettingListSpreadReplacesAMalformedValue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The item has its own spread. Compare just the list opener, before its content.
 	listToken := bytes.SplitN(token, []byte(`"type":"bullet_list"`), 2)
 	if len(listToken) != 2 {
 		t.Fatalf("token has no bullet list: %s", token)

@@ -22,10 +22,6 @@ func renderedState(t *testing.T, state []byte) string {
 	return markdown
 }
 
-// Bob's update is in the room and its append is held before the store. A joined transaction reads
-// the room at an exact point and flushes through it: Bob's update is stored in that transaction,
-// with his credit, and his held append, once released, stores nothing. The update is stored once,
-// and the stored history replays.
 func TestAFlushStoresTheRoomsHeldUpdateOnceWithItsCredit(t *testing.T) {
 	t.Parallel()
 	service, artifactID, entered, release := heldAppendService(t)

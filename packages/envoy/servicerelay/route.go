@@ -28,9 +28,6 @@ type routeRewriter struct {
 	relay, source *url.URL
 }
 
-// RewriteRoute moves an Oh My Pi models.yml to the relay, preserving each route's
-// path and replacing the provider's credential with a non-secret placeholder.
-// The input must use one origin, without base URL queries or explicit compaction endpoints.
 func RewriteRoute(models []byte, base string) ([]byte, error) {
 	relay, err := url.Parse(base)
 	if err != nil || (relay.Scheme != "http" && relay.Scheme != "https") || !isOrigin(relay) {

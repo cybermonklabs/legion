@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// fakeProjectRelease is the daemon's project release as the routes reach it, holding to the one
-// rule a release of one process keeps (internal/daemon's projectReleaser, whose own tests run the
-// real one): the first start records a release, and every start after it answers that release and
-// starts nothing, a dry run's among them.
 type fakeProjectRelease struct {
 	mu      sync.Mutex
 	noPod   bool

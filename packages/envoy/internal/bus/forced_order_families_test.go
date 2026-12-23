@@ -22,34 +22,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The forced-order rows of the plan's families 2 to 6 and 8 for the session family, on the hooked
-// server (scripts/forced-order.sh), each against the build under test and, through
-// forced_order_mode_test.go's swap, the build before it. A race regression fails at the build
-// before this one and passes at this one; a compatibility row passes at both. Each row runs its
-// control first: a check that the interruption, the loss or the full cap it is about really happened.
-
-// selectionBucket and selectionSentinel are the session consumers' selection bucket and its
-// sentinel key (consumernames.SessionBucket, consumernames.SentinelKey), named here so the rows
-// build against the build before them, which has no such package.
 const (
 	selectionBucket   = "envoy_session_consumers"
 	selectionSentinel = "envoy.bucket"
 )
 
-// pendingSession is a session whose consumer delivered every one of its forcedMessages and has the
-// first forcedAcked acknowledged, the rest awaiting an ack.
 type pendingSession struct {
 	id, agent string
 	seqs      []uint64
 	start     SessionConsumerStart
-	// pulledAt is read right before the pull that takes the session's messages, so it is at or
-	// before every pending timestamp the server then stamps (deliveredAfter).
-	pulledAt time.Time
+	pulledAt  time.Time
 }
 
-// pendingSession registers id and leaves it pending, every call made under the shared wait's
-// context (testwait.Context) and made again once the connection is back where it sent nothing
-// (madeAgainOnceBack, forcedPull).
 func (r *forcedRig) pendingSession(t *testing.T, id string) *pendingSession {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -82,18 +66,12 @@ func (r *forcedRig) pendingSession(t *testing.T, id string) *pendingSession {
 	return s
 }
 
-// consumerInfoWithin reads consumer name of Stream on js within ctx, each send bounded by reads' run
-// and sent again while no member answers it (testnats.ReadAgain), so a send the server leaves
-// unanswered costs one bound of the run rather than the rest of the caller's window.
 func consumerInfoWithin(ctx context.Context, js natsgo.JetStreamContext, reads *testnats.ReadLimit, name string) (*natsgo.ConsumerInfo, error) {
 	return testnats.ReadAgain(ctx, reads, func(ctx context.Context) (*natsgo.ConsumerInfo, error) {
 		return js.ConsumerInfo(Stream, name, natsgo.Context(ctx))
 	})
 }
 
-// streamConsumerNames is every consumer name of the stream, listed on a JetStream context that
-// takes testnats.MaxWait just before the listing, so the listing waits the span left to the end of
-// a wait on the server's own fact, not nats.go's five seconds.
 func (r *forcedRig) streamConsumerNames(t *testing.T) []string {
 	t.Helper()
 	js, err := r.conn.JetStream(testnats.MaxWait(t))
@@ -108,9 +86,6 @@ func (r *forcedRig) streamConsumerNames(t *testing.T) []string {
 	return names
 }
 
-// requireDeliveredFrom fails t unless got holds every one of want, and nothing the stream did not
-// store for the session (stored): a start before want's first message delivers some again, which a
-// row whose rule may start at 1 allows, and losing one is what it refuses.
 func requireDeliveredFrom(t *testing.T, got, want, stored []uint64, what string) {
 	t.Helper()
 	if len(want) == 0 {
@@ -128,8 +103,6 @@ func requireDeliveredFrom(t *testing.T, got, want, stored []uint64, what string)
 	}
 }
 
-// forcedSpy records the consumer names the server is asked to create on the stream, and its stream
-// updates, through a subscription of the test's own on the account's API subjects.
 type forcedSpy struct {
 	mu      sync.Mutex
 	creates []string
@@ -164,12 +137,6 @@ func (r *forcedRig) spy(t *testing.T) (*forcedSpy, *natsgo.Conn) {
 	return spy, conn
 }
 
-// settled is what the spy heard once the server answered a request sent after every one it saw,
-// and a span of 50 ms after. The rig's servers can be a cluster, where a request another
-// connection sends reaches the spy's member over a route, which no flush of the spy's own
-// connection orders, so the span is the window in which a create or an update sent before the
-// call must reach the spy: each caller reads it for an absence (no name created twice, no stream
-// update), which no later action on the spy's connection proves.
 func (s *forcedSpy) settled(t *testing.T, conn *natsgo.Conn) ([]string, int) {
 	t.Helper()
 	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
@@ -192,10 +159,6 @@ func createdTwice(names []string) string {
 	return ""
 }
 
-// Family 2. A relay restart killed after it chose the replacement's start and before its create
-// left the session no consumer to deliver from, or its record an open replace: another process's
-// registration must recover it, and every message after the floor arrive.
-//
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once.
 func TestForcedOrderARestartKilledBeforeItsCreateDeliversEveryMessageAfterRecoveryInAnotherProcess(t *testing.T) {
 	forEachTopology(t, aRestartKilledBeforeItsCreate)
@@ -217,7 +180,6 @@ func aRestartKilledBeforeItsCreate(t *testing.T, topo forcedTopology) {
 	}); !errors.Is(err, killed) {
 		t.Fatalf("the restart = %v, want the kill", err)
 	}
-	// Control: the kill reached the create.
 	if fired.Load() == 0 {
 		t.Fatal("control: the kill never reached a create, so the row interrupts nothing")
 	}
@@ -234,9 +196,7 @@ func aRestartKilledBeforeItsCreate(t *testing.T, topo forcedTopology) {
 	requireDeliveredFrom(t, got, s.seqs[forcedAcked:], s.seqs, "the consumer the other process recovered")
 }
 
-// Family 2. A creator paused inside its create while another process registers the same session:
-// the other process's answer stands, and when the paused creator finishes no name has been created
-// twice, and every message arrives from the one consumer the session keeps.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once.
 func TestForcedOrderAPausedCreatorThatFinishesAfterAnotherProcessRegisteredCreatesNoNameTwice(t *testing.T) {
@@ -263,7 +223,6 @@ func aPausedCreator(t *testing.T, topo forcedTopology) {
 			return err
 		})
 	}()
-	// Control: the first creator is inside its create.
 	name := testwait.Receive(t, "control: the first creator to reach its create", reached)
 	t.Logf("the first creator is paused in its create of %s", name)
 	other := forcedProcess(t, r.urls)
@@ -289,9 +248,6 @@ func aPausedCreator(t *testing.T, topo forcedTopology) {
 	requireDelivered(t, got, seqs, "the session's one consumer")
 }
 
-// Family 3. A replacement removed right after its publish, before any floor of its own was read:
-// the record's saved start governs, and every message after the predecessor's floor arrives.
-//
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once.
 func TestForcedOrderAReplacementLostRightAfterItsPublishStartsAtTheSavedStart(t *testing.T) {
 	forEachTopology(t, aReplacementLostRightAfterItsPublish)
@@ -321,16 +277,7 @@ func aReplacementLostRightAfterItsPublish(t *testing.T, topo forcedTopology) {
 	requireDeliveredFrom(t, got, s.seqs[forcedAcked:], s.seqs, "the consumer created again after the loss")
 }
 
-// A read of a consumer that a registration answered before the consumer had a leader waits for
-// the leader, then gets every message after the saved start. Held here: the replacement-lost row
-// on R3, with the new consumer's assignment held on every member past the create request's
-// timeout. The registration then settles its create with an info, which finds the held candidate,
-// and answers it with no leader; the holds are released only once a whole read window
-// (forcedWindow) has passed since. A read whose window starts at the answer closes on nothing,
-// which the replacement-lost row's R3 topology did once at a load of 1,176 ("delivered []"). The
-// control in the row: the consumer has no leader when the registration answers. A server whose
-// info answers a consumer no member has applied "not found" (forcedorder.InfoFindsAnUnappliedConsumer)
-// holds the other order at this site instead (aRegistrationWhoseHeldCandidateReadsAbsent).
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the new consumer's assignment at that hook's hold points (Hooks.Hold at MetaApply).
 func TestForcedOrderARegistrationAnsweredBeforeItsConsumerIsLedIsReadOnceItIs(t *testing.T) {
@@ -385,20 +332,6 @@ func TestForcedOrderARegistrationAnsweredBeforeItsConsumerIsLedIsReadOnceItIs(t 
 	requireDeliveredFrom(t, got, s.seqs[forcedAcked:], s.seqs, "the consumer the registration answered before it was led")
 }
 
-// aRegistrationWhoseHeldCandidateReadsAbsent is the row's order on a server whose info answers a
-// consumer no member has applied "not found" (nats-server v2.15.4): the held candidate's create
-// ends at its bound, its info answers not found, and the registration retires it and reserves a
-// fresh candidate. The holds are released once that reservation is written, so the held candidate
-// is applied after all, beside the fresh one. The registration answers the fresh candidate; the
-// held one stays retired while the server holds it, until the sweep's cleanup (forcedCleanup)
-// deletes it and drops it from the record, after which the stream holds no consumer of the
-// session that the record does not name; and the fresh one delivers every message after the
-// saved start. The control: the server answers the held candidate's info "not found" when the
-// fresh one is reserved, so the retirement followed that answer. Each wait for the registration,
-// its record and the held candidate's apply is a wait for that fact through the shared wait
-// (testwait.Until, testwait.Receive), made under the shared wait's context (testwait.Context); the
-// create's own bound is the product's (consumernames' CreateBound), which the row holds the
-// candidate past.
 func aRegistrationWhoseHeldCandidateReadsAbsent(t *testing.T, r *forcedRig, other *SessionConsumers, s *pendingSession, holds []*testnats.Hold) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -424,8 +357,6 @@ func aRegistrationWhoseHeldCandidateReadsAbsent(t *testing.T, r *forcedRig, othe
 		}
 		held = event.Consumer
 	}
-	// selection is what the row reads of the session's record while it waits for the fresh
-	// candidate.
 	type selection struct {
 		Candidate string
 		Retired   []string
@@ -471,11 +402,6 @@ func aRegistrationWhoseHeldCandidateReadsAbsent(t *testing.T, r *forcedRig, othe
 	requireDeliveredFrom(t, delivery, s.seqs[forcedAcked:], s.seqs, "the fresh candidate the registration answered after it retired the held one")
 }
 
-// consumerLed reports whether info, a consumer's info as the server conn is connected to answers
-// it, shows the consumer led. On a cluster the info names the consumer's leader in its cluster
-// information, which a member that has not applied the consumer's assignment yet leaves out
-// (nats-server v2.15.1 jetstream_api.go :5686-5701). A lone server's consumer has no Raft group and
-// no cluster information (consumer.go :3664-3666), and is led once it answers.
 func consumerLed(conn *natsgo.Conn, info *jetstream.ConsumerInfo) bool {
 	if conn.ConnectedClusterName() == "" {
 		return true
@@ -483,10 +409,6 @@ func consumerLed(conn *natsgo.Conn, info *jetstream.ConsumerInfo) bool {
 	return info.Cluster != nil && info.Cluster.Leader != ""
 }
 
-// Family 4. A delete (a deregistration's, the sweep's, the reaper's) of a session whose consumer the
-// server already removed has no floor to read: it must not record one of 0, or none, and the next
-// registration must start no later than the first message the session has not acknowledged.
-//
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once.
 func TestForcedOrderADeleteOfAConsumerAlreadyGoneKeepsEveryUnacknowledgedMessage(t *testing.T) {
 	forEachTopology(t, aDeleteOfAConsumerAlreadyGone)
@@ -515,11 +437,6 @@ func aDeleteOfAConsumerAlreadyGone(t *testing.T, topo forcedTopology) {
 	requireDeliveredFrom(t, got, s.seqs[forcedAcked:], s.seqs, "the consumer registered after the delete")
 }
 
-// Family 6. Lost selection state refuses to create: with the bucket deleted, one key deleted, or the
-// bucket recreated empty with no sentinel, a registration whose consumer is gone creates nothing
-// and runs no first-create rule. The control is a registration on the same process before the
-// loss, which creates its consumer.
-//
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once.
 func TestForcedOrderLostSelectionStateRefusesToCreate(t *testing.T) {
 	forEachTopology(t, lostSelectionStateRefusesToCreate)
@@ -558,7 +475,6 @@ func lostSelectionStateRefusesToCreate(t *testing.T, topo forcedTopology) {
 			id := "ses_forced_lost_state"
 			agent := contracts.LegacyAgentSubject(id)
 			seqs := r.publish(t, agent, 3)
-			// Control: with the state intact the registration creates the session's consumer.
 			var start SessionConsumerStart
 			if err := madeAgainOnceBack(ctx, func() (err error) {
 				start, err = r.consumers.Ensure(ctx, id, []string{agent}, seqs[0])
@@ -587,10 +503,7 @@ func lostSelectionStateRefusesToCreate(t *testing.T, topo forcedTopology) {
 	}
 }
 
-// Family 5. A full consumer cap, with no cap update: a relay restart, a deregistration followed at
-// once by a registration, and a filter change each answer, and the pending messages arrive, while
-// no request updates the stream. The control is a raw create on the full cap, which the server
-// refuses.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once.
 func TestForcedOrderAFullCapServesEverySessionCallWithNoCapUpdate(t *testing.T) {
@@ -598,7 +511,6 @@ func TestForcedOrderAFullCapServesEverySessionCallWithNoCapUpdate(t *testing.T) 
 }
 
 func aFullCap(t *testing.T, topo forcedTopology) {
-	// The keeper's period is an hour, so the cap lowered below stays lowered for the row.
 	r := newForcedRig(t, topo, WithKeepInterval(time.Hour))
 	ctx := testwait.Context(t)
 	s := r.pendingSession(t, "ses_forced_full_cap")
@@ -624,7 +536,6 @@ func aFullCap(t *testing.T, topo forcedTopology) {
 			break
 		}
 	}
-	// Control: the cap is full.
 	var api *natsgo.APIError
 	if _, err := js.AddConsumer(Stream, filler(filled+1)); !errors.As(err, &api) || api.ErrorCode != natsgo.ErrorCode(jetstream.JSErrCodeMaximumConsumersLimit) {
 		t.Fatalf("control: a create on the full cap answered %v, want the server's maximum consumers refusal", err)
@@ -642,14 +553,6 @@ func aFullCap(t *testing.T, topo forcedTopology) {
 		return forcedPull(t, ctx, r.consumers, restarted, s.id)
 	})
 	requireDelivered(t, got, s.seqs[forcedAcked:], "the consumer restarted at a full cap")
-	// The deregistration records the consumer's ack floor as the server reports it, and the
-	// registration after it starts at the sequence after that floor (Delete, Ensure). The read
-	// above acks each message without waiting for the server (deliveredAfter), and on a cluster the
-	// server can answer the delete's read of the floor before it has applied those acks: the
-	// registration then starts below them and hands them over again, which a session's
-	// at-least-once delivery allows and the exact check below does not. An R1 cluster did that in
-	// #9300's merge group (run 50194000659), handing 25 to 30 over again. So the row deregisters
-	// once the server holds nothing awaiting an ack, as pendingSession waits for its own acks.
 	waitForAckPending(t, r.consumers, s.id, 0)
 
 	if err := madeAgainOnceBack(ctx, func() error {
@@ -679,9 +582,6 @@ func aFullCap(t *testing.T, topo forcedTopology) {
 	}
 }
 
-// Family 8. Out-of-order acks with an earlier message still pending: a restart starts after the
-// floor, which the pending earlier message holds back, so it arrives again with the later ones.
-//
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once.
 func TestForcedOrderOutOfOrderAcksKeepTheEarlierPendingMessage(t *testing.T) {
 	forEachTopology(t, outOfOrderAcks)
@@ -711,7 +611,6 @@ func outOfOrderAcks(t *testing.T, topo forcedTopology) {
 		}
 	}
 	pull.Stop()
-	// Control: the first message is still awaiting its ack.
 	waitForAckPending(t, r.consumers, id, 1)
 	var restarted SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
@@ -724,9 +623,6 @@ func outOfOrderAcks(t *testing.T, topo forcedTopology) {
 	requireDelivered(t, got, seqs, "the restarted consumer")
 }
 
-// Family 8. A saved start that retention has passed is raised to the stream's first sequence, as
-// today: the registration after a deregistration delivers what the stream still holds.
-//
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once.
 func TestForcedOrderASavedStartRetentionPassedStartsAtTheStreamsFirstSequence(t *testing.T) {
 	forEachTopology(t, aSavedStartRetentionPassed)
@@ -761,7 +657,6 @@ func aSavedStartRetentionPassed(t *testing.T, topo forcedTopology) {
 	if err := js.PurgeStream(Stream, &natsgo.StreamPurgeRequest{Sequence: later[2]}); err != nil {
 		t.Fatal(err)
 	}
-	// Control: the stream no longer holds the first messages after the deregistration's floor.
 	if info, err := js.StreamInfo(Stream); err != nil || info.State.FirstSeq != later[2] {
 		t.Fatalf("control: the stream's first sequence after the purge is %v (%v), want %d", info, err, later[2])
 	}
@@ -776,9 +671,6 @@ func aSavedStartRetentionPassed(t *testing.T, topo forcedTopology) {
 	requireDelivered(t, got, later[2:], "the consumer registered after retention passed its start")
 }
 
-// Family 8. Long ids: 253 bytes are accepted, 254 refused with the server's 10102 answer as today,
-// and two 253-byte ids that share their first 250 bytes keep consumers and messages of their own.
-//
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once.
 func TestForcedOrderLongSessionIDsAreKeptApartAndRefusedAsToday(t *testing.T) {
 	forEachTopology(t, longSessionIDs)

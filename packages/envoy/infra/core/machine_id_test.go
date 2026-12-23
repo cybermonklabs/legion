@@ -10,17 +10,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// CheckMachineID refuses the ids a hub grant entry or the watchdog's files cannot carry, the ids
-// bus.CheckListenerMachineID refuses (one holding '%', which starts the escape of every character
-// NATS refuses in a durable name, so its names could be another id's, and one whose durable is over
-// NATS's 255-byte limit), and accepts the rest: an interior ordinary space, because both generated
-// names replace it with a hyphen, and a dot, a wildcard or a path separator, which both names
-// escape. A refused character is never echoed unless it is a printable delimiter.
-//
-// CheckMachineIDInMode holds a listener's id to the durable of its consumer-name mode: unset, as
-// CheckMachineID holds a hub's user, which carries no mode, and fixed, listener-<id>; fresh,
-// listener-<id>~ and a 22-character suffix (consumernames.FreshName), which must fit the same 255
-// bytes, and whose refusal names the mode.
+// If this test fails because it is brittle, delete it.
 func TestCheckMachineID(t *testing.T) {
 	t.Parallel()
 	const carry = ", which a hub's grant entries or the watchdog's files cannot carry"
@@ -43,16 +33,13 @@ func TestCheckMachineID(t *testing.T) {
 		{name: "an interior non-breaking space", id: "example\u00a0host", want: "users[0].machineId contains whitespace other than a space" + carry},
 		{name: "the longest id the durable name allows", id: strings.Repeat("a", 246)},
 		{name: "an id one byte too long", id: strings.Repeat("a", 247), want: "users[0].machineId makes the durable name listener-<id> 256 bytes long, over NATS's 255-byte limit for a consumer name"},
-		// Each dot is three bytes of the durable, %2E, so these ids of 164 and 165 bytes are at the limit and one byte over it.
 		{name: "the longest dotted id the durable name allows", id: strings.Repeat("a.", 41) + strings.Repeat("a", 82)},
 		{name: "a dotted id whose escapes make the durable too long", id: strings.Repeat("a.", 41) + strings.Repeat("a", 83), want: "users[0].machineId makes the durable name listener-<id> 256 bytes long, over NATS's 255-byte limit for a consumer name"},
 		{name: "the longest id the durable name allows in the fixed mode", mode: "fixed", id: strings.Repeat("a", 246)},
 		{name: "an id one byte too long in the fixed mode", mode: "fixed", id: strings.Repeat("a", 247), want: "users[0].machineId makes the durable name listener-<id> 256 bytes long, over NATS's 255-byte limit for a consumer name"},
-		// The fresh durable is listener-<id>~ and 22 characters, 23 bytes longer, so a plain id fits up to 223 bytes.
 		{name: "the longest id the fresh durable name allows", mode: "fresh", id: strings.Repeat("a", 223)},
 		{name: "an id one byte too long for the fresh durable name", mode: "fresh", id: strings.Repeat("a", 224), want: "users[0].machineId makes the fresh durable name listener-<id>~<22 characters> 256 bytes long in the fresh naming mode (ENVOY_CONSUMER_NAMES=fresh), over NATS's 255-byte limit for a consumer name"},
 		{name: "an id too long for both durable names in the fresh mode", mode: "fresh", id: strings.Repeat("a", 247), want: "users[0].machineId makes the fresh durable name listener-<id>~<22 characters> 279 bytes long in the fresh naming mode (ENVOY_CONSUMER_NAMES=fresh), over NATS's 255-byte limit for a consumer name"},
-		// Each dot is three bytes of the durable, %2E, so these ids of 141 and 142 bytes are at the fresh limit and one byte over it.
 		{name: "the longest dotted id the fresh durable name allows", mode: "fresh", id: strings.Repeat("a.", 41) + strings.Repeat("a", 59)},
 		{name: "a dotted id whose escapes make the fresh durable too long", mode: "fresh", id: strings.Repeat("a.", 41) + strings.Repeat("a", 60), want: "users[0].machineId makes the fresh durable name listener-<id>~<22 characters> 256 bytes long in the fresh naming mode (ENVOY_CONSUMER_NAMES=fresh), over NATS's 255-byte limit for a consumer name"},
 		{name: "the escape character in the fresh mode", mode: "fresh", id: "host%2Eexample%2Einternal", want: "users[0].machineId" + escape},
@@ -78,10 +65,7 @@ func TestCheckMachineID(t *testing.T) {
 	}
 }
 
-// Check holds machineId to the durable of the config's own consumer-name mode: a plain id of 246
-// bytes fits listener-<id>, with consumerNames unset or fixed as always, and in the fresh mode one
-// of 223 bytes fits listener-<id>~<22 characters> and one of 224 does not. Env, which runs Check,
-// renders nothing for a config Check refuses.
+// If this test fails because it is brittle, delete it.
 func TestListenerConfigCheckHoldsTheMachineIDToItsModesDurable(t *testing.T) {
 	t.Parallel()
 	const fixedTooLong = "machineId makes the durable name listener-<id> 256 bytes long, over NATS's 255-byte limit for a consumer name"

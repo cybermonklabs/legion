@@ -6,10 +6,6 @@ import (
 	"testing"
 )
 
-// The daemon submits no merge and changes no merge setting, so the three outbox kinds of that
-// merge have no executor left and the notices only their rows wrote have no writer. A row of each
-// an older daemon queued is deleted at the upgrade rather than left to fail its decode for good,
-// and every other row is kept.
 func TestTheDaemonsMergeRowsAndNoticesAreDroppedAt20261029120800(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)

@@ -13,39 +13,22 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// updateDispatchProperty rewrites dispatchPropertyFixture from this tree's generator and
-// edgeFrameVerdict.
 var updateDispatchProperty = flag.Bool("update-dispatch-property", false,
 	"rewrite packages/contracts/fixtures/dispatch-frame-property.json")
 
-// dispatchPropertyFixture is where the generated frames the edge passes, and a sample of those it
-// withholds, are recorded for the plugin's side of the property
-// (packages/envoy-client/src/__tests__/dispatch-frame-property.test.ts), which renders them.
 const dispatchPropertyFixture = "../../../contracts/fixtures/dispatch-frame-property.json"
 
-// dispatchPropertyFrames is how many frames generatedDispatchFrames writes, and
-// dispatchWithheldSample how many of those the edge withholds the fixture records, in order.
-// dispatchPropertyShards is how many subtests the frames' verdicts are split among: 64, so that
-// each shard judges at most 1,563 frames and stays well under the 1 s a leaf may take.
 const (
 	dispatchPropertyFrames = 100_000
 	dispatchWithheldSample = 200
 	dispatchPropertyShards = 64
 )
 
-// dispatchPropertyRecord is the fixture: the generated frames the edge passes on the session's own
-// agent subject for a token of PRIV, and the first dispatchWithheldSample frames it withholds there.
 type dispatchPropertyRecord struct {
 	Passed   []string `json:"passed"`
 	Withheld []string `json:"withheld"`
 }
 
-// generatedDispatchFrames is 100,000 Dispatch frames drawn from PCG(5192, 11): each on the
-// session's own agent subject, its role lane or the token's project's issue topic, its payload an
-// event or a targeted frame whose project and issue key are drawn to split a reader of the
-// payload's fields from what the plugin shows - case variants, escapes, repeats, a "__proto__" key,
-// the token's project beside another project's nested event, a misspelt delivery line. It is the
-// one generator of the property: the plugin's side reads the frames it judges from the fixture.
 func generatedDispatchFrames() []string {
 	r := rand.New(rand.NewPCG(5192, 11))
 	pick := func(pool []string) string { return pool[r.IntN(len(pool))] }
@@ -107,29 +90,18 @@ func generatedDispatchFrames() []string {
 	return frames
 }
 
-// TestEdgeFrameVerdictOnGeneratedDispatchFrames records the generated Dispatch frames
-// (generatedDispatchFrames) the edge passes on the session's own agent subject for a token of
-// PRIV, and the first frames it withholds there, for the plugin's side of the property to render:
-// no card of a passed frame may show another project's event, and the withheld sample is that
-// side's control that its oracle finds such cards (dispatch-frame-property.test.ts). The fixture
-// must hold this tree's frames and verdicts; `go test ./cmd/listener -run
-// TestEdgeFrameVerdictOnGeneratedDispatchFrames -update-dispatch-property` rewrites it.
+// If this test fails because it is brittle, delete it.
 func TestEdgeFrameVerdictOnGeneratedDispatchFrames(t *testing.T) {
 	t.Parallel()
 	own := contracts.LegacyAgentSubject("ses_v")
 	frames := generatedDispatchFrames()
-	// A frame's verdict is a function of that frame alone (edgeFrameVerdict with no repository
-	// reader keeps no state), so the frames are judged in dispatchPropertyShards subtests, each a
-	// leaf of its own. The shards run in turn in this test's one parallel slot, so the property's
-	// CPU work holds one slot of the leg and not one per shard. Each shard writes the verdicts of
-	// its own run of frames into passes, which are read back in frame order after the group's
-	// t.Run returns.
 	passes := make([]bool, len(frames))
 	t.Run("verdicts", func(t *testing.T) {
 		size := (len(frames) + dispatchPropertyShards - 1) / dispatchPropertyShards
 		for start := 0; start < len(frames); start += size {
 			end := min(start+size, len(frames))
 			t.Run(fmt.Sprintf("frames_%06d_to_%06d", start, end-1), func(t *testing.T) {
+				t.Parallel()
 				projects := []string{"PRIV"}
 				for i := start; i < end; i++ {
 					passes[i] = edgeFrameVerdict(nil, "ses_v", projects, own, []byte(frames[i])) == framePasses()

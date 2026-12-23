@@ -7,18 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/routing"
 )
 
-// A sweep reads its index through the filters pendingFilters answers, so those filters are the
-// window: a minute none of them selects loses every delivery due in it until something else brings
-// it back, and a minute outside the window costs the sweep entries it is not owed, which is the
-// growth the index exists to hold down. They also have to be pairwise disjoint, since the server
-// refuses a consumer whose filter subjects overlap outright, and no more than maxPendingFilters,
-// which is what bounds one index read whatever a sweep's cursor says.
-//
-// Which keys a filter selects is routing.Match, the matcher the listener's own routing is built on
-// (internal/routing): dots separate a key's tokens, `*` stands for one of them and `>` for one or
-// more, as the server reads the consumer behind a watch (internal/bus/kv.go). The window is judged
-// by matching keys with it rather than by deriving the days, hours and minutes a decomposition
-// should hold, which would only restate pendingFilters.
 func TestPendingFiltersCoverTheWindowWithoutOverlapping(t *testing.T) {
 	t.Parallel()
 	base := time.Date(2025, 3, 14, 9, 26, 53, 0, time.UTC)
@@ -39,9 +27,6 @@ func TestPendingFiltersCoverTheWindowWithoutOverlapping(t *testing.T) {
 			if len(filters) > maxPendingFilters {
 				t.Fatalf("%d filters for the window %s, want no more than %d", len(filters), window, maxPendingFilters)
 			}
-			// Every minute of the window, and three hours of them on either side: a filter that
-			// reaches past the window reaches into the day, hour or minute beside it, so the
-			// minutes just outside are what catch it.
 			from, to := minute(tc.floor), minute(tc.ceiling)
 			used := make([]bool, len(filters))
 			for at := from.Add(-3 * time.Hour); !at.After(to.Add(3 * time.Hour)); at = at.Add(time.Minute) {
@@ -68,9 +53,6 @@ func TestPendingFiltersCoverTheWindowWithoutOverlapping(t *testing.T) {
 					t.Fatalf("the filter %s selects no minute of the window %s, so what it reads is not the window's", filter, window)
 				}
 			}
-			// A filter that selects a minute of the window and another far from it holds a
-			// wildcard where the window has a time, which the minutes beside the window cannot
-			// show.
 			for _, away := range []time.Duration{365 * 24 * time.Hour, 30 * 24 * time.Hour, 7 * 24 * time.Hour} {
 				for _, at := range []time.Time{from.Add(-away), to.Add(away)} {
 					key := pendingKey(pendingPrefix, at, "guid-a")
@@ -81,8 +63,6 @@ func TestPendingFiltersCoverTheWindowWithoutOverlapping(t *testing.T) {
 					}
 				}
 			}
-			// A GUID holding dots of its own is still one key: `>` selects every token after the
-			// minute, however many there are.
 			dotted := pendingKey(pendingPrefix, from, "guid.a.b")
 			matched := 0
 			for _, filter := range filters {

@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// An idle release, and the close of a pod whose issue left the workflow, read the workspace through
-// the live claim that works the issue's open step, and a decline tells that claim (checkClaim, which
-// idleReleaseRows and leftPodCloseRows both read through checkOf). At step that claim is the one of
-// the role of the running step, projected from its stored run into the idle view.
-// Both a custom step and a built-in step select their worker rather than the first live claim.
 func TestAnIdleReleaseAtAStepReadsThroughTheRoleOfTheStep(t *testing.T) {
 	t.Parallel()
 	const checker = claim.Role("checker")

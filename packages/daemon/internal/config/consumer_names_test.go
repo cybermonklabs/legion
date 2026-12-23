@@ -7,13 +7,6 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 )
 
-// `consumer_names` in legion.yaml says how the daemon names its durable consumers: absent, or the
-// key with no value (null), which reads as absent, is the default, the fixed names
-// legion-go-<project>-<kind>, `fixed` is the same, and `fresh` is the selection records' fresh
-// names. An empty string is refused (TestAnUnknownConsumerNamingModeIsRefused).
-// ENVOY_CONSUMER_NAMES is the listener's setting, which the daemon does not read: set in the
-// daemon's environment with no key in the file, it leaves the daemon on the fixed names, as every
-// other daemon setting is the file's.
 func TestTheConsumerNamingModeIsTheFilesConsumerNames(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -40,9 +33,6 @@ func TestTheConsumerNamingModeIsTheFilesConsumerNames(t *testing.T) {
 	}
 }
 
-// A value that is neither mode refuses the load, naming the key and the value, at `legion start`
-// and at `legion config check` (LoadForValidation) alike: a typo is never read as the default.
-// An empty string is such a value too: only an absent key, or one with no value, is the default.
 func TestAnUnknownConsumerNamingModeIsRefused(t *testing.T) {
 	for _, value := range []string{"Fresh", `"fresh "`, "on", `""`} {
 		t.Run(value, func(t *testing.T) {

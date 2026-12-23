@@ -8,14 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 )
 
-// An edge replica forgets the admission of a session whose record has left its session cache once
-// the admission is older than edgeAdmissionGrace (sessionRelays.pruneAdmissions): a session that
-// deregistered, and one admitted whose record never arrived. It keeps the admission of a live
-// session at every pass, so the prune reads the cache and not only the admission's age. The
-// control is the same pass made before the grace has passed, which forgets nothing: a
-// registration admits its session before it writes the session's entry (subscribeHandler), so a
-// young admission with no record is one whose record may still be on its way. A session admitted
-// again after it was forgotten is admitted as before.
 func TestAnEdgeForgetsTheAdmissionOfASessionWhoseRecordIsGone(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)

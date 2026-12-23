@@ -36,7 +36,6 @@ func seedOwnedSession(t *testing.T, server leftServer) {
 	}
 }
 
-// pgx preserves DialFunc in Config's copy, so routing the replacement needs no production seam.
 func TestOpeningSelectionFollowsAReopenedConnection(t *testing.T) {
 	t.Parallel()
 	servers := startLeftServers(t, postgres16, postgres18)
@@ -88,7 +87,6 @@ func TestOpeningSelectionFollowsAReopenedConnection(t *testing.T) {
 		if !alive(t, connectFor(t, server.admin), raw(conn).PgConn().PID()) {
 			t.Fatal("the selected backend is not alive on its actual server")
 		}
-		// Another operation reuses the cached capability and the exact same physical backend.
 		pid, physical := raw(conn).PgConn().PID(), raw(conn)
 		trace.take()
 		if at, ok, err := Written(ctx, conn, podSessionFile); err != nil || !ok || at.UnixMilli() != podSessionWritten {
@@ -235,7 +233,6 @@ func TestTheOpeningStopsALeftTransactionTimeoutThroughAPool(t *testing.T) {
 			if work < 0 {
 				t.Fatal("the operation sent no work")
 			}
-			// The last matching completed work record correlates this operation on the reused backend.
 			mark := "pooled-opening-complete-" + operation
 			if _, err := raw(conn).Exec(ctx, "SELECT '"+mark+"'"); err != nil {
 				t.Fatal(err)
@@ -293,8 +290,6 @@ func mustConnectOwned(t *testing.T, address string) *Conn {
 	return conn
 }
 
-// psqlOnOwned runs the psql of the server's own tree on its socket, as postgres on names.database,
-// with PGAPPNAME=psql, and answers what psql wrote.
 func psqlOnOwned(server leftServer, args ...string) ([]byte, error) {
 	psql := exec.Command(server.psql, append([]string{"-h", server.socketDir, "-p", strconv.Itoa(leftServerPort), "-U", "postgres",
 		"-d", server.names.database, "-X", "-q", "-A", "-t"}, args...)...)
@@ -302,9 +297,6 @@ func psqlOnOwned(server leftServer, args ...string) ([]byte, error) {
 	return psql.CombinedOutput()
 }
 
-// psql receives each original constant as one -c argument, without interpolating or rewriting it.
-// Real reads check the isolation, access mode and pins under hostile defaults; writes prove both
-// COMMIT and ROLLBACK by the rows another connection reads afterwards.
 func TestTheOpeningsArePlainSQLThatPsqlSendsAsTheyStand(t *testing.T) {
 	t.Parallel()
 	for _, fixture := range []postgresFixture{postgres16, postgres18} {

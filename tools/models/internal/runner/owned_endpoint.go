@@ -15,29 +15,17 @@ import (
 	"time"
 )
 
-// Readiness is what one look at the run's Apalache server showed. Its zero value is Unknown, so a
-// look that decided nothing never reads as readiness.
 type Readiness int
 
 const (
-	// Unknown: a read of the server's descriptors or tables failed, so whether it owns a port is
-	// unknown.
 	Unknown Readiness = iota
-	// Unowned: the reads succeeded, and the server owns no LISTEN socket, owns LISTEN sockets on
-	// more than one port, or owns none on the port its start saw.
 	Unowned
-	// Refused: the server owns LISTEN sockets on exactly one port, and a dial there failed.
 	Refused
-	// Ready: the server owns LISTEN sockets on exactly one port, and a dial there connected.
 	Ready
-	// Exited: the server's process has exited.
 	Exited
-	// Ended: the look's context ended before it decided.
 	Ended
 )
 
-// Observation is one look at the server: what it showed, the port it owns where it is Ready, and,
-// where it is Unknown, Unowned or Refused, what the look saw, which a diagnostic names.
 type Observation struct {
 	State  Readiness
 	Port   int
@@ -160,9 +148,6 @@ func (p *apalacheProcess) String() string {
 	return fmt.Sprintf("pid %d (started with --port=%d)", p.Pid(), p.requested)
 }
 
-// Observe looks once, within ctx, at whether p's process owns LISTEN sockets on exactly one port,
-// on p.port once its start has seen that port, and accepts a dial there. It reads that the process
-// has not exited before it reads its sockets, after, and again before it reports Ready.
 func (p *apalacheProcess) Observe(ctx context.Context) Observation {
 	if p.Exited() {
 		return Observation{State: Exited}

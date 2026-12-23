@@ -6,7 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 )
 
-// A child that opens while the retro waits for its agent holds the retro when the agent frees.
 func TestBusyRetroReentryHoldsForOpenChild(t *testing.T) {
 	const owner = "LEG-1/architect"
 	const implementer = "LEG-7/implementer"

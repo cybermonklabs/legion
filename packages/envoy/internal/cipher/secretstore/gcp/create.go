@@ -18,39 +18,20 @@ import (
 	"github.com/sjawhar/envoy/internal/shellword"
 )
 
-// createLabel is the label create sets on the secret it makes, to a value of its own
-// (newCreateToken), so that a secret it finds after a CreateSecret whose answer was lost is its own
-// exactly when that label holds its value: one that held the name before, or that another create of
-// the name made in between, carries no label or another's. It is a label and not an annotation,
-// since the policy's tags are the annotations. The broker reads it for one thing only: a secret
-// that carries it and holds no version is a create waiting for its value (secretstore.Listing.Created
-// and policy.ReasonPendingValue). It stays on the secret once its value is added, since removing it
-// would cost a create secretmanager.secrets.update.
 const createLabel = secretstore.CreateLabel
 
-// newCreateToken is a value for createLabel: 128 random bits as 32 lowercase hex digits, which a
-// Secret Manager label value admits. crypto/rand.Read never returns an error.
 func newCreateToken() string {
 	var token [16]byte
 	_, _ = rand.Read(token[:])
 	return hex.EncodeToString(token[:])
 }
 
-// PrepareCreate builds the state, including the ownership label, before the form installs its
-// signal cleanup. Begin then makes the secret, so a signal during CreateSecret waits for its
-// answer and cleans up as it does during the later Store step.
 func (b *writer) PrepareCreate(id string, tags map[string]string) secretstore.Create {
 	return &newSecret{b: b, name: id, secretID: strings.TrimPrefix(id, b.parent()+"/secrets/"), display: b.displayName(id), tags: tags, token: newCreateToken()}
 }
 
 const addPermission = "secretmanager.versions.add"
 
-// Begin makes the secret, empty and labelled with this create's token, under the writer's call deadline,
-// then asks IAM whether this sign-in may add its value (addPermission), so a sign-in that may
-// create but not add is told before it is asked for the value: Begin then discards the empty
-// secret through Discard and answers that refusal. Where IAM cannot be asked, Begin goes on, and
-// Store's add is the check. A CreateSecret whose answer leaves open whether the store made the
-// secret is settled by settleLostCreate.
 func (n *newSecret) Begin(ctx context.Context) (secretstore.DiscardOutcome, error) {
 	b := n.b
 	callCtx, cancel := n.b.deadline.Bound(ctx)
@@ -90,8 +71,6 @@ func (n *newSecret) Begin(ctx context.Context) (secretstore.DiscardOutcome, erro
 	return secretstore.MadeNothing, nil
 }
 
-// mayNotAdd reports whether IAM answers, under the writer's call deadline, that this sign-in does not hold
-// addPermission on the secret named id. A failed ask answers false: the add is then the check.
 func (b *writer) mayNotAdd(ctx context.Context, id string) bool {
 	ctx, cancel := b.deadline.Bound(ctx)
 	defer cancel()
@@ -99,13 +78,6 @@ func (b *writer) mayNotAdd(ctx context.Context, id string) bool {
 	return err == nil && !slices.Contains(held.GetPermissions(), addPermission)
 }
 
-// settleLostCreate answers what a CreateSecret whose answer leaves open whether the store acted
-// left in the store, and settles it. It reads the secret back: none shown means the store did not
-// show it then, though a create it has not finished may still land; one whose createLabel is not
-// this create's token is another write's - one that held the name before, or another create's -
-// and is left as it is; one carrying the token goes through discard, which deletes it only where it
-// holds no version. A read that fails names the token and the gcloud commands that show a secret's
-// labels and clear it. Each call runs under the writer's call deadline.
 func (n *newSecret) settleLostCreate(ctx context.Context) (secretstore.DiscardOutcome, string) {
 	lost := "the store's answer leaves open whether it made " + n.name
 	getCtx, cancel := n.b.deadline.Bound(ctx)
@@ -135,17 +107,12 @@ func (b *writer) countVersions(ctx context.Context, id string) (int, error) {
 	return len(versions), err
 }
 
-// deleteOutright deletes the observed secret outright, under the writer's call deadline, conditional on
-// the etag read before listing its versions, so a replacement cannot be deleted by name alone.
 func (b *writer) deleteOutright(ctx context.Context, id, etag string) error {
 	ctx, cancel := b.deadline.Bound(ctx)
 	defer cancel()
 	return b.client.DeleteSecret(ctx, &secretmanagerpb.DeleteSecretRequest{Name: id, Etag: etag})
 }
 
-// gcloud is a gcloud command line for printing, in backticks, pinned to the sign-in this command
-// used where gcloud can be told it (gcloudPin), and followed by that sign-in's name, so a person
-// runs it as the identity that made what it settles.
 func (b *writer) gcloud(args ...string) string {
 	quoted := make([]string, len(args))
 	for i, arg := range args {
@@ -154,15 +121,6 @@ func (b *writer) gcloud(args ...string) string {
 	return fmt.Sprintf("`%sgcloud %s` (as %s)", b.gcloudPin(), strings.Join(quoted, " "), b.Identity())
 }
 
-// gcloudPin is the shell assignments that make gcloud sign in as this command did, each
-// shell-quoted, by the source the credential came from: CLOUDSDK_ACTIVE_CONFIG_NAME for the
-// configuration CLOUDSDK_ACTIVE_CONFIG_NAME named, the variables that chose a gcloud configuration or login as they
-// were set, CLOUDSDK_CORE_ACCOUNT for the active gcloud account's login, and
-// CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE for the key file GOOGLE_APPLICATION_CREDENTIALS named, as
-// the absolute path of the file this sign-in read (credentialsFile), as RerunPrefix writes it;
-// "" for a token CLOUDSDK_AUTH_ACCESS_TOKEN lent, which gcloud reads from the same environment,
-// and for credentials gcloud cannot be pointed at (the metadata server's, or the well-known
-// file's), which the name after the command (gcloud) says to use.
 func (b *writer) gcloudPin() string {
 	switch b.source {
 	case sourceChosenGcloud:
@@ -179,13 +137,6 @@ func (b *writer) agentSecrets(words ...string) string {
 	return shellword.Command(b.RerunPrefix(), words...)
 }
 
-// gcpNewSecret is the empty secret create made: name its whole resource name, secretID the id
-// under the project, display the NAME a session asks for it as, token its createLabel value.
-// mayHoldValue and deleted are what Unsettled reads while a call of Begin, Store or Discard may be
-// in flight: mayHoldValue is set from the moment Store begins the add until a refusal the store
-// answered before acting on it, and from the moment Discard finds a version; deleted once the
-// delete is done. An add whose answer was lost leaves mayHoldValue set, and Discard then never
-// deletes the secret: the add may still land.
 type newSecret struct {
 	b                       *writer
 	name, secretID, display string
@@ -219,12 +170,6 @@ func (n *newSecret) Discard(ctx context.Context) (secretstore.DiscardOutcome, er
 	return n.discardRead(ctx, secret, "")
 }
 
-// discardRead deletes secret, as discard read it, only where it carries this create's token, holds
-// no version, no add of this create's may still land (mayHoldValue), and its etag is unchanged at
-// the delete; otherwise it leaves it, saying why. Even when this form never added a value, another
-// writer may have filled or replaced the secret while its prompt was open. why, when set, opens
-// each refusal. Each call runs under the writer's call deadline. The one case it cannot see: a version
-// another writer adds between the list and the delete, which the delete then takes with the secret.
 func (n *newSecret) discardRead(ctx context.Context, secret *secretmanagerpb.Secret, why string) (secretstore.DiscardOutcome, error) {
 	if why != "" {
 		why += "; "
@@ -259,15 +204,6 @@ func (n *newSecret) discardRead(ctx context.Context, secret *secretmanagerpb.Sec
 	return secretstore.DeletedEmpty, nil
 }
 
-// settleLostDelete answers what a DeleteSecret whose answer, deleteErr, leaves open whether the
-// store acted (no gcpDefiniteRefusal: a lost answer, a deadline, an outage) left, by reading the
-// secret back under the writer's call deadline: none found is the delete done; another writer's is left as
-// it is; and a read that fails leaves it unknown, so the store may still hold it. This create's
-// secret still there has its versions listed again, since another writer may have added one
-// between the cleanup's list and the delete: with none it stays, empty, though a delete the store
-// has not finished may yet land; with one it may hold a value, so it stays with no command that
-// deletes it (secretstore.KeptMayHoldValue, which the broker rereads); and a list that fails names the delete
-// only for a secret shown with no version. It says the secret stays only where the store showed it.
 func (n *newSecret) settleLostDelete(ctx context.Context, why string, deleteErr error) (secretstore.DiscardOutcome, error) {
 	lost := why + "the store's answer to the delete leaves open whether it deleted " + n.name
 	getCtx, cancel := n.b.deadline.Bound(ctx)
@@ -318,12 +254,6 @@ func (n *newSecret) agentSecrets(words ...string) string { return n.b.agentSecre
 
 func (*newSecret) MadeBeforeValue() bool { return true }
 
-// gcpDefiniteRefusal reports whether err is an answer Secret Manager gives before it acts on a
-// call: the request refused as malformed, unauthorized, out of quota or against the secret's state.
-// Every other answer - a lost one (Unknown, DeadlineExceeded, Canceled, Unavailable), a fault
-// (Internal, DataLoss, Aborted), an error with no gRPC status at all - may follow a call the store
-// carried out. It reads a gRPC status alone, so it is GCP's: an AWS error has none and answers
-// false here whatever it says (awsDefiniteRefusal reads those).
 func gcpDefiniteRefusal(err error) bool {
 	switch status.Code(err) {
 	case codes.InvalidArgument, codes.NotFound, codes.AlreadyExists, codes.PermissionDenied, codes.Unauthenticated,

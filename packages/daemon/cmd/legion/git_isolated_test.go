@@ -7,14 +7,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 )
 
-// isolatedMessage is the message of each commit these tests make: it carries another session's
-// Omp-Session line, so the session's own line is one the message lacks.
 const isolatedMessage = "isolated\n\nOmp-Session: other-session"
 
-// isolatedCommit makes the commit `commit --allow-empty -m <isolatedMessage>` in a new repository,
-// through `legion git --real <the compiled git>` when wrapped and with that git alone otherwise.
-// The environment is trailerEnv's with a session and a role whose lines legion git would add, the
-// fixed author and committer dates, and set. It answers HEAD's id and message.
 func isolatedCommit(t *testing.T, wrapped bool, set ...string) (id, message string) {
 	t.Helper()
 	git := fixturegit.CompiledGit(t)
@@ -38,8 +32,6 @@ func isolatedCommit(t *testing.T, wrapped bool, set ...string) (id, message stri
 	return strings.TrimSuffix(stdout, "\n"), trailerMessage(t, git, repo)
 }
 
-// assertGitAlonesCommit fails unless the commit through legion git under set is the one git alone
-// makes under set: the same id, so the same message.
 func assertGitAlonesCommit(t *testing.T, set ...string) {
 	t.Helper()
 	aloneID, alone := isolatedCommit(t, false, set...)
@@ -49,22 +41,16 @@ func assertGitAlonesCommit(t *testing.T, set ...string) {
 	}
 }
 
-// GIT_CONFIG_NOSYSTEM=1 asks git for an isolated configuration, as a hermetic test does: legion git
-// adds no trailer, so the commit is git alone's, its id too.
 func TestACommitUnderAnIsolatedConfigurationGetsNoTrailer(t *testing.T) {
 	t.Parallel()
 	assertGitAlonesCommit(t, "GIT_CONFIG_NOSYSTEM=1")
 }
 
-// GIT_CONFIG_GLOBAL=/dev/null, with GIT_CONFIG_NOSYSTEM unset, asks git for an isolated
-// configuration too: the commit is git alone's.
 func TestACommitUnderGitConfigGlobalDevNullGetsNoTrailer(t *testing.T) {
 	t.Parallel()
 	assertGitAlonesCommit(t, "GIT_CONFIG_GLOBAL=/dev/null")
 }
 
-// GIT_CONFIG_NOSYSTEM=false is a value git reads as false, so it asks for no isolated
-// configuration: the commit gets both lines after the message's own.
 func TestACommitUnderGitConfigNoSystemFalseKeepsItsTrailers(t *testing.T) {
 	t.Parallel()
 	_, got := isolatedCommit(t, true, "GIT_CONFIG_NOSYSTEM=false")

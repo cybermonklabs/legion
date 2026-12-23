@@ -224,9 +224,6 @@ func TestForgedSignatureFails(t *testing.T) {
 	}
 }
 
-// TestJtiRetainedForTheWholeAcceptanceWindow pins that a proof's jti is remembered at least as
-// long as the proof itself can pass the iat check: with a skew wider than any fixed retention, a
-// replay inside the window must still find the jti recorded.
 func TestJtiRetainedForTheWholeAcceptanceWindow(t *testing.T) {
 	v, compact, _ := fixture(t)
 	v.Skew = 20 * time.Minute
@@ -244,8 +241,6 @@ func TestJtiRetainedForTheWholeAcceptanceWindow(t *testing.T) {
 	}
 }
 
-// signRawClaims signs c directly, bypassing Sign/SignLauncher's own eid/lid exclusivity, for
-// tests that need an otherwise well-formed proof carrying an invalid combination of eid/lid.
 func signRawClaims(t *testing.T, key *ecdsa.PrivateKey, c claims) string {
 	t.Helper()
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key}, &jose.SignerOptions{
@@ -270,8 +265,6 @@ func signRawClaims(t *testing.T, key *ecdsa.PrivateKey, c claims) string {
 	return compact
 }
 
-// TestEidAndLidAreMutuallyExclusive pins that a proof naming both an enrollment and a launcher
-// credential, or neither, is refused before either Lookup hook is ever consulted.
 func TestEidAndLidAreMutuallyExclusive(t *testing.T) {
 	key, err := NewKey()
 	if err != nil {
@@ -303,9 +296,6 @@ func TestEidAndLidAreMutuallyExclusive(t *testing.T) {
 	}
 }
 
-// TestLauncherProofResolvesThroughLookupLauncher pins that an "lid" proof is dispatched to
-// LookupLauncher (never Lookup), resolves its Subject.LauncherID, and refuses a proof signed by
-// any key other than the one LookupLauncher's thumbprint names.
 func TestLauncherProofResolvesThroughLookupLauncher(t *testing.T) {
 	key, err := NewKey()
 	if err != nil {

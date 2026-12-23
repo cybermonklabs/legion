@@ -5,15 +5,6 @@ import (
 	"testing"
 )
 
-// While m, the merge task, verifies, nothing re-attests: t, a reviewer of x that passed, is held
-// where the settle would rejoin it. It records why it waits (its wait is the verifying), so its next
-// move, the end of that verifying, is read from the task; once m's verifying ends, the next settle
-// rejoins t, which ends that wait. A hold that records no wait fails the check.
-//
-//   - unread: t passed with no run in the generation, so no read of its head can be asked; the
-//     settle finishes x, and its last pass would rejoin t (rejoinsUnread).
-//   - stale: x's own pull request merged at a new head x9, so t's join of x1 is stale; the
-//     attestation settle would rejoin t.
 func TestATaskTheVerifyingGuardHoldsWaitsForTheVerifying(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -43,23 +34,18 @@ func TestATaskTheVerifyingGuardHoldsWaitsForTheVerifying(t *testing.T) {
 	}
 }
 
-// verifyingWaitX sets up x implementing and passed at head; its own read of x1 stands.
 func verifyingWaitX(head string) Task {
 	return Task{ID: "x", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "LEG-7/impl-x", Implements: true,
 		Type: TypeImplementation}}, At: 1, State: TaskPassed, PassedHead: head, JoinedHead: head,
 		JoinedInputs: []Input{{Key: "head:x", Head: "x1"}}, ReadComparedKnown: true, ReadCompared: []Input{}}
 }
 
-// verifyingWaitXMerged sets up x passed at x9, its own pull request merged to main there.
 func verifyingWaitXMerged() Task {
 	x := verifyingWaitX("x9")
 	x.PullState, x.PullHead, x.PullRepo, x.PullNumber = PullRequestMerged, "x9", "o/r", 33
 	return x
 }
 
-// verifyingWaitState uses x as given; t reviews x, joined at x1 and passed at t1,
-// with no run of it in the generation; m, which needs t, verifies at its merge, its own pull request
-// merged to main at m1.
 func verifyingWaitState(x Task) State {
 	return State{
 		Issue: "LEG-7", Tree: "LEG-1", Generation: 3, Owner: "LEG-1/architect", Attests: true, RunningAgentsKnown: true,
@@ -80,13 +66,6 @@ func verifyingWaitState(x Task) State {
 	}
 }
 
-// A running task the guard holds waits for the verifying too (LEGION's ruling (a)): r
-// reviews x, runs and waits for its attestation at a step whose work stands and failed, so the
-// settle would rejoin it (rejoinAttester's waiting case); while m verifies, r records that the
-// verifying holds it, and no join is asked. Once m's verifying ends, the next settle gives r its
-// attestation wait back (releaseVerifying) and rejoins it, as it would have without the hold: r
-// waits for its join, and its join is asked. The control is the same state with m done from the
-// start: the first settle rejoins r.
 func TestARunningTaskTheVerifyingGuardHoldsWaitsForTheVerifyingAndRejoinsWhenItEnds(t *testing.T) {
 	t.Parallel()
 	joins := func(effects []Effect) bool {
@@ -109,9 +88,6 @@ func TestARunningTaskTheVerifyingGuardHoldsWaitsForTheVerifyingAndRejoinsWhenItE
 	}
 }
 
-// verifyingRunningState is verifyingWaitState with r in place of t: r reviews x, joined at x1, runs
-// at its one step and waits for its attestation there, its reviewer's row completed with a failed
-// verdict; m stands in the state given.
 func verifyingRunningState(m TaskState) State {
 	s := verifyingWaitState(verifyingWaitX("x1"))
 	s.Tasks[1] = Task{ID: "r", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: "LEG-7/reviewer", Attests: true, Type: TypeReview}},
@@ -124,13 +100,6 @@ func verifyingRunningState(m TaskState) State {
 	return s
 }
 
-// While m verifies, the settle's last pass holds c, a passed task whose own head's read lacks a,
-// where it would return it (returnLacking, settle.go): c records the verifying it waits for, so its
-// next move is read from the task. Once m's verifying ends, the next settle gives c its wait back and
-// returns it to its implementation step. The fault it catches is a return pass that skips the task
-// with no wait recorded: c then stands passed with no next move while m verifies
-// (TestVerifyingReturnsLackingTable checks the hold but reads the wait as none). The control is the
-// same read once nothing verifies, where c returns at once.
 func TestTheReturnPassRecordsTheVerifyingItHolds(t *testing.T) {
 	t.Parallel()
 	held, effects := Step(whileVerifying(ownHeadReadPlan(ownHeadLacking, PullRequestOpen), true, "c"), NewSettle(100))
@@ -139,7 +108,7 @@ func TestTheReturnPassRecordsTheVerifyingItHolds(t *testing.T) {
 			c, kindsOf(effects))
 	}
 
-	held.Tasks[2].State = TaskDone // m's verifying ends
+	held.Tasks[2].State = TaskDone
 	after, effects := Step(held, NewSettle(200))
 	c := after.Tasks[1]
 	if c.State != TaskRunning || c.At != 1 || c.Pass != 1 || c.Wait == WaitVerifying ||
@@ -154,12 +123,6 @@ func TestTheReturnPassRecordsTheVerifyingItHolds(t *testing.T) {
 	}
 }
 
-// While m verifies, nothing returns an input, on the report path too: c, a tester that runs its step
-// while m verifies (the record main's unguarded settle leaves, or a restart of c), reports a failure
-// naming a, done and not on main. The return of an input holds wherever it comes from (returnInput),
-// so a stays done and is owed no start. The fault it catches is a return that the settle's passes
-// guard and the report's failure does not (the split: a back at its implementation while the issue
-// verifies). The control is the same report once m is done: a returns.
 func TestAFailureReportReturnsNoInputWhileATaskVerifies(t *testing.T) {
 	t.Parallel()
 	for _, verifying := range []bool{true, false} {

@@ -17,7 +17,6 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-// Config is one run of the rig: the cluster it measures and the size of each of its fills.
 type Config struct {
 	NATSURL             string
 	Servers             []ServerConfig
@@ -35,13 +34,11 @@ type Config struct {
 	PublishWindow       int
 }
 
-// ServerConfig is where one server of the cluster is read.
 type ServerConfig struct {
 	MonitorURL string
 	ProfileURL string
 }
 
-// PerIDConfig sizes the two fills of the duplicate map.
 type PerIDConfig struct {
 	Count        int
 	Scale        int
@@ -50,15 +47,12 @@ type PerIDConfig struct {
 	Window       time.Duration
 }
 
-// RaftConfig sizes the read of the stream groups under write.
 type RaftConfig struct {
 	Streams int
 	Rate    float64
 	For     time.Duration
 }
 
-// SubjectIndexConfig is one fill of the subject index: Count messages each under a subject of its
-// own, then Count under one subject.
 type SubjectIndexConfig struct {
 	Name       string
 	Shape      SubjectShape
@@ -88,13 +82,6 @@ type rig struct {
 	made map[string]bool
 }
 
-// Run measures every holder on the cluster cfg names, in this order: the idle servers and the
-// meta group, the idle buckets with their Raft groups, the stream groups under write, the durable
-// consumers, the duplicate map with the block cache's and a backup's peaks on its larger stream,
-// and the subject index. It refuses a cluster that holds any stream when it starts, since it reads
-// the idle memory and the meta group on an empty one, and it deletes every stream and bucket it
-// made before it returns. A run whose measurement finished but whose deletes failed returns its
-// result with an error that wraps errCleanup; any other error returns no result.
 func Run(ctx context.Context, cfg Config) (result Result, err error) {
 	if err := cfg.validate(); err != nil {
 		return Result{}, err

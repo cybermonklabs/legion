@@ -20,7 +20,6 @@ var _ = declareRoute(routeDecl{
 		"no test hooks.",
 	Handler:  (*server).readTaskProgressWorker,
 	TestHook: true,
-	// The test hooks' GET rows, which read this process's memory.
-	Read:  readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape: routeShape{Status: http.StatusOK, Response: docs.TaskProgressWorkerState{}},
+	Read:     readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
+	Shape:    routeShape{Status: http.StatusOK, Response: docs.TaskProgressWorkerState{}},
 })

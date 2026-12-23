@@ -7,53 +7,19 @@ import (
 	"testing"
 )
 
-// joinWaitVersion is the version of the migration this file tests, so the test can migrate through
-// everything before it whatever lands beside it.
 const joinWaitVersion = 20261204062900
 
-// joinWaitRelease names the release whose way back the migration's header carries, as a failure to
-// read that block names it.
 const joinWaitRelease = "the release whose step waits for the join of its task's needs"
 
-// joinWaitStands is where each task of the plan stands, as text in task id order, by the columns
-// the release before reads: its state, its place, its pass and its step's wait.
 const joinWaitStands = `select task || ' ' || state || ' at ' || running_kind || ' ' || position::text || ', pass ' || pass::text ||
 	', waits for ' || quote_literal(step_wait) from plan_tasks where issue = 'LEGION-208' order by task`
 
-// joinWaitJoins is what each task of the plan holds of its joins, as text in task id order: the
-// attempt of its join and whether its join branch did not merge into its branch.
 const joinWaitJoins = `select task || ' attempt ' || join_attempt::text || ', unmerged ' || join_unmerged::text
 	from plan_tasks where issue = 'LEGION-208' order by task`
 
-// joinWaitOutbox is each task_branch row and each notice of the test's issue as text in the order they
-// were queued: the kind, the notice's kind, the task and whether the payload holds the key attempt.
 const joinWaitOutbox = `select kind || ' ' || coalesce(payload->>'kind', coalesce(payload->>'task', '')) || ' ' || (payload ? 'attempt')::text
 	from outbox where issue = 'LEGION-208' and kind in ('task_branch', 'notice') order by id`
 
-// 20261204062900 lets the step at a running task's place wait for the join of its task's needs,
-// counts the attempts of that join, and says whether a task's join branch merged into its branch.
-// The test migrates through joinWaitVersion-1, the newest stamp being
-// 20261204000500_stacked_merge_snapshots, and seeds a plan by plain SQL in those columns.
-// join_attempt is unknown before the migration, which is what shows the fixture's schema is
-// below it. No release before this one waited for a join, so each task the migration finds,
-// running, held and stopped alike, keeps where it stands and reads no attempt and no unmerged join.
-// A task as the release before 20261204000200_step_wait writes it (releaseBeforesTask), whose
-// PutPlan names neither column, is still written after the migration, and reads the same. The
-// store takes the wait for a join with its moment, and refuses it with none and a wait of no kind.
-// The way back the migration's header gives, run after task a's step waited for its join, attempt
-// 2, with a task_branch row that carries the attempt and a task-join-failed notice beside a notice
-// of another kind, takes the attempt off the row and deletes the notice of that kind alone, ends
-// the wait for the join and leaves the wait for an agent, drops the two columns and deletes the
-// version row, which leaves each task where it stood and takes the word `join` off the check
-// again, so the roll forward adds the columns again with no join waited for. The way back runs
-// again with no error after the test runs only 20261204000200's way back to remove step_wait,
-// then after it drops plan_tasks by plain SQL. These selected blocks and drops do not run the
-// guide's full release rollback sequence.
-//
-// The fault it catches is a way back that keeps its version row, which leaves the roll forward
-// nothing to add the columns with (its control: the way back without the delete of the version row,
-// under which the assertion of the version rows after the way back fails, timesRecorded answering 1,
-// before the roll forward runs).
 func TestMigrationJoinWaitLeavesEveryTaskWithNoJoinAndItsWayBackDropsTheColumns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -85,8 +51,6 @@ func TestMigrationJoinWaitLeavesEveryTaskWithNoJoinAndItsWayBackDropsTheColumns(
 	}
 	standsBefore := rowsAsText(t, st, joinWaitStands)
 
-	// Through this migration alone: 20261207052831_step_runs, above it, drops plan_tasks.part_of,
-	// which the release before writes, and every daemon of a database moves past it together.
 	migrateThrough(t, st, joinWaitVersion)
 	if got := rowsAsText(t, st, joinWaitStands); !slices.Equal(got, standsBefore) {
 		t.Fatalf("the tasks after the migration stand %v, want %v, where they stood", got, standsBefore)
@@ -163,15 +127,12 @@ func TestMigrationJoinWaitLeavesEveryTaskWithNoJoinAndItsWayBackDropsTheColumns(
 		t.Fatalf("the wait for a join after the roll forward: %v, want the check to take it again", err)
 	}
 
-	// Remove step_wait with its own way back, then rerun the join-wait block against that shape.
-	// This checks the missing-column case, not the guide's full release rollback order.
 	if err := exec(wayBackOf(t, stepWaitVersion, stepWaitRelease)); err != nil {
 		t.Fatalf("run the way back of the step wait: %v", err)
 	}
 	if err := exec(wayBack); err != nil {
 		t.Fatalf("the way back with step_wait gone: %v, want each statement to run with no error", err)
 	}
-	// The way back of 20261117034837 drops plan_tasks.
 	if err := exec(`drop table plan_tasks cascade`); err != nil {
 		t.Fatalf("drop plan_tasks as the way back of 20261117034837 does: %v", err)
 	}

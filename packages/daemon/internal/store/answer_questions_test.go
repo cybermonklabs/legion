@@ -19,9 +19,6 @@ func testerQuestion(id, identity, session string, received time.Time) AnswerQues
 	}
 }
 
-// A question handed off again — across a restart too, since the row is the record — is the same
-// question: its deliveries count up, so it is answered once. A newer conversation of the same
-// agent is still that question; the same identity for another agent is a question of its own.
 func TestAQuestionHandedOffAgainIsRecordedOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -54,8 +51,6 @@ func TestAQuestionHandedOffAgainIsRecordedOnce(t *testing.T) {
 	}
 }
 
-// An update moves a question only from a state it names, so two writers never both move it; the
-// open questions are the ones with work left, oldest first.
 func TestAQuestionMovesOnlyFromTheStateItIsIn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -93,14 +88,12 @@ func TestAQuestionMovesOnlyFromTheStateItIsIn(t *testing.T) {
 	}
 }
 
-// The day's spend adds up within a UTC day, starts again on the next, and survives the store being
-// read afresh, as a restart reads it.
 func TestTheAnswerSpendIsKeptByProjectAndUTCDay(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := migratedStore(t)
 	morning := time.Date(2026, 10, 26, 1, 0, 0, 0, time.UTC)
-	evening := time.Date(2026, 10, 26, 23, 30, 0, 0, time.FixedZone("UTC-1", -3600)) // 2026-10-27 00:30 UTC
+	evening := time.Date(2026, 10, 26, 23, 30, 0, 0, time.FixedZone("UTC-1", -3600))
 	for _, add := range []struct {
 		at  time.Time
 		usd float64
@@ -120,7 +113,6 @@ func TestTheAnswerSpendIsKeptByProjectAndUTCDay(t *testing.T) {
 	}
 }
 
-// Every gh call of a question reads back in seq order, finished or not.
 func TestAQuestionsGHCallsReadBackInOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -143,9 +135,6 @@ func TestAQuestionsGHCallsReadBackInOrder(t *testing.T) {
 	}
 }
 
-// The read a gh write is taken from (AnswerToolCallArgsTx) holds each call's question, seq, tool,
-// arguments, owner and exit, by question and in seq order, and never its result, which a call's
-// output fills to gh_output_chars. A question with no recorded call has none.
 func TestTheWritesReadOfTheGHCallsHoldsNoResult(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -92,4 +92,5 @@ exec "$bin/postgres" -D "$data" -p "$PORT" \
   -c fsync=off -c full_page_writes=off -c synchronous_commit=off \
   -c max_connections=1255 -c max_prepared_transactions=10 -c shared_preload_libraries=pg_textsearch \
   -c pg_textsearch.compress_segments=off \
+  -c backtrace_functions=ResourceOwnerEnlarge -c log_error_verbosity=verbose \
   "$@" >>"$log" 2>&1

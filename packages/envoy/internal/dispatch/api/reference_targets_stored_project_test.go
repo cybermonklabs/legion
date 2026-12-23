@@ -1,9 +1,3 @@
-// reference_targets_stored_project_test.go holds both reference-targets reads to the project the
-// target's own row stores, not to the issue or project key the reference writes. A reference
-// names a comment by its id under an issue's key, and the read finds the comment by its id, so a
-// reference can write a key that is not its comment's: a check of the written key would hide a
-// public comment written under the private issue's key and answer a private comment written under
-// the public issue's key. The rig is private_project_documents_test.go's.
 package api
 
 import (
@@ -17,14 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// TestAReferenceTargetIsHeldToItsRecordsProjectNotItsKey: GET /api/v1/reference-targets and GET
-// /api/v2/reference-targets read two references whose key is not their comment's - a comment of
-// the private project's issue named under the public issue's key (crossPrivate), and a comment of
-// the public issue named under the private issue's key (crossPublic). Every credential that does
-// not read the private project (deniedCallers, credentialCallers) gets crossPrivate answered gone,
-// with only its reference and its kind, and crossPublic answered with its words; the request with
-// no credential is refused 401 NO_IDENTITY. The owner is the control: both references resolve,
-// each comment answered with its words.
 func TestAReferenceTargetIsHeldToItsRecordsProjectNotItsKey(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})

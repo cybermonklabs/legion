@@ -23,24 +23,17 @@ import { DueDateControl, dueDateControlName, dueDateTextControlName } from "./Du
 import { DUE_DATE_REFUSAL_WORDS } from "./due-date-words";
 import { HeaderDetails } from "./HeaderDetails";
 
-// The day the issue holds is 2026-12-03.
-
 const KEY = "CORE-1";
 const HELD = "2026-12-03";
 const detailKey = ["issue", KEY] as const;
 
-/** Where the control is drawn: today's header's Details row, or a row of the new page's Details. */
 type Layout = "today" | "page";
 
-/** Each page the control is drawn on, by the name a test's title gives it. */
 const BOTH: readonly (readonly [string, Layout])[] = [
   ["today's page", "today"],
   ["the new page", "page"],
 ];
 
-/** The control as each page draws it, with the due date its host reads from the issue's cache, which
- *  `read` answers whenever the page reads the issue again; and a control elsewhere to leave the box
- *  for. */
 function Host({ layout, read }: { layout: Layout; read: () => Promise<IssueDetails> }): ReactNode {
   const cached = useQuery({
     queryFn: read,
@@ -64,13 +57,6 @@ function Host({ layout, read }: { layout: Layout; read: () => Promise<IssueDetai
   );
 }
 
-/**
- * The control on `layout` for CORE-1 as Dispatch holds it (`start` over the fixture's issue), on a
- * client of its own, as today's header's Details row where `inHeaderDetails` is set. Each PATCH is
- * answered as Dispatch answers it, a sequence later, unless the test answers it itself; `store` is
- * Dispatch taking a change, which the next read answers, and `draw` is another writer's change as the
- * page reads it on that writer's `issue.updated`.
- */
 function renderControl(
   layout: Layout,
   start: Partial<IssueDetails> = {},
@@ -124,7 +110,6 @@ function renderControl(
   };
 }
 
-/** The date box, while it is drawn. */
 function box(): HTMLInputElement {
   return screen.getByLabelText(dueDateControlName(KEY)) as HTMLInputElement;
 }
@@ -133,7 +118,6 @@ function queryBox(): HTMLElement | null {
   return screen.queryByLabelText(dueDateControlName(KEY));
 }
 
-/** The text a row of the new page's Details draws in the box's place for `day`, or for none. */
 function textControl(day: string | null): HTMLElement {
   return screen.getByRole("button", {
     name: dueDateTextControlName(KEY, { dueDate: day, words: { CONTROL_LABELS } }),
@@ -144,8 +128,6 @@ function clearControl(): HTMLElement {
   return screen.getByRole("button", { name: `Clear the due date of ${KEY}` });
 }
 
-/** Puts the focus in the box: on the new page by pressing the text its row draws for `day`, which
- *  draws the box with the focus in it; on today's by a click in the box. */
 async function openBox(user: UserEvent, layout: Layout, day: string | null): Promise<void> {
   if (layout === "page") {
     await user.click(textControl(day));
@@ -155,19 +137,15 @@ async function openBox(user: UserEvent, layout: Layout, day: string | null): Pro
   }
 }
 
-/** Has the box hold `day` as a date box tells its page of a whole day: one change. */
 async function enterDay(user: UserEvent, day: string): Promise<void> {
   await user.keyboard("{Control>}a{/Control}");
   await user.paste(day);
 }
 
-/** Leaves the box for a control elsewhere on the page. */
 async function leave(user: UserEvent): Promise<void> {
   await user.click(screen.getByRole("button", { name: "Elsewhere" }));
 }
 
-/** What the control draws once nothing of the reader's is in it: today's box holding `day`, or
- *  the new page's text for it, with no box. */
 function expectDrawn(layout: Layout, day: string | null): void {
   if (layout === "today") {
     expect(box().value).toBe(day ?? "");
@@ -177,7 +155,6 @@ function expectDrawn(layout: Layout, day: string | null): void {
   expect(textControl(day)).toHaveTextContent(day ?? CONTROL_LABELS.none);
 }
 
-/** Lets every write a press made reach the store and every render after it land. */
 async function settleWrites(): Promise<void> {
   for (let turn = 0; turn < 5; turn += 1) {
     await act(async () => {
@@ -188,7 +165,6 @@ async function settleWrites(): Promise<void> {
   }
 }
 
-/** The body of each PATCH the control sent, in order. */
 function bodies(patchIssue: {
   readonly mock: { readonly calls: readonly unknown[][] };
 }): unknown[] {
@@ -208,8 +184,6 @@ test.each(BOTH)(
       await view.user.keyboard("{Enter}");
       await waitFor(() => expect(view.patchIssue).toHaveBeenCalledTimes(1));
       expect(view.patchIssue).toHaveBeenCalledWith(KEY, { due_date: "2026-12-10" }, keyedAttempt);
-      // While the write is out the box holds the day, on the new page too, whose row keeps its
-      // box while a write made from it is out.
       expect(box().value).toBe("2026-12-10");
       await act(async () => {
         save.resolve(view.store({ due_date: "2026-12-10" }));
@@ -230,7 +204,6 @@ test.each(BOTH)(
     const view = renderControl(layout, { due_date: null });
     try {
       await openBox(view.user, layout, null);
-      // A date box with the month and the day typed holds a whole day at each digit of the year.
       for (const day of ["0002-12-10", "0020-12-10", "0202-12-10", "2026-12-10"]) {
         await enterDay(view.user, day);
         expect(box().value).toBe(day);
@@ -278,7 +251,6 @@ test.each(BOTH)(
       await view.user.click(clearControl());
       await waitFor(() => expect(writesOf(view.client).rows()).toEqual([]));
       expect(bodies(view.patchIssue)).toEqual([{ due_date: null }]);
-      // Today's box is empty, and the new page's row reads None.
       await waitFor(() => expectDrawn(layout, null));
       expect(screen.queryByRole("button", { name: `Clear the due date of ${KEY}` })).toBeNull();
     } finally {
@@ -311,7 +283,6 @@ test.each(BOTH)(
       await enterDay(view.user, "2026-12-10");
       await view.user.keyboard("{Escape}");
       if (layout === "page") {
-        // The row's text takes the box's place, with the focus.
         expectDrawn(layout, HELD);
         expect(document.activeElement).toBe(textControl(HELD));
       } else {
@@ -327,10 +298,6 @@ test.each(BOTH)(
   }
 );
 
-// The Enter that ends an input method's composition takes the word being composed, and the Escape
-// that cancels one drops it: each is the input method's key and no key of the reader's. Chromium
-// and Firefox mark such a key `isComposing`; Safari sends it after the composition's end, unmarked,
-// with keyCode 229 (`inputMethodKey`).
 test.each(
   BOTH.flatMap(([page, layout]) =>
     (["Enter", "Escape"] as const).flatMap((key) =>
@@ -382,7 +349,6 @@ test.each(BOTH)(
     const view = renderControl(layout, { due_date: HELD });
     try {
       await openBox(view.user, layout, HELD);
-      // The reader types the day the issue already holds.
       await enterDay(view.user, "2026-12-10");
       await enterDay(view.user, HELD);
       await leave(view.user);
@@ -406,7 +372,6 @@ test("a day picked while the one before it still waits to be sent takes it out: 
     await enterDay(view.user, "2026-12-10");
     await view.user.keyboard("{Enter}");
     await waitFor(() => expect(view.patchIssue).toHaveBeenCalledTimes(1));
-    // The second day waits behind the first, which is out; the third takes the second out.
     await enterDay(view.user, "2026-12-17");
     await view.user.keyboard("{Enter}");
     await enterDay(view.user, "2026-12-24");
@@ -532,7 +497,6 @@ test.each(BOTH)(
         expect(box()).toBeDisabled();
         expect(clearControl()).toBeDisabled();
       } else {
-        // The day as text, with no box and nothing that would open one.
         expect(queryBox()).toBeNull();
         expect(screen.queryByRole("button", { name: /Due date of CORE-1$/ })).toBeNull();
         expect(screen.getByText(HELD)).toBeInTheDocument();
@@ -551,8 +515,6 @@ test.each(BOTH)(
       }
     }
 
-    // A day still out as the issue closes is refused, and the refusal offers no Retry, which
-    // Dispatch would refuse again.
     const view = renderControl(layout, { due_date: HELD });
     const save = Promise.withResolvers<Issue>();
     view.patchIssue.mockImplementationOnce(() => save.promise);
@@ -604,7 +566,6 @@ test("a day refused with DUE_DATE_INPUT in today's Details is said under the hea
 
 test("a day answered by a Dispatch that predates due dates draws what the read after the landing answers", async () => {
   const view = renderControl("today", { due_date: null });
-  // That Dispatch ignores the member and answers, and reads, an issue with no `due_date`.
   const { due_date: _gone, ...older } = marginIssue;
   const predating = { ...older, last_seq: 11 } as IssueDetails;
   view.patchIssue.mockImplementation(async () => narrowIssue({ ...predating, last_seq: 12 }));

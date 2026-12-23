@@ -7,10 +7,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
-// AccessSyncSeconds is the access-sync script's pause between two rounds.
 const AccessSyncSeconds = 30
 
-// accessSync is ScriptsDir's AccessSyncFile.
 var accessSync = template.Must(template.New(AccessSyncFile).Parse(`#!/bin/sh
 # access-sync: the event store's administrator, user default over loopback, every {{.Seconds}} s.
 # It makes the database {{.Database}} while the server has none, before Dispatch's first migration,
@@ -39,15 +37,6 @@ while :; do
 done
 `))
 
-// AccessSync is the script the server's access-sync sidecar runs, ScriptsDir/AccessSyncFile, in
-// the server's own image, whose clickhouse-client it calls as user default over loopback. Every
-// AccessSyncSeconds it makes the database Database, with the Replicated engine, while the server
-// has none, and runs SYSTEM RELOAD USERS when the roles legion_reader, legion_dispatch_reader and
-// legion_bus_writer exist and legion_read or legion_dispatch does not hold its role in
-// system.role_grants. So the read logins take their roles once Dispatch's first migration has made
-// them, and the server never restarts for it. The sidecar makes the database rather than a hook
-// of the server's start: a start hook that fails kills the server's container, and a hook's output
-// reaches no log.
 func AccessSync() string {
 	var out bytes.Buffer
 	if err := accessSync.Execute(&out, struct {

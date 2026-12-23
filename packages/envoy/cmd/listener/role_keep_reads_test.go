@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A kept copy that carries an expects_reply word this build does not know is one the kept lane's
-// walk keeps for the role's next holder, since the walk reads a copy field by field
-// (judgeKeptRoleCopy, readRoleFrame). The two other readers of a kept copy read it the same way: the
-// keep that met the copy as a duplicate finds it held (heldKeptRoleCopy), rather than storing one
-// more copy after it, and the sweep's wake scan counts it as a copy that wakes the role
-// (keptLaneWakesItsRole).
 func TestAKeptCopyWithAnExpectsReplyWordThisBuildDoesNotKnowIsReadAlikeByTheWalkTheKeepAndTheWakeScan(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
@@ -29,8 +23,6 @@ func TestAKeptCopyWithAnExpectsReplyWordThisBuildDoesNotKnowIsReadAlikeByTheWalk
 	if frame.data == nil {
 		t.Fatal("roleFramesOfEveryShape holds no frame with an expects_reply word this build does not know")
 	}
-	// The test's reads, and the code's reads it hands this context, are bounded by the shared
-	// wait alone.
 	ctx := testwait.Context(t)
 	ack, err := harness.client.JS().Publish(bus.KeptRoleSubject(role), frame.data, natsgo.Context(ctx))
 	if err != nil {

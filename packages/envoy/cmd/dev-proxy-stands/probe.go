@@ -1,13 +1,3 @@
-// packages/envoy/cmd/dev-proxy-stands/probe.go
-// The `probe-private` and `probe-bound` subcommands: the two Go clients the airlock's checks
-// drive, so that what a Go consumer behind the airlock does is read off a Go program rather
-// than inferred from curl.
-//
-// They are subcommands of this binary rather than programs scripts/airlock-check.sh writes out
-// and builds, so that CI compiles and vets them with everything else here. Each is still a
-// plain Go HTTP client over the standard library alone: it reads the proxy, NO_PROXY and the
-// trust bundle from its own environment, as net/http does for any Go program, and that is the
-// whole point of the probe.
 package main
 
 import (

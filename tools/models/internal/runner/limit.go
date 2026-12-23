@@ -36,7 +36,7 @@ func (s *session) runModelChecks(ctx context.Context, model selection.Model, dep
 	if depth.Limit == "" {
 		return "", s.runTimed(ctx, model, depth, checks, time.Now())
 	}
-	if model.NeedsJava(s.options.Depth) {
+	if s.java && model.NeedsJava(s.options.Depth) {
 		if _, err := s.apalacheVersion(ctx); err != nil {
 			return "", err
 		}

@@ -4,8 +4,6 @@ import path from "node:path";
 import { contextId } from "./envoy-native-context";
 import { sha256Hex } from "./sha256";
 
-// The context-id vectors, fixtures/envoy-native/context.json, which the Go twin runs too
-// (packages/envoy/listenerwire/native/context_vectors_test.go).
 const fixture = JSON.parse(
   readFileSync(path.join(import.meta.dir, "../fixtures/envoy-native/context.json"), "utf8")
 ) as {

@@ -15,8 +15,6 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/delivery-rank", Auth: authAny,
-		// The handler holds every issue it reads to the projects its caller sees, read in the
-		// rank's own snapshot (deliveryRankReadable), and its path names no row.
 		Sight:    sightFiltered,
 		Resource: "delivery-rank", Kind: kindComputation, DelegationRead: true,
 		NoRequestKey: true,
@@ -25,9 +23,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:         requestBody{Kind: bodyJSON, Type: deliveryRankOrderRequest{}},
 		Shape: routeShape{Status: http.StatusOK, Response: deliveryRankOrder{},
 			Also: []routeAnswer{{Status: http.StatusOK, Body: deliveryRankOrderUnread{}}}},
-		// The issues the body names, of any projects, are read in the handler, which reads only the
-		// issues of the projects the caller may see (deliveryRankReadable) and answers a key of
-		// any other project as a key no issue holds.
 		Scope: scopeProjectInBody,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, valuePastBoundRefusal,
@@ -74,9 +69,6 @@ func (s *server) postDeliveryRankOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	// The projects are read first in the rank's snapshot, on its own connection, so the issues it
-	// reads are held to the grants of that snapshot (deliveryRankReadable): a project the caller
-	// lost after the sight gate's read lends no rank, whatever was written in it since.
 	readable, err := deliveryRankReadable(ctx, tx, actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

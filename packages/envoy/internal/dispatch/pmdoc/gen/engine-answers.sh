@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# Record the questions pmdoc's Go tests ask the browser editor, then regenerate their answers.
-# Some tests ask a question only after another answer exists. Repeat until all eight of gen.ts's
-# output files stop changing. Without --run, the answer fixture holds exactly what the whole
-# package asked. With --run, keep the existing inputs alongside the questions from the
-# selected tests so no answer is lost.
-# Exit 1 when the tests fail against the final fixtures.
-# Needs go, bun, and the dependencies installed with `bun install` in the repository.
-# Usage: bash gen/engine-answers.sh [--run <regexp>]
 set -euo pipefail
 
 run=()
@@ -49,8 +41,6 @@ for round in 1 2 3 4 5; do
       cp -- "$pmdoc/$output" "$before/$output"
     fi
   done
-  # Ordinary failures can still record questions needed in the next round. A failed build or
-  # test process can leave the questions incomplete; never regenerate from that round.
   status=0
   (cd "$envoy" && PMDOC_ENGINE_QUESTIONS="$questions" go test -count=1 "${run[@]}" ./internal/dispatch/pmdoc/) > "$log" 2>&1 || status=$?
   if [ ! -s "$questions" ] || {
@@ -75,7 +65,6 @@ for round in 1 2 3 4 5; do
     fi
   done
   if [ "$changed" -eq 0 ]; then
-    # The generator left all fixtures unchanged, so this round tested the final fixtures.
     if [ "$status" -ne 0 ]; then
       echo "engine-answers.sh: the tests failed against the final fixtures (go test exit $status); see $log" >&2
       exit 1

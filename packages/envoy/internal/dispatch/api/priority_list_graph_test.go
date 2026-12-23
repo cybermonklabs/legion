@@ -29,16 +29,12 @@ const (
 	listGraphLargestOpen      = 13
 )
 
-// The graph and its query bounds are fixed across the three fill variants. Each variant clones
-// the filled template before writing fill flags, archiving members or adding its deep chains.
 var listGraphStart = time.Unix(1_700_000_000, 0).UTC()
 
 func listGraphMoment(minute int) string {
 	return url.QueryEscape(listGraphStart.Add(time.Duration(minute) * time.Minute).Format(time.RFC3339))
 }
 
-// Each expectation counts the graph's matching issues before pagination. In particular an
-// ignored filter, a missing match or a retracted edge cannot pass because both sides agree.
 var listGraphFilters = []struct {
 	query string
 	total int
@@ -99,8 +95,7 @@ var listGraphV2Requests = []struct {
 	{"/api/v2/issues?advances=" + listGraphSecond + "&open=true&limit=1", true},
 	{"/api/v2/issues?advances=" + listGraphThird + "&limit=1", true},
 	{"/api/v2/issues?advances=" + listGraphThird + "&open=true&limit=1", true},
-	{"/api/v2/issues?advances=" + listGraphThird + "&limit=50&offset=2", true}, // the last four
-	// An explicitly named filter, even one with a zero value, keeps the general statement.
+	{"/api/v2/issues?advances=" + listGraphThird + "&limit=50&offset=2", true},
 	{"/api/v2/issues?advances=" + listGraphLargest + "&status=in_progress&limit=50", false},
 	{"/api/v2/issues?advances=" + listGraphLargest + "&status=&limit=50", false},
 	{"/api/v2/issues?advances=" + listGraphLargest + "&parent=" + listGraphParent + "&limit=50", false},
@@ -123,8 +118,6 @@ var listGraphV2Requests = []struct {
 	{"/api/v2/issues?advances=" + listGraphLargest + "&advances=" + listGraphSecond + "&limit=50", false},
 }
 
-// holdListGraphBoundaries checks concrete rows in the reference answer. Comparing current
-// SQL with it would not protect these boundaries if the fixture no longer distinguished them.
 func holdListGraphBoundaries(t *testing.T, body []byte) {
 	t.Helper()
 	var issues []displaymodel.IssueSummary
@@ -160,8 +153,8 @@ func holdListGraphBoundaries(t *testing.T, body []byte) {
 		key      string
 		advances []model.IssueAdvance
 	}{
-		{"PRD01-2", nil}, // gone parent's edge
-		{"PRD03-2", nil}, // retracted parent's edge
+		{"PRD01-2", nil},
+		{"PRD03-2", nil},
 		{"PRD01-5", []model.IssueAdvance{{ID: listGraphLargest}}},
 		{"PRD01-6", []model.IssueAdvance{{ID: listGraphLargest}}},
 		{"PRD01-7", []model.IssueAdvance{{ID: listGraphLargest, Inherited: true}}},
@@ -191,10 +184,6 @@ func writeListGraph(ctx context.Context, t *testing.T, database *store.Store) er
 		seededProject("PRD01", 35, listGraphStart), seededProject("PRD02", 8, listGraphStart), seededProject("PRD03", 8, listGraphStart),
 	})
 
-	// Roots, children and grandchildren. PRD01-6 restates its parent's priority; PRD02-2
-	// states another while inheriting PRD02-3's. PRD02-1 has a parent in another project:
-	// priority membership crosses that edge, but component ownership stops there.
-	// The in-progress pair PRD01-5 and PRD01-10 must sort by rank, not key or creation time.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into issues (key, project_key, number, title, status, parent_key, labels, priority,
 		                    repo, created_by, created_at, updated_at, closed_at, rank, last_seq)

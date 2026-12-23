@@ -17,10 +17,6 @@ import (
 	"google.golang.org/api/option"
 )
 
-// One alert is one JSON log entry at WARN whose message is Message, with the project, the kind,
-// the issue, the role, the key and the whole text as fields. A role the alert names none of
-// writes no field. The control is a logger that drops WARN, which writes nothing, so the test
-// reads nothing it did not write.
 func TestAnAlertIsOneWarnEntryWithItsFields(t *testing.T) {
 	t.Parallel()
 	text := "the model answered 529 six turns in a row: " + strings.Repeat("x", 4000)
@@ -52,8 +48,6 @@ func TestAnAlertIsOneWarnEntryWithItsFields(t *testing.T) {
 	}
 }
 
-// fakeTopics is a stand-in for Pub/Sub's REST API that keeps each message a publish to one topic
-// carries, decoded, and answers each publish with status (200 by default).
 type fakeTopics struct {
 	mu       sync.Mutex
 	status   int
@@ -97,7 +91,6 @@ func (f *fakeTopics) published() ([]string, [][]byte) {
 	return append([]string(nil), f.paths...), append([][]byte(nil), f.messages...)
 }
 
-// routeTo is a route of project LEGION whose topic is topic on server, with no credential.
 func routeTo(t *testing.T, logged *bytes.Buffer, server *httptest.Server, topic string) *Route {
 	t.Helper()
 	route, err := NewRoute(context.Background(), slog.New(slog.NewJSONHandler(logged, nil)), "LEGION", topic,
@@ -108,12 +101,6 @@ func routeTo(t *testing.T, logged *bytes.Buffer, server *httptest.Server, topic 
 	return route
 }
 
-// A route with a topic writes the alert line and publishes the alert to the topic once, in the
-// shape agent-infra's alert sink reads from a program (origin agent-infra, level notification, a
-// subject and a link, which the sink needs before it posts a line), with the daemon as the program,
-// the key under the project, state firing, the kind, issue, role and detail as the summary, and
-// the whole text as the instructions. An alert with a URL uses it as the link; one without uses
-// alertsPage. An alert of no role names none.
 func TestARouteWithATopicPublishesTheAlertAsTheSinksProgramNotification(t *testing.T) {
 	t.Parallel()
 	topics := &fakeTopics{}
@@ -161,9 +148,6 @@ func TestARouteWithATopicPublishesTheAlertAsTheSinksProgramNotification(t *testi
 	}
 }
 
-// A publish the topic refuses is the route's error, naming the topic, so the caller tries the
-// alert again rather than lose it; the alert line is written all the same. The control is the
-// same route on a topic that takes it, which answers no error.
 func TestAPublishTheTopicRefusesIsTheRoutesError(t *testing.T) {
 	t.Parallel()
 	topics := &fakeTopics{status: http.StatusForbidden}
@@ -187,11 +171,6 @@ func TestAPublishTheTopicRefusesIsTheRoutesError(t *testing.T) {
 	}
 }
 
-// A route with no topic, a deployment that names none, writes the alert line and publishes
-// nothing, so the alert reaches no person: Deliver answers ErrNoTopic, never success, and writes a
-// line at ERROR after the alert line that names the alert and TopicVariable. A nil route answers
-// the same. The control is the route with a topic
-// (TestARouteWithATopicPublishesTheAlertAsTheSinksProgramNotification), which answers nil.
 func TestARouteWithNoTopicWritesTheAlertLineAndAnswersThatNoOneReceivedIt(t *testing.T) {
 	t.Parallel()
 	var logged bytes.Buffer
@@ -230,9 +209,6 @@ func TestARouteWithNoTopicWritesTheAlertLineAndAnswersThatNoOneReceivedIt(t *tes
 	}
 }
 
-// A topic that is not a Pub/Sub topic's full name, projects/<project>/topics/<topic>, is refused
-// when the route is made, so a daemon given a wrong value stops at boot rather than lose every
-// alert to a publish that cannot succeed.
 func TestATopicThatIsNoTopicsFullNameIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, topic := range []string{"alerts-to-slack", "projects/scratch-project/topics/", "projects//topics/alerts",

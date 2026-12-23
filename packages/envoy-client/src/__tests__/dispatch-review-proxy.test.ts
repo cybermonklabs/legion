@@ -181,6 +181,7 @@ test("a review through the proxy is a keyed write: one Idempotency-Key, asked ag
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a review the proxy never answers names Cipher's proxy, never this process's configuration", async () => {
   const fetchImpl = unreachableThen(Number.POSITIVE_INFINITY);
   const client = new DispatchClient("https://dispatch.example", credential(ROUTE), fetchImpl, {
@@ -391,6 +392,7 @@ function stepFetch(steps: readonly ((() => Response) | "unreachable")[]): typeof
   };
 }
 
+// If this test fails because it is brittle, delete it.
 test("after an answer that may have reached Dispatch, an unreachable proxy on the retries leaves the review unsettled with no advice to send it again", async () => {
   const fetchImpl = stepFetch([() => proxyAnswer(407, "GRANT_NOT_LIVE", "unknown"), "unreachable"]);
   const client = new DispatchClient("https://dispatch.example", credential(ROUTE), fetchImpl, {
@@ -411,6 +413,7 @@ test("after an answer that may have reached Dispatch, an unreachable proxy on th
   expect(message).toContain("read the write back");
 });
 
+// If this test fails because it is brittle, delete it.
 test("when only the last attempt may have reached Dispatch, the proxy's refusal names that attempt, not an earlier one", async () => {
   const fetchImpl = scriptedFetch([
     () => proxyAnswer(503, "GRANT_UNREADABLE", "false"),
@@ -540,6 +543,7 @@ test("a CONNECT the proxy refuses (407 GRANT_NOT_LIVE) is the proxy's refusal: o
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a CONNECT the proxy fails (503 GRANT_UNREADABLE) is asked again, then ends as the proxy's failure, never unsettled", async () => {
   const proxy = await refusingProxy(503, "Service Unavailable", "GRANT_UNREADABLE");
   try {

@@ -1,9 +1,5 @@
 package main
 
-// A wake of no known project: stored on the shared wake subject alone, and counted on
-// envoy_listener_wakes_without_project_total under its kind and the cause the listener knows no
-// project for it (wakeProject), each series of which reads 0 from the listener's start.
-
 import (
 	"context"
 	"fmt"
@@ -31,12 +27,8 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// noProjectMetric is the counter's name, spelled out rather than read from the listener, so a
-// listener that names it another way fails the rows.
 const noProjectMetric = "envoy_listener_wakes_without_project_total"
 
-// noProjectSeries is each series of the counter a wake can be counted under, by kind and cause,
-// spelled out as noProjectMetric is.
 var noProjectSeries = [][2]string{
 	{"role_message", "not_a_legion_role"},
 	{"agent_message", "no_entry"},
@@ -47,8 +39,6 @@ var noProjectSeries = [][2]string{
 
 var noProjectSample = regexp.MustCompile(`(?m)^` + noProjectMetric + `\{kind="([^"]*)",cause="([^"]*)"\} (\d+)$`)
 
-// noProjectCounts is each series of the counter that met's /metrics shows (registryBody), by kind
-// and cause.
 func noProjectCounts(t *testing.T, met *metrics.Registry) map[[2]string]int64 {
 	t.Helper()
 	counts := map[[2]string]int64{}
@@ -62,8 +52,6 @@ func noProjectCounts(t *testing.T, met *metrics.Registry) map[[2]string]int64 {
 	return counts
 }
 
-// TestEachSeriesOfTheNoProjectCounterReadsZeroFromTheStart reads /metrics before any wake:
-// every series is visible at 0, so a reader sees it from the start, not from its first wake.
 func TestEachSeriesOfTheNoProjectCounterReadsZeroFromTheStart(t *testing.T) {
 	t.Parallel()
 	met := metrics.New()
@@ -79,9 +67,6 @@ func TestEachSeriesOfTheNoProjectCounterReadsZeroFromTheStart(t *testing.T) {
 	}
 }
 
-// noProjectRig is a wakeCopiesRig whose routes and delivery paths count on one counter of a
-// registry of its own, as main.go wires them (listenerDeps.wakesWithoutProject,
-// listenerDeliveryHandlerConfig.wakesWithoutProject).
 type noProjectRig struct {
 	*wakeCopiesRig
 	met *metrics.Registry
@@ -97,8 +82,6 @@ func newNoProjectRig(t *testing.T) *noProjectRig {
 	return &noProjectRig{wakeCopiesRig: rig, met: met}
 }
 
-// requireCountedOnce fails the test unless, from before to now, the series of kind and cause rose
-// by one and no other series moved.
 func (rig *noProjectRig) requireCountedOnce(t *testing.T, what string, before map[[2]string]int64, kind, cause string) {
 	t.Helper()
 	after := noProjectCounts(t, rig.met)
@@ -109,8 +92,6 @@ func (rig *noProjectRig) requireCountedOnce(t *testing.T, what string, before ma
 	}
 }
 
-// withRegistry has the rig's hand-off, and so every wake of the rig that reads a session's
-// registry entry, read agents until the row ends.
 func (rig *noProjectRig) withRegistry(t *testing.T, agents *legionAgentRegistry) {
 	t.Helper()
 	original := rig.deps.handoff.agents
@@ -118,8 +99,6 @@ func (rig *noProjectRig) withRegistry(t *testing.T, agents *legionAgentRegistry)
 	t.Cleanup(func() { rig.deps.handoff.agents = original })
 }
 
-// registryOn is the rig's Legion agent registry as a store opened on conn, a connection of the
-// test's own to the rig's account, its reads waiting to the shared give-up.
 func (rig *noProjectRig) registryOn(t *testing.T, conn *natsgo.Conn) *legionAgentRegistry {
 	t.Helper()
 	agents, err := legionagents.Open(t.Context(), conn, legionagents.WithReplicas(1),
@@ -130,8 +109,6 @@ func (rig *noProjectRig) registryOn(t *testing.T, conn *natsgo.Conn) *legionAgen
 	return newLegionAgentRegistry(agents)
 }
 
-// followedRaise stores a message on a topic follower follows, with a stopped row, and hands it to
-// the durable of cfg on a goroutine of its own, and answers when that delivery ends.
 func (rig *noProjectRig) followedRaise(t *testing.T, cfg listenerDeliveryHandlerConfig, follower string) <-chan struct{} {
 	t.Helper()
 	topic := "notifications.team.no-project-" + strings.ToLower(id.New())
@@ -146,18 +123,10 @@ func (rig *noProjectRig) followedRaise(t *testing.T, cfg listenerDeliveryHandler
 	return ended
 }
 
-// TestAWakeOfNoKnownProjectGoesOnTheSharedSubjectAlone has one row for each cause the listener
-// knows no project for a wake (noProjectSeries): a role that is no Legion role token
-// (not_a_legion_role); an agent wake and a followed-topic wake of a session the registry holds no
-// entry for (no_entry); and a read of the entry that ran past legionRegistryReadBound, one the
-// registry answered with an error, a registry that is not open, and an entry that does not decode
-// (unread). Each wake is on the shared wake subject alone, on no project's, and its kind's series
-// under its cause rises by one, every other series standing.
 func TestAWakeOfNoKnownProjectGoesOnTheSharedSubjectAlone(t *testing.T) {
 	t.Parallel()
 	rig := newNoProjectRig(t)
 	client := rig.harness.client
-	// The rows run one after the other: each reads the counter's move since the row before.
 
 	t.Run("not_a_legion_role: a role publish to a role that is no Legion role token", func(t *testing.T) {
 		before := noProjectCounts(t, rig.met)
@@ -192,9 +161,6 @@ func TestAWakeOfNoKnownProjectGoesOnTheSharedSubjectAlone(t *testing.T) {
 		before := noProjectCounts(t, rig.met)
 		follower := "ses_no_project_unanswered_" + id.New()
 		rig.agentOf(t, follower, wakeRowProject)
-		// The registry the wake reads goes through a proxy that holds every answer of the server,
-		// so its read of the entry is sent and never answered; the read's bound, on the row's own
-		// clock, is what ends it.
 		proxy := testnats.StartProxy(t, rig.url)
 		rig.withRegistry(t, rig.registryOn(t, testnats.Connect(t, proxy.URL())))
 		proxy.FreezeServerReplies()
@@ -218,8 +184,6 @@ func TestAWakeOfNoKnownProjectGoesOnTheSharedSubjectAlone(t *testing.T) {
 		before := noProjectCounts(t, rig.met)
 		target := "ses_no_project_refused_" + id.New()
 		rig.agentOf(t, target, wakeRowProject)
-		// The registry is a store on a connection the row closes, so every read of it fails at
-		// once; the hand-off reads the entry so, and the wake takes that read.
 		conn := testnats.Connect(t, rig.url)
 		rig.withRegistry(t, rig.registryOn(t, conn))
 		conn.Close()
@@ -258,12 +222,6 @@ func TestAWakeOfNoKnownProjectGoesOnTheSharedSubjectAlone(t *testing.T) {
 	})
 }
 
-// TestAWakesRegistryReadDoesNotDelayTheSendsAnswer: a send to a stopped session raises its agent
-// wake with no read of the session's registry entry made by the hand-off (the send opts out of
-// it), so the wake reads the entry itself, off the route's answer (reportAgentWake). With that
-// read held unanswered, the send is answered 200 with the read's bound armed and the wake's clock
-// not moved, as the route answers with the read answered; the wake follows once the bound ends, on
-// the shared subject alone, counted unread.
 func TestAWakesRegistryReadDoesNotDelayTheSendsAnswer(t *testing.T) {
 	t.Parallel()
 	rig := newNoProjectRig(t)
@@ -277,8 +235,6 @@ func TestAWakesRegistryReadDoesNotDelayTheSendsAnswer(t *testing.T) {
 	reportClock := clocktest.New(time.Unix(0, 0))
 	reporter.clock = reportClock
 	rig.deps.wakes = reporter
-	// First read the route's answer with the registry answering, using the same stopped-session
-	// records, request fields and unmoved fake clock as the unanswered row below.
 	controlTarget := target + "_control"
 	rig.agentOf(t, controlTarget, wakeRowProject)
 	rig.recorded(t, controlTarget, nil)
@@ -290,10 +246,6 @@ func TestAWakesRegistryReadDoesNotDelayTheSendsAnswer(t *testing.T) {
 	t.Cleanup(proxy.Restore)
 	before := noProjectCounts(t, rig.met)
 
-	// The send is served on a goroutine of its own, and the row waits for its answer and for the
-	// wake's read of the entry to be armed, with the wake's clock never moved: a route that made the
-	// read before its answer answers only once that clock moves past the read's bound, which this
-	// wait never does, so it fails by its name.
 	pending := rig.start(rig.sendRequestFrom(t, "ses_no_project_sender", target, map[string]any{"handoff": false}))
 	bound := reportClock.Now().Add(legionRegistryReadBound())
 	var answered *httptest.ResponseRecorder
@@ -328,12 +280,6 @@ func TestAWakesRegistryReadDoesNotDelayTheSendsAnswer(t *testing.T) {
 	rig.requireCountedOnce(t, "the agent wake of "+target, before, "agent_message", "unread")
 }
 
-// TestTheWakeCopiesPublishUnderTheListenersAndDispatchsGrants stores a wake's two copies as a user
-// of each grant a listener runs under: the listener's own (natsgrant.Listener) and Dispatch's user,
-// whose listener runs beside it (natsgrant.Dispatch), each rendered as a hub renders its static user
-// (grantPermissions). Neither grant refuses either copy, and each answers the read of the held
-// shared copy a second store of the same report makes (a STREAM.MSG.GET of the sequence its
-// duplicate answer names), so the second store stores no second copy.
 func TestTheWakeCopiesPublishUnderTheListenersAndDispatchsGrants(t *testing.T) {
 	t.Parallel()
 	const machine = "test-machine"

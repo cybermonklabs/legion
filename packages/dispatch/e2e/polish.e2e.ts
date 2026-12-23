@@ -5,16 +5,6 @@ import { openAskRecipients } from "./ask-card";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
-/**
- * The two rows of this family that need the real stack. The collapsed project filters and the
- * margin ask's compact composer are a stubbed row, in `polish.stub.e2e.ts`.
- */
-
-// The narrow-screen half of the stubbed row. The board lays its columns out side by side, so it
-// is the page a phone's width can push sideways; the stubbed row walks the same board at
-// 1280 px, where there is room for them. It carries `@phone`, which is why it is not a stubbed
-// row of its own: the `iphone` project runs none. ` @phone-only` beside it is what keeps the
-// row out of `chromium`, which runs every other `@phone` row at the desktop width.
 test("the project board's columns stay inside the screen @phone @phone-only", async ({
   browser,
 }, testInfo) => {
@@ -45,11 +35,6 @@ test("the project board's columns stay inside the screen @phone @phone-only", as
   }
 });
 
-// It is no stubbed row: the Agents page folds a session unseen for ten minutes under `Inactive`
-// (`partitionAgents`, `web/src/features/agents/AgentsPage.tsx`), read from `Date.now()` against
-// the `last_seen` the registry reported. A recording freezes that timestamp, so this session
-// would be folded away in every replay taken more than ten minutes after the recording and the
-// heading below would not be on the page at all.
 test("an untitled session reads the same on the Agents page, the ask card, its followers, and the Conversation", async ({
   browser,
 }) => {
@@ -72,8 +57,6 @@ test("an untitled session reads the same on the Agents page, the ask card, its f
 
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
-    // The author line carries the label, and so does the follower chip in the popover the
-    // chevron beside the author's name opens - the same text in both places.
     await expect(card.getByText(label, { exact: true })).toHaveCount(1);
     const recipients = await openAskRecipients(card);
     await expect(recipients).toContainText("Reaches 1");

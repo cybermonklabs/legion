@@ -10,17 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A restart of a phase asked for one claim (api's restartWorkedPhase) names that claim's token
-// whole, the role's own included, and the workflow holds it to the claim the record names on the
-// role's step when the fact applies (stepMovedRefusal): the start the restart queues hands the
-// step's entry to that claim, so a step entered for another claim since the caller read it is
-// refused with nothing changed — the issue stays where it stood and no start is queued. That holds
-// for the operator's restart of an issue standing in its phase (intake.RestartPhase) and for the
-// retry of one held from it (intake.RetryOrEscalate), and for the tester's own claim, whose step
-// key a's agent works now. The control of each is the same fact naming the claim the step is: the
-// phase is restarted. A retry naming no claim, the architect's own, is never held to one. An issue
-// held from admitted, where the architect works, for a stopped task, is refused as its plan's hold
-// before any claim is read.
 func TestARestartNamingAClaimRestartsNoStepAnotherClaimWorks(t *testing.T) {
 	t.Parallel()
 	keyed := wakeTokenOf(t, entryIssue, claim.RoleImplementer)

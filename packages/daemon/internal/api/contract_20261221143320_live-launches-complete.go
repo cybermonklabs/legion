@@ -23,9 +23,6 @@ func init() {
 	})
 }
 
-// withoutLiveLaunchesComplete is state whose `dispatchCredential` has no `liveLaunchesComplete`, the
-// one key this entry added. The credential is copied, so the state the source answered is left as
-// it was; a state without the credential, or whose credential has no such key, is returned as it is.
 func withoutLiveLaunchesComplete(state State) (State, bool) {
 	if state.DispatchCredential == nil || state.DispatchCredential.LiveLaunchesComplete == nil {
 		return state, false

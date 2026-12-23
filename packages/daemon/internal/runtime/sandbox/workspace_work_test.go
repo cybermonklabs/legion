@@ -16,12 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The workspace read is asked of the shim of the named claim, over that claim's connection, and
-// only where the claim's recorded process runs in the issue's own running pod: a claim with no
-// process, one whose recorded pod is not the running one, and one with no connection are each a
-// refusal naming why, never an answer of no work, and no shim is asked. The answer the shim gives
-// is the runtime's, asked within the runtime's slow-command budget (Options.SlowCommandTimeout),
-// and names the pod the claim records.
 func TestWorkspaceWorkAsksTheRoleOfTheRunningPod(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -80,9 +74,6 @@ func TestWorkspaceWorkAsksTheRoleOfTheRunningPod(t *testing.T) {
 	}
 }
 
-// A read through the reviewer uses its own shim, as the tester's does. The reviewer has local edits
-// in the issue workspace, while the launcher's stand-in would report no change. Reading through
-// the reviewer must count its edits so a release does not discard them.
 func TestAReadThroughTheReviewerCountsItsLocalWorkspaceEdits(t *testing.T) {
 	t.Parallel()
 	issueHead, shimHead := strings.Repeat("a", 40), strings.Repeat("c", 40)
@@ -127,12 +118,6 @@ func TestAReadThroughTheReviewerCountsItsLocalWorkspaceEdits(t *testing.T) {
 	}
 }
 
-// The project release's read for unpushed work is never made through the reviewer: a reviewer an
-// earlier own-clone deployment started may still work in its private clone of the issue, and would answer none
-// of the unpushed work of the issue workspace every other role shares. ReadUnpushed refuses the reviewer before it
-// makes any connection, though the reviewer's process runs in the issue's pod and its shim is
-// connected, and the reviewer's shim is asked nothing. The control is the read through the tester,
-// which the tester's own shim answers.
 func TestReadUnpushedRefusesTheReviewer(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -168,9 +153,6 @@ func TestReadUnpushedRefusesTheReviewer(t *testing.T) {
 	}
 }
 
-// ReadUnpushed reads through the picked claim's own locator and connection, not the role's own
-// token: a keyed claim (`implementer-2`) answers the read while `implementer`'s own token holds no
-// claim, and a keyed claim whose role is the reviewer is still refused before any connection.
 func TestReadUnpushedReadsThroughAKeyedClaim(t *testing.T) {
 	t.Parallel()
 	secondReviewer := claim.Token("legion-legion-legion-208-reviewer-2")
@@ -210,8 +192,6 @@ func TestReadUnpushedReadsThroughAKeyedClaim(t *testing.T) {
 	}
 }
 
-// A review role of the issue's plan already reads the shared workspace, even when its plugin
-// contract is unrecorded. Its clean shim answer returns directly, without consulting the launcher.
 func TestACustomReviewRolesCleanWorkspaceReadNeedsNoFallback(t *testing.T) {
 	t.Parallel()
 	launcherHead, shimHead := strings.Repeat("a", 40), strings.Repeat("c", 40)
@@ -251,9 +231,6 @@ func TestACustomReviewRolesCleanWorkspaceReadNeedsNoFallback(t *testing.T) {
 	}
 }
 
-// A legacy built-in reviewer's clean answer needs another reader of the shared workspace.
-// The shim of a review role of the issue's plan is a valid fallback because it never used a
-// private clone.
 func TestAReviewerFallbackCanReadThroughACustomReviewRolesShim(t *testing.T) {
 	t.Parallel()
 	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
@@ -290,20 +267,14 @@ func TestAReviewerFallbackCanReadThroughACustomReviewRolesShim(t *testing.T) {
 	}
 }
 
-// cannotRead is the error a role's connection answers a workspace read with where its shim was
-// built before the read, as internal/stream's Conn.WorkspaceWork answers it: an error that is
-// runtime.ErrShimCannotReadWorkspace and carries Oh My Pi's words (runtime.RefusalReason).
 type cannotRead struct{ reason string }
 
 func (e cannotRead) Error() string         { return "worker-stream: refused workspace-work: " + e.reason }
 func (e cannotRead) RefusalReason() string { return e.reason }
 func (e cannotRead) Is(target error) bool  { return target == runtime.ErrShimCannotReadWorkspace }
 
-// unknownCommand is Oh My Pi's words for the workspace read a shim built before it sent on.
 const unknownCommand = "Unknown command: workspace-work"
 
-// recordClaims has the rig's store hold a claim of testTree for each of locs, with the role its
-// token names, each recording its process at that locator.
 func recordClaims(t *testing.T, g *rig, locs ...runtime.Locator) {
 	t.Helper()
 	claims := make([]supervise.Claim, 0, len(locs))
@@ -319,7 +290,6 @@ func recordClaims(t *testing.T, g *rig, locs ...runtime.Locator) {
 	g.store.claims = claims
 }
 
-// launcherReads is each workspace read the rig's fake launcher of token was sent.
 func launcherReads(g *rig, token claim.Token) []shimwire.WorkspaceWork {
 	var reads []shimwire.WorkspaceWork
 	for _, frame := range g.sent(token) {
@@ -330,10 +300,6 @@ func launcherReads(g *rig, token claim.Token) []shimwire.WorkspaceWork {
 	return reads
 }
 
-// A shim built before the workspace read cannot make it (runtime.ErrShimCannotReadWorkspace), and
-// the read of its role goes to a launcher of the same pod whose hello said it reads a workspace.
-// The shim is asked once, the launcher once with the ordinary scope and the merged heads the shim
-// was sent, and the answer is the launcher's reading, which names the role's pod.
 func TestAShimThatCannotReadFallsBackToItsPodsReadingLauncher(t *testing.T) {
 	t.Parallel()
 	head := strings.Repeat("e", 40)
@@ -357,8 +323,6 @@ func TestAShimThatCannotReadFallsBackToItsPodsReadingLauncher(t *testing.T) {
 	}
 }
 
-// A legacy role shim's clean reply cannot prove there is no side head. The runtime asks the same
-// pod's launcher for its wider all-head read, keeping any work that read finds.
 func TestALegacyShimFallsBackToItsPodsAllHeadRead(t *testing.T) {
 	t.Parallel()
 	head := strings.Repeat("e", 40)
@@ -381,8 +345,6 @@ func TestALegacyShimFallsBackToItsPodsAllHeadRead(t *testing.T) {
 	}
 }
 
-// A partial read from an old shim is not a no-reader decline: an operator confirmation must not
-// turn the shim's unexamined side heads into permission to release the pod.
 func TestALegacyShimWithoutAnAllHeadReaderIsNotANoReaderDecline(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -398,13 +360,6 @@ func TestALegacyShimWithoutAnAllHeadReaderIsNotANoReaderDecline(t *testing.T) {
 	}
 }
 
-// A pod whose role shims cannot read and whose connected launchers all said nothing of reading a
-// workspace has no reader: the read is a *runtime.NoWorkspaceReaderError, also through the wrap of
-// a caller, that names the issue, the pod and each reader the runtime could not use, and says that
-// a shim refused the read (ShimRefused). The tester's shim refuses by its frame. Every role of a
-// pod runs one image, so the shim of the implementer, the other role in the pod, refuses too, and
-// the runtime does not ask it. The tester's shim is asked once, the implementer's not at all, and
-// no launcher is sent a read.
 func TestAPodWithNoReaderIsANoWorkspaceReaderError(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -465,11 +420,6 @@ func TestAPodWithNoReaderIsANoWorkspaceReaderError(t *testing.T) {
 	}
 }
 
-// Only a connected, ready launcher of the pod tells the runtime that the pod has no reader. With
-// none, the runtime cannot tell yet: the read is an ordinary error that names the shim's refusal,
-// never runtime.ErrNoWorkspaceReader, and the caller asks again later. A shim that knows the read
-// and fails it, by its refusal in its own result frame or with no answer in time, is an ordinary
-// failed read too, and no other reader is asked, the pod's reading launcher included.
 func TestAnUnknownLauncherStateIsAnOrdinaryFailedRead(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withWorkspaceRead(shimwire.WorkspaceWorkResult{OK: true, Head: strings.Repeat("e", 40)}))
@@ -505,10 +455,6 @@ func TestAnUnknownLauncherStateIsAnOrdinaryFailedRead(t *testing.T) {
 	}
 }
 
-// The fallback reads only through a reader of the role's own pod. A launcher of the issue that
-// says it reads a workspace, but runs in another pod, is never asked and never counted: with the
-// pod's own launcher connected and silent, the pod has no reader, and with no launcher of the pod
-// connected, the runtime cannot tell yet.
 func TestAFallbackReadCannotUseAnotherPodsLauncher(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -539,11 +485,6 @@ func TestAFallbackReadCannotUseAnotherPodsLauncher(t *testing.T) {
 	}
 }
 
-// A reviewer whose plugin contract is not recorded may still run a shim from an earlier own-clone
-// deployment, which reads its retired clone, so its clean answer is not the answer. Where no
-// launcher of the pod reads a workspace, here a pod whose launchers said nothing of it, the shim of
-// another role in the pod reads the issue workspace, with the merged heads the read was given, and
-// its answer names the pod. The reviewer's shim is asked once, with the same merged heads.
 func TestTheReviewerFallsBackToAnotherRolesShimNotItsClone(t *testing.T) {
 	t.Parallel()
 	issueHead, cloneHead := strings.Repeat("a", 40), strings.Repeat("c", 40)
@@ -603,17 +544,6 @@ func TestRoundReadBudgetReachesTheFallbackShim(t *testing.T) {
 	}
 }
 
-// A clean answer from a reviewer whose plugin contract is not recorded is checked by another reader
-// of the pod, so where no other shim of the pod refused the read by its frame, only the shims the
-// runtime could ask say whether the pod's shims read.
-// While another role's claim records a process in the pod whose shim cannot be asked (here no
-// connection, as after a reconnect that has not come yet), the runtime cannot tell yet: an
-// ordinary error that names that claim, never runtime.ErrNoWorkspaceReader, though every launcher
-// of the pod is silent. One shim's refusal by its frame speaks for the pod's one image, so with the
-// tester's refusal the pod has no reader, though the implementer is still unasked, and the error
-// says a shim refused (ShimRefused). So does a pod in which no other role's claim records a
-// process, whose error says no shim was asked. The reviewer's own shim is asked once at each read,
-// and its clean answer decides none of them.
 func TestAReviewerReadWithAnUnaskableRoleIsNotANoReader(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -660,10 +590,6 @@ func TestAReviewerReadWithAnUnaskableRoleIsNotANoReader(t *testing.T) {
 	}
 }
 
-// A read through any role's claim sends the merged heads to its shim, which leaves them out with
-// their ancestors (fake.WorkspaceWorkRead, the stream's frame). More heads than
-// shimwire.MaxWorkspaceWorkMergedHeads is the read's error, the frame's own refusal, and neither
-// shim is sent a frame. Dropping the heads through either role fails this test.
 func TestAReadThroughARoleSendsTheMergedHeadsItIsGiven(t *testing.T) {
 	t.Parallel()
 	issueHead := strings.Repeat("a", 40)
@@ -711,11 +637,6 @@ func TestAReadThroughARoleSendsTheMergedHeadsItIsGiven(t *testing.T) {
 	}
 }
 
-// An already-running reviewer generation from an earlier own-clone deployment can still hold
-// LEGION_WORKSPACE pointed at its private clone, so a clean reply from its shim cannot clear the
-// pod without the launcher also reading the ordinary issue workspace in the same recorded pod. A
-// work-bearing or failed read keeps the pod directly without fabricating counts across stores, and
-// a known-current reviewer stays on the ordinary one-read shim path.
 func TestAStaleReviewerCannotHideIssueWorkspaceWork(t *testing.T) {
 	t.Parallel()
 	issueHead, shimHead := strings.Repeat("a", 40), strings.Repeat("c", 40)

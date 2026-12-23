@@ -1,23 +1,4 @@
-// The policy of the sleep rule's Bun list, bun-sleep-allowlist.json, as the Bazel test
-// //packages/test-fixtures/sleep-rule:policy runs it. It reads the list and the list at the change
-// base, and no test file. Each of these is a problem, named by its file:
-// - an entry is out of order, names no test file of a suffix the rule reads or one it leaves out,
-//   lies outside the fixed boundary below, has the wrong category, or has no reason of eight
-//   words, or a pending entry's reason does not name its pull request;
-// - a key of the list that the list at the change base does not hold.
-// The sleep_rule test of each package (check-package.ts, sleep_rule.bzl) checks the rest: the
-// sleeps the plugin reports, its canary, the files Biome reads, the keys of the package that name
-// none of its test files, the listed files it reports no sleep in, and the suppressions.
-//
-// The list is compared with the list at the change base, which the repository @sleep_rule_base
-// (bazel/change_base.bzl, keyed on LEGION_BASE_SHA) holds, and whose state file CHANGE_BASE_STATE
-// names as a runfiles path. Under the state none (CI_COMPARISON_KIND=none), and under unset (no
-// LEGION_BASE_SHA) where LEGION_BASE_REQUIRED is not 1, only the fixed boundary below holds.
-//
-// Prints each problem as "check-biome-sleeps: <where>: <what>", then one line with the count of
-// problems, or that the policy is clean, and what the list was compared with. Exits 0 when the
-// policy holds, 1 when it breaks a rule, naming each, and 2 when it cannot read the policy, naming
-// why.
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
@@ -33,20 +14,10 @@ import {
 } from "./list";
 
 const ROOT = join(import.meta.dir, "..", "..", "..");
-// Where a change base older than LIST keeps the list. The change-base repository reads both paths,
-// and the list at the base is the one at LIST, or, where the base holds none there, at OLD_LIST.
 const OLD_LIST = ".github/biome/bun-sleep-allowlist.json";
 const CATEGORIES = ["outside-process-or-server", "timing-as-subject"];
-// The category of a PENDING entry, and of no other.
 const PENDING_CATEGORY = "converted-by-pull-request";
 const LEAST_REASON_WORDS = 8;
-// The fixed boundary of the list: the keys of SEED, ADDED and PENDING. It is fixed here: no run
-// reads it from the list, from a scan or from a commit, and no flag turns it off. Every run refuses
-// a key outside it, so a test file that is not here, a new or a renamed one too, converts its
-// sleeps rather than joining the list. A file that leaves the list stays here: the list at the
-// base keeps it from coming back.
-//
-// SEED: the 26 test files of the initial seed (INFRA-7799 R12).
 const SEED: ReadonlySet<string> = new Set([
   "packages/claude-envoy/tests/answers-hook.test.ts",
   "packages/claude-envoy/tests/channel-fatal-exit.test.ts",
@@ -75,16 +46,9 @@ const SEED: ReadonlySet<string> = new Set([
   "scripts/e2e/lib/install-model-gateway.test.ts",
   "scripts/sessions/__tests__/message-wait.test.ts",
 ]);
-// ADDED: each test file R12 adds to the boundary after the seed, with the one category its entry
-// takes.
 const ADDED: ReadonlyMap<string, string> = new Map([
-  // Its row tests that the spawned server still answers 11 s after the request, past Bun's
-  // default idle timeout of 10 s: the span is the subject, and no fake clock reaches that process.
   ["packages/pi-legion/scripts/skill-scenarios/model-standin.test.ts", "timing-as-subject"],
 ]);
-// PENDING: each test file whose sleeps an open pull request converts, by that pull request's
-// number. Its entry takes PENDING_CATEGORY and a reason that names the pull request. The pull
-// request removes its own entries, here and in the list, in the change that converts them.
 const PENDING: ReadonlyMap<string, string> = new Map([
   ["packages/claude-envoy/tests/codex-delivery.test.ts", "#8671"],
   ["packages/claude-envoy/tests/mod-link.test.ts", "#8671"],
@@ -98,8 +62,6 @@ function problem(where: string, what: string): void {
   problems.push(`${where}: ${what}`);
 }
 
-/** Each entry's problems, a key outside the fixed boundary among them. Whether a key names a
- *  tracked test file, the sleep_rule test of its package checks. */
 function checkEntries(entries: Json): void {
   const keys = Object.keys(entries);
   keys.forEach((key, i) => {
@@ -161,9 +123,6 @@ function checkEntries(entries: Json): void {
 
 type Base = { readonly state: string; readonly dir: string };
 
-/** The change base the list is compared with: the state of @sleep_rule_base
- *  (bazel/change_base.bzl), base, none or unset, and the repository's directory, whose files/
- *  holds the base's bytes at each path it reads that the base holds. */
 function changeBase(): Base {
   const path = runfile("CHANGE_BASE_STATE");
   if (!existsSync(path)) {
@@ -179,11 +138,6 @@ function changeBase(): Base {
   return { state: readFileSync(path, "utf8").trim(), dir };
 }
 
-/** Each key of the list that the list at the change base lacks; returns what the list was compared
- *  with, by the change base's state. checkEntries holds every key to the fixed boundary on every
- *  run, so under none, and under unset where LEGION_BASE_REQUIRED is not 1, the boundary is the
- *  only limit, and the run proves no shrink-only result. A base that holds the list neither at
- *  LIST nor at OLD_LIST cannot be read: it has no list to shrink from. */
 function checkBase(entries: Json): string {
   const base = changeBase();
   switch (base.state) {
@@ -204,13 +158,15 @@ function checkBase(entries: Json): string {
         );
       }
       const at = `the change base's ${path}`;
-      const before = readList(readFileSync(join(base.dir, "files", path), "utf8"), at);
+      const bytes = readFileSync(join(base.dir, "files", path));
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      const before = readList(bytes.toString("utf8"), at);
       for (const key of Object.keys(entries)) {
         if (!Object.hasOwn(before, key)) {
           problem(LIST, `${key}: not on the list at ${at}; the list only gets shorter`);
         }
       }
-      return `compared with ${BOUNDARY} and with the list at the change base (state base), read from ${path}`;
+      return `compared with ${BOUNDARY} and with the list at the change base (state base), read from ${path}, whose sha256 is ${sha256}`;
     }
     default:
       throw new Unreadable(

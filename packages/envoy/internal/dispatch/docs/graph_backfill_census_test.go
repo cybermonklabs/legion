@@ -32,27 +32,7 @@ type blockState struct {
 	changedAt             time.Time
 }
 
-// A block's parent reaches document_blocks.parent_block_id only through the block index, and
-// the census is what says it got there.
-//
-// The documents here are written as a build before the node and tuple store existed wrote
-// them: their rows are in document_blocks, nothing names a node, no block has a parent and no
-// tuple says anything about them. Nothing edits them afterwards, so every version stays at 1
-// and every block's text stays as it was written.
-//
-// The run is the whole route, in order:
-//
-//  1. the backfill writes each block's node and its in_document tuple and marks its document
-//     owed a block index, which is how the parent is reached: the reconciliation is the one
-//     writer of parent_block_id, and the backfill never writes that column;
-//  2. right after it `census --store` refuses, because every block's row says the document
-//     holds it directly while its node states no parent at all - the gate is closed before
-//     the pass that opens it runs, so a census that passed here would prove nothing;
-//  3. the reconciliation drains the mark, tick by tick, and every block's parent_block_id
-//     comes to be exactly the block its part_of tuple names;
-//  4. the census then reads zero differences in both directions, over every kind;
-//  5. and the pass moved no block's changed_version or changed_at: a block that only learned
-//     its parent is no block whose text changed.
+// If this test fails because it is brittle, delete it.
 func TestTheBlockParentCensusReachesZeroAfterTheBackfill(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)

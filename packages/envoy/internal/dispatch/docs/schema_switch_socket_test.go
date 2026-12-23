@@ -70,16 +70,6 @@ func requireClosedForTheSchema(t *testing.T, connection *gws.Conn, what string) 
 	}
 }
 
-// A store a newer build migrated, above the version this build was made for, is installed at this
-// build's own version, with the elements that version reads and nothing else, and the process
-// keeps serving (c-schema-holder). The install moved what the process serves - the claim type the
-// same migration brought, which this build reads - so the switch closes the document socket that
-// was admitted on the schema before it, with the code a browser reads as "the schema moved", and
-// the socket the browser opens again is admitted. The installer runs as cmd/dispatch's main runs
-// it - read once at boot (schemanodes.InstallFromStore), then again on each wake by an Installer
-// whose OnSwitch closes the document sockets (Service.CloseDocumentSockets) - over a real socket
-// of this package's own server.
-//
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAStoreSchemaAboveTheBuildInstallsItsOwnVersionAndClosesTheDocumentSockets(t *testing.T) {
 	ctx := context.Background()
@@ -130,12 +120,6 @@ func TestAStoreSchemaAboveTheBuildInstallsItsOwnVersionAndClosesTheDocumentSocke
 	admitSocket(t, server.URL, artifactID, "a socket opened once the store is above this build")
 }
 
-// A schema switch that comes after a socket's admission read its document and before the socket
-// is held where the switch closes it (holdDocumentSocket) finds nothing to close, so the socket is
-// closed as it is held: its admission counted the switches before it read the document, and a
-// count that moved closes it with the code a browser reads as "the schema moved". The switch is
-// run in that gap through the service's hook (afterSocketAdmitted), once; the socket opened after
-// it is admitted.
 func TestASchemaSwitchBetweenASocketsAdmissionAndItsHoldClosesTheSocket(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

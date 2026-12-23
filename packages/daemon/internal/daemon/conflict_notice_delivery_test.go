@@ -101,7 +101,6 @@ func TestUndeliveredConflictNoticeFollowsThePhase(t *testing.T) {
 		t.Fatalf("issue after the tester's pass: %+v, %v; want reviewing", recorded.issue, err)
 	}
 
-	// The reviewer now owns the phase, but the old notice has never had a delivery attempt.
 	token := launchedClaim(t, sup, key, key, claim.RoleReviewer)
 	machine, ok := sup.Machine(token)
 	if !ok {

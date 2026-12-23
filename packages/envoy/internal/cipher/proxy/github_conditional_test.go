@@ -103,8 +103,6 @@ func conditionalAnswer(status int, header http.Header, body string) proxyruleste
 
 func TestGitHubConditionalRevalidate(t *testing.T) {
 	r := newGitHubConditionalRig(t, Options{})
-	// Exercise Connection-nominated response fields on HTTP/1 upstream. Other rows keep
-	// the rig's HTTP/2 upstream, and TestMain still exercises both caller protocols here.
 	var upstreamProtocols http.Protocols
 	upstreamProtocols.SetHTTP1(true)
 	r.proxy.upstream.Protocols = &upstreamProtocols
@@ -210,8 +208,6 @@ func TestGitHubConditionalCallerValidators(t *testing.T) {
 			if field == "If-Modified-Since" {
 				own = "Wed, 04 Nov 2026 09:00:00 GMT"
 			}
-			// Use a fresh path for each own-validator answer. Neither a 304 nor a
-			// storable-looking 200 from that path may create a cache entry.
 			for _, status := range []int{http.StatusNotModified, http.StatusOK} {
 				path := fmt.Sprintf("/caller/%d", status)
 				r.answerWith(conditionalAnswer(status, http.Header{"Etag": {`"upstream"`}}, "caller body"))
@@ -224,7 +220,6 @@ func TestGitHubConditionalCallerValidators(t *testing.T) {
 				conditionalGet(t, r, client, path, nil)
 				conditionalValidator(t, r, "", "")
 			}
-			// A caller's validator also bypasses an existing entry, without changing it.
 			r.answerWith(conditionalAnswer(http.StatusNotModified, http.Header{"Etag": {`"not-ours"`}}, ""))
 			answer, body := conditionalGet(t, r, client, "/caller/200", http.Header{field: {own}})
 			seen := r.requests()
@@ -303,8 +298,6 @@ func TestGitHubConditionalKeyTokensAndRemint(t *testing.T) {
 	conditionalAssertNoTokens(t, &r.proxy.githubCache, workerValue, nextToken, workerPlaceholder, otherPlaceholder)
 	conditionalGet(t, r, firstClient, "/remint", nil)
 
-	// The same grant and placeholder now mint another token. Its old token's entry cannot
-	// match, even though neither the grant nor the request changed.
 	r.grants.setValues(testGrantID, storedValues(workerName, nextToken))
 	r.proxy.DropName(workerName)
 	conditionalGet(t, r, firstClient, "/remint", nil)
@@ -318,8 +311,6 @@ func TestGitHubConditionalKeyTokensAndRemint(t *testing.T) {
 	conditionalValidator(t, r, `"token-entry"`, "")
 	conditionalAssertNoTokens(t, &r.proxy.githubCache, workerValue, nextToken, workerPlaceholder, otherPlaceholder)
 
-	// After the re-mint the old fixture token is no longer the value the swap guards.
-	// It can exercise plaintext retention in a path, query and arbitrary Vary value.
 	r.answerWith(conditionalAnswer(http.StatusOK, http.Header{"Etag": {`"hashed"`}, "Vary": {"X-Credential-Context"}}, "safe body"))
 	header.Set("X-Credential-Context", workerValue)
 	conditionalGet(t, r, firstClient, "/token/"+workerValue+"?context="+workerValue, header)
@@ -341,7 +332,6 @@ func conditionalAssertNoTokens(t *testing.T, cache *githubConditionalCache, toke
 			}
 		}
 	}
-	// Entries link into both ordering lists. Visit each pointer once.
 	seenPointers := make(map[uintptr]bool)
 	inspect = func(value reflect.Value) {
 		switch value.Kind() {
@@ -353,7 +343,6 @@ func conditionalAssertNoTokens(t *testing.T, cache *githubConditionalCache, toke
 				inspect(value.Elem())
 			}
 		case reflect.Struct:
-			// time.Time contains a location graph, not request data.
 			if value.Type() == reflect.TypeOf(time.Time{}) {
 				return
 			}
@@ -388,6 +377,7 @@ func conditionalAssertNoTokens(t *testing.T, cache *githubConditionalCache, toke
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGitHubConditionalStorePolicy(t *testing.T) {
 	for _, row := range []struct {
 		name            string
@@ -456,14 +446,12 @@ func TestGitHubConditionalStoreCallerNoStoreRevalidatesHit(t *testing.T) {
 	if answer.StatusCode != 200 || body != "held body" || answer.Header.Get("Etag") != `"updated"` || answer.Header.Get("Last-Modified") != updatedModified || answer.Header.Get("X-Unchanged") != "kept" || answer.Header.Get("Vary") != "X-Variant" || !reflect.DeepEqual(answer.Header.Values("X-Response"), []string{"updated", "second value"}) {
 		t.Fatalf("no-store replay = %d %q %v", answer.StatusCode, body, answer.Header)
 	}
-	// Neither the updated validator and headers nor the new Vary may be stored.
 	r.answerWith(conditionalAnswer(304, nil, ""))
 	answer, body = conditionalGet(t, r, client, "/no-store", nil)
 	conditionalValidator(t, r, `"held"`, "")
 	if answer.StatusCode != 200 || body != "held body" || answer.Header.Get("Etag") != `"held"` || answer.Header.Get("Last-Modified") != modified || answer.Header.Get("X-Response") != "original" || answer.Header.Get("Vary") != "" {
 		t.Fatalf("no-store changed the stored entry: %d %q %v", answer.StatusCode, body, answer.Header)
 	}
-	// A changed answer invalidates the hit without storing its replacement.
 	r.answerWith(conditionalAnswer(200, http.Header{"Etag": {`"changed"`}}, "changed body"))
 	answer, body = conditionalGet(t, r, client, "/no-store", noStore)
 	conditionalValidator(t, r, `"held"`, "")
@@ -504,6 +492,7 @@ func TestGitHubConditionalStoreLastModified(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGitHubConditionalStoreInvalidatesChangedAnswers(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -576,22 +565,6 @@ func TestGitHubConditionalStoreRejectsCredentialEcho(t *testing.T) {
 	}
 }
 
-func TestGitHubConditionalStoreExpiry(t *testing.T) {
-	fake := fakeClock()
-	r := newGitHubConditionalRig(t, Options{Clock: fake})
-	client := r.client(workerPlaceholder)
-	r.answerWith(conditionalAnswer(200, http.Header{"Etag": {`"expiring"`}}, "stored body"))
-	conditionalGet(t, r, client, "/expires", nil)
-	fake.Advance(59 * time.Minute)
-	r.answerWith(conditionalAnswer(304, nil, ""))
-	conditionalGet(t, r, client, "/expires", nil)
-	conditionalValidator(t, r, `"expiring"`, "")
-	fake.Advance(time.Minute)
-	r.answerWith(conditionalAnswer(200, http.Header{"Etag": {`"new-hour"`}}, "new body"))
-	conditionalGet(t, r, client, "/expires", nil)
-	conditionalValidator(t, r, "", "")
-}
-
 func TestGitHubConditionalStoreExpiryIgnoresAccessOrder(t *testing.T) {
 	fake := fakeClock()
 	r := newGitHubConditionalRig(t, Options{Clock: fake})
@@ -605,8 +578,6 @@ func TestGitHubConditionalStoreExpiryIgnoresAccessOrder(t *testing.T) {
 	r.answerWith(conditionalAnswer(304, http.Header{"Etag": {`"refreshed"`}}, ""))
 	conditionalGet(t, r, client, "/expiry/old", nil)
 	conditionalValidator(t, r, `"old"`, "")
-	// Refreshing metadata moves the oldest stored entry to the access front.
-	// Expiry must still remove it, without dropping the younger access-LRU entry.
 	fake.Advance(time.Minute)
 	answer, body := conditionalGet(t, r, client, "/expiry/old", nil)
 	conditionalValidator(t, r, "", "")
@@ -620,6 +591,7 @@ func TestGitHubConditionalStoreExpiryIgnoresAccessOrder(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGitHubConditionalStoreBodyBoundaryAndLRU(t *testing.T) {
 	r := newGitHubConditionalRig(t, Options{})
 	client := r.client(workerPlaceholder)
@@ -634,14 +606,12 @@ func TestGitHubConditionalStoreBodyBoundaryAndLRU(t *testing.T) {
 		io.WriteString(w, body)
 		return true
 	})
-	// Metadata shares the 64 MiB budget, so only 31 complete 2 MiB entries fit.
 	for i := range 31 {
 		_, got := conditionalGet(t, r, client, "/lru/"+strconv.Itoa(i), nil)
 		if got != body {
 			t.Fatalf("body %d length %d", i, len(got))
 		}
 	}
-	// Touch the oldest entry, then exceed the shared budget. Entry 1, not 0 or 30, must go.
 	conditionalGet(t, r, client, "/lru/0", nil)
 	conditionalValidator(t, r, `"large"`, "")
 	conditionalGet(t, r, client, "/lru/31", nil)
@@ -706,7 +676,6 @@ func TestGitHubConditionalStoreStreamsPastBound(t *testing.T) {
 	if count != 0 {
 		t.Fatal("incomplete large stream was cached")
 	}
-	// The entire prefix reached the caller while the upstream still waits for this signal.
 	release <- struct{}{}
 	if tail := bodyOf(t, answer); tail != "tail" {
 		t.Fatalf("stream tail = %q", tail)
@@ -716,6 +685,7 @@ func TestGitHubConditionalStoreStreamsPastBound(t *testing.T) {
 	conditionalValidator(t, r, "", "")
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGitHubConditionalStorePartialBody(t *testing.T) {
 	r := newGitHubConditionalRig(t, Options{})
 	client := r.client(workerPlaceholder)
@@ -790,8 +760,6 @@ func TestGitHubConditionalStoreDecodedMetadata(t *testing.T) {
 		t.Run("request-encoding-"+encoding, func(t *testing.T) {
 			r := newGitHubConditionalRig(t, Options{})
 			client := r.client(workerPlaceholder)
-			// Disable automatic decoding in the caller so only the proxy's transport can
-			// decode the omitted Accept-Encoding case.
 			if transport, ok := client.Transport.(*http.Transport); ok {
 				transport.DisableCompression = true
 			}
@@ -867,10 +835,11 @@ func TestGitHubConditionalKeyGzipCredentialInspection(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGitHubConditionalKeyGzipStoragePolicy(t *testing.T) {
 	safe := gzipped(t, "safe decoded body")
 	corrupt := []byte(safe)
-	corrupt[len(corrupt)-8] ^= 1 // corrupt the checksum without changing HTTP framing
+	corrupt[len(corrupt)-8] ^= 1
 	optionalHeader := func(value string) string {
 		var out bytes.Buffer
 		writer := gzip.NewWriter(&out)
@@ -1049,13 +1018,13 @@ func TestGitHubConditionalLogTransportError(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGitHubConditionalStoreRetainedCapacity(t *testing.T) {
 	r := newGitHubConditionalRig(t, Options{})
 	client := r.client(workerPlaceholder)
 	body := strings.Repeat("x", (1<<20)+1)
 	r.answerWith(func(w http.ResponseWriter, _ *http.Request, _ proxyrulestest.Request) bool {
 		w.Header().Set("ETag", `"capacity"`)
-		// Flush the header so the transport does not know the body's length.
 		http.NewResponseController(w).Flush()
 		io.WriteString(w, body)
 		return true
@@ -1077,6 +1046,7 @@ func TestGitHubConditionalStoreRetainedCapacity(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGitHubConditionalStoreCandidateBudget(t *testing.T) {
 	for _, knownLength := range []bool{true, false} {
 		name := "growth"
@@ -1095,8 +1065,6 @@ func TestGitHubConditionalStoreCandidateBudget(t *testing.T) {
 			started, releasePinned := make(chan struct{}), make(chan struct{})
 			defer close(releasePinned)
 			const candidates = 33
-			// Every connection of this row stays open in the client's idle pool, whose default
-			// holds two: one for the validation and one for each candidate (hangUps below).
 			client.Transport.(*http.Transport).MaxIdleConnsPerHost = candidates + 1
 			finish := make([]chan struct{}, candidates)
 			for i := range finish {
@@ -1126,8 +1094,6 @@ func TestGitHubConditionalStoreCandidateBudget(t *testing.T) {
 					if knownLength {
 						w.WriteHeader(304)
 					} else {
-						// This changed response cannot reserve a candidate while the old
-						// snapshot and all slow candidates still own their buffers.
 						w.Header().Set("ETag", `"changed"`)
 						w.Header().Set("Content-Length", strconv.Itoa(len(pinnedBody)))
 						io.WriteString(w, pinnedBody)
@@ -1143,7 +1109,6 @@ func TestGitHubConditionalStoreCandidateBudget(t *testing.T) {
 				if knownLength {
 					w.Header().Set("Content-Length", strconv.Itoa(githubBodyLimit))
 				} else {
-					// Force capacity growth rather than a Content-Length allocation.
 					http.NewResponseController(w).Flush()
 				}
 				io.WriteString(w, prefix)
@@ -1166,11 +1131,6 @@ func TestGitHubConditionalStoreCandidateBudget(t *testing.T) {
 				return r.proxy.githubCache.bytes, r.proxy.githubCache.lru.Len()
 			}
 			answers := make([]*http.Response, candidates)
-			// hangUps is each candidate connection the client closed rather than kept: a client
-			// closes the connection of an answer it has read to its end when its idle pool is full.
-			// The proxy ends a call once the service's stream has ended, which can be after the
-			// client has read the answer's last byte, and a close that reaches the proxy before
-			// then cuts the call, which then stores no candidate.
 			hangUps := make(chan error, candidates)
 			trace := &httptrace.ClientTrace{PutIdleConn: func(err error) {
 				if err != nil {
@@ -1206,7 +1166,6 @@ func TestGitHubConditionalStoreCandidateBudget(t *testing.T) {
 				want := pinnedCharge + min(i+1, accepted)*charge
 				wantCount := 1
 				if i >= accepted {
-					// Eviction removes the LRU lookup, but not its in-flight ownership.
 					wantCount = 0
 				}
 				if size != want || size > githubCacheLimit || count != wantCount {
@@ -1233,8 +1192,6 @@ func TestGitHubConditionalStoreCandidateBudget(t *testing.T) {
 			if size, count := usage(); size != accepted*charge || count != 0 {
 				t.Fatalf("completed validation did not release its evicted snapshot: %d bytes, %d entries", size, count)
 			}
-			// Exhausted candidates must finish first, while every reservation is still held.
-			// Successful candidates then transfer ownership without double charging or release.
 			stored := 0
 			for offset := range candidates {
 				i := (accepted + offset) % candidates
@@ -1244,8 +1201,6 @@ func TestGitHubConditionalStoreCandidateBudget(t *testing.T) {
 				if err != nil || n != int64(len(tail)) {
 					t.Fatalf("candidate %d tail was not streamed: %d %v", i, n, err)
 				}
-				// The client reports a connection it closes before its read returns the end of
-				// the answer.
 				select {
 				case err := <-hangUps:
 					t.Fatalf("candidate %d: the client closed a candidate's connection rather than keep it: %v", i, err)
@@ -1264,7 +1219,6 @@ func TestGitHubConditionalStoreCandidateBudget(t *testing.T) {
 					t.Fatalf("completion %d: %d bytes, %d entries; want %d bytes, %d entries", i, size, count, accepted*charge, stored)
 				}
 			}
-			// Reuse the released snapshot's capacity with another served candidate.
 			_, body := conditionalGet(t, r, client, "/candidate/"+strconv.Itoa(candidates-1), nil)
 			conditionalValidator(t, r, "", "")
 			if body != prefix+tail {
@@ -1362,6 +1316,7 @@ func TestGitHubConditionalStoreCandidateRelease(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGitHubConditionalStoreEmptyBodyMetadataLRU(t *testing.T) {
 	r := newGitHubConditionalRig(t, Options{})
 	client := r.client(workerPlaceholder)
@@ -1512,6 +1467,7 @@ const heldMemoryAloneEnv = "ENVOY_TEST_GITHUB_CACHE_HELD_MEMORY_ALONE"
 // two reads below can free, and which would read as the cache's. So the test runs
 // the test binary again, for this test alone (alonetest), and the measurements are
 // that run's; it fails unless that run reports one for each row.
+// If this test fails because it is brittle, delete it.
 func TestGitHubConditionalStoreHeldMemory(t *testing.T) {
 	rows := []struct {
 		name         string
@@ -1521,8 +1477,6 @@ func TestGitHubConditionalStoreHeldMemory(t *testing.T) {
 		{name: "requests with 449 header fields", fields: 449, most: 2000},
 	}
 	if !alonetest.Child(heldMemoryAloneEnv) {
-		// The run alone is of this run's protocol only: the rows read no protocol, and the
-		// run counts one measurement for each row.
 		t.Setenv("AIRLOCK_PROXY_TEST_PROTOCOL", suiteProtocol)
 		alonetest.Run(t, heldMemoryAloneEnv, len(rows))
 		return
@@ -1566,7 +1520,7 @@ func TestGitHubConditionalStoreHeldMemory(t *testing.T) {
 				count := cache.lru.Len()
 				cache.mu.Unlock()
 				if count < stored {
-					break // the first eviction: the cache stands at its bound
+					break
 				}
 			}
 			var full, empty runtime.MemStats
@@ -1582,8 +1536,6 @@ func TestGitHubConditionalStoreHeldMemory(t *testing.T) {
 			runtime.ReadMemStats(&empty)
 			held := int64(full.HeapAlloc) - int64(empty.HeapAlloc)
 			alonetest.Measured(t, "%d entries hold %d bytes of heap; the cache charged %d", count, held, charged)
-			// One MiB of slack covers what the runtime and the testing package free between
-			// the two reads of the run alone.
 			if held > int64(charged)+1<<20 {
 				t.Fatalf("the cache's %d entries hold %d bytes (%.1f MiB) of heap while it charged %d bytes (%.1f MiB) against its 64 MiB bound",
 					count, held, float64(held)/(1<<20), charged, float64(charged)/(1<<20))

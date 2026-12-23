@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
-// configXML is ConfigDir's ConfigFile. Its comments are the operator's, who reads the file in the
-// server's container; they say why each part is there. Without .Keeper it is a one-server store
-// with Keeper inside the server; with .Keeper, the hosts of a Keeper ensemble of its own, it is
-// one replica of several.
 var configXML = template.Must(template.New(ConfigFile).Parse(`<!--
 {{- if .Keeper}}
   Legion's event store: one ClickHouse server of several replicas, on the image's own config.xml
@@ -113,17 +109,10 @@ var configXML = template.Must(template.New(ConfigFile).Parse(`<!--
 </clickhouse>
 `))
 
-// ConfigXML is the server's ConfigDir/ConfigFile, the overrides of the image's config.xml: the
-// HTTP and native ports on every address and no other client port, ClickHouse Keeper inside the
-// server, the {shard} and {replica} macros, the {replica} from ReplicaEnv, distributed DDL, and
-// replicated storage of access entities ahead of users.xml.
 func ConfigXML() string {
 	return renderConfig(nil)
 }
 
-// EnsembleConfigXML is ConfigXML for one replica of a store of several: Keeper is not inside the
-// server but the ensemble at keeperHosts (KeeperHosts), each on KeeperPort, and the server's
-// interserver host, at which the other replicas fetch its parts, is InterserverHostEnv's value.
 func EnsembleConfigXML(keeperHosts []string) string {
 	if len(keeperHosts) == 0 {
 		panic("eventstore: EnsembleConfigXML needs the Keeper ensemble's hosts")
@@ -144,7 +133,6 @@ func renderConfig(keeperHosts []string) string {
 	return out.String()
 }
 
-// usersXML is UsersDir's UsersFile.
 var usersXML = template.Must(template.New(UsersFile).Parse(`<!--
   The event store's logins. Each password is held as its SHA-256 alone.
   default is the image's administrator, with no password: it is reached over loopback alone, by
@@ -181,12 +169,6 @@ var usersXML = template.Must(template.New(UsersFile).Parse(`<!--
 </clickhouse>
 `))
 
-// UsersXML is the server's UsersDir/UsersFile for passwords: default limited to loopback, with
-// access management, as the pod's administrator; and the four logins, each by its password's
-// digest (PasswordDigest) from any address, the network's own policy fencing who reaches the
-// server. legion_schema holds telemetry.SchemaGrants; legion_connect holds
-// telemetry.BusWriterGrants itself, not the role legion_bus_writer; legion_read holds the role
-// legion_reader, and legion_dispatch the role legion_dispatch_reader.
 func UsersXML(passwords Passwords) string {
 	type login struct {
 		Name, Digest string
@@ -205,8 +187,6 @@ func UsersXML(passwords Passwords) string {
 	return out.String()
 }
 
-// grantQueries are grants as users.d's <grants> writes them, each a GRANT with no grantee, its
-// text escaped for XML.
 func grantQueries(grants []telemetry.Grant) []string {
 	queries := make([]string, len(grants))
 	for i, grant := range grants {

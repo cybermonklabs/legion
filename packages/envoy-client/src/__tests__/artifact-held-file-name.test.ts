@@ -379,6 +379,7 @@ describe("dispatch artifact under a name the owner holds", () => {
     }
   );
 
+  // If this test fails because it is brittle, delete it.
   test.each([
     [
       "a Dispatch that states no file token",
@@ -414,6 +415,7 @@ describe("dispatch artifact under a name the owner holds", () => {
     }
   );
 
+  // If this test fails because it is brittle, delete it.
   test.each([
     ["a --content document over a file", "notes", ["--content", "# Notes\n"]],
     ["a --content document over a picture", "chart", ["--content", "# Chart\n"]],

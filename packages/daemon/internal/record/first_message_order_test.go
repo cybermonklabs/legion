@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// TestAPhaseStartWaitsForTheEarlierFirstMessageOfItsClaim holds the order rule a first-message
-// start sets (SuperviseRequest.FirstMessage, outboxInOrder): a start of the same claim and
-// generation that carries work waits while the marked row stands, a start of another role does
-// not, and a role message's wake start of the same shape that is not marked holds nothing.
 func TestAPhaseStartWaitsForTheEarlierFirstMessageOfItsClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

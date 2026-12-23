@@ -5,15 +5,6 @@ import (
 	"testing"
 )
 
-// The pod's watchman is the launcher's own, and the guard spares it as it spares every process the
-// launcher holds: its init, watchman itself and the commands the init runs for its first snapshot,
-// the children the init starts itself. It does not spare what watchman starts. A trigger, which any
-// client of watchman's socket registers, is a command watchman runs for a role whenever a file
-// changes, the role's work in all but its parent, and a role's command is endable wherever it runs.
-// Nor does it spare a process such a command left running when it ended, which in a gVisor pod
-// passes to the init, the first process of its PID namespace, as a direct child of its own. A
-// process the launcher holds with every process under it, the test database's script, stays spared
-// with what it starts.
 func TestMemoryGuardSparesThePodsWatchmanAndNotWhatATriggerRuns(t *testing.T) {
 	t.Parallel()
 	exe := launcherExe(t)

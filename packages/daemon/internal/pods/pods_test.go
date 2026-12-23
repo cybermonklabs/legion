@@ -5,10 +5,6 @@ import (
 	"testing"
 )
 
-// A stop covers the pod it names, and a stop that names no pod yet (Unbound) covers whatever pod
-// the issue has. No pod named, the runtime's "" for an issue whose pod it cannot read, is covered
-// by nothing: a stop covers a pod, and none is named. The idle view asks it of the issue's live
-// pod (IdleView.PauseStopCovers).
 func TestAPauseStopCoversThePodItNamesOrAnyPodWhileItNamesNone(t *testing.T) {
 	t.Parallel()
 	bound := PauseStopPods{Pods: []string{"pod-a", "pod-b"}}
@@ -45,8 +41,6 @@ func TestPauseStopPodsAddsAndMergesEachPodOnceInOrderAndKeepsEitherUnbound(t *te
 	if want := []string{"pod-a", "pod-b", "pod-c"}; !slices.Equal(stops.Pods, want) || stops.Unbound {
 		t.Fatalf("adding pods = %+v, want %q, bound", stops, want)
 	}
-	// A value a caller keeps reads the same after With, whatever spare capacity its pods have: an
-	// insert in place there would shift the pods of the value kept.
 	kept := PauseStopPods{Pods: append(make([]string, 0, 4), "pod-a", "pod-c")}
 	grown := kept.With("pod-b")
 	if want := []string{"pod-a", "pod-c"}; !slices.Equal(kept.Pods, want) {

@@ -1,11 +1,3 @@
-// packages/envoy/internal/cipher/requests/pending_ask_test.go
-//
-// An ask beside a request of the same enrollment and session already waiting for its person, through
-// profileFixture (profile_check_test.go). Create joins such an ask to that request or refuses it
-// REQUEST_PENDING, and puts no new request to a person, so it makes no check mint at GitHub for
-// it and spends none of the enrollment's checks; where that request is gone by the time the ask
-// holds its locks, the ask is checked before it reaches a person. And an approval of that request
-// landing while an identical ask is in flight leaves the person one request.
 package requests_test
 
 import (

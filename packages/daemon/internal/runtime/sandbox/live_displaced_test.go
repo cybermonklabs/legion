@@ -1,9 +1,5 @@
 //go:build e2e
 
-// The Stage 4a harness's displacement check (LEGION-729): a launch that replaces an issue pod
-// another role still runs in, under the Legion daemon's restricted identity and the cluster's
-// admission policy for it. The rig is live_test.go.
-
 package sandbox
 
 import (
@@ -16,19 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// displaced: one issue pod runs the displaced claim (its tree's architect) when the operator
-// deletes the launcher Secret of another role of the pod, the displacer (its implementer): the pod
-// then no longer binds that role's launcher, so the displacer's Spawn replaces the pod while the
-// architect still runs in it. The replacement's Suspended patch, one merge patch under the
-// restricted identity, names the replaced pod on the Sandbox (displacedAnnotation); the
-// architect's process ends with the pod and is observed Displaced at its recorded locator, the
-// verdict the supervisor resumes uncharged (supervise's displaced); and the architect's Resume
-// starts in the displacer's new pod. The fault is an operator's (the restricted identity may not
-// delete a Secret), as kill-role-init's `kill -KILL` is; the replacement it causes is the runtime's
-// alone. The pod that went took its disk with it, so the new pod's is a claim of its own: the same
-// name, which Kubernetes derives from the pod's, owned by the new pod, and a new uid. What the
-// architect carries across the replacement is its session, which the table holds (recordSession);
-// the marker, on the disk that went, holds only what the new pod wrote.
 func (r *liveRig) checkDisplaced() error {
 	displaced, displacer := r.claim("displaced"), r.claim("displacer")
 	if err := r.ensureRunning(displaced); err != nil {

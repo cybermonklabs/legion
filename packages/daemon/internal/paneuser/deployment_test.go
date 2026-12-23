@@ -7,15 +7,10 @@ import (
 	"testing"
 )
 
-// noOps is a Switch that runs no op, for a row that only builds a Deployment.
 type noOps struct{}
 
 func (noOps) Host(context.Context, string, any, func([]byte) error) error { return nil }
 
-// A Deployment is the whole of a pane user or nothing. NewDeployment refuses a value missing a
-// part, so no reader meets an account with no switch or a switch with no account. A nil one
-// answers the daemon's own user from every accessor. Whole holds a Deployment to NewDeployment's
-// rule: one it made is whole, and neither a bare &Deployment{} nor nil is.
 func TestADeploymentIsThePaneUserWholeOrNone(t *testing.T) {
 	t.Parallel()
 	account := Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}

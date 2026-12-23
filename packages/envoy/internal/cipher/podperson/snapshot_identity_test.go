@@ -7,11 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 )
 
-// TestPersonOfPodHoldsItsSnapshotToThePodItVerifies: a decision passes down the reading it took,
-// so the reading must be the one for this pod's account and owner. A snapshot of another account
-// is ErrSnapshotMismatch, and one taken for another person is ErrOwnerChanged beside the owner the
-// label now names, which the caller refuses as an operator mismatch. The control: the snapshot the
-// decision would take admits the pod.
 func TestPersonOfPodHoldsItsSnapshotToThePodItVerifies(t *testing.T) {
 	t.Parallel()
 	r := newRig()

@@ -24,9 +24,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// privateProjectsHub is a server on which the user seed signs for holds what the auth service
-// answers Dispatch with (natsgrant.Dispatch with natsgrant.PrivateProjectsWrite), or Dispatch's
-// static grant alone where write is false, beside the test's own administrator.
 type privateProjectsHub struct {
 	server *testnats.Granted
 	seed   string
@@ -50,8 +47,6 @@ func startPrivateProjectsHub(t *testing.T, write bool) privateProjectsHub {
 	return privateProjectsHub{server: server, seed: seed, public: public, admin: js}
 }
 
-// dispatchGrant is Dispatch's static grant, with the private-projects bucket's writes after it
-// where write is true, in the shape testnats.StartGranted takes.
 func dispatchGrant(write bool) testnats.Grant {
 	grant := natsgrant.Dispatch("example-dispatch")
 	if write {
@@ -63,7 +58,6 @@ func dispatchGrant(write bool) testnats.Grant {
 	}
 }
 
-// environment names the hub's user's seed and nothing else.
 func (h privateProjectsHub) environment(name string) (string, bool) {
 	if name == bus.NkeySeedEnvVar {
 		return h.seed, true
@@ -71,7 +65,6 @@ func (h privateProjectsHub) environment(name string) (string, bool) {
 	return "", false
 }
 
-// writer is a connected envoybus.PrivateProjects of the hub, closed when t ends.
 func (h privateProjectsHub) writer(t *testing.T, name string) *envoybus.PrivateProjects {
 	t.Helper()
 	writer, err := envoybus.ConnectPrivateProjects(name, []string{h.server.URL()}, h.environment)
@@ -81,8 +74,6 @@ func (h privateProjectsHub) writer(t *testing.T, name string) *envoybus.PrivateP
 	return writer
 }
 
-// keys are the project keys the bucket holds, sorted: every key but the writer's completion marker
-// (bus.PrivateProjectsSyncedKey), which marked reads.
 func (h privateProjectsHub) keys(t *testing.T) []string {
 	t.Helper()
 	kv, err := h.admin.KeyValue(bus.PrivateProjectsBucket)
@@ -97,8 +88,6 @@ func (h privateProjectsHub) keys(t *testing.T) []string {
 	return keys
 }
 
-// marked is the revision of the bucket's completion marker (bus.PrivateProjectsSyncedKey), 0 where
-// the bucket holds none.
 func (h privateProjectsHub) marked(t *testing.T) uint64 {
 	t.Helper()
 	entry, err := h.bucket(t).Get(bus.PrivateProjectsSyncedKey)
@@ -109,15 +98,10 @@ func (h privateProjectsHub) marked(t *testing.T) uint64 {
 	return entry.Revision()
 }
 
-// privateAre answers keys.
 func privateAre(keys ...string) func(context.Context) ([]string, error) {
 	return func(context.Context) ([]string, error) { return keys, nil }
 }
 
-// syncReading runs one Sync of writer whose nth read of the private projects, counting from 1, is
-// read(n), and answers what it did, its error and how many reads it made: one for a Sync that
-// lists nothing, two for one that lists the bucket once, and one more for each list it makes again
-// and for the read after its deletes.
 func syncReading(t *testing.T, writer *envoybus.PrivateProjects, read func(n int) ([]string, error)) (envoybus.PrivateProjectsSync, int, error) {
 	t.Helper()
 	reads := 0
@@ -128,12 +112,10 @@ func syncReading(t *testing.T, writer *envoybus.PrivateProjects, read func(n int
 	return synced, reads, err
 }
 
-// always answers keys at every read.
 func always(keys ...string) func(int) ([]string, error) {
 	return func(int) ([]string, error) { return keys, nil }
 }
 
-// bucket is the hub's private-projects bucket, as the test's administrator opens it.
 func (h privateProjectsHub) bucket(t *testing.T) nats.KeyValue {
 	t.Helper()
 	kv, err := h.admin.KeyValue(bus.PrivateProjectsBucket)
@@ -235,7 +217,6 @@ func TestASyncMarksTheBucketCompleteAfterItsWrites(t *testing.T) {
 	require.Greater(t, hub.marked(t), before, "control: the pass that deleted B did not mark the bucket again")
 }
 
-// A subject purge can remove a key without advancing LastSeq or changing the stream's creation.
 func (h privateProjectsHub) purgeSubject(t *testing.T, key string) {
 	t.Helper()
 	const stream = "KV_envoy_private_projects"

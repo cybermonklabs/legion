@@ -57,7 +57,6 @@ func (v inheritedAnswerVector) native() native.InheritedReadAnswer {
 	return a
 }
 
-// catchupRefusalVector is a form its decoder refuses, for its reason where it names one.
 type catchupRefusalVector struct {
 	Name    string      `json:"name"`
 	Encoded string      `json:"encoded"`
@@ -178,10 +177,6 @@ type inheritedReadVectors struct {
 	} `json:"acceptance"`
 }
 
-// TestInheritedReadVectors runs the shared report, predecessor-answer, inherited-read request,
-// paged-answer and frame vectors. Every encoder is held to committed bytes; each decoder is held
-// independently to committed fields, including each predecessor's sequence and the continuation,
-// and refuses each refusal vector for its reason where it names one.
 func TestInheritedReadVectors(t *testing.T) {
 	var vectors inheritedReadVectors
 	readVectors(t, "inherited-read", &vectors)
@@ -354,9 +349,6 @@ func TestInheritedReadVectors(t *testing.T) {
 		inheritedReadPageCountsItsNext)
 }
 
-// inheritedReadPageCountsItsNext holds the page to the budget with its next counted: covered entries
-// that fit the budget exactly with no next leave their last entry to the next page, since naming the
-// entry after them as next carries that answer past the budget.
 func inheritedReadPageCountsItsNext(t *testing.T) {
 	const sourceLimit = 87197
 	const request = "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
@@ -397,7 +389,6 @@ func inheritedReadPageCountsItsNext(t *testing.T) {
 	}
 }
 
-// TestInheritedReadFrameAcceptanceVectors isolates mailbox coverage from the request id and kind.
 func TestInheritedReadFrameAcceptanceVectors(t *testing.T) {
 	var vectors inheritedReadVectors
 	readVectors(t, "inherited-read", &vectors)
@@ -460,9 +451,6 @@ func (v roleCatchupAnswerVector) native() native.RoleCatchupAnswer {
 	return native.RoleCatchupAnswer{Request: v.Request, MailboxStreamID: v.MailboxStreamID, LastSeq: v.LastSeq, Gaps: v.Gaps}
 }
 
-// TestRoleCatchupVectors runs the shared request, frame-chain, answer and refusal vectors, each
-// refusal for its reason where it names one. Gaps below the requested position remain evidence,
-// and a descriptor uses GapRangeDigest, not GapDigest.
 func TestRoleCatchupVectors(t *testing.T) {
 	var vectors struct {
 		Requests []struct {
@@ -554,11 +542,6 @@ func TestRoleCatchupVectors(t *testing.T) {
 	}
 }
 
-// TestRoleCatchupPageBoundVectors runs the shared page-bound vectors: requests at each end of both
-// bounds' ranges, each encoded to its bytes and decoded to both bounds; a refusal of each bound
-// missing and of each one outside its range, each for its reason, which the encoder refuses too;
-// and an answer to a request of one frame, which names the last frame of that page, below the
-// tail, with no gap above it.
 func TestRoleCatchupPageBoundVectors(t *testing.T) {
 	var vectors struct {
 		Frames     []catchupFrameVector `json:"frames"`
@@ -661,13 +644,6 @@ func TestRoleCatchupPageBoundVectors(t *testing.T) {
 	}
 }
 
-// TestTheLargestRoleServiceFrame builds the largest role frame with BuildServiceFrame: a role copy
-// whose header block is at its bound, its subjects at SubjectMaxBytes, its project at
-// ProjectKeyMaxBytes, its stream identity at StreamIDMaxBytes and its sequences at 20 digits, in a
-// role frame of the longest holder with its generation and epoch at 20 digits, and a body at the
-// source-limit floor. A role copy carries no Envoy-Session-Contexts, so the frame is the same at
-// the largest context cap the contracts admit as at every other, and it is within that cap's
-// service frame bound. RoleServiceFrameMaxBytes is that frame with its wire overhead.
 func TestTheLargestRoleServiceFrame(t *testing.T) {
 	mailbox, err := native.RoleMailboxSubject("INFRA", strings.Repeat("r", native.SubjectMaxBytes-len(native.RoleMailboxPrefix+"INFRA.")))
 	if err != nil {
@@ -721,8 +697,6 @@ func TestTheLargestRoleServiceFrame(t *testing.T) {
 	}
 }
 
-// TestCatchupAnswerRestoredThroughVectors exercises only the shared field, with the tail and stream
-// identity supplied as its inputs. No whole catch-up tail answer is declared by this package.
 func TestCatchupAnswerRestoredThroughVectors(t *testing.T) {
 	var vectors struct {
 		RestoredThrough []struct {
@@ -772,8 +746,6 @@ func TestCatchupAnswerRestoredThroughVectors(t *testing.T) {
 	}
 }
 
-// inheritedReadPageOneBytePastTheBudget holds the page to R5's stored-read page budget itself: a
-// chain whose whole answer is one byte past the budget leaves its last entry to the next page.
 func inheritedReadPageOneBytePastTheBudget(t *testing.T) {
 	const sourceLimit = 87197
 	const request = "0f1e2d3c4b5a69788796a5b4c3d2e1f0"

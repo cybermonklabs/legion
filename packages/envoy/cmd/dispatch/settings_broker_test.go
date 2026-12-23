@@ -24,11 +24,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_TEST_BROKER_IAM_URL": TestMergeBotBrokerSettings,
 })
 
-// The three broker settings are one group: all unset is no broker, all set is the broker the merge
-// bot's writes take their profiles from, and a partial set, a URL that is no http(s) URL or carries
-// a credential, or a certificate file that holds none, refuses the start naming the setting and
-// never its value. The test hook DISPATCH_TEST_BROKER_IAM_URL names where the broker's identity
-// token is minted, only under the hooks and only beside a broker.
 func TestMergeBotBrokerSettings(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -106,7 +101,6 @@ func TestMergeBotBrokerSettings(t *testing.T) {
 	}
 }
 
-// testAuthorityPEM is a PEM certificate of an authority of the test's own.
 func testAuthorityPEM(t *testing.T) []byte {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

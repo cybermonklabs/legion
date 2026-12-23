@@ -11,20 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 )
 
-// The accounts the listed services of these rows run as, of each kind.
 const (
 	natsDaemonAccount  = "system:serviceaccount:example-ns:example-daemon"
 	natsMeasureAccount = "example-measure@example-project.iam.gserviceaccount.com"
 )
 
-// TestEveryListedNATSServiceNeedsItsKindsAudience: every service the NATS auth service answers
-// needs its own kind's NATS audience, held for a service of
-// each kind, an edge listener of each kind, both audiences together, and a broker that lists no
-// service at all.
-//
-// It drives boot.Open with the listed services, so the boot's own check (the loop over
-// Shared.NATSServices) is what answers: taking that loop out fails these rows, where a
-// test calling Settings.Serves by hand would still pass.
 func TestEveryListedNATSServiceNeedsItsKindsAudience(t *testing.T) {
 	i := newIssuers(t)
 	withAudiences := func(k8s, googleAudience string) map[string]string {
@@ -47,8 +38,7 @@ func TestEveryListedNATSServiceNeedsItsKindsAudience(t *testing.T) {
 		services []identity.NATSService
 		k8s      string
 		google   string
-		// refusal is what the boot must say, or empty where it must boot.
-		refusal []string
+		refusal  []string
 	}{
 		{name: "a Kubernetes service with no cluster audience", services: []identity.NATSService{daemon}, google: "envoy-nats-google",
 			refusal: []string{"BROKER_NATS_K8S_AUDIENCE", "BROKER_NATS_SERVICES", daemon.Name}},

@@ -13,21 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The Delivery page's session groups (LEGION-682): a group is a stable id, a name and the agent
-// sessions it holds, and a pull request whose first session is a member shows the group as its
-// Parent agent (api/delivery.go). The timeline carries every group, so these routes only write.
-// Access is the delivery settings' rule, any signed-in person or agent (putDeliverySettings), and,
-// as there, no event is appended: a group has no project, issue or artifact to own one.
-
-// createDeliverySessionGroupInput is the body of POST /api/v1/delivery/session-groups and of POST
-// /api/v2/session-groups (createSessionGroupV2).
 type createDeliverySessionGroupInput struct {
 	Name     string       `json:"name" required:"true"`
 	Sessions []string     `json:"sessions" required:"true"`
 	Actor    *model.Actor `json:"actor"`
 }
 
-// createDeliverySessionGroup answers POST /api/v1/delivery/session-groups.
 func (s *server) createDeliverySessionGroup(w http.ResponseWriter, r *http.Request) {
 	var input createDeliverySessionGroupInput
 	if err := decodeJSON(r, &input); err != nil {
@@ -37,8 +28,6 @@ func (s *server) createDeliverySessionGroup(w http.ResponseWriter, r *http.Reque
 	s.createDeliverySessionGroupFrom(w, r, input)
 }
 
-// createDeliverySessionGroupFrom creates the group input names, the write both versions of the
-// create route make once each has read its body.
 func (s *server) createDeliverySessionGroupFrom(w http.ResponseWriter, r *http.Request, input createDeliverySessionGroupInput) {
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
@@ -76,8 +65,6 @@ func (s *server) createDeliverySessionGroupFrom(w http.ResponseWriter, r *http.R
 	WriteJSON(w, http.StatusCreated, group)
 }
 
-// updateDeliverySessionGroupInput is the body of PATCH /api/v1/delivery/session-groups/{id} and of
-// PATCH /api/v2/session-groups/{id} (updateSessionGroupV2).
 type updateDeliverySessionGroupInput struct {
 	Name   *string      `json:"name"`
 	Add    []string     `json:"add"`
@@ -85,8 +72,6 @@ type updateDeliverySessionGroupInput struct {
 	Actor  *model.Actor `json:"actor"`
 }
 
-// updateDeliverySessionGroup answers PATCH /api/v1/delivery/session-groups/{id}: a new name,
-// sessions to add and sessions to remove, each optional.
 func (s *server) updateDeliverySessionGroup(w http.ResponseWriter, r *http.Request) {
 	var input updateDeliverySessionGroupInput
 	if err := decodeJSON(r, &input); err != nil {
@@ -96,8 +81,6 @@ func (s *server) updateDeliverySessionGroup(w http.ResponseWriter, r *http.Reque
 	s.updateDeliverySessionGroupFrom(w, r, input)
 }
 
-// updateDeliverySessionGroupFrom writes the edit input names to the path's group, the write both
-// versions of the edit route make once each has read its body.
 func (s *server) updateDeliverySessionGroupFrom(w http.ResponseWriter, r *http.Request, input updateDeliverySessionGroupInput) {
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
@@ -141,8 +124,6 @@ func (s *server) updateDeliverySessionGroupFrom(w http.ResponseWriter, r *http.R
 	WriteJSON(w, http.StatusOK, group)
 }
 
-// deleteDeliverySessionGroup answers DELETE /api/v1/delivery/session-groups/{id}: the group and
-// its memberships go, and its sessions show as themselves again.
 func (s *server) deleteDeliverySessionGroup(w http.ResponseWriter, r *http.Request) {
 	var input actorInput
 	if !s.decodeOptionalJSON(w, r, &input) {
@@ -151,8 +132,6 @@ func (s *server) deleteDeliverySessionGroup(w http.ResponseWriter, r *http.Reque
 	s.deleteDeliverySessionGroupAs(w, r, input)
 }
 
-// deleteDeliverySessionGroupAs deletes the path's group for the actor input names, the delete both
-// versions of the route make once each has read its body.
 func (s *server) deleteDeliverySessionGroupAs(w http.ResponseWriter, r *http.Request, input actorInput) {
 	if _, ok := s.requireActor(w, r, input.Actor); !ok {
 		return
@@ -178,11 +157,6 @@ func (s *server) deleteDeliverySessionGroupAs(w http.ResponseWriter, r *http.Req
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// sessionGroupID is the {id} path value, refusing one that is not a uuid before it reaches the
-// table's uuid column, where the cast would answer 500. The route resolves no id prefix, but
-// the prefix layer canonicalizes its {id} all the same (canonicalizeUUIDPath), so the value
-// read here is the one spelling of it: Postgres refuses `urn:uuid:<uuid>`, and the raw value
-// would answer 500 where the canonical one answers the 404 of a group nothing holds.
 func sessionGroupID(w http.ResponseWriter, r *http.Request) (string, bool) {
 	id := r.PathValue("id")
 	if _, err := uuid.Parse(id); err != nil {
@@ -192,8 +166,6 @@ func sessionGroupID(w http.ResponseWriter, r *http.Request) (string, bool) {
 	return id, true
 }
 
-// sessionGroupSessions trims each session id the field names and drops repeats, refusing a blank
-// one.
 func sessionGroupSessions(w http.ResponseWriter, r *http.Request, field string, values []string) ([]string, bool) {
 	warnOfALoneCR(r, field, values...)
 	sessions := make([]string, 0, len(values))
@@ -210,9 +182,6 @@ func sessionGroupSessions(w http.ResponseWriter, r *http.Request, field string, 
 	return sessions, true
 }
 
-// writeSessionGroupError answers a group write's refusal with its code, naming what it refers to:
-// a group gone before the write could make it is a group nothing holds, 404 NOT_FOUND on /api/v1
-// and SESSION_GROUP_NOT_FOUND on /api/v2 (apicode.SessionGroupNotFound).
 func (s *server) writeSessionGroupError(w http.ResponseWriter, r *http.Request, err error) {
 	var inGroup *delivery.SessionInGroupError
 	var taken *delivery.SessionGroupNameTakenError

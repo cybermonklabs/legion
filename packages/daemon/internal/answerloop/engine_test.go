@@ -23,18 +23,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 )
 
-// standInModel is the model the stand-in Anthropic endpoint serves, the agent's session runs on and
-// answers.prices prices.
 const standInModel = "claude-opus-5-5"
 
-// standInPrice is what answers.prices charges for standInModel, USD per million tokens.
 var standInPrice = config.AnswerPrice{Input: 5, Output: 25, CacheWrite: 6.25, CacheRead: 0.5}
 
-// engineRig is the loop's rig with the real answer engine in the stand-in engine's place: the
-// pinned Oh My Pi (testbin.OMP), an Anthropic stand-in endpoint that every model call goes to (the
-// agent's own session's, the answer's and a web search's), the agents' model routes naming it,
-// and an engine whose every process start is counted (answer.Config.Start). agentSession makes
-// the agent's own session on a files store and records it as the tester's conversation.
 type engineRig struct {
 	*rig
 	omp       string
@@ -45,8 +37,6 @@ type engineRig struct {
 	starts    atomic.Int64
 }
 
-// newEngineRig makes the rig, the stand-in endpoint answering with replies in order, and the
-// engine, which the loop's answers then run on. The engine is closed when the test ends.
 func newEngineRig(t *testing.T, replies ...string) *engineRig {
 	t.Helper()
 	e := &engineRig{rig: newRig(t), omp: testbin.OMP(t), endpoint: newAnthropicStandIn(t, replies...)}
@@ -88,7 +78,6 @@ func newEngineRig(t *testing.T, replies ...string) *engineRig {
 	e.answer = func(req answer.Request) (answer.Reply, error) {
 		return e.engine.Answer(context.Background(), req)
 	}
-	// The engine's gh tool description names the issue's repository.
 	e.cfg.Issues = issuesFunc(func(string) IssueFacts {
 		return IssueFacts{Recorded: true, DispatchStatus: "in_progress", Phase: "testing", Repository: ghrepo.MustParse("acme/widgets"),
 			PullRequest: &PullRequestFacts{Number: 7, State: "open", Head: "abc123"}}
@@ -97,16 +86,8 @@ func newEngineRig(t *testing.T, replies ...string) *engineRig {
 	return e
 }
 
-// offFlags are the flags a pane's Oh My Pi in these tests runs with: no built-in tool, skill,
-// rule, context file, extension or language server of its own.
 var offFlags = []string{"--no-tools", "--no-skills", "--no-rules", "--no-context-files", "--no-extensions", "--no-lsp"}
 
-// agentSession makes the tester's own session as a pane's Oh My Pi would, on a files store under
-// the rig's directory: the pinned Oh My Pi in RPC mode with its own tools off, in a home and a
-// working directory of the agent's own, routed to the stand-in, given one prompt that the
-// stand-in's next reply answers. It records the session as the tester's conversation, at its
-// session file, and answers the session's full id and that file's path. Its process has ended
-// when it returns.
 func (e *engineRig) agentSession() (session, file string) {
 	t := e.t
 	t.Helper()
@@ -175,13 +156,11 @@ func (e *engineRig) agentSession() (session, file string) {
 	return state.SessionID, files[0]
 }
 
-// replyCall is the stand-in's turn that calls the reply tool, the form's kind and text.
 func replyCall(id, kind, text string) string {
 	return anthropicEvents("tool_use", 10, 30, map[string]any{"type": "tool_use", "id": id, "name": "reply",
 		"input": map[string]any{"kind": kind, "text": text, "needs": ""}})
 }
 
-// agentNoted is the stand-in's text turn that answers the agent's own first prompt (agentSession).
 var agentNoted = anthropicEvents("end_turn", 10, 5, map[string]any{"type": "text", "text": "Noted: the code word is plum."})
 
 func writeTestFile(t *testing.T, path, content string) {
@@ -194,13 +173,6 @@ func writeTestFile(t *testing.T, path, content string) {
 	}
 }
 
-// A question to a stopped agent is answered end to end by the real engine on the pinned Oh My Pi:
-// the loop hands the engine the agent's own session on its files store, the engine's Oh My Pi
-// resumes it and asks the stand-in model, whose reply call is the answer, and the loop posts that
-// answer in the agent's name where it was asked and counts its cost. One Oh My Pi process ran for
-// the answer, the model was offered the loop's tools alone (reply and gh: the rig offers no
-// dispatch and no web_search tool), and the question and the agent's reply are in the agent's
-// session file after it, which the engine's Oh My Pi wrote and the loop did not.
 func TestAQuestionIsAnsweredOnThePinnedOhMyPiAndPosted(t *testing.T) {
 	const answerText = "The code word is plum, and PR 7 is open."
 	e := newEngineRig(t, agentNoted, replyCall("toolu_1", "answered", answerText))
@@ -238,12 +210,6 @@ func TestAQuestionIsAnsweredOnThePinnedOhMyPiAndPosted(t *testing.T) {
 	}
 }
 
-// A stopped agent's conversation recorded under another harness than Oh My Pi, here a Claude
-// Code phase worker's transcript (runtime.BackendClaude), is a format the daemon does not know.
-// Its question goes to the controller with ReasonUnknownFormat and the daemon's reply naming it,
-// posted in the agent's name; the engine is never asked, starts no Oh My Pi process (its start
-// hook counts none), and the stand-in model endpoint gets no call. The control is
-// TestAQuestionIsAnsweredOnThePinnedOhMyPiAndPosted, an Oh My Pi session on the same rig.
 func TestAClaudeCodeConversationIsAnUnknownFormatAndStartsNoOhMyPi(t *testing.T) {
 	e := newEngineRig(t, replyCall("toolu_1", "answered", "Plum."))
 	const session = "6f1c2d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f"

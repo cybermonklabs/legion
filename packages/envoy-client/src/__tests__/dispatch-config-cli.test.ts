@@ -294,9 +294,9 @@ describe("dispatch config through the CLI", () => {
       { setting: "delivery", scope: "deployment", value: null },
     ]);
     expect(result.stderr).toContain("--project KEY");
-    expect(requests.map(({ method, path }) => ({ method, path }))).toEqual([
-      { method: "GET", path: "/api/v1/settings/new-issue" },
-      { method: "GET", path: "/api/v1/settings/delivery" },
+    expect(requests.map(({ method, path }) => `${method} ${path}`).sort()).toEqual([
+      "GET /api/v1/settings/delivery",
+      "GET /api/v1/settings/new-issue",
     ]);
   });
 

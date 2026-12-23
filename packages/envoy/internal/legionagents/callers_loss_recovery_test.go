@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Each caller answers the loss before reconnect. A later request reads the write that
-// landed despite its lost acknowledgement and completes any missing index writes.
 func TestEveryAgentBucketCallLostWithItsConnectionRecoversOnTheNextRequest(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"Project", "PutProject", "read", "claim create", "claim update", "putIndexKeys"} {

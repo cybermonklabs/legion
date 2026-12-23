@@ -39,8 +39,6 @@ func TestAnOldBuildSendsNoIntentOfANewBuildAgain(t *testing.T) {
 		"s-old-message":   {title: "old message", capabilities: steer},
 		"s-old-broadcast": {title: "old broadcast", capabilities: steer},
 	}, nil)
-	// No relay beside the server: this test reads what an older build takes before any relay has
-	// run, and starts the one outbox itself below.
 	rig := newIntentRig(t, "OLD", listener, nil, testServerOptions{})
 	run := uuid.NewString()
 	mention := oldBuildDelivery{name: "the mention", body: "A mention an older build must not send again (" + run + ")", target: "session:s-old-mention"}
@@ -51,7 +49,6 @@ func TestAnOldBuildSendsNoIntentOfANewBuildAgain(t *testing.T) {
 		releases[delivery.name] = listener.stall(t, delivery.body, 0)
 	}
 
-	// This build's writes, each of which commits its intent.
 	mention.post, _ = rig.mention(t, mention.body, mention.target)
 	answered := rig.inBackground(t, http.MethodPost, "/api/v1/agents/s-old-message/messages", map[string]any{
 		"body": message.body, "delivery": "steer",
@@ -82,10 +79,6 @@ func TestAnOldBuildSendsNoIntentOfANewBuildAgain(t *testing.T) {
 	message.intent = intents[0]
 	deliveries := []oldBuildDelivery{mention, message, copied}
 
-	// Each attempt is aged past the claim lease here, before any relay has run, and read at
-	// once: the window between a write's commit and the first touch of a relay is the one a
-	// write that committed its attempt unclaimed would open, and nothing but the claim the
-	// write itself wrote holds the older build off the attempt in it.
 	for _, delivery := range deliveries {
 		delivery.age(t, rig)
 	}
@@ -94,7 +87,6 @@ func TestAnOldBuildSendsNoIntentOfANewBuildAgain(t *testing.T) {
 	}
 	requireSweepSendsNothing(t, rig, "before any relay has run", deliveries)
 
-	// This build's relay takes each intent and holds it at the stand-in.
 	requireRelay(t, rig.served)
 	runRelayBeside(t, rig.served)
 	for _, delivery := range deliveries {
@@ -123,21 +115,14 @@ func TestAnOldBuildSendsNoIntentOfANewBuildAgain(t *testing.T) {
 	rig.requireMessageCreated(t, message.body, message.post, testwait.Receive(t, "the direct message to answer", answered))
 }
 
-// oldBuildDelivery is one delivery this build committed: a mention of target by the comment post,
-// or, where target is empty, the first attempt of the message post; body is its text, the one its
-// send carries, and intent its delivery intent.
 type oldBuildDelivery struct {
 	name, body   string
 	post, target string
 	intent       model.DeliveryIntent
 }
 
-// oldBuildAge is how far back the test moves an attempt's creation: past the claim lease, so the
-// older build's sweep would owe it but for the claim on it.
 const oldBuildAge = 2 * model.DeliveryClaimLapse
 
-// age moves the creation of the delivery's attempt back by oldBuildAge, leaving its claim as the
-// relay holds it.
 func (d oldBuildDelivery) age(t *testing.T, rig *intentRig) {
 	t.Helper()
 	statement := `update message_deliveries set created_at = created_at - make_interval(secs => $3) where message_id = $1 and attempt = $2`
@@ -152,9 +137,6 @@ func (d oldBuildDelivery) age(t *testing.T, rig *intentRig) {
 	}
 }
 
-// requireOldBuildTakesNothing fails t for each path of the older build that would take the
-// delivery's attempt now, when: while this build's relay holds the attempt pending, or once it has
-// settled it.
 func (d oldBuildDelivery) requireOldBuildTakesNothing(t *testing.T, rig *intentRig, when string, settled bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -194,7 +176,6 @@ func (d oldBuildDelivery) requireOldBuildTakesNothing(t *testing.T, rig *intentR
 		where message_id = $1 and state = 'pending' and `+model.DeliveryClaimFreeSQL, d.post)
 }
 
-// attemptStateOf is the state the delivery's attempt row is in now.
 func attemptStateOf(t *testing.T, rig *intentRig, d oldBuildDelivery) string {
 	t.Helper()
 	var state string
@@ -214,13 +195,6 @@ func attemptStateOf(t *testing.T, rig *intentRig, d oldBuildDelivery) string {
 	return state
 }
 
-// oldOutboxMentionState is the older build's outbox's reading of comment's mention of target: the
-// columns its mentionDeliveryQuery reads of the mention's attempts, named as its mentionStateOf
-// names them - sent once the listener took an attempt, resending or sending while one is pending
-// and the outbox still waits on it, abandoned while one is pending that no send is coming for,
-// and failed otherwise. Its fallback pass publishes the session's copy for an abandoned or a
-// failed mention, waits while one is sending or resending, and settles the copy unsent for a sent
-// one (decideFallbackCopy).
 func oldOutboxMentionState(t *testing.T, rig *intentRig, comment, target string) string {
 	t.Helper()
 	var taken, resending, sending, abandoned bool
@@ -247,10 +221,6 @@ func oldOutboxMentionState(t *testing.T, rig *intentRig, comment, target string)
 	return "failed"
 }
 
-// requireSweepSendsNothing runs one pass of this build's delivery sweep (settleOwedDeliveries)
-// and fails t if a delivery of deliveries reaches the stand-in a second time, when: the sends
-// are read while the pass runs and once more after it ended, so a send it made just before it
-// returned is read too.
 func requireSweepSendsNothing(t *testing.T, rig *intentRig, when string, deliveries []oldBuildDelivery) {
 	t.Helper()
 	requireSentOnce := func() {
@@ -277,8 +247,6 @@ func requireSweepSendsNothing(t *testing.T, rig *intentRig, when string, deliver
 	requireSentOnce()
 }
 
-// requireRelay fails t when served has no relay of its delivery intents
-// (Background.RelayIntent), which a test whose intents must reach the listener needs.
 func requireRelay(t *testing.T, served *server) {
 	t.Helper()
 	if served.background().RelayIntent == nil {

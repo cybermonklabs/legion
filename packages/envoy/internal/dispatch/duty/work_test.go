@@ -7,12 +7,6 @@ import (
 	"testing/synctest"
 )
 
-// These rows are in package duty, not duty_test, because one of them (T-C2a) holds w.mu itself to
-// order a Done and a Begin around a waiter's recheck. Each runs inside a synctest bubble, where
-// synctest.Wait returns once every other goroutine of the bubble is blocked, so "Wait still
-// blocks" is a state the row reads, not a window it times.
-
-// waitIn runs Wait on a goroutine of its own, and returned closes once it has returned.
 func waitIn(w *Work) (returned <-chan struct{}) {
 	done := make(chan struct{})
 	go func() {
@@ -22,7 +16,6 @@ func waitIn(w *Work) (returned <-chan struct{}) {
 	return done
 }
 
-// closeIn runs Close on a goroutine of its own, and returned closes once it has returned.
 func closeIn(w *Work) (returned <-chan struct{}) {
 	done := make(chan struct{})
 	go func() {
@@ -32,7 +25,6 @@ func closeIn(w *Work) (returned <-chan struct{}) {
 	return done
 }
 
-// requireBlocked fails unless returned is still open once the bubble has settled.
 func requireBlocked(t *testing.T, call string, returned <-chan struct{}) {
 	t.Helper()
 	synctest.Wait()
@@ -43,7 +35,6 @@ func requireBlocked(t *testing.T, call string, returned <-chan struct{}) {
 	}
 }
 
-// requireReturned fails unless returned is closed once the bubble has settled.
 func requireReturned(t *testing.T, call string, returned <-chan struct{}) {
 	t.Helper()
 	synctest.Wait()
@@ -54,15 +45,12 @@ func requireReturned(t *testing.T, call string, returned <-chan struct{}) {
 	}
 }
 
-// ended is a context that has already ended.
 func ended() context.Context {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	return ctx
 }
 
-// requireRunning fails unless w counts work running, read through WaitContext on an ended
-// context, which reads the count first.
 func requireRunning(t *testing.T, w *Work, want bool) {
 	t.Helper()
 	err := w.WaitContext(ended())
@@ -97,8 +85,6 @@ func TestWorkBegunFromZeroBeforeTheWaiterRechecksIsWaitedFor(t *testing.T) {
 		w.Begin(1)
 		returned := waitIn(&w)
 		requireBlocked(t, "Wait", returned)
-		// Under one hold of mu: the last unit ends, which closes idle and wakes the waiter, and a
-		// new unit begins from zero before the waiter can take mu to read the count again.
 		w.mu.Lock()
 		w.doneLocked()
 		if !w.beginLocked(1) {
@@ -235,8 +221,6 @@ func TestWaitContextEndsWithItsContextAndLeavesNoWaiter(t *testing.T) {
 		default:
 			t.Fatal("WaitContext had not returned once its context ended")
 		}
-		// The unit never ends. synctest.Test returns only once every goroutine of the bubble has
-		// exited, so a waiter WaitContext left blocked on idle fails the row.
 	})
 }
 

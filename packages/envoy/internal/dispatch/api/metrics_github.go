@@ -7,20 +7,12 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// The series of the process's calls to GitHub, each told to the recorder of the process's one
-// githubrate.Counter (RegisterGitHubCalls). No label holds a repository, a path or a token: the
-// installation is GitHub's installation id, app-<id> for a call the App's JWT signs, or none; the
-// resource is the budget GitHub's X-RateLimit-Resource names, or none; the caller is one of the
-// process's fixed caller kinds (githubrate.WithCaller); and the status class is one of five.
 const (
 	gitHubRequestsMetric       = "envoy_dispatch_github_requests_total"
 	gitHubRequestSecondsMetric = "envoy_dispatch_github_request_seconds"
 	gitHubGraphQLPointsMetric  = "envoy_dispatch_github_graphql_points_total"
 )
 
-// gitHubRequestBuckets are the bounds, in seconds, of the time a call to GitHub takes to its
-// answer's headers. The top bound is the client's own bound on one call, so a call that ran into
-// it lands in the top bucket or past it.
 var gitHubRequestBuckets = []float64{0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, githubapp.RequestTimeout.Seconds()}
 
 // RegisterGitHubCalls adds the process's request metrics and its quota response snapshot.

@@ -1,5 +1,3 @@
-// refusal_line_test.go drives a broker refusal whose code or words hold a control character to
-// this client's error, which must read as one line.
 package main
 
 import (
@@ -15,18 +13,12 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 )
 
-// TestABrokerRefusalReadsAsOneLine: a refusal from a broker at a clean address reads as one line
-// however its code and words are written. Words and a code with no control character read as they
-// came, and ones with a line feed, a carriage return or an escape sequence read Go-quoted. A body
-// that is not the envelope still loses its own trailing line ending, as the mux's "404 page not
-// found\n" does, rather than reading quoted for it. The code and words this client tells
-// refusals apart by are still the ones that came.
 func TestABrokerRefusalReadsAsOneLine(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name        string
 		code, words string
-		raw         string // a body that is not the envelope, written as it is
+		raw         string
 		want        string
 	}{
 		{name: "plain words", code: "NOT_YOURS", words: "this request belongs to another session",

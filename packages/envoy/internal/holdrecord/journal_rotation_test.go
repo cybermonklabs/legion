@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// rotationRows are TestTheHoldJournal's rows of infra/README.md's key rotation followed as
-// written: a routine rotation on a history signed partly by the old key and partly by the new one
-// (Claude's round-10 probe ROT4), a leaked key's repair while a hold is live, which ends that hold
-// with the new key before step 4, and a leaked key that signed the row itself.
 func TestHoldJournalKeyRotation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

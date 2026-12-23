@@ -1,22 +1,3 @@
-// packages/envoy/cmd/cipher/config.go
-//
-// The client's own settings file, ~/.config/agent-secrets/config, as the AWS CLI reads
-// ~/.aws/config: a process started with no environment of its own — a systemd unit, a cron job —
-// finds the broker and this machine's sign-in client there in place of the variables it was not
-// given. A variable that is set and not empty wins over the file, so a shell, a session and a test
-// that name a broker keep it.
-//
-// The file is KEY=value lines, with `#` comments and blank lines. It is read as it stands: no
-// quotes are taken off, no `export` is understood and nothing is expanded, so what a line says is
-// what the client uses. It takes the settings that say where the broker is and who this machine
-// and its person are, and no others; any other key is a usage error naming the line, since a
-// setting the client would silently ignore is a mistake the person who wrote it cannot see. A
-// path that is not a regular file, a file another user than this one or root owns, and one its
-// group or others can write are usage errors too, and nothing in them is read: whoever can write
-// the file chooses the broker this machine proves its own identity to.
-//
-// HOME is the environment's, else the home the password database gives this process's user
-// (homeGetenv), so a system unit that systemd starts with no HOME still reads its user's file.
 package main
 
 import (
@@ -34,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
-// clientConfigKeys are the settings the file takes. The machine identity's own settings are
-// among them because `agent-secrets login`, and a sign-in's renewal, present the machine as the
-// actor: without them a sign-in made in a shell could not renew in a unit.
 var clientConfigKeys = []string{
 	cipherclient.BrokerURLVar,
 	cipherclient.SignInIssuerVar,
@@ -49,12 +27,8 @@ var clientConfigKeys = []string{
 	cipherclient.PoolAccountVar,
 }
 
-// clientConfig is what loadClientConfig read from the file, nil before it ran or where there is
-// no file.
 var clientConfig map[string]string
 
-// passwdHome is the home directory the password database gives this process's user (os/user), ""
-// where it gives none. A test replaces it.
 var passwdHome = func() string {
 	u, err := user.Current()
 	if err != nil {
@@ -63,11 +37,6 @@ var passwdHome = func() string {
 	return u.HomeDir
 }
 
-// homeGetenv is os.Getenv, except that HOME, where the environment gives none, is passwdHome.
-// systemd starts a system unit that names no User= with no HOME, and the client's own files —
-// this settings file, the sign-ins, the machine cache, the helper's unit — are still its user's:
-// without this a root unit read no settings file and kept no machine session, so it traded and
-// enrolled on every command, and read the sign-ins relative to its working directory.
 func homeGetenv(name string) string {
 	value := os.Getenv(name)
 	if value == "" && name == "HOME" {
@@ -76,8 +45,6 @@ func homeGetenv(name string) string {
 	return value
 }
 
-// clientConfigPath is $HOME/.config/agent-secrets/config (homeGetenv), or "" where neither the
-// environment nor the password database gives a home.
 func clientConfigPath() string {
 	home := homeGetenv("HOME")
 	if home == "" {
@@ -102,7 +69,6 @@ func loadClientConfig() error {
 	if path == "" {
 		return nil
 	}
-	// Stat before the open: an open of a FIFO left at the path would wait for a writer forever.
 	named, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -150,12 +116,8 @@ func loadClientConfig() error {
 		case !ok:
 			return fmt.Errorf("%s line %d is not KEY=value", path, n)
 		case key == renewTestSecondVar:
-			// Named, as no other key the file does not take is: it is this client's own name, and
-			// a test's setting no file may hold. Its value is not printed.
 			return fmt.Errorf("%s line %d sets %s, which is for tests alone and never allowed in the settings file; remove it", path, n, renewTestSecondVar)
 		case !slices.Contains(clientConfigKeys, key):
-			// The key is not printed: a token pasted into the file as a line of its own reads as
-			// a key up to its first '='.
 			return fmt.Errorf("%s line %d sets a key this file does not take (not printed); it takes %s", path, n, strings.Join(clientConfigKeys, ", "))
 		}
 		settings[key] = strings.TrimSpace(value)
@@ -167,9 +129,6 @@ func loadClientConfig() error {
 	return nil
 }
 
-// clientGetenv is a setting as this client reads it: the environment's value when it is set and
-// not empty, else the settings file's, else "". It reads like os.Getenv, so it is the getenv the
-// cipherclient readers of these settings are handed.
 func clientGetenv(name string) string {
 	if value := os.Getenv(name); value != "" {
 		return value

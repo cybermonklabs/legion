@@ -2,18 +2,9 @@ package wakepace
 
 import "testing"
 
-// Three places join the first queue at origin and are kept. Once the burst has refilled, three
-// places join the second queue and a target the first, and the kept places return in the reverse
-// of their join order: each goes back to its old position, ahead of the target, which joined the
-// first queue after them, in the order of their original joins, and the target's estimate moves
-// out by the three of them and the second queue's turn that the run of three first-queue turns
-// then gives. Each returned place's Let names it kept, its join at origin and its turns counted
-// from there; the target's names its own join. A pacer that put a returned place at the back of
-// its queue, ordered returns by when they came back, or started a returned place's join again
-// fails here.
 func TestKeptPlacesReturnBeforeLaterJoinsAndMoveEstimates(t *testing.T) {
 	p, clock := newPacer(rate, 1)
-	p.Join(Second) // Spend the burst.
+	p.Join(Second)
 	var kept []KeptPlace
 	for range 3 {
 		position, waiting := p.Join(First).Keep()
@@ -22,7 +13,6 @@ func TestKeptPlacesReturnBeforeLaterJoinsAndMoveEstimates(t *testing.T) {
 		}
 		kept = append(kept, position)
 	}
-	// The turn the first kept place reserved comes with no place waiting, and the bucket refills.
 	clock.advance(2 * interval)
 	if _, out := p.Join(Second).Let(); !out {
 		t.Fatal("the place joined after the bucket refilled waits, want it let out at once")
@@ -64,17 +54,12 @@ func TestKeptPlacesReturnBeforeLaterJoinsAndMoveEstimates(t *testing.T) {
 	}
 }
 
-// A returned place's let-out spends the position, including copies from a later Keep of that
-// place. Rejoining the spent position joins afresh behind a younger place, in the requested queue,
-// with its own join time and turn count, and no kept-place flag.
-//
-// The negative control is a copy retaining the old position after its returned place is let out.
 func TestALetOutReturnedPlaceSpendsItsKeptPosition(t *testing.T) {
 	if !(KeptPlace{}).IsZero() {
 		t.Fatal("the zero KeptPlace holds a position")
 	}
 	p, clock := newPacer(rate, 1)
-	p.Join(Second) // Spend the burst.
+	p.Join(Second)
 	kept, waiting := p.Join(First).Keep()
 	if !waiting || kept.IsZero() {
 		t.Fatal("a waiting place could not be kept")
@@ -113,14 +98,9 @@ func TestALetOutReturnedPlaceSpendsItsKeptPosition(t *testing.T) {
 	}
 }
 
-// Rejoining a position whose earlier returned place still waits gives that place up before the
-// new one returns. The younger place counts one departure and one pass, and only the new return
-// holds the position and takes its turn.
-//
-// The negative control is both returns waiting: the earlier one then estimates and takes a turn.
 func TestRejoiningAKeptPositionGivesUpItsEarlierWaitingPlace(t *testing.T) {
 	p, clock := newPacer(rate, 1)
-	p.Join(Second) // Spend the burst.
+	p.Join(Second)
 	kept, waiting := p.Join(Second).Keep()
 	if !waiting {
 		t.Fatal("a waiting place could not be kept")
@@ -156,13 +136,9 @@ func TestRejoiningAKeptPositionGivesUpItsEarlierWaitingPlace(t *testing.T) {
 	}
 }
 
-// An unspent position kept in First returns there even when Rejoin names Second, ahead of a
-// first-queue place that joined later, retaining its original join time.
-//
-// The negative control is Rejoin putting the kept First position in the requested Second queue.
 func TestAKeptFirstPositionReturnsToFirstWhenRejoiningSecond(t *testing.T) {
 	p, clock := newPacer(rate, 1)
-	p.Join(Second) // Spend the burst.
+	p.Join(Second)
 	kept, waiting := p.Join(First).Keep()
 	if !waiting {
 		t.Fatal("a waiting place could not be kept")

@@ -42,8 +42,6 @@ func TestWorkerEventWaitsForAnEarlierFailedEvent(t *testing.T) {
 			t.Fatalf("worker events due while their predecessor is delayed: %+v", due)
 		}
 	})
-	// The control: once the delay has passed, the delayed event is due and its successor still is
-	// not, so the empty read above is the order rule's and not a read that offers no worker event.
 	inTx(t, st, func(tx pgx.Tx) {
 		due, err := records.DueRows(ctx, tx, "LEGION", "", []OutboxKind{OutboxKindWorkerEvent}, now.Add(2*time.Minute))
 		must(t, err)

@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A multi-window embed transaction can take rows in the opposite order to an owner sync.
 func TestMeaningVectorOwnerSyncDoesNotDeadlockMultiWindowWriter(t *testing.T) {
 	t.Parallel()
 	for _, control := range []bool{false, true} {

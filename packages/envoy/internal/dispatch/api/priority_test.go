@@ -110,8 +110,6 @@ func TestIssuePriorityRejectsInvalidInputsOnCreateAndPatch(t *testing.T) {
 	}
 }
 
-// Rank is the only order: priority is a badge and a filter, never a sort key, so the
-// List and the Board (whose columns keep the list's order) agree even when priorities are set.
 func TestListIssuesOrdersByRankRegardlessOfPriority(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -136,11 +134,9 @@ func TestListIssuesOrdersByRankRegardlessOfPriority(t *testing.T) {
 		}
 		return issue
 	}
-	// Created in rank order: the P0 first, then the unset, then the P3.
 	p0 := create("P0 todo", 0)
 	unset := create("Unset todo", nil)
 	p3 := create("P3 todo", 3)
-	// Reverse the ranks with the board's own moves: the P3 to the top, then the P0 to the bottom.
 	for _, move := range []struct {
 		key   string
 		input map[string]string
@@ -175,8 +171,6 @@ func TestListIssuesOrdersByRankRegardlessOfPriority(t *testing.T) {
 	assertPriorityIssueOrder(t, decodeBody[[]priorityIssue](t, pinnedResponse), p3.Key, unset.Key, p0.Key)
 }
 
-// The priority filter is what makes an owner's P0/P1 audit one call: repeated values union, "none"
-// matches an issue with no priority, and it composes with the pinned list's own filter.
 func TestListIssuesFiltersByPriority(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

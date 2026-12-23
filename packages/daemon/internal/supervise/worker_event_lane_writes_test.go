@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
-// A worker event whose write the daemon's own stop cut short (cutByStop) is logged at Info: the
-// stop cancelled the machine's context, and the database refused nothing. A write that ran out its
-// bound while the daemon stops waited on the database, and a cancellation the stop did not make is
-// no stop's, so both stay at Error, as every other failed write does (writeWorkerEvent). The write
-// here is the confirmation of an earlier daemon's send, which a result that ran a turn records
-// first; the stop, where there is one, comes while the write runs.
 func TestALaneWriteTheDaemonsStopCutShortIsLoggedAtInfo(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -60,9 +54,6 @@ func TestALaneWriteTheDaemonsStopCutShortIsLoggedAtInfo(t *testing.T) {
 	}
 }
 
-// Every worker-event write runs under the bound of a decision's store call (Machine.bounded), the
-// refusal's under the machine's lock among them, so a database that stopped answering holds
-// neither the lock nor a send for the length of the outage.
 func TestEveryWorkerEventWriteIsBounded(t *testing.T) {
 	h := newBareHarness(t)
 	if _, set := h.ctx.Deadline(); set {
@@ -95,9 +86,6 @@ func TestEveryWorkerEventWriteIsBounded(t *testing.T) {
 	}
 }
 
-// A prompt the lane cannot record is not sent, and its failure is the store's: logged under its
-// own name (laneUnavailable), uncharged, and never as the transport losing the prompt. Where the
-// daemon's own stop cut the lane's write short, its line says so, at Info, and names no store.
 func TestAPromptTheLaneCannotRecordIsNotSentAndIsTheStores(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

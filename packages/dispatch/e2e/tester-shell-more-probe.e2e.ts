@@ -72,7 +72,6 @@ test("tester probe a sidebar preference stored in another tab leaves a disappear
       );
     });
 
-    // Only the second tab's reader opens the sidebar. The first tab receives a storage event.
     await showSidebar.click();
     await expect(other.locator('aside[aria-label="Navigation"]')).toBeVisible();
     await expect
@@ -105,7 +104,7 @@ test("tester probe a sidebar preference stored in another tab leaves a disappear
         window: [scrollX, scrollY],
       };
     });
-    console.log("TESTER-SHELL-MORE " + testInfo.project.name + " " + JSON.stringify(observed));
+    console.log(`TESTER-SHELL-MORE ${testInfo.project.name} ${JSON.stringify(observed)}`);
     await expectStillOnBody(
       page,
       offsets,

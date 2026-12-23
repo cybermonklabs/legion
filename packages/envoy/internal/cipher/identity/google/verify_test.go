@@ -46,9 +46,6 @@ func googleTokenClaims(issuer *oidctest.Issuer, audience string) map[string]any 
 	return claims
 }
 
-// TestTokensVerifyAnswersTheClaimsAndRefusesNothingOfItsOwn: it verifies the issuer, the
-// audience, the signature and the expiry, and answers what the token says. Which of the claims
-// is a refusal is the caller's rule, so nothing here refuses one.
 func TestTokensVerifyAnswersTheClaimsAndRefusesNothingOfItsOwn(t *testing.T) {
 	t.Parallel()
 	verifier, issuer, key := newGoogleVerifier(t)
@@ -74,10 +71,6 @@ func TestTokensVerifyAnswersTheClaimsAndRefusesNothingOfItsOwn(t *testing.T) {
 	}
 }
 
-// TestTokensVerifyAnswersATokenMintedOnNoInstance: a token minted through a workload identity
-// pool, and the one a pod's metadata server on Google Kubernetes Engine answers, carry no
-// google.compute_engine claims at all. Such a token comes back with no instance rather than
-// refused, which is what lets a caller that pins nothing take it.
 func TestTokensVerifyAnswersATokenMintedOnNoInstance(t *testing.T) {
 	t.Parallel()
 	verifier, issuer, key := newGoogleVerifier(t)
@@ -96,8 +89,6 @@ func TestTokensVerifyAnswersATokenMintedOnNoInstance(t *testing.T) {
 	}
 }
 
-// TestTokensVerifyAnswersAnUnverifiedAddress: email_verified is reported rather than refused,
-// because a caller decides what an unverified address means to it.
 func TestTokensVerifyAnswersAnUnverifiedAddress(t *testing.T) {
 	t.Parallel()
 	verifier, issuer, key := newGoogleVerifier(t)

@@ -22,9 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The two versions every document of the lock order test is indexed at. The first holds three
-// paragraphs. The second keeps a's text, changes b's and drops c, so its pass writes the nodes of
-// b and c and leaves a's alone: a is a node of the document its pass never takes.
 var (
 	causedFirstVersion = blockDoc{markdown: "aa\nbb\ncc\n", blocks: []model.ArtifactBlock{
 		{ID: "a", Type: "paragraph", From: 0, To: 3},
@@ -37,29 +34,8 @@ var (
 	}}
 )
 
-// causedWriter is the writer of every version of the lock order test.
 var causedWriter = model.Actor{Kind: "user", ID: "alice"}
 
-// TestCausedTakesTheStoreLockOrder holds graphstore.Uncaused.Caused, the step of a block index
-// pass that runs after its caller's event, to the lock order written on api/inbox_read.go's
-// markInboxReadThreads, against a real Postgres. The pass runs as a request runs it: the
-// document's owner row, then IndexBlocks - the revision fence, the block nodes in ascending
-// (kind, id) and the projection rows that name them - then the version's event, then Caused.
-// Caused moves the event onto the nodes the pass wrote (graphstore's caused) and appends the
-// pass's tuples under it.
-//
-// The stamp is an update of graph_nodes rows after the project of the event, so the one way it
-// could break the order is to take a node row there that the pass had not already taken in its
-// node step. graphstore's caused orders nothing itself - its update takes the rows in the order it
-// is given them - so it keeps invariant 4 only because every row it stamps is already the
-// pass's. The test shows it takes none of its own: when the event is appended, another
-// transaction can take none of the rows Caused stamps, because the pass holds them all, and a
-// holder of every other node row, the document's untouched block among them, does not stop
-// Caused. Its tuples are its last step: a held copy of one stops Caused at its graph_tuples
-// insert, by which time the pass holds the event and the node rows.
-//
-// docs/block_index_fence_test.go runs Caused after the fenced writers it races, but holds no row
-// Caused takes and reads no step of it, so it proves nothing about which rows Caused locks.
 func TestCausedTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -99,9 +75,6 @@ func TestCausedTakesTheStoreLockOrder(t *testing.T) {
 	t.Run("its tuples wait only on their own repeat key, after the event and the node rows", func(t *testing.T) {
 		document, at := newCausedDocument(t, database, "CAUSEDB", "caused-tuples")
 		pass := beginCausedPass(t, database, document, at)
-		// Version 2 drops c, so the pass moves c's node to gone, and Caused states that move as
-		// c's state tuple under the event, in its one append statement: the base attributes a
-		// pass moves are derived there from the node rows it marked, not carried in the write.
 		var gone *graphstore.Node
 		for index, node := range pass.write.Nodes {
 			if node.State == graphstore.StateGone {
@@ -127,8 +100,6 @@ func TestCausedTakesTheStoreLockOrder(t *testing.T) {
 		locked := causedTables(t, database, pass.pid)
 		t.Logf("held at its %s tuple, Caused waits on: %s", tuple.Kind, running)
 		t.Logf("held at its %s tuple, the pass holds locks on: %v", tuple.Kind, locked)
-		// The append's common table expressions come before its insert into graph_tuples, and
-		// pg_stat_activity keeps only the head of so long a statement.
 		if !strings.HasPrefix(strings.TrimSpace(running), "with written as (") {
 			t.Errorf("Caused held at its %s tuple waits on %q, which is not its tuple append", tuple.Kind, running)
 		}
@@ -149,10 +120,6 @@ func TestCausedTakesTheStoreLockOrder(t *testing.T) {
 	storetest.RequireNoMarkedCause(t, database, "the passes Caused committed")
 }
 
-// newCausedDocument creates one document and indexes its first version at the sentinel, as the
-// seed indexes a document no event recorded, so every node of it waits at source_event 0 for a
-// later version's event. It records the second version's row and answers the document and the
-// time that row holds.
 func newCausedDocument(t *testing.T, database *store.Store, name, slug string) (parentDocument, time.Time) {
 	t.Helper()
 	ctx := context.Background()
@@ -176,7 +143,6 @@ func newCausedDocument(t *testing.T, database *store.Store, name, slug string) (
 	return document, recordCausedVersion(t, database, document, 2, causedSecondVersion.markdown)
 }
 
-// recordCausedVersion writes one artifact_versions row of the document and answers its time.
 func recordCausedVersion(t *testing.T, database *store.Store, document parentDocument, number int, markdown string) time.Time {
 	t.Helper()
 	authors, err := json.Marshal([]model.Actor{causedWriter})
@@ -193,24 +159,15 @@ func recordCausedVersion(t *testing.T, database *store.Store, document parentDoc
 	return at
 }
 
-// causedPass is one pass of the block index over a document's second version, left open after
-// its event: the transaction, the connection it runs on and that connection's backend, what the
-// pass stated, and the event Caused moves it onto.
 type causedPass struct {
-	conn  *pgxpool.Conn
-	tx    pgx.Tx
-	pid   uint32
-	write graphstore.Uncaused
-	event int64
-	// finished is closed once a Caused run in the background has returned, and is nil until
-	// one starts.
+	conn     *pgxpool.Conn
+	tx       pgx.Tx
+	pid      uint32
+	write    graphstore.Uncaused
+	event    int64
 	finished chan struct{}
 }
 
-// beginCausedPass runs a pass the way a request that writes a version runs it, up to Caused: the
-// document's owner row, as lockArtifactOwner takes it for an issue's document, the block index of
-// version 2, and the version's event, appended through the broker so it takes the owner's row
-// and sequence as every event does.
 func beginCausedPass(t *testing.T, database *store.Store, document parentDocument, at time.Time) *causedPass {
 	t.Helper()
 	ctx := context.Background()
@@ -249,8 +206,6 @@ func beginCausedPass(t *testing.T, database *store.Store, document parentDocumen
 	return pass
 }
 
-// causeInBackground runs Caused and the commit on the pass's own transaction, off the test's
-// goroutine so the test can watch where it waits, and answers the channel its result arrives on.
 func (p *causedPass) causeInBackground(ctx context.Context) chan error {
 	done := make(chan error, 1)
 	p.finished = make(chan struct{})
@@ -265,10 +220,6 @@ func (p *causedPass) causeInBackground(ctx context.Context) chan error {
 	return done
 }
 
-// close ends the pass and hands its connection back. A Caused still running is waited for
-// first, through the shared wait on the test's goroutine: it runs on that connection, and the
-// holders it may be queued behind are let go by cleanups that run before this one. One that never
-// returns fails t by name, and the connection it still runs on is left to it.
 func (p *causedPass) close(t *testing.T) {
 	t.Helper()
 	if p.finished != nil {
@@ -278,9 +229,6 @@ func (p *causedPass) close(t *testing.T) {
 	p.conn.Release()
 }
 
-// beginCausedHolder opens a transaction that holds rows for the pass to queue behind, and the
-// call that lets it go. The release is registered as a cleanup too, so a failed assertion never
-// leaves the pass queued on a lock nothing will drop.
 func beginCausedHolder(t *testing.T, database *store.Store) (pgx.Tx, func()) {
 	t.Helper()
 	tx, err := database.Pool.Begin(context.Background())
@@ -299,9 +247,6 @@ func beginCausedHolder(t *testing.T, database *store.Store) (pgx.Tx, func()) {
 	return tx, release
 }
 
-// lockFreeNodeRows takes, in holder, every graph_nodes row no other transaction holds, at the
-// level a node write takes it, and answers each as kind/id. Given nodes it reads only those;
-// given none it reads every node of the store.
 func lockFreeNodeRows(t *testing.T, holder pgx.Tx, nodes []graphstore.Node) []string {
 	t.Helper()
 	ctx := context.Background()
@@ -332,9 +277,6 @@ func lockFreeNodeRows(t *testing.T, holder pgx.Tx, nodes []graphstore.Node) []st
 	return taken
 }
 
-// insertCausedTuple inserts tuple in holder and leaves it uncommitted: an append of the same
-// repeat key then waits, since `on conflict do nothing` cannot tell whether the two conflict
-// until the holder's transaction ends.
 func insertCausedTuple(t *testing.T, holder pgx.Tx, tuple graphstore.Tuple) {
 	t.Helper()
 	who, err := json.Marshal(tuple.Who)
@@ -350,9 +292,6 @@ func insertCausedTuple(t *testing.T, holder pgx.Tx, tuple graphstore.Tuple) {
 	}
 }
 
-// requireCausedUnblocked holds Caused to committing while holder holds every other node row,
-// without ever queueing behind it. A Caused that does queue took a node row its pass had not
-// taken, and fails naming the statement it waits at.
 func requireCausedUnblocked(t *testing.T, database *store.Store, holder pgx.Tx, pid uint32, done chan error) {
 	t.Helper()
 	finished, early := storetest.WaitForQueuedBehind(t, holder, pid, done)
@@ -365,7 +304,6 @@ func requireCausedUnblocked(t *testing.T, database *store.Store, holder pgx.Tx, 
 	}
 }
 
-// causedSources is the source_event each block node of the document carries, by block id.
 func causedSources(t *testing.T, database *store.Store, document parentDocument) map[string]int64 {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
@@ -389,12 +327,8 @@ func causedSources(t *testing.T, database *store.Store, document parentDocument)
 	return sources
 }
 
-// causedSpaces is a run of whitespace, which a statement is read with as one space.
 var causedSpaces = regexp.MustCompile(`\s+`)
 
-// causedStatement is the statement one backend is running, as one lower-case line: for a backend
-// stopped on a lock, the statement that asked for it. It reads pg_stat_activity through the
-// pool, a fresh view on each read.
 func causedStatement(t *testing.T, database *store.Store, pid uint32) string {
 	t.Helper()
 	var query string
@@ -405,9 +339,6 @@ func causedStatement(t *testing.T, database *store.Store, pid uint32) string {
 	return strings.ToLower(causedSpaces.ReplaceAllString(query, " "))
 }
 
-// causedTables names every table one backend holds or asks a lock on, in name order, leaving
-// indexes and sequences out. Postgres keeps a statement's table locks until its transaction ends,
-// so for a pass stopped on a lock this is every table it has read or written.
 func causedTables(t *testing.T, database *store.Store, pid uint32) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `

@@ -23,9 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// recordingSwitch is a paneuser.Switch that runs nothing: it records each op the daemon sends and
-// answers with no line, so a row reads what went through the switch and a step that would act in
-// the daemon's own process leaves its own trace instead.
 type recordingSwitch struct {
 	mu  sync.Mutex
 	ops []string
@@ -40,11 +37,6 @@ func (s *recordingSwitch) Host(_ context.Context, op string, _ any, _ func(line 
 	return nil
 }
 
-// paneUserOf is the pane user of a deployment whose panes run as account, built whole as boot
-// builds it (paneuser.NewDeployment), with host standing in for the helper every act runs
-// through and sudo the sudo a pane's own command switches through: "" runs the pane as this
-// process's own user, which is what a row that stands its own account in for the pane user asks
-// for.
 func paneUserOf(t *testing.T, account paneuser.Account, host paneuser.Switch, sudo string) *paneuser.Deployment {
 	t.Helper()
 	pane, err := paneuser.NewDeployment(account, host, sudo)
@@ -54,13 +46,8 @@ func paneUserOf(t *testing.T, account paneuser.Account, host paneuser.Switch, su
 	return pane
 }
 
-// quietLog is a logger that keeps nothing, for a row that reads no line of it.
 func quietLog() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
-// New takes the pane user whole or not at all (paneuser.Deployment.Whole): a Deployment that
-// paneuser.NewDeployment did not build has no account and no switch, and a runtime built over it
-// would read its panes as running as a pane user while every act stayed in this process. A nil
-// one is the daemon's own user.
 func TestNewRefusesAPaneUserItWasNotHandedWhole(t *testing.T) {
 	t.Parallel()
 	opts := tmuxPathOptions(t.TempDir(), "/usr/bin/tmux")
@@ -78,10 +65,6 @@ func TestNewRefusesAPaneUserItWasNotHandedWhole(t *testing.T) {
 	}
 }
 
-// thisAccount is the Unix account the test itself runs as, standing in for the operator's pane
-// user: this pod has one user, and what the walk reads is the modes and the group, which hold
-// whoever the account names. The live run that uses a second user is the Job's
-// (scripts/e2e/pane-user-sudo.sh).
 func thisAccount(t *testing.T) paneuser.Account {
 	t.Helper()
 	me, err := user.Current()
@@ -99,28 +82,18 @@ func thisAccount(t *testing.T) paneuser.Account {
 	return paneuser.Account{Name: me.Username, UID: uid, GID: gid, Home: me.HomeDir}
 }
 
-// paneUserEntry is one line of the table of modes a deployment with a pane user writes
-// (paneuser.Modes): the entries a path matches and the mode each takes under a pane user. The
-// patterns are read in order, so a longer one stands before the pattern that would also match it.
 var paneUserEntries = []struct {
 	pattern string
 	mode    fs.FileMode
 }{
-	// The state directory itself: the group may pass through it to what it is told, and not list
-	// it.
 	{".", 0o710},
 	{"secrets", fs.ModeSetgid | 0o750},
 	{"secrets/provider-env", fs.ModeSetgid | 0o750},
 	{"secrets/provider-env/*", 0o640},
-	// A claim's gh bundle: the pairs file the root holds, which the pane's `legion gh` and
-	// `legion git-credential` read (ghconfig.PairsFile), the owner directories beside it, and
-	// each owner's gh files. The pairs file stands before the owner directories' pattern, which
-	// would otherwise match it and hold a file to a directory's mode.
 	{"secrets/*-gh", fs.ModeSetgid | 0o750},
 	{"secrets/*-gh/" + ghconfig.PairsFile, 0o640},
 	{"secrets/*-gh/*", fs.ModeSetgid | 0o750},
 	{"secrets/*-gh/*/*", 0o640},
-	// The boot token, the launch secrets, the system prompt and the Dispatch token.
 	{"secrets/*", 0o640},
 	{"bin", fs.ModeSetgid | 0o750},
 	{"bin/*", 0o750},
@@ -129,15 +102,10 @@ var paneUserEntries = []struct {
 	{"claude/*/mcp.json", 0o640},
 	{"claude/*", fs.ModeSetgid | 0o770},
 	{"controller", fs.ModeSetgid | 0o770},
-	// The pane user's own LEGION_STATE_DIR and the directory each provisioning credential is
-	// made in.
 	{"panes", fs.ModeSetgid | 0o770},
 	{"panes/credentials", fs.ModeSetgid | 0o770},
-	// The daemon composes a prompt and no pane reads it, so the group reaches neither.
 	{"prompts", 0o700},
 	{"prompts/*", 0o600},
-	// The layout the daemon makes before each workspace call, and the issue's own workspace,
-	// which the workspace helper makes as the pane user.
 	{"workspaces/*/*/*", fs.ModeSetgid | 0o750},
 	{"workspaces/*/*", fs.ModeSetgid | 0o770},
 	{"workspaces/*", fs.ModeSetgid | 0o770},
@@ -148,8 +116,6 @@ var paneUserEntries = []struct {
 	{"repos", fs.ModeSetgid | 0o770},
 }
 
-// paneUserMode is the mode the table gives rel, a path under the state directory, and whether the
-// table names it at all.
 func paneUserMode(t *testing.T, rel string) (fs.FileMode, bool) {
 	t.Helper()
 	for _, entry := range paneUserEntries {
@@ -164,21 +130,13 @@ func paneUserMode(t *testing.T, rel string) (fs.FileMode, bool) {
 	return 0, false
 }
 
-// A launch under a `runtime.tmux` that names a pane user runs the pane as that user. The
-// `argv` and `environment` subtests read the pane's command and what it is told; `walk` reads
-// what the launch left on the disk.
 func TestAPaneRunsAsTheUserRuntimeTmuxNames(t *testing.T) {
 	t.Parallel()
-	// The sudo an operator's rule admits. Nothing here runs it: what the row reads is the command
-	// the daemon writes for the pane's shell, which the live run under a real sudo is the Job's
-	// (paneuser_real_test.go).
 	const sudo = "/usr/bin/sudo"
 
 	t.Run("argv", func(t *testing.T) {
 		account := thisAccount(t)
 		stateDir := t.TempDir()
-		// The operator's own PATH (`runtime.tmux.pane_env`), led by the launcher directory as boot
-		// holds it (CheckLauncherFirst), with directories of its own that the daemon's PATH lacks.
 		path := strings.Join([]string{workerbin.LauncherDir(stateDir), "/legion/bin", "/usr/bin"}, string(filepath.ListSeparator))
 		f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) {
 			o.StateDir, o.PaneEnv = stateDir, map[string]string{"PATH": path}
@@ -189,8 +147,6 @@ func TestAPaneRunsAsTheUserRuntimeTmuxNames(t *testing.T) {
 			t.Fatalf("Spawn under a pane user: %v", err)
 		}
 		command := f.paneCommand(t)
-		// The marker runs before the switch and as the daemon: only the daemon's own user
-		// reaches its private tmux server.
 		marker, after, cut := strings.Cut(command, " && ")
 		if !cut || !strings.HasPrefix(marker, f.tmuxPath+" set-option -w -t \"$TMUX_PANE\" @legion_owner ") {
 			t.Fatalf("the pane's command begins %q, want the ownership marker run by the daemon's own tmux", command)
@@ -198,17 +154,12 @@ func TestAPaneRunsAsTheUserRuntimeTmuxNames(t *testing.T) {
 		if strings.Contains(marker, sudo) {
 			t.Errorf("the ownership marker runs through sudo: %q", marker)
 		}
-		// The PATH the launch composed — the launcher directory, then the operator's `pane_env`
-		// PATH, which already leads with that directory, so it stands as written (launchPath) —
-		// exported for the pane's own process and told to the shim again, since sudo's
-		// secure_path replaces it.
 		want := "export PATH=" + shellprefix.Word(path) + " && exec " +
 			shellprefix.Word(sudo) + " -n -E -H -u " + shellprefix.Word(account.Name) + " -- " +
 			shellprefix.Word(f.legion) + " worker-shim --path " + shellprefix.Word(path) + " --dir "
 		if !strings.HasPrefix(after, want) {
 			t.Errorf("the pane runs\n%s\nwant it to begin\n%s", after, want)
 		}
-		// A deployment that names no pane user runs the same shim with no sudo at all.
 		own := newFakeServerRuntimeWith(t, staticCredential, nil, nil)
 		if _, err := own.Spawn(context.Background(), own.spec(t, claim.RoleTester)); err != nil {
 			t.Fatalf("Spawn with no pane user: %v", err)
@@ -224,10 +175,6 @@ func TestAPaneRunsAsTheUserRuntimeTmuxNames(t *testing.T) {
 		if err := paneuser.PrepareStateDir(stateDir, paneuser.ModesFor(account), StateDirLayout(stateDir), quietLog()); err != nil {
 			t.Fatalf("prepare the state directory under a pane user: %v", err)
 		}
-		// The daemon's own account, as the operator's shell gave it to the daemon: the three
-		// names of whoever started it, the XDG base directories under that user's home, and the
-		// four other names of that user's own resources. LEDGER_ENDPOINT is the operator's own
-		// variable, which a pane still inherits.
 		daemonsOwn := []string{
 			"HOME=/home/legion-daemon", "USER=legion-daemon", "LOGNAME=legion-daemon",
 			"XDG_CONFIG_HOME=/home/legion-daemon/.config", "XDG_RUNTIME_DIR=/run/user/4040",
@@ -241,8 +188,6 @@ func TestAPaneRunsAsTheUserRuntimeTmuxNames(t *testing.T) {
 			o.Environ = append(slices.Clone(o.Environ), daemonsOwn...)
 			o.PaneUser = paneUserOf(t, account, &recordingSwitch{}, sudo)
 		})
-		// What every pane inherits beneath its own -e pairs, and what the scrub puts on the
-		// private server's tables, so it is read here as the runtime holds it.
 		for name, want := range map[string]string{"HOME": account.Home, "USER": account.Name, "LOGNAME": account.Name} {
 			if got := f.paneEnv[name]; got != want {
 				t.Errorf("a pane's %s is %q, want the pane user's own %q", name, got, want)
@@ -256,9 +201,6 @@ func TestAPaneRunsAsTheUserRuntimeTmuxNames(t *testing.T) {
 		if got := f.paneEnv["LEDGER_ENDPOINT"]; got != "https://ledger.example" {
 			t.Errorf("a pane's LEDGER_ENDPOINT is %q, want the operator's own value", got)
 		}
-		// The daemon's own tmux clients, and the server one of them forks, are the daemon's own
-		// processes: they carry the daemon account's own three names and none of its XDG
-		// directories (daemonClientEnvironment).
 		clients := map[string]string{}
 		for _, entry := range f.environ {
 			name, value, _ := strings.Cut(entry, "=")
@@ -309,8 +251,6 @@ func TestAPaneRunsAsTheUserRuntimeTmuxNames(t *testing.T) {
 		if _, err := f.Spawn(context.Background(), spec); err != nil {
 			t.Fatalf("Spawn under a pane user: %v", err)
 		}
-		// Every file a pane reads is written again while it runs, so the refresh's own writes are
-		// held to the table too, not only the launch's.
 		f.refreshGitHubCredentials(context.Background())
 		if _, err := config.MaterializeProviderKeys(keys, stateDir, nil, modes, slog.New(slog.DiscardHandler)); err != nil {
 			t.Fatalf("refresh the provider keys: %v", err)
@@ -354,9 +294,6 @@ func TestAPaneRunsAsTheUserRuntimeTmuxNames(t *testing.T) {
 	})
 }
 
-// givePaneUserTheWorkspace gives the issue's workspace and the layout above it the modes the
-// workspace helper leaves behind under a pane user: the helper runs as the pane user
-// and is the one maker of a workspace, so a launch finds it already made.
 func givePaneUserTheWorkspace(t *testing.T, stateDir, issue string) {
 	t.Helper()
 	repo, err := acmeWidgets(context.Background(), claim.Token(""))
@@ -381,7 +318,6 @@ func givePaneUserTheWorkspace(t *testing.T, stateDir, issue string) {
 	}
 }
 
-// entryGID is the group a walked entry belongs to.
 func entryGID(t *testing.T, info fs.FileInfo) int {
 	t.Helper()
 	stat, ok := info.Sys().(*syscall.Stat_t)

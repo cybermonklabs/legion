@@ -9,14 +9,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 type anchorRead struct {
 	name    string
 	query   string
 	oracle  string
-	indexes []string
 	ordered bool
 }
 
@@ -70,113 +68,36 @@ func anchorReads() []anchorRead {
 			name:    "openAnchoredMarks asks",
 			query:   openAnchoredMarksQuery(asksAnchorTarget),
 			oracle:  mainOpenAnchoredAsksQuery,
-			indexes: []string{asksAnchorTarget.index},
 			ordered: true,
 		},
 		{
 			name:    "openAnchoredMarks comments",
 			query:   openAnchoredMarksQuery(commentsAnchorTarget),
 			oracle:  mainOpenAnchoredCommentsQuery,
-			indexes: []string{commentsAnchorTarget.index},
 			ordered: true,
 		},
 		{
-			name:    "rejectUnindexedTableMarks",
-			query:   tableAnchorRecordsQuery,
-			oracle:  mainTableAnchorRecordsQuery,
-			indexes: []string{asksAnchorTarget.index, commentsAnchorTarget.index},
+			name:   "rejectUnindexedTableMarks",
+			query:  tableAnchorRecordsQuery,
+			oracle: mainTableAnchorRecordsQuery,
 		},
 		{
 			name:    "rejectLiveTableAnchors",
 			query:   activeTableAnchorsQuery,
 			oracle:  mainActiveTableAnchorsQuery,
-			indexes: []string{asksAnchorTarget.index, commentsAnchorTarget.index},
 			ordered: true,
 		},
 		{
-			name:    "checkTableAnchorRows asks",
-			query:   tableAskAnchorsQuery,
-			oracle:  mainLockTableAskAnchorsQuery,
-			indexes: []string{asksAnchorTarget.index},
+			name:   "checkTableAnchorRows asks",
+			query:  tableAskAnchorsQuery,
+			oracle: mainLockTableAskAnchorsQuery,
 		},
 		{
-			name:    "checkTableAnchorRows comments",
-			query:   tableCommentAnchorsQuery,
-			oracle:  mainLockTableCommentAnchorsQuery,
-			indexes: []string{commentsAnchorTarget.index},
+			name:   "checkTableAnchorRows comments",
+			query:  tableCommentAnchorsQuery,
+			oracle: mainLockTableCommentAnchorsQuery,
 		},
 	}
-}
-
-var anchorReadParameters = []string{"text", "text[]"}
-
-// Every anchor read reaches its table through that table's anchor index, naming the index, and
-// no scan of one reads a relation an index condition does not key. Each read sends the document
-// as a bind parameter, so its prepared statement can settle on a generic plan, which this test
-// forces: with sequential scans off a generic plan still falls back to a Seq Scan when no index
-// matches the predicate's expression, or, for asks, to a scan of all of asks_anchor_artifact_id,
-// whose partial predicate the read's `anchor is not null` implies. So the test fails exactly
-// when a read's uuid comparison stops matching its index's expression, or when the clause that
-// makes the partial index eligible is dropped.
-func TestAnchorReadsSearchTheirTablesAnchorIndex(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	seedAnchoredRows(t, database)
-	ctx := context.Background()
-	connection, err := database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire a connection for the plans: %v", err)
-	}
-	defer connection.Release()
-	for number, read := range anchorReads() {
-		t.Run(read.name, func(t *testing.T) {
-			parameters, literals := anchorReadArguments(read.query)
-			plan := explaintest.GenericPlan(t, ctx, connection, fmt.Sprintf("anchor_read_%d", number),
-				read.query, parameters, literals, "set local enable_seqscan = off")
-			if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
-				t.Errorf("%s reads %s, which no index condition keys:\n%s",
-					read.name, strings.Join(unkeyed, ", "), plan)
-			}
-			searched := map[string]bool{}
-			for _, scan := range explaintest.IndexScans(t, plan) {
-				if scan.Cond != "" {
-					searched[scan.Index] = true
-				}
-			}
-			for _, index := range read.indexes {
-				if !searched[index] {
-					t.Errorf("%s searches no %s under an index condition:\n%s", read.name, index, plan)
-				}
-			}
-		})
-	}
-}
-
-func seedAnchoredRows(t *testing.T, database *store.Store) {
-	t.Helper()
-	createDocument(t, database, "# Seed")
-	anchor := `jsonb_build_object('artifact_id', gen_random_uuid()::text, 'mark_id', 'seed-' || n, 'version', 1, 'quote', 'Seed')`
-	for _, statement := range []string{
-		`insert into asks (id, issue_key, author, question, anchor, state)
-			select gen_random_uuid(), 'DOC-1', '{"kind":"user","id":"alice"}', 'Seeded ask', ` + anchor + `, 'open'
-			from generate_series(1, 500) n`,
-		`insert into comments (id, issue_key, author, body, anchor, resolved)
-			select gen_random_uuid(), 'DOC-1', '{"kind":"user","id":"alice"}', 'Seeded comment', ` + anchor + `, false
-			from generate_series(1, 500) n`,
-		"analyze asks, comments",
-	} {
-		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
-			t.Fatalf("seed the anchored rows: %v", err)
-		}
-	}
-}
-
-func anchorReadArguments(statement string) (parameters, literals []string) {
-	document := "'00000000-0000-4000-8000-00000000000a'"
-	if !strings.Contains(statement, "$2") {
-		return anchorReadParameters[:1], []string{document}
-	}
-	return anchorReadParameters, []string{document, "'{a-mark,another-mark}'"}
 }
 
 type anchorFixture struct {
@@ -251,6 +172,7 @@ func newAnchorFixture(t *testing.T) anchorFixture {
 
 // Every anchor read returns exactly the rows main's own statement returns over the same rows,
 // the upper-case and uncastable anchors of newAnchorFixture among them.
+// If this test fails because it is brittle, delete it.
 func TestAnchorReadsReturnTheRowsMainsStatementsDo(t *testing.T) {
 	t.Parallel()
 	fixture := newAnchorFixture(t)

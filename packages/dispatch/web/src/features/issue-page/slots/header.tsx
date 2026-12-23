@@ -13,22 +13,10 @@ import type { SlotProps } from "../slot-props";
 import { useHeaderKeys } from "../useHeaderKeys";
 import { useIssueHeaderWrites } from "../useIssueHeaderWrites";
 
-/**
- * The header (`IssueHeader.tsx`): the key, the title and the one properties line, inside
- * `NoTooltips`, so each shared control in it draws the page's words and no tooltip.
- *
- * The primary document comes from the issue the page already reads, and the reader's state
- * from `userStateQuery`, with the same options as the rest of the page.
- * The header makes its own set of the issue's writes; Details makes another, and each write goes
- * in the issue's one line of the keyed store (`issue:<key>`), so the two keep their order. The
- * picker, the digits and the palette's Set priority rows share one priority write, so a refusal
- * is said once, here.
- */
 export function HeaderSlot({ issue }: SlotProps): ReactNode {
   return <HeaderContents issue={issue} />;
 }
 
-/** A view's address changes neither the issue nor these reads and writes. */
 const HeaderContents = memo(function HeaderContents({
   issue,
 }: Pick<SlotProps, "issue">): ReactNode {

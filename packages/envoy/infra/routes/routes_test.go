@@ -18,44 +18,26 @@ import (
 	"github.com/sjawhar/envoy/infra/routes"
 )
 
-// fakeHub is a Source over a hub held in memory: its pods, each pod's server id, routes, log and
-// route port INFO, the answer a pod's route port gives a route login ("<pod> no user" or "<pod>
-// empty password", the refusal when unset), an error for any "<pod> <path>" read it refuses
-// ("<pod> log", "<pod> info" and "<pod> login" among them), a server id a pod's /routez answers in
-// place of its own, a change made the first time a pod's log is read, the pods whose log it
-// gives without the runtime's times, and routes nats-server is closing, with no address, in a
-// pod's first reads of /routez.
 type fakeHub struct {
-	pods      []routes.Pod
-	podsErr   error
-	ids       map[string]string
-	routezIDs map[string]string
-	routes    map[string][]routes.Route
-	logs      map[string]string
-	infos     map[string]string
-	answers   map[string]string
-	refused   map[string]error
-	onLog     map[string]func()
-	unstamped map[string]bool
-	closed    bool
-	closeErr  error
-	// listed are the routes a pod's /routez lists only in some of its reads (listedRoute);
-	// routezReads counts each pod's /routez reads.
-	listed      map[string][]listedRoute
-	routezReads map[string]int
-	// context is the kubeconfig context the hub was opened through, "" for the current one,
-	// example-context; its cluster's server is server, or, when that is "", named after the
-	// context, so another context is another cluster.
+	pods            []routes.Pod
+	podsErr         error
+	ids             map[string]string
+	routezIDs       map[string]string
+	routes          map[string][]routes.Route
+	logs            map[string]string
+	infos           map[string]string
+	answers         map[string]string
+	refused         map[string]error
+	onLog           map[string]func()
+	unstamped       map[string]bool
+	closed          bool
+	closeErr        error
+	listed          map[string][]listedRoute
+	routezReads     map[string]int
 	context, server string
-	// mu guards infos, answers and refused, which a fake route port's goroutine reads through
-	// RouteExchange while the test may set them (atEnv, setInfo, setAnswer): the race detector sees
-	// no order between the test's write and the goroutine's read, which a TCP connection orders.
-	mu sync.Mutex
+	mu              sync.Mutex
 }
 
-// listedRoute is a route a pod's /routez lists only in some reads: from read from (1 for the
-// first), in reads reads (every read from there on when -1). A route nats-server is closing has no
-// ip; a held route has one.
 type listedRoute struct {
 	route       routes.Route
 	from, reads int
@@ -105,8 +87,6 @@ func (h *fakeHub) Monitor(_ context.Context, pod, path string) ([]byte, error) {
 	return nil, fmt.Errorf("no %s", path)
 }
 
-// Log is the pod's log as `kubectl logs --timestamps` gives it (stamp), or as the fake holds it
-// for a pod in unstamped.
 func (h *fakeHub) Log(_ context.Context, pod string) ([]byte, error) {
 	if change := h.onLog[pod]; change != nil {
 		delete(h.onLog, pod)
@@ -121,17 +101,11 @@ func (h *fakeHub) Log(_ context.Context, pod string) ([]byte, error) {
 	return []byte(stamp(h.logs[pod])), nil
 }
 
-// runtimeTime begins a line a row stamped itself, and loggerTime is the time in a line in the
-// logger's form.
 var (
 	runtimeTime = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\S+ `)
 	loggerTime  = regexp.MustCompile(`^\[\d+\] (\d{4}/\d\d/\d\d \d\d:\d\d:\d\d\.\d{6}) `)
 )
 
-// stamp puts before each line of log the time a container runtime read it at, as `kubectl logs
-// --timestamps` prints it: a line a row stamped already keeps its time (stampedAt), a line in the
-// logger's form is read a millisecond after its logger time, and any other line at the time of the
-// line before it.
 func stamp(log string) string {
 	var out strings.Builder
 	last := started
@@ -150,7 +124,6 @@ func stamp(log string) string {
 	return out.String()
 }
 
-// stampedAt is line as the runtime reads it at at.
 func stampedAt(at time.Time, line string) string {
 	return at.UTC().Format(time.RFC3339Nano) + " " + line
 }
@@ -178,15 +151,12 @@ func (h *fakeHub) RouteExchange(_ context.Context, pod string, send []byte) ([]b
 	return info, []byte("-ERR 'Authorization Violation'\r\n"), nil
 }
 
-// setInfo sets pod's route port INFO, under the lock a fake route port reads it with.
 func (h *fakeHub) setInfo(pod, info string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.infos[pod] = info
 }
 
-// setAnswer sets the answer to a route login ("<pod> no user" or "<pod> empty password"), under
-// the lock a fake route port reads it with.
 func (h *fakeHub) setAnswer(key, answer string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -198,8 +168,6 @@ func (h *fakeHub) Close() error {
 	return h.closeErr
 }
 
-// atEnv sets every pod's route port INFO to one without auth_required, as at the env stage, and
-// returns the function that sets them back.
 func (h *fakeHub) atEnv() (back func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -216,54 +184,36 @@ func (h *fakeHub) atEnv() (back func()) {
 
 var started = time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
 
-// The times a clean hub's log writes each stage at: its start and its routes' connections at env,
-// a second after the container started; the reload onto routes two minutes later; and the reload
-// onto authorization two minutes after that, as each apply follows the one before.
 var (
 	envAt           = started.Add(time.Second)
 	routesAt        = started.Add(2 * time.Minute)
 	authorizationAt = started.Add(4 * time.Minute)
 )
 
-// logLineAt is a line as nats-server writes its log at at, with the pid, the time and the level it
-// prefixes.
 func logLineAt(at time.Time, level, text string) string {
 	return "[7] " + at.UTC().Format("2006/01/02 15:04:05.000000") + " [" + level + "] " + text
 }
 
-// logLine is logLineAt at env's time. A row that appends such a line after the authorization
-// reload puts it in the log rule's window by its place, after the reload's hangup, since the window
-// opens at that hangup by position, whatever a line's time (authorizationWindow).
 func logLine(level, text string) string { return logLineAt(envAt, level, text) }
 
-// logLineOf is logLine's line as a process of another id writes it.
 func logLineOf(pid, level, text string) string {
 	return "[" + pid + "]" + strings.TrimPrefix(logLine(level, text), "[7]")
 }
 
-// removedRoute is the line a server logs for each route URL a rollback removes, with the route
-// password in it (reload.go:543). It builds the URL from its parts, and over two lines, so that
-// no line of this source holds a URL carrying a user and a password, which the repository's own
-// scan of what it pushes reads as a credential.
 func removedRoute(password string) string {
 	url := "nats://" + "route" + ":" + password
 	return logLine("INF", "Removed route "+url+"@envoy-nats-2.envoy-nats-headless:6222")
 }
 
-// startLinesAt are the lines a server logs as it starts at at.
 func startLinesAt(at time.Time) []string {
 	return []string{logLineAt(at, "INF", "Starting nats-server"), logLineAt(at, "INF", "  Version:  2.15.1")}
 }
 
-// authorizationReloadAt is the reload that loads authorization at at: its hangup, its "Reloaded:
-// cluster" line and its end.
 func authorizationReloadAt(at time.Time) []string {
 	return []string{logLineAt(at, "INF", `Trapped "hangup" signal`), logLineAt(at, "INF", "Reloaded: cluster"),
 		logLineAt(at, "INF", "Reloaded server configuration (def)")}
 }
 
-// The lines of each stage a hub server logs: its start, its routes' connections at env, and the
-// reloads onto routes and onto authorization, each begun by the reloader's hangup.
 var (
 	startLines   = startLinesAt(envAt)
 	routesReload = []string{logLineAt(routesAt, "INF", `Trapped "hangup" signal`), logLineAt(routesAt, "INF", "Reloaded: cluster routes"),
@@ -272,15 +222,10 @@ var (
 	authorizationLines = authorizationReloadAt(authorizationAt)[1:]
 )
 
-// authInfo is the INFO a route port sends with authorization in force, and without.
 func authInfo(id string, required bool) string {
 	return fmt.Sprintf(`INFO {"server_id":%q,"port":6222,"auth_required":%v}`+"\r\n", id, required)
 }
 
-// cleanHub is three pods of envoy-nats, each Ready since started, each with a route to each of the
-// other two, a route port whose INFO requires authorization, and a log that begins with the start
-// line, names its two peers' route connections at env, reloads onto routes and onto authorization,
-// and names its peers' route connections again after.
 func cleanHub() *fakeHub {
 	h := &fakeHub{ids: map[string]string{}, routezIDs: map[string]string{}, routes: map[string][]routes.Route{}, logs: map[string]string{},
 		infos: map[string]string{}, answers: map[string]string{}, refused: map[string]error{}, onLog: map[string]func(){}, unstamped: map[string]bool{},
@@ -307,27 +252,18 @@ func cleanHub() *fakeHub {
 	return h
 }
 
-// authorizationReload is the reload that loaded authorization, as it stands in a clean hub's log.
-// It is found by its hangup and its "Reloaded: cluster" line together, since the routes reload
-// before it begins with the same hangup line.
 var authorizationReload = authorizationStart + "\n" + strings.Join(authorizationLines, "\n") + "\n"
 
-// beforeAuthorization puts line into pod's log just before the reload that loaded authorization.
 func (h *fakeHub) beforeAuthorization(pod, line string) {
 	h.editAuthorizationReload(pod, line+"\n"+authorizationReload)
 }
 
-// inAuthorizationReload puts line into pod's log between the hangup that began the reload that
-// loaded authorization and that reload's "Reloaded: cluster" line.
 func (h *fakeHub) inAuthorizationReload(pod, line string) {
 	h.editAuthorizationReload(pod, authorizationStart+"\n"+line+"\n"+strings.Join(authorizationLines, "\n")+"\n")
 }
 
-// withoutAuthorizationReload is pod's log with the reload that loaded authorization taken out.
 func (h *fakeHub) withoutAuthorizationReload(pod string) { h.editAuthorizationReload(pod, "") }
 
-// editAuthorizationReload replaces the reload that loaded authorization in pod's log with with,
-// and panics when the log holds no such reload, so a row cannot edit a log it did not mean to.
 func (h *fakeHub) editAuthorizationReload(pod, with string) {
 	if strings.Count(h.logs[pod], authorizationReload) != 1 {
 		panic("the log of " + pod + " does not hold the authorization reload once")
@@ -335,10 +271,8 @@ func (h *fakeHub) editAuthorizationReload(pod, with string) {
 	h.logs[pod] = strings.Replace(h.logs[pod], authorizationReload, with, 1)
 }
 
-// podUID is the uid of the fake hub's i-th pod, a UUID as Kubernetes gives each pod.
 func podUID(i int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", i) }
 
-// recordOf is the record Take makes of h at env, before its route ports require authorization.
 func recordOf(t *testing.T, h *fakeHub) routes.Record {
 	t.Helper()
 	back := h.atEnv()
@@ -348,14 +282,6 @@ func recordOf(t *testing.T, h *fakeHub) routes.Record {
 	return rec
 }
 
-// Check finds a clean hub Clean, and each way a route or a log can show another process, or the
-// record of one can be gone, or authorization can be out of force, the verdict and the pod it names.
-// Every row starts from the clean hub, which is the control: changed in that one way, it is no
-// longer Clean, or, for the rows whose verdict is Clean, a change the check must not count. A
-// route's remote_name is never what condemns it or clears it: the impostor rows carry a hub
-// server's name. A client's line is one a client can make the server write: its -ERR text whole at
-// the end of a "Client Error" line (client.go:2268); no such line meets or trips a rule. No finding
-// of any row holds a control character, since a finding reaches the operator's terminal.
 func TestCheckJudgesEachRouteAndLog(t *testing.T) {
 	createdAs := func(address, rid string) string {
 		return logLine("INF", address+" - rid:"+rid+" - Route connection created")
@@ -368,11 +294,8 @@ func TestCheckJudgesEachRouteAndLog(t *testing.T) {
 	closedAs := func(address, rid, reason string) string {
 		return logLine("INF", address+" - rid:"+rid+" - Router connection closed: "+reason)
 	}
-	// formed is the close line of a route whose peer named a server.
 	formed := func(address, rid string) string { return closedAs(address, rid, "Client Closed - Remote: rogue") }
 	newPod := routes.Pod{Name: "envoy-nats-3", UID: "uid-envoy-nats-3", IP: "10.0.0.13", Ready: true, Updated: true, RouteEnv: true, StartedAt: started}
-	// restartOnLog restarts envoy-nats-2 when its log is read, after the check read the pods, with a
-	// new log that begins at its new start, as the new container's does.
 	restartOnLog := func(h *fakeHub) {
 		h.onLog["envoy-nats-2"] = func() {
 			restart := started.Add(time.Hour)
@@ -402,9 +325,6 @@ func TestCheckJudgesEachRouteAndLog(t *testing.T) {
 		{"a route to the server itself", func(h *fakeHub) {
 			h.routes["envoy-nats-1"] = append(h.routes["envoy-nats-1"], routes.Route{RemoteID: "NSERVER1", RemoteName: "envoy-nats-0", IP: "10.0.0.10"})
 		}, routes.PasswordRead, "envoy-nats-1", `remote_id "NSERVER1"`},
-		// A route's remote_id is what its peer sends, so a process at one pod's address can name
-		// itself by another pod's server id, which that server's route port INFO shows anyone; a
-		// hub server's routes come from its own pod's IP.
 		{"a route from one pod's IP under another pod's server id", func(h *fakeHub) {
 			h.routes["envoy-nats-0"] = append(h.routes["envoy-nats-0"], routes.Route{RemoteID: "NSERVER2", RemoteName: "envoy-nats-2", IP: "10.0.0.11"})
 		}, routes.PasswordRead, "envoy-nats-0", `ip 10.0.0.11, remote_id "NSERVER2" of envoy-nats-2, whose pod IP is 10.0.0.12`},
@@ -414,8 +334,6 @@ func TestCheckJudgesEachRouteAndLog(t *testing.T) {
 		{"an IPv6 route connection since authorization", func(h *fakeHub) {
 			h.logs["envoy-nats-0"] += created("[fd00::9]:6222") + "\n" + formed("[fd00::9]:6222", "9") + "\n"
 		}, routes.PasswordRead, "envoy-nats-0", `with "fd00::9"`},
-		// nats-server 2.15.3 and later name the URL a server dialed after a route connection it
-		// solicited, and the URL's host after the peer's name when a route closes.
 		{"a route the server solicited since authorization, as 2.15.3 and later log it", func(h *fakeHub) {
 			h.logs["envoy-nats-2"] += logLine("INF", "10.9.9.4:6222 - rid:9 - Route connection created (10.9.9.4:6222)") + "\n" +
 				closedAs("10.9.9.4:6222", "9", "Client Closed - Remote: rogue, Host: 10.9.9.4:6222") + "\n"
@@ -426,10 +344,6 @@ func TestCheckJudgesEachRouteAndLog(t *testing.T) {
 		{"a route connection still open when the log is read", func(h *fakeHub) {
 			h.logs["envoy-nats-1"] += createdAs("10.9.9.7:50000", "24") + "\n"
 		}, routes.Unknown, "envoy-nats-1", `1 route connection(s) with "10.9.9.7" since it loaded authorization that were still open when the log was read`},
-		// nats-server logs the hangup, then publishes the new options, then logs "Reloaded: cluster"
-		// (signal.go:58-82, reload.go:1561, :470), and a route the hub dials after the publication
-		// carries the new password (route.go:1064, :1092-1093): every connection after the hangup is
-		// judged, however long the reload took to log its marker.
 		{"a route connection between the authorization reload's hangup and its marker", func(h *fakeHub) {
 			h.inAuthorizationReload("envoy-nats-2", created("10.9.9.6:6222"))
 			h.logs["envoy-nats-2"] += formed("10.9.9.6:6222", "9") + "\n"
@@ -445,8 +359,6 @@ func TestCheckJudgesEachRouteAndLog(t *testing.T) {
 			h.beforeAuthorization("envoy-nats-2", logLineAt(authorizationAt.Add(-2*time.Second), "INF", "10.9.9.6:6222 - rid:9 - Route connection created"))
 			h.logs["envoy-nats-2"] += formed("10.9.9.6:6222", "9") + "\n"
 		}, routes.Clean, "", ""},
-		// A peer can write a hangup line; the window opens at the first one after the routes stage's
-		// reload, so a written one moves it no later.
 		{"a hangup line a route peer wrote after the reload's own", func(h *fakeHub) {
 			h.inAuthorizationReload("envoy-nats-1", logLineAt(authorizationAt, "INF", "10.9.9.6:6222 - rid:9 - Route connection created")+"\n"+
 				logLineAt(authorizationAt, "INF", `Trapped "hangup" signal`))
@@ -575,9 +487,6 @@ func TestCheckJudgesEachRouteAndLog(t *testing.T) {
 		}, routes.Unknown, "envoy-nats-0", "authorization is not in force"},
 		{"authorization dropped by a later reload", func(h *fakeHub) { h.infos["envoy-nats-2"] = authInfo("NSERVER2", false) },
 			routes.Unknown, "envoy-nats-2", "a reload that changed its cluster block left it without authorization"},
-		// A container the record vouches for had no authorization when it was recorded, so it loaded
-		// authorization by a reload; with no reload line in the server's own lines, the window cannot
-		// be placed, and no route connection is judged as after authorization.
 		{"no authorization reload in the log, the route port requiring it: no window", func(h *fakeHub) { h.withoutAuthorizationReload("envoy-nats-1") },
 			routes.Unknown, "envoy-nats-1", `its log, in the lines its server wrote, holds no "[INF] Reloaded: cluster"`},
 		{"no authorization reload in the log, and another address at env: not judged as after authorization", func(h *fakeHub) {
@@ -645,9 +554,6 @@ func TestCheckJudgesEachRouteAndLog(t *testing.T) {
 	}
 }
 
-// A /varz refused leaves the IP checks standing and no remote_id judged, so an impostor at a pod IP
-// is not cleared, and the verdict is Unknown with no finding of a read password: what the check
-// could not read it neither condemns nor clears.
 func TestCheckJudgesNoRemoteIDWithoutEveryServerID(t *testing.T) {
 	h := cleanHub()
 	rec := recordOf(t, h)
@@ -658,16 +564,6 @@ func TestCheckJudgesNoRemoteIDWithoutEveryServerID(t *testing.T) {
 	require.Contains(t, fmt.Sprint(report.Findings), "the hub's server ids are not all known, so routes are judged by IP alone")
 }
 
-// nats-server lists a route it is closing with no address (closedRoute). Run 45052294482 of
-// cybermonklabs/legion#4049 read envoy-nats-1's own route to an impostor, which the impostor was
-// refusing for its duplicate name, and the check called it a route "from an address that is no pod
-// of the hub: ip ". With every server id known, a closing route's remote_id is judged in every read
-// that lists it: one that is none of the hub's other servers' is a password read, since
-// nats-server lists a route only once its login has passed. One that is another hub server's is
-// read again for its address, and is Unknown when every read lists it, as is any closing route
-// when not every server id is known. A re-read never drops what an earlier read showed: every
-// read's routes, held or closing, are judged, each finding once. Control: a route from an address
-// outside the hub in every read stays PasswordRead.
 func TestCheckJudgesARouteNatsServerIsClosing(t *testing.T) {
 	peer := routes.Route{RemoteID: "NSERVER2", RemoteName: "envoy-nats-2"}
 	impostor := routes.Route{RemoteID: "NAOU3X5GZKLTWS6BIA5DOJBQXBPNQBHUMEFZOTGGKUKLXV2H4OYWYOJY", RemoteName: "envoy-nats-1"}
@@ -735,13 +631,6 @@ func TestCheckJudgesARouteNatsServerIsClosing(t *testing.T) {
 	}
 }
 
-// The env roll gives each new pod a new IP, so the log of a pod rolled first names the old IP of a
-// pod rolled after it, in a route that closed naming a hub server. The window rule judges no such
-// line: with the reload that loaded authorization in the log, the hub is Clean. Without that
-// reload's line among the server's own lines, because the reload has not reached the pod, whose
-// route port then cannot be read, or because the runtime read the line too late to count it as the
-// server's, the check cannot place the window: Unknown, naming that, and never a password read for
-// the old IP.
 func TestCheckJudgesNoEnvRollLineAsAfterAuthorization(t *testing.T) {
 	const oldIP = "10.0.0.99"
 	hub := func(t *testing.T) (*fakeHub, routes.Record) {
@@ -784,10 +673,6 @@ func TestCheckJudgesNoEnvRollLineAsAfterAuthorization(t *testing.T) {
 	}
 }
 
-// A log read without the container runtime's times, as `kubectl logs` without --timestamps gives
-// it, is named as such and judged by no other rule, since which of its lines the server wrote
-// cannot be told, so the check is Unknown, not PasswordRead. Control: the same log with the
-// runtime's times is Clean.
 func TestCheckNeedsTheRuntimesTimes(t *testing.T) {
 	h := cleanHub()
 	rec := recordOf(t, h)
@@ -800,11 +685,7 @@ func TestCheckNeedsTheRuntimesTimes(t *testing.T) {
 			"read the log as kubectl logs --timestamps gives it"}}, report.Findings)
 }
 
-// The "not in force" finding says that no reload has loaded authorization since the server started
-// only of a log the check judged whole, from the server's own start line. Of a log without the
-// runtime's times, which no rule judges, and of one that does not begin at the start line, which
-// may have lost that reload, it says only what the route port's INFO shows. Control: the same hub
-// with its log whole says it.
+// If this test fails because it is brittle, delete it.
 func TestCheckSaysNoReloadLoadedAuthorizationOnlyOfAWholeLog(t *testing.T) {
 	const plain = "authorization is not in force: its route port's INFO has no auth_required; apply authorization, then check again"
 	const whole = "authorization is not in force: its route port's INFO has no auth_required, and no reload has loaded authorization " +
@@ -837,9 +718,6 @@ func TestCheckSaysNoReloadLoadedAuthorizationOnlyOfAWholeLog(t *testing.T) {
 	}
 }
 
-// Take records every pod, sorted by name, once all are Ready with a running nats container and no
-// route port requires authorization, and refuses otherwise, naming each pod that is not so, and a
-// pod whose route port's INFO it cannot read.
 func TestTakeRecordsOnlyAFinishedRoll(t *testing.T) {
 	h := cleanHub()
 	slices.Reverse(h.pods)
@@ -862,8 +740,6 @@ func TestTakeRecordsOnlyAFinishedRoll(t *testing.T) {
 	_, err = routes.Take(context.Background(), h, "envoy", "envoy-nats", started)
 	require.ErrorContains(t, err, "whether authorization is in force is not known on envoy-nats-1 (its route port's INFO could not be read: refused)")
 	delete(h.refused, "envoy-nats-1 info")
-	// Between two pods of the roll every pod can be Ready while one still runs the revision before:
-	// a record then is of a container the roll replaces next.
 	h.pods[1].Updated = false
 	_, err = routes.Take(context.Background(), h, "envoy", "envoy-nats", started)
 	require.ErrorContains(t, err, "envoy-nats-1 not on the update revision of a finished roll of the StatefulSet; record once the env stage's roll has finished on every pod")

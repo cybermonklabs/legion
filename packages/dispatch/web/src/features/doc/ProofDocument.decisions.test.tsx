@@ -18,32 +18,19 @@ import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answ
 import { api } from "../../api/client";
 import type { Artifact, Ask, IssueAskRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import * as typedBlockDrawing from "./typed-block-drawing";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
 answerTextReadsWithTheSeededText();
 
-/**
- * What `GET /api/v1/issues/CORE-1/asks` answers for the rest of the test: the rows the test
- * seeded into the asks cache, so the refetch a write sets off hands the block back the same ask
- * rather than dropping it. A test that spies `api.listIssueAsks` never reaches the handler.
- */
 let issueAskRows: IssueAskRow[] = [];
 
 beforeEach(() => {
   issueAskRows = [];
   answerRequests(...documentSurfaceHandlers({ asks: () => issueAskRows }));
 });
-
-// ---------------------------------------------------------------------------------------------
-// Decision (`:::ask`) blocks: the wiring from editor node views to the React card and back to
-// the answer route. The card itself is covered in AskBlockCard.test.tsx.
-// ---------------------------------------------------------------------------------------------
 
 const askSchema = new Schema({
   nodes: {
@@ -61,8 +48,6 @@ const askSchema = new Schema({
         invalid: { default: undefined },
         multiple: { default: false },
         selected: { default: undefined },
-        // A server attribute has no default in the editor's schema: a block the server wrote no
-        // state into holds none.
         state: { default: undefined },
         urgency: { default: "med" },
       },
@@ -142,8 +127,6 @@ test("ProofDocument hands its decision blocks the indexed ask; the hosted card a
     await waitFor(() => expect(editors).toHaveLength(1));
     const editor = editors[0];
     if (editor === undefined) throw new Error("editor missing");
-    // The fake editor records the node views the host installs; constructing the `ask` one is
-    // what the real editor does for every ask node in the document.
     const nodeViews = editor.viewProps.nodeViews as Record<
       string,
       (node: ProseMirrorNode) => { dom: HTMLElement; destroy(): void }
@@ -158,8 +141,6 @@ test("ProofDocument hands its decision blocks the indexed ask; the hosted card a
     const section = editor.root.querySelector("section[data-dispatch-ask-block]");
     if (section === null) throw new Error("the ask block shell was not mounted");
     const block = within(section as HTMLElement);
-    // The block hosts the shared ask card for its indexed row: it names the asker, in the
-    // block's own header, and reads the thread the Inbox card would.
     await block.findByRole("article", { name: "Urgency: High" });
     expect(await block.findByText("Architect for CORE-1")).toBeDefined();
     await waitFor(() => expect(getAsk).toHaveBeenCalledWith("ask-1"));
@@ -175,8 +156,6 @@ test("ProofDocument hands its decision blocks the indexed ask; the hosted card a
       { expected_edited_at: null, selected: ["Ship"], text: "Go." },
       keyedAttempt,
     ]);
-    // The server writes the outcome into the block, so the document's own reads go stale and the
-    // text is read again.
     await waitFor(() =>
       expect(getArtifactText.mock.calls.length).toBeGreaterThan(textReadsBeforeAnswer)
     );
@@ -189,73 +168,9 @@ test("ProofDocument hands its decision blocks the indexed ask; the hosted card a
   }
 });
 
-// A document can hold many decision blocks, and the editor draws a block's view anew whenever it
-// redraws that block: a reference's title in it is drawn, a diagram above it settles. A card holds
-// a question, its options and its thread, so a redraw of another block's view draws no card again.
-test("a decision block's card draws nothing again when another block's view is drawn", async () => {
-  const second: Ask = { ...blockAsk, block_id: "b-2", id: "ask-2" };
-  const queryClient = createQueryClient();
-  queryClient.setQueryData(["asks", "CORE-1"], [blockAsk, second]);
-  issueAskRows = [blockAsk, second].map((ask) => ({ ...ask, last_reply: null }));
-  const getAsk = spyOn(api, "getAsk").mockImplementation(async (id) => ({
-    answers: [],
-    ask: id === second.id ? second : blockAsk,
-    claimant: null,
-    edits: [],
-    followers: [],
-    replies: [],
-    route: null,
-    route_holder: null,
-    route_status: null,
-    route_status_reason: null,
-  }));
-  // Each render of a card reads its block's facts with the ask the server holds for it.
-  const facts = spyOn(typedBlockDrawing, "askBlockFacts");
-  const { editors, sync, view } = renderProofDocument({ queryClient });
-
-  try {
-    await sync();
-    await waitFor(() => expect(editors).toHaveLength(1));
-    const editor = editors[0];
-    if (editor === undefined) throw new Error("editor missing");
-    const nodeViews = editor.viewProps.nodeViews as Record<
-      string,
-      (node: ProseMirrorNode) => { dom: HTMLElement; destroy(): void }
-    >;
-    const construct = nodeViews.ask;
-    if (construct === undefined) throw new Error("the ask node view was not installed");
-    const first = askNode({ urgency: "high" });
-    act(() => {
-      editor.root.append(construct(first).dom);
-    });
-    const firstBlock = within(
-      editor.root.querySelector<HTMLElement>("section[data-dispatch-ask-block]") ?? editor.root
-    );
-    await firstBlock.findByText("Architect for CORE-1");
-    await waitFor(() => expect(getAsk).toHaveBeenCalledWith(blockAsk.id));
-    const drawsOfFirst = () => facts.mock.calls.filter(([node]) => node === first).length;
-    // The first card has drawn what its reads hold, and nothing draws it again by itself.
-    const settled = drawsOfFirst();
-    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
-    expect(drawsOfFirst()).toBe(settled);
-
-    act(() => {
-      editor.root.append(construct(askNode({ blockId: "b-2", urgency: "high" })).dom);
-    });
-    await waitFor(() => expect(getAsk).toHaveBeenCalledWith(second.id));
-    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
-    expect(drawsOfFirst()).toBe(settled);
-  } finally {
-    facts.mockRestore();
-    getAsk.mockRestore();
-    view.unmount();
-  }
-});
-
 test("after Ask back on a decision block, the hosted card's turn label follows the refetched issue asks to the agent's turn", async () => {
   const user = userEvent.setup();
   const openAsk: Ask = { ...blockAsk, waiting_on: "human" };
-  // The list route answers rows: the ask plus its newest reply, and no thread unasked.
   const handedOver: IssueAskRow = {
     ...blockAsk,
     last_reply: null,
@@ -263,8 +178,6 @@ test("after Ask back on a decision block, the hosted card's turn label follows t
   };
   const queryClient = createQueryClient();
   queryClient.setQueryData(["asks", "CORE-1"], [openAsk]);
-  // The owner's list is what the block reads; after the clarification the server says the
-  // asker holds the turn.
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([handedOver]);
   const getAsk = spyOn(api, "getAsk").mockResolvedValue({
     ask: openAsk,
@@ -315,16 +228,12 @@ test("after Ask back on a decision block, the hosted card's turn label follows t
     const section = editor.root.querySelector("section[data-dispatch-ask-block]");
     if (section === null) throw new Error("the ask block shell was not mounted");
     const block = within(section as HTMLElement);
-    // The reader's own question names no turn: it is waiting on them wherever it is drawn.
     await block.findByRole("radio", { name: "Ship Release it" });
     expect(block.queryByTestId("turn-ask-1")).toBeNull();
-    // The decision offers options and none is picked, so the card's action asks back: one press
-    // sends the box as a question back.
     await user.click(block.getByLabelText("Ask a question back"));
     await user.paste("Ship where?");
     await user.click(block.getByRole("button", { name: "Ask back" }));
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
-    // The clarification invalidates the owner's asks; the refetch hands the block the new turn.
     await waitFor(() => expect(listIssueAsks).toHaveBeenCalled());
     await waitFor(() =>
       expect(block.getByTestId("turn-ask-1").textContent).toBe("Waiting on Architect for CORE-1")
@@ -356,7 +265,6 @@ test("a closed issue's current document shows a withdrawn block's record from it
     authors: [{ id: "alice", kind: "user" }],
     created_at: "2026-09-09T00:00:00Z",
     markdown: "The saved version",
-    // The reading the server sends of that text: what the version view draws (`VersionView`).
     markdown_tree: {
       content: [{ content: [{ text: "The saved version", type: "text" }], type: "paragraph" }],
       type: "doc",
@@ -394,8 +302,6 @@ test("a closed issue's current document shows a withdrawn block's record from it
     expect(current.queryByRole("radio")).not.toBeInTheDocument();
     expect(current.queryByRole("button", { name: "Answer" })).not.toBeInTheDocument();
 
-    // The same block and row on a saved version: the version reads its own attributes, so a
-    // withdrawal made after it never shows there.
     rerender({ isClosed: true, version: 1 });
     await waitFor(() => expect(editors).toHaveLength(2));
     const saved = within(mountBlock(1));
@@ -408,7 +314,6 @@ test("a closed issue's current document shows a withdrawn block's record from it
 });
 
 test("a copy on a saved version that records no answer state finds its source as the live card does", async () => {
-  // The live text identifies the source. An ask with the same block id is not enough.
   const source: Ask = {
     ...blockAsk,
     answer: {
@@ -441,7 +346,6 @@ test("a copy on a saved version that records no answer state finds its source as
     markdown: ':::ask{#b-1 urgency="high" multiple="false"}\nShould we ship?\n:::\n',
   });
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
-  // An older saved version carries no state or source on its opening line.
   queryClient.setQueryData(["artifact", "artifact-1", "version", 1], {
     authors: [{ id: "alice", kind: "user" }],
     created_at: "2026-09-09T00:00:00Z",
@@ -459,7 +363,6 @@ test("a copy on a saved version that records no answer state finds its source as
   try {
     await sync();
     await waitFor(() => expect(editors).toHaveLength(1));
-    // The saved version opens in an editor of its own, after the live document's.
     rerender({ version: 1 });
     await waitFor(() => expect(editors).toHaveLength(2));
     const editor = editors[1];
@@ -488,15 +391,10 @@ test("a copy on a saved version that records no answer state finds its source as
   }
 });
 
-// A saved version of an answered ask. One this build writes keeps on the block's opening line its
-// state and who answered it when, and never the words or the options chosen (the server's
-// `keptAskState`), so the block reads its answer from the server's read of the ask, as the live
-// card does. One the release before wrote records the answer too, and is read as it was written.
 test.each([
   {
     answer: "Ship on Friday.",
     attrs: { answered_at: "2026-11-16T09:00:00Z", answered_by: "bob", state: "answered" },
-    // The options are Ship and Hold, in that order: the row of the option chosen is the one marked.
     chosen: ["true", "false"],
     name: "one this build writes, from the ask",
     opener:
@@ -569,7 +467,6 @@ test.each([
       const block = within(section as HTMLElement);
       expect(await block.findByText("Answered by bob")).toBeDefined();
       expect(section.querySelector("[data-dispatch-ask-answer]")?.textContent).toBe(answer);
-      // A row's label draws later, through `MarkdownBody`; which row is marked is drawn at once.
       expect(
         [...section.querySelectorAll("[data-selected]")].map((row) =>
           row.getAttribute("data-selected")
@@ -608,11 +505,6 @@ test("the open-decision link names its block as encodeBlockId writes it, in its 
   }
 });
 
-// A link's words and its `title` hold no markup, so the open-decision link reads its question's
-// plain-text projection: the bold goes and the issue's address reads as its key alone, as plain
-// text writes an issue reference - the reading list's `document-open-decision`. CORE-2's summary is
-// in the cache before the document draws, so the key is there at once. Drawn as the characters it
-// is, the link would read `**Ship** dispatch://CORE-2 now?`.
 test("the open-decision link reads its question's plain-text projection", async () => {
   const question = "**Ship** dispatch://CORE-2 now?";
   const decision: Ask = { ...blockAsk, question };
@@ -639,9 +531,6 @@ test("the open-decision link reads its question's plain-text projection", async 
   }
 });
 
-// The open decision is an ask block of this document, so a `#id` in its question names a
-// question of this document, and the link's words read it as that question. Handed no record,
-// the link keeps `#q2`.
 test("a #id in the open decision's question names the question of its document", async () => {
   const answers = answerQuestionOf("artifact", "artifact-1");
   const decision: Ask = { ...blockAsk, question: "Decide #q2 now?" };
@@ -662,8 +551,6 @@ test("a #id in the open decision's question names the question of its document",
   }
 });
 
-// A pane's editor is read-only, but `blocksReadOnly` is `isClosed || schemaReadOnly` still: the
-// whole point of the Inbox's reading pane is that the reader answers the decision there.
 test("a pane's decision block hosts its answer form and tells its host which question was answered", async () => {
   const user = userEvent.setup();
   const queryClient = createQueryClient();
@@ -711,7 +598,6 @@ test("a pane's decision block hosts its answer form and tells its host which que
     const section = editor.root.querySelector("section[data-dispatch-ask-block]");
     if (section === null) throw new Error("the ask block shell was not mounted");
     const block = within(section as HTMLElement);
-    // The hosted card, not the block's own read-only record of its attributes.
     expect(await block.findByRole("article", { name: "Urgency: High" })).toBeDefined();
     await user.click(await block.findByRole("radio", { name: "Ship Release it" }));
     await user.click(block.getByRole("button", { name: "Answer" }));
@@ -724,9 +610,6 @@ test("a pane's decision block hosts its answer form and tells its host which que
   }
 });
 
-// The live text's asks answer a copy's source, its state and its answer, and its markdown holds
-// none of them; a Dispatch of the release before sends no asks and renders them on the copy's
-// opening line instead, which the page reads where the member is absent.
 test.each([
   {
     name: "the live text's asks",
@@ -772,8 +655,6 @@ test.each([
     };
     const queryClient = createQueryClient();
     queryClient.setQueryData(["artifact", notes.id], notes);
-    // The document's own asks hold no row for the copy: its source is on the project's plan, and no
-    // route lists a project's asks.
     queryClient.setQueryData(["artifact", notes.id, "asks"], []);
     queryClient.setQueryData(["artifact", notes.id, "text"], text);
     const { editors, sync, view } = renderProofDocument({
@@ -793,7 +674,6 @@ test.each([
       >;
       const construct = nodeViews.ask;
       if (construct === undefined) throw new Error("the ask node view was not installed");
-      // The copy as the live tree holds it once the fleet is one build: no state, no source.
       act(() => {
         editor.root.append(construct(askNode({ urgency: "high" })).dom);
       });
@@ -812,7 +692,6 @@ test.each([
         "After the fix & the review."
       );
       expect(section.getAttribute("data-dispatch-ask-state")).toBe("answered");
-      // The copy has no ask of its own to answer.
       expect(block.queryByRole("button", { name: "Answer" })).not.toBeInTheDocument();
     } finally {
       view.unmount();

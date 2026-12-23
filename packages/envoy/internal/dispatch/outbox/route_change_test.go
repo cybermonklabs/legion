@@ -15,24 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// An earlier event of T-1 is routed to s2 and its send to s2 fails, so the record says it owes
-// s2's subject alone. A write then makes s1 a destination of it - the route moves to s1, or s1
-// takes the claim - and a comment mentions s1, whose copy the fallback pass holds as a row. s1
-// takes the earlier event before the comment, whether the write came before the comment or after
-// it, and whatever batch has run by the time the row is decided.
-//
-// Each write is made the way Dispatch makes it, its event appended in the same transaction: the
-// route by PATCH /api/v1/issues/{key} (issue_patch.go, issue.updated), the claim by a claim
-// (issue.claimed). The new event moves T-1's last_seq past the owed_seq of the earlier event's
-// record, which then holds the row until a batch that read the write records the earlier event
-// again (owedAgain), owing s1's subject (model.MentionCopyHolderSQL). The write after the comment
-// is the case a rule reading only events before the comment cannot see: its event comes after
-// the comment, and the earlier event's record still names s2 alone when the row is decided.
-//
-// The control row moves the route with no event, a write only direct SQL makes, after a batch has
-// recorded the earlier event as of the comment: nothing then moves T-1's last_seq or tells the
-// record the earlier event's route changed before its next batch, and the row's copy reaches s1
-// first - which is what shows this test can see a copy pass the earlier event.
 func TestARouteChangeKeepsAMentionCopyBehindAnEarlierEvent(t *testing.T) {
 	t.Parallel()
 	const (
@@ -42,9 +24,8 @@ func TestARouteChangeKeepsAMentionCopyBehindAnEarlierEvent(t *testing.T) {
 	routed := map[string]any{"changed_fields": []string{"route"}}
 	claimed := map[string]any{"claimed_by": map[string]any{"kind": "session", "id": "s1"}}
 	for _, tc := range []struct {
-		name  string
-		write string
-		// event is the type of the event the write appends, "" for none, and payload its payload.
+		name         string
+		write        string
 		event        string
 		payload      map[string]any
 		afterComment bool
@@ -117,21 +98,14 @@ func TestARouteChangeKeepsAMentionCopyBehindAnEarlierEvent(t *testing.T) {
 			switch {
 			case tc.afterComment:
 				if tc.event == "" {
-					// The control: a batch records the earlier event as of the comment, owing s2,
-					// and only then does the route move, with no event to tell the next batch.
 					holder.scan(ctx, unfenced{})
 				}
-				// The write commits after the comment and before any batch reads it: the row is
-				// decided while the earlier event's record still names s2 alone.
 				write()
 			case tc.event != "":
-				// The batch the route's event wakes, before the row is decided.
 				holder.scan(ctx, unfenced{})
 			}
 			holder.publishFallbackCopies(ctx, unfenced{})
 			dueNow(t, database, earlier.ID)
-			// Every unpublished event of T-1 falls due again, a batch runs and the row is decided
-			// again, until the comment's copy and every event have gone or the rounds run out.
 			done := func() bool {
 				var waiting int
 				if err := database.Pool.QueryRow(ctx, `
@@ -182,18 +156,6 @@ func TestARouteChangeKeepsAMentionCopyBehindAnEarlierEvent(t *testing.T) {
 	}
 }
 
-// A record that writes no owed keys - one made after its process lost the publisher hold, or one
-// of the release before this one, which knows no owed_keys - can publish the event a write
-// appended while it leaves an earlier event's owed_keys as an older record wrote them. The order
-// model found it (TestTheMentionCopyOrderModel, the hand-over's plan under two publishers): an
-// earlier event of T-1 recorded owing s2, the route moved to s1 after a comment that mentions s1,
-// and the issue.updated of that move published by such a record, the earlier event still owing
-// s2 alone. s1's copy waits all the same: the write moved T-1's last_seq past the earlier event's
-// owed_seq, which no record that read the write has written since (model.MentionCopyHolderSQL).
-//
-// The control is the record with the hold, which writes the earlier event owing s1: the copy then
-// waits on those keys, and once the earlier event is published it waits on nothing in any row -
-// which shows the rule can answer no event here.
 func TestARecordThatWritesNoOwedKeysLeavesAMentionCopyWaiting(t *testing.T) {
 	t.Parallel()
 	for _, tc := range recordsAfterARouteMove {
@@ -220,12 +182,6 @@ func TestARecordThatWritesNoOwedKeysLeavesAMentionCopyWaiting(t *testing.T) {
 	}
 }
 
-// The record writes an event's owed_keys and owed_seq only while the publisher hold is its own,
-// the event it publishes included: the record with the hold writes issue.updated's two (owing
-// nothing, as of T-1's last_seq), and a record without it - after its process lost the hold, or
-// of the release before this one - writes neither. Nothing reads a published event's columns
-// (model.MentionCopyHolderSQL and model.MentionCopyRolesSQL read unpublished events alone); this
-// holds the record to the rule it states.
 func TestARecordWithoutTheHoldWritesNoOwedColumnsOfAnEventItPublishes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range recordsAfterARouteMove {
@@ -250,7 +206,6 @@ func TestARecordWithoutTheHoldWritesNoOwedColumnsOfAnEventItPublishes(t *testing
 	}
 }
 
-// recordsAfterARouteMove are the three records recordAfterARouteMove makes.
 var recordsAfterARouteMove = []struct {
 	name   string
 	record string
@@ -260,9 +215,6 @@ var recordsAfterARouteMove = []struct {
 	{name: "control: the record with the hold", record: "held"},
 }
 
-// routeMoveRecord is what recordAfterARouteMove leaves: T-1's earlier event, recorded owing s2,
-// the comment that mentions s1, and the issue.updated of the route's move to s1, published by
-// the record named, with T-1's last_seq after the move.
 type routeMoveRecord struct {
 	database                  *store.Store
 	deps                      Deps
@@ -271,11 +223,6 @@ type routeMoveRecord struct {
 	s1                        string
 }
 
-// recordAfterARouteMove seeds T-1 routed to s2, records its earlier event owing s2 (s2's subject
-// failing), writes a comment that mentions s1, moves the route to s1 with issue.updated, and has
-// the record named - "lost" (recordBatch under a holder that is not the hold's), "previous" (the
-// previous release's columns alone) or "held" - write what a batch that read the move comes to:
-// the earlier event, not due, owing s1, and issue.updated published.
 func recordAfterARouteMove(t *testing.T, record string) routeMoveRecord {
 	t.Helper()
 	ctx := context.Background()
@@ -329,8 +276,6 @@ func recordAfterARouteMove(t *testing.T, record string) routeMoveRecord {
 	if err := database.Pool.QueryRow(ctx, `select last_seq from issues where key = 'T-1'`).Scan(&lastSeq); err != nil {
 		t.Fatalf("read T-1's last_seq: %v", err)
 	}
-	// What a batch that read the move comes to: the earlier event, not due, owes s1 now,
-	// and issue.updated, which goes to the topic family alone, is published.
 	outcomes := []outcome{
 		{id: earlier.ID, state: owedAgain, owed: []string{s1}, owedKnown: true, owedSeq: lastSeq},
 		{id: updated.ID, state: published, reached: []string{item.Topic}, owed: []string{}, owedKnown: true, owedSeq: lastSeq},
@@ -341,8 +286,6 @@ func recordAfterARouteMove(t *testing.T, record string) routeMoveRecord {
 			t.Fatalf("record without the hold: holds %v, %v; want the hold another's", holds, err)
 		}
 	case "previous":
-		// The record of the release before this one, which writes no owed_keys and no
-		// owed_seq: a published event's destinations and its publish.
 		if _, err := database.Pool.Exec(ctx, `
 			update events set published_destinations = published_destinations || $2::text[], published_at = now(),
 				publish_error = null, next_attempt_at = null

@@ -5,24 +5,15 @@ import (
 	"testing"
 )
 
-// noRoundCountVersion is the version of the migration this file tests, which drops the counts of
-// review rounds and deletes the notices the cap and the next-change count wrote.
 const noRoundCountVersion = 20261217084908
 
-// noRoundCountRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const noRoundCountRelease = "the release that counts no review rounds"
 
-// roundColumns is each column the migration drops, by its table.
 var roundColumns = []droppedColumn{
 	{"phases", "rounds"}, {"phases", "conflict_rounds"}, {"phases", "cap_told"},
 	{"plan_tasks", "rounds"}, {"plan_tasks", "conflict_rounds"}, {"plan_tasks", "cap_told"},
 }
 
-// 20261217084908 takes the counts of review rounds off both tables that held them: a database
-// migrated through it holds none of roundColumns. The control is `pass` of each of those tables,
-// the count beside them that stays: a migration that dropped the wrong columns, or a test reading
-// a table that is not there, fails on the control.
 func TestTheRoundCountsLeaveThePhasesAndTheTasks(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
@@ -47,10 +38,6 @@ func TestTheRoundCountsLeaveThePhasesAndTheTasks(t *testing.T) {
 	}
 }
 
-// The notices no daemon of this release writes go with the columns: every outbox row of kind
-// notice or controller_notice whose payload kind is pr-blocked or next-change-count. The control
-// is a notice of each kind this release still writes, which the migration keeps, so a delete that
-// matched the kind alone, or every notice, fails here.
 func TestTheRoundCountsMigrationDeletesTheNoticesNoReleaseWrites(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
@@ -69,15 +56,6 @@ func TestTheRoundCountsMigrationDeletesTheNoticesNoReleaseWrites(t *testing.T) {
 	}
 }
 
-// The way back of 20261217084908, the last paragraph of its header (migrations.WayBack), leaves
-// the schema the release before runs: a store migrated through this migration and then run
-// through its way back holds the schema of a store migrated through the migration before it. It
-// runs twice with no error, and the roll forward reaches the schema the migration first made.
-//
-// The faults it catches are a header whose way back is not its last paragraph, which runs the
-// header's prose as SQL; a way back with no `if exists`, which aborts its second run; and a way
-// back that adds a column back with another type, nullability, default or check, which the shape
-// comparison names.
 func TestTheRoundCountsWayBackRestoresTheReleaseBefore(t *testing.T) {
 	t.Parallel()
 	before := emptyStore(t)

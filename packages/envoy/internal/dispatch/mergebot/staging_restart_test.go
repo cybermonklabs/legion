@@ -50,7 +50,7 @@ func TestStagingDedupLooksPastNonAuthoritativeEndings(t *testing.T) {
 	r := newStagingRig(t)
 	r.step(t)
 	other := mergebot.Staging{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), Group: r.group.ID, BaseSHA: r.group.BaseSHA, Members: []mergebot.Member{{Number: 9, Head: "head-9"}}}
-	if ok, err := r.s.StartStaging(t.Context(), other); err != nil || !ok {
+	if ok, err := r.s.StartStaging(t.Context(), other, nil); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	if ok, err := r.s.EndStaging(t.Context(), stagingRepo, other.ID, 0, 0, mergebot.StagingNotReady, nil, nil, mergebot.ModeLand); err != nil || !ok {

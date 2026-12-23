@@ -392,10 +392,6 @@ func testCompare(t *testing.T, binary string) {
 	})
 }
 
-// compare refuses the files for each problem of Parse whose Effect is not specgraph.KeepsEachNode
-// (refusedProblems): a problem that loses a node, and a problem with no Effect, which no kind of
-// Parse gives today, so such a problem fails closed. A problem that keeps each node is tree's to
-// judge.
 func TestCompareRefusesAProblemWithNoEffect(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -461,9 +457,6 @@ func editApproved(t *testing.T, path string, edit func(nodes []specgraph.Approve
 	writeJSONFile(t, path, file)
 }
 
-// compare and print read approved.json through the one strict JSON reader, as state does: a member
-// written in other letters or given two times, and a byte that is not UTF-8, are exit 2 with one
-// line that names the file.
 func TestTheApprovedSpecIsReadStrictly(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "spec-check")
@@ -488,17 +481,6 @@ func TestTheApprovedSpecIsReadStrictly(t *testing.T) {
 
 const noComparison = ": the files do not parse, or are not as print writes them, so no comparison was made\n"
 
-// compare makes no comparison of a file that is not in its printed form:
-// the printed form is the one form that each YAML library reads alike, because the printer writes
-// it, and two libraries can read another form as two texts, so a comparison of the tree that
-// yaml.v3 reads from it could pass a text that the approved spec never held. The rows are files
-// that two YAML libraries read as two texts, each with the approved text that yaml.v3 reads from it as Print writes it: a plain
-// date, as a name and as a line of a definition; a !!binary; a merge key; an alias; and each of
-// U+2028, U+2029 and U+0085, which a YAML 1.1 library such as yaml.v3 reads as a line break and a
-// YAML 1.2 library as a character, in a text in double quotes, in single quotes and in a block; and
-// a text in other quotes, which the libraries read alike. tree refuses each file, as before, and
-// compare exits 2, and its line names the way out, spec-check print. The control is a file in its
-// printed form with a text that the approved spec never held: compare compares it.
 // If this test fails because it is brittle, delete it.
 func TestCompareMakesNoComparisonOfAFileThatIsNotPrinted(t *testing.T) {
 	t.Parallel()

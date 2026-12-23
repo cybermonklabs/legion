@@ -82,8 +82,6 @@ func TestDepartureAuthorityIsFrozenBeforePersistenceAndNewRuns(t *testing.T) {
 			if got := recordedOutcomes(t, store); len(got) != 0 {
 				t.Fatalf("controlled failed write persisted: %v", got)
 			}
-			// This run or attempt is observed only after the decision. Even a
-			// delayed listing whose old timestamp looks eligible cannot rebind it.
 			if bound {
 				gh.runs["g"] = []mergebot.GroupRun{run, {ID: 21, Attempt: 2, Completed: true, Conclusion: "cancelled", CompletedAt: botPassAt.Add(-10 * time.Minute)}}
 			} else {

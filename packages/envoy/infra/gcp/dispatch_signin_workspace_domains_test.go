@@ -12,11 +12,8 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 )
 
-// dispatchWorkspaceDomains is signInWorkspaceDomains as a consumer sets it: the other domains the
-// Workspace owns beside signInDomain (example.com in the default fixture).
 var dispatchWorkspaceDomains = []string{"example.net", "example.org"}
 
-// withWorkspaceDomains is base with signInWorkspaceDomains set to domains.
 func withWorkspaceDomains(base func() *gcp.DispatchArgs, domains ...string) func() *gcp.DispatchArgs {
 	return func() *gcp.DispatchArgs {
 		args := base()
@@ -25,11 +22,6 @@ func withWorkspaceDomains(base func() *gcp.DispatchArgs, domains ...string) func
 	}
 }
 
-// With the sign-in inputs set, signInWorkspaceDomains renders DISPATCH_SIGNIN_WORKSPACE_DOMAINS,
-// its entries comma-joined in the order given, right after DISPATCH_SIGNIN_DOMAIN, the domain they
-// stand beside. An internationalized entry renders as the consumer wrote it, in Unicode or as its
-// A-labels, since the entry rule takes both. That an unset list renders nothing in any mode is
-// TestDispatchWithoutTheMigrateStepRendersTodaysPods's: every committed pod golden is unchanged.
 func TestDispatchSignInWorkspaceDomainsRenderWithSignIn(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -41,7 +33,6 @@ func TestDispatchSignInWorkspaceDomainsRenderWithSignIn(t *testing.T) {
 		{"one entry", "DISPATCH_SIGNIN_DOMAIN", "example.net", withWorkspaceDomains(dispatchArgs, "example.net")},
 		{"internationalized entries", "DISPATCH_SIGNIN_DOMAIN", "bücher.example,xn--bcher-kva.example.net",
 			withWorkspaceDomains(dispatchArgs, "bücher.example", "xn--bcher-kva.example.net")},
-		// Dispatch trims each entry, so the component takes a padded one and renders it trimmed.
 		{"entries with surrounding whitespace", "DISPATCH_SIGNIN_DOMAIN", "example.net,example.org",
 			withWorkspaceDomains(dispatchArgs, " example.net", "example.org\t")},
 	} {
@@ -54,14 +45,7 @@ func TestDispatchSignInWorkspaceDomainsRenderWithSignIn(t *testing.T) {
 	}
 }
 
-// signInWorkspaceDomains is refused before anything registers where no Google sign-in runs, and an
-// entry workspaceDomainRule refuses is refused too, each refusal a core.InputError naming
-// signInWorkspaceDomains as the schema does, an entry's refusal naming the entry by its index in
-// its message. The setting belongs to Google sign-in, so it is refused without the sign-in inputs
-// (the clause naming each one still unset), in the sandbox, and beside iapAudience, which replaces
-// Google sign-in. clusterOnly refuses it as it refuses every input that configures Dispatch
-// (TestDispatchClusterOnlyRefusesEveryDispatchInput), and a seed in an entry is refused with every
-// other plain input's (TestDispatchRefusesAnNKeySeedInAPlainInput).
+// If this test fails because it is brittle, delete it.
 func TestDispatchRefusesASignInWorkspaceDomainsItCannotServe(t *testing.T) {
 	t.Parallel()
 	const (
@@ -122,9 +106,6 @@ func TestDispatchRefusesASignInWorkspaceDomainsItCannotServe(t *testing.T) {
 	}
 }
 
-// signInWorkspaceDomains reaches the pod over the wire a consumer's SDK sends it on, through the
-// plugin's own Construct, in a preview: a plain list of strings, decoded and rendered as the
-// direct path renders it.
 func TestConstructRendersSignInWorkspaceDomainsInAPreview(t *testing.T) {
 	t.Parallel()
 	inputs := dispatchConstructBaseInputs()

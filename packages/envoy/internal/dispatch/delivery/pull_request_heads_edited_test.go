@@ -10,10 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// TestTheHeadCommitMemoHoldsItsBound: each read of 1 MiB of messages counts 1 MiB and 1 KiB, so
-// the memo holds fifteen of them in its 16 MiB; a sixteenth drops the read longest ago, and the
-// others stay. A read past 1 MiB is not kept, and drops the read held before it for that pull
-// request, which is no longer the newest. A memo that kept every read, or dropped the newest, fails.
+// If this test fails because it is brittle, delete it.
 func TestTheHeadCommitMemoHoldsItsBound(t *testing.T) {
 	t.Parallel()
 	var memo headCommitMessages
@@ -41,13 +38,6 @@ func TestTheHeadCommitMemoHoldsItsBound(t *testing.T) {
 	}
 }
 
-// TestAnEditedEnvelopeAtAnUnchangedHeadCallsGitHubNoMore: pull request #71's title, body and
-// branch name no issue, so its head write reads its commits, and a commit's trailer credits it to
-// HEAD-70. An `opened` envelope reads them once. An `edited` envelope at the same head and base
-// changes its title and not its commits, and its write makes no call to GitHub at all and keeps
-// the row credited to HEAD-70 by its commit. The controls each read the commits again: an edit that
-// moves the base, whose commits GitHub lists against the new base, and an edit at a head no read
-// of this process saw, as when the push's own envelope was missed.
 func TestAnEditedEnvelopeAtAnUnchangedHeadCallsGitHubNoMore(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A failed input that an attester of the type review returns goes back to its implementation: c,
-// which needs a and implements nothing, runs the deployment's critic, a role of the type review,
-// and the critic's fail of a returns a to its implementation step, running, with one pass.
 func TestAReviewTypeAttestersFailOfAnInputReturnsTheInput(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,

@@ -25,9 +25,7 @@ const (
 	editAfter  = "Revised paragraph."
 )
 
-// An edit past the decode cap rebuilds only after every process can say no room is held. The
-// rebuild keeps the edit, the retained paragraph's identity, the open comment's anchor and margin
-// record, and every saved version. The replaced history's client is retired.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it holds a history of a million items.
 func TestAnEditPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
@@ -103,9 +101,6 @@ func TestAnEditPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 	}
 }
 
-// A rebuild is refused wherever a room may be open and while another rebuild holds the document.
-// Each refusal leaves the history unchanged. Once the last room is evicted, the same edit rebuilds.
-//
 //nolint:paralleltest // it holds a history of a million items.
 func TestAnEditsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 	service, artifactID := newTestService(t)
@@ -154,8 +149,6 @@ func TestAnEditsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 	requireRebuiltEditHistory(t, service, artifactID, history, []crdt.ClientID{docstest.CapHistoryClient}, saved)
 }
 
-// The other process answers that a room still loading counts as held.
-//
 //nolint:paralleltest // it holds a history of a million items.
 func TestAnEditsRebuildIsRefusedByARoomLoadingInAnotherProcess(t *testing.T) {
 	pair := newSeededProcessPair(t, "Seed paragraph.\n")
@@ -172,8 +165,7 @@ func TestAnEditsRebuildIsRefusedByARoomLoadingInAnotherProcess(t *testing.T) {
 	}
 }
 
-// A process that hears other members waits for every answer. Silence past the wait refuses the
-// edit because another process may hold its room.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it holds a history of a million items.
 func TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {

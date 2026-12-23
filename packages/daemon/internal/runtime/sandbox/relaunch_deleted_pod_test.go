@@ -15,19 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A relaunch takes for its pod only a pod that the API server holds and is not deleting, whatever
-// its pod store still holds. After an eviction the controller makes the issue's pod again for the
-// Running Sandbox. A relaunch whose pod store has lost the evicted pod and has not yet seen the new
-// one finds no live pod, so it suspends the Sandbox, and the controller ends the new pod. When the
-// API server has deleted that pod before awaitPodGone's confirming read, the read finds no pod, and
-// the relaunch never learns the pod's uid. After the Running patch the pod store can then hold that
-// deleted pod without its deletion while the Sandbox store holds the patch. The relaunch took that
-// pod and returned it, and the controller then made the pod the patch asked for: in
-// TestAKeptVolumeOutlivesItsPodsAndItsRelease the issue's pod was uid-pod-14 and the relaunch's
-// uid-pod-13 (run 46159035396). This test forces that order. The pod store gets no event from the
-// new pod's creation on until the Running patch is applied, and then the creation alone until the
-// relaunch reads the pod from the API server. The answer to the suspension comes only once the
-// controller has deleted the new pod.
 func TestARelaunchTakesNoPodThatTheAPIServerDeletedAndThePodStoreStillHolds(t *testing.T) {
 	t.Parallel()
 	name := SandboxName(childToken)
@@ -37,8 +24,6 @@ func TestARelaunchTakesNoPodThatTheAPIServerDeletedAndThePodStoreStillHolds(t *t
 	openFirst := func() { firstOnce.Do(func() { close(first) }) }
 	openRest := func() { restOnce.Do(func() { close(rest) }) }
 	t.Cleanup(func() { openFirst(); openRest() })
-	// gate holds the pod watch, once armed, at the first creation of the issue's pod until first
-	// opens, and every event of that pod after it until rest opens.
 	gate := func(event watch.Event) bool {
 		pod, ok := event.Object.(*corev1.Pod)
 		switch {

@@ -40,14 +40,6 @@ func putJournalBack(t *testing.T, r rig, holdID string, j savedJournal) {
 	}
 }
 
-// endedHoldRows are TestTheHoldJournal's rows of a released restore beside the journals of holds
-// the verified log shows ended. Every hold's journal, an ended one's included, is judged first
-// against this replica's record floor, its signature and the log (journalBindingRows): an older
-// version, or one that does not verify, is unknown (409 below_floor). Then a hold's journal holds
-// no restore once it shows a done hold release or hold abort, or once the log shows a released
-// entry naming it, at any gen, while the journal shows hold release's or hold abort's intent as
-// that command's latest entry and no other intent pending (strictEndRows); a later hold's prepare
-// shows nothing (forkRows). A hold_mismatch names only a hold a verified row or log entry names.
 func TestHoldJournalEndedHoldRestore(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

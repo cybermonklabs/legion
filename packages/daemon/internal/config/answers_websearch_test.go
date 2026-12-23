@@ -6,17 +6,12 @@ import (
 	"testing"
 )
 
-// The answers.web_search pieces a table row assembles: a block for the priced Anthropic model, and
-// the two reasons the loop offers no web_search tool, in Answers.WebSearchOff's words.
 const (
 	opusSearch             = "  web_search: {model: anthropic/claude-opus-5-5, price_per_search: 0.01}\n"
 	webSearchOffNoBlock    = "no answers.web_search block (set its model and price_per_search)"
 	webSearchOffNoProvider = "answers.providers names no anthropic, the provider every search runs on"
 )
 
-// A web_search block whose model is an Anthropic model answers.prices prices settles as written:
-// its model, as answers.prices names it, and its price per search, a plain number of USD, which
-// may be 0. The loop offers the tool, and the loader warns of nothing.
 func TestAnswersWebSearchSettlesItsModelAndPricePerSearch(t *testing.T) {
 	for _, tc := range []struct {
 		name, block string
@@ -43,13 +38,6 @@ func TestAnswersWebSearchSettlesItsModelAndPricePerSearch(t *testing.T) {
 	}
 }
 
-// A web_search block missing either key, naming a model of another provider or no model id at
-// all, or naming an Anthropic model answers.prices does not price (a search call's tokens are
-// priced there) is refused at load with the key and the reason, as every other malformed answers
-// key is; so is a price per search that is negative or no number, a block that is no mapping, and
-// a key it does not model. A block whose answers names no anthropic provider, so the loop offers
-// no tool, is still held to its shape: only the price check needs the provider, since without it
-// answers.prices can price no Anthropic model.
 func TestAnswersWebSearchIsRefusedForEachMissingKeyAndEachModelItCannotRunOn(t *testing.T) {
 	both := anthropicByFile + openaiByCommand
 	for _, tc := range []struct{ name, body, want string }{
@@ -85,9 +73,6 @@ func TestAnswersWebSearchIsRefusedForEachMissingKeyAndEachModelItCannotRunOn(t *
 	}
 }
 
-// No web_search block (absent or null), or a block where answers.providers names no anthropic, is
-// no tool: the loop offers none, WebSearchOff says why, and nothing else of the block changes, no
-// warning among it. A block that names both reasons is told the first.
 func TestAnswersWithNoWebSearchBlockOrNoAnthropicProviderOfferNoTool(t *testing.T) {
 	for _, tc := range []struct {
 		name, providers, prices, block string
@@ -121,9 +106,6 @@ func TestAnswersWithNoWebSearchBlockOrNoAnthropicProviderOfferNoTool(t *testing.
 			if err != nil {
 				t.Fatalf("LoadForValidation without the block: %v", err)
 			}
-			// Each file is written to a directory of its own, so each api_key_file and the routes
-			// file resolve apart: the providers are compared by their base URLs, the routes files by
-			// their names, and the rest of the block whole.
 			got, want := *cfg.Answers, *without.Answers
 			for provider, endpoint := range want.Providers {
 				if got.Providers[provider].BaseURL != endpoint.BaseURL {

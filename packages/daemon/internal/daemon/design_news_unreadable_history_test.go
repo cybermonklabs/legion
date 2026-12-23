@@ -12,28 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A review history Dispatch could not read is a failure of the read, never a finding about the
-// document (dispatch://INFRA-175, the INFRA-138 architect's decision on implement handoff v1's
-// second open question). So the reconcile that gives up on it after its bounded attempts tells the
-// holder that the history could not be read, with the reason, and never that the version is a first
-// approval; and it leaves nothing that a later build reads as "no earlier approval". Once Dispatch
-// answers again, the next build of the issue's news reads the history again and carries what it
-// says: the true earlier version, or, for a document with no earlier approval, the first approval,
-// from version 0, in those words.
-//
-// The first build is the reviewer's phase start after the bounded attempts; the reviewer never
-// takes that task, so the issue's told row never rises, and the issue moves on to merging. The
-// second build is the merger's phase start once Dispatch answers again, after the reconcile of the
-// tree's news has run once more.
 func TestAnUnreadableReviewHistoryIsReadAgainOnceDispatchAnswers(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// before is the version Dispatch's review history shows approved before version 5, once it
-		// answers.
+		name   string
 		before int
-		// says is what the second build must say of that version.
-		says string
+		says   string
 	}{
 		{name: "an earlier approval", before: 3, says: "version 5, since version 3, which your phase last took"},
 		{name: "no earlier approval", before: 0, says: "version 5, the first version a person approved; your phase took none before it"},
@@ -64,7 +48,6 @@ func TestAnUnreadableReviewHistoryIsReadAgainOnceDispatchAnswers(t *testing.T) {
 				}
 			}
 
-			// The first build: the reviewer's phase start, after the bounded attempts.
 			const review = "Review the change. Issue: LEGION-600. Phase: reviewing."
 			if err := r.runner.execute(r.ctx, mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot,
 				Role: claim.RoleReviewer, Generation: 1, Phase: phase.Reviewing, Entry: 1, Task: review}, time.Now())); err != nil {
@@ -82,8 +65,6 @@ func TestAnUnreadableReviewHistoryIsReadAgainOnceDispatchAnswers(t *testing.T) {
 				t.Fatalf("the first build = %q, want no first approval: the history was not read", first)
 			}
 
-			// Dispatch answers again. The reviewer never took its task, so the issue's told row did not
-			// rise, and the issue moves on to merging.
 			answers = true
 			root.Phase = phase.Merging
 			putOutboxIssue(t, r.pool, r.records, root)
@@ -92,7 +73,6 @@ func TestAnUnreadableReviewHistoryIsReadAgainOnceDispatchAnswers(t *testing.T) {
 				t.Fatalf("reconcile the tree's news once Dispatch answers: %v", err)
 			}
 
-			// The second build: the merger's phase start.
 			const merge = "Merge it."
 			if err := r.runner.execute(r.ctx, mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot,
 				Role: claim.RoleMerger, Generation: 1, Phase: phase.Merging, Entry: 1, Task: merge}, time.Now())); err != nil {

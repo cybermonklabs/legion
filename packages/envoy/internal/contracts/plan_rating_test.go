@@ -8,15 +8,6 @@ import (
 	"testing"
 )
 
-// CheckPlanRating is the one rule a rating of the plan is held to, by the daemon's completion
-// route and by Dispatch's store, so it takes exactly the ratings the daemon took in
-// plan-rating-cases.json, the verdicts the daemon's own route wrote (internal/api's
-// TestPlanRatingCasesGolden): each case that carries both a rating and a reason, the daemon's
-// verdict `accepted` where CheckPlanRating finds no fault and PLAN_RATING_INPUT where it finds one.
-// A case that leaves either out is the daemon's own rule of the pair, which no write to Dispatch
-// can break: its rating carries both. The cases hold an accepted rating and a refused one, and a
-// reason blank to Go's strings.TrimSpace alone, so a check that took every rating, or none, or
-// read blank another way, fails here.
 func TestCheckPlanRatingTakesExactlyTheRatingsTheDaemonTakes(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "daemon-api", "plan-rating-cases.json"))
@@ -59,9 +50,6 @@ func TestCheckPlanRatingTakesExactlyTheRatingsTheDaemonTakes(t *testing.T) {
 	}
 }
 
-// CheckPlanRating answers the first rule a rating breaks, in the order its callers' refusals name
-// them: the scale, then a blank reason, then a reason past PlanReasonMax code points, a character
-// outside the Basic Multilingual Plane counting once.
 func TestCheckPlanRatingAnswersTheFirstRuleARatingBreaks(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

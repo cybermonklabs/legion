@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A released session that returns after its resume record expires still receives what the stream
-// holds on its kept topics. A new subscriber to the same topic receives only new messages.
 func TestASessionAwayPastItsResumeRecordIsHandedWhatTheStreamKeptOnItsKeptTopics(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -80,7 +78,6 @@ func TestASessionAwayPastItsResumeRecordIsHandedWhatTheStreamKeptOnItsKeptTopics
 	if start := rig.startSeq(t, fresh); start != kept+1 {
 		t.Fatalf("the first-time consumer starts at %d; want %d, after the message stored before it subscribed", start, kept+1)
 	}
-	// The first delivery must be the message stored after registration, not the older one.
 	marker := rig.store(t, "notifications.github.acme.widgets.pr.3370.comment")
 	requireNext(fresh, marker)
 }

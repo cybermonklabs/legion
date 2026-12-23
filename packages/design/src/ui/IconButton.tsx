@@ -3,7 +3,6 @@ import { Icon } from "./Icon";
 import type { IconName } from "./icons";
 
 export type IconButtonProps = Omit<PressProps, "aria-label" | "aria-labelledby"> & {
-  /** The button's accessible name, which an icon alone does not give. */
   readonly label: string;
   readonly icon: IconName;
 };

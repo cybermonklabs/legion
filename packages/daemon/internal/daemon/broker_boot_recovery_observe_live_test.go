@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The registrar's outcome lines, as cipher's podSessionKeeper writes them, by the kind the run
-// counts each as (K9's state table of a registration write).
 var bootOutcomeLines = map[string]string{
 	"agent-secrets: registered the pod to trade under its session":                                       "registered",
 	"agent-secrets: the pod's session registration is queued":                                            "queued",
@@ -31,14 +29,8 @@ var bootOutcomeLines = map[string]string{
 	"agent-secrets: the pod's session registration was cancelled":                                        "registration-cancelled",
 }
 
-// bootAppliedLine is the broker's line for a registration write it applied (registerPodSession in
-// packages/envoy/internal/cipher/api/handlers_pod_sessions.go).
 const bootAppliedLine = "broker: registered a pod to write under a session name"
 
-// bootOutcome is one outcome line of a registrar, tied to the registration it is of. write is the
-// number of the write it names; a line that names none (a registration cancelled at its renewal
-// or its retry, and every line of the base's registrar, which numbers no write) takes the number
-// of the write last asked for.
 type bootOutcome struct {
 	Time                time.Time
 	keeper              *bootKeeper
@@ -46,8 +38,6 @@ type bootOutcome struct {
 	Write               int
 }
 
-// bootLogHandler is a registrar process's log: every line goes to the evidence file, and each
-// outcome line is read back as a bootOutcome.
 type bootLogHandler struct {
 	run     *bootRun
 	process string
@@ -109,7 +99,6 @@ func (h *bootLogHandler) Handle(ctx context.Context, record slog.Record) error {
 	return nil
 }
 
-// bootApplied is one registration write the broker logged as applied.
 type bootApplied struct {
 	Time              time.Time
 	Pod, Session, Key string
@@ -128,8 +117,6 @@ func bootTupleOf(role *bootRole) string {
 	return bootTuple(role.pod, role.session, role.thumbprint, role.generation)
 }
 
-// applied is every registration write the two cipherd processes logged as applied, in time
-// order: the broker's own record, which no outcome line and no answer the hop saw stands in for.
 func (r *bootRun) applied() []bootApplied {
 	var writes []bootApplied
 	for _, broker := range r.infra.brokers {
@@ -151,13 +138,11 @@ func (r *bootRun) applied() []bootApplied {
 	return writes
 }
 
-// bootWriteKey is one write of one registration.
 type bootWriteKey struct {
 	keeper *bootKeeper
 	write  int
 }
 
-// bootLedger is every write the registrars asked for or logged, and what each logged of it.
 type bootLedger struct {
 	keepers                []*bootKeeper
 	asked                  map[bootWriteKey]time.Time
@@ -206,9 +191,6 @@ func (r *bootRun) ledger() bootLedger {
 	return l
 }
 
-// join ties each registered outcome to the hop's record of the call that carried it and to the
-// broker's applied line inside that call, each used once: no registered line is credited without
-// the broker's own record of the write, and no broker write is credited twice.
 func (r *bootRun) join(l bootLedger, applied []bootApplied) (map[bootWriteKey]time.Time, int, int) {
 	arrivals := map[string][]int{}
 	traffic := r.traffic.snapshot()
@@ -266,9 +248,6 @@ func (r *bootRun) join(l bootLedger, applied []bootApplied) (map[bootWriteKey]ti
 	return taken, registered, unmatched
 }
 
-// accounting is K9's condition on the state table: every write has exactly one outcome line or
-// is still queued with its queued line, nothing is still queued at the end, every stopped
-// registration has one cancelled line, and every registered line is one the broker applied.
 func (r *bootRun) accounting(l bootLedger, registered, unmatched int) {
 	outcomes := map[string]int{}
 	unaccounted, duplicated, stillQueued, stoppedWrong, stopped := 0, 0, 0, 0, 0
@@ -304,11 +283,6 @@ func (r *bootRun) accounting(l bootLedger, registered, unmatched int) {
 			"stopped_lines_checked": bootRecoveryCandidate})
 }
 
-// writeBounds is K9's condition on when the broker took each write: a binding write before its
-// KeepPodSession call returned, every other within 45 s of being asked for, the wave's 39 s and
-// the write's 5 s bound. A write the timeline cancelled, by a stop or by its process's end, is
-// counted apart; so are A's writes whose failure the fixture makes: the 20 whose token read A's
-// end cut off and the 12 whose first write met the hop's 503.
 func (r *bootRun) writeBounds(l bootLedger, taken map[bootWriteKey]time.Time) {
 	bindings, others, cancelled, fixture, violations := 0, 0, 0, 0, 0
 	var longest time.Duration
@@ -355,9 +329,6 @@ func (r *bootRun) writeBounds(l bootLedger, taken map[bootWriteKey]time.Time) {
 		"longest_seconds": longest.Seconds(), "bound_seconds": 45})
 }
 
-// trades is K9's condition on the roles whose agents traded with cipherclient.Client.Run: each
-// holds a token by its second trade, or, for a role whose first write A's broker answered 503, by
-// its first trade after the broker took its write; and no trade got a final refusal.
 func (r *bootRun) trades(applied []bootApplied) {
 	traffic := r.traffic.snapshot()
 	roles := r.rolesSnapshot()
@@ -406,10 +377,6 @@ func (r *bootRun) trades(applied []bootApplied) {
 		"without_a_token_in_time": violations, "examples": examples, "final_refusals": refused})
 }
 
-// rows is K9's condition on the broker's database at minute 32: for every live session, its
-// row is bound to its live process's key and generation and was written after minute 14, so its
-// expires_at is at least 24 hours past minute 14; each stopped role is excluded by name, and its
-// own row is never the one a live session is credited with.
 func (r *bootRun) rows(applied []bootApplied) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -486,9 +453,6 @@ func (r *bootRun) rows(applied []bootApplied) {
 		"retention_hours": 24, "written_after_minute": 14})
 }
 
-// refusals is K9's last condition: a token the broker does not hold is still refused at Dispatch
-// (401 BROKER_TOKEN_NOT_ACTIVE), and a registrar the broker does not list is still refused 403
-// POD_REGISTRAR_NOT_LISTED.
 func (r *bootRun) refusals() {
 	role := r.loadRoles[0]
 	request, err := http.NewRequest(http.MethodGet, r.dispatch.base+"/api/v1/whoami", nil)
@@ -515,7 +479,6 @@ func (r *bootRun) refusals() {
 		map[string]any{"unknown_token": fmt.Sprintf("%d %s", unknown, unknownCode), "unlisted_registrar": fmt.Sprintf("%d %s", unlisted, unlistedCode)})
 }
 
-// bootAnswer is the status and code a request is answered, 0 and the error where none came.
 func bootAnswer(client *http.Client, request *http.Request) (int, string) {
 	response, err := client.Do(request)
 	if err != nil {
@@ -529,11 +492,6 @@ func bootAnswer(client *http.Client, request *http.Request) (int, string) {
 	return response.StatusCode, refusal.Code
 }
 
-// loadCondition is the fixture-load condition: the load was offered at its rates, the broker
-// received it at them while nothing else ran (the first warm of the timeline), the reads cycled
-// at least 150 live tokens, every source address reached the broker as the caller gave it, and
-// the load's own clients failed nothing. A run whose load fails it is a harness failure, never a
-// control's failure.
 func (r *bootRun) loadCondition(end, warm time.Time) {
 	traffic := r.traffic.snapshot()
 	var offeredCalls, received, warmReceived [2]int
@@ -607,8 +565,6 @@ func (r *bootRun) loadCondition(end, warm time.Time) {
 	})
 }
 
-// availability is K9's first condition over [from, to): no introspection Dispatch offered ended
-// at its deadline, and Dispatch answered no 503 BROKER_UNAVAILABLE. It answers both counts.
 func (r *bootRun) availability(from, to time.Time) (int, int) {
 	timeouts, unavailable, before := 0, 0, 0
 	for _, q := range r.traffic.snapshot() {
@@ -632,16 +588,13 @@ func (r *bootRun) availability(from, to time.Time) (int, int) {
 	return timeouts, unavailable
 }
 
-// The candidate need not throttle; the script requires throttling only from the base.
 func (r *bootRun) sidecarCPU(from, to time.Time) {
 	pass, details := bootSidecarCPU(r.start, from, to, r.cpu.snapshot())
 	r.condition("sidecar-cpu", pass, details)
 }
 
-// CFS counts periods, periods throttled and microseconds throttled separately.
 type bootThrottling struct{ periods, throttled, throttledUsec int64 }
 
-// end distinguishes the final read from a ticker read taken near the same instant.
 type bootCPURead struct {
 	at   time.Time
 	end  bool
@@ -649,7 +602,6 @@ type bootCPURead struct {
 	err  error
 }
 
-// Without the CPU controller, a cgroup v2 cpu.stat lacks the throttling figures.
 func bootCPUStat(content string) (bootThrottling, error) {
 	figures := map[string]int64{}
 	for _, line := range strings.Split(content, "\n") {
@@ -674,9 +626,6 @@ func bootCPUStat(content string) (bootThrottling, error) {
 	return bootThrottling{periods: figures["nr_periods"], throttled: figures["nr_throttled"], throttledUsec: figures["throttled_usec"]}, nil
 }
 
-// Failed reads are skipped, never subtracted as zeros; bootSidecarCPU still fails on them.
-// A counter that fell between successful reads, as a restarted container's would, voids the
-// growth, since its later rise past the window's first read is no growth.
 func bootThrottlingGrowth(start, from time.Time, reads []bootCPURead) (first, last bootCPURead, growth bootThrottling, err error) {
 	end := -1
 	for i, read := range reads {
@@ -691,7 +640,6 @@ func bootThrottlingGrowth(start, from time.Time, reads []bootCPURead) (first, la
 	if last.err != nil {
 		return first, last, growth, fmt.Errorf("its end read failed: %w", last.err)
 	}
-	// One goroutine appends a sidecar's reads as it takes them, so their order is time order.
 	var previous *bootCPURead
 	for i := range reads {
 		read := &reads[i]
@@ -726,7 +674,6 @@ func bootThrottlingGrowth(start, from time.Time, reads []bootCPURead) (first, la
 	return first, last, growth, errors.New("it has no successful read from the window's start before its end read")
 }
 
-// Growth is evidence even when zero; missing growth remains null rather than a measured zero.
 func bootSidecarCPU(start, from, to time.Time, sidecars [][]bootCPURead) (bool, map[string]any) {
 	reads, failed, throttledSidecars := 0, 0, 0
 	var sum bootThrottling
@@ -773,7 +720,6 @@ func bootSidecarCPU(start, from, to time.Time, sidecars [][]bootCPURead) (bool, 
 	return pass && failed == 0, details
 }
 
-// evaluate prints the conditions of a timeline case once it reached minute 32.
 func (r *bootRun) evaluate(end time.Time) {
 	r.alive()
 	r.loadCondition(end, r.start.Add(time.Minute))
@@ -791,10 +737,6 @@ func (r *bootRun) evaluate(end time.Time) {
 	r.saveFixture("final-fixture.json")
 }
 
-// stallControl is --case stall: from second 30 the hop holds every introspection past the
-// deadline Dispatch gives it, so Dispatch's checks end at their deadline and its reads answer 503
-// BROKER_UNAVAILABLE. The run must fail; the script takes that failure as the control only where
-// the fixture's load held and the hop held introspections that reached their deadline.
 func (r *bootRun) stallControl() {
 	r.at(30 * time.Second)
 	r.diagnostics.setPhase("stall-active")
@@ -819,10 +761,6 @@ func (r *bootRun) stallControl() {
 	r.alive()
 }
 
-// cancelControl is --case cancel: it stops 100 roles whose writes are queued and 20 whose writes
-// are in flight, held at the broker by the hop, and ends one registrar process's context while 20
-// of its writes are in flight, then counts each stopped write's lines against K9's state table:
-// write cancelled and registration cancelled, once each, with the stage the write reached.
 func (r *bootRun) cancelControl() {
 	t := r.t
 	flying, endFlying := context.WithCancel(context.Background())
@@ -830,9 +768,6 @@ func (r *bootRun) cancelControl() {
 	queuedClient, stopClient, endClient := r.registrar("queued"), r.registrar("stop-flight"), r.registrar("end-flight")
 	stopRoles, endRoles, queuedStops := r.originals[:20], r.originals[20:40], r.originals[1700:1800]
 	r.at(30 * time.Second)
-	// The 40 writes the control holds go first through the hop's 503, so each one's retry, which
-	// the hop then holds, is a write in flight outside its KeepPodSession call, where a stop can
-	// reach it.
 	for _, role := range r.originals[:40] {
 		r.infra.hop.fault(role.session, bootFault{mode: "outage"})
 	}
@@ -842,8 +777,6 @@ func (r *bootRun) cancelControl() {
 		r.wave(context.Background(), stopClient, "stop-flight", stopRoles, bootNone, bootNone),
 		r.wave(flying, endClient, "end-flight", endRoles, bootNone, bootNone),
 	}
-	// The 100 roles the control stops while queued ask a second after the other 1,760 of their
-	// process, so their turns come after those 35 s of turns, well after the stop at second 45.
 	r.at(31 * time.Second)
 	pending = append(pending, r.wave(context.Background(), queuedClient, "queued", queuedStops, bootNone, bootNone))
 	r.at(40 * time.Second)

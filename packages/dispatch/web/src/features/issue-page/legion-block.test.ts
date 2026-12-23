@@ -9,19 +9,11 @@ import {
   waitReadsDocuments,
 } from "./legion-block";
 
-// The Legion block of Details (dispatch://INFRA-4870/spec#b-r-block), read as the plan's table A
-// reads the parent's "Words for the state" (dispatch://INFRA-1336/spec): what the block draws of
-// each stored state, from the issue's Legion read and its documents. The words themselves are
-// `legion-words.test.ts`'s; how they are drawn is `LegionBlock.test.tsx`'s.
-
 const KEY = "ACME-1";
 
-/** An ask of the issue, as the daemon names the oldest question still with a person. */
 const ASK_ID = "0193a6f2-4c1d-7b3e-9a10-5d2c8e6f7a41";
-/** A document of the issue, and the slug its list gives it. */
 const DOCUMENT_ID = "0193a6f2-9e0b-7c55-8d21-3f4a5b6c7d82";
 const DOCUMENT_SLUG = "design-md";
-/** The issue's documents as `GET /api/v1/issues/{key}/artifacts` lists them. */
 const DOCUMENTS: LegionDocuments = [
   { id: "0193a6f2-1111-7000-8000-000000000001", slug: "spec" },
   { id: DOCUMENT_ID, slug: DOCUMENT_SLUG },

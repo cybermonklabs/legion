@@ -10,11 +10,8 @@ import (
 	"time"
 )
 
-// epoch is the creation time every test rank counts from.
 var epoch = time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 
-// own is the own rank of key, of the project its key names, at board place board, created minute
-// minutes after epoch.
 func own(key, board string, minute int) Base {
 	project, _, _ := strings.Cut(key, "-")
 	return Base{Issue: key, Project: project, Board: board, CreatedAt: epoch.Add(time.Duration(minute) * time.Minute)}
@@ -87,7 +84,6 @@ func TestCompareRanked(t *testing.T) {
 	}
 }
 
-// buildTestLoaded gives each base an effective rank of its own alone.
 func buildTestLoaded(bases ...Base) Loaded {
 	data := Loaded{ranked: map[string]Ranked{}, readSet: ReadSet{
 		Issues: map[string]int64{"CORE-1": 11}, Projects: map[string]int64{"CORE": 1},
@@ -98,8 +94,6 @@ func buildTestLoaded(bases ...Base) Loaded {
 	return data
 }
 
-// coreBases are seven issues whose board order is CORE-1, CORE-3, CORE-4, CORE-5, CORE-2, CORE-6,
-// CORE-7.
 func coreBases() []Base {
 	return []Base{
 		own("CORE-1", "a", 0), own("CORE-2", "e", 0), own("CORE-3", "b", 0), own("CORE-4", "c", 0),
@@ -113,7 +107,6 @@ var (
 )
 
 func TestBuildAnswer(t *testing.T) {
-	// CORE-6 and CORE-4 hold slots, so every other line key waits for one.
 	waiting := []string{"CORE-1", "CORE-2", "CORE-3", "CORE-5", "CORE-7"}
 	data := buildTestLoaded(coreBases()...)
 	got := BuildAnswer("CORE", coreReturned, coreStarting, []string{"CORE-6", "CORE-4"}, waiting, data)
@@ -155,8 +148,6 @@ func TestBuildAnswer(t *testing.T) {
 	})
 }
 
-// TestBuildAnswerFirst reads first along the one band: its returned keys in the order sent, then
-// its starting keys in rank order.
 func TestBuildAnswerFirst(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -181,10 +172,6 @@ func TestBuildAnswerFirst(t *testing.T) {
 	}
 }
 
-// TestBuildAnswerBelowFirst compares first with each holder by CompareRanked. W at board place 50
-// waits. H, at place 60, is a start prerequisite of Z of another project at place 30, so W is not
-// above H. G, at place 90, has no link, so W is above it. B, at place 70, is a start prerequisite
-// of W itself: the two share W's rank, and W's own rank is the higher.
 func TestBuildAnswerBelowFirst(t *testing.T) {
 	z := own("OTHER-1", "30", 0)
 	w := own("CORE-2", "50", 0)
@@ -208,8 +195,6 @@ func TestBuildAnswerBelowFirst(t *testing.T) {
 	}
 }
 
-// TestAnswerHolders proves that the holders' part grows with the holders alone: each entry is
-// its key and below_first, so more line keys leave it as it was.
 func TestAnswerHolders(t *testing.T) {
 	data := buildTestLoaded()
 	add := func(key, board string) {
@@ -274,9 +259,6 @@ func TestAnswerHolders(t *testing.T) {
 	}
 }
 
-// TestBuildAcross orders keys of several projects by CompareRanked and names the source of each
-// rank an issue inherits: A-1 inherits the rank of B-1, and C-1 that of D-1, an issue of no key the
-// caller asked for.
 func TestBuildAcross(t *testing.T) {
 	b1, a1, c1, a2 := own("B-1", "10", 0), own("A-1", "90", 0), own("C-1", "95", 0), own("A-2", "50", 0)
 	d1 := own("D-1", "20", 0)
@@ -315,8 +297,6 @@ func TestBuildAcross(t *testing.T) {
 	}
 }
 
-// wantAcross spells empty explanation arrays, and the empty stack lending, once for expected
-// answers.
 func wantAcross(entries ...OrderEntry) Across {
 	for i := range entries {
 		if entries[i].RankChain == nil {

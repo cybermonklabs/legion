@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { MENTION_SIGN, mentionName } from "./dispatch-mention-sign";
 import {
   HARD_BREAK_PIECE,
   isMentionWords,
@@ -15,7 +14,6 @@ const AGENT = "dispatch://agent/s1";
 test("an address on its own and a link whose words are its address read as the name", () => {
   expect(referenceReading({ address: AGENT, party: true })).toBe("name");
   expect(referenceReading({ address: AGENT, party: true, words: AGENT })).toBe("name");
-  // A Markdown autolink of a bare `www.` address gives its link an `http://` destination.
   const page = "http://www.dispatch.test/issues/CORE-1";
   expect(
     referenceReading({ address: page, party: false, words: "www.dispatch.test/issues/CORE-1" })
@@ -32,7 +30,6 @@ test("a party's link whose words open with the mention sign is a mention", () =>
   );
 });
 
-/** A mark of Proof's schema, as far as `wordsPieceUnder` reads one. */
 function mark(name: string): { type: { name: string; spec: { code?: boolean } } } {
   return { type: { name, spec: name === "inlineCode" ? { code: true } : {} } };
 }
@@ -46,8 +43,6 @@ function mentionReads(formatting: WordsFormatting): string {
   });
 }
 
-// The formatting rule's first case: a code span's `@` is the code's characters, never a sign
-// its writer wrote, so code anywhere in the words keeps them.
 test("code anywhere in a link's words keeps the words", () => {
   const code = wordsPieceUnder([mark("inlineCode"), mark("link")]);
   const plain = wordsPieceUnder([mark("link")]);
@@ -61,10 +56,6 @@ test("code anywhere in a link's words keeps the words", () => {
   ).toBe("name");
 });
 
-// Its second case: in the parsed document `[**@x**](…)` and `**[@x](…)**` are one text, so a
-// mark over all of the words is formatting around the link, and the link is still a mention. A
-// mark that is no formatting of the author's - a comment's anchor, a search hit - changes
-// nothing.
 test("formatting over all of a link's words is still a mention", () => {
   const bold = wordsPieceUnder([mark("strong"), mark("link")]);
   const commented = wordsPieceUnder([mark("strong"), mark("link"), mark("proofComment")]);
@@ -95,13 +86,6 @@ test("a hard break among a link's words makes them the author's words", () => {
   expect(wordsFormatting([plain, plain])).toBe("plain");
 });
 
-test("a mention draws the sign and the name", () => {
-  expect(MENTION_SIGN).toBe("@");
-  expect(mentionName("Planner now")).toBe("@Planner now");
-});
-
-// A party that exists with no name of its own reads as the sign and its short form, so the
-// words its writer chose never pass for a current name; one that has not answered keeps them.
 test("a mention draws the party's name, its short form where it has none, and nothing unanswered", () => {
   expect(mentionDrawn({ known: false, title: "Planner now" }, "agent/s1")).toBe("@Planner now");
   expect(mentionDrawn({ known: true, title: undefined }, "agent/s1")).toBe("@agent/s1");

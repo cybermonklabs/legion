@@ -21,8 +21,6 @@ type checkWordsHistory struct {
 	moved   map[int]bool
 }
 
-// checkWordsMemo belongs to one results read or one settlement. A check's results can share
-// a recorded version, so compare their words once for that version.
 type checkWordsMemo map[checkWordsKey]checkWordsHistory
 
 func (m *checkWordsMemo) annotate(ctx context.Context, q store.Queryer, check *displaymodel.CheckBlock) error {

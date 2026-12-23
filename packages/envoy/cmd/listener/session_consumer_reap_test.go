@@ -23,12 +23,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// sessionConsumerReapRig is the listener's /v1 routes over the in-process server, with the
-// session-consumer connection main opens (connectSessionDelivery), the session windows these
-// tests cross - a minute live, a two-minute gone horizon, and a bucket whose maximum age outlives
-// both, which is the deployed shape - and a clock the test moves rather than waits out. consumers
-// is the test's own view of the session consumers, so what it reads of them is what the server
-// holds and not what the listener believes.
 type sessionConsumerReapRig struct {
 	sessions  *session.SessionRegistry
 	delivery  *sessionDelivery
@@ -84,9 +78,6 @@ func newSessionConsumerReapRig(t *testing.T) *sessionConsumerReapRig {
 	return &sessionConsumerReapRig{sessions: sessions, delivery: delivery, deps: deps, consumers: consumers, mux: mux, now: now}
 }
 
-// register posts sessionID's registration as its plugin's heartbeat does, so the listener creates
-// the session's consumer and writes its record, and returns the answer the session reads, whose
-// delivery field names what it is delivered to through.
 func (rig *sessionConsumerReapRig) register(t *testing.T, sessionID string) listenerwire.SubscribeResponse {
 	t.Helper()
 	return requireReapRegistration(t, sessionID, rig.postRegistration(sessionID))
@@ -111,7 +102,6 @@ func requireReapRegistration(t *testing.T, sessionID string, recorder *httptest.
 	return answer
 }
 
-// waitForRecordDeleted reads the bucket, not the cache, until it has no record of the session.
 func (rig *sessionConsumerReapRig) waitForRecordDeleted(t *testing.T, sessionID string) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -121,8 +111,6 @@ func (rig *sessionConsumerReapRig) waitForRecordDeleted(t *testing.T, sessionID 
 	})
 }
 
-// requireConsumer fails the test unless the stream holds sessionID's consumer, when saying when it
-// was read.
 func (rig *sessionConsumerReapRig) requireConsumer(t *testing.T, sessionID, when string) {
 	t.Helper()
 	if _, err := rig.consumers.Info(testwait.Context(t), sessionID); err != nil {
@@ -130,9 +118,6 @@ func (rig *sessionConsumerReapRig) requireConsumer(t *testing.T, sessionID, when
 	}
 }
 
-// reap runs one pass of the session reaper wired as main wires it (main.go hands the pass a
-// delete over the listener's own session consumers and stores) and returns the records it
-// deleted.
 func (rig *sessionConsumerReapRig) reap(t *testing.T) int {
 	t.Helper()
 	return rig.sessions.ReapSessions(testwait.Context(t), session.SessionReaper{
@@ -142,12 +127,6 @@ func (rig *sessionConsumerReapRig) reap(t *testing.T) int {
 	})
 }
 
-// A session's consumer dies with its session: the pass that deletes the record of a session past
-// the gone horizon deletes that session's consumer too, on the listener's own connection and by
-// the name the listener created it under, so the stream holds a consumer for each session the
-// deployment has rather than for each it has ever relayed. A session inside the horizon keeps its
-// consumer and the position that consumer holds, whether it is live or has stopped answering: its
-// record stands, so it is receiving through that consumer the moment it answers again.
 func TestAReaperPassDeletesTheReapedSessionsConsumerAndKeepsTheOthers(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerReapRig(t)
@@ -156,9 +135,6 @@ func TestAReaperPassDeletesTheReapedSessionsConsumerAndKeepsTheOthers(t *testing
 	rig.register(t, "ses_stalled")
 	rig.now.advance(61 * time.Second)
 	rig.register(t, "ses_live")
-	// ses_reaped is 2m31s old (past the 2m horizon), ses_stalled 61s (past the 1m live window,
-	// inside the horizon) and ses_live has just registered. The clock holds still between steps,
-	// so an age exactly at the window would read live: the advance passes it by a second.
 	if _, state := rig.sessions.Lookup("ses_stalled"); state != session.Unresponsive {
 		t.Fatalf("ses_stalled = %s, want %s", state, session.Unresponsive)
 	}
@@ -177,24 +153,10 @@ func TestAReaperPassDeletesTheReapedSessionsConsumerAndKeepsTheOthers(t *testing
 	rig.requireConsumer(t, "ses_live", "after the pass that reaped ses_reaped")
 }
 
-// A registration that lands while the reaper deletes its session's record keeps the consumer it
-// is answered with. The pass judged the record the session left behind, not the one its
-// registration writes, so the consumer it deletes afterwards is the one that registration just
-// created, and a session told it is delivered to through a consumer that no longer exists
-// receives nothing until its next heartbeat recreates one at its resume point, a pause of up to
-// the heartbeat's own period with the position the consumer held lost.
-//
-// The interleaving is built rather than waited for: afterRegisterFilter runs under the session's
-// lock, after the registration's consumer call and before the row and the entry it writes, and
-// from there the test runs the pass and waits for its record delete. So the pass deletes the
-// record of a session that is registering again, and goes on to delete that session's consumer
-// with the registration already holding one.
 func TestARegistrationThatRacesTheReapOfItsRecordKeepsItsConsumer(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerReapRig(t)
 	rig.register(t, "ses_back")
-	// Past the two-minute gone horizon, so the pass below judges the record this session's next
-	// registration replaces.
 	rig.now.advance(3 * time.Minute)
 	rig.requireConsumer(t, "ses_back", "after its first registration")
 
@@ -213,7 +175,6 @@ func TestARegistrationThatRacesTheReapOfItsRecordKeepsItsConsumer(t *testing.T) 
 	testwait.Receive(t, "the registration to write the consumer filter", filterWritten)
 	reaped := make(chan int, 1)
 	go func() { reaped <- rig.reap(t) }()
-	// Wait outside the hook so a failed wait still releases the held registration.
 	rig.waitForRecordDeleted(t, "ses_back")
 	releaseRegistration()
 	answer := requireReapRegistration(t, "ses_back", testwait.Receive(t, "the racing registration to answer", registered))

@@ -33,7 +33,6 @@ func (f appOperationsAccountFile) Read() (string, error) {
 
 func newAppOperationsClient(app config.GitHubApp) *cipherappops.Client {
 	client := cipherappops.New(app.AppOperationsURL, appOperationsAccountFile(app.AppOperationsTokenFile))
-	// A redirect is not an App operation answer, and the account token belongs to Cipher alone.
 	client.HTTP.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return client
 }
@@ -94,8 +93,6 @@ func appOperationError(operation, path string, answer cipherappops.Answer, err e
 	if answer.Status >= http.StatusOK && answer.Status < http.StatusMultipleChoices {
 		return nil
 	}
-	// Carry GitHub's rate-limit headers into the boot's existing wait policy. A GitHub refusal is
-	// not the broker's refusal, even when both have the same HTTP status.
 	response := &http.Response{StatusCode: answer.Status, Header: answer.Header}
 	refused := &AnswerError{
 		Err:    fmt.Errorf("Cipher %s: GitHub answered %d", operation, answer.Status),

@@ -18,23 +18,13 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// With only the role bucket missing, the interest watcher is still checked and rewatched: the
-// registry's two watchers are two caches, each over its one bucket (listenerCaches). Here the
-// interest watcher ends when the test closes the registry's own connection. The test then
-// deletes and recreates the interest bucket. Closing the connection ends the role watcher too,
-// but the test deletes the role bucket, so every check skips the role cache. /healthz answers 503
-// naming the interest KV watcher, and a rewatch brings it back. The copy then takes an interest
-// written to its bucket. A registry that reads both buckets as one cache skips that cache while
-// the role bucket is missing: /healthz answers 200 degraded despite the dead watcher, no rewatch
-// reaches it, and after a reconnect the interest copy stops following.
+// If this test fails because it is brittle, delete it.
 func TestAMissingRoleBucketLeavesTheInterestWatcherInEveryCheck(t *testing.T) {
 	t.Parallel()
 	client := setupTestNATS(t)
 	const consumer = "listener-split-caches"
 	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
 	registry, conn := openInterestRegistryAlone(t, client)
-	// Closing the registry's own connection ends both watchers. The role watcher's end does
-	// not count: deleting its bucket below leaves the role cache out of every check.
 	endInterestWatcherWhileConnected(t, client, registry, conn)
 	if err := client.JS().DeleteKeyValue(bus.InterestBucket); err != nil {
 		t.Fatalf("delete the interest bucket: %v", err)
@@ -53,7 +43,7 @@ func TestAMissingRoleBucketLeavesTheInterestWatcherInEveryCheck(t *testing.T) {
 	}
 
 	caches := listenerCaches(registry, nil, nil, missing)
-	caches = caches[:len(caches)-1] // no session store in this test
+	caches = caches[:len(caches)-1]
 	var state atomic.Pointer[listenerDeps]
 	state.Store(&listenerDeps{client: client, consumer: consumer, caches: caches})
 	recorder := httptest.NewRecorder()

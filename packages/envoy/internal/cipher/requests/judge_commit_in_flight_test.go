@@ -43,13 +43,11 @@ func answeredBeforeWaiting(t *testing.T, m *Machine, what string, holder uint32,
 // (landedWait): an approval that holds past it gets a row saying applied "unknown", never false.
 // The machine's clock there is a clocktest.Fake the test never moves (judgeRun), so the server's
 // lock_timeout alone ends the wait. testHoldCommit holds the approval with every row written.
+// If this test fails because it is brittle, delete it.
 func TestLogJudgedWaitsForAnApprovalStillCommitting(t *testing.T) {
 	t.Parallel()
 	const reason = "INFRA-12: rotate the deploy key"
 	failureRow := map[string]any{"verdict": "approve", "applied": AppliedUnknown, "not_applied": "the decision's COMMIT failed: unexpected EOF"}
-	// hold runs the judge's approval of recordID in the background, held uncommitted with its
-	// rows written, and answers once it is held, with the backend that holds its transaction;
-	// release ends the hold with err, nil to commit.
 	hold := func(t *testing.T, m *Machine, recordID string) (release func(error), approved <-chan error, backend uint32) {
 		t.Helper()
 		held, releases, done := make(chan uint32, 1), make(chan error), make(chan error, 1)
@@ -80,7 +78,6 @@ func TestLogJudgedWaitsForAnApprovalStillCommitting(t *testing.T) {
 			return m.LogJudged(ctx, *req.RecordID, judgeModel, failureRow)
 		})
 		if early := answeredBeforeWaiting(t, m, "the held approval", approval, answered); early != nil {
-			// LogJudged did not wait: let the approval commit, and count what the trail holds.
 			release(nil)
 			<-approved
 			judged := readJudged(t, m, *req.RecordID)

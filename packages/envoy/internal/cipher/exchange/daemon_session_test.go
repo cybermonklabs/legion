@@ -13,15 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// TestADaemonSessionIsOnlyAnEntrysFixedOne: a resource server takes a named-scope token of the
-// session legion-daemon:<P> with the one project P for the Legion daemon of P (the listener's
-// daemonCaller), so the exchange gives that session only as the fixed session of the daemon's own
-// entry. A caller that names it itself is refused, whatever names it: a pod of an account entry
-// that fixes no session, a workflow, a Google machine, a person's sign-in and a machine login.
-// Each of these can otherwise carry the named scope and project P. A pod-session registration is
-// refused the same way (the kubernetes provider's TestRegistrationRefusesWhatNeedsNoRegistration).
-// The control is the daemon's own entry, which fixes legion-daemon:ACME and trades for it whether
-// its request names the session or not, and the same callers naming any other session.
 func TestADaemonSessionIsOnlyAnEntrysFixedOne(t *testing.T) {
 	set := listed(t)
 	daemonOf := func(project string) string { return oauthwire.LegionDaemonSessionPrefix + project }

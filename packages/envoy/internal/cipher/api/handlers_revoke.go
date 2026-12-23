@@ -1,8 +1,3 @@
-// handlers_revoke.go: POST /v1/oauth/revoke — RFC 7009 token revocation, the route one of the
-// broker's own access tokens is ended through, an exchanged one included. It is authenticated by
-// the caller's own Kubernetes ServiceAccount token (accountAuth) and needs the relaysDecisions
-// power: ending one of the broker's tokens is the same authority as ending a machine login or a
-// grant, not the authority to read one back.
 package api
 
 import (
@@ -29,7 +24,6 @@ func (s *server) revokeOAuthToken(w http.ResponseWriter, r *http.Request, caller
 	if !readOAuthForm(w, r) {
 		return
 	}
-	// The two form fields are the caller's own text, so the line cuts each (answer.ClipFields).
 	slog.Info("token revocation relayed", answer.ClipFields([]any{"caller", callerName,
 		"client_id", r.PostForm.Get("client_id"), "token_type_hint", r.PostForm.Get("token_type_hint")})...)
 	s.deps.OAuth.Revoke(w, withoutCallerToken(r))

@@ -55,8 +55,10 @@ LIVE_STOP_OLD_WEB_COMMIT="$production_commit" bash scripts/e2e/dispatch-live-sto
   The selected checks run in the order below.
   A check can prepare its own stopped turn or withdrawal when the earlier check did not run.
 
-- `LIVE_STOP_BUILD_CACHE` can name a directory you created under `TMPDIR`.
-  The script reuses Go and Bun build inputs there and leaves that directory for you to remove.
+- On a shared development box, the script keeps the caller's `GOCACHE` and `GOMODCACHE`.
+  For a pod without those settings, it uses the run's cache directory for Go.
+  To reuse the fallbacks and the Bun cache across runs, set `LIVE_STOP_BUILD_CACHE` to an existing directory under `TMPDIR`.
+  The script leaves that directory for you to remove.
 
 | Check | What it verifies |
 | --- | --- |

@@ -1,10 +1,3 @@
-/**
- * An ask two collaborators' concurrent edits leave off its `paragraph+ bullet_list?` rule (here
- * a second option list) stays in every editor and in the shared Yjs document, where y-prosemirror
- * used to delete it, with all its text, the moment its `createChecked` threw (sjawhar/legion#2433). Local
- * edits on it still hold to the rule, and every other check y-prosemirror relies on is as before.
- */
-
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { pendingPictureAddress } from "@legion/contracts";
@@ -19,7 +12,6 @@ import { typeText, withMarksEditor } from "./marks-editor";
 import { SHARED_UNDO, withTwoEditors } from "./two-editors";
 
 const ASK_DOC = "Intro\n\n:::ask{#a1}\nWhich one?\n\n- Option A\n- After\n:::\n";
-/** Every word of `ASK_DOC` and of the list a collaborator adds to its ask. */
 const WORDS = ["Intro", "Which one?", "Option A", "After", "Option B"];
 
 function askOf(doc: ProseMirrorNode): ProseMirrorNode | undefined {
@@ -85,11 +77,6 @@ function childElement(element: Y.XmlElement, index: number): Y.XmlElement {
   return child;
 }
 
-/**
- * A one-item bullet list reading `text`, as y-prosemirror stores one: an element per node, each
- * carrying its node's attributes, copied from the ask's own list `template`, with a fresh block
- * id when `ids` and none otherwise.
- */
 function yBulletList(template: Y.XmlElement, text: string, ids: boolean): Y.XmlElement {
   const copy = (source: Y.XmlElement, child: Y.XmlElement | Y.XmlText): Y.XmlElement => {
     const element = new Y.XmlElement(source.nodeName);
@@ -144,12 +131,6 @@ test("an ask a collaborator gives a second option list survives in the view and 
   );
 });
 
-// A deliberate behaviour change, not a test weakened to pass: the block-id plugin now stamps
-// only inside the ranges a local edit changed, so a block a collaborator wrote - here a second
-// option list with no block id - is left exactly as it arrived by an edit that never touched it.
-// Its id is the collaborator's to mint or the server's to settle; this editor no longer writes
-// one into the shared document on the strength of an edit elsewhere. What this file is about
-// holds either way: the ask keeps both lists and every word, in the view and in Yjs.
 test("a collaborator's second option list without block ids keeps none through a local edit elsewhere", async () => {
   await withMarksEditor(
     ASK_DOC,
@@ -246,7 +227,6 @@ test("A19: menu keys take precedence in a two-list ask, then Enter splits a list
         key: "ArrowDown",
         cancelable: true,
       });
-      // Down twice goes round the menu's two items, Image to Link and back, so Enter picks Image.
       expect(view.someProp("handleKeyDown", (handle) => handle(view, down))).toBe(true);
       expect(view.someProp("handleKeyDown", (handle) => handle(view, down))).toBe(true);
       expect(view.state.selection.from).toBe(at);
@@ -299,7 +279,6 @@ test("a list a collaborator leaves holding a bare paragraph is still deleted", a
 });
 
 test("the server's block node types and the schema's typed blocks naming no parents are the live schema's block group", async () => {
-  // The list pmdoc's isBlockNodeType embeds (packages/envoy/internal/dispatch/pmdoc/node.go).
   const serverBlockNodeTypes: string[] = JSON.parse(
     readFileSync(
       new URL("../../envoy/internal/dispatch/pmdoc/schema/block-node-types.json", import.meta.url),
@@ -312,7 +291,6 @@ test("the server's block node types and the schema's typed blocks naming no pare
       const blockGroup = Object.values(view.state.schema.nodes)
         .filter((type) => type.isInGroup("block"))
         .map((type) => type.name);
-      // A typed block naming parents (a reading) is in no node group, on either side.
       const accepted = [
         ...serverBlockNodeTypes,
         ...blockSchema.types
@@ -388,10 +366,6 @@ test("Backspace over a selection from the question into an option of a two-list 
   );
 });
 
-/**
- * Cuts the selection as ProseMirror's cut listener does: every `handleDOMEvents.cut` first, then,
- * unless one takes the event, its own cut, which deletes the selection. Returns the event.
- */
 function cutSelection(view: EditorView): ClipboardEvent {
   const cut = new window.ClipboardEvent("cut", { bubbles: true, cancelable: true });
   if (!view.someProp("handleDOMEvents", (handlers) => handlers.cut?.(view, cut))) {
@@ -430,15 +404,10 @@ test("typing at a caret in a two-list ask inserts the text", async () => {
   );
 });
 
-// Settlement takes an ask's `state` off the live block once the fleet keeps the answer on the
-// ask's node alone. The editor's schema gives that server attribute no
-// default, so an edit inside the block - here a letter typed into its question - writes none back
-// into the shared document, although y-prosemirror writes every attribute the editor's node holds.
 test("an edit inside an ask block that holds no state leaves no state in Yjs", async () => {
   await withMarksEditor(
     ASK_DOC,
     ({ view, ydoc }) => {
-      // The server's settlement, delivered as a collaborator's update: the block's state comes off.
       const peer = peerOf(ydoc);
       requireYAsk(peer).removeAttribute("state");
       deliver(peer, ydoc);
@@ -447,7 +416,6 @@ test("an edit inside an ask block that holds no state leaves no state in Yjs", a
       view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, questionEnd)));
       typeText(view, "!");
       expect(blocks(requireAsk(view.state.doc))[0]).toEqual(["paragraph", "Which one?!"]);
-      // The letter reached the shared document (wrapped in the authorship mark it carries).
       expect(childElement(requireYAsk(ydoc), 0).toString()).toContain("!");
       expect(Object.keys(requireYAsk(ydoc).getAttributes())).not.toContain("state");
     },
@@ -490,11 +458,6 @@ test("cutting a selection inside one block of a two-list ask deletes it", async 
   );
 });
 
-/**
- * Offers a `beforeinput` of `inputType` (carrying `data`) to every `handleDOMEvents.beforeinput`,
- * as ProseMirror's listener does, and returns it; a browser applies its own edit to the DOM unless
- * one prevented it.
- */
 function beforeInput(view: EditorView, inputType: string, data: string | null): InputEvent {
   const event = new window.InputEvent("beforeinput", { cancelable: true, data, inputType });
   view.someProp("handleDOMEvents", (handlers) => handlers.beforeinput?.(view, event));
@@ -507,7 +470,6 @@ test("input without a keypress over a selection across blocks of a two-list ask 
     ({ view, ydoc }) => {
       peerAppendsList(ydoc, true);
       const from = textblockStart(view.state.doc, "Which one?") + "Which".length;
-      // Into the first list, which keeps an item after it: ProseMirror's edit throws and is declined.
       const intoFirst = textblockStart(view.state.doc, "Option A") + "Opt".length;
       view.dispatch(
         view.state.tr.setSelection(TextSelection.create(view.state.doc, from, intoFirst))
@@ -526,13 +488,6 @@ test("input without a keypress over a selection across blocks of a two-list ask 
   );
 });
 
-/**
- * Selects from after `Which` in the question to after `Opt` in the first list's first option of a
- * two-list ask, and returns a replace shaped like the one ProseMirror reads back from the DOM after
- * the browser edits that selection itself (`document.execCommand`, no `beforeinput`): it runs from
- * the selection's start to the end of the ask's content and leaves `Whichxion A` and the first
- * list's last option, so the second list, which the selection never touched, is dropped.
- */
 function readBackReplace(view: EditorView): Transaction {
   const { doc, schema } = view.state;
   const from = textblockStart(doc, "Which one?") + "Which".length;
@@ -561,7 +516,6 @@ test("a replace read back from the DOM that drops a list the selection never tou
     ({ view, ydoc }) => {
       peerAppendsList(ydoc, true);
       const tr = readBackReplace(view);
-      // The replace itself would apply: the ask's relaxed check accepts what it leaves.
       expect(blocks(requireAsk(tr.doc))).toEqual([
         ["paragraph", "Whichxion A"],
         ["bullet_list", "After"],
@@ -610,7 +564,6 @@ test("a whole-document replace and a Backspace joining the lists of a two-list a
     ASK_DOC,
     ({ handle, press, view, ydoc }) => {
       peerAppendsList(ydoc, true);
-      // The selection the read-back row makes, so only the edits' own shape decides.
       readBackReplace(view);
       handle.setMarkdown("Intro\n\n:::ask{#a1}\nWhich one?\n\n- Option A\n:::\n");
       expect(blocks(requireAsk(view.state.doc))).toEqual([
@@ -747,7 +700,6 @@ for (const [kind, refused] of [
     await withMarksEditor(
       "Intro\n\n:::ask{#a1}\nWhich one?\n\n- Option A\n:::\n",
       ({ view, ydoc }) => {
-        // A collaborator adds a leaf divider (or an empty paragraph) after the options.
         const peer = peerOf(ydoc);
         const block = new Y.XmlElement(kind);
         block.setAttribute(BLOCK_ID_ATTR, crypto.randomUUID());
@@ -811,7 +763,6 @@ for (const undo of ["local", "shared"] as const) {
   });
 }
 
-/** A reading reading `text`, as y-prosemirror stores one: its element holding one paragraph. */
 function yReading(text: string): Y.XmlElement {
   const reading = new Y.XmlElement("reading");
   reading.setAttribute(BLOCK_ID_ATTR, crypto.randomUUID());
@@ -837,8 +788,6 @@ test("an ask a collaborator closes with a reading keeps it, and keeps it when a 
       ]);
       expect(yAskChildren(ydoc)).toEqual(["paragraph", "bullet_list", "reading"]);
 
-      // A second collaborator's edit leaves a paragraph after the reading, which the ask's rule
-      // refuses: the ask is built all the same, its reading in it, as the server keeps it.
       const second = peerOf(ydoc);
       const held = requireYAsk(second);
       const stray = new Y.XmlElement("paragraph");
@@ -858,10 +807,8 @@ test("an ask a collaborator closes with a reading keeps it, and keeps it when a 
   );
 });
 
-/** `Intro`, then a decision whose content is `We ship on Friday.` and which holds no reading. */
 const DECISION_DOC = "Intro\n\n:::decision{#d1}\nWe ship on Friday.\n:::\n";
 
-/** The decision's element in `ydoc`'s fragment, which must hold one. */
 function requireYDecision(ydoc: Y.Doc): Y.XmlElement {
   const decision = ydoc
     .getXmlFragment("prosemirror")
@@ -878,11 +825,6 @@ test("a decision keeps its reading when a collaborator's paragraph lands after i
   await withMarksEditor(
     DECISION_DOC,
     ({ view, ydoc }) => {
-      // A person adds a paragraph at the end of the decision while an agent's write adds its first
-      // reading there. Both insert at the same index, and Yjs orders concurrent inserts there by
-      // client id, so the reading's lower id puts it first and leaves [paragraph, reading,
-      // paragraph], which the decision's own rule refuses. y-prosemirror deletes from the shared
-      // document every element it cannot build, so the decision must be built all the same.
       const agent = peerOf(ydoc);
       agent.clientID = 1;
       const person = peerOf(ydoc);

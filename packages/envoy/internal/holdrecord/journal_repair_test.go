@@ -82,11 +82,6 @@ func runKeyDeletes(t *testing.T, r rig, listed [][2]string, keep func(table, nam
 	return tables
 }
 
-// repairRows are TestTheHoldJournal's rows of a restore after a database writer's change that
-// only a hand repair clears, each repair followed as infra/README.md writes it: a released entry
-// of the live hold from another history (B5), which no longer ends it; an entry from another
-// history put back above a live hold, which the refusal names, with its repair; a live hold's
-// journal deleted; and a leaked signing key's repair.
 func TestHoldJournalManualRepair(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

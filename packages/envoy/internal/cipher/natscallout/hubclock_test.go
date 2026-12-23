@@ -9,23 +9,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The hub clock reads how long a hub server has waited on a request from that server's own
-// clock, the issue times on its requests, advanced by this replica's monotonic clock from when each
-// arrived, and never from this replica's wall clock, so a skew between the two machines decides
-// nothing. Each row starts from one moment on this replica (arrived) and one second on the hub's
-// clock (hub); a request's lifetime there is two seconds, the hub's authorization timeout.
 func TestTheHubClockDropsOnlyRequestsTheHubHasGivenUpOn(t *testing.T) {
 	t.Parallel()
 	const lifetime = 2
 	arrived := time.Now()
 	for name, row := range map[string]struct {
-		// earlier is a request the same server sent before, read at its own arrival, or none.
-		earlier *hubReading
-		// server is the request's server; "hub" unless the row names another.
-		server string
-		// waited is how long the request has been on this replica since it arrived.
-		waited time.Duration
-		// sinceEarlier is how long after earlier's arrival the request is read.
+		earlier      *hubReading
+		server       string
+		waited       time.Duration
 		sinceEarlier time.Duration
 		gaveUp       bool
 	}{

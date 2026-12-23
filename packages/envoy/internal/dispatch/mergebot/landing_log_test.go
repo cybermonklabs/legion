@@ -6,7 +6,6 @@ import (
 	"testing"
 )
 
-// A discarded tested group is otherwise visible only in database columns no route serves.
 func TestMergeBotLandingLogsEachFailureWithItsReason(t *testing.T) {
 	r, g := newLandingRig(t)
 	g.refuse[2] = "GitHub refused the merge"

@@ -31,7 +31,6 @@ import {
   seedWritingBoxes,
 } from "./writing-boxes";
 
-/** Each list item line the rows type, and the start of the line the newline key makes after it. */
 const CONTINUED = [
   ["- One", "- "],
   ["1. One", "2. "],
@@ -43,9 +42,6 @@ const CONTINUED = [
   ["> - One", "> - "],
 ] as const;
 
-/** Each list whose last item the rows empty: the text before the key, the text the key leaves,
- *  with the emptied line blank and the caret on a new line below it, and what CommonMark reads in
- *  that text with `Thanks` typed at the caret (`reading`). */
 const EMPTIED = [
   { before: "- One\n- ", ended: "- One\n\n", read: [{ list: ["One"] }, "Thanks"] },
   { before: "- One\n  - ", ended: "- One\n\n", read: [{ list: ["One"] }, "Thanks"] },
@@ -58,8 +54,6 @@ const EMPTIED = [
   },
 ] as const;
 
-/** The blocks CommonMark reads in `node`, in order: a list as its items' words, a quote as the
- *  blocks it holds, a paragraph as its words, and any other block as its type. */
 function reading(node: MarkdownNode): unknown[] {
   return (node.children ?? []).map((block) => {
     if (block.type === "list") return { list: (block.children ?? []).map(itemWords) };
@@ -70,7 +64,6 @@ function reading(node: MarkdownNode): unknown[] {
   });
 }
 
-/** The sends `page` makes from now on to `box`'s endpoint (`sendTarget`), each as its URL. */
 function recordSends(page: Page, world: BoxWorld, box: Box): string[] {
   const { endpoint } = sendTarget(world, box);
   const sent: string[] = [];
@@ -118,10 +111,6 @@ for (const box of boxes) {
     const { field, scope } = await openBox(page, world, box);
     const newline = newlineKey(box);
     const sent = recordSends(page, world, box);
-    // Each press of the newline key at `at` in `before` gives `after` with the caret at `to`, and
-    // one undo takes back each press that continues a list; a plain new line is undone as at
-    // `main`, with the typing before it. A fence that opens above the item leaves the item's line a
-    // list item line to the key, which reads no other line.
     for (const [before, at, after, to, listed] of [
       ["- Alpha", "- Al".length, "- Al\n- pha", "- Al\n- ".length, true],
       ["```\n- b", "```\n- b".length, "```\n- b\n- ", "```\n- b\n- ".length, true],
@@ -145,7 +134,6 @@ for (const box of boxes) {
     }
 
     if (box !== "message") {
-      // The new thread's Message box has no reference picker: `@` there is a letter.
       await field.fill("- Parent\n- ");
       await keyboardOnly(field);
       await caret(field, "- Parent\n- ".length);
@@ -165,7 +153,6 @@ for (const box of boxes) {
       await expectSent(page, world, box, field, "- One");
       return;
     }
-    // Where Enter is the newline key, Shift+Enter makes a plain new line.
     await field.fill("- One");
     await caret(field, "- One".length);
     await field.press("Shift+Enter");
@@ -207,8 +194,6 @@ for (const box of boxes) {
       expect(reading(fromMarkdown(written)), "what CommonMark reads in the box's text").toEqual(
         read
       );
-      // Dispatch's composers send no draft whose every line is quoted: a quote is the words a
-      // message answers (`ownWords` in `web/src/features/threads/quote-reply.ts`).
       if (written.split("\n").some((line) => !/^ {0,3}>/.test(line))) {
         await expectSent(page, world, box, field, written);
       }
@@ -230,14 +215,10 @@ test(`decline note: one character under the note's ${DISPATCH_EVENT_BODY_MAX}-ch
   await load(field, item);
   await caret(field, item.length);
   await field.press("Enter");
-  // The next item's marker does not fit, so the key leaves the press to the browser, whose own
-  // newline does (`textareaListNewline`).
   await expect(field, "the newline key at the note's length limit").toHaveValue(`${item}\n`);
 });
 
 // SLOW(>=2s): Opens the spec's margin compose as an ask, types a list item in the first option's label and presses Enter, then Shift+Enter, there.
-// The label adds an option on Enter, with Shift or without, as at `main`: the host takes the key
-// before the newline key's list edit would (`MentionComposer`'s option label).
 test("ask option label: Enter and Shift+Enter each add an option, and the label keeps its list item", async ({
   page,
 }) => {

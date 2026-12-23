@@ -1,10 +1,5 @@
 package main
 
-// private_frames_test.go holds the relay's half of the private rule (private_frames.go): on a
-// shared listener's rig (newPrivateRig), a session that stored a wildcard reaching PRIV's issue
-// events while PRIV was public receives none of them from the moment PRIV is private, and the
-// controls beside it receive the same event.
-
 import (
 	"encoding/json"
 	"fmt"
@@ -31,10 +26,6 @@ const (
 	issueWild  = "notifications.dispatch.issue.>"
 )
 
-// A session registers the wildcard of every issue's events while PRIV is public. PRIV is then made
-// private before the session's next registration. With a token naming only INFRA, PRIV's event does
-// not reach the session, counted once, and INFRA's after it does. The controls receive PRIV's event:
-// PRIV left public, a token naming PRIV, and a session registered on the shared bearer.
 func TestAStoredWildcardHandsNoFrameOfAProjectMadePrivate(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -82,13 +73,6 @@ func TestAStoredWildcardHandsNoFrameOfAProjectMadePrivate(t *testing.T) {
 	}
 }
 
-// The verdict itself, for each registration entry and each state of the copy: a frame of PRIV to a
-// session whose entry says a broker token naming only INFRA registered it is dropped while the
-// copy reads PRIV private, and given back while the copy cannot be acted on; so is one to a session
-// whose entry an earlier build wrote, which names INFRA and carries no broker-token mark. A session
-// registered with no broker token, and a frame of the token's own project, of a public project or
-// of no project, pass. A session the cache holds no entry of has a frame of PRIV given back, and
-// every frame of a project while the copy cannot be acted on.
 func TestThePrivateFrameVerdict(t *testing.T) {
 	t.Parallel()
 	known := newPrivateProjects(nil, nil)
@@ -136,13 +120,6 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 	}
 }
 
-// A frame on the session's own agent subject is judged by what its envelope carries, as the
-// edge's frame rule reads it: a role forward by its lane's project, a role-marked send by its
-// role's, a forwarded topic by its topic's, a Dispatch frame by its event's project, on the
-// session's subject or on a role lane whose name holds no project. A frame of PRIV is dropped for
-// a token naming only INFRA; the token's own role, a public project's event, a person's message in
-// the session's own conversation and a session's send, which name no private project, pass; and a
-// session registered with no broker token is handed every one of them.
 func TestPrivateProjectFramesOnAnAgentSubjectAreWithheld(t *testing.T) {
 	t.Parallel()
 	private := newPrivateProjects(nil, nil)
@@ -190,13 +167,6 @@ func TestPrivateProjectFramesOnAnAgentSubjectAreWithheld(t *testing.T) {
 	}
 }
 
-// A session whose token names only INFRA claims PRIV's role while PRIV is public and stays
-// registered as PRIV becomes private, with no registration after. A role notice published to PRIV's
-// lane, which the role forwarder hands to the holder's own agent subject, and Dispatch's event of a
-// PRIV issue routed to that subject are dropped and counted, and nothing of them reaches the
-// session before a marker: what it receives is a person's message in its own conversation, which
-// names no project, and an INFRA event. The controls receive all four: PRIV left public, and a
-// token naming PRIV.
 func TestARoleClaimedWhileItsProjectWasPublicHandsNothingOnceItIsPrivate(t *testing.T) {
 	t.Parallel()
 	own := contracts.LegacyAgentSubject(payloadSession)
@@ -268,7 +238,6 @@ func TestARoleClaimedWhileItsProjectWasPublicHandsNothingOnceItIsPrivate(t *test
 	}
 }
 
-// consumerInfo is the server's state of sessionID's session consumer.
 func consumerInfo(t *testing.T, rig *privateRig, sessionID string) *natsgo.ConsumerInfo {
 	t.Helper()
 	name, ok := bus.SessionConsumerName(sessionID)
@@ -282,13 +251,6 @@ func consumerInfo(t *testing.T, rig *privateRig, sessionID string) *natsgo.Consu
 	return info
 }
 
-// A frame the relay cannot judge yet is given back, not dropped: while the copy holds no list it
-// may act on, a frame of PRIV to a session whose token names only INFRA is left unacknowledged
-// and uncounted while an INFRA event after it is delivered and acknowledged, and it reaches the
-// session once the list answers with PRIV public. A frame the relay dropped is acknowledged: once
-// PRIV is private a frame of PRIV is counted and the consumer's acknowledgement floor passes it,
-// and when PRIV is public again it is not delivered, the session's next frame being a marker
-// stored after the switch.
 func TestAGivenBackFrameWaitsAndADroppedFrameIsNotDeliveredLater(t *testing.T) {
 	t.Parallel()
 	var offset atomic.Int64
@@ -329,11 +291,6 @@ func TestAGivenBackFrameWaitsAndADroppedFrameIsNotDeliveredLater(t *testing.T) {
 	standIn.noneBefore(t, third)
 }
 
-// A misrouted role message of PRIV's role - stored on the agent subject of a session whose token
-// names only INFRA while PRIV's own session holds the role - is moved to the holder rather than
-// dropped: on a listener that holds private projects, the relay reads the role's claim before it
-// judges a frame on an agent subject (judgeFrame). The INFRA session receives nothing of it before
-// a marker, and PRIV's holder receives it.
 func TestAMisroutedPrivateRoleFrameIsKeptForItsCurrentHolder(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
@@ -355,11 +312,6 @@ func TestAMisroutedPrivateRoleFrameIsKeptForItsCurrentHolder(t *testing.T) {
 	}
 }
 
-// A session whose token names only INFRA holds PRIV's role, claimed while PRIV was public, and a
-// role message of it reaches the relay while the relay's read of the role's claim waits. PRIV
-// becomes private during that read: the relay judges the frame by the list as it stands once the
-// read has answered, so the frame is dropped and counted, and the session receives nothing of it
-// before a marker.
 func TestThePrivateRoleFrameGateRunsAfterTheClaimRead(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
@@ -395,10 +347,6 @@ func TestThePrivateRoleFrameGateRunsAfterTheClaimRead(t *testing.T) {
 	}
 }
 
-// The relay holds a session to the registration entry the session registry replicates, not to
-// anything the replica that took the registration kept: a relay with no state of its own, as a
-// replica that took no registration of either session, drops a frame of PRIV to a session a
-// broker token naming only INFRA registered and passes it to one the shared bearer registered.
 func TestPrivateRelayUsesRegistrationFromAnotherReplica(t *testing.T) {
 	t.Parallel()
 	const service = "ses_remote_service"

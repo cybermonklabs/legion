@@ -12,18 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The copy of where an issue stands (issues.phase, held_from and hold_reason, the Phase and Hold a
-// read of the issue gives) has one writer, PutStanding, which writes it from the standing it is
-// handed and never from the issue's own Phase and Hold. So a write of an issue whose Phase names
-// another phase than the standing it is handed, as a copy read for one of its tasks would, writes
-// the standing: a new record written at admitted stands at admitted with no hold, though the issue
-// names a hold, and an update at testing stands at testing, though the issue names reviewing.
-// PutStanding refuses a standing that names no phase, naming the issue, and writes nothing.
-//
-// The fault it catches is a write of the copy from the issue handed in (its control: PutStanding
-// writes PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}, under which the new record reads back
-// held, and the update reads back at reviewing).
 func TestOnlyPutStandingWritesWhereAnIssueStands(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -63,9 +53,6 @@ func TestOnlyPutStandingWritesWhereAnIssueStands(t *testing.T) {
 	stands(phase.Testing, "a refused PutStanding")
 }
 
-// Both public issue writers refuse a standing that names no phase and every generation that cannot
-// fit a bigint before touching the transaction. A nil transaction makes a missing guard fail at its
-// first use.
 func TestBothIssueWritersRefuseNoPhaseAndGenerationOverflow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

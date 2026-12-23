@@ -2,7 +2,6 @@ package cleangroups
 
 import "math/bits"
 
-// A bitset is a set of small non-negative integers, the indexes of one problem's candidates.
 type bitset []uint64
 
 func newBitset(n int) bitset { return make(bitset, (n+63)/64) }
@@ -50,7 +49,6 @@ func (b bitset) count() int {
 	return n
 }
 
-// lowest is the smallest member, -1 for none.
 func (b bitset) lowest() int {
 	for i, w := range b {
 		if w != 0 {
@@ -78,7 +76,6 @@ func (b bitset) subsetOf(o bitset) bool {
 	return true
 }
 
-// members lists the members in increasing order.
 func (b bitset) members() []int {
 	out := make([]int, 0, b.count())
 	for i, w := range b {
@@ -90,7 +87,6 @@ func (b bitset) members() []int {
 	return out
 }
 
-// restrict is b over vertices alone: member k for each vertices[k] in b.
 func (b bitset) restrict(vertices []int) bitset {
 	out := newBitset(len(vertices))
 	for k, v := range vertices {

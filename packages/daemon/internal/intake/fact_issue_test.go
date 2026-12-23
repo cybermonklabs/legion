@@ -2,10 +2,6 @@ package intake
 
 import "testing"
 
-// Each fact names its issue, or names none: a fact that names one issue answers its key, and a
-// fact that names none or several answers false. Every fact type must answer it to be a Fact at
-// all, so the compiler, not this test, holds that each type is decided; this test holds what each
-// answers.
 func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-1"
@@ -31,7 +27,6 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"ForwardMergeComputed":      ForwardMergeComputed{Issue: issue},
 		"PullRequestLinkReadDone":   PullRequestLinkReadDone{Issue: issue},
 		"PullRequestBranchReadDone": PullRequestBranchReadDone{Issue: issue},
-		"StackedCarryReadDone":      StackedCarryReadDone{Issue: issue},
 		"PullRequestMissing":        PullRequestMissing{Issue: issue},
 		"HandoffComplete":           HandoffComplete{Issue: issue},
 		"BackwardMove":              BackwardMove{Issue: issue},

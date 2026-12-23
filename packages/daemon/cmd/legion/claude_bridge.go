@@ -16,14 +16,6 @@ import (
 
 const claudeBridgeUsage = "usage: legion claude-bridge -- <claude argv…>"
 
-// newClaudeBridgeCommand is `legion claude-bridge`, which `legion worker-shim` runs in Oh My Pi's
-// place for a phase worker whose role runs on Claude Code (`worker_backends`): Oh My Pi's RPC
-// frames on its stdin and stdout, Claude Code's stream-json to the `claude -p` after `--`
-// (internal/claudebridge). Its own lines and refusals go to stderr, which the pane shows, through
-// the URL rule (claudebridge.Run's log, printRefusal); Claude Code's stderr goes there as Claude
-// Code writes it, since stderr is handed to it as the file it is. Its exit status is Claude Code's.
-// SIGHUP ends it as SIGTERM does: every process of a tmux pane gets it when the pane or its server
-// goes, and the bridge's shutdown is what ends Claude Code and removes its inbox.
 func newClaudeBridgeCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:    "claude-bridge -- <claude argv…>",
@@ -63,12 +55,6 @@ func runClaudeBridge(ctx context.Context, cmd *cobra.Command, args []string, std
 	return code
 }
 
-// ownDescriptor is where the bridge writes its frames to the shim: stdout, and when stdout is a file,
-// a close-on-exec duplicate of it on a descriptor of its own, which release closes. Go ends a process
-// with SIGPIPE when a write to descriptor 1 or 2 finds no reader, and a pane's shim dies with the
-// pane while the bridge still answers Claude Code's last lines; on any other descriptor that write
-// fails with EPIPE, which the bridge logs and outlives, so its shutdown still ends Claude Code and
-// removes its inbox. release never closes stdout itself.
 func ownDescriptor(stdout io.Writer) (frames io.Writer, release func(), err error) {
 	file, ok := stdout.(*os.File)
 	if !ok {

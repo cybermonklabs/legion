@@ -48,8 +48,9 @@
 #   For either merge base, two histories that share no commit exit 2, and so does a git merge-base
 #   that fails rather than answers.
 #   * a run outside GitHub Actions (GITHUB_ACTIONS is not true) that names no event: no base.
-#     The script prints the no-base fact CI_COMPARISON_KIND=none in place of a sha; this is the
-#     one place that writes it, and ci-leg.sh exports it in place of LEGION_BASE_SHA. The checks
+#     The script prints the no-base fact CI_COMPARISON_KIND=none in place of a sha, and ci-leg.sh
+#     exports it in place of LEGION_BASE_SHA. The off-box Go Job sets the same fact for its
+#     migration fixture build when the tested commit is already on main. The checks
 #     that compare a change with its base (check-daemon-api-contract.sh, dispatch-modules-mode.sh,
 #     clone-gate.ts, pmdoc/gen's differential.sh and edited-migrations) then run their head-only
 #     rules. A run with a base writes no CI_COMPARISON_KIND, and a run of ci.yaml, which always

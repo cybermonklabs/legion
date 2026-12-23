@@ -28,6 +28,7 @@ function waited(start: () => Promise<number | undefined>, waitMs: number) {
   })
 }
 
+// If this test fails because it is brittle, delete it.
 test("a starter that names no reader is a reason at once, not a wait to the bound", async () => {
   const elapsed = Promise.withResolvers<void>()
   const clock = spyOn(performance, "now").mockReturnValue(0)
@@ -50,6 +51,7 @@ test("a starter that names no reader is a reason at once, not a wait to the boun
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a starter still running at the hook's bound is a reason at the bound", async () => {
   const starter = Promise.withResolvers<number | undefined>()
   const elapsed = Promise.withResolvers<void>()

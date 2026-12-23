@@ -2,17 +2,6 @@
 
 package daemon
 
-// The owner of the Docker objects of one case of the broker boot recovery proof
-// (TestBrokerBootRecoveryLive): the case's bridge network, its nginx sidecar containers and its
-// sampler containers. The driver creates none of them itself. A reaper process creates each one
-// at the driver's request, one request at a time, and removes every object it created once the
-// driver ends, however the driver ends. The reaper reads its next request, or sees the end of the
-// driver, only after the docker command it is running has returned, so its cleanup never starts
-// while a create is still in flight, and it removes the object of a create whose driver was
-// killed while that create ran.
-//
-// broker-boot-recovery.sh copies this file into the base's tree.
-
 import (
 	"bufio"
 	"crypto/rand"
@@ -26,76 +15,6 @@ import (
 	"syscall"
 )
 
-// bootDockerReaper is the reaper's shell script, run by sh (dash on Linux) with the journal's
-// path as $1. Its standard input is the request pipe, whose one writer is the driver, and its fd
-// 3 is the write end of the answer pipe, whose one reader is the driver.
-//
-// It ignores SIGPIPE, so an answer to a driver that is gone fails with EPIPE rather than killing
-// the reaper. It holds an exclusive flock on <journal>.lock on fd 9 from before its ready answer
-// to its exit, so a waiter that takes the lock after the driver saw it ready is granted it at the
-// reaper's exit and no earlier. It truncates the journal once it holds that lock, so the journal
-// is this reaper's record alone. It answers "refused <why>" and exits 1, with nothing created,
-// when it cannot open the lock file, take the lock or write the journal.
-//
-// The requests, each a header line, an "arg <value>" line per argument and an "end" line:
-//
-//	network <name>    runs docker network create <args> <name>
-//	container <name>  runs docker create --name <name> <args>
-//	start <id>        runs docker start <id>, with no argument
-//
-// Docker's standard input is /dev/null, so docker reads no request, and it gets neither fd 3 nor
-// fd 9. Docker's standard output goes to <journal>.stdout and its standard error to
-// <journal>.stderr; the reaper reads <said> and an inspect's verdict from them, and removes both
-// after its done line. A request that ends before its "end" line, has a header of another
-// shape, a reference that is no Docker name or ID, or a start with arguments, is recorded as broken
-// and runs nothing; the reaper then reads no further request. The answer to a request, one line
-// on fd 3, is the text of its result line below after "result <seq> ", and the answer before the
-// first request is "ready".
-//
-// The journal is one line per fact, in the order the reaper learned it. Each field is one word,
-// but for a line's last field, <said>: the first line Docker wrote, to its standard error or else
-// to its standard output, with each control character taken out. <said> may hold spaces and may
-// be empty. <seq> numbers the requests from 1.
-//
-//	request <seq> <kind> <ref>          the request, written before its docker command runs; <kind>
-//	                                    is network, container or start, <ref> the name or the ID
-//	result <seq> id <id>                the create exited 0 and printed <id>, a hex ID, last
-//	result <seq> unknown <status> <said>  the create printed no ID or failed: an object of its
-//	                                    name may exist, and cleanup removes it by that name
-//	result <seq> started                the start exited 0
-//	result <seq> failed <status> <said>  the start exited <status>
-//	answer-failed <seq>                 the answer to request <seq> (0: the ready answer) could not
-//	                                    be written, so the driver is gone; cleanup starts
-//	broken <seq>                        request <seq> was not whole or not one the reaper knows
-//	cleanup                             no request comes any more
-//	remove <seq> <kind> <ref> <status> <said>  the removal of the object of create <seq>, newest
-//	                                    create first: docker rm --force --volumes <ref> or docker
-//	                                    network rm <ref>, <ref> being its ID, or its name where
-//	                                    the create was unknown
-//	version <status> <said>             docker version, once, after the removals
-//	verify <seq> present|absent|unverified <status> <said>  docker inspect of that object, absent
-//	                                    being the inspect of a container that answered "No such",
-//	                                    or Docker 28.0.4's whole answer for a network missing by
-//	                                    the ID its create printed: status 1, standard output "[]"
-//	                                    and standard error "Error response from daemon: network
-//	                                    <ID> not found", each compared byte for byte (cmp) with at
-//	                                    most one newline after it; "No such" proves no network
-//	                                    absent; unverified when docker version or the inspect
-//	                                    failed otherwise
-//
-// The summary follows, a line for each fact a reader reports, in this order:
-//
-//	leak <seq> <kind> <name> <ref>      the object is still present: a leak
-//	unknown <seq> <kind> <name> <status> <said>  a create that printed no ID, with Docker's answer
-//	                                    to the removal of its exact name; no unknown create is clean
-//	unverified <seq> <kind> <name> <ref> <status> <said>  Docker answered nothing on whether the
-//	                                    object exists
-//	done                                the last line; a journal without it is that of a reaper
-//	                                    that was killed itself
-//
-// The reaper exits 0 after done, whatever the summary holds. It uses no sleep, no retry and no
-// prefix, label or name filter: it removes and inspects each object by the ID its create printed,
-// or by the exact name chosen for it.
 const bootDockerReaper = `trap '' PIPE
 journal=$1
 lock=$journal.lock
@@ -240,26 +159,15 @@ note 'done'
 rm -f "$err" "$outf"
 exit 0`
 
-// bootDockerNamePattern is Docker's rule for a container name, which this owner also holds a
-// network's name to; bootDockerIDPattern is a Docker ID as the reaper records one.
 var (
 	bootDockerNamePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]+$`)
 	bootDockerIDPattern   = regexp.MustCompile(`^[0-9a-f]+$`)
 )
 
-// bootDockerName is the name of one Docker object of a case: prefix, 128 random bits and more
-// from crypto/rand (rand.Text's 26 base32 characters, lower-cased), and role, such as network,
-// sidecar-0 or sampler-1. The driver chooses it before the create, so the reaper can remove the
-// object by it where the create printed no ID. The random part makes it the name of no other
-// object, and its dashes, which lie outside hex, keep it from reading as any object's ID or ID
-// prefix. prefix must begin with a letter or digit, and prefix and role must hold only Docker's
-// name characters; the owner's creates refuse a name that does not.
 func bootDockerName(prefix, role string) string {
 	return prefix + "-" + strings.ToLower(rand.Text()) + "-" + role
 }
 
-// bootDockerOwner is the driver's side of the reaper (bootDockerReaper). Its methods send one
-// request each and wait for the reaper's answer; mu keeps one request in flight.
 type bootDockerOwner struct {
 	journal string
 
@@ -271,15 +179,6 @@ type bootDockerOwner struct {
 	closed  bool
 }
 
-// startBootDockerOwner starts the reaper that keeps journal, before the driver's first create, and
-// returns once the reaper holds the journal's lock and answered ready. The reaper runs in a
-// process group of its own, so a signal to the driver's group (an interrupt at a terminal,
-// timeout(1) at its bound) leaves it running. Its standard input is a pipe whose only writer is
-// this process, so the kernel closes the pipe when this process ends, however it ends. Its answers
-// come on a second pipe, whose write end is its fd 3; this process closes its own copy of that end
-// once the reaper has started, and keeps only the read end, so the reaper's answer fails with EPIPE
-// once this process is gone. Its standard output and error go nowhere: a reaper that held the
-// driver's output would keep go test waiting for it.
 func startBootDockerOwner(journal string) (*bootDockerOwner, error) {
 	reaper := exec.Command("sh", "-c", bootDockerReaper, "sh", journal)
 	reaper.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -311,19 +210,14 @@ func startBootDockerOwner(journal string) (*bootDockerOwner, error) {
 	return nil, fmt.Errorf("the reaper of %s did not start: it answered %q (read: %v) and exited (%v)", journal, ready, readErr, waitErr)
 }
 
-// createNetwork has the reaper run docker network create args name, and returns the network's ID.
 func (o *bootDockerOwner) createNetwork(name string, args ...string) (string, error) {
 	return o.create("network", name, args)
 }
 
-// createContainer has the reaper run docker create --name name args, args ending with the image
-// and its command, and returns the container's ID. The container does not run until start.
 func (o *bootDockerOwner) createContainer(name string, args ...string) (string, error) {
 	return o.create("container", name, args)
 }
 
-// create asks for one create of kind. A create that printed no ID is unknown: an object of that
-// name may exist, and the reaper removes it by its name at cleanup.
 func (o *bootDockerOwner) create(kind, name string, args []string) (string, error) {
 	if !bootDockerNamePattern.MatchString(name) || bootDockerIDPattern.MatchString(name) {
 		return "", fmt.Errorf("create %s %q: the name must match %s and hold a character outside hex, so it is no object's ID or ID prefix; nothing was sent", kind, name, bootDockerNamePattern)
@@ -342,8 +236,6 @@ func (o *bootDockerOwner) create(kind, name string, args []string) (string, erro
 	return "", fmt.Errorf("the reaper answered the create of %s %s with %q", kind, name, answer)
 }
 
-// start has the reaper run docker start id, for a container that createContainer created, so a
-// start that fails still leaves the reaper the container's ID to remove.
 func (o *bootDockerOwner) start(id string) error {
 	if !bootDockerIDPattern.MatchString(id) {
 		return fmt.Errorf("start %q: not a Docker ID; nothing was sent", id)
@@ -362,9 +254,6 @@ func (o *bootDockerOwner) start(id string) error {
 	return fmt.Errorf("the reaper answered docker start %s with %q", id, answer)
 }
 
-// ask sends the request kind ref with args, and returns the reaper's answer line. It refuses an
-// argument the line protocol cannot carry, a newline or a NUL, before it writes anything, so the
-// reaper never reads half a request from a live driver.
 func (o *bootDockerOwner) ask(kind, ref string, args []string) (string, error) {
 	var request strings.Builder
 	request.WriteString(kind + " " + ref + "\n")
@@ -390,9 +279,6 @@ func (o *bootDockerOwner) ask(kind, ref string, args []string) (string, error) {
 	return strings.TrimSuffix(answer, "\n"), nil
 }
 
-// close closes the request pipe and waits for the reaper to exit, after its removals, its
-// verification and the summary it writes into the journal. The journal, not the error, says
-// whether an object leaked: the error says only that the reaper itself failed.
 func (o *bootDockerOwner) close() error {
 	o.mu.Lock()
 	defer o.mu.Unlock()

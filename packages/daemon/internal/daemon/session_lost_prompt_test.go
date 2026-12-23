@@ -1,10 +1,5 @@
 package daemon
 
-// The fourth place a lost session is reported is the session that replaces it
-// (dispatch://INFRA-714 R8): nothing in a new session says an older one existed, so an agent
-// started on a claim whose session is gone would read an empty transcript as a fresh start and
-// redo work that is already pushed.
-
 import (
 	"strings"
 	"testing"
@@ -42,15 +37,6 @@ func TestTheAddressingTellsAFreshAgentThatItsSessionWasLost(t *testing.T) {
 	}
 }
 
-// A launch that has Oh My Pi resume the session by its id through an older pod launcher is told
-// that its workspace may have been recreated, holding what was pushed to the claim's own branch:
-// the branch of the task its pending delivery is of (supervise.Delivery.Branch), and the issue's
-// own for a delivery that names none or a claim that holds none. For an agent on a task's own
-// branch, legion/LEGION-209.b, the issue's branch is another task's.
-//
-// The fault it catches is a resumed agent of a task told that its workspace holds the issue's
-// branch (its control: the sentence naming claim.IssueBranch, under which the agent of b is told
-// legion/LEGION-209).
 func TestTheRecreatedWorkspaceSentenceNamesTheClaimsOwnBranch(t *testing.T) {
 	t.Parallel()
 	token, err := claim.NewToken("legion", "LEGION-209", claim.RoleTester)

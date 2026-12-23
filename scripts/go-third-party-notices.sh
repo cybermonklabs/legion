@@ -22,14 +22,24 @@ if [ ! -f "$module_dir/go.mod" ]; then
   echo "go-third-party-notices: go-licenses is built from $module_dir, which holds no go.mod" >&2
   exit 1
 fi
-module_sum="$(cksum <"$module_dir/go.mod")"
-tool_dir="${XDG_CACHE_HOME:-$HOME/.cache}/legion/go-licenses-${module_sum%% *}-$go_version-$go_hostos-$go_hostarch"
-tool="$tool_dir/go-licenses"
-if [ ! -x "$tool" ]; then
-  mkdir -p "$tool_dir"
-  GOWORK=off GOOS="$go_hostos" GOARCH="$go_hostarch" CGO_ENABLED=0 GOFLAGS='' \
-    "$go_cmd" -C "$module_dir" build -o "$tool.$$" github.com/google/go-licenses/v2
-  mv -f "$tool.$$" "$tool"
+if [ -n "${GO_LICENSES:-}" ]; then
+  tool=$GO_LICENSES
+  pinned="$(awk '$1 == "github.com/google/go-licenses/v2" { print $2 } $1 == "require" && $2 == "github.com/google/go-licenses/v2" { print $3 }' "$module_dir/go.mod")"
+  built="$("$go_cmd" version -m "$tool" | awk '($1 == "mod" || $1 == "dep") && $2 == "github.com/google/go-licenses/v2" { print $3 }')"
+  if [ -z "$pinned" ] || [ "$built" != "$pinned" ]; then
+    echo "go-third-party-notices: GO_LICENSES is $tool, whose build information names go-licenses ${built:-at no release}, not ${pinned:-the release} $module_dir/go.mod requires" >&2
+    exit 1
+  fi
+else
+  module_sum="$(cksum <"$module_dir/go.mod")"
+  tool_dir="${XDG_CACHE_HOME:-$HOME/.cache}/legion/go-licenses-${module_sum%% *}-$go_version-$go_hostos-$go_hostarch"
+  tool="$tool_dir/go-licenses"
+  if [ ! -x "$tool" ]; then
+    mkdir -p "$tool_dir"
+    GOWORK=off GOOS="$go_hostos" GOARCH="$go_hostarch" CGO_ENABLED=0 GOFLAGS='' \
+      "$go_cmd" -C "$module_dir" build -o "$tool.$$" github.com/google/go-licenses/v2
+    mv -f "$tool.$$" "$tool"
+  fi
 fi
 if [ "$1" = --install ]; then
   exit 0

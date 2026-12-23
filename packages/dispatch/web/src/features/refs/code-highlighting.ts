@@ -42,7 +42,6 @@ const highlighting = new WorkerQueue<
   withoutTheWorker: () => undefined,
 });
 
-/** Known languages share pending jobs and successful tokens across editor and reader surfaces. */
 export const requestCodeHighlighting: CodeHighlighter = (text, info, draw) => {
   const language = codeLanguage(info);
   if (language === undefined) {
@@ -55,12 +54,10 @@ export const requestCodeHighlighting: CodeHighlighter = (text, info, draw) => {
     draw(cached);
     return () => {};
   }
-  // A later pass can retry even when a previous worker could not start or crashed.
   highlighting.recover();
   return highlighting.wait(key, () => ({ key, language, text }), draw);
 };
 
-/** Wrap text leaves, not their authored parents: search marks stay around their words. */
 function colorCode(code: HTMLElement, tokens: readonly CodeToken[]): void {
   const walker = code.ownerDocument.createTreeWalker(code, NodeFilter.SHOW_TEXT);
   let node = walker.nextNode() as Text | null;
@@ -97,7 +94,6 @@ function colorCode(code: HTMLElement, tokens: readonly CodeToken[]): void {
   }
 }
 
-/** Counts `block`'s text before a point; a clone's text is the same, so the count fits it too. */
 function textOffset(block: HTMLElement, node: Node, offset: number): number {
   const range = block.ownerDocument.createRange();
   range.setStart(block, 0);
@@ -105,7 +101,6 @@ function textOffset(block: HTMLElement, node: Node, offset: number): number {
   return range.toString().length;
 }
 
-/** Finds where `textOffset`'s count falls in a clone's text; a node's end stays in that node. */
 function textPoint(block: HTMLElement, offset: number): [Node, number] {
   const walker = block.ownerDocument.createTreeWalker(block, NodeFilter.SHOW_TEXT);
   let left = offset;
@@ -118,7 +113,6 @@ function textPoint(block: HTMLElement, offset: number): [Node, number] {
   return [block, block.childNodes.length];
 }
 
-/** Holds a selection touching `source`, inner points as text offsets, for its clone to take. */
 function keepSelection(source: HTMLElement): ((colored: HTMLElement) => void) | undefined {
   const selection = source.ownerDocument.getSelection();
   if (selection === null) return undefined;
@@ -132,21 +126,14 @@ function keepSelection(source: HTMLElement): ((colored: HTMLElement) => void) | 
     : undefined;
   if (anchorText === undefined && focusText === undefined) return undefined;
   return (colored) => {
-    // A point outside the block keeps its node and offset: `replaceWith` leaves both valid.
     const anchor: [Node, number] =
       anchorText === undefined ? [anchorNode, anchorOffset] : textPoint(colored, anchorText);
     const focus: [Node, number] =
       focusText === undefined ? [focusNode, focusOffset] : textPoint(colored, focusText);
-    // Anchor first, then focus: a selection made backwards stays backwards.
     selection.setBaseAndExtent(...anchor, ...focus);
   };
 }
 
-/** Never use this on editable DOM. ProseMirror receives the same tokens as decorations.
- *  Only the `code` element is copied and coloured. A code block's `pre` is the box that scrolls
- *  sideways and keeps the block's Tab stop, so it stays in place: the reader's focus, scroll and
- *  selection stay on it, and so does a key's scroll that is still animating as the colours arrive.
- *  A copied box starts at 0 and would lose that scroll. */
 export function drawCodeHighlights(root: HTMLElement): () => void {
   const cancels: (() => void)[] = [];
   for (const code of root.querySelectorAll<HTMLElement>(
@@ -168,8 +155,6 @@ export function drawCodeHighlights(root: HTMLElement): () => void {
         const colored = code.cloneNode(true) as HTMLElement;
         colorCode(colored, tokens);
         drawnSources.set(colored, code);
-        // A compact preview draws its code alone, so there the copy is the box the reader is on.
-        // It starts unscrolled, unselected and unfocused, so the scroll, selection and focus carry over.
         const { scrollLeft } = code;
         const putSelectionOn = keepSelection(code);
         const heldFocus = code.contains(code.ownerDocument.activeElement);
@@ -185,7 +170,6 @@ export function drawCodeHighlights(root: HTMLElement): () => void {
   };
 }
 
-/** Clears page-owned work and successes when a test replaces the worker. */
 export function resetCodeHighlighting(): void {
   highlighting.clear();
   highlighting.recover();

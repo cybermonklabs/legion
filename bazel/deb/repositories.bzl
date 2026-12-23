@@ -3,12 +3,12 @@
 _TRIPLET = {"amd64": "x86_64-linux-gnu", "arm64": "aarch64-linux-gnu"}
 _ARCH = {"amd64": "amd64", "x86_64": "amd64", "arm64": "arm64", "aarch64": "arm64"}
 
-_RUNNER = """#!/bin/sh
+_RUNNER = """#!/usr/bin/env bash
 wrapper=$(readlink -f -- "$0") || exit
 here=$(CDPATH= cd -- "$(dirname -- "$wrapper")/.." && pwd) || exit
 LD_LIBRARY_PATH="$here/root/usr/lib/{triplet}"
 export LD_LIBRARY_PATH
-exec "$here/root/{path}" "$@"
+exec -a "$(basename -- "$0")" "$here/root/{path}" "$@"
 """
 
 def _host_runtime(rctx, machine):

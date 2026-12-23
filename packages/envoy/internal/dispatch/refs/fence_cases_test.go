@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text/fencecases"
 )
 
-// TestTheQuestionMapReadsTheFenceCases reads the shared fence cases
-// (packages/envoy/internal/dispatch/text/testdata/cases/fences.json) with QuestionMap: for each
-// row whose line is the ask line `:::ask{#q1}`, a document whose latest version is the row's text,
-// with the ask settlement made for its block q1, maps q1 to that ask exactly where the line is
-// prose, and holds no question where the line is code, as pmdoc.QuestionBlocks reads it. The test
-// is adapted from cybermonklabs/legion#6887 (INFRA-7366).
 func TestTheQuestionMapReadsTheFenceCases(t *testing.T) {
 	t.Parallel()
 	cases := fencecases.Read(t, "../text/testdata/cases/fences.json")

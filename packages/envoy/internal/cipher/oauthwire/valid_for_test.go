@@ -10,23 +10,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// TestValidForTellsItsAbsenceFromZero: an answer's valid_for is written exactly when the broker
-// sets it. An answer that sets none leaves the member out, as an answer that is not active and
-// every answer of a broker built before the member do; 0 and a positive count are written as the
-// numbers they are. Each reads back as it was written, nil apart from 0, so a reader tells an
-// answer that holds for no time from one that says nothing. An answer that is not active is
-// written as RFC 7662's bare {"active":false}, with no valid_for beside it.
-//
-// Controls: ValidFor declared as a plain int64 with omitempty writes no member for 0, and the zero
-// row fails; declared without omitempty, it writes null for none, and the none row and the bare
-// inactive answer fail.
 func TestValidForTellsItsAbsenceFromZero(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name     string
 		validFor *int64
-		// member is the member as the answer writes it, empty where it writes none.
-		member string
+		member   string
 	}{
 		{"none", nil, ""},
 		{"zero", new(int64(0)), `"valid_for":0`},
@@ -54,7 +43,6 @@ func TestValidForTellsItsAbsenceFromZero(t *testing.T) {
 	}
 }
 
-// describe is a valid_for as a failure prints it: its count, or none.
 func describe(validFor *int64) string {
 	if validFor == nil {
 		return "none"

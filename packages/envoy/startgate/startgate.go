@@ -1,16 +1,5 @@
-// Package startgate holds the start gate of a server of the clustered NATS hub: the shell script
-// that runs before nats-server, in the server's pod, and holds a server whose JetStream store holds
-// no data until a release file names a recovery id.
 package startgate
 
-// Script is the start gate: one POSIX sh script, for the hub image's /bin/sh (BusyBox ash) and any
-// other sh, run as
-//
-//	/bin/sh -c "$Script" start-gate <store_dir> <server_name> <pod_release_file> <bootstrap_release_file>
-//
-// Its own header says what each argument is, why a store holds data when a file is under
-// <store_dir>/jetstream, and when it passes. This constant is the script's one copy: every place
-// that runs the gate runs it.
 const Script = `#!/bin/sh
 # The start gate of a NATS hub server. It runs before nats-server: a server whose JetStream store
 # holds data passes at once, and one whose store holds none waits until a release file names a

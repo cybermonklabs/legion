@@ -13,12 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// closeEntryMigration is the store migration that stamps, once at the upgrade, the entry of each
-// issue that waited before this release.
 const closeEntryMigration = 20261221213719
 
-// upgradeEntries runs closeEntryMigration's statement on the rig's database, as the upgrade does,
-// its text as the migration set holds it.
 func upgradeEntries(t *testing.T, rig *waitRig) {
 	t.Helper()
 	all, err := migrations.All()
@@ -46,8 +42,6 @@ func TestAReadAfterTheUpgradesEntryClosesAnIssueThatWaitedBeforeIt(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The upgrade stamps the database's own moment, so the read before it and the clock after it
-	// are of the wall clock too.
 	before := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(t.Context(), "update issues set close_wait = null where key = $1", waitRoot); err != nil {

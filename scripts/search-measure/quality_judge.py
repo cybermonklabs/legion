@@ -26,19 +26,19 @@ DEFAULT_KEY_ENV = "LEGION_GATEWAY_KEY_INFRA"
 DEFAULT_WORKERS = 4
 SECOND_JUDGE = "openai/gpt-6.2-sol"
 OPENAI_SECOND_JUDGE = "claude-opus-5-5"
-# JudgePrompt.hash of the System and User blocks parsed from the reference set's
-# judge-prompt.md (not a hash of the document), pinned as the held-out salt is.
-# On the reference set's issue, the run's judge and the second judge each count
-# as version 1's judge only with the pinned model and this hash. Only version 1's
-# judge uses the stored pool grades. The run uses the stored sample only when
-# its judge is version 1's judge.
+
+
+
+
+
+
 _REFERENCE_PROMPT_HASH = "6288ad93f06f"
-# The model that produced the reference set's stored pool grades.
+
 _REFERENCE_JUDGE_MODEL = "claude-opus-5-5"
 _FIELDS = re.compile(r"\{(query|project|context|item_text)\}")
-# The gateway can throttle for minutes. The waits add up to about eight minutes.
+
 _GATEWAY_WAITS = (2, 5, 15, 30, 60, 120, 240)
-# The gateway's Claude models think before they answer, and the thinking counts against max_tokens.
+
 _MAX_TOKENS = 4096
 
 
@@ -153,8 +153,8 @@ class JudgePrompt:
 
     @cached_property
     def hash(self):
-        # The one-line encoding names judgments already stored. The JSON pair
-        # keeps different System/User splits of the same text apart.
+
+
         text = json.dumps([self.system, self.user]) if "\n" in self.system else f"{self.system}\n{self.user}"
         return hashlib.sha256(text.encode()).hexdigest()[:12]
 
@@ -214,7 +214,7 @@ def sample_grades(data, *, query_set=None):
         if known_queries is not None and qid not in known_queries:
             raise ScoreRefused(f"sample line {number}: query {qid} not in the set")
         if query_set is not None and not query_set.keeps_query(qid):
-            # The model remains authoritative even when none of its stored sample pairs is selected.
+
             if not isinstance(current_model, str) or not current_model or model not in (None, current_model):
                 raise ScoreRefused(f"sample line {number}: expected the same second judge model for every pair")
             model = current_model
@@ -261,7 +261,7 @@ def _answered(row):
 
 
 def _merge_judgments(local, saved):
-    # Prefer the saved judgment unless only the local row answers the pair.
+
     return local | {pair: row for pair, row in saved.items()
                     if _answered(row) or pair not in local or not _answered(local[pair])}
 
@@ -356,8 +356,8 @@ class KeptJudgments:
         path = self.target(judge)
         if path.is_file():
             kept = _read_judgments(path.read_bytes(), judge.model, judge.prompt.hash, label=str(path))
-            # Runs that save never read this file: they grade again and publish. A published grade wins
-            # over a kept one, so this run scores as they do.
+
+
             saved = _merge_judgments(kept, saved)
         return saved, token
 
@@ -380,7 +380,7 @@ class JudgingSetup:
     prompt: JudgePrompt | None
     gateway: _Gateway | None
     workers: int
-    # Where each judge's grades are read and written: the set's issue, or the cache for score --no-save.
+
     store: IssueJudgments | KeptJudgments = field(repr=False)
     inputs: dict | None = field(default=None, repr=False)
 
@@ -424,7 +424,7 @@ def check_judging(query_set, artifacts, *, judge_model=None, judge_prompt=None, 
     second_uses_pool = is_set_judge(issue, meta, second_model, prompt, header_prompt)
     if not (set_judge and second_model == sample_model):
         sample = {}
-    # The stored sample is read whole; a half selection compares the judges on its own queries' pairs only.
+
     sample = _selected_pairs(query_set, sample)
     gateway = None if no_judge else _gateway_settings(gateway_url, gateway_key_env)
     return JudgingSetup(model, set_judge, second_model, sample, second_uses_pool, prompt, gateway, workers,
@@ -459,14 +459,14 @@ def _gateway_grade(judge, user, gateway_url, key):
         except (OSError, http.client.HTTPException) as error:
             failure = f"could not reach the judge gateway ({type(error).__name__})"
         except (ValueError, TypeError, IndexError, KeyError, RecursionError):
-            # The prompt's own rule: a malformed answer is retried once, then recorded unjudged.
+
             if retried_malformed:
                 return {"grade": None, "unjudged": "malformed answer"}, calls
             retried_malformed = True
             continue
-        # A throttle, a server error or a transport error is the gateway's state, not a judgment:
-        # it is waited out, and a gateway that stays down stops the run rather than marking the
-        # pair unjudged for good.
+
+
+
         wait = next(waits, None)
         if wait is None:
             raise GatewayUnavailable(failure)
@@ -537,7 +537,7 @@ def _selected_pairs(query_set, pairs):
 def _grade(judge, store, items, queries, candidates, stored, gateway, workers, *, inputs, query_set=None):
     local, judgments, token = inputs
     rows = _selected_pairs(query_set, _merge_judgments(local, judgments))
-    # A later run retries an unjudged pair, but not a grade or a model refusal.
+
     missing = [pair for pair in candidates if pair not in stored and (pair not in rows or not _answered(rows[pair]))]
 
     def grade(pair):
@@ -563,13 +563,13 @@ def _grade(judge, store, items, queries, candidates, stored, gateway, workers, *
             for future in as_completed(futures):
                 if future.exception() is not None:
                     failure = future.exception()
-                    # Leave the loop: a future that shutdown cancels before it starts never wakes
-                    # as_completed (only the worker that would have run it notifies the waiter),
-                    # so a loop that went on waiting would wait for ever.
+
+
+
                     break
         finally:
             threads.shutdown(wait=True, cancel_futures=True)
-        # Every call that finished, before the failure or while the running ones ended, is kept.
+
         for future in futures:
             if future.cancelled() or future.exception() is not None:
                 continue
@@ -578,7 +578,7 @@ def _grade(judge, store, items, queries, candidates, stored, gateway, workers, *
             calls += count
             graded += 1
     if graded:
-        # Written before a failure is raised, so the next run grades only what this one did not.
+
         store.write(judge, judgments, token, graded)
     if failure is not None:
         if isinstance(failure, GatewayUnavailable):
@@ -660,6 +660,6 @@ def grade_runs(query_set, items, candidates, setup, *, baseline_runs=()):
             calls += count
             unjudged.update(failures)
             refused.update(refusals)
-    # A stored sample may name a pair not in the current set's pools.
+
     agreement = kappa_text(original if use_stored else grades, sample)
     return JudgingResult(judge.id, grades, calls, unjudged, refused, setup.second_model, agreement)

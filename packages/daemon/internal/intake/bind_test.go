@@ -9,14 +9,8 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// jsTemporarilyUnavailable is JetStream's error code 10008, "JetStream system temporarily
-// unavailable", which a cluster member answers while its JetStream metadata is not ready, as on a
-// loaded machine right after a consumer's create.
 const jsTemporarilyUnavailable = 10008
 
-// bindBound is how long a forced-order row's bind waits out 10008 (bindConsumer): 30 s, or what
-// the test's deadline (go test -timeout) leaves less 5 s when that is sooner, so the row fails
-// naming the bind before go test ends the binary.
 func bindBound(t *testing.T) time.Duration {
 	bound := 30 * time.Second
 	if deadline, ok := t.Deadline(); ok {
@@ -27,11 +21,6 @@ func bindBound(t *testing.T) time.Duration {
 	return bound
 }
 
-// bindConsumer binds name on stream, as a forced-order row binds a consumer it has just created
-// (ackThrough). A cluster member answers JetStream's 10008 while its metadata is not ready, which a
-// loaded machine shows right after a create, so the bind is sent again on 10008 every 100 ms until
-// it is answered or bound has passed, and then returns the last answer. Any other error returns at
-// once.
 func bindConsumer(ctx context.Context, stream jetstream.Stream, name string, bound time.Duration) (jetstream.Consumer, error) {
 	deadline := time.Now().Add(bound)
 	for {
@@ -48,8 +37,6 @@ func bindConsumer(ctx context.Context, stream jetstream.Stream, name string, bou
 	}
 }
 
-// unavailableStream is a stream whose first fails binds answer JetStream's 10008, and whose
-// later ones answer as stream does.
 type unavailableStream struct {
 	jetstream.Stream
 	fails int
@@ -64,13 +51,6 @@ func (s *unavailableStream) Consumer(ctx context.Context, name string) (jetstrea
 	return s.Stream.Consumer(ctx, name)
 }
 
-// A forced-order row's bind of a consumer it has just created waits out a cluster's 10008, which
-// a member answers under load before its metadata is ready (review round 8, R8-3: a three-server
-// row failed on one bind's 503 err_code=10008), and fails on it only once its bound has passed.
-// The bind is answered after two 10008s; one that answers 10008 every time returns it once the
-// bound (here 300 ms) has passed, well before the test's own deadline; and another error, such
-// as "consumer not found", returns at once. The control is the helper before this row, a single
-// bind, which returned the first 10008.
 func TestABindWaitsOutJetStreamsTemporaryUnavailability(t *testing.T) {
 	t.Parallel()
 	js, stream, _ := freshJetStream(t)

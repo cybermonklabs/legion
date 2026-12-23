@@ -19,7 +19,8 @@ permissions: {}
 jobs:
   check:
     if: inputs.relevant
-    runs-on: ubuntu-24.04-arm
+    # This check reads Git history and CI results; it builds no release binaries.
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       actions: read

@@ -8,23 +8,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A role file of the issue's repository defines a role whose name, type and model nothing else in
-// Legion carries, of a model the deployment lists; a type is a label, any word of the role grammar.
-// The daemon composes the whole prompt of each launch, as the runtime starts it
-// (runtime.ComposePrompt), and every owner's prompt, the root architect's and a child's architect's,
-// holds that role's name with its type once, with its model in the same entry, while no prompt of
-// Legion's other roles holds the name. The test compares no words of Legion's own texts: it reads
-// only the planted marks, the `<name> (<type>)` form the composer writes each role in, and the `, `
-// and `.` that end an entry. A role of a model the deployment does not list is told to no owner,
-// since register_plan refuses a plan that names it. Taking out the line of workerSpawnSpec that
-// gives an owner's launch its repository's roles fails it, since no owner's prompt then names the
-// planted role.
 func TestEveryOwnersComposedPromptHoldsThePlantedRoleOfItsRepository(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())

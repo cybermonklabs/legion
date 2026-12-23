@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
-// workerLane is every event the worker lane holds queued, in the order of its rows.
 func workerLane(t *testing.T, pool *store.Pool) []workerevent.Event {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select payload from outbox where kind = 'worker_event' order by id`)
@@ -41,7 +40,6 @@ func workerLane(t *testing.T, pool *store.Pool) []workerevent.Event {
 	return events
 }
 
-// eventsOfKind is the events of kind among events, in their order.
 func eventsOfKind(events []workerevent.Event, kind string) []workerevent.Event {
 	var of []workerevent.Event
 	for _, event := range events {
@@ -52,10 +50,6 @@ func eventsOfKind(events []workerevent.Event, kind string) []workerevent.Event {
 	return of
 }
 
-// refuseWorkerNotices makes the database refuse the insert of each worker_event row that carries a
-// notice, failing the transaction that writes it, for the first times inserts (every insert where
-// times is 0) until heal drops the refusal. The count is a sequence, which a failed transaction
-// does not roll back.
 func refuseWorkerNotices(t *testing.T, pool *store.Pool, times int) (heal func()) {
 	t.Helper()
 	limit := times
@@ -85,9 +79,6 @@ func refuseWorkerNotices(t *testing.T, pool *store.Pool, times int) (heal func()
 	}
 }
 
-// ownerStepCase is an owner-step delivery of LEGION-208's acceptance (newEndCase) through a
-// listener on the wire, with the outbox recording each notice the listener takes on the worker
-// lane of LEGION.
 func ownerStepCase(t *testing.T) (*endCase, *wireListener, *outbox) {
 	t.Helper()
 	c := newEndCase(t, endAtOwn, supervise.StateIdle, 1)
@@ -99,7 +90,6 @@ func ownerStepCase(t *testing.T) (*endCase, *wireListener, *outbox) {
 	return c, listener, runner
 }
 
-// sentReason is the Reason of the owner-step the listener was sent: the task the owner is told.
 func sentReason(t *testing.T, sent wireEnvelope) string {
 	t.Helper()
 	var notice record.Notice
@@ -109,18 +99,6 @@ func sentReason(t *testing.T, sent wireEnvelope) string {
 	return notice.Reason
 }
 
-// The listener takes an owner-step, and the write that records its notice on the worker lane
-// fails. The row, the durable source of the message, is not finished while the notice is
-// unrecorded, and within one run of the daemon the notice is recorded once, with no second
-// publish of the message.
-//
-// Where the database refuses the notice's row once, the row's finish writes the notice the
-// listener took beside its delete, in the same run. Where it refuses it until it recovers, the
-// finish fails with it and the row stays queued; once the database recovers and the row's lease
-// lapses, the same outbox's next run of the row records the notice and finishes, and sends
-// nothing: the listener took the message's bytes already, and a kept message sent again can reach
-// its holder twice. (A fresh outbox, as after a restart, knows none of that:
-// TestAFreshOutboxSendsTheFirstPublishAgainAndRecordsTheNoticeOnce.)
 func TestANoticeWhoseRecordFailsIsRecordedOnceAndItsMessageSentOnce(t *testing.T) {
 	t.Parallel()
 	for _, refusal := range []struct {
@@ -168,13 +146,6 @@ func TestANoticeWhoseRecordFailsIsRecordedOnceAndItsMessageSentOnce(t *testing.T
 	}
 }
 
-// The listener takes an owner-step, the database refuses the record of its notice until it
-// recovers, and the daemon restarts before then: the outbox that recovers is a fresh one, which
-// holds no notice owed (outbox.owed lives in the process). The row was kept, so its next run sends
-// its first publish again, the same summary, payload and dedupe key the listener took, which the
-// listener answers as the message it stored, as the outbox does for any row whose finish failed;
-// and that answer records the notice, once: the worker lane holds exactly one notice of the
-// owner-step in the end, not none and not two.
 func TestAFreshOutboxSendsTheFirstPublishAgainAndRecordsTheNoticeOnce(t *testing.T) {
 	t.Parallel()
 	c, listener, runner := ownerStepCase(t)
@@ -209,10 +180,6 @@ func TestAFreshOutboxSendsTheFirstPublishAgainAndRecordsTheNoticeOnce(t *testing
 	}
 }
 
-// An owner-step's summary names only its kind and its issue; its instructions are its Reason, in
-// the structured payload the owner is given. Two owner-steps of one run that differ only in their
-// instructions are sent under one summary, and the notices recorded for them carry different
-// digests, each of the payload the listener was sent.
 func TestOwnerStepsThatDifferOnlyInTheirInstructionsHaveDifferentDigests(t *testing.T) {
 	t.Parallel()
 	var sent []wireEnvelope
@@ -244,12 +211,6 @@ func TestOwnerStepsThatDifferOnlyInTheirInstructionsHaveDifferentDigests(t *test
 	}
 }
 
-// A move back into the owner's acceptance is bound to the owner-step that tells the acceptance's
-// run (record.BindOwnerSendBack), and the listener's acceptance of that owner-step records it as
-// one send_back beside the notice: the role that sent the work back, both phases and the trigger,
-// hashed over the task the owner-step sent. A second owner-step of the run records its notice and
-// no second send_back, and an owner-step of a run no move was bound to, a forward entry's, records
-// none.
 func TestTheOwnerStepOfAMoveBackIntoAcceptingRecordsItsSendBackOnce(t *testing.T) {
 	t.Parallel()
 	t.Run("a move back", func(t *testing.T) {

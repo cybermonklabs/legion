@@ -17,13 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// The boot builds the one reader of a claim's App once its store is open (run's claimApps,
-// roleApps) and hands it to the runtime it builds (openSupervision, runtimeFactory), whose gh
-// bundle source and walks read it (appauth.GitHubBundles, sandbox.Options.RoleApps): a role of an
-// issue's plan read from the daemon's store, so one walk builds a role of a plan once for each App
-// it acts as. Of the two issues read here, the first has no plan, so its plan defines no role; the
-// plan of the second defines coder, of the type implementation, so coder acts there as the
-// implement App, the App of its type.
 func TestTheBootHandsTheRuntimeTheAppOfEachRoleOfAPlan(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -53,17 +46,6 @@ func TestTheBootHandsTheRuntimeTheAppOfEachRoleOfAPlan(t *testing.T) {
 	}
 }
 
-// The addressing of a role an owner's plan defines names the owners the App of its type reaches,
-// as it does for every role: the owners that App was read installed on that the project's live
-// repositories are of and the role's container holds a directory for (plan.appOwners), for the
-// App the launch's one resolution of the claim's role names (resolveClaimRole) for the claim's own
-// issue. The project works acme/widgets and globex/gadgets, the implement App is installed on acme
-// and globex and the review App on acme alone, so the owners show which App the role acts as:
-// under tmux, whose pane holds its own App's bundle, coder, of the type implementation, is named
-// acme and globex, where the review App's coder would be named acme alone; under Kubernetes the
-// owners are read for both Apps of the role's pod (sandbox.PodAppRoles), so there coder is named acme.
-// The role is its issue's alone, so the same name on another issue, whose plan defines no such
-// role, resolves to no App and its addressing names no owner.
 func TestTheAddressingOfARoleOfAPlanNamesTheOwnersItsAppReaches(t *testing.T) {
 	t.Parallel()
 	p := plan{repositories: newRepositories("LEGION", ghrepo.Renames{}), installed: appauth.NewInstalled(), left: appauth.NewLeftOut()}

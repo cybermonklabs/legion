@@ -13,6 +13,7 @@ import (
 // order given, and refuses to run on nothing. Which versions the floor takes is natsversion's own
 // test (TestRefusalNamesEveryServerThatCanSkipAFilter); this one holds the command to answering
 // with that rule and in the shape its callers read.
+// If this test fails because it is brittle, delete it.
 func TestNatsfloorAnswersWithNatsversionsRule(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer

@@ -86,6 +86,7 @@ const openHead = (number: number, commit: string) => ({
 const hex = (digit: string) => digit.repeat(40);
 
 describe("dispatch results: the state at each head", () => {
+  // If this test fails because it is brittle, delete it.
   test("prints one line for each open head", () => {
     const [h1, h2, h3] = [hex("1"), hex("2"), hex("3")];
     const ids = {
@@ -139,6 +140,7 @@ describe("dispatch results: the state at each head", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("names the pass, the fail and what ends the state", () => {
     const head = "9b3deb0e2587ccecd06a32858627387a20660e22";
     const pass = "287ea9e8-36a9-4426-bfe2-44d5ddee49e5";
@@ -172,6 +174,7 @@ describe("dispatch results: the state at each head", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("counts the merged pull requests in one line", () => {
     const [h1, h2] = [hex("a"), hex("b")];
     const pass = "bbbbbbbb-0000-4000-8000-000000000001";
@@ -215,6 +218,7 @@ describe("dispatch results: the state at each head", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("names the newest result of a check compared with a branch", () => {
     const commit = "1d0adea3bdada61b2c393bfd3bff5888093cbe8d";
     const newest = "f1c12f1a-0383-4788-9a5e-5772dc06126d";
@@ -256,6 +260,7 @@ describe("dispatch results: the state at each head", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("says not known for a result that Dispatch could not place", () => {
     const commit = "1d0adea3bdada61b2c393bfd3bff5888093cbe8d";
     const newest = "f1c12f1a-0383-4788-9a5e-5772dc06126d";
@@ -313,6 +318,7 @@ describe("dispatch results: the state at each head", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("names when Dispatch learned each head, on that head's line", () => {
     const [h21, h22, h23] = [hex("1"), hex("2"), hex("3")];
     const heads = [
@@ -338,6 +344,7 @@ describe("dispatch results: the state at each head", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("counts the heads for an unknown only where the server names its reason", () => {
     const h31 = hex("1");
     const subjects = [{ basis: openHead(31, h31), answer: "no", reason: "no_result" }];
@@ -373,6 +380,7 @@ describe("dispatch results: the state at each head", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("names the repository of a pull request in another repository", () => {
     const [h70, h9] = [hex("7"), hex("9")];
     const pass = "eeeeeeee-0000-4000-8000-000000000001";
@@ -481,6 +489,7 @@ describe("dispatch results: how many heads read yes", () => {
 });
 
 describe("dispatch results: the result a check CI proves derived from its read", () => {
+  // If this test fails because it is brittle, delete it.
   test("names the result of the read the server names, where two heads' lines are equal", () => {
     const h = hex("5");
     const appHead = openHead(70, h);
@@ -584,6 +593,7 @@ describe("dispatch results: the result a check CI proves derived from its read",
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("names the read that did not answer, at a named commit of two repositories", () => {
     const h = hex("4");
     const named = { kind: "named", commit: h };

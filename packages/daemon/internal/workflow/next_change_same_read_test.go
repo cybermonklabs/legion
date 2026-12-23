@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The default fixture starts its first step so a no-PR ending must finish its task.
-// Lifecycle and historical-result controls can seed a standing without a plan.
 func sameReadRig(t *testing.T, first bool) *waitRig {
 	t.Helper()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -126,7 +124,6 @@ func sameReadJoined(t *testing.T, rig *waitRig, before record.Issue, original de
 	t.Helper()
 	ids := []int64{original.id}
 	var joined []defectSeen
-	// Carriage is checked first: the red run must fail here, before a later read can repair it.
 	for _, check := range checks {
 		row := sameReadReason(t, rig, check, changeGeneration)
 		if row.generation != changeGeneration || row.result != "result-"+check {
@@ -347,7 +344,6 @@ func sameReadUnread(t *testing.T) {
 			original := rig.defectRows(waitRoot)[0]
 			switch name {
 			case "absent", "undecodable_shape":
-				// A withdrawal reaches the same judge without overwriting the seeded read.
 				withdraw := rig.seedDefect(waitRoot, "The fixture's already repaired defect.")
 				if name == "absent" {
 					if _, err := rig.pool.Exec(t.Context(), `delete from close_reads where issue = $1`, waitRoot); err != nil {
@@ -369,10 +365,6 @@ func sameReadUnread(t *testing.T) {
 				sameReadUnreadOutcome(t, rig, before, original)
 				return
 			case "failed", "nil_answer":
-				// workflow/close_wait.go's failedRead: the first failed read in a row after a counted
-				// read keeps that read's terms in place of Unread, and a later failed read shows Unread.
-				// The read that started the change is of the generation before it, which no longer
-				// counts (CL-20), so the change's own read of its generation comes first.
 				rig.now = rig.now.Add(time.Minute)
 				rig.runQueuedRead(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
 				before := rig.issue(waitRoot)
@@ -400,7 +392,6 @@ func sameReadUnread(t *testing.T) {
 				}
 				return
 			case "before_entry", "at_entry":
-				// A read in flight crosses a newer entry; the row still goes through intake.
 				issue := rig.issue(waitRoot)
 				stored := rig.stored(waitRoot)
 				readAt := rig.now.Add(time.Minute)
@@ -422,8 +413,6 @@ func sameReadUnread(t *testing.T) {
 	}
 }
 
-// Only the two byte forms jsonb cannot store use this read override.
-// The backing read, every write and every other issue still use the real store.
 type sameReadAnswerStore struct {
 	record.Store
 	answer json.RawMessage
@@ -533,7 +522,6 @@ func sameReadEnded(t *testing.T, rig *waitRig) {
 	if len(checks) != 1 || !checks[0].Open() || checks[0].MergeSHA != waitRootMerge || checks[0].Generation != changeGeneration {
 		t.Errorf("the ended generation's production checks = %+v, want exactly one open at %s", checks, waitRootMerge)
 	}
-	// Read task rows without applying another fact before the ending assertions.
 	var tasks, unfinished int
 	if err := rig.pool.QueryRow(t.Context(), `select count(*), count(*) filter (where state <> 'done') from plan_tasks
 		where issue = $1 and generation = $2`, waitRoot, changeGeneration).Scan(&tasks, &unfinished); err != nil {
@@ -674,7 +662,6 @@ func sameReadOwnPullRequest(t *testing.T) {
 	}
 }
 
-// The expected boundary is data, not AcceptedPhase's answer to the fixture.
 type sameReadStanding struct {
 	name   string
 	at     phase.Phase
@@ -760,8 +747,6 @@ func sameReadLifecycle(t *testing.T) {
 					Since: rig.now, Children: []string{"LEGION-999"}})
 				seedAt(t, rig.pool, issue, row.at)
 			case row.at == phase.Held && (row.from == "" || row.from == phase.Admitted):
-				// Legacy holds at no act retain either an unknown origin or admitted.
-				// Put the task at no act first, then hold it as the step-run upgrade does.
 				seedAt(t, rig.pool, issue, phase.Planning)
 				issue = rig.issue(waitRoot)
 				issue.Status = row.status
@@ -772,8 +757,6 @@ func sameReadLifecycle(t *testing.T) {
 				}
 				standAsRows(t, rig.pool, waitRoot)
 			case row.reason == record.HoldForChildren:
-				// As retroHeld holds a parent: a last step that is not acceptance, an open child holding
-				// it, and from merging only on the line of the retro beside the merge.
 				if row.from == phase.Merging {
 					seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 						return record.NewStore().MarkRunStarted(t.Context(), tx, waitRoot, changeGeneration, waitRoot, rig.now, true)
@@ -873,7 +856,6 @@ func sameReadHeldResult(t *testing.T) {
 			}
 			before, original := rig.issue(waitRoot), rig.defectRows(waitRoot)
 			notices := len(noticesOfKind(t, rig.pool, waitRoot, "next-change"))
-			// A's original deciding result is held even when its carrying change has ended.
 			checks := []dispatch.CheckBlock{failing("c-after", merge)}
 			if name != "open_change" {
 				checks = append(checks, failing("c-other", merge))

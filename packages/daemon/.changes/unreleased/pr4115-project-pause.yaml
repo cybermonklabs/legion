@@ -8,10 +8,10 @@ body: |-
   ends. Its conversation is kept, and its pod is kept from the idle release, the unowned-pod
   release and an update round until a session of it runs again. Every task, notice, start and wake
   that arrives meanwhile waits: in the outbox, or with its claim for a task that a claim already
-  holds. The resume lets each held launch out through the wake pacing, once for each session. The
+  holds. The resume releases each held launch once for each session, subject to any configured wake rate. The
   pause holds across a restart. `legion state` and the state route show the pause and the last
   pause, and the daemon logs each pause, stop, resume and released row. A daemon under
-  `runtime: tmux`, with `idle_minutes: 0` or with `worker_wakes_per_minute: 0` refuses a pause with
+  `runtime: tmux` or with `idle_minutes: 0` refuses a pause with
   `PAUSE_UNAVAILABLE`, and `legion config check` prints `pause unavailable: <setting>`.
   While paused, the operations that would start a turn of another session answer `PROJECT_PAUSED`.
   A claim of another project's issue, which `legion claims spawn` makes under the daemon's own
@@ -20,7 +20,7 @@ body: |-
   the resume, the wake of a session that the pause stopped, and the wake taken for a notice, a
   hook's prompt, a merge-queue removal or a merge forward's message that the pause held, are
   wakes of that pause, which `read_release_records` counts as `heldByPause`. An update round over
-  a pod that the pause held counts no time until the wake pacing has let out every launch that the
+  a pod that the pause held counts no time while any configured pacing still holds a launch that the
   pause held for a session of the pod, those wakes included. The round's own ask is queued only for
   a session that is ready, and an ask that the pause held wakes, after the resume, a session that
   the pause stopped. A role message of the daemon's own that the pause held for a session that a
@@ -32,7 +32,7 @@ body: |-
   resume, or from its session's last ready after the resume where that is later, and nothing while
   that session is still starting.
   Six changes apply in every project, also when no pause is ever made. The stuck clock of a
-  resume starts when the wake pacing lets the launch out, not when the wake arrived, so a launch
+  resume starts when the launch is due, not while it waits for pacing, so a launch
   that waited its turn in a long queue is not warned stuck for that wait. The architect-stalled
   wake no longer counts an architect's wait for its launch in the wake pacing: its took-nothing
   arm counts a task only while the architect's agent is up, from that agent's last ready, and its

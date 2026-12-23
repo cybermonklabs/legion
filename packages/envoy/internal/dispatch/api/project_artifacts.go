@@ -6,13 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
-// listProjectArtifacts answers GET /api/v1/projects/{key}/artifacts: the project's artifacts and
-// its issues' but their specs, the project's own alone where the request asks unlinked=true, and
-// a deleted document left out unless it asks include_deleted=true, which lists it with its mark.
-// The two flags may be given together. A value of include_deleted other than true or false is
-// 400 INVALID_QUERY (includeDeletedQuery); unlinked is read as it always was, any value but true
-// leaving the issues' artifacts in. Its access line names include_deleted=true and unlinked=set
-// where the request asks them (readShape).
 func (s *server) listProjectArtifacts(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -31,7 +24,6 @@ func (s *server) listProjectArtifacts(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// A retired document is in no list of its project's documents (docs.RetireDocument).
 	query := `
 		select ` + docs.ArtifactColumns + `
 		from artifacts` + docs.ArtifactDeletionJoin + `

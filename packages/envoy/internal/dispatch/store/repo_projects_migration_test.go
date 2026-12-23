@@ -11,14 +11,8 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// repoProjectsDefaultVersion is the migration that adds a project's default repository and an
-// issue's own repository.
 const repoProjectsDefaultVersion = 113
 
-// The migration adds the project's default repository and an issue's own repository. At most one
-// mapping of a project is the default. The foreign key it also added, which held an issue's
-// repository to a mapping of its project, is gone again: 20261112004945 drops it, and
-// TestMigrationLetsAnIssueNameAnyRepository proves that.
 func TestMigrationAddsADefaultMappingAndTheIssueRepository(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -48,8 +42,6 @@ func TestMigrationAddsADefaultMappingAndTheIssueRepository(t *testing.T) {
 	}
 }
 
-// seedChain inserts project's issues 1..length, each the parent of the next: issue n sits n-1
-// links below issue 1. A release before the migration let a create build any depth.
 func seedChain(t *testing.T, store *Store, project string, length int) {
 	t.Helper()
 	if _, err := store.Pool.Exec(context.Background(), `
@@ -68,14 +60,11 @@ func seedChain(t *testing.T, store *Store, project string, length int) {
 	}
 }
 
-// An issue more than parentDepthCap (32) links below its root, which this release neither creates
-// nor reads, refuses the migration: the migration names the first 20 and the repair (detach a chain
-// on the release still running) and applies nothing.
 func TestMigrationRefusesAnIssueMoreThan32LinksBelowItsRoot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, repoProjectsDefaultVersion-1)
-	seedChain(t, store, "DEEP", 34) // DEEP-34 is 33 links below DEEP-1
+	seedChain(t, store, "DEEP", 34)
 	err := store.migrate(ctx, migrationsThrough(t, repoProjectsDefaultVersion))
 	if err == nil {
 		t.Fatal("the migration applied over an issue 33 links below its root")
@@ -89,8 +78,7 @@ func TestMigrationRefusesAnIssueMoreThan32LinksBelowItsRoot(t *testing.T) {
 	if got := schemaVersion(t, store); got != repoProjectsDefaultVersion-1 {
 		t.Fatalf("schema version after the refusal = %d, want %d", got, repoProjectsDefaultVersion-1)
 	}
-	// 25 issues past the cap: the refusal names the first 20 by project and number, and counts the rest.
-	seedChain(t, store, "WIDE", 57) // WIDE-34 through WIDE-57 sit more than 32 links down
+	seedChain(t, store, "WIDE", 57)
 	err = store.migrate(ctx, migrationsThrough(t, repoProjectsDefaultVersion))
 	if err == nil || !strings.Contains(err.Error(), "25 issue(s)") || !strings.Contains(err.Error(), "DEEP-34, WIDE-34, WIDE-35") ||
 		!strings.Contains(err.Error(), "WIDE-52 and 5 more") || strings.Contains(err.Error(), "WIDE-53") {
@@ -98,21 +86,16 @@ func TestMigrationRefusesAnIssueMoreThan32LinksBelowItsRoot(t *testing.T) {
 	}
 }
 
-// A chain whose deepest issue sits exactly 32 links below its root is within the cap: the
-// migration applies.
 func TestMigrationAppliesOverAChain32LinksDeep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, repoProjectsDefaultVersion-1)
-	seedChain(t, store, "EDGE", 33) // EDGE-33 is 32 links below EDGE-1
+	seedChain(t, store, "EDGE", 33)
 	if err := store.migrate(ctx, migrationsThrough(t, repoProjectsDefaultVersion)); err != nil {
 		t.Fatalf("migrate to %d over a 32-link chain: %v", repoProjectsDefaultVersion, err)
 	}
 }
 
-// awaitMigrationLockWait waits until a backend of store's database other than the pool's own
-// poll waits on a lock: the migration, queued behind a writer's open transaction. Its one bound is
-// the test binary's deadline less testwait's margin (testwait.Until).
 func awaitMigrationLockWait(t *testing.T, store *Store) {
 	t.Helper()
 	testwait.Until(t, "the migration to wait on the writer's lock (a backend of this database waiting on a Lock)", func() (int, bool) {
@@ -127,14 +110,11 @@ func awaitMigrationLockWait(t *testing.T, store *Store) {
 	})
 }
 
-// A legacy release's create that commits while 0113 waits for its tables is counted: the
-// migration takes its tables' locks before it counts, so a row committed while it waits is in the
-// count, and an issue 33 links down refuses the migration as it would have before it began.
 func TestMigrationCountsAnOverDeepIssueCommittedWhileItWaits(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, repoProjectsDefaultVersion-1)
-	seedChain(t, store, "EDGE", 33) // EDGE-33 is 32 links below EDGE-1, within the cap
+	seedChain(t, store, "EDGE", 33)
 	writer, err := store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the writer: %v", err)

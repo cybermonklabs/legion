@@ -14,7 +14,7 @@ import (
 var startedRows = []traceCase{
 	{"asking-ref-and-head", func(t *testing.T, r *rig) {
 		a := groupRun(101, 7, 1, 101, ago(10))
-		d := groupRun(102, 7, 2, 102, ago(7)) // the asking group's branch at another head
+		d := groupRun(102, 7, 2, 102, ago(7))
 		b := groupRun(103, 7, 2, 103, ago(5))
 		r.gh.add(a, d, b)
 		id := r.record(startedOf("guid-b", b))
@@ -284,7 +284,7 @@ var startedRows = []traceCase{
 	}},
 	{"asking-missing-at-bound", func(t *testing.T, r *rig) {
 		a := groupRun(901, 7, 1, 901, ago(10))
-		b := groupRun(902, 7, 2, 902, ago(5)) // never listed
+		b := groupRun(902, 7, 2, 902, ago(5))
 		r.gh.add(a)
 		id := r.record(startedOf("guid-b", b))
 		r.drain(r.worker("a", r.db.Pool))
@@ -335,10 +335,6 @@ var startedRows = []traceCase{
 	}},
 }
 
-// olderGroups adds the runs of the older-groups rows and answers the asking run, 205 of pull
-// request 7: its unfinished older groups 201 (in_progress) and 203 (queued), its completed group
-// 202, a group of pull request 8 (204), a group created within the asking run's second (206) and
-// one created after it (207, waiting).
 func olderGroups(r *rig) *fakeRun {
 	a := groupRun(201, 7, 1, 201, ago(10))
 	done := groupRun(202, 7, 2, 202, ago(9))
@@ -354,12 +350,6 @@ func olderGroups(r *rig) *fakeRun {
 	return b
 }
 
-// lastLookLate is a row whose asking run no workflow_run delivery recorded and GitHub lists only
-// from the three-minute bound, whose event was received 165 s before the worker's first pass, so
-// that look, the first at or after 30 s, lists the asking run not yet and leaves the next look due
-// at the bound, and whose passes each start late after the time the one before answered. A pass
-// at most passGap late makes the last look, which lists the asking run and cancels the older group
-// (want OutcomeCancelled); a later one hands the event off with no second listing.
 func lastLookLate(late time.Duration, want cancel.Outcome) func(t *testing.T, r *rig) {
 	return func(t *testing.T, r *rig) {
 		r.loseWebhooks()
@@ -390,11 +380,6 @@ func lastLookLate(late time.Duration, want cancel.Outcome) func(t *testing.T, r 
 	}
 }
 
-// firstListing is a row whose asking run no workflow_run delivery recorded and GitHub lists, whose
-// event was received before the worker's first pass by received, and whose passes each start late
-// after the time the one before answered. The first look that starts at or after 30 s from the
-// receipt lists the asking run, and no look before it lists anything, whenever that first look
-// starts: the row wants one listing, at want from t0, and the older group cancelled then.
 func firstListing(received, late, want time.Duration) func(t *testing.T, r *rig) {
 	return func(t *testing.T, r *rig) {
 		r.loseWebhooks()

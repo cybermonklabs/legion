@@ -1,9 +1,5 @@
 //go:build e2e
 
-// The production look's report goes through executePhaseOp and its real daemon client under
-// bun, against a whole booted daemon and a real Dispatch of this checkout. The check identity
-// comes from the task the fake runtime took, never from the store. Both outcomes are read
-// through the operator's own `legion state --json` command.
 package daemon
 
 import (
@@ -37,8 +33,6 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 		t.Fatalf("build legion: %v", err)
 	}
 	home := t.TempDir()
-	// `legion state` presents the daemon's operator bearer (--operator-token-file), which every
-	// state read needs.
 	state := func() api.Issue {
 		t.Helper()
 		command := exec.CommandContext(testwait.Context(t), binary, "state", "--json", "--operator-token-file", l.d.cfg.OperatorTokenFile)
@@ -80,7 +74,6 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 		l.note("legion state --json lists the open production check at %s", opened.Format(time.RFC3339Nano))
 	})
 	l.check("control-client-look-unnamed", func() {
-		// Without check_opened_at the plugin prepares the tester's phase completion.
 		outcome := l.client(root, tester, "handoff_complete", map[string]any{"summary": "looked", "verdict": "pass", "report": l.report(tester)}, nil)
 		if err := refused(outcome, http.StatusConflict, "CHECK_LOOK_NOT_SERVED"); err != nil {
 			t.Fatal(err)

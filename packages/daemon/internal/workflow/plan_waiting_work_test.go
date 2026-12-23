@@ -157,9 +157,6 @@ func TestFirstStepKeepsAnEarlierOwnersPlanThatHasWork(t *testing.T) {
 			execSQL(t, pool, `update issue_plans set given_by = $2 where issue = $1`,
 				child.Key, string(treeRoleToken(t, parked, claim.RoleArchitect)))
 			if tc.lostRole {
-				// The retained plan's step names builder, a role that plan defines on the model m-b,
-				// which this deployment does not list (returnEngine lists none), so the walk stops
-				// the task at it (lostWork) rather than start an agent.
 				execSQL(t, pool, `update plan_steps set role = 'builder' where issue = $1`, child.Key)
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					return record.NewStore().PutPlanRoles(t.Context(), tx, child.Key, child.Generation, 1, []record.PlanRole{

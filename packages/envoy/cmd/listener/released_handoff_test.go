@@ -20,25 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A Legion agent whose issue pod the daemon released because it was idle has stopped as any other
-// stopped agent has, and its daemon decides what its message does: the answer loop answers a
-// question for it and wakes it for everything else. So the listener hands the agent's message to
-// its daemon on notifications.legion.<project>.agents.<session>, and raises no wake report for a
-// message it handed off, on every path a message reaches the hand-off by: a send to its session, a
-// role publish, a send Dispatch marked with its role (a message and a picker mention of the role),
-// and the decision on a copy Dispatch put on its agent subject (a person's reply in a thread it
-// wrote in, decideNoRecordAgentMessage). Each test's control is the same message for a target the
-// registry does not name, which is kept, stored, woken or, for a marked send that names no source
-// session, refused as it would be with no hand-off, and raises the wake.
-//
-// Each test writes the released agent's entry with an extra field the registry's entry does not
-// declare, "released": true, as a daemon that marked its idle-released claims might
-// (putReleasedEntry): the listener reads past the field and hands the agent's message off.
-
-// putReleasedEntry writes entry to the Legion agent registry with an extra, undeclared field, as a
-// daemon that marked its idle-released claims might: the entry as the registry stores it
-// (agents.Put, which writes its three keys and its recorded_at), then each of those keys again as
-// raw bytes carrying "released": true, a field the registry's entry does not declare.
 func putReleasedEntry(t *testing.T, client *bus.Client, agents *legionagents.Store, entry legionagents.Entry) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -66,7 +47,6 @@ func putReleasedEntry(t *testing.T, client *bus.Client, agents *legionagents.Sto
 	}
 }
 
-// reportWakes has d's routes report their wakes, and reads them from here on.
 func reportWakes(t *testing.T, d *listenerDeps) *natsgo.Subscription {
 	t.Helper()
 	lifetime, stop := context.WithCancel(context.Background())
@@ -75,11 +55,6 @@ func reportWakes(t *testing.T, d *listenerDeps) *natsgo.Subscription {
 	return subscribeWakes(t, d.client.Conn)
 }
 
-// A send to a released agent that stopped and left its known-session record, as a released pod's
-// session does: 200 with the agent as recipient and no state, one hand-off carrying the send,
-// nothing stored on the agent's own subject, and no agent wake. The control, a session the
-// registry does not name in the same shape, is stored for that session and answered stopped, and
-// its wake is raised.
 func TestReleasedAgentsSendIsHandedToItsDaemonAndRaisesNoWake(t *testing.T) {
 	t.Parallel()
 	rig := newKnownSessionRig(t, startGuardAtGiveUp(t))
@@ -123,10 +98,6 @@ func TestReleasedAgentsSendIsHandedToItsDaemonAndRaisesNoWake(t *testing.T) {
 	}
 }
 
-// A publish to a role no live session holds whose newest entry is a released agent: 200 with that
-// agent as recipient, nothing kept on the role's kept lane, one hand-off carrying the role token,
-// and no role wake. The control, a role the registry holds no entry for, is kept for the role's
-// first holder, 202 kept unclaimed, and its wake is raised.
 func TestReleasedRolesPublishIsHandedToItsDaemonAndRaisesNoWake(t *testing.T) {
 	t.Parallel()
 	d, client := answeredKeptRoleDeps(t)
@@ -166,12 +137,6 @@ func TestReleasedRolesPublishIsHandedToItsDaemonAndRaisesNoWake(t *testing.T) {
 	awaitWake(t, wakes, wakeKindRole, unheld)
 }
 
-// A send Dispatch marked with a role, as its message and its picker mention of `role:<token>`
-// arrive when it pinned the role's stopped newest session, whose entry is a released agent: 200
-// with that agent as recipient and no state, one hand-off carrying the role token, nothing kept on
-// the role's kept lane and nothing stored on the agent's subject, and no role wake. The control,
-// the same send marked with a role the registry holds no entry for, names no source session, so it
-// is refused 404 with nothing kept, as a role publish that names none is, and its wake is raised.
 func TestReleasedRolesMarkedSendIsHandedToItsDaemonAndRaisesNoWake(t *testing.T) {
 	t.Parallel()
 	rig := newKnownSessionRig(t, startGuardAtGiveUp(t))
@@ -216,18 +181,6 @@ func TestReleasedRolesMarkedSendIsHandedToItsDaemonAndRaisesNoWake(t *testing.T)
 	awaitWake(t, wakes, wakeKindRole, unheld)
 }
 
-// A person's reply in a comment thread a released agent wrote in, which Dispatch puts on that
-// agent's subject: the agent left an interest row naming this listener and no session entry, so
-// its delivery finds no record of the session. The reply is a core message, which takes no wait,
-// so that delivery decides it (decideNoRecordAgentMessage) and hands it to the agent's daemon in
-// place of its wake. The control, a session the registry does not name in the same shape, reports
-// its wake (`listener agent wake reported`) and, as every message on an agent subject, publishes
-// no delivery exception. The hand-off's read contexts and its window (legionHandoff.clock,
-// listenerDeliveryHandlerConfig.handoffGiveUpClock) run on clocks held to the give-up
-// (heldToTheGiveUp), and the registry store opens with handoffRegistryOptions: its listings' scan
-// idle bound on such a clock too, and the time left to the shared give-up as the JetStream MaxWait
-// of the bucket's open and of each get and put it makes. The handler runs on the test goroutine,
-// so a hand-off read the server never answers ends at the give-up, where the row fails by name.
 func TestReleasedAgentsThreadReplyIsHandedToItsDaemonAndRaisesNoWake(t *testing.T) {
 	t.Parallel()
 	harness := unplaceableHarness(t)
@@ -286,14 +239,10 @@ func TestReleasedAgentsThreadReplyIsHandedToItsDaemonAndRaisesNoWake(t *testing.
 	if wire := decodeHandoff(t, data); wire.TargetSession != released || wire.OriginalTopic != item.Topic {
 		t.Fatalf("the stored hand-off is %+v, want the reply on %s handed to %s", wire, item.Topic, released)
 	}
-	// The handler ran on this goroutine (reply), so it has returned: an exception it published went
-	// out on harness.client before the marker requireNoException publishes there.
 	requireNoException(t, unplaceableDeliveryRun{harness: harness, item: item, exceptions: probe})
 	if count := wakeLines(released); count != 0 {
 		t.Fatalf("%d lines report the wake of %s, want none: the reply was handed off:\n%s", count, released, harness.logs.String())
 	}
-	// The delivery stores its wake inline on harness.client (storeAgentWake), before the handler
-	// returns, so a reporter over that client, which holds nothing in flight, carries the marker.
 	requireNoWake(t, newWakeReporter(t.Context(), harness.client), wakes, wakeKindAgent, released)
 
 	item, probe = reply(unnamed)

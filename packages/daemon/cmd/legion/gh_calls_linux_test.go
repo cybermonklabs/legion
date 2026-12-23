@@ -10,8 +10,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// ghOpenPty opens a pseudo-terminal and returns its master and the path of its slave, which Linux
-// numbers under /dev/pts.
 func ghOpenPty(t *testing.T) (*os.File, string) {
 	t.Helper()
 	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR|unix.O_NOCTTY, 0)
@@ -29,7 +27,6 @@ func ghOpenPty(t *testing.T) (*os.File, string) {
 	return master, "/dev/pts/" + strconv.FormatUint(uint64(n), 10)
 }
 
-// Terminal descriptors do not change accounting: requests are observed at the relay.
 func TestALegionGhCallWithATerminalForStandardErrorIsCounted(t *testing.T) {
 	t.Parallel()
 	master, slave := ghOpenPty(t)
@@ -47,8 +44,6 @@ func TestALegionGhCallWithATerminalForStandardErrorIsCounted(t *testing.T) {
 	wantStandInCounts(t, line)
 }
 
-// ghOpenPipe, the open of the shim's standard error, opens a pipe and writes to it, and opens no
-// terminal.
 func TestOnlyAPipeIsOpenedAsTheContainersLog(t *testing.T) {
 	t.Parallel()
 	_, slave := ghOpenPty(t)

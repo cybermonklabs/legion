@@ -17,12 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shim"
 )
 
-// The four session stores a runtime takes as a test names them: the providers Secret key the
-// postgres store's URL lives under; the Cloud SQL instance, database and IAM login the
-// cloudsql-iam store signs in with; that same store signing in as the Google service account
-// the pod impersonates, whose IAM login the store's user is; and that store again, its launcher
-// impersonating the account with the session writer token of testWriterAudience in place of the
-// pod's own credentials.
 var (
 	postgresStore = ompsessions.Store{Kind: ompsessions.StorePostgres, DSNSecret: "SESSION_DSN"}
 	cloudSQLStore = ompsessions.Store{Kind: ompsessions.StoreCloudSQLIAM, Database: ompsessions.Database{
@@ -42,11 +36,8 @@ var (
 	}()
 )
 
-// testWriterAudience is the tests' writer audience, a workload identity provider's full resource
-// name (ompsessions.ValidWriterAudience).
 const testWriterAudience = "//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/legion-writers/providers/legion-cluster"
 
-// providersItems are the keys pod's providers volume projects, nil when it mounts none.
 func providersItems(pod corev1.PodSpec) []corev1.KeyToPath {
 	for _, volume := range pod.Volumes {
 		if volume.Name == providersVolume && volume.Secret != nil {
@@ -56,20 +47,6 @@ func providersItems(pod corev1.PodSpec) []corev1.KeyToPath {
 	return nil
 }
 
-// Every role's Oh My Pi keeps its session in a database (Options.SessionStore), which configure
-// requires: each generation of a workflow role and of the controller starts with
-// OMP_SESSION_STORAGE=sql and OMP_SESSION_SQL_DSN_FILE naming the URL file its store writes. Under
-// postgres that file is the providers Secret's key, mounted read-only at a file named for that
-// pointer, and the shim reads the providers directory and, seeing the pointer, never exports the
-// URL into Oh My Pi's environment; the image probe mounts the key too, so a Secret that lacks it
-// refuses boot. Under cloudsql-iam no pod and no probe mounts a session key at all: the file is the
-// generation's own, written beside the socket the pod's one launcher proxies to the instance for
-// that generation of that role, and the launcher is told the instance, the database and the login,
-// then the service account it impersonates where the store names one, then the writer audience it
-// impersonates that account with where the store names one. A store that names neither tells the
-// launcher no such flag at all: an empty one would change the command of every pod a deployment
-// that impersonates nobody already runs. The image probe tells its Oh My Pi nothing of the store
-// under any of them.
 func TestASessionDatabaseIsWhereEveryRoleKeepsItsSession(t *testing.T) {
 	t.Parallel()
 	projection := corev1.KeyToPath{Key: "SESSION_DSN", Path: "OMP_SESSION_SQL_DSN"}
@@ -84,11 +61,8 @@ func TestASessionDatabaseIsWhereEveryRoleKeepsItsSession(t *testing.T) {
 	writerFlags := slices.Concat(impersonatingFlags, []string{"--session-writer-audience", testWriterAudience})
 	databaseFile := func(g uint64) string { return generationDir(g) + "/OMP_SESSION_SQL_DSN" }
 	for _, tc := range []struct {
-		name  string
-		store ompsessions.Store
-		// dsnFile is the URL file every generation of this store is pointed at; projected is
-		// whether the providers volume carries the session key; proxy is the run of flags the
-		// pod's launcher carries, in order, nil where it must carry none of the three.
+		name      string
+		store     ompsessions.Store
 		dsnFile   func(generation uint64) string
 		projected bool
 		proxy     []string
@@ -114,9 +88,6 @@ func TestASessionDatabaseIsWhereEveryRoleKeepsItsSession(t *testing.T) {
 					if got := slices.Contains(items, projection); got != tc.projected {
 						t.Errorf("the providers volume projects the session key: %t (%v), want %t", got, items, tc.projected)
 					}
-					// The launcher's flags are the pod's one container's, an issue pod's `roles`
-					// serving every workflow role or the controller's own, which is the container
-					// workerOf read.
 					podLauncher := containerNamed(t, pod, worker.Name)
 					wantFlags, flags := tc.proxy != nil, tc.proxy
 					if !wantFlags {
@@ -138,11 +109,6 @@ func TestASessionDatabaseIsWhereEveryRoleKeepsItsSession(t *testing.T) {
 						t.Errorf("OMP_SESSION_STORAGE = %q, OMP_SESSION_SQL_DSN_FILE = %q; want sql and %s",
 							env["OMP_SESSION_STORAGE"], env["OMP_SESSION_SQL_DSN_FILE"], dsnFile)
 					}
-					// The agent reads the URL at the path its own namespaces show it; the
-					// container holds the volume behind it at the fixed path in the controller's
-					// single-role form, and under the role's own directory where the launcher runs
-					// the roles-dir form — an issue pod's, and the controller's under a writer
-					// audience — which role-init binds back to the fixed path.
 					held := dsnFile
 					if _, rolesDir := flagValue(podLauncher.Command, "--roles-dir"); rolesDir {
 						held = strings.Replace(dsnFile, LauncherPrivateDir, roleDir(spec.Role)+"/private", 1)
@@ -176,9 +142,6 @@ func TestASessionDatabaseIsWhereEveryRoleKeepsItsSession(t *testing.T) {
 				t.Errorf("the probe pod is told a session pointer: %t (%v), want %t: it is the mounted key's alone", set, probeEnv, tc.projected)
 			}
 			if tc.store.Kind == ompsessions.StorePostgres {
-				// The probe's and every worker's `legion` read the mounted directory as the shim does
-				// (shim.ReadProviderEnv, through each container's own environment): the URL file is
-				// skipped because its pointer is there.
 				for container, env := range map[string]map[string]string{"the probe": probeEnv, "a worker": envOf(workerOf(t, r, workerSpec(t)))} {
 					exported := providersExported(t, env)
 					for _, pair := range exported {
@@ -192,7 +155,6 @@ func TestASessionDatabaseIsWhereEveryRoleKeepsItsSession(t *testing.T) {
 	}
 }
 
-// containsSequence reports whether argv carries want as a run of consecutive arguments.
 func containsSequence(argv, want []string) bool {
 	for i := range argv {
 		if i+len(want) <= len(argv) && slices.Equal(argv[i:i+len(want)], want) {
@@ -202,8 +164,6 @@ func containsSequence(argv, want []string) bool {
 	return false
 }
 
-// providersExported is what shim.ReadProviderEnv exports from a providers directory holding the
-// session database's URL file, in a container whose environment is env.
 func providersExported(t *testing.T, env map[string]string) []string {
 	t.Helper()
 	dir := t.TempDir()
@@ -220,9 +180,6 @@ func providersExported(t *testing.T, env map[string]string) []string {
 	return exported
 }
 
-// withoutSessionKey is pod with its providers volume projecting no session database URL file — the
-// shape of a pod an earlier release created under the file store, which no runtime builds any more
-// now that a store that keeps sessions in a database is required.
 func withoutSessionKey(pod *corev1.Pod) *corev1.Pod {
 	out := pod.DeepCopy()
 	for i, volume := range out.Spec.Volumes {
@@ -236,14 +193,6 @@ func withoutSessionKey(pod *corev1.Pod) *corev1.Pod {
 	return out
 }
 
-// A pod's session store is read back from its own spec (heldSessionStore), and under cloudsql-iam
-// from the session proxy's flags its launcher carries. The kind comes from the three every such
-// launcher is told, the instance, the database and the login, so a pod whose launcher impersonates
-// a service account is a cloudsql-iam pod exactly as one that signs in as itself is: the reap guard
-// and a kept launch, which read the kind alone, take the two alike. The account follows the three
-// where the pod carries it, and the writer audience follows the account, so the flags read back
-// name each, and a change of either is a change of store — in the controller's pod too, whose
-// launcher runs the roles-dir form under a writer audience.
 func TestAPodsSessionStoreIsReadFromItsThreeRequiredFlags(t *testing.T) {
 	t.Parallel()
 	three := []string{
@@ -285,17 +234,6 @@ func TestAPodsSessionStoreIsReadFromItsThreeRequiredFlags(t *testing.T) {
 	}
 }
 
-// A pod carries its whole session store for its life — the providers volume's projection under
-// postgres, its launchers' proxy flags under cloudsql-iam — so a pod created under any other store
-// than a pod created now would get has drifted, and its update round replaces it: its next
-// generation would name a URL file the pod has no way to produce, and the workers in it are asked
-// to do the steps of their update message (supervise.UpdateTask) before it is ended. A change of
-// kind in either direction counts, and so does a changed key, or a changed instance, database or
-// login under the same kind, or a change of the service account the launcher impersonates: one
-// named where the pod has none, none where it has one, or another one — the row for another
-// account keeps the login, so the account is all that differs. Two cloudsql-iam pods that name no
-// account, or the same one, have not drifted. A pod an earlier release created under the file
-// store, which configure now refuses, has drifted under either database store.
 func TestAPodUnderAnotherSessionStoreHasDrifted(t *testing.T) {
 	t.Parallel()
 	runtimeFor := func(store ompsessions.Store) *Runtime {
@@ -351,12 +289,6 @@ func TestAPodUnderAnotherSessionStoreHasDrifted(t *testing.T) {
 	}
 }
 
-// A role's shim and the image probe are told the providers directory (--provider-env-dir) exactly
-// where their pod mounts the providers Secret there, which it does when something needs it
-// (mountsProviders): a provider key, a providers secret, or the postgres store's URL key. Each
-// refuses a directory it is told and cannot read (shim.ReadProviderEnv), and the probe's refusal
-// fails the daemon's boot. Under cloudsql-iam no URL key is held, so a deployment with no provider
-// key and no providers secret mounts no providers volume, and neither is told the directory.
 func TestTheProvidersDirectoryIsToldWhereThePodMountsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -407,12 +339,6 @@ func TestTheProvidersDirectoryIsToldWhereThePodMountsIt(t *testing.T) {
 	}
 }
 
-// A Claude Code role is told the session store's two variables as an Oh My Pi role of the pod is:
-// the runtime tells every role pod both (mainEnvironment), whichever harness it runs. The URL
-// file's pointer is what keeps the database's credentials out of Claude Code: under postgres the
-// providers volume mounts the database's URL for the whole pod, and the shim exports a providers
-// file into the agent's environment unless its `_FILE` pointer is set, so without the pointer the
-// URL, password and all, would reach Claude Code and every command it runs.
 func TestAClaudeWorkerIsToldTheSessionStoreAsAnOhMyPiWorkerIs(t *testing.T) {
 	t.Parallel()
 	for _, store := range []ompsessions.Store{postgresStore, cloudSQLStore} {
@@ -442,12 +368,6 @@ func TestAClaudeWorkerIsToldTheSessionStoreAsAnOhMyPiWorkerIs(t *testing.T) {
 	}
 }
 
-// A Claude Code generation's start command names the session its launcher keeps in the session
-// table, LEGION_CLAUDE_SESSION_ID, beside both of Oh My Pi's session variables, which are what the
-// launcher reaches the table through: the fresh session its agent command starts (`--session-id`),
-// or the recorded transcript's id when it resumes. An Oh My Pi generation's start command names no
-// such session, so its launcher keeps nothing beside Oh My Pi. The id is the generation's, never
-// the pod's: no container of the pod carries it, so a pod the next generation reuses is unchanged.
 func TestAClaudeStartCommandNamesTheSessionItsLauncherKeeps(t *testing.T) {
 	t.Parallel()
 	for _, store := range []ompsessions.Store{postgresStore, cloudSQLStore} {
@@ -480,7 +400,6 @@ func TestAClaudeStartCommandNamesTheSessionItsLauncherKeeps(t *testing.T) {
 				t.Errorf("a resuming Claude start command names %s=%q, want the recorded transcript's %s",
 					claudelaunch.SessionVariable, resumed[claudelaunch.SessionVariable], claudeTranscriptID)
 			}
-			// The Oh My Pi generation each is compared with is the same generation of the same role.
 			ompOf := func(spec runtime.SpawnSpec) map[string]string {
 				spec.Backend, spec.ResumeSessionFile = "", ""
 				env, _ := startEnv(spec)

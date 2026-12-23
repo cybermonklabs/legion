@@ -13,13 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 )
 
-// Each scenario of specgraph's testdata/scenarios, each with the answers that the spec gives it in
-// want.txt: state prints want.txt byte for byte, exit 0 and nothing on stderr. The four of The Spec
-// (carry, one-commit-two-answers, earlier-text, wait-cycle) are among them, and the test fails when
-// one is missing; the others hold more shapes of the rules. No flag of the test writes want.txt, and
-// a scenario with no want.txt fails the test, which would read nothing. The control runs carry with
-// no tie, so that c1's caught failing example counts only at c1, where its fault was planted: the
-// comparison can fail.
 // If this test fails because it is brittle, delete it.
 func TestScenarios(t *testing.T) {
 	t.Parallel()
@@ -119,9 +112,6 @@ func TestScenarios(t *testing.T) {
 	})
 }
 
-// The approved side is read by what Dispatch refuses at a change, not by the rules of the files:
-// the person approves a level before the checks of its statements exist, so the approved spec can
-// hold a leaf with no check. The files do not hold it, and it reads not built (R10).
 func TestAnApprovedLeafWithNoCheckReadsNotBuilt(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "spec-check")
@@ -141,16 +131,6 @@ func TestAnApprovedLeafWithNoCheckReadsNotBuilt(t *testing.T) {
 	}
 }
 
-// A relation names a node of the approved spec of its kind, kept or removed (R22: "Dispatch refuses
-// the approval of a change request that puts a statement under a parent that the approved spec does
-// not hold"). A node that the approved spec removed is one that it holds, so a relation to it is
-// taken, and the derivation reads the current tree, which leaves the removed node out: in
-// wait-cycle with envoy-delivers-messages removed, the two statements under it read at the top of
-// the tree, and the check that serves it is taken and judged. --json reports it among the checks,
-// and the text prints it after the statements, as a check that serves no current statement, so the
-// text names each check that --json reports. The wait of u-c on it is dropped, since a unit waits
-// on a current statement.
-// The relations that name no node, or a node of another kind, are rows of TestScenarioRefusals.
 func TestARelationToANodeThatTheApprovedSpecRemovedIsTaken(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "spec-check")
@@ -187,12 +167,6 @@ spec-check: cycle of waits: u-a -> a-message-reaches-a-late-session -> u-b -> a-
 	}
 }
 
-// R5: "The parent and support relations taken together form no cycle, and Dispatch refuses a change
-// that makes one." A change of the approved spec is a new version of a node, and a loop that only
-// an older version made is no loop of the approved spec now: wait-cycle, where version 1 of
-// a-message-survives-a-restart made it its own parent and version 2, its text as written, is the one
-// that the files hold, reads as wait-cycle (want.txt). The loop in version 2 is a row of
-// TestScenarioRefusals.
 func TestALoopThatOnlyAnOlderVersionOfTheApprovedSpecMadeIsTaken(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "spec-check")
@@ -221,11 +195,6 @@ func withSecondVersion(t *testing.T, dir, id, old, new string, changed int) {
 	})
 }
 
-// R29: "That wait ends when main holds the statement's approved text and its own checks read true
-// there." R10: "Only the checks that read the subject count." At the head of main an own check of
-// production decides nothing, so the wait reads the own checks that read main. It ends beside a
-// production check with no result, with only a production check and with no own check, and it
-// holds while an own check that reads main is false: u-b's wait, in each row.
 func TestAWaitReadsTheOwnChecksThatReadTheSubject(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "spec-check")
@@ -280,18 +249,6 @@ func TestAWaitReadsTheOwnChecksThatReadTheSubject(t *testing.T) {
 	}
 }
 
-// R13: a query "reads the graph at one transaction". R7: "A result counts only for the procedure
-// that ran it and for the subject that it read." R10: "A check whose subject is production decides
-// nothing for the head of a branch", and the graph is production's data. Through the command, a
-// check of the graph is judged at the commit that production runs, at the graph_tx of the subject,
-// which the subject line names, whichever transaction is newer or was recorded last, and reads
-// unknown at a subject that names no graph_tx or one that no result read (R10: "Unknown: every
-// other case"). R13: "A query that cannot read its data, or that passes a time or row limit, gives
-// unknown": a run that could not run names the transaction that it tried to read, the subject's,
-// and counts there alone, as a run that passed or failed names the one that it read, or the reader
-// refuses it. Each row: carry at m2 alone, as the commit that production runs at deploy d1, with a
-// query of the graph as the one check of its leaf (carry's code check taken out), the row's runs of
-// it, and a caught failing example.
 func TestAGraphCheckIsJudgedAtTheTransactionOfItsSubject(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "spec-check")

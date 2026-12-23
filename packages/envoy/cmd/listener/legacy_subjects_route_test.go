@@ -19,11 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// A session that registers an issue's topic in the old form, the key alone, is answered with the
-// topic stored as it wrote it and a warning naming the new form, its project first, and its
-// consumer delivers that issue's events whichever form they are published in: the rename's
-// readers take both forms before any producer moves. Its own agent subject, which the plugin adds
-// to every registration itself, is named in no warning, and is delivered in either form too.
 func TestARegistrationInTheOldFormIsToldTheNewFormAndReceivesEither(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_old_form"
@@ -67,8 +62,6 @@ func TestARegistrationInTheOldFormIsToldTheNewFormAndReceivesEither(t *testing.T
 	rig.awaitPending(t, sessionID, 3)
 }
 
-// A registration naming only the new form, or topics the rename leaves alone, is named in no
-// warning: the warning is for a caller still on the old form.
 func TestARegistrationInTheNewFormIsNamedInNoWarning(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_new_form"
@@ -91,10 +84,6 @@ func TestARegistrationInTheNewFormIsNamedInNoWarning(t *testing.T) {
 	}
 }
 
-// A role claimed in either form claims the one role its name is: the old form, the name alone, is
-// answered with a warning naming the new form, project first, and the new form claims the same
-// role with no warning. The claim record is keyed by the name either way, so GET /v1/roles/<name>
-// reads the holder the new form's claim gave it.
 func TestARoleClaimedInEitherFormClaimsItsName(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_role_forms"
@@ -133,13 +122,6 @@ func TestARoleClaimedInEitherFormClaimsItsName(t *testing.T) {
 	}
 }
 
-// A role named in the new form under a project it cannot work for is refused with 400, naming
-// both projects (contracts.ClaimProject): a Legion role under any project but the one its own name
-// gives, _ among them, since its claim is that project's and a caller under another would believe
-// it holds a claim it does not. A free-form role (lead-reviewer) under a project is no such claim:
-// it is that project's own, keyed <project>.<role> (store.RoleClaimKeyOf), beside the claim of the
-// same name under no project, which keeps its bare key and its holder. The Legion role under its
-// own project, and each bare name, are claimed as before.
 func TestARoleClaimUnderAProjectItDoesNotWorkForIsRefused(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_role_project"
@@ -184,10 +166,6 @@ func TestARoleClaimUnderAProjectItDoesNotWorkForIsRefused(t *testing.T) {
 	}
 }
 
-// An unsubscribe of either form of a topic removes every form the record holds (store.Remove), so
-// its answer names each topic it took out, the other form the caller did not name among them: a
-// plugin that followed both forms and dropped one reads from `removed` that the other is gone too,
-// rather than finding it missing at its next registration and adding it back.
 func TestAnUnsubscribeNamesEveryFormItRemoved(t *testing.T) {
 	t.Parallel()
 	rig := newInterestRig(t)
@@ -214,12 +192,6 @@ func TestAnUnsubscribeNamesEveryFormItRemoved(t *testing.T) {
 	}
 }
 
-// A role's claim is keyed by its bare name whichever form named it, for a role of no project and
-// for a Legion role (store.RoleClaimKeyOf), so every reader of a role name must resolve it to that
-// key before it looks the claim up: a send to the role's lane in the new form, and GET
-// /v1/roles/<role>. A reader that takes the name as it stands looks up "_.lead-reviewer", which
-// no claim is keyed by, so the publish is answered 202 kept with no holder and the message
-// reaches nobody.
 func TestARoleIsFoundByEitherFormOfItsName(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
@@ -278,14 +250,6 @@ func TestARoleIsFoundByEitherFormOfItsName(t *testing.T) {
 	}
 }
 
-// A role named in its old form, the name alone, wherever the listener reads it to send to its
-// holder or to look the holder up - a publish to the role's lane, a message the role lane takes on
-// NATS, and GET /v1/roles/<role> - is counted (kind="role_read"), as a claim in the old form is
-// counted (kind="role"): a publisher that only sends to a role is still on the old form, and its
-// sends would stop resolving once the old form is refused, so the count is what
-// legacy-subjects-gate.sh reads to see it. The publish is answered with the warning the claim and
-// registration routes give an old form, naming the new one. The same role in its new form is
-// counted and warned nowhere.
 func TestARoleNamedInTheOldFormIsCountedWhereverItIsRead(t *testing.T) {
 	t.Parallel()
 	const role = "lead-reviewer"
@@ -312,8 +276,6 @@ func TestARoleNamedInTheOldFormIsCountedWhereverItIsRead(t *testing.T) {
 	laneConfig = wireTestRoleForwarder(t, laneConfig)
 	lane := coreNATSDeliveryHandler(laneConfig)
 
-	// readEach reads the role under topic through each of the three readers, and answers the
-	// publish's warnings.
 	readEach := func(topic, path string) []string {
 		t.Helper()
 		recorder := httptest.NewRecorder()
@@ -360,10 +322,6 @@ func TestARoleNamedInTheOldFormIsCountedWhereverItIsRead(t *testing.T) {
 	}
 }
 
-// A name that is no role (roles.Valid: lower-case letters, digits, `_` and `-`), read where the
-// listener reads a role - a publish to its lane, the role lane and GET /v1/roles/<name> - is not
-// counted as an old form, and the publish names no new form of it: a mistyped name is no reader
-// the old form's refusal would stop, and the claim route refuses such a name outright.
 func TestANameThatIsNoRoleIsNotCountedAsAnOldForm(t *testing.T) {
 	t.Parallel()
 	const name = "Lead-Reviewer"
@@ -399,7 +357,6 @@ func TestANameThatIsNoRoleIsNotCountedAsAnOldForm(t *testing.T) {
 	}
 }
 
-// legacyKinds is a store.LegacySubjectCounter that records the kind label of each count.
 type legacyKinds struct {
 	mu    sync.Mutex
 	kinds []string
@@ -421,11 +378,6 @@ func (c *legacyKinds) counted() []string {
 	return slices.Clone(c.kinds)
 }
 
-// A session's stored row read into its consumer's filter counts each topic the filter carries in
-// the old form (kind="interest"), on every such read: a write of the stored row's filter and a
-// repair of the session's consumer each count the issue topic the session registered in the old
-// form. The session's own agent subject, which the subscribe route writes into the row itself, and
-// its role's lane, which the stream does not carry and so no filter holds, are not counted.
 func TestAStoredOldFormTopicIsCountedEachTimeTheRowIsReadIntoTheFilter(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_stored_old_form"

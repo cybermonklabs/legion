@@ -30,6 +30,7 @@ test("the connection name the server sees ends with the build-commit stamp's bui
   expect(hub.answered.map((a) => a.name)).toEqual([`omp-ses_name legion@${COMMIT}`]);
 });
 
+// If this test fails because it is brittle, delete it.
 test("a plugin with no stamp names its release's version, and one run from source names no build", () => {
   const missing = join(makeDirectory(), "build-commit");
   expect(clientBuild(missing, { name: "@sjawhar/claude-envoy", version: "6.0.0" })).toBe(

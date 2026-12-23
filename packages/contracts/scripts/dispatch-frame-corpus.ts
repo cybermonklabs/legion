@@ -1,12 +1,3 @@
-// The payloads fixtures/dispatch-frame-verdicts.json records a verdict for (readDispatchPayload):
-// four payloads a host reads as events - a targeted message, a targeted comment mention, an
-// outbox event and a person's message on no issue - and every one-step change of them: each
-// field at depth one and two removed, set to null, to a number, to a fraction, to a string, to
-// true, to an object and to an array, a field added beside them, the event's type swapped and
-// the two delivery lines swapped, and a few payloads that are no object. Delegated targeted
-// payloads also vary both proof marks, which lie deeper than the general mutations reach. The
-// edge listener's Go reader (DispatchPayloadIsEvent) must agree with every host verdict.
-
 const uuid = "11111111-1111-4111-8111-111111111111";
 const person = { kind: "user", id: "alice" };
 const delegatedActor = {

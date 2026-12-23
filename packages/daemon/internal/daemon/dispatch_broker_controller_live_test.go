@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -24,8 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The real workflow publishes the registered controller through its outbox. Only a current
-// registration published with controller_p0 enabled grants P0 to the proven session.
 func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	t.Parallel()
 	r := newDispatchBrokerRig(t, 15*time.Minute)
@@ -51,7 +48,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		t.Cleanup(st.Close)
 		tokens := loginTokens{appauth.Implement: "legion-implementer[bot]", appauth.Review: "legion-reviewer[bot]"}
 		w, err := openWorkflow(ctx, cfg, st, stateTestRun, project, transport, nil, newRepositories(cfg.Project, cfg.RepositoryRenames),
-			appauth.NewInstalled(), quietLogger(), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, coredaemon.Limits{}, nil)
+			appauth.NewInstalled(), quietLogger(), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, nil)
 		if err != nil {
 			t.Fatalf("open the workflow: %v", err)
 		}
@@ -231,8 +228,6 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		}
 	}
 
-	// Hold the read of the old session inside a leased attempt. A second runner must not send
-	// the new value ahead of that attempt, and completing it must not delete the pending change.
 	requeueDuringPublish := func(oldSession string, change func()) dispatch.ProjectControllerPublication {
 		t.Helper()
 		register(st, generation, oldSession, true)
@@ -286,8 +281,6 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	tryP0(first, r.pDaemon, false)
 	tryP0(replacement, r.pDaemon, true)
 
-	// Simulate a valid older binding arriving after a newer publication whose session did not
-	// change in Dispatch. The board lane must send the revision even for that same session.
 	replacedAt := requireSession(replacement.session).WrittenAt
 	register(st, generation, first.session, true)
 	delayed := outboxOf(w)
@@ -333,8 +326,6 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	beforeRollback := requireSession(replacement.session)
 	requireRevision(beforeRollback.Revision, *beforeReboot.Revision+1)
 
-	// An older daemon can register a different session without changing the revision.
-	// Use its registration write on the scratch database with the broker workflow stopped.
 	w.stop()
 	rollback := r.registeredRole("rollback-controller")
 	var rollbackRevision int64
@@ -354,8 +345,6 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	queued(0)
 	requireRevision(requireSession(rollback.session).Revision, rollbackRevision+1)
 
-	// With controller_p0 off, the boot's publication sends null for the session that stays
-	// registered, so Dispatch refuses that controller a P0 write as it refuses every other role.
 	off := cfg
 	off.ControllerP0 = false
 	w.stop()
@@ -367,14 +356,8 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		t.Fatalf("the controller_p0 boot left registration %q, read error=%v, want %s still registered", got.Session, err, rollback.session)
 	}
 	requireBindings("", rollback.session)
-	// The title shares no word with "Retired controller cannot set P0" above: Dispatch refuses a
-	// create whose words another open issue of the project holds as a near copy (409
-	// POSSIBLE_DUPLICATE).
 	tryP0(rollback, r.createIssue(rigP, "Flag off: the binding stays cleared", ""), false)
 
-	// The workflow of a daemon on the shared file: readBoot refuses such a boot now, so its
-	// transport is the bearer itself, and openWorkflow (boot) still reads no broker row without the
-	// setting.
 	sharedCfg := cfg
 	sharedCfg.DispatchTokenBroker = false
 	sharedCfg.DispatchTokenFile = r.file("controller-shared-token", r.dispatch.token)
@@ -386,7 +369,6 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	queued(0)
 	runOnce(outboxOf(sharedWorkflow))
 	queued(0)
-	// A pending broker row can survive a restart onto the file setting. Do not lease or send it.
 	mint(st)
 	queued(1)
 	runOnce(outboxOf(sharedWorkflow))
@@ -402,7 +384,5 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 			t.Fatalf("shared-file daemon sent a controller publication: %+v", request)
 		}
 	}
-	// The shared-file daemon registered first.session and published nothing, so Dispatch still
-	// holds the status binding without P0 from the last broker-enabled boot.
 	requireBindings("", rollback.session)
 }

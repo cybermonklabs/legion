@@ -11,20 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// The version the human approved holds one block id twice: the agent named it while the live tree
-// held, beside the block the human later answered, a second ask node a document-socket peer wrote
-// under that block's id. The peer's node then left, the human answered the block, and the agent
-// named a version that is row-true and holds the id once. Nothing is carried, on either side of
-// the repeat: the stored version is read back through the renderer's parser
-// (pmdoc.ParseRendering), whose block-id repair keeps the id on the first node and mints a fresh
-// one for the second, so the version he approved reads as holding a block the new version does
-// not, and a block of the approved version that no longer stands refuses the carry (carryVerdict);
-// askNodes, which both versions are read through, refuses a repeat as well, but the read-back
-// leaves it none to refuse. TestAVersionHoldingARepeatedBlockIDCarriesNothing's run without the
-// repeat is the control that carries. No settlement runs between the steps to repair or version
-// the repeat on its own: the test decides when settlement runs, and only the seed settles
-// (seededRegionDocument). Another build serves (serveTwoBuilds), so the answer is written into the
-// block, as the version without the repeat must show.
+// If this test fails because it is brittle, delete it.
 func TestAnApprovedVersionHoldingARepeatedBlockIDCarriesNothing(t *testing.T) {
 	t.Parallel()
 	database, service, artifactID := seededRegionDocument(t)

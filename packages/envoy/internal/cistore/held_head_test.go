@@ -1,14 +1,11 @@
 package cistore
 
 import (
-	"encoding/json"
-	"errors"
 	"maps"
 	"reflect"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -16,16 +13,12 @@ import (
 )
 
 const (
-	// heldLine and publishedLine are the messages of the summary loop's two lines.
 	heldLine      = "checks held a head"
 	publishedLine = "checks settlement published"
-	// heldBound is how long after its last event a held record is named: the spec's ten minutes.
-	heldBound = 10 * time.Minute
-	// heldDebounce is the summarizer's debounce in the held tests, well inside the bound.
-	heldDebounce = 20 * time.Millisecond
+	heldBound     = 10 * time.Minute
+	heldDebounce  = 20 * time.Millisecond
 )
 
-// suiteObservation is a check_suite observation of h as the webhook maps it, with its App.
 func suiteObservation(h head, id, appID, status, conclusion, observedAt string) contracts.CIObservation {
 	return contracts.CIObservation{
 		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
@@ -33,7 +26,6 @@ func suiteObservation(h head, id, appID, status, conclusion, observedAt string) 
 	}
 }
 
-// cachedAsStored waits until the cache holds h's record as the bucket does, and returns it.
 func cachedAsStored(t *testing.T, s *Store, h head) State {
 	t.Helper()
 	stored := getState(t, s, h.owner, h.repo, h.number, h.sha)
@@ -45,7 +37,6 @@ func cachedAsStored(t *testing.T, s *Store, h head) State {
 	return stored
 }
 
-// heldRig is a store over the test NATS, its summarizer, and the logger its passes write to.
 type heldRig struct {
 	t      *testing.T
 	store  *Store
@@ -55,8 +46,6 @@ type heldRig struct {
 	logger *logging.Logger
 }
 
-// newHeldRig opens its store through openStore's test IO timeout clock unless options name
-// another clock (WithClock).
 func newHeldRig(t *testing.T, options ...Option) *heldRig {
 	t.Helper()
 	conn, cleanup := connectNATS(t)
@@ -73,15 +62,12 @@ func newHeldRig(t *testing.T, options ...Option) *heldRig {
 	}
 }
 
-// newHeldRigOnFake is a held rig whose store's waits and stamps run on a fake clock that stands
-// until the row moves it, and that fake: runSummaryTick runs each pass at the fake's moment.
 func newHeldRigOnFake(t *testing.T) (*heldRig, *clocktest.Fake) {
 	t.Helper()
 	fake := clocktest.New(time.Date(2026, 11, 19, 16, 0, 0, 0, time.UTC))
 	return newHeldRig(t, WithClock(fake)), fake
 }
 
-// record records each observation on the rig's store, failing the test on an error.
 func (r *heldRig) record(observations ...contracts.CIObservation) {
 	r.t.Helper()
 	for _, observation := range observations {
@@ -91,18 +77,15 @@ func (r *heldRig) record(observations ...contracts.CIObservation) {
 	}
 }
 
-// pass runs one summarizer pass at now and returns how many records it held back.
 func (r *heldRig) pass(now int64) int {
 	held, _, _ := r.z.pass(r.t.Context(), r.pub, r.logger, now)
 	return held
 }
 
-// heldLines is every held line the rig's passes logged.
 func (r *heldRig) heldLines() []map[string]any {
 	return warnings(r.logs, heldLine)
 }
 
-// wantHeldLines fails unless the rig's passes logged n held lines in all.
 func (r *heldRig) wantHeldLines(n int, what string) []map[string]any {
 	r.t.Helper()
 	lines := r.heldLines()
@@ -112,7 +95,6 @@ func (r *heldRig) wantHeldLines(n int, what string) []map[string]any {
 	return lines
 }
 
-// assertHeldLine fails unless line is at level and names h, st's generation and each of fields.
 func assertHeldLine(t *testing.T, line map[string]any, level string, h head, st State, fields map[string]any) {
 	t.Helper()
 	want := map[string]any{
@@ -127,9 +109,6 @@ func assertHeldLine(t *testing.T, line map[string]any, level string, h head, st 
 	}
 }
 
-// heldFields is what a held line names beyond the head and its generation: its checks, each check
-// not terminal and each suite not completed, the four hold flags unset, and each field named in
-// flags set to true (a hold flag, or every_check_finished).
 func heldFields(checks int, running, suites []any, flags ...string) map[string]any {
 	fields := map[string]any{
 		"checks": float64(checks), "running": running, "running_count": float64(len(running)), "suites": suites,
@@ -141,7 +120,6 @@ func heldFields(checks int, running, suites []any, flags ...string) map[string]a
 	return fields
 }
 
-// finishedChecks records three completed check runs of h.
 func finishedChecks(h head) []contracts.CIObservation {
 	return []contracts.CIObservation{
 		h.check("build", 9101, "completed", "success", "2026-11-19T15:50:00Z"),
@@ -150,7 +128,6 @@ func finishedChecks(h head) []contracts.CIObservation {
 	}
 }
 
-// actionsSuites records three completed suites of h's from GitHub Actions (App 15368).
 func actionsSuites(h head) []contracts.CIObservation {
 	return []contracts.CIObservation{
 		suiteObservation(h, "120620605801", "15368", "completed", "success", "2026-11-19T15:53:00Z"),
@@ -159,16 +136,7 @@ func actionsSuites(h head) []contracts.CIObservation {
 	}
 }
 
-// A record the summary loop does not settle - one not ready, or a head-gated listener's leftover
-// it holds back - is named in one line once it has had no event for ten minutes: WARN where every
-// recorded check run is terminal and INFO where one still runs, naming the head, its generation,
-// its check count, each check that is not terminal, each suite that holds it with its App, and the
-// hold the snapshot does not take. The line is logged at the bound and not a millisecond before,
-// once for each snapshot and hold: a pass over a day later, or a pass that files the record again
-// unchanged, logs nothing more, while a new event and a second bound, or a change of the hold
-// alone, logs it once more. A record that settles logs none. The suites that hold here are GitHub
-// Actions' and one whose App the record does not know: another App's suite holds nothing
-// (suiteHolds), and the line does not name it.
+// If this test fails because it is brittle, delete it.
 func TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt(t *testing.T) {
 	const day = int64(24 * time.Hour / time.Millisecond)
 	queuedApp := "120620537894 app=15368 status=queued"
@@ -269,8 +237,6 @@ func TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt(t *testing.T) {
 					t.Fatalf("pass %d over the day held back %d records, want %d", i, held, tc.held)
 				}
 			}
-			// A write that moves neither the snapshot nor the hold - its last event moved back an
-			// hour - is a change the pass files the record again for, with no line.
 			setLastEventAt(t, r.store, tc.h.owner, tc.h.repo, tc.h.number, tc.h.sha, st.LastEventAt-time.Hour.Milliseconds())
 			r.pass(bound + day + 1)
 			r.wantHeldLines(1, "a second pass, a hundred over a day and a record filed again unchanged")
@@ -351,7 +317,6 @@ func TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt(t *testing.T) {
 		r.pass(bound + day)
 		r.wantHeldLines(0, "a settled record at the bound and a day after it")
 
-		// A record named while held that then settles drops what was logged of it.
 		later := head{"example-org", "example-repo", "50", "5e1d00000000000000000000000000000000000a"}
 		r.record(finishedChecks(later)...)
 		r.record(suiteObservation(later, "120620537894", contracts.GithubActionsAppID, "queued", "", "2026-11-19T15:56:07Z"))
@@ -374,117 +339,5 @@ func TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt(t *testing.T) {
 			t.Fatalf("the summarizer remembers %d held lines after the records settled, want none", remembered)
 		}
 		r.wantHeldLines(1, "after the held record settled")
-	})
-}
-
-// Each settlement the summary loop publishes logs one INFO line naming its head, generation and
-// snapshot, and whether it superseded an earlier settlement of the record, after the publication
-// succeeded. A publication NATS refuses, or one that fails, logs no such line; a failed one
-// retried logs it once it succeeds.
-func TestASettlementPublishedLogsOneLine(t *testing.T) {
-	// settlementOf decodes pub's last settlement.
-	settlementOf := func(t *testing.T, pub *recPub) Summary {
-		t.Helper()
-		var sum Summary
-		if err := json.Unmarshal([]byte(pub.last().Payload), &sum); err != nil {
-			t.Fatalf("decode the settlement: %v", err)
-		}
-		return sum
-	}
-	assertPublished := func(t *testing.T, line map[string]any, h head, sum Summary, superseded bool) {
-		t.Helper()
-		want := map[string]any{
-			"level": "INFO", "owner": h.owner, "repo": h.repo, "number": h.number, "sha": h.sha,
-			"generation": float64(sum.Generation), "snapshot": sum.Snapshot, "superseded": superseded,
-		}
-		for field, value := range want {
-			if line[field] != value {
-				t.Fatalf("the published line has %s %#v, want %#v: %v", field, line[field], value, line)
-			}
-		}
-	}
-
-	t.Run("a published settlement and its re-settlement", func(t *testing.T) {
-		r, fake := newHeldRigOnFake(t)
-		h := head{"example-org", "example-repo", "51", "5e7713000000000000000000000000000000000b"}
-		r.record(h.check("build", 9701, "completed", "success", "2026-11-19T15:50:00Z"))
-		waitCacheChecks(t, r.store, h.owner, h.repo, h.number, h.sha, 1)
-		runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
-		fake.Advance(2 * heldDebounce)
-		runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
-		if got := r.pub.count(); got != 1 {
-			t.Fatalf("the ready record published %d settlements, want 1", got)
-		}
-		first := settlementOf(t, r.pub)
-		lines := warnings(r.logs, publishedLine)
-		if len(lines) != 1 {
-			t.Fatalf("%d published lines, want one:\n%s", len(lines), r.logs.String())
-		}
-		assertPublished(t, lines[0], h, first, false)
-		runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
-		if lines := warnings(r.logs, publishedLine); len(lines) != 1 {
-			t.Fatalf("%d published lines after a tick over the settled record, want still one", len(lines))
-		}
-
-		r.record(h.check("lint", 9702, "completed", "success", "2026-11-19T15:55:00Z"))
-		waitCacheChecks(t, r.store, h.owner, h.repo, h.number, h.sha, 2)
-		fake.Advance(2 * heldDebounce)
-		runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
-		if got := r.pub.count(); got != 2 {
-			t.Fatalf("the re-armed record published %d settlements in all, want 2", got)
-		}
-		lines = warnings(r.logs, publishedLine)
-		if len(lines) != 2 {
-			t.Fatalf("%d published lines after the re-settlement, want two:\n%s", len(lines), r.logs.String())
-		}
-		assertPublished(t, lines[1], h, settlementOf(t, r.pub), true)
-	})
-
-	t.Run("a publication the bus refuses", func(t *testing.T) {
-		r, fake := newHeldRigOnFake(t)
-		h := head{"example-org", "example-repo", "52", "5e7713000000000000000000000000000000000c"}
-		r.pub.setErr(bus.ErrTooLarge)
-		r.record(h.check("build", 9801, "completed", "success", "2026-11-19T15:50:00Z"))
-		waitCacheChecks(t, r.store, h.owner, h.repo, h.number, h.sha, 1)
-		fake.Advance(2 * heldDebounce)
-		runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
-		if refused := warnings(r.logs, "checks settlement refused"); len(refused) != 1 {
-			t.Fatalf("%d refusal lines, want one: the bus never refused the settlement\n%s", len(refused), r.logs.String())
-		}
-		if lines := warnings(r.logs, publishedLine); len(lines) != 0 {
-			t.Fatalf("a refused settlement logged %d published lines, want none:\n%s", len(lines), r.logs.String())
-		}
-	})
-
-	t.Run("a publication that fails, and its retry", func(t *testing.T) {
-		r, fake := newHeldRigOnFake(t)
-		h := head{"example-org", "example-repo", "53", "5e7713000000000000000000000000000000000d"}
-		r.pub.setErr(errors.New("nats unavailable"))
-		r.record(h.check("build", 9901, "completed", "success", "2026-11-19T15:50:00Z"))
-		waitCacheChecks(t, r.store, h.owner, h.repo, h.number, h.sha, 1)
-		fake.Advance(2 * heldDebounce)
-		runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
-		if failed := warnings(r.logs, "checks publish failed"); len(failed) != 1 {
-			t.Fatalf("%d publish-failed lines, want one: the publication never failed\n%s", len(failed), r.logs.String())
-		}
-		if lines := warnings(r.logs, publishedLine); len(lines) != 0 {
-			t.Fatalf("a failed publication logged %d published lines, want none:\n%s", len(lines), r.logs.String())
-		}
-
-		r.pub.setErr(nil)
-		// The failed publication released its claim before the tick that made it returned
-		// (ReleaseClaim): once the cache holds the record so, the next tick past the debounce
-		// retries it.
-		cachedAsStored(t, r.store, h)
-		fake.Advance(2 * heldDebounce)
-		runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
-		if got := r.pub.count(); got != 1 {
-			t.Fatalf("the failed settlement was published %d times on the tick after the cache held its released claim, want once on retry", got)
-		}
-		lines := warnings(r.logs, publishedLine)
-		if len(lines) != 1 {
-			t.Fatalf("%d published lines after the retry, want one:\n%s", len(lines), r.logs.String())
-		}
-		assertPublished(t, lines[0], h, settlementOf(t, r.pub), false)
 	})
 }

@@ -1,8 +1,3 @@
-// handlers_grantlog.go: GET /v1/grant-log — every audit row of one closed period, oldest first,
-// for the quarterly access review. Part of the routes a listed service calls with its own
-// ServiceAccount token (accountAuth), and the only route the readsGrantLog power reaches: the
-// review reads the broker's own record of who asked for what and who said yes, and changes
-// nothing in it.
 package api
 
 import (
@@ -85,16 +80,9 @@ func (s *server) listGrantLog(w http.ResponseWriter, r *http.Request, _ string) 
 	if !ok {
 		return
 	}
-	// A caller naming zero names no page at all, which store.ReadGrantLog refuses
-	// (store.ErrGrantLogLimit). The route reads it as it reads a caller that named no limit,
-	// and holds it at the cap, where it holds anything above the cap too: the review is
-	// answered a page either way rather than told the number it should have sent.
 	if limit == 0 || limit > grantLogLimit {
 		limit = grantLogLimit
 	}
-	// The audit table is the request machine's own store, and this route only reads it, so it
-	// reaches it through the machine the broker already wires rather than through a dependency
-	// of its own.
 	events, err := store.ReadGrantLog(r.Context(), s.deps.Machine.Store.Pool, store.GrantLogQuery{
 		Since: since, Until: until, After: after, Limit: int(limit),
 	})

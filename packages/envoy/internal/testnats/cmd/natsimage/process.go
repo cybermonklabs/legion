@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats/cmd/natsimage/helper"
 )
 
-// serverOf reads the absolute path to the release binary from Bazel's nats_servers tool
-// or from the build Job. A missing variable keeps the container path for that release.
 func serverOf(release string) (string, error) {
 	name := "TESTNATS_SERVER_" + strings.ReplaceAll(release, ".", "_")
 	binary := os.Getenv(name)
@@ -26,25 +24,16 @@ func serverOf(release string) (string, error) {
 	return "", fmt.Errorf("%s must name an absolute path to nats-server, got %q", name, binary)
 }
 
-// processReadyTimeout bounds the wait for nats-server to publish its listeners.
 const processReadyTimeout = time.Minute
 
-// processStopTimeout is how long a stop waits for the server to end after SIGTERM before it kills
-// it, as `docker stop` waits for a container.
 const processStopTimeout = 10 * time.Second
 
-// serverProcess is a nats-server that startProcess runs, and the directory that holds its
-// configuration and JetStream store.
 type serverProcess struct {
 	cmd    *exec.Cmd
 	dir    string
 	exited chan struct{}
 }
 
-// startProcess runs binary, a nats-server of args' release, as startRelease runs its image: with
-// JetStream, its debug and protocol trace, its monitoring endpoint and args' configuration, on
-// loopback ports the server picks, its log written to log. It reads both listeners from the NATS
-// ports file rather than parsing log lines.
 func startProcess(ctx context.Context, binary string, args helper.StartArgs, log *os.File) (helper.StartReply, func() error, error) {
 	if log == nil {
 		return helper.StartReply{}, nil, fmt.Errorf("nats-server %s as a process needs a log file", args.Release)
@@ -78,7 +67,6 @@ func startProcess(ctx context.Context, binary string, args helper.StartArgs, log
 	return reply, p.stop, nil
 }
 
-// ready waits for the ports file nats-server writes after resolving its listeners.
 func (p *serverProcess) ready(ctx context.Context, logPath string) (helper.StartReply, error) {
 	portFile := filepath.Join(p.dir, fmt.Sprintf("%s_%d.ports", filepath.Base(p.cmd.Args[0]), p.cmd.Process.Pid))
 	ctx, cancel := context.WithTimeout(ctx, processReadyTimeout)
@@ -121,8 +109,6 @@ func processStartupError(logPath string, err error) error {
 	return err
 }
 
-// stop ends the server as `docker stop` ends a container, SIGTERM and then SIGKILL, and removes
-// its directory. A server that already exited is only removed.
 func (p *serverProcess) stop() error {
 	select {
 	case <-p.exited:

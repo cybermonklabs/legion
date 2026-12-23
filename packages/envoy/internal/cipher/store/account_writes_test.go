@@ -10,18 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
-// TestTheDatabaseRefusesAnyChangeOfARecordedAccount: migration 0048's triggers refuse every update
-// that changes the account a credential recorded when it was made, whatever statement sends it,
-// with SQLSTATE 23514. The writes below are the shapes a scan of source text missed or could miss:
-// a plain update, an aliased one, `update only`, one built from two strings, a row-constructor
-// assignment, a migration-style backfill of a row that recorded none, an insert's conflict update,
-// a machine login's approver, an approval-page session's account, and a jsonb_set of the account a
-// token's trade recorded in its stored request, of an access token and of a refresh token. A write
-// that leaves the account as it was (a sign-in's revoke, a machine login's expiry, a token's revoke
-// and a change of another part of its request) passes.
-//
-// Control, in the test: with the triggers dropped, every one of those writes succeeds, so it is the
-// triggers that refuse them.
 func TestTheDatabaseRefusesAnyChangeOfARecordedAccount(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := context.Background()

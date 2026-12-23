@@ -30,8 +30,6 @@ test("one line, no source, when both ids are set but agree", () => {
   expect(lines[0]?.id).toBe("sess-1");
 });
 
-// A request-only id - the common host-session case - resolves as a `request`-sourced line, so the
-// renderer can tell it from the enrollment's; it carries no preamble on screen.
 test("one line, source request, when only the request's id is set - the common host-session case", () => {
   const session: CredentialSession = { enrollment: null, request: "sess-1" };
   const lines = credentialSessionLines(session, [runningAgent()], false);
@@ -60,8 +58,6 @@ test("not running when the agents list answered and the id isn't in it", () => {
   expect(lines).toEqual([{ id: "sess-gone", source: null, status: { kind: "not-running" } }]);
 });
 
-// The agents list never answered, or its latest read failed (Envoy unavailable or not
-// configured): even an id the last list held is unknown, since that list proves nothing now.
 test("unknown while unresolved, even for an id the last agents list held", () => {
   const session: CredentialSession = { enrollment: "sess-1", request: null };
   const lines = credentialSessionLines(session, [runningAgent()], true);

@@ -5,7 +5,6 @@ import "encoding/json"
 const (
 	SubjectTokenTypeRegisteredSession = "urn:envoy:params:oauth:token-type:registered-session"
 
-	// Older verifiers refuse an unknown project scope instead of ignoring the narrowing.
 	ProjectScopeDelegated = "delegated"
 
 	DelegationActorNotADaemon        = "DELEGATION_ACTOR_NOT_A_DAEMON"

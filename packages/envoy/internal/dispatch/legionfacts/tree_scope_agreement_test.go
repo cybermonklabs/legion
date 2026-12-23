@@ -7,28 +7,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-// TestEveryIssueComputedAloneHoldsTheFactsTheProjectComputedWholeWhenADaemonNamedATree is
-// TestEveryIssueComputedAloneHoldsTheFactsTheProjectComputedWhole over a history that holds the
-// one fact the rig never writes: a `tree` observation, the field the daemon names an issue's top
-// issue with (dispatch://INFRA-980, legion.FieldTree).
-//
-// The tree rule reads that field first and the parent chain only where no daemon named a tree
-// (legion.TreeChain). A scope that climbs the parent chain alone therefore leaves out the tree a
-// `tree` observation names, and every rule that reads a tree — the root, the children of a root,
-// the hours a root waited while a child worked — then answers from a part of it. The observation
-// here names a root outside the child's parent chain, which is what makes the two climbs reach
-// different issues: the whole-project pass holds both trees, and a pass over the child alone
-// holds only what its own climb reached.
-//
-// The check is the same invariant: the project computed whole, each issue computed on its own,
-// and the two rows of that issue compared field by field.
 func TestEveryIssueComputedAloneHoldsTheFactsTheProjectComputedWholeWhenADaemonNamedATree(t *testing.T) {
 	seeded := seed(t, 6)
 	project := seeded.fixture.Project
 	pool := seeded.database.Pool
 
-	// The second tree's reviewed child, given the first tree's root as its tree. The two issues
-	// share no parent link, so the daemon's tree is the only thing that puts them in one tree.
 	child, tree := seeded.fixture.Keys[8], seeded.fixture.Roots[0]
 	_, _, parents := issueRows(t, seeded)
 	if parents[child] != seeded.fixture.Roots[1] || tree == seeded.fixture.Roots[1] {
@@ -45,8 +28,6 @@ func TestEveryIssueComputedAloneHoldsTheFactsTheProjectComputedWholeWhenADaemonN
 	for _, row := range whole {
 		wholeRows[row.Issue] = row
 	}
-	// The observation has to have moved the child's root, or the history states nothing and the
-	// comparison below asks the parent chain over again.
 	if wholeRows[child].Tree != tree {
 		t.Fatalf("the project computed whole puts %s in the tree of %q and not of %s, so this test never made a rule read a reported tree",
 			child, wholeRows[child].Tree, tree)
@@ -96,9 +77,6 @@ func TestEveryIssueComputedAloneHoldsTheFactsTheProjectComputedWholeWhenADaemonN
 		len(seeded.fixture.Keys), compared, differed, child, tree, parents[child])
 }
 
-// seedTree writes one `tree` observation of an issue as the Legion state intake writes it: the
-// issue's top issue as the daemon named it, which the tree rule reads before any parent link. The
-// moment is the computation's own, so the row is the newest the daemon reports of the issue.
 func seedTree(t *testing.T, seeded history, issue, tree string) {
 	t.Helper()
 	if _, err := seeded.database.Pool.Exec(t.Context(), `

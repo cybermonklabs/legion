@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
 )
 
-// guarded is list, a requesters list ("" for none), with the project tags' rollback guard after it,
-// as the requesters tag a secret carrying a project tag holds.
 func guarded(list string) string {
 	if list == "" {
 		return policy.RequestersRollbackGuard
@@ -152,9 +150,6 @@ func TestRetagTakesTheGuardOutOfAListWithTheLastProjectTag(t *testing.T) {
 	})
 }
 
-// TestTheGuardIsNoRequesterACommandCanName: --requesters naming the guard's text is refused, as any
-// entry that is neither an email nor a service name is, so the guard reaches a requesters tag only
-// beside a project tag, where this CLI writes it itself.
 func TestTheGuardIsNoRequesterACommandCanName(t *testing.T) {
 	t.Parallel()
 	if _, err := checkRequesters(policy.RequestersRollbackGuard, true); err == nil {

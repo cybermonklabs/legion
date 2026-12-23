@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 )
 
-// fromTheDaemon reports whether r carries bearer, the credential the daemon under test presents to
-// a stand-in. Any other request is another process's: the loopback port the kernel gives a
-// stand-in may be one a process of the machine still sends to. It is answered 404 and logged, with
-// its method and path quoted and cut short, and fails nothing, so a stand-in's power to fail the
-// test stays with the daemon's own requests.
 func fromTheDaemon(t *testing.T, w http.ResponseWriter, r *http.Request, bearer string) bool {
 	t.Helper()
 	if r.Header.Get("Authorization") == "Bearer "+bearer {
@@ -25,12 +20,6 @@ func fromTheDaemon(t *testing.T, w http.ResponseWriter, r *http.Request, bearer 
 	return false
 }
 
-// dispatchBoard starts a Dispatch board, closed when the test ends, and answers its URL. The board
-// answers the daemon's whoami for a token the package's broker minted (scratchBroker.answersWhoami),
-// serves handler to each request that presents the token the broker minted for a daemon's own
-// session (legion-daemon:<P>) under DPoP, as a daemon on dispatch_token_broker presents it, and
-// answers any other request 404, as fromTheDaemon answers a stranger. Every Dispatch board of
-// daemon_test.go starts here.
 func dispatchBoard(t *testing.T, handler http.HandlerFunc) string {
 	t.Helper()
 	broker := sharedScratchBroker()
@@ -46,10 +35,6 @@ func dispatchBoard(t *testing.T, handler http.HandlerFunc) string {
 	return server.URL
 }
 
-// workflowBranchGitHub is newBranchGitHub for a daemon whose GitHub App leases a
-// workflowTokenRecorder mints: it serves each request that carries their token (workflowAppToken)
-// and answers any other request 404 (fromTheDaemon), so it records no read or create of another
-// process's.
 func workflowBranchGitHub(t *testing.T, answer func() (int, string)) *branchGitHub {
 	t.Helper()
 	g := &branchGitHub{answer: answer, defaultBranch: "main"}

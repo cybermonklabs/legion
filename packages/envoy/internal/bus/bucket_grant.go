@@ -10,11 +10,8 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// CopiedBucketNoGrantBackoff is the default wait after a scheduled bucket read or raise is refused.
 const CopiedBucketNoGrantBackoff = 10 * time.Minute
 
-// WithCopiedBucketNoGrantBackoff sets the wait after a scheduled bucket request is refused.
-// A nonpositive duration keeps CopiedBucketNoGrantBackoff.
 func WithCopiedBucketNoGrantBackoff(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.copiedBucketNoGrantBackoff = d })
 }
@@ -26,9 +23,6 @@ func (c *Client) copiedBucketBackoff() time.Duration {
 	return CopiedBucketNoGrantBackoff
 }
 
-// CopiedBucketNoGrantBackoffOf returns the wait after a refused scheduled bucket request on conn:
-// the backoff of the bus Client that owns conn (WithCopiedBucketNoGrantBackoff), or
-// CopiedBucketNoGrantBackoff when that Client set none or no Client owns conn.
 func CopiedBucketNoGrantBackoffOf(conn *nats.Conn) time.Duration {
 	if owner := clientOwning(conn); owner != nil {
 		return owner.copiedBucketBackoff()
@@ -36,7 +30,6 @@ func CopiedBucketNoGrantBackoffOf(conn *nats.Conn) time.Duration {
 	return CopiedBucketNoGrantBackoff
 }
 
-// ErrCopiedBucketGrantBackoff means a previous refusal is still in backoff; no request was sent.
 var ErrCopiedBucketGrantBackoff = errors.New("bus: copied bucket grant backoff")
 
 const (
@@ -56,7 +49,6 @@ func (c *Client) tracksBucket(bucket string) bool {
 	return slices.Contains(CopiedBuckets(), bucket) || slices.Contains(c.keptBuckets, bucket)
 }
 
-// bucketSubjectKey leaves keys and consumer names out of the refusal record.
 func (c *Client) bucketSubjectKey(subject string) (bucketRequestKey, bool) {
 	if rest, ok := strings.CutPrefix(subject, "$KV."); ok {
 		bucket, key, _ := strings.Cut(rest, ".")
@@ -84,9 +76,6 @@ func (c *Client) bucketSubjectKey(subject string) (bucketRequestKey, bool) {
 	return bucketRequestKey{}, false
 }
 
-// logBucketRefusal reports whether this is the first async warning for the bucket and kind.
-// It sets hasBucketRefusalLog for every kind but a scheduled one, whose mark only the answer of
-// its own STREAM.INFO or STREAM.UPDATE request clears (refusedByRecord), which reads no flag.
 func (c *Client) logBucketRefusal(key bucketRequestKey) bool {
 	c.bucketGrantMu.Lock()
 	defer c.bucketGrantMu.Unlock()
@@ -103,9 +92,6 @@ func (c *Client) logBucketRefusal(key bucketRequestKey) bool {
 	return true
 }
 
-// recordKeeperBucketRefusal reports whether the keeper started the episode. The request wrapper
-// records the backoff before returning a refusal, so before is the deadline from before the send.
-// The keeper also handles JetStream contexts without that wrapper.
 func (c *Client) recordKeeperBucketRefusal(key bucketRequestKey, before time.Time) bool {
 	now := c.now()
 	c.bucketGrantMu.Lock()
@@ -123,9 +109,6 @@ func (c *Client) recordKeeperBucketRefusal(key bucketRequestKey, before time.Tim
 	return true
 }
 
-// clearKeeperRefusals reports whether an answered request ends an episode the keeper logged.
-// The request wrapper may already have cleared its backoff. Preserve any newer, active backoff
-// recorded by another probe after the server answered the keeper.
 func (c *Client) clearKeeperRefusals(answered [2]bucketRequestKey, denied bucketRequestKey) (ended bool) {
 	c.bucketGrantMu.Lock()
 	defer c.bucketGrantMu.Unlock()
@@ -163,7 +146,6 @@ func (c *Client) backOffBucketRefusal(denial error) {
 	c.setBucketBackoff(key, until)
 }
 
-// setBucketBackoff is called under bucketGrantMu.
 func (c *Client) setBucketBackoff(key bucketRequestKey, until time.Time) {
 	if c.bucketRefusedUntil == nil {
 		c.bucketRefusedUntil = make(map[bucketRequestKey]time.Time)
@@ -171,9 +153,6 @@ func (c *Client) setBucketBackoff(key bucketRequestKey, until time.Time) {
 	c.bucketRefusedUntil[key] = until
 }
 
-// clearBucketRefusals drops the logged refusal and the backoff of the bucket and kind of each of
-// subjects, requests the server answered. hasBucketRefusalLog stays set while a mark of a kind
-// that is not scheduled remains, so marks of scheduled kinds alone leave it unset.
 func (c *Client) clearBucketRefusals(subjects []string) {
 	c.bucketGrantMu.Lock()
 	defer c.bucketGrantMu.Unlock()
@@ -191,7 +170,6 @@ func (c *Client) clearBucketRefusals(subjects []string) {
 	c.hasBucketRefusalLog.Store(false)
 }
 
-// bucketRefusalDeadline returns the episode's deadline even after the wait has ended.
 func (c *Client) bucketRefusalDeadline(key bucketRequestKey) time.Time {
 	c.bucketGrantMu.Lock()
 	defer c.bucketGrantMu.Unlock()
@@ -203,8 +181,6 @@ func (c *Client) bucketGrantWait(key bucketRequestKey) time.Duration {
 	return max(0, c.bucketRefusalDeadline(key).Sub(now))
 }
 
-// CopiedBucketGrantWait returns the remaining backoff for a bucket's STREAM.INFO subject on conn.
-// It returns zero if the backoff has expired or no bus Client owns conn.
 func CopiedBucketGrantWait(conn *nats.Conn, bucket string) time.Duration {
 	if owner := clientOwning(conn); owner != nil {
 		return owner.bucketGrantWait(bucketRequestKey{bucket, bucketStreamInfo})
@@ -212,9 +188,6 @@ func CopiedBucketGrantWait(conn *nats.Conn, bucket string) time.Duration {
 	return 0
 }
 
-// ProbeCopiedBucket runs a scheduled bucket read using the client that owns js. If two callers
-// reach the end of a backoff together, the second waits to see whether the first was refused before
-// sending. A raw JetStream context has no shared backoff.
 func ProbeCopiedBucket[T any](ctx context.Context, js nats.JetStreamContext, bucket string, read func() (T, error)) (T, error) {
 	if wrapped, ok := js.(refusalReads); ok && wrapped.owner != nil && wrapped.owner.tracksBucket(bucket) {
 		return probeCopiedBucket(ctx, wrapped.owner, bucketRequestKey{bucket, bucketStreamInfo}, read)

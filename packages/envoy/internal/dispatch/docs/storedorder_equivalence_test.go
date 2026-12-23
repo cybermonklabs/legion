@@ -95,11 +95,13 @@ func storedOrderOverlappingHistory(t *testing.T) [][]byte {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestStoredOrderReplayWithOverlappingParkedUpdates(t *testing.T) {
 	t.Parallel()
 	checkStoredOrderEquivalence(t, storedOrderOverlappingHistory(t), false, time.Time{})
 }
 
+// If this test fails because it is brittle, delete it.
 func TestStoredOrderReplayMatchesFullPrefixReplay(t *testing.T) {
 	t.Parallel()
 	seed := newDocumentCopy(crdt.WithClientID(100))

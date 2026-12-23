@@ -28,6 +28,7 @@ func tokensSource() memory.Secret {
 //
 // The named revert: leave the type out of the GitHub token types (policy.ServesGitHubTokens),
 // and the github block rows are refused as a github block on a source of another type.
+// If this test fails because it is brittle, delete it.
 func TestAGitHubInstallationsSourceIsServedOnlyThroughProfilesOfItsAccounts(t *testing.T) {
 	const tokensRead = `{"name": "TOKENS_READ", "source": "APP_TOKENS", "github": {"accounts": ["acme", "ada"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"}}`
 	cur, _ := profiled(t, []memory.Secret{tokensSource()},
@@ -98,6 +99,7 @@ func TestAGitHubInstallationsSecretIsRefusedWithNoProfileNoOwnersOrAValueTheDeco
 //
 // The named revert: drop the decoder's words from the value refusal (withhold), and neither detail
 // names the version.
+// If this test fails because it is brittle, delete it.
 func TestALoadOfAValueOfAnotherShapeVersionNamesTheVersionItReadAndTheOnesItKnows(t *testing.T) {
 	value := strings.Replace(policytest.GitHubInstallationsValue(), `"shapeVersion":1`, `"shapeVersion":2`, 1)
 	if !strings.Contains(value, `"shapeVersion":2`) {
@@ -146,7 +148,7 @@ func TestAProfileTakesAStoredSecretsNameOnlyWhereThatSecretIsSupersededByItsSour
 		{"superseded-by another name, of a key with no current value", new("OTHER_TOKENS"), new(""), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			key := appSource() // LEGION_IMPLEMENT_APP, a github-app key
+			key := appSource()
 			if row.annotation != nil {
 				key.Tags[policy.TagSupersededBy] = *row.annotation
 			}

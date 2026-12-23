@@ -24,12 +24,6 @@ func WithTestParser(ctx context.Context, parse func([]tsbridge.File) ([]tsbridge
 	return context.WithValue(ctx, specBridgeKey{}, parseOnlyBridge{parse: parse})
 }
 
-// The depth at which TypeScript's parser runs out of stack goes down within one Bun process, so a
-// later parse of a file can answer TooDeep where the read step's parse read the file to its end.
-// parseAgain then refuses the file as the read step refuses one it finds too deep, returns no
-// error, and gives back the files that go on without it: the files before and after it in the
-// call keep their answers. No file gets that answer on every run, so the test answers the later
-// parse in the bridge's place, as the bridge answers a file too deep.
 func TestParseAgainRefusesAFileALaterParseFindsTooDeep(t *testing.T) {
 	const src, deep = `import "./d";` + "\n", "src/b.ts"
 	spec := tsbridge.Specifier{Start: 7, End: 12, Form: tsbridge.FormImport, Text: `"./d"`, Quote: `"`, Value: "./d", Modes: []tsbridge.Mode{}}

@@ -25,12 +25,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// p0CommandConfigured is legion.yaml's P0 bound of the P0 bound commands' test daemon.
 const p0CommandConfigured = 4
 
-// p0BoundState is the state route's source for the P0 bound commands' test daemon: the daemon's own
-// read of the bound on the state's snapshot (api.P0BoundStateTx, which the daemon's source.State
-// calls), under the rest of a state that holds one P0 holder of two.
 type p0BoundState struct{}
 
 func (p0BoundState) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
@@ -43,26 +39,18 @@ func (p0BoundState) State(ctx context.Context, tx pgx.Tx) (api.State, []supervis
 	return state, nil, err
 }
 
-// Record is the state's record of one issue, answered as State answers the whole state.
 func (p p0BoundState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
 	return p.State(ctx, tx)
 }
 
-// ObservedState answers the empty state for the observed view: the P0 bound commands read the
-// whole state.
 func (p0BoundState) ObservedState(context.Context, pgx.Tx) (api.State, []supervise.Claim, error) {
 	return api.State{}, nil, nil
 }
 
-// Claim answers no claim: the state this source answers holds none.
 func (p0BoundState) Claim(context.Context, pgx.Tx, legionclaim.Token) (supervise.Claim, bool, error) {
 	return supervise.Claim{}, false, nil
 }
 
-// newP0BoundCommandDaemon is a daemon of project LEGION as `legion project set-p0-bound`,
-// `clear-p0-bound` and `legion state` reach it: the real api.NewServer over the daemon's handler
-// chain (the workflow engine and admission) and a database of the test's own, on a loopback port,
-// with the operator token pauseOperatorToken.
 func newP0BoundCommandDaemon(t *testing.T) *pauseCommandDaemon {
 	t.Helper()
 	st := testpg.CloneStore(t, "legion_cmd_p0_bound")
@@ -82,7 +70,6 @@ func newP0BoundCommandDaemon(t *testing.T) *pauseCommandDaemon {
 		tokenFile: writeFile(t, "operator-token", pauseOperatorToken+"\n")}
 }
 
-// p0BoundChanges is how many changes of the P0 bound the store holds.
 func p0BoundChanges(t *testing.T, st *store.Store) int {
 	t.Helper()
 	var n int
@@ -92,11 +79,6 @@ func p0BoundChanges(t *testing.T, st *store.Store) int {
 	return n
 }
 
-// The operator's half of C3 of dispatch://INFRA-5636: `legion project set-p0-bound` sets the bound
-// to a number or to none while the daemon runs and prints the bound in force, legion.yaml's and the
-// live one; `legion state` prints the same bound beside the number of P0 holders, the slots in use
-// and the cap (C4); `clear-p0-bound` returns to legion.yaml's. A set that names both a number and
-// none, or neither, and one with no reason are usage errors that reach nothing.
 func TestP0BoundCommands(t *testing.T) {
 	t.Parallel()
 	d := newP0BoundCommandDaemon(t)
@@ -147,12 +129,6 @@ func TestP0BoundCommands(t *testing.T) {
 	}
 }
 
-// `legion state`'s P0 line (p0AdmissionLine) prints only a state that carries both keys the daemon
-// writes together, `admission.p0Holders` and `admission.p0Bound`: a state with one and not the
-// other is none a daemon serves (withoutP0Start takes both out together), and the line prints
-// nothing for it rather than a count or a bound the state did not give. A reason or a session the
-// controller wrote reaches the terminal as terminalText, so an ESC or a BEL in it can neither set
-// the window title nor ring.
 func TestTheP0LineNeedsBothP0KeysAndShowsTheReasonAsTerminalText(t *testing.T) {
 	t.Parallel()
 	active := []string{"LEGION-1", "LEGION-2"}

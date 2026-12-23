@@ -79,8 +79,6 @@ func TestGitHubAuthorityEventGenerationRejectsConcurrentColdRead(t *testing.T) {
 	if err != nil || !won {
 		t.Fatalf("claim: %v %v", won, err)
 	}
-	// No repository id is known before the first HTTP answer. A rename or installation removal
-	// must still end that answer, even though its delivery lists only a numeric id.
 	ended := endAuthorityForTest(t, database, GitHubAuthorityChange{RepositoryIDs: []int64{3130}})
 	if ended.Repositories != 1 {
 		t.Fatalf("moved %d generations, want the cold claim's row", ended.Repositories)
@@ -100,10 +98,6 @@ func TestGitHubAuthorityEventGenerationRejectsConcurrentColdRead(t *testing.T) {
 	}
 }
 
-// An App's definitive absence names no repository id, so the denial it publishes leaves the
-// repository's id unknown, even where an earlier answer named one. An event that names
-// repositories by id alone (installation, installation_repositories) then moves that repository's
-// generation, as it moves every other repository whose id is unknown.
 func TestGitHubAuthorityEventRepositoryIDsMoveARepositoryAfterAnAppDenial(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)

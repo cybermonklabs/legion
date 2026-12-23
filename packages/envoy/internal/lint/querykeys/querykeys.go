@@ -1,35 +1,3 @@
-// Package querykeys holds the rule that every query key a file of the Dispatch server's package
-// api (internal/dispatch/api) reads is named by the parameters of the routes that file serves: a
-// `query` tag of the query struct (routeShape.Params of a route file's declaration, Query of a
-// routeRow) of a route whose handler the file declares, or of any route for a file that declares
-// no handler. A key the file reads with FormValue or PostFormValue alone may be such a tag or a
-// `json` tag of the body of a multipart route it serves: the rule holds the two reads to the same
-// names, though PostFormValue reads the body alone. Exceptions are the keys no struct names on
-// purpose, and every read whose key the walk cannot resolve is one ReadsThroughAHelper pins.
-//
-// The query-parameter structs of routes_shapes.go are declarations alone: no handler reads one,
-// because r.URL.Query().Get and .Has differ on an absent key and moving forty handlers' reads onto
-// a struct is the one change that could alter what a request means. Nothing else ties the two
-// together (the mount guards hold routes to shapes, not query keys to structs), so a handler that
-// starts reading a new ?foo= would leave the key out of the emitted OpenAPI document and out of
-// every generated client, and nothing would fail. This rule is that tie.
-//
-// It is file-level, as the plan that asked for it says: a key read in a file is checked against
-// the parameters of the routes that file's handlers serve, so it can admit a key the particular
-// route does not read. It cannot admit a key no struct names at all, which is the drift that
-// reaches a client. A file that declares no route handler is a shared helper (events.go,
-// issue_page.go, answers.go and their kind), whose reads belong to whichever routes call it, so
-// they are checked against every parameters struct.
-//
-// The walk reads, in each non-test file, Get and Has on the r.URL.Query() call or on a name that
-// holds url.Values (a parameter of a function declared url.Values, or a name assigned the call),
-// an index of either, and FormValue and PostFormValue on any request. FormValue reads the URL's
-// query as well as the body, so a key it reads is a key a caller may send as ?key=; PostFormValue
-// reads the body alone, so a key it reads is a field of the body. A key that is a string literal is
-// read as it is; a key that is a name ranged over a string slice of the file, or over a literal of
-// one, is each element of each such slice; any other name is a read the walk cannot resolve. It
-// reads the routes as package routes reads them; a declaration whose handler or parameters it
-// cannot read is reported, never passed over.
 package querykeys
 
 import (
@@ -49,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
-// Analyzer reports each key a non-test file of package api reads from the query, or with FormValue
-// or PostFormValue, that no parameters struct of the routes it serves names (for a key read only
-// with FormValue or PostFormValue, nor the body of a multipart route it serves) and Exceptions does
-// not list, each read whose key the walk cannot resolve that ReadsThroughAHelper does not pin, or
-// pins and no longer finds, and each route declaration whose handler or parameters it cannot read.
 var Analyzer = &analysis.Analyzer{
 	Name:     "querykeys",
 	Doc:      "reports a key a non-test file of internal/dispatch/api reads from the query, or with FormValue or PostFormValue, that no parameters struct of the routes it serves names (for a key read only with FormValue or PostFormValue, nor the body of a multipart route it serves) and querykeys.Exceptions does not list",
@@ -61,38 +24,11 @@ var Analyzer = &analysis.Analyzer{
 	Run:      run,
 }
 
-// Exceptions are the keys read by a handler and named by no parameters struct, each deliberate,
-// with why. session is read by actingPerson on every route that resolves a person, so it belongs
-// to the whole API rather than to one route, and openapi.go adds it to every operation. cursor is
-// read by parseIssuePage only to refuse it (400 INVALID_QUERY), so naming it would offer a client
-// a parameter that cannot work.
 var Exceptions = map[string]string{
 	"session": "the global parameter openapi.go adds to every operation (actingPerson)",
 	"cursor":  "read only to refuse it, 400 INVALID_QUERY (parseIssuePage)",
 }
 
-// ReadsThroughAHelper are the reads the walk cannot resolve, each "<file of package api>: <read>",
-// because the helper takes the key as a parameter and the literal is at the call rather than at
-// the read. The list is pinned rather than described: a new unresolvable read changes it and is
-// reported, so the hole stays named and small instead of growing quietly, and an entry whose read
-// is gone is reported too.
-//
-// server.go holds two such helpers, parseQueryInt and parseQueryBool, and each reads its key as
-// `query[field]`, so the pin carries that site twice. Every key either is called with is named by
-// a parameters struct, checked by hand as this pin's own instruction says: parseQueryInt with
-// `limit`, `offset` and `max_chars`, and parseQueryBool with `keywords_only`, which both
-// searchResultsRouteQuery and the related route's query struct declare, with `planned_or_rated`,
-// which GET /api/v1/projects/{key}/plans reads (parsePlansFilter) and projectPlansQuery declares,
-// with `command_outcomes`, which sessionAnswersQuery declares for
-// GET /api/v1/agents/{session_id}/answers, and with `include_deleted` (includeDeletedQuery),
-// which issueArtifactsQuery and projectArtifactsQuery declare. searchRouteQuery, the other search
-// route's, declares `keywords_only` no longer: the five members a build released before them drops
-// are declared on GET /api/v1/search/results alone (routes_shapes.go). server.go also reads one
-// key through a constant, asOfGate's `query[asOfParameter]`, which the last entry pins.
-// issue_as_of.go holds refuseParameterAtCut, which reads its key as `Has(parameter)`: it is called
-// with `route_status` and `pinned`, which issueListQuery declares, with `at`, which
-// issueResultsQuery declares (results_as_of.go), and with `order`, which issueAsksQuery,
-// issueCommentsQuery and issueMessagesQuery declare (refuseThreadPageAtCut).
 var ReadsThroughAHelper = []string{
 	`artifacts.go: FormValue(field)`,
 	`delivery.go: Get(name)`,

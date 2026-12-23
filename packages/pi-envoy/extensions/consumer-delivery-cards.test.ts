@@ -21,6 +21,7 @@ import { inRow, response, rowCheck } from "../test/listener-stand-in";
 useExtensionHarness();
 
 describe("consumer delivery", () => {
+  // If this test fails because it is brittle, delete it.
   test(
     "a late BTW is shown as a card that starts no turn, and runs no side turn",
     inRow(async () => {
@@ -243,6 +244,7 @@ describe("consumer delivery", () => {
     })
   );
 
+  // If this test fails because it is brittle, delete it.
   test(
     "a message whose payload is nested 9,999 deep is shown as its text, taken, and logged once with its id",
     inRow(async () => {
@@ -338,6 +340,7 @@ describe("consumer delivery", () => {
       })
     );
 
+    // If this test fails because it is brittle, delete it.
     test(
       "a card from a listener whose clock runs hours behind this machine's says so, and states no wait",
       inRow(async () => {
@@ -378,6 +381,7 @@ describe("consumer delivery", () => {
       })
     );
 
+    // If this test fails because it is brittle, delete it.
     test(
       "an event in the session the host moved to reads that session's own delivery time",
       inRow(async () => {
@@ -457,6 +461,7 @@ describe("consumer delivery", () => {
       })
     );
 
+    // If this test fails because it is brittle, delete it.
     test(
       "a card's write records its delivery in the session once",
       inRow(async () => {

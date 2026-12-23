@@ -12,24 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A comment and a reply the release before this one writes after the backfill reach the store at
-// this build's next block-index tick, and the census reaches zero with no second backfill.
-//
-// That release writes a comment's row with no node, appends the comment.created event that
-// stores it, or the comment.answered that stores a reply, and states nothing in the node and tuple
-// store. The backfill gives a node only to the rows it reads when it runs, so a comment written
-// after it names no node, and the census refuses it until someone runs the backfill again, which
-// nothing tells anyone to do. Every tick of this build reads the events after its cursor, and gives
-// each comment those two events name whose row names no node the backfill's own write for that
-// row, in the tick's transaction (readEventsAfterCursor, through refs.CommentsNamingNoNode
-// and refs.CommentWrite's Queue): the comment's node, the facts its row projects and who
-// wrote it, with the event that stored it as their cause.
-//
-// The stand-in for that release writes the rows and appends the events as its API does: a
-// person's comment on issue CORE-1 with its comment.created, and a session's reply to it with its
-// comment.answered, each event's payload the comment it stores (model.CommentEventPayload). It
-// writes them while it serves and holds every period of the shared block-index lease, so no tick
-// of this build runs before it leaves.
 func TestACommentThePreviousReleaseWritesAfterTheBackfillReachesTheStore(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)

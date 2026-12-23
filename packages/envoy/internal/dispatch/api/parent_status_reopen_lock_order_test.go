@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Queue the reopen on X first so PostgreSQL grants it X's lock before the peer's.
-// This exposes a lock order that lets a rank move or a thread read hold another lock
-// the reopen needs while waiting for X.
 func TestAReopenBelowAnIssueAndAWriteThatLocksThatIssueEndWithoutADeadlock(t *testing.T) {
 	t.Parallel()
 	for _, peer := range []string{"rank move of X", "thread on X marked read"} {

@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// matcherKeys is the sorted keys m visits for topic, every visit recorded: Match drops the
-// repeats itself, so a key visited twice shows up twice here and fails the comparison.
 func matcherKeys(m *TopicMatcher, topic string) []string {
 	keys := []string{}
 	m.Match(topic, func(key string) { keys = append(keys, key) })
@@ -14,8 +12,6 @@ func matcherKeys(m *TopicMatcher, topic string) []string {
 	return keys
 }
 
-// The matcher answers a literal topic, a "*" pattern and a ">" pattern alike, over keys that carry
-// no machine at all: the known-session records are keyed by session id.
 func TestTopicMatcherMatchesLiteralStarAndRestPatterns(t *testing.T) {
 	t.Parallel()
 	m := NewTopicMatcher()
@@ -40,8 +36,6 @@ func TestTopicMatcherMatchesLiteralStarAndRestPatterns(t *testing.T) {
 	}
 }
 
-// A key's second Set replaces its topics: the topics it no longer carries match it no more, and
-// a key two of its own patterns match is visited once, Match having dropped the repeat.
 func TestTopicMatcherReplacesAKeysTopics(t *testing.T) {
 	t.Parallel()
 	m := NewTopicMatcher()
@@ -58,7 +52,6 @@ func TestTopicMatcherReplacesAKeysTopics(t *testing.T) {
 	}
 }
 
-// Remove drops the key, and removing one the matcher never held changes nothing.
 func TestTopicMatcherRemovesAKey(t *testing.T) {
 	t.Parallel()
 	m := NewTopicMatcher()

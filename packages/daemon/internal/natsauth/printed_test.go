@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// listening is the address of a loopback listener that takes connections and answers none, closed
-// when t ends: a client reaches what it does once connected, a websocket handshake among them.
 func listening(t *testing.T) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -33,11 +31,6 @@ func listening(t *testing.T) string {
 	return listener.Addr().String()
 }
 
-// A list Connect is handed whose later entry carries a user name and a scheme no NATS server is
-// written with is dialled, not refused: Connect dials what the configuration accepted, and the
-// configuration (config.readNatsURLs) runs the tail rule on nats_urls, so Connect runs the pool
-// and handshake rules alone. Both addresses are closed ports, so the dial fails, and the failure is
-// nats.go's, not a refusal of the list.
 func TestConnectDialsALaterEntryWithAUserNameAndAnotherScheme(t *testing.T) {
 	conn, err := natsauth.Connect([]string{"nats://" + testport.Refused(t), "x://legion@" + testport.Refused(t)}, "", t.Name(), nats.Timeout(time.Second), nats.NoReconnect())
 	if err == nil {
@@ -49,15 +42,10 @@ func TestConnectDialsALaterEntryWithAUserNameAndAnotherScheme(t *testing.T) {
 	}
 }
 
-// printedRun is the shortest run of a credential's characters no printed text may hold: the run
-// the TypeScript clients' scrub withholds (@legion/contracts/held-secrets, SCRUB_RUN).
 const printedRun = 10
 
-// printedCredential is a made-up credential, by the words a failure names it with.
 type printedCredential struct{ name, value string }
 
-// requirePrintsNoCredential fails t, naming the run, when text holds printedRun or more characters
-// in a row of any of credentials.
 func requirePrintsNoCredential(t *testing.T, what, text string, credentials []printedCredential) {
 	t.Helper()
 	for _, c := range credentials {
@@ -70,7 +58,6 @@ func requirePrintsNoCredential(t *testing.T, what, text string, credentials []pr
 	}
 }
 
-// madeUpSeed is the nkey seed of prefix's type whose raw seed is a hash of words, and its public key.
 func madeUpSeed(t *testing.T, prefix nkeys.PrefixByte, words string) (seed, public string) {
 	t.Helper()
 	raw := sha256.Sum256([]byte(words))
@@ -88,24 +75,6 @@ func madeUpSeed(t *testing.T, prefix nkeys.PrefixByte, words string) (seed, publ
 	return string(encoded), public
 }
 
-// TestTheDaemonsNATSAuthPrintsNoSeedOrToken: the daemon's NATS connection prints no part of its
-// credential. A made-up nkey seed, a second one no server admits, an account's seed, the seed with
-// a letter mistyped, a made-up NATS token and a made-up JWT-shaped token go where a person could
-// put them, and the error of each refusal of a seed (Seed, DaemonSeed, SeedFile, Connect and
-// PublicKey: a file missing, unreadable, empty, no regular file or open to others; the seed, the
-// NATS token or the JWT-shaped token pasted where the seed file's path goes, for each of Seed,
-// DaemonSeed and SeedFile; a variable set but empty, a value that is no nkey seed, a seed that is
-// not a user's) holds no run of printedRun or more characters of any of them, and names the key or
-// variable, and the file where it was opened; a file that could not be read is named by its key or
-// variable and the system's reason, never by its path. A seed's public key may
-// print. Then every line LogEvents writes while the daemon connects to test servers and is refused
-// holds none of them either: the seed no server admits, refused until the connection closes; a
-// subscription and a publish the server refuses the admitted seed; a slow consumer's asynchronous
-// error; and a connection whose server URL names the token as its user, lost and restored, and
-// lost and closed. A server URL whose userinfo url.Parse cannot read as userinfo is refused naming
-// none of it: one that does not parse, ones whose password holds a "/", "?", "#" or space (which
-// url.Parse reads as a port it quotes, or which end a URL rule's authority or URL early), and one
-// naming a token that holds a "/" as its user (which parses, the token's head its host).
 func TestTheDaemonsNATSAuthPrintsNoSeedOrToken(t *testing.T) {
 	seed, public := madeUpSeed(t, nkeys.PrefixByteUser, "a made-up user seed")
 	stranger, _ := madeUpSeed(t, nkeys.PrefixByteUser, "a made-up user seed no server admits")
@@ -117,9 +86,6 @@ func TestTheDaemonsNATSAuthPrintsNoSeedOrToken(t *testing.T) {
 	mistyped := seed[:20] + string(letter) + seed[21:]
 	tokenHash := sha256.Sum256([]byte("a made-up NATS token"))
 	token := "made-up-nats-token-" + hex.EncodeToString(tokenHash[:16])
-	// Passwords that hold a "/", "?", "#", space or comma, which end url.Parse's authority or its
-	// URL early or split the list nats.go reads (about four in ten base64 credentials hold a "/"),
-	// and a token holding a "/".
 	tail := hex.EncodeToString(tokenHash[16:])
 	slashedPassword, queryPassword := "madeUpNatsPassword/"+tail, "madeUpNatsPassword?"+tail
 	fragmentPassword, spacedPassword := "madeUpNatsPassword#"+tail, "madeUpNatsPassword "+tail
@@ -129,9 +95,6 @@ func TestTheDaemonsNATSAuthPrintsNoSeedOrToken(t *testing.T) {
 	jwtShaped := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`)) + "." +
 		base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"made-up-subject","exp":4070908800}`)) + "." +
 		base64.RawURLEncoding.EncodeToString(jwtHash[:])
-	// The head of a password holding a comma after a run of digits, which a caller that splits the
-	// list on its commas hands Connect as a URL whose port is those digits, and a piece of a server
-	// URL's path, which a person writes and nats.go keeps in the URL it reports reaching.
 	digitsHead := "8472915603918274"
 	pathPiece := "madeUpServerPathPiece" + tail[:12]
 	credentials := []printedCredential{
@@ -169,7 +132,6 @@ func TestTheDaemonsNATSAuthPrintsNoSeedOrToken(t *testing.T) {
 		daemonSeedOf := func(file string, values map[string]string) func() error {
 			return func() error { _, err := natsauth.DaemonSeed(file, env(values)); return err }
 		}
-		// connectTo is Connect handed server, refused before any dial, and its error.
 		connectTo := func(server string) func() error {
 			return func() error {
 				conn, err := natsauth.Connect([]string{server}, "", t.Name())
@@ -245,10 +207,6 @@ func TestTheDaemonsNATSAuthPrintsNoSeedOrToken(t *testing.T) {
 				}
 				return err
 			}, names: []string{"the NATS nkey seed", "does not hold a valid nkey seed"}},
-			// A caller that split its list on commas hands Connect the head of a password holding
-			// a comma, a URL whose port is the password's digits: nats.go dials it, last (in order,
-			// DontRandomize), and net's error quotes the port. Connect returns the failure by its
-			// class.
 			{name: "Connect handed a list whose last server's port is a password's digits", printed: func() error {
 				conn, err := natsauth.Connect([]string{"nats://127.0.0.1:1", "nats://127.0.0.1:" + digitsHead}, "", t.Name(),
 					nats.DontRandomize(), nats.Timeout(time.Second))
@@ -275,13 +233,9 @@ func TestTheDaemonsNATSAuthPrintsNoSeedOrToken(t *testing.T) {
 				names:   []string{"the NATS server URL 1 of 1 cannot be read", `an "@" stands after its host`}},
 			{name: "Connect handed a server URL that does not parse with the token in its query",
 				printed: connectTo("nats://127.0.0.1:1/%zz?token=" + token), names: unparsed},
-			// A listener that takes the connection, so nats.go reaches its websocket handshake, as it
-			// does against a server, where the handshake's parse error quotes the URL it rebuilt.
 			{name: "Connect handed a websocket URL with the token in its query whose path stops parsing once decoded",
 				printed: connectTo("ws://" + listening(t) + "/%25zz?token=" + token),
 				names:   []string{"the NATS server URL 1 of 1 cannot be read", "does not parse once decoded", "%2525"}},
-			// A ws list's later URL with no scheme: nats.go dials it as ws, so the handshake rule
-			// runs on it too, as natsurl.CheckEntries runs it for the list.
 			{name: "Connect handed a ws list whose later URL has no scheme, the token in its query, and a path that stops parsing",
 				printed: func() error {
 					conn, err := natsauth.Connect([]string{"ws://127.0.0.1:1", listening(t) + "/%25zz?token=" + token}, "", t.Name())
@@ -324,8 +278,6 @@ func TestTheDaemonsNATSAuthPrintsNoSeedOrToken(t *testing.T) {
 		logged := func(message string) int { return strings.Count(out.String(), `msg="`+message+`"`) }
 		channel := func() chan struct{} { return make(chan struct{}, 1) }
 
-		// The seed no server admits, retried until nats.go closes the connection on the same
-		// refusal twice (TestADaemonSeedRefusedTwiceCloses).
 		const denied, deniedPublish = "legion.printed.denied", "legion.printed.denied-publish"
 		_, nkeyURL := testnats.StartNkeyAuthorizedUsersInProcess(t, testnats.NkeyUser{
 			Public:      public,
@@ -341,7 +293,6 @@ func TestTheDaemonsNATSAuthPrintsNoSeedOrToken(t *testing.T) {
 		t.Cleanup(refused.Close)
 		wait(t, refusedClosed, "the refused seed's close", &out)
 
-		// The admitted seed, refused a subscription and a publish, and a slow consumer.
 		admitted, err := natsauth.Connect([]string{nkeyURL}, seed, t.Name()+" admitted", nats.Timeout(5*time.Second),
 			natsauth.LogEvents(log), signalled(channel(), channel(), channel(), channel()))
 		if err != nil {
@@ -374,9 +325,6 @@ func TestTheDaemonsNATSAuthPrintsNoSeedOrToken(t *testing.T) {
 			return logged("NATS refused the daemon a permission: its NATS user lacks that grant") >= 2 && logged("NATS reported an asynchronous error") >= 1
 		})
 
-		// The token as the server URL's user name, which nats.go presents as the CONNECT's token,
-		// and a made-up piece of the URL's path, which nats.go keeps in the URL it reports reaching:
-		// one connection lost and restored, one lost and closed.
 		upstream := strings.TrimPrefix(testnats.URL(t), "nats://")
 		restoring, closing := testnats.NewCutProxy(t, upstream), testnats.NewCutProxy(t, upstream)
 		lost, restored, closed := channel(), channel(), channel()

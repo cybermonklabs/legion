@@ -7,10 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// `role_types` adds types of a step to Legion's five, in the file's order, and a file that names
-// none reads none (nil). A type is a word of the role grammar (roleWordShape), so one outside it, a
-// token's run or a run of 16 letters and digits among them, is refused by its place alone
-// (roleEntryAt); a type that is one of the five, or one named twice, is named.
 func TestRoleTypesAreReadAndRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string
@@ -31,8 +27,6 @@ func TestRoleTypesAreReadAndRefused(t *testing.T) {
 		})
 	}
 
-	// The two words above written as one are a run of 17 letters, which holds no digit: the role
-	// grammar refuses it for its run of 16 alone. It is joined at run time, so no line here holds it.
 	letterRun := "security" + "reviewers"
 	for _, tc := range []struct{ name, body, want string }{
 		{"not a list", "role_types: security\n",
@@ -59,8 +53,6 @@ func TestRoleTypesAreReadAndRefused(t *testing.T) {
 	}
 }
 
-// The deployment a plan is judged against holds Legion's own roles (plan.BuiltinRoles) and no other
-// role: a role an issue's plan defines is added by the reader of that plan (plan.RolesOf).
 func TestTheDeploymentHoldsLegionsOwnRoles(t *testing.T) {
 	cfg, err := Load(writeConfigFile(t, minimalFile), noEnv)
 	if err != nil {
@@ -72,10 +64,6 @@ func TestTheDeploymentHoldsLegionsOwnRoles(t *testing.T) {
 	}
 }
 
-// The deployment a plan is judged against says whether its runtime keeps a claim's GitHub directory
-// beside the claim's files: tmux keeps it there, `<claim>-gh` in the secrets directory, where the
-// claim of a role `<n>-gh` would write its own file at the path of agent `<n>`'s directory, and a
-// pod keeps it in a volume of its own (plan.Deployment.GHDirBesideFiles).
 func TestTheDeploymentSaysWhetherItsRuntimeKeepsAClaimsGitHubDirectoryBesideItsFiles(t *testing.T) {
 	for _, tc := range []struct {
 		name, file string
@@ -97,9 +85,6 @@ func TestTheDeploymentSaysWhetherItsRuntimeKeepsAClaimsGitHubDirectoryBesideItsF
 	}
 }
 
-// The deployment a plan is judged against carries the names of the operator's pod volumes under
-// the kubernetes runtime, whose every issue pod carries them beside the volumes of its slots, and
-// none under tmux, which builds no pod (plan.Deployment.PodVolumes).
 func TestTheDeploymentCarriesTheOperatorsPodVolumesUnderKubernetesAlone(t *testing.T) {
 	const volumes = "    pod:\n      volumes:\n" +
 		"        - name: gh-cache\n          config_map: {name: legion-cache}\n" +

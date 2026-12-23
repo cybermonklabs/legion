@@ -58,9 +58,6 @@ func CheckSOCKS5Proxy(value string) error {
 	return nil
 }
 
-// dnsName reports whether host is a syntactic DNS name as Go's resolver reads one: at most 253
-// bytes, one trailing dot allowed, of labels of 1 to 63 letters, digits, hyphens and underscores
-// (a Compose service name can hold one).
 func dnsName(host string) bool {
 	host = strings.TrimSuffix(host, ".")
 	if host == "" || len(host) > 253 {

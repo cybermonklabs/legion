@@ -6,8 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 )
 
-// TestPersonPodSessionNamesAreReserved rejects a caller's session name even when an exchange
-// entry fixes it. The broker alone constructs pod/<UID> for a person's pod.
 func TestPersonPodSessionNamesAreReserved(t *testing.T) {
 	name := "pod/pod-uid-one"
 	if exchange.ValidSession(name) {

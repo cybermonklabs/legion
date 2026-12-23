@@ -11,16 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// The three values of a hub listener's broker check: the secrets broker, the audience of the
-// VM's own Google identity token, and the origin a client reaches this listener at.
 const (
 	brokerURL      = "https://example-broker.internal.example"
 	brokerAudience = "example-broker-audience"
 	listenerOrigin = "http://example-hub.example-tailnet.ts.net:9020"
 )
 
-// A hub without a listener registers no grant on a seed secret, and its group waits for the key's
-// grant alone.
 func TestNatsHubWithoutAListenerGrantsNoSeedSecret(t *testing.T) {
 	t.Parallel()
 	args := exampleArgs()
@@ -39,9 +35,6 @@ func TestNatsHubWithoutAListenerGrantsNoSeedSecret(t *testing.T) {
 	require.NotContains(t, strings.Join(deps, "\n"), "listener-seed-accessor")
 }
 
-// A hub that runs no listener serves no HTTP interface, so the tailnet DNS name is nobody's
-// address there: the hub resolves whether the name is set, where its shape is still checked, or
-// left out entirely.
 func TestNatsHubWithoutAListenerNeedsNoTailnetDnsName(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, tailnet string }{
@@ -56,8 +49,6 @@ func TestNatsHubWithoutAListenerNeedsNoTailnetDnsName(t *testing.T) {
 	}
 }
 
-// The resolver refuses every invalid listener or session user input as a core.InputError naming
-// it.
 func TestNatsHubResolverRefusesInvalidListenerAndSessionUserInputs(t *testing.T) {
 	t.Parallel()
 	user, err := nkeys.CreateUser()
@@ -103,9 +94,6 @@ func TestNatsHubResolverRefusesInvalidListenerAndSessionUserInputs(t *testing.T)
 			edit:  func(a *gcp.NatsHubArgs) { a.TailnetDnsName = "" },
 			err:   []string{"tailnetDnsName is required", "its listener answers on"},
 		},
-		// The hub renders its own address as the first entry of the list the listener reads, but a
-		// refusal names the list the operator wrote and the index in it: an operator told
-		// allowedHosts[1] for their first entry would look for an entry they never wrote.
 		{
 			name:  "a listener allowed host carrying a port",
 			input: "listener.allowedHosts",
@@ -144,9 +132,6 @@ func TestNatsHubResolverRefusesInvalidListenerAndSessionUserInputs(t *testing.T)
 			edit:  func(a *gcp.NatsHubArgs) { a.Listener.NKey = keyA },
 			err:   []string{`listener "example-hub"`, `nkey repeats users[0] "example-host-a"`},
 		},
-		// The hub names its listener's user after hostname, an input the listener does not hold, so
-		// a user of users that takes that name is the input to change: core names the listener, as
-		// the later of the two, and the hub names users.
 		{
 			name:  "a user named after the hub, which the listener's user is",
 			input: "users",
@@ -177,10 +162,6 @@ func TestNatsHubResolverRefusesInvalidListenerAndSessionUserInputs(t *testing.T)
 			edit:  func(a *gcp.NatsHubArgs) { a.SessionUser.NKey = keyListener },
 			err:   []string{`sessionUser "example-sessions"`, `nkey repeats listener "example-hub"`},
 		},
-		// The listener reads its broker check as one all-or-nothing set and refuses a partial
-		// one when it boots, which the group would answer by recreating a VM that cannot
-		// start, so the hub refuses it while Pulumi previews, naming the input left out and
-		// the one that asks for it.
 		{
 			name:  "a broker URL without an audience or an origin",
 			input: "listener.agentSecretsAudience",
@@ -207,9 +188,6 @@ func TestNatsHubResolverRefusesInvalidListenerAndSessionUserInputs(t *testing.T)
 			edit:  func(a *gcp.NatsHubArgs) { a.Listener.PublicUrl = listenerOrigin },
 			err:   []string{"listener.agentSecretsUrl is required when listener.publicUrl is set"},
 		},
-		// Each is rendered as one KEY=value argument of the listener's docker run command,
-		// which a space would split, and the listener trims what it reads, so a value that is
-		// whitespace alone is no value there.
 		{
 			name:  "a broker URL carrying a space",
 			input: "listener.agentSecretsUrl",
@@ -231,9 +209,6 @@ func TestNatsHubResolverRefusesInvalidListenerAndSessionUserInputs(t *testing.T)
 	})
 }
 
-// A seed in the listener's image, seed secret or broker check, each of which the user data
-// holds, is refused as a core.InputError naming the input by its path, never the value, as
-// TestNatsHubRefusesASeedInAnyPlainInput refuses one in the hub's other plain inputs.
 func TestNatsHubRefusesASeedInTheListenersInputs(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)

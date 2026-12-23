@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// wakeChild is an issue these tests record beneath the wake rig's root LEGION-208, at a generation
-// of its own and with a pull request of its own at a head of its own, so a wake at the wrong issue
-// or the wrong generation shows.
 type wakeChild struct {
 	key, parent string
 	generation  uint64
@@ -28,14 +25,11 @@ type wakeChild struct {
 	head        string
 }
 
-// acceptingChild is a child of the rig's root, and acceptingGrandchild a child of acceptingChild.
 var (
 	acceptingChild      = wakeChild{key: "LEGION-209", parent: "LEGION-208", generation: 3, rank: "V", pr: 43, head: "child1"}
 	acceptingGrandchild = wakeChild{key: "LEGION-210", parent: "LEGION-209", generation: 5, rank: "W", pr: 44, head: "grandchild1"}
 )
 
-// seed records child in the rig's tree, standing in p (seedAt) with status, and its pull request
-// open at its head.
 func (child wakeChild) seed(t *testing.T, pool *pgxpool.Pool, p phase.Phase, status string) {
 	t.Helper()
 	seedAt(t, pool, record.Issue{Key: child.key, Parent: new(child.parent), Repo: "sjawhar/legion", DefaultBranch: "main",
@@ -45,30 +39,22 @@ func (child wakeChild) seed(t *testing.T, pool *pgxpool.Pool, p phase.Phase, sta
 		Number: child.pr, Branch: "legion/" + child.key, HeadSHA: child.head, Failing: []string{}})
 }
 
-// accepting records child standing in accepting, as the reviewer's approval leaves it.
 func (child wakeChild) accepting(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	child.seed(t, pool, phase.Accepting, PhaseStatus(phase.Accepting))
 }
 
-// releasedArchitect records child's own architect claim as an idle release leaves it. It serves no
-// run (serving_generation 0), as a child's own architect does: the daemon launches it with no task
-// (childArchitectStart) and tells it its catch-up and its notices as notices, so it confirms no
-// task of a run whose generation the claim would record.
 func (child wakeChild) releasedArchitect(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedReleasedClaimOf(t, pool, child.key, claim.RoleArchitect, "session-architect-"+child.key, 0)
 }
 
-// settlement is a CI settlement of child's pull request at its head.
 func (child wakeChild) settlement(failing ...string) intake.PullRequestChecks {
 	fact := settlement(child.head, failing...)
 	fact.Number = child.pr
 	return fact
 }
 
-// architectLive records issue's architect claim as live between two turns (idle), as a claim is
-// whose pod no release took.
 func architectLive(t *testing.T, pool *pgxpool.Pool, issue string) {
 	t.Helper()
 	tag, err := pool.Exec(context.Background(), `update claims set state = 'idle', suspended_by = '' where token = $1`,
@@ -78,20 +64,14 @@ func architectLive(t *testing.T, pool *pgxpool.Pool, issue string) {
 	}
 }
 
-// A settlement wakes an accepting issue's own architect if its claim was released.
-// If the issue has no architect claim, the settlement queues a message for that
-// role without waking an ancestor. The implementer receives the settlement in both cases.
 func TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt(t *testing.T) {
 	t.Parallel()
 	for _, owner := range []struct {
-		name string
-		seed func(t *testing.T, pool *pgxpool.Pool)
-		// issue is the issue in accepting, and pr and head its pull request and the head that
-		// settles.
-		issue string
-		pr    int
-		head  string
-		// woken is the issue whose architect the settlement wakes, at generation.
+		name       string
+		seed       func(t *testing.T, pool *pgxpool.Pool)
+		issue      string
+		pr         int
+		head       string
 		woken      string
 		generation uint64
 	}{
@@ -111,9 +91,7 @@ func TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt(t *testi
 		}, issue: acceptingGrandchild.key, pr: acceptingGrandchild.pr, head: acceptingGrandchild.head},
 	} {
 		for _, verdict := range []struct {
-			name string
-			// failing and cancelled are the check runs the settlement names failed and cancelled,
-			// and statuses the commit statuses it names.
+			name               string
 			failing, cancelled []string
 			statuses           []record.CommitStatus
 			quotedNames        []string
@@ -160,21 +138,11 @@ func TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt(t *testi
 	}
 }
 
-// An architect that owns an acceptance and is live, its pod never released, is not woken by a
-// settlement of the issue's pull request: a settlement wakes only a released claim
-// (Pods.ReleasedClaimOfToken), and a live architect reads the CI message, which tellChecks sends it
-// once, beside the implementer's. The rows are the root's own acceptance and a child's acceptance
-// owned by its own architect.
-//
-// Negative control: with wakeOnSettlement queueing the owner's start whatever its claim's state,
-// both rows fail on the start row.
 func TestAnAcceptingIssuesSettlementTellsTheLiveArchitectThatOwnsItAndWakesNobody(t *testing.T) {
 	t.Parallel()
 	for _, owner := range []struct {
-		name string
-		seed func(t *testing.T, pool *pgxpool.Pool)
-		// issue is the issue in accepting, whose own architect owns its acceptance, and fact the
-		// settlement of its pull request's head.
+		name  string
+		seed  func(t *testing.T, pool *pgxpool.Pool)
 		issue string
 		fact  intake.PullRequestChecks
 	}{
@@ -209,15 +177,6 @@ func TestAnAcceptingIssuesSettlementTellsTheLiveArchitectThatOwnsItAndWakesNobod
 	}
 }
 
-// An issue in accepting that has left the workflow (record.InWorkflow: it stands in triage,
-// icebox, backlog or done) has no acceptance an architect owes, so a settlement of its pull
-// request wakes no architect. The child has its own released architect, so a missing claim cannot
-// mask the rule. The settlement still applies, but queues no wake and records no resume.
-//
-// wakeReleased independently refuses out-of-workflow wakes. The direct settlementWakeRoles
-// assertions therefore isolate its InWorkflow guard: backlog acceptance gives no role, while the
-// same acceptance in the workflow gives the architect. Removing that guard fails the first
-// assertion; never returning an architect fails the positive control.
 func TestASettlementOfAnAcceptingIssueOutOfTheWorkflowWakesNoArchitect(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
@@ -242,18 +201,6 @@ func TestASettlementOfAnAcceptingIssueOutOfTheWorkflowWakesNoArchitect(t *testin
 	}
 }
 
-// A settlement of an issue one of whose tasks stands at the owner's acceptance wakes the architect
-// that owns that acceptance and the worker of each step of another task that takes work, whatever
-// the other tasks do: task a stands at its step `acceptance:owner`, task b at its implementer's
-// step, and c, which needs both, waits, so the issue stands in implementing. A CI settlement of the
-// issue's pull request wakes b's released implementer and the root's released architect, which
-// owns a's acceptance, each once, and each wake starts its role. An issue of one task in accepting
-// has no worker's step beside its acceptance, so it wakes its owner alone, as
-// TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt holds.
-//
-// The fault it catches is a settlement that wakes the owner of an acceptance only while no step
-// takes work (its control: settlementWakeRoles answering the workers of the steps that take work
-// alone wherever one does, under which only b's implementer wakes).
 func TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRigOn(t, func(pool *pgxpool.Pool) {

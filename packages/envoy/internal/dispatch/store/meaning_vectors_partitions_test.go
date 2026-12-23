@@ -22,7 +22,6 @@ func TestMeaningVectorProjectRecreateAfterReset(t *testing.T) {
 		}
 	}
 	exec(`insert into projects (key,name,default_assignee) values ('MVRESET','Reset','alice@example.test')`)
-	// A partition outlives resetDatabase's truncation, regardless of who created it.
 	exec(`create table if not exists public.meaning_vectors_p_mvreset partition of public.meaning_vectors for values in ('MVRESET')`)
 	exec(`truncate public.projects cascade`)
 	exec(`insert into projects (key,name,default_assignee) values ('MVRESET','Reset','alice@example.test')`)

@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// A case and a directory of symlinks to its files, as a Bazel test's runfiles hold it, are one
-// case; a copy of its files elsewhere, a case missing one of its files, and an empty or missing
-// directory are not.
 func TestSameCaseFollowsRunfilesSymlinksAndNoCopy(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -59,16 +56,6 @@ func TestSameCaseFollowsRunfilesSymlinksAndNoCopy(t *testing.T) {
 	}
 }
 
-// A github-rate publish is the message INFRA-3663's intake plan (section W1-I) defines: on the
-// notification stream's subject of its scope, notifications.envoy.github_rate.<scope>.<id> as the
-// examples file's version 10 gives it, the account made one subject token; source the payload's
-// program; source_event_id and dedupe_key the id I3 builds, with process_started_at in unix
-// nanoseconds; event_id and trace_id 32 lowercase hex; the summary worded as the lane's example of
-// the kind words it, with the calls and holds the payload counts, where a call refused locally
-// under a hold (status class refused) is no call, as the example's 57 calls leave its 3 refused
-// out; and the payload compact. Each build mints a new event_id, which names no
-// copy: the id stays. Where the publish gives a subject, an id or a source, the message takes it
-// instead.
 func TestAGithubRatePublishIsTheMessageTheIntakePlanDefines(t *testing.T) {
 	t.Parallel()
 	payload := func(scopeKind, scopeID string) json.RawMessage {
@@ -135,8 +122,6 @@ func TestAGithubRatePublishIsTheMessageTheIntakePlanDefines(t *testing.T) {
 	if _, err := (Publish{Route: "github-rate", Payload: payload("user", "1")}).Messages(); err == nil {
 		t.Error("a publish of scope_kind user built a message, want an error: that scope has no subject")
 	}
-	// A count that is no number, as the store's malformed test sends, still builds its message, and
-	// the summary counts only the counts that are numbers.
 	odd := json.RawMessage(strings.Replace(string(payload("installation", "171974194")), `"count": 40`, `"count": "40"`, 1))
 	messages, err := (Publish{Route: "github-rate", Payload: odd}).Messages()
 	if err != nil || len(messages) != 1 {

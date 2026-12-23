@@ -10,21 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-// TestTheDueReadsProbeOnlyTheirOwnProject holds the due reads' per-issue probes (outboxInOrder's
-// earlier rows, outboxLaneFree's running row) to their own project under the statistics that would
-// send a probe with no project equality across projects: statistics in which every kind is a most
-// common value, so the planner believes no lifecycle row exists, and outbox_project_kind_due, whose
-// predicate holds the lifecycle kinds alone, answers `kind = 'issue_branch'` for nothing by
-// skipping over its leading project column. Production holds such statistics whenever lifecycle
-// rows come after the last analyze.
-//
-// Here they come after it, so the plan depends on no sample. The analyze reads all 24,000 rows (a
-// sample of 300 times the default statistics target, 100, is the whole table) and finds two kinds at
-// frequencies 7/8 and 1/8: exact in a float4, so their sum is 1 and the estimate for any other kind
-// is zero. Autovacuum is off for the table, so no analyze follows. Then come two thousand
-// issue_branch and two thousand issue_release rows of other projects, and this project's start
-// with its slot. The test refuses any scan of a project-keyed index whose condition holds no
-// equality on project.
 func TestTheDueReadsProbeOnlyTheirOwnProject(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -21,28 +21,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// reviewedHeadMigration is the version of 20261116234034_phase_reviewed_head, whose way back a
-// rollback past the phase entry runs before the phase entry's own: a rollback runs the ways back
-// of the migrations it goes past newest first.
 const reviewedHeadMigration = 20261116234034
 
-// coreRunnerMigration is the version of 20261217084903_core_runner, the oldest migration of the
-// composed workflow core. Its way back drops the runner's tables and takes the owedEffect,
-// obligation and obligationGeneration keys off every queued supervise start, which the release
-// before refuses to decode (SuperviseRequest.OwedEffect, Obligation and ObligationGeneration).
 const coreRunnerMigration = 20261217084903
 
-// handoffReportMigration is the version of 20261217084902_phase_handoff_report. Its way back
-// re-adds phases.last_handoff and drops the two report columns, so the release before reads the
-// record it left. A rollback past the phase entry runs the ways back of the newer migrations first
-// (newest first); of those this fixture runs noRoundCountMigration's, which re-adds the round
-// counts the release before reads, then coreRunnerMigration's, then handoffReportMigration's.
 const handoffReportMigration = 20261217084902
 
-// headerWayBack is the way back the header of migration version carries (migrations.WayBack): the
-// header's last paragraph, the one transaction an operator runs, read from the embedded migration,
-// which is that file's bytes as the binary ships them. A header that carries none stops the test by
-// name, because a check that ran nothing would pass while proving nothing.
 func headerWayBack(t *testing.T, version int) string {
 	t.Helper()
 	block, err := migrations.WayBack(version)
@@ -52,82 +36,9 @@ func headerWayBack(t *testing.T, version int) string {
 	return block
 }
 
-// upgradeRecoveryReadsAnswer is the way back the migration's header names, as far as a test
-// without the old binary can take it: the recovery block run with the daemon stopped, and then
-// the record read as the release before this one reads it, and as the roll-forward after that
-// rollback reads it.
-//
-// The block is not written out here. It is read from the migration's header at run time
-// (headerWayBack, through migrations.WayBack) and sent as the one transaction an operator runs:
-// begin, the eleven statements and commit, in a single exec. Several commands in one string are
-// what the extended protocol refuses, so the exec names the simple protocol a psql run uses
-// (pgx.QueryExecModeSimpleProtocol). Running the operator's own artifact is the point of reading it
-// rather than copying it: the eleven have one source, so a header edited without this test is a
-// failing check rather than a wrong procedure found at a rollback, with the daemon stopped and the
-// store half-migrated. What stands outside the transaction is psql's ON_ERROR_STOP alone, and a
-// pool runs no shell.
-//
-// The three reads copied below are commit fbe970ee's, the release that declared contract 85:
-// its claim read (internal/store/claims.go, claimSelect), which joins the pending delivery and
-// is the one read that names both dropped columns of the claim side; its phases read
-// (internal/record/store.go, Postgres.Phases); and the delivery read its retirement makes
-// (RetireDelivery). The release this rollback targets is a later one, contract 87 at commit
-// 0b297211, which is the release docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md tells an operator to roll back to, and two
-// of these three copies are not word for word what that release reads. Its claimSelect names,
-// past every column copied here, c.last_turn_start, c.last_turn_end, c.last_death_cause,
-// c.last_start_failure, c.last_ready, c.turn_outcomes, c.abandoned_session, c.leak_check_cause
-// and d.prompted; its phases read names pass and names no merge_note; and its
-// record.SuperviseRequest carries FreshSession besides (preEntrySuperviseRequest below). The
-// recovery answers for that release all the same, and that is why these copies stand: every one
-// of those columns is added by a migration that release carries and fbe970ee does not —
-// cybermonklabs/legion#2539's 20261029120000_phase_pass, 20261029120100_claim_turn_times,
-// 20261029121000_claim_death_and_start_causes, 20261029121100_claim_turn_outcomes and
-// 20261029121200_claim_abandoned_session, and cybermonklabs/legion#3939's
-// 20261112180548_claim_leak_check_cause — this way back adds, drops and strips nothing of
-// theirs, and what it does touch, the three assignment columns and the two payload keys, both
-// releases read alike. The delivery read stands word for word at both commits, and at
-// e90c078559, the commit that declared contract 68. The claim read copied here names
-// c.failure_cause, c.failed_at and c.pending_cause, the columns cybermonklabs/legion#3662
-// added: migration 20261111212544 adds those three and this way back leaves them alone too. The
-// copy leaves out two columns both releases read, the two marks of how a claim's update answer
-// was given: the later migration 20261113110610 drops them, and the way back its header carries
-// adds them back before an older image runs. This way back adds, drops and strips nothing of
-// theirs either.
-// Each read must answer a row, and the columns the recovery brought back must read as the empty
-// string their default leaves, which is the whole reason the header can say the older daemon's
-// fence compares nothing and refuses none of the completions in flight.
-//
-// The fourth statement is the strip of this release's own payload keys, and what it leaves is
-// read the same way: every supervise payload still in the outbox is decoded strictly, with
-// DisallowUnknownFields, which is the decoder record.DecodeOutboxPayload builds, against
-// preEntrySuperviseRequest, the request shape fbe970ee declares. That shape is the stricter of
-// the two, knowing one field fewer than 0b297211's, so a payload it accepts the release an
-// operator comes back to accepts as well. A key the decoder does not know refuses the row, and
-// record.Postgres.RoleRuns decodes every supervise row of the issues an admission pass reads,
-// so one such row would retry for ever and fail every pass of its issue besides.
-//
-// The last seven statements are the re-arm: the six entry columns dropped and this migration's
-// version row deleted. Neither is owed to the older daemon — it reads none of those columns, and
-// its own embedded set holds no migration of this version — and both are owed to the
-// roll-forward, which has to run this file again. What this reads back is what makes that run
-// possible: none of the six columns standing on the three tables the migration adds them to, and
-// no row of 20261111225552 in schema_version with every other version row left where it was,
-// since store.apply decides each migration on its own row. A way back that put the six columns
-// back to zero instead would leave this migration recorded, so it would never run again, and a
-// role whose task that daemon lost inside the rollback window would read 0 against 0: level,
-// owed nothing and swept nothing. What the re-armed migration makes of the token that daemon kept
-// current is the next helper's
-// (upgradeRollForwardSweepsTheLostTask).
-//
-// What this cannot show is that daemon running: no binary of it is here to boot against the
-// recovered schema, so that it then mints a fresh token at each role's next start is not
-// asserted, and neither is the decode this copies — what the copy shows is that the payloads the
-// strip leaves carry no key outside the shape they are judged against.
 func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Token, issue string) {
 	t.Helper()
 	ctx := context.Background()
-	// Restore the earlier row and payload shapes before the frozen decoder reads them. These
-	// selected shape conversions are part of this fixture, not a complete release inventory.
 	allMigrations, err := migrations.All()
 	if err != nil {
 		t.Fatalf("list the embedded migrations: %v", err)
@@ -186,8 +97,6 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 		what  string
 		query string
 		arg   any
-		// empty names the columns the recovery brought back, which every row of the recovered
-		// schema carries at the default's empty string.
 		empty []string
 	}{
 		{what: "the claim read", query: claimSelect + " where c.token = $1", arg: string(token),
@@ -199,8 +108,6 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 		if err != nil {
 			t.Fatalf("%s of the release before this one, after the recovery: %v", read.what, err)
 		}
-		// The field names are taken before the rows are read: pgx hands them out on the open
-		// Rows, and the collect below closes it.
 		fields := append([]pgconn.FieldDescription(nil), rows.FieldDescriptions()...)
 		values, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([]any, error) { return row.Values() })
 		if err != nil {
@@ -222,10 +129,6 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 		}
 	}
 
-	// Every supervise payload the strip left, decoded as the release before this one decodes one.
-	// A row it refuses is a row that retries for ever on that release, and an admission pass of
-	// its issue that fails with it, so each must decode and the outbox must hold rows to decode:
-	// the starts the sweep wrote and the start UPGRADE-807 owed, which ran but was never finished.
 	rows, err := pool.Query(ctx, "select id, payload from outbox where kind = 'supervise' order by id")
 	if err != nil {
 		t.Fatalf("read the supervise rows the recovery left: %v", err)
@@ -257,9 +160,6 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 		}
 	}
 
-	// What the re-arm leaves, which is the whole of what lets the roll-forward run this file
-	// again: none of the six columns the migration's first statements add, since `add column` on a
-	// column that already stands fails, and no version row of its own.
 	for _, gone := range []struct{ table, column string }{
 		{table: "phases", column: "entry"},
 		{table: "phases", column: "entry_task"},
@@ -289,48 +189,12 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 	if err := pool.QueryRow(ctx, "select count(*) from schema_version").Scan(&recorded); err != nil {
 		t.Fatalf("count the versions recorded after the recovery: %v", err)
 	}
-	// Each of no_round_count, core_runner, handoff_report, plan_run_generation_bounds, step_runs,
-	// task_held, claim_session_agent, reviewed_head and phase_entry deletes its own version, so the
-	// roll-forward must apply all nine again.
 	if recorded != len(allMigrations)-9 {
 		t.Fatalf("schema_version holds %d rows after the recovery, want the %d every other migration recorded: the nine ways back each delete one version",
 			recorded, len(allMigrations)-9)
 	}
 }
 
-// upgradeRollForwardSweepsTheLostTask is the roll-forward that follows the way back: the newer
-// image comes back, Migrate runs this migration a second time because the way back deleted its
-// version row, and the daemon's ordinary sweep runs over what the second fill left.
-//
-// The role it is read on is one whose task the older daemon lost while it ran, which is the
-// window the re-arm exists for. The shape written here is a start finished without acting: that
-// daemon handed the role its phase's work and minted the token onto the phases row, and the row
-// that carried the task ended without delivering it, leaving no start row behind and a claim that
-// was never given the work. That is the one of the two shapes this test can write faithfully —
-// the other, a later transition's start written over the row an issue already owes, leaves a row
-// the fill stamps, and the stamped row is what starts the role, so the sweep is not what sends
-// it (the first half's seventh and tenth shapes read that path). It is written in that release's
-// own SQL, a phases row carrying an assignment and a claim serving none, because this release's
-// writers name the entry columns the way back has dropped.
-//
-// What the second run reads is the record that daemon kept current: the token on the phases row.
-// The fill numbers the role entry 1 and finds no start row to take a task from, so the record
-// holds no task of that entry and the sweep sends the line the daemon composes for a worker
-// already in its phase (workflow's Engine.ResumeTask, through Engine.SendOwedEntry), at entry 1.
-//
-// The control is this same half under the zeroing way back: the six entry columns left standing
-// at zero and this migration's version row left where it is. Migrate then applies nothing, the
-// role's entry and its claim both read 0, and the sweep sends it nothing at all, because a role
-// level at zero is owed nothing (workflow.OwedEntry) and admit's owedEntryRoles selects by that
-// same answer. Leaving the delete alone out of the way back is no control at all: the six drops
-// still run, so the read of entry and entry_task below fails for a column that does not exist
-// before anything is swept. That is why the way back drops the six columns and deletes the row
-// together, rather than zeroing the columns.
-//
-// The ten shapes of the first half are left level by the same run: the recovery brought their
-// assignment columns back empty on every row, so every statement of the second fill passes over
-// them and the sweep writes no start for any of them, which is what the count of every other
-// issue's start rows reads.
 func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workflowRuntime, root record.Issue) {
 	t.Helper()
 	ctx := context.Background()
@@ -362,10 +226,6 @@ func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workf
 	}); err != nil {
 		t.Fatalf("record the issue the older daemon admitted after the rollback: %v", err)
 	}
-	// The phases row and the claim as that release writes them: the token it minted at the
-	// transition stands on the row, and the claim serves none, because the start that would have
-	// given it the work finished without acting. No outbox row stands beside them for the same
-	// reason, so the second fill finds the role a task nowhere.
 	if _, err := pool.Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, assignment)
 		values ($1, 'tester', $2, '', 0, '', $3)`, key, string(token), "a-811-minted-after-the-rollback"); err != nil {
 		t.Fatalf("record the phases row the older daemon left on %s: %v", key, err)
@@ -418,8 +278,6 @@ func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workf
 		return n
 	}
 	before := elsewhere()
-	// On a hold mark of its own, as workflowRuntime.run starts the sweep
-	// (pg.Worker(running, pg.ClassSupervise)), so the pool's guard sees it as in production.
 	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Hour))
 	starts := sweptStarts(t, pool, key)
 	if len(starts) != 1 {
@@ -437,14 +295,6 @@ func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workf
 	}
 }
 
-// preEntrySuperviseRequest is record.SuperviseRequest as commit fbe970ee declares it, an earlier
-// release than the one this rollback targets: every field of this release's shape but the three
-// added since — Entry and ResendEntry, which this release adds, and FreshSession, which
-// cybermonklabs/legion#2539 added at a4c0ff99 and which 0b297211, the contract 87 release an
-// operator comes back to, declares as well. It is a copy because neither release's own type is
-// in the tree. Judging the payloads the strip leaves by this shape answers for 0b297211 too:
-// that release's decoder knows every key this struct knows and freshSession besides, so a
-// payload this one accepts it accepts.
 type preEntrySuperviseRequest struct {
 	Op            record.SuperviseOp    `json:"op"`
 	Tree          string                `json:"tree"`
@@ -464,8 +314,6 @@ type preEntrySuperviseRequest struct {
 	CheckOpenedAt time.Time             `json:"checkOpenedAt,omitzero"`
 }
 
-// columnOf is the value of the named column of one read row, as a string, and false where the read
-// names no such column.
 func columnOf(fields []pgconn.FieldDescription, values []any, name string) (string, bool) {
 	for i, field := range fields {
 		if field.Name != name || i >= len(values) {

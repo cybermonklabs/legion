@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 )
 
-// Live and the fleet reads use only registration rows on fresh schemas and both upgraded main
-// schemas. Main's old column value does not make it a head process, and a missing registration
-// holds the pass only while its server_processes row is in the fleet.
 func TestKeywordRegistrationLiveAndFleetReadOnFreshAndUpgradedSchemas(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

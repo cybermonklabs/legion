@@ -22,18 +22,6 @@ import (
 
 const githubAPIBase = "https://" + githubname.APIHost
 
-// GitHubApp signs App JSON Web Tokens and mints installation tokens from a github-app secret, with
-// the App's private key the secret holds (Mint), or from a github-app-kms secret, with the Cloud KMS
-// key version it names (MintKMS). Base, HTTP and Now let tests replace GitHub, its transport and the
-// clock. Retry is the policy each of a mint's calls is retried under, and the process-wide budget
-// it draws from; nil makes one attempt of each. It is a pointer, so every copy of the minter
-// (typeMinters takes it by value) draws from the one budget. KMS is the broker's Cloud KMS, which
-// signs for a github-app-kms secret, and nil in a broker that serves none; it is a pointer for the
-// same reason, so every copy reuses the one token it keeps. KMSKeyVersions is the deployment's
-// binding of each github-app-kms secret, by its policy name, to the one Cloud KMS key version the
-// broker may sign with for it (BROKER_KMS_APP_SECRETS): neither field of the stored value is
-// secret, so whoever may write a secret could copy the App's value into one of their own, and the
-// binding, not the value, chooses what Cloud KMS signs (boundKeyVersion). Nil binds nothing.
 type GitHubApp struct {
 	Base           string
 	HTTP           *http.Client
@@ -97,15 +85,6 @@ type githubAccessTokensBody struct {
 	Permissions  map[string]string `json:"permissions,omitempty"`
 }
 
-// cut is what a token request asks GitHub for of an installation that holds held
-// (githubInstallation.Permissions): each of the profile's permissions at its own level where the
-// installation holds it at that level or above, at the installation's level where it holds a
-// lower one, and not at all where it holds none. GitHub answers 422 to a request naming a
-// permission past what the installation holds and mints nothing, so the cut is what lets an
-// installation that holds less than the profile still release what it holds. leftOut is each
-// entry the cut left out, sorted: "<permission>:<level>" for a level it asked for in place of the
-// higher one, "<permission>" for a permission it left out whole. It reads what the installation
-// holds from the listing Mint has already made, so it costs no request.
 func cut(profile, held map[string]string) (asked map[string]string, leftOut []string) {
 	asked = make(map[string]string, len(profile))
 	for _, permission := range slices.Sorted(maps.Keys(profile)) {
@@ -123,19 +102,11 @@ func cut(profile, held map[string]string) (asked map[string]string, leftOut []st
 	return asked, leftOut
 }
 
-// emptyCut reports whether asked, the cut of profile's permissions to what an installation holds,
-// leaves the token nothing the profile is for: no permission at all, or metadata alone of a
-// profile that names more. Every installation GitHub lists holds metadata, so a cut that keeps it
-// alone is the empty cut GitHub's own listings give, and minting it would release a token that
-// does none of what the profile asks, after the check before an approval had let a person be
-// asked for it. A profile that names metadata alone asks for nothing more, and its cut is whole.
 func emptyCut(profile, asked map[string]string) bool {
 	_, kept := asked[githubname.MetadataPermission]
 	return len(asked) == 0 || (kept && len(asked) == 1 && len(profile) > 1)
 }
 
-// lacked is the profile's permissions an empty cut, asked, left out, for its refusal: each
-// permission the profile names that the cut does not keep.
 func lacked(profile, asked map[string]string) map[string]string {
 	left := make(map[string]string, len(profile))
 	for permission, level := range profile {
@@ -146,20 +117,11 @@ func lacked(profile, asked map[string]string) map[string]string {
 	return left
 }
 
-// accessTokensBody is GitHub's access_tokens body asking for permissions on repositories, the
-// names of the scope's repositories of the one account the token is for (nil for every
-// repository the installation reaches). Mint never sends it with no permissions
-// (ErrMintEmptyCut). Marshalling a struct of a string slice and a string map cannot fail, so its
-// error is dropped.
 func accessTokensBody(repositories []string, permissions map[string]string) []byte {
 	encoded, _ := json.Marshal(githubAccessTokensBody{Repositories: repositories, Permissions: permissions})
 	return encoded
 }
 
-// repositoriesOf is the names of the scope's repositories of account, a lowercase login, as
-// GitHub's access_tokens body takes them, without the owner: the body is sent to that account's
-// installation, which knows its repositories by name alone. It is nil for a scope of every
-// repository, and empty for an account the scope names no repository of (refusal refuses that).
 func (s *GitHubScope) repositoriesOf(account string) []string {
 	if s.Repositories == nil {
 		return nil
@@ -173,15 +135,11 @@ func (s *GitHubScope) repositoriesOf(account string) []string {
 	return names
 }
 
-// repositoryOf reads one entry of GitHubScope.Repositories, "account/name", as the name of a
-// repository of account, and false for an entry of any other account.
 func repositoryOf(entry, account string) (string, bool) {
 	owner, name, ok := githubname.SplitEntry(entry)
 	return name, ok && owner == account
 }
 
-// permissionWords is permissions as one phrase of a refusal, "contents: read, issues: write", in
-// sorted order. It holds nothing but the profile's own words.
 func permissionWords(permissions map[string]string) string {
 	words := make([]string, 0, len(permissions))
 	for _, permission := range slices.Sorted(maps.Keys(permissions)) {
@@ -190,13 +148,6 @@ func permissionWords(permissions map[string]string) string {
 	return strings.Join(words, ", ")
 }
 
-// refusal is the scope's own refusal, before anything is asked of GitHub: a scope that names
-// repositories, of which an account in effect holds none, is refused naming that account, since
-// that account's token would name no repository and so reach every one its installation does.
-// A value-token scope of more than one account is the caller's to refuse, where it can tell the
-// session to name one with --target (requests' gitHubScope, the one place that rule is written):
-// every scope the broker mints is built there, so the rule is not written a second time here.
-// Mint still releases no bare token of more than one installation (ErrMintSeveralInstallations).
 func (s *GitHubScope) refusal(appID string) error {
 	if s.Repositories == nil {
 		return nil
@@ -213,25 +164,10 @@ func (s *GitHubScope) refusal(appID string) error {
 	return nil
 }
 
-// githubRepositoryAnswerBound is more than any one repository object GitHub's access_tokens answer
-// can hold: measured objects are 4.9 to 5.3 KB, and a 100-character name repeated in every URL, a
-// 350-character description escaped six bytes a character and a 39-character login repeated in
-// the owner's URLs add under 10 KB more.
 const githubRepositoryAnswerBound = 64 << 10
 
-// accessTokensResponseLimit caps what Mint reads of a token answer, which names every repository
-// a token of named repositories reaches: the common cap plus githubRepositoryAnswerBound for each
-// of githubname.MaxNarrowedRepositories. GitHub has minted the token by the time the answer
-// arrives, and an answer read in part cannot be released, and its revoke is sent only where the
-// part read names the token (giveBackUnusable), so the cap admits whole every answer a scope
-// within the maximum can get.
 const accessTokensResponseLimit = mintResponseLimit + githubname.MaxNarrowedRepositories*githubRepositoryAnswerBound
 
-// refusal is err, GitHub's answer to the token request for owner, unless it is the 422 GitHub
-// gives a token request it cannot serve: that is the caller's scope (ErrMintNarrowingRefused),
-// named by what it likely got wrong, the repositories it names or else the permissions it asks
-// for (asked), since GitHub's own text is never quoted. A 422 that is a rate limit is no verdict
-// on the scope, and stays the upstream's.
 func refusal(err error, appID, owner string, repositories []string, asked map[string]string) error {
 	var status *mintStatusError
 	if !errors.As(err, &status) || status.code != http.StatusUnprocessableEntity || status.rateLimited {
@@ -244,17 +180,6 @@ func refusal(err error, appID, owner string, repositories []string, asked map[st
 	return withAttempts(fmt.Errorf("%w: github app %s: GitHub answered HTTP 422 to the profile's token for %s: likely %s", ErrMintNarrowingRefused, appID, owner, cause), err)
 }
 
-// heldBy checks that token, as GitHub describes it, holds no more than its request asked: named
-// permissions, each one the request named (asked) at no level above the one it named; and, for a
-// request naming repositories, a selection of named repositories, each one it named (GitHub names
-// them in its own case). It accepts no permission unasked, metadata at read among them: GitHub
-// grants that with every installation token, so the profiles file refuses a GitHub profile that
-// does not name it (policy.ParseProfiles), and a token holding it for a request that does not is
-// past the request like any other. GitHub applies the access_tokens body and refuses what it
-// cannot grant, so a token past it means something between the broker and GitHub dropped or
-// widened the body; refusing it keeps the scope the profile states true by construction. Its
-// errors name the rule the answer failed and never a value the answer holds, which an upstream
-// that is not GitHub can fill with what the request carried.
 func heldBy(token githubInstallationToken, repositories []string, asked map[string]string) error {
 	if len(token.Permissions) == 0 {
 		return errors.New("GitHub's token names no permissions, so it may hold more than its request asked")
@@ -286,70 +211,24 @@ func heldBy(token githubInstallationToken, repositories []string, asked map[stri
 	return nil
 }
 
-// revokeTimeout bounds the revoke of a token Mint minted and will not release.
 const revokeTimeout = 10 * time.Second
 
-// revokedWiderMessage is logged, at WARN, when GitHub does not confirm the revoke of a profile's
-// token it minted wider than asked, followed by app=, installation=, expires_at= (when the token
-// lapses at GitHub without the revoke) and error=, which never holds the token.
 const revokedWiderMessage = "broker: GitHub did not revoke a narrowed token it minted wider than asked; it lapses at its expiry"
 
-// revokedCheckMessage is logged, at WARN, when GitHub does not confirm the revoke of a token a
-// check minted — the caller's context ending first is the likeliest cause — followed by app=,
-// installation=, expires_at= (when the token lapses at GitHub without the revoke) and error=,
-// which never holds the token. It is a line of its own rather than revokedWiderMessage because
-// that one names a fault a check usually does not have: a check revokes every token it mints,
-// nearly always one GitHub minted exactly as asked, and its reader would go looking at the
-// profile for nothing.
 const revokedCheckMessage = "broker: GitHub did not revoke a token minted for a check; it lapses at its expiry"
 
-// revokedUnusableMessage is logged, at WARN, when GitHub does not confirm the revoke of a token it
-// minted whose answer Mint could not use — an answer cut off part of the way, one past its cap,
-// one that does not decode, or one with no expiry — followed by app=, installation= and error=,
-// which never holds the token. Nobody got the token, by a check or by a release, and GitHub
-// honours it until it lapses.
 const revokedUnusableMessage = "broker: GitHub did not revoke a token it minted whose answer the broker could not use; it lapses at its expiry"
 
-// unrevokableMessage is logged, at WARN, when GitHub answered a token request 201, so it minted a
-// token, and the answer the broker holds does not name it - a whole answer with no token, or the
-// part of a cut-off one that arrived before the token - followed by app=, installation= and
-// error=. Nothing can revoke that token, so it stays live at GitHub, held by nobody, until it
-// lapses within the hour GitHub gives an installation token.
 const unrevokableMessage = "broker: GitHub minted a token the broker cannot revoke, since the answer it holds does not name it; that token stays live until it lapses at its expiry"
 
-// revokedUnreleasedMessage is logged, at WARN, when a release that minted a token hands it to
-// nobody - because it failed at a later installation (followed by app=), or, through GiveBack
-// (followed by name=), because it failed after that name or holds that name behind the airlock,
-// whose session gets placeholders - and GitHub does not confirm the revoke of that token, followed
-// by installation=, expires_at= and error=, which never holds the token. The token of a
-// value-token profile behind the airlock is its scope's, which the broker keeps for every release
-// of the scope (requests' scope tokens), and is handed to GiveBack only when no other release
-// holds it: a mint a reread dropped while it ran, which no other release took.
 const revokedUnreleasedMessage = "broker: GitHub did not revoke a token a release minted and handed to nobody; it lapses at its expiry"
 
-// revokeInstallationToken asks GitHub to revoke token, as the token itself
-// (DELETE /installation/token), for a token Mint minted and will not release, retried as the
-// mint's other calls are and from the same wait budget, or made once for a give-back (startOnce).
-// It runs to its own bound even once ctx ends, since GitHub honours an unreleased token for an
-// hour otherwise. A 401 or a 404 to an attempt after the first answers nil, since an earlier
-// attempt may have revoked the token and lost its answer; one to the first attempt stays a
-// refusal, since nothing in this revoke can have revoked a token minted moments before.
 func (m GitHubApp) revokeInstallationToken(ctx context.Context, mint *mintRetry, token string) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
 	defer cancel()
 	return m.revokeToken(ctx, mint, token)
 }
 
-// revokeToken is that same revoke under ctx as it is given, retried from the same wait budget,
-// and nothing else. A check's revoke of a token GitHub answered whole calls it with the caller's
-// own context (Mint): that caller is waiting on the check's answer inside a budget it bounds, and a
-// revoke that outlived the cut context by revokeTimeout for each probe would put the check past
-// the 30 s whole-call timeout the agent-secrets client gives every call
-// (leasetime.RenewClientTimeout). A release's revoke runs after its caller may be gone, so it
-// keeps the detached bound revokeInstallationToken gives it, and so does the give-back of a token
-// whose answer a check could not use (giveBackUnusable): the check's bound is the likeliest thing
-// to have cut that answer off, and no mint starts after that bound, so at most one such give-back
-// runs past it.
 func (m GitHubApp) revokeToken(ctx context.Context, mint *mintRetry, token string) error {
 	const what = "revoke GitHub App installation token"
 	request, err := githubRequest(ctx, http.MethodDelete, m.base()+"/installation/token", token, nil)
@@ -365,20 +244,12 @@ func (m GitHubApp) revokeToken(ctx context.Context, mint *mintRetry, token strin
 	return err
 }
 
-// giveBackHook is the mintCall hook a token request passes (mintCall's answered): each attempt
-// whose answer came with GitHub's 201 but could not be read whole, cut off part of the way or past
-// accessTokensResponseLimit, minted a token this call will never hold, and the hook gives it back
-// before the request is sent again or the call answers (giveBackUnusable).
 func (m GitHubApp) giveBackHook(ctx context.Context, mint *mintRetry, appID string, installationID int64) func([]byte, error) {
 	return func(part []byte, err error) {
 		m.giveBackUnusable(ctx, mint, appID, installationID, answeredToken(part), err)
 	}
 }
 
-// answeredToken is the token a 201 answer to a token request names, read from as much of that
-// answer as arrived, and "" where that part does not name one whole: the "token" member of the
-// top-level object, which GitHub writes first, read token by token so an answer cut off after it,
-// or carrying a member that does not decode after it, still gives it up. It quotes nothing.
 func answeredToken(payload []byte) string {
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	if open, err := decoder.Token(); err != nil || open != json.Delim('{') {
@@ -404,7 +275,6 @@ func answeredToken(payload []byte) string {
 	}
 }
 
-// skipJSONValue reads past the one value the decoder is at, however deep it nests.
 func skipJSONValue(decoder *json.Decoder) error {
 	depth := 0
 	for {
@@ -424,15 +294,6 @@ func skipJSONValue(decoder *json.Decoder) error {
 	}
 }
 
-// giveBackUnusable tries to revoke token, which GitHub minted for a token request whose answer
-// Mint could not use, so that it does not stay live at GitHub for nobody. The revoke runs under the
-// detached bound a release's revoke has (revokeInstallationToken), for a check as for a release:
-// the likeliest reason a check's answer is cut off is the check's own bound, which has then ended
-// the caller's context too, and a revoke sent on it would never leave the broker. So a check's
-// answer can wait up to revokeTimeout past its bound for this revoke. A revoke GitHub does not
-// confirm is logged (revokedUnusableMessage), and the token stays live until it lapses. An answer
-// whose part the broker holds does not name its token, "" here, leaves nothing to revoke, and is
-// logged as such with why, the error the answer failed with (unrevokableMessage).
 func (m GitHubApp) giveBackUnusable(ctx context.Context, mint *mintRetry, appID string, installationID int64, token string, why error) {
 	if token == "" {
 		slog.Warn(unrevokableMessage, "app", appID, "installation", installationID, "error", why)
@@ -443,12 +304,6 @@ func (m GitHubApp) giveBackUnusable(ctx context.Context, mint *mintRetry, appID 
 	}
 }
 
-// revokeUnreleased tries to revoke, under the detached bound a release's revoke has, every token
-// in minted, which a release minted and hands to nobody: one that failed at a later installation
-// (Mint), or one whose grant's release failed after this name or holds it behind the airlock
-// (GiveBack). A revoke GitHub does not confirm is logged (revokedUnreleasedMessage) after named,
-// the key and value that say whose token it was. A check holds no token here, having revoked each
-// one at GitHub's answer and blanked it.
 func (m GitHubApp) revokeUnreleased(ctx context.Context, mint *mintRetry, minted githubMintedInstallations, named ...any) {
 	for _, owner := range slices.Sorted(maps.Keys(minted.Installations)) {
 		installation := minted.Installations[owner]
@@ -461,31 +316,10 @@ func (m GitHubApp) revokeUnreleased(ctx context.Context, mint *mintRetry, minted
 	}
 }
 
-// GiveBack tries to revoke every installation token in value, a github-app release as Mint
-// answered it, which the caller minted for the secret name and hands to nobody
-// (requests.Machine.GiveBacks): the broker's release of a grant that failed after this name was
-// minted, or that holds this name behind the airlock, whose session gets placeholders while the
-// proxy mints a value of its own. The broker hands it no token of a value-token profile behind the
-// airlock that other releases hold, since every release of that scope is served it; a mint of such
-// a scope that a reread dropped while it ran, and that no other release took, is handed over as any
-// unheld value. form is the
-// github.value of the profile the value was minted for, which says what the value is, so nothing
-// is read off the value's text: for githubname.ValueToken the one account's bare token, for
-// githubname.ValueApp a JSON Web Token that cannot be revoked, and otherwise a JSON object of
-// installations. A value that does not decode as an installations object names no installation
-// token to revoke.
-// Each revoke runs under the detached bound a release's revoke has, whatever ctx does, in one
-// attempt (startOnce): nobody waits on it, and a retry would draw on the process-wide budget the
-// mints a caller waits on retry from, which a GitHub outage leaves short while every airlock
-// release of a github-app name of the installations form gives a token back. A revoke GitHub does
-// not confirm is logged with name= (revokedUnreleasedMessage) and leaves its token live until it
-// lapses. The revoke is counted under the github-app type (broker_mint_attempts_total).
 func (m GitHubApp) GiveBack(ctx context.Context, name, value, form string) {
 	m.giveBack(ctx, typeGitHubApp, name, value, form)
 }
 
-// GiveBackKMS is GiveBack for a release of a github-app-kms secret, counted under that type. The
-// revoke carries the token itself and no App JSON Web Token, so Cloud KMS signs nothing for it.
 func (m GitHubApp) GiveBackKMS(ctx context.Context, name, value, form string) {
 	m.giveBack(ctx, typeGitHubAppKMS, name, value, form)
 }
@@ -503,9 +337,6 @@ func (m GitHubApp) giveBack(ctx context.Context, secretType, name, value, form s
 	m.revokeUnreleased(ctx, m.Retry.startOnce(secretType), minted, "name", name)
 }
 
-// installationMint is one installation a release mints for: the installation, its account as
-// GitHub names it and as the scope names it (lowercased), the names of the scope's repositories
-// of that account (nil for every repository), and what the cut asks of it and leaves out.
 type installationMint struct {
 	installation   githubInstallation
 	owner, account string
@@ -514,54 +345,6 @@ type installationMint struct {
 	leftOut        []string
 }
 
-// Mint returns a token and expiry for every installation of the App in req.Value that is not
-// suspended and whose account the profile's scope (req.GitHub) names, compared without regard to
-// case, and, as the whole release's expiry, the earliest of those installations' own: the first
-// of its tokens to stop working is when the release stops being wholly usable. It leaves out an
-// installation on any other account without asking GitHub for its token: a public App can be
-// installed by anyone, and a release must not carry a token for an outsider's account. It also
-// leaves out a record with no positive installation id, which names no installation a token can be
-// asked for.
-//
-// Each token request names the profile's permissions cut to what that installation holds (cut),
-// so GitHub never grants a permission the request did not name, and the scope's repositories of
-// that installation's account alone, by name, as GitHub's body takes them (repositoriesOf); the
-// release names each entry the cut left out (Minted.LeftOut) and, in either value form, the
-// installation each account's token is of (Minted.Scopes). A cut that leaves no permission, or
-// metadata alone of a profile that names more (emptyCut), refuses the release (ErrMintEmptyCut)
-// before any token request, for every account, since GitHub answers a request naming none with
-// every permission the installation holds, and a token of metadata alone does nothing the
-// profile is for. Mint releases a token only when GitHub's answer holds no more than the request
-// asked (heldBy), for every profile; a token it refuses so it revokes at GitHub first, and it
-// sends GitHub the revoke of a token it minted and will not hand over: one GitHub answered in a
-// form it cannot use (giveBackUnusable), and on a failed release the tokens of the installations
-// it minted for before the failure (revokeUnreleased). A revoke GitHub does not confirm is
-// logged, and its token stays live until it lapses. The release is today's JSON of
-// installations, or, for a value-token profile, the bare token of its one account (the caller
-// holds such a scope to one account, requests' gitHubScope), which is refused
-// (ErrMintSeveralInstallations, inside ErrMintNarrowingRefused) before any token request where
-// the scope reaches more than one installation, as the App's installations on one account under
-// logins that differ only in case do: a token minted for each would leave all but the one
-// released live with nobody holding them.
-//
-// With req.Check an installation-token scope makes the release's calls in the same order, but
-// does not retry a token request that was sent and got no answer (installationToken). It revokes
-// each token GitHub answers with the moment it has it, and answers Minted{} with the error the
-// release would have answered, nil where it would have succeeded.
-//
-// A scope whose value is app releases the App's signed JSON Web Token with its expiry, with or
-// without req.Check. It asks GitHub for nothing and mints no installation tokens.
-//
-// A request with no scope is a programming error in the broker, refused before GitHub is asked
-// anything. The value is the JSON object stored in the secret, decoded by ParseValue before
-// anything else, so a value it refuses is refused as the stored value even when the scope is
-// refused too; it is never part of an error. Every call it makes is retried under m.Retry, all of
-// them waiting from the one wait budget this mint starts, but for a check's token request that
-// was sent and got no answer, which is not sent again. Every error wraps one of
-// ErrMintStoredValue, ErrMintRefused, ErrMintNarrowingRefused or ErrMintUpstream; the refusal of
-// an App with no installation on the scope's accounts also wraps ErrMintNoInstallation, which is
-// inside ErrMintRefused, and an empty cut ErrMintEmptyCut, which is inside ErrMintNarrowingRefused;
-// the broker's check before an approval reads both.
 func (m GitHubApp) Mint(ctx context.Context, req MintRequest) (Minted, error) {
 	scope := req.GitHub
 	if scope == nil {
@@ -588,16 +371,6 @@ func (m GitHubApp) Mint(ctx context.Context, req MintRequest) (Minted, error) {
 
 var errMintNoScope = fmt.Errorf("%w: a github app mint needs the profile's scope it mints", ErrMintRefused)
 
-// MintKMS is Mint for a github-app-kms secret, whose value names the App and the Cloud KMS key
-// version that holds its key: each JSON Web Token it carries to GitHub is one Cloud KMS signed
-// with that version (kmsJWT), reused for up to eight minutes, and GitHub's 401 to a reused one has
-// one new token signed and the call sent again (appJWT.renewed). A secret the deployment does not
-// bind to that version is refused as ErrMintNotBound before anything is signed (boundKeyVersion).
-// A release whose signature Cloud KMS refuses, fails or does not give in time fails as
-// ErrMintUpstream, naming Cloud KMS and the key version, and asks GitHub nothing: the minter holds
-// no key, and the value none either (parseGitHubAppKMS). A scope whose value is app is refused
-// before anything is signed, since no App JSON Web Token leaves the broker; the policy refuses such
-// a profile too (blockTypeMismatch). Everything after the token is Mint's (mintInstallations).
 func (m GitHubApp) MintKMS(ctx context.Context, req MintRequest) (Minted, error) {
 	scope := req.GitHub
 	if scope == nil {
@@ -628,8 +401,6 @@ func (m GitHubApp) MintKMS(ctx context.Context, req MintRequest) (Minted, error)
 	return m.mintInstallations(ctx, req, mint, secret.AppID, jwt)
 }
 
-// mintInstallations is the release Mint and MintKMS make of App appID's installation tokens for
-// req's scope, every call of it carrying jwt and retried under mint, as Mint describes it.
 func (m GitHubApp) mintInstallations(ctx context.Context, req MintRequest, mint *mintRetry, appID string, jwt *appJWT) (_ Minted, err error) {
 	scope := req.GitHub
 	installations, err := m.installations(ctx, mint, jwt.token)
@@ -738,13 +509,6 @@ func (m GitHubApp) base() string {
 	return cmp.Or(strings.TrimSuffix(m.Base, "/"), githubAPIBase)
 }
 
-// TokenLive asks GitHub whether the installation token token still works, with the cheapest call
-// such a token can make, GET /installation/repositories?per_page=1: true for 200, false for 401
-// (GitHub ended the token: its installation was removed, or uninstalled and installed again), and
-// an error for any other answer or none, which says nothing either way. One attempt, under ctx's
-// bound: the broker asks it only once GitHub has refused the token a call carried. It sends with
-// m.HTTP, or with ownClient, the client every mint call of a nil HTTP sends with (mintCall), so the
-// check reaches GitHub as the mint it checks did.
 func (m GitHubApp) TokenLive(ctx context.Context, token string) (bool, error) {
 	request, err := githubRequest(ctx, http.MethodGet, m.base()+"/installation/repositories?per_page=1", token, nil)
 	if err != nil {
@@ -805,24 +569,6 @@ func (m GitHubApp) installations(ctx context.Context, mint *mintRetry, jwt strin
 	}
 }
 
-// installationToken asks GitHub for installationID's token, sending body, GitHub's access_tokens
-// body, when it is not nil. GitHub has minted a token once it answers 201, so each answer of that
-// status this cannot use - cut off part of the way, past its cap, not a JSON object of the token's
-// fields, or holding no token or no expiry - has the token it names given back to GitHub
-// (giveBackUnusable) before the request is sent again or the failure is answered: mintCall calls
-// giveBackHook for an answer it could not read whole, and this gives back one that does not
-// decode. check is whether this is a check's request (MintRequest.Check), which is not sent again
-// once an attempt was sent and got no answer - any failure with no answer but one known to come
-// before a connection, a name that did not resolve, a failed dial, a proxy's refused tunnel or a
-// certificate the broker did not trust (mintCall's resendLost, mintAttempt): GitHub may have
-// received it whole and minted a token nobody will use, which nothing can name, and sending it
-// again would mint another for a verdict alone. An attempt GitHub answered with a failure, a 5xx,
-// a 408 or a rate limit, names no token, and a check sends it again as any call is sent again,
-// revoking the token a later attempt mints as it revokes every token it gets; so does an attempt
-// that failed before a connection, which minted nothing. A release sends each of them again,
-// since its caller is waiting for the token itself, and each attempt GitHub served whose answer
-// it loses leaves its token live until it lapses. appID names the App in the lines a give-back
-// logs.
 func (m GitHubApp) installationToken(ctx context.Context, mint *mintRetry, jwt, appID string, installationID int64, body []byte, check bool) (githubInstallationToken, error) {
 	const what = "mint GitHub App installation token"
 	request, err := githubRequest(ctx, http.MethodPost, m.base()+"/app/installations/"+strconv.FormatInt(installationID, 10)+"/access_tokens", jwt, body)

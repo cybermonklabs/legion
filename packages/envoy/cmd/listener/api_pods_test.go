@@ -24,15 +24,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// A claimant whose last registration is past the gone horizon, while the session bucket still
-// holds its record, is granted its role: the claim route takes the claimant's record in any state
-// until the bucket's maximum age would drop it (session.SessionRegistry.Get, and RefreshFromLeader
-// on a cache miss). A Legion pane's claim boot stops its pane on a 404 (claimRoleAtFirstTurn,
-// packages/pi-shared/src/legion-claim-core.ts, which claude-envoy's Legion pane runs through
-// bootLegionClaim), and a deployed pane cannot change. The record is stored with updated_at two
-// hours back in a new KV entry, so it reads gone (session.StateOf) and stands inside the bucket's
-// maximum age. It is claimed through a pod whose cache holds it and through one whose cache has
-// not seen it.
 func TestARoleSetForAClaimantLastSeenPastTheGoneHorizonIsGrantedAsAtTheBase(t *testing.T) {
 	t.Parallel()
 	claim := func(d *listenerDeps, sessionID, role string) *httptest.ResponseRecorder {
@@ -41,9 +32,6 @@ func TestARoleSetForAClaimantLastSeenPastTheGoneHorizonIsGrantedAsAtTheBase(t *t
 			strings.NewReader(fmt.Sprintf(`{"session_id":%q,"role":%q}`, sessionID, role))))
 		return recorder
 	}
-	// lastSeenPastTheHorizon stores sessionID's registration through claimant's bucket as a writer
-	// stores it, last registered two gone horizons ago, and waits for claimant's cache, which
-	// follows the bucket, to read it gone.
 	lastSeenPastTheHorizon := func(t *testing.T, claimant *listenerDeps, sessionID string) {
 		t.Helper()
 		kv, err := claimant.client.JS().KeyValue(bus.SessionBucket)
@@ -93,9 +81,6 @@ func TestARoleSetForAClaimantLastSeenPastTheGoneHorizonIsGrantedAsAtTheBase(t *t
 
 }
 
-// A role set rewrites the claimant's registration as self-subscribed through this listener. On a pod
-// whose cache holds an older copy, that rewrite lands on what the bucket holds, so the newer host
-// another pod recorded is kept rather than replaced by the stale copy's.
 func TestARoleSetOnAPodWhoseCacheTrailsKeepsTheNewerHost(t *testing.T) {
 	t.Parallel()
 	claimant, observer := trailingListeners(t)
@@ -128,13 +113,10 @@ func TestARoleSetOnAPodWhoseCacheTrailsKeepsTheNewerHost(t *testing.T) {
 	}
 }
 
-// racedSessionKV is a session bucket another writer races on every Create and Update, so each
-// write's expected revision is stale.
 type racedSessionKV struct {
 	nats.KeyValue
 }
 
-// racedSessionValue is the registration racedSessionKV's other writer stores before each write.
 const racedSessionValue = `{"port":0,"machine_id":"box-b","self_subscribed":true}`
 
 func (kv racedSessionKV) race(key string) {
@@ -151,9 +133,6 @@ func (kv racedSessionKV) Update(key string, value []byte, last uint64) (uint64, 
 	return kv.KeyValue.Update(key, value, last)
 }
 
-// raceSessionWrites makes every registration write of sessions lose its compare-and-set, by swapping
-// the handle its watcher hands out, as stallSessionReads does; delivery is as swapSessionHandle
-// takes it.
 func raceSessionWrites(t *testing.T, delivery *sessionDelivery, sessions *session.SessionRegistry) {
 	t.Helper()
 	swapSessionBucket(t, delivery, sessions, func(kv nats.KeyValue) nats.KeyValue {
@@ -161,18 +140,11 @@ func raceSessionWrites(t *testing.T, delivery *sessionDelivery, sessions *sessio
 	})
 }
 
-// racedInterestKV is an interest bucket another writer races on every Create and Update after the
-// first spared, as racedSessionKV races the session bucket: before each raced write it stores a row
-// of the key's session naming another machine and racedInterestTopic, so the write's expected
-// revision is stale. A reader takes that row for the session's own (store's boundInterest), so a
-// writer that reads it again writes over it, and loses again.
 type racedInterestKV struct {
 	nats.KeyValue
-	// spared counts down the writes that pass unraced.
 	spared *atomic.Int64
 }
 
-// racedInterestTopic is the topic racedInterestKV's other writer stores.
 const racedInterestTopic = "notifications.team.racer"
 
 func (kv racedInterestKV) race(key string) {
@@ -193,10 +165,6 @@ func (kv racedInterestKV) Update(key string, value []byte, last uint64) (uint64,
 	return kv.KeyValue.Update(key, value, last)
 }
 
-// raceInterestWrites makes every interest write of registry after the first spared lose its
-// compare-and-set (racedInterestKV), by swapping the handle its watcher hands out, as
-// breakInterestReads does: the replacement watches the real bucket and feeds nothing, so the
-// registry's own copy stays as the stopped watcher left it.
 func raceInterestWrites(t *testing.T, registry *store.Registry, spared int64) {
 	t.Helper()
 	field := reflect.ValueOf(registry).Elem().FieldByName("watcher")
@@ -219,9 +187,6 @@ func raceInterestWrites(t *testing.T, registry *store.Registry, spared int64) {
 	}
 }
 
-// racedRoleKV is a role bucket in which another session claims a role before each Update, the
-// write every claim sends (store.Registry.SetRoleWithPrevious), so the claim's expected revision is
-// stale.
 type racedRoleKV struct {
 	nats.KeyValue
 }
@@ -231,24 +196,11 @@ func (kv racedRoleKV) Update(key string, value []byte, last uint64) (uint64, err
 	return kv.KeyValue.Update(key, value, last)
 }
 
-// race stores another session's claim of key, ahead of a claim's update through this handle or
-// its jetstream twin.
 func (kv racedRoleKV) race(key string) {
 	claim := fmt.Sprintf(`{"holder_session_id":"ses_racer","claimed_at":%d}`, time.Now().UnixMilli())
 	_, _ = kv.KeyValue.Put(key, []byte(claim))
 }
 
-// A registration write that loses its compare-and-set on every attempt is a transient failure: the
-// role set answers 503 with Retry-After: 1, never a 500 or an overwrite of the other writer's
-// value. The answer opens with busUnansweredPrefix and names the write conflict
-// (session.ErrWriteConflict, which storeAnswer counts as the store's own answer and writeNATSError
-// answers as its 503). A Legion pane's claim reads any 503 of a role set as the listener asking it
-// to claim again, by its status alone (listenerAskedToClaimAgain,
-// packages/pi-shared/src/legion-claim-core.ts). The session bucket still holds the other writer's
-// value, and the role is claimed by nobody: the claim is written only after the registration. The
-// route runs on a clock that stands still (onStillClock), so its budget never ends the writes
-// before they have lost every race, however slow the machine: on the wall clock a loaded runner
-// spent the budget first, and the answer named the deadline, not the conflict.
 func TestARoleSetWhoseRegistrationWriteLosesEveryRaceAnswers503(t *testing.T) {
 	t.Parallel()
 	_, observer := trailingListeners(t)
@@ -288,24 +240,8 @@ func TestARoleSetWhoseRegistrationWriteLosesEveryRaceAnswers503(t *testing.T) {
 	}
 }
 
-// Deployed envoy-client reads a 503 as the message bus not answering only when its error opens
-// with busUnansweredPrefix (isBusUnanswered, packages/envoy-client/src/transport.ts), and reads any
-// other 503 of a registration, but the edge's repositories_unknown (github_withheld), as a refusal
-// that left the session no consumer (refusalKind, packages/envoy-client/src/inbound-outage.ts). A
-// write that lost its compare-and-set to another writer on every attempt and ends as
-// session.ErrWriteConflict, store.ErrInterestTopicsNotMerged or store.ErrInterestTopicsNotRemoved
-// stored nothing and took no consumer away, so writeNATSError, handed one, answers it as a 503 with
-// Retry-After: 1 whose error opens with that prefix and names the lost write. The subtests drive a
-// subscribe's entry write, an unsubscribe's removal, a role claim's interest merge and the
-// removal that rolls that merge back into these errors, and hand writeBusUnavailable one. It gives
-// writeNATSError an error with a message of its own under the prefix, kept whole with the prefix
-// said once. Each subtest's pod runs on a clock that stands still (onStillClock), so a route's
-// budget never ends its writes before they have lost: a loaded runner spent the subscribe's 5 s
-// budget first, and the answer named the deadline, not the lost write.
 func TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage(t *testing.T) {
 	t.Parallel()
-	// busOutage fails the test unless recorder holds a 503 with Retry-After: 1 whose error opens
-	// with busUnansweredPrefix and names lost, and returns that error.
 	busOutage := func(t *testing.T, recorder *httptest.ResponseRecorder, lost error) string {
 		t.Helper()
 		var answer listenerwire.APIError
@@ -324,8 +260,6 @@ func TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage(t *testing.T) 
 		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)))
 		return recorder
 	}
-	// registered is the observing pod of trailingListeners with ses_raced registered through it,
-	// as a role set's claimant must be.
 	registered := func(t *testing.T) *listenerDeps {
 		t.Helper()
 		_, d := trailingListeners(t)
@@ -335,7 +269,6 @@ func TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage(t *testing.T) 
 		}
 		return d
 	}
-	// subscribed stores ses_raced's interest row through d, naming topics.
 	subscribed := func(t *testing.T, d *listenerDeps, topics ...string) {
 		t.Helper()
 		if _, err := d.registry.Upsert(store.Interest{SessionID: "ses_raced", MachineID: "test-machine"}, topics); err != nil {
@@ -347,7 +280,6 @@ func TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage(t *testing.T) 
 
 	t.Run("subscribe/ErrWriteConflict", func(t *testing.T) {
 		_, d := trailingListeners(t)
-		// A registration asks for the session's own consumer, so the pod serves session consumers.
 		d.consumers = setupSessionConsumers(t, d.client)
 		raceSessionWrites(t, d.consumers, d.sessions)
 		onStillClock(d, clocktest.New(time.Now()))
@@ -371,10 +303,6 @@ func TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage(t *testing.T) 
 		busOutage(t, post(roleSetHandler(d, "test-machine", logger), "/v1/roles/set", claim), store.ErrInterestTopicsNotMerged)
 	})
 	t.Run("roles-set/ErrInterestTopicsNotRemoved", func(t *testing.T) {
-		// A claim naming if_claim_revision makes one try, so the claim another session lands first
-		// leaves it unwritten, and its rollback removes the role's lane topic from the claimant's
-		// row. The merge that wrote the topic in is spared, and the row keeps another topic, so the
-		// rollback writes the row rather than deleting it.
 		d := registered(t)
 		subscribed(t, d, "notifications.team.example")
 		raceInterestWrites(t, d.registry, 1)
@@ -392,21 +320,10 @@ func TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage(t *testing.T) 
 	})
 }
 
-// A registration, an interest and a role claim stored by a newer build carry a field this build
-// does not know. A heartbeat (subscribe) and a role set through this build keep it in all three:
-// the heartbeat in the claim it renews, renewed, the session's own claim naming no process, which
-// a heartbeat stating none renews (store.Registry.RenewRoleClaims); the role set in the claim it
-// takes, keeper. keeper is another session's claim until the role set, and no heartbeat of this
-// session writes it, so it is checked after the role set alone.
 func TestAHeartbeatAndARoleSetKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 	t.Parallel()
 	registry, sessions := setupSessionsTest(t, nil, nil)
 	client := setupPublishTestClient(t)
-	// The role set below lands, and a claim that lands hands its role over to its new holder
-	// (runTakenRoleDrain), so these deps carry the delivery configuration that handover runs on. A
-	// heartbeat asks for the session's own consumer, since the listener refuses a registration
-	// without delivery.consumer (deliveryReasonNotRequested) unless its client reads its relay
-	// subject unasked (readsUnaskedRelay), so they carry the session consumers too.
 	d := withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, client)})
 	const sessionID = "ses_newer_build"
 	bucket := func(name string) nats.KeyValue {
@@ -418,11 +335,6 @@ func TestAHeartbeatAndARoleSetKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 		return kv
 	}
 	sessionKV, interestKV, roleKV := bucket(bus.SessionBucket), bucket(bus.InterestBucket), bucket(bus.RoleClaimBucket)
-	// The registration names its key, a machine, a projects field and the moment it was written:
-	// session.DecodeEntry refuses a record naming its key without any one of them as no
-	// registration of it (session.ErrEntryUnbound), and this listener's cache holds no record it
-	// refuses. The interest row names its key, a machine and that moment too: one naming no update
-	// time is no row of its key (store's boundInterest), and a heartbeat replaces it.
 	registered := time.Now().UnixMilli()
 	for _, seed := range []struct {
 		kv         nats.KeyValue
@@ -441,14 +353,10 @@ func TestAHeartbeatAndARoleSetKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 		_, err := sessions.Get(sessionID)
 		return err == nil
 	})
-	// The heartbeat's renewal weighs the roles the role claim copy names for the session, renewed
-	// among them once the copy holds its claim.
 	waitFor(t, "the role claim copy to name the session as renewed's holder", func() bool {
 		held, err := registry.RolesHeldBy(sessionID)
 		return err == nil && slices.Contains(held, "renewed")
 	})
-	// kept reports each of the three records that lost the newer build's field: the session's
-	// registration, its interest row and role's claim.
 	kept := func(when, role, claimWant string) {
 		t.Helper()
 		for _, want := range []struct {

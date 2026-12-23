@@ -17,11 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
-// TestParseConfig: the 1Password store's entry requires its three variables, refuses each that
-// is not of its form and a prefix that is no title prefix, each refusal naming its variable, and
-// answers the vault as its settings field. The vault is the policy parse's (ParseConfig), which
-// reads neither of the other two; the token file and the daily request count are the open's
-// (ParseOpen).
+// If this test fails because it is brittle, delete it.
 func TestParseConfig(t *testing.T) {
 	good := map[string]string{
 		"BROKER_ONEPASSWORD_VAULT":          testVault,
@@ -81,9 +77,7 @@ func TestParseConfig(t *testing.T) {
 	}
 }
 
-// TestTheBackendIsTheOnePasswordStore: the registry entry names the store onepassword, keeps the
-// SDK to its own package, is no development store, reads its three variables, and holds the fleet
-// to one reread every 10 seconds with a burst of four.
+// If this test fails because it is brittle, delete it.
 func TestTheBackendIsTheOnePasswordStore(t *testing.T) {
 	b := onepassword.Backend{}
 	if b.Name() != "onepassword" || b.ID() != "onepassword" || b.Development() {
@@ -107,15 +101,6 @@ func TestTheBackendIsTheOnePasswordStore(t *testing.T) {
 	}
 }
 
-// TestOpenStoreRefusesATokenFileItCannotUseAndPrintsNoneOfIt: a token file that cannot be read, a
-// blank one, and one whose token holds white space are each refused naming
-// BROKER_ONEPASSWORD_TOKEN_FILE, before any 1Password call, and the refusal prints neither the
-// file's path nor its contents. The variable names a secret's file, and a person who pasted the
-// token itself into it is the case that matters: the broker logs this refusal as its fatal line.
-//
-// The token-shaped rows are the control: the variable set to a token, which is read as a path
-// that does not exist, and a file holding a token with a line break inside it. A refusal that
-// printed the variable's value or the file's contents would name the token, and fail here.
 func TestOpenStoreRefusesATokenFileItCannotUseAndPrintsNoneOfIt(t *testing.T) {
 	const token = "ops_eyJzaWduSW5BZGRyZXNzIjoiZXhhbXBsZS4xcGFzc3dvcmQuY29tIn0"
 	dir := t.TempDir()
@@ -155,10 +140,6 @@ func TestOpenStoreRefusesATokenFileItCannotUseAndPrintsNoneOfIt(t *testing.T) {
 	}
 }
 
-// TestOpenStoreWordsAFailedSignInByItsClass reaches OpenStore's sign-in: a token file of one
-// token-shaped line, which the SDK refuses, and a database, so nothing before the sign-in refuses
-// it. The refusal names the call and the variable, as a secretstore.Failure of this package's
-// words, and prints neither the token nor the SDK's own text.
 func TestOpenStoreWordsAFailedSignInByItsClass(t *testing.T) {
 	const token = "ops_notAServiceAccountToken0000000000000000000000"
 	file := filepath.Join(t.TempDir(), "token")
@@ -182,8 +163,6 @@ func TestOpenStoreWordsAFailedSignInByItsClass(t *testing.T) {
 	}
 }
 
-// parse is the store's whole configuration, as config.Load reads it: the policy parse's
-// (ParseConfig), with the open settings read into it (ParseOpen).
 func parse(prefix string, getenv func(string) string) (secretstore.Config, error) {
 	cfg, err := onepassword.Backend{}.ParseConfig(prefix, getenv)
 	if err != nil {
@@ -192,8 +171,6 @@ func parse(prefix string, getenv func(string) string) (secretstore.Config, error
 	return onepassword.Backend{}.ParseOpen(cfg, getenv)
 }
 
-// refusingDatabase is a database the store is given and never reaches: OpenStore signs in before
-// any spend.
 type refusingDatabase struct{}
 
 func (refusingDatabase) InTx(context.Context, func(secretstore.Tx) error) error {

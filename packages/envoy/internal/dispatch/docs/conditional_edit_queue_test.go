@@ -5,7 +5,6 @@ import (
 	"errors"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -25,10 +24,6 @@ func queuedAcrossProcesses(t *testing.T, database *store.Store, artifactID strin
 	return queued, rows
 }
 
-// 32 conditional edits admitted across two processes fill the document's queue: the first holds
-// task A's turn, and the other 31, alternating between task A and task B, are admitted and wait
-// (task B's first holds its own turn). The 33rd is refused on either process, though neither
-// process's own queue is near 32. Once every edit has left, no row remains.
 func TestTheConditionalEditQueueIsCappedAcrossProcesses(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -100,9 +95,6 @@ func TestTheConditionalEditQueueIsCappedAcrossProcesses(t *testing.T) {
 	}
 }
 
-// A row of a process that holds no room-sync connection - one that died, or whose listener is
-// down - counts for nothing: a full queue written by such a process does not refuse an edit, and
-// the admission deletes its row. A member's row counts.
 func TestANonMembersConditionalEditsCountForNothingAndAreDeleted(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -136,14 +128,9 @@ func TestANonMembersConditionalEditsCountForNothingAndAreDeleted(t *testing.T) {
 	}
 }
 
-// A retry storm on one document holds one of the process's shared connections, not one per
-// request: while another session holds the document's queue lock, twenty admissions on one
-// process wait for it through one connection, the rest waiting in memory, and an admission whose
-// context ends while it waits there leaves. Once the lock is released every admission completes.
 func TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnection(t *testing.T) {
 	t.Parallel()
 	const storm = 20
-	const pileUpWindow = time.Second
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	service, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
@@ -217,15 +204,20 @@ func TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnect
 		}()
 	}
 	storetest.WaitForLockWaiters(t, holder, 1)
-	waiting := 0
-	testwait.Holds(pileUpWindow, 10*time.Millisecond, func() bool {
-		count, err := storetest.LockWaiters(context.Background(), holder)
-		if err != nil {
-			t.Fatal(err)
+	testwait.Until(t, "every admission of the storm to join the document's conditional edit gate", func() (int, bool) {
+		value, _ := service.conditionalGates.Load(artifactID)
+		gate, _ := value.(*conditionalEditGate)
+		if gate == nil {
+			return 0, false
 		}
-		waiting = count
-		return count >= storm
+		gate.mu.Lock()
+		defer gate.mu.Unlock()
+		return gate.users, gate.users == storm
 	})
+	waiting, err := storetest.LockWaiters(context.Background(), holder)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if waiting != 1 {
 		t.Fatalf("%d of the service's connections wait on the document's queue lock, want 1", waiting)
 	}

@@ -5,17 +5,11 @@ import (
 	"time"
 )
 
-// spans.go is the measure this reading counts hours with. Every rule below is written over
-// stretches of time rather than over clock hours, because "the hours an issue spent in a phase"
-// is a measure of stretches: a phase that held for ten minutes is ten minutes of that phase.
-
-// span is the stretch from From up to but not including To.
 type span struct {
 	from time.Time
 	to   time.Time
 }
 
-// length is how long the span covers, and zero for one that ends where it starts or earlier.
 func (s span) length() time.Duration {
 	if !s.to.After(s.from) {
 		return 0
@@ -23,9 +17,6 @@ func (s span) length() time.Duration {
 	return s.to.Sub(s.from)
 }
 
-// normalize is the set the stretches cover, in order and without overlaps: the empty ones
-// dropped, the rest sorted by their start, and two that touch or overlap joined into one. Every
-// answer below is in this shape, so no rule has to think about the order it was handed.
 func normalize(stretches []span) []span {
 	kept := make([]span, 0, len(stretches))
 	for _, stretch := range stretches {
@@ -48,7 +39,6 @@ func normalize(stretches []span) []span {
 	return joined
 }
 
-// intersect is the time both sets cover.
 func intersect(left, right []span) []span {
 	var shared []span
 	right = normalize(right)
@@ -69,7 +59,6 @@ func intersect(left, right []span) []span {
 	return normalize(shared)
 }
 
-// subtract is the time the left set covers and the right set does not.
 func subtract(left, right []span) []span {
 	rest := normalize(left)
 	for _, cut := range normalize(right) {
@@ -91,7 +80,6 @@ func subtract(left, right []span) []span {
 	return normalize(rest)
 }
 
-// total is how long a set of stretches covers.
 func total(stretches []span) time.Duration {
 	var covered time.Duration
 	for _, stretch := range stretches {
@@ -100,15 +88,10 @@ func total(stretches []span) time.Duration {
 	return covered
 }
 
-// hoursOf is a length of time in hours, which is the unit R1 states the hours and the work time
-// in.
 func hoursOf(covered time.Duration) float64 {
 	return covered.Hours()
 }
 
-// markStretches is the stretches in which a field's recorded value satisfies holds. The sampler
-// writes a row only where a value moved, so each row holds until the next row of that field, and
-// the last holds to end.
 func markStretches(marks []mark, end time.Time, holds func(value string) bool) []span {
 	var stretches []span
 	for index, recorded := range marks {

@@ -5,12 +5,8 @@ import (
 	"testing"
 )
 
-// btreeGinVersion creates the extension btree_gin, whose operator classes a GIN index needs to hold
-// a btree column beside an array, and holds no other statement.
 const btreeGinVersion = 20261125125703
 
-// btreeGinExtversion answers the version pg_extension records for btree_gin in store's database,
-// and "" where the database has no btree_gin.
 func btreeGinExtversion(t *testing.T, store *Store) string {
 	t.Helper()
 	var version string
@@ -20,9 +16,6 @@ func btreeGinExtversion(t *testing.T, store *Store) string {
 	return version
 }
 
-// Every migration, run on a new database, leaves pg_extension holding btree_gin. A new database
-// holds none before the migrations run; one that did would come from a template that carries the
-// extension, and on it this test could not tell whether a migration creates it.
 func TestEveryMigrationLeavesANewDatabaseHoldingBtreeGin(t *testing.T) {
 	t.Parallel()
 	if version := btreeGinExtversion(t, openEmptyTestStore(t)); version != "" {
@@ -33,11 +26,6 @@ func TestEveryMigrationLeavesANewDatabaseHoldingBtreeGin(t *testing.T) {
 	}
 }
 
-// A deployment where btree_gin was created by hand before the migrations ran keeps it as it was:
-// every migration runs without error, and the extension keeps its version. The extension is created
-// at 1.0, its first version, which is older than the version a create with no version clause
-// installs (1.3 on PostgreSQL 11 to 18, 1.4 from 19), so a migration that updated the extension,
-// or dropped it and created it again, would change the version this test reads.
 func TestTheMigrationsKeepTheVersionOfABtreeGinCreatedBeforeThem(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

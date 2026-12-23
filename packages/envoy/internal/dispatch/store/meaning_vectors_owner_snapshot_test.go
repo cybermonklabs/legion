@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A statement can read the old owner before it has assigned a transaction ID.
 func TestMeaningVectorRepairWaitsForSnapshotBeforeCopyGetsXID(t *testing.T) {
 	t.Parallel()
 	for _, xidControl := range []bool{false, true} {
@@ -22,8 +21,6 @@ func TestMeaningVectorRepairWaitsForSnapshotBeforeCopyGetsXID(t *testing.T) {
 			if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 				t.Fatal(err)
 			}
-			// Attaching the seeded vector queues a repair. Clear that setup entry before
-			// staging the move, so this test measures the move's own repair.
 			tag, err := db.Pool.Exec(ctx, `delete from meaning_vectors_owner_repairs where kind='issue' and owner_id='LABL-1'`)
 			if err != nil || tag.RowsAffected() != 1 {
 				t.Fatalf("remove the attach's setup repair: rows=%d error=%v", tag.RowsAffected(), err)
@@ -93,14 +90,6 @@ func TestMeaningVectorRepairWaitsForSnapshotBeforeCopyGetsXID(t *testing.T) {
 				if err := db.Pool.QueryRow(ctx, `select pg_current_xact_id()::text`).Scan(&marker); err != nil {
 					t.Fatal(err)
 				}
-				// The XID rule weighed over the transactions of the test's own database: has every
-				// transaction of it whose xid is at or below the marker ended? The copy, blocked with
-				// no xid, is not among them, which is the rule's blind spot this control shows. It
-				// was the server's snapshot horizon, pg_snapshot_xmin(pg_current_snapshot()), which
-				// every transaction of every database on the server holds back, so on a test server
-				// other suites share - a dev box's - any transaction of another database older than
-				// the marker kept the rule from deeming anything drained, and the control failed
-				// whatever the rule's blind spot.
 				var eligible bool
 				if err := db.Pool.QueryRow(ctx, xidRuleDrainedInThisDatabase, marker).Scan(&eligible); err != nil || !eligible {
 					t.Fatalf("xid-rule control did not falsely deem the copy drained: eligible=%t error=%v", eligible, err)
@@ -147,11 +136,6 @@ func TestMeaningVectorRepairWaitsForSnapshotBeforeCopyGetsXID(t *testing.T) {
 	}
 }
 
-// xidRuleDrainedInThisDatabase is the XID rule a repair could have used, weighed over the
-// transactions of the querying database alone: true when no other backend of that database holds
-// an xid at or below $1, an xid8 marker as text (pg_current_xact_id). An xid is ordered against the
-// marker by its age, the distance back from the server's next xid, which orders the 32-bit xids
-// still in use however the epoch stands: an older xid has the greater age.
 const xidRuleDrainedInThisDatabase = `select not exists (
 	select 1 from pg_stat_activity
 	where datid = (select oid from pg_database where datname = current_database())

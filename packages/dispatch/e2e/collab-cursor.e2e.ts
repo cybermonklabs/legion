@@ -4,10 +4,6 @@ import { connectedDot, documentEditor, placeCaret } from "./editor";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-// Each row that types or reads where a caret lands carries `@webkit`, the tag the `webkit`
-// project selects by (`playwright.config.ts`): a caret drawn beside a collaborator's caret is where
-// the two engines, and only they, drop or misplace typing. The row that reads a caret's colour
-// carries no tag: its colour is no engine's decision, so `chromium` alone runs it.
 const spec = "## Database\n\n```ts\nconst x = 1;\nlet y = 2;\n```\n\nEnd of spec.\n";
 
 function bobsCursorInCode(page: Page) {
@@ -38,8 +34,6 @@ const cases = [
 
 for (const { name, edge, type, code } of cases) {
   // SLOW(>=2s): Two signed-in collaborators are two browser contexts with an editor each, in the
-  // engine that misplaces typing beside a caret; the time is two WebKit editor mounts.
-  // @webkit: where a caret lands beside a collaborator's own caret.
   test(`typing at a collaborator's cursor keeps what was typed: ${name} @webkit`, async ({
     browser,
   }) => {
@@ -50,7 +44,6 @@ for (const { name, edge, type, code } of cases) {
 
     try {
       const [alicePage, bobPage] = await Promise.all([alice.newPage(), bob.newPage()]);
-      // The two readers' loads overlap: neither waits on the other to mount its editor.
       await Promise.all([
         alicePage.goto(`/issues/${issue.key}/spec`),
         bobPage.goto(`/issues/${issue.key}/spec`),
@@ -67,7 +60,6 @@ for (const { name, edge, type, code } of cases) {
         .poll(() => getArtifactText(issue.primary_artifact_id).then(({ markdown }) => markdown))
         .toContain(`\`\`\`ts\n${code}\n\`\`\``);
 
-      // Once Alice's caret leaves, Bob's shows again where he left it.
       await placeCaret(alicePage, "after", "End of spec.");
       await expect(bobsCursorInCode(alicePage)).toBeVisible();
     } finally {
@@ -77,8 +69,6 @@ for (const { name, edge, type, code } of cases) {
   });
 }
 
-// @webkit: where a caret lands beside a collaborator's own caret, here the one a reader outside
-// the editor sees over their own stale selection.
 test("a reader outside the editor sees a collaborator's cursor even where their own stale selection sits @webkit", async ({
   browser,
 }) => {
@@ -89,7 +79,6 @@ test("a reader outside the editor sees a collaborator's cursor even where their 
 
   try {
     const [alicePage, bobPage] = await Promise.all([alice.newPage(), bob.newPage()]);
-    // The two readers' loads overlap: neither waits on the other to mount its editor.
     await Promise.all([
       alicePage.goto(`/issues/${issue.key}/spec`),
       bobPage.goto(`/issues/${issue.key}/spec`),
@@ -97,11 +86,9 @@ test("a reader outside the editor sees a collaborator's cursor even where their 
     await expect(connectedDot(alicePage)).toHaveText("connected");
     await expect(connectedDot(bobPage)).toHaveText("connected");
 
-    // Alice never clicked, so her selection is the start of the document.
     await placeCaret(bobPage, "before", "Database");
     await expect(bobsCursor(alicePage)).toBeVisible();
 
-    // Alice clicked at the end, then left the editor; Bob's caret lands where hers was.
     await placeCaret(alicePage, "after", "End of spec.");
     await documentEditor(alicePage).evaluate((editor) => (editor as HTMLElement).blur());
     await placeCaret(bobPage, "after", "End of spec.");
@@ -112,11 +99,6 @@ test("a reader outside the editor sees a collaborator's cursor even where their 
   }
 });
 
-// A collaborator's caret is drawn in the presence colour `colorForLogin` gives their login
-// (`connection.ts`), which reads it from a `--color-presence-*` token of `styles.css`: bob's
-// login hashes to the second slot, `--color-presence-2`, the violet `#7c3aed`. The caret names
-// the colour in its class, which a rule of the editor's own style sheet sets its colour by, and
-// that colour paints the caret's left border.
 test("a collaborator's cursor is drawn in the exact presence colour of their login", async ({
   browser,
 }) => {
@@ -127,7 +109,6 @@ test("a collaborator's cursor is drawn in the exact presence colour of their log
 
   try {
     const [alicePage, bobPage] = await Promise.all([alice.newPage(), bob.newPage()]);
-    // The two readers' loads overlap: neither waits on the other to mount its editor.
     await Promise.all([
       alicePage.goto(`/issues/${issue.key}/spec`),
       bobPage.goto(`/issues/${issue.key}/spec`),
@@ -136,7 +117,6 @@ test("a collaborator's cursor is drawn in the exact presence colour of their log
     await expect(connectedDot(bobPage)).toHaveText("connected");
 
     await placeCaret(bobPage, "after", "End of spec.");
-    // Bob's caret itself, the widget that holds his name's label: the element its colour is on.
     const caret = documentEditor(alicePage).locator(".proof-collab-cursor", {
       has: alicePage.locator(".proof-collab-cursor__label", { hasText: "bob" }),
     });

@@ -14,8 +14,6 @@ import (
 
 const testBucket = "example-files-bucket"
 
-// s3Store serves a fake bucket and opens the store over it with files.NewS3, the constructor a
-// deployment runs, so what the store sends is what production sends.
 func s3Store(t *testing.T, bucket string) (*files.S3, *filestest.S3) {
 	t.Helper()
 	fake := filestest.ServeS3(t, testBucket)
@@ -33,8 +31,6 @@ func TestS3StoresAFileOnceByItsHashAndReadsItBack(t *testing.T) {
 	body := bytes.Repeat([]byte("dispatch "), 100_000)
 	sha := files.SHA256(body)
 
-	// S3 answers the HEAD of a key it does not hold with a bare 404, no NoSuchKey: the first Put
-	// reads that as absence and writes.
 	if err := store.Put(ctx, sha, "image/png", body); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
@@ -49,7 +45,6 @@ func TestS3StoresAFileOnceByItsHashAndReadsItBack(t *testing.T) {
 		t.Fatalf("stored %d bytes, want %d identical bytes", len(stored), len(body))
 	}
 
-	// A second upload of the same bytes writes nothing.
 	before := len(fake.Requests())
 	if err := store.Put(ctx, sha, "image/png", body); err != nil {
 		t.Fatalf("second Put: %v", err)
@@ -83,10 +78,6 @@ func TestS3AnswersNotFoundForAHashItDoesNotHold(t *testing.T) {
 	}
 }
 
-// A caller whose grant lacks s3:ListBucket gets AccessDenied for a missing key, and a caller
-// with no grant for any key: a store failure, which the version route answers 502, never an
-// absent object, which it answers 500 FILE_MISSING and a backfill would read as a lost file.
-//
 //nolint:paralleltest // it sets environment variables for the whole process (filestest.ServeS3).
 func TestS3ReadsAccessDeniedAsAFailureNotAnAbsence(t *testing.T) {
 	store, fake := s3Store(t, testBucket)
@@ -100,15 +91,11 @@ func TestS3ReadsAccessDeniedAsAFailureNotAnAbsence(t *testing.T) {
 	if !strings.Contains(err.Error(), "AccessDenied") {
 		t.Fatalf("Get under AccessDenied: %v, want the refusal named", err)
 	}
-	// Put checks with HeadObject first, and a HEAD's refusal has no body for the SDK to read the
-	// code from, so it names the status instead.
 	if err := store.Put(ctx, files.SHA256([]byte("x")), "text/plain", []byte("x")); err == nil || !strings.Contains(err.Error(), "Forbidden") {
 		t.Fatalf("Put under AccessDenied: %v, want the refusal named, not a write past it", err)
 	}
 }
 
-// A body that answers (0, nil) without ending would keep the reader's loop, and the response
-// copying from it, spinning; after bufio's hundred empty reads it fails with io.ErrNoProgress.
 func TestVerifyingReaderFailsABodyThatMakesNoProgress(t *testing.T) {
 	t.Parallel()
 	reader := files.NewVerifyingReader(io.NopCloser(stuck{}), files.SHA256([]byte("never")), 5)
@@ -121,7 +108,6 @@ func TestVerifyingReaderFailsABodyThatMakesNoProgress(t *testing.T) {
 	}
 }
 
-// stuck is an io.Reader that reads nothing and never ends.
 type stuck struct{}
 
 func (stuck) Read([]byte) (int, error) { return 0, nil }
@@ -131,8 +117,6 @@ func TestS3SendsTheHashAsTheObjectsChecksum(t *testing.T) {
 	store, fake := s3Store(t, testBucket)
 	body := []byte("the bytes")
 	wrong := files.SHA256([]byte("other bytes"))
-	// The bucket verifies the checksum header as S3 does, so a body stored under another body's
-	// hash is refused, not stored under a key that lies about its content.
 	if err := store.Put(context.Background(), wrong, "text/plain", body); err == nil {
 		t.Fatal("Put stored a body under a hash that is not its own")
 	}
@@ -154,17 +138,12 @@ func TestS3RefusesAnObjectPastTheSizeLimit(t *testing.T) {
 	}
 }
 
-// An object whose bytes are not what its key says (a corrupted or replaced object) reads with an
-// error before its end, through the real client, and the reader hands out fewer bytes than the
-// object holds before it says so: a caller copying it to a client with a Content-Length leaves
-// that client short, which every HTTP client reports, rather than whole with the wrong bytes.
-//
 //nolint:paralleltest // it sets environment variables for the whole process (filestest.ServeS3).
 func TestS3RefusesABodyThatDoesNotHashToItsKey(t *testing.T) {
 	store, fake := s3Store(t, testBucket)
 	same := bytes.Repeat([]byte("x"), 200_000)
 	sha := files.SHA256(same)
-	tampered := append(bytes.Repeat([]byte("x"), 199_999), 'y') // the same length, other bytes
+	tampered := append(bytes.Repeat([]byte("x"), 199_999), 'y')
 	fake.SetObject(files.Key(sha), "text/plain", tampered)
 	for _, chunk := range []int{1, 4096, 1 << 20} {
 		object, err := store.Get(context.Background(), sha)

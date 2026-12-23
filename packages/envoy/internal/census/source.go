@@ -22,8 +22,6 @@ type registryCache interface {
 	CopyRegistrations(into map[string]session.Registration)
 }
 
-// listenerSource follows the registry cache the listener already keeps and reads the
-// known-session cache only for aging.
 type listenerSource struct {
 	sessions registryCache
 	known    *session.KnownSessions
@@ -31,18 +29,14 @@ type listenerSource struct {
 
 	mu            sync.Mutex
 	registrations map[string]session.Registration
-	// Only configured machines need identities: the latest unexpected write keeps every other
-	// machine's gate closed without retaining unbounded machine names.
-	machines   []string
-	writes     []int64
-	unexpected int64
-	olderBuild int64
+	machines      []string
+	writes        []int64
+	unexpected    int64
+	olderBuild    int64
 }
 
 func newListenerSource(sessions registryCache, known *session.KnownSessions, machines []string) *listenerSource {
 	s := &listenerSource{sessions: sessions, known: known, registrations: make(map[string]session.Registration), machines: machines, writes: make([]int64, len(machines))}
-	// Hold the source lock across the snapshot: a callback that fires meanwhile reads the cache
-	// only after the snapshot is stored, so the newer row wins.
 	s.mu.Lock()
 	s.stops = append(s.stops, sessions.OnChange(s.settle), sessions.OnLapse(s.settle), sessions.OnDelete(s.settle))
 	sessions.CopyRegistrations(s.registrations)
@@ -59,8 +53,6 @@ func (s *listenerSource) stop() {
 	}
 }
 
-// settle ignores what kind of callback fired and in what order: the session's current cache row,
-// or none, is its state.
 func (s *listenerSource) settle(sessionID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -105,8 +97,6 @@ func (s *listenerSource) visit(yield func(string, session.Registration, time.Tim
 	})
 }
 
-// writesSince counts a write in the window's first millisecond as inside it: the stored window
-// start has nanoseconds that a registration's millisecond stamp cannot order against.
 func (s *listenerSource) writesSince(start int64, machine func(string)) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()

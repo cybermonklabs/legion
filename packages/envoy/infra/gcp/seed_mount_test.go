@@ -18,23 +18,14 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// seedPointer is where every seeded reader of this package finds its nkey user seed: the file
-// NATS_NKEY_SEED_FILE names, in the read-only mount of its pod's seed volume, nats-seed.
 const seedPointer = "/var/run/secrets/envoy/nats-seed"
 
-// seedStatMarker is the synthetic seed the shell row's file holds: no line seed-stat prints holds
-// it, so output that holds it is output that read the file.
 const seedStatMarker = "synthetic-nkey-content-4c7a91e0"
 
-// seedReader is a container of a component's render that reads its pod's NATS credential: the
-// Deployment whose pod runs it, its name, and the image the component's input gives it.
 type seedReader struct{ deployment, container, image string }
 
 func (r seedReader) String() string { return r.deployment + "/" + r.container }
 
-// clusteredSeedReaders and dispatchSeedReaders are the containers that read the NATS credential in
-// a clustered hub's render and in a Dispatch render: the session listener's, and the app's and the
-// listener's.
 var (
 	clusteredSeedReaders = []seedReader{{clusteredListenerName, "listener", listenerImage}}
 	dispatchSeedReaders  = []seedReader{
@@ -43,9 +34,6 @@ var (
 	}
 )
 
-// seedComponent is one render of a component under the mocks, the containers of it that read its
-// NATS credential, and whether the seed reaches them from a Kubernetes Secret (the clustered hub's
-// listener) rather than through the Secret Manager add-on's CSI driver (Dispatch).
 type seedComponent struct {
 	name        string
 	m           *pulumitest.Mocks
@@ -53,7 +41,6 @@ type seedComponent struct {
 	secretRoute bool
 }
 
-// renderDispatch renders gcp:Dispatch from args under the mocks, failing the test on an error.
 func renderDispatch(t *testing.T, args *gcp.DispatchArgs) *pulumitest.Mocks {
 	t.Helper()
 	m, err := runDispatch(t, args, true)
@@ -61,18 +48,13 @@ func renderDispatch(t *testing.T, args *gcp.DispatchArgs) *pulumitest.Mocks {
 	return m
 }
 
-// withUnrelatedCSISecrets gives args the other secret the app mounts through the CSI driver, the
-// Azure key, which is no seed.
 func withUnrelatedCSISecrets(args *gcp.DispatchArgs) *gcp.DispatchArgs {
 	setAzureKey(args)
 	return args
 }
 
-// dispatchBesideCSISecrets names the Dispatch render with the app's other CSI secret
-// (withUnrelatedCSISecrets) among seededComponents and tokenComponents.
 const dispatchBesideCSISecrets = "gcp:Dispatch beside its other CSI secret"
 
-// componentNamed is the component of components named name.
 func componentNamed(t *testing.T, components []seedComponent, name string) seedComponent {
 	t.Helper()
 	i := slices.IndexFunc(components, func(c seedComponent) bool { return c.name == name })
@@ -80,11 +62,6 @@ func componentNamed(t *testing.T, components []seedComponent, name string) seedC
 	return components[i]
 }
 
-// seededComponents renders, in the seeded mode, every component of this package that mounts an
-// nkey user seed: gcp:ClusteredNatsHub's session listener at each place it can be declared
-// (clusteredListenerPlacements), whose pod mounts the seed from the operator's Secret, and
-// gcp:Dispatch, whose app and listener pods mount it through the CSI driver, alone and beside the
-// app's two other CSI secrets.
 func seededComponents(t *testing.T) []seedComponent {
 	t.Helper()
 	var out []seedComponent
@@ -99,8 +76,6 @@ func seededComponents(t *testing.T) []seedComponent {
 	)
 }
 
-// tokenComponents renders the same components in the token mode, natsAudience in the seed's place:
-// each reader presents its pod's projected ServiceAccount token, and no pod mounts a seed.
 func tokenComponents(t *testing.T) []seedComponent {
 	t.Helper()
 	var out []seedComponent
@@ -113,7 +88,6 @@ func tokenComponents(t *testing.T) []seedComponent {
 	)
 }
 
-// readerNames is each of readers as <deployment>/<container>.
 func readerNames(readers []seedReader) []string {
 	names := make([]string, 0, len(readers))
 	for _, r := range readers {
@@ -122,8 +96,6 @@ func readerNames(readers []seedReader) []string {
 	return names
 }
 
-// credentialReaders is every container of every Deployment m registered whose environment names
-// variable, each as <deployment>/<container>: an inventory of the rendered pods, not of the code.
 func credentialReaders(t *testing.T, m *pulumitest.Mocks, variable string) []string {
 	t.Helper()
 	var readers []string
@@ -141,13 +113,11 @@ func credentialReaders(t *testing.T, m *pulumitest.Mocks, variable string) []str
 	return readers
 }
 
-// seedStatOf is deployment's seed-stat init container, which its pod runs exactly once.
 func seedStatOf(t *testing.T, m *pulumitest.Mocks, deployment string) map[string]any {
 	t.Helper()
 	return podInitContainer(t, deploymentPodTemplate(t, m, deployment), "seed-stat")
 }
 
-// requireNoSeedStat requires deployment's pod, which mounts no seed, to run no seed-stat.
 func requireNoSeedStat(t *testing.T, m *pulumitest.Mocks, deployment string) {
 	t.Helper()
 	items, _ := deploymentPodTemplate(t, m, deployment)["spec"].(map[string]any)["initContainers"].([]any)
@@ -156,7 +126,6 @@ func requireNoSeedStat(t *testing.T, m *pulumitest.Mocks, deployment string) {
 	}
 }
 
-// mountAt is container's one volume mount at dir.
 func mountAt(t *testing.T, container map[string]any, dir string) map[string]any {
 	t.Helper()
 	var found []map[string]any
@@ -169,8 +138,6 @@ func mountAt(t *testing.T, container map[string]any, dir string) map[string]any 
 	return found[0]
 }
 
-// requireSeedMount requires container, reader's, to keep its seed pointer, seedPointer, and its
-// read-only mount of the seed volume at the pointer's directory, and answers that mount.
 func requireSeedMount(t *testing.T, container map[string]any, reader seedReader) map[string]any {
 	t.Helper()
 	require.Equal(t, seedPointer, containerEnv(t, container)["NATS_NKEY_SEED_FILE"], "%s keeps its seed pointer", reader)
@@ -180,9 +147,6 @@ func requireSeedMount(t *testing.T, container map[string]any, reader seedReader)
 	return mount
 }
 
-// seedStatScript is the one shell line seed-stat runs, out of its command, /bin/sh -c <line>
-// seed-stat <seedPointer>: the line, its $0, and its one positional argument, the reader's seed
-// file.
 func seedStatScript(t *testing.T, seedStat map[string]any) string {
 	t.Helper()
 	command, _ := seedStat["command"].([]any)
@@ -194,8 +158,6 @@ func seedStatScript(t *testing.T, seedStat map[string]any) string {
 	return script
 }
 
-// csiSecretVolume is the pod volume volume as Dispatch mounts a secret through the Secret Manager
-// add-on's CSI driver: read-only, from the class example-dispatch-<volume>, and nothing else.
 func csiSecretVolume(volume string) map[string]any {
 	return map[string]any{"name": volume, "csi": map[string]any{
 		"driver": "secrets-store-gke.csi.k8s.io", "readOnly": true,
@@ -203,26 +165,17 @@ func csiSecretVolume(volume string) map[string]any {
 	}}
 }
 
-// csiSecretClassSpec is the spec of the SecretProviderClass that mounts secret's latest version as
-// the one file file, and names nothing else: no mode, filePermission or fsGroup.
 func csiSecretClassSpec(secret, file string) map[string]any {
 	return map[string]any{"provider": "gke", "parameters": map[string]any{
 		"secrets": "- resourceName: " + secret + "/versions/latest\n  path: " + file + "\n",
 	}}
 }
 
-// contentReaders are commands and shell words that read or copy a file's content, which
-// seed-stat's line names none of.
 var contentReaders = []string{
 	"cat", "head", "tail", "dd", "cp", "base64", "od", "xxd", "hexdump", "strings", "less", "more",
 	"sed", "awk", "grep", "tac", "nl", "tee", "xargs", "read", "source", ".",
 }
 
-// requireMetadataOnly holds script, seed-stat's line, to metadata: it prints the uid and the
-// groups it runs as (id -u, id -G) and, for each path, GNU stat's type, numeric owner and group and
-// octal mode of the file the path names, through any symlink (stat -L); it names no command that
-// reads a file's content and no input redirection, sets no shell option such as -e, and ends in
-// exit 0, so a path it cannot stat never fails the container.
 func requireMetadataOnly(t *testing.T, script string) {
 	t.Helper()
 	require.NotContains(t, script, "\n", "seed-stat runs one shell line")
@@ -238,15 +191,12 @@ func requireMetadataOnly(t *testing.T, script string) {
 	}
 }
 
-// groupSet is values sorted, each once.
 func groupSet(values []string) []string {
 	set := slices.Clone(values)
 	slices.Sort(set)
 	return slices.Compact(set)
 }
 
-// processGroups is the groups this test runs in, as id -G prints them: its effective group and
-// each supplementary one.
 func processGroups(t *testing.T) []string {
 	t.Helper()
 	supplementary, err := os.Getgroups()
@@ -258,14 +208,6 @@ func processGroups(t *testing.T) []string {
 	return groupSet(groups)
 }
 
-// requireSeedStatRuns runs script, seed-stat's rendered line, under the package's test shell
-// (gcp.ShellCommand), as /bin/sh -c runs it in the pod, with seed-stat as its $0 and, in the seed
-// path's place, three paths of a scratch directory: a synthetic seed, a symlink to it, which is
-// what a Secret volume's file is, and a path that does not exist, last, so the line's last stat
-// fails. It requires the uid and groups the shell runs as, one line per path with the file's real
-// type, numeric owner and group and octal mode, the symlink's those of its target, a failure line
-// for the missing path, no trace of the synthetic seed on either stream, nothing on stderr and
-// exit 0.
 func requireSeedStatRuns(t *testing.T, script string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -304,12 +246,6 @@ func requireSeedStatRuns(t *testing.T, script string) {
 	}, lines[1:], "each path's type, owner, group and mode, the symlink's its target's, and the missing path's failure")
 }
 
-// requireSecretSeedRoute holds the session listener's seed Secret volume in m, a clustered hub's
-// seeded render, to the mount the unchanged seed policy accepts (packages/daemon/internal/config's
-// ReadGroupSecretPointer holds it): defaultMode 0440 and the pod's fsGroup 999, the uid and group
-// the listener runs as, together, so the kubelet gives the file to root and to the reader's group:
-// read by its owner and by the reader through that group alone, and closed to group write and to
-// others. The Secret and the one key it projects as nats-seed stay what they were.
 func requireSecretSeedRoute(t *testing.T, m *pulumitest.Mocks) {
 	t.Helper()
 	template := deploymentPodTemplate(t, m, clusteredListenerName)
@@ -323,11 +259,6 @@ func requireSecretSeedRoute(t *testing.T, m *pulumitest.Mocks) {
 	}, template["spec"].(map[string]any)["securityContext"], "the pod's fsGroup is the group the listener runs as")
 }
 
-// requireCSISeedRoute holds Dispatch's seed, in m, a seeded render, to the managed CSI mount's
-// documented fields alone: the app's and the listener's nats-seed volume names the driver,
-// read-only, and the seed's class; the class names the secret and the file it mounts it as, and
-// no mode, filePermission or fsGroup; neither pod sets an fsGroup or copies the seed into an
-// emptyDir.
 func requireCSISeedRoute(t *testing.T, m *pulumitest.Mocks) {
 	t.Helper()
 	for _, reader := range dispatchSeedReaders {
@@ -346,10 +277,6 @@ func requireCSISeedRoute(t *testing.T, m *pulumitest.Mocks) {
 		"the seed's class names the secret and its file alone: no mode, filePermission or fsGroup")
 }
 
-// requireOtherDispatchSecrets holds the app's secrets other than its NATS credential, in m, a
-// Dispatch render with the Azure key (withUnrelatedCSISecrets), to what they always were: the
-// projected account token the app presents to the listener, and the CSI secret, with its volume,
-// its read-only mount in envoy-dispatch and its class.
 func requireOtherDispatchSecrets(t *testing.T, m *pulumitest.Mocks) {
 	t.Helper()
 	template := deploymentPodTemplate(t, m, "example-dispatch")
@@ -372,22 +299,7 @@ func requireOtherDispatchSecrets(t *testing.T, m *pulumitest.Mocks) {
 	}
 }
 
-// Each producer of this package that mounts an nkey user seed runs seed-stat before its reader:
-// an init container on the reader's own image, by the digest the component already deploys, with
-// the reader's resources and security context and nothing else, that mounts the reader's seed
-// volume alone, read-only where the reader mounts it, and prints, for the path the reader's
-// NATS_NKEY_SEED_FILE names, the file's type, numeric owner and group and octal mode, through the
-// Secret volume's symlink, and the uid and groups it runs as; it reads no file's content and always
-// exits 0. inventory walks every Deployment of each render and requires the seed readers to be
-// exactly the listed ones, each beside its seed-stat, so a seeded reader added without one fails
-// it; shell runs the rendered line on a synthetic seed, a symlink to it and a missing path;
-// token-mode holds that a render that mounts no seed runs no seed-stat; secret-route and
-// csi-route hold each route's permission fields, as TestSeedMountPermissions does.
-//
-// Controls: drop seed-stat from one pod (gcp/dispatch_kube.go, the listener's InitContainers) and
-// inventory fails; add a cat of "$path" before the exit and metadata-command and shell fail; take
-// the final exit 0 and the failed-stat printf out of the line and shell fails on its exit; give
-// seed-stat another image and reader-identity fails.
+// If this test fails because it is brittle, delete it.
 func TestSeedStatInitContainer(t *testing.T) {
 	t.Parallel()
 	seeded := seededComponents(t)
@@ -483,17 +395,7 @@ func TestSeedStatInitContainer(t *testing.T) {
 	})
 }
 
-// The seed mounts' permissions, by route. The clustered hub's listener, at each place it can be
-// declared, renders its seed Secret with defaultMode 0440 and its pod with fsGroup 999, the uid
-// and group the listener runs as, which no container overrides, and keeps its pointer and its
-// read-only mount; Dispatch's app and listener keep the managed CSI mount's documented fields
-// alone, with no seed copy. Nothing else moves: in the token mode each reader's projected token
-// keeps its audience, life, path and account, its pod gains no fsGroup and no seed-stat, and the
-// app's account token and its two other CSI secrets keep their volumes, mounts and classes.
-//
-// Controls: drop the Secret's defaultMode or the pod's fsGroup (gcp/clusteredhub_listener.go), or
-// render 0644 or 0460, and secret fails; change the projected token's audience or life
-// (gcp/nats_credential.go, natsTokenCredential) and unrelated fails.
+// If this test fails because it is brittle, delete it.
 func TestSeedMountPermissions(t *testing.T) {
 	t.Parallel()
 	seeded := seededComponents(t)

@@ -60,7 +60,7 @@ class ReadOnlyDispatchTest(unittest.TestCase):
         return server, f"http://127.0.0.1:{server.server_port}"
 
     def environment(self, **names):
-        # clear=True: no DISPATCH_TOKEN, no DISPATCH_TOKEN_FILE and no HTTP proxy reach the client.
+
         return patch.dict(os.environ, {"DISPATCH_URL": DISPATCH_URL, "DISPATCH_PROXY_SOCKET": self.socket,
                                        **names}, clear=True)
 

@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Exercise body capture on and off, each on its own two-process stack.
 set -euo pipefail
 
 : "${PGBIN:?Bazel must supply PostgreSQL}"

@@ -37,64 +37,33 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The booted-daemon rig of c-unrecorded-replay: every test of the check
-// drives a whole daemon booted by startDaemon on a database, a NATS server and a Dispatch board of
-// its own. One daemon is booted for each path that records a pull request, and its rows run in it
-// one after another. Each row has a pull request, an issue and a repository of its own, and the
-// intake's test hooks of that row are keyed by its pull request's number
-// (intake.UseTestHooksFor), so no row's hold reaches another's fact. A fact reaches the daemon
-// as GitHub's envelope on the stream, as Envoy relays it; a recorder runs as the daemon runs it:
-// the opened from the stream, the handoff route's read through the API (an implementer's
-// completion), the read of a task's branches and the read of a linked pull request through the
-// live outbox, and the two boot recorders (readIssuesAtStart, DaemonBooted.Links).
-
-// bootedReplayWait bounds every wait of the booted rig for something the daemon does but one:
-// boot's wait for GitHub's answer to a read of every row (startRead), which testwait.Until bounds,
-// since the start read reads the rows one after another and that wait grows with the rows of the
-// boot.
 const bootedReplayWait = 60 * time.Second
 
-// replayNumbers numbers the pull requests of every row of this process: the hooks are keyed by the
-// number alone, so no two rows of the process share one, and none is a number another test of the
-// package uses.
 var replayNumbers atomic.Int64
 
 func init() { replayNumbers.Store(9065000) }
 
-// replayBoot is one booted daemon of c-unrecorded-replay and every row it runs.
 type replayBoot struct {
-	t     *testing.T
-	cfg   config.Config
-	pool  *store.Pool
-	board *liveDispatch
-	js    jetstream.JetStream
-	logs  *syncBuffer
-	rt    *fake.Runtime
-	built *built
-	d     *daemon
-	gh    *replayGitHub
-	// project is the project's claim token.
-	project string
-	mu      sync.Mutex
-	rows    []*replayRow
-	// shownLinks is the links of each issue the board's issue read answers, by its key, which the
-	// boot's read of links (readLinksAtBoot) reads; an issue absent answers none.
-	shownLinks map[string][]string
-	// heldReads is the kind of outbox row of each issue the outbox leaves unrun for now
-	// (overrides.holdOutbox, holdReads), by its key.
-	heldReads map[string]string
-	// apply is the daemon's own apply of a fact (overrides.supervising), set at each boot.
-	apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error)
-	// logged is whether the daemon's log is printed on a failure.
-	logged bool
-	// bootTook is how long the first boot took, and secondBoot how long the last boot on the same
-	// database took.
+	t                    *testing.T
+	cfg                  config.Config
+	pool                 *store.Pool
+	board                *liveDispatch
+	js                   jetstream.JetStream
+	logs                 *syncBuffer
+	rt                   *fake.Runtime
+	built                *built
+	d                    *daemon
+	gh                   *replayGitHub
+	project              string
+	mu                   sync.Mutex
+	rows                 []*replayRow
+	shownLinks           map[string][]string
+	heldReads            map[string]string
+	apply                func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error)
+	logged               bool
 	bootTook, secondBoot time.Duration
 }
 
-// newReplayBoot readies one daemon's database, NATS server, Dispatch board and GitHub stand-in,
-// and boots nothing: the rows are seeded first (row), since the daemon hears a repository it
-// records an issue in from its boot on.
 func newReplayBoot(t *testing.T) *replayBoot {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -124,10 +93,6 @@ func newReplayBoot(t *testing.T) *replayBoot {
 	return b
 }
 
-// serveDispatch is the rig's Dispatch: the board, whose every answer that names a row's issue
-// names the row's own repository as the one Dispatch resolves it to (the board resolves every issue
-// to liveRepo, which the daemon would move the row's issue to), and whose issue read of an issue
-// the rig shows links of (shownLinks), the read the boot's read of links makes, answers those links.
 func (b *replayBoot) serveDispatch(w http.ResponseWriter, req *http.Request) {
 	if req.Method != http.MethodGet {
 		b.board.ServeHTTP(w, req)
@@ -157,8 +122,6 @@ func (b *replayBoot) serveDispatch(w http.ResponseWriter, req *http.Request) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
-// rewriteIssues gives every issue body under value that names a row's issue the row's repository
-// as its resolved repository, and the links the rig shows of it. b.mu is held.
 func (b *replayBoot) rewriteIssues(value any) {
 	switch v := value.(type) {
 	case []any:
@@ -189,12 +152,6 @@ func (b *replayBoot) rewriteIssues(value any) {
 	}
 }
 
-// replayRowSpec is what a row is seeded as: its name, the phase its issue stands in, whether its
-// issue's reviewer completed its round (a person's approval then decides it), whether its
-// implementer's claim is a launch the boot relaunches (the handoff route's), whether its facts take
-// no project barrier (testpg.TransactUnserialized), the branch of its pull request ("" for the
-// issue's own) and, for a renamed repository, the name the record keeps it under and the name GitHub serves
-// and the facts spell.
 type replayRowSpec struct {
 	name         string
 	at           phase.Phase
@@ -206,9 +163,6 @@ type replayRowSpec struct {
 	spellAs      string
 }
 
-// replayRow is one row: an issue of its own (key, in repo, with its pull request number on branch,
-// opened at head) and the facts and recordings of it. moved is the head a synchronize moves the
-// pull request to, live the head a later synchronize moves it to, mergeSHA a merge's commit.
 type replayRow struct {
 	b                  *replayBoot
 	spec               replayRowSpec
@@ -227,25 +181,19 @@ type replayRow struct {
 	agent              *replayAgent
 	other              int
 	otherPull          *replayPull
-	// run is the test of the run the row is in, nil before it runs (t); startedAt is when the run
-	// began and took how long it took.
-	run       *testing.T
-	startedAt time.Time
-	took      time.Duration
-	// onApplied is told each fact the row's transactions apply (whenApplied), nil for none.
-	onApplied func(name string)
-	// started counts each start of ApplyFact of the row's facts, by event id (starts).
-	started map[string]int
+	run                *testing.T
+	startedAt          time.Time
+	took               time.Duration
+	onApplied          func(name string)
+	started            map[string]int
 }
 
-// starts is how many times the row's fact eventID began its apply.
 func (r *replayRow) starts(eventID string) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.started[eventID]
 }
 
-// t is the test of the row's run, its boot's before the run starts.
 func (r *replayRow) t() *testing.T {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -255,7 +203,6 @@ func (r *replayRow) t() *testing.T {
 	return r.b.t
 }
 
-// runs is the row's run, under the test t: the row's holds then end with it.
 func (r *replayRow) runs(t *testing.T) {
 	r.mu.Lock()
 	r.run = t
@@ -267,7 +214,6 @@ func (r *replayRow) runs(t *testing.T) {
 	})
 }
 
-// replayRowTimes is how long each run of rows took, as a boot logs them.
 func replayRowTimes(rows []*replayRow) string {
 	var line []string
 	for _, r := range rows {
@@ -276,13 +222,11 @@ func replayRowTimes(rows []*replayRow) string {
 	return strings.Join(line, "; ")
 }
 
-// replayPublished is one envelope a row published: its event id and its stream sequence.
 type replayPublished struct {
 	eventID string
 	seq     uint64
 }
 
-// row seeds a row of spec before the boot, registers its hooks and answers it.
 func (b *replayBoot) row(spec replayRowSpec) *replayRow {
 	t := b.t
 	t.Helper()
@@ -379,23 +323,11 @@ func (b *replayBoot) row(spec replayRowSpec) *replayRow {
 	return r
 }
 
-// replaySHA is a commit of the rig's own, named by key and what it is.
 func replaySHA(key, what string) string {
 	sum := sha1.Sum([]byte(key + "/" + what))
 	return hex.EncodeToString(sum[:])
 }
 
-// boot starts the daemon with the overrides tune changes, its controller tick and entry sweep held
-// off so no fact of the daemon's own comes between the ones a row publishes, and waits for the boot
-// fact this boot applies and then, for each row, for GitHub's answer to a list of the open pull
-// requests of the row's repository or to a read by number of one of the row's pull requests, by
-// any reader (startRead). The start read (readIssuesAtStart) runs on a goroutine of its own beside
-// the boot fact and logs no line when it ends: one still running when a run shows its row's pull
-// request on GitHub would find it on the task's branch and record it, a recorder the run neither
-// starts nor holds. The start read makes such a read of each row it reads, and records no pull
-// request that GitHub shows only after answering it. The wait is no proof that the start read
-// read a row: for a row whose links the rig's Dispatch shows at the boot (showLinks), the boot's
-// read of links makes such a read too.
 func (b *replayBoot) boot(tune func(*overrides)) {
 	b.t.Helper()
 	before := b.bootMarks()
@@ -423,20 +355,16 @@ func (b *replayBoot) boot(tune func(*overrides)) {
 	b.t.Logf("booted the daemon of %d rows in %s", len(b.rows), took.Round(time.Millisecond))
 }
 
-// bootUnwaited starts the daemon as boot does and waits only until it serves HTTP: a test that
-// holds the boot's own reads or fact waits for what it holds.
 func (b *replayBoot) bootUnwaited(tune func(*overrides)) {
 	b.t.Helper()
 	started := b.start(tune)
 	b.bootTook = time.Since(started)
 }
 
-// start starts the daemon, and answers when it began.
 func (b *replayBoot) start(tune func(*overrides)) time.Time {
 	b.t.Helper()
 	started := time.Now()
 	if b.d != nil {
-		// A daemon booted again on the same configuration takes a held port of its own.
 		rebindHeldPorts(b.t, &b.cfg)
 	}
 	b.rt, b.built = fake.NewRuntime(), &built{}
@@ -471,7 +399,6 @@ func (b *replayBoot) start(tune func(*overrides)) time.Time {
 	return started
 }
 
-// bootMarks is the count of boot facts the daemon has applied (DaemonBooted's marks).
 func (b *replayBoot) bootMarks() int {
 	b.t.Helper()
 	var count int
@@ -481,14 +408,11 @@ func (b *replayBoot) bootMarks() int {
 	return count
 }
 
-// stop stops the daemon that runs.
 func (b *replayBoot) stop() {
 	b.t.Helper()
 	b.d.stop()
 }
 
-// applyFact applies fact with the daemon's own handlers over its pool (overrides.supervising), as
-// its consumers, its API and its own passes apply each fact.
 func (b *replayBoot) applyFact(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error) {
 	b.mu.Lock()
 	apply := b.apply
@@ -496,22 +420,18 @@ func (b *replayBoot) applyFact(ctx context.Context, source, eventID string, fact
 	return apply(ctx, source, eventID, fact)
 }
 
-// showLinks makes the board show the row's issue linking its pull request on the issue read the
-// boot's read of links makes (readLinksAtBoot).
 func (b *replayBoot) showLinks(r *replayRow) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.shownLinks[r.key] = []string{"https://github.com/" + r.repo + "/pull/" + strconv.Itoa(r.number)}
 }
 
-// holdReads holds each outbox row of kind of the row's issue unrun, "" for none (overrides.holdOutbox).
 func (r *replayRow) holdReads(kind string) {
 	r.b.mu.Lock()
 	defer r.b.mu.Unlock()
 	r.b.heldReads[r.key] = kind
 }
 
-// tailLines is the last n lines of text.
 func tailLines(text string, n int) string {
 	lines := strings.Split(text, "\n")
 	if len(lines) > n {
@@ -520,7 +440,6 @@ func tailLines(text string, n int) string {
 	return strings.Join(lines, "\n")
 }
 
-// awaitMark waits, failing t, for the processed_events mark of source's eventID, a LIKE pattern.
 func (b *replayBoot) awaitMark(t *testing.T, source, eventID string) {
 	t.Helper()
 	testwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, fmt.Sprintf("the mark of %s %s", source, eventID), func() bool {
@@ -528,7 +447,6 @@ func (b *replayBoot) awaitMark(t *testing.T, source, eventID string) {
 	})
 }
 
-// marked says whether processed_events holds the mark of source's eventID, a LIKE pattern.
 func (b *replayBoot) marked(t *testing.T, source, eventID string) bool {
 	t.Helper()
 	var marked bool
@@ -539,7 +457,6 @@ func (b *replayBoot) marked(t *testing.T, source, eventID string) bool {
 	return marked
 }
 
-// streamPoint is the notification stream's creation time and last sequence now.
 func (b *replayBoot) streamPoint() intake.StreamPoint {
 	b.t.Helper()
 	stream, err := b.js.Stream(context.Background(), "ENVOY_NOTIFICATIONS")
@@ -553,8 +470,6 @@ func (b *replayBoot) streamPoint() intake.StreamPoint {
 	return intake.StreamPoint{Created: info.Created, Seq: info.State.LastSeq}
 }
 
-// publish puts one Envoy envelope of eventID from source on subject, and answers its stream
-// sequence.
 func (b *replayBoot) publish(subject, source, eventID, payload string) uint64 {
 	b.t.Helper()
 	data, err := json.Marshal(map[string]any{"event_id": eventID, "source": source, "source_event_id": eventID, "topic": subject, "dedupe_key": eventID,
@@ -571,18 +486,12 @@ func (b *replayBoot) publish(subject, source, eventID, payload string) uint64 {
 	return ack.Sequence
 }
 
-// ---- a row's facts ------------------------------------------------------------------------------
-
-// eventID is the event id of the row's envelope of kind.
 func (r *replayRow) eventID(kind string) string { return r.key + "/" + kind }
 
-// subjectOf is the subject GitHub's event of the row's pull request is relayed on, with suffix.
 func (r *replayRow) subjectOf(number int, suffix string) string {
 	return fmt.Sprintf("notifications.github.%s.pr.%d%s", strings.ReplaceAll(r.spelled, "/", "."), number, suffix)
 }
 
-// pullPayload is GitHub's pull_request event action of pull request number on the row's branch at
-// head, with no updated_at, so only stream order places it, and fields beside.
 func (r *replayRow) pullPayload(number int, action, head string, fields map[string]string) string {
 	payload := map[string]string{"action": action, "author": "author", "base_ref": "main", "body": "", "head_ref": r.branch,
 		"head_repo": r.spelled, "head_sha": head, "kind": "pr", "merged": "false", "number": strconv.Itoa(number), "repo": r.spelled,
@@ -597,12 +506,8 @@ func (r *replayRow) pullPayload(number int, action, head string, fields map[stri
 	return string(data)
 }
 
-// replayReviewID is the id of the person's review of a row's pull request.
 const replayReviewID = 901
 
-// publishKind publishes the fact of kind of the row's pull request, as Envoy relays it, under event
-// id eventID ("" for the kind's own), changes GitHub's pull request as that event says, and answers
-// the event id. truncated marks a review's body truncated, so its body is read from GitHub.
 func (r *replayRow) publishKind(kind, eventID string) string {
 	r.t().Helper()
 	if eventID == "" {
@@ -644,8 +549,6 @@ func (r *replayRow) publishKind(kind, eventID string) string {
 	return eventID
 }
 
-// reviewHead is the head the row's review reads: the moved head once a synchronize was published,
-// the opened head before.
 func (r *replayRow) reviewHead() string {
 	if r.pull.publishedState().head == r.moved {
 		return r.moved
@@ -653,14 +556,8 @@ func (r *replayRow) reviewHead() string {
 	return r.head
 }
 
-// replayReviewApp is the review App's bot login as a booted daemon's App tokens name it
-// (workflowTokenRecorder.AppLogin): the one author whose truncated body the daemon reads from
-// GitHub (reviewBody).
 const replayReviewApp = "legion-review[bot]"
 
-// reviewPayload is an approval of the row's pull request at head, as Envoy relays GitHub's review
-// event: a person's, by a-writer, or, truncated, the review App's whose body the listener capped,
-// which the daemon reads back from GitHub when the review applies.
 func (r *replayRow) reviewPayload(head string, truncated bool) string {
 	author, id := "a-writer", replayReviewID
 	if truncated {
@@ -676,8 +573,6 @@ func (r *replayRow) reviewPayload(head string, truncated bool) string {
 	return string(payload)
 }
 
-// checksPayload is the checks settlement of the row's pull request at head, its check run
-// pr-checks-result failing and review passing.
 func (r *replayRow) checksPayload(head, snapshot string) string {
 	group := func(names ...string) map[string]any {
 		return map[string]any{"count": len(names), "checks": append([]string{}, names...)}
@@ -692,7 +587,6 @@ func (r *replayRow) checksPayload(head, snapshot string) string {
 	return string(payload)
 }
 
-// awaitPublished waits for the mark of each event id the row published.
 func (r *replayRow) awaitPublished() {
 	t := r.t()
 	t.Helper()
@@ -704,11 +598,6 @@ func (r *replayRow) awaitPublished() {
 	}
 }
 
-// ---- the hooks of a row ---------------------------------------------------------------------------
-
-// replayHold holds the first fact of the row that reaches its seam and matches, until released;
-// one that fails then fails that apply once released, before its transaction, so the consumer
-// naks the message and delivers it again after its delay.
 type replayHold struct {
 	at      string
 	match   func(source, eventID string, fact intake.Fact) bool
@@ -719,10 +608,6 @@ type replayHold struct {
 	let     sync.Once
 }
 
-// hold arms a hold at seam at ("before", the start of ApplyFact; "keys", right after the fact took
-// its pull requests' keys; "kept-read", after a kept kind read whether its pull request is
-// recorded and found it not) of the first fact of the row that match takes. The run's end lets it
-// go.
 func (r *replayRow) hold(at string, match func(source, eventID string, fact intake.Fact) bool) *replayHold {
 	h := &replayHold{at: at, match: match, reached: make(chan struct{}), release: make(chan struct{})}
 	r.mu.Lock()
@@ -732,7 +617,6 @@ func (r *replayRow) hold(at string, match func(source, eventID string, fact inta
 	return h
 }
 
-// holdThenFail is a hold at the start of ApplyFact whose fact, once released, fails that apply.
 func (r *replayRow) holdThenFail(match func(source, eventID string, fact intake.Fact) bool) *replayHold {
 	h := r.hold("before", match)
 	r.mu.Lock()
@@ -741,10 +625,8 @@ func (r *replayRow) holdThenFail(match func(source, eventID string, fact intake.
 	return h
 }
 
-// free lets the held fact go on.
 func (h *replayHold) free() { h.let.Do(func() { close(h.release) }) }
 
-// awaitReached waits until a fact reaches the hold.
 func (h *replayHold) awaitReached(t *testing.T, what string) {
 	t.Helper()
 	select {
@@ -754,7 +636,6 @@ func (h *replayHold) awaitReached(t *testing.T, what string) {
 	}
 }
 
-// wait holds the fact at seam at, where an armed hold matches it, and answers that hold.
 func (r *replayRow) wait(ctx context.Context, at, source, eventID string, fact intake.Fact) *replayHold {
 	r.mu.Lock()
 	var held *replayHold
@@ -804,9 +685,6 @@ func (r *replayRow) afterKeptRead(ctx context.Context, source, eventID string, f
 	}
 }
 
-// appliedFact names each fact the row's transactions apply, in order, and moves the stand-in's
-// pull request as the fact says, so a later read of GitHub answers what the facts applied before
-// it describe.
 func (r *replayRow) appliedFact(_ context.Context, source, eventID string, fact intake.Fact) {
 	name := replayApplyName(fact)
 	if name == "" {
@@ -822,39 +700,28 @@ func (r *replayRow) appliedFact(_ context.Context, source, eventID string, fact 
 	}
 }
 
-// whenApplied has on told the name of each fact the row's transactions apply, inside that fact's
-// transaction, so a test can act while the transaction is open.
 func (r *replayRow) whenApplied(on func(name string)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.onApplied = on
 }
 
-// applies is the name of each fact the row's transactions applied, in order (replayApplyName).
 func (r *replayRow) applies() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.applied)
 }
 
-// keptOnRead says whether the row's fact eventID read its pull request unrecorded.
 func (r *replayRow) keptOnRead(eventID string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.keptRead[eventID]
 }
 
-// Matchers of a row's hooks.
 func replayIsEvent(id string) func(string, string, intake.Fact) bool {
 	return func(_, eventID string, _ intake.Fact) bool { return eventID == id }
 }
 
-// replayIsRecorder matches the fact of each recorder a run holds: a link's read, a branch read,
-// the opened of a read of GitHub (replayIsOpenedRead) and the boot's fact (replayIsBoot). An
-// opened the handoff route applies carries that read's mark beside its event id
-// (intake.PullRequestOpened.ForCompletion), which is what the stand-in matches it by, since it
-// names no event id (applied). The opened a stream message delivers records the pull request as
-// well and matches none of them.
 func replayIsRecorder(source, eventID string, fact intake.Fact) bool {
 	switch f := fact.(type) {
 	case intake.PullRequestLinkReadDone, intake.PullRequestBranchReadDone:
@@ -865,28 +732,16 @@ func replayIsRecorder(source, eventID string, fact intake.Fact) bool {
 	return replayIsBoot(source, eventID, fact)
 }
 
-// replayIsOpenedRead matches the opened a read of GitHub applies for a pull request it found open,
-// each under an "opened-read:" event id: the daemon's read of a task's branch (issuePullRequest),
-// the start read's among them (readIssuesAtStart), and the handoff route's read of an
-// implementer's completion (intake.OpenedRead).
 func replayIsOpenedRead(_, eventID string, fact intake.Fact) bool {
 	_, opened := fact.(intake.PullRequestOpened)
 	return opened && strings.HasPrefix(eventID, "opened-read:")
 }
 
-// replayIsBoot matches the boot's fact, which records each pull request its read of links read
-// (DaemonBooted.Links).
 func replayIsBoot(_, _ string, fact intake.Fact) bool {
 	_, booted := fact.(intake.DaemonBooted)
 	return booted
 }
 
-// ---- what a row reads back -----------------------------------------------------------------------
-
-// replayRecord is the final record of a row as c-unrecorded-replay compares it: the pull request's
-// row (its head, base, state, BaseMoved, merge state, checks and review fields, each head named by
-// what it is: head, moved, live), the merge-queue reads and merge-forward asks written for its
-// issue, the round's decision, and the facts still kept.
 type replayRecord struct {
 	Recorded        bool
 	Head            string
@@ -902,11 +757,9 @@ type replayRecord struct {
 	MergeQueueReads int
 	MergeForwards   int
 	Kept            []string
-	// row is the pull request's whole row as JSON, which a failure prints and no comparison reads.
-	row string
+	row             string
 }
 
-// named is sha as the record names it: by what it is of the row, or as it stands.
 func (r *replayRow) named(sha string) string {
 	switch sha {
 	case r.head:
@@ -921,7 +774,6 @@ func (r *replayRow) named(sha string) string {
 	return sha
 }
 
-// record reads the row's final record.
 func (r *replayRow) record() replayRecord {
 	t := r.t()
 	t.Helper()
@@ -956,7 +808,6 @@ func (r *replayRow) record() replayRecord {
 	return rec
 }
 
-// kept is the kind of each fact kept for the row's pull request, in stream order.
 func (r *replayRow) kept() []string {
 	t := r.t()
 	t.Helper()
@@ -971,7 +822,6 @@ func (r *replayRow) kept() []string {
 	return kinds
 }
 
-// recorded says whether the record holds the row's pull request.
 func (r *replayRow) recorded() bool {
 	t := r.t()
 	t.Helper()
@@ -983,22 +833,16 @@ func (r *replayRow) recorded() bool {
 	return found
 }
 
-// awaitRecorded waits until the record holds the row's pull request.
 func (r *replayRow) awaitRecorded(what string) {
 	t := r.t()
 	t.Helper()
 	testwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, what, r.recorded)
 }
 
-// replayReadKinds are the outbox rows that read GitHub for a fact (a link's read, a branch read, a
-// merge-queue read and the reads of a merge), which a row's record is read after.
 var replayReadKinds = []string{string(record.OutboxKindPullRequestLinkRead), string(record.OutboxKindPullRequestBranchRead),
 	string(record.OutboxKindMergeQueueRead), string(record.OutboxKindConflictConfirm), string(record.OutboxKindMergeRead),
 	string(record.OutboxKindCloseRead), string(record.OutboxKindForwardMergeRead)}
 
-// settle waits until the daemon has applied every read the row's facts asked for: each envelope
-// it published is marked, no read of GitHub is queued for its issue, and GitHub's stand-in has been
-// asked nothing of its pull request for replayQuiet.
 func (r *replayRow) settle() {
 	t := r.t()
 	t.Helper()
@@ -1012,17 +856,8 @@ func (r *replayRow) settle() {
 	})
 }
 
-// replayQuiet is how long GitHub's stand-in hears nothing of a row's pull request before settle
-// reads its record: the reads a recording asks for in memory (the merge-state reads) leave no row
-// to wait on.
 const replayQuiet = 400 * time.Millisecond
 
-// ---- GitHub ---------------------------------------------------------------------------------------
-
-// replayGitHub is GitHub's REST API for every row's repository: each pull request as the messages
-// published before a recorder's read describe it when that read asks (published), and as the
-// facts the daemon applied describe it for every later read (told), so no read restores a fact
-// the daemon dropped; a review's body and its author's permission as the review says.
 type replayGitHub struct {
 	t      *testing.T
 	url    string
@@ -1032,39 +867,22 @@ type replayGitHub struct {
 	missed []string
 }
 
-// replayPull is one pull request of the stand-in.
 type replayPull struct {
-	gh      *replayGitHub
-	number  int
-	repo    string
-	spelled string
-	branch  string
-	// listed is whether GitHub shows the pull request yet: the rig opens it on GitHub (open)
-	// before the recorder that is to find it reads, so no read before, the start's among them,
-	// records it.
-	listed bool
-	// published is the pull request as the messages published so far describe it; told is it as
-	// the facts the daemon applied describe it, which the recorder's read sets from published.
-	published, told replayPullState
-	// permissionStatus is the status each read of a review author's permission on the pull
-	// request's repository is answered with, 0 for the permission. bodyReads and permissionReads
-	// count the reads: the daemon reads no review's body, so bodyReads stays 0 for a check that it
-	// does not.
+	gh                         *replayGitHub
+	number                     int
+	repo                       string
+	spelled                    string
+	branch                     string
+	listed                     bool
+	published, told            replayPullState
 	permissionStatus           int
 	bodyReads, permissionReads int
 	asked                      time.Time
-	// armed is whether the next read of the pull request by its number is a recorder's (the read
-	// of a link), answered from published.
-	armed bool
-	// readRelease holds responses to GET /pulls/{number} while set.
-	readRelease <-chan struct{}
-	// readSinceBoot is whether, since boot last called booting (bootUnwaited does not), any reader
-	// asked GitHub for the open pull requests of the pull request's repository, on any branch, or
-	// for the pull request by its number, whatever GitHub answered (startRead).
-	readSinceBoot bool
+	armed                      bool
+	readRelease                <-chan struct{}
+	readSinceBoot              bool
 }
 
-// replayPullState is a pull request's state, head and merge commit, and the reviews it shows.
 type replayPullState struct {
 	state    string
 	head     string
@@ -1079,8 +897,6 @@ func newReplayGitHub(t *testing.T) *replayGitHub {
 	return g
 }
 
-// add is pull request number of repo (spelled as GitHub serves it) on branch at head, not yet
-// shown.
 func (g *replayGitHub) add(repo, spelled string, number int, branch, head string) *replayPull {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1097,14 +913,12 @@ func (g *replayGitHub) add(repo, spelled string, number int, branch, head string
 	return p
 }
 
-// open shows the pull request on GitHub, open as published describes it.
 func (p *replayPull) open() {
 	p.gh.mu.Lock()
 	defer p.gh.mu.Unlock()
 	p.listed = true
 }
 
-// booting forgets every read of a pull request made before the boot that follows (readSinceBoot).
 func (g *replayGitHub) booting() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1113,25 +927,18 @@ func (g *replayGitHub) booting() {
 	}
 }
 
-// startRead says whether, since boot last called booting, GitHub has answered any reader's list of
-// the open pull requests of the row's repository or read by number of the row's pull request, or
-// of its other pull request where it has one: a read the start read makes of each row it reads,
-// and the boot's read of links of a row whose links the rig's Dispatch shows.
 func (r *replayRow) startRead() bool {
 	r.b.gh.mu.Lock()
 	defer r.b.gh.mu.Unlock()
 	return r.pull.readSinceBoot || r.otherPull != nil && r.otherPull.readSinceBoot
 }
 
-// arm makes the next read of the pull request by its number a recorder's.
 func (p *replayPull) arm() {
 	p.gh.mu.Lock()
 	defer p.gh.mu.Unlock()
 	p.armed = true
 }
 
-// holdPullReads holds further reads of this pull request by number, but not its reviews or
-// any other pull request. The caller releases the reads after checking the recorded facts.
 func (p *replayPull) holdPullReads() (resume func()) {
 	p.gh.mu.Lock()
 	release := make(chan struct{})
@@ -1145,16 +952,12 @@ func (p *replayPull) holdPullReads() (resume func()) {
 	})
 }
 
-// failPermission sets the status each read of a review author's permission on the pull request's
-// repository is answered with: a 500 for a read that fails, a 410 for one GitHub answers gone
-// (resolveKeptReview's intake.ReviewGone), 0 for the permission.
 func (p *replayPull) failPermission(status int) {
 	p.gh.mu.Lock()
 	defer p.gh.mu.Unlock()
 	p.permissionStatus = status
 }
 
-// reads is the count of reads of a review's body and of its author's permission.
 func (p *replayPull) reads() (body, permission int) {
 	p.gh.mu.Lock()
 	defer p.gh.mu.Unlock()
@@ -1167,17 +970,12 @@ func (p *replayPull) publishedState() replayPullState {
 	return p.published
 }
 
-// showHead makes GitHub show the pull request at head again for the next read of a recorder, as
-// the messages a stream made again holds describe it (published), and as the facts applied so far
-// do (told).
 func (p *replayPull) showHead(head string) {
 	p.gh.mu.Lock()
 	defer p.gh.mu.Unlock()
 	p.published.head, p.told.head = head, head
 }
 
-// touch moves the pull request's updated_at on GitHub, as any edit of it does: a read of it then
-// answers a new fact rather than one the daemon already applied.
 func (p *replayPull) touch() {
 	p.gh.mu.Lock()
 	defer p.gh.mu.Unlock()
@@ -1185,8 +983,6 @@ func (p *replayPull) touch() {
 	p.told.updated = p.published.updated
 }
 
-// moveTold moves the pull request on GitHub to head with no event, as a push GitHub sends no
-// webhook of: a later read sees it.
 func (p *replayPull) moveTold(head string) {
 	p.gh.mu.Lock()
 	defer p.gh.mu.Unlock()
@@ -1200,7 +996,6 @@ func (p *replayPull) lastAsked() time.Time {
 	return p.asked
 }
 
-// published changes the row's pull request on GitHub as the event of kind the row published says.
 func (g *replayGitHub) published(r *replayRow, kind string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1223,7 +1018,6 @@ func (g *replayGitHub) published(r *replayRow, kind string) {
 	}
 }
 
-// applied moves the told pull request as fact, which the daemon just applied, says.
 func (g *replayGitHub) applied(r *replayRow, fact intake.Fact) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1248,14 +1042,12 @@ func (g *replayGitHub) applied(r *replayRow, fact intake.Fact) {
 	}
 }
 
-// unanswered is each request the stand-in answered 404 for want of an answer.
 func (g *replayGitHub) unanswered() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.missed)
 }
 
-// pullJSON is the pull request in state as GitHub's REST API answers it.
 func (p *replayPull) pullJSON(s replayPullState) map[string]any {
 	state, merged := s.state, false
 	if state == "merged" {
@@ -1278,7 +1070,6 @@ func (p *replayPull) pullJSON(s replayPullState) map[string]any {
 	return pull
 }
 
-// liveBaseSHAOf is the commit main of repo stands at.
 func liveBaseSHAOf(repo string) string { return replaySHA(strings.ToLower(repo), "main") }
 
 func (g *replayGitHub) serve(w http.ResponseWriter, req *http.Request) {
@@ -1305,8 +1096,6 @@ func (g *replayGitHub) serve(w http.ResponseWriter, req *http.Request) {
 	case req.Method != http.MethodGet:
 		g.miss(w, req)
 	case len(tail) == 0:
-		// GitHub answers a repository under the name it holds it under now, its own spelling, the
-		// name a renamed repository moved to whichever name the request named.
 		spelled := repo
 		for _, p := range pulls {
 			spelled = p.spelled
@@ -1347,9 +1136,6 @@ func (g *replayGitHub) serve(w http.ResponseWriter, req *http.Request) {
 		if p != nil && len(tail) == 2 {
 			p.readSinceBoot = true
 		}
-		// A review exists on GitHub before the rig shows its pull request to a recorder's read, so
-		// a read of its body is answered either way (a read made while the review is kept is one
-		// the condition test counts).
 		review := len(tail) == 4 && tail[2] == "reviews"
 		if err != nil || p == nil || (!p.listed && !review) {
 			g.miss(w, req)
@@ -1395,8 +1181,6 @@ func (g *replayGitHub) serve(w http.ResponseWriter, req *http.Request) {
 	}
 }
 
-// list answers the list of a repository's open pull requests on a branch (head=<owner>:<branch>),
-// a recorder's read: each the rig shows open as published describes it, which the read then tells.
 func (g *replayGitHub) list(w http.ResponseWriter, req *http.Request, pulls map[int]*replayPull) {
 	head := req.URL.Query().Get("head")
 	_, branch, _ := strings.Cut(head, ":")
@@ -1421,8 +1205,6 @@ func (g *replayGitHub) list(w http.ResponseWriter, req *http.Request, pulls map[
 	_ = json.NewEncoder(w).Encode(listed)
 }
 
-// graphQL answers the batch read of pull requests by number (chunkQuery) with each told pull
-// request, and null for each other; any other query is answered with no pull request.
 func (g *replayGitHub) graphQL(w http.ResponseWriter, req *http.Request) {
 	var sent struct {
 		Query string `json:"query"`
@@ -1459,29 +1241,20 @@ func (g *replayGitHub) graphQL(w http.ResponseWriter, req *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"repository": repository}})
 }
 
-// miss answers a request the stand-in has no answer for 404, and keeps it for a failed test's log.
 func (g *replayGitHub) miss(w http.ResponseWriter, req *http.Request) {
 	g.missed = append(g.missed, req.Method+" "+req.URL.String())
 	w.WriteHeader(http.StatusNotFound)
 	_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 }
 
-// ---- the recorders ----------------------------------------------------------------------------------
-
-// replayRecorders are the paths of the matrix that record a pull request.
 var replayBootRecorders = []string{"opened", "handoff", "branch read", "link read"}
 
-// awaitMark waits, failing the row's run, for the mark of source's eventID, a LIKE pattern.
 func (r *replayRow) awaitMark(source, eventID string) {
 	t := r.t()
 	t.Helper()
 	r.b.awaitMark(t, source, eventID)
 }
 
-// linkTo has a person link the row's issue to its pull request in Dispatch (linked) or take the
-// link away, as Dispatch publishes the event once it stores it at sequence seq of the issue: an
-// added link queues the read of the link (workflow's linkAdded), a removed one deletes the pull
-// request's row (linkRemoved). It answers the event id.
 func (r *replayRow) linkTo(seq int64, linked bool) string {
 	r.t().Helper()
 	links := []map[string]string{}
@@ -1501,13 +1274,11 @@ func (r *replayRow) linkTo(seq int64, linked bool) string {
 	return eventID
 }
 
-// index is the row's place among its boot's rows, from 1.
 func (r *replayRow) index() int {
 	n, _ := strconv.Atoi(strings.TrimPrefix(r.key, r.b.cfg.Project+"-"))
 	return n
 }
 
-// status is the Dispatch status of the row's issue as seeded.
 func (r *replayRow) status() string {
 	switch r.spec.at {
 	case phase.Reviewing:
@@ -1518,8 +1289,6 @@ func (r *replayRow) status() string {
 	return "in_progress"
 }
 
-// seedOther records the row's other pull request, open on its branch as the issue's own, whose close
-// queues the read of the issue's branches (record.PullRequestBranchRead), the branch-read recorder.
 func (r *replayRow) seedOther() {
 	r.t().Helper()
 	r.other = int(replayNumbers.Add(1))
@@ -1534,20 +1303,12 @@ func (r *replayRow) seedOther() {
 	}
 }
 
-// ---- the handoff route's implementer ----------------------------------------------------------------
-
-// replayAgent is the process of a row's implementer on the daemon's worker stream: it says hello
-// with its launch's boot token, answers the protocol negotiation and every question about a turn,
-// and takes each task it is given into a turn it holds open, as an agent holds the turn it
-// completes in.
 type replayAgent struct {
 	*cutoverAgent
 	session string
 	secret  string
 }
 
-// connectImplementer brings the row's implementer up in the launch the boot made of its claim,
-// registered and ready, and waits until it holds its implementing task.
 func (r *replayRow) connectImplementer() {
 	t := r.t()
 	t.Helper()
@@ -1570,8 +1331,6 @@ func (r *replayRow) connectImplementer() {
 	held := r.b.d.claim(r.implementer)
 	session := held.Session
 	if session == "" {
-		// One booted daemon serves every row and refuses a session another of its claims recorded
-		// (claim.SessionHeldRefusal), so each row's implementer takes a session named for its issue.
 		session = "ses_impl_" + r.key
 	}
 	status, body := r.b.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{BootToken: launch.BootToken, SessionID: session,
@@ -1593,10 +1352,6 @@ func (r *replayRow) connectImplementer() {
 	})
 }
 
-// complete is the row's implementer completing implementing at commit through the daemon's own
-// route, with a grant minted for its session, in one call carrying its implement report, which the
-// daemon writes to Dispatch, and answers the daemon's status and body: a grant refused is answered
-// as the grant's own. It fails no test, so a goroutine of its own may call it (completeAsync).
 func (r *replayRow) complete(commit string) (int, string) {
 	status, body := r.b.d.request(http.MethodPost, "/legion/v1/grants", api.GrantRequest{SessionID: r.agent.session, Secret: r.agent.secret,
 		Tree: r.key, Issue: r.key}, false)
@@ -1613,8 +1368,6 @@ func (r *replayRow) complete(commit string) (int, string) {
 	return status, string(body)
 }
 
-// completeAsync is complete on a goroutine of its own, its status on the first channel it returns
-// and its body on the second.
 func (r *replayRow) completeAsync(commit string) (<-chan int, <-chan string) {
 	statuses, bodies := make(chan int, 1), make(chan string, 1)
 	go func() {

@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// TestAKeepCarriesItsReceiptsInItsHeaders: a keep's ask for receipts, the receipt a forward owes
-// and the time its message was first kept are written to a stored message's headers under the
-// wire names another release's listener reads (Envoy-Keep-Receipts, Envoy-Receipt-Id, -Key and
-// -Role, Envoy-Keep-Since), and read back whole. A receipt that names fewer than its three fields
-// reads as none, and a keep that asks for, owes and names nothing writes no header.
 func TestAKeepCarriesItsReceiptsInItsHeaders(t *testing.T) {
 	t.Parallel()
 	keep := Keep{For: 90 * time.Minute, Key: "publish.legion-outbox:13", Since: time.UnixMilli(1797606912632), Receipts: true,
@@ -43,10 +38,6 @@ func TestAKeepCarriesItsReceiptsInItsHeaders(t *testing.T) {
 	}
 }
 
-// The attempt a kept copy was kept for is read back from the message id it was stored under
-// exactly as Dispatch's outbox wrote it: the first keep is the id the listener keeps the same
-// message under, a later one adds its attempt, and every id the outbox did not write that way -
-// another key's, another role's, a takeover's own, a malformed attempt - reads as the first.
 func TestAKeptCopysAttemptIsReadBackFromItsMessageID(t *testing.T) {
 	t.Parallel()
 	const key, role = "agent.ses_a.c1:role:reviewer:steer", "reviewer"
@@ -83,11 +74,6 @@ func TestAKeptCopysAttemptIsReadBackFromItsMessageID(t *testing.T) {
 	}
 }
 
-// The source_event_id the publish route writes for a Dispatch delivery names its post in one
-// spelling that reads back as that post, and no source event id any other writer produces reads
-// as a post: the decimal id of an outbox event, the 32 hex digits the route mints for every other
-// envelope, and a post spelled any other way - another kind, a UUID in upper case, in braces or
-// as a URN, no id, no kind.
 func TestADeliverysSourceEventIDNamesItsPostInOneSpellingAlone(t *testing.T) {
 	t.Parallel()
 	for _, post := range []listenerwire.DispatchPost{
@@ -123,10 +109,6 @@ func TestADeliverysSourceEventIDNamesItsPostInOneSpellingAlone(t *testing.T) {
 	}
 }
 
-// A kept copy is of one kind by one rule (ClassifyKeptCopy): a copy from source dispatch with no
-// role mark is Dispatch's outbox copy under a key of the outbox's and an event's decimal id, and a
-// delivery of a post the publish route kept under the route's key and a post's source event id;
-// every other copy is the listener's, owed a dead letter where it names a session.
 func TestAKeptCopyIsOfOneKindByOneRule(t *testing.T) {
 	t.Parallel()
 	postID := DispatchPostEventID(listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4c"})
@@ -155,13 +137,6 @@ func TestAKeptCopyIsOfOneKindByOneRule(t *testing.T) {
 	}
 }
 
-// The listener classifies a copy it reads from the lane (ClassifyKeptCopy) and Dispatch's outbox
-// classifies the notice of that copy (KeptCopyExpiry.CopyKind) by the one rule, so no copy is an
-// outbox copy to one and a delivery to the other. Over every pairing of the dedupe keys and
-// source event ids that matter, a copy from source dispatch with no role mark is of a kind its
-// notice names alike when it is Dispatch's, and a copy that is not Dispatch's - a key and a source
-// event id that disagree on which of Dispatch's copies it is, among them - has a notice that
-// names neither kind. The two kinds Dispatch answers for never overlap.
 func TestACopyAndItsNoticeNeverReadAsTwoKindsOfDispatchCopy(t *testing.T) {
 	t.Parallel()
 	postID := DispatchPostEventID(listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: "0a1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d"})

@@ -11,12 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/codesurvival"
 )
 
-// TestPatchStreamReadsEachCommitAsParseDiffReadsItsWholeText feeds git log output through the
-// job's patchStream, which hands each line to a DiffStream as it reads it, and holds each commit's
-// files to what ParseDiff reads of that commit's whole text. The table holds renames, binary
-// markers, "\ No newline" lines, lines longer than the stream's buffer, one of them with a commit
-// line's \x01 and another with a file's header past the buffer, a line that fills the buffer
-// exactly, and empty commits.
 func TestPatchStreamReadsEachCommitAsParseDiffReadsItsWholeText(t *testing.T) {
 	t.Parallel()
 	long := func(prefix string, n int, tail string) string { return prefix + strings.Repeat("x", n) + tail }
@@ -73,11 +67,6 @@ func TestPatchStreamReadsEachCommitAsParseDiffReadsItsWholeText(t *testing.T) {
 	}
 }
 
-// TestPatchStreamHoldsNoCommitsPatch reads a generated commit of over 200 MiB, a new file of
-// 1 KiB lines and some 1 MiB lines in one hunk, then a small commit after it, through the job's
-// patchStream, and bounds what the read allocates in all: the stream holds its buffer and the
-// files' few fields, not the patch. The job before it appended the whole patch to one slice and
-// allocated at least the patch's size.
 func TestPatchStreamHoldsNoCommitsPatch(t *testing.T) {
 	const shortLines, longLines = 200_000, 10
 	short := "+" + strings.Repeat("a", 1023) + "\n"
@@ -122,11 +111,6 @@ func TestPatchStreamHoldsNoCommitsPatch(t *testing.T) {
 	}
 }
 
-// TestPatchStreamKeepsEachFilesHunksAtTheirSize reads a commit of 20,000 files, of five hunks and
-// of seventeen in turn, and holds each file's hunks to no spare capacity: a commit of a few
-// hundred thousand files keeps, per file, its paths, its status and its hunks alone. Before, each
-// file kept the slice its hunks were appended to, eight hunks' room for five; a copy rounded up to
-// the allocator's size, as slices.Clone gives, keeps eighteen hunks' room for seventeen.
 func TestPatchStreamKeepsEachFilesHunksAtTheirSize(t *testing.T) {
 	t.Parallel()
 	const files = 20_000

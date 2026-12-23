@@ -13,23 +13,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
-// The bounds of a project's Pipeline read: the UTC days it shows, ending on at's day, how many
-// of the slowest jobs over them it lists, and how far before at it reads the failing jobs.
 const (
 	projectPipelineDays        = 7
 	projectPipelineSlowestJobs = 5
 	projectPipelineFailingSpan = 24 * time.Hour
 )
 
-// projectPipelineQuery is GET /api/v2/projects/{key}/pipeline's query.
 type projectPipelineQuery struct {
-	// At fixes the day the seven shown days end on and the end of the 24 hours the failing jobs
-	// are read over, RFC3339; absent it is now.
 	At *string `query:"at"`
 }
 
-// atOr is the query's at, or now where the request names none, read as parseOptionalRFC3339 reads
-// a time: an at it gave empty is refused, not read as absent.
 func (query projectPipelineQuery) atOr(now time.Time) (time.Time, error) {
 	if query.At == nil {
 		return now, nil
@@ -37,36 +30,17 @@ func (query projectPipelineQuery) atOr(now time.Time) (time.Time, error) {
 	return parseRFC3339("at", *query.At)
 }
 
-// projectPipelineResponse is GET /api/v2/projects/{key}/pipeline: the project's Pipeline tab over
-// the seven UTC days ending on at's day, each number as the telemetry store's views compute it,
-// which Dispatch serves as it reads it, picking and ordering rows but computing none. Every list
-// is empty where telemetry says the store was not read. The contracts package generates
-// ProjectPipelineResponse from this Go type (packages/contracts/scripts/gen-api.ts).
 type projectPipelineResponse struct {
-	Project string `json:"project"`
-	// Days are the shown days, YYYY-MM-DD, oldest first.
-	Days       []string        `json:"days" nullable:"false"`
-	ComputedAt time.Time       `json:"computed_at"`
-	Telemetry  telemetryStatus `json:"telemetry"`
-	// CIRuns are events.project_ci_runs' rows for the shown days: for each repository, workflow
-	// and event, one for each day a run started on and one for the whole of them.
-	CIRuns []telemetry.CIRun `json:"ci_runs" nullable:"false"`
-	// SlowestJobs are the projectPipelineSlowestJobs rows of events.project_ci_jobs over the shown
-	// days with the highest p50_minutes, highest first; a job with no timed result is left out.
-	SlowestJobs []telemetry.CIJob `json:"slowest_jobs" nullable:"false"`
-	// FailingJobs are the rows of events.project_ci_jobs over the 24 hours before at that hold a
-	// failure, most failures first.
-	FailingJobs []telemetry.CIJob `json:"failing_jobs" nullable:"false"`
-	// LeadTimes are events.project_lead_times' rows for the shown days: one for each merge day
-	// and one for the whole of them.
-	LeadTimes []telemetry.LeadTime `json:"lead_times" nullable:"false"`
+	Project     string               `json:"project"`
+	Days        []string             `json:"days" nullable:"false"`
+	ComputedAt  time.Time            `json:"computed_at"`
+	Telemetry   telemetryStatus      `json:"telemetry"`
+	CIRuns      []telemetry.CIRun    `json:"ci_runs" nullable:"false"`
+	SlowestJobs []telemetry.CIJob    `json:"slowest_jobs" nullable:"false"`
+	FailingJobs []telemetry.CIJob    `json:"failing_jobs" nullable:"false"`
+	LeadTimes   []telemetry.LeadTime `json:"lead_times" nullable:"false"`
 }
 
-// getProjectPipeline answers GET /api/v2/projects/{key}/pipeline. Its clock is at (RFC3339,
-// default now): the shown days end on at's UTC day, read whole, and the failing jobs are those of
-// the 24 hours before at, so a test or a screenshot pins "today" to a fixture's day. Without a
-// reader it reads nothing and answers telemetry not_configured; a failed read answers telemetry
-// failed with its error, both with empty lists.
 func (s *server) getProjectPipeline(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -132,9 +106,6 @@ func (s *server) getProjectPipeline(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// slowestJobs are the projectPipelineSlowestJobs of jobs with the highest p50_minutes, highest
-// first, each as the view served it; a job with no p50_minutes, none of whose results was timed,
-// is left out.
 func slowestJobs(jobs []telemetry.CIJob) []telemetry.CIJob {
 	timed := slices.DeleteFunc(slices.Clone(jobs), func(job telemetry.CIJob) bool { return job.P50Minutes == nil })
 	slices.SortFunc(timed, func(a, b telemetry.CIJob) int {
@@ -143,7 +114,6 @@ func slowestJobs(jobs []telemetry.CIJob) []telemetry.CIJob {
 	return timed[:min(len(timed), projectPipelineSlowestJobs)]
 }
 
-// failingJobs are the jobs that hold a failure, most failures first, as the view served them.
 func failingJobs(jobs []telemetry.CIJob) []telemetry.CIJob {
 	failing := slices.DeleteFunc(slices.Clone(jobs), func(job telemetry.CIJob) bool { return job.Failure == 0 })
 	slices.SortFunc(failing, func(a, b telemetry.CIJob) int {
@@ -152,8 +122,6 @@ func failingJobs(jobs []telemetry.CIJob) []telemetry.CIJob {
 	return failing
 }
 
-// compareCIJobNames orders two jobs by repository, workflow and job name, so jobs that tie on
-// what a list ranks by keep one order from read to read.
 func compareCIJobNames(a, b telemetry.CIJob) int {
 	return cmp.Or(
 		strings.Compare(a.Repository, b.Repository),

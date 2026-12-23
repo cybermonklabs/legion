@@ -15,35 +15,22 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// watchRefusalBucket is the bucket the rows below watch.
 const watchRefusalBucket = "envoy_watch_refusal"
 
-// watchRefusalCreate is the subject of a consumer create on watchRefusalBucket's stream for the
-// consumer name, followed by filter when there is one: the subject nats.go sends a watch's create
-// to, with the name nats.go would pick in name's place.
 func watchRefusalCreate(name string, filter ...string) string {
 	return jsAPI("CONSUMER.CREATE", append([]string{"KV_" + watchRefusalBucket, name}, filter...)...)
 }
 
-// watchBuilt is what a watch's held construction answered: its watcher, or its error.
 type watchBuilt struct {
 	watcher jetstream.KeyWatcher
 	err     error
 }
 
-// watchAnswer is what the watch under test answered: the bus's watcher over the one its
-// construction built, or its error.
 type watchAnswer struct {
 	watcher *KeyWatcher
 	err     error
 }
 
-// heldWatch is a jetstream handle whose watches wait for release before they make the real
-// watch, and hand what the real watch returned to built as well as to their caller. A row keeps
-// the watch's own consumer create back while the connection earns another request's refusal, and
-// reads what the construction returned even when the call under test stopped waiting for it.
-// release may be called more than once; startHeldWatch also calls it as the test ends, so a
-// row that fails while the create is held leaves no watch waiting.
 type heldWatch struct {
 	jetstream.KeyValue
 	started  chan struct{}
@@ -68,30 +55,8 @@ func (h *heldWatch) WatchFiltered(ctx context.Context, keys []string, opts ...je
 	return h.hold(func() (jetstream.KeyWatcher, error) { return h.KeyValue.WatchFiltered(ctx, keys, opts...) })
 }
 
-// startHeldWatch starts a server whose user may publish to anything but deny, opens
-// watchRefusalBucket through a client of that user, and starts watch on a handle of the bucket whose
-// watches are held (heldWatch). It returns once the watch is held, with the client, whose record the
-// watch reads, the held handle, the channel the watch answers on, and the channel that receives what
-// each read of the record that a refusal's signal woke found (WithSignalledRecordRead). The watch is
-// the one send that waits on the record while a row runs, so each read handed over is the watch's.
-// The client reads the seed from an environment of its own (testnats.SeedOnly), not from the
-// process's, so rows that each start their own server run in parallel, and its JetStream requests,
-// the bucket's create among them, wait to the test's give-up (answered). The bucket's ensure and the
-// watch both run under testwait.Context(t), whose
-// deadline is the test's give-up, and not under t.Context(), which has none: the watch sends its
-// consumer create through the legacy JetStream context of the jetstream handle wrapKeyValue opens
-// (jetstream.New(conn)), and nats.go gives a request whose context has no deadline that context's
-// own wait, its default five seconds (nats.go@v1.55.0 js.go:318, jsm.go:1845-1846), which a loaded
-// machine can outlast with nothing wrong. A row that lets the create go needs it answered before
-// that wait ends: by the server where the grant allows it, and by the refusal's signal where the
-// grant refuses it, which a row reads as the answer only when it came before the wait ran out. Its
-// wait for the hold reads the answer channel too: a watch that answered never reaches the hold, and
-// the wait fails at once with its answer, where a wait for the hold alone would run on to the test
-// binary's deadline.
 func startHeldWatch(t *testing.T, deny string, watch func(context.Context, KeyValue) (*KeyWatcher, error)) (*Client, *heldWatch, <-chan watchAnswer, <-chan error) {
 	t.Helper()
-	// Room for more reads than a row can see, one per refusal the connection earns while the
-	// watch waits on the record, where a row earns at most one: the hook never holds the watch.
 	reads := make(chan error, 4)
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyDenied(t, public, deny)
@@ -124,10 +89,6 @@ func startHeldWatch(t *testing.T, deny string, watch func(context.Context, KeyVa
 	return client, held, watched, reads
 }
 
-// refuse has client's connection publish to subject, which its grant refuses, and flushes the
-// publish. It returns no moment to read the record from: a row reads the record for any refusal of
-// subject (the zero moment), which is this publish's, since the row's connection, on a server of
-// the row's own, earns the refusal of subject only once, so no other refusal of it is in the record.
 func refuse(t *testing.T, client *Client, subject string) {
 	t.Helper()
 	if err := client.Conn.Publish(subject, nil); err != nil {
@@ -138,16 +99,11 @@ func refuse(t *testing.T, client *Client, subject string) {
 	}
 }
 
-// stopWatch stops watcher and reads it until it closes.
 func stopWatch(watcher jetstream.KeyWatcher) {
 	_ = watcher.Stop()
 	go DrainWatcher(watcher)
 }
 
-// watcherEnds reports whether watcher's updates close, which they do only once its subscription
-// has ended: a watcher nobody stopped keeps them open for as long as its context lasts. Its one
-// bound is the test binary's deadline less testwait's margin (testwait.Context), so a stopped
-// watcher that is slow to close on a loaded machine still ends, and one left running does not.
 func watcherEnds(t *testing.T, watcher jetstream.KeyWatcher) bool {
 	expired := testwait.Context(t).Done()
 	for {
@@ -162,32 +118,15 @@ func watcherEnds(t *testing.T, watcher jetstream.KeyWatcher) bool {
 	}
 }
 
-// A watch answers with the refusal of its own consumer create, or with its own watcher, and never
-// with the refusal of another consumer's create on the same bucket and connection. nats.go picks a
-// watch's consumer name as it sends the create, so the refusal a watch reads is one of a create of
-// its own shape: the bucket's stream, one name, and the watch's own filter when it has one key, or
-// no filter in the subject when it has several. Each watch, of one key and of several, takes four
-// rows: no refusal at all; the refusal of another consumer's create, of another key, recorded while
-// the watch's own create is held back, which must leave the watch its watcher and the refusal in
-// the record for the request that earned it; its own create refused, which must still end at once
-// naming that refusal, from the read of the record the refusal's signal wakes and not from the read
-// the watch makes once its create's own wait ran out; and a refusal of a create of its own shape
-// that the grant gives one named consumer only, which answers the watch before its own create is
-// sent, and must not leave the watcher that create then builds running with nobody holding it. The
-// client reports each read of its record that a refusal's signal wakes (WithSignalledRecordRead),
-// and the rows read those reports where they would otherwise give the watch a span to answer in.
 func TestAWatchIsAnsweredByItsOwnCreateAndNotByAnotherConsumersRefusal(t *testing.T) {
 	t.Parallel()
 	bucketKeys := "$KV." + watchRefusalBucket + "."
 	other := watchRefusalCreate("unrelated", bucketKeys+"denied")
 	for _, watch := range []struct {
-		name string
-		call func(context.Context, KeyValue) (*KeyWatcher, error)
-		// own is a grant pattern that refuses every create of this watch's shape, and named is one
-		// create of that shape, of a consumer named "named".
+		name       string
+		call       func(context.Context, KeyValue) (*KeyWatcher, error)
 		own, named string
-		// refused matches the refusal of this watch's own create, whose name nats.go picked.
-		refused *regexp.Regexp
+		refused    *regexp.Regexp
 	}{
 		{
 			name: "WatchKeys",
@@ -244,11 +183,6 @@ func TestAWatchIsAnsweredByItsOwnCreateAndNotByAnotherConsumersRefusal(t *testin
 					holds := client.holdsRefusal(other, time.Time{})
 					return holds, holds
 				})
-				// The other consumer's refusal is the one refusal the connection earns, and the
-				// record is written before the signal that wakes the watch's read of it, so the
-				// first read the client reports comes after the refusal was recorded. A watch that
-				// took the refusal answers from that read; one that left it goes on waiting for its
-				// own create, so nothing has answered it by the time the read is reported.
 				if found := testwait.Receive(t, "the watch's read of the record the refusal's signal woke", reads); found != nil {
 					early(testwait.Receive(t, "the answer of the watch whose read took another consumer's refusal", answered))
 				}
@@ -282,10 +216,6 @@ func TestAWatchIsAnsweredByItsOwnCreateAndNotByAnotherConsumersRefusal(t *testin
 				if !watch.refused.MatchString(got.err.Error()) {
 					t.Fatalf("the refused watch = %v, want it to name the refusal of its own create (%s)", got.err, watch.refused)
 				}
-				// The client reports a read the refusal's signal woke before that read's send
-				// answers, so a watch the signal answered has its read reported by the time the row
-				// holds its answer. A watch that read the refusal only once its create's own wait ran
-				// out has no such read to report: that read is not one a signal woke.
 				select {
 				case found := <-reads:
 					if found == nil || !watch.refused.MatchString(found.Error()) {
@@ -301,11 +231,6 @@ func TestAWatchIsAnsweredByItsOwnCreateAndNotByAnotherConsumersRefusal(t *testin
 				client, held, answered, reads := startHeldWatch(t, watch.named, watch.call)
 				refuse(t, client, watch.named)
 				var got watchAnswer
-				// Either answer passes. The refusal is the one the connection earns while the watch
-				// is held, so the first read the client reports is the watch's read of the record
-				// once the refusal was recorded: one that took it answers the watch from it, before
-				// the row lets the watch's own create through; one that did not leaves the watch
-				// waiting for that create.
 				early := testwait.Receive(t, "the watch's read of the record the refusal's signal woke", reads) != nil
 				if early {
 					got = testwait.Receive(t, "the answer of the watch whose read took the refusal", answered)

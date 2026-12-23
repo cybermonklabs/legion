@@ -10,14 +10,11 @@ import (
 	"github.com/sjawhar/envoy/programfile"
 )
 
-// ShimConfig is ghshim.json, which the gh shim (cmd/ghshim) reads beside its own executable.
 type ShimConfig struct {
-	GH     string `json:"gh"`     // the real gh the shim runs
-	Socket string `json:"socket"` // the World's socket, gh's http_unix_socket
+	GH     string `json:"gh"`
+	Socket string `json:"socket"`
 }
 
-// GhShimBinary is the gh shim (cmd/ghshim): under Bazel the runfile LEGION_TEST_GHSHIM names, which
-// the target that runs it declares; outside Bazel, one this call builds from this checkout.
 func GhShimBinary(t testing.TB) string {
 	t.Helper()
 	if relative := os.Getenv("LEGION_TEST_GHSHIM"); relative != "" {
@@ -38,9 +35,6 @@ func GhShimBinary(t testing.TB) string {
 	return binary
 }
 
-// Gh writes, in a directory of its own, the gh a test names as the daemon's gh (LEGION_GH_PATH):
-// a copy of the shim binary named gh, with the ghshim.json beside it that sends the real gh to this
-// World's socket. It returns that gh's path.
 func (w *World) Gh(t testing.TB, shim, gh string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -56,7 +50,6 @@ func (w *World) Gh(t testing.TB, shim, gh string) string {
 	return path
 }
 
-// copyExecutable copies the file from to the executable file to.
 func copyExecutable(t testing.TB, from, to string) {
 	t.Helper()
 	in, err := os.Open(from)

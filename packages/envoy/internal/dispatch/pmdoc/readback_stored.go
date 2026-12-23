@@ -5,7 +5,6 @@ import (
 	"slices"
 )
 
-// storedReading records both the whole-document difference and its identified blocks.
 type storedReading struct {
 	read       WrittenReadBack
 	difference string
@@ -22,8 +21,6 @@ func (s storedReading) misread() misread {
 	return misread{kind: "doc", reason: s.difference}
 }
 
-// storedMisread compares the exact stored text with the tree it was written from.
-// Uploads and edits use this same comparison, including text, marks and attributes.
 func storedMisread(doc *Node, markdown string) (reading storedReading, refused error, err error) {
 	read, err := readStored(doc, markdown)
 	if err != nil {
@@ -40,29 +37,16 @@ func storedMisread(doc *Node, markdown string) (reading storedReading, refused e
 	return reading, nil, nil
 }
 
-// StoredMisread identifies a stale difference without quoting the document.
 type StoredMisread struct {
 	Block, Kind string
 }
 
-// StoredVerdict is the upload-equivalent verdict on an edit's stored text.
-// Block identifies the refused block, and Excused lists differences already present.
 type StoredVerdict struct {
 	Refusal error
 	Block   string
 	Excused []StoredMisread
 }
 
-// RefuseMisreadStored judges markdown, the text an edit will store as after, as an upload of it is
-// judged. Where the parser reads markdown, a block that reads back otherwise is excused only where
-// it is the same difference under the same block id as in previous, the text before held as, or a
-// stale spread kept on an unchanged item; where previous itself is refused, those differences are
-// read from before with its refused parts set aside (storedMisreadsOf). Where the parser refuses
-// markdown, only the parts of after refused alone under the same id and class before are excused,
-// and every other part, inside the block that holds them included, is judged
-// (refusedStoredVerdict). before's block ids are those after holds the same blocks under, so a
-// caller that stamped ids on the blocks it found without one passes the tree it stamped. A nil
-// before excuses nothing, and non-schema errors remain errors.
 func RefuseMisreadStored(before *Node, previous string, after *Node, markdown string) (StoredVerdict, error) {
 	reading, refused, err := storedMisread(after, markdown)
 	switch {
@@ -93,13 +77,6 @@ func RefuseMisreadStored(before *Node, previous string, after *Node, markdown st
 	return verdict, nil
 }
 
-// refusedStoredVerdict is RefuseMisreadStored's verdict on a stored text the parser refuses
-// (refused). The refusal is excused only where previous was refused too, every part of after the
-// parser refuses alone was refused alone under the same id and class before (setAside,
-// refusedBefore), and one of those parts explains the whole refusal. The parser then reads
-// nothing of the text, so the rest is judged as a stored text of its own: after with those parts
-// set aside, rendered, against before and previous, whose refused parts storedMisreadsOf sets
-// aside the same way.
 func refusedStoredVerdict(before *Node, previous string, after *Node, refused error) (StoredVerdict, error) {
 	if before == nil {
 		return StoredVerdict{Refusal: refuseMisread(misread{}, refused, nil)}, nil
@@ -134,18 +111,8 @@ func refusedStoredVerdict(before *Node, previous string, after *Node, refused er
 	return verdict, nil
 }
 
-// setAsideText is the content a set-aside textblock is written with (setAside): plain words, which
-// every reader reads back as written.
 const setAsideText = "Set aside."
 
-// setAside is doc with each part the parser refuses alone set aside, and those parts, each by its
-// block id and refusal class (storedRefusalClass). Inside a refused document-level container,
-// textblocks and table cells are checked by setAsideTextblocks; cells keep their table context.
-// An excused textblock keeps its type, block id and safe heading level, but no refused content or
-// code language. An excused cell keeps its place with a safe paragraph. The remaining container is
-// read again, so its other parts are judged. A document-level textblock, or a container still
-// refused after narrowing, is taken out whole only if excusable permits it. blocking is the block
-// id of the first part that may not be excused; then rest and parts say nothing.
 func setAside(doc *Node, excusable func(part *Node, refusal error) (bool, error)) (rest *Node, parts []StoredMisread, blocking string, err error) {
 	rest = &Node{Type: doc.Type, Attrs: doc.Attrs, Children: make([]*Node, 0, len(doc.Children))}
 	for _, block := range doc.Children {
@@ -182,11 +149,6 @@ func setAside(doc *Node, excusable func(part *Node, refusal error) (bool, error)
 	return rest, parts, "", nil
 }
 
-// setAsideTextblocks replaces excusable, refused textblocks at any depth inside node with safe
-// placeholders. A table cell is checked as one cell in a table, not as its paragraph at document
-// level: inline HTML is valid in a cell. No other cell is hidden by setting that cell aside, and
-// the enclosing table and container are read again. node is shared where nothing changes;
-// blocking is as setAside's.
 func setAsideTextblocks(node *Node, excusable func(part *Node, refusal error) (bool, error)) (*Node, []StoredMisread, string, error) {
 	cell := node.Type == "table_header" || node.Type == "table_cell"
 	if isTextblock(node.Type) || cell {
@@ -234,10 +196,6 @@ func setAsideTextblocks(node *Node, excusable func(part *Node, refusal error) (b
 	return out, parts, "", nil
 }
 
-// refusedAlone is the parser's refusal of node read back on its own (ReadBackBlock), nil where it
-// reads; any error other than a refusal (ErrSchema) is the error. A table cell is read in a
-// one-column table, retaining whether it is a header or a body cell. Its paragraph cannot stand
-// alone here: refuseBlocks reads a table cell as inline content, not a document-level paragraph.
 func refusedAlone(node *Node) (refusal, err error) {
 	if node.Type == "table_header" || node.Type == "table_cell" {
 		other := &Node{Type: "table_cell", Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: setAsideText}}}}}
@@ -258,9 +216,6 @@ func refusedAlone(node *Node) (refusal, err error) {
 	return nil, alone
 }
 
-// refusedBefore is setAside's excusable for a write over before: a part of what the write leaves
-// may be set aside only where before holds a block under its id, at any depth, that the parser
-// refused alone with the same refusal class. A part with no id is no part before held.
 func refusedBefore(before *Node) func(part *Node, refusal error) (bool, error) {
 	var held map[string]*Node
 	return func(part *Node, refusal error) (bool, error) {
@@ -289,12 +244,8 @@ func refusedBefore(before *Node) func(part *Node, refusal error) (bool, error) {
 	}
 }
 
-// anyRefusedPart is setAside's excusable for a text read only for the differences it held before
-// a write (storedMisreadsOf): every part the parser refuses alone is set aside.
 func anyRefusedPart(*Node, error) (bool, error) { return true, nil }
 
-// storedRefusalClass distinguishes parser refusals for refusedStoredVerdict.
-// Its result is fixed package wording, not text supplied by a document.
 func storedRefusalClass(err error) string {
 	for _, class := range [...]error{ErrTablePadding, ErrBlockHTML, ErrMarkNotAllowed, ErrUnknownElement, ErrBlockPointer, ErrMisreadRendering, ErrRenderingRefused, ErrSchema} {
 		if errors.Is(err, class) {
@@ -310,11 +261,6 @@ type storedMisreads struct {
 	before, after map[string]*Node
 }
 
-// storedMisreadsOf is what before, stored as previous, already read back otherwise: each
-// difference by block id, and the lists and list items whose spread its markdown did not carry.
-// Where the parser refuses previous, they are read from before with every part the parser refuses
-// alone set aside (setAside), rendered; where that is refused as well, or before is nil, nothing
-// is known.
 func storedMisreadsOf(before *Node, previous string) (*storedMisreads, error) {
 	known := &storedMisreads{}
 	if before == nil {

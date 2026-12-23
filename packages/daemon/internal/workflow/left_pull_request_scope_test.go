@@ -9,12 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A run that began before a correction moved its issue to another repository names its pull
-// request of the repository the issue left, which is none of the issue's (record.LeftBehind): its
-// close or merge is written on its row alone and tells nobody. So the engine's own readings of the
-// task's pull request read none, the whole record (scopePullRequest) and the row alone
-// (scopePullRequestRow), as the workflow core's and the API's do. Before the correction the same
-// readings read the run's #44: the control that they read the run at all.
 func TestTheEngineReadsNoPullRequestARunNamesInTheRepositoryItsIssueLeft(t *testing.T) {
 	t.Parallel()
 	engine, root, pool := aheadOfB(t)

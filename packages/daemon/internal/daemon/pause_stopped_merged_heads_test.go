@@ -10,25 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// A pod in which a project's pause stopped a role goes after the pause, at each removal the daemon
-// makes of it, where its working copy stands on the final head of the issue's squash-merged pull
-// request: GitHub deletes such a pull request's branch, so its final head is on no branch of origin,
-// while the pod's clone keeps it visible. Each removal reads every head of the pod's disk through
-// the pod's launcher (roundClock.needsAllHeads, idleReleaseRows, unownedReleaseRows), and each such
-// read is sent the merged heads the issue's record names (readWithMergedHeads), which it leaves out
-// with their ancestors.
-//
-// In each case the issue's record names the merge snapshot's head (snapshotHead,
-// recordMergeSnapshot), and P's disk holds that head as its one commit that origin lacks, which the
-// read of every head counts unless the read was sent it (podDisk.counted). The read is sent the
-// head, finds nothing, and P goes. The control puts beside it a commit that is no merged head
-// (stoppedPodCommit), which the same read still counts, and P stays.
-//
-// Where the read of every head is sent no merged heads, the read counts the merged head as work,
-// and P stays in every case.
-
-// wantNamesTheMergedHead holds line, a logged line of an act on P, to naming the merge snapshot's
-// head among the merged heads its read was sent (workspaceMergedHeads, workspaceRead.attrs).
 func wantNamesTheMergedHead(t *testing.T, what string, line map[string]any) {
 	t.Helper()
 	if heads := fmt.Sprint(line["workspaceMergedHeads"]); !strings.Contains(heads, snapshotHead) {
@@ -36,8 +17,6 @@ func wantNamesTheMergedHead(t *testing.T, what string, line map[string]any) {
 	}
 }
 
-// wantEveryHeadSentTheMergedHead holds the rig's runtime to the launcher's read of every head of P's
-// disk, made at least once, each such read sent the merge snapshot's head and no other head.
 func (r *podUpdateRig) wantEveryHeadSentTheMergedHead() {
 	r.t.Helper()
 	calls := r.rt.CallsOf("PodWorkspaceWork")
@@ -51,12 +30,6 @@ func (r *podUpdateRig) wantEveryHeadSentTheMergedHead() {
 	}
 }
 
-// (g) over a squash-merged head: each of the round's three replacements of P, through a process,
-// by issue and at a launch, over a drift that breaks the pod, has the launcher read every head of
-// P's disk, sent the merged head the issue's record names. The disk's one commit that origin lacks
-// is that head, so the read finds nothing and the replacement goes on: its line names P's uid, the
-// scope allHeads, the clean result and the merged head the read was sent. The control's commit that
-// is no merged head keeps P, and the keep's line names that commit and not the merged head.
 func TestARoundReplacesAPodAPauseStoppedARoleInOnTheSquashMergedHeadOverTheReadOfEveryHead(t *testing.T) {
 	t.Parallel()
 	for _, route := range stoppedPodRoutes {
@@ -102,18 +75,11 @@ func TestARoundReplacesAPodAPauseStoppedARoleInOnTheSquashMergedHeadOverTheReadO
 	}
 }
 
-// squashMergedReleaseCases are the disks of the releases' cases over a squash-merged head: the
-// merge snapshot's head alone, and the control, with a commit that is no merged head beside it.
 var squashMergedReleaseCases = []stoppedReleaseCase{
 	{name: "the squash-merged head alone", mergedHead: true},
 	{name: "control: a commit that is no merged head beside it", mergedHead: true, unbookmarked: true},
 }
 
-// releaseOverASquashMergedHead runs c's release of P, the idle release, or the release of a pod no
-// claim owns where unowned, after every claim of P stopped again: the pass marks the launcher's read
-// of every head of P, the read is made once and sent the merge snapshot's head, and P goes over the
-// clean read, the check's line naming the head, or, for the control, stays, the decline's line
-// naming it.
 func releaseOverASquashMergedHead(t *testing.T, c stoppedReleaseCase, unowned bool) {
 	t.Helper()
 	rig := newIdleRig(t)
@@ -146,8 +112,6 @@ func releaseOverASquashMergedHead(t *testing.T, c stoppedReleaseCase, unowned bo
 	}
 }
 
-// (h) over a squash-merged head, the idle release: the implementer is ready in P since the pause's
-// stop, the release's check is P's launcher's read of every head, sent the merged head, and P goes.
 func TestTheIdleReleaseLetsAPodAPauseStoppedARoleInOnTheSquashMergedHeadGo(t *testing.T) {
 	t.Parallel()
 	for _, c := range squashMergedReleaseCases {
@@ -158,9 +122,6 @@ func TestTheIdleReleaseLetsAPodAPauseStoppedARoleInOnTheSquashMergedHeadGo(t *te
 	}
 }
 
-// (h) over a squash-merged head, the release of a pod no claim owns: P's hold ended at the
-// implementer's ready and every claim of P stopped again, so only the stop covers P; the release's
-// check is P's launcher's read of every head, sent the merged head, and P goes.
 func TestTheUnownedReleaseLetsAPodAPauseStoppedARoleInOnTheSquashMergedHeadGo(t *testing.T) {
 	t.Parallel()
 	for _, c := range squashMergedReleaseCases {

@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// draftFlow answers the three reads the loader's pullRequestOf asks of the engine, CommentReviews
-// with comment; any other call panics on the nil Engine it embeds.
 type draftFlow struct {
 	workflowcore.Engine
 	comment bool
@@ -20,9 +18,6 @@ func (draftFlow) HeadChecks(record.PullRequest) string { return "" }
 
 func (f draftFlow) CommentReviews() bool { return f.comment }
 
-// The loader gives the core each pull request with its draft flag (record.PullRequest.Draft), so
-// the core leaves a linked draft out of the review round as the engine's mergesInRound does.
-// Control: a pull request that is no draft is given as none.
 func TestTheLoaderGivesThePullRequestsDraftFlag(t *testing.T) {
 	t.Parallel()
 	c := workflowcore.New(nil, draftFlow{})
@@ -35,10 +30,6 @@ func TestTheLoaderGivesThePullRequestsDraftFlag(t *testing.T) {
 	}
 }
 
-// The loader gives the core each pull request with the project's review_on_github comment
-// (workflowcore.Engine's CommentReviews), so a round the core finds stuck names the reviewer's
-// verdict at its completion as what ends it, as the engine's own stuck notices do. Control: a
-// project at approve gives each pull request with CommentReviews false.
 func TestTheLoaderGivesTheProjectsCommentReviews(t *testing.T) {
 	t.Parallel()
 	for _, comment := range []bool{true, false} {

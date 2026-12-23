@@ -13,17 +13,9 @@ import (
 	"testing"
 )
 
-// HTTPOrigin is a real git http-backend, over TLS, that serves Remote, a bare repository, as
-// <Base>/<owner>/<name>: a deployment's git origin (workspace.GitOrigin) as a Go client of the git
-// protocol reaches it, with no proxy. CA is the PEM of the certificate its TLS presents, which such
-// a client trusts for Base alone. Every request must present the token it takes over Basic auth as
-// GitHub's x-access-token, or is refused 401 as GitHub refuses it.
 type HTTPOrigin struct {
-	// Base is the origin's https base URL, under which <owner>/<name> is Remote.
-	Base string
-	// CA is the PEM certificate the origin's TLS presents.
-	CA []byte
-	// Remote is the bare repository the origin serves as <owner>/<name>.
+	Base   string
+	CA     []byte
 	Remote string
 
 	token     string
@@ -31,9 +23,6 @@ type HTTPOrigin struct {
 	passwords []string
 }
 
-// NewHTTPOrigin is an HTTPOrigin serving remote as repository, `<owner>/<name>`, that takes token.
-// It runs the git first on the test process's PATH as its http-backend, and stops when the test
-// ends.
 func NewHTTPOrigin(tb testing.TB, remote, repository, token string) *HTTPOrigin {
 	tb.Helper()
 	git, err := exec.LookPath("git")
@@ -70,7 +59,6 @@ func NewHTTPOrigin(tb testing.TB, remote, repository, token string) *HTTPOrigin 
 	return o
 }
 
-// Presented is every password a request presented, in order.
 func (o *HTTPOrigin) Presented() []string {
 	o.mu.Lock()
 	defer o.mu.Unlock()

@@ -69,7 +69,6 @@ func (w *awarenessLimitWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return filtered, buffers, nil
 }
 
-// Unwrap gives http.ResponseController the writer underneath.
 func (w *awarenessLimitWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 type awarenessLimitConn struct {
@@ -97,19 +96,6 @@ func newAwarenessLimitConn(conn net.Conn, room string, pending []byte, logger *s
 	return &awarenessLimitConn{Conn: conn, room: room, end: end, logger: logger, live: make(map[uint64]struct{}), src: bufio.NewReader(source)}
 }
 
-// Read hands ygo the rewritten stream: it reads whole frames from the socket until it has bytes
-// for ygo, as the socket's own reads would block until a frame arrives.
-//
-// A message is applied once ygo's reader has its last byte, and no message the page completes
-// after the socket's end may be applied, whenever that message began (socket_end.go). So Read
-// decides each message at its completion: it hands over every byte of a message's final frame
-// but the last, takes that last byte off the page, and only then asks end. A socket that has not
-// ended gets the byte, and ygo the message. A socket that has ended does not: the message stays
-// incomplete in ygo's reader for good, Read hands over nothing more, and it discards what the
-// page sends until ygo closes the connection. If the filter read the first frame before an end
-// that sends a close, but ygo requests the last byte after it, this also discards the close reply.
-// The closing handshake then waits out ygo's five-second timeout unless EOF, a transport
-// error or server shutdown ends the read first, even if the filter had passed no payload yet.
 func (c *awarenessLimitConn) Read(p []byte) (int, error) {
 	if c.abandoned {
 		return 0, c.discard()

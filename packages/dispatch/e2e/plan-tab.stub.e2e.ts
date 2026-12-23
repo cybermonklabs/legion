@@ -8,8 +8,6 @@ import { expect } from "@playwright/test";
 import { createIssue, createIssueArtifact, createPlanReview, createProject } from "./api";
 import { stubbed } from "./stub/stub-test";
 
-/** The spec the plan's tasks serve. A `serves` pointer is refused unless it names a block that
- *  exists, so the requirements are written with the issue, before the plan points at one. */
 const spec = `:::requirement{#r1}
 Every issue page shows a Plan tab.
 :::
@@ -23,8 +21,6 @@ const test = stubbed(async () => {
   await createProject({ key: "PLN", name: "Planning" });
   const issue = await createIssue({ project: "PLN", spec, title: "Plan tab" });
   const plan = await createIssueArtifact(issue.key, {
-    // A `needs` pointer names a task of the plan's own document, so both tasks are written in
-    // the one upload that makes the plan.
     content: `How ${issue.key} is built.
 
 :::plan_task{#t0 serves="dispatch://${issue.key}/spec#b-r1"}
@@ -42,12 +38,7 @@ Draw the panel.
   return { issue: issue.key };
 });
 
-// The row reads what the Plan tab draws from the plan the server already stored, so it runs
-// against a recording rather than against a harness (packages/dispatch/e2e/stub/README.md,
-// "The stubbed layer").
 // SLOW(>=2s): 2.0 s on replay - one load of the Plan tab, which opens the plan's live document
-// room and resolves the four references the two tasks draw (each task's own block title, both
-// `serves` pointers and the one `needs` pointer) before the first assertion can read.
 test("the Plan tab shows each plan task with the requirements it serves and the tasks it needs, and the plan review's approval", async ({
   page,
   scene,
@@ -55,15 +46,11 @@ test("the Plan tab shows each plan task with the requirements it serves and the 
   await page.goto(`/issues/${scene.issue}/plan`);
   await expect(page.getByTestId("plan-tab")).toBeVisible();
 
-  // A plan is approved by its plan review, never by a person, and the chip beside it says so.
   await expect(page.getByTestId("plan-approval")).toContainText("Approved by plan review v1");
 
-  // Only the `plan_task` blocks are tasks; the plan's prose is the document's to draw.
   const tasks = page.getByTestId("plan-task");
   await expect(tasks).toHaveCount(2);
 
-  // The tasks are listed in document order; a task is not picked out by its words, since the
-  // task after it draws those same words in its `needs` row.
   const routes = tasks.nth(0);
   await expect(routes).toContainText("Add the routes.");
   await expect(
@@ -71,7 +58,6 @@ test("the Plan tab shows each plan task with the requirements it serves and the 
       name: "Every issue page shows a Plan tab.",
     })
   ).toHaveAttribute("href", `/issues/${scene.issue}/spec#b-r1`);
-  // A task nothing comes before says so rather than showing an empty row.
   await expect(routes.getByTestId("plan-task-needs")).toHaveText("Needsnone");
 
   const panel = tasks.nth(1);

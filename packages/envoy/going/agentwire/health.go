@@ -9,10 +9,6 @@ var healthSamples = [...]string{
 	"/gc/gomemlimit:bytes",
 }
 
-// RuntimeHealth is this process's Go runtime figures as Health holds them: its goroutines, its
-// live heap as of the last collection, all the memory the runtime has mapped, and its memory limit
-// (GOMEMLIMIT, math.MaxInt64 where none is set). The agent sends its own with each renew, and the
-// server reads its own the same way, so the two processes' figures mean the same.
 func RuntimeHealth() Health {
 	samples := make([]metrics.Sample, len(healthSamples))
 	for index, name := range healthSamples {

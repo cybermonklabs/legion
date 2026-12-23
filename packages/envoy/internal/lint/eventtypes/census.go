@@ -30,7 +30,6 @@ type census struct {
 
 func (*census) AFact() {}
 
-// Package is what one package found in its non-test files.
 type Package struct {
 	Path     string
 	Writes   []Write
@@ -43,24 +42,17 @@ type Package struct {
 	Stores   []string
 }
 
-// Unstored is an exported field or variable no value the package stores in reaches, by its Key
-// (sinkVar's), and the fault the rule reports where no package the server reaches stores in it.
 type Unstored struct {
 	Key   string
 	Fault Fault
 }
 
-// Write is one type a package gives an event: Into is where the value becomes the event's type, or
-// is handed to another package's sink, and From is where the string is written.
 type Write struct {
 	Type string
 	Into report.Site
 	From report.Site
 }
 
-// Fault is one value an event's type is set from that the rule cannot follow: At is the value,
-// What says what it is, and Into is where the value it was followed from becomes an event's type,
-// or is handed to another package's sink.
 type Fault struct {
 	At   report.Site
 	What string
@@ -73,8 +65,6 @@ type sinkParams struct {
 
 func (*sinkParams) AFact() {}
 
-// SinkParam is one parameter of a sinkParams function, by its index, and where the value it was
-// followed from becomes an event's type.
 type SinkParam struct {
 	Index int
 	Into  report.Site

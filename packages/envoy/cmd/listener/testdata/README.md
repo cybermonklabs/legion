@@ -1,26 +1,6 @@
 # The listener's test data
 
-## recipient-counts-at-main.json
-
-`TestRecipientCountsEqualMainsOverOneThousandPublishes` (`recipients_main_counts_test.go`) holds the listener's recipient counts to this file.
-It holds the counts that main's `recipientCounts` answered for the test's 1,000 seeded publishes over the test's seeded records.
-Each line is one publish: its topic, its sender, whether the send takes JetStream, and its two counts, `recipients` and `recipients_connected`.
-A count that the listener left out is left out of the line too.
-
-The baseline is main at `6ca92815b54f911aedaa2c14521377f41a752a48`.
-The file was written there, with `recipients_main_counts_test.go` and `recipients_bench_test.go` copied into `packages/envoy/cmd/listener/`.
-The test fills its stores with the fill in `recipients_bench_test.go` (`openFilledStores`), so it needs both files.
-The command, from `packages/envoy`:
-
-```sh
-go test -count=1 -run '^TestRecipientCountsEqualMainsOverOneThousandPublishes$' ./cmd/listener/ -update
-```
-
-Two runs of that command at the baseline wrote byte-identical files, and so did a run at main `e1406d7c2db599fec9c590e69fcacfdd88fc0b37`.
-Run that command only at the baseline, since the file holds main's counts: at a later tree it writes that tree's counts.
-The command names its test with `-run` because the package's one `-update` flag, which `recipients_main_counts_test.go` declares, also has `TestTheTooLargeNoticeFixtureIsTheBuildersOwn` write `packages/contracts/fixtures/relay-too-large-notice.json` at the current tree.
-
-### The count's cost
+## The recipient count's cost
 
 `BenchmarkRecipientCountsOnBroadTopics` (`recipients_bench_test.go`) times `recipientCounts` on the topics of `broadTopics`, which 50 live sessions follow, beside 20,000 or 200,000 remembered sessions that stopped a day ago and follow neither topic, with the interest rows on 1 or 50 machines.
 The count's work grows with the followers of the topic, and not with the remembered sessions that do not follow it, nor with the machines.
@@ -81,4 +61,3 @@ The ratios below divide medians:
 The head's four ratios are at most 1.25.
 The baseline is a reading, not a pass condition.
 The control that walks every known-session record grows by more than 5 at both machine counts, and the control that walks each machine's tree exceeds 1.25 at both sizes: each fails the bound it is meant to test.
-The same Job ran the fixture command above at the baseline: the file it wrote equals the committed fixture byte for byte, and a copy whose committed fixture has one count changed fails the comparison.

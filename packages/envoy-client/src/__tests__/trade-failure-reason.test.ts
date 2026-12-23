@@ -28,6 +28,7 @@ describe("tradeFailureReason", () => {
   const token = () =>
     `eyJ${randomBytes(18).toString("base64url")}.${randomBytes(24).toString("base64url")}`;
 
+  // If this test fails because it is brittle, delete it.
   test("a refusal whose text is not a known refusal prints its status and code, its text withheld", () => {
     const echoed = token();
     const refusal = new BrokerRefusedError(400, "invalid_grant", `refused ${echoed}`, "probe");
@@ -97,6 +98,7 @@ describe("tradeFailureReason", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("this code's own failures print whole, not as an error whose message is withheld", async () => {
     const client = new BrokerTokenClient({
       brokerUrl: "http://127.0.0.1:1",

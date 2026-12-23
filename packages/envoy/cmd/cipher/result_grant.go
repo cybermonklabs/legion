@@ -28,18 +28,6 @@ import (
 	"github.com/sjawhar/envoy/tlstimeout"
 )
 
-// cmdResultGrant proves a GitHub workflow run at the broker's token endpoint and runs COMMAND
-// with the proxy placeholder of the run's result grant (cipherclient.Client.AirlockPlaceholder),
-// so the command's result writes reach Dispatch only through the broker's airlock proxy, which
-// holds the run's results token and the key it is bound to. This process holds neither: the DPoP
-// key it proves the trade with is made here, in memory, never written, and dies with the exec.
-//
-// Nothing runs when the trade is refused, when the client refuses the placeholder answered as not
-// of the form the broker mints a result grant's in (cipherclient.ErrPlaceholderForm), when
-// DISPATCH_URL names a host the grant does not bind or is not https on port 443 - the command's
-// writes would go around the proxy with the placeholder in them - or when the airlock release
-// cannot be prepared. In a GitHub job the placeholder and the proxy password are masked before the
-// command can print them.
 func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 	sep := -1
 	for i, arg := range args {
@@ -88,9 +76,6 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	subject := &runIdentity{Source: source}
-	// The trade sends over http.DefaultTransport with a record of each TLS handshake timeout it
-	// meets (tlsTimeouts), on a client with no bound of its own, as http.DefaultClient has
-	// none: ctx below bounds the call.
 	recorded := &http.Client{Transport: tlstimeout.Transport(http.DefaultTransport, tlsTimeouts)}
 	client, err := cipherclient.New(cipherclient.Config{
 		BrokerURL: base, Key: key, Subject: subject, NoLauncherCredential: true,
@@ -120,23 +105,16 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 	dispatchURL := os.Getenv("DISPATCH_URL")
 	host := dispatchHost(dispatchURL)
 	if !proxyrules.HostBound(hosts, host) {
-		// No host of the broker's answer goes in this line: it prints before the mask, on stderr,
-		// which a GitHub job's log shows, so such a host could write a workflow command there or
-		// show the placeholder unmasked.
 		fmt.Fprintf(stderr, "agent-secrets result-grant: DISPATCH_URL names %s, which the airlock does not bind, so the command's writes would go around it; nothing was run\n",
 			redact.OneLine(cmp.Or(host, "no host")))
 		return 1
 	}
 	if !throughTheProxy(dispatchURL) {
-		// The child's HTTPS_PROXY covers https alone, and the proxy reads a bound host on 443
-		// alone: an http URL would send the placeholder in the clear straight to the host, and
-		// another port would tunnel the write past the proxy's checks.
 		fmt.Fprintf(stderr, "agent-secrets result-grant: DISPATCH_URL names %s, which the airlock binds, but not as https on port 443, the one way the command's writes go through the airlock's proxy; otherwise they would go around it; nothing was run\n",
 			redact.OneLine(host))
 		return 1
 	}
 	if os.Getenv("GITHUB_ACTIONS") == "true" {
-		// Either credential could appear in the child's output, including in a proxy error.
 		fmt.Fprintf(stdout, "::add-mask::%s\n", grant.Placeholder)
 		if grant.Release.ProxyPassword != grant.Placeholder {
 			fmt.Fprintf(stdout, "::add-mask::%s\n", grant.Release.ProxyPassword)
@@ -144,16 +122,6 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 		proxyBasic := base64.StdEncoding.EncodeToString([]byte(cipheraddr.AirlockProxyUser + ":" + grant.Release.ProxyPassword))
 		fmt.Fprintf(stdout, "::add-mask::%s\n", proxyBasic)
 	}
-	// The command gets the placeholder and no identity of the run's own: buildChildEnv drops
-	// every AGENT_SECRETS_* variable but sessionIdentityVars, AGENT_SECRETS_MACHINE_IDENTITY
-	// among them, which would let an `agent-secrets` the command runs trade the run's token again,
-	// and GitHub's OIDC token request is dropped here (oidcRequestVars), with which the command could
-	// ask GitHub for the run's token itself. Its one name goes in its environment by the exec form's
-	// variable rule (releasedVariables), and it is released no value, so the trust decided and
-	// written is its inherited environment's with the placeholder in it, as the exec form decides it
-	// (prepareProxyTrustForCommand). Its git takes the run's proxy for the hosts the results name
-	// binds, as the exec form's does (gitProxyPairs), so a git call of the command to Dispatch goes
-	// through the proxy as its HTTPS_PROXY says.
 	environ := slices.DeleteFunc(os.Environ(), func(variable string) bool {
 		name, _, _ := strings.Cut(variable, "=")
 		return slices.Contains(oidcRequestVars, name)
@@ -180,26 +148,12 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// oidcRequestVars are GitHub's OIDC token request, the URL and the bearer with which a job that
-// holds `id-token: write` asks GitHub for the run's token. cmdResultGrant reads them to prove the
-// run (cipherclient.MachineIdentity) and its command gets neither: the command writes with the
-// placeholder alone, and with them it could ask GitHub for the run's token and trade it at the
-// broker for a grant of its own. The exec form's child keeps them, since a command run there, such
-// as a signer of the job's own, may ask GitHub for a token.
 var oidcRequestVars = []string{cipherclient.ActionsIDTokenRequestURLVar, cipherclient.ActionsIDTokenRequestTokenVar}
 
-// errNotAWorkflowRun is runIdentity's refusal of a token the identity answered under another type
-// than a GitHub workflow run's.
 var errNotAWorkflowRun = errors.New("the identity is no GitHub workflow run")
 
-// placeholderFormRefusal is result-grant's line on stderr for the client's refusal of a
-// placeholder that is not of the form the broker mints a result grant's in
-// (cipherclient.ErrPlaceholderForm), whose text names the form by its public prefix and length and
-// quotes no part of the placeholder.
 const placeholderFormRefusal = "agent-secrets result-grant: %s; nothing was run\n"
 
-// runIdentity is the run's identity as the trade reads it: a workflow run's token and nothing
-// else, and each token it answered kept so that an error this command prints can be cut of it.
 type runIdentity struct {
 	cipherclient.Source
 	given []string
@@ -216,7 +170,6 @@ func (r *runIdentity) Token(ctx context.Context) (string, string, error) {
 	return token, kind, err
 }
 
-// cut is text with every token the identity answered written as [redacted].
 func (r *runIdentity) cut(text string) string {
 	for _, token := range r.given {
 		text = strings.ReplaceAll(text, token, "[redacted]")
@@ -224,7 +177,6 @@ func (r *runIdentity) cut(text string) string {
 	return text
 }
 
-// airlockReleaseOf is the token endpoint's airlock release as the exec form reads one.
 func airlockReleaseOf(release oauthwire.AirlockRelease) *AirlockRelease {
 	names := make(map[string]AirlockName, len(release.Names))
 	for name, held := range release.Names {
@@ -233,9 +185,6 @@ func airlockReleaseOf(release oauthwire.AirlockRelease) *AirlockRelease {
 	return &AirlockRelease{ProxyURL: release.ProxyURL, CACertificate: release.CACertificate, ProxyPassword: release.ProxyPassword, Names: names}
 }
 
-// dispatchHost is the host DISPATCH_URL names, without its port and ASCII lower-cased as the proxy
-// folds a host (fold.ASCII), and "" for a value that is no URL with a host. Whether the grant binds
-// it is the proxy's own rule, proxyrules.HostBound.
 func dispatchHost(value string) string {
 	parsed, err := url.Parse(strings.TrimSpace(value))
 	if err != nil {
@@ -244,9 +193,6 @@ func dispatchHost(value string) string {
 	return fold.ASCII(parsed.Hostname())
 }
 
-// throughTheProxy reports whether DISPATCH_URL is an https URL on port 443, written or left to the
-// scheme: the one form of a write to a bound host that the child's HTTPS_PROXY sends to the airlock's
-// proxy and the proxy reads (it decrypts a bound host on 443 alone).
 func throughTheProxy(value string) bool {
 	parsed, err := url.Parse(strings.TrimSpace(value))
 	return err == nil && parsed.Scheme == "https" && (parsed.Port() == "" || parsed.Port() == "443")

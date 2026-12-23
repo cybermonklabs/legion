@@ -450,12 +450,6 @@ func TestInstallResolvesSymlinksAndTakesTheURLFromTheEnvironment(t *testing.T) {
 	}
 }
 
-// TestInstallWritesTheHelpersEnvironmentIntoTheUnit: each helper setting set in install's
-// environment (the socket, the operator file, the machine file and the key directory whose
-// sign-ins say whose authority a session enrols under, beside the broker URL) becomes an
-// Environment= line, so the unit's helper reads the machine file and listens on the socket
-// install probed; one that is unset is left out, and a value a unit line would need escaped is
-// refused, writing nothing.
 func TestInstallWritesTheHelpersEnvironmentIntoTheUnit(t *testing.T) {
 	r := newInstallRig(t)
 	set := map[string]string{
@@ -493,12 +487,6 @@ func TestInstallWritesTheHelpersEnvironmentIntoTheUnit(t *testing.T) {
 	}
 }
 
-// TestInstallWritesTheResolvedSignInDirectoryIntoTheUnit: the sign-in store falls back to
-// $XDG_STATE_HOME/agent-secrets (cipherclient.SignIns), and the unit carries neither this
-// shell's AGENT_SECRETS_SIGNIN_DIR nor its XDG_STATE_HOME. So install resolves the directory
-// and writes it, set or not: copied only when set, a box with a non-default XDG_STATE_HOME has
-// `agent-secrets login` write one directory while the unit's helper reads ~/.local/state, and
-// every session on it enrols as the machine rather than as the person signed in.
 func TestInstallWritesTheResolvedSignInDirectoryIntoTheUnit(t *testing.T) {
 	for _, c := range []struct{ name, stateHome, named string }{
 		{name: "a state home of its own", stateHome: "state"},
@@ -527,11 +515,6 @@ func TestInstallWritesTheResolvedSignInDirectoryIntoTheUnit(t *testing.T) {
 	}
 }
 
-// TestInstallWritesThisMachinesIdentityIntoTheUnit: without these the installed helper proves
-// no identity of its own — it falls back to the device-grant machine login, which a broker with
-// BROKER_MACHINE_LOGIN_URL unset does not serve — and knows no sign-in client, so it ignores
-// every `agent-secrets login` on the box. Each is written when set, with the same escaping and
-// absolute-path rules as the helper's own files.
 func TestInstallWritesThisMachinesIdentityIntoTheUnit(t *testing.T) {
 	const deviceSecret = "example-device-secret"
 	r := newInstallRig(t)
@@ -580,9 +563,6 @@ func TestInstallWritesThisMachinesIdentityIntoTheUnit(t *testing.T) {
 	}
 }
 
-// TestInstallRefusesARelativeHelperPath: the unit's helper runs in another working directory than
-// install, so a relative path in any variable install writes would name another file; install
-// refuses it, naming the variable, and writes nothing.
 func TestInstallRefusesARelativeHelperPath(t *testing.T) {
 	for _, name := range []string{
 		"AGENT_SECRETS_HELPER_SOCK", "AGENT_SECRETS_OPERATOR_FILE", "AGENT_SECRETS_MACHINE_FILE",
@@ -620,8 +600,6 @@ func TestInstallIsANoOpWhenNothingChanged(t *testing.T) {
 	}
 }
 
-// TestInstallNarrowsAnUnchangedUnitAnOlderInstallLeftReadable: a unit an older install wrote
-// 0644 holds the same broker URL; a re-run with nothing changed leaves it 0600 and runs nothing.
 func TestInstallNarrowsAnUnchangedUnitAnOlderInstallLeftReadable(t *testing.T) {
 	r := newInstallRig(t)
 	if err := r.run("--url", "https://secrets.example"); err != nil {
@@ -654,13 +632,6 @@ func TestInstallDrainsAndRestartsAHelperWithNoSessions(t *testing.T) {
 	}
 }
 
-// TestInstallCannotTellWhetherTheRestartReplacedTheHelperWhenAReadFails: systemctl's restart
-// answers success, and a read of the unit's main process, before or after it, fails. The restart
-// may well have replaced the helper install drained, so install's error says install could not
-// tell whether the restart replaced the helper, never that the helper was not restarted. Install
-// undrains, which changes nothing on a new helper and lets an old one take sessions again, except
-// while a job for the unit is still queued, which the error then names. An undrain the helper
-// refused is an attempt, and the error says so.
 func TestInstallCannotTellWhetherTheRestartReplacedTheHelperWhenAReadFails(t *testing.T) {
 	for _, tc := range []struct {
 		name, marker, read, says string
@@ -701,9 +672,6 @@ func TestInstallCannotTellWhetherTheRestartReplacedTheHelperWhenAReadFails(t *te
 	}
 }
 
-// TestUnitPropertyNamesTheBoundOfAReadThatDoesNotAnswer: a read of the unit still running at
-// systemctlReadTimeout is killed, and its error names that bound rather than the kill. The fake
-// systemctl never answers; the test ends the read's bound once it is running.
 func TestUnitPropertyNamesTheBoundOfAReadThatDoesNotAnswer(t *testing.T) {
 	bin := t.TempDir()
 	if err := testexec.WriteFile(filepath.Join(bin, "systemctl"), []byte("#!/bin/sh\n"+systemctlSleep+"\n"), 0o755); err != nil {
@@ -724,9 +692,6 @@ func TestUnitPropertyNamesTheBoundOfAReadThatDoesNotAnswer(t *testing.T) {
 	}
 }
 
-// TestInstallNeverRestartsAHelperThatCannotDrain: a helper without the drain op cannot refuse a
-// register between install's check and the restart, so install lists its sessions (none here, or
-// two) and says to restart at a quiet moment, never restarting it itself.
 func TestInstallNeverRestartsAHelperThatCannotDrain(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -756,8 +721,6 @@ func TestInstallNeverRestartsAHelperThatCannotDrain(t *testing.T) {
 	}
 }
 
-// TestInstallDoesNotRestartAHelperThatWasNotRunning: enable --now starts the new unit, so no
-// restart follows.
 func TestInstallDoesNotRestartAHelperThatWasNotRunning(t *testing.T) {
 	r := newInstallRig(t)
 	if err := r.run("--url", "https://secrets.example"); err != nil {
@@ -808,8 +771,6 @@ func TestInstallRefusesWithoutAURL(t *testing.T) {
 	}
 }
 
-// TestInstallRefusesAnEscapedURLWithoutNamingItsCredential: a password with a character a URL
-// must percent-escape trips the unit's escaping check, and the refusal names the URL redacted.
 func TestInstallRefusesAnEscapedURLWithoutNamingItsCredential(t *testing.T) {
 	r := newInstallRig(t)
 	err := r.run("--url", userinfoURL("https", "tokuser9f3", "hunter2pw%40x", "broker.invalid"))
@@ -821,8 +782,6 @@ func TestInstallRefusesAnEscapedURLWithoutNamingItsCredential(t *testing.T) {
 	}
 }
 
-// TestInstallRefusesAnExecutablePathSystemdWouldSplit: ExecStart splits on whitespace and expands
-// specifiers, so install refuses such a path rather than escaping it.
 func TestInstallRefusesAnExecutablePathSystemdWouldSplit(t *testing.T) {
 	r := newInstallRig(t)
 	spaced := filepath.Join(filepath.Dir(r.exe), "my helper")
@@ -834,10 +793,6 @@ func TestInstallRefusesAnExecutablePathSystemdWouldSplit(t *testing.T) {
 	}
 }
 
-// TestInstallRefusesAHelperItsUnitDoesNotRun: a helper answers on the socket while the unit is
-// not active, so something else started it; enabling the unit would start a second helper on
-// its socket. install lists that helper's sessions, says to stop it, and writes and starts
-// nothing.
 func TestInstallRefusesAHelperItsUnitDoesNotRun(t *testing.T) {
 	r := newInstallRig(t)
 	r.write("active", "inactive\n")
@@ -861,9 +816,6 @@ func TestInstallRefusesAHelperItsUnitDoesNotRun(t *testing.T) {
 	}
 }
 
-// TestInstallUndrainsWhenTheRestartFails: a drain found no sessions, so the helper refuses new
-// ones, and then the restart failed: install undrains, so the running helper takes sessions
-// again, and returns the restart's error.
 func TestInstallUndrainsWhenTheRestartFails(t *testing.T) {
 	r := newInstallRig(t)
 	r.set(failRestart)
@@ -881,10 +833,6 @@ func TestInstallUndrainsWhenTheRestartFails(t *testing.T) {
 	}
 }
 
-// TestInstallUndrainsWhenTheRestartLeavesTheSameMainProcess: systemctl's restart answers success
-// but the unit's main process is the one it was before, so the restart reached no process of the
-// helper install drained: install undrains, so that helper takes sessions again, and returns an
-// error.
 func TestInstallUndrainsWhenTheRestartLeavesTheSameMainProcess(t *testing.T) {
 	r := newInstallRig(t)
 	r.set(sameProcess)
@@ -900,10 +848,6 @@ func TestInstallUndrainsWhenTheRestartLeavesTheSameMainProcess(t *testing.T) {
 	}
 }
 
-// TestInstallUndrainsWhenTheRestartOutlivesItsTimeout: a restart still running at its timeout
-// (helper.InstallRestartTimeout) is one install stops waiting for; with no job left queued for
-// the unit and its main process unchanged, install undrains and returns an error naming the
-// timeout. The test ends the restart's bound once the restart is running.
 func TestInstallUndrainsWhenTheRestartOutlivesItsTimeout(t *testing.T) {
 	r := newInstallRig(t)
 	r.set(blockRestart)
@@ -925,11 +869,6 @@ func TestInstallUndrainsWhenTheRestartOutlivesItsTimeout(t *testing.T) {
 	}
 }
 
-// TestInstallLeavesTheDrainWhileItsTimedOutRestartIsQueued: killing systemctl at the timeout
-// leaves systemd's restart job queued for the unit. An undrain then would let a session register
-// on the helper that job is about to stop, and lose its grants when it does, which is what the
-// drain is for; so install leaves the helper draining while a job for the unit is queued, says
-// so, and leaves the drain to end with the restart or at the helper's own bound.
 func TestInstallLeavesTheDrainWhileItsTimedOutRestartIsQueued(t *testing.T) {
 	r := newInstallRig(t)
 	r.set(blockRestart, queueRestart)
@@ -948,9 +887,6 @@ func TestInstallLeavesTheDrainWhileItsTimedOutRestartIsQueued(t *testing.T) {
 	}
 }
 
-// TestInstallNeverRestartsWhenASessionArrivesBeforeTheDrain: the running check finds no sessions,
-// but one registers before the drain, which finds it: install does not restart, and prints the
-// session and why.
 func TestInstallNeverRestartsWhenASessionArrivesBeforeTheDrain(t *testing.T) {
 	r := newInstallRig(t)
 	r.serve(t, &fakeHelper{arriving: []helper.SessionInfo{{PID: 43, RuntimeID: "rt-late"}}})
@@ -966,9 +902,6 @@ func TestInstallNeverRestartsWhenASessionArrivesBeforeTheDrain(t *testing.T) {
 	}
 }
 
-// TestInstallRestartsOnTheReRunItAsksFor: an install that changes the unit while sessions are
-// registered does not restart and says to re-run with --restart-with-sessions; that re-run, the
-// unit now unchanged, restarts the running helper.
 func TestInstallRestartsOnTheReRunItAsksFor(t *testing.T) {
 	r := newInstallRig(t)
 	r.serve(t, &fakeHelper{sessions: []helper.SessionInfo{{PID: 41, RuntimeID: "rt-a"}}})
@@ -990,9 +923,6 @@ func TestInstallRestartsOnTheReRunItAsksFor(t *testing.T) {
 	}
 }
 
-// TestInstallRefusesAnUnmanagedHelperWhenTheUnitMatches: the unit file already holds the bytes
-// install would write, but the unit is not active and a helper answers on the socket: install
-// still refuses, naming the socket, and runs nothing.
 func TestInstallRefusesAnUnmanagedHelperWhenTheUnitMatches(t *testing.T) {
 	r := newInstallRig(t)
 	if err := r.run("--url", "https://secrets.example"); err != nil {
@@ -1010,8 +940,6 @@ func TestInstallRefusesAnUnmanagedHelperWhenTheUnitMatches(t *testing.T) {
 	}
 }
 
-// TestInstallStartsAnUnchangedUnitThatIsNotActive: the unit file matches but the unit is not
-// running and nothing answers on the socket: install enables and starts it.
 func TestInstallStartsAnUnchangedUnitThatIsNotActive(t *testing.T) {
 	r := newInstallRig(t)
 	if err := r.run("--url", "https://secrets.example"); err != nil {

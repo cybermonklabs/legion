@@ -17,26 +17,15 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// These tests run the bootcmd entry that formats and mounts the data disk as the golden holds it,
-// under the shell shellCommand names, with the device's path replaced by a file's. blkid and cmp
-// are this machine's (util-linux and GNU diffutils), as on Container-Optimized OS; cmp runs
-// through a stub that records its arguments. blockdev reads a block device's size and no file's,
-// so a stub prints the file's size; mkfs.ext4, fsck.ext4 and mount are stubs that record their
-// arguments and exit as each row says. The ext4 images are made by this machine's mkfs.ext4
-// (e2fsprogs): the tests fail, never skip, without it, blkid or cmp.
-
 const dataDevice = "/dev/disk/by-id/google-data"
 
-// sentinel is data written on a disk that no line the entry prints may carry.
 const sentinel = "PERSISTED-JETSTREAM-DATA"
 
-// diskRun is one run of the entry: its stdout and stderr, and each stubbed command's arguments.
 type diskRun struct {
 	stdout, stderr string
 	calls          []string
 }
 
-// bootcmdEntry returns the one golden bootcmd entry that holds text.
 func bootcmdEntry(t *testing.T, text string) string {
 	t.Helper()
 	var doc gcp.CloudConfig
@@ -51,9 +40,6 @@ func bootcmdEntry(t *testing.T, text string) string {
 	return found[0]
 }
 
-// runEntry runs entry with device, as a shell word, in place of the data disk's path. Each name in
-// stubs is a script first on PATH that records its arguments and then runs the shell text given
-// (exits, prints or runs).
 func runEntry(t *testing.T, entry, device string, stubs map[string]string) diskRun {
 	t.Helper()
 	bin := t.TempDir()
@@ -77,19 +63,14 @@ func runEntry(t *testing.T, entry, device string, stubs map[string]string) diskR
 	return run
 }
 
-// exits, prints and runs are stub bodies: exit with code, print out, or run the program at path
-// with the stub's arguments.
 func exits(code int) string    { return "exit " + strconv.Itoa(code) }
 func prints(out string) string { return "printf '%s\\n' '" + out + "'" }
 func runs(path string) string  { return "exec " + core.ShellQuote(path) + " \"$@\"" }
 
-// systemPath is this machine's PATH with the directories util-linux and e2fsprogs install into
-// added, which an unprivileged user's PATH can leave out.
 func systemPath() string {
 	return strings.Join([]string{os.Getenv("PATH"), "/usr/sbin", "/sbin"}, string(os.PathListSeparator))
 }
 
-// tool returns the path of name on systemPath, failing the test without it.
 func tool(t *testing.T, name string) string {
 	t.Helper()
 	for _, dir := range filepath.SplitList(systemPath()) {
@@ -101,7 +82,6 @@ func tool(t *testing.T, name string) string {
 	return ""
 }
 
-// image returns a file of size bytes, all zeros: what a new persistent disk reads as.
 func image(t *testing.T, size int64) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "disk")
@@ -112,8 +92,6 @@ func image(t *testing.T, size int64) string {
 	return path
 }
 
-// ext4 returns a 16 MiB file holding an ext4 filesystem of 4 KiB blocks, as a hub's disk has, made
-// by this machine's mkfs.ext4.
 func ext4(t *testing.T) string {
 	t.Helper()
 	path := image(t, 16<<20)
@@ -122,7 +100,6 @@ func ext4(t *testing.T) string {
 	return path
 }
 
-// write writes data at offset in the file at path.
 func write(t *testing.T, path string, offset int64, data []byte) {
 	t.Helper()
 	f, err := os.OpenFile(path, os.O_WRONLY, 0)
@@ -132,8 +109,6 @@ func write(t *testing.T, path string, offset int64, data []byte) {
 	require.NoError(t, f.Close())
 }
 
-// zeroedFirstMiB is an ext4 disk holding data at 2 MiB whose first MiB has since been zeroed: the
-// filesystem's data outlives what blkid reads.
 func zeroedFirstMiB(t *testing.T) string {
 	t.Helper()
 	disk := ext4(t)
@@ -142,8 +117,6 @@ func zeroedFirstMiB(t *testing.T) string {
 	return disk
 }
 
-// blkidExit is what blkid -p exits with on disk: 0 when it finds a filesystem, 2 when it finds
-// none.
 func blkidExit(t *testing.T, disk string) int {
 	t.Helper()
 	err := exec.CommandContext(gcp.ScriptContext(t), tool(t, "blkid"), "-p", disk).Run()
@@ -155,14 +128,11 @@ func blkidExit(t *testing.T, disk string) int {
 	return 0
 }
 
-// leftUnmounted is the one line the entry prints when it leaves the disk unmounted, for reason.
 func leftUnmounted(disk, reason string) string {
 	return "envoy-hub: data disk " + disk + " left unmounted: " + reason +
 		"; see docs/nats-hub.md, \"Repairing the data disk\"\n"
 }
 
-// diskStubs are the stubs a row runs the entry with, for the disk at path: blockdev prints its
-// size, cmp runs this machine's, and mkfs.ext4, fsck.ext4 and mount succeed. edits replace them.
 func diskStubs(t *testing.T, path string, edits map[string]string) map[string]string {
 	t.Helper()
 	size := "8388608"
@@ -179,13 +149,7 @@ func diskStubs(t *testing.T, path string, edits map[string]string) map[string]st
 	return stubs
 }
 
-// The disk is formatted only when blkid finds no filesystem on it and the whole device reads as
-// zeros, as a new persistent disk does: cmp reads it against /dev/zero to its end, stopping at the
-// first byte that is not zero. A disk blkid finds a filesystem on is checked and mounted without a
-// read. Any other disk is left unmounted, with one line naming the device and the reason and
-// nothing of what the disk holds: a filesystem whose first MiB or primary superblock was zeroed
-// still holds its files' blocks, which mkfs.ext4's discard would destroy, and a damaged superblock
-// alone e2fsck repairs from a backup.
+// If this test fails because it is brittle, delete it.
 func TestTheDataDiskIsFormattedOnlyWhenItReadsAsZerosToItsEnd(t *testing.T) {
 	t.Parallel()
 	entry := bootcmdEntry(t, "blkid -p ")
@@ -212,10 +176,10 @@ func TestTheDataDiskIsFormattedOnlyWhenItReadsAsZerosToItsEnd(t *testing.T) {
 	for _, row := range []struct {
 		name  string
 		disk  func(t *testing.T) string
-		blkid int // what this machine's blkid -p exits with on the disk; -1 when stubbed
+		blkid int
 		edits map[string]string
 		steps []string
-		why   string // the reason the line gives; "" when the disk is mounted
+		why   string
 	}{
 		{name: "a new disk, all zeros, is formatted", disk: func(t *testing.T) string { return image(t, 8<<20) }, blkid: 2,
 			steps: []string{"blockdev", "cmp", "mkfs", "fsck", "mount"}},
@@ -275,8 +239,6 @@ func TestTheDataDiskIsFormattedOnlyWhenItReadsAsZerosToItsEnd(t *testing.T) {
 	}
 }
 
-// A disk the entry refuses is not written, so every later boot, as the group recreates the VM on
-// the same disk, finds it as the first did and refuses it again: no boot formats it.
 func TestARefusedDataDiskIsNeverFormattedOnALaterBoot(t *testing.T) {
 	t.Parallel()
 	entry := bootcmdEntry(t, "blkid -p ")

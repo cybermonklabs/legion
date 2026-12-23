@@ -18,13 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// rewriteRig is a known-session store on the small-payload server (kvchunktest.SmallPayloadNATS, a
-// held bus client: each bucket call the bus bounds, and each write or read whose context names no
-// deadline, waits until the test's give-up), and the session it recorded, whose topics are past the
-// server's max payload, so the record is stored in chunks. The store's record clock moves only when
-// the test moves it, and its timer clock never moves, so no background pass runs: the rows run the
-// marker pass themselves, and every rewrite replaces the record's chunks and leaves their markers,
-// as each heartbeat's rewrite does.
 type rewriteRig struct {
 	conn   *nats.Conn
 	clock  *knownClock
@@ -37,9 +30,6 @@ func newRewriteRig(t *testing.T) rewriteRig {
 	t.Helper()
 	conn := kvchunktest.SmallPayloadNATS(t)
 	clock := &knownClock{at: time.Now()}
-	// The store's lines go to a buffer, not the test's log; a failure prints them, since the store
-	// says there what it could not do. A store whose bucket did not open has had its WARN printed by
-	// requireKnownBucket already.
 	logs := &logtest.Buffer{}
 	bucketWarned := false
 	t.Cleanup(func() {
@@ -62,12 +52,6 @@ func newRewriteRig(t *testing.T) rewriteRig {
 	return rewriteRig{conn: conn, clock: clock, known: known, record: record, chunks: row.stored().Chunks}
 }
 
-// rewrite writes the record again KnownSessionRefreshAge after the last write on the record clock,
-// as a heartbeat does, then waits for the watcher to deliver the deletes of the chunks the rewrite
-// replaced, and requires exactly want markers due then. The markers due count every chunk the
-// rewrites so far replaced, less those a marker pass purged and forgot, so this rewrite's deletes
-// are in once the count reaches want; a count that stays at the earlier rewrites' chunks, or goes
-// past want, fails the row.
 func (r rewriteRig) rewrite(t *testing.T, n, want int) {
 	t.Helper()
 	r.clock.set(r.clock.Now().Add(KnownSessionRefreshAge))
@@ -85,8 +69,6 @@ func (r rewriteRig) rewrite(t *testing.T, n, want int) {
 	}
 }
 
-// requireLiveChunksFenced requires the chunk copy's fence to hold the record's live chunks alone: a
-// replaced chunk's key leaves the fence with its delete, which rewrite waited for.
 func (r rewriteRig) requireLiveChunksFenced(t *testing.T, n int) {
 	t.Helper()
 	r.known.mu.RLock()
@@ -97,9 +79,6 @@ func (r rewriteRig) requireLiveChunksFenced(t *testing.T, n int) {
 	}
 }
 
-// With no marker pass, every rewrite leaves its replaced chunks' markers: after rewrite n the store
-// counts n times the record's chunks as markers due, and the bucket holds one subject for each live
-// chunk and each marker, which it would keep for its 30-day MaxAge.
 func TestRewritesOfAChunkedKnownSessionRecordWithNoMarkerPassLeaveEveryMarker(t *testing.T) {
 	t.Parallel()
 	r := newRewriteRig(t)
@@ -113,10 +92,6 @@ func TestRewritesOfAChunkedKnownSessionRecordWithNoMarkerPassLeaveEveryMarker(t 
 	requireKnownTopics(t, "the store after three rewrites", r.known, r.record.SessionID, r.record.Topics)
 }
 
-// With the marker pass, each rewrite's markers stay until kvchunk.MarkerGrace after their delivery
-// and go then: a pass one second short of the grace purges nothing and leaves the live chunks and
-// the markers, and a pass at the grace purges exactly the chunks the rewrite replaced and leaves the
-// live chunks alone.
 func TestRewritesOfAChunkedKnownSessionRecordWithTheMarkerPassLeaveOnlyItsLiveChunks(t *testing.T) {
 	t.Parallel()
 	r := newRewriteRig(t)
@@ -143,10 +118,6 @@ func TestRewritesOfAChunkedKnownSessionRecordWithTheMarkerPassLeaveOnlyItsLiveCh
 	requireKnownTopics(t, "the store after three rewrites", r.known, r.record.SessionID, r.record.Topics)
 }
 
-// The one round trip at the real max payload: a record of about 1.2 MB, on a server of the default
-// 1 MiB max payload, is stored in two chunks and answered whole, by the store that wrote it and by a
-// store that reads the bucket afresh. The client is held (bustest.HeldClient), so its bucket calls
-// and its writes wait until the test's give-up.
 func TestAKnownSessionRecordOfAbout1Point2MBIsStoredInTwoChunksAndAnsweredWholeAtTheDefaultMaxPayload(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)

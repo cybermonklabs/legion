@@ -6,8 +6,6 @@ import { useState } from "react";
 import { PanelTrigger } from "./PanelTrigger";
 import { useNestedPanels } from "./useNestedPanels";
 
-/** A filter panel holding two lists of its own and one more control, as the search bar's holds
- *  its Project and Status lists ahead of the Author box. */
 function FilterPanel() {
   const [open, setOpen] = useState(false);
   const inner = useNestedPanels<"project" | "status">(open);
@@ -92,7 +90,6 @@ test("after Shift+Tab out of a list, Escape closes the filter panel and puts the
     await user.click(within(panel).getByRole("button", { name: "Project" }));
     const list = screen.getByRole("dialog", { name: "Project" });
     expect(within(list).getByRole("button", { name: "CORE" })).toHaveFocus();
-    // Out of the list from its first control: the list closes, and the reader is on its trigger.
     await user.tab({ shift: true });
     expect(screen.queryByRole("dialog", { name: "Project" })).not.toBeInTheDocument();
     expect(within(panel).getByRole("button", { name: "Project" })).toHaveFocus();
@@ -112,7 +109,6 @@ test("a list the focus has left never holds the filter panel open: Escape closes
     await user.click(trigger);
     const panel = screen.getByRole("dialog", { name: "Filter" });
     await user.click(within(panel).getByRole("button", { name: "Project" }));
-    // The focus moves on to the panel's own Author box with the list still standing.
     act(() => within(panel).getByRole("button", { name: "Author" }).focus());
     expect(screen.getByRole("dialog", { name: "Project" })).toBeTruthy();
     await user.keyboard("{Escape}");

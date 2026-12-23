@@ -9,19 +9,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// leakCheckCauseVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const leakCheckCauseVersion = 20261112180548
 
-// A claim whose launch tries the runtime refused because the shared public leak check could not
-// be installed carries the refusal's sentence beside its failure record (supervise.Claim's
-// LeakCheckCause). It is persisted, so an agent reading the claim after a daemon restart reads
-// which check refused it, and so a claim restored from the store between two refused tries carries
-// the cause of the one before.
-//
-// The round trip is the column through putClaim and scanClaim: a claim failed on the refusal,
-// then the retry that clears the sentence with the failure record. The migration is read back
-// under it: every row the table already holds takes the empty default.
 func TestALeakCheckRefusedClaimCarriesItsCause(t *testing.T) {
 	t.Parallel()
 	const sentence = "the shared public leak check could not be installed: the pod's launcher did not answer the install of leak-check-v3 within 2m0s"
@@ -40,8 +29,6 @@ func TestALeakCheckRefusedClaimCarriesItsCause(t *testing.T) {
 		}
 		sameClaim(t, onlyClaim(t, store), want)
 
-		// The retry that revives the claim clears the cause with the failure record
-		// (supervise's retry).
 		want.State = supervise.StateLaunching
 		want.Failure, want.FailureCause, want.FailedAt, want.LeakCheckCause = "", "", time.Time{}, ""
 		if err := store.PutClaim(ctx, want); err != nil {

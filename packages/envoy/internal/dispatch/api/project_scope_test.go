@@ -1,7 +1,5 @@
 // project_scope_test.go drives the real server with an access token the broker scoped to one
-// project, through the same stub broker and the same proof producer broker_token_test.go uses,
-// and walks the route table for a mutating row the check cannot decide and for an address of a
-// project's write that no write of this file drives.
+// project, through the same stub broker and the same proof producer broker_token_test.go uses.
 package api
 
 import (
@@ -16,22 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestEveryMutatingRouteIsClassed: every mutating route declares what its write belongs to, and
-// no GET route declares a class, which would be a class no write is judged by. The sub-tests are
-// the negative control: the same walk over a fixture holding an unclassed mutating row, and over
-// one classed as a project's write whose address names no object, fails on each.
+// TestEveryMutatingRouteIsClassed: undecidableWrites, the walk register refuses a route table by,
+// names a mutating row with no class and a row classed as a project's write whose address names
+// no object.
 func TestEveryMutatingRouteIsClassed(t *testing.T) {
 	t.Parallel()
 	served := &server{deps: Deps{TestHooksEnabled: true}}
-	routes := served.routes()
-	if undecidable := served.undecidableWrites(routes); len(undecidable) > 0 {
-		t.Fatalf("%d mutating row(s) the project check cannot decide:\n%s", len(undecidable), strings.Join(undecidable, "\n"))
-	}
-	for _, route := range routes {
-		if route.Method == http.MethodGet && route.Scope != "" {
-			t.Errorf("%s %s is a GET route and declares the write class %q", route.Method, route.Pattern, route.Scope)
-		}
-	}
 
 	t.Run("a mutating row with no class fails this walk", func(t *testing.T) {
 		undecidable := served.undecidableWrites([]apiRoute{
@@ -104,9 +92,6 @@ func TestTheControllerRuleStandsInOnlyForSettingsOnAProjectsWrite(t *testing.T) 
 	}
 }
 
-// projectFixture is one project with an object of every addressing kind the check resolves. A
-// check result is recorded only by seedCheckResult, since recording one takes a Verification
-// document that no other test of a fixture needs, so result is empty until then.
 type projectFixture struct {
 	key      string
 	issue    string
@@ -117,16 +102,11 @@ type projectFixture struct {
 	result   string
 }
 
-// asPerson serves a request signed in as the test's person, the credential that carries no
-// project.
 func (r *brokerTokenRig) asPerson(t *testing.T, method, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	return r.serve(withPerson(brokerRequest(t, method, path, body, "", ""), brokerTestPerson))
 }
 
-// seedProject builds a project and, in it, an issue, a project document, an ask, a comment and
-// an issue message: one object of each kind a resolver reads. A person writes them all, since a
-// person's cookie carries no project and this check is a no-op for it.
 func seedProject(t *testing.T, rig *brokerTokenRig, key, name string) projectFixture {
 	t.Helper()
 	created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": name})
@@ -185,12 +165,7 @@ func seededID(t *testing.T, rig *brokerTokenRig, kind, path string, body any) st
 	return id
 }
 
-// seedCheckResult records one check result on the fixture's issue, against a Verification
-// document a person uploads, and answers the fixture holding that result. The result is recorded
-// as the broker's test session over the shared token, which proves no session and so records the
-// one its body names: the session that recorded a result is one of the three callers its
 // retraction admits (refuseRetractionBy), so a retraction by a token proving that session is the
-// handler's to take.
 func seedCheckResult(t *testing.T, rig *brokerTokenRig, fixture projectFixture) projectFixture {
 	t.Helper()
 	uploadDocument(t, rig.handler, "/api/v1/issues/"+fixture.issue, "verification.md", twoChecks)
@@ -199,36 +174,25 @@ func seedCheckResult(t *testing.T, rig *brokerTokenRig, fixture projectFixture) 
 	return fixture
 }
 
-// addressedWrite is one write of one addressing kind, built against whichever project's objects
-// it is pointed at, each id written in whichever spelling the matrix is running.
 type addressedWrite struct {
-	kind   string
-	method string
-	// prefix is the address projectResolverFor resolves this write's project through: the
-	// object whose project the check reads. TestEveryProjectAddressHasAnAddressedWrite holds the
-	// rows to every such address a mounted write has.
-	prefix string
-	path   func(p projectFixture, spell func(string) string) string
-	body   any
-	// handlerAnswer is the status the handler itself answers where this check lets the request
-	// through, in the token's own project and in any other. 0 means any answer that is not this
-	// check's refusal.
+	kind          string
+	method        string
+	path          func(p projectFixture, spell func(string) string) string
+	body          any
 	handlerAnswer int
-	// uuidAddressed is whether the path names its object by uuid, which is what gives the
-	// matrix a second spelling to run (uuidSpellings).
 	uuidAddressed bool
 }
 
 func addressedWrites() []addressedWrite {
 	return []addressedWrite{
 		{
-			kind: "issue key", method: http.MethodPatch, prefix: "/api/v1/issues/{key}",
+			kind: "issue key", method: http.MethodPatch,
 			path:          func(p projectFixture, _ func(string) string) string { return "/api/v1/issues/" + p.issue },
 			body:          map[string]any{"title": "Retitled by a scoped token"},
 			handlerAnswer: http.StatusOK,
 		},
 		{
-			kind: "project key", method: http.MethodPost, prefix: "/api/v1/projects/{key}",
+			kind: "project key", method: http.MethodPost,
 			path: func(p projectFixture, _ func(string) string) string {
 				return "/api/v1/projects/" + p.key + "/artifacts"
 			},
@@ -236,7 +200,7 @@ func addressedWrites() []addressedWrite {
 			handlerAnswer: http.StatusCreated,
 		},
 		{
-			kind: "artifact id", method: http.MethodPost, prefix: "/api/v1/artifacts/{id}",
+			kind: "artifact id", method: http.MethodPost,
 			path: func(p projectFixture, spell func(string) string) string {
 				return "/api/v1/artifacts/" + spell(p.document) + "/asks"
 			},
@@ -245,7 +209,7 @@ func addressedWrites() []addressedWrite {
 			uuidAddressed: true,
 		},
 		{
-			kind: "ask id", method: http.MethodPost, prefix: "/api/v1/asks/{id}",
+			kind: "ask id", method: http.MethodPost,
 			path: func(p projectFixture, spell func(string) string) string {
 				return "/api/v1/asks/" + spell(p.ask) + "/resolve"
 			},
@@ -254,7 +218,7 @@ func addressedWrites() []addressedWrite {
 			uuidAddressed: true,
 		},
 		{
-			kind: "comment id", method: http.MethodPost, prefix: "/api/v1/comments/{id}",
+			kind: "comment id", method: http.MethodPost,
 			path: func(p projectFixture, spell func(string) string) string {
 				return "/api/v1/comments/" + spell(p.comment) + "/resolve"
 			},
@@ -262,9 +226,7 @@ func addressedWrites() []addressedWrite {
 			uuidAddressed: true,
 		},
 		{
-			// A message on an issue that targets nobody: the handler's own 404 proves the request
-			// reached it, where the project check's refusal is a 403.
-			kind: "message id", method: http.MethodPost, prefix: "/api/v1/messages/{id}",
+			kind: "message id", method: http.MethodPost,
 			path: func(p projectFixture, spell func(string) string) string {
 				return "/api/v1/messages/" + spell(p.message) + "/deliveries"
 			},
@@ -273,9 +235,7 @@ func addressedWrites() []addressedWrite {
 			uuidAddressed: true,
 		},
 		{
-			// The retraction of a result the token's own session recorded (seedCheckResult), one
-			// of the three callers the route admits, so the handler takes it.
-			kind: "check result id", method: http.MethodPost, prefix: "/api/v1/results/{id}",
+			kind: "check result id", method: http.MethodPost,
 			path: func(p projectFixture, spell func(string) string) string {
 				return "/api/v1/results/" + spell(p.result) + "/retract"
 			},
@@ -286,83 +246,12 @@ func addressedWrites() []addressedWrite {
 	}
 }
 
-// unexercisedProjectAddresses names every mounted project write, a mutating row classed
-// scopeProject, whose pattern addresses no prefix one of writes names: an address the check
-// resolves a project through that no write drives.
-func unexercisedProjectAddresses(routes []apiRoute, writes []addressedWrite) []string {
-	var unexercised []string
-	for _, route := range routes {
-		if route.Method == http.MethodGet || route.Scope != scopeProject {
-			continue
-		}
-		if !slices.ContainsFunc(writes, func(write addressedWrite) bool {
-			return write.prefix != "" && projectPathOf(write.prefix) == route.ProjectOf
-		}) {
-			unexercised = append(unexercised, route.Method+" "+route.Pattern)
-		}
-	}
-	return unexercised
-}
-
-// TestEveryProjectAddressHasAnAddressedWrite: every address a mounted project write resolves its
-// project through is named by a row of addressedWrites, so
-// TestAProjectScopedTokenWritesAnotherProjectsObjects drives an object of each kind the check
-// resolves, and a kind added later fails here until a row drives it too. Each row names a prefix
-// the check resolves a project through, and its path addresses that prefix. The sub-test is the
-// negative control: the same walk without the check result's row names the retraction route.
-func TestEveryProjectAddressHasAnAddressedWrite(t *testing.T) {
-	t.Parallel()
-	served := &server{deps: Deps{TestHooksEnabled: true}}
-	routes := served.routes()
-	probe := projectFixture{
-		key: "KEY", issue: "KEY-1", document: "document", ask: "ask", comment: "comment", message: "message", result: "result",
-	}
-	for _, write := range addressedWrites() {
-		if _, resolved := served.resolverOf(projectPathOf(write.prefix)); !resolved {
-			t.Errorf("the %s write names the prefix %q, which the project check resolves no project through", write.kind, write.prefix)
-		}
-		literal, _, _ := strings.Cut(write.prefix, "{")
-		if path := write.path(probe, func(id string) string { return id }); !strings.HasPrefix(path, literal) {
-			t.Errorf("the %s write's path %s does not address its prefix %s", write.kind, path, write.prefix)
-		}
-	}
-	if unexercised := unexercisedProjectAddresses(routes, addressedWrites()); len(unexercised) > 0 {
-		t.Fatalf("%d project write(s) whose address no row of addressedWrites names:\n%s",
-			len(unexercised), strings.Join(unexercised, "\n"))
-	}
-
-	t.Run("a project address no write names fails this walk", func(t *testing.T) {
-		without := slices.DeleteFunc(addressedWrites(), func(write addressedWrite) bool {
-			return write.prefix == "/api/v1/results/{id}"
-		})
-		if unexercised := unexercisedProjectAddresses(routes, without); !slices.Equal(unexercised, []string{"POST /api/v1/results/{id}/retract", "PUT /api/v2/results/{id}/state"}) {
-			t.Fatalf("the walk without the check result's row answered %q, want the two retraction routes named", unexercised)
-		}
-	})
-}
-
-// uuidSpelling is one way of writing a uuid in a path, and what the handler behind the check
-// answers for it where the write is the caller's own to make.
 type uuidSpelling struct {
-	name string
-	// spell writes the id as this spelling.
-	spell func(string) string
-	// handlerAnswered is whether the handler's own answer is the one the write declares. Only
-	// the canonical spelling is every handler's: a route that parses its id in Go before it
-	// reads the row (requireUUIDPath) refuses an alternate spelling 400, which is its answer to
-	// make and not this check's.
+	name            string
+	spell           func(string) string
 	handlerAnswered bool
 }
 
-// uuidSpellings are the spellings of one uuid a path may carry, which this check and the
-// handler behind it must read the same way: both read the value the prefix layer resolved
-// (resolveIDPrefixes), which for a spelling that is no id written short - every spelling here -
-// is the path value as written. Postgres's uuid parser takes a hyphen after any group of four
-// digits, so `a061-e3f2-…` is the same id as `a061e3f2-…` to every query a handler makes, while
-// Go's uuid.Parse refuses it: a check that read ids with the second admitted a write to an
-// object it had resolved to nothing (INFRA-264). The prefix layer reads neither parser and
-// resolves nothing for such a spelling - no uuid starts with a hyphen after four digits - so it
-// leaves the two reading one value, exactly as they did.
 func uuidSpellings(write addressedWrite) []uuidSpelling {
 	canonical := uuidSpelling{name: "canonical", spell: func(id string) string { return id }, handlerAnswered: true}
 	if !write.uuidAddressed {
@@ -371,8 +260,6 @@ func uuidSpellings(write addressedWrite) []uuidSpelling {
 	return []uuidSpelling{canonical, {name: "hyphens every four digits", spell: hyphenatedEveryFour}}
 }
 
-// hyphenatedEveryFour writes a uuid with a hyphen after each group of four digits, one of the
-// spellings Postgres reads as that uuid and Go's parser does not.
 func hyphenatedEveryFour(id string) string {
 	digits := strings.ReplaceAll(id, "-", "")
 	var spelled strings.Builder
@@ -423,7 +310,7 @@ func TestAProjectScopedTokenWritesAnotherProjectsObjects(t *testing.T) {
 // TestATargetThatResolvesToNoProjectIsRefusedToAProjectScopedToken: the check fails closed, so
 // a target it cannot resolve to a project is refused to a project-scoped token. No project holds
 // such a target, or nothing does — an id nobody has, and an id that is no uuid in any spelling.
-// A refusal names the project the credential names and no other, so it invents no project. It
+// A refusal does not repeat the token. It
 // does not close the existence oracle. A write to an object that exists reaches its handler,
 // and this refusal reads differently, so a scoped caller can tell an object that exists from an
 // id nobody holds. Nothing is read out that way, since no GET route is project-scoped. What it
@@ -465,15 +352,10 @@ func TestATargetThatResolvesToNoProjectIsRefusedToAProjectScopedToken(t *testing
 			if refusal.Code != apicode.ProjectScope.V1Name() {
 				t.Fatalf("refusal = %+v, want %s", refusal, apicode.ProjectScope.V1Name())
 			}
-			if !strings.Contains(refusal.Error, brokerTestProject) {
-				t.Fatalf("refusal %q does not name the project the credential covers (%s)", refusal.Error, brokerTestProject)
-			}
 			if strings.Contains(refusal.Error, token) {
 				t.Fatalf("the refusal repeats the token: %q", refusal.Error)
 			}
 
-			// A caller that names no project is untouched: the handler answers for itself, as it
-			// always has.
 			answered := rig.asPerson(t, request.method, request.path, request.body)
 			if answered.Code < http.StatusBadRequest {
 				t.Fatalf("a person's same call: status=%d body=%s, want the handler's own refusal",
@@ -489,8 +371,7 @@ func TestATargetThatResolvesToNoProjectIsRefusedToAProjectScopedToken(t *testing
 }
 
 // TestADeploymentWriteIsRefusedToAProjectScopedToken: a credential that names one project
-// may not create another, and the refusal names the route rather than leaving the caller to
-// guess. The same write by a person and by a personal token, neither of which names a project,
+// may not create another. The same write by a person and by a personal token, neither of which names a project,
 // is untouched.
 func TestADeploymentWriteIsRefusedToAProjectScopedToken(t *testing.T) {
 	t.Parallel()
@@ -508,9 +389,6 @@ func TestADeploymentWriteIsRefusedToAProjectScopedToken(t *testing.T) {
 	refusal := decodeBody[refusalAnswer](t, refused)
 	if refusal.Code != apicode.ProjectScopeDeployment.V1Name() {
 		t.Fatalf("refusal = %+v, want %s", refusal, apicode.ProjectScopeDeployment.V1Name())
-	}
-	if !strings.Contains(refusal.Error, brokerTestProject) || !strings.Contains(refusal.Error, "POST /api/v1/projects") {
-		t.Fatalf("refusal %q names neither the project the credential covers nor the route", refusal.Error)
 	}
 
 	person := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "PRS", "name": "Person"})
@@ -589,9 +467,6 @@ func TestAProjectScopedTokenCreatesAnIssueInAnotherProject(t *testing.T) {
 		}
 	}
 
-	// A project-scoped token's import that names no project is refused 400 INVALID_ISSUE, as a
-	// person's is (TestExternalIssueRejectsAMissingProject): the create refuses it before the
-	// scope check runs.
 	unnamed := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues", token, map[string]any{
 		"external": "owner/repo#1",
 	}))

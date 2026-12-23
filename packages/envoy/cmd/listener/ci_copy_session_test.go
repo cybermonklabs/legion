@@ -1,8 +1,5 @@
 package main
 
-// A session follows a CI delivery's copy on GitHub's lane only by naming its kind, ci: a session on
-// a wildcard of the lane is neither handed one nor woken by one.
-
 import (
 	"encoding/json"
 	"testing"
@@ -11,10 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A stopped session that follows notifications.github.acme.widgets.> is woken by a pull request of
-// the repository and not by a CI delivery's copy, while a stopped session that names ci on the same
-// listener is woken by the copy: the copy reaches the fan-out through the session that names ci,
-// and the fan-out wakes that session alone.
 func TestAStoppedSessionOnAGitHubWildcardIsNotWokenByACICopy(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
@@ -41,8 +34,6 @@ func TestAStoppedSessionOnAGitHubWildcardIsNotWokenByACICopy(t *testing.T) {
 	}
 }
 
-// A live session following a GitHub wildcard receives pull requests but not CI copies. Another
-// session on the same listener names ci and receives those copies.
 func TestALiveSessionOnAGitHubWildcardIsHandedNoCICopy(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -98,7 +89,6 @@ func TestALiveSessionOnAGitHubWildcardIsHandedNoCICopy(t *testing.T) {
 	rig.awaitPending(t, sessionID, 0)
 }
 
-// A session that follows both representations gets both envelopes through its own consumer.
 func TestASessionFollowingGitHubAndCIReceivesBothRepresentations(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)

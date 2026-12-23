@@ -17,19 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// A document socket whose first message names neither a document nor a message type within the
-// bytes the filter reads for them (maxDocumentMessageHeader) is sending nothing this service
-// reads, and its connection ends rather than carry a frame past the filter unread. The message's
-// length is no part of it: three bytes holding one variable-length integer that never ends name
-// as little as six hundred bytes claiming a document name of 100,000. It takes a real upgrade to
-// show: the filter sits on the connection the upgrade hijacks, which gorilla may read through the
-// hijacked buffered reader instead, so the reader is reset onto the filter
-// (awarenessLimitWriter.Hijack) - without that the frame reaches ygo and the socket stays open.
-//
-// Each case reads the socket until the server closes it or the shared wait gives up
-// (awaitServerClose). One faulty server still passes, since catching it needs a verdict on elapsed
-// wall-clock time, which this repository's tests do not hold: one that closes a refused socket
-// only after a pause on a clock the test does not own, before the give-up.
 func TestADocumentSocketWhoseFirstMessageNamesNoDocumentIsClosedThroughARealUpgrade(t *testing.T) {
 	t.Parallel()
 	unnameable := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
@@ -85,10 +72,6 @@ func (w *hijackedWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return w.conn, bufio.NewReadWriter(reader, bufio.NewWriter(w.conn)), nil
 }
 
-// A socket's first frame, sent without waiting for the upgrade's answer, is read by the HTTP
-// server before the hijack and sits in the hijacked reader. The filter is given those bytes to
-// read before the connection's own, so the frame is filtered like any other rather than lost
-// when the reader is reset onto the filter (awarenessLimitWriter.Hijack).
 func TestADocumentSocketsFrameSentBeforeTheUpgradesAnswerIsFiltered(t *testing.T) {
 	t.Parallel()
 	const invented = 10

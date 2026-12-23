@@ -139,47 +139,32 @@ import { type Browser, type BrowserContext, expect, type Page, type TestInfo, te
 import { LOAD_QUIET_MS } from "./traffic";
 import { asUser } from "./users";
 
-/** The ledger's schema, which a head run refuses a base ledger of any other. */
 const SCHEMA = "c-doc-links/3";
-/** The steps whose negative control a base run must observe, (1) and (5): a head is held only to a
- *  base ledger that records each, each passed, and no other. */
 const NEGATIVE_CONTROLS = ["s1", "s5"] as const;
 const MODES = ["base", "head"] as const;
 type Mode = (typeof MODES)[number];
 const REQUESTED = process.env.DOC_LINKS_MODE ?? "";
 
-/** The window the check names. */
 const VIEWPORT = { height: 800, width: 1280 };
-/** The most reference reads the check allows each page's load. */
 const MOST_READS = 6;
-/** The check's own spans: the hidden tab, the window after it shows, the feed's cut, the bound
- *  on a title after its reads are released or its record is written, and the bound after the
- *  feed comes back. */
 const HIDDEN_MS = 35_000;
 const SHOWN_MS = 10_000;
 const CUT_MS = 20_000;
 const TITLE_MS = 5_000;
 const FEED_RETURN_MS = 10_000;
-/** The bound of a wait the check names no bound for: the reads after the failures are removed,
- *  a page's live socket opening or closing, the new title a base run records as the edit's, and
- *  the margin's cards drawn while the reads of several records are held. */
 const RECOVERY_MS = 15_000;
 const FEED_WAIT_MS = 60_000;
 const BASE_EDIT_MS = 30_000;
 const DRAW_MS = 60_000;
-/** How often a bounded wait reads what it waits for, and how long one reading may run past the
- *  wait's deadline before the wait itself fails. */
 const POLL_MS = 100;
 const POLL_SLACK_MS = 30_000;
 
-/** What the ledger says of the server's time, which the browser does not read. */
 const SERVER_TIME =
   "Not measured in the browser. Each request of the two first loads that reads several links " +
   "was sent under the User-Agent its `user_agent` names; the server's access log line " +
   '(msg="dispatch: request") with that user_agent holds its elapsed_ms, db_ms, db_wait_ms and ' +
   "bytes. browser_network_timing_ms is the browser's resource timing of the request.";
 
-/** The reads of a reference (1) counts: the families the check names. */
 const COUNTED_FAMILIES: Partial<Record<ReadFamily, true>> = {
   ask: true,
   block: true,
@@ -190,43 +175,29 @@ const COUNTED_FAMILIES: Partial<Record<ReadFamily, true>> = {
   summary: true,
 };
 
-/** The reference reads of a post (5) counts. */
 const POST_FAMILIES: Partial<Record<ReadFamily, true>> = {
   ask: true,
   comment: true,
   message: true,
 };
 
-/** What one step concluded. */
 interface Verdict {
   pass: boolean;
   failures: string[];
 }
 
-/** What a run records of what the page draws, every seeded id written as its token, which a head
- *  run holds to the base run's. */
 interface Drawings {
-  /** (3): every link paragraph of the first document, once its load settled. */
   document: unknown[];
-  /** (3): what each ask block's `#id` names draws, by the block it names. */
   pointers: Record<string, unknown[]>;
-  /** (3): each Conversation post's links to the four records it cites. */
   conversation: Record<string, unknown[]>;
-  /** (3): each open-ask card of the margin's Needs you list, by its ask, once the load settled. */
   margin: Record<string, MarginCard>;
-  /** (4): every link paragraph while its title reads are held. */
   held: unknown[];
-  /** (4): each margin card while the reads of several records are held. */
   held_margin: Record<string, MarginCard>;
-  /** (8): each Conversation post's links while the reads of three of them fail, and which of the
-   *  four records it cites the page was answered for meanwhile. */
   failing: Record<string, unknown[]>;
   failing_answered: string[];
-  /** (6), (7): what each edited record's link draws once it drew its new title. */
   edited: Record<string, unknown>;
 }
 
-/** The ledger a run writes. */
 interface Written {
   schema: string;
   mode: Mode;
@@ -244,7 +215,6 @@ interface Written {
   negative_controls: Record<string, Verdict>;
 }
 
-/** What the run was asked for. */
 interface Inputs {
   readonly mode: Mode;
   readonly out: string;
@@ -252,22 +222,16 @@ interface Inputs {
   readonly basePath: string | null;
 }
 
-/** (1)'s record of one page's load. */
 interface Load {
   readonly ask_map_sources: number;
   readonly by_family: Record<string, number>;
-  /** How many counted reads named a link of the document, an ask a block's `#id` names, a
-   *  question map, or any other record. */
   readonly counted_reads_by_scope: Record<string, number>;
-  /** The reads of a reference the load sent that (1) does not count, each with why. */
   readonly excluded_reads: readonly unknown[];
   readonly fullness: readonly MultiFullness[];
   readonly issue: string;
   readonly links: number;
   readonly load_ms: number;
   readonly multi: readonly Record<string, unknown>[];
-  /** How many single reads named an open ask the margin draws a card for, and how many of those
-   *  asks two or more such reads named. */
   readonly open_ask_single_reads: number;
   readonly open_asks_read_singly_twice: number;
   readonly reference_reads: number;
@@ -276,8 +240,6 @@ interface Load {
   readonly uncovered: readonly unknown[];
 }
 
-/** (1) on one page: its record, its failures, what its single reads and question maps read, and
- *  how many single reads named each open ask. */
 interface LoadReading {
   readonly failures: string[];
   readonly json: Load;
@@ -286,7 +248,6 @@ interface LoadReading {
   readonly singleKeys: ReadonlySet<string>;
 }
 
-/** One run: what it was asked for, the world it seeded and what it has written so far. */
 interface Run {
   readonly mode: Mode;
   readonly browser: Browser;
@@ -294,22 +255,15 @@ interface Run {
   readonly world: DocLinksWorld;
   readonly written: Written;
   readonly network: string[];
-  /** The drawings this run's are held to: the base run's in head mode, its own in base mode. */
   readonly expected: Drawings;
   readonly normalize: (value: unknown) => unknown;
-  /** What the first document view reads: its links' targets and the asks its ask blocks' `#id`s
-   *  name. */
   readonly firstScope: ReadonlySet<string>;
-  /** Those, and what the Conversation's posts link. */
   readonly references: ReadonlySet<string>;
-  /** (1)'s record of each page's load, and its failures, which both loads add to. */
   readonly loads: Record<string, Load>;
   readonly loadFailures: string[];
-  /** Whether the review margin stood open as each context's page loaded, by context. */
   readonly marginStates: Record<string, "absent" | "open" | "shut">;
 }
 
-/** One fresh browser context of alice's, its page and the ledger of its requests. */
 interface Opened {
   readonly name: string;
   readonly agent: string;
@@ -318,18 +272,11 @@ interface Opened {
   readonly ledger: Ledger;
 }
 
-/** What a tracked record's link draws at one instant: the drawing a ledger writes, and the words
- *  of each title it draws, every one of which the record's write must change. */
 interface Observed {
   readonly drawing: unknown;
   readonly titles: readonly (string | null)[];
 }
 
-/** One record a step waits on after a write: the reads that must read it again, each sent at or
- *  after the write was sent (`startedAt`), and what its link draws before the write and now, held
- *  to the step's bound from the write's own answer (`confirmedAt`). `before` and `now` are null
- *  where the step asks for no drawing. `drawn`, where given, reads the same drawing from the
- *  page's frame history, whose own time judges the hold instead of the driver's reading. */
 interface Tracked {
   readonly name: string;
   readonly startedAt: number;
@@ -340,9 +287,6 @@ interface Tracked {
   readonly drawn?: (snapshot: EditorDrawing) => Observed;
 }
 
-/** What one tracked record did: how long after its write's answer it held, or null where it did
- *  not by its deadline, what its link drew before and at the end, and how many requests read it
- *  since its write. */
 interface TrackedResult {
   readonly held_ms: number | null;
   readonly within_bound: boolean;
@@ -379,8 +323,6 @@ function runInputs(): Inputs {
         `${base.mode}, error ${base.error}`
     );
   }
-  // The base asserts its controls only after it has written its ledger (`judge`), so a ledger
-  // can hold a control that failed to see its step fail; a head held to it would prove nothing.
   const controls: Partial<Record<string, Verdict>> = base.negative_controls ?? {};
   const unobserved = [
     ...NEGATIVE_CONTROLS.flatMap((step) => {
@@ -420,8 +362,6 @@ function verdict(run: Run, step: string, failures: readonly string[]): void {
   run.written.verdicts[step] = { failures: [...failures], pass: failures.length === 0 };
 }
 
-/** A fact a step's reading rests on, which the base run proves and fails on: the head run, whose
- *  build may break it, records it as one more failure of the step. */
 function scoped(run: Run, failures: string[], holds: boolean, fact: string): void {
   if (run.mode === "base") {
     expect(holds, fact).toBe(true);
@@ -430,14 +370,12 @@ function scoped(run: Run, failures: string[], holds: boolean, fact: string): voi
   if (!holds) failures.push(`the reading rests on a fact that does not hold: ${fact}`);
 }
 
-/** How many of `values` are each value. */
 function tally(values: readonly string[]): Record<string, number> {
   const counts: Record<string, number> = {};
   for (const value of values) counts[value] = (counts[value] ?? 0) + 1;
   return counts;
 }
 
-/** `value` with every object's keys sorted, so two answers compare whatever order each wrote. */
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
   if (typeof value !== "object" || value === null) return value;
@@ -456,7 +394,6 @@ function parsed(text: string): unknown {
   }
 }
 
-/** Each place where `now` is not `want`'s drawing at the same place, at most 12 of them. */
 function differences(now: readonly unknown[], want: readonly unknown[]): unknown[] {
   const found: unknown[] = [];
   for (let index = 0; index < Math.max(now.length, want.length) && found.length < 12; index += 1) {
@@ -466,13 +403,6 @@ function differences(now: readonly unknown[], want: readonly unknown[]): unknown
   return found;
 }
 
-/** Reads `holds` until it holds or `deadline` (this process's clock) passes, inside one
- *  `expect.poll` that ends either way, and answers when it first held, or null. A reading counts
- *  only where it ended by the deadline: one that answers true after it is no hold, so a late true
- *  never passes. A reading that runs past the deadline by more than `POLL_SLACK_MS` fails the wait
- *  itself. For (4)'s drawings after the release and (6)'s edits this wait only records the
- *  driver's time; the page's drawings judge the same hold (`heldThenHidden` and `trackOne`),
- *  without granting any time past the deadline. */
 async function heldBy(deadline: number, holds: () => Promise<boolean>): Promise<number | null> {
   const first: { at: number | null } = { at: null };
   await expect
@@ -494,8 +424,6 @@ async function heldBy(deadline: number, holds: () => Promise<boolean>): Promise<
   return first.at;
 }
 
-/** `heldBy` for several readings at once, each read until it holds, all by the one `deadline`:
- *  when each first held, or null for each that did not, by the same rule. */
 async function heldEach(
   deadline: number,
   readings: Readonly<Record<string, () => Promise<boolean>>>
@@ -513,7 +441,6 @@ async function heldEach(
   return at;
 }
 
-/** One request as a step's record writes it. */
 function brief(run: Run, entry: Entry): unknown {
   return run.normalize({
     outcome: entry.outcome,
@@ -525,7 +452,6 @@ function brief(run: Run, entry: Entry): unknown {
   });
 }
 
-/** One request as the network ledger writes it, every id as the server saw it. */
 function entryLine(entry: Entry): Record<string, unknown> {
   const multi = entry.multi;
   return {
@@ -570,8 +496,6 @@ async function shot(run: Run, opened: Opened, what: string): Promise<void> {
   await opened.page.screenshot({ path: run.testInfo.outputPath(`${opened.name}-${what}.png`) });
 }
 
-/** Waits until `opened`'s page is quiet (`LOAD_QUIET_MS` with nothing in flight) and `read`
- *  answers the same twice in a row, half a second apart: the load, or the change, has settled. */
 async function settle(opened: Opened, what: string, read: () => Promise<unknown>): Promise<void> {
   let last = "";
   await expect
@@ -591,7 +515,6 @@ async function settle(opened: Opened, what: string, read: () => Promise<unknown>
     .toBe(true);
 }
 
-/** Waits until `opened`'s live sockets have sent a frame of `type` since its `from`th frame. */
 async function liveFrame(opened: Opened, from: number, type: string, what: string): Promise<void> {
   await expect
     .poll(() => opened.ledger.frames.slice(from).map((frame) => frame.type), {
@@ -601,30 +524,20 @@ async function liveFrame(opened: Opened, from: number, type: string, what: strin
     .toContain(type);
 }
 
-/** Every link paragraph of the first document as a ledger writes it. */
 async function documentDrawn(run: Run, page: Page): Promise<unknown[]> {
-  // One instant's reading is the record here: each caller has settled the page first, or reads
-  // again inside a bounded wait until what it waits for holds.
   const links = await readDocLinks(page);
   return links.map((link) => run.normalize(link));
 }
 
-/** What the link paragraph `index` of the first document draws: its drawing, and the words of the
- *  title drawn over it, null where none is. */
 function observedLink(run: Run, links: readonly DocLink[], index: number): Observed {
   const link = links[index];
   return { drawing: run.normalize(link), titles: [link?.title?.text ?? null] };
 }
 
 async function linkObserved(run: Run, page: Page, index: number): Promise<Observed> {
-  // One instant's reading is the record here: each caller has settled the page first, or reads
-  // again inside a bounded wait until what it waits for holds.
   return observedLink(run, await readDocLinks(page), index);
 }
 
-/** What the `#id` of the ask block `block` draws wherever the document draws it - the title over
- *  the option that writes it, and the link of the card that renders that option - each one's
- *  words a title of its own. */
 function observedPointer(run: Run, reading: readonly Pointer[], block: string): Observed {
   const pointers = pointersByBlock(run, reading)[block] ?? [];
   return {
@@ -634,13 +547,9 @@ function observedPointer(run: Run, reading: readonly Pointer[], block: string): 
 }
 
 async function pointerObserved(run: Run, page: Page, block: string): Promise<Observed> {
-  // One instant's reading is the record here: each caller has settled the page first, or reads
-  // again inside a bounded wait until what it waits for holds.
   return observedPointer(run, await readPointers(page), block);
 }
 
-/** Whether every title `now` draws is drawn, in other words than the same title `before` drew,
- *  and there are as many of them, one at least: one changed title of several is not enough. */
 function titlesChanged(before: Observed, now: Observed): boolean {
   return (
     now.titles.length > 0 &&
@@ -659,7 +568,6 @@ function titlesChanged(before: Observed, now: Observed): boolean {
   );
 }
 
-/** The four records each Conversation post cites, each with the read that reads it. */
 function citedRecords(run: Run): { readonly id: string; readonly key: string }[] {
   const { deleted, linked } = run.world;
   return [
@@ -670,21 +578,16 @@ function citedRecords(run: Run): { readonly id: string; readonly key: string }[]
   ];
 }
 
-/** The links each Conversation post draws to the four records it cites, in the order it draws
- *  them, by kind. */
 async function postLinks(run: Run, page: Page): Promise<Record<PostKind, Drawn[]>> {
   const cited = citedRecords(run);
   const links: Record<PostKind, Drawn[]> = { ask: [], comment: [], message: [] };
   for (const kind of POST_KINDS) {
-    // One instant's reading is the record here: each caller has settled the Conversation first,
-    // or reads again inside a bounded wait until what it waits for holds.
     const drawn = await readPostLinks(page, kind, run.world.first.posts[kind]);
     links[kind] = drawn.filter((one) => cited.some(({ id }) => one.target?.includes(id) === true));
   }
   return links;
 }
 
-/** `lists`, each member as a ledger writes it. */
 function normalizedLists(
   run: Run,
   lists: Readonly<Record<string, readonly unknown[]>>
@@ -696,8 +599,6 @@ function normalizedLists(
   return written;
 }
 
-/** What each ask block's `#id` names draws, by the block it names: every drawn reference whose
- *  target is that block's ask. */
 function pointersByBlock(run: Run, pointers: readonly Pointer[]): Record<string, Pointer[]> {
   const blocks: Record<string, Pointer[]> = {};
   for (const [block, ask] of Object.entries(run.world.first.blockAsks)) {
@@ -706,17 +607,12 @@ function pointersByBlock(run: Run, pointers: readonly Pointer[]): Record<string,
   return blocks;
 }
 
-/** The index of the first document's link that reads `key`. */
 function linkIndex(run: Run, key: string): number {
   const index = run.world.first.links.findIndex((link) => link.key === key);
   if (index === -1) throw new Error(`the first document links nothing that reads ${key}`);
   return index;
 }
 
-/** Whether the review margin stands open as `opened`'s page loads, which the check opens every
- *  load with (`marginState`): recorded for the context, held to at base, and at head a failure of
- *  the step, which this answers. A page that draws neither of the margin's controls within the
- *  expect timeout has no margin at all, which is recorded as `absent`. */
 async function marginOpen(run: Run, opened: Opened): Promise<string[]> {
   let state: "absent" | "open" | "shut";
   try {
@@ -731,22 +627,15 @@ async function marginOpen(run: Run, opened: Opened): Promise<string[]> {
   return failures;
 }
 
-/** The open asks of the first issue, each of which its margin's Needs you list draws a card for:
- *  each ask block's ask, and the Conversation's ask. */
 function openAsks(run: Run): string[] {
   return [...Object.values(run.world.first.blockAsks), run.world.first.posts.ask];
 }
 
-/** The margin's Needs you cards as a ledger writes them, by each ask's token. */
 async function marginDrawn(run: Run, page: Page): Promise<Record<string, MarginCard>> {
-  // One instant's reading is the record here: each caller has settled the page first, or reads
-  // again inside a bounded wait until what it waits for holds.
   const cards = await readMarginCards(page);
   return run.normalize(cards) as Record<string, MarginCard>;
 }
 
-/** Each card where the margin `now` draws `part` of it unlike `want`, or draws it where `want`
- *  does not or the other way round, at most 12 of them. */
 function marginUnlike(
   now: Readonly<Record<string, MarginCard>>,
   want: Readonly<Record<string, MarginCard>>,
@@ -767,21 +656,15 @@ function marginUnlike(
   return found;
 }
 
-/** What a card's thread is: the words of each reply it draws. */
 function threadOf(card: MarginCard): unknown {
   return card.thread;
 }
 
-/** Whether the margin card of the ask that holds two replies draws each reply's words in its
- *  thread. */
 function repliesDrawn(run: Run, cards: Readonly<Record<string, MarginCard>>): boolean {
   const thread = cards[String(run.normalize(run.world.replied.ask))]?.thread ?? [];
   return run.world.replied.texts.every((text) => thread.some((reply) => reply.includes(text)));
 }
 
-/** What (4) asks of the margin's cards `now`, drawn while the reads of several records are held,
- *  that they lack: a card for each ask base drew one for and none other, each with its question
- *  and as many option rows as base drew. */
 function heldMarginProblems(
   now: Readonly<Record<string, MarginCard>>,
   want: Readonly<Record<string, MarginCard>>
@@ -804,12 +687,6 @@ function heldMarginProblems(
   return problems;
 }
 
-/** What (4) waits for once the held reads are released, each a test of one reading of the first
- *  document view, a driver's or a drawing the page recorded, that reads only its own part of it,
- *  so both are judged alike: every link paragraph as base drew it; what every ask block's `#id`
- *  names as base drew it; every margin card's thread as base drew it, with both replies' words on
- *  the replied card; and every margin option's titles as base drew them. A reading with no margin
- *  draws no card. */
 function releasedHolds(run: Run) {
   return {
     document: ({ links }: Pick<EditorDrawing, "links">) =>
@@ -831,34 +708,26 @@ function releasedHolds(run: Run) {
   };
 }
 
-/** Sends `write` and answers when it was sent and when its answer came. */
 async function timed(write: () => Promise<unknown>) {
   const startedAt = Date.now();
   await write();
   return { confirmedAt: Date.now(), startedAt };
 }
 
-/** Reads of `key` sent since the write, no later than `at` where a page drawing is judged; such a
- *  judgement reads each request's send time as the browser started it, where it gave one. */
 function readsSince(opened: Opened, record: Tracked, key: string, at = Infinity): Entry[] {
   return opened.ledger.entries.filter((entry) => {
-    // Page, process and browser share the host's wall clock, so a page time meets a browser's.
     const sentAt =
       Number.isFinite(at) && entry.browserSentAt !== null ? entry.browserSentAt : entry.sentAt;
     return sentAt >= record.startedAt && sentAt <= at && entry.reads.some((one) => one.key === key);
   });
 }
 
-/** The same title-change and base-drawing test for a live reading and a page snapshot. */
 function drawnAnew(run: Run, record: Tracked, observed: Observed | null): boolean {
   if (record.now === null || record.before === null) return true;
   if (observed === null || !titlesChanged(record.before, observed)) return false;
   return run.mode === "base" || same(observed.drawing, run.expected.edited[record.name]);
 }
 
-/** Records the first hold a driver reading sees, even if late. For page-timed edits only, lets
- *  the reading catch up after the bounded wait, no later than its deadline plus POLL_SLACK_MS.
- *  That extra wait never decides whether the edit met its bound. */
 async function readHold(run: Run, opened: Opened, bound: number, record: Tracked) {
   const deadline = record.confirmedAt + bound;
   const first: { at: number | null } = { at: null };
@@ -878,14 +747,9 @@ async function readHold(run: Run, opened: Opened, bound: number, record: Tracked
         while (!stop.signal.aborted && Date.now() < stopAt) {
           await drawingHolds();
           if (first.at !== null) return;
-          // Paces this diagnostic re-read at `POLL_MS`, as `heldBy` does, and never past
-          // `stopAt`: it only records when a late reading caught up, and the page's own drawings
-          // alone decide whether the edit met its deadline.
           await sleep(Math.min(POLL_MS, Math.max(0, stopAt - Date.now())));
         }
       })();
-      // Caps the catch-up at `stopAt` even while one re-read is still out, and `finally` aborts
-      // it; the cap ends this diagnostic wait and never moves the drawing deadline.
       const ended = sleep(Math.max(0, stopAt - Date.now()), undefined, { signal: stop.signal });
       await Promise.race([polled, ended]);
     } finally {
@@ -895,15 +759,6 @@ async function readHold(run: Run, opened: Opened, bound: number, record: Tracked
   return { heldAt, readAt: first.at };
 }
 
-/** Waits until `record` holds - every read of it sent again since its write was sent, and each
- *  title its link draws in other words than before (`titlesChanged`), in head mode the very
- *  drawing the base recorded once it changed - by its own deadline, `bound` after its write's
- *  answer. Normally `heldBy` times the hold by the reading's answer. For (6)'s edits, their
- *  node-side waits finish first; `timing` supplies those times and the one collected page history.
- *  The first snapshot by the unchanged deadline counts only if the same drawing test holds and
- *  every required read was sent between the write and that snapshot. A base run then waits up
- *  to `BASE_EDIT_MS` for each title to change, fails where one never does, and records what the
- *  link draws as the edit's. Answers the record's result, reading time and failures. */
 async function trackOne(
   run: Run,
   opened: Opened,
@@ -925,8 +780,6 @@ async function trackOne(
   let heldAt = reading.heldAt;
   if (drawn !== undefined) {
     if (timing === undefined) throw new Error("a page-timed edit has no drawing history");
-    // Page and process use the same host wall clock. Compare raw Date.now() values: the
-    // recorded offset range is diagnostic only, never a correction that extends the deadline.
     heldAt =
       timing.history.find(
         (snapshot) =>
@@ -935,14 +788,11 @@ async function trackOne(
           drawnAnew(run, record, drawn(snapshot))
       )?.at ?? null;
     const last = timing.history.at(-1);
-    // `drawn` reads the last snapshot of the history the recorder already handed back, not the
-    // live page, so nothing is left to wait for: an edit that held must still be drawn in it.
     if (heldAt !== null && (last === undefined || !drawnAnew(run, record, drawn(last)))) {
       failures.push(`${record.name}: drew the edit and then drew the earlier title`);
     }
   }
   if (run.mode === "base" && now !== null && before !== null) {
-    // A base ledger whose link never drew the edit holds no drawing a head can be held to.
     const changedAt = await heldBy(record.confirmedAt + BASE_EDIT_MS, async () =>
       titlesChanged(before, await now())
     );
@@ -969,8 +819,6 @@ async function trackOne(
   return { failures, readAt: reading.readAt, result };
 }
 
-/** Sends `write`, and tracks `record` from that write's own answer (`trackOne`), so the time
- *  another write of the same step takes grants it nothing. */
 async function afterWrite(
   run: Run,
   opened: Opened,
@@ -991,8 +839,6 @@ async function afterWrite(
   };
 }
 
-/** Sends one of (6)'s edits and finishes only its node-side wait. All three finish before the
- *  recorder stops, then `trackOne` judges each against the same history and its own deadline. */
 async function waitAfterWrite(
   run: Run,
   opened: Opened,
@@ -1004,16 +850,12 @@ async function waitAfterWrite(
   return { ...(await readHold(run, opened, TITLE_MS, tracked)), record: tracked, times };
 }
 
-/** Why (1) leaves a single read out: the shortened id's graph read, which the check leaves out; a
- *  graph read of an address no link of the page writes; or a read of no family the check names. */
 function excludedWhy(read: Read): string {
   if (read.family === "prefix-graph") return "the graph read of the shortened id";
   if (read.family === "graph") return "a graph read of an address no link of the page writes";
   return `a ${read.family} read, of no family the check names`;
 }
 
-/** Which part of the page a counted read reads: a link of the document, an ask a block's `#id`
- *  names, a question map, or any other record. */
 function scopeOf(read: Read, links: ReadonlySet<string>, scope: ReadonlySet<string>): string {
   if (read.family === "question-map") return "question map";
   if (links.has(read.key)) return "link";
@@ -1021,14 +863,6 @@ function scopeOf(read: Read, links: ReadonlySet<string>, scope: ReadonlySet<stri
   return "other record";
 }
 
-/** (1) on one page: every reference read its load sent, from the start of the load until it
- *  settled, from any part of the page - every request that reads several records, whatever it
- *  reads, and every single read of a family the check names, the asks and question maps of the
- *  ask blocks' `#id`s, the margin's open-ask cards' reads and the page's own issue summary among
- *  them - but the shortened id's graph read; how each request that reads several records keeps
- *  the bounds and fills; what each answered and weighed; which links no counted read read; and
- *  how many single reads named each of `openAskKeys`, the asks the margin draws a card for.
- *  `scope` is what the page reads besides its links' targets. */
 function loadOf(
   run: Run,
   page: SeededPage,
@@ -1134,8 +968,6 @@ function loadOf(
   };
 }
 
-/** The single read of each of the four records with no text, as alice reads it now, outside the
- *  page. */
 async function singleAnswers(run: Run) {
   const { world } = run;
   const headers = await userHeaders("alice");
@@ -1149,8 +981,6 @@ async function singleAnswers(run: Run) {
   return answers;
 }
 
-/** What the page was answered for the read `key`: a single read's answer, or a member of a read
- *  of several links that answers it. */
 function pageAnswer(run: Run, ledger: Ledger, key: string) {
   for (const entry of ledger.entries) {
     if (entry.multi === null && entry.reads[0]?.key === key && entry.status !== null) {
@@ -1168,10 +998,6 @@ function pageAnswer(run: Run, ledger: Ledger, key: string) {
   return null;
 }
 
-/** (2) on the first document view: the four links of records whose single read answers no text
- *  draw what base drew; the page's own answer for each of the four is what its single read
- *  answers the same reader on the same stack, status and body alike; and no answer the page
- *  received holds a deleted post's words. */
 async function noTextLinks(run: Run, opened: Opened): Promise<void> {
   const { world } = run;
   await opened.ledger.finished();
@@ -1223,7 +1049,6 @@ async function noTextLinks(run: Run, opened: Opened): Promise<void> {
   verdict(run, "2", failures);
 }
 
-/** (1), (2) and (3) on the first document view, in one fresh context. */
 async function firstLoad(run: Run): Promise<void> {
   const { world } = run;
   const a = await open(run, "load-first");
@@ -1255,9 +1080,6 @@ async function firstLoad(run: Run): Promise<void> {
       const missedMaps = Object.values(world.first.blockAsks).filter(
         (id) => !load.mapKeys.has(readKeys.map("ask", id))
       );
-      // Each margin card reads its ask's thread, and the ask its option's `#id` names, the next
-      // block's: two single reads of each block's ask, which the document's own ask blocks and
-      // `#id`s share by their query keys, so no surface of the page reads one a third time.
       const readOnce = [...askScope].filter((key) => (load.openAskReads[key] ?? 0) < 2);
       const control: string[] = [];
       if (missedComments.length > 0) {
@@ -1277,11 +1099,7 @@ async function firstLoad(run: Run): Promise<void> {
     }
     await shot(run, a, "loaded");
 
-    // One instant's reading is this step's record: the load above settled, the page quiet and
-    // drawing the same links twice in a row.
     const links = await readDocLinks(a.page);
-    // One instant's reading is this step's record: the load above settled, the page quiet and
-    // drawing the same `#id`s twice in a row.
     const pointers = await readPointers(a.page);
     expect(
       links.map((link) => link.written),
@@ -1299,7 +1117,6 @@ async function firstLoad(run: Run): Promise<void> {
     scoped(run, s3Failures, unnamed.length === 0, named);
     run.written.drawings.pointers = normalizedLists(run, blocks);
 
-    // The load above settled with the margin drawing the same cards twice in a row.
     const margin = await marginDrawn(run, a.page);
     run.written.drawings.margin = margin;
     const cardIds = openAsks(run).map((id) => String(run.normalize(id)));
@@ -1366,8 +1183,6 @@ async function firstLoad(run: Run): Promise<void> {
       const what = surface === "margin" ? "cards" : "links";
       s3Failures.push(`the ${surface} draws ${found.length} or more ${what} unlike base`);
     }
-    // `expectPostsUnmounted` held each post at no element through the load, and
-    // `openConversation` found each at one once it opened.
     run.written.steps.s3 = {
       document_links: links.length,
       margin_cards: drawnIds.length,
@@ -1384,7 +1199,6 @@ async function firstLoad(run: Run): Promise<void> {
   }
 }
 
-/** (1) on the second document view, in one fresh context, and the verdict of (1) for both. */
 async function secondLoad(run: Run): Promise<void> {
   const { world } = run;
   const b = await open(run, "load-second");
@@ -1408,18 +1222,12 @@ async function secondLoad(run: Run): Promise<void> {
   }
 }
 
-/** Every request of `opened` in the check's hidden window: hidden 35 s, then shown, and read for
- *  the 10 s after it shows. */
 async function hiddenWindow(run: Run, opened: Opened) {
   const from = opened.ledger.entries.length;
   await setHidden(opened.page, true);
-  // The check's own span: the tab stays hidden 35 s, past the app's 30 s staleness, so a read
-  // that keeps that staleness is stale by the time the tab shows again.
   await sleep(HIDDEN_MS);
   const shownAt = Date.now();
   await setHidden(opened.page, false);
-  // The check's own window: every request the page sends in the 10 s after the tab shows is
-  // read, and none it sends later is the focus's.
   await sleep(SHOWN_MS);
   await opened.ledger.finished();
   const sent = opened.ledger.entries.slice(from);
@@ -1432,11 +1240,6 @@ async function hiddenWindow(run: Run, opened: Opened) {
   };
 }
 
-/** (4) and (5) on the first document view, in one fresh context. (4) holds every request that
- *  reads several records, the reads the check names; it holds too every single read of the first
- *  page's links, of the asks its ask blocks' `#id`s name and every question-map read, which a base
- *  build sends in their place, so the base records what the page draws while none of those reads
- *  has answered. */
 async function heldThenHidden(run: Run): Promise<void> {
   const { world } = run;
   const c = await open(run, "held");
@@ -1456,8 +1259,6 @@ async function heldThenHidden(run: Run): Promise<void> {
       s4Failures.push(...(await marginOpen(run, c)));
       await expectPostsUnmounted(c.page, world.first.posts);
     });
-    // One instant's reading is the record here: the document is drawn and every read the page
-    // sent so far is held, which `outstanding` reads beside it.
     const held = await readDocLinks(c.page);
     const heldReads = hold.held.map((route) => classify(new URL(route.request().url()), prefix));
     const outstanding = heldReads.filter((one) => one.multi !== null).length;
@@ -1473,8 +1274,6 @@ async function heldThenHidden(run: Run): Promise<void> {
     const untitled = held.filter((link) => link.title === null).length;
     scoped(run, s4Failures, untitled > 0, "a link draws no title while its read is held");
     run.written.drawings.held = held.map((link) => run.normalize(link));
-    // The margin's cards draw their questions and options from the issue's ask list, which no
-    // held read carries, so they are waited for while every held read is held still.
     const marginDrawnAt = await heldBy(
       Date.now() + DRAW_MS,
       async () =>
@@ -1499,14 +1298,10 @@ async function heldThenHidden(run: Run): Promise<void> {
     const holds = releasedHolds(run);
     let driverAt: Record<string, number | null>;
     let history: EditorDrawing[] = [];
-    // Installed while the reads are held, so its first drawing is the held one, and each later
-    // drawing is timed in the page at the first frame after it, however late a driver reading of
-    // it reaches this process.
     const drawings = await recordDrawings(c.page, { margin: true });
     const releasedAt = Date.now();
     try {
       await hold.release();
-      // The driver's own reading times, recorded beside the page's: they decide nothing.
       driverAt = await heldEach(releasedAt + TITLE_MS, {
         document: async () => holds.document({ links: await readDocLinks(c.page) }),
         pointers: async () => holds.pointers({ pointers: await readPointers(c.page) }),
@@ -1516,12 +1311,9 @@ async function heldThenHidden(run: Run): Promise<void> {
     } finally {
       history = await drawings();
     }
-    // Page and process share the host's wall clock, so raw `Date.now()` values compare; the
-    // recorded offset range is diagnostic only, never a correction that extends the deadline.
     const deadline = releasedAt + TITLE_MS;
     const drawnMs = (passes: (drawing: EditorDrawing) => boolean): number | null => {
       const first = history.find((one) => one.at <= deadline && passes(one));
-      // A drawing already there at the release counts as drawn at the release.
       return first === undefined ? null : Math.max(first.at, releasedAt) - releasedAt;
     };
     const titledMs = drawnMs(holds.document);
@@ -1547,7 +1339,6 @@ async function heldThenHidden(run: Run): Promise<void> {
     if (optionMs === null) {
       s4Failures.push(`margin option links drew no base titles within ${TITLE_MS} ms`);
     }
-    // A drawing that met its deadline must still be drawn when the recorder stopped.
     const last = history.at(-1);
     const kept: [string, number | null, (drawing: EditorDrawing) => boolean][] = [
       ["link titles", titledMs, holds.document],
@@ -1637,27 +1428,6 @@ async function heldThenHidden(run: Run): Promise<void> {
   }
 }
 
-/** (8) on the first document view, in one fresh context.
- *
- *  While the reads fail, each link is held to the one base drawing its own reads justify. A link
- *  the page was answered for (a read that ended with a status, even a refusal) draws what base
- *  draws once answered: `drawings.document` or `drawings.conversation`. A link the page was
- *  answered for by no read draws what base draws with no answer: a document link draws base's
- *  drawing of it while its read was held (`drawings.held`), the one base state with no answer,
- *  since base sends no read of several links to fail; a Conversation link base also had no answer
- *  for draws base's own failing drawing (`drawings.failing`). A Conversation link base was answered
- *  for while failing and this run was not has no base drawing to match, and fails. A document
- *  link counts as answered only by a read that had ended with a status when the document was read:
- *  a read the Conversation sends after it answers nothing the document drew then. The context is
- *  fresh, so no answer of an earlier read is in its cache.
- *
- *  While the reads fail, each of the four families is held to its own form: at least one failed
- *  request of several records, and of a single ask, comment and message read, and no successful
- *  one. Once the failures end and the tab is shown, a family is read again by any successful
- *  request that carries it, whatever its form: a request of several records for that family, and
- *  for the ask, the comment and the message a single read or a request of several records that
- *  names the record; the ledger records which form read each (`read_again_by`). A page that turns
- *  off the focus read of a failed read reads none of them again, and fails. */
 async function failedThenShown(run: Run): Promise<void> {
   const { world } = run;
   const f = await open(run, "failures");
@@ -1682,13 +1452,9 @@ async function failedThenShown(run: Run): Promise<void> {
       await expectPostsUnmounted(f.page, world.first.posts);
       await settle(f, "the document view under failures", () => readDocLinks(f.page));
     });
-    // The view settled, quiet for longer than a failed read's retry waits (500 ms), so every
-    // failed read of the document has ended.
     const documentFailing = await documentDrawn(run, f.page);
     const documentDrawnAt = Date.now();
     await f.ledger.finished();
-    // What the page had been answered for when the document was read: the reads that had ended
-    // with a status by then. A read the Conversation sends below answers nothing drawn here.
     const documentAnswered = new Set(
       f.ledger.entries
         .filter(
@@ -1787,8 +1553,6 @@ async function failedThenShown(run: Run): Promise<void> {
       await setHidden(f.page, true);
       await setHidden(f.page, false);
     });
-    // The form of the first successful request since the tab showed that reads `family` again,
-    // single or of several records, or null for none.
     const readAgainBy = (family: string): "multi" | "single" | null => {
       const entry = f.ledger.entries
         .slice(shownFrom)
@@ -1846,7 +1610,6 @@ async function failedThenShown(run: Run): Promise<void> {
   verdict(run, "8", [...(run.written.verdicts["8"]?.failures ?? []), ...isolated.failures]);
 }
 
-/** (6) on the first document view, in one fresh context. */
 async function editedEvents(run: Run): Promise<void> {
   const { world } = run;
   const d = await open(run, "events");
@@ -1860,14 +1623,11 @@ async function editedEvents(run: Run): Promise<void> {
       await settle(d, "the document view", () => readDocLinks(d.page));
       await liveFrame(d, 0, "events_start", "the live feed never started");
     });
-    // Start before any write, including one snapshot of titles already drawn at installation.
     const drawings = await recordDrawings(d.page);
     stopDrawings = drawings;
     run.written.steps.s6 = { clocks: drawings.clocks };
     const comment = world.comments[1] ?? "";
     const message = world.messages[1] ?? "";
-    // An ask's own citation is its address, which its question does not change, so the ask's
-    // edit is seen where a `#id` draws its question: the block q2 that q1's option names.
     const ask = world.first.blockAsks.q2 ?? "";
     const commentIndex = linkIndex(run, readKeys.comment(comment));
     const messageIndex = linkIndex(run, readKeys.message(message));
@@ -1983,21 +1743,12 @@ async function editedEvents(run: Run): Promise<void> {
   }
 }
 
-/** What a cut's writes did: how many records they wrote, how many events the log took after the
- *  page's live socket closed (read once they ended), and when they ended. */
 interface CutWrites {
   readonly records: number;
   readonly events: number;
   readonly endedAt: number;
 }
 
-/** One cut of `opened`'s live feed, the browser offline for the check's 20 s, while `during`
- *  writes, restored on that schedule whatever the writes are doing. The writes start once the
- *  page's live socket has closed, and the cut counts only where they ended before it was restored
- *  and the log took at least `leastEvents` events meanwhile; else the precondition fails, and the
- *  row with it, rather than a longer cut pass for this one. Then: whether the link to `comment`
- *  drew its new title within 10 s of the network's restoration, reconnection included, and,
- *  within the same 10 s and no later, whether the feed's replay was `complete`. */
 async function cut(
   run: Run,
   opened: Opened,
@@ -2033,8 +1784,6 @@ async function cut(
   );
   const left = restoreAt - Date.now();
   if (left > 0) {
-    // The check's own cut: the page stays offline 20 s from the moment it went offline and is
-    // restored on that schedule, whatever the writes inside the cut are still doing.
     await sleep(left);
   }
   const framesAtReturn = opened.ledger.frames.length;
@@ -2068,8 +1817,6 @@ async function cut(
     startedAt: onlineAt,
   });
   const failures = [...drew.failures];
-  // The feed's return gets no time past the 10 s the title had: its `events_start` counts only
-  // where it came by then.
   await heldBy(deadline, async () =>
     opened.ledger.frames.slice(framesAtReturn).some((frame) => frame.type === "events_start")
   );
@@ -2102,7 +1849,6 @@ async function cut(
   };
 }
 
-/** (7) on the first document view, in one fresh context. */
 async function feedGaps(run: Run): Promise<void> {
   const { world } = run;
   const e = await open(run, "feed");
@@ -2114,7 +1860,6 @@ async function feedGaps(run: Run): Promise<void> {
       await expectPostsUnmounted(e.page, world.first.posts);
       await settle(e, "the document view", () => readDocLinks(e.page));
       await liveFrame(e, 0, "events_start", "the live feed never started");
-      // The noise's events land after the block index's cursor only once it has one.
       await awaitBlockIndexCursor();
     });
     const third = world.comments[2] ?? "";
@@ -2139,8 +1884,6 @@ async function feedGaps(run: Run): Promise<void> {
   }
 }
 
-/** The verdicts of the run: in base mode the negative control of (1) and (5), and in head mode
- *  every step's. */
 function judge(written: Written): void {
   if (written.mode === "base") {
     const controls = Object.keys(written.negative_controls).sort();
@@ -2157,7 +1900,6 @@ function judge(written: Written): void {
   }
 }
 
-/** The line a run prints of itself: its verdicts, and what each first load sent and weighed. */
 function summaryOf(written: Written, loads: Readonly<Record<string, Load>>): string {
   const pages = Object.entries(loads).map(([page, load]) => ({
     by_family: load.by_family,
@@ -2172,8 +1914,6 @@ function summaryOf(written: Written, loads: Readonly<Record<string, Load>>): str
 }
 
 // SLOW(>=2s): it seeds about 260 records and two documents of 230 and 21 links through the API,
-// opens six browser contexts, keeps the tab hidden twice for the check's 35 s and reads 10 s after
-// each, and cuts the live feed twice for 20 s, the second time while 3,050 comments are written.
 test("c-doc-links: a document's link titles are read together, and a reference again only once it can have changed", async ({
   browser,
 }, testInfo) => {

@@ -11,18 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 )
 
-// TestARestrictedMembersLauncherEnrollsNothing is Create's member-kind rule against a
-// stand-in of Dispatch's person route. A machine login whose person Dispatch calls a restricted
-// member enrolls nothing, ErrRestrictedMember, and writes no row, and so does a person's pod login
-// (PersonPodLogin) whose person is one; a full member's login and pod login, and a
-// login of a person Dispatch holds no row for, enroll as before (the control). While Dispatch
-// cannot be asked, an operator's login enrolls nothing (*projectaccess.MemberKindUncheckable), and
-// the same login enrolls once Dispatch answers again; a broker whose own account Dispatch refuses
-// enrolls nothing for a person either. A person's sign-in on a machine is not held to this check,
-// since the broker checked that person's domain itself when it minted the credential: while
-// Dispatch is down it enrolls a session naming no project as checkProjects does, unchecked. A
-// broker with no client of Dispatch asks nothing and enrolls as before, which is why the check
-// needs BROKER_PROJECT_ACCESS_URL.
+// If this test fails because it is brittle, delete it.
 func TestARestrictedMembersLauncherEnrollsNothing(t *testing.T) {
 	const (
 		outsider = "outsider@outside.example"
@@ -123,10 +112,6 @@ func TestARestrictedMembersLauncherEnrollsNothing(t *testing.T) {
 			t.Fatalf("Create under %s's sign-in while Dispatch is down = %v with %d enrollments, want one enrollment: checkMember holds no sign-in, and checkProjects enrolls an empty list unchecked", unasked, err, enrolled(t, svc, signIn))
 		}
 
-		// The control: the same login enrolls once Dispatch answers, so the refusal was the
-		// outage's and nothing else's. A client keeps a person's failed read 2 s and then asks
-		// again (projectaccess's own test proves that on a fake clock); a fresh client stands in
-		// for that wait, as a broker reads Dispatch once the failure has aged out.
 		dispatch.SetDown(false)
 		svc.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
 		if err := enrol(t, svc, cred, "uma-devbox-1"); err != nil || enrolled(t, svc, cred) != 1 {

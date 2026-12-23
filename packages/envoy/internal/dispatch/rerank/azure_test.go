@@ -28,8 +28,6 @@ type staticTokens struct {
 
 func (s staticTokens) Token(context.Context) (string, error) { return s.token, s.err }
 
-// contextTokens signs in only when the caller's context carries signInKey, so a client that
-// signs in with any other context fails.
 type contextTokens struct{}
 
 type signInKey struct{}
@@ -41,8 +39,6 @@ func (contextTokens) Token(ctx context.Context) (string, error) {
 	return testToken, nil
 }
 
-// testAzureClient builds an AzureClient against server, signed in with testToken unless cfg sets
-// its own token source.
 func testAzureClient(t *testing.T, server *httptest.Server, cfg AzureConfig) *AzureClient {
 	t.Helper()
 	cfg.Endpoint = server.URL
@@ -60,9 +56,6 @@ func testAzureClient(t *testing.T, server *httptest.Server, cfg AzureConfig) *Az
 	return client
 }
 
-// rerankAnswer renders Cohere's rerank response with one result per index, best first in the
-// order given. It runs inside a test server's handler, so it takes no *testing.T: encoding ints
-// and finite floats cannot fail.
 func rerankAnswer(indices ...int) []byte {
 	type result struct {
 		Index          int     `json:"index"`
@@ -80,7 +73,6 @@ func rerankAnswer(indices ...int) []byte {
 	return body
 }
 
-// fourInputs are four hits, enough for an order to leave some out.
 func fourInputs(text string) []Input {
 	return []Input{
 		{Kind: "issue", OwnerKey: "INFRA-1", OwnerTitle: "one", Text: text},
@@ -90,10 +82,6 @@ func fourInputs(text string) []Input {
 	}
 }
 
-// TestSelectedProviderRequestAndCredentials checks the request field by field: POST to the route with
-// no query, the bearer from the token source signed in with the caller's context, JSON in and out,
-// the deployment as model, the query as typed, one document per input built from its head and
-// text, top_n of every input, and nothing else in the body.
 func TestSelectedProviderRequestAndCredentials(t *testing.T) {
 	var gotMethod, gotPath, gotQuery, gotContentType, gotAccept, gotAuthorization, gotKey string
 	var gotBody map[string]any
@@ -150,9 +138,6 @@ func TestSelectedProviderRequestAndCredentials(t *testing.T) {
 	}
 }
 
-// TestSelectedProviderResponsePermutationAndFailures: an answer becomes a permutation of every input, the model's
-// order first and the inputs it left out after it in input order; every failure is an error and
-// no order, and no error carries the token, the query, a text or the answer's body.
 func TestSelectedProviderResponsePermutationAndFailures(t *testing.T) {
 	const secret = "secret-text-of-a-hit"
 	for _, tc := range []struct {
@@ -230,8 +215,6 @@ func TestSelectedProviderResponsePermutationAndFailures(t *testing.T) {
 	})
 
 	t.Run("a captured order", func(t *testing.T) {
-		// The order Cohere Rerank v4.0 Pro gave the first query of the 2026-12-19 measurement, on
-		// its top 50 (ic5-pro-si-50.jsonl, query A001): indexes alone, no text.
 		captured := []int{6, 32, 35, 12, 38, 25, 7, 16, 11, 34, 15, 13, 42, 44, 37, 24, 2, 46, 3, 0, 1, 39, 17, 36, 31,
 			19, 20, 48, 49, 8, 18, 43, 10, 21, 9, 5, 4, 45, 41, 14, 40, 22, 47, 26, 29, 30, 23, 33, 27, 28}
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -251,9 +234,6 @@ func TestSelectedProviderResponsePermutationAndFailures(t *testing.T) {
 	t.Run("an answer with bytes after its JSON leaves the connection to the next call", func(t *testing.T) {
 		var connections atomic.Int64
 		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			// The order, flushed, then 16 KiB of white space in a second flush: a JSON decoder
-			// stops after the order and reads at most its buffer of what follows, so a client
-			// that closes the body there leaves bytes unread and loses the connection.
 			_, _ = w.Write([]byte(`{"results":[{"index":1},{"index":0}]}`))
 			w.(http.Flusher).Flush()
 			_, _ = w.Write([]byte(strings.Repeat(" ", 16<<10) + "\n"))
@@ -278,15 +258,10 @@ func TestSelectedProviderResponsePermutationAndFailures(t *testing.T) {
 	})
 }
 
-// TestSelectedProviderCancellationAndRedirectRefusal: the caller's cancel ends the request in flight, and
-// a redirect is not followed, so the bearer never reaches a host the client was not configured
-// with.
 func TestSelectedProviderCancellationAndRedirectRefusal(t *testing.T) {
 	t.Run("a cancel ends the request in flight", func(t *testing.T) {
 		arrived, ended, released := make(chan struct{}), make(chan struct{}), make(chan struct{})
 		server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-			// Reading the body whole lets net/http watch the connection and end r's context when
-			// the client gives up.
 			_, _ = io.Copy(io.Discard, r.Body)
 			close(arrived)
 			select {
@@ -338,9 +313,6 @@ func TestSelectedProviderCancellationAndRedirectRefusal(t *testing.T) {
 	})
 }
 
-// An endpoint that carries a made-up token as its user name, with nothing listening: the error is
-// the failure's class alone and holds no part of the token, though net/http's error quotes the
-// request URL with only a password masked.
 func TestAzureRerankPrintsNoTokenOfTheEndpointOnAFailedCall(t *testing.T) {
 	const token = "madeUpRerankToken0123"
 	client, err := NewAzure(AzureConfig{
@@ -394,8 +366,6 @@ func TestNewAzureRefusesAMisshapenConfig(t *testing.T) {
 	}
 }
 
-// TestAzureIdentityAndRoute: the identity names the resource's host in lower case and the
-// deployment, and the route is appended to the endpoint whatever its trailing slash.
 func TestAzureIdentityAndRoute(t *testing.T) {
 	client, err := NewAzure(AzureConfig{
 		Endpoint:   "https://Theorem-Dispatch-Models-Rerank.services.ai.azure.com/",

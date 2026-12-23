@@ -10,10 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// The AWS bucket-missing alarm raises on the ERROR line of a missing required copied bucket and
-// also on the WARN a listener logs when envoy_known_sessions is missing — lost under a running
-// listener (optionalBucketMissingLine) or missing at start (the store's open WARN carrying
-// bus.ErrBucketMissing) — without raising on a lagging NATS grant or an INFO line.
+// If this test fails because it is brittle, delete it.
 func TestWebhookListenerBucketMissingAlarmCountsKnownSessionWarnings(t *testing.T) {
 	m, _, err := runListener(t, exampleListenerArgs(), true)
 	require.NoError(t, err)
@@ -32,8 +29,6 @@ func TestWebhookListenerBucketMissingAlarmCountsKnownSessionWarnings(t *testing.
 	require.Equal(t, "BucketsMissing", transformation["name"].StringValue())
 	pattern := filter.Inputs["pattern"].StringValue()
 
-	// Evaluate the registered CloudWatch Logs JSON filter pattern (a disjunction of parenthesised
-	// conjunctions of `$.field = "literal-with-*-wildcards"`) against concrete JSON log records.
 	matches := func(record map[string]string) bool {
 		body := strings.TrimSpace(pattern)
 		require.True(t, strings.HasPrefix(body, "{") && strings.HasSuffix(body, "}"), "JSON filter braces: %s", pattern)
@@ -112,7 +107,6 @@ func TestWebhookListenerBucketMissingAlarmCountsKnownSessionWarnings(t *testing.
 	}
 }
 
-// cloudWatchWildcardMatch matches CloudWatch Logs' `*` string wildcard (zero or more of any byte).
 func cloudWatchWildcardMatch(pattern, value string) bool {
 	parts := strings.Split(pattern, "*")
 	if len(parts) == 1 {

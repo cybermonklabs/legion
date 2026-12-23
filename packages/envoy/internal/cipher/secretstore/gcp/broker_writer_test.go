@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 )
 
-// TestTheBrokersOwnWriterMakesAContainerOnTheAgentSecretsKey: the broker's own writer, over its
-// own Secret Manager client, makes a person's container under the agent secrets' prefix with its
-// tags as annotations and its value as the first version, encrypted with the agent-secrets key
-// every secret the broker serves must carry, and then gives it a new value and a changed tag.
 func TestTheBrokersOwnWriterMakesAContainerOnTheAgentSecretsKey(t *testing.T) {
 	const (
 		prefix = "projects/123456789/secrets/agent-secrets-"

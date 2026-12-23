@@ -9,23 +9,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-// snapshotSearchWord is the word the title of every issue these tests search for holds, and
-// snapshotSearchSecret the word only the taken project's issue holds beside it, which none of their
-// requests sends: an answer names it only where it answers that issue.
 const (
 	snapshotSearchWord   = "Snapshotwort"
 	snapshotSearchSecret = "Quillfeather"
 )
 
-// newSnapshotSearchRig is the private project rig on a server whose pool hook traces, with the
-// snapshot reader recorded, and with two issues alice files while both projects are public: seen,
-// of brokerTestProject, which the reader keeps, and taken, of privateTestProject, which hook.act
-// takes from the reader. Both titles hold snapshotSearchWord, and a search reads every write
-// committed before it (drainSearchItemsBeforeSearch), so both are indexed before any request the
-// test makes. meaning gives the server an embedder, so a search runs its meaning statement and a
-// related check its meaning stage beside its keyword stage. It waits for every read the creates
-// left running (awaitQuietDatabase), so none of them is the read of what a caller sees that hook
-// acts on once it is armed.
 func newSnapshotSearchRig(t *testing.T, hook *afterTheViewerRead, meaning bool) (rig *privateProjectRig, seen, taken string) {
 	t.Helper()
 	options := testServerOptions{tracer: hook}
@@ -135,8 +123,6 @@ func TestARelatedCheckHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("%s as %s: %d %s, want 200", check.path, snapshotReader, response.Code, response.Body.String())
 			}
-			// A check that was not made offers nothing either, so the reader's check must be one
-			// that ran its statements and found nothing.
 			if made := decodeBody[displaymodel.Suggestions](t, response); made.Outcome != relatedNone {
 				t.Errorf("%s as %s answered outcome %q, want %q, a check made that offers nothing: %s",
 					check.path, snapshotReader, made.Outcome, relatedNone, response.Body.String())

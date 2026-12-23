@@ -6,15 +6,8 @@ import (
 	"testing"
 )
 
-// answerToolCallsToolVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
 const answerToolCallsToolVersion = 20261202073004
 
-// 20261202073004 gives answer_tool_calls the tool each call ran with: a gh call recorded before
-// it reads gh, a dispatch call recorded after it reads dispatch, a web_search one is taken, and a
-// tool the loop does not have is refused. The negative control is the dispatch call recorded
-// before the migration, which the table has no column for. The row before it is written with SQL
-// that names the columns of the schema the migration finds.
 func TestMigrationAnswerToolCallsTool(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

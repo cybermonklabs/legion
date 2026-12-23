@@ -19,7 +19,6 @@ var (
 	axiomError   = regexp.MustCompile(`(?m)^(?:error:|.+:[0-9]+:[0-9]+: error:).*$`)
 )
 
-// BuildResult holds the baseline verdict and the theorems named by build errors.
 type BuildResult struct {
 	Verdict
 	failing map[string]bool
@@ -89,7 +88,6 @@ func LeanBuild(out checker.Output, proofs, directory string) (BuildResult, error
 	return result, nil
 }
 
-// TheoremBuild uses the baseline unless a failed build names this theorem.
 func TheoremBuild(out checker.Output, result BuildResult, theorem string) Verdict {
 	if out.Code != 0 && result.failing[theorem[strings.LastIndexByte(theorem, '.')+1:]] {
 		return Verdict{Status: Fail, Detail: "lake build failed in " + theorem, Trace: out.Text, Counterexample: true}

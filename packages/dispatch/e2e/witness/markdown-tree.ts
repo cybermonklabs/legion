@@ -1,10 +1,3 @@
-// Run with bun, not by Playwright: Node cannot load the proof editor's TypeScript entries (the
-// header of e2e/engine-reading.ts says why). Reads one JSON request a line on stdin,
-// `{"id": n, "markdown": "..."}`, and answers each with one line, `{"id": n, "tree": ...}`, the
-// document the browser's headless engine parses the Markdown into, as `Node.toJSON()` writes it:
-// what a page that loads that Markdown starts from, which the witness judges as it judges every
-// other surface's tree (e2e/witness/surfaces.ts, `markdownTree`); or `{"id": n, "error": "..."}`.
-// One process serves every read of a Playwright worker, so the engine loads once, not once a read.
 import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 

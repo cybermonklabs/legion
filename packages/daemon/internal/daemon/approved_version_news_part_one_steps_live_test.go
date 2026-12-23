@@ -2,12 +2,6 @@
 
 package daemon
 
-// approved_version_news_part_one_steps_live_test.go holds part one's steps of the
-// approved-version-news live proof, which TestAnApprovedVersionReachesItsHolderLive
-// (approved_version_news_live_test.go) runs in the order its constants give, and the reads of an
-// issue's phase, of a claim's queued task and of a task's text that the steps check with. Part
-// two's steps are approved_version_news_steps_live_test.go.
-
 import (
 	"context"
 	"encoding/json"
@@ -24,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// awaitPhase waits for key to stand in want.
 func (r *versionNewsLive) awaitPhase(key string, want phase.Phase) {
 	r.t.Helper()
 	r.await(fmt.Sprintf("%s in %s", key, want), versionNewsWait, func() (bool, string) {
@@ -33,7 +26,6 @@ func (r *versionNewsLive) awaitPhase(key string, want phase.Phase) {
 	})
 }
 
-// holdPhase holds that key stays in want for liveSettle.
 func (r *versionNewsLive) holdPhase(key string, want phase.Phase) {
 	r.t.Helper()
 	deadline := time.Now().Add(liveSettle)
@@ -45,11 +37,6 @@ func (r *versionNewsLive) holdPhase(key string, want phase.Phase) {
 	}
 }
 
-// awaitQueued waits for a task the daemon queued for c after mark that it has not sent, which is a
-// task waiting behind the turn c is in, and returns it. A task it sent into that turn fails the
-// run. In A2 its failure is the one-approval check's: `waited <bound> for a task queued for the
-// reviewer of <key> behind its open turn; last seen: …`. The script's negative control bites on
-// those words alone (control_failure in approved-version-news.sh), so change both together.
 func (r *versionNewsLive) awaitQueued(c *versionNewsClaimant, mark time.Time) api.DeliveryView {
 	r.t.Helper()
 	var queued api.DeliveryView
@@ -69,9 +56,6 @@ func (r *versionNewsLive) awaitQueued(c *versionNewsClaimant, mark time.Time) ap
 	return queued
 }
 
-// quiet holds that none of claimants was sent a prompt after mark until until, waiting until then:
-// until is a moment a delivery the same run makes was seen after mark, and liveSettle past it, so
-// the window these claimants were quiet in is one that sees a delivery.
 func (r *versionNewsLive) quiet(claimants []*versionNewsClaimant, mark, until time.Time) {
 	r.t.Helper()
 	time.Sleep(time.Until(until))
@@ -82,7 +66,6 @@ func (r *versionNewsLive) quiet(claimants []*versionNewsClaimant, mark, until ti
 	}
 }
 
-// versionNewsNames lists claimants as a check names them.
 func versionNewsNames(claimants []*versionNewsClaimant) string {
 	said := make([]string, len(claimants))
 	for i, c := range claimants {
@@ -91,8 +74,6 @@ func versionNewsNames(claimants []*versionNewsClaimant) string {
 	return strings.Join(said, ", ")
 }
 
-// versionNewsFirstLine is the first line of a task, for a note that should not carry the whole of
-// it.
 func versionNewsFirstLine(task string) string {
 	line, _, _ := strings.Cut(task, "\n")
 	if len(line) > 160 {
@@ -101,31 +82,14 @@ func versionNewsFirstLine(task string) string {
 	return line
 }
 
-// versionNewsNamesVersion says whether text names version n as a word of its own: "version 2",
-// never the "2" of "version 21".
 func versionNewsNamesVersion(text string, n int) bool {
 	return regexp.MustCompile(`\bversion ` + strconv.Itoa(n) + `\b`).MatchString(text)
 }
 
-// versionNewsNamesCheck says whether text names check where the news names a changed check, at the
-// head of its `Checks:` line (`Checks: "c-a7" changed.`), the one check of each tree's Verification
-// document, quoted as the news quotes a block id, which is the document's own text. A bare check id
-// is no proof: `c-a7` can stand inside a UUID the news prints, and the quotes are what keep
-// `Checks: "c-a7"` from matching `Checks: "c-a7-open"`.
 func versionNewsNamesCheck(text, check string) bool {
 	return strings.Contains(text, "Checks: "+strconv.Quote(check)+" ")
 }
 
-// Step A2. A tree registers its spec alone, and its gate opens on the setup approval of version 1.
-// A new version that changes `## Design` closes it, and while the reviewer is in a turn the person
-// approves it. The reviewer's task waits behind that turn, the daemon sending its connection
-// nothing, and once the driver ends the turn the task arrives naming `Design` and the two versions,
-// and not the `Summary` that did not change. The issue stays in reviewing until the reviewer's
-// request_backward_move, which moves it to implementing. The in-run negative: a second tree whose
-// gate the approval did not move was sent nothing, in the window the reviewer's task arrived in.
-//
-// The first five checks hold on a daemon from before the change as well; the sixth, the task
-// queued behind the turn, is the run's first one-approval check, where the negative control fails.
 func (r *versionNewsLive) a2() {
 	tree, unmoved := r.trees["a2"], r.trees["a2-unmoved"]
 	reviewer := r.claimant(tree.root(), claim.RoleReviewer)
@@ -177,10 +141,6 @@ func (r *versionNewsLive) a2() {
 	r.held("%s, whose gate did not move, were sent nothing in the window the reviewer's task arrived in", versionNewsNames(others))
 }
 
-// Step A1. One approval request names both documents of a tree, the architect registers the
-// Verification document as criteria and then the spec, and one approval of both opens both rows,
-// which releases the root into planning; a new version of the Verification document then closes
-// the criteria row, the spec row standing approved.
 func (r *versionNewsLive) a1() {
 	tree := r.trees["a1"]
 	key := tree.root().key
@@ -216,12 +176,6 @@ func (r *versionNewsLive) a1() {
 	r.held("version 2 of the Verification document closed the criteria row, the spec row standing approved: %s", versionNewsSteps(views))
 }
 
-// Step A3. Two trees register both documents. An answer to the open ask block in the
-// implementing root's spec, the whole of its next version, which Dispatch approves by carrying the
-// person's approval to it, sends the implementer and the tree's architect nothing; in the same
-// window a checks-only version of the accepting root's Verification document, approved, reaches
-// the root architect, which holds that root, and the root stays in accepting. A checks-only version
-// of the implementing root's Verification document then reaches its implementer.
 func (r *versionNewsLive) a3() {
 	accepting, implementing := r.trees["a3-accepting"], r.trees["a3-implementing"]
 	owner := r.claimant(accepting.root(), claim.RoleArchitect)
@@ -283,17 +237,6 @@ func (r *versionNewsLive) a3() {
 	r.held("a checks-only approval reached %s, naming the changed check %s and versions 1 and 2", implementer.name(), implementing.check)
 }
 
-// Step A5. The tester is in a turn when a checks-only version of its root's Verification document
-// is approved; the task that carries the news waits behind that turn. In that same turn the tester
-// completes with a pass, and its turn ends. The tester is sent nothing, since its phase is over,
-// and the reviewer the pass starts is prompted with a start task naming the changed check and the
-// two versions. A checks-only version changes nothing a root's child holds, since a root's checks
-// are the root's alone, so in the second tree, a5-child, the reviewer that its child's tester's
-// pass starts after its root's checks-only version is approved is prompted with a start task that
-// names no check and no change at all: the same read that found the first root reviewer's change.
-// The child stands in a tree of its own, under a root waiting at admitted, since a root in testing
-// with an open child waits in awaiting_children (dispatch://INFRA-3320 R9) and its tester's pass
-// is refused there.
 func (r *versionNewsLive) a5() {
 	tree := r.trees["a5"]
 	key := tree.root().key
@@ -343,8 +286,6 @@ func (r *versionNewsLive) a5() {
 	childReviewer := r.connect(child, claim.RoleReviewer, before)
 	start := childReviewer.awaitPrompt("the child reviewer's start task", mark)
 	r.note("%s was prompted:\n%s", childReviewer.name(), start.message)
-	// A change list shows as a "Checks:" line or as the news's own opening words. A bare check id
-	// is not read: it can stand inside a UUID the task prints.
 	names := func(message string) bool {
 		return strings.Contains(message, "Checks:") || strings.Contains(message, "The approved design of")
 	}
@@ -356,17 +297,10 @@ func (r *versionNewsLive) a5() {
 		childReviewer.name(), other.root().key, child.key, tree.check, reviewer.name())
 }
 
-// versionNewsReport is the handoff report of key's phase word a completion of this proof carries,
-// which the daemon writes as that phase's record on Dispatch.
 func versionNewsReport(key, word string) string {
 	return fmt.Sprintf("{\"schemaVersion\": 1, \"phase\": %q, \"issue\": %q, \"summary\": \"every check passes\"}\n", word, key)
 }
 
-// Step A6. A root in merging whose pull request GitHub reports merged moves to verifying, where its
-// close waits for its child still in reviewing. It is sent nothing for a spec change the person
-// approves, and its merger's request_backward_move is refused, since no role runs verifying and a
-// merged change never moves back; the unmerged child's reviewer is sent the task, which is the
-// delivery the root's window sees.
 func (r *versionNewsLive) a6() {
 	tree := r.trees["a6"]
 	root, child := tree.root(), tree.members[1]
@@ -403,8 +337,6 @@ func (r *versionNewsLive) a6() {
 	r.held("%s's request_backward_move was refused %s, and %s stays in verifying", merger.name(), failure.Code, root.key)
 }
 
-// publishMerged publishes GitHub's close of member's pull request as merged, as Envoy relays the
-// webhook (intake's decodePullRequest reads it), and waits for the daemon to take it.
 func (r *versionNewsLive) publishMerged(member *versionNewsIssue) {
 	r.t.Helper()
 	payload, err := json.Marshal(map[string]string{
@@ -424,8 +356,6 @@ func (r *versionNewsLive) publishMerged(member *versionNewsIssue) {
 	r.note("published %s: pull request #%d of %s closed merged, taken as %s", subject, member.pr, member.key, eventID)
 }
 
-// processed says whether the daemon applied source's event eventID, which the intake records in
-// the transaction that applies it. No route shows it.
 func (r *versionNewsLive) processed(source, eventID string) bool {
 	r.t.Helper()
 	var taken bool
@@ -436,12 +366,6 @@ func (r *versionNewsLive) processed(source, eventID string) bool {
 	return taken
 }
 
-// Step A7. A checks-only version closes one tree's gate while its retro runs, and the implementer
-// of that tree and of a second, whose gate stands open, each complete retro at once. The open
-// tree's merger is launched, and in that same window the closed tree's merger is not. The person's
-// approval then releases it: the merger is launched with a start task that holds the start's own
-// text, a blank line, and then the news, which opens with the gate's opening and names what
-// changed.
 func (r *versionNewsLive) a7() {
 	closed, open := r.trees["a7"], r.trees["a7-open"]
 	implementers := []*versionNewsClaimant{r.claimant(closed.root(), claim.RoleImplementer), r.claimant(open.root(), claim.RoleImplementer)}
@@ -452,8 +376,6 @@ func (r *versionNewsLive) a7() {
 	held, released := r.token(closed.root().key, claim.RoleMerger), r.token(open.root().key, claim.RoleMerger)
 	before := r.rt.Calls()
 	mark := time.Now()
-	// The completion that ends a retro may rate the plan the issue ran, and each one here carries a
-	// rating and its reason as a production retro's does.
 	rating, reason := 4, "The plan fit the work: its steps were the steps the issue ran."
 	for _, implementer := range implementers {
 		if status, failure := implementer.complete(api.HandoffCompleteRequest{Summary: "the retro is written", Commit: versionNewsHead(implementer.issue),
@@ -487,10 +409,6 @@ func (r *versionNewsLive) a7() {
 	r.held("the approval launched %s, whose start task holds its own text, a blank line, then %q, and names the changed check %s and versions 1 and 2", merger.name(), opening, closed.check)
 }
 
-// Step R6. In a tree with children, an approved checks-only version of the root's Verification
-// document reaches the worker holding the root's phase and the root's architect, whose summary
-// names it, each at the entry the daemon's start path gave it, and neither child's worker is sent a
-// task, so none names the changed check, in the window the root's task arrived in.
 func (r *versionNewsLive) r6() {
 	tree := r.trees["r6"]
 	holder, architect := r.claimant(tree.root(), claim.RoleImplementer), r.claimant(tree.root(), claim.RoleArchitect)
@@ -517,10 +435,6 @@ func (r *versionNewsLive) r6() {
 	r.held("%s were sent no task, so none naming %s, in the window the root's task arrived in", versionNewsNames(children), tree.check)
 }
 
-// Step off. A second daemon, on a configuration and a database of its own, gates nothing, so the
-// architect's registration opens each gate at once. A new version of one tree's spec, which the
-// person approves and the daemon takes in, sends no holder of that tree anything, in the window in
-// which the other tree's tester passes and the reviewer that pass starts is sent its task.
 func (r *versionNewsLive) off() {
 	tree, control := r.trees["off"], r.trees["off-control"]
 	silent := []*versionNewsClaimant{
@@ -563,9 +477,6 @@ func (r *versionNewsLive) off() {
 	r.held("under gates.design off the approved version sent %s nothing, in the window %s's task arrived in", versionNewsNames(silent), reviewer.name())
 }
 
-// approvalEvent is the id of the artifact.approved event of version of artifact in key's Dispatch
-// event log after sequence after, as the daemon's processed_events names a Dispatch event
-// (dispatch-<id>).
 func (r *versionNewsLive) approvalEvent(key string, after int64, artifact string, version int) string {
 	r.t.Helper()
 	var found string

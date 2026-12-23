@@ -13,21 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 )
 
-// TestANewRequestObjectRefusesAnUnstorableRuneInEveryStoredField: VerifyRequestObject, which
-// every new device login, launcher login and secret request is read through, refuses with
-// ErrRequestInvalid an object whose login_hint, jti, or a detail's type, identifier, service or
-// action holds a rune of Unicode category Cc, Cf, Co, Zl or Zp, naming the field, before anything
-// is written. A space (Zs) is no refused rune, and an object with one in every field is accepted:
-// the control that the refusals are the runes' and not the object's. A lone surrogate (Cs) cannot
-// reach the check: JSON carries it as an escape, which encoding/json reads as U+FFFD, or as its
-// raw UTF-8-style bytes (ED A0 80), which are no UTF-8 and which encoding/json reads as three
-// U+FFFD, so the object is accepted and stores no surrogate.
-//
-// A detail's type is refused by the details check first (validateDetails takes agent_secret and
-// launcher_credential alone), so its row names that reason; every other row names its own field.
-//
-// The named reverts: leave a field out of validateStoredText, and its row is accepted; drop a
-// category from ReasonRefuses, and its row is accepted.
 func TestANewRequestObjectRefusesAnUnstorableRuneInEveryStoredField(t *testing.T) {
 	key, err := proof.NewKey()
 	if err != nil {
@@ -79,9 +64,8 @@ func TestANewRequestObjectRefusesAnUnstorableRuneInEveryStoredField(t *testing.T
 	}
 
 	fields := []struct {
-		name string
-		set  func(*requestClaims, string)
-		// refusal is what the error names: the field, or for a detail's type the details check.
+		name    string
+		set     func(*requestClaims, string)
 		refusal string
 	}{
 		{"login_hint", func(c *requestClaims, s string) { c.LoginHint = s }, "login_hint contains a refused rune category"},

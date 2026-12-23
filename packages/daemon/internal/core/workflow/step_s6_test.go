@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// These cases exercise moves back, retries and lost workers for task a on a line with
-// planning, implementation, testing, review, retro and merge. They check the core's
-// decisions and the wording the engine uses for them.
-
 func s6Line() []LineStep {
 	return []LineStep{
 		{Phase: Planning, Role: Planner, Claim: "p"},
@@ -27,8 +23,6 @@ func s6Run(place int64, role, claim string, entry int64) Run {
 	return Run{Task: "a", Place: place, Role: role, Claim: claim, Entry: entry, Given: true}
 }
 
-// s6At is task a running at place, each step before it and its own entered once; its pull request
-// open at h2, GitHub's merge state of it clean.
 func s6At(place int64) State {
 	runs := []Run{s6Run(1, Planner, "p", 1), s6Run(2, Implementer, "i", 1), s6Run(3, Tester, "t", 1), s6Run(4, Reviewer, "v", 1),
 		s6Run(5, Implementer, "i", 2), s6Run(6, Merger, "m", 1)}
@@ -68,8 +62,6 @@ func refusalCodes(effects []Effect) []string {
 	return out
 }
 
-// No move back changes a task whose work is on main (engine_test.go's
-// TestABackwardMoveOfAMergedIssueIsRefused).
 func TestStepBackwardOfWorkOnMainIsRefused(t *testing.T) {
 	t.Parallel()
 	merged := s6At(3)
@@ -86,10 +78,6 @@ func TestStepBackwardOfWorkOnMainIsRefused(t *testing.T) {
 	}
 }
 
-// The onMain guard refuses to move a task whose passed head is already on main
-// (PassedHeadOnMain), even if its own pull request is still open. The task stays where it was.
-// A guard that checks only the task's pull request moves it back to implementing and raises its
-// return count.
 func TestStepBackwardOfWorkOnMainByItsPassedHeadIsRefused(t *testing.T) {
 	t.Parallel()
 	onMain := s6At(3)
@@ -107,10 +95,6 @@ func TestStepBackwardOfWorkOnMainByItsPassedHeadIsRefused(t *testing.T) {
 	}
 }
 
-// The tester's move back returns the task to implementing, counts one return, tells the owner
-// why, ends the tester's run as failed and returned, and posts the reason
-// (engine_test.go's TestABackwardMovesNoticeNamesTheMoveAndItsReason, backward_reason_test.go's
-// TestABackwardMoveThatKeepsItsStatusPostsItsReasonAsAMessage).
 func TestStepBackwardOfTheTesterMovesTheTaskBack(t *testing.T) {
 	t.Parallel()
 	next, effects := backAt(s6At(3), testerBack())
@@ -155,20 +139,15 @@ func TestStepBackwardRefusals(t *testing.T) {
 		code string
 		word string
 	}{
-		// backward_entry_test.go's TestAMoveBackOfAnEntryRaisedSinceMovesNothing.
 		{"an entry behind the one the phase stands on", reentered, testerBack(), "BACKWARD_REFUSED", backwardStaleWords("L-7", Tester, Testing, 2, 1)},
-		// accepting_test.go's TestAPlannersBackwardMoveFromAcceptingIsRefused.
 		{"a role that does not run the step", s6At(3), reviewer, "BACKWARD_REFUSED",
 			backwardNotTheRoleWords(Testing, "L-7", "the tester's", Reviewer, Implementing)},
-		// engine_test.go's TestABackwardMoveNoRowServesIsRefused.
 		{"no earlier place runs as the phase named", s6At(3), toReviewing, "BACKWARD_REFUSED",
 			backwardUnservedWords(Testing, Reviewing, Tester, "L-7")},
-		// deployment_step_test.go's TestABackwardMoveNamesItsPlaceWithReturnTo.
 		{"returnTo names a step of another phase", s6At(3), wrongPhase, "BACKWARD_REFUSED",
 			backwardReturnPhaseWords(1, 1, Planner, "a", Planning, Implementing)},
 		{"returnTo names a step not before the one that moves back", s6At(3), notBefore, "BACKWARD_REFUSED",
 			backwardReturnNotBeforeWords(3, Tester, "a", "L-7", "step 3 (tester)")},
-		// awaiting_children_test.go: the architect's move back is fenced on the generation its route read.
 		{"the architect's move of another generation", s6At(3), staleGeneration, "BACKWARD_STALE_GENERATION",
 			backwardStaleGenerationWords("L-7", 2, 3)},
 	} {
@@ -189,7 +168,6 @@ func TestStepBackwardRefusals(t *testing.T) {
 	}
 }
 
-// deployment_step_test.go's TestABackwardMoveNamesItsPlaceWithReturnTo: returnTo names the place.
 func TestStepBackwardWithReturnToMovesToThatPlace(t *testing.T) {
 	t.Parallel()
 	b := testerBack()
@@ -199,8 +177,6 @@ func TestStepBackwardWithReturnToMovesToThatPlace(t *testing.T) {
 	}
 }
 
-// deployment_step_test.go's TestAMoveBackFromTheRetroOrTheMergeNamesItsStepWithReturnTo: the merger's
-// move back out of the merge carries the open defects first, and ends no retro beside the merge.
 func TestStepBackwardOutOfTheMergeCarriesTheDefectsFirst(t *testing.T) {
 	t.Parallel()
 	b := testerBack()
@@ -214,10 +190,6 @@ func TestStepBackwardOutOfTheMergeCarriesTheDefectsFirst(t *testing.T) {
 	}
 }
 
-// ownerLine is the steps of deployment_step_test.go's TestABackwardMoveNamesItsPlaceWithReturnTo,
-// `implementer checker linter acceptance:owner`, with each plan-defined role running as step
-// and the checker's step keyed k where keyed: `implementer checker:k linter
-// acceptance:owner`.
 func ownerLine(keyed bool) []LineStep {
 	checker := LineStep{Phase: StepPhase, Role: "checker", Claim: "c"}
 	if keyed {
@@ -231,7 +203,6 @@ func ownerLine(keyed bool) []LineStep {
 	}
 }
 
-// ownerAt is task a of ownerLine(keyed) running at place, its owner's acceptance at place 4.
 func ownerAt(keyed bool, place int64) State {
 	s := s6At(4)
 	s.Tasks, s.Runs = []Task{{ID: "a", Line: ownerLine(keyed), At: place, State: TaskRunning}}, nil
@@ -242,12 +213,6 @@ func ownerBack(to Phase, n int64) Backward {
 	return Backward{Role: Architect, To: to, ReturnTo: n, Reason: "the check missed a case"}
 }
 
-// The engine's refusals of a move back name a step by its plan's word (record.PlanStep.Role,
-// stepWord): the owner's acceptance, whose line role is its architect, is `acceptance`. At the
-// owner's acceptance of `implementer checker linter acceptance:owner`, the owner's move to step with
-// returnTo 2 goes to the checker's step and with returnTo 3 to the linter's; a to that is not the
-// phase the named step runs as is refused, and so is returnTo 4, the step that moves back, each in
-// the engine's words; a refused move moves no task.
 func TestStepBackwardNamesTheOwnersStepAcceptance(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -278,9 +243,6 @@ func TestStepBackwardNamesTheOwnersStepAcceptance(t *testing.T) {
 	}
 }
 
-// Retrying a step with no recorded run creates a new entry, owes its start, and emits open.
-// The start is fresh if requested (api's TestAPlainRetryWhoseStartWaitsForASlotNamesTheWait).
-// Refusing with PHASE_NOT_RESTARTED would leave such a step unable to start.
 func TestStepRetryOfAStepNoRunEnteredOwesItsStart(t *testing.T) {
 	t.Parallel()
 	for _, fresh := range []bool{false, true} {
@@ -299,11 +261,6 @@ func TestStepRetryOfAStepNoRunEnteredOwesItsStart(t *testing.T) {
 	}
 }
 
-// The list of a task's steps writes each step as its plan does, role:key where the step has a key
-// and the role alone where it has none (plan.Words): task a, standing at place 5, past its line, is
-// refused a move that names a step, in a list that writes the checker's key k where the plan keys
-// it and the owner's key always; a refusal that names one step names it by its plan's word alone,
-// `checker`, with no key.
 func TestStepBackwardListsTheStepsAsThePlanWritesThem(t *testing.T) {
 	t.Parallel()
 	list := func(checker string) string {
@@ -329,9 +286,6 @@ func TestStepBackwardListsTheStepsAsThePlanWritesThem(t *testing.T) {
 	}
 }
 
-// A failed report checks the return place with the same wording as a move back. The refusal
-// names one step as "step N (word)", including "acceptance" for the owner's step, and lists
-// the task's steps as the plan writes them, including keys as role:key.
 func TestTheReportsFailNamesEachStepAsItsPlanDoes(t *testing.T) {
 	t.Parallel()
 	past := Task{ID: "a", Line: ownerLine(true), At: 5, State: TaskRunning}
@@ -353,9 +307,6 @@ func testerRetry() Retry { return Retry{Role: Tester, Claim: "t", Reason: "again
 
 func retryAt(s State, r Retry) (State, []Effect) { return Step(s, NewRetry(200, r)) }
 
-// A retry of a step that can run owes its existing entry again, with a fresh session if requested.
-// If the core already owes the entry, it resends it without a second open effect
-// (entry_test.go's TestAHeldPhasesRetryRaisesNoEntry).
 func TestStepRetryOwesTheEntryAgain(t *testing.T) {
 	t.Parallel()
 	fresh := testerRetry()
@@ -389,9 +340,7 @@ func TestStepRetryRefusals(t *testing.T) {
 		r    Retry
 		code string
 	}{
-		// claims_of_a_task_test.go: a retry asked of a claim that no longer works the step.
 		{"another claim works the step", s6At(3), other, "PHASE_NOT_RESTARTED"},
-		// hold_test.go's TestARetryInALingeringTreeKeepsTheHoldAndItsReason.
 		{"a lingering tree", lingering, testerRetry(), "TREE_LINGERING"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -405,11 +354,6 @@ func TestStepRetryRefusals(t *testing.T) {
 	}
 }
 
-// A parent held before its retro for its children (TaskHeldForChildren) is retried as the engine
-// read it on either line (held_for_children_lines_test.go's TestAParentHeldForItsChildrenIsReadAsOnTheOldLine):
-// it runs the implementer's step of its retro, whether it stands at its retro or, on the line of the
-// retro beside the merge, at its merge. So the implementer's retry is refused HELD_FOR_CHILDREN and
-// the merger's PHASE_NOT_RESTARTED on both lines.
 func TestStepRetryOfAParentHeldForItsChildrenIsTheImplementersOnEitherLine(t *testing.T) {
 	t.Parallel()
 	besideMerge := []LineStep{s6Line()[1], s6Line()[3], s6Line()[5]}
@@ -429,8 +373,6 @@ func TestStepRetryOfAParentHeldForItsChildrenIsTheImplementersOnEitherLine(t *te
 	}
 }
 
-// heldA is task a holding its implementer start for its busy agent: the start the engine hands the
-// core, on a claim another task's step runs under.
 func heldA(t *testing.T) State {
 	t.Helper()
 	busy := s6At(2)
@@ -443,9 +385,6 @@ func heldA(t *testing.T) State {
 	return held
 }
 
-// A fresh retry ends the earlier wait and emits one await_agent with a fresh start and one open.
-// The start stays held. A plain retry or another fresh retry of that fresh, held start changes
-// nothing.
 func TestStepRetryOfAHeldStartKeepsItHeld(t *testing.T) {
 	t.Parallel()
 	held := heldA(t)
@@ -475,7 +414,6 @@ func TestStepRetryOfAHeldStartKeepsItHeld(t *testing.T) {
 	}
 }
 
-// A start held fresh is owed fresh when its agent comes free.
 func TestStepAFreshHeldStartIsOwedFresh(t *testing.T) {
 	t.Parallel()
 	held, _ := retryAt(heldA(t), Retry{Role: Implementer, Claim: "i", Reason: "again", Fresh: true})
@@ -487,9 +425,6 @@ func TestStepAFreshHeldStartIsOwedFresh(t *testing.T) {
 	}
 }
 
-// If the tester's session ends after delivery, the core owes the same entry and emits an open
-// effect owned by the issue's owner. If the core already owes the entry or the claim does not work
-// a step of the named role, nothing changes.
 func TestStepWorkerLostOwesTheEntryAgain(t *testing.T) {
 	t.Parallel()
 	lost := WorkerLost{Claim: "t", Role: Tester}
@@ -510,10 +445,6 @@ func TestStepWorkerLostOwesTheEntryAgain(t *testing.T) {
 	}
 }
 
-// The restart of a lost worker is bounded: where Limit of the points the core keeps of that claim's
-// run, this end counted, fall at that run, whenever each fell, the entry is not owed again and the
-// issue's architect is told that the restarts stopped; the end is kept as a point either way. The
-// count has no time window. A different place or a new entry at the same place counts from zero.
 func TestStepWorkerLostStopsAtItsLimit(t *testing.T) {
 	t.Parallel()
 	const hour core.Time = 60 * 60 * 1000
@@ -565,9 +496,6 @@ func TestStepWorkerLostStopsAtItsLimit(t *testing.T) {
 	}
 }
 
-// The move back's stale words are the engine's (intake's staleGeneration and staleEntry, whose
-// cases of the move back these were): a run counted zero times is named as its run, and the zero
-// run as no run of a step.
 func TestBackwardStaleWords(t *testing.T) {
 	t.Parallel()
 	accepting := func(starts int64) StepEntry { return StepEntry{Task: "a", Kind: "step", Place: 2, Starts: starts} }

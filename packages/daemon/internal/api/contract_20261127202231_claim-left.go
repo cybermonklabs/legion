@@ -49,14 +49,9 @@ func init() {
 			{contract: claimLeftContract, issue: withoutClaimLeft, dropped: "the issues' claimLeft"},
 		},
 		enumeratedFields: []EnumeratedField{
-			// `reason` of the issue's claimLeft (ClaimLeftView.Reason, record.ClaimLeftReason). It
-			// arrived with the key, which is served down whole below this entry
-			// (withoutClaimLeft), so no value of it is held back.
 			{Answer: AnswerState, KeyPath: issueKeyPath + "claimLeft.reason", Values: claimLeftReasons},
 		},
 	})
 }
 
-// claimLeftReasons is every value of the issue's `claimLeft.reason`, the words of
-// record.ClaimLeftReasons, recorded at claimLeftContract, the entry the field arrived at whole.
 var claimLeftReasons = valuesFrom(claimLeftContract, record.ClaimLeftReasons()...)

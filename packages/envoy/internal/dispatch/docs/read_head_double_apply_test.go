@@ -9,25 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// A read of a room behind the stored head is the stored document with that room's unstored share
-// applied onto a fresh copy of it (storedWithUpdates). The two overlap: the share is taken from
-// the room's update log before the read loads the store (unstoredSnapshot), and the room's own
-// appends commit while that load runs, so the copy can already hold some of the updates the share
-// carries. Applying a committed update onto a document that already holds it changes nothing, so
-// the read answers the same document either way.
-//
-// ygo makes that a no-op. A struct whose end is at or below the clock the document already holds
-// for its client is skipped rather than integrated again (sjawhar/ygo v1.55.1-sami.2,
-// crdt/update.go:914-924, integrateGroup), and an item the document has already deleted is passed
-// over by the delete cascade (crdt/item.go:505-510, Item.delete). The test guards the first skip
-// alone: with update.go's skip defeated the second apply fails during integration, while with
-// item.go's skip defeated it still passes, so it does not show that the delete-side skip is needed.
-//
-// The test applies one committed update - inserts, a deletion and a mark - once and twice onto
-// copies of the same stored document and compares the rendered document and the state vector.
-// That the comparison can fail is shown by the control: the same edit made on a second fork, by a
-// client the stored document knows nothing of, is new content, so it renders differently. Were a
-// second apply to duplicate what the first integrated, it would read like that control.
 func TestApplyingACommittedUpdateTwiceOntoAStoredDocumentChangesNothing(t *testing.T) {
 	t.Parallel()
 	stored := documentOf(t, "First.\n\nSecond.\n\nThird.\n")

@@ -20,7 +20,6 @@ const markdownlintVersion = "0.24.2"
 
 const markdownlintConfig = ".markdownlint.jsonc"
 
-// NewMarkdownlint reports the changed Markdown files using the base's rules in an isolated tree.
 func NewMarkdownlint() run.Tool { return markdownlintTool{} }
 
 func (markdownlintTool) Name() string       { return census.Markdownlint }

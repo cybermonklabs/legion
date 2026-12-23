@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// AskBlockText is the client-owned half of an ask block: the text a person or a session writes,
-// as opposed to the server-owned answer state settlement projects back into the block.
 type AskBlockText struct {
 	Question           string
 	Options            []model.AskOption
@@ -25,11 +23,6 @@ type AskBlockText struct {
 	SeveralOptionLists bool
 }
 
-// AskBlockEdit names the fields one edit changes. A nil field is not written, and the block keeps
-// the nodes it already has for it - with their inline marks and their inner block ids. An ask's
-// row holds the question as plain text (`nodeText`), so rebuilding the body from the row would
-// flatten a question's bold, code and links and mint fresh ids for the paragraphs a human's
-// comment anchors point into: an edit that names only the urgency must touch none of that.
 type AskBlockEdit struct {
 	Question         *string
 	Options          *[]model.AskOption
@@ -46,10 +39,6 @@ func (edit AskBlockEdit) lines() lineWriter {
 	return inlineWithCode
 }
 
-// ErrAskBlockUnrepresentable reports text the `:::ask` block cannot carry unchanged. The ask row
-// is a projection of the block, so text the block would alter is refused rather than stored:
-// storing it would leave the row and the block disagreeing, and the next settlement would
-// overwrite the row from the block.
 type ErrAskBlockUnrepresentable struct {
 	Field  string
 	Reason string
@@ -59,21 +48,6 @@ func (e *ErrAskBlockUnrepresentable) Error() string {
 	return fmt.Sprintf("%s: %s", e.Field, e.Reason)
 }
 
-// SetAskBlockText applies edit to the ask block blockID of artifactID and returns what the block
-// then parses back to, which is what its ask row must hold, except where the return value reports
-// that the block does not read as a decision (AskBlockText.SeveralOptionLists, which says what a
-// row may hold then). The caller writes the row from the return value, never from its own
-// request, so normalisation cannot leave the two disagreeing, and a field the edit did not name
-// comes back as the block's own.
-//
-// It returns *ErrAskBlockUnrepresentable, having written nothing, when the block would not carry
-// the text unchanged.
-//
-// A block whose question a person's edit emptied is read leniently (askBlockToEdit), so that an
-// edit carrying a question repairs it: a block holding no question is one no ask edit could
-// reach, and the refusal of every other edit of it names the step that does
-// (refuseEmptyQuestionEdit). Such a block is weighed on that question rather than on its content
-// rule, and an edit carrying a question is written into it whatever that rule says.
 func (s *Service) SetAskBlockText(
 	ctx context.Context,
 	artifactID, blockID string,
@@ -323,22 +297,11 @@ func questionMarkdownBlocks(question string, budget *pmdoc.WriteBudget) ([]*pmdo
 	return doc.Children, refuseNonParagraphs(doc.Children)
 }
 
-// AskBlockQuestionMarkdown is the question of the ask block blockID of markdown as the document
-// holds it: its paragraphs' own markdown, with their pictures, links and marks, which an ask's row
-// leaves out (parseAskBlock reads the text alone). A rewrite of a decision block reads it
-// (reviewer.BuildRecord) and writes its own back the same way (AskBlockEdit.QuestionMarkdown). It
-// is AskBlockWording's question.
 func AskBlockQuestionMarkdown(markdown, blockID string) (string, error) {
 	question, _, err := AskBlockWording(markdown, blockID)
 	return question, err
 }
 
-// AskBlockWording is the wording of the ask block blockID of markdown, read in one parse: its
-// question as the document holds it (AskBlockQuestionMarkdown), and its options as settlement's
-// parse reads them (parseAskBlock), each item's label and description, which an ask's row holds.
-// A block whose one parse failure is an empty question is read leniently, as an ask edit reads
-// it (askBlockToEdit). A Define of a decision block drawn at a past version of its document reads
-// the block's wording at that version (the server's defineSubject).
 func AskBlockWording(markdown, blockID string) (string, []model.AskOption, error) {
 	tree, err := pmdoc.Parse(markdown)
 	if err != nil {

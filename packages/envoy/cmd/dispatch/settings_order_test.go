@@ -17,9 +17,6 @@ func TestOrderedSettingsKeepsGroupAndRowOrder(t *testing.T) {
 	}
 }
 
-// declareSettingGroup refuses a group whose Order a declared group already has, rather than leave
-// the two groups' places to the sort.
-//
 //nolint:paralleltest // it declares a group in the package's settings registry (settingGroups).
 func TestDeclareSettingGroupRefusesAnOrderAnotherGroupHas(t *testing.T) {
 	if len(settingGroups) == 0 {

@@ -10,13 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
-// `models` lists the models a role may name, in the file's order, and the file without the key, or
-// with an empty list, lists none (nil); each value the key cannot take, a null among them, is
-// refused naming the key and the value or the entry at fault, by the daemon's load and the check's
-// alike, and warns nothing: the release before refuses the key itself, so no file an earlier
-// release took holds one. A typo that a load leaving the entry out would take, `[m-a m-b]` for
-// `[m-a, m-b]`, would list no model, and the boot would stop each task whose plan role names one
-// (workflow's TestATypoInModelsRefusesTheLoadAndStopsNoTask).
 func TestTheModelsKeyIsReadAndRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name, key string
@@ -66,7 +59,6 @@ func TestTheModelsKeyIsReadAndRefused(t *testing.T) {
 	}
 }
 
-// A token in invalid models input is refused by its place, not printed in the refusal.
 func TestAModelsValueThatHoldsATokenIsRefusedByItsPlace(t *testing.T) {
 	tried := 0
 	for _, token := range fakeTokens() {
@@ -100,9 +92,6 @@ func TestAModelsValueThatHoldsATokenIsRefusedByItsPlace(t *testing.T) {
 	}
 }
 
-// The deployment a plan is judged against lists `models` alone, in the file's order, as
-// ListedModels does, and gives each of Legion's roles the harness `worker_backends` names, Oh My
-// Pi where it names none.
 func TestTheDeploymentListsItsModelsAndHarnesses(t *testing.T) {
 	cfg, err := Load(writeConfigFile(t, minimalFile+"models: [m-one, m-two]\nworker_backends: {implementer: claude}\n"), noEnv)
 	if err != nil {
@@ -123,11 +112,6 @@ func TestTheDeploymentListsItsModelsAndHarnesses(t *testing.T) {
 	}
 }
 
-// Every display prints each model of `models` as written, or `models entry <n>` where it holds a
-// token's run, without changing the list a plan is judged by, and an empty model is the default
-// rather than an entry. The made-up token shapes are valid model names; a shape the redaction
-// rule does not flag (redact.TokenShaped) is printed as written, so the cases take only the shapes
-// it flags.
 func TestModelsShownWithholdsATokenAndKeepsMembership(t *testing.T) {
 	for _, file := range []string{"", "models: []\n"} {
 		cfg, err := Load(writeConfigFile(t, minimalFile+file), noEnv)

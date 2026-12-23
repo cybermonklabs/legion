@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// The refusal of a failed report that names the owner's acceptance uses the plan word
-// "acceptance", not the role "architect" (returnStep and stepWord in workflow/line.go).
-// The tester's step is the control: its plan word and role are both "tester".
 func TestAFailNamesTheOwnersAcceptanceByItsPlanWord(t *testing.T) {
 	t.Parallel()
 	task := Task{ID: "a", At: 3, State: TaskRunning, Line: []LineStep{
@@ -28,11 +25,6 @@ func TestAFailNamesTheOwnersAcceptanceByItsPlanWord(t *testing.T) {
 	}
 }
 
-// A parent moved back out of merging, held before its retro for the issue beneath it, is told the
-// move that held it (the engine's retroHeldNotice, workflow/retro_hold.go:56-68): the hold sets the
-// move on the task (RetroHeldMovedBack), the settle's later tell of another hold for the same run
-// reads it, and the release clears it. The control is the same hold entered by the pass of the
-// parent's last step, which each tell names so.
 func TestARetroHoldToldAgainKeepsTheMoveThatHeldIt(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -83,7 +75,6 @@ func TestARetroHoldToldAgainKeepsTheMoveThatHeldIt(t *testing.T) {
 	}
 }
 
-// retroHeldNoticeWords is the words of each retro-held notice of effects.
 func retroHeldNoticeWords(effects []Effect) []string {
 	var words []string
 	for _, e := range effects {

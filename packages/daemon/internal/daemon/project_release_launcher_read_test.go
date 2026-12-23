@@ -46,7 +46,6 @@ func TestProjectReleaseReadsAPodWithNoRunningRoleThroughItsLauncher(t *testing.T
 		name    string
 		answer  launcherAnswer
 		outcome api.ReleaseOutcome
-		// commits is the count the line carries, -1 for none, and changed its working-copy flag.
 		commits int
 		changed bool
 		reason  string

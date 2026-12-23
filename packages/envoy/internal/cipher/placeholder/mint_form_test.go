@@ -9,14 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 )
 
-// TestMintDrawsExactlyTheFormCipheraddrHolds: every placeholder Mint draws, under the secret
-// release's prefix and each minted kind's, is one cipheraddr.WholePlaceholder takes, and the draws
-// under each prefix use every character of cipheraddr.PlaceholderAlphabet. A client checks a
-// placeholder against cipheraddr's form alone (cipherclient's AirlockPlaceholder), so this test
-// keeps the drawing and that form one: a Mint that drew another length, or a character outside
-// the alphabet, fails the first clause, and one that dropped a character of it fails the second.
-// 1,000 draws are 32,000 characters, so a uniform draw of 62 leaves one out with a chance below
-// 62 * (61/62)^32000, about 10^-224.
 func TestMintDrawsExactlyTheFormCipheraddrHolds(t *testing.T) {
 	const draws = 1000
 	longest := "abcdefghijklmnopqrstuvwxyz"[:cipheraddr.MaxMintedWord]

@@ -5,9 +5,6 @@ import (
 	"time"
 )
 
-// pod_update_grace_minutes is read as worker_silence_minutes is: a positive number of minutes, a
-// decimal among them, so a proof can drive an update round's bound inside one run; thirty minutes
-// when the file names none. A key with no value leaves that default standing.
 func TestPodUpdateGraceMinutesTakesAPositiveDecimalAndDefaultsToHalfAnHour(t *testing.T) {
 	for _, file := range []string{minimalFile, minimalFile + "pod_update_grace_minutes:\n"} {
 		cfg, err := LoadForValidation(writeConfigFile(t, file), noEnv)
@@ -42,9 +39,6 @@ func TestPodUpdateGraceMinutesTakesAPositiveDecimalAndDefaultsToHalfAnHour(t *te
 	}
 }
 
-// A bound of zero or less would replace a pod at the tick that opens its round, before any role
-// read the ask, so zero and a negative are refused, as are a value past the timer bound in whole
-// minutes and one that is no number.
 func TestPodUpdateGraceMinutesRefuses(t *testing.T) {
 	for _, tc := range []struct {
 		value string

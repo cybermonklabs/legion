@@ -18,6 +18,7 @@ import (
 // operator cannot approve; and that session cannot read the owner's live grant. The check mint the
 // pending request gets before its owner is asked (profile_check.go) releases nothing, so it is no
 // release this counts.
+// If this test fails because it is brittle, delete it.
 func TestATypeSecretIsNeverReleasedToAnotherOperator(t *testing.T) {
 	t.Parallel()
 	machine, enrollmentID, key, _ := newAppFixture(t, "OWNERS_APP_KEY")
@@ -56,6 +57,7 @@ func TestATypeSecretIsNeverReleasedToAnotherOperator(t *testing.T) {
 // TestAHumanTierGitHubAppSecretWaitsForItsOwnerThenMints: a human-tier github-app secret's
 // request waits on its owner, releases nothing meanwhile, and once approved mints for the
 // accounts of the profile it is served as.
+// If this test fails because it is brittle, delete it.
 func TestAHumanTierGitHubAppSecretWaitsForItsOwnerThenMints(t *testing.T) {
 	t.Parallel()
 	machine, enrollmentID, key, approver := newAppFixture(t, "HUMAN_APP_KEY")
@@ -88,6 +90,7 @@ func TestAHumanTierGitHubAppSecretWaitsForItsOwnerThenMints(t *testing.T) {
 
 // TestConcurrentReleasesOfOneTypeSecretAllMint: many releases of one grant at once each mint and
 // each succeeds, and none sees another's token.
+// If this test fails because it is brittle, delete it.
 func TestConcurrentReleasesOfOneTypeSecretAllMint(t *testing.T) {
 	t.Parallel()
 	machine, enrollmentID, key, _ := newAppFixture(t, "BUSY_APP_KEY")

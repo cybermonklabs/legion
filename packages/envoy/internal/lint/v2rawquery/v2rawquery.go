@@ -1,28 +1,3 @@
-// Package v2rawquery holds a rule of the /api/v2 decoder (internal/dispatch/api/decode_v2.go): no
-// handler of a /api/v2 route the rules bind reads the raw query (r.URL.Query(), r.URL.RawQuery,
-// r.FormValue, r.Form, r.ParseForm), each of which reads the URL's query as it came; it reads the
-// query the decoder decoded and held to the keys its route declares (v2Query, requestSession).
-//
-// The rule reads the server program as package program summarises it, in each root pass (a main
-// package, a test package) whose closure holds package api, and each route of api's table (package
-// routes). A handler is a /api/v2 handler when a declaration that names it is mounted at a route
-// the rules of /api/v2 bind (apiRoute.v2Bound): the table decides, not the file's name, so a
-// handler one row serves at both versions is a /api/v2 handler. From each handler the rule follows
-// everything it calls, through interfaces and variables as package program resolves them, and
-// every function it hands a call; the walk from a /api/v2 handler stops at the methods of a writer
-// only a /api/v1 chain builds (V1OnlyWriters). A read of the raw query in a function of package
-// api's non-test files (a function literal counting as the function whose body holds it) is
-// reported where a /api/v2 handler reaches it, and where no handler reaches it at all, unless
-// RawQueryReaders lists the function with its reason; a read only a /api/v1 handler, a test
-// hook's or a row of the INFRA-979 tree's reaches is the rule's to allow.
-//
-// The rule is held to what it must see, so it cannot pass by seeing nothing: a /api/v2 handler
-// reaches Index, GET /api/v2's handler, and another handler reaches V1Reader, a /api/v1 handler that
-// reads the raw query; each entry of RawQueryReaders still reads it; and each writer of
-// V1OnlyWriters is built, by its builder alone, which no /api/v2 handler reaches. A route
-// declaration whose method, pattern, handler, test-hook mark, versions or INFRA-979 mark the route
-// reader cannot read is reported too, since the rule cannot tell whether its route is a /api/v2
-// one or what serves it.
 package v2rawquery
 
 import (
@@ -37,13 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
-// Analyzer reports, in each root pass whose closure holds package api, each read of the raw query
-// a /api/v2 handler reaches or no handler reaches, and each entry of the censuses the rule no
-// longer sees as it says.
 var Analyzer = newAnalyzer(Census{Readers: RawQueryReaders, V1OnlyWriters: V1OnlyWriters, Index: Index, V1Reader: V1Reader})
 
-// Census is what the rule judges by: the module's own (RawQueryReaders, V1OnlyWriters, Index,
-// V1Reader), or a test's.
 type Census struct {
 	Readers       []Exception
 	V1OnlyWriters []V1OnlyWriter
@@ -60,20 +30,15 @@ func newAnalyzer(census Census) *analysis.Analyzer {
 	}
 }
 
-// Function is a function of the module: the file, relative to packages/envoy, whose package
-// declares it, and its name there, "F" or "Recv.M".
 type Function struct {
 	File, Name string
 }
 
-// Exception is a function the rule treats apart, with the reason it may.
 type Exception struct {
 	Function
 	Reason string
 }
 
-// RawQueryReaders are the functions of package api that read the raw query and may, whatever
-// handler reaches them, each with the reason.
 var RawQueryReaders = []Exception{
 	{Function{"internal/dispatch/api/decode_v2.go", "v2Decoder.readQuery"}, "the decoder: the one reader of a /api/v2 route's query, which every handler behind it reads through v2Query"},
 	{Function{"internal/dispatch/api/decode_v2.go", "requestSessionSent"}, "its fallback: the session a request names, decoded on a route the decoder reads and read off the raw query only on a route it does not read (a /api/v1 route, a test hook, a row of the INFRA-979 tree)"},
@@ -84,29 +49,18 @@ var RawQueryReaders = []Exception{
 	{Function{"internal/dispatch/api/live_socket.go", "server.serveLiveSocket"}, "GET /ws/live, no /api/v2 route: a browser sets no header on a websocket, so a page names its build in the one query parameter web_build (contracts.LiveSocketWebBuildParam), which retiredBuild reads"},
 }
 
-// V1OnlyWriter is a response writer of package api that only a /api/v1 route's chain wraps an
-// answer in: the one function that builds it, and the reason no /api/v2 answer goes through it.
 type V1OnlyWriter struct {
 	Writer  string
 	BuiltBy Function
 	Reason  string
 }
 
-// V1OnlyWriters are the writers whose methods the walk from a /api/v2 handler does not follow.
-// Package program resolves a call of an http.ResponseWriter method to the method of every writer
-// of the closure that implements it, so a /api/v2 handler's w.WriteHeader reaches each writer's
-// WriteHeader; a writer only a /api/v1 chain builds is never the w a /api/v2 handler writes to.
-// Each writer is held to its builder: one built in another function, or a builder a /api/v2
-// handler reaches, is reported.
 var V1OnlyWriters = []V1OnlyWriter{
 	{Writer: "successorWriter", BuiltBy: Function{"internal/dispatch/api/v1_successor.go", "linkSuccessor"}, Reason: "routeHandler wraps only a /api/v1 route's chain in linkSuccessor, and no /api/v2 answer carries a successor-version Link (TestAV1AnswerLinksTheV2RouteThatAnswersForIt)"},
 }
 
-// Index is GET /api/v2's handler, which the walk from the /api/v2 handlers must reach.
 var Index = Function{"internal/dispatch/api/v2_index.go", "server.getRouteIndexV2"}
 
-// V1Reader is a /api/v1 handler that reads the raw query, which the walk from the other handlers
-// must reach, so the rule can tell a /api/v1 reader from a stray one.
 var V1Reader = Function{"internal/dispatch/api/issue_queries.go", "server.listIssues"}
 
 const apiPackage = routes.APIPackage

@@ -10,20 +10,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// workerPromptReasonVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
 const (
 	workerPromptReasonVersion   = 20261222164726
 	workerPromptReasonMigration = "20261222164726_worker_prompt_reason.up.sql"
 )
 
-// 20261222164726 adds a delivery's prompt reason and the table of the sessions a release suspended.
-// Its way back, the last paragraph of the migration's header (migrations.WayBack), deletes every
-// queued worker_event row, drops both and deletes the migration's version row as one transaction,
-// and runs again with no error; rolling forward makes both again. A queued row of a kind the
-// release before knows (notice) comes through it whole, and the way back of
-// 20261207062440_drop_outbox_kinds, which runs after it in a rollback past both and whose foreign
-// key refuses a worker_event row (23503), then takes the outbox.
 func TestTheWorkerPromptReasonMigrationsWayBackRunsTwice(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

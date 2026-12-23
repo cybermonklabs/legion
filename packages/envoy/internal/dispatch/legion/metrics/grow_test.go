@@ -5,12 +5,6 @@ import (
 	"testing"
 )
 
-// TestABoardEntrysRatesAreTheGrowthOfTheFactsItCarries: Rates reads, from a growth keyed as the
-// stored rows key it, the rates of the work time, the slot hours, the last moment of measured
-// work and each column's hours, and leaves out every other name - a bar, an idle role, the parked,
-// queued and slot-wait hours, the hours after the first review, the first moment of work - and a
-// rate of 0. Each of the facts the entry carries grows the entry alone; a growth of facts the
-// entry does not carry grows nothing it carries, as an empty one does.
 func TestABoardEntrysRatesAreTheGrowthOfTheFactsItCarries(t *testing.T) {
 	growth := Growth{
 		"work_hours": 1, "slot_hours": 2, "work_last_at": 1, "phase_hours.implementing": 1,

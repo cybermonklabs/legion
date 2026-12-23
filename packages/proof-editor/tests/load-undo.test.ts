@@ -5,7 +5,6 @@ import { createHeadlessProof } from "../src/lib-headless.js";
 import { type MarksEditor, typeText, withMarksEditor } from "./marks-editor";
 import { pastePlainText } from "./paste";
 
-/** A numbered, a bullet and a task list, each with a nested item above `Target`. */
 const LISTS = [
   "9. Parent\n   1. Child\n10. Target\n",
   "- Parent\n  - Child\n- Target\n",
@@ -21,7 +20,6 @@ function caretInTarget(view: EditorView): void {
   view.dom.focus();
 }
 
-/** The two ways a host loads a stored text: its Markdown, or the tree the server read of it. */
 const LOADS = {
   setMarkdown: async ({ handle }: MarksEditor, markdown: string) => handle.setMarkdown(markdown),
   setDocumentJSON: async ({ handle }: MarksEditor, markdown: string) => {
@@ -79,8 +77,6 @@ for (const markdown of LISTS) {
   });
 }
 
-// A step that reaches the document's start and end maps through a later load whole, so an undo of
-// it would bring back what the load replaced unless the load starts a fresh history.
 test("after a newer load, an undo of an edit over the whole text keeps the newer text", async () => {
   await withMarksEditor(
     "",
@@ -97,8 +93,6 @@ test("after a newer load, an undo of an edit over the whole text keeps the newer
   );
 });
 
-// Emptying a history takes its plugin out of the editor and puts a new one back, and every plugin
-// view is remade with it; a host that loads text after text, with no edit between, pays nothing.
 test("a load into an editor with nothing to undo or redo keeps the editor's plugins", async () => {
   await withMarksEditor(
     "",

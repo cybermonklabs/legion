@@ -92,8 +92,6 @@ func tokenCorpusMark(node, parent *pmdoc.Node, texts *int) {
 	}
 }
 
-// BenchmarkTokenCorpusLargest measures buildDocumentRead on the largest markdown spec of the
-// directory DISPATCH_TOKEN_CORPUS names, its tree read outside the timer.
 func BenchmarkTokenCorpusLargest(b *testing.B) {
 	dir := os.Getenv("DISPATCH_TOKEN_CORPUS")
 	if dir == "" {

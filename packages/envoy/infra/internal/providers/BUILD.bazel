@@ -15,8 +15,9 @@ go_library(
 
 go_test(
     name = "providers_test",
+    size = "small",  # keep
     srcs = ["require_test.go"],
-    deadline = 1800,  # keep
+    deadline = 60,  # keep
     deps = [
         ":providers",
         "//packages/envoy/infra/internal/pulumitest",

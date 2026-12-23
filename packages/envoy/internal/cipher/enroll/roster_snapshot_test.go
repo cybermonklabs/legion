@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 )
 
-// transitionRoster always lists the person; only freshness changes between membership calls.
 type transitionRoster struct {
 	freshness []bool
 	reads     int
@@ -23,10 +22,6 @@ func (g *transitionRoster) Membership(_, _ string) (bool, bool) {
 	return true, g.freshness[i]
 }
 
-// TestPersonPodDecisionsUseOneRosterSnapshot exercises the actual enrollment and launcher
-// decisions with a group that always lists the owner. The first freshness verdict controls the
-// whole decision, and each decision reads membership exactly once. A later freshness transition
-// cannot turn a listed person into a final refusal.
 func TestPersonPodDecisionsUseOneRosterSnapshot(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

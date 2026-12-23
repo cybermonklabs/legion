@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipherclient/dpop_test.go
-
 package cipherclient
 
 import (
@@ -11,9 +9,6 @@ import (
 	"testing"
 )
 
-// TestAProofNamesItsTargetURIWithNoUserInfo: a request whose URL carries a user name and a
-// password is signed for its target URI, which carries no userinfo (RFC 9110 Section 4.2.4), with
-// no query and no fragment (RFC 9449 Section 4.2), so the password never goes out in a proof.
 func TestAProofNamesItsTargetURIWithNoUserInfo(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
@@ -114,9 +109,6 @@ func TestAKeyedPostDoesNotReplayBelowProofSigning(t *testing.T) {
 	}
 }
 
-// net/http resends a request with a body when the server never received it (a write that
-// failed before any byte went, an HTTP/2 GOAWAY or REFUSED_STREAM) only through GetBody, and that
-// resend's proof is unspent. So the signed request keeps GetBody unless it names an idempotency key.
 func TestOnlyAKeyedSignedRequestGivesUpItsBodyForAResend(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

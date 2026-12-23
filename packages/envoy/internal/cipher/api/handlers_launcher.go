@@ -66,8 +66,6 @@ type tokenLoginResponse struct {
 // TOKEN_LOGIN_OFF. An unavailable issuer, person's pod cluster, or roster answers 503 with
 // Retry-After, not a final refusal.
 func (s *server) tokenLogin(w http.ResponseWriter, r *http.Request) {
-	// The route takes no credential of the broker's, but the login is the token it carries: a
-	// refusal before that token verifies is the authentication's, and after it the service's.
 	recorder := answer.FromContext(r.Context())
 	recorder.NoteCaller(answer.CallerUnauthenticated, "")
 	var body tokenLoginBody

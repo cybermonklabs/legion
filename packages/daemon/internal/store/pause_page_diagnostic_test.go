@@ -26,8 +26,6 @@ type pausePageDiagnostic struct {
 	Probe            pauseMeasurement `json:"probe"`
 }
 
-// visibilityGrowthCredit admits a newly present visibility-map block only when the
-// actual index-only node and the cache evidence account for every block it read.
 func visibilityGrowthCredit(t *testing.T, before, after, deep pausePageDiagnostic, beforeLevel, afterLevel int64) int64 {
 	t.Helper()
 	if before.Index != after.Index || before.Index != deep.Index || before.Heap != after.Heap || before.Heap != deep.Heap ||
@@ -69,7 +67,6 @@ func visibilityGrowthCredit(t *testing.T, before, after, deep pausePageDiagnosti
 	return 1
 }
 
-// diagnosePausePage evicts only the isolated test database's two relations.
 func diagnosePausePage(t *testing.T, st *Store, index, heap, tid string, probe pauseMeasurement) pausePageDiagnostic {
 	t.Helper()
 	ctx := context.Background()
@@ -136,7 +133,6 @@ func diagnosePausePage(t *testing.T, st *Store, index, heap, tid string, probe p
 			t.Fatalf("touch %s/%d: %d rows: %v", index, block, n, err)
 		}
 	}
-	// A touched leaf and its untouched sibling must be distinguishable.
 	evict(index)
 	if len(cached(index, 0)) != 0 {
 		t.Fatalf("%s was not evicted", index)

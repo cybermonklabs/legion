@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A claim's issue is read from the daemon's own claims, in the issue key's own case, which its
-// token lowercases; a token no claim holds is refused.
 func TestClaimIssueIsTheIssueTheClaimIsOn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -26,7 +24,6 @@ func TestClaimIssueIsTheIssueTheClaimIsOn(t *testing.T) {
 	}
 }
 
-// The stored role can differ from the agent named in the token. A missing claim is refused.
 func TestClaimRoleIsTheClaimsStoredRole(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -23,7 +23,6 @@ def _daemon_pane_programs_impl(ctx):
         ),
         outputs = [output],
         env = {"PATH": "/usr/bin:/bin"},
-        # CI's linux-sandbox gives an action with block-network a network namespace of its own.
         execution_requirements = {"block-network": "1"},
         mnemonic = "DaemonPane",
         progress_message = "Building daemon-pane.go in the daemon module for %{label}",

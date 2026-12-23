@@ -18,7 +18,6 @@ var _ = declareRoute(routeDecl{
 	OAuthScopes: routeScopeSet{model.ScopePerson},
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
 	Shape: routeShape{
-		// GET /v1/launcher-credentials (cipher.Client.MachineLogins).
 		Status: http.StatusOK, Response: wire.LauncherCredentialsResponse{},
 	},
 })

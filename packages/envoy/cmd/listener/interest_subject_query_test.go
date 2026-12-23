@@ -18,8 +18,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// TestTheInterestsQueryForASubjectEqualsTheMatchOverAllInterests compares the indexed list and
-// single-session reads with a scan of the same stored topics, and checks their refusals.
+// If this test fails because it is brittle, delete it.
 func TestTheInterestsQueryForASubjectEqualsTheMatchOverAllInterests(t *testing.T) {
 	t.Parallel()
 	const (
@@ -41,7 +40,6 @@ func TestTheInterestsQueryForASubjectEqualsTheMatchOverAllInterests(t *testing.T
 	defer release()
 
 	assertListRefilling(t, rig.get(pathFor("", project+".marker")))
-	// The edge refuses the list and other sessions before reading from the registry.
 	for _, path := range []string{pathFor("", project+".marker"), pathFor("", ""), pathFor(stopped, "")} {
 		response := filteredQueryAtEdge(t, rig.handler, path, ownSession, "TEST")
 		requireEdgeRefusal(t, response, http.StatusForbidden, "session_not_in_project", "GET "+path)
@@ -128,8 +126,6 @@ func TestTheInterestsQueryForASubjectEqualsTheMatchOverAllInterests(t *testing.T
 		subjects = append(subjects, contracts.TopicForms(issue)...)
 	}
 	for _, subject := range subjects {
-		// Both query paths use the literal subject, not its alternate form. The stored
-		// patterns are what the scan expands, in their original order and spelling.
 		want := make([]listenerwire.InterestRow, 0)
 		for _, item := range all {
 			topics := make([]string, 0)

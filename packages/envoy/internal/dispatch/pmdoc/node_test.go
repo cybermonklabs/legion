@@ -17,12 +17,6 @@ func TestValidateRejectsUnknownNodeType(t *testing.T) {
 	}
 }
 
-// Two builds serve one database during a release, so a stored tree can hold an element a newer
-// build wrote: a node, mark or typed block this build's manifest does not name, an attribute a
-// typed block does not declare, or a value its enum attribute does not list. Its refusal is
-// ErrSchema and ErrUnknownElement both, and names those elements as data (UnknownElements), which
-// a caller records in place of the refusal's own message, with enum values named by their block
-// and attribute rather than their text. A known element in a broken shape is ErrSchema alone.
 func TestValidateTellsAnUnknownElementFromABrokenShape(t *testing.T) {
 	t.Parallel()
 	paragraph := func() *Node {
@@ -32,10 +26,8 @@ func TestValidateTellsAnUnknownElementFromABrokenShape(t *testing.T) {
 		return &Node{Type: "doc", Children: []*Node{{Type: "callout", Attrs: Attrs{Block: attrs}, Children: children}}}
 	}
 	for _, test := range []struct {
-		name string
-		tree *Node
-		// elements are the names the refusal carries, and empty for a refusal of a known
-		// element's shape, which is not ErrUnknownElement at all.
+		name     string
+		tree     *Node
 		elements []string
 	}{
 		{"an unknown node", &Node{Type: "doc", Children: []*Node{{Type: "future_block", Children: []*Node{paragraph()}}}}, []string{"future_block"}},
@@ -65,8 +57,6 @@ func TestValidateTellsAnUnknownElementFromABrokenShape(t *testing.T) {
 	}
 }
 
-// Stored trees and renderings name an unknown enum value without exposing its text to logs.
-// The refusal returned to the reader still quotes the value.
 func TestAStoredEnumValueThisBuildDoesNotListIsNamedByItsAttribute(t *testing.T) {
 	t.Parallel()
 	const address = "person-7@example.com"
@@ -104,10 +94,6 @@ func TestAStoredEnumValueThisBuildDoesNotListIsNamedByItsAttribute(t *testing.T)
 	}
 }
 
-// The reader of a stored Yjs tree classifies an element whose type name this build does not know
-// as ErrUnknownElement, as Validate does. It does so also where a known element in a broken shape
-// comes first, since the repair of that shape replaces the whole document and would delete the
-// unknown element. A broken shape alone stays ErrSchema alone.
 func TestReadClassifiesAnUnknownYjsElement(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -134,11 +120,6 @@ func TestReadClassifiesAnUnknownYjsElement(t *testing.T) {
 	}
 }
 
-// Stored markdown can hold an element a newer build wrote too: a stored version's markdown is that
-// build's rendering. Its read-back classifies a typed block this build's manifest does not name, an
-// attribute a typed block does not declare, and a value its enum attribute does not list as
-// ErrUnknownElement, as the reader of a stored tree does. A known typed block in a broken shape
-// stays ErrSchema alone.
 func TestParseRenderingClassifiesAnUnknownTypedBlockElement(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -161,8 +142,6 @@ func TestParseRenderingClassifiesAnUnknownTypedBlockElement(t *testing.T) {
 	}
 }
 
-// A run carrying two comments may list them in either order (Y attribute map iteration, the
-// engine's mark set): sorting gives one order, so the two compare equal.
 func TestSortMarksOrdersTwoMarksOfOneType(t *testing.T) {
 	t.Parallel()
 	bob := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1"), By: Some("user:bob")}}}

@@ -10,7 +10,7 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/words", Auth: authAny,
 		Sight: sightUntilPrivate,
-		Read:  readNoHistory, // Pages the reader's word_questions rows (store.ReaderWordsPage).
+		Read:  readNoHistory,
 		Description: "The words one person asked about, the person reader names by their login, one page " +
 			"of them: {items, total, limit, offset}, items limit words (1 to 200, default 50) from offset, the most recently " +
 			"asked first, and total how many words the person asked about. Each word is {word, times, last}, listed once as " +

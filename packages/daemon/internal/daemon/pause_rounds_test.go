@@ -19,15 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The update rounds over the pods a project's pause holds (decision 12 of dispatch://INFRA-3759,
-// dispatch://INFRA-4109 with the project pause carried): no round opens over a pod a hold keeps, a
-// round over it waits and its bound moves by the held time, a round over a pod the pause's hold
-// stands on while the pod is unused reads every head of its disk, the pause keeps the pod for each
-// role it still owes a launch, and each last word on a replacement reads the holds again under the
-// pod's launch turn.
-
-// Decision 12 of dispatch://INFRA-3759: no update round opens over a pod a project's pause holds,
-// however its configuration drifted; once the hold ends, the next sweep opens the round.
 func TestPodUpdateOpensNoRoundOverAPodAPauseHolds(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -55,10 +46,6 @@ func TestPodUpdateOpensNoRoundOverAPodAPauseHolds(t *testing.T) {
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
 }
 
-// Decision 12 of dispatch://INFRA-3759: a round over a pod a project's pause holds waits as an
-// operator's suspension does, past its bound and telling nobody, and its bound moves by the time
-// the pod was held. A hold of ten minutes from five minutes into the round keeps the pod at the
-// bound, a minute short of the moved bound the roles still have, and the moved bound replaces it.
 func TestPodUpdateRoundWaitsOverAPodAPauseHoldsAndItsBoundMovesByTheHeldTime(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -101,12 +88,6 @@ func TestPodUpdateRoundWaitsOverAPodAPauseHoldsAndItsBoundMovesByTheHeldTime(t *
 	}
 }
 
-// An update round already open over a pod whose one role, the architect, a project's pause
-// stopped reads nothing while the pause stands. Once the pause has ended, the store reads the pod
-// its hold still stands on as unused, so the hold keeps nothing from the round (podHolds.held), and
-// the sweep drives the round on: it reads every head of the disk through the pod's launcher, a
-// clean read replaces the pod by issue, and a read that finds work or fails keeps the pod and ends
-// the round. No role is started, and no notice wakes the stopped architect.
 func TestAPostPauseUpdateRoundReadsAnArchitectOnlyPodBeforeItReplacesIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -169,26 +150,6 @@ func TestAPostPauseUpdateRoundReadsAnArchitectOnlyPodBeforeItReplacesIt(t *testi
 	}
 }
 
-// dispatch://INFRA-4109 R1 and R2 with the project pause carried (task t11 of its plan): a role a
-// project's pause stopped is the pause's, not R1's, while the pause still owes that role a launch
-// (podHolds.owes). The pause stopped the tester, suspended released, held the pod, and held the
-// tester's launch. Its resume ended the hold a minute before the round opened, because the
-// implementer was live (recordPause). The tester's held start then ran, and the wake pacing parked
-// its launch until ten minutes past the round's own bound (parkPauseHeldLaunch): the tester is
-// launching, and it records no process. The daemon writes that let-out (writeLetOut).
-//
-// The round asks the implementer, which answers, and the round waits for the tester while its
-// launch is parked. The pod is not replaced at the opening, or a minute past the bound the grace
-// alone sets: the hold moved that bound on to the let-out (heldUntil, roundClock.roundBound).
-// Nothing asks the tester while its launch is parked, so the round writes no update-ask row for
-// it: a publish to a role with no holder wakes it. At the let-out the wake pacing runs the launch.
-// The tester comes up in the round's pod, which the implementer's process keeps live
-// (roundPodEndsAtLaunch). The round asks the tester once it is ready, and the tester answers. The
-// pod is then replaced once, before the moved bound, and the replacement's line names no claim
-// the round did not wait for.
-//
-// A bound that the hold does not move replaces the pod a minute past the bound the grace alone
-// sets, while the tester's launch is still parked, and the test fails there.
 func TestPodUpdateRoundWaitsForARoleThePauseStoppedUntilTheLetOutOfItsHeldLaunch(t *testing.T) {
 	t.Parallel()
 	const stopped = claim.RoleTester
@@ -247,12 +208,8 @@ func TestPodUpdateRoundWaitsForARoleThePauseStoppedUntilTheLetOutOfItsHeldLaunch
 	}
 }
 
-// launchKeptLine is what the launch hook logs where it keeps the pod of a round for a launch
-// (keepAtLaunch), with the reason it keeps it.
 const launchKeptLine = "supervise: a launch goes into the pod of an update round that keeps its pod"
 
-// launchKeptBecause is each reason the launch hook logged for keeping the round's pod for role's
-// launch (launchKeptLine), oldest first.
 func (r *podUpdateRig) launchKeptBecause(role claim.Role) []string {
 	r.t.Helper()
 	var reasons []string
@@ -264,8 +221,6 @@ func (r *podUpdateRig) launchKeptBecause(role claim.Role) []string {
 	return reasons
 }
 
-// wantLaunchKeptForOwed holds the launch hook to one reason for keeping the round's pod for role's
-// launch (launchKeptBecause): a project's pause owes the owed role a launch (roundPodEnds).
 func (r *podUpdateRig) wantLaunchKeptForOwed(role, owed claim.Role) {
 	r.t.Helper()
 	if reasons := r.launchKeptBecause(role); len(reasons) != 1 || !strings.Contains(reasons[0], fmt.Sprintf("owes the %s a launch", holdName(r.t, owed))) {
@@ -273,34 +228,10 @@ func (r *podUpdateRig) wantLaunchKeptForOwed(role, owed claim.Role) {
 	}
 }
 
-// dispatch://INFRA-4109 R1 with the project pause carried, as its architect set the rule in
-// review round 3: the round keeps the pod while the pause still owes a launch to any role it
-// stopped on the pod, read for each role from the store (store.PausePodHold.Owed, podHolds.owes),
-// never from the latest let-out of all the roles. The pause stopped the reviewer and the
-// implementer, suspended released, and held the launch of each. Its resume ended the hold a minute
-// before the round opened (recordPause). The tester answered the round, and the daemon then
-// suspended it. The wake pacing lets each launch out at the moment it reserves it.
-//
-// The reviewer's held start runs first, and the pacing lets its launch out at once, after the
-// hold's end. The reviewer comes up in the round's pod, the round asks it, and it answers. The
-// daemon then suspends it, so no process runs in the pod. The implementer's held start has not run
-// yet: it is still suspended released, and the pause still owes it a launch. So the round does not
-// pass over the implementer, and it waits for it. The pod is not replaced through the reviewer's
-// process once the reviewer has answered, and it is not replaced by issue once no process runs in
-// it. Then, in the first case, the tester's launch keeps the pod for the implementer's work, and
-// the hook's reason names the implementer. In the second case, the implementer's held launch runs
-// five minutes into the round, as a start row that failed and backed off runs. It comes up in the
-// round's pod with one launch, and the round replaces the pod once the implementer has answered.
-//
-// Where the keep is read from the latest let-out of the pause, the reviewer's let-out ends the
-// keep of both roles. The round then passes over the implementer, and it replaces the pod through
-// the reviewer's process once the reviewer has answered, before the implementer's launch.
 func TestPodUpdateRoundKeepsThePodForEachRoleThePauseStillOwesALaunch(t *testing.T) {
 	t.Parallel()
 	const first, second = claim.RoleReviewer, pauseStoppedRole
 	waitsFor := fmt.Sprintf("the held launch of the %s", second)
-	// firstRanSecondWaits is a rig of its own, taken to the moment where first's held launch has
-	// run and first has answered and has been suspended, and second's held start has not run.
 	firstRanSecondWaits := func(t *testing.T) *podUpdateRig {
 		t.Helper()
 		rig := newPodUpdateRigWith(t, podUpdateRigOptions{wakePace: lettingOutAtOnce},
@@ -309,8 +240,6 @@ func TestPodUpdateRoundKeepsThePodForEachRoleThePauseStillOwesALaunch(t *testing
 		rig.stampsResumes()
 		rig.recordPause(store.PausePodHoldResumed, first, second)
 
-		// The daemon writes the let-out on a goroutine of its own when the pacer lets the launch
-		// out (projectPause.wakeLetOut), so the write can land on either side of the launch.
 		rig.intoRoundPod(first)
 		rig.heldStart(first)
 		rig.writeLetOut(first, podUpdateStart)
@@ -369,24 +298,6 @@ func TestPodUpdateRoundKeepsThePodForEachRoleThePauseStillOwesALaunch(t *testing
 	})
 }
 
-// dispatch://INFRA-4109 review round 5: a daemon restart while the wake pacing parks the launch
-// that a project's pause held does not let the sweep replace the pod that the pause kept. The
-// members are those of pauseKeepsThePod: the implementer, which the pause stopped and the round
-// never asked, and the tester, which answered and which the daemon then suspended. The
-// implementer's held start runs, and the pacing parks its launch (parkPauseHeldLaunch), so the
-// store holds the claim launching with no process. The daemon stops, and the next daemon boots
-// over the same store. Its restore puts the claim back to launch_uncertain, as it does every
-// launch with no process recorded (supervisor.restore). Its orphan reconciliation fails, so it does
-// not launch the claim again (reconcileBootOrphans). The sweeps before the bound keep the pod. The
-// next reconciliation succeeds, and the daemon releases the launch to queued, the first of the two
-// steps of its relaunch (releaseUnfinishedClaim, launchUnfinished). The sweeps still keep the pod.
-// The second step, the spawn, waits in the wake pacing until the let-out. At the let-out the launch
-// comes up in the round's pod with one launch, and the hook's reason names the launch that the
-// pause owes.
-//
-// Where the keep is read of a launching claim alone (review round 4), the claim restored
-// launch_uncertain is no launch the pause owes, and the first sweep after the restart replaces the
-// pod by issue.
 func TestAPodlessRoundKeepsThePodForAHeldLaunchThatARestartLeftUncertain(t *testing.T) {
 	t.Parallel()
 	const stopped = pauseStoppedRole
@@ -428,22 +339,6 @@ func TestAPodlessRoundKeepsThePodForAHeldLaunchThatARestartLeftUncertain(t *test
 	})
 }
 
-// dispatch://INFRA-4109 review round 5: the launch that a project's pause still owes keeps the pod
-// that the pause kept where the launch forgets the role's session. The members are those of
-// pauseKeepsThePod, with the wake pacing off: the implementer, which the pause stopped and the
-// round never asked, and the tester, which answered and which the daemon then suspended. The
-// implementer's held start runs. No session store holds its recorded session any more, so the
-// launch forgets the session and spawns a fresh agent in the same try, charged nothing
-// (supervise's startFresh). The runtime refuses that spawn, which is a charged launch failure,
-// and the next try of the same launch spawns again into the round's pod. That try writes the
-// claim with no session, so the round's sets do not read it (roundAsks). The launch hook reads it
-// as the launch that the pause owes all the same (roundPodEnds over the whole group,
-// podHolds.owes): the launch keeps the pod and comes up in it, and the hook's reason names the
-// implementer.
-//
-// Where the keep is read only of the claims the round waits for (review round 4), the hook reads
-// no launch of the pause, and the launch replaces the pod that the pause kept as the round's own
-// replacement.
 func TestALaunchUnderARoundKeepsThePodWhereTheLaunchAPauseOwesForgetsItsSession(t *testing.T) {
 	t.Parallel()
 	const stopped = pauseStoppedRole
@@ -480,21 +375,8 @@ func TestALaunchUnderARoundKeepsThePodWhereTheLaunchAPauseOwesForgetsItsSession(
 	rig.wantLaunchKeptForOwed(stopped, stopped)
 }
 
-// byIssueNotDueLine is the line of a replacement by issue that the daemon's last word refused
-// under the pod's launch turn (issueReplacementDue). Its reason field is that refusal, which names
-// what keeps the pod.
 const byIssueNotDueLine = "supervise: this update round's replacement by issue was no longer due when its pod's launch turn came; nothing was replaced and the round stays open"
 
-// underLaunchTurn has the next replacement that hold stops under the pod's launch turn (fake's
-// HoldReplacePod or HoldReplaceIssuePod) run act there. The hook clears itself before act runs,
-// so the sweeps after that replacement find the runtime as it left it. It sweeps until that
-// replacement has run act, and so has asked its last word. what names that event in the wait's
-// failure.
-//
-// The sweep posts to the members before checking whether it can replace the
-// pod. Wait for those decisions before checking the reason that keeps the pod:
-// a pending decision is itself a reason to refuse replacement. These decisions
-// do not need the launch turn that the hook holds.
 func (r *podUpdateRig) underLaunchTurn(hold func(func()), what string, act func()) {
 	r.t.Helper()
 	ran := false
@@ -512,10 +394,6 @@ func (r *podUpdateRig) underLaunchTurn(hold func(func()), what string, act func(
 	})
 }
 
-// takeHeldWakeUnderLaunchTurn has the next replacement that hold stops under the pod's launch turn
-// take a wake of role there, held by pause (underLaunchTurn), as the outbox takes the delivery of
-// a row that pause held (store.Store.TakePodWake, outbox's wakeForDelivery). The wake opens a
-// resume of pause for role (store.PodRecords.PauseOfWake).
 func (r *podUpdateRig) takeHeldWakeUnderLaunchTurn(hold func(func()), role claim.Role, pause int64) {
 	r.t.Helper()
 	r.underLaunchTurn(hold, fmt.Sprintf("a replacement to take the wake of the %s under the pod's launch turn", role), func() {
@@ -526,10 +404,6 @@ func (r *podUpdateRig) takeHeldWakeUnderLaunchTurn(hold func(func()), role claim
 	})
 }
 
-// holdPodUnderLaunchTurn has the next replacement that hold stops under the pod's launch turn
-// find a project's pause that holds the issue's pod (underLaunchTurn): a pause of LEGION opens
-// there, and it holds the pod at the rig's clock, as recordPause records a pause and its hold
-// (openLegionPause, holdLegionPod). The pause's hold of the pod stays after that replacement.
 func (r *podUpdateRig) holdPodUnderLaunchTurn(hold func(func())) {
 	r.t.Helper()
 	r.underLaunchTurn(hold, "a replacement to find the pod held by a pause under the pod's launch turn", func() {
@@ -538,8 +412,6 @@ func (r *podUpdateRig) holdPodUnderLaunchTurn(hold func(func())) {
 	})
 }
 
-// wantRefusedUnderTurn holds the daemon's log to one refusal of a replacement under the pod's
-// launch turn: line is logged once, and the reason field of that line holds reason.
 func (r *podUpdateRig) wantRefusedUnderTurn(line, reason string) {
 	r.t.Helper()
 	refusals := loggedMessages(r.t, r.logs.String(), line)
@@ -551,21 +423,6 @@ func (r *podUpdateRig) wantRefusedUnderTurn(line, reason string) {
 	}
 }
 
-// dispatch://INFRA-4109 review round 5: the last word on a replacement through a process reads
-// the project pause's holds again under the pod's launch turn (replacementDue). A project's pause
-// held the pod and stopped no role. Its resume ended the hold a minute before the round opened
-// (recordPause). So when the sweep reads the holds, the pause owes no role a launch. An idle
-// release suspended the reviewer, so the round passes over it (R1). The implementer answers, the
-// read of the workspace finds no work, and the sweep goes to the replacement. While the runtime
-// waits for the pod's launch turn, the outbox takes the delivery of a row that the pause held for
-// the reviewer. That wake opens a resume of the pause for the reviewer
-// (store.PodRecords.PauseOfWake). The pause now owes the reviewer a launch, so the round no
-// longer passes over the reviewer (podHolds.owes). The last word refuses the replacement because
-// the reviewer has not answered, and the next sweeps keep the pod.
-//
-// Where the last word reads the holds read before the pod's launch turn, the round still passes
-// over the reviewer, and the replacement deletes the pod that the pause keeps for the reviewer's
-// work.
 func TestPodUpdateReplacementReadsThePauseHoldsAgainUnderTheLaunchTurn(t *testing.T) {
 	t.Parallel()
 	const woken = claim.RoleReviewer
@@ -588,22 +445,6 @@ func TestPodUpdateReplacementReadsThePauseHoldsAgainUnderTheLaunchTurn(t *testin
 	rig.wantPodKept(fmt.Sprintf("the answer of the %s", woken))
 }
 
-// dispatch://INFRA-4109 review round 5: the last word on a replacement by issue reads the project
-// pause's holds again under the pod's launch turn (issueReplacementDue). The members are those of
-// pauseKeepsThePod, with the wake pacing off: the implementer, which an idle release suspended
-// before the round's ask reached it, and the tester, which answered and which the daemon then
-// suspended. No process runs in the pod. A project's pause held the pod and stopped no role. Its
-// resume ended the hold a minute before the round opened (recordPause). So when the sweep reads
-// the holds, the pause owes no role a launch, nothing holds the pod, and the sweep goes to the
-// replacement by issue. While the runtime waits for the pod's launch turn, the outbox takes the
-// delivery of a row that the pause held for the implementer. That wake opens a resume of the pause
-// for the implementer (store.PodRecords.PauseOfWake). The pause now owes the implementer a launch,
-// so it keeps the pod for the implementer's work (roundPodEnds, podHolds.owes). The last word
-// refuses the replacement and names that launch, and the next sweeps ask for no replacement by
-// issue.
-//
-// Where the last word reads the holds read before the pod's launch turn, nothing holds the pod, and
-// the replacement by issue deletes the pod that the pause keeps for the implementer's work.
 func TestTheByIssueReplacementReadsThePauseHoldsAgainUnderTheLaunchTurn(t *testing.T) {
 	t.Parallel()
 	const woken = pauseStoppedRole
@@ -628,24 +469,8 @@ func TestTheByIssueReplacementReadsThePauseHoldsAgainUnderTheLaunchTurn(t *testi
 	}
 }
 
-// dispatch://INFRA-4109 review round 6: each last word on a replacement reads whether a project's
-// pause holds the pod from the holds it reads again under the pod's launch turn
-// (clockWithHoldsNow, roundClock.held). It makes no other read of the hold. A hold that stands on
-// the pod refuses the replacement whatever the clock says (decision 12 of dispatch://INFRA-3759).
-// In each case no pause holds the pod when the sweep reads the holds, nor when the replacement
-// reads them again after the claims (replacePodForRound, replaceIssuePodForRound), so the sweep
-// goes to the replacement and the replacement to the runtime. While the runtime waits for the
-// pod's launch turn, a project's pause opens and holds the pod (holdPodUnderLaunchTurn). Only the
-// last word can see that hold.
 func TestTheLastWordRefusesAReplacementWhileAPauseHoldsThePod(t *testing.T) {
 	t.Parallel()
-	// The last word on a replacement through a process (replacementDue). The implementer is the
-	// round's one member. It answers, and the round is complete. The last word refuses the
-	// replacement and names the pause's hold. The next sweeps read the hold too, and they keep the
-	// pod.
-	//
-	// Where the last word does not read the hold, the replacement deletes the pod that the pause
-	// holds.
 	t.Run("through a process", func(t *testing.T) {
 		rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
 		rig.drifts(podUpdateDrift)
@@ -663,16 +488,6 @@ func TestTheLastWordRefusesAReplacementWhileAPauseHoldsThePod(t *testing.T) {
 		rig.wantPodKept("the end of the pause's hold")
 	})
 
-	// The last word on a replacement by issue (issueReplacementDue), which reads the hold among
-	// what keeps the pod (issuePodKept, roundPodEnds). The members are those of pauseKeepsThePod,
-	// and the pause stopped neither of them: the implementer, which an idle release suspended
-	// before the round's ask reached it, and the tester, which answered and which the daemon then
-	// suspended. No process runs in the pod and nothing holds it, so the sweep goes to the
-	// replacement by issue. The last word refuses the replacement and names the pause's hold, and
-	// the next sweeps ask for no replacement by issue.
-	//
-	// Where the last word does not read the hold, the replacement by issue deletes the pod that the
-	// pause holds.
 	t.Run("by issue", func(t *testing.T) {
 		rig := newPodUpdateRig(t, releasedUnasked(claim.RoleImplementer), answeredThenSuspended(claim.RoleTester))
 		rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
@@ -695,13 +510,6 @@ func TestTheLastWordRefusesAReplacementWhileAPauseHoldsThePod(t *testing.T) {
 	})
 }
 
-// holdPodAfterTheSweepsRead has a project's pause hold the issue's pod right after the next read of
-// the pause's holds returns from the store (supervision.afterPauseHoldsRead): the read the next
-// sweep's walk makes before it reads the claims (walkPodUpdates). A pause of LEGION opens there,
-// and it holds the pod at the rig's clock, as holdPodUnderLaunchTurn lands one under the launch
-// turn. The seam clears itself before the hold is written, so every later read of the holds, the
-// replacement's own among them, finds the hold standing. The sweep runs on the test's goroutine,
-// and no launch reads the holds in the cases that set it, so the walk's read is the one it follows.
 func (r *podUpdateRig) holdPodAfterTheSweepsRead() {
 	r.t.Helper()
 	r.s.afterPauseHoldsRead = func() {
@@ -711,24 +519,8 @@ func (r *podUpdateRig) holdPodAfterTheSweepsRead() {
 	}
 }
 
-// In each case the walk goes to the replacement, and a project's pause opens and holds the pod
-// right after the walk's read of the holds (holdPodAfterTheSweepsRead). The replacement's own read
-// of the holds finds that hold, and the replacement gives itself up before it reads anything of
-// the pod: it says the pause holds the pod, no read of the workspace is made, the runtime is asked
-// for no replacement, and the next sweeps keep the pod.
-//
-// Where the replacement reads the holds the walk read, it reads the workspace of the pod the pause
-// holds, and asks the runtime for the replacement, which only the last word refuses.
 func TestAReplacementReadsThePauseHoldsAgainAfterItsReadOfTheClaims(t *testing.T) {
 	t.Parallel()
-	// The replacement by issue (replaceIssuePodForRound), which reads the hold among what keeps the
-	// pod (issuePodKept, roundPodEnds). The members are those of the by-issue case above: the
-	// implementer, which an idle release suspended before the round's ask reached it, and the
-	// tester, which answered and which the daemon then suspended, so no process runs in the pod.
-	// The round records its reasons as this daemon records a drift that breaks the pod
-	// (recordedReasons), so the walk's first reading of the round writes nothing again
-	// (podlessBootReading) and posts nothing to the members: no machine is in a decision when the
-	// replacement reads the claims (sweepSettled), and only the pause's hold can keep the pod there.
 	t.Run("by issue", func(t *testing.T) {
 		members := []podUpdateRole{releasedUnasked(claim.RoleImplementer), answeredThenSuspended(claim.RoleTester)}
 		for i := range members {
@@ -756,9 +548,6 @@ func TestAReplacementReadsThePauseHoldsAgainAfterItsReadOfTheClaims(t *testing.T
 		}
 	})
 
-	// The replacement through a process (replacePodForRound), which reads the hold among the
-	// readings that hold a replacement back (readReplacement's waitsForPause). The implementer is
-	// the round's one member. It answers, and the round is complete when the walk reads it.
 	t.Run("through a process", func(t *testing.T) {
 		rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
 		rig.drifts(podUpdateDrift)
@@ -786,39 +575,18 @@ func TestAReplacementReadsThePauseHoldsAgainAfterItsReadOfTheClaims(t *testing.T
 	})
 }
 
-// heldPauseStop is a project pause's stop transaction (projectPause.stopped) over a rig's store,
-// held at its door: its first call waits there, before it writes anything, until release is
-// closed, and inside is closed once it waits. pauses is set once the rig it writes through is
-// built, before any stop is asked.
 type heldPauseStop struct {
 	pauses          *projectPause
 	inside, release chan struct{}
 	entered         sync.Once
 }
 
-// stopped is the transaction as the rig's machines are handed it (podUpdateRigOptions.pauseStopped).
-// It writes without the claim-write bound the machine gives it, since the wait at the door is the
-// test's own and can outlast that bound on a loaded machine.
 func (h *heldPauseStop) stopped(ctx context.Context, c supervise.Claim, stop supervise.PauseStop) error {
 	h.entered.Do(func() { close(h.inside) })
 	<-h.release
 	return h.pauses.stopped(context.WithoutCancel(ctx), c, stop)
 }
 
-// A pause's stop of an idle role stops the role's process first and writes the claim and the
-// pod's hold after, in the stop transaction (supervise's suspendNow, supervise.Deps.PauseStopped),
-// and the claim's machine is deciding all that time. The implementer is the round's one member:
-// the round's ask reached it, it has not answered, and the round's bound has come. A project's
-// pause opens, and its stop of the implementer waits at the door of the stop transaction
-// (heldPauseStop) while a sweep reads the round. The claim still shows the implementer's process
-// in the pod, its machine is deciding, and the store holds no hold of the pod. Past the bound no
-// answer holds the replacement through that process, and the deciding claim gives it up while
-// the project is paused: the replacement says so, no read of the workspace is made, and the
-// runtime is asked for no replacement. Once the stop's transaction has committed the pod's hold,
-// the next sweeps keep the pod for the pause.
-//
-// Where the bound steps over the deciding claim, the replacement reads the workspace through the
-// process the pause is stopping, and asks the runtime to replace the pod the pause then holds.
 func TestAReplacementPastItsBoundGivesUpForAPauseStopInFlight(t *testing.T) {
 	t.Parallel()
 	const stopped = claim.RoleImplementer
@@ -831,8 +599,6 @@ func TestAReplacementPastItsBoundGivesUpForAPauseStopInFlight(t *testing.T) {
 	}
 	stop.pauses = &projectPause{store: rig.st, records: projectRecords{Store: rig.records, project: "LEGION"}, pods: pods,
 		project: "LEGION", token: podUpdateProject, now: rig.clock.Now, log: quietLogger(), workflow: &workflowRuntime{}}
-	// The runtime answers the issue's pod there, so once the stop has let the implementer's process
-	// go, the next sweeps read a pod the pause holds rather than one that went.
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	rig.drifts(podUpdateDrift)
 	rig.tick()
@@ -842,8 +608,6 @@ func TestAReplacementPastItsBoundGivesUpForAPauseStopInFlight(t *testing.T) {
 
 	pause := openLegionPause(t, rig.pool, rig.clock.Now())
 	flag.id.Store(pause)
-	// The stop is released at the cleanup too, ahead of the supervisor's stop, which waits for the
-	// held decision.
 	release := sync.OnceFunc(func() { close(stop.release) })
 	t.Cleanup(release)
 	decided := make(chan error, 1)
@@ -880,41 +644,10 @@ func TestAReplacementPastItsBoundGivesUpForAPauseStopInFlight(t *testing.T) {
 	}
 }
 
-// dispatch://INFRA-4109 R1 and R7 with the project pause carried, as its architect set the rule
-// in review round 3: an open resume of the pause whose role has come up keeps nothing. The pause
-// stopped the implementer, suspended released, and held its launch. Its resume ended the hold a
-// minute before podUpdateStart, because the tester was live (recordPause). The wake pacing is off.
-// The reviewer was released by an idle release before the pause.
-//
-// The implementer's held start runs, and its launch comes up in the issue's pod. Its ready is
-// stamped on its resume as the daemon stamps it (stampsResumes). The daemon then suspends it
-// before its first turn, as a root's exit does, and its resume stays open. The implementer has run
-// in the pod since the pause stopped it, so the pause owes it nothing more
-// (store.PausePodHold.Owed), and the hold, which ended before any round opened, is not read at
-// all. Five minutes later the pod's configuration drifts, and the sweep opens a round over the pod.
-// The round is posted to each claim with a session, and it asks the tester alone: it passes over
-// the implementer and the reviewer, which the daemon suspended (R1), so neither holds an ask of
-// the round. The tester answers, and the daemon then suspends it, so no process runs in the pod.
-//
-// Nothing holds the pod. In the first case, the sweep replaces it by issue before the bound. In
-// the other two cases, a launch into the pod comes first, before any sweep: the reviewer's, or the
-// implementer's own, which its open resume of the pause does not make a launch the pause still
-// owes (store.PausePodHold.Owed, podHolds.owes). The pause keeps the pod for neither. Each launch
-// replaces the pod as the round's own replacement and starts its role in the pod in its place, so
-// the role is launched once (R7).
-//
-// Where the open resume is read as owed whatever its ready, the implementer's own launch is read
-// as the launch the pause held, so it goes into the round's pod, which the round replaces later
-// under its first turn. Where the keep is read from the latest let-out of the pause (review round
-// 2), the pause keeps the pod for the reviewer too: the sweep replaces nothing before the bound,
-// and the reviewer's launch goes into the round's pod.
 func TestAPodlessRoundIsNotKeptForAPauseResumeWhoseRoleCameUp(t *testing.T) {
 	t.Parallel()
 	const stopped, idle = pauseStoppedRole, claim.RoleReviewer
 	members := []claim.Role{stopped, idle, claim.RoleTester}
-	// cameUpThenARoundOpened is a rig of its own, taken to the moment where the daemon has
-	// suspended stopped after it came up, with its resume open, and a round that opened later has
-	// no role process in its pod.
 	cameUpThenARoundOpened := func(t *testing.T) *podUpdateRig {
 		t.Helper()
 		rig := newPodUpdateRig(t, suspendedRole(stopped, supervise.SuspendedByReleased),
@@ -951,10 +684,6 @@ func TestAPodlessRoundIsNotKeptForAPauseResumeWhoseRoleCameUp(t *testing.T) {
 		})
 		return rig
 	}
-	// launchReplacesThePod launches role into the pod by a start row, before any sweep, and holds
-	// that launch to replacing the pod as the round's own replacement (R7): role comes up in the pod
-	// in its place with one launch, the next sweeps end the round as that replacement, and nothing
-	// replaces the pod by issue.
 	launchReplacesThePod := func(t *testing.T, rig *podUpdateRig, role claim.Role) {
 		t.Helper()
 		before := len(rig.launchesOf(role))

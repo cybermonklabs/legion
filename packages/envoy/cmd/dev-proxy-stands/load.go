@@ -1,21 +1,3 @@
-// packages/envoy/cmd/dev-proxy-stands/load.go
-// The `load` subcommand: the load check k9 puts through the airlock proxy, and the plain tunnel
-// its baseline goes through. Every mode but "tunnel" opens its connections with a CONNECT to the
-// proxy it is given, so the same program measures the airlock and the plain tunnel and the two
-// figures are comparable.
-//
-// It is a subcommand of this binary rather than a program scripts/airlock-check.sh writes out
-// and builds, so that CI compiles and vets it. It is still a plain Go client over the standard
-// library alone, reading the proxy it CONNECTs to, its trust roots and its header from its own
-// flags, which is what makes the figures it prints a Go consumer's.
-//
-// The proxy URL carries the grant's proxy password and the header carries its placeholder, so
-// both come from files (--proxy-file, --header-file), which the check gives as `<(printf …)`
-// paths: a command's arguments are in /proc/<pid>/cmdline, which every process of the pod reads
-// for as long as the command runs. The flags that took them as arguments, --proxy and --header,
-// are refused rather than read. Their one caller, airlock-check.sh, moved to the file flags in
-// the same change, and a run that still passes one would put the credential in that very
-// command line, so a warning would come too late to protect it.
 package main
 
 import (

@@ -1,28 +1,3 @@
-// The sleep rule over one package's TypeScript test files, as the package's sleep_rule test
-// (sleep_rule.bzl) runs it: Biome's plugin, no-test-sleep.grit, with the configuration plugin.json
-// alone, over the test files in scope that SLEEP_RULE_FILES lists, with the Biome that bun.lock
-// pins. SLEEP_RULE_LISTED lists the keys of the Bun list (bun-sleep-allowlist.json) that the
-// package holds. Each of these is a problem, named by its file:
-// - the plugin reports a real-clock sleep in a test file the Bun list does not name, by its file
-//   and line;
-// - the plugin does not report its canary;
-// - Biome does not read a test file it is given;
-// - a key of the package names none of its test files in scope;
-// - a listed file in which the plugin reports no sleep;
-// - a comment suppresses the rule.
-// The policy test (check-policy.ts) checks the rest of the list: its form, its fixed boundary and
-// its base.
-//
-// plugin.json names the plugin and no override, so a listed file's sleeps are reported too, and
-// pass because the list names the file. A Biome configuration of the tree (biome.json or
-// biome.jsonc) would take over from plugin.json for the files under it, as packages/claude-envoy's
-// and packages/test-fixtures' do in the checkout, so the test's data holds none, and this check
-// refuses to run beside one.
-//
-// Prints each problem as "check-biome-sleeps: <where>: <what>", then one line with the count of
-// problems, or that the package is clean. Exits 0 when it is clean, 1 when it breaks the rule,
-// naming each problem, and 2 when it cannot tell what Biome read or cannot read its inputs, naming
-// why.
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, posix, relative } from "node:path";
@@ -42,24 +17,9 @@ import {
 const ROOT = join(import.meta.dir, "..", "..", "..");
 const CONFIG = "packages/test-fixtures/sleep-rule/plugin.json";
 const BIOME = "node_modules/.bin/biome";
-// The comments that would silence the rule: a biome-ignore, biome-ignore-all or biome-ignore-start
-// comment that names the category lint, lint/plugin or lint/plugin/no-test-sleep, first or after
-// the categories of other rules: Biome 2.5.15 honours each category of
-// `biome-ignore lint/suspicious/noExplicitAny lint/plugin: why`. Each category before the colon is
-// read as Biome reads it, a name and an optional value in parentheses. Of the nine comments with
-// one category, Biome 2.5.15 silences the rule with eight (a range that starts with the category
-// lint leaves it standing), and this check refuses all nine. A comment whose categories are all of
-// other rules, such as lint/suspicious/noExplicitAny, lint/pluginX or lint/plugin/other, is none.
-// The match runs from biome-ignore to the category it found, which the problem line quotes.
 const SUPPRESSION =
   /\bbiome-ignore(?:-all|-start)?(?:\s+[^\s:(]+(?:\([^)]*\))?)*?\s+lint(?:\/plugin(?:\/no-test-sleep)?)?(?=[\s:(]|$)/;
-// The most bytes of paths one Biome command line takes, well under the kernel's argument limit.
 const ARGUMENT_BYTES = 100_000;
-// The canary each Biome run of the plugin lints beside the test files: a test file with one
-// Bun.sleep call, which the rule reports, written as the harness writes its sleepy test files.
-// Biome's own clean run does not show that the rule ran: Biome 2.5.15 can skip a configured plugin
-// and say nothing (fixed in 2.6.7), and reports a plugin that fails to run as an info and exits 0
-// (fixed in 2.6.5).
 const CANARY = [
   'import { test } from "bun:test";',
   "",
@@ -68,7 +28,6 @@ const CANARY = [
   "});",
   "",
 ].join("\n");
-// How the message of each diagnostic of the rule starts (register_diagnostic in the matcher).
 const RULE_MESSAGE = "no-test-sleep: ";
 
 const problems: string[] = [];
@@ -93,13 +52,11 @@ function run(argv: readonly string[]): Run {
   };
 }
 
-/** What a failed command said, on one line, or its exit status where it said nothing. */
 function said(done: Run): string {
   const text = done.stderr.trim() || done.stdout.trim() || `exit ${done.exitCode}`;
   return text.replace(/\s*\n\s*/g, " ");
 }
 
-/** The batches of `paths` that each fit on one command line. */
 function batches(paths: readonly string[]): string[][] {
   const all: string[][] = [];
   let batch: string[] = [];
@@ -117,7 +74,6 @@ function batches(paths: readonly string[]): string[][] {
   return all;
 }
 
-/** Refuses a Biome configuration of the tree in any directory that holds one of `files`. */
 function checkNoConfiguration(files: readonly string[]): void {
   const dirs = new Set<string>();
   for (const file of files) {
@@ -138,8 +94,6 @@ function checkNoConfiguration(files: readonly string[]): void {
   }
 }
 
-/** Each test file of `files` that a verbose lint run does not list under "Files processed:". One
- *  rule that reads syntax alone is enough to list them, and leaves out the plugin. */
 function checkDiscovery(files: readonly string[]): void {
   const processed = new Set<string>();
   for (const batch of batches(files)) {
@@ -179,7 +133,6 @@ function checkDiscovery(files: readonly string[]): void {
   }
 }
 
-/** The file a diagnostic of Biome's JSON report names, from the repository root, or "". */
 function diagnosticFile(diagnostic: Json): string {
   const location = diagnostic["location"];
   const path = isObject(location) ? location["path"] : undefined;
@@ -188,7 +141,6 @@ function diagnosticFile(diagnostic: Json): string {
   return posix.normalize(isAbsolute(named) ? relative(ROOT, named) : named);
 }
 
-/** The line a diagnostic of Biome's JSON report starts on, or 0 where it names none. */
 function diagnosticLine(diagnostic: Json): number {
   const location = diagnostic["location"];
   const start = isObject(location) ? location["start"] : undefined;
@@ -196,8 +148,6 @@ function diagnosticLine(diagnostic: Json): number {
   return typeof line === "number" ? line : 0;
 }
 
-/** The diagnostics of a lint run's JSON report; throws, naming the run, where it printed none or
- *  a report this check cannot read. */
 function reportOf(done: Run, what: string): unknown[] {
   if (done.exitCode !== 0 && done.stdout.trim() === "") {
     throw new Unreadable(`${what} exited ${done.exitCode} and printed no report (${said(done)})`);
@@ -217,8 +167,6 @@ function reportOf(done: Run, what: string): unknown[] {
 
 type Sleep = { readonly line: number; readonly text: string };
 
-/** Each sleep the plugin reports, by file, with its line and message, over `files` and the canary,
- *  which each run lints beside them and which this removes before it returns. */
 function lint(files: readonly string[]): Map<string, Sleep[]> {
   const first = files[0];
   if (first === undefined) return new Map();
@@ -227,7 +175,6 @@ function lint(files: readonly string[]): Map<string, Sleep[]> {
     `check-biome-sleeps-canary-${randomUUID()}.test.ts`
   );
   const sleeps = new Map<string, Sleep[]>();
-  // "wx": a file already at the path fails the run, and stays as it was.
   writeFileSync(join(ROOT, canary), CANARY, { flag: "wx" });
   try {
     for (const batch of batches(files)) {
@@ -278,16 +225,8 @@ function lint(files: readonly string[]): Map<string, Sleep[]> {
   return sleeps;
 }
 
-/** Each comment of `file` as TypeScript's own parser finds them, as its start and end, in the
- *  order of the file. A scanner alone cannot tell a regular expression from a division, the `}`
- *  that resumes a template from one that closes a block, or JSX text from code: the parser rescans
- *  each of those. Every comment is trivia before some token, so the comments are the comment
- *  ranges of each token's trivia, trailing and leading, up to where that token starts; JSDoc nodes
- *  are skipped, as their text is the comment itself. So the text of a string, a template or a
- *  regular expression is never read as a comment. */
 function commentRanges(ts: typeof TypeScript, file: TypeScript.SourceFile): [number, number][] {
   const text = file.text;
-  // Comment start to comment end: a token's trailing and leading ranges can name one comment twice.
   const comments = new Map<number, number>();
   const visit = (node: TypeScript.Node): void => {
     if (node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode) {
@@ -310,8 +249,6 @@ function commentRanges(ts: typeof TypeScript, file: TypeScript.SourceFile): [num
   return [...comments].sort((a, b) => a[0] - b[0]);
 }
 
-/** Each comment of a test file in scope that suppresses the rule, read apart from strings that
- *  hold a suppression's text. */
 function checkSuppressions(files: readonly string[], ts: typeof TypeScript): void {
   for (const path of files) {
     const text = readFileSync(join(ROOT, path), "utf8");
@@ -392,10 +329,6 @@ function main(ts: typeof TypeScript): number {
   return 0;
 }
 
-/** Loads typescript, which this check parses comments with. The import is dynamic, inside the try
- *  below, because Bun exits 1 for a static import it cannot resolve, before any code of this file
- *  runs: a typescript package that does not load is a policy this check cannot read, which exits
- *  2. */
 async function loadTypeScript(): Promise<typeof TypeScript> {
   try {
     return (await import("typescript")).default;

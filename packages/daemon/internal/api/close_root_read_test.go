@@ -27,12 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// heldRootGitHub is GitHub's REST API for acme/widgets as the close of a held root reads it: the
-// compare of main with legion/LEGION-208, answered compare or, where compareStatus is set, that
-// status with the body compareRefusal (GitHub's 404 by default); the branch's own ref, at headSHA
-// or, where refStatus is set, answered that status; and the list of the open pull requests on that
-// branch, which holds open, or, where listStatus is set, answers that status. Every path it is
-// asked for is kept (served).
 type heldRootGitHub struct {
 	url                                  string
 	mu                                   sync.Mutex
@@ -85,15 +79,12 @@ func newHeldRootGitHub(t *testing.T) *heldRootGitHub {
 	return g
 }
 
-// paths is each path the stand-in was asked for so far, relative to the repository.
 func (g *heldRootGitHub) paths() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.served)
 }
 
-// heldRootHarness is the architect harness of LEGION-208 held from implementing for its stopped
-// task, reading GitHub at github as the close of a held root does, with the root's architect live.
 func heldRootHarness(t *testing.T, github *heldRootGitHub, options ...func(*Options)) (*harness, *factRecorder, *statusRecorder, liveClaim) {
 	t.Helper()
 	h, facts, statuses := newArchitectHarnessGating(t, nil, nil, nil, func(o *Options) {
@@ -109,12 +100,7 @@ func heldRootHarness(t *testing.T, github *heldRootGitHub, options ...func(*Opti
 	return h, facts, statuses, newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 }
 
-// The close of a held root carries what GitHub shows of each branch of its plan
-// (intake.CloseRoot.Held), which the workflow judges: whether a branch holds a commit main lacks,
-// and the open pull requests on it. GitHub answers a compare 404 when either side is missing, so
-// the branch's own ref decides: a branch GitHub does not hold holds no commit. The close of an
-// admitted root reads nothing and carries no read (TestAnArchitectClosesItsAdmittedRoot, whose
-// server holds no token source at all).
+//nolint:paralleltest // Replaces the process's GitHub REST transport.
 func TestTheCloseOfAHeldRootCarriesWhatGitHubShowsOfItsBranches(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -177,15 +163,8 @@ func TestTheCloseOfAHeldRootCarriesWhatGitHubShowsOfItsBranches(t *testing.T) {
 	}
 }
 
-// A held root whose branches GitHub does not answer for is not closed: the close answers 502
-// CLOSE_BRANCHES_UNREAD and writes and records nothing. That includes a list of open pull
-// requests that answers 404, the answer of a repository the token cannot read, which also
-// answers the compare and the ref 404: read alone, those two would show a clean branch. A compare
-// GitHub answers 404 for a branch it holds, which may hold work, is refused 409
-// CLOSE_AFTER_PHASE_STARTED, since a retry reads the same: its base is missing (a default branch
-// renamed after the record took it), or the two have no common ancestor, for which GitHub's 404
-// says so. Each writes and records nothing.
 func TestTheCloseOfAHeldRootIsRefusedWhereGitHubDoesNotAnswer(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name         string
 		serve        func(g *heldRootGitHub)
@@ -222,9 +201,6 @@ func TestTheCloseOfAHeldRootIsRefusedWhereGitHubDoesNotAnswer(t *testing.T) {
 	}
 }
 
-// heldRootWorkflowHarness is heldRootHarness with the workflow as the judgement of the close and
-// the handler of each fact, as the daemon serves the route: LEGION-208 held from implementing for
-// its stopped task, whose in_progress at sequence 7 the record has taken, reading GitHub at github.
 func heldRootWorkflowHarness(t *testing.T, github *heldRootGitHub) (*harness, *statusRecorder, liveClaim) {
 	t.Helper()
 	h := newHarness(t)
@@ -244,12 +220,8 @@ func heldRootWorkflowHarness(t *testing.T, github *heldRootGitHub) (*harness, *s
 	return h, statuses, newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 }
 
-// The route answers what the record alone refuses before it reads GitHub (refusedBeforeRead): a
-// held root whose implementer took a turn is refused 409 CLOSE_AFTER_PHASE_STARTED, naming that
-// turn, while GitHub answers every compare 500, and GitHub is asked nothing. The control, the same
-// root whose implementer took no turn, passes the record's judgement, reads GitHub, and is answered
-// 502 CLOSE_BRANCHES_UNREAD. Neither writes anything in Dispatch.
 func TestTheRecordsRefusalOfAHeldRootComesBeforeTheReadOfItsBranches(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		turned bool
@@ -264,7 +236,6 @@ func TestTheRecordsRefusalOfAHeldRootComesBeforeTheReadOfItsBranches(t *testing.
 			github.compareStatus = http.StatusInternalServerError
 			h, statuses, architect := heldRootWorkflowHarness(t, github)
 			if tc.turned {
-				// newLiveClaim starts the claim's turn (working), which the supervisor stamps.
 				newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 			}
 

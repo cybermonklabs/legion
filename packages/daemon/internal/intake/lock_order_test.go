@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// A fact that names a pull request takes the project barrier before that pull request's identity
-// key (applyFactAttempt: store.TransactScoped's take, then legion_take_pull_request_keys): while an
-// exclusive holder holds the barrier, the fact waits on it holding no identity key. The order of
-// locks is the pool's fact gate, the barrier, the tree and pull-request keys, then the rows.
 func TestAFactWaitingOnTheBarrierHoldsNoIdentityKey(t *testing.T) {
 	t.Parallel()
 	raw := migratedPool(t)
@@ -41,8 +37,6 @@ func TestAFactWaitingOnTheBarrierHoldsNoIdentityKey(t *testing.T) {
 	}()
 	var waiter int32
 	if !testwait.Holds(testpg.BarrierWaitBound, testwait.Poll, func() bool {
-		// Advisory locks are per database, and the package's other tests wait on barriers of
-		// databases of their own: only a waiter in this test's database is the fact.
 		err := raw.QueryRow(ctx, `select coalesce(min(pid), 0) from pg_locks
 			where locktype = 'advisory' and not granted and classid = 1208004 and objsubid = 2 and pid <> $1
 			and database = (select oid from pg_database where datname = current_database())`, holderPID).Scan(&waiter)

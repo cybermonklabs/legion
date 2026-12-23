@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// Compile-time assertions that both *store.Pool and pgx.Tx satisfy versions.Querier.
 var (
 	_ versions.Querier = (*store.Pool)(nil)
 	_ versions.Querier = (pgx.Tx)(nil)
@@ -83,8 +82,6 @@ func insertWholeVersion(t *testing.T, db *store.Store, artifactID string, number
 	return id
 }
 
-// storedAuthors is the JSON the authors column of version number of artifactID stores, as
-// Postgres writes it out.
 func storedAuthors(t *testing.T, db *store.Store, artifactID string, number int) string {
 	t.Helper()
 	var authors string
@@ -94,10 +91,6 @@ func storedAuthors(t *testing.T, db *store.Store, artifactID string, number int)
 	return authors
 }
 
-// plantDeltaSQL is the statement that turns whole version $2 of document $1 into a delta row: its
-// form row records the delta ($3), the SHA-256 ($4) and byte length ($5) of its text and the
-// version it applies to ($6), keeping the schema version the form row records, and its markdown
-// and content are set null in the same statement. Only tests run it in this release.
 const plantDeltaSQL = `
 	with form as (
 	  insert into artifact_version_forms as f (version_id, text_form, delta_base, delta, text_sha256, text_length)
@@ -114,9 +107,6 @@ const plantDeltaSQL = `
 	  from form
 	 where v.id = form.version_id`
 
-// plantDelta turns whole version number of artifactID into a delta row whose form row records
-// delta against version deltaBase, and sum and length for its text, whatever they are
-// (plantDeltaSQL).
 func plantDelta(t *testing.T, db *store.Store, artifactID string, number, deltaBase int, delta string, sum []byte, length int) {
 	t.Helper()
 	tag, err := db.Pool.Exec(context.Background(), plantDeltaSQL, artifactID, number, delta, sum, length, deltaBase)
@@ -128,15 +118,12 @@ func plantDelta(t *testing.T, db *store.Store, artifactID string, number, deltaB
 	}
 }
 
-// convertToDelta turns whole version number of artifactID, whose text is text, into a delta row
-// against version number + 1, whose text is base.
 func convertToDelta(t *testing.T, db *store.Store, artifactID string, number int, base, text string) {
 	t.Helper()
 	sum := sha256.Sum256([]byte(text))
 	plantDelta(t, db, artifactID, number, number+1, string(versions.Encode(base, text)), sum[:], len(text))
 }
 
-// formRow is a version's form row as the test reads it, each column nil where it is null.
 type formRow struct {
 	textForm      *int16
 	deltaBase     *int
@@ -146,7 +133,6 @@ type formRow struct {
 	schemaVersion *int
 }
 
-// formRowsOf reads the form rows of version number of artifactID: none where the version has none.
 func formRowsOf(t *testing.T, db *store.Store, artifactID string, number int) []formRow {
 	t.Helper()
 	rows, err := db.Pool.Query(context.Background(), `
@@ -167,9 +153,6 @@ func formRowsOf(t *testing.T, db *store.Store, artifactID string, number int) []
 	return read
 }
 
-// applyDelta is the test's oracle of artifact_version_text: it applies a JSON delta produced by
-// versions.Encode to base and returns the reconstructed UTF-8 text, validating every operation,
-// copy range and UTF-8 result by the rules of the SQL function.
 func applyDelta(base string, delta []byte) (string, error) {
 	dec := json.NewDecoder(bytes.NewReader(delta))
 	dec.UseNumber()
@@ -234,7 +217,6 @@ func parseNonNegInt(n json.Number) (int, error) {
 	return int(v), nil
 }
 
-// pointed is what p points to as a failure prints it, and "null" for nil.
 func pointed(p *int) string {
 	if p == nil {
 		return "null"
@@ -248,8 +230,6 @@ func TestEncodeAndTheSQLApplyAgree(t *testing.T) {
 	db := storetest.Open(t)
 	artifactID := seedDocument(t, db, "ENC", "ENC-1", 1, "spec")
 
-	// Fixed pool of multibyte lines (CJK, emoji, combining marks, accented Latin, HTML/JSON chars,
-	// blank lines, and lines with/without trailing newline).
 	palette := []string{
 		"Hello, world!\n",
 		"日本語のテキスト行です。\n",
@@ -274,16 +254,16 @@ func TestEncodeAndTheSQLApplyAgree(t *testing.T) {
 		edits := 1 + rng.IntN(4)
 		for range edits {
 			switch rng.IntN(3) {
-			case 0: // insert
+			case 0:
 				pos := rng.IntN(len(next) + 1)
 				line := palette[rng.IntN(len(palette))]
 				next = append(next[:pos], append([]string{line}, next[pos:]...)...)
-			case 1: // delete
+			case 1:
 				if len(next) > 0 {
 					pos := rng.IntN(len(next))
 					next = append(next[:pos], next[pos+1:]...)
 				}
-			case 2: // replace
+			case 2:
 				if len(next) > 0 {
 					pos := rng.IntN(len(next))
 					next[pos] = palette[rng.IntN(len(palette))]
@@ -293,13 +273,11 @@ func TestEncodeAndTheSQLApplyAgree(t *testing.T) {
 		return next
 	}
 
-	// Build a chain of 16 versions (v1..v15 deltas -> v16 whole: 15 hops) plus edge cases
-	// (empty text, identical text, no trailing newline, single-byte edits around multibyte chars).
 	texts := make([]string, 16)
 	cur := randomLines(12)
 	texts[0] = ""
 	texts[1] = "no trailing newline 日本語 🚀"
-	texts[2] = texts[1] // identical to successor: one copy
+	texts[2] = texts[1]
 	for i := 3; i < 16; i++ {
 		cur = mutate(cur)
 		texts[i] = strings.Join(cur, "")
@@ -311,7 +289,6 @@ func TestEncodeAndTheSQLApplyAgree(t *testing.T) {
 	for i, text := range texts {
 		insertWholeVersion(t, db, artifactID, i+1, text, 1)
 	}
-	// Convert v1..v15 into deltas (leaving v16 whole) so v1 requires 15 hops.
 	for i := range 15 {
 		delta := versions.Encode(texts[i+1], texts[i])
 		gotGo, err := applyDelta(texts[i+1], delta)
@@ -324,12 +301,10 @@ func TestEncodeAndTheSQLApplyAgree(t *testing.T) {
 		convertToDelta(t, db, artifactID, i+1, texts[i+1], texts[i])
 	}
 
-	// Verify identical version encoded as one copy.
 	if got := string(versions.Encode(texts[2], texts[1])); got != fmt.Sprintf("[[0,%d]]", len(texts[2])) {
 		t.Errorf("Encode(equal) = %s, want [[0,%d]]", got, len(texts[2]))
 	}
 
-	// Read every version back through SQL (versions.Text and versions.Texts) and check byte equality.
 	allNums := make([]int, len(texts))
 	for i := range texts {
 		allNums[i] = i + 1
@@ -360,7 +335,6 @@ func TestEncodeAndTheSQLApplyAgree(t *testing.T) {
 		}
 	}
 
-	// Also verify ReadForm returns HasTextForm() == true on the migrated database.
 	form, err := versions.ReadForm(ctx, db.Pool)
 	if err != nil {
 		t.Fatalf("ReadForm: %v", err)
@@ -368,8 +342,6 @@ func TestEncodeAndTheSQLApplyAgree(t *testing.T) {
 	if !form.HasTextForm() {
 		t.Errorf("ReadForm().HasTextForm() = false on migrated database, want true")
 	}
-	// ReadFormIn reads the form of the schema it is given: public's holds the form table, and a
-	// schema with no such table reads as the base form.
 	if form, err := versions.ReadFormIn(ctx, db.Pool, "public"); err != nil || !form.HasTextForm() {
 		t.Errorf("ReadFormIn(public) = (%+v, %v), want the head form on a migrated database", form, err)
 	}
@@ -377,7 +349,6 @@ func TestEncodeAndTheSQLApplyAgree(t *testing.T) {
 		t.Errorf("ReadFormIn of a schema that does not exist = (%+v, %v), want the base form", form, err)
 	}
 
-	// Verify 25 additional random pair round-trips directly through SQL.
 	pairArtifact := seedDocument(t, db, "ENC", "ENC-1", 1, "pairs")
 	for trial := range 25 {
 		baseLines := randomLines(rng.IntN(15))
@@ -408,7 +379,6 @@ func TestMatchFindsTheNewestVersionHoldingTheText(t *testing.T) {
 	textB := "beta line\nsecond line\n"
 	textC := "gamma line\n"
 
-	// File version at v1 (must never match "").
 	if _, err := db.Pool.Exec(ctx, `
 		insert into artifact_versions (artifact_id, number, content, mime, size, sha256)
 		values ($1::uuid, 1, '\x0102'::bytea, 'application/octet-stream', 2, 'abcd')
@@ -416,43 +386,35 @@ func TestMatchFindsTheNewestVersionHoldingTheText(t *testing.T) {
 		t.Fatalf("insert file version: %v", err)
 	}
 
-	// Rows A (v2), B (v3), A (v4), C (v5).
 	insertWholeVersion(t, db, artifactID, 2, textA, 1)
 	insertWholeVersion(t, db, artifactID, 3, textB, 1)
 	insertWholeVersion(t, db, artifactID, 4, textA, 1)
 	insertWholeVersion(t, db, artifactID, 5, textC, 1)
 
-	// Convert v2, v3, v4 to deltas while keeping v5 whole.
 	convertToDelta(t, db, artifactID, 4, textC, textA)
 	convertToDelta(t, db, artifactID, 3, textA, textB)
 	convertToDelta(t, db, artifactID, 2, textB, textA)
 
-	// Match A -> must find newest (v4, a delta row), not v2; v5 is the newest version.
 	matched, newest, err := versions.Match(ctx, db.Pool, artifactID, textA)
 	if err != nil || pointed(matched) != "4" || pointed(newest) != "5" {
 		t.Errorf("Match(A) = (%s, %s, %v), want (4, 5, nil)", pointed(matched), pointed(newest), err)
 	}
-	// Match B -> v3 (delta row).
 	matched, newest, err = versions.Match(ctx, db.Pool, artifactID, textB)
 	if err != nil || pointed(matched) != "3" || pointed(newest) != "5" {
 		t.Errorf("Match(B) = (%s, %s, %v), want (3, 5, nil)", pointed(matched), pointed(newest), err)
 	}
-	// Match C -> v5 (whole row).
 	matched, newest, err = versions.Match(ctx, db.Pool, artifactID, textC)
 	if err != nil || pointed(matched) != "5" || pointed(newest) != "5" {
 		t.Errorf("Match(C) = (%s, %s, %v), want (5, 5, nil)", pointed(matched), pointed(newest), err)
 	}
-	// Match "" -> must NOT match the file row at v1.
 	matched, newest, err = versions.Match(ctx, db.Pool, artifactID, "")
 	if err != nil || matched != nil || pointed(newest) != "5" {
 		t.Errorf("Match(\"\") = (%s, %s, %v), want (null, 5, nil)", pointed(matched), pointed(newest), err)
 	}
-	// Match unknown text -> not found.
 	matched, newest, err = versions.Match(ctx, db.Pool, artifactID, "never stored\n")
 	if err != nil || matched != nil || pointed(newest) != "5" {
 		t.Errorf("Match(unknown) = (%s, %s, %v), want (null, 5, nil)", pointed(matched), pointed(newest), err)
 	}
-	// A document with no version matches nothing and has no newest version.
 	matched, newest, err = versions.Match(ctx, db.Pool, seedDocument(t, db, "MAT", "MAT-1", 1, "empty"), textA)
 	if err != nil || matched != nil || newest != nil {
 		t.Errorf("Match of a document with no version = (%s, %s, %v), want (null, null, nil)", pointed(matched), pointed(newest), err)
@@ -479,7 +441,6 @@ func TestInsertAndCopyRowRefuseSchemaVersionBelowOne(t *testing.T) {
 			t.Errorf("HeadForm.CopyRow(schemaVersion=%d): err = %v, want ErrInvalidSchemaVersion", bad, err)
 		}
 	}
-	// BaseForm CopyRow omits schema_version and succeeds even with 0.
 	row, err := versions.BaseForm.CopyRow(
 		"00000000-0000-4000-8000-000000000002",
 		"00000000-0000-4000-8000-000000000001",
@@ -490,7 +451,6 @@ func TestInsertAndCopyRowRefuseSchemaVersionBelowOne(t *testing.T) {
 	}
 }
 
-// countingQuerier is a Querier that counts the statements sent through it.
 type countingQuerier struct {
 	versions.Querier
 	statements int
@@ -506,7 +466,6 @@ func (q *countingQuerier) QueryRow(ctx context.Context, sql string, args ...any)
 	return q.Querier.QueryRow(ctx, sql, args...)
 }
 
-// countingCopier is a Copier that counts the statements sent through it and runs none.
 type countingCopier struct {
 	statements int
 }
@@ -521,19 +480,12 @@ func (c *countingCopier) CopyFrom(context.Context, pgx.Identifier, []string, pgx
 	return 0, nil
 }
 
-// panicked reports whether operation panicked.
 func panicked(operation func()) (did bool) {
 	defer func() { did = recover() != nil }()
 	operation()
 	return false
 }
 
-// The zero Form names no schema, so every operation of it is refused rather than read as the
-// schema before the version form, which reads a delta row, whose markdown is null, as a file
-// version with no text: each SQL fragment, HasTextForm and CopyColumns panic, and Texts, of no
-// version number and of some, CopyRow and CopyVersions answer an error, Texts and CopyVersions
-// sending no statement. The same read in HeadForm answers both versions' text, so the refusal is
-// the form's, and ReadForm and ReadFormIn answer HeadForm and BaseForm themselves.
 func TestTheZeroFormRefusesEveryOperation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -594,10 +546,6 @@ func TestTheZeroFormRefusesEveryOperation(t *testing.T) {
 	}
 }
 
-// A delta row that does not build its recorded text, or whose chain does not reach a whole row, is
-// refused with SQLSTATE XX001, wrapped in ErrCorruptVersion, and no text: a delta whose SHA-256 is
-// not its text's, a delta whose recorded base is not the version after it, a delta whose successor
-// is a file version, and a delta whose successor is missing.
 func TestCorruptDeltaWrapsErrCorruptVersion(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -646,10 +594,6 @@ func TestCorruptDeltaWrapsErrCorruptVersion(t *testing.T) {
 	}
 }
 
-// Version answers the version's Metadata, its authors the JSON the row stores, undecoded, and its
-// size the length of the text read, beside its Stored. A file version's size is no part of that
-// read, and authors that decode to no list of actors are answered as the row stores them, for the
-// caller that decodes them to refuse.
 func TestVersionAnswersTheVersionBesideItsStoredRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -748,7 +692,6 @@ func TestNewestAndSQLFragments(t *testing.T) {
 		t.Errorf("Newest = %+v, %+v, doc update version %d, unexpected fields", got, stored, docUpdateVersion)
 	}
 
-	// Verify SQL fragments work together on artifact_versions.
 	var text string
 	var size, docSize, searchSize, schemaVer int
 	var isDoc, isFile bool
@@ -773,9 +716,6 @@ func TestNewestAndSQLFragments(t *testing.T) {
 	}
 }
 
-// Insert writes the caller's own statement - its `with` clause, its columns and their values, a
-// select in place of values, its returning list - with the text and the schema version as the two
-// parameters after the caller's.
 func TestInsertWritesTheCallersStatementBesideTheTextAndTheSchemaVersion(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -812,11 +752,6 @@ func TestInsertWritesTheCallersStatementBesideTheTextAndTheSchemaVersion(t *test
 	}
 }
 
-// Insert writes the version row and its form row in its one statement, whatever the caller's
-// statement holds - values alone, a `with` clause, a returning list, or a `with` clause with a
-// select in place of values and a returning list: the form row records the schema version and no
-// delta, and the statement answers the caller's returning list of the version row, or one row
-// written where the caller gave none.
 func TestInsertWritesTheFormRowInItsOneStatement(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -876,11 +811,6 @@ func TestInsertWritesTheFormRowInItsOneStatement(t *testing.T) {
 	}
 }
 
-// A version row that holds markdown reads as its markdown whatever its form row holds, and a
-// version row with no form row, as each row the previous release wrote is, reads as its markdown
-// and declares no schema version. Version 2's form row records a delta of other text while its
-// markdown stays: it reads, matches, measures and hashes as its markdown, and it is the whole row
-// version 1's delta applies to. Version 3 is written with no form row.
 func TestAVersionRowReadsItsMarkdownWhateverItsFormRowHolds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -947,11 +877,6 @@ func TestAVersionRowReadsItsMarkdownWhateverItsFormRowHolds(t *testing.T) {
 	}
 }
 
-// IsWhole is true of a version row that holds its markdown, whatever its form row records, and
-// false of a delta row and of a file row. Version 1 is a delta row against version 2, which holds
-// its markdown beside a form row that records a delta of other text, and version 3 is a file. The
-// newest version IsWhole selects is the newest one IsDocument selects, version 2: a delta applies
-// to the version after it, so the newest document version holds its markdown.
 func TestIsWholeIsTrueOfTheRowsThatHoldTheirMarkdown(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1001,8 +926,6 @@ func TestIsWholeIsTrueOfTheRowsThatHoldTheirMarkdown(t *testing.T) {
 	}
 }
 
-// DeleteVersionsOf deletes every version of the document it names with the form row of each, a
-// delta row's among them, and no version or form row of another document.
 func TestDeleteVersionsOfDeletesOneDocumentsVersionsWithTheirFormRows(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1045,16 +968,10 @@ func TestDeleteVersionsOfDeletesOneDocumentsVersionsWithTheirFormRows(t *testing
 	}
 }
 
-// CopyVersions writes each row CopyRow built as a whole document version: on the head schema with
-// its form row, which records the row's schema version, in a transaction that runs it twice; on
-// the schema before the version form, which has no form table, as the version row alone.
 func TestCopyVersionsWritesEachVersionWithItsFormRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	created := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
-	// copied writes versions numbers of artifactID in form through CopyVersions, in one
-	// transaction, one CopyVersions for each list: version n holds "version n" at schema version
-	// n + 1.
 	copied := func(t *testing.T, db *store.Store, form versions.Form, artifactID string, numbers ...[]int) {
 		t.Helper()
 		tx, err := db.Pool.Begin(ctx)

@@ -569,6 +569,7 @@ describe("dispatch spec-form", () => {
     expect(requests).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("with no --artifact, it prints the spec and the Verification document of the issue and leaves notes.md out", async () => {
     forms["ACME-5-spec"] = formRead("ACME-5-spec", "spec.md", 3, "covered", {
       statement: 2,
@@ -625,6 +626,7 @@ describe("dispatch spec-form", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an issue that does not exist is refused as dispatch read refuses it, and no document is read", async () => {
     const read = await run(["read", "--issue", "ACME-999"]);
     expect(read).toEqual({ code: 1, stdout: "NOT_FOUND: not found\n", stderr: "" });
@@ -643,6 +645,7 @@ describe("dispatch spec-form", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("--root lists each issue under the root and each document the root covers, then the counts", async () => {
     forms["ACME-2-spec"] = formRead("ACME-2-spec", "spec.md", 3, "covered", { statement: 2 });
     forms["ACME-4-spec"] = formRead("ACME-4-spec", "spec.md", 1, "covered", { statement: 1 }, [
@@ -722,6 +725,7 @@ describe("dispatch spec-form --terms", () => {
   const sessionLine =
     "session: One conversation of an agent, with its id, in which the agent does its work. (terms.md version 3 of ACME-1)";
 
+  // If this test fails because it is brittle, delete it.
   test("prints the list of terms of the document's root, one line per term with the document, the version and the issue that define it", async () => {
     forms["ACME-2-spec"] = {
       ...formRead("ACME-2-spec", "spec.md", 2, "covered", { statement: 1 }, [
@@ -846,6 +850,7 @@ describe("dispatch spec-form --terms", () => {
     expect(formReads()).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an issue that does not exist is refused as dispatch read refuses it, and no list is read", async () => {
     const read = await run(["read", "--issue", "ACME-999"]);
     expect(read).toEqual({ code: 1, stdout: "NOT_FOUND: not found\n", stderr: "" });

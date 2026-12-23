@@ -1,13 +1,3 @@
-// packages/envoy/internal/cipher/requests/github_app.go
-// The github_app field an agent-secrets of a release before --target sends with --github-owner,
-// --github-repo, --github-read-only and --github-token: the narrowing of a release of a stored
-// github-app secret, which legion-envoy-v33.7.0 applied and the profiles release refused. Until
-// every Legion project runs a client with --target, the broker answers it again, on both routes,
-// from the profiles file's own rules: the request is served as the profile of that secret the file
-// grants the caller at once whose scope holds the narrowing (gitHubAppProfile), narrowed to the
-// account and repositories the body names, and its release is minted in the installations form
-// that client reads and handed over outside the airlock, as v33.7.0 handed it over
-// (narrowedServed). BROKER_GITHUB_APP_FIELD=off (Machine.GitHubAppFieldOff) refuses the field.
 package requests
 
 import (

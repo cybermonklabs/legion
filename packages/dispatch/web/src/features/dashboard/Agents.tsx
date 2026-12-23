@@ -7,12 +7,6 @@ import { DASHBOARD_WORDS } from "../issue-page/page-words";
 import { legionRuns } from "./phase-track";
 import { agentsAtWork } from "./role-words";
 
-/**
- * Dashboard's fourth part (dispatch://INFRA-5702/spec#b-r-agents): for an issue Legion runs, each
- * role of its Legion state that holds a claim, in the order the state gives, with its claim state
- * in the role words. A `retired` claim is not listed, and an issue Legion does not run draws none
- * of it.
- */
 export function Agents({ legion }: { legion: LegionIssueResponse | undefined }): ReactNode {
   if (!legionRuns(legion)) return null;
   const lines = agentsAtWork(legion.state.roles);

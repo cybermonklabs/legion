@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 )
 
-// TestTheSetBoundFitsTheChecksCache: notes.MaxSetSize is the bytes of the checks cache, which
-// keeps no entry larger than itself, so the judged files of a set within the bound are kept and
-// read once for each commit (notes.MaxSetSize's doc).
 func TestTheSetBoundFitsTheChecksCache(t *testing.T) {
 	t.Parallel()
 	if notes.MaxSetSize != specChecksCacheBytes {
@@ -19,10 +16,6 @@ func TestTheSetBoundFitsTheChecksCache(t *testing.T) {
 	}
 }
 
-// TestCutObservedCountsItsBoundAfterLineFeeds: CutObserved writes each CR LF and each lone CR as
-// a line feed before it counts the text against contracts.SpecCheckObservedMax, so a job's output
-// that fits the bound once its line endings are line feeds is kept whole, and a text cut past the
-// bound keeps a line-fed start and end and holds no carriage return.
 func TestCutObservedCountsItsBoundAfterLineFeeds(t *testing.T) {
 	t.Parallel()
 	const max, start = contracts.SpecCheckObservedMax, contracts.SpecCheckObservedStart

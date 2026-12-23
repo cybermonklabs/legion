@@ -14,17 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// testInboxPrefix is the inbox prefix of this file's clients, and the one subject family their
-// user may subscribe.
 const testInboxPrefix = "_INBOX_bus_test"
 
-// A client given an inbox prefix names every inbox under it, on its own connection and on the
-// session consumers', and takes JetStream's replies there, under a user that may subscribe that
-// prefix and no other inbox. The same user's client without the prefix asks and is answered
-// nothing: its replies come under _INBOX., which the server refuses it. That refusal is the fact
-// the second subtest waits for: the server's permissions violation on the client's connection
-// (nats.go keeps it as the connection's last error). After it no reply can reach the ask, so the
-// ask is then cancelled, and an ask answered before that fails the subtest.
 func TestAClientWithAnInboxPrefixTakesItsRepliesUnderIt(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	seed, public := testnats.User(t)
@@ -44,7 +35,6 @@ func TestAClientWithAnInboxPrefixTakesItsRepliesUnderIt(t *testing.T) {
 		if inbox := client.Connection().NewInbox(); !strings.HasPrefix(inbox, testInboxPrefix+".") {
 			t.Fatalf("the connection's inbox is %q, want one under %s", inbox, testInboxPrefix)
 		}
-		// No span of its own: the answer can come late on a loaded machine with nothing wrong.
 		if err := ask(testwait.Context(t), client); err != nil {
 			t.Fatalf("JetStream's account info under the prefix: %v", err)
 		}

@@ -1,17 +1,3 @@
-// Package proxyrulestest is the airlock's stand-ins: the HTTPS services a call behind the airlock
-// reaches, the two minter endpoints the broker mints a type's value at, the Microsoft token
-// endpoint the azure kind exchanges at, and the AWS service that checks the signature the aws
-// kind signs a call again with. Each of them records every request it was sent, which is what a
-// row and a check script both read a result back from.
-//
-// It is an ordinary package rather than a _test.go file because cmd/dev-proxy-stands serves
-// these same stand-ins to the broker's local stack, as internal/cipher/store/storetest is an
-// ordinary package so every broker package can import it: one implementation of each stand-in
-// answers the Go tests and the check scripts, so a check that passes against a stand-in is a
-// check against the stand-in the tests pin.
-//
-// Nothing here takes a *testing.T: a constructor answers an error, since the command that serves
-// these stand-ins is no test and must report what it could not start rather than ending a test.
 package proxyrulestest
 
 import (

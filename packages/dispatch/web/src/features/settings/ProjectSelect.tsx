@@ -5,12 +5,6 @@ import { MultiSelect } from "../../components/MultiSelect";
 import { dangerText } from "../../theme/shell-classes";
 import { settingsFieldLabel, settingsListText, settingsListTrigger } from "./classes";
 
-/** The "Choose a project" field of the Settings page's architecture sources form and its Legion
- *  daemons form: its visible `label` over the shared list's single pick (`MultiSelect`) of the
- *  projects, `KEY · name`, whose text box narrows them as the reader types, and whose trigger's
- *  name starts with `label`. Its host draws it once the projects are read, so the list never
- *  waits on them. A button holds no `required`: its host files nothing while `value` is empty,
- *  and says so with `NoProjectPicked`. */
 export function ProjectSelect({
   disabled,
   label,
@@ -30,7 +24,7 @@ export function ProjectSelect({
   );
   return (
     <div className={settingsFieldLabel}>
-      {/* The list is named for the field itself, so its words here are for the eye alone. */}
+      {}
       <span aria-hidden="true">{label}</span>
       <MultiSelect
         disabled={disabled}
@@ -53,9 +47,6 @@ export function ProjectSelect({
   );
 }
 
-/** What a form holding a `ProjectSelect` says, under itself, when it was submitted with no
- *  project picked and filed nothing: the browser said as much of the `required` select the list
- *  replaced. */
 export function NoProjectPicked(): ReactNode {
   return (
     <p className={`mt-4 text-sm ${dangerText}`} role="alert">

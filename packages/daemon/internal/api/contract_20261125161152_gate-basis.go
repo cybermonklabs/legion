@@ -203,6 +203,4 @@ func init() {
 	})
 }
 
-// awaitingChildren is the phase word this entry adds to an issue's `phase` and to the two fields
-// that read the workflow's phases, `heldFrom` and `pendingTask.phase`, one value at each row.
 var awaitingChildren = []EnumeratedValue{{Value: "awaiting_children", Since: gateBasisContract}}

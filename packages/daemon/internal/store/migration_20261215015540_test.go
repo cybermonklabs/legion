@@ -6,10 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// The hold migration adds only a marker and its index. Its way back drops the marker (and the
-// index and foreign key attached to it), leaving the kept review and failure intact, then removes
-// its version so a later roll-forward adds the marker again. Omitting the version-row deletion
-// makes the roll-forward check fail.
 func TestTheKeptReviewHoldMigrationAndItsWayBack(t *testing.T) {
 	t.Parallel()
 	const version = 20261215015540

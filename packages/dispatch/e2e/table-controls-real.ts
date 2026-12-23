@@ -1,4 +1,3 @@
-/** Live seeds and control measurements shared by the two real-stack table-controls specs. */
 import { expect, type Locator, type Page } from "@playwright/test";
 import { seedAgents } from "./agents";
 import { seedDeliveryFixture } from "./delivery-seed";
@@ -6,20 +5,8 @@ import { functionInPage } from "./function-in-page";
 import { sql } from "./psql";
 import { MORE_CHIPS } from "./table-controls";
 
-/** The window the delivery fixture's two pull requests were merged in, with the list drawn. */
 export const DELIVERY_WINDOW = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
 
-/** The seed the Agents and Delivery surfaces are read over.
- *
- *  The Delivery page's freshness rows are pinned to the verdict a reconcile pass reaches here,
- *  as `delivery.e2e.ts` and `review-seed.ts` pin them. The fake GitHub holds no App
- *  installation for acme/widgets, so every pass the server runs on its own five-minute tick
- *  fails with exactly the error written below, and the page's live socket carries that error to
- *  the PRs, Deploy runs and PR CI rows. Unpinned, a pass that landed between two reads moved
- *  the first row with no act of the row's own: at 1440x900 the Source freshness block grew from
- *  one line to two, 16 px to 36 px, between the narrowing's read and the panel's read, and the
- *  first row went from 681 px to 701 px. With the verdict written here, the page shows the same
- *  rows whether or not a pass has run. */
 export async function seedRealStackSurfaces(): Promise<{
   deliveryQuery: string;
   issue: string;
@@ -35,9 +22,6 @@ export async function seedRealStackSurfaces(): Promise<{
   return { deliveryQuery: DELIVERY_WINDOW, issue, project: "CORE" };
 }
 
-/** The boxes of the control row `row`, the row's own among them, that a reader can scroll
- *  sideways: each whose `overflow-x` is auto or scroll and that holds more than its own width,
- *  named by its tag, its `data-` attributes and the two widths. */
 export function sidewaysScrollers(row: Element): string[] {
   return [row, ...row.querySelectorAll("*")].flatMap((box) => {
     const { overflowX } = getComputedStyle(box);
@@ -51,8 +35,6 @@ export function sidewaysScrollers(row: Element): string[] {
   });
 }
 
-/** How much of `element` the reader can see: its box cut by every box above it that clips
- *  sideways, and by the window. */
 export function shownOf(element: Element): {
   left: number;
   right: number;
@@ -76,17 +58,12 @@ export function shownOf(element: Element): {
   };
 }
 
-/** The names of the narrowings' chips `within` draws, `Remove <label> filter` as `filterChips`
- *  names each, in their order: the chips line's, or the panel's that `+N more` opens. */
 export function chipNames(within: Locator): Promise<string[]> {
   return within
     .getByRole("button", { name: /^Remove .* filter$/ })
     .evaluateAll((all) => all.map((chip) => chip.getAttribute("aria-label") ?? ""));
 }
 
-/** The controls of the chips line of the control row `row` that the reader does not see whole
- *  (`shown`, `shownOf` as a handle in the page, `functionInPage`): each chip, `+N more` and Clear
- *  filters, by its name. */
 export function cutInChipsLine(row: Element, shown: typeof shownOf): string[] {
   const line = row.lastElementChild;
   return [...(line?.querySelectorAll("a[href], button") ?? [])].flatMap((control) => {
@@ -97,11 +74,6 @@ export function cutInChipsLine(row: Element, shown: typeof shownOf): string[] {
   });
 }
 
-/** The chips line of the control row `row` once it stands for the `count` narrowings that are on:
- *  the chips it draws, by name and in their order, and how many its `+N more` names (`left`). The
- *  line is read until its chips and that number add up to `count`. A chip the line draws in part
- *  is in neither place for the reader, so a control the line cuts fails the row by its name
- *  (`cutInChipsLine`). The panel of `+N more` is not opened. */
 export async function settledChipsLine(
   row: Locator,
   count: number,
@@ -124,19 +96,12 @@ export async function settledChipsLine(
       }
     )
     .toBe(count);
-  // Every chip was drawn when the poll above passed, and the line is laid out again only when its
-  // room or a chip changes size, so what it cuts is read from a settled line.
   const shown = await functionInPage(row.page(), shownOf);
   const cut = await row.evaluate(cutInChipsLine, shown);
   expect(cut, `${where}: the chips line cuts ${cut.join(", ")}`).toEqual([]);
   return { left, line: await chipNames(row) };
 }
 
-/** The chips of the `count` narrowings that are on in the control row `row`, by name and in their
- *  order: the ones its chips line draws, then the ones its `+N more` lists in the panel it opens.
- *  The line is read once it stands for them all (`settledChipsLine`), and the panel is then opened
- *  by a pointer and shut by Escape, which hands the focus back to `+N more`. Another count, or a
- *  chip drawn twice, fails the row. */
 export async function chipsInLineAndPanel(
   row: Locator,
   count: number,
@@ -150,8 +115,6 @@ export async function chipsInLineAndPanel(
     await row.getByRole("button", { name: MORE_CHIPS }).click();
     const panel = page.getByRole("dialog", { name: MORE_CHIPS });
     await expect(panel, `${where}: +N more opened no panel named for it`).toBeVisible();
-    // The panel lists the chips the line leaves out in the commit that draws it, which was waited
-    // for above, so the line and the panel are read here as one split of the chips.
     line = await chipNames(row);
     listed = await chipNames(panel);
     await page.keyboard.press("Escape");
@@ -165,8 +128,6 @@ export async function chipsInLineAndPanel(
   return { line, panel: listed };
 }
 
-/** What holds the keyboard focus, as a press's outcome reads: the body (the focus is lost), or
- *  the focused control's name and whether the window shows it. */
 export async function focusOutcome(
   page: Page
 ): Promise<{ lost: boolean; label: string; inView: boolean }> {
@@ -192,14 +153,8 @@ export async function focusOutcome(
   });
 }
 
-/** How many frames running a table's box or a panel holds still before its `scrollTop` is read
- *  (`settledScrollTop`): a wheel step's scroll lands over frames, and every hand-off of a loss
- *  runs within a frame and a task of it, so a box pulled back shows within three. */
 export const WHEEL_STILL_FRAMES = 3;
 
-/** Where the keyboard focus is, read once: the focused element's tag and name, whether it is the
- *  body, whether it stands inside an element `inside` matches (a CSS selector, or none), whether
- *  its box stands wholly inside the window, and where the window stands. */
 export function focusPlace(
   page: Page,
   inside?: string
@@ -229,8 +184,6 @@ export function focusPlace(
   }, inside ?? null);
 }
 
-/** The row holding the keyboard focus, by the value of `rowAttribute` it carries, or null where
- *  the focus is in no such row. */
 export async function focusedRowOf(page: Page, rowAttribute: string): Promise<string | null> {
   return page.evaluate(
     (attribute) =>

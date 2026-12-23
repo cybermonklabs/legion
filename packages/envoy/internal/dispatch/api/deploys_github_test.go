@@ -6,12 +6,6 @@ import (
 	"testing"
 )
 
-// TestARepeatedDeployAsksGitHubNothing: a post that names the program's current commit again, or
-// a stored generation at its own commit, records nothing, so it is answered from the stored row
-// before GitHub is asked whether the repository holds the commit, even where GitHub no longer
-// holds it. A generation named again at another commit, and a new commit, still ask GitHub first.
-// The rows run in order on one server: rows a, d and e post program renderer, and rows b and c
-// program worker, so renderer's current deploy stays at c1 through rows b and c.
 func TestARepeatedDeployAsksGitHubNothing(t *testing.T) {
 	t.Parallel()
 	const (

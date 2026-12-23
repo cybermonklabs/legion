@@ -304,7 +304,6 @@ func TestMentionReplyDuringSendUsesTheRelaysPin(t *testing.T) {
 func TestUnpinnedPrivateProjectRepliesDoNotUseTheirRouteAsAuthority(t *testing.T) {
 	t.Parallel()
 	const otherSession, otherToken = "ses_other_private", "a-token-of-another-session-naming-the-private-project"
-	// nobodysPost is an id no message and no comment holds.
 	const nobodysPost = "6c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
 	listener := newRoleRouteListener(t)
 	private := newPrivateProjectRig(t, testServerOptions{envoyURL: listener.server.URL})
@@ -332,8 +331,6 @@ func TestUnpinnedPrivateProjectRepliesDoNotUseTheirRouteAsAuthority(t *testing.T
 	otherBody := map[string]any{"attempt": 1, "body": "answer", "actor": map[string]any{"kind": "session", "id": otherSession}}
 	messagePath := "/api/v1/messages/" + message.ID + "/reply"
 	commentPath := "/api/v1/comments/" + comment.ID + "/reply"
-	// answeredAsMissing fails t unless the reply send makes to the post id answers the sight gate's
-	// 404 code, exactly as the same reply to an id no post holds answers.
 	answeredAsMissing := func(what, code, path, id string, send func(path string) *httptest.ResponseRecorder) {
 		t.Helper()
 		hidden, missing := send(path), send(strings.Replace(path, id, nobodysPost, 1))

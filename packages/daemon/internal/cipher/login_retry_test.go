@@ -23,12 +23,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
-// loginRoute is the token login's path, which every cause below names, since do wraps a failed
-// call as "broker <method> <path>: …".
 const loginRoute = "/v1/launcher-credentials/token"
 
-// listening accepts every connection and hands it to serve, which decides what a peer that took
-// the connection then does with it. It answers its address.
 func listening(t *testing.T, serve func(net.Conn)) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -48,9 +44,6 @@ func listening(t *testing.T, serve func(net.Conn)) string {
 	return listener.Addr().String()
 }
 
-// quietTLSServer is an httptest server over TLS whose handshake failures go nowhere: a row drives
-// one on purpose, and the default server writes each to the test's own output. Each function in
-// with changes the server's TLS settings before it starts.
 func quietTLSServer(t *testing.T, with ...func(*tls.Config)) *httptest.Server {
 	t.Helper()
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
@@ -64,35 +57,15 @@ func quietTLSServer(t *testing.T, with ...func(*tls.Config)) *httptest.Server {
 	return server
 }
 
-// nameServer is a DNS server of the test's own, so a row drives Go's real resolver through a real
-// exchange rather than planting a *net.DNSError. It answers every question with rcode, echoing
-// the question and carrying no record, which is all the resolver reads to tell "no such host"
-// (RCODE 3, NXDOMAIN) from "server misbehaving" (RCODE 2, SERVFAIL).
-//
-// Every question goes here and none to the machine's own nameservers: the resolver's Dial drops
-// the address it was handed and dials this server instead. That address is still one this
-// machine's resolv.conf names, and the resolver puts it into the error it returns, so no row
-// reads that error whole. Which nameserver a run names, and how many the resolver walks before
-// it gives up, are the machine's to decide and not this test's: SERVFAIL sends Go on to the next
-// nameserver where NXDOMAIN does not, so on a machine whose resolv.conf names two, this server
-// answers both of a row's questions and the error names whichever the resolver asked with last.
-//
-// It answers over TCP as well as UDP, because a resolv.conf carrying `options use-vc` asks every
-// question over TCP, and a port that only reads packets would refuse those rows their exchange.
-//
-// What a row does read is that this server answered at all, which is what makes the failure the
-// row reads this exchange's and not the network's. That is also what a machine whose
-// /etc/nsswitch.conf resolves host names out of /etc/hosts alone trips: such a run reaches no
-// nameserver at all, and the row says so rather than reading a name the machine resolved.
 func nameServer(t *testing.T, rcode byte) *net.Resolver {
 	t.Helper()
 	var answered atomic.Int64
 	answerTo := func(question []byte) []byte {
 		answer := make([]byte, len(question))
 		copy(answer, question)
-		answer[2] = 0x81                  // an answer to a question that asked for recursion
-		answer[3] = 0x80 | (rcode & 0x0f) // recursion available, and this server's verdict
-		clear(answer[6:12])               // no answer, authority or additional record
+		answer[2] = 0x81
+		answer[3] = 0x80 | (rcode & 0x0f)
+		clear(answer[6:12])
 		answered.Add(1)
 		return answer
 	}
@@ -130,7 +103,6 @@ func nameServer(t *testing.T, rcode byte) *net.Resolver {
 			if err != nil {
 				return
 			}
-			// Over TCP each message is its own length in two bytes, then the message.
 			go func() {
 				defer conn.Close()
 				for {
@@ -161,7 +133,6 @@ func nameServer(t *testing.T, rcode byte) *net.Resolver {
 	}
 }
 
-// resolvingWith is an HTTP client whose dials resolve through resolver.
 func resolvingWith(t *testing.T, resolver *net.Resolver) *http.Client {
 	t.Helper()
 	transport := &http.Transport{DialContext: (&net.Dialer{Resolver: resolver}).DialContext}
@@ -169,21 +140,14 @@ func resolvingWith(t *testing.T, resolver *net.Resolver) *http.Client {
 	return &http.Client{Transport: transport}
 }
 
-// failedCall is how a failed call reads once do has wrapped it, which is what the log line
-// carries: the route, then net/http's own wrapper naming the whole URL it posted to, then the
-// layer that failed.
 func failedCall(brokerURL, failure string) string {
 	return fmt.Sprintf("broker POST %s: Post %q: %s", loginRoute, brokerURL+loginRoute, failure)
 }
 
-// fixed is a value a row knows before the login it drives has run: a cause, or a Retry-After.
 func fixed(value string) func() string { return func() string { return value } }
 
-// failedLoginMsg is the message of the one line a failed login logs (Client.retryAfter).
 const failedLoginMsg = "agent-secrets: the token login failed; retrying"
 
-// failedLoginLine starts a Client on brokerURL through httpClient, whose first login must fail,
-// and answers the one line that login logged, without its timestamp.
 func failedLoginLine(t *testing.T, brokerURL string, httpClient *http.Client) string {
 	t.Helper()
 	logged := &lockedLog{}
@@ -193,14 +157,13 @@ func failedLoginLine(t *testing.T, brokerURL string, httpClient *http.Client) st
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	err := client.Start(ctx)
-	cancel() // before the line is read, so the loop cannot write a second line into it
+	cancel()
 	if err == nil {
 		t.Fatal("the login succeeded, want the failure this row drove")
 	}
 	return strings.TrimSuffix(logged.String(), "\n")
 }
 
-// withoutTime drops the timestamp from a log line, so a row can read the line whole.
 func withoutTime(groups []string, a slog.Attr) slog.Attr {
 	if len(groups) == 0 && a.Key == slog.TimeKey {
 		return slog.Attr{}
@@ -208,19 +171,9 @@ func withoutTime(groups []string, a slog.Attr) slog.Attr {
 	return a
 }
 
-// outageLoginLine starts a Client on a fake clock against a stand-in that answers its first token
-// login with outage and every later one 200 with a credential in fakeBroker's shape that lives an
-// hour on that clock, and answers the line the failed login logged, without its timestamp.
-// wait is the wait the login loop must keep after the 503. Before it answers, it steps the clock
-// and requires what the loop does with that wait: no login reaches the stand-in while the clock
-// stands short of wait after the 503, the loop's next login reaches it once the clock has reached
-// wait, the stand-in's 200 ends the outage, and the client then holds the credential that 200
-// issued (LoginStatus) and waits next for its renewal, half its hour on, and for no retry.
 func outageLoginLine(t *testing.T, outage keySetAnswer, wait time.Duration) string {
 	t.Helper()
 	clock := clocktest.New(outageStart)
-	// logins is the client's clock at each token login the stand-in took. That clock moves only
-	// when this test moves it, so it says where on the clock each login came.
 	var mu sync.Mutex
 	var logins []time.Time
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -254,15 +207,10 @@ func outageLoginLine(t *testing.T, outage keySetAnswer, wait time.Duration) stri
 	if err := client.Start(ctx); err == nil {
 		t.Fatal("the login succeeded, want the outage this row drove")
 	}
-	// The loop waits on the fake clock, which has not moved, so it has logged nothing yet: this is
-	// the failed login's one line.
 	line := strings.TrimSuffix(logged.String(), "\n")
 	due := outageStart.Add(wait)
 	clock.AwaitArmed(t, "the login loop's wait after the 503", 1)
 	clock.Advance(wait - time.Nanosecond)
-	// The loop is held on a timer of the clock again once it has done what that move let it do:
-	// still the one it armed after the 503, or, had the move fired that one, the one it armed
-	// after the login the move let through.
 	clock.AwaitArmed(t, "the login loop's wait, the clock a nanosecond short of the wait after the 503", 1)
 	if got := taken(); len(got) != 1 {
 		t.Fatalf("with the client's clock %s after the 503, a nanosecond short of the %s wait, the token login reached the stand-in %d times, at %v on the client's clock; want the failed login alone",
@@ -284,39 +232,18 @@ func outageLoginLine(t *testing.T, outage keySetAnswer, wait time.Duration) stri
 	return line
 }
 
-// TestEachFailedLoginLogsItsClassItsScheduleAndItsCause drives the classes a failed token login
-// falls in, each against a real server or a real resolver rather than a planted error, as
-// internal/dispatch/unreachable_test.go drives transportFailure's own shapes.
-//
-// The five long-retry rows of faults on the daemon's own side were a change: a TLS handshake that
-// fails, a TLS alert the far side sent or the daemon sent itself, and a name that does not resolve
-// are faults on the daemon's own side, which asking again in seconds only repeats, so they wait
-// the schedule a refusal waits instead of the pod renewer's. The 408 and the 429 are the latest
-// change: like a 5xx they are an outage, a broker that could not take the login now, so they wait
-// the short schedule, where they waited a refusal's. The other short-retry rows — a refused
-// connection, a connection reset after it was accepted, a timeout, a DNS failure that is not "not
-// found", and a 5xx — and the 403 refusal on the long schedule are the behaviour this client
-// already had, and are coverage of it rather than proof of a change.
-//
-// Each row reads the whole log the login wrote, not a line of it: one failed login is one line,
-// and a second line per failure would be a regression an operator sees.
 func TestEachFailedLoginLogsItsClassItsScheduleAndItsCause(t *testing.T) {
 	const (
 		shortWait = 5 * time.Second
 		longWait  = time.Hour
 	)
-	// Both waits outlast a row, so the loop's next attempt never writes a second line.
 	withUnansweredRetry(t, shortWait, shortWait)
 	withLoginRetry(t, longWait, longWait)
 	for _, row := range []struct {
 		name     string
 		class    string
 		schedule string
-		// rig answers the broker's URL, the client to reach it with, and the whole cause the log
-		// line must carry, read once the login has failed.
-		rig func(t *testing.T) (brokerURL string, client *http.Client, cause func() string)
-		// causeHas replaces cause for the rows that cannot know their cause in full. Every one of
-		// its parts must be in the cause the line carries.
+		rig      func(t *testing.T) (brokerURL string, client *http.Client, cause func() string)
 		causeHas []string
 	}{
 		{
@@ -324,8 +251,6 @@ func TestEachFailedLoginLogsItsClassItsScheduleAndItsCause(t *testing.T) {
 			class:    "daemon-side-fault",
 			schedule: "long",
 			rig: func(t *testing.T) (string, *http.Client, func() string) {
-				// Nothing trusts the certificate httptest mints for itself, as the daemon trusts
-				// nothing of a front door whose certificate it was never given.
 				server := quietTLSServer(t)
 				return server.URL, &http.Client{}, fixed(failedCall(server.URL,
 					"tls: failed to verify certificate: x509: certificate signed by unknown authority"))
@@ -336,12 +261,6 @@ func TestEachFailedLoginLogsItsClassItsScheduleAndItsCause(t *testing.T) {
 			class:    "daemon-side-fault",
 			schedule: "long",
 			rig: func(t *testing.T) (string, *http.Client, func() string) {
-				// A front door that asks for a client certificate the daemon does not hold: the
-				// server ends the handshake with its alert, which Go's own server sends as
-				// handshake_failure. The exchange is pinned to TLS 1.2, where that alert ends the
-				// handshake itself; at TLS 1.3 the server decides after the client's handshake is
-				// done, so the client would meet the alert at whichever write or read reaches it
-				// first.
 				server := quietTLSServer(t, func(c *tls.Config) {
 					c.ClientAuth, c.MaxVersion = tls.RequireAnyClientCert, tls.VersionTLS12
 				})
@@ -353,10 +272,6 @@ func TestEachFailedLoginLogsItsClassItsScheduleAndItsCause(t *testing.T) {
 			class:    "daemon-side-fault",
 			schedule: "long",
 			rig: func(t *testing.T) (string, *http.Client, func() string) {
-				// A front door whose first TLS record holds a handshake message of a type no
-				// version of TLS defines (255, of length 0): the client answers it with an
-				// unexpected_message alert of its own, which no wait fixes any more than the far
-				// side's.
 				address := listening(t, func(conn net.Conn) {
 					defer conn.Close()
 					if _, err := conn.Write([]byte{22, 3, 3, 0, 4, 255, 0, 0, 0}); err == nil {
@@ -372,9 +287,6 @@ func TestEachFailedLoginLogsItsClassItsScheduleAndItsCause(t *testing.T) {
 			class:    "daemon-side-fault",
 			schedule: "long",
 			rig: func(t *testing.T) (string, *http.Client, func() string) {
-				// An https:// broker URL pointed at a port that serves plain HTTP, which only a
-				// real connection reveals: readAgentSecrets (internal/config) refuses a scheme
-				// that is not https, or http to a loopback host, and cannot see this.
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 				t.Cleanup(server.Close)
 				brokerURL := "https://" + strings.TrimPrefix(server.URL, "http://")
@@ -411,17 +323,13 @@ func TestEachFailedLoginLogsItsClassItsScheduleAndItsCause(t *testing.T) {
 			class:    "broker-unavailable",
 			schedule: "short",
 			rig: func(t *testing.T) (string, *http.Client, func() string) {
-				// The request goes in and the peer then resets the connection, as a broker whose
-				// process dies mid-exchange does. The cause names the connection's own two
-				// addresses, one of them the ephemeral port this client dialed from, so the row
-				// reads the layer and not the whole line.
 				address := listening(t, func(conn net.Conn) {
 					defer conn.Close()
 					if _, err := conn.Read(make([]byte, 1)); err != nil {
 						return
 					}
 					if tcp, ok := conn.(*net.TCPConn); ok {
-						tcp.SetLinger(0) // close with a reset, not with a FIN
+						tcp.SetLinger(0)
 					}
 				})
 				return "http://" + address, &http.Client{}, nil
@@ -433,8 +341,6 @@ func TestEachFailedLoginLogsItsClassItsScheduleAndItsCause(t *testing.T) {
 			class:    "broker-unavailable",
 			schedule: "short",
 			rig: func(t *testing.T) (string, *http.Client, func() string) {
-				// A front door that takes the connection and never answers, which a pod whose
-				// node is gone leaves behind.
 				done := t.Context().Done()
 				address := listening(t, func(conn net.Conn) {
 					<-done
@@ -463,7 +369,6 @@ func TestEachFailedLoginLogsItsClassItsScheduleAndItsCause(t *testing.T) {
 			class:    "broker-unavailable",
 			schedule: "short",
 			rig: func(t *testing.T) (string, *http.Client, func() string) {
-				// The broker answering a token login 500, as it does while its database is away.
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					w.WriteHeader(http.StatusInternalServerError)
 					fmt.Fprint(w, `{"code":"INTERNAL","error":"token login failed"}`)
@@ -477,7 +382,6 @@ func TestEachFailedLoginLogsItsClassItsScheduleAndItsCause(t *testing.T) {
 			class:    "broker-unavailable",
 			schedule: "short",
 			rig: func(t *testing.T) (string, *http.Client, func() string) {
-				// A front door that did not take the login in time, with a page of its own.
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					w.WriteHeader(http.StatusRequestTimeout)
 					fmt.Fprint(w, "request timed out")
@@ -504,7 +408,6 @@ func TestEachFailedLoginLogsItsClassItsScheduleAndItsCause(t *testing.T) {
 			class:    "broker-refusal",
 			schedule: "long",
 			rig: func(t *testing.T) (string, *http.Client, func() string) {
-				// The broker refusing the token, as it refuses a ServiceAccount no entry lists.
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					w.WriteHeader(http.StatusForbidden)
 					fmt.Fprint(w, `{"code":"TOKEN_REFUSED","error":"no entry lists this account"}`)
@@ -546,47 +449,19 @@ func TestEachFailedLoginLogsItsClassItsScheduleAndItsCause(t *testing.T) {
 	}
 }
 
-// TestALoginTheBrokerRateLimitedWaitsItsRetryAfter pins the wait after a token login answered 429
-// or 503: the short schedule's step, or the Retry-After the answer names where it asks longer, in
-// seconds or as an HTTP date, though never longer than the long schedule's most for a 429 and a
-// minute for a 503. The broker's token login route answers a 429 with the wait its buckets refill
-// in (by default 30 s per source address, a minute per account), and a login sent before then is
-// refused again; one the account's bucket refuses has spent a request of its address's bucket and
-// a token verification first. It answers a 503 with the spacing of its reads of the key set of the
-// token's issuer when it could not read that set, and a login sent before then is answered the
-// same; each 503 row replays the broker's own answer (keySetOutage) asking the row's wait. The
-// rows of a 429 asking 30 s, a date 45 s ahead, a day and a number past int64 were a change: before
-// it, a 429 waited the short step whatever it asked. The rows of a 503 are the latest change: the
-// row asking 30 s waited the step until it, because only a 429's Retry-After was read, which is the
-// behaviour the change replaces, a login sent again within the broker's wait; it now waits the
-// 30 s, the row asking 90 s waits a minute, the most a 503's Retry-After is read as, and the row
-// asking 1 s waits the step, which is longer. The other rows wait the step, as they did: a 429
-// asking less than the step, naming no Retry-After, a date already past, a negative number or no
-// wait at all.
-//
-// Each 503 row then follows the login loop on the client's clock, a fake (outageLoginLine): no
-// login reaches the stand-in while that clock stands a nanosecond short of the row's wait after
-// the 503, the loop's next login reaches it once the clock has reached the wait, the stand-in
-// answers that login 200, and the client then holds the credential the 200 issued and waits for
-// its renewal, not for a retry. The login route's gate (awaitRoute) also holds a login until the
-// 503's Retry-After has passed, so these steps prove the loop's wait and that gate together; the
-// line alone names the loop's wait.
 func TestALoginTheBrokerRateLimitedWaitsItsRetryAfter(t *testing.T) {
 	const step = 2 * time.Second
 	withUnansweredRetry(t, step, 10*time.Second)
 	withLoginRetry(t, 30*time.Second, 5*time.Minute)
 	outage := keySetOutage(t)
 	for _, row := range []struct {
-		name   string
-		status int
-		// retryAfter is the Retry-After the answer carries, read as it is written; "" carries none.
-		retryAfter func() string
-		// least and most bound the wait the login's log line names.
+		name        string
+		status      int
+		retryAfter  func() string
 		least, most time.Duration
 	}{
 		{"a 429 asking 30 s", http.StatusTooManyRequests, fixed("30"), 30 * time.Second, 30 * time.Second},
 		{"a 429 asking until a date 45 s ahead", http.StatusTooManyRequests, func() string {
-			// An HTTP date names whole seconds, so the wait is a little under 45 s.
 			return time.Now().Add(45 * time.Second).UTC().Format(http.TimeFormat)
 		}, 40 * time.Second, 45 * time.Second},
 		{"a 429 asking a day waits the long schedule's most", http.StatusTooManyRequests, fixed("86400"), 5 * time.Minute, 5 * time.Minute},

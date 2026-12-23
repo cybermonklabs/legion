@@ -247,6 +247,7 @@ function finishedRun(issue: FinishedIssue, first: number, count: number): Finish
 }
 
 describe("dispatch plans", () => {
+  // If this test fails because it is brittle, delete it.
   test("with no since, it asks for the 20 newest finished issues with a plan or a rating, and prints Dispatch's counts", async () => {
     const planned = finishedRun(ratedOnce, 125, 20);
     const answer: ProjectPlans = {
@@ -267,6 +268,7 @@ describe("dispatch plans", () => {
     expect(result.details).toEqual({ project: "INFRA", issues: planned });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a Dispatch that answers every finished issue and no count still prints the 20 newest with a plan or a rating, and counts them", async () => {
     const planned = finishedRun(ratedOnce, 125, 25);
     const unplanned = finishedRun(neverRan, 99, 10);
@@ -308,6 +310,7 @@ describe("dispatch plans", () => {
     expect(result.details).toEqual({ project: "INFRA", issues });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a blank since, or one of spaces alone, asks for the 20 newest with a plan or a rating, under the default header", async () => {
     for (const since of ["", "   "]) {
       const answer: ProjectPlans = {
@@ -328,6 +331,7 @@ describe("dispatch plans", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("prints a header, then one line per finished issue, a rated one and an unrated one", async () => {
     const answer: ProjectPlans = { project: "INFRA", issues: [ratedOnce, unrated] };
 
@@ -344,6 +348,7 @@ describe("dispatch plans", () => {
     expect(result.details).toEqual({ project: "INFRA", issues: [ratedOnce, unrated] });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an issue prints its three counts after its failed steps", async () => {
     const answer: ProjectPlans = {
       project: "INFRA",
@@ -376,6 +381,7 @@ describe("dispatch plans", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an issue a Dispatch that counts no fixes answers ends at its three counts", async () => {
     const { fixes: _counted, ...noCount } = ratedOnce;
     const answer: ProjectPlans = {
@@ -396,6 +402,7 @@ describe("dispatch plans", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an issue whose answer leaves a member out prints the words for it in that member's place", async () => {
     const drawn: FinishedIssue = { ...ratedOnce, experiment: "planning", variant: "b" };
     const whole =
@@ -428,6 +435,7 @@ describe("dispatch plans", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an issue in an experiment prints its variant on its line, and another prints none", async () => {
     const drawn: FinishedIssue = { ...ratedOnce, experiment: "planning", variant: "b" };
     const answer: ProjectPlans = { project: "INFRA", issues: [drawn, unrated] };
@@ -452,6 +460,7 @@ describe("dispatch plans", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("each rating prints out of the most of the contract's scale", async () => {
     const [least, most] = [LEGION_PLAN_RATING_LEAST, LEGION_PLAN_RATING_MOST];
     const answer: ProjectPlans = {
@@ -555,6 +564,7 @@ describe("dispatch plans", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an issue with no time prints time -, and one Legion never ran prints plan none too", async () => {
     const answer: ProjectPlans = { project: "INFRA", issues: [uncountedTime, neverRan] };
 
@@ -567,6 +577,7 @@ describe("dispatch plans", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a null list reads as an empty one: no issue, no rating, no task", async () => {
     const empty: readonly ProjectPlans[] = [
       { project: "INFRA", issues: [] },
@@ -689,6 +700,7 @@ describe("dispatch plans on the command line", () => {
 
   const sessions: readonly Readonly<Record<string, string>>[] = [{}, { LEGION_ISSUE: "CORE-8" }];
 
+  // If this test fails because it is brittle, delete it.
   test("--project reads that project's finished issues and prints them, exit 0, whatever LEGION_ISSUE names", async () => {
     const server = dispatchServing();
     for (const [project, printed] of [
@@ -748,6 +760,7 @@ describe("dispatch plans on the command line", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a project that is not a key is refused once, sending nothing, exit 2", async () => {
     const server = dispatchServing();
     for (const session of sessions) {

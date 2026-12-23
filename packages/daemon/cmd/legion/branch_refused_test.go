@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 )
 
-// Plain `legion state` names each issue whose branch row GitHub refused for good
-// (api.Issue.BranchRefused), in key order, one line each under a count: the row, what it wrote, the
-// refusal's kind, when, and the row's error. A state with no refused branch says none.
-//
 //nolint:paralleltest // it sets environment variables of the whole process; it changes the whole process's working directory.
 func TestPlainStateNamesTheRefusedBranches(t *testing.T) {
 	at := time.Date(2026, 11, 27, 21, 30, 0, 0, time.UTC)

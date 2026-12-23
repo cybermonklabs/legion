@@ -69,6 +69,13 @@ type countedJudgment struct {
 // planted walk, is made in the tree.
 func countedBinary(t *testing.T) string {
 	t.Helper()
+	if root := os.Getenv("TEST_SRCDIR"); root != "" {
+		rel := os.Getenv("SPECFORM_COUNTED_BINARY")
+		if rel == "" {
+			t.Fatal("SPECFORM_COUNTED_BINARY is unset; run specform_counted_test with the declared binary")
+		}
+		return filepath.Join(root, filepath.FromSlash(rel))
+	}
 	binary := filepath.Join(t.TempDir(), "specform.test")
 	countedGo(t, "the build of the counted test binary", "test", "-c", "-o", binary,
 		"-covermode=atomic", "-coverpkg="+strings.Join(countedPackages(t), ","), ".")

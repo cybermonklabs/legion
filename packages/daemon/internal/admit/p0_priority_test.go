@@ -8,18 +8,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The daemon keeps each issue's own Dispatch priority on every path and the state gives it (C1 of
-// dispatch://INFRA-5636, which dispatch://INFRA-3576 built and this change proves again at its own
-// head), and the state gives the number of P0 holders beside the slots in use and the cap (C4).
-// Every priority is taken from the list p0Priorities names, never a sample of it.
-
-// level is priority as Dispatch sends it: 0 to 3, or nil for none.
 func level(priority record.Priority) *int { return priority.Level() }
 
-// Each path from Dispatch stores the priority it carries, each of the list: an issue event, a
-// boot-listing row and a detail read. The issue is a recorded root waiting at P2, so a path that
-// left the stored priority alone would read P2, and the list holds P2 itself only once, where the
-// path is read against another issue's P2 record.
 func TestEveryPathFromDispatchStoresEachPriority(t *testing.T) {
 	t.Parallel()
 	for _, priority := range p0Priorities {
@@ -64,10 +54,6 @@ func TestEveryPathFromDispatchStoresEachPriority(t *testing.T) {
 	}
 }
 
-// A move from P0 to no priority is applied from what Dispatch sent, whichever path sent it: an
-// issue event, and the issue a status write's PATCH returns (intake.OwnStatusWrite), which an API
-// route applies in the request. The holder is P0, so a path that kept the stored priority would
-// leave P0.
 func TestAMoveFromP0ToNoPriorityIsApplied(t *testing.T) {
 	t.Parallel()
 	t.Run("an issue event", func(t *testing.T) {
@@ -92,10 +78,6 @@ func TestAMoveFromP0ToNoPriorityIsApplied(t *testing.T) {
 	})
 }
 
-// `legion state --json` gives each issue the priority its record holds, a number from 0 for P0 to
-// 3 for P3 and null for none, and `admission.p0Holders` counts the P0 issues holding a slot beside
-// `admission.active`, every holder. One holder stands at each priority of the list, and one more P0
-// issue waits in the line, which holds no slot and so is no P0 holder.
 func TestTheStateGivesEachPriorityAndTheNumberOfP0Holders(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

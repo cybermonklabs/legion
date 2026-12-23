@@ -13,15 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A live write takes the document's lock, reads the document's count of deletes under it, and
-// looks for the room it forks from twice: first, and again once a cold fork has read the store,
-// since a browser's room load takes no lock the write holds and can publish a room in between. A
-// room whose load read the count before a delete and was published after the first lookup is what
-// the second finds: its instance is behind the count the write read, so it is stale, and a warm
-// fork of it would flush its queue or append its own update, which the gate refuses for the count
-// (gateAppend), and the write would answer 500 where the store can serve it - the restore's write
-// of the document's ask states among them. The second lookup drops such an instance as the first
-// does, and the write forks from the store.
 func TestAWriteForksFromTheStoreWhenARoomThatLoadedBeforeADeletePublishesAfterTheFirstLookup(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// callerKinds is the caller kind of each context a launch handed its spec builder and its runtime
-// (githubrate.CallerOf), by the step that was handed it.
 type callerKinds struct {
 	mu    sync.Mutex
 	steps map[string][]string
@@ -32,7 +30,6 @@ func (k *callerKinds) of(step string) []string {
 	return append([]string(nil), k.steps[step]...)
 }
 
-// kindSpecs is a spec builder that notes the caller kind of each build's context.
 type kindSpecs struct {
 	Specs
 	kinds *callerKinds
@@ -43,10 +40,6 @@ func (s kindSpecs) SpawnSpec(ctx context.Context, c Claim) (runtime.SpawnSpec, e
 	return s.Specs.SpawnSpec(ctx, c)
 }
 
-// A launch builds its spec and starts its process on a context tagged with the launch's caller
-// kind (LaunchCaller): the daemon's spec builder reads a reviewer's base from GitHub and the role
-// file, and the runtime mints the role's credentials, so every GitHub call a launch makes counts
-// under launch unless a read inside it names a narrower kind (role_file), and none under other.
 func TestALaunchCountsItsGitHubCallsUnderTheLaunchKind(t *testing.T) {
 	t.Parallel()
 	c := queuedClaim()

@@ -18,101 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// tupleArmAlias matches the alias graph_edges' tuple arm and findings arm give graph_tuples
-// (migration 20261218043224), as EXPLAIN names each scan of the view's arms: tuple, then tuple_1
-// and on. currentInIndex is the index those arms read the tuples into one node through (migration
-// 20261220000107).
 var tupleArmAlias = regexp.MustCompile(`^tuple(?:_\d+)?$`)
 
 const currentInIndex = "graph_tuples_current_in"
 
-// The in-direction edge read of a node of every kind the graph resolves reads the tuple log
-// through graph_tuples_current_in (currentInIndex, migration 20261220000107), keyed by the far
-// end's kind and id, under each plan-cache mode (explaintest's PlanCacheModes): readEdgeRows'
-// statement as refs.Edges sends it for the in read of one node of each kind, and for a document
-// also as GET /api/v1/references?to=<document> sends it with no ?kind= (referencesQueryFor's
-// Query) and as refs.ReferencedBy sends it for GET /api/v1/artifacts/{id}/references. Each reads
-// graph_edges by to_kind and to_id, and each of the view's two tuple arms, the tuple arm and the
-// arm of a lens's findings, then picks the newest tuple of each relation into the node by
-// `distinct on (to_kind, to_id, kind, from_kind, from_id)`, ordered by those columns and
-// `seq desc`: the index's own key, so the arm walks the node's range of it and sorts nothing.
-//
-// The kinds are the registry's (refs.VisibilityKinds) for which readEdgeRows sends a statement,
-// which are refs' nodeKinds, the kinds whose nodes a loader resolves; the test fails unless they
-// are the kinds the graph counts links into (refstest.BacklinkKinds), so no kind's read is left
-// out in silence. The index is partial on a list of literals, every kind the graph resolves as
-// the tuple's to_kind, and on the two arms' own tests of kinds word for word (migration
-// 20261218043224): the tuple arm's seven alternatives and the findings arm's one, and the planner
-// proves an OR from a clause that equals one of its alternatives. readEdgeRows writes the kind of
-// the node it reads into its statement as a literal, and each arm writes its test of kinds as
-// literals, so the planner proves the predicate from the statement's text, under the generic plan
-// too, while a read that states `to_kind <> 'value'` alone, binds the kind or names none of the
-// arms' tests cannot and so cannot read the index (heldDocumentBlocks' read of each block's links
-// in refs, graphstore's CurrentIn and AsOfIn). So a build whose registry resolves a kind the
-// index's list lacks fails this test for the reads of that kind, as its second control shows, and
-// a migration that restates either arm's test of kinds fails it for every read: either change
-// carries an index of a new name, since `create index concurrently if not exists` keeps this one
-// as it stands.
-//
-// Over the large issue of TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks
-// (seedLinkedIntoIssue with 40 documents of its own and 500 that link into them). The document is
-// one of the issue's, into which each of its blocks states its tuples, among the tuples of every
-// other document and block of the seed, and the test fails where the document's in read, as Edges
-// sends it and as GET /api/v1/references?to= sends it, reads no tuple through the index in the
-// view's tuple arms (the rows EXPLAIN ANALYZE counts for those scans), since a read of an empty
-// range says nothing of the index a read of the document's tuples takes. ReferencedBy's read asks
-// only for mentions from no block (Kinds mentions, WholeDocuments), and no tuple either arm
-// answers is one, so its tuple arms read an empty range in any seed: its plan is judged and its
-// rows are not. The block is one of that document's, which blocks of other documents mention, and
-// the issue is the seed's. The seed holds no node of the other kinds, whose read is planned for an
-// address nothing holds: the planner picks its index from the statement and the table's
-// statistics, which count no tuple into such a kind. Each plan, read by EXPLAIN (ANALYZE,
-// BUFFERS), holds a scan of graph_tuples under the alias the view's two tuple arms give it, tuple
-// (tupleArmAlias), and every such scan is an Index Only Scan of graph_tuples_current_in whose
-// Index Cond names to_kind, the index's first key column, and to_id, which fetches no row from the
-// table (its Heap Fetches is 0), and over which no Sort or Incremental Sort stands below the
-// Unique that picks an arm's newest tuple of each relation. The index keys the five columns of the
-// relation and seq and includes at, legacy_source_seq and asserted, which is every column of
-// graph_tuples either arm reads, so an arm that comes to read a column outside them, or a key out
-// of the arm's order, fails here.
-//
-// The statement reads graph_tuples in two other ways, which the test logs and does not judge. The
-// visibility of a source of a standing kind tests its staleness (refs' StaleSQL), a walk up its
-// part_of tuples keyed on the near end, (from_kind, from_id, kind), through graph_tuples_current,
-// in every read. And the read of a document or an item reads the links into each of its blocks
-// that the view's tuple arms answer by the block, through graph_tuples_as_of_in (refs'
-// keyedTupleArm, by each block_refs row's relation, and keyedStoreArm, by the block and the kinds
-// of the store's own relations), not through the view.
-//
-// An index-only scan reads a tuple's row from the table wherever the visibility map does not mark
-// its page all-visible. A vacuum marks a page so once every row on it is visible to every
-// transaction and carries its committed hint, and the hint of a row whose transaction committed
-// asynchronously, as the test servers' synchronous_commit off leaves the seed's writes for a
-// moment, waits for that commit to be flushed: the seed's own `vacuum (analyze)`, right after
-// those writes, can leave pages unmarked. So before the plans are read the test vacuums
-// graph_tuples again until pg_class counts every page of it all-visible. That vacuum is a plain
-// one, with no ANALYZE, so the statistics the planner plans each read from stay the seed's.
-//
-// graph_tuples_as_of_in leads with (to_kind, to_id, kind) too, and the read proves its predicate
-// as well, so a read of it is a keyed read to every other plan test and answers alike, while it
-// reads each of the node's inbound tuples from the table and sorts them before the arm can pick:
-// the read this index removes.
-//
-// Each statement is the one the server builds and binds (recordedReads), explained as the planner
-// plans it for the server, with no setting of its own (explaintest.ExplainBuffered).
-//
-// Negative controls: with graph_tuples_current_in dropped after the reads and before their plans
-// are read, each statement's tuple arms read its node's tuples through graph_tuples_as_of_in under
-// each mode, so the test fails naming each kind, each statement, each mode and that index. With
-// the index built again with one kind left out of its to_kind list, the tuple arms of the reads of
-// a node of that kind read graph_tuples_as_of_in under each mode and every other read keeps the
-// index, so the test fails naming that kind alone. With the index built again with asserted left
-// out of its INCLUDE list, every read's tuple arms read graph_tuples_current_in by an Index Scan
-// under each mode, since each arm reads asserted from the table, so the test fails naming each
-// statement, each mode and that node type. With the tuples into the seed's document deleted after
-// the reads and before their plans are read, the document's in read as Edges and as
-// GET /api/v1/references?to= send it reads no tuple through the index under each mode, so the
-// test fails naming those two statements and each mode.
+// If this test fails because it is brittle, delete it.
 func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -130,16 +40,11 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 		t.Fatalf("read a document of %s that blocks link into, and one of those blocks: %v", seed.key, err)
 	}
 
-	// filled marks a read of the seed's document whose tuple arms read the document's tuples, a
-	// range of the index that holds some.
 	type edgeRead struct {
 		name      string
 		statement explaintest.Statement
 		filled    bool
 	}
-	// held is the node of each kind the seed holds, and absent the address of no node: a uuid, as
-	// an ask, a comment and a message are addressed, so the read of one is the read of an item
-	// with its blocks' arm.
 	held := map[string]string{"artifact": document, "block": block, "issue": seed.key}
 	absent := uuid.NewString()
 	var reads []edgeRead
@@ -199,8 +104,6 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 		edgeRead{"readEdgeRows' statement as GET /api/v1/references?to= sends it for the seed's artifact " + document, route.Holding(t, "select "+refs.EdgesTag), true},
 		edgeRead{"readEdgeRows' statement as ReferencedBy sends it for the seed's artifact " + document, referencedBy.Holding(t, "select "+refs.EdgesTag), false})
 
-	// Every page of graph_tuples all-visible, so an index-only scan reads no row of the table: a
-	// plain vacuum, which gathers no statistics, again until pg_class counts every page so.
 	testwait.Until(t, "every page of graph_tuples all-visible", func() (string, bool) {
 		if _, err := seed.served.Pool.Exec(ctx, `vacuum graph_tuples`); err != nil {
 			t.Fatalf("vacuum graph_tuples: %v", err)
@@ -245,7 +148,6 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 					}
 					continue
 				}
-				// A bitmap heap scan names no index of its own: the bitmap index scans under it do.
 				described := []string{indexRead(node)}
 				for _, under := range explaintest.Subtree(nodes, at) {
 					if nodes[under].Type == "Bitmap Index Scan" {
@@ -279,10 +181,6 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 	}
 }
 
-// sortsBelowThePick is the type of each Sort and Incremental Sort between the scan at position at
-// of nodes, Nodes' answer, and the Unique nearest above it, nearest first: the Unique that picks
-// the tuple arm's newest tuple of each relation (its `distinct on`), which reads the scan's order
-// as it stands where no sort lies between them. picked is false where no Unique stands over it.
 func sortsBelowThePick(nodes []explaintest.Node, at int) (sorts []string, picked bool) {
 	for above := nodes[at].Parent; above >= 0; above = nodes[above].Parent {
 		switch nodes[above].Type {

@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// staleClaimKV is the role bucket as a direct get of a replicated bucket can answer it: once
-// fallBehind has given it a claim, a Get of role answers that claim, as a copy of the bucket that
-// has not applied a later takeover answers, until catchUp. Every other call is the bucket's own,
-// and a read from the stream's leader does not go through this handle. The registry reads through
-// it from before the rig's first claim, so its installation races no read of the bucket.
 type staleClaimKV struct {
 	natsgo.KeyValue
 	role  string
@@ -34,18 +29,6 @@ func (kv *staleClaimKV) Get(key string) (natsgo.KeyValueEntry, error) {
 	return kv.KeyValue.Get(key)
 }
 
-// A role message stored for the role's previous holder after another session took the role over
-// reaches the new holder and not the previous one, even while the copy of the role bucket that the
-// listener's direct gets reach has not applied the takeover. The previous holder's session relay
-// judges whether the message is still its session's from the role's claim (takeOverFrame); on a
-// replicated bucket a direct get of that claim can answer the previous holder, and the relay then
-// hands that holder the message: the sender got its answer, and the new holder never receives it.
-// The kept lane's handover that follows the relay's copy resolves the holder from the claim too,
-// and a stale read there walks the lane for the previous holder and gives the copy up until the
-// next sweep. The copy stays behind through the relay's judgement and the handover's resolutions,
-// until the new holder has received the message or the row's 30 s have passed: a copy that caught
-// up while the handover was still resolving would let a handover that reads it pass. Control: with
-// a current copy the message reaches the new holder, and not the previous one.
 func TestARoleMessageForThePreviousHolderReachesTheNewHolderWhileTheClaimsCopyIsBehind(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

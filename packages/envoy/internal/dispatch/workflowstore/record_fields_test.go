@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A step.recorded or plan.recorded payload embeds its record and names in changed the fields the
-// write set (RecordFields of what PutStep or PutPlan set), so a reader matches changed against the
-// record's fields: every name a write can state but project must be the JSON name of a field of
-// model.StepRecord or model.PlanRecord. The writes below state every field their write type has,
-// which the test checks too, so a field added to a write type is checked once a write states it.
 func TestEveryNameARecordWriteChangesIsAFieldOfItsRecord(t *testing.T) {
 	at := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
 	commit := strings.Repeat("a", 40)
@@ -60,7 +55,6 @@ func TestEveryNameARecordWriteChangesIsAFieldOfItsRecord(t *testing.T) {
 	}
 }
 
-// requireEveryFieldStated fails t unless each field of the writes' type is set in one of them.
 func requireEveryFieldStated(t *testing.T, writes []any) {
 	t.Helper()
 	of := reflect.TypeOf(writes[0])
@@ -71,10 +65,6 @@ func requireEveryFieldStated(t *testing.T, writes []any) {
 	}
 }
 
-// requireRecordFields fails t unless RecordFields of stated is exactly the stated names, in their
-// order, but project, which only the node holds, and each of them is the JSON name of a field of
-// record. So a RecordFields that drops a field a write set, or keeps none, fails as surely as one
-// that keeps a name no field of the record has.
 func requireRecordFields(t *testing.T, name string, record reflect.Type, stated []attribute) {
 	t.Helper()
 	fields := []string{}

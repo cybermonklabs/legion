@@ -223,6 +223,7 @@ test("dispatch merge-bot-shadow prints the bot's groups beside GitHub's merge-gr
   expect(JSON.parse(json.output)).toEqual(report);
 });
 
+// If this test fails because it is brittle, delete it.
 test("dispatch merge-bot-shadow names each reason a day fails", async () => {
   const failing: MergeBotShadowV2 = {
     ...report,

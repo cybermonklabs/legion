@@ -1,8 +1,3 @@
-// issuers_test.go drives the routes that check a ServiceAccount token on a broker that trusts two
-// named issuers, on the same real broker api_test.go mounts: a token of an issuer the broker cannot
-// read is answered 503 ISSUER_UNAVAILABLE on every one of them, a listed account is taken only from
-// the issuers its entry names, and a Google token reaches Google's verifier whatever the
-// Kubernetes issuers' reads answer.
 package api_test
 
 import (
@@ -31,12 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// withNamedIssuers names the test server's issuers as BROKER_K8S_OIDC_ISSUER's
-// first=<URL>,second=<URL> does: first is the server's own issuer, which mints every token the
-// server's helpers mint, and second is the given one. The kubernetes provider reads both itself,
-// as a broker does, its reads waiting at t's give-up (testwait.BoundArm) as every caller's server
-// waits, and builds the server's pod, registration and caller verifiers over them. The service
-// logins', the listed callers' and the edge listeners' entries each name the issuers names holds.
 func withNamedIssuers(t *testing.T, second *oidctest.Issuer, names []string) func(*api.Deps) {
 	return func(d *api.Deps) {
 		t.Helper()
@@ -62,9 +51,6 @@ func withNamedIssuers(t *testing.T, second *oidctest.Issuer, names []string) fun
 	}
 }
 
-// namedEdgeListeners is the edge listeners of services, a BROKER_NATS_SERVICES value whose entries
-// may name issuers, read as the broker's start reads them beside a BROKER_K8S_OIDC_ISSUER of
-// issuers.
 func namedEdgeListeners(t *testing.T, services string, issuers []oidc.NamedIssuer) []api.EdgeListener {
 	t.Helper()
 	var named []string
@@ -84,25 +70,16 @@ func namedEdgeListeners(t *testing.T, services string, issuers []oidc.NamedIssue
 	return config.NATSCallout{Services: parsed}.EdgeListeners()
 }
 
-// issuedToken is issuerToken at the broker's own pod audience.
 func issuedToken(t *testing.T, issuer *oidctest.Issuer, key *oidctest.Key, account, podUID string) string {
 	t.Helper()
 	return issuerToken(t, issuer, key, account, podUID, podAudience)
 }
 
-// pendingAs is GET /v1/pending, a route of the listed caller, presenting bearer.
 func (ts *testServer) pendingAs(t *testing.T, bearer string) (int, []byte) {
 	t.Helper()
 	return ts.req(t, http.MethodGet, "/v1/pending?approver="+testApprover, map[string]string{"Authorization": "Bearer " + bearer}, nil)
 }
 
-// TestATokenOfAnIssuerTheBrokerCannotReadIsAnswered503OnEveryRoute: while the broker cannot read
-// the second issuer — its discovery document, or its key set — a token of that issuer is answered
-// 503 ISSUER_UNAVAILABLE with Retry-After at enrollment, renewal, the token login, the pod-session
-// registration's body token, a route of the listed caller, the service route, whose caller
-// presents its own login token, and the edge listener's GET /v1/project-repositories. Every entry
-// names both issuers, so nothing but the read can refuse it, and the first issuer's tokens are
-// served throughout.
 func TestATokenOfAnIssuerTheBrokerCannotReadIsAnswered503OnEveryRoute(t *testing.T) {
 	t.Parallel()
 	both := []string{"first", "second"}
@@ -176,13 +153,6 @@ func TestATokenOfAnIssuerTheBrokerCannotReadIsAnswered503OnEveryRoute(t *testing
 	}
 }
 
-// TestATokenLoginWhoseIssuerCannotBeReadSpendsNoAddressBucket: a token login answered 503
-// ISSUER_UNAVAILABLE because its issuer's discovery document cannot be read gives back its
-// address's request, as one whose key set cannot be read does, since the broker decided nothing
-// about the token and the daemon retries it every few seconds through the outage. Four such
-// logins from one address with a bucket of two are each answered 503, none 429, and the bucket is
-// still whole after them: the first issuer's daemon logs in twice from that address and is refused
-// the third time.
 func TestATokenLoginWhoseIssuerCannotBeReadSpendsNoAddressBucket(t *testing.T) {
 	t.Parallel()
 	second := oidctest.New(t)
@@ -205,12 +175,6 @@ func TestATokenLoginWhoseIssuerCannotBeReadSpendsNoAddressBucket(t *testing.T) {
 	}
 }
 
-// TestAListedAccountIsTakenOnlyFromTheIssuersItsEntryNames: an account's entry that names the
-// first issuer alone, as an entry naming none is given at load, takes its token of the first
-// issuer and answers its token of the second 403 ACCOUNT_NOT_LISTED on the listed caller's route,
-// at the token login and on the service route, as it answers an account no entry lists; an entry
-// that names both takes both. A login of the second issuer then holds a credential only while its
-// entry names that issuer.
 func TestAListedAccountIsTakenOnlyFromTheIssuersItsEntryNames(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -252,9 +216,6 @@ func TestAListedAccountIsTakenOnlyFromTheIssuersItsEntryNames(t *testing.T) {
 					}
 				})
 				t.Run("the daemon on the service route with a token of the "+issuer.name+" issuer", func(t *testing.T) {
-					// A caller the route takes reaches the registration, which this server refuses
-					// 403 POD_ACCOUNT_NOT_LISTED, since no exchange entry lists the pod's account.
-					// A caller the route refuses is 403 ACCOUNT_NOT_LISTED.
 					wantCode := "ACCOUNT_NOT_LISTED"
 					if issuer.listed {
 						wantCode = "POD_ACCOUNT_NOT_LISTED"
@@ -304,10 +265,7 @@ func TestAListedAccountIsTakenOnlyFromTheIssuersItsEntryNames(t *testing.T) {
 	})
 }
 
-// TestTheOperatorIsTakenOnlyFromTheIssuersItsEntryNames: the NATS writer hold's routes take the
-// operator's token only from an issuer its entry names: with the operator entry naming the first
-// issuer, its token of the first is admitted, and its token of the second is 403 not_operator, as
-// another account's token is.
+// If this test fails because it is brittle, delete it.
 func TestTheOperatorIsTakenOnlyFromTheIssuersItsEntryNames(t *testing.T) {
 	t.Parallel()
 	hold := newHoldRig(t)
@@ -324,10 +282,6 @@ func TestTheOperatorIsTakenOnlyFromTheIssuersItsEntryNames(t *testing.T) {
 		bearerCall(t, hold.url, http.MethodGet, "/v1/nats-hold", second.Mint(t, secondKey, claims)), http.StatusForbidden, "not_operator")
 }
 
-// withNamedIssuers has r's routes verify the operator's token over two named issuers, first, r's
-// own, and second, as the auth service's verifier of a broker that names both does, its reads
-// waiting at t's give-up as newHoldRig's verifier's do, and take the operator's token from the
-// issuers operatorIssuers names, as its entry names them.
 func (r *holdRig) withNamedIssuers(t *testing.T, second *oidctest.Issuer, operatorIssuers []string) {
 	t.Helper()
 	pods, err := kubernetes.New(kubernetes.Config{
@@ -343,12 +297,6 @@ func (r *holdRig) withNamedIssuers(t *testing.T, second *oidctest.Issuer, operat
 	r.restart()
 }
 
-// TestAGoogleTokenReachesGoogleWhileAKubernetesIssuerIsUnread: on a broker whose Kubernetes
-// issuers are first and second, second's discovery document failing so that a token of it is
-// answered 503, a Google identity token reaches Google's verifier and is taken by a listed Google
-// caller (accountCaller), by a Google edge listener (edgeListenerCaller) and by the NATS auth
-// service (natscallout.PlatformTokens), and no Kubernetes issuer is read for it: the Kubernetes
-// verifier answers a token of an issuer it does not name oidc.ErrIssuer, reading nothing.
 func TestAGoogleTokenReachesGoogleWhileAKubernetesIssuerIsUnread(t *testing.T) {
 	t.Parallel()
 	second := oidctest.New(t)

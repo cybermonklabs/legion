@@ -1,11 +1,3 @@
-// packages/envoy/internal/redact/walk_test.go
-//
-// Every error this package makes, walked through every accessor that can copy its text into
-// another line: Error and Cause again (beside the same address, another clean one, and one that
-// carries a credential), Class, BrokerAnswer, Words, and a wrap with fmt.Errorf's %w. A class is
-// fixed text alone, so none of them prints a URL, a path or an id that the error came from. Every
-// secret here is made up, and every URL that carries one is built from parts.
-
 package redact_test
 
 import (
@@ -27,36 +19,19 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// walkSecret stands for a credential in a URL, a path or an answer, which no printed text may
-// hold. walkTyped stands for an id a caller typed into a broker route: Error's own line for that
-// call names it, as Call prints a plain path, and no other line made from the error does.
 const (
 	walkSecret = "hunter2pw" + "WALK" + "5d0"
 	walkTyped  = "typed-" + "walk" + "-id-8f2"
 )
 
-// walkRow is one error this package makes, with what every line made from it prints.
 type walkRow struct {
-	name string
-	err  error
-	// class is the failure's class, which Cause and Class print beside every address.
+	name  string
+	err   error
 	class string
-	// line is the error's own text where Error named a call: every Error over it prints that
-	// line again, and never names the URL beneath it anew.
-	line string
-	// op is the operation of the *url.Error beneath an error whose call Error did not name: an
-	// Error over it names that call, as NotPrinted beside every address here, before the class.
-	op string
+	line  string
+	op    string
 }
 
-// TestNoAccessorCopiesACallsURLIntoAnotherLine: no line made from an error this package made -
-// Error's call line or class, Cause, Class, Masked, File - holds the URL, path or id the error
-// came from. Cause and Class print the class alone, exactly; Error over a call Error named prints
-// that same line, and over any other error the class, after its call's operation and NotPrinted
-// where a *url.Error is beneath; BrokerAnswer finds no broker's answer in any of them; Words
-// prints each line whole beside a clean address and not at all beside any other. The same holds
-// for each error wrapped once more with %w. Control: Error's own line for the typed route still
-// names that route, id and all, so the check for the id can see it.
 func TestNoAccessorCopiesACallsURLIntoAnotherLine(t *testing.T) {
 	const base = "http://127.0.0.1:1"
 	addresses := map[string]cipheraddr.Address{
@@ -149,8 +124,6 @@ func TestNoAccessorCopiesACallsURLIntoAnotherLine(t *testing.T) {
 	}
 }
 
-// walkAccessors passes err, row's error or a wrap of it, through every accessor that can copy its
-// text into another line, beside each of addresses, and checks what each prints.
 func walkAccessors(t *testing.T, row walkRow, addresses map[string]cipheraddr.Address, err error) {
 	t.Helper()
 	errorLine := row.class

@@ -53,8 +53,6 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		if refused != nil {
 			return refused
 		}
-		// The append and membership confirmation can both wait. Re-read
-		// visibility after them without rebuilding the saved rows or arguments.
 		reader, err := a.s.goingPlanReader(ctx, tx, caller.actor)
 		if err != nil {
 			return err

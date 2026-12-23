@@ -13,17 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestAFollowersNodeAndItsBaseTuplesNameOneEvent is this change's R1 and R8 for the
-// node a follow makes before its caller's event exists. The follow writes the session's node at
-// the sentinel and graphstore.Caused moves that row onto the event the caller appends after it.
-// No tuple may be updated to learn its cause, so a base attribute stated in the follow's own
-// statement would stand for ever under event 0 while the row it projects named the caller's
-// event: a row whose own log says no event recorded it. The follow therefore states neither
-// there and answers both for the caller to append under that event.
-//
-// A caller that appends no event causes the follow with graphstore.NoEvent all the same, and
-// the node and its two base attributes then name the sentinel together, which is the shape a
-// backfill's node and a seed's node have.
 func TestAFollowersNodeAndItsBaseTuplesNameOneEvent(t *testing.T) {
 	database := storetest.Open(t)
 	ask := seedFollowLockAsk(t, database)
@@ -50,7 +39,6 @@ func TestAFollowersNodeAndItsBaseTuplesNameOneEvent(t *testing.T) {
 	}
 }
 
-// runFollow runs write in a transaction of its own and commits it.
 func runFollow(t *testing.T, database *store.Store, what string, write func(context.Context, pgx.Tx) error) {
 	t.Helper()
 	ctx := context.Background()
@@ -67,10 +55,6 @@ func runFollow(t *testing.T, database *store.Store, what string, write func(cont
 	}
 }
 
-// requireOneCause holds a session's node and its base attributes to naming the one event: the
-// node row's source_event is cause, and so is each base attribute tuple's, with exactly one of
-// its visibility and of its state, and none of a project or parties, which a session's node
-// does not carry.
 func requireOneCause(t *testing.T, database *store.Store, session string, cause int64) {
 	t.Helper()
 	ctx := context.Background()

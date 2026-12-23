@@ -7,9 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// bulkRemovalSyncCalls writes 2,000 embedded windows of one document, runs control (if any) and
-// then removal, checks that no copy remains, and answers how many times the per-row sync ran.
-// Instrumentation uses a counter table, not pg_stat_user_functions (which needs track_functions).
 func bulkRemovalSyncCalls(t *testing.T, removal, control string) int {
 	t.Helper()
 	db := openLabelTestStore(t)
@@ -65,9 +62,6 @@ func bulkRemovalSyncCalls(t *testing.T, removal, control string) int {
 	return syncCalls
 }
 
-// A bulk delete of 2,000 embedded windows runs the statement-level trigger, which calls the per-row
-// sync zero times and removes all copies. The control replaces the trigger with a per-row function
-// that calls meaning_vectors_sync, so the same delete calls it 2,000 times.
 func TestMeaningVectorBulkDeleteIsSetBased(t *testing.T) {
 	t.Parallel()
 	const removal = `delete from embeddings where kind = 'document_block'`
@@ -91,10 +85,6 @@ func TestMeaningVectorBulkDeleteIsSetBased(t *testing.T) {
 	})
 }
 
-// A bulk clear of 2,000 vectors, written as the coverage pass's dropForeignVectors writes it, runs
-// the statement-level clear trigger, which calls the per-row sync zero times and removes all
-// copies. The control restores the per-row update trigger for clears and drops the statement-level
-// one, so the same clear calls the sync 2,000 times.
 func TestMeaningVectorBulkClearIsSetBased(t *testing.T) {
 	t.Parallel()
 	const removal = `update embeddings set embedding = null, model = null, embedded_hash = null, embedded_at = null

@@ -10,27 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The embeddings trigger migrations (0073-0077) take one table's lock at a time, each in its
-// own transaction, exactly as the search migrations (0056-0061) do and for the same reason:
-// while a transaction holds `messages` (the last table, 0077) with a lock CREATE TRIGGER's own
-// SHARE ROW EXCLUSIVE conflicts with, the runner applies 0074-0076 and commits each, gives up on
-// 0077 at its lock timeout, and meanwhile a read of `issues` - whose lock a single-file
-// migration would still be holding - answers at once. Once the holder ends, the runner finishes.
-// The holder must take at least ROW EXCLUSIVE: a plain SELECT's ACCESS SHARE is compatible with
-// CREATE TRIGGER's own lock (unlike the search migrations, which also ALTER TABLE ADD COLUMN and
-// so need ACCESS EXCLUSIVE, conflicting with a reader) - a no-op UPDATE matching no row still
-// takes the table-level lock its statement needs. The Store retries under threeAttempts, so the
-// runner gives up on 0077 after three attempts rather than go on for production's three minutes
-// (pgmigrate.LockTimeoutRetryBudget).
-//
-// The store runs under production's Timeout on a fake clock, as TestSearchMigrationsLockOneTableAtATime
-// says why: the reading of what the runner holds while it waits, and the read of issues and
-// schema_migrations under a lock_timeout of 1 ms (readWhileTheRunnerWaits), must land inside that
-// wait, and the runner's pauses run on the fake clock, which the test moves past each. Once the
-// holder has ended, the runner applies the rest of the set under production's retry budget,
-// concurrent builds among it, and the test moves the fake past each pause the runner arms between
-// two tries for the migration key once no session holds the key (receiveMovingPastTheKeyPauses),
-// as TestSearchMigrationsLockOneTableAtATime does.
 func TestEmbeddingsMigrationsLockOneTableAtATime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -49,7 +28,6 @@ func TestEmbeddingsMigrationsLockOneTableAtATime(t *testing.T) {
 	migrated := make(chan error, 1)
 	go func() { migrated <- store.Migrate(ctx) }()
 
-	// Wait until the runner is queued on messages, and read, in that reading, what it holds on issues.
 	if waiting := runnerHoldsWhileItWaits(t, store, "messages", "ShareRowExclusiveLock", "issues"); waiting.Holds {
 		t.Fatalf("while the runner (pid %d) waited for messages, it held issues' ACCESS EXCLUSIVE lock, which a read of issues waits behind", waiting.PID)
 	}

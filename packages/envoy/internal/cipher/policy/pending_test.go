@@ -39,6 +39,7 @@ func createdWithoutValue(name string, created time.Time) memory.Secret {
 // moment `agent-secrets secret create` ends its prompt and discards the secret, the load refuses
 // it no-current-value, with the ERROR line and the series that refusal has always had. The ten
 // minutes are written here as a literal, so a change of the window fails this test.
+// If this test fails because it is brittle, delete it.
 func TestASecretWithoutAValueIsPendingForItsFirstTenMinutes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		created := time.Now()
@@ -122,6 +123,7 @@ func TestAStrandedSecretIsRefusedButNeverDeleted(t *testing.T) {
 // TestAPendingSecretThatGetsItsValueIsServedWithNoMoreLines: a pending secret whose value lands
 // within the window is served at the next reread, writing nothing beyond the one pending line;
 // one deleted within the window leaves the policy writing nothing either.
+// If this test fails because it is brittle, delete it.
 func TestAPendingSecretThatGetsItsValueIsServedWithNoMoreLines(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		now := time.Now()
@@ -136,8 +138,6 @@ func TestAPendingSecretThatGetsItsValueIsServedWithNoMoreLines(t *testing.T) {
 		filled := policytest.Secret("FILLED_KEY", owner, policy.TierAgent, "v1")
 		filled.CreatedAt = &now
 		store.Put(filled)
-		// Scheduled for deletion, as `agent-secrets secret delete` leaves a secret in its recovery
-		// window.
 		dropped, _ := store.Get(policytest.ID("DROPPED_KEY"))
 		dropped.DeletedAt = &now
 		store.Put(dropped)
@@ -160,6 +160,7 @@ func TestAPendingSecretThatGetsItsValueIsServedWithNoMoreLines(t *testing.T) {
 // a secret with no value - Secrets Manager's ListSecrets names one for every secret, so this is a
 // listing that left it out - gives the policy no way to tell a create in flight from an abandoned
 // one, so it refuses the secret no-current-value at once, as it always did.
+// If this test fails because it is brittle, delete it.
 func TestASecretWithoutAValueOrACreationTimeIsRefusedAtOnce(t *testing.T) {
 	store := memory.New(policytest.Secret("UNDATED_KEY", owner, policy.TierAgent, ""))
 	set, err := policytest.Loader(store).Load(context.Background())

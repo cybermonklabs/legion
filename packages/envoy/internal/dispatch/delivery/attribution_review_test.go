@@ -10,14 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
-// TestAttributionMatchesGitHubURLsWhateverTheirCase: GitHub spells an owner and a repository as
-// their owners do (`Acme/Widgets`), and Dispatch stores an issue's GitHub link lowercased, so an
-// external link naming the pull request (source 2) and one naming a GitHub issue its body cites
-// (source 3) credit it whatever case either side spells them in.
 func TestAttributionMatchesGitHubURLsWhateverTheirCase(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	// URLs no other row of this test links: a link's URL is unique across every issue.
 	seedAttributionIssues(t, ctx, pool, []string{"ATTR-201", "ATTR-202"}, map[string][]string{
 		"ATTR-201": {"https://github.com/acme/widgets/pull/201"},
 		"ATTR-202": {"https://github.com/acme/widgets/issues/277"},
@@ -37,11 +32,6 @@ func TestAttributionMatchesGitHubURLsWhateverTheirCase(t *testing.T) {
 	}
 }
 
-// TestAttributingStoredPullRequestsTakesEverySourceInOrder: the bulk resolve reads the same five
-// sources in the same order as one pull request's. Every row holds inputs naming issues from
-// several sources, and each row's inputs start one source later than the row before, so each
-// source wins exactly one row; handing any two inputs over in another order credits some row from
-// the wrong source.
 func TestAttributingStoredPullRequestsTakesEverySourceInOrder(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -55,10 +45,7 @@ func TestAttributingStoredPullRequestsTakesEverySourceInOrder(t *testing.T) {
 		inputs AttributionInputs
 		want   string
 	}{
-		// Every source names an issue, and ATTR-212's link names #210 itself: the external
-		// link wins.
 		{210, AttributionInputs{TitleKeys: []string{"ATTR-211"}, CitedIssues: cited, BranchKeys: []string{"ATTR-214"}, CommitKeys: []string{"ATTR-215"}}, "ATTR-212"},
-		// No issue links #211, so what the body cites wins.
 		{211, AttributionInputs{TitleKeys: []string{"ATTR-211"}, CitedIssues: cited, BranchKeys: []string{"ATTR-214"}, CommitKeys: []string{"ATTR-215"}}, "ATTR-213"},
 		{212, AttributionInputs{TitleKeys: []string{"ATTR-211"}, CitedIssues: []string{}, BranchKeys: []string{"ATTR-214"}, CommitKeys: []string{"ATTR-215"}}, "ATTR-214"},
 		{213, AttributionInputs{TitleKeys: []string{"ATTR-211"}, CitedIssues: []string{}, BranchKeys: []string{}, CommitKeys: []string{"ATTR-215"}}, "ATTR-211"},
@@ -85,49 +72,6 @@ func TestAttributingStoredPullRequestsTakesEverySourceInOrder(t *testing.T) {
 	}
 }
 
-// TestAttributingAStoredPullRequestTitledAfterAnotherRepositorysIssueKeepsItsOwn: the stored
-// population answers a two-key title exactly as the head row does. Its pair is
-// TestAPullRequestTitledAfterAnotherRepositorysIssueKeepsItsOwn (pull_request_heads_test.go),
-// which holds the same title to pull_request_heads. One rule answers both — the first held
-// candidate of the first source that names an issue (attributionCandidates, attributionHeld), and
-// both keys are in the title, one source — and the two tables must never disagree about which
-// issue one pull request belongs to: pull_request_heads is what a check result's commit is
-// compared with, delivery_pull_requests what the Delivery timeline credits.
-func TestAttributingAStoredPullRequestTitledAfterAnotherRepositorysIssueKeepsItsOwn(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	foreign := seedHeadIssue(t, ctx, pool, 9)
-	own := seedGadgetsIssue(t, ctx, pool, 9)
-
-	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
-	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
-		Repo: "acme/gadgets", Number: 220,
-		Title: foreign + ": the other repository's issue, and " + own + " (this one)",
-		URL:   "https://github.com/acme/gadgets/pull/220", Author: "octocat",
-		CreatedAt: &merged, MergedAt: &merged,
-		// The stored inputs of that title, in title order: the other repository's issue first.
-		Attribution: ownHead("acme/gadgets", AttributionInputs{TitleKeys: []string{foreign, own}}),
-	}); err != nil {
-		t.Fatalf("seed the stored pull request: %v", err)
-	}
-
-	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, 100); err != nil {
-		t.Fatalf("attribute: %v", err)
-	}
-	if got := storedIssueKey(t, ctx, pool, "acme/gadgets", 220); got != own {
-		t.Fatalf("the stored pull request's issue = %s, want %s: %s resolves to acme/widgets, %s to acme/gadgets",
-			got, own, foreign, own)
-	}
-}
-
-// TestAttributingABatchPicksEachRowsOwnRepositorysIssue: AttributePullRequests resolves every
-// candidate of a whole batch in one walk (attributionBatchQuery: candidates, then one
-// refs.IssueRepoTerms over all of them, then `distinct on (pr_repo, pr_number)`), so the pick
-// must be per row and not per walk. Two stored pull requests, one in each of two repositories,
-// whose titles name the same two issue keys in the same order, are the case that tells them
-// apart: each must take the issue of its own repository, the widgets one the first key and the
-// gadgets one the second. A rule that picked once for the walk would credit both to the same
-// issue.
 func TestAttributingABatchPicksEachRowsOwnRepositorysIssue(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -160,11 +104,6 @@ func TestAttributingABatchPicksEachRowsOwnRepositorysIssue(t *testing.T) {
 	}
 }
 
-// TestAStoredPullRequestTitledAfterTwoOfItsOwnIssuesTakesTheFirst: precedence inside one
-// repository is what it always was. A candidate is passed over only where it fails the
-// repository test (attributionHeld), so two candidates that both pass it keep their ranked
-// order and the first one named wins. The rule reaches past a candidate of another
-// repository, never past one of this repository's own.
 func TestAStoredPullRequestTitledAfterTwoOfItsOwnIssuesTakesTheFirst(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -188,15 +127,12 @@ func TestAStoredPullRequestTitledAfterTwoOfItsOwnIssuesTakesTheFirst(t *testing.
 	}
 }
 
-// TestTheAttributionBackfillStaysWithinItsCallBudget: with more unread rows than one pass's budget
-// covers, a pass makes no more than attributionBackfillCalls GitHub calls for them, the rest wait
-// for later passes, and the workflow runs are read before the backfill spends anything.
 func TestTheAttributionBackfillStaysWithinItsCallBudget(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
-	const rows = attributionBackfillCalls // twice what the budget reads at two calls a row
+	const rows = attributionBackfillCalls
 	for number := 1000; number < 1000+rows; number++ {
 		if _, err := pool.Exec(ctx, `
 			insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, partial)

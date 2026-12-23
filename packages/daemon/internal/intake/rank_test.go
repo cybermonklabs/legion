@@ -74,8 +74,6 @@ func TestDecodeOnlyWatchedForeignIssues(t *testing.T) {
 			t.Errorf("decoded delivery identity = %+v, want raw dispatch-301 and the watched event's foreign key and sequence", got)
 		}
 	}
-	// Another project's message is never this daemon's give-up: one that does not decode is no
-	// fact, with or without the watch.
 	for _, watch := range []func(string, []string) bool{nil, func(string, []string) bool { return true }} {
 		if got, err := decodeMessage(subject, "CAPTURE", nil, nil, []byte("not an envelope"), watch); err != nil || got.Fact != nil {
 			t.Errorf("watch %t: decoded %+v, %v, want no fact and no error", watch != nil, got, err)
@@ -105,11 +103,6 @@ func TestRankRevisionIsReadFromAnIssueEvent(t *testing.T) {
 	}
 }
 
-// A project's update and another project's watched issue event are applied by every daemon that
-// hears them, and the processed events of the daemons of one database share one table, so each
-// daemon's fact is recorded under an id of its own: the first daemon to apply the event does not
-// make it a duplicate for the next. Both daemons consume the captured cues through their stored
-// event readers, then consume a duplicate with no further read.
 func TestARankInputIsProcessedOncePerDaemon(t *testing.T) {
 	t.Parallel()
 	alpha := newRankReadBack(t, "ALPHA")

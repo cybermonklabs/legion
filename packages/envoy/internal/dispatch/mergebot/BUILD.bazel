@@ -30,6 +30,7 @@ go_library(
         "stacks.go",
         "staging.go",
         "staging_contracts.go",
+        "staging_drops.go",
         "staging_errors.go",
         "staging_half_facts.go",
         "staging_holds.go",
@@ -110,6 +111,7 @@ go_test(
         "landing_export_test.go",
         "landing_log_test.go",
         "landing_merges_test.go",
+        "landing_reads_test.go",
         "landing_stops_test.go",
         "landing_test.go",
         "landing_workflows_test.go",
@@ -158,6 +160,7 @@ go_test(
         "staging_fingerprint_test.go",
         "staging_gate_test.go",
         "staging_half_cooldown_test.go",
+        "staging_half_departure_test.go",
         "staging_half_obsolete_test.go",
         "staging_half_selection_test.go",
         "staging_intervals_test.go",
@@ -189,7 +192,10 @@ go_test(
     shards = 2,  # keep
     # required_checks_test.go reads workflow_paths.py through testcheckout, from the tree of the
     # declared files (source_tree), not the live checkout.
-    tools = ["source_tree"],  # keep
+    tools = [
+        "git",
+        "source_tree",
+    ],  # keep
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",

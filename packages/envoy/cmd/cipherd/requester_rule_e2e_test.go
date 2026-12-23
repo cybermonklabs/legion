@@ -1,9 +1,3 @@
-// requester_rule_e2e_test.go is INFRA-1417's production-like proof: the REAL compiled broker
-// binary and the REAL compiled agent-secrets client, driven over sockets against a real Postgres,
-// with the requesters tag deciding every answer. Nothing here is a unit test — the binaries are
-// the ones cmd/cipherd and cmd/cipher build, the schema is a fresh one on the test server,
-// the policy comes from a memory store file the broker reads off disk, and every refusal is read
-// off the client's own output rather than out of the broker's internals.
 package main
 
 import (
@@ -49,18 +43,10 @@ import (
 )
 
 const (
-	// The three people of this run, each at the Workspace domain the broker signs people in from
-	// (ciphertest.SignInDomain). They are named rather than spelled at each assertion so a
-	// failure reads "aditya@example.com was refused", and they are example.com addresses because
-	// this repository is public.
 	jason  = "jason@example.com"
 	aditya = "aditya@example.com"
 	sami   = "sami@example.com"
 
-	// The four secrets of the spec's own table. The first three list who may ask for them, and
-	// each bounds its grants to an hour (policy.TagRules demands that of the google-service-account
-	// one); requesterOpenSecret lists nobody, which is the negative control: it behaves exactly as
-	// it did before the change.
 	requesterGCloudSami = "GCLOUD_DEMO"
 	requesterAzureAdmin = "AZURE_ADMIN"
 	requesterDevAditya  = "DEV_PERSON"
@@ -70,148 +56,45 @@ const (
 	requesterAzureValue  = "azure-admin-value"
 	requesterOpenValue   = "team-wiki-value"
 
-	// requesterMaxGrant is the hour cap this run's listed secrets carry, which policy.TagRules
-	// demands of an admin or google-service-account secret alone, and requesterTTL the --ttl
-	// a request for one must sign: the broker refuses a longer lifetime before it ever reads the
-	// requesters tag (requests.ErrGrantRequiresLifetime), so a request that named none would be
-	// refused for the wrong reason.
 	requesterMaxGrant = "1h"
 	requesterTTL      = "1h"
 
-	// requesterDaemonService is the registered service the two human secrets list beside their
-	// people, and requesterDaemonAccount the ServiceAccount BROKER_SERVICES registers it by: a
-	// requesters entry that is not an email must name a service the broker knows, or the policy
-	// refuses the whole secret as requesters-malformed.
 	requesterDaemonService = "legion-daemon"
 	requesterDaemonAccount = "system:serviceaccount:example:example-daemon"
 
-	// The shared box aditya signs in on: a fleet BROKER_VM_SERVICES lists, whose Google identity
-	// token is the actor token of the sign-in trade.
 	requesterBoxService = "shared-box"
 	requesterBoxAccount = "example-sharedbox@example-project.iam.gserviceaccount.com"
 
-	// requesterServiceAccount is the Google service account DEV_PERSON mints a token as, in the
-	// one shape secrets.GoogleServiceAccount accepts, and requesterMintedToken what the fake IAM
-	// Service Account Credentials endpoint answers for it.
 	requesterServiceAccount = "dev-aditya@example-project.iam.gserviceaccount.com"
 	requesterMintedToken    = "ya29" + ".fake-dev-aditya-access-token"
-	// requesterBrokerOwnToken is the broker's OWN Google credential, the token its application
-	// default credentials answer and the one it must present to impersonate the account above.
 	requesterBrokerOwnToken = "fake-broker-own-google-token"
 
-	// googleIAMHost is the host secrets.GoogleServiceAccount mints at
-	// (internal/cipher/secrets/googleserviceaccount.go's googleIAMCredentialsURL). The binary
-	// holds it, so this test reaches it by name rather than by a setting.
 	googleIAMHost = "iamcredentials.googleapis.com"
 
-	// The two boxes' runtime ids and the session names their enrollments record, which is what
-	// the grant log names each refusal by.
 	requesterJasonBox      = "jason-devbox"
 	requesterJasonSession  = "jason-devbox-1"
 	requesterAdityaBox     = "shared-box-7"
 	requesterAdityaSession = "aditya-shared-box-1"
 
-	// requesterGCPAdmin is this issue's own secret: an administrator's Google service-account
-	// grant, which a Legion pod asks for and the person who owns it approves. It is human tier
-	// and admin: "true", so a person decides every release of it; its requesters name jason, who
-	// owns it, and the daemon whose pods ask for it; and it carries the hour cap policy.TagRules
-	// demands of an admin secret and of this type alike.
-	requesterGCPAdmin = "GCP_ADMIN"
-	// requesterAdminTrue is the one value the loader reads the admin tag as, the policy's own
-	// AdminTrue: anything else, the empty string included, refuses the secret as admin-malformed.
-	requesterAdminTrue = policy.AdminTrue
-	// requesterGCPAdminAccount is the Google service account GCP_ADMIN mints a token as, the one
-	// BROKER_SERVICE_ACCOUNT_SECRETS binds it to. Its id does not begin dev-, as
-	// requesterServiceAccount's does: such an account is one person's own, and the policy refuses
-	// a secret bound to one whose requesters list a service (policy.TagRules), which this one's
-	// do.
+	requesterGCPAdmin        = "GCP_ADMIN"
+	requesterAdminTrue       = policy.AdminTrue
 	requesterGCPAdminAccount = "workspace-admin@example-project.iam.gserviceaccount.com"
-	// requesterGCPAdminToken is what the fake IAM Service Account Credentials endpoint answers
-	// for that account: a token of its own, so that the pod reading it has read the mint of
-	// GCP_ADMIN and not DEV_PERSON's.
-	requesterGCPAdminToken = "ya29" + ".fake-gcp-admin-access-token"
+	requesterGCPAdminToken   = "ya29" + ".fake-gcp-admin-access-token"
 
-	// The two Google Workspace scopes GCP_ADMIN's token carries, as its scopes tag names them:
-	// the part of each whole scope URL that follows requesterScopePrefix (policy.TagScopes).
 	requesterDirectoryScope = "admin.directory.group"
 	requesterGroupsScope    = "apps.groups.settings"
-	// requesterScopePrefix opens every whole Google OAuth scope the minter asks Google for, which
-	// policy.Secret.ScopeURLs puts back in front of each name the tag holds.
-	requesterScopePrefix = "https://www.googleapis.com/auth/"
+	requesterScopePrefix    = "https://www.googleapis.com/auth/"
 
-	// requesterUnboundSecret is this leg's negative case: a google-service-account secret tagged
-	// exactly as a well-formed one, so the policy serves it, which BROKER_SERVICE_ACCOUNT_SECRETS
-	// names nowhere. Its release is refused at the mint with secrets.ErrMintNotBound, before any
-	// call reaches Google, and nothing else in this run asks for it.
-	requesterUnboundSecret = "GCP_UNBOUND"
-	// requesterUnboundAccount is the account its stored value names, which the deployment binds
-	// to no secret at all.
+	requesterUnboundSecret  = "GCP_UNBOUND"
 	requesterUnboundAccount = "unbound-reports@example-project.iam.gserviceaccount.com"
 
-	// requesterDaemonLoginAccount is the ServiceAccount the daemon logs in as to get the launcher
-	// credential its pods enrol under (BROKER_SERVICE_LOGINS). It is an account of its own
-	// because this leg drives a launcher enrolling pods it does not run as: a login account
-	// BROKER_SERVICES also binds for the service's pods is a pod of that account enrolling
-	// itself, and such a login reaches the one pod whose token made it and no other
-	// (enroll.Service.podUnderTokenLogin).
 	requesterDaemonLoginAccount = "system:serviceaccount:example:example-daemon-login"
-	// requesterDaemonPod is the pod UID the daemon's projected token proves, which its enrollment
-	// records as its runtime id and which every line of this test names that pod by.
-	requesterDaemonPod = "legion-daemon-pod-1"
+	requesterDaemonPod          = "legion-daemon-pod-1"
 
-	// The two exit codes agent-secrets answers a request with, as cmd/cipher names them
-	// (exitPending and exitDenied): a package of its own, so they are spelled here, and a drift
-	// in either shows up as a row of this test failing on the code it read.
 	cliExitPending = 75
 	cliExitDenied  = 77
 )
 
-// TestRequesterRuleEndToEnd drives the whole requesters feature through the two real binaries:
-// one broker process, one memory store file, one Postgres schema, and two sessions enrolled the
-// two ways a person's session is enrolled — jason's through his own machine login (the device
-// grant, approved by him through the routes Dispatch relays) and aditya's through his sign-in on
-// a shared box (the RFC 8693 sign-in trade, his Google identity token with the box's as the actor
-// token). Every ask below is the real agent-secrets binary talking to that broker over a socket,
-// signing with a key its own keygen made.
-//
-// It proves, in one run: that each of the three refusals the spec names is answered
-// requester-not-listed in the CLIENT's own output; that the one session a list does name is
-// granted and reads a minted Google token; that a secret with no requesters still opens an
-// approval request to its owner, as before the change; that approving a pending request of a
-// secret whose list has since dropped that person records a policy denial rather than a grant;
-// and that the quarterly access review reads every refusal in GET /v1/grant-log with its session
-// and its person.
-//
-// It is INFRA-1485's production-like proof as well, in the same run and through the same two
-// binaries: a pod of the registered service legion-daemon asks for an administrator's Google
-// service-account secret (GCP_ADMIN, admin: "true", human tier, its requesters naming the pod's
-// service beside its person owner), the answer is pending for that owner rather than an
-// automatic grant or a refusal, he approves it on the broker's own page, and the release mints
-// a token carrying exactly the two Workspace scopes the secret's scopes tag lists — which the
-// fake IAM endpoint reads off the mint's own body — for the one account
-// BROKER_SERVICE_ACCOUNT_SECRETS binds that secret to. Its negative case is GCP_UNBOUND, a
-// google-service-account secret the deployment binds to no account at all: its release is
-// refused with secrets.ErrMintNotBound, the broker logs it class=binding, and the IAM endpoint
-// is never called for it.
-//
-// What this test reaches of the google-service-account type, and what it does not:
-// cmd/cipherd/main.go builds secrets.GoogleServiceAccount{Accounts: cfg.PolicyConfiguration.ServiceAccounts}
-// with no BaseURL and no HTTP client, so the one BROKER_* setting the minter reads binds each
-// secret to its account and none points the compiled binary at another IAM endpoint, and this
-// test adds none of the latter. It reaches one instead through seams every Go program already
-// honours and a deployment
-// may already set: GOOGLE_APPLICATION_CREDENTIALS gives the broker its own Google credential
-// from an endpoint of this test's, and HTTPS_PROXY with SSL_CERT_FILE sends the mint's own call
-// — to the name the binary holds, iamcredentials.googleapis.com — to a TLS endpoint of this
-// test's that answers for that name. So the whole path is driven here, request to grant to
-// release to mint to the token in the injected command's environment, and the half NOT exercised
-// is Google itself: what the minter sends and the error classes it builds out of what comes back
-// are pinned by internal/cipher/secrets' own TestGoogleServiceAccountMintImpersonatesTheStoredAccount,
-// TestGoogleServiceAccountMintNamesGooglesVerdict, TestGoogleServiceAccountMintErrorsQuoteNoToken
-// and TestGoogleServiceAccountMintRefusesAValueThatIsNoServiceAccount, and the wiring of the type
-// to that minter by cmd/cipherd's own TestEachTypeReachesItsOwnMinter.
-//
-// It skips when BROKER_TEST_DATABASE_URL is unset, as every Postgres-backed broker test does.
 func TestRequesterRuleEndToEnd(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -577,12 +460,6 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 	})
 }
 
-// requesterSession is one enrolled session of this run as the test drives it: the key dir the
-// real client signs every call from, the enrollment that key holds, the name and runtime the
-// enrollment recorded — which is how the grant log names it — and the person it acts for, so
-// every assertion says who was refused what. A pod of a registered service (enrolCLIPod) is
-// driven the same way and carries no person at all: it holds the service its projected token
-// proved instead, which is what the requesters rule reads it by.
 type requesterSession struct {
 	keyDir       string
 	enrollmentID string
@@ -592,8 +469,6 @@ type requesterSession struct {
 	service      string
 }
 
-// actor is who this session acts as in an assertion's own words: the person it is signed in as,
-// or, for a pod, the registered service it proves.
 func (s requesterSession) actor() string {
 	if s.person != "" {
 		return s.person
@@ -601,9 +476,6 @@ func (s requesterSession) actor() string {
 	return "a pod of " + s.service
 }
 
-// run runs the real agent-secrets binary as this session and answers its exit code and both
-// streams. A nonzero exit is an answer this test reads; a command still running when the test's
-// waits give up fails the test.
 func (s requesterSession) run(t *testing.T, cli, brokerURL string, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	ran := runAtStart(t, "agent-secrets "+strings.Join(args, " ")+" as "+s.actor(), cli, agentSecretsEnv(brokerURL, s.keyDir), args...)
@@ -612,11 +484,6 @@ func (s requesterSession) run(t *testing.T, cli, brokerURL string, args ...strin
 	return ran.exit, ran.stdout, ran.stderr
 }
 
-// enrolCLISession is one agent session as its launcher makes one: the real client's own keygen
-// writes the key, by's launcher credential enrols that key's thumbprint as a session of person's,
-// and the enrollment id is written beside the key, which is the whole identity every later
-// agent-secrets call in this test signs with. The enrollment's operator is the credential's own,
-// which is what makes the session that person's to the requesters rule.
 func enrolCLISession(t *testing.T, cli, base string, by launcher, person, runtimeID, sessionName string) requesterSession {
 	t.Helper()
 	keyDir := filepath.Join(t.TempDir(), runtimeID)
@@ -646,13 +513,6 @@ func enrolCLISession(t *testing.T, cli, base string, by launcher, person, runtim
 	return requesterSession{keyDir: keyDir, enrollmentID: enrolled.EnrollmentID, name: sessionName, runtimeID: runtimeID, person: person}
 }
 
-// enrolCLIPod is one pod of a registered service as its daemon starts one, and the one identity
-// of this run that is no person's: the real client's own keygen writes the key, by's launcher
-// credential — the one the service's token login (podBroker.logIn) minted — enrols that key's
-// thumbprint as a pod whose projected token proves it runs as account, and the enrollment id is
-// written beside the key, as enrolCLISession writes a session's. The enrollment records that
-// account and no operator at all, so the pod is its service's to the requesters rule
-// (requests.Machine.requester reads BROKER_SERVICES for the account) and nobody's person.
 func enrolCLIPod(t *testing.T, cli string, pods podBroker, by launcher, service, account, podUID string) requesterSession {
 	t.Helper()
 	keyDir := filepath.Join(t.TempDir(), podUID)
@@ -668,11 +528,6 @@ func enrolCLIPod(t *testing.T, cli string, pods podBroker, by launcher, service,
 	return requesterSession{keyDir: keyDir, enrollmentID: enrollmentID, name: podUID, runtimeID: podUID, service: service}
 }
 
-// machineLoginFor is a person's own machine login, the whole RFC 8628 device grant over HTTP: the
-// box posts a device authorization signed with a key of its own naming the person who approves
-// it, Dispatch's server looks the typed code up and approves it as that person, and the
-// credential that approval mints is the one the box enrols its sessions under. That credential
-// carries the person as its operator, which is what the requesters rule reads a session by.
 func machineLoginFor(t *testing.T, live *liveBroker, base, person, host, dispatchToken string) launcher {
 	t.Helper()
 	key := proofKey(t)
@@ -723,11 +578,6 @@ func machineLoginFor(t *testing.T, live *liveBroker, base, person, host, dispatc
 	return launcher{key: key, credentialID: credentialID}
 }
 
-// signInOnSharedBox is a person's sign-in on a box they do not own, the RFC 8693 sign-in trade:
-// their own Google identity token as the subject, the shared box's as the actor token, and a box
-// key of their own that the launcher credential the trade mints is keyed on. That credential
-// carries the person as its operator, as a machine login's does, so a session enrolled under it
-// is that person's to the requesters rule and no one else's.
 func signInOnSharedBox(t *testing.T, live *liveBroker, boxKey *ecdsa.PrivateKey, issuer *oidctest.Issuer, key *oidctest.Key, person, session string) launcher {
 	t.Helper()
 	status, body := live.exchange(t, signInForm(
@@ -740,8 +590,6 @@ func signInOnSharedBox(t *testing.T, live *liveBroker, boxKey *ecdsa.PrivateKey,
 	return launcher{key: boxKey, credentialID: credentialID}
 }
 
-// cliField is the value agent-secrets printed for the line "<name>: <value>", failing t when it
-// printed no such line: every assertion that reads one names the field it wanted.
 func cliField(t *testing.T, out, name string) string {
 	t.Helper()
 	for line := range strings.SplitSeq(out, "\n") {
@@ -753,11 +601,8 @@ func cliField(t *testing.T, out, name string) string {
 	return ""
 }
 
-// approveURLPattern reads the page a pending request waits on out of the sentence agent-secrets
-// prints for it (the CLI's waitingOn), which ends in ": <url>".
 var approveURLPattern = regexp.MustCompile(`approve it on the secrets broker: (\S+)`)
 
-// approveURLFrom is the approval page agent-secrets named for a pending request.
 func approveURLFrom(t *testing.T, out string) string {
 	t.Helper()
 	match := approveURLPattern.FindStringSubmatch(out)
@@ -767,12 +612,8 @@ func approveURLFrom(t *testing.T, out string) string {
 	return match[1]
 }
 
-// denialPattern reads the request id out of the exec form's own denial line on stderr
-// ("agent-secrets: request <id> to <source> was denied: <detail>").
 var denialPattern = regexp.MustCompile(`agent-secrets: request (\S+) to .* was denied`)
 
-// requestIDFromDenial is the request the client says was denied, so the grant-log row the review
-// reads is held against the very request the session was refused.
 func requestIDFromDenial(t *testing.T, stderr string) string {
 	t.Helper()
 	match := denialPattern.FindStringSubmatch(stderr)
@@ -782,16 +623,11 @@ func requestIDFromDenial(t *testing.T, stderr string) string {
 	return match[1]
 }
 
-// requesterStore is the memory store this run serves, the file BROKER_MEMORY_SECRETS_FILE names:
-// the four secrets of the spec's table and the two google-service-account secrets of this issue's
-// leg, which a row may retag and have the broker read again, as `agent-secrets secret retag`
-// does in production.
 type requesterStore struct {
 	path string
 	rows []memory.Secret
 }
 
-// newRequesterStore writes the run's six secrets and answers the store that holds them.
 func newRequesterStore(t *testing.T) *requesterStore {
 	t.Helper()
 	s := &requesterStore{path: filepath.Join(t.TempDir(), "memory-secrets.json"), rows: []memory.Secret{
@@ -826,11 +662,6 @@ func newRequesterStore(t *testing.T) *requesterStore {
 	return s
 }
 
-// requesterStoreName is where the secret a session asks for as name sits in the store: its slug
-// under the prefix every broker these tests start serves (testSecretsPrefix), the name the
-// policy loader reads that secret back out of. The slug is the loader's own (policy.NameToSlug),
-// so a fixture naming a secret no session could ask for is a test bug and panics here rather
-// than being written and never served, as policytest's own mustSlug does.
 func requesterStoreName(name string) string {
 	slug, err := policy.NameToSlug(name)
 	if err != nil {
@@ -839,8 +670,6 @@ func requesterStoreName(name string) string {
 	return testSecretsPrefix + slug
 }
 
-// requesterRow is one secret of the memory store: its place in the store (requesterStoreName),
-// its owner, its tier and whatever of this feature's tags the row sets.
 func requesterRow(name, owner, tier, value string, extra map[string]string) memory.Secret {
 	row := memory.Secret{
 		Name:  requesterStoreName(name),
@@ -853,7 +682,6 @@ func requesterRow(name, owner, tier, value string, extra map[string]string) memo
 	return row
 }
 
-// write puts the store's rows in the file the broker follows.
 func (s *requesterStore) write(t *testing.T) {
 	t.Helper()
 	content, err := json.MarshalIndent(map[string]any{"secrets": s.rows}, "", "  ")
@@ -865,8 +693,6 @@ func (s *requesterStore) write(t *testing.T) {
 	}
 }
 
-// retag sets one tag of the secret a session asks for as name and writes the file again. The
-// broker reads the new tags only once the name is reread (reread), as it does in production.
 func (s *requesterStore) retag(t *testing.T, name, tag, value string) {
 	t.Helper()
 	stored := requesterStoreName(name)
@@ -881,8 +707,6 @@ func (s *requesterStore) retag(t *testing.T, name, tag, value string) {
 	t.Fatalf("the memory store holds no secret served as %s", name)
 }
 
-// reread has the broker read one name's tags again, the route a retag is followed by, as a session
-// so the answer says what the broker serves, and fails t unless the broker still serves it.
 func (s *requesterStore) reread(t *testing.T, broker *brokerProcess, databaseURL, name string) {
 	t.Helper()
 	if status, _, answer := broker.sessionReread(t, databaseURL, name); status != http.StatusOK || answer["served"] != true {
@@ -890,17 +714,6 @@ func (s *requesterStore) reread(t *testing.T, broker *brokerProcess, databaseURL
 	}
 }
 
-// fakeGoogle is the Google this run gives the broker, which reaches no network at all: a plain
-// HTTP endpoint answering the broker's OWN credential, and a TLS endpoint standing in for the IAM
-// Service Account Credentials API.
-//
-// The IAM endpoint has to be reached by name, because the compiled binary holds that name:
-// cmd/cipherd/main.go builds secrets.GoogleServiceAccount{Accounts: cfg.PolicyConfiguration.ServiceAccounts}
-// with no BaseURL, so the one BROKER_* setting the minter reads binds each secret to its account
-// and none points the minter anywhere else, and this test adds none of the latter. It is reached instead through
-// seams every Go program already honours and a deployment may already set — HTTPS_PROXY for the
-// call and SSL_CERT_FILE for the certificate authority that signed this endpoint's certificate
-// for iamcredentials.googleapis.com — so the binary under test is the production one, unchanged.
 type fakeGoogle struct {
 	credentialsFile string
 	caFile          string
@@ -911,17 +724,11 @@ type fakeGoogle struct {
 	minted  []mintRequest
 }
 
-// mintRequest is one call the fake IAM endpoint answered: the path it was asked at, which names
-// the account the broker impersonated, and the scopes the mint's own body asked that token to
-// carry (secrets.GoogleServiceAccount's googleServiceAccountRequest), which is where a row
-// holding a secret's scopes tag to the token it releases reads them.
 type mintRequest struct {
 	path   string
 	scopes []string
 }
 
-// env is what the broker is started with so that its application default credentials and its mint
-// both land here.
 func (g *fakeGoogle) env() []string {
 	return []string{
 		"GOOGLE_APPLICATION_CREDENTIALS=" + g.credentialsFile,
@@ -933,14 +740,12 @@ func (g *fakeGoogle) env() []string {
 	}
 }
 
-// connects is every host the broker asked the proxy to reach, newest last.
 func (g *fakeGoogle) connects() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.connect)
 }
 
-// mints is every IAM path the broker asked for a token at, newest last.
 func (g *fakeGoogle) mints() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -951,16 +756,12 @@ func (g *fakeGoogle) mints() []string {
 	return paths
 }
 
-// mintRequests is every call the IAM endpoint answered whole, newest last: each path with the
-// scopes it was asked for.
 func (g *fakeGoogle) mintRequests() []mintRequest {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.minted)
 }
 
-// startFakeGoogle starts both endpoints and the proxy in front of the TLS one, and stops them
-// when t ends.
 func startFakeGoogle(t *testing.T) *fakeGoogle {
 	t.Helper()
 	g := &fakeGoogle{}
@@ -1030,10 +831,6 @@ func startFakeGoogle(t *testing.T) *fakeGoogle {
 	return g
 }
 
-// startConnectProxy starts the HTTP proxy the broker's mint is pointed at and answers its
-// address. It takes the one thing a proxy is for here — a CONNECT to the IAM host — and passes
-// the bytes of that tunnel to upstream, this test's TLS endpoint, which is what lets the binary
-// reach a name it holds without a setting of its own. It stops when t ends.
 func startConnectProxy(t *testing.T, g *fakeGoogle, upstream string) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -1053,9 +850,6 @@ func startConnectProxy(t *testing.T, g *fakeGoogle, upstream string) string {
 	return listener.Addr().String()
 }
 
-// proxyOneTunnel answers one CONNECT and copies the tunnel both ways until either side closes.
-// Everything that is not a CONNECT is closed unanswered: the broker makes no other call here, and
-// a run where it did must fail on the missing mint rather than quietly be served something else.
 func proxyOneTunnel(g *fakeGoogle, client net.Conn, upstream string) {
 	defer client.Close()
 	buffered := bufio.NewReader(client)
@@ -1084,9 +878,6 @@ func proxyOneTunnel(g *fakeGoogle, client net.Conn, upstream string) {
 	_, _ = io.Copy(client, server)
 }
 
-// fakeGoogleCertificate mints the certificate authority SSL_CERT_FILE gives the broker and a
-// certificate for host signed by it, so the broker's own TLS verification of the name it holds
-// succeeds against this test's endpoint and nothing is skipped.
 func fakeGoogleCertificate(t *testing.T, host string) (caPEM []byte, leaf tls.Certificate) {
 	t.Helper()
 	authorityKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

@@ -37,49 +37,31 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// daemonAccount is the service account the rig's service tokens name, listed as a daemon.
 const daemonAccount = "system:serviceaccount:example-ns:example-daemon"
 
-// operatorAccount is the service account the operator rig's service tokens name, listed as the
-// operator.
 const operatorAccount = "system:serviceaccount:envoy-operator:envoy-operator"
 
-// rig is a hub behind the real auth service, whose broker answers are the test's own.
 type rig struct {
-	url    string
-	server *testnats.Server
-	// log is the service's log, which its reporter writes while a test reads it.
-	log *logtest.Buffer
-	// registry counts the service's decisions (natscallout.NewMetrics), which a test reads to see
-	// why a connection was refused: the log has only one line a minute of them.
+	url      string
+	server   *testnats.Server
+	log      *logtest.Buffer
 	registry *metrics.Registry
 
-	// settings and deps are the auth service's, which startService starts again after a stop.
 	settings natscallout.Settings
 	deps     natscallout.Deps
 	service  *natscallout.Service
 }
 
-// newRig starts a callout hub and the auth service in front of it, deciding sessions with
-// introspect and services with serviceToken, the one service listed being a daemon on
-// daemonAccount.
 func newRig(t *testing.T, introspect func(context.Context, string) (oauthwire.Introspection, error),
 	serviceToken func(context.Context, string) (identity.Caller, error)) *rig {
 	t.Helper()
 	return startRig(t, "daemon/-/*="+daemonAccount, natscallout.Deps{Introspect: introspect, ServiceToken: serviceToken})
 }
 
-// newOperatorRig starts a callout hub and the auth service in front of it, deciding services with
-// serviceToken, the one service listed being the operator on operatorAccount, and the writer
-// hold's row reading held: the hold view's read answers a row signed with a key of the rig's own,
-// whose public half it verifies against, so the operator is answered with
-// natsgrant.Operator(OperatorPhaseHeld).
 func newOperatorRig(t *testing.T, serviceToken func(context.Context, string) (identity.Caller, error)) *rig {
 	t.Helper()
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
-	// Cut to the microsecond, as the hold row's column keeps it, so the stub answers a row the
-	// broker could have read back.
 	signedAt := time.Now().UTC().Truncate(time.Microsecond)
 	held := string(natsgrant.OperatorPhaseHeld)
 	sig, err := signedrecord.Sign(private, signedrecord.HoldRow(1, held, "hold-1", signedAt))
@@ -92,9 +74,6 @@ func newOperatorRig(t *testing.T, serviceToken func(context.Context, string) (id
 	})
 }
 
-// startRig starts a callout hub and the auth service in front of it, listing services (in
-// BROKER_NATS_SERVICES' form) and answering with deps, whose log and decision counter are the
-// rig's own.
 func startRig(t *testing.T, services string, deps natscallout.Deps) *rig {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
@@ -124,8 +103,6 @@ func startRig(t *testing.T, services string, deps natscallout.Deps) *rig {
 	return r
 }
 
-// startService starts the auth service in front of the rig's hub, on the hub's keys and the
-// rig's answers, closed when the test ends, and returns once the hub sends it each connection.
 func (r *rig) startService(t *testing.T) {
 	t.Helper()
 	service, err := natscallout.Start(t.Context(), r.settings, r.deps)
@@ -137,13 +114,8 @@ func (r *rig) startService(t *testing.T) {
 	r.service = service
 }
 
-// stopService stops the auth service, so the hub has nobody to ask about a connection and
-// admits none but its own users until startService.
 func (r *rig) stopService() { r.service.Close() }
 
-// refused is how many connections the service has refused under label, of every credential kind,
-// read from its decision counter. It may run off the test's goroutine (require.Eventually), so a
-// line it cannot read is reported with Errorf, never FailNow.
 func (r *rig) refused(t *testing.T, label string) int {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -163,7 +135,6 @@ func (r *rig) refused(t *testing.T, label string) int {
 	return total
 }
 
-// thumbprint is the RFC 7638 thumbprint of key, which the broker binds a token to.
 func thumbprint(t *testing.T, key *ecdsa.PrivateKey) string {
 	t.Helper()
 	sum, err := (&jose.JSONWebKey{Key: key.Public()}).Thumbprint(crypto.SHA256)
@@ -171,7 +142,6 @@ func thumbprint(t *testing.T, key *ecdsa.PrivateKey) string {
 	return base64.RawURLEncoding.EncodeToString(sum)
 }
 
-// liveFor answers every token of tokens live for session ses_a, bound to jkt, for 15 minutes.
 func liveFor(jkt string, tokens func(string) bool) func(context.Context, string) (oauthwire.Introspection, error) {
 	return func(_ context.Context, token string) (oauthwire.Introspection, error) {
 		if !tokens(token) {
@@ -184,8 +154,6 @@ func liveFor(jkt string, tokens func(string) bool) func(context.Context, string)
 	}
 }
 
-// platformToken is an unsigned JWT naming account, issued now and lapsing at expiry: the stub
-// ServiceToken below reads it, and natscred reads its expiry, neither verifying it.
 func platformToken(account string, expiry time.Time) string {
 	encode := func(v any) string {
 		raw, _ := json.Marshal(v)
@@ -195,9 +163,6 @@ func platformToken(account string, expiry time.Time) string {
 		encode(map[string]any{"sub": account, "iat": time.Now().Unix(), "exp": expiry.Unix()}) + ".unsigned"
 }
 
-// readPlatformToken is a stub ServiceToken: the account, issue and expiry raw names, unverified,
-// the account read as BROKER_NATS_SERVICES writes one (config.ParseAccount), so it carries the
-// kind the rig's daemon entry was listed with.
 func readPlatformToken(raw string) (identity.Caller, error) {
 	parts := strings.Split(raw, ".")
 	if len(parts) != 3 {

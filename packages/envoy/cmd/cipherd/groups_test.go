@@ -21,9 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// The group, its member, an outsider and the reader account of the wiring test: example names
-// alone, since the repository is public. readerBearer is the reader account's token the IAM
-// stand-in mints, and podBearer the pod's own credential; neither is a credential.
 const (
 	wiredGroup    = "approvers@example.com"
 	wiredMember   = "member@example.com"
@@ -33,10 +30,6 @@ const (
 	podBearer     = "pod-" + "own"
 )
 
-// groupStands are stand-ins of IAM's generateAccessToken, answering the reader account's token,
-// and of the Directory's members.list, answering wiredMember as the one member of wiredGroup when
-// it is asked with that token, a fifth of a second after it is asked: slow enough that a boot that
-// did not wait for its first reads would serve before them.
 func groupStands(t *testing.T) (iam, directory *httptest.Server) {
 	t.Helper()
 	iam = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -59,15 +52,6 @@ func groupStands(t *testing.T) (iam, directory *httptest.Server) {
 	return iam, directory
 }
 
-// TestEveryDecisionSiteAdmitsAMember boots the broker's decision sites as main wires them — the
-// group reader (newGroupReader), the policy's loader (policyLoader), the first load
-// (loadFirstPolicy) and the request machine with its chain check (newRequestMachine), which the
-// approval page reads its group reader from — with the reader at stand-ins that list one member,
-// and asks each site about that member and an outsider: the group is read when the first load
-// returns, since the boot waits for its first reads; the policy gives the member the group's
-// agent-tier secret at once and asks the group for the outsider's; record.MayDecide on the
-// policy's groups admits the member alone; the machine lists the group for the member alone; its
-// chain check admits the member alone.
 func TestEveryDecisionSiteAdmitsAMember(t *testing.T) {
 	t.Parallel()
 	iam, directory := groupStands(t)
@@ -111,21 +95,12 @@ func TestEveryDecisionSiteAdmitsAMember(t *testing.T) {
 	}
 }
 
-// The roster group, the group it holds and that group's member, of the roster wiring test.
 const (
 	wiredRoster       = "engineering@example.com"
 	wiredTeam         = "team@example.com"
 	wiredNestedMember = "nested@example.com"
 )
 
-// TestTheRosterGroupsAreReadAsMainWiresThem boots the reader, the person pods' decision, the
-// policy's loader and the first load as main wires them (newGroupReader, newPersons, policyLoader,
-// loadFirstPolicy), with BROKER_PERSON_ROSTER_GROUPS naming engineering's roster group and no
-// secret naming any group. The Directory stand-in lists wiredNestedMember in the roster group only
-// among its derived members, through the group it holds. The first load reads the roster group,
-// though no secret names it, so the decision admits the nested member as a person's pod of
-// engineering and nobody else; a full reload names it again, so it is still read and still admits
-// the member.
 func TestTheRosterGroupsAreReadAsMainWiresThem(t *testing.T) {
 	t.Parallel()
 	iam, _ := groupStands(t)
@@ -178,10 +153,6 @@ func TestTheRosterGroupsAreReadAsMainWiresThem(t *testing.T) {
 	}
 }
 
-// TestAnAccountASettingNamesIsNoPersonsPodAsMainWiresIt: newPersons, as main builds it, holds each
-// account BROKER_SERVICES, BROKER_SERVICE_LOGINS or BROKER_POD_OPERATORS names apart: a role
-// namespace's agent-session that one of them names is no person's pod's, and the reason names the
-// setting. The control: with no setting naming it, the same account is a person's pod's.
 func TestAnAccountASettingNamesIsNoPersonsPodAsMainWiresIt(t *testing.T) {
 	t.Parallel()
 	const account = "system:serviceaccount:engineering:agent-session"

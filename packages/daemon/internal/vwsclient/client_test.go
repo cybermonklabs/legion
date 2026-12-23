@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
 )
 
-// Status sends the status member on admin/admin.sock and answers vwsd's StatusResult.
 func TestStatusAnswersVwsdsState(t *testing.T) {
 	t.Parallel()
 	vwsd := vwstest.Serve(t, func(*vwsv1.Request) *vwsv1.Envelope {
@@ -33,7 +32,6 @@ func TestStatusAnswersVwsdsState(t *testing.T) {
 	}
 }
 
-// Mount sends every field of its request and answers vwsd's MountResult.
 func TestMountSendsItsRequestAndAnswersTheResult(t *testing.T) {
 	t.Parallel()
 	vwsd := vwstest.Serve(t, func(*vwsv1.Request) *vwsv1.Envelope {
@@ -55,7 +53,6 @@ func TestMountSendsItsRequestAndAnswersTheResult(t *testing.T) {
 	}
 }
 
-// An Error answer is the call's error, with vwsd's code and message, and never a result.
 func TestAnErrorAnswerIsTheCallsError(t *testing.T) {
 	t.Parallel()
 	vwsd := vwstest.Serve(t, func(*vwsv1.Request) *vwsv1.Envelope {
@@ -71,8 +68,6 @@ func TestAnErrorAnswerIsTheCallsError(t *testing.T) {
 	}
 }
 
-// An answer whose member is not the request's is refused: a status request answered with a mount
-// result is no status. The control is the same answer to the request it matches.
 func TestAnAnswerOfAnotherMemberIsRefused(t *testing.T) {
 	t.Parallel()
 	vwsd := vwstest.Serve(t, func(*vwsv1.Request) *vwsv1.Envelope { return vwstest.Mounted("m1") })
@@ -85,7 +80,6 @@ func TestAnAnswerOfAnotherMemberIsRefused(t *testing.T) {
 	}
 }
 
-// A frame longer than any answer vwsd sends is refused by its length, before its body is read.
 func TestAnOversizedFrameIsRefused(t *testing.T) {
 	t.Parallel()
 	vwsd := vwstest.ServeRaw(t, func() []byte { return []byte{0xff, 0xff, 0xff, 0xff} })
@@ -95,8 +89,6 @@ func TestAnOversizedFrameIsRefused(t *testing.T) {
 	}
 }
 
-// A run directory with no admin/admin.sock, as a pod whose sidecar never served has, fails the call
-// by the socket's path.
 func TestAMissingSocketFailsByItsPath(t *testing.T) {
 	t.Parallel()
 	run := testtmp.Dir(t, "admin/admin.sock")
@@ -110,8 +102,6 @@ func TestAMissingSocketFailsByItsPath(t *testing.T) {
 	}
 }
 
-// RecordSocket is record.sock in the run directory, the path jj's vws working copy reads changes
-// from.
 func TestRecordSocketIsInTheRunDirectory(t *testing.T) {
 	t.Parallel()
 	if got := New(RunDir).RecordSocket(); got != "/vws/run/record.sock" {

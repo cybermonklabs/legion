@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// The journal records when each layer of a row landed, from what the bot already reads of the
-// merge: the committer date of the squash commit its own merge call made, and GitHub's merged_at of
-// each pull request it finds merged, confirms from a stack merge, or settles as merged outside its
-// landing or as a partial merge. A layer that did not merge records no time.
 func TestMergeBotJournalsWhenEachLayerLanded(t *testing.T) {
 	t.Run("its own merge call", func(t *testing.T) {
 		r, g := newLandingRig(t)
@@ -58,9 +54,6 @@ func TestMergeBotJournalsWhenEachLayerLanded(t *testing.T) {
 	})
 }
 
-// requireLandings holds the journal row of r's staging whose bottom layer is number to record, for
-// each of its layers, the time that layer's pull request merged on GitHub where landed says it
-// landed, and no time where it says it did not.
 func requireLandings(t *testing.T, r *stagingRig, g *landingGitHub, number int, landed map[int]bool) {
 	t.Helper()
 	a := journalRow(t, r, number)

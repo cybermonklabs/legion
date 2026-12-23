@@ -71,8 +71,7 @@ type DelegationSubject struct {
 	Project, Person, Service            string
 	Key                                 *ecdsa.PrivateKey
 	Generation                          int64
-	// SecondCluster registers the pod with a token of WithSecondPodIssuer's second cluster.
-	SecondCluster bool
+	SecondCluster                       bool
 }
 
 type TokenResponse struct {
@@ -182,8 +181,6 @@ func TokenForm(t *testing.T, baseURL string, key *ecdsa.PrivateKey, form url.Val
 	return answer
 }
 
-// PostTokenForm is TokenForm answering its failure rather than failing a test, for a goroutine
-// other than the test's own.
 func PostTokenForm(ctx context.Context, baseURL string, key *ecdsa.PrivateKey, form url.Values) (TokenResponse, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/v1/oauth/token", strings.NewReader(form.Encode()))
 	if err != nil {

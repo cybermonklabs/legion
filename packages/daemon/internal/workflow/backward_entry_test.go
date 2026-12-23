@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A move decided on an older run entry cannot send the task's newer work back. The same fence
-// applies to the built-in tester and to a role of the issue's plan running as phase.Step.
 func TestAMoveBackOfAnEntryRaisedSinceMovesNothing(t *testing.T) {
 	t.Parallel()
 	type entryCase struct {
@@ -100,12 +98,6 @@ func TestAMoveBackOfAnEntryRaisedSinceMovesNothing(t *testing.T) {
 	}
 }
 
-// Two claims of one issue can hold the tester's role: key a's agent, `…-implementer`, which the
-// tester's open run names on step 2, and the tester's own claim. A move back is the step's
-// worker's decision (intake.BackwardMove.By on a phase worker's move): the tester's own claim
-// asking one is refused BACKWARD_REFUSED, unspent, and the task stays at step 2. Key a's agent's
-// move, and a move that names no claim (from a route before the claim was carried), send the
-// task back to implementing.
 func TestOnlyTheStepsWorkerMovesItsIssueBack(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

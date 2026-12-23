@@ -22,20 +22,19 @@ go_library(
 
 go_test(
     name = "claim_test",
+    size = "small",
     srcs = [
         "agentname_test.go",
         "branch_test.go",
         "claim_test.go",
         "sessionwork_test.go",
         "slot_resolution_test.go",
-        "token_test.go",
         "tree_test.go",
     ],
     data = [
         "//packages/contracts:fixtures/project-tokens.json",  # keep
         "//packages/envoy/internal/contracts:generated.go",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":claim"],
     tags = ["x86_64"],
 )

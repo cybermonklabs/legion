@@ -15,7 +15,6 @@ import (
 
 const serviceCallerRoleAccount = "system:serviceaccount:engineering:agent-session"
 
-// serviceCallerCluster returns a live, owned pod if asked, so the old path reaches the group read.
 type serviceCallerCluster struct {
 	reviews atomic.Int64
 	pods    atomic.Int64
@@ -29,6 +28,10 @@ func (c *serviceCallerCluster) ReviewToken(context.Context, string, []string) (p
 func (c *serviceCallerCluster) Pod(context.Context, string, string) (podperson.Pod, error) {
 	c.pods.Add(1)
 	return podperson.Pod{UID: "role-pod", Labels: map[string]string{podperson.OwnerLabel: "ada"}}, nil
+}
+
+func (c *serviceCallerCluster) Sandbox(context.Context, string, string) (podperson.Sandbox, error) {
+	return podperson.Sandbox{}, podperson.ErrPodNotFound
 }
 
 type serviceCallerGroups struct{ reads atomic.Int64 }

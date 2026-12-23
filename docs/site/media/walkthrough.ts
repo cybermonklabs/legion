@@ -1,17 +1,3 @@
-// Builds a narrated walkthrough video from `walkthroughs/<name>.ts`, section by section, to the
-// production standard in README.md: each section is recorded on its own and cut to its real
-// action; the clip is measured; each narration line, written to that length, is placed at the
-// moment it describes and must end before the next line starts; audio is padded with silence,
-// never video with frames; the sections are normalised and concatenated. The build reports every
-// silence of two seconds or more, where the picture has to be moving.
-//
-//   LEGION_TEST_PG_DSN=<a server> ELEVENLABS_API_KEY=<key> \
-//     bun docs/site/media/walkthrough.ts <name | path/to/walkthrough.ts> [--only a,b] [--record-only]
-//
-// `--only` re-records the named sections and reuses the others' last recordings; every browser
-// section's action still runs, unrecorded, so each finds the state the ones before it left.
-// `--record-only` records and cuts without narrating, to iterate on a section's footage; it prints
-// each clip's length and the moment of each cue its action marked.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -32,24 +18,15 @@ import {
 import { CONTEXT_CHARS, NARRATION_VOICE, narrate } from "./narration";
 import { type BrowserSection, type CastSection, drawPointer, type Walkthrough } from "./recording";
 
-/** Finished videos with their captions and posters; committed, served at `/legion/media/videos/`. */
 export const VIDEOS = join(REPO, "docs/site/public/media/videos");
 const WALKTHROUGHS = join(import.meta.dir, "walkthroughs");
 
-/** Every video's frame, which is a browser section's viewport: Playwright records the page in CSS
- *  pixels, and at this width Dispatch's text stays legible in a docs page's content column. The
- *  height holds the Inbox's top bar, heading and one whole ask card with its Answer button, so
- *  answering one needs no scroll. */
 const FRAME = { width: 1024, height: 896 };
 const FPS = 25;
-/** Recording starts this long before the action, so a clip opens on a still moment of the ready
- *  page. */
 const LEAD_MS = 100;
-/** A terminal clip is letterboxed on agg's `asciinema` theme background. */
 const CAST_THEME = "asciinema";
 const CAST_BACKGROUND = "0x121314";
 const CAST_FONT_SIZE = 20;
-/** The shortest silence the build reports, in seconds: over it the picture must be moving. */
 const SILENCE_REPORTED = 2;
 
 function run(command: string, args: readonly string[]): string {
@@ -66,36 +43,22 @@ function duration(file: string): number {
   );
 }
 
-/** Near-lossless for small UI text. `stillimage` keeps a still page still: without it, x264
- *  re-quantises sharp edges differently frame to frame, and text edges shimmer. */
 // biome-ignore format: a command's flags read as flag-value pairs
 const H264 = [
   "-c:v", "libx264", "-preset", "slow", "-crf", "15", "-tune", "stillimage", "-pix_fmt", "yuv420p",
 ];
 
 interface Recorded {
-  /** Wall-clock seconds the action took. */
   readonly action: number;
-  /** Each cue the action marked, in seconds from the action's start. */
   readonly cues: Readonly<Record<string, number>>;
-  /** How many frames the browser drew while recording: the capture rate's record. */
   readonly frames: number;
 }
 
 interface ScreencastFrame {
-  /** When the browser drew the frame, in wall-clock milliseconds. */
   readonly at: number;
   readonly jpeg: Buffer;
 }
 
-/**
- * Writes a section's recording from the frames the browser drew: each is shown from the moment it
- * was drawn until the next one, from `from` to `to` (wall-clock milliseconds), resampled to the
- * video's frame rate and kept lossless for the cut. The browser sends a frame only when the page
- * changes, and each carries its own time, so the recording runs exactly as long as the wall clock
- * did. Playwright's own recorder is not used: it re-encodes the frames as 1 Mbit/s VP8, whose
- * keyframe every 128 frames blurs the page's text and borders for a frame or two.
- */
 function writeRecording(frames: readonly ScreencastFrame[], from: number, to: number, out: string) {
   const dir = `${out}.frames`;
   rmSync(dir, { force: true, recursive: true });
@@ -110,7 +73,6 @@ function writeRecording(frames: readonly ScreencastFrame[], from: number, to: nu
     writeFileSync(last, frame.jpeg);
     list.push(`file '${last}'`, `duration ${((end - start) / 1000).toFixed(3)}`);
   }
-  // The concat demuxer holds the last entry for its duration only when a file follows it.
   list.push(`file '${last}'`);
   const listFile = join(dir, "frames.ffconcat");
   writeFileSync(listFile, list.join("\n"));
@@ -153,7 +115,6 @@ async function recordBrowserSection<Seeded>(
         quality: 100,
         size: FRAME,
       });
-      // The browser sends the page as it stands first, so the clip opens on the ready page.
       await first.promise;
       await page.waitForTimeout(LEAD_MS);
     }
@@ -317,10 +278,6 @@ if (values["record-only"]) {
   process.exit(0);
 }
 
-// 3. Narrate each line, place it at its moment, and refuse a line that runs into the next one or
-//    past its clip. A line is cached under everything that shapes it, so a rebuild asks
-//    ElevenLabs only for lines whose words or neighbours changed. ElevenLabs pads its speech with
-//    silence, so each line is placed and measured with its leading and trailing silence removed.
 interface Line {
   readonly section: number;
   readonly text: string;
@@ -390,8 +347,6 @@ for (const [index, section] of sections.entries()) {
       );
     }
   }
-  // Silence over live action is fine; over a still picture it is dead air. The build names every
-  // long silence for the author to check against the footage.
   let quietFrom = 0;
   for (const lineIndex of [...own, undefined]) {
     const until = lineIndex === undefined ? clips[index].seconds : lines[lineIndex].at;
@@ -419,10 +374,6 @@ for (const [index, section] of sections.entries()) {
       `[${input + 1}:a]aformat=channel_layouts=stereo,loudnorm=I=-16:TP=-1.5:LRA=11,` +
       `aresample=44100,adelay=${Math.round(lines[lineIndex].at * 1000)}:all=1[v${input}]`
   );
-  // The silent bed keeps the audio unbroken from the clip's first frame to its last. `adelay`
-  // starts a line by moving its timestamps, so the lines alone would leave the section's audio
-  // starting at its first line: a gap Chrome plays straight through, putting every later line
-  // early. The lines never overlap, so summing them unscaled leaves each at its own loudness.
   const mixed =
     `anullsrc=r=44100:cl=stereo:d=${seconds}[bed];` +
     `[bed]${own.map((_, input) => `[v${input}]`).join("")}` +
@@ -456,7 +407,6 @@ run("ffmpeg", [
 ]);
 writeFileSync(join(VIDEOS, `${name}.vtt`), captions.join("\n"));
 const poster = join(VIDEOS, `${name}.jpg`);
-// The last frame is the one an `-update` writer is left holding after the final half-second.
 const posterFrame =
   walkthrough.poster === "last"
     ? ["-sseof", "-0.5", "-i", video, "-update", "1"]

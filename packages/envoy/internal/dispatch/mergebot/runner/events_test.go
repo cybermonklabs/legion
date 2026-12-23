@@ -9,11 +9,6 @@ import (
 	"time"
 )
 
-// Every Event field crosses the bus in the kind that carries it: a field the codec misses comes
-// back zero for every kind, and a field no kind carries fails, so an event has no field outside
-// the three kinds' groups (INFRA-6469 root plan v301: there is no published event). Each kind's
-// payload holds the common keys and its own group's, the group written even when zero, and a
-// payload read as another kind is refused by its identity.
 func TestEventPayloadCarriesEveryFieldAndOnlyItsKindsKeys(t *testing.T) {
 	t.Parallel()
 	full := Event{}

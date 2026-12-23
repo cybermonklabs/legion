@@ -12,23 +12,14 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
-// dispatchBrokerCADir is where the app container reads the airlock authority's certificate, the
-// key ca.crt of the ConfigMap brokerCaConfigMap names.
 const dispatchBrokerCADir = "/etc/dispatch/broker-ca"
 
-// configMapNameRule is a Kubernetes object's name, a DNS-1123 subdomain.
 var configMapNameRule = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$`)
 
-// dispatchBroker is the merge bot's broker as the component renders it: both URLs as given, and
-// the ConfigMap that holds the airlock authority's certificate; all empty for none.
 type dispatchBroker struct {
 	url, proxyURL, caConfigMap string
 }
 
-// resolveDispatchBroker is brokerUrl, brokerProxyUrl and brokerCaConfigMap, set together or not
-// at all, each held to what the app reads at boot: an absolute http(s) URL with no user,
-// password, query or fragment, since each renders as a plain environment variable, and a
-// ConfigMap name. No refusal quotes a value.
 func resolveDispatchBroker(args *DispatchArgs) (dispatchBroker, error) {
 	inputs := []struct{ name, value string }{
 		{"brokerUrl", args.BrokerUrl}, {"brokerProxyUrl", args.BrokerProxyUrl}, {"brokerCaConfigMap", args.BrokerCaConfigMap},
@@ -68,8 +59,6 @@ func resolveDispatchBroker(args *DispatchArgs) (dispatchBroker, error) {
 	return dispatchBroker{url: args.BrokerUrl, proxyURL: args.BrokerProxyUrl, caConfigMap: args.BrokerCaConfigMap}, nil
 }
 
-// pod is what b adds to the app's pod: its three settings on envoy-dispatch, the mount of the
-// certificate's directory there, read-only, and the volume of the ConfigMap's key ca.crt alone.
 func (b dispatchBroker) pod() (corev1.EnvVarArray, corev1.VolumeMountArray, corev1.VolumeArray) {
 	if b.url == "" {
 		return nil, nil, nil

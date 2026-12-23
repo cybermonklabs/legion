@@ -1,9 +1,5 @@
 package api_test
 
-// This file is of the external test package: the state table of the drops reaches the sign-out
-// and the sign-in callback, which are the router's (internal/dispatch/routes), and the router
-// imports this package, so only a test outside it can build the router as main does.
-
 import (
 	"context"
 	"encoding/json"
@@ -39,15 +35,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// cacheSigningKey is the one-key set this file's processes sign their cookies with.
 var cacheSigningKey = auth.SingleSigningKey("identity-cache-signing-key")
 
-// identityStatements are the statements an identity read runs, each by what runs it, as the
-// server sends them: a cookie's session generation
-// (peoplestore.PgSessionStore.CurrentSessionGeneration) and its membership
-// (peoplestore.PgPeopleStore.Membership), a person's record for IAP and header identity
-// (peoplestore.PgPeopleStore.Record), and a personal token's lookup, one statement over both of
-// its tables (lookUpPersonalToken).
 var identityStatements = []struct {
 	name    string
 	pattern *regexp.Regexp
@@ -58,17 +47,13 @@ var identityStatements = []struct {
 	{"the personal token's lookup", regexp.MustCompile(`(?is)\bfrom\s+agent_(read_)?tokens\s+where\s+token_hash\b`)},
 }
 
-// tokenUse is the statement that writes a personal token's use (agentTokenUse).
 var tokenUse = regexp.MustCompile(`(?is)^\s*update\s+agent_(read_)?tokens\s+set\s+last_used_at\b`)
 
-// counted is how many times each identity statement ran, by its name, and how many token use
-// writes ran (use).
 type counted struct {
 	statements map[string]int
 	use        int
 }
 
-// total is how many identity statements ran.
 func (c counted) total() int {
 	sum := 0
 	for _, n := range c.statements {
@@ -94,15 +79,11 @@ func (c counted) String() string {
 	return strings.Join(parts, ", ")
 }
 
-// statementCounter counts the statements a process's store sent (storetest.SentStore) from the
-// last take on.
 type statementCounter struct {
 	sent *storetest.SentStatements
 	from int
 }
 
-// take counts the identity statements and use writes sent since the last take. It fails t when
-// the recorder could not read a connection, since an unread statement may be one it counts.
 func (c *statementCounter) take(t *testing.T) counted {
 	t.Helper()
 	if blind := c.sent.Blind(); len(blind) > 0 {
@@ -124,10 +105,6 @@ func (c *statementCounter) take(t *testing.T) counted {
 	return got
 }
 
-// cacheProcess is one Dispatch server process over a store of its own whose every statement is
-// counted: raw is the store untraced, for a test's own reads and writes; people and sessions are
-// the process's stores over the counted one; cache is its identity cache, on clock, or nil for a
-// process built with api.DepsInput.IdentityCacheOff.
 type cacheProcess struct {
 	raw      *store.Store
 	counter  *statementCounter
@@ -138,8 +115,6 @@ type cacheProcess struct {
 	handler  http.Handler
 }
 
-// newCacheStores opens the process's stores over raw, a database of the test's own: raw itself,
-// and a store over it whose every statement the process's counter reads.
 func newCacheStores(t *testing.T, off bool, raw *store.Store) (*cacheProcess, *store.Store) {
 	t.Helper()
 	sent := &storetest.SentStatements{}
@@ -157,10 +132,6 @@ func newCacheStores(t *testing.T, off bool, raw *store.Store) (*cacheProcess, *s
 	return process, recorded
 }
 
-// standingDatabaseClock is database reopened so that its unqualified now() answers at, whatever
-// the time: a schema of the test's own, holding the function, goes before pg_catalog in the
-// search path. A row that dates a token's use a few seconds short of a minute back then reads it
-// short of the minute however long the runner takes between its statements.
 func standingDatabaseClock(t *testing.T, database *store.Store, at time.Time) *store.Store {
 	t.Helper()
 	at = at.UTC().Truncate(time.Microsecond)
@@ -181,7 +152,6 @@ func standingDatabaseClock(t *testing.T, database *store.Store, at time.Time) *s
 	return standing
 }
 
-// documentsFor is a document service over database for person, shut down once t ends.
 func documentsFor(t *testing.T, database *store.Store, broker *events.Broker, person identity.Identity) *docs.Service {
 	t.Helper()
 	documents := docs.New(docs.Deps{Store: database, Events: broker, Identity: person, Settle: time.Hour})
@@ -193,9 +163,6 @@ func documentsFor(t *testing.T, database *store.Store, broker *events.Broker, pe
 	return documents
 }
 
-// newAPIProcess is the API main serves, alone, over a process's stores on raw: Identity is what
-// person builds from them and the process's cache, and the API keeps its personal tokens in the
-// same cache, or in none where off builds it with api.DepsInput.IdentityCacheOff.
 func newAPIProcess(t *testing.T, off bool, raw *store.Store, person func(*cacheProcess) identity.Identity) *cacheProcess {
 	t.Helper()
 	process, recorded := newCacheStores(t, off, raw)
@@ -214,15 +181,12 @@ func newAPIProcess(t *testing.T, off bool, raw *store.Store, person func(*cacheP
 	return process
 }
 
-// serve answers request on the process.
 func (p *cacheProcess) serve(request *http.Request) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
 	p.handler.ServeHTTP(response, request)
 	return response
 }
 
-// mintToken mints a personal token holding scopes through the route a person mints one on, as
-// the person request names (asPerson), and answers its id and secret.
 func (p *cacheProcess) mintToken(t *testing.T, asPerson func(*http.Request) *http.Request, name string, scopes []string) (id, secret string) {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{"name": name, "scopes": scopes})
@@ -245,31 +209,25 @@ func (p *cacheProcess) mintToken(t *testing.T, asPerson func(*http.Request) *htt
 	return minted.ID, minted.Token
 }
 
-// bearer is GET /api/v1/whoami with token.
 func bearer(token string) *http.Request {
 	request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v1/whoami", nil)
 	request.Header.Set("Authorization", "Bearer "+token)
 	return request
 }
 
-// withCookie is GET /api/v1/whoami carrying cookie.
 func withCookie(cookie *http.Cookie) *http.Request {
 	request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v1/whoami", nil)
 	request.AddCookie(cookie)
 	return request
 }
 
-// headerPerson is the header identity's caller of the cache tests.
 const headerPerson = "header.person@d.example"
 
-// asHeaderPerson sends request as headerPerson under header identity.
 func asHeaderPerson(request *http.Request) *http.Request {
 	request.Header.Set(identity.UserHeader, headerPerson)
 	return request
 }
 
-// refusedRefresh is a sign-in issuer the cache tests' confirmations never need: each stands, so
-// a refresh is a test's failure, and it answers one as the issuer refusing the grant.
 type refusedRefresh struct{ t *testing.T }
 
 func (r refusedRefresh) Refresh(context.Context, string) (oidc.Session, error) {
@@ -277,22 +235,14 @@ func (r refusedRefresh) Refresh(context.Context, string) (oidc.Session, error) {
 	return oidc.Session{}, oidc.ErrGrantRefused
 }
 
-// cacheRow is one credential of TestRepeatedRequestsOnOneCredentialRunNoIdentityStatement: the
-// process it is presented to, a request presenting it, and what its first request reads.
 type cacheRow struct {
-	name string
-	// build is the process and the request that presents the row's credential, made before any
-	// counted request.
-	build func(t *testing.T, off bool) (*cacheProcess, func() *http.Request)
-	// reads is the identity statements one read of the credential runs, each once, whether
-	// the read writes the token's use, and whether its answers carry Dispatch-Token-Expires.
+	name    string
+	build   func(t *testing.T, off bool) (*cacheProcess, func() *http.Request)
 	reads   []string
 	use     bool
 	expires bool
 }
 
-// cacheRows are the credentials the cache keeps: a sign-in cookie whose membership is confirmed, a
-// personal token that writes, a read-only one, header identity and Identity-Aware Proxy's.
 func cacheRows() []cacheRow {
 	const cookiePerson = "cookie.person@d.example"
 	tokenRow := func(scopes []string) func(t *testing.T, off bool) (*cacheProcess, func() *http.Request) {
@@ -350,8 +300,6 @@ func cacheRows() []cacheRow {
 				keys := oidctest.New(t)
 				signing := oidctest.NewES256Key(t, "iap-key")
 				keys.Publish(signing)
-				// The assertion's times are judged on a clock of their own that stands still, so
-				// moving the cache's clock past an entry never expires the assertion.
 				judged := clocktest.New(time.Now())
 				process := newAPIProcess(t, off, storetest.Open(t), func(p *cacheProcess) identity.Identity {
 					return identity.IAPIdentity{
@@ -377,8 +325,6 @@ func cacheRows() []cacheRow {
 	}
 }
 
-// oneRead is what one read of the row's credential runs: each of its identity statements once,
-// and the token's use written once where it writes one.
 func (row cacheRow) oneRead() counted {
 	once := counted{statements: map[string]int{}}
 	for _, name := range row.reads {
@@ -390,9 +336,6 @@ func (row cacheRow) oneRead() counted {
 	return once
 }
 
-// identityCacheOff reports whether the test's environment sets DISPATCH_IDENTITY_CACHE_TEST=off,
-// the cache tests' negative control: every process is then built with
-// api.DepsInput.IdentityCacheOff and identities with no cache.
 func identityCacheOff(t *testing.T) bool {
 	t.Helper()
 	off := os.Getenv("DISPATCH_IDENTITY_CACHE_TEST") == "off"
@@ -578,17 +521,11 @@ func TestATokensUseIsWrittenAtMostOnceAMinuteAcrossRefills(t *testing.T) {
 	}
 }
 
-// revocationProcess is a whole Dispatch process, the router main serves (routes.BuildAppContext,
-// routes.New), signing in the people of example.com through a fake issuer in Google's place, with
-// one identity cache that its cookie identity, its membership, its API and its sign-in routes
-// share, on a clock that stands still: every entry stands for the whole row, so only a drop ends
-// one.
 type revocationProcess struct {
 	*cacheProcess
 	issuer *oidctest.Issuer
 }
 
-// revokedPerson is the person every row of the state table signs in.
 const revokedPerson = "a.person@example.com"
 
 func newRevocationProcess(t *testing.T) *revocationProcess {
@@ -617,8 +554,6 @@ func newRevocationProcess(t *testing.T) *revocationProcess {
 	return &revocationProcess{cacheProcess: process, issuer: issuer}
 }
 
-// signIn signs revokedPerson in on the process with the Google account subject, as a browser
-// does: GET /auth/start, the issuer's sign-in, and the callback, whose session cookie it answers.
 func (p *revocationProcess) signIn(t *testing.T, subject string) *http.Cookie {
 	t.Helper()
 	p.issuer.SignInAs(map[string]any{"sub": subject, "email": revokedPerson, "email_verified": true, "hd": "example.com"})
@@ -641,7 +576,6 @@ func (p *revocationProcess) signIn(t *testing.T, subject string) *http.Cookie {
 	return nil
 }
 
-// write is a write of the person at a browser holding cookie: same-origin, as the page sends it.
 func write(cookie *http.Cookie, method, target string, body any) *http.Request {
 	var payload string
 	if body != nil {
@@ -655,9 +589,6 @@ func write(cookie *http.Cookie, method, target string, body any) *http.Request {
 	return request
 }
 
-// keptOnce requires that request resolves on the process, and that a second one runs no identity
-// statement: the process holds an entry for the credential, which only a drop can end before the
-// row's next request, since the cache's clock stands still.
 func (p *revocationProcess) keptOnce(t *testing.T, request func() *http.Request) {
 	t.Helper()
 	if response := p.serve(request()); response.Code != http.StatusOK {
@@ -672,7 +603,6 @@ func (p *revocationProcess) keptOnce(t *testing.T, request func() *http.Request)
 	}
 }
 
-// refused requires that response is a 401 with code.
 func refused(t *testing.T, what string, response *httptest.ResponseRecorder, code string) {
 	t.Helper()
 	var refusal struct {
@@ -745,9 +675,6 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 		{"a sign-in that Membership ends", func(t *testing.T, p *revocationProcess) {
 			old := p.signIn(t, "google-subject-a")
 			p.keptOnce(t, func() *http.Request { return withCookie(old) })
-			// Another process's sign-out and sign-in, as they leave the database: the session
-			// generation one past the old cookie's, and a cookie of it. The new sign-in's
-			// confirmation has lapsed since, and the issuer refuses its refresh.
 			sessions := peoplestore.NewPgSessionStore(p.raw.Pool)
 			if err := sessions.RevokeSessions(t.Context(), revokedPerson); err != nil {
 				t.Fatalf("sign out on another process: %v", err)
@@ -782,8 +709,6 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 		{"a retirement of a refresh token stored in plain text", func(t *testing.T, p *revocationProcess) {
 			cookie := p.signIn(t, "google-subject-a")
 			p.keptOnce(t, func() *http.Request { return withCookie(cookie) })
-			// An earlier release's confirmation of the same person as it leaves the row during a roll:
-			// the refresh token in plain text beside the confirmation it writes.
 			if _, err := p.raw.Pool.Exec(t.Context(), `update people set refresh_token = $2, confirmed_at = now() where email = $1`, revokedPerson, "an earlier release's token"); err != nil {
 				t.Fatalf("store the refresh token in plain text: %v", err)
 			}
@@ -832,8 +757,6 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 	}
 }
 
-// revokesEveryToken is a sign-in pool that revokes every refresh token it is sent, for the
-// retirement row, whose process signs in through an issuer that serves no revocation.
 type revokesEveryToken struct{}
 
 func (revokesEveryToken) Revoke(context.Context, string) error { return nil }

@@ -15,18 +15,14 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 )
 
-// memoryStore keeps the clock and state as the bucket would, refusing a state write whose clock
-// revision is not the current one. No write deletes a record.
 type memoryStore struct {
-	clock    clockEntry
-	marks    map[string]storedMark
-	writes   map[string]int
-	age      time.Duration
-	refuse   bool
-	putError error
-	afterPut func()
-	// clockFails answers the next clock write with an error; clockLands says that write still
-	// landed, its answer lost.
+	clock                  clockEntry
+	marks                  map[string]storedMark
+	writes                 map[string]int
+	age                    time.Duration
+	refuse                 bool
+	putError               error
+	afterPut               func()
 	clockFails, clockLands bool
 }
 
@@ -115,9 +111,6 @@ func scrape(met *metrics.Registry) string {
 	return recorder.Body.String()
 }
 
-// steps steps p n times, each after the bubble's clock moves by every. synctest.Sleep moves the
-// bubble's clock and then waits until every other goroutine of the bubble is blocked; that wait
-// panics outside a bubble, so a call outside synctest.Test fails.
 func steps(p *Producer, n int, every time.Duration) {
 	for range n {
 		synctest.Sleep(every)
@@ -175,8 +168,6 @@ func TestFollowingGapAndRecoveryDoNotCreditTheOutage(t *testing.T) {
 	})
 }
 
-// A takeover after an outage longer than two hours keeps every absent session in the count and
-// credits none of the outage.
 func TestATakeoverAfterALongOutageKeepsEveryAbsenceAndAddsNoTime(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		first, store, source, _ := newMemoryProducer(t)
@@ -201,7 +192,6 @@ func TestATakeoverAfterALongOutageKeepsEveryAbsenceAndAddsNoTime(t *testing.T) {
 	})
 }
 
-// An owner that stops writing, with nothing refusing it, stops exporting within one tick.
 func TestADeposedOwnerNeverRefusedStopsExportingWithinOneTick(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p, _, _, met := newMemoryProducer(t)
@@ -217,8 +207,6 @@ func TestADeposedOwnerNeverRefusedStopsExportingWithinOneTick(t *testing.T) {
 	})
 }
 
-// A registry write in the window by a build that does not stamp written_at starts the window
-// again, and says why.
 func TestARollbackInsideTheWindowRestartsIt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p, store, source, met := newMemoryProducer(t)
@@ -241,7 +229,6 @@ func TestARollbackInsideTheWindowRestartsIt(t *testing.T) {
 	})
 }
 
-// A clock its owner did not write last, as a restore of the bucket leaves, starts the window again.
 func TestAReplacedClockRestartsTheWindow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p, store, _, met := newMemoryProducer(t)
@@ -263,10 +250,6 @@ func TestAReplacedClockRestartsTheWindow(t *testing.T) {
 	})
 }
 
-// A restore of a snapshot taken before the owner's process restarted puts back a clock in a
-// former process's name. The live owner reads it within its lease, before any contender could
-// have taken the clock over, so it starts the window again rather than taking the restored
-// window over once the lease has passed.
 func TestARestoredClockOfAnEarlierOwnerProcessRestartsTheWindow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		first, store, source, _ := newMemoryProducer(t)
@@ -295,8 +278,6 @@ func TestARestoredClockOfAnEarlierOwnerProcessRestartsTheWindow(t *testing.T) {
 	})
 }
 
-// After a clock write whose answer was lost, the clock the owner reads must be its last
-// confirmed write or the write it attempted; any other record starts the window again.
 func TestAClockWriteOfUnknownOutcomeAcceptsOnlyItsTwoPossibleRecords(t *testing.T) {
 	for _, row := range []struct {
 		name        string
@@ -374,8 +355,6 @@ func TestStateIsRefreshedBeforeHalfTheBucketAge(t *testing.T) {
 		p.step(t.Context())
 		key := sessionKey("active")
 		every := stepEvery(Tick)
-		// The session is first absent at the first step past the live window, and its absence is
-		// written again once half the bucket's age has passed since that write.
 		absentAt := int(5*time.Minute/every) + 1
 		steps(p, absentAt+int(time.Hour/every)-1, every)
 		if store.writes[key] != 2 {

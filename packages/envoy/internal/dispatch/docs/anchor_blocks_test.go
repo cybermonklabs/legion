@@ -58,17 +58,6 @@ func TestBackfillAnchorBlocksPinsResolvableLegacyRowsOnce(t *testing.T) {
 	}
 }
 
-// A settlement's anchor refresh owns two fields of an anchor, the quote and the orphan flag. It
-// reads each open row's anchor and writes it back, so a write of the whole column erases whatever
-// another writer put in that anchor after the refresh read it - here the block id the one-time
-// BackfillAnchorBlocks repair pins. The advisory lock holds the settlement in its update of the
-// asks, after it read the rows and before it updates the comments.
-//
-// Both writers take the row's owner lock - the settlement through its version write
-// (lockArtifactOwner), the backfill through refs.LockItemOwner - so the interleaving cannot happen
-// and the backfill parks on that lock until the settlement commits. What the test proves is that
-// they serialise on the owner and that both writes stand: the refresh clears the orphan flag, the
-// backfill pins the block, and the row carries both at the end.
 func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 	t.Parallel()
 	const holdKey = int64(4815162342)

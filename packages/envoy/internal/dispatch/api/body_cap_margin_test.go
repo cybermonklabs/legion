@@ -6,15 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// What bounds an anchored comment is its document's margin budgets, not any bound on the length
-// of its body. The block bounds count UTF-16 units and hold each block on its own, so a body of
-// several blocks is far longer than the single 32,000-unit cap that stood before; the margin
-// budgets count bytes and did not move: 256 KiB of text per margin record and 1 MiB per document
-// margin, refused 413 CAP_EXCEEDED. What makes that refusal reachable is that the margin carries
-// the comment's body whole rather than a summary of it, so one anchored comment can spend a
-// quarter of a record's budget in ASCII and up to three times that outside it. This test holds
-// the anchored path at a body of six 20,000-unit paragraphs: the comment is accepted, and the
-// margin record read back carries it whole (INFRA-370).
 func TestAnchoredCommentOfManyBlocksReachesTheMarginWhole(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

@@ -41,6 +41,7 @@ type versionWrite struct {
 	settled          *askBlockSources
 	closedIssue      bool
 	settlement       bool
+	deferBlockIndex  bool
 	keptEditor       *model.Actor
 	// kept for one release: decisions-step
 	steps decisionStepCases
@@ -435,9 +436,6 @@ func refuseUnwritableRetry(fork *crdt.Doc, valid pmdoc.ValidDocument, held *pmdo
 	})
 }
 
-// ErrUnkeptBlockIDs is why a placement refusal names no anchor: the tree the request read holds a
-// block with no id the document keeps, or an id more than one block carries, which the edit gives
-// a fresh id before its batch runs (qualifyPlacementRetries).
 type ErrUnkeptBlockIDs struct{}
 
 func (e *ErrUnkeptBlockIDs) Error() string {
@@ -526,8 +524,6 @@ func joinedSchemaError(err error, start func() error) error {
 
 type pointerCallerKey struct{}
 
-// WithPointerCaller carries the authenticated caller separately from the actor the document
-// records. The recorded actor must stay comparable to one loaded from storage.
 func WithPointerCaller(ctx context.Context, caller model.Actor) context.Context {
 	return context.WithValue(ctx, pointerCallerKey{}, caller)
 }
@@ -585,15 +581,6 @@ func mergeUpdates(updates [][]byte) ([]byte, error) {
 	}
 }
 
-// SeedRendering is the markdown a new document's seed of markdown stores, or the refusal that seed
-// makes of the text before it writes anything (SeedText): the steps of the seed that read nothing
-// but the text - its parse, its asks' content rule, its render, the weigh of that rendering
-// against the limits one document holds (weighRendering), the rules of `ci_check` and `ci_repo`
-// that read the attributes alone (refuseCICheckText), and a check's branches list
-// (refuseCheckBranches, INVALID_CHECK_BRANCHES). It reads and writes nothing. The markdown
-// round trip asked for a new document's refusals answers from it, so every refusal the seed makes
-// of a text alone is the round trip's too, in the same words, and the seed makes these before any
-// check that reads the database.
 func SeedRendering(markdown string) (string, error) {
 	seeded, _, err := seedRendering(markdown)
 	return seeded.markdown, err
@@ -624,17 +611,6 @@ func seedRendering(markdown string) (renderedTree, pmdoc.WrittenReadBack, error)
 	return renderedTree{tree: tree, markdown: canonical, offsets: offsets}, read, nil
 }
 
-// ReplacementRendering is the markdown the most permissive replacement of a whole document stores
-// for markdown, or the refusal every replacement makes of it. That replacement is one over a
-// document that already holds what the text holds, so it relaxes every rule a replacement relaxes
-// (ReplaceText): it parses the text as such a replacement parses it
-// (pmdoc.ParseWrittenAsReplacement), takes it as a write takes it (writtenInput) and renders it,
-// and makes none of the steps only a new document's seed makes (seedRendering). Its refusals are
-// those every replacement makes, in ReplaceText's words (textRefusalError): the parse's element
-// budget, its schema and its read-back, the refusal of an ask that breaks its content rule in a
-// text whose rendering does not read back, which that read-back's refusal names instead
-// (askRefusalInstead), and a render that fails. It reads and writes nothing. The markdown round
-// trip asked for no new document's refusals answers from it.
 func ReplacementRendering(markdown string) (string, error) {
 	parsed, _, err := pmdoc.ParseWrittenAsReplacement(markdown)
 	tree, err := writtenInput(markdown, parsed, err)
@@ -644,17 +620,6 @@ func ReplacementRendering(markdown string) (string, error) {
 	return renderTree(tree)
 }
 
-// SeedText writes a new room's first Yjs update inside the caller's artifact
-// creation transaction. A new room is loaded from this update on first use.
-//
-// The seed leaves the document owing a settlement, the one that stamps, indexes and versions what
-// it wrote, which its caller schedules once the transaction has committed, unless ctx marks it
-// CreateDocument's (withVersionedSeed) and its tree needs none (seedOwesSettlement). Such a seed
-// records nothing owed: its append writes no pending-settlement row, as a room's parked bytes
-// write none (withUnowedAppend, AppendParkedUpdate), and its commit records no latest edit source
-// and leaves its room no record (ledgerSeed.owesNothing). So no resumption, room load or Shutdown
-// finds a settlement owed and warms the room for one, and WriteDocumentText answers that the
-// document owes none.
 func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, actor model.Actor) (Stored, error) {
 	tx, joined := txFromContext(ctx)
 	if !joined {
@@ -695,12 +660,6 @@ type textRefusalError struct{ error }
 
 func (e *textRefusalError) Unwrap() error { return e.error }
 
-// ReplaceText replaces the entire live document tree so connected clients
-// receive document uploads as a regular server-side transaction. The precondition names the
-// token of the version the caller believes it is replacing and is checked under the write's own
-// locks; a replacement that names none is taken unchecked (see below). A replacement whose live
-// state would pass the decode cap, because of the items earlier versions deleted, is stored as a
-// fresh history of the document while no room of it is open (rebuildUpload).
 func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (Stored, error) {
 	tx, joined := txFromContext(ctx)
 	if !joined {
@@ -910,8 +869,6 @@ type refusedPlace struct {
 	at       []int
 }
 
-// String names the place as a person counts it: "a code block" for one, "two code blocks" for two,
-// and "the front matter" always, since a document inside the schema holds one.
 func (p refusedPlace) String() string {
 	count := len(p.at)
 	if count < 2 || p.plural == "" {
@@ -934,11 +891,6 @@ func placeList(places []string) string {
 
 type personScopeKey struct{}
 
-// WithPersonScope marks ctx, a document write's context, as a write whose request credential
-// holds the person scope, so the write is the person's own (writtenByPerson). A write route records
-// a bearer's write as the session the bearer names (api's bearerSessionActor) and drops the
-// credential from that actor, so a person's own token and an agent's token give one actor shape:
-// only the route, which still holds the credential, can say which it was.
 func WithPersonScope(ctx context.Context) context.Context {
 	return context.WithValue(ctx, personScopeKey{}, true)
 }
@@ -1046,17 +998,10 @@ func refuseLostAskBlocks(lost map[string]struct{}) error {
 	)
 }
 
-// ErrAnsweredAskKept refuses a write that is not a person's own (writtenByPerson) when it would
-// take the block of an answered ask out of its document, or retype that block: a person's answered
-// decision stays in the document they decided it in, and only a person's own write moves it.
-// Nothing of the write is written.
 type ErrAnsweredAskKept struct {
 	Asks []KeptAsk
 }
 
-// KeptAsk is one answered ask a refused write would lose: Ask, the address of its node
-// (`dispatch://KEY/ask/<id>`); Question, its question as its row holds it; Block, the address of
-// its block; and RetypedTo, the type the write gives that block, or "" for a write that removes it.
 type KeptAsk struct {
 	Ask, Question, Block, RetypedTo string
 }
@@ -1155,7 +1100,6 @@ func droppedAskBlocks(before, after *pmdoc.Node) map[string]struct{} {
 	return dropped
 }
 
-// Text returns the rendered document the caller sees (readDocument).
 func (s *Service) Text(ctx context.Context, artifactID string) (string, error) {
 	read, tree, err := s.readDocument(ctx, artifactID)
 	switch {
@@ -1169,24 +1113,11 @@ func (s *Service) Text(ctx context.Context, artifactID string) (string, error) {
 	return documentMarkdown(tree)
 }
 
-// TextWithToken returns canonical markdown and a token over its full Proof tree,
-// including inline marks that canonical Markdown does not render. It answers the markdown and
-// the token the document's latest version stored, without reading the document, where that
-// version is still the document's state (storedText); otherwise it takes the document's
-// rendering or renders the tree readDocument returns (latestText).
 func (s *Service) TextWithToken(ctx context.Context, artifactID string) (string, string, error) {
 	stored, token, err := s.latestText(ctx, artifactID, true)
 	return stored.Text, token, err
 }
 
-// TextWithSchemaVersion is the document's text as TextWithToken answers it (latestText), as the
-// versions.Stored that a caller that parses the text admits first (versions.Stored.Admit): where
-// the document's latest version is still its state (storedText), that version as the store holds
-// it, with its renderer version and the schema version it declares, which can be one this build
-// does not read; otherwise the document's rendering, or the rendering of the tree readDocument
-// returns, with schema version 0 and no renderer version. That rendering is made from the live
-// tree, whose read refuses an element this build does not know and names it
-// (NewerContentError), so it holds no element to admit.
 func (s *Service) TextWithSchemaVersion(ctx context.Context, artifactID string) (versions.Stored, error) {
 	stored, _, err := s.latestText(ctx, artifactID, false)
 	return stored, err
@@ -1325,16 +1256,11 @@ func renderTokenTree(tree *pmdoc.Node) (string, string, error) {
 	return markdown, token, nil
 }
 
-// Blocks returns each stamped block and its byte range in canonical markdown.
 func (s *Service) Blocks(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error) {
 	_, blocks, err := s.TextWithBlocks(ctx, artifactID)
 	return blocks, err
 }
 
-// TextWithBlocks returns the canonical markdown and blocks of one document snapshot
-// (readDocument), so their byte ranges index that markdown. The block slice is the
-// caller's own: it may write into it (References). A document with no stored state answers ""
-// with no blocks, as an empty document does; textWithBlocksAndState tells the two apart.
 func (s *Service) TextWithBlocks(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, error) {
 	markdown, blocks, _, err := s.textWithBlocksAndState(ctx, artifactID)
 	return markdown, blocks, err
@@ -1354,10 +1280,6 @@ func (s *Service) textWithBlocksAndState(ctx context.Context, artifactID string)
 	return markdown, blocks, err == nil, err
 }
 
-// TextWithTokenAndBlocks returns canonical markdown, the whole-document token and blocks of one
-// document snapshot (readDocument). A write cannot intervene between the markdown and block
-// reads and leave the byte ranges indexing a different string. The block slice is the caller's
-// own. A tree the document token cannot encode returns the same error as TextWithToken.
 func (s *Service) TextWithTokenAndBlocks(ctx context.Context, artifactID string) (string, string, []model.ArtifactBlock, error) {
 	read, tree, err := s.readDocument(ctx, artifactID)
 	switch {
@@ -1386,13 +1308,6 @@ func documentBlocks(tree *pmdoc.Node) (string, []model.ArtifactBlock, error) {
 	return rendered.markdown, rendered.blocks, nil
 }
 
-// ReadStoredVersion is stored, a document version as the store holds it (versions.Stored), read
-// back into a tree as every read of a stored version that can refuse it reads one
-// (versions.Stored.Tree): admitted by the schema version it declares before any parse, then parsed
-// as a rendering. A version that declares a schema version this build does not read, or that holds
-// an element it does not know, is a NewerContentError, which every route answers 409
-// DOC_NEWER_CONTENT; any other refusal is the parser's own error, which each caller answers as it
-// answers that refusal (documentSchemaError where it reads a document's tree).
 func ReadStoredVersion(stored versions.Stored) (*pmdoc.Node, error) {
 	tree, err := stored.Tree()
 	if errors.Is(err, pmdoc.ErrUnknownElement) {
@@ -1406,32 +1321,6 @@ func ReadStoredVersion(stored versions.Stored) (*pmdoc.Node, error) {
 
 var versionBlockIDNamespace = uuid.MustParse("3bd9c1cc-463e-4926-b80f-547a64560898")
 
-// VersionRenderingBlocks is every block of a stored document version, read from that version's
-// own markdown rather than the live tree: the version admitted by the schema version it declares
-// (versions.Stored.Admit), then parsed as a rendering with a block-id mint of its own
-// (pmdoc.ParseRenderingWithBlockIDs), then rendered once into its markdown and its blocks
-// (documentBlocks). The markdown it answers is that rendering, which the blocks' byte ranges index.
-// The parse reads stored with each CR LF and each lone carriage return written as a line feed
-// (pmdoc.LineFeeds), as pmdoc.VersionSource reads a version: both end a line in CommonMark and in
-// the browser editor, while the parser ends one at a line feed alone, and a version an older write
-// stored can hold them, so its typed block's opening line would keep a carriage return the parser
-// refuses. A version with line feeds alone is parsed as stored, with no copy.
-// A block whose stored text names its id keeps it, and only a typed block's opening line can name
-// one. The mint names the id of every other block from the stored text, line endings and all: its
-// n-th id, n from 0, is the name-based UUID (RFC 9562 section 5.5, under versionBlockIDNamespace)
-// of the stored text's hex SHA-256, a line feed and n. So one stored text gives each block the
-// same id on each read, and two different stored texts mint different ids, a version with CR LF
-// line endings other ids than its copy with line feeds alone. That is what lets an unchanged
-// version's JSON with include=blocks keep the same bytes on each read, which api's
-// conditional-read layer answers
-// 304 (conditional_reads.go); a new random id on each read would move those bytes every time. The
-// mint is the call's own, so reads on other goroutines share nothing, and n grows on each call, so
-// it never answers one id twice and ensureBlockIDs, which asks again on a duplicate, gets a new
-// one. No id it mints is one a reader knows from elsewhere: a reader that names an untyped block
-// gives it an id from a record of its own (api's blocksAtTheCut, for a read of a document at a
-// past time, since the live document holds the present only). A version that declares a schema
-// version this build does not read, or holds an element it does not know, is a
-// NewerContentError, any other refusal an OutsideSchemaError (documentSchemaError).
 func VersionRenderingBlocks(stored versions.Stored) (string, []model.ArtifactBlock, error) {
 	if err := stored.Admit(); err != nil {
 		return "", nil, documentSchemaError(err)
@@ -1454,12 +1343,6 @@ func VersionRenderingBlocks(stored versions.Stored) (string, []model.ArtifactBlo
 	return documentBlocks(tree)
 }
 
-// VersionBlocks is the typed blocks of a stored document version (VersionRenderingBlocks), with
-// the rendering their byte ranges index; it is stored unless a renderer before this build's wrote
-// the version otherwise. Only typed blocks are listed, because only a typed block has the same id
-// in every read of the version and in every later version that keeps it: an untyped block's id
-// is named from the version's text and its place (VersionRenderingBlocks), so it is the same in
-// each read of one version and moves with any other change of the text.
 func VersionBlocks(stored versions.Stored) (string, []model.ArtifactBlock, error) {
 	markdown, blocks, err := VersionRenderingBlocks(stored)
 	if err != nil {
@@ -1546,9 +1429,6 @@ func blockTable(rows []pmdoc.TableRow) *model.BlockTable {
 	return table
 }
 
-// BlockPath is where the block carrying blockID stands in the document the caller sees.
-// A cached read (readDocument) looks it up without walking the tree. When no block carries
-// the ID, including in a document with no state, it returns pmdoc.ErrTargetNotFound.
 func (s *Service) BlockPath(ctx context.Context, artifactID, blockID string) (model.BlockPath, error) {
 	read, tree, err := s.readDocument(ctx, artifactID)
 	if err != nil {
@@ -1584,37 +1464,6 @@ func modelBlockPath(path pmdoc.BlockPath) model.BlockPath {
 	return out
 }
 
-// JoinWrite takes the calling transaction's write to artifactID (joinLiveWrite) and changes
-// nothing: it has every other process holding a room of the document store that room's updates
-// (flushOtherRooms), takes the document owner's advisory lock and then its writer slot, and
-// leaves the transaction's later document calls to find the write already open.
-//
-// It is where a transaction that reads the document under its advisory lock before it writes
-// joins its write: a comment or an ask anchored to a mark the document already holds
-// (api/anchors.go, resolveAnchor's mark_id branch), which verifies the mark, joins the write,
-// pins the version its anchor names, and, for a comment, writes the comment's margin record into
-// the same transaction after that (VerifyMark, JoinWrite, SnapshotVersion, ProjectMark - that
-// order).
-//
-// The join comes after VerifyMark, not before it: VerifyMark waits for a mark whose append is
-// still in flight and re-reads the document on each of the room's updates (marks.go), and a
-// write joined before it would have the first of those reads take the fork under the document's
-// advisory lock (readFork, headUnderDocumentLock) and freeze it, so the wait would read the same
-// frozen tree while holding the lock the awaited append waits on.
-//
-// It comes before SnapshotVersion because that is the first call that takes the lock. Without
-// the join the version's capture takes it with no write joined (captureLiveTextAndAuthors,
-// headUnderDocumentLock), and the transaction's first join - a comment's margin write
-// (applyMargin), or nothing at all on an ask, which pins its version over rooms that were never
-// asked to store - then asks for the flush while the transaction holds the lock every other
-// process's append waits on, so the flush is skipped and the other process's room is never stored
-// (roomQueries.ask). The quote branch needs no call: MarkQuote joins the write before anything
-// takes the lock.
-//
-// The write it opens is a write like any other - it waits for the transaction holding the slot,
-// refuses a failed room and a shutting-down document - and it records what the read beside that
-// owner lock answered (lockArtifactOwner, liveWrite.ownerClosed), which is what sends a comment's
-// anchor on a closed issue down the cold fork (closedIssueCommentMark).
 func (s *Service) JoinWrite(ctx context.Context, artifactID string) error {
 	if s.shuttingDown(artifactID) {
 		return ErrServiceUnavailable
@@ -1626,49 +1475,10 @@ func (s *Service) JoinWrite(ctx context.Context, artifactID string) error {
 	return err
 }
 
-// SnapshotVersion returns the current immutable version, adding an unnamed version only when the
-// live content has changed since the previous one. The version a comment's anchor is pinned to
-// under WithCommentMarks is taken on a closed issue's document too. A retired document
-// (RetireDocument), read under the owner's lock the version write takes, is given no version: the
-// write is refused with a RetiredDocumentError (retiredWriteRefusal).
 func (s *Service) SnapshotVersion(ctx context.Context, artifactID string, actor model.Actor) (VersionResult, error) {
 	return s.snapshotVersion(ctx, artifactID, actor, false, decisionStepCases{})
 }
 
-// SettleVersion is SnapshotVersion written as the document's settlement writes its version
-// (settlement.commitVersion), inside the caller's joined transaction and under the owner lock it
-// holds: the version moves the open approval request as a settlement's does, keeping it with the
-// person where it holds the text that person was asked about (MoveApprovalAsk's bySettlement,
-// restoresApprovedText): byte for byte, or, where another renderer version stored that text or
-// none stamped it, as stored text this build reads as the version's text (readsAs);
-// on a closed issue it moves no request and carries no approval
-// (versionWrite.closedIssue); and it opens, moves or deletes the edit notice as a settlement's
-// version does (settledEditNotice). Under a context its caller marked as a comment's writes
-// (WithCommentMarks) it runs owner-verified, so a closed issue's document takes it. It writes the
-// version in the caller's transaction, after that transaction's own writes to the document, so
-// every store built from the latest version - the block index and its block texts, the mentions'
-// excerpts, and document_search and the issue's search vector, which the version's insert
-// triggers - holds the document as those writes leave it when the transaction commits, where the
-// settlement those writes arm would write the same version a settle delay later.
-//
-// It is that same version. The settlement versions the document when an update since the latest
-// version changed its content and the latest version does not hold the rendering
-// (latestVersionRow.holds: byte for byte, or, for a version another renderer version wrote or
-// none stamped, as markdown this build reads as that rendering); a snapshot when the latest
-// version does not hold the rendering and, where this renderer version wrote that version, an
-// update since changed the content or its markdown does not read as the rendering
-// (snapshotVersion). For a transaction that changed the content itself, both rules come to the
-// latest version not holding the rendering. A renderer change alone writes no version under
-// either rule, since the latest version holds the same tree in another renderer version's
-// spelling (TestSettlementWritesNoVersionForAnotherRendererVersionsSpellingOfTheSameTree).
-// It names no version, and keeps no editor of a closed issue's
-// (versionWrite.keptEditor): the version credits this transaction's writer, whose change it holds,
-// so its credit is never only a kept editor (settlementVersionCredit.kept). Its approval move and
-// carry are the ones the settlement's version of the same text would make. The settlement
-// the transaction's writes armed still runs: it finds no content changed since this version
-// (contentChangedSinceVersion) and writes none, and it keeps what this leaves to it - the block-id
-// stamp, the ask blocks' repairs and the document's pending-settlement row, with the editor a
-// closed issue keeps past it (clearSettlementPending).
 func (s *Service) SettleVersion(ctx context.Context, artifactID string, actor model.Actor) (VersionResult, error) {
 	return s.snapshotVersion(ctx, artifactID, actor, true, decisionStepCases{})
 }
@@ -1904,14 +1714,6 @@ func (s *Service) currentToken(ctx context.Context, artifactID string) (string, 
 	return nodeToken(tree)
 }
 
-// ApplyOps resolves every requested operation against the document's one Yjs
-// transaction. A conditional edit checks its precondition, resolves the batch,
-// and writes the plan inside that transaction, so no live writer can enter the
-// check-to-apply window. An edit whose live state would pass the decode cap, because of the items
-// the document's earlier versions deleted, is stored as a fresh history of the document while no
-// room of it may be open (batchWrite.options, rebuildUpload), and is refused otherwise, as the
-// decode cap's ErrDocumentTooLarge, which the route serves as the edit's own refusal
-// (isEditRefusal).
 func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error) {
 	tx, joined := txFromContext(ctx)
 	if !joined {
@@ -2135,23 +1937,6 @@ func editTree(current pmdoc.ValidDocument, read func() (*pmdoc.Node, error)) (*b
 	return newBatchTree(tree), nil
 }
 
-// KeepAskBlockInStep writes ask's state, as the answer, resolve and decline routes leave it, into
-// the ask's own block, in the transaction ctx joined, as the release before writes it, at once
-// rather than at the document's next settlement, so the settlement the write arms writes a
-// version showing it. While another build serves (anotherBuildServes), whose pages read an ask's
-// state from its block, it writes the attributes the roll window keeps in step with the asks row
-// (rollWindowAskAttributes); an answer the document has no room for, by what one upload may hold
-// (answerHasRoom), is written without its words - the block says who answered and when
-// (rollWindowAskAttributesWithheld) - and the ask keeps it whole, as the release before writes
-// such a block. Once the fleet is one build it writes the ones a version keeps (keptAskState): the
-// state, and for an answer who answered and when, which the release before's readers of a stored
-// version read the ask's state from, and never the answer's words. An ask with no block, and a
-// block the document no longer holds as an ask, are written nothing, and so is a block whose
-// document is retired (RetireDocument), read under the document owner's lock
-// (retiredUnderOwnerLock): the answer, resolution or decline is taken, and the retired document,
-// which takes no new text, gets none. It serves the roll window's write and the form a version
-// keeps (root-deletes.txt lists it under stored-ask-state), so it goes with the last of those.
-//
 // kept for one release: roll-window-attributes
 // kept for one release: stored-ask-state
 func (s *Service) KeepAskBlockInStep(ctx context.Context, ask model.Ask, actor model.Actor) error {
@@ -2229,13 +2014,6 @@ func (s *Service) KeepAskBlockInStep(ctx context.Context, ask model.Ask, actor m
 	return nil
 }
 
-// NamedVersion records the live document as a deliberately named immutable version. Like
-// SeedText and SnapshotVersion it runs inside the caller's joined transaction, which credits
-// its authors and publishes its events when it commits (Ledger.Commit). It takes the document
-// owner's lock first, the lock its capture's read takes (joinRead) and holds to the version's
-// write, and refuses there a closed issue's document (ErrIssueClosed) and a retired document
-// (RetireDocument), which takes no new text, with a RetiredDocumentError (retiredWriteRefusal):
-// neither is read, so no room of a retired document is loaded for it, and neither is versioned.
 func (s *Service) NamedVersion(ctx context.Context, artifactID, summary string, actor model.Actor) (VersionResult, error) {
 	tx, joined := txFromContext(ctx)
 	if !joined {
@@ -2548,9 +2326,6 @@ func (v latestVersionRow) stored() versions.Stored {
 	return versions.Stored{Number: v.Number, Text: v.markdown, RendererVersion: v.rendererVersion, SchemaVersion: v.schemaVersion}
 }
 
-// VersionOf is the version a read of it answers, built from the Metadata the accessor reads of its
-// row (versions.Version, versions.Newest), since the accessor imports no model: its authors are
-// decoded from the JSON the row stores, and authors that decode to no list of actors are an error.
 func VersionOf(metadata versions.Metadata) (model.Version, error) {
 	version := model.Version{
 		Number:    metadata.Number,
@@ -2642,7 +2417,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 	if err := RecordTaskProgress(ctx, tx, artifactID, tree); err != nil {
 		return versionWriteResult{}, err
 	}
-	changes, blocks, err := s.indexDocument(ctx, tx, artifactID, version.Number, version.CreatedAt, markdown, rendered, spec.settled)
+	changes, blocks, err := s.indexDocument(ctx, tx, artifactID, version.Number, version.CreatedAt, markdown, rendered, spec.settled, spec.deferBlockIndex)
 	if err != nil {
 		return versionWriteResult{}, err
 	}

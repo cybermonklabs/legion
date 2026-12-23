@@ -9,8 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// Every custom step runs as phase.Step, so the reminder follows the claim's stored run and role.
-func TestAPhaseReminderIsArmedForTheDeploymentRoleThatRuns(t *testing.T) {
+func TestAPhaseReminderIsArmedForThePlanRoleThatRuns(t *testing.T) {
 	t.Parallel()
 	const checker claim.Role = "checker"
 	atStep := pods.IdleView{Issue: "LEGION-208", Project: "legion", StepStanding: pods.StepStanding{Phase: phase.Step, Planned: true,
@@ -38,7 +37,6 @@ func TestAPhaseReminderIsArmedForTheDeploymentRoleThatRuns(t *testing.T) {
 	}
 }
 
-// A reminder requires the claim's stored open run, not merely a matching role and generation.
 func TestAPhaseReminderIsArmedOnlyForTheClaimTheStepNames(t *testing.T) {
 	t.Parallel()
 	const keyed, own = claim.Token("legion-legion-legion-209-implementer"), claim.Token("legion-legion-legion-209-tester")

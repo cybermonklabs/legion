@@ -84,7 +84,9 @@ const acceptanceEdgesMigration = "20261222070702_acceptance_edges.up.sql"
 func acceptanceEdgesStore(t *testing.T) *telemetrytest.Store {
 	t.Helper()
 	store := migratedStore(t)
+	holdBlockerRefreshes(t, store)
 	acceptanceEdgesIssues(t).send(store)
+	refreshBlockers(t, store)
 	return store
 }
 
@@ -217,7 +219,7 @@ func TestAStackedPrerequisiteIsABlockedByEdge(t *testing.T) {
 	if got := timelineRows(t, store, "SELECT count() FROM events.issue_blocked_by_edges WHERE project = 'TL' AND issue_key = 'TL-20'"); got != "0" {
 		t.Errorf("events.issue_blocked_by_edges gives TL-20, blocked by nothing, %s edges", got)
 	}
-	restore := changedViewOf(t, store, acceptanceEdgesMigration, "issue_blocked_by_edges",
+	restore := changedBlockerRules(t, store, "issue_blocked_by_edges_rules",
 		"arrayFilter(i -> has(sets[i].3, b) AND (i = 1 OR NOT has(sets[i - 1].3, b)), arrayEnumerate(sets))",
 		"arrayFilter(i -> i = length(sets) AND has(sets[i].3, b), arrayEnumerate(sets))")
 	if got := timelineRows(t, store, edgesQuery); strings.Contains(got, "TL-20") {

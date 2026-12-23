@@ -29,19 +29,12 @@ import {
 } from "./lib/lanes";
 import { type WaitingMerge, waitingSeries } from "./lib/waiting";
 
-// ECharts is loaded only here, dynamically, through `echarts-parts.ts`, which registers only the
-// parts this chart draws: it ships in a chunk that only the /delivery route's own chunk imports,
-// never in the app shell. Nothing else imports `echarts-parts.ts`, and no module but it imports
-// ECharts' code (this one imports its types alone).
-
 const GLOBAL_DEPLOY_X = 0.15;
 const GLOBAL_FAILURE_X = 0.85;
 const GLOBAL_WAITING_X0 = 0.15;
 const GLOBAL_WAITING_X1 = 0.85;
-const INITIAL_VISIBLE_MS = 5 * 86_400_000; // ~5 days on first paint
+const INITIAL_VISIBLE_MS = 5 * 86_400_000;
 
-// The chart draws on a canvas, so its colours are values, not Tailwind classes: each is read from
-// its `styles.css` token, which carries its light and its dark value.
 const TIMELINE_COLOR_TOKENS = [
   "--color-chart-axis",
   "--color-chart-label",
@@ -62,8 +55,6 @@ export type TimelineSelection =
 
 interface Props {
   prs: readonly DeliveryPR[];
-  /** Every merge the waiting line counts, whatever the brush: the server's `waiting` and the
-   *  read window's tracked merges (`waitingSeries`). */
   waiting: readonly WaitingMerge[];
   runs: readonly DeliveryRun[];
   window: { start: string; end: string };
@@ -73,20 +64,15 @@ interface Props {
   filters: Filters;
   components: Readonly<Record<string, DeliveryComponent>>;
   sessionGroups: readonly DeliverySessionGroup[];
-  /** Coloured by Parent agent: the values chosen to have their own colour and lane. */
   chosen: readonly string[];
   onSelect: (selection: TimelineSelection) => void;
   onBrush: (range: { start: string; end: string }) => void;
 }
 
-/** A point the chart was handed, as a click or the tooltip reads it back: what it is, its id, and
- *  its tooltip text. */
 type ChartPoint =
   | { kind: "pr"; id: string; tip: string }
   | { kind: "deploy" | "failure"; id: number; tip: string };
 
-/** The `ChartPoint` echarts hands back for a clicked or hovered item, or null for anything else
- *  (the waiting line's points, which carry no kind). */
 function chartPoint(data: unknown): ChartPoint | null {
   if (typeof data !== "object" || data === null) return null;
   if (!("kind" in data) || !("id" in data) || !("tip" in data)) return null;
@@ -97,19 +83,12 @@ function chartPoint(data: unknown): ChartPoint | null {
   return null;
 }
 
-// Deterministic per-PR jitter so merges sharing a timestamp/lane don't stack exactly on top of
-// one another — not cryptographic, just spread.
 function jitterFor(id: string): number {
   let hash = 0;
   for (let i = 0; i < id.length; i++) hash = (hash * 31 + id.charCodeAt(i)) >>> 0;
   return (hash % 100) / 100;
 }
 
-/** The delivery timeline: time runs down the left axis, newest at the top. One column holds the
- *  successful production deploys (sized by the PRs they shipped), the pipeline failures and the
- *  step line of merged PRs waiting for production; the merges, coloured by `colorBy` and rework
- *  drawn as diamonds, fill one more column, or one per value with swimlanes on. A plain wheel pans
- *  through time and Ctrl+wheel zooms; dragging up or down sets a brush window. */
 export function Timeline({
   prs,
   waiting,
@@ -126,23 +105,17 @@ export function Timeline({
   onBrush,
 }: Props): ReactNode {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  // The chart instance is state, not a ref: the data effect below depends on it, so the first
-  // render after `echarts.init` resolves (asynchronously, in the mount effect) always runs the
-  // data effect at least once with a ready chart.
   const [chart, setChart] = useState<EChartsType | undefined>(undefined);
   const encodeHTMLRef = useRef<(text: string) => string>((text) => text);
   const lastWindowKeyRef = useRef<string | null>(null);
   const justBrushedRef = useRef(false);
   const [containerWidth, setContainerWidth] = useState(900);
-  // The band drawn while a brush drag is in progress, in chart pixels.
   const [dragBand, setDragBand] = useState<{ y0: number; y1: number } | null>(null);
   const colors = useColorTokens(TIMELINE_COLOR_TOKENS);
 
   const windowStartMs = new Date(timeWindow.start).getTime();
   const windowEndMs = new Date(timeWindow.end).getTime();
 
-  // Read inside the mount effect's handlers, which otherwise close over the first render's
-  // values forever.
   const boundsRef = useRef({ start: windowStartMs, end: windowEndMs });
   boundsRef.current = { start: windowStartMs, end: windowEndMs };
   const onSelectRef = useRef(onSelect);
@@ -164,9 +137,6 @@ export function Timeline({
     [prs, colorBy, lanes, filters, containerWidth, components, sessionGroups, chosen]
   );
 
-  // Maps every original colorKeyFor() value (including ones folded into "Other") to the lane it's
-  // actually drawn in — merges keep their own color regardless, only their x-position groups by
-  // this.
   const keyToLaneKey = useMemo(() => {
     const map = new Map<string, string>();
     const shownKeys = new Set(laneList.map((lane) => lane.key));
@@ -177,7 +147,6 @@ export function Timeline({
     return map;
   }, [prs, colorBy, laneList]);
 
-  // +1: lane 0 is the global column.
   const laneIndex = useMemo(
     () => new Map(laneList.map((lane, i) => [lane.key, i + 1] as const)),
     [laneList]
@@ -201,12 +170,8 @@ export function Timeline({
   const waitingPoints = useMemo(() => waitingSeries(waiting, timeWindow), [waiting, timeWindow]);
   const maxWaiting = Math.max(1, ...waitingPoints.map((point) => point.count));
 
-  // What the chart shows, for a screen reader: the host's label, and ECharts' own aria
-  // description, which writes the same text onto the host once the chart initialises.
   const summary = `Delivery timeline, ${new Date(windowStartMs).toLocaleString()} to ${new Date(windowEndMs).toLocaleString()}: ${deploys.length} production deploys, ${failures.length} pipeline failures, ${prs.length} merged pull requests, ${waitingPoints[0]?.count ?? 0} waiting to deploy at the start. The List view holds the same pull requests as a table, each deployed one linking its deploy.`;
 
-  // ECharts instance lifecycle: init once, resize on container changes, and dispose on unmount.
-  // Options (series/axes) are pushed by a separate effect below, keyed on the actual data.
   useEffect(() => {
     let disposed = false;
     let cleanup: (() => void) | undefined;
@@ -232,13 +197,6 @@ export function Timeline({
         );
       });
 
-      // Ctrl+wheel (and trackpad pinch, which Chrome delivers as ctrl+wheel) zooms the time axis
-      // around the pointer; a plain wheel keeps panning through time via the "inside" dataZoom's
-      // own moveOnMouseWheel below. ECharts checks each wheel behavior independently, so
-      // `moveOnMouseWheel: true` fires on every wheel event whatever ctrlKey says, and a
-      // config-only `zoomOnMouseWheel: 'ctrl'` would zoom AND pan on every ctrl+wheel. Capturing
-      // the event here, before it reaches zrender's own wheel listener, and handling ctrl+wheel
-      // entirely ourselves avoids that; preventDefault also stops the browser's page zoom.
       const onWheel = (event: WheelEvent) => {
         if (!event.ctrlKey) return;
         event.preventDefault();
@@ -275,12 +233,6 @@ export function Timeline({
       };
       el.addEventListener("wheel", onWheel, { capture: true, passive: false });
 
-      // Brush: manual zrender pointer tracking, not ECharts' built-in brush component, which
-      // intercepts every mousedown (it calls preventDefault whether or not a drag starts) and so
-      // makes clicking a dot to open its drill-down and setting a brush window mutually
-      // exclusive. `convertFromPixel` takes the one y offset an axis-only finder expects. A drag
-      // starts a brush only inside the plot grid: the zoom slider sits on the same canvas, at its
-      // right edge, and dragging it must zoom, never set a window.
       let dragStart: { y: number } | null = null;
       const zr = instance.getZr();
       const onPointerDown = (event: { offsetX: number; offsetY: number }): void => {
@@ -304,7 +256,6 @@ export function Timeline({
         justBrushedRef.current = true;
         onBrushRef.current(range);
       };
-      // A drag released outside the chart never reaches zrender's mouseup: cancel it.
       const onWindowMouseUp = (): void => {
         dragStart = null;
         setDragBand(null);
@@ -332,8 +283,6 @@ export function Timeline({
     };
   }, []);
 
-  // Data/option updates: pushed onto the live instance rather than re-creating the chart, so
-  // zoom/pan state survives a filter change.
   useEffect(() => {
     if (chart === undefined) return;
     const encodeHTML = encodeHTMLRef.current;
@@ -393,11 +342,6 @@ export function Timeline({
     const initialEnd = windowEndMs;
     const initialStart = Math.max(windowStartMs, initialEnd - INITIAL_VISIBLE_MS);
 
-    // Only reset the visible zoom/pan range when the window itself changes (first mount, or a
-    // new brush selection) — a facet/colorBy/lanes toggle or a live refetch re-runs this effect
-    // with the same window and must leave the reader's scroll position alone. A brush-set window
-    // shows in full (`justBrushedRef`) instead of slicing to the last INITIAL_VISIBLE_MS the way
-    // the default window does on first paint.
     const windowKey = `${timeWindow.start}|${timeWindow.end}`;
     const isNewWindow = lastWindowKeyRef.current !== windowKey;
     lastWindowKeyRef.current = windowKey;
@@ -422,9 +366,6 @@ export function Timeline({
           min: windowStartMs,
           max: windowEndMs,
           axisLine: { lineStyle: { color: colors["--color-chart-axis"] } },
-          // Object form: echarts picks the tick granularity to fit the current zoom level (day
-          // ticks zoomed out, hour ticks once zoomed in); this only supplies the format per
-          // granularity, so scrolled-back dates stay dated (month + day).
           axisLabel: {
             color: colors["--color-chart-label"],
             fontSize: 10,
@@ -462,8 +403,6 @@ export function Timeline({
         ],
         tooltip: {
           trigger: "item",
-          // Whole inside the chart, whose wrapper clips (below): confined to it, and wrapping to
-          // its width, since ECharts sets nowrap and a long title is wider than a phone's chart.
           confine: true,
           extraCssText: "white-space: normal; overflow-wrap: anywhere; max-width: min(24rem, 90%);",
           formatter: (params: unknown) => {
@@ -538,9 +477,7 @@ export function Timeline({
 
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col select-none">
-      {/* Lane header row: plain HTML, not echarts, so labels stay crisp and always visible
-          without syncing with the chart's zoom and pan. Padding matches the echarts grid's
-          left/right margins so columns line up. */}
+      {}
       <div
         className={`flex border-b pb-1 text-xs ${borderDefault} ${textMutedOnCanvas}`}
         style={{ paddingLeft: LEFT_AXIS_WIDTH, paddingRight: RIGHT_SLIDER_WIDTH }}
@@ -564,9 +501,7 @@ export function Timeline({
           </div>
         ))}
       </div>
-      {/* Clipped: ECharts draws its tooltip inside the host, and its first paint at a press can
-          stand past the chart's edge for a frame, which on a phone widens the layout viewport
-          and scrolls the page under the finger. */}
+      {}
       <div className="relative min-h-0 w-full flex-1 overflow-hidden">
         <div
           aria-label={summary}

@@ -8,29 +8,23 @@ import (
 	"net"
 )
 
-// Client calls agent/v1 on the Dispatch server's Unix socket.
 type Client struct {
-	Path string
-	// Secret is what the server wrote to the agent's standard input, SecretSize bytes.
+	Path   string
 	Secret []byte
 }
 
-// Hello says the agent started under request's instance id.
 func (c Client) Hello(ctx context.Context, request HelloRequest) (HelloAnswer, error) {
 	var answer HelloAnswer
 	err := c.do(ctx, CallHello, request, &answer)
 	return answer, err
 }
 
-// Claim waits for a ready run and takes it; a nil Run is none within the server's wait.
 func (c Client) Claim(ctx context.Context, request ClaimRequest) (ClaimAnswer, error) {
 	var answer ClaimAnswer
 	err := c.do(ctx, CallClaim, request, &answer)
 	return answer, err
 }
 
-// Renew renews the instance's leases, and is answered once the server's wait ends or a run of
-// them is stopped.
 func (c Client) Renew(ctx context.Context, request RenewRequest) (RenewAnswer, error) {
 	var answer RenewAnswer
 	err := c.do(ctx, CallRenew, request, &answer)
@@ -43,7 +37,6 @@ func (c Client) Step(ctx context.Context, request StepRequest) (StepAnswer, erro
 	return answer, err
 }
 
-// Frames appends frames to a run's events, saving no step.
 func (c Client) Frames(ctx context.Context, request FramesRequest) (FramesAnswer, error) {
 	var answer FramesAnswer
 	err := c.do(ctx, CallFrames, request, &answer)
@@ -101,8 +94,6 @@ func (c Client) do(ctx context.Context, call string, request, answer any) error 
 	return nil
 }
 
-// cut is the error of a call whose frame could not be sent or read: the context's own error where
-// it ended the call, so a caller that gave up reads its own cancellation.
 func (c Client) cut(ctx context.Context, call, what string, err error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return errors.Join(ctxErr, fmt.Errorf("%s %s: %w", what, call, err))

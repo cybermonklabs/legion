@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
 
-// rigGitHubCore holds the App and commit graph shared by the GitHub stand-ins. Each stand-in
-// defines its own pull request list, repository metadata and GraphQL answers.
 type rigGitHubCore struct {
 	t          *testing.T
 	url        string
@@ -24,8 +22,7 @@ type rigGitHubCore struct {
 	parents    map[string][]string
 	refs       map[string]string
 	repository string
-	// requests is nil for a stand-in that does not inspect request history.
-	requests *rigGitHubRequests
+	requests   *rigGitHubRequests
 }
 
 type rigGitHubRequests struct {
@@ -34,7 +31,6 @@ type rigGitHubRequests struct {
 	refWrites []doneByChecksRefWrite
 }
 
-// doneByChecksRefWrite is one successful ref write, in the order GitHub applied it.
 type doneByChecksRefWrite struct {
 	method, branch, sha, caller string
 }
@@ -59,7 +55,6 @@ func (g *rigGitHubCore) registerRoutes(routes *http.ServeMux, repo string) {
 	routes.HandleFunc("/", g.noRoute)
 }
 
-// standInCaller distinguishes the daemon's App lease from calls using other credentials.
 func standInCaller(r *http.Request) string {
 	if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer "+workflowAppToken) {
 		return "daemon"
@@ -125,7 +120,6 @@ func (g *rigGitHubCore) repositories(w http.ResponseWriter, _ *http.Request) {
 	g.write(w, http.StatusOK, map[string]any{"total_count": 1, "repositories": []any{map[string]any{"full_name": g.repository}}})
 }
 
-// resolve returns the commit named by a branch or SHA. Its caller holds g.mu.
 func (g *rigGitHubCore) resolve(ref string) (string, bool) {
 	if head, branch := g.refs[ref]; branch {
 		return head, true
@@ -134,7 +128,6 @@ func (g *rigGitHubCore) resolve(ref string) (string, bool) {
 	return ref, held
 }
 
-// holds checks whether commit equals ancestor or descends from it. Its caller holds g.mu.
 func (g *rigGitHubCore) holds(commit, ancestor string) bool {
 	if commit == ancestor {
 		return true
@@ -201,7 +194,6 @@ func (g *rigGitHubCore) ref(w http.ResponseWriter, r *http.Request) {
 	g.write(w, http.StatusOK, rigGitHubRef(branch, head))
 }
 
-// setRef changes the graph and, if enabled, records the write while the caller holds g.mu.
 func (g *rigGitHubCore) setRef(branch, sha, method, caller string) {
 	g.refs[branch] = sha
 	if g.requests != nil {
@@ -305,7 +297,6 @@ func (p rigGitHubPull) answer(title string, labels []any) map[string]any {
 	return answer
 }
 
-// synchronizeRigPull updates the pull and the refs before publishing the webhook.
 func (g *doneByChecksGitHub) synchronizeRigPull(number int, push rigDaemonPush, mergeable bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -320,18 +311,12 @@ func (g *doneByChecksGitHub) synchronizeRigPull(number int, push rigDaemonPush, 
 	g.parents[push.Head] = push.Parents
 }
 
-// publishRigPull publishes the stand-in's pull request observation, with title and body as its
-// prose, under envelope ID event.
 func publishRigPull(p *liveProof, pull rigGitHubPull, title, body, action, event string) string {
 	p.t.Helper()
 	subject, payload := rigPullEvent(p.t, pull, title, body, action)
 	return p.publish(subject, "github", event, payload)
 }
 
-// rigPullEvent is GitHub's pull_request event of action on pull as Envoy's listener relays it
-// (contracts.githubPayload), with title and body as its prose: the subject Dispatch's intake reads
-// it on and its payload, which holds the head repository Dispatch holds the attribution to, and a
-// merge's commit, time and author.
 func rigPullEvent(t testing.TB, pull rigGitHubPull, title, body, action string) (string, string) {
 	t.Helper()
 	fields := map[string]string{

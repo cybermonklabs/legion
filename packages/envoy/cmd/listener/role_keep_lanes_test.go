@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestARepeatOfAKeptSendStoresOneCopy checks the stored copy's deadline and the same
-// message ID on every lane while a copy waits, then checks that a finished copy can be kept again.
 func TestARepeatOfAKeptSendStoresOneCopy(t *testing.T) {
 	t.Parallel()
 	rig := newHourRig(t)
@@ -52,7 +50,6 @@ func TestARepeatOfAKeptSendStoresOneCopy(t *testing.T) {
 		return answer
 	}
 	first := keep("3h")
-	// Locate the first stored copy by its event ID so the repeat itself is exercised.
 	var firstAt time.Time
 	for _, filter := range []string{"notifications.envoy.kept.for.*.role." + role, "notifications.envoy.kept.role." + role} {
 		for _, stored := range rig.stored(filter) {
@@ -112,8 +109,6 @@ func TestARepeatOfAKeptSendStoresOneCopy(t *testing.T) {
 	}
 }
 
-// TestCopiesOfDifferentKeepTimesEndEachAtItsOwnEnd checks that a waiting 3-hour copy
-// neither delays expiry notices and dead letters nor lets the shorter copies go stale.
 func TestCopiesOfDifferentKeepTimesEndEachAtItsOwnEnd(t *testing.T) {
 	t.Parallel()
 	rig := newHourRig(t)
@@ -140,8 +135,6 @@ func TestCopiesOfDifferentKeepTimesEndEachAtItsOwnEnd(t *testing.T) {
 	defaultCopy := rig.copyOf(role, ordinary.EventID)
 	rig.settle(role)
 
-	// The response names the deadline to millisecond precision. Move a minute past it, so
-	// classification cannot depend on the sub-millisecond portion of the server's store time.
 	sweep := newKeptRoleSweep()
 	rig.holdClock(time.UnixMilli(short.KeptUntil).Add(time.Minute))
 	sweepAgain(t, listener.cfg, sweep)
@@ -175,8 +168,6 @@ func TestCopiesOfDifferentKeepTimesEndEachAtItsOwnEnd(t *testing.T) {
 	}
 }
 
-// TestKeepTimeLanesDrainAndSweepEachLane checks independent lane claims and expiry, and
-// the one sweep position shared by the lanes even if a scan fails or one lane still holds a copy.
 func TestKeepTimeLanesDrainAndSweepEachLane(t *testing.T) {
 	t.Parallel()
 	t.Run("claim drains other lanes while one is busy, then drains that lane in order", func(t *testing.T) {
@@ -247,8 +238,6 @@ func TestKeepTimeLanesDrainAndSweepEachLane(t *testing.T) {
 			t.Fatalf("connect the sweeping listener through the relay: %v", err)
 		}
 		t.Cleanup(func() { faulty.Close() })
-		// Close only the scanning connection after its first read and before its second on the
-		// default family. The context stays open, so a scan that reports completion can advance.
 		relay.pause(fmt.Sprintf(`{"seq":%d,"next_by_subj":"notifications.envoy.kept.role.`, before.sequence+1), 1, faulty.Conn.Close)
 		cfg := listener.cfg
 		cfg.client = faulty
@@ -275,8 +264,6 @@ func TestKeepTimeLanesDrainAndSweepEachLane(t *testing.T) {
 		if got := rig.expiryNotices(role); len(got) != 3 || slices.ContainsFunc(got, func(notice storedNotice) bool { return notice.notice.Sequence == waiting.Sequence }) {
 			t.Errorf("notices after the default keep ends = %d, want three expired copies and no notice for the 3-hour copy", len(got))
 		}
-		// The first completed pass took its heads before its handovers, so the next pass can
-		// first see the earlier copy finished and advance to the waiting lane's oldest copy.
 		sweepAgain(t, listener.cfg, sweep)
 		if sweep.from != waiting.Sequence {
 			t.Errorf("the waiting lane held the next scan at %d, want %d", sweep.from, waiting.Sequence)
@@ -295,10 +282,6 @@ func TestKeepTimeLanesDrainAndSweepEachLane(t *testing.T) {
 	})
 }
 
-// storeInterleavedLaneCopy writes a fixture directly so an automatic handover cannot settle a
-// lane before the test installs its claim or starts its sweep. A copy with a keep time is
-// Dispatch's, a role publish under source dispatch whose end Dispatch is told of
-// (bus.KeptCopyDispatchKept); one with none is the listener's.
 func storeInterleavedLaneCopy(t *testing.T, rig *hourRig, role, subject, keepFor, label string) bus.StoredMessage {
 	t.Helper()
 	item := listenerCopy(role, "", label)
@@ -328,8 +311,6 @@ type laneLookupResult struct {
 	err   error
 }
 
-// startLaneLookup runs the discovery of role's lanes as a handover makes it, under a guard of
-// role's own and a context marked as made under it (bus.WithLockHeld).
 func startLaneLookup(t *testing.T, ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) <-chan laneLookupResult {
 	t.Helper()
 	guard := heldKeptRoleGuard(t, newRoleKeepGuards(), role)
@@ -341,8 +322,6 @@ func startLaneLookup(t *testing.T, ctx context.Context, cfg listenerDeliveryHand
 	return done
 }
 
-// heldKeptRoleGuard takes role's guard in guards as drainKeptRole does, for a row that calls a part
-// of the handover directly, which runs under a guard its caller holds.
 func heldKeptRoleGuard(t *testing.T, guards *roleKeepGuards, role string) *keptRoleGuard {
 	t.Helper()
 	guard := &keptRoleGuard{take: func(ctx context.Context) (func(), bool) { return guards.hold(ctx, role) }}
@@ -352,9 +331,6 @@ func heldKeptRoleGuard(t *testing.T, guards *roleKeepGuards, role string) *keptR
 	return guard
 }
 
-// reportsInline runs a report a walk owes (walkKeptRole's owe) at once, for a row that calls the
-// walk directly, with no handover to run it off the role's guard: the report has run by the time
-// the walk returns.
 func reportsInline(report func()) { report() }
 
 func laneLookupClient(t *testing.T) (*listenerRelay, *bus.Client, *bus.Client) {
@@ -423,7 +399,6 @@ func TestAKeptLaneLookupThatFailsOtherwiseIsNotSentAgain(t *testing.T) {
 	}
 }
 
-// dropLookupAndKeepHold closes the links while keeping the current hold for the next connection.
 func dropLookupAndKeepHold(relay *listenerRelay) {
 	relay.mu.Lock()
 	defer relay.mu.Unlock()
@@ -437,7 +412,6 @@ func dropLookupAndKeepHold(relay *listenerRelay) {
 	relay.heldBy = nil
 }
 
-// discoveryDeadlineClock records when a caller reads DeadlineExceeded on its discovery context.
 type discoveryDeadlineClock struct {
 	*clocktest.Fake
 	once     sync.Once

@@ -52,10 +52,6 @@ func init() {
 	})
 }
 
-// SubmittedReviewView is one review the daemon submitted for a claim of the issue
-// (record.SubmittedReview): the pull request, GitHub's review id, the event, the head the review
-// was posted at, the claim and the session that claim registered, the entry the claim served, and
-// when GitHub took it (the time the daemon recorded it, where GitHub gave none).
 type SubmittedReviewView struct {
 	Repo        string             `json:"repo"`
 	Number      int                `json:"number"`
@@ -68,7 +64,6 @@ type SubmittedReviewView struct {
 	SubmittedAt time.Time          `json:"submittedAt"`
 }
 
-// SubmittedReviewViewsOf is reviews as the issue record serves them, in their order, nil for none.
 func SubmittedReviewViewsOf(reviews []record.SubmittedReview) []SubmittedReviewView {
 	var views []SubmittedReviewView
 	for _, review := range reviews {

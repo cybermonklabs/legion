@@ -46,8 +46,6 @@ var _ = declareRow(func(s *server) routeRow {
 	}
 })
 
-// meInboxAtACut is what GET /api/v2/me/inbox answers at a cut, the read class's AtACut, which its
-// description repeats (TestEveryAnswersRouteDeclaresAsOfInTheOpenAPIDocument).
 const meInboxAtACut = "At a cut the read answers the ask entries open at the cut, by the rule GET /api/v1/inbox " +
 	"applies at a cut. It answers no thread entry, no total and no count: user_threads, the agent marks and the " +
 	"snoozes keep no history, and Dispatch-As-Of-Absent names each member it leaves out."

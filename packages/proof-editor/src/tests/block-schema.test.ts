@@ -315,8 +315,6 @@ await test("headless Proof rejects a content rule naming an unknown node type", 
   let thrown: unknown;
   try {
     await createHeadlessProof({
-      // A content rule off the wire is not one of the three the shape declares, which is what
-      // this case is: the editor is held to refusing it when the schema is built.
       blockSchema: {
         version: 1,
         types: [
@@ -478,7 +476,6 @@ const pointerSchema = {
   ],
 } as const;
 
-/** A plan task whose `needs` and `parent` are `block[]` attributes, as Dispatch's manifest declares them. */
 const planTaskSchema = {
   version: 1,
   types: [
@@ -599,8 +596,6 @@ await test("minutes attributes parse, edit and serialize whole minutes", async (
       content: [{ ...before.child(0).toJSON(), attrs: { blockId: "timed-1", duration: value } }],
     });
     const serializeError = thrownBy(() => proof.serializeMarkdown(invalid));
-    // A whole count outside the bound is one a document may hold, which no write sets and the
-    // serializer writes as the plain count.
     const held = typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
     assert(
       held
@@ -611,8 +606,6 @@ await test("minutes attributes parse, edit and serialize whole minutes", async (
     );
   }
 
-  // Exercise the live editor's parser, commands, serializer and the browser clipboard's actual
-  // DOM rules, not a second grammar or a mock of the typed-block parser.
   await withMarksEditor(
     markdown("45"),
     ({ handle, view }) => {
@@ -721,8 +714,6 @@ await test("a block pointer attribute reads and writes exactly the values the sh
   const claims = await createHeadlessProof({ blockSchema: pointerSchema });
   const tasks = await createHeadlessProof({ blockSchema: planTaskSchema });
   for (const { value, ok, why, problem, attribute } of DISPATCH_BLOCK_POINTER_VALUES) {
-    // A row that names an attribute tests that attribute's own rule, on a plan task; every other
-    // row holds for any block[] attribute, tested on a claim's serves.
     const name = attribute ?? "serves";
     const proof = attribute === undefined ? claims : tasks;
     const markdown =
@@ -736,8 +727,6 @@ await test("a block pointer attribute reads and writes exactly the values the sh
         JSON.stringify(block.attrs[name]) === JSON.stringify(want),
         `${why}: ${name} = ${JSON.stringify(block.attrs[name])}`
       );
-      // The editor writes an empty attribute as its bare name, which the server reads as `=""`
-      // (pmdoc directive.go); every other value is written back exactly as it was read.
       const expected = value === "" ? markdown.replace(`${name}=""`, name) : markdown;
       const written = proof.serializeMarkdown(proof.parseMarkdown(markdown));
       assert(
@@ -908,9 +897,6 @@ await test("a pasted typed block carrying a refused block pointer is not read as
   );
 });
 
-// The shapes of this build's version-15 schema the rules below read, all read from version 12 and
-// created from version 15: a decision and an ask that a reading closes, an ask attribute, and
-// attributes markdown never carries.
 const readingSchema = {
   version: 15,
   types: [
@@ -1032,8 +1018,6 @@ await test("a reading stands only after the content of a decision or an ask, and
   ] as const) {
     assert(thrownBy(build) !== undefined, `a reading in ${name} was built`);
   }
-  // A decision is built from a shared document whatever order its blocks stand in (the next
-  // case), but its content rule still holds every local edit, paste and parse to it.
   const misordered = schema.nodes.decision.create({ blockId: "d1" }, [
     reading(),
     paragraph("We ship."),
@@ -1064,9 +1048,6 @@ await test("an ask or a decision holding readings is built from a shared documen
     { blockId: "r1" },
     paragraph("The agent reads it so.")
   );
-  // y-prosemirror deletes an element whose node createChecked refuses, so an ask or a decision a
-  // collaborator's edit left with a paragraph after its reading must still be built, its reading
-  // kept.
   for (const name of ["ask", "decision"] as const) {
     const built = schema.nodes[name].createChecked({ blockId: "b1" }, [
       paragraph("Which day?"),
@@ -1078,7 +1059,6 @@ await test("an ask or a decision holding readings is built from a shared documen
       `${name} = ${built.toString()}`
     );
   }
-  // What it may hold is still the block group and its readings, so no inline node.
   assert(
     thrownBy(() =>
       schema.nodes.decision.createChecked({ blockId: "d1" }, [schema.text("loose")])

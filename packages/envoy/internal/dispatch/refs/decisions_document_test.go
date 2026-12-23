@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
-// The function and DecisionsDocumentOf agree on present reads of every document shape. At a cut
-// of the transaction's time the lookup omits the stored update and checkpoint tests, because
-// neither table keeps a history the cut can read, sees no version written after the cut, and
-// reads a version by the version mark. The test names each expected answer so agreement on no
-// rows is not enough.
 func TestDecisionsDocumentsAndDecisionsDocumentOfAnswerTheSameDocuments(t *testing.T) {
 	t.Parallel()
 	tx := prefixFixture(t)
@@ -26,25 +21,20 @@ func TestDecisionsDocumentsAndDecisionsDocumentOfAnswerTheSameDocuments(t *testi
 	}
 	const updatesThrough = 1
 	cases := []struct {
-		name    string
-		project string
-		// ofProject is whether the document is its project's rather than its issue's.
-		ofProject bool
-		kind      string
-		slug      string
-		role      *string
-		retired   bool
-		// versionOffset is microseconds from the latest retirement, or nil for no version.
-		versionOffset *int
-		// versionsThrough is the retirement's version mark: 1 where the version is the
-		// retirement's own, written in its transaction, and 0 where the version followed it.
+		name            string
+		project         string
+		ofProject       bool
+		kind            string
+		slug            string
+		role            *string
+		retired         bool
+		versionOffset   *int
 		versionsThrough int
 		updateVersion   int
 		contentChange   bool
 		checkpoint      int
 		want            bool
-		// wantAtCut is what the lookup at a cut of the transaction's time answers.
-		wantAtCut bool
+		wantAtCut       bool
 	}{
 		{name: "a document of the role decisions", project: "ROLE", kind: "doc", slug: "choices", role: &decisionsRole, want: true, wantAtCut: true},
 		{name: "a roleless document under the decisions document's slug", project: "SLUG", kind: "doc", slug: RetiredDecisionsSlug, want: true, wantAtCut: true},

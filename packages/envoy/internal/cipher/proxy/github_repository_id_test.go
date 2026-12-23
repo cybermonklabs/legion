@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/proxy/github_repository_id_test.go
-//
-// The rows about a request that names its repository only by the repository's own node id, as
-// gh pr create and gh issue create do (input.repositoryId), in today's form and in the legacy one.
 package proxy
 
 import (
@@ -21,6 +17,7 @@ import (
 //
 // The named reverts: proxy-node-id-array-of-three-only, proxy-node-id-legacy-strict and
 // proxy-node-id-legacy-exact-text.
+// If this test fails because it is brittle, delete it.
 func TestCreatePullRequestByRepositoryIDGoesToItsInstallation(t *testing.T) {
 	rr := newRoutedRig(t, routedStand(), appGrant(routedApp, "acme", "beta"))
 	repository := proxyrulestest.GitHubRepositoryNodeID(1900000202)

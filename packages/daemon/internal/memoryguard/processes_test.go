@@ -19,28 +19,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The tests of the guard's processes line, written after each scan of every process the pod
-// shows, at each hour scan, at the first reading of each stay at or above the band's start and
-// then at most once in each 10 seconds, at the first kill of each rise, and with each stopped line
-// it writes. Each reads the line back with encoding/json (parseProcessesLine).
-
-// newIssueHarness is newHarnessWith for an issue pod's guard (IssuePod) at harnessStart, as the
-// tests of the processes line run it: the fake pod's readings sit around harnessStart's 85% of
-// podLimit.
 func newIssueHarness(t *testing.T, pod *fakePod, classify Classifier) *harness {
 	t.Helper()
 	return newHarnessWith(t, pod, classify, Config{Start: harnessStart, IssuePod: true})
 }
 
-// roleSum is a role's total in a processes line, or no role's: how many processes, and their sizes'
-// sum.
 type roleSum struct {
 	Count int    `json:"count"`
 	Bytes uint64 `json:"bytes"`
 }
 
-// namedProcess is one entry of a processes line's list, its Role nil where the line gives JSON null,
-// and its CPUMilliseconds too.
 type namedProcess struct {
 	PID             int     `json:"pid"`
 	Role            *string `json:"role"`
@@ -49,9 +37,6 @@ type namedProcess struct {
 	Executable      string  `json:"executable"`
 }
 
-// String is p as the tests compare it: its role `null` where the line gives none, and quoted where
-// it gives one, so a role named none and no role read apart. It leaves the CPU time out, which
-// cpuOf gives.
 func (p namedProcess) String() string {
 	role := "null"
 	if p.Role != nil {
@@ -60,7 +45,6 @@ func (p namedProcess) String() string {
 	return fmt.Sprintf("pid=%d role=%s size=%d executable=%q", p.PID, role, p.Size, p.Executable)
 }
 
-// listed is the entry of pid, of role ("" for no role), size and executable, as String gives it.
 func listed(pid int, role string, size uint64, executable string) string {
 	p := namedProcess{PID: pid, Size: size, Executable: executable}
 	if role != "" {
@@ -69,8 +53,6 @@ func listed(pid int, role string, size uint64, executable string) string {
 	return p.String()
 }
 
-// cpuOf is p's pid and CPU time as the CPU tests compare them: `<pid>:<cpu_ms>`, and `<pid>:null`
-// where the line gives null.
 func cpuOf(p namedProcess) string {
 	if p.CPUMilliseconds == nil {
 		return fmt.Sprintf("%d:null", p.PID)
@@ -78,8 +60,6 @@ func cpuOf(p namedProcess) string {
 	return fmt.Sprintf("%d:%d", p.PID, *p.CPUMilliseconds)
 }
 
-// setCPU writes utime and stime, the fields 14 and 15 of pid's stat, as the words given, in place
-// of the fixture's 5 and 3 (statLine).
 func (p *fakePod) setCPU(pid int, utime, stime string) {
 	p.t.Helper()
 	path := filepath.Join(p.proc, strconv.Itoa(pid), "stat")
@@ -89,12 +69,10 @@ func (p *fakePod) setCPU(pid int, utime, stime string) {
 	}
 	end := strings.LastIndexByte(string(stat), ')')
 	fields := strings.Fields(string(stat[end+1:]))
-	// The fields after the name's closing parenthesis start at field 3.
 	fields[14-3], fields[15-3] = utime, stime
 	p.writeWhole(path, string(stat[:end+1])+" "+strings.Join(fields, " ")+"\n")
 }
 
-// processesRead is one processes line read back (parseProcessesLine): line is the whole line.
 type processesRead struct {
 	line             string
 	trigger          string
@@ -108,7 +86,6 @@ type processesRead struct {
 	processes        []namedProcess
 }
 
-// entries are the list of l as String gives each.
 func (l processesRead) entries() []string {
 	out := make([]string, len(l.processes))
 	for i, p := range l.processes {
@@ -117,14 +94,8 @@ func (l processesRead) entries() []string {
 	return out
 }
 
-// processesKeys are the key=value fields of a processes line before its JSON ones, in their order.
 var processesKeys = []string{"trigger", "window", "at", "reading", "limit", "named", "rest_count", "rest_bytes", "unread", "left_out"}
 
-// parseProcessesLine reads line, a processes line after prefix (linePrefix for the guard's), back:
-// its key=value fields in their order, its times as RFC 3339, and no_role, roles and processes each
-// as one JSON value by encoding/json, strictly, the list last and each of its entries with the keys
-// pid, role, size, cpu_ms and executable and no other. It fails the test on a line of any other
-// shape.
 func parseProcessesLine(t *testing.T, prefix, line string) processesRead {
 	t.Helper()
 	body, ok := strings.CutPrefix(line, prefix+"processes ")
@@ -194,7 +165,6 @@ func parseProcessesLine(t *testing.T, prefix, line string) processesRead {
 	return r
 }
 
-// cutField is s past its leading ` key=`, failing the test where s does not start with it.
 func cutField(t *testing.T, line, s, key string) string {
 	t.Helper()
 	rest, ok := strings.CutPrefix(s, " "+key+"=")
@@ -204,8 +174,6 @@ func cutField(t *testing.T, line, s, key string) string {
 	return rest
 }
 
-// cutJSON decodes the one JSON value s starts with into v, with no field v does not have, and answers
-// what follows that value.
 func cutJSON(t *testing.T, line, s string, v any) string {
 	t.Helper()
 	dec := json.NewDecoder(strings.NewReader(s))
@@ -216,7 +184,6 @@ func cutJSON(t *testing.T, line, s string, v any) string {
 	return s[dec.InputOffset():]
 }
 
-// processesLines are the guard's processes lines in h's log, in order, read back.
 func processesLines(t *testing.T, h *harness) []processesRead {
 	t.Helper()
 	var out []processesRead
@@ -226,12 +193,10 @@ func processesLines(t *testing.T, h *harness) []processesRead {
 	return out
 }
 
-// withTrigger are the lines of ls whose trigger is trigger, in order.
 func withTrigger(ls []processesRead, trigger string) []processesRead {
 	return slices.DeleteFunc(slices.Clone(ls), func(l processesRead) bool { return l.trigger != trigger })
 }
 
-// atsOf are the at of each of ls, in order.
 func atsOf(ls []processesRead) []string {
 	out := make([]string, len(ls))
 	for i, l := range ls {
@@ -240,22 +205,15 @@ func atsOf(ls []processesRead) []string {
 	return out
 }
 
-// logIndex is the index of the first line of h's log that starts with linePrefix+what, -1 where none
-// does.
 func logIndex(h *harness, what string) int {
 	return slices.IndexFunc(h.log.all(), func(line string) bool { return strings.HasPrefix(line, linePrefix+what) })
 }
 
-// scanHold holds one scan of a guard's at its first smaps read (scanSmapsRead): the first scan to
-// read a smaps once the test has armed the hold waits there until the test lets it go, so the scan
-// slot stays busy for as many readings as the test takes. holdScan sets it on the guard, before the
-// guard runs.
 type scanHold struct {
 	armed   atomic.Bool
 	held    chan struct{}
 	release chan struct{}
-	// let lets the held scan go; it is safe to call more than once and from any goroutine.
-	let func()
+	let     func()
 }
 
 func holdScan(h *harness) *scanHold {
@@ -270,35 +228,23 @@ func holdScan(h *harness) *scanHold {
 	return s
 }
 
-// arm holds the next scan the guard starts, and has h stop waiting for the guard's scans after each
-// reading (scansHeld) until free. It is called once the guard runs: a test that fails while the scan
-// is held lets it go at its cleanup, which then runs before the harness stops the guard.
 func (s *scanHold) arm(h *harness) {
 	h.t.Cleanup(s.let)
 	h.scansHeld = true
 	s.armed.Store(true)
 }
 
-// reached waits until the held scan has reached its first smaps read.
 func (s *scanHold) reached(t *testing.T) {
 	t.Helper()
 	testwait.Receive(t, "the held scan's first smaps read", s.held)
 }
 
-// free lets the held scan go, waits for it to end, and has h wait for the guard's scans again.
 func (s *scanHold) free(h *harness) {
 	s.let()
 	testwait.Returns(h.t, "the held scan, and any other, to end", h.g.scans.Wait)
 	h.scansHeld = false
 }
 
-// quietStay is a pod whose agent, pid 100, holds 2 GiB beside pid 300 of anon bytes, under an issue
-// pod's guard whose first reading, 4000 MiB, came while it was off, its second, 2000 MiB, below the
-// band's start, and which is on again. That first reading is the hour's high, so no later reading
-// of the hour starts an hour scan, and the guard's next reading at or above the band's start is a
-// new stay's first, whose band scan starts while no other scan runs. The first reading's band
-// scan has its line, written at the second, with the hour's start it left out. before has the
-// harness set up before the guard runs; the hold holds a later scan.
 func quietStay(t *testing.T, anon uint64, before func(h *harness)) (*fakePod, *harness, *scanHold, *fakeProcess) {
 	t.Helper()
 	pod := newFakePod(t)
@@ -321,11 +267,6 @@ func quietStay(t *testing.T, anon uint64, before func(h *harness)) (*fakePod, *h
 	return pod, h, hold, other
 }
 
-// The guard writes a processes line after each hour scan, as it writes the line of every scan, at
-// the reading after the scan ends, with the reading the scan started at. In one hour two highs each
-// start a scan, the agent the largest at the first and python, grown to 1500 MiB, at the second:
-// two lines of trigger hour, each naming first the largest its scan read, and the hour line names
-// the second's first process, the last line of the hour's hour scans before it.
 func TestMemoryGuardWritesAProcessesLineAfterEachHourScanAndTheHourLineNamesTheLastOnesFirst(t *testing.T) {
 	pod := newFakePod(t)
 	python := fakeProcess{pid: 200, ppid: 100, args: []string{"python3", "-c", "work()"}, anon: 500 * mib}
@@ -340,7 +281,6 @@ func TestMemoryGuardWritesAProcessesLineAfterEachHourScanAndTheHourLineNamesTheL
 	secondAt := stamp(h.clock.Now())
 	pod.setAnon(1200 * mib)
 	h.tickAfter(10 * time.Minute)
-	// The next hour's first reading, which closes the first hour.
 	h.tickAfter(45 * time.Minute)
 
 	hourScans := withTrigger(processesLines(t, h), "hour")
@@ -367,7 +307,6 @@ func TestMemoryGuardWritesAProcessesLineAfterEachHourScanAndTheHourLineNamesTheL
 	if len(hours) != 1 || !strings.HasSuffix(hours[0], largest) {
 		t.Fatalf("the hour lines are %q, want one ending %q", hours, largest)
 	}
-	// The hour line's processes line is the last before it of its window's hour scans.
 	all := h.log.all()
 	last := -1
 	for i, line := range all[:slices.Index(all, hours[0])] {
@@ -380,11 +319,6 @@ func TestMemoryGuardWritesAProcessesLineAfterEachHourScanAndTheHourLineNamesTheL
 	}
 }
 
-// An hour scan that ends after its hour is over has its line with its own window, the hour it
-// started in, and is credited to no hour. The test holds the scan the hour's second high starts
-// until the next hour has begun, whose first reading finds the slot busy, and lets it end there: its
-// line names python, grown while it was held, and counts that left-out start; the hour line of its
-// own hour names the agent, from the hour's first scan, and the next hour's names no process.
 func TestMemoryGuardWritesAnHourScanThatEndsAfterItsWindowWithItsOwnWindow(t *testing.T) {
 	pod := newFakePod(t)
 	python := fakeProcess{pid: 200, ppid: 100, args: []string{"python3", "work.py"}, anon: 500 * mib}
@@ -407,7 +341,6 @@ func TestMemoryGuardWritesAnHourScanThatEndsAfterItsWindowWithItsOwnWindow(t *te
 		t.Fatalf("the reading at %s is not in the next hour", now)
 	}
 	hold.free(h)
-	// Below the hour's high: the reading starts no scan, and takes the held one.
 	pod.setAnon(2400 * mib)
 	h.tick()
 	h.tickAfter(time.Hour)
@@ -438,10 +371,6 @@ func TestMemoryGuardWritesAnHourScanThatEndsAfterItsWindowWithItsOwnWindow(t *te
 	}
 }
 
-// An hour in which no hour scan finished has its hour line, which names no process, and after it one
-// processes line of trigger hour that names none either, with the hour's left_out: the test holds a
-// scan of the hour before across the whole of the next hour, whose first reading finds the slot
-// busy. That line gives the hour's high as its reading, at its time.
 func TestMemoryGuardWritesAnEmptyProcessesLineAfterAnHourWithNoFinishedScan(t *testing.T) {
 	pod := newFakePod(t)
 	pod.add(agent(gib), fakeProcess{pid: 200, ppid: 100, args: []string{"python3", "work.py"}, anon: 500 * mib})
@@ -481,9 +410,6 @@ func TestMemoryGuardWritesAnEmptyProcessesLineAfterAnHourWithNoFinishedScan(t *t
 	hold.free(h)
 }
 
-// A scan in which no process holds 16 MiB names its largest alone: the hour line and the processes
-// line of trigger hour come from the one scan, the list names that 12 MiB process first and alone,
-// and the rest's count and bytes hold the two others.
 func TestMemoryGuardProcessesLineWithNothingOf16MiBNamesTheLargestAlone(t *testing.T) {
 	pod := newFakePod(t)
 	pod.add(
@@ -512,9 +438,6 @@ func TestMemoryGuardProcessesLineWithNothingOf16MiBNamesTheLargestAlone(t *testi
 	}
 }
 
-// The band's scan starts at the first reading of a stay at or above the band's start, which at
-// harnessStart's act share of 85 is 9 bytes under 3072 MiB: the reading of 3071 MiB before it is
-// below it and starts none.
 func TestMemoryGuardScansAtTheStaysFirstReadingInTheBand(t *testing.T) {
 	if start := bandStart(podLimit, harnessStart.ActPercent); start <= 3071*mib || start > 3072*mib {
 		t.Fatalf("the band starts at %d, not between 3071 and 3072 MiB", start)
@@ -538,9 +461,6 @@ func TestMemoryGuardScansAtTheStaysFirstReadingInTheBand(t *testing.T) {
 	}
 }
 
-// While the reading stays at or above the band's start the band's scan starts at most once in each
-// 10 seconds by the guard's clock: 25 seconds of readings 100 ms apart in the band give three band
-// lines, at the stay's first reading and 10 and 20 seconds after it.
 func TestMemoryGuardScansTheBandAtMostOnceInTenSeconds(t *testing.T) {
 	pod := newFakePod(t)
 	pod.add(agent(2*gib), fakeProcess{pid: 300, ppid: 100, args: []string{"python3", "work.py"}, anon: 600 * mib})
@@ -558,9 +478,6 @@ func TestMemoryGuardScansTheBandAtMostOnceInTenSeconds(t *testing.T) {
 	}
 }
 
-// A dip below the mark inside the band ends a rise and not the stay, so the band's scan does not
-// start again there; a reading below the band's start ends the stay, and the next stay's first
-// reading starts it again, within 10 seconds of the last.
 func TestMemoryGuardScansAgainAtANewStayButNotAfterADipBelowTheMarkInTheBand(t *testing.T) {
 	pod := newFakePod(t)
 	pod.add(agent(2*gib), fakeProcess{pid: 300, ppid: 100, args: []string{"python3", "grow.py"}, anon: 600 * mib})
@@ -574,7 +491,6 @@ func TestMemoryGuardScansAgainAtANewStayButNotAfterADipBelowTheMarkInTheBand(t *
 	pod.setAnon(3500 * mib)
 	h.tick()
 	h.requireKilled(300)
-	// The dip, below the mark and in the band: the rise is over, the stay is not.
 	pod.setAnon(3300 * mib)
 	h.tickAfter(time.Second)
 	dip := stamp(h.clock.Now())
@@ -596,11 +512,6 @@ func TestMemoryGuardScansAgainAtANewStayButNotAfterADipBelowTheMarkInTheBand(t *
 	}
 }
 
-// The first kill of a rise starts a scan once its lines are written, and no later kill of the rise
-// does, nor each kill of an urgent reading beside the first: at the urgent reading at the mark the
-// guard ends pids 302, 301 and 300, which grew over the window, and one kill line follows; at the
-// next reading, fallen and still at the mark, it ends pid 303, the next kill of the rise, and starts
-// no scan. The next rise's first kill, of pid 304, starts one.
 func TestMemoryGuardScansAfterTheFirstKillOfARiseAndNotForTheRest(t *testing.T) {
 	pod := newFakePod(t)
 	growers := []*fakeProcess{
@@ -650,9 +561,6 @@ func TestMemoryGuardScansAfterTheFirstKillOfARiseAndNotForTheRest(t *testing.T) 
 	}
 }
 
-// A first kill that finds its process gone sends no kill, and so starts no kill scan: pid 300's
-// pidfd reads it exited, as an exited process its parent has not reaped, at each reading at the
-// mark. Once a process the kill reaches is there, its first kill starts one.
 func TestMemoryGuardStartsNoKillScanWhereTheKillFoundTheProcessGone(t *testing.T) {
 	pod := newFakePod(t)
 	pod.add(agent(2*gib), fakeProcess{pid: 300, ppid: 100, args: []string{"python3", "grow.py"}, anon: 600 * mib})
@@ -678,12 +586,6 @@ func TestMemoryGuardStartsNoKillScanWhereTheKillFoundTheProcessGone(t *testing.T
 	}
 }
 
-// No scan starts between a reading at or above the mark and its kill: the reading at the mark, which
-// crosses the whole band within one interval, is the stay's first and a new high of the hour, and
-// the kill's scan starts after the kill, its every smaps read after it, while the band's and the
-// hour's starts find the slot busy and count in its line's left_out. Where a scan runs as the guard
-// opens its target, the rig lets it finish first, so a scan started before the kill would show its
-// reads before it.
 func TestMemoryGuardSendsTheKillAtTheMarkBeforeItStartsAScan(t *testing.T) {
 	pod := newFakePod(t)
 	pod.add(agent(2*gib), fakeProcess{pid: 300, ppid: 100, args: []string{"python3", "grow.py"}, anon: 600 * mib})
@@ -716,11 +618,6 @@ func TestMemoryGuardSendsTheKillAtTheMarkBeforeItStartsAScan(t *testing.T) {
 	}
 }
 
-// The guard starts a scan after each stopped line it writes, after that line's own reads, and none
-// for a stop it counts in a later line's left_out: the first stop writes its line, and its scan
-// reads every process after the line's reads; the stops of the next three crossings within the
-// minute write no line and start no scan; the first stop past the minute writes its line and starts
-// one.
 func TestMemoryGuardScansAfterEachStoppedLineItWritesAndNotForAStopItLeavesOut(t *testing.T) {
 	h := newIssueHarness(t, underTheFloor(t), protect("tester", 100))
 	reads := recordReads(h)
@@ -758,11 +655,6 @@ func TestMemoryGuardScansAfterEachStoppedLineItWritesAndNotForAStopItLeavesOut(t
 	}
 }
 
-// An hour or a band scan that would start while another runs starts none and counts in the next
-// processes line's left_out: the test holds the band scan of a stay's first reading, also a new
-// high of the hour, whose hour start finds the slot busy; a reading below the band's start ends the
-// stay, and the next stay's first reading, below the hour's high, finds it busy too. The held scan's
-// line counts both, and the line after it counts none.
 func TestMemoryGuardCountsADroppedHourOrBandScanInTheNextLinesLeftOut(t *testing.T) {
 	pod := newFakePod(t)
 	pod.add(agent(2*gib), fakeProcess{pid: 300, ppid: 100, args: []string{"python3", "work.py"}, anon: 600 * mib})
@@ -799,10 +691,6 @@ func TestMemoryGuardCountsADroppedHourOrBandScanInTheNextLinesLeftOut(t *testing
 	}
 }
 
-// A kill's scan that finds the slot busy starts at the first reading after the running scan ends,
-// once that reading's takeScan has written the running scan's line: the test holds a stay's band
-// scan through the rise's first kill and the reading after it, whose killed process has not exited,
-// and lets it end. The kill's line comes after the band's, with the reading it started at.
 func TestMemoryGuardStartsAKillScanThatFoundTheSlotBusyAtTheFirstReadingAfterTheScanEnds(t *testing.T) {
 	pod, h, hold, _ := quietStay(t, 600*mib, func(h *harness) { h.signal.onKill = func(int) bool { return false } })
 	before := len(processesLines(t, h))
@@ -833,18 +721,7 @@ func TestMemoryGuardStartsAKillScanThatFoundTheSlotBusyAtTheFirstReadingAfterThe
 	}
 }
 
-// Of the kill and stopped starts that come while a scan is held, the newest alone is kept: one scan,
-// of its trigger, after both decision lines, with left_out 0, since no hour or band start comes
-// while the scan is held. A kill start then a stopped start: the rise's first kill, and the stopped
-// line of the wait that passed with the reading not fallen. A stopped start then a kill start: a
-// give-up, a dip below the mark inside the band, and the first kill of the next rise; and, in an
-// issue pod's guard, a give-up and then the first kill of the next step, at a reading 1% of the
-// limit above the give-up's, of the process that grew by 1% of the limit since it
-// (rule=since-stop), with the reading never below the mark.
 func TestMemoryGuardKeepsOnlyTheNewestPendingKillOrStoppedScan(t *testing.T) {
-	// requireOnePending fails unless the processes lines after h's first before are the held band
-	// scan's and one more, of trigger, started at the reading at at, after each decision line that
-	// starts with a prefix of decisions, with left_out 0.
 	requireOnePending := func(t *testing.T, h *harness, before int, trigger, at string, decisions ...string) {
 		t.Helper()
 		got := processesLines(t, h)[before:]
@@ -919,8 +796,6 @@ func TestMemoryGuardKeepsOnlyTheNewestPendingKillOrStoppedScan(t *testing.T) {
 		if got := h.log.with("stopped "); len(got) != 1 || !strings.Contains(got[0], " reason=nothing to end ") {
 			t.Fatalf("the stopped lines are %q, want one with reason nothing to end", got)
 		}
-		// 60 MiB more than at the give-up, and a reading 42 MiB above it: both 1% of the limit,
-		// 40.96 MiB, or more.
 		pod.resize(other, 360*mib)
 		pod.setAnon(3542 * mib)
 		h.tick()
@@ -934,9 +809,6 @@ func TestMemoryGuardKeepsOnlyTheNewestPendingKillOrStoppedScan(t *testing.T) {
 	})
 }
 
-// A scan that ends after the guard is cancelled has its line, written once, when Run returns: the
-// test holds a band scan, cancels the guard's context, lets the scan end and advances no clock, so
-// no reading takes the scan.
 func TestMemoryGuardWritesTheLineOfAScanThatEndsAfterTheGuardIsCancelled(t *testing.T) {
 	pod, h, hold, _ := quietStay(t, 600*mib, nil)
 	before := len(processesLines(t, h))
@@ -953,16 +825,6 @@ func TestMemoryGuardWritesTheLineOfAScanThatEndsAfterTheGuardIsCancelled(t *test
 	}
 }
 
-// A finished scan keeps the slot until takeScan has written its line: the band scan of a stay's
-// first reading, held, ends at the next stay's first reading after that reading's takeScan, as the
-// guard's loop reads its first smaps there; the band start later in that reading finds the slot
-// busy and counts in the first scan's line, which the reading after writes with its own start
-// reading before it starts the next band scan. Two scans of two start readings, two lines.
-//
-// The stay's first agent base is the first scan's that started in the stay (keepAgentBases): the
-// held scan started in the stay that the dip below the band ended, so the new stay's base is the
-// agent's size its next scan read, 2148 MiB, and not the 2048 MiB the held one read, and a later
-// band scan of the same stay does not move it.
 func TestMemoryGuardKeepsAFinishedScanUntilTakeScanWritesItsLine(t *testing.T) {
 	var endScan atomic.Bool
 	var hold *scanHold
@@ -987,7 +849,6 @@ func TestMemoryGuardKeepsAFinishedScanUntilTakeScanWritesItsLine(t *testing.T) {
 	endScan.Store(true)
 	pod.setAnon(3300 * mib)
 	h.tick()
-	// The held scan read the agent at 2048 MiB; every later scan reads it at 2148 MiB.
 	pod.add(agent(2*gib + 100*mib))
 	if endScan.Load() {
 		t.Fatalf("the stay's first reading read no smaps, so the held scan did not end at it")
@@ -1025,9 +886,6 @@ func TestMemoryGuardKeepsAFinishedScanUntilTakeScanWritesItsLine(t *testing.T) {
 	}
 }
 
-// The guard's loop never waits for a scan: with a scan held on a blocked smaps read and a harness
-// that does not wait for the guard's scans (scansHeld), the readings come at their interval and the
-// reading at the mark sends its kill, while the held scan has written nothing.
 func TestMemoryGuardTakesItsReadingsAndSendsItsKillsWhileAScanIsHeld(t *testing.T) {
 	pod, h, hold, _ := quietStay(t, 600*mib, nil)
 	before := len(processesLines(t, h))
@@ -1054,9 +912,6 @@ func TestMemoryGuardTakesItsReadingsAndSendsItsKillsWhileAScanIsHeld(t *testing.
 	}
 }
 
-// A reading that is both a new high of the hour and the first of a stay in the band starts one scan,
-// the band's, and the hour's start finds the slot busy and counts in that scan's line; the hour's
-// scan starts at the next new high.
 func TestMemoryGuardStartsOneScanForAReadingThatIsAnHourHighAndTheBandsFirst(t *testing.T) {
 	pod := newFakePod(t)
 	pod.add(agent(2*gib), fakeProcess{pid: 300, ppid: 100, args: []string{"python3", "work.py"}, anon: 600 * mib})
@@ -1084,12 +939,6 @@ func TestMemoryGuardStartsOneScanForAReadingThatIsAnHourHighAndTheBandsFirst(t *
 	}
 }
 
-// The processes line names each process of 16 MiB or more, the largest first and of equal sizes the
-// lower pid first, 64 at most, and counts the rest: of 70 processes of 16 MiB or more, one of them
-// of exactly 16 MiB and the others in pairs of equal sizes but the largest, and 10 below 16 MiB, one
-// of them 1 KiB under it, the line names 64 in that order and counts the other 16 in the rest, their
-// bytes summed. With the six largest gone, the next hour scan names the 64 left, the one of exactly
-// 16 MiB last, and not the one 1 KiB under it.
 func TestMemoryGuardProcessesLineNamesAtMost64ProcessesOf16MiBOrMoreTheLargestFirst(t *testing.T) {
 	type proc struct {
 		pid  int
@@ -1111,8 +960,6 @@ func TestMemoryGuardProcessesLineNamesAtMost64ProcessesOf16MiBOrMoreTheLargestFi
 	h := newIssueHarness(t, pod, protect("tester")).run()
 	h.tick()
 
-	// requireLine fails unless line names the first 64 of ps, ordered as the line orders them, and
-	// counts the rest.
 	requireLine := func(line processesRead, ps []proc) {
 		t.Helper()
 		order := slices.Clone(ps)
@@ -1146,7 +993,6 @@ func TestMemoryGuardProcessesLineNamesAtMost64ProcessesOf16MiBOrMoreTheLargestFi
 		pod.remove(pid)
 	}
 	left := slices.DeleteFunc(slices.Clone(procs), func(p proc) bool { return p.pid >= 1064 && p.pid < 2000 })
-	// A new high 1% of the limit above the first starts the next hour scan.
 	pod.setAnon(1100 * mib)
 	h.tick()
 	h.tick()
@@ -1160,10 +1006,6 @@ func TestMemoryGuardProcessesLineNamesAtMost64ProcessesOf16MiBOrMoreTheLargestFi
 	}
 }
 
-// The line names 64 processes whatever their names' lengths: of 65 processes of 16 MiB or more, each
-// named by 255 bytes of quotes, backslashes and `<`, the line names the 64 largest, a JSON parser
-// reads each name back exactly as the guard names the process (processName), it counts the 65th in
-// rest_count and rest_bytes, and the whole line is under 40,000 bytes.
 func TestMemoryGuardProcessesLineNamesTheLargest64WithLongNames(t *testing.T) {
 	pod := newFakePod(t)
 	names := map[int]string{}
@@ -1199,11 +1041,6 @@ func TestMemoryGuardProcessesLineNamesTheLargest64WithLongNames(t *testing.T) {
 	}
 }
 
-// Each process the line names carries cpu_ms, its CPU time in milliseconds: the utime plus the
-// stime of the stat the scan listed it by, in clock ticks of 10 ms. python's stat holds 1234 and
-// 567 ticks, so 18,010 ms, and the agent's the fixture's 5 and 3, so 80 ms. grow's stat holds `-`
-// for its utime, which no kernel writes: the scan still lists it and sizes it by its smaps, and its
-// cpu_ms is JSON null, not 0, since its CPU time did not read.
 func TestMemoryGuardProcessesLineGivesEachProcessItsCPUTime(t *testing.T) {
 	pod := newFakePod(t)
 	pod.add(agent(gib),
@@ -1228,13 +1065,6 @@ func TestMemoryGuardProcessesLineGivesEachProcessItsCPUTime(t *testing.T) {
 	}
 }
 
-// The list stops before an entry that would make the line 40,000 bytes or more, in the guard's line
-// and in the guest watch's alike, and counts that process and every one after it in the rest: 64
-// processes of 100 MiB and 1,000,000 ms of CPU, each with a pid of 7 digits and a name of 255
-// quotes, each of which its JSON doubles, beside one process of each of five other roles and one of
-// no role. Of a role of 32 characters, the longest claim.IsRoleName takes, the 64 would make a line
-// of about 40,090 bytes, so it names 63 and counts 7 in the rest, every role's total still over all
-// 70 processes; of the role `tester` the 64 make about 38,400, and it names them all.
 func TestProcessesLinesStopTheirListsBefore40000Bytes(t *testing.T) {
 	name := strings.Repeat(`"`, 255)
 	at := stamp(testStart)
@@ -1277,9 +1107,6 @@ func TestProcessesLinesStopTheirListsBefore40000Bytes(t *testing.T) {
 	}
 }
 
-// Each role's count and sum, and no role's, are over every process the scan read, named or past the
-// cap or below 16 MiB: 66 processes of 16 MiB or more, of the tester, the reviewer and no role, and
-// five below it. The line names 64, the tester's two smallest of 17 MiB past the cap.
 func TestMemoryGuardProcessesLineSumsEachRoleOverTheNamedAndTheRest(t *testing.T) {
 	pod := newFakePod(t)
 	roles := map[int]string{}
@@ -1330,9 +1157,6 @@ func TestMemoryGuardProcessesLineSumsEachRoleOverTheNamedAndTheRest(t *testing.T
 	}
 }
 
-// A JSON parser reads back a name that holds a quote, a backslash, a comma, a space and JSON's own
-// closing brackets exactly as the guard names the process (processName), and the fields after it in
-// the list as they are.
 func TestMemoryGuardProcessesLineParsesBackANameWithAQuoteABackslashACommaAndASpace(t *testing.T) {
 	const name = `my "tool\x, v2 }] <beta>`
 	pod := newFakePod(t)
@@ -1354,10 +1178,6 @@ func TestMemoryGuardProcessesLineParsesBackANameWithAQuoteABackslashACommaAndASp
 	}
 }
 
-// A role named none and no role never share a total: a process of the role `none` and one of no
-// role, each of 32 MiB, and one more of each below 16 MiB. The list gives the first `"role":"none"`
-// and the second `"role":null`, roles gives `none` its count of 2 and its bytes, and no_role gives
-// its own count of 2 and bytes.
 func TestMemoryGuardProcessesLineKeepsARoleNamedNoneApartFromNoRole(t *testing.T) {
 	pod := newFakePod(t)
 	pod.add(
@@ -1390,8 +1210,6 @@ func TestMemoryGuardProcessesLineKeepsARoleNamedNoneApartFromNoRole(t *testing.T
 	}
 }
 
-// No processes line holds a process's arguments: not a token, not a script's text, not a password
-// in a URL, whatever line names the process, by its executable alone.
 func TestMemoryGuardProcessesLineHoldsNoArgument(t *testing.T) {
 	token := "ghp_" + strings.Repeat("A1", 18)
 	pod := newFakePod(t)
@@ -1424,9 +1242,6 @@ func TestMemoryGuardProcessesLineHoldsNoArgument(t *testing.T) {
 	}
 }
 
-// A reader that counts each ended line as one stopped process, as agent-infra's
-// infraPodGuardLogFilter does by `^launcher: memory guard: ended pid=[0-9]+ role=[^ ]+ `, counts no
-// processes line, and still counts the guard's ended line, an agent's among them (ruleAgent).
 func TestMemoryGuardProcessesLineIsNoEndedLineAndAnAgentEndedLineIs(t *testing.T) {
 	filter := regexp.MustCompile(`^launcher: memory guard: ended pid=[0-9]+ role=[^ ]+ `)
 	pod := newFakePod(t)

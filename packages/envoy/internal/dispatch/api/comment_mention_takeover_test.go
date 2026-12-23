@@ -21,37 +21,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// takeOverTries drives the fake clock a take-over row's server runs on while the relay sends the
-// comment's mention through a listener take-over (dispatch://INFRA-7343): the relay's tries are
-// spaced on the database's clock (the intent's next_attempt_at, retry.Delay), and each registry
-// lookup a try makes arms its call's window (dispatchenvoy.CallWindow) on the server's. The test
-// moves the clock only to a deadline no further off than takeOverWaitBound, and never through the
-// window of the lookup the front took last, which would leave that lookup unanswered instead of
-// answered by the stand-in - the outcome a real clock gives a loaded machine.
-//
-// The stand-in's front notes the clock's reading as it takes a lookup - the moment that try armed
-// its call's window - and moves the clock on by takeOverTryStep, within which nothing is due.
 type takeOverTries struct {
 	clock *clocktest.Fake
 
-	mu sync.Mutex
-	// taken is the clock's reading as the front took each registry lookup.
+	mu    sync.Mutex
 	taken []time.Time
-	// moved is how many lookups the front had taken when the clock last moved: none at the start,
-	// so a takeOverTries drives one comment's lookups, which may reach the front before answer runs.
 	moved int
 }
 
-// takeOverTryStep is how far the front moves the clock as it takes a lookup: less than any
-// deadline the try has armed, so the move fires nothing.
 const takeOverTryStep = time.Millisecond
 
-// takeOverServer is a test server whose listener is a take-over stand-in (startTakeOverListener)
-// and whose clock is a fake at the take-over window every deployment runs, with the record of the
-// lookups the stand-in takes (takeOverTries) through which a comment's wait for the take-over is
-// driven. The server calls the stand-in through a front that notes each registry lookup and then
-// hands the request to the stand-in, which serves and counts it (takeOverListener.calls) as it
-// serves its own.
 func takeOverServer(t *testing.T) (*takeOverListener, *takeOverTries, http.Handler, *store.Store) {
 	t.Helper()
 	listener := startTakeOverListener(t)
@@ -71,9 +50,6 @@ func takeOverServer(t *testing.T) (*takeOverListener, *takeOverTries, http.Handl
 	return listener, tries, handler, database
 }
 
-// took notes the clock's reading as the front takes a registry lookup and moves the clock on by
-// takeOverTryStep. It reads the clock before it takes w.mu, so a SetWhen that reads w.mu under
-// the clock's lock (answer) never waits on it.
 func (w *takeOverTries) took() {
 	now := w.clock.Now()
 	w.mu.Lock()
@@ -82,12 +58,6 @@ func (w *takeOverTries) took() {
 	w.clock.Advance(takeOverTryStep)
 }
 
-// answer waits for a comment's answer on answered while its mention's lookups wait a take-over out,
-// moving the clock to the earliest deadline armed once the try before it has returned: the front
-// has taken a lookup since the last move, and that lookup's call window is no longer pending. A
-// deadline further off than takeOverWaitBound is left to run out. The decision and the move are one
-// SetWhen, so nothing is armed between them. A try with no answer reads the lookups taken and the
-// ones the clock has moved past, and the clock's moment and what is armed on it.
 func (w *takeOverTries) answer(t *testing.T, answered <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	t.Helper()
 	var response *httptest.ResponseRecorder
@@ -148,15 +118,11 @@ func TestACommentDuringAListenerTakeOverReachesTheRouteHolderOnce(t *testing.T) 
 		t.Fatalf("route the issue to s1: status=%d body=%s", patched.Code, patched.Body.String())
 	}
 
-	// The listener is starting when the comment's mention is resolved, and answers from then on.
 	listener.play(takeOverAnswer{takeOverRegistry, answerJSON(http.StatusServiceUnavailable, `{"error":"service starting"}`)})
 	created := decodeMentionedComment(t, tries.answer(t, postMentionedCommentInBackground(t, handler, issue.Key, map[string]any{
 		"body": "@s1, please look at this.", "mentions": []map[string]any{{"target": "session:s1"}},
 	})))
 
-	// The relay sends the mention after the response, which answers its attempts pending, so what
-	// s1 received is only settled once they are. A send that waits a take-over out does so on the
-	// server's clock, which the wait moves through its backoffs.
 	settled := settledCommentDeliveriesOn(t, database, created.ID, tries.clock, &listener.calls)
 
 	var suppressRoute bool
@@ -198,8 +164,6 @@ func TestACommentDuringAListenerTakeOverReachesTheRouteHolderOnce(t *testing.T) 
 			"by the failed mention where it did not",
 			heard, mentionSends, routeSends, suppressRoute, strings.Join(attempts, "; "))
 	}
-	// The mention names the route's own target, so the comment's write leaves the route's copy to
-	// it (suppress_route, comment_create.go), whatever the relay's take-over tries later find.
 	if !suppressRoute {
 		t.Fatalf("comment.created suppress_route=false while the mention's delivery is [%s], want true: the comment's "+
 			"write did not leave the route's copy to the mention of the route's own target, so the route was decided "+
@@ -222,7 +186,6 @@ func TestACommentMentioningSeveralEndedSessionsAnswersWithinOneTakeOverWindow(t 
 	clock := clocktest.New(time.Now())
 	var calls listenerCalls
 	calls.on(clock)
-	// reads is the server's clock as the listener took each registry read: the mentions' tries.
 	var mu sync.Mutex
 	var reads []time.Time
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -250,11 +213,7 @@ func TestACommentMentioningSeveralEndedSessionsAnswersWithinOneTakeOverWindow(t 
 	responses := postMentionedCommentInBackground(t, handler, issue.Key, map[string]any{
 		"body": "Did either of you finish this?", "mentions": mentions,
 	})
-	// The dispatch CLI aborts the request at 60 s (packages/envoy-client/src/dispatch-http.ts).
 	const clientAbort = 60 * time.Second
-	// The relay's tries start once the comment's attempts are committed. The clock stays where it
-	// is until then, so no move fires the window of a lookup still on its way to the listener;
-	// every wait after that is one the move takes the tries through.
 	testwait.Until(t, "the comment's attempts committed", func() (string, bool) {
 		var committed int
 		if err := database.Pool.QueryRow(context.Background(), `select count(*) from comment_deliveries`).Scan(&committed); err != nil {
@@ -267,8 +226,6 @@ func TestACommentMentioningSeveralEndedSessionsAnswersWithinOneTakeOverWindow(t 
 	if len(created.Deliveries) != len(ended) {
 		t.Fatalf("deliveries = %#v, want one per mention", created.Deliveries)
 	}
-	// The response answers every attempt pending: the relay sends each mention after it, and
-	// settles it with the resolution the ended session gave.
 	for _, attempt := range created.Deliveries {
 		if attempt.State != "pending" {
 			t.Fatalf("delivery = %#v, want it answered pending: the mention is sent after the response", attempt)
@@ -287,7 +244,6 @@ func TestACommentMentioningSeveralEndedSessionsAnswersWithinOneTakeOverWindow(t 
 	mu.Lock()
 	tries := slices.Clone(reads)
 	mu.Unlock()
-	// A comment whose mentions made no try took no take-over wait at all.
 	var took time.Duration
 	if len(tries) > 0 {
 		took = tries[len(tries)-1].Sub(tries[0])
@@ -300,15 +256,6 @@ func TestACommentMentioningSeveralEndedSessionsAnswersWithinOneTakeOverWindow(t 
 	}
 }
 
-// receivedDuringTakeOver posts alice's comment on issueKey mentioning s1, with input's fields beside
-// the body and the mention, while the listener is starting - its registry read answers 503 once,
-// and it answers from then on - and returns how many times s1 received the comment: the mention
-// steers the listener published to s1, and the comment.created event's fan-outs to s1's own topic.
-// attempts describes the mention's delivery attempts, for a failure. The comment.created event's
-// mention of s1 must name s1 - the session the mention's own target names, which the write records
-// with no lookup and the outbox's session routes leave s1's copy to - or the test fails, naming
-// route, the session route the caller's comment reaches s1 from. The relay's tries wait the
-// take-over out, and tries moves the server's fake clock through the waits armed on it.
 func receivedDuringTakeOver(
 	t *testing.T, listener *takeOverListener, tries *takeOverTries, handler http.Handler, database *store.Store,
 	issueKey, route string, input map[string]any,
@@ -321,8 +268,6 @@ func receivedDuringTakeOver(
 	listener.play(takeOverAnswer{takeOverRegistry, answerJSON(http.StatusServiceUnavailable, `{"error":"service starting"}`)})
 	created := decodeMentionedComment(t, tries.answer(t, postMentionedCommentInBackground(t, handler, issueKey, body)))
 
-	// The relay sends the mention after the response, and the comment.created event's copy to s1 is
-	// decided behind it (D4): both are read once the mention has settled.
 	settled := settledCommentDeliveriesOn(t, database, created.ID, tries.clock, &listener.calls)
 
 	for _, send := range listener.published() {
@@ -465,7 +410,6 @@ func TestAMentionWhoseSendsTheListenerRefusesSettlesFailedAfterTheTakeOverWindow
 		defer calls.took()()
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-			// The registry still holds s1: only its sends are refused.
 			writeSessionRecordAt(t, w, `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`, "s1", clock.Now())
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			var request struct {
@@ -509,9 +453,6 @@ func TestAMentionWhoseSendsTheListenerRefusesSettlesFailedAfterTheTakeOverWindow
 		t.Fatalf("the listener took sends %#v, want more than one, every one under the mention's key %q: a send "+
 			"the listener answers \"no live session\" is tried again inside the take-over window", tries, key)
 	}
-	// Each of those tries was the relay's own, counted on the intent it settled: every try but
-	// the last recorded a retry (recordIntentRetry), and the last one settled the attempt, so the
-	// count is one short of the sends the listener took.
 	if intents := intentsOf(t, database, created.ID); len(intents) != 1 ||
 		intents[0].State != model.IntentFailed || intents[0].AttemptCount != len(tries)-1 {
 		t.Fatalf("the mention's delivery intents = %#v, want the one that settled failed after the %d tries the "+

@@ -116,7 +116,6 @@ func fenced[T any](ctx context.Context, m *Machine, op func(context.Context) (T,
 	ctx = policy.OneCatchUp(ctx)
 	got, err := op(ctx)
 	if errors.Is(err, errRevisionBehind) {
-		// A head read that fails here leaves the operation to CatchUp, which reads the head again.
 		if published, readErr := m.Policy.PublishesHead(ctx); readErr == nil && published {
 			got, err = op(ctx)
 		}
@@ -177,9 +176,6 @@ func (f *fencedTx) commit(ctx context.Context) error {
 		return err
 	}
 	for _, end := range f.ended {
-		// The grant's own release path reads no enrollment row here, so the line names the
-		// enrollment and nothing else of the session; the route's read fills the rest in
-		// (grantLogEvent).
 		f.m.logGrantRow("grant.revoked", GrantEndedActor, enrollmentRow{ID: end.enrollmentID}, end.requestID, end.grantID, rawJSON(end.detail))
 	}
 	return nil

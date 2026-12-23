@@ -1,6 +1,3 @@
-// packages/envoy/cmd/cipher/grant_test.go
-// What one row of `agent-secrets grant list` says about who approved a grant and who decided it,
-// and which broker route `agent-secrets grant revoke` takes, run against a stand-in broker.
 package main
 
 import (
@@ -20,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 )
 
-// cell is the value of the column named head in a row grantRow built. A name grantColumns does
-// not hold is a test bug, not a missing cell.
 func cell(t *testing.T, row []string, head string) string {
 	t.Helper()
 	i := slices.Index(grantColumns, head)
@@ -31,15 +26,6 @@ func cell(t *testing.T, row []string, head string) string {
 	return row[i]
 }
 
-// TestGrantListNamesTheApproverAndTheDecider: the model judge approves a request in the secret's
-// owner's stead, and the grant it mints records that owner as its approver — the grant is the one
-// the owner would have made. A table that printed the approver alone therefore read as the
-// owner's own approval of a request the owner never saw, which is what the broker's decided_by
-// is for: the judge's "judge:<model id>", the deciding person's login for a person's approval,
-// and nothing at all for a grant the policy gave without asking.
-//
-// The three rows are the three answers side by side: only the judged one has an approver and a
-// decider that differ, and that difference is the reason the two columns are printed together.
 func TestGrantListNamesTheApproverAndTheDecider(t *testing.T) {
 	t.Parallel()
 	const (
@@ -83,12 +69,6 @@ func TestGrantListNamesTheApproverAndTheDecider(t *testing.T) {
 	}
 }
 
-// grantBroker stands in for the broker `grant revoke` calls. It answers a session's revoke (POST
-// /v1/grants/{id}/revoke) with 200, or with 403 NOT_YOURS as the broker answers a grant of
-// another enrollment when notYours is set, and the operator's revoke (POST
-// /v1/operator/grants/{id}/revoke) with 200. It records every request it is sent and the
-// enrollment each session proof names. Any request after a NOT_YOURS answer fails the test: the
-// command was refused, and no other route may follow.
 type grantBroker struct {
 	server *httptest.Server
 
@@ -140,15 +120,12 @@ func newGrantBroker(t *testing.T, notYours bool) *grantBroker {
 
 func (b *grantBroker) URL() string { return b.server.URL }
 
-// seen is every request the stand-in was sent, as "METHOD PATH", and the enrollment each one's
-// session proof named ("" for none).
 func (b *grantBroker) seen() (requests, signedBy []string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return slices.Clone(b.requests), slices.Clone(b.signedBy)
 }
 
-// grantRig is a chainRig, a process's world of its own, told of the stand-in b.
 func grantRig(t *testing.T, binary string, b *grantBroker) *chainRig {
 	t.Helper()
 	r := newChainRig(t, binary, nil)
@@ -156,9 +133,6 @@ func grantRig(t *testing.T, binary string, b *grantBroker) *chainRig {
 	return r
 }
 
-// launcherProofHelper is a helper that signs the operator's routes for this process
-// (sign-launcher), as a real one does for a process outside every session it registered, and
-// answers its identity probe (sign) with answer.
 func launcherProofHelper(t *testing.T, answer helper.Response) (string, <-chan helper.Request) {
 	t.Helper()
 	return fakeHelperByOp(t, map[string]helper.Response{
@@ -167,11 +141,6 @@ func launcherProofHelper(t *testing.T, answer helper.Response) (string, <-chan h
 	})
 }
 
-// TestGrantRevokeOutsideASessionBesideAnOldMachineSession: a client before #4143 kept the
-// machine's own session in the key dir, with the machine-session marker beside it. That is no
-// launcher's key, and identity does not read it as a session. So `grant revoke` from the
-// operator's own shell beside it takes the operator route, as it did before, and leaves the key
-// dir as it found it: moving that session into the machine cache is the use chain's work.
 func TestGrantRevokeOutsideASessionBesideAnOldMachineSession(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)
@@ -237,12 +206,9 @@ func TestGrantRevokeInsideASessionIsASessionCommand(t *testing.T) {
 		writePendingMarker(t, r.keyDir(), 0)
 		fixture := t.TempDir()
 		writeSessionFiles(t, fixture, "launcher-enrollment")
-		// A day, so that the bound cannot end the wait within the shared test wait; the launcher
-		// changes the key dir once the call says it waits for that change (playTheLauncher).
 		r.env["AGENT_SECRETS_ENROLL_WAIT"] = "24h"
 
 		grantID := uuid.NewString()
-		// The rig leaves AGENT_SECRETS_KEY_DIR unset, so the call names its key dir by the default.
 		const named = "$XDG_RUNTIME_DIR/agent-secrets (AGENT_SECRETS_KEY_DIR is unset)"
 		c := startCall(t, r.command("grant", "revoke", grantID))
 		playTheLauncher(t, c, r.keyDir(), named, fixture, "24h0m0s")
@@ -260,12 +226,6 @@ func TestGrantRevokeInsideASessionIsASessionCommand(t *testing.T) {
 	})
 }
 
-// TestGrantRevokeTriesNoOtherRouteAfterNotYours: once the broker refuses the session's revoke
-// NOT_YOURS, `grant revoke` prints that one line, exits 1 and tries no other route. The helper
-// here would sign the operator's route, as a real one does for a process outside every session
-// it registered, such as one holding a box launcher's key dir on the operator's own machine. So
-// a fall-through would reach the stand-in, which fails the test on any request after its
-// NOT_YOURS, and would ask the helper for a launcher proof.
 func TestGrantRevokeTriesNoOtherRouteAfterNotYours(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)
@@ -289,7 +249,6 @@ func TestGrantRevokeTriesNoOtherRouteAfterNotYours(t *testing.T) {
 	}
 }
 
-// notYoursStderr is the message for a grant this session cannot revoke.
 func notYoursStderr(grantID string) string {
 	return "agent-secrets grant revoke: grant " + grantID + " does not belong to this session; " +
 		"revoke it from the session that requested it, as its operator from their own shell (agent-secrets grant revoke " + grantID + "), or as its approver on Dispatch's Live grants page\n"

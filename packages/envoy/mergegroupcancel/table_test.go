@@ -164,7 +164,6 @@ func checkDecision(t *testing.T, runs []mergegroupcancel.Run, got mergegroupcanc
 	}
 }
 
-// Started-mode listings can omit Event. Incomplete dispatch metadata is kept.
 func TestTypedInputsKeepBashParity(t *testing.T) {
 	branch := "gh-readonly-queue/main/pr-42-abcdef0"
 	head := strings.Repeat("a", 40)

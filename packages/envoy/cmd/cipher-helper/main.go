@@ -1,17 +1,5 @@
 //go:build linux
 
-// Command agent-secrets-helper is the machine side of agent secrets: a per-user
-// daemon (the systemd user unit `agent-secrets-helper install` writes) that keeps this machine's login
-// (AGENT_SECRETS_MACHINE_FILE) and refreshes it at least daily, pins each registered agent session on this
-// machine by pidfd, keeps the session's P-256 key in memory, enrolls it with the secrets broker as
-// kind "session" under the machine's launcher credential, signs broker proofs for the session's
-// descendants, and revokes the enrollment when the session's process exits.
-//
-//	agent-secrets-helper [serve]     run (the unit's ExecStart)
-//	agent-secrets-helper sessions    list live sessions: pid, runtime_id, enrollment_id, state
-//	agent-secrets-helper install [--url URL] [--restart-with-sessions]
-//	                                 write and enable this binary's systemd user unit
-//	agent-secrets-helper --version   the release this binary was built as
 package main
 
 import (

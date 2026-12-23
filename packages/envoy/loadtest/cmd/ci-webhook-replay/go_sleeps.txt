@@ -1,0 +1,2 @@
+# Real-clock sleeps that stay in this package's Go tests, paths relative to this directory: packages/envoy/internal/lint/testsleep/testsleep.go says the form.
+replay_test.go 1 timing-as-subject TestAStalledReplaySendsWhatItHeldUpAndRecordsHowLate: the stall is the subject: the replayer schedules its sends on the wall clock, and the test stalls the pick of send 3 for a span shorter and one longer than maxLateness, to see the late send recorded or the replay fail.

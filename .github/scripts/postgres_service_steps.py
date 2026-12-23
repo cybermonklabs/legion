@@ -9,6 +9,8 @@ For every Postgres service (a `services:` entry whose key, or whose `image:`, ho
     prints, the words compared as written. The command line is the server's settings (crash safety
     off, max_connections, max_prepared_transactions); that script's header says what each setting
     costs or buys;
+  - an `env:` without `POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256`, so even TCP clients
+    inside the service container must authenticate;
   - a job with no step whose `run:` runs .github/scripts/postgres-service-settings.sh, in a place
     check-workflow-files.sh's COMMAND_PLACE counts as a run, with that service's container id
     (`${{ job.services.<service id>.id }}`, quoted or not, whitespace inside the braces free) as
@@ -40,6 +42,7 @@ from workflow_paths import mapping_get, one_line, scalar
 
 SETTINGS = "postgres-service-settings.sh"
 POSTGRES_WORDS = ("postgres", "pgvector")
+HOST_AUTH = "--auth-host=scram-sha-256"
 # The workflow revision a read-back step sets in its own `env:`, each variable to `${{ <its
 # expression> }}`: the repository and commit of the workflow file that defines the current job
 # (docs.github.com, "Contexts reference", "job context"). The module docstring says why a read-back
@@ -133,6 +136,14 @@ def check_postgres_services(path: Path, root: object, command: str | None, probl
                     f"without the settings the tests here are written for (crash safety off, the "
                     f"connections and the prepared transactions they open; that script's header says "
                     f"what each buys). Write `command: {command}`.",
+                    line=line,
+                )
+            auth = scalar(mapping_get(mapping_get(service, "env"), "POSTGRES_INITDB_ARGS"))
+            if auth != HOST_AUTH:
+                problem(
+                    path,
+                    f"{where} without required TCP password authentication. "
+                    f"Write `POSTGRES_INITDB_ARGS: {HOST_AUTH}` in the service's `env:`.",
                     line=line,
                 )
             container = f"job.services.{service_id}.id"

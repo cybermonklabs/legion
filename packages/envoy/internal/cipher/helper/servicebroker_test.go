@@ -17,39 +17,19 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// underBroker is a services entry of startBrokerTree for a service whose OMP_SERVICE_REQUESTER
-// names a process that itself runs under the broker: a `sleep` the broker starts first, with the
-// broker's own environment, whose OMP_SERVICE_REQUESTER names the launcher, as an omp run as the
-// launcher's service starts with the launcher's value.
 const underBroker = "@under-broker"
 
-// inherited is a services entry of startBrokerTree for a process the broker starts with its own
-// environment, as it starts omp's own daemons: its OMP_SERVICE_REQUESTER is the broker's, which
-// names the launcher that started the broker (omp's brokerEnvFromParent starts the broker with the
-// environment of the omp that starts it, where `agent-secrets register --exec` set it).
 const inherited = "@inherited"
 
-// brokerTree is the processes of one session root running omp's service broker, which it started:
-// the launcher, an `sh` the test registers as that session's root; a stand-in for the broker as
-// its child — a copy of sh named `omp`, run as `omp __omp_worker_daemon_broker` from a directory
-// where that name is the script it reads — with services, one `sleep` child of the broker per
-// entry; and plain, a `sleep` child of the launcher outside the broker. A services entry is the
-// variable assignments its service starts with (`OMP_SERVICE_REQUESTER=…`), "" for a service with
-// neither OMP_SERVICE_REQUESTER nor OMP_SESSION_ID, underBroker or inherited. plainEnv is plain's
-// assignments, and launcherEnv the launcher's, which the broker inherits, as it inherits the
-// environment of the session that started it; the launcher starts the broker with an
-// OMP_SERVICE_REQUESTER that names itself. Every process lives as long as sleeper's
-// (childOutlives).
 type brokerTree struct {
 	launcher, broker, plain int
 	services                []int
 }
 
-// startBrokerTree starts a brokerTree and fails, rather than going on, when the stand-in is not
-// what procServiceBroker takes for omp's service broker: a test of the broker rule needs a broker.
 func startBrokerTree(t *testing.T, launcherEnv []string, plainEnv string, services ...string) brokerTree {
 	t.Helper()
 	sh, err := exec.LookPath("sh")
@@ -122,8 +102,6 @@ wait`)
 	return tree
 }
 
-// requesterOf is the OMP_SERVICE_REQUESTER assignment naming pid, a live process of this boot, at
-// its start ticks plus skew.
 func requesterOf(t *testing.T, pid int, skew uint64) string {
 	t.Helper()
 	ticks, err := StartTicks(pid)
@@ -133,8 +111,6 @@ func requesterOf(t *testing.T, pid int, skew uint64) string {
 	return fmt.Sprintf("OMP_SERVICE_REQUESTER=%s:%d:%d", readBootID(), pid, ticks+skew)
 }
 
-// zombie is a child of this test that has exited and that nothing reaps until the test ends: its
-// pid and the start ticks it had.
 func zombie(t *testing.T) (int, uint64) {
 	t.Helper()
 	cmd := exec.Command("sh", "-c", "read line")
@@ -152,31 +128,13 @@ func zombie(t *testing.T) (int, uint64) {
 		t.Fatal(err)
 	}
 	_ = stdin.Close()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		if fields, err := statFields(pid); err == nil && fields[0] == "Z" {
-			return pid, ticks
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("pid %d did not become a zombie", pid)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	testwait.Until(t, fmt.Sprintf("pid %d a zombie", pid), func() (struct{}, bool) {
+		fields, err := statFields(pid)
+		return struct{}{}, err == nil && fields[0] == "Z"
+	})
+	return pid, ticks
 }
 
-// TestSignUnderTheServiceBrokerIsTheSessionOfItsRequester: omp's service broker runs the services
-// of every omp session in its project and descends from the session that started it. A service
-// under it signs as the session of the omp process its own OMP_SERVICE_REQUESTER names, by the
-// ancestry rule from that process: a requester whose OMP_SESSION_ID has changed since it registered
-// keeps its registered session, and a requester inside a session's tree that is not its root has
-// that session; sign-request's object is the same session's. A process the broker starts with its
-// own environment, as it starts omp's own daemons, names the omp that started the broker, and
-// signs as that session. A requester that itself runs under the broker is followed to the process
-// the value it was started with names: here the launcher. A requester at other start ticks, a
-// zombie, or none at all is refused, and does not sign as the session the broker descends from. A
-// process of that session outside the broker keeps the ancestry rule, whatever it names. A peer
-// that no longer names the service's pid is refused on both of the broker's branches, and
-// unregister follows the same rule as sign.
 func TestSignUnderTheServiceBrokerIsTheSessionOfItsRequester(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
@@ -270,9 +228,6 @@ func TestSignUnderTheServiceBrokerIsTheSessionOfItsRequester(t *testing.T) {
 	}
 }
 
-// TestRequesterNamesAProcessAsSignerReadsIt: Requester, which `agent-secrets register --exec` sets
-// RequesterVar with, writes what Signer reads: this boot's id, the pid and the pid's start ticks.
-// A pid that names no process has no value.
 func TestRequesterNamesAProcessAsSignerReadsIt(t *testing.T) {
 	t.Parallel()
 	pid := sleeper(t).Process.Pid
@@ -292,25 +247,6 @@ func TestRequesterNamesAProcessAsSignerReadsIt(t *testing.T) {
 	}
 }
 
-// TestSignerBelowTheServiceBrokerIsItsRequestersSessionOrNone walks fake trees: below a service
-// broker the caller signs as the session of the process its own OMP_SERVICE_REQUESTER names, by the
-// ancestry rule from that process, whether a root is above the broker or none is (its session
-// ended); a root between the caller and the broker is the nearer one and takes it, and so does one
-// between a requester and the broker. A caller naming nothing, a malformed value, another boot, a
-// process that is not the live one named or that exits while its session is read, or one in no
-// session, gets none and a reason; so does one whose walk meets a process whose broker check cannot
-// be read; and a caller outside every broker keeps the ancestry rule, whatever it names.
-//
-// An omp started in a session's tree names the session's root (an omp with neither pi-envoy nor a
-// `register --exec` of its own, which inherited the value) or itself (pi-envoy's), and its services
-// sign as its own commands do either way. Where a root is between the two, the process an
-// inherited value names is in no session, and its services are refused.
-//
-// A requester that itself runs under the broker, an omp run as another omp's service, is followed
-// to the process the value it was started with names, so its services and its own commands sign as
-// that session, through as many as four requesters; a fifth, a requester named twice (spelled
-// otherwise or not), and a start value that is empty, stale, unreadable or read while its process
-// exits are refused.
 func TestSignerBelowTheServiceBrokerIsItsRequestersSessionOrNone(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry(filepath.Join(t.TempDir(), "sessions.json"))
@@ -427,7 +363,6 @@ func TestSignerBelowTheServiceBrokerIsItsRequestersSessionOrNone(t *testing.T) {
 	}
 }
 
-// withParent is parent with one more child -> parent entry.
 func withParent(parent func(int) (int, error), child, of int) func(int) (int, error) {
 	return func(pid int) (int, error) {
 		if pid == child {
@@ -437,10 +372,6 @@ func withParent(parent func(int) (int, error), child, of int) func(int) (int, er
 	}
 }
 
-// TestProcServiceBrokerIsOmpsBinaryWithTheArgumentAlone: a process is omp's service broker only
-// when its executable, by /proc/<pid>/exe, is an omp binary and its argv is that executable and the
-// broker's argument alone. A copy of sh named omp given one more argument is not, nor is plain sh
-// whose argv0 reads omp and whose one argument is the broker's.
 func TestProcServiceBrokerIsOmpsBinaryWithTheArgumentAlone(t *testing.T) {
 	t.Parallel()
 	sh, err := exec.LookPath("sh")
@@ -474,25 +405,16 @@ func TestProcServiceBrokerIsOmpsBinaryWithTheArgumentAlone(t *testing.T) {
 	withExtra := start(omp, serviceBrokerArg, "extra")
 	plainSh := start(sh, serviceBrokerArg)
 	for pid, says := range map[int]string{withExtra: "an omp copy with one more argument", plainSh: "sh whose argv0 reads omp"} {
-		deadline := time.Now().Add(10 * time.Second)
-		for {
-			if cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid)); err == nil && strings.Contains(string(cmdline), serviceBrokerArg) {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("pid %d never showed its argv", pid)
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
+		testwait.Until(t, fmt.Sprintf("pid %d's argv in its /proc cmdline", pid), func() (struct{}, bool) {
+			cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+			return struct{}{}, err == nil && strings.Contains(string(cmdline), serviceBrokerArg)
+		})
 		if broker, err := procServiceBroker(pid); broker || err != nil {
 			t.Fatalf("procServiceBroker(%d), %s = %v, %v; want no broker and no error", pid, says, broker, err)
 		}
 	}
 }
 
-// TestOmpExecutableIsOmpsBinaryByItsName: the executable of omp's service broker is omp's binary,
-// `omp` or the `omp.real` an `omp` wrapper script runs, also once an upgrade replaced the file
-// under it; any other binary, one whose name only starts with omp among them, is not.
 func TestOmpExecutableIsOmpsBinaryByItsName(t *testing.T) {
 	t.Parallel()
 	for exe, want := range map[string]bool{

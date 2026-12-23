@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// gate holds one call until the test opens it. reached closes once the call is held; done closes
-// once it has run on, after the gate opened.
 type gate struct {
 	reached, release, done chan struct{}
 	once                   sync.Once
@@ -30,7 +28,6 @@ func newGate(t *testing.T) *gate {
 
 func (g *gate) open() { g.once.Do(func() { close(g.release) }) }
 
-// pass holds the caller at the gate until it opens, then runs through, and says it ran.
 func (g *gate) pass(through func()) {
 	close(g.reached)
 	<-g.release
@@ -38,9 +35,6 @@ func (g *gate) pass(through func()) {
 	close(g.done)
 }
 
-// holdingCache is the registry's cache with a test's gates in front of its hooks: the next apply
-// of a key a test holds, and the next read's completion, wait for the test. A completion held is a
-// read that has delivered every record and has not yet swept, the moment a list during a read sees.
 type holdingCache struct {
 	kvwatch.Cache
 	mu         sync.Mutex
@@ -78,7 +72,6 @@ func (c *holdingCache) CompleteRead(read kvwatch.Read) {
 	})
 }
 
-// holdApply holds the next apply of key.
 func (c *holdingCache) holdApply(t *testing.T, key string) *gate {
 	g := newGate(t)
 	c.mu.Lock()
@@ -90,8 +83,6 @@ func (c *holdingCache) holdApply(t *testing.T, key string) *gate {
 	return g
 }
 
-// holdCompletion holds the next read's completion. afterSweep, when not nil, runs right after its
-// sweep, before the watcher applies any later record, so it sees the copy the sweep left.
 func (c *holdingCache) holdCompletion(t *testing.T, afterSweep func()) *gate {
 	g := newGate(t)
 	c.mu.Lock()
@@ -100,19 +91,6 @@ func (c *holdingCache) holdCompletion(t *testing.T, afterSweep func()) *gate {
 	return g
 }
 
-// rewatchWhileGated rewatches reg onto conn while the test's cache gates (holdingCache,
-// gatedRoleClaims) are armed and still closed, and fails t on an error. Rewatch runs on a goroutine
-// of its own (testwait.Returns): a hook held at a gate holds the watcher's applyMu, which every
-// cache hook runs under and which Rewatch's watch takes to install its watcher
-// (kvwatch.Watcher.watch), so a read other than Rewatch's that took a gate first would hold
-// Rewatch there for good, and the test then fails at the give-up naming Rewatch rather than hanging
-// until the test binary's timeout, as these tests did when the watcher's own stream probe re-read
-// a recreated bucket (confirmStream, armReread, reread, watch). The tests that call it turn that
-// probe off (kvwatch.WithStreamProbeInterval), so only Rewatch's read reaches the new bucket; that
-// read's watch has installed its watcher and released applyMu before its consumer can reach a
-// gate, so Rewatch can return while that consumer is held there. The cache the registry runs on
-// blocks in no hook (interestCache, roleCache), so a Rewatch there waits on applyMu only while a
-// hook does its in-memory work.
 func rewatchWhileGated(t *testing.T, reg *Registry, conn *natsgo.Conn) {
 	t.Helper()
 	var err error
@@ -124,9 +102,6 @@ func rewatchWhileGated(t *testing.T, reg *Registry, conn *natsgo.Conn) {
 	}
 }
 
-// delayingKV is an interest bucket handle whose next Get of a key a test delays reads the bucket at
-// once and answers only once the test opens its gate, so the answer arrives after whatever the
-// test does in between.
 type delayingKV struct {
 	natsgo.KeyValue
 	mu   sync.Mutex
@@ -156,17 +131,6 @@ func (kv *delayingKV) Get(key string) (natsgo.KeyValueEntry, error) {
 	return entry, err
 }
 
-// rebuiltRegistry opens a registry on the test's own buckets (openRegistry), waits for its first
-// read to complete, and rebuilds its watcher, not yet started, over a delayingKV and with a
-// holdingCache in front of its cache, so the test can hold that watcher's first read before it
-// starts it. The buckets are empty, so nothing more reaches the cache through the watcher replaced
-// here. The rebuilt watcher's Rewatch looks the bucket up with the time left to the shared give-up
-// as its wait (kvwatch.WithRequestWait, untilGiveUp), as the watcher Open built has it
-// (openOnScanClock), so a lookup the server answers late is not ended at kvwatch's own 10 s.
-// options follow those, for a test that turns the watcher's stream probe off
-// (kvwatch.WithStreamProbeInterval) so only its Rewatch reads a recreated bucket. The
-// registry's clock is openRegistry's fake standing at registryClockStart, which nothing moves, so a
-// case states a row's age against it (Registry.now).
 func rebuiltRegistry(t *testing.T, conn *natsgo.Conn, options ...kvwatch.Option) (*Registry, *holdingCache, *delayingKV) {
 	t.Helper()
 	reg := openRegistry(t, conn)
@@ -179,8 +143,6 @@ func rebuiltRegistry(t *testing.T, conn *natsgo.Conn, options ...kvwatch.Option)
 	return reg, held, delayed
 }
 
-// cachedIDs is the sessions whose interest the cache holds, for a hook to read right after a
-// sweep.
 func cachedIDs(r *Registry) []string {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -192,8 +154,6 @@ func cachedIDs(r *Registry) []string {
 	return ids
 }
 
-// The interest list is refused until the copy has completed a read of the bucket, while the
-// cache-only Cached answers what the copy holds and never reads the bucket.
 func TestTheInterestListIsRefusedUntilAReadCompletes(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -228,10 +188,6 @@ func TestTheInterestListIsRefusedUntilAReadCompletes(t *testing.T) {
 	}
 }
 
-// A read-through that a recreate of the interest bucket overtakes read the old bucket: its answer
-// reaches the cache after the new bucket's read has completed, and is dropped. Applied, its
-// revision would fence out the new bucket's revisions, which number from 1 again, and the copy
-// would keep the old topics past every later write to the new bucket.
 func TestAReadThroughOfABucketSinceRecreatedIsDropped(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -239,11 +195,9 @@ func TestAReadThroughOfABucketSinceRecreatedIsDropped(t *testing.T) {
 	reg, held, delayed := rebuiltRegistry(t, conn)
 	reg.watcher.Start()
 	waitFor(t, reg.watcher.Following)
-	// The old bucket's revisions run well past the new bucket's.
 	for range 20 {
 		putInterest(t, delayed.KeyValue, Interest{SessionID: "ses_filler", MachineID: "m1", Topics: []string{"notifications.filler"}}, reg.now)
 	}
-	// The watcher's apply of ses_a is held, so the cache misses it and Get reads it through.
 	apply := held.holdApply(t, "ses_a")
 	putInterest(t, delayed.KeyValue, Interest{SessionID: "ses_a", MachineID: "m1", Topics: []string{"notifications.old"}}, reg.now)
 	testwait.Receive(t, "the watcher to deliver ses_a", apply.reached)
@@ -284,9 +238,6 @@ func TestAReadThroughOfABucketSinceRecreatedIsDropped(t *testing.T) {
 	waitForMatches(t, reg, "the watcher to deliver ses_a's later write to the recreated bucket", "m1", "notifications.newer", 1)
 }
 
-// A read-through that began while the read was under way and answers only after the read's sweep
-// adds an interest only when its revision passes the fence: one the bucket still holds is cached,
-// and one deleted since the read-through read it is not brought back.
 func TestAReadThroughSpanningTheReadsCompletionAddsOnlyWhatTheBucketHolds(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -341,9 +292,6 @@ func TestAReadThroughSpanningTheReadsCompletionAddsOnlyWhatTheBucketHolds(t *tes
 	}
 }
 
-// The reaper asks whether each session is live with no lock of the interest cache held, so a
-// liveness check that waits on a bucket read stalls no write to the cache; an interest written
-// again while its check was under way is kept, even when the check finds its session gone.
 func TestTheReaperAsksLivenessOutsideTheCacheLockAndKeepsAnInterestWrittenSince(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -378,8 +326,6 @@ func TestTheReaperAsksLivenessOutsideTheCacheLockAndKeepsAnInterestWrittenSince(
 		_, err := reg.Upsert(Interest{SessionID: "ses_rewritten", MachineID: "m1"}, []string{"notifications.ses_rewritten"})
 		written <- err
 	}()
-	// The reaper stays at its liveness check until the gate opens below, so a reaper that held the
-	// cache's lock there never lets this Upsert answer, and the wait gives up naming it.
 	if err := testwait.Receive(t, "the Upsert's answer while the reaper waits on liveness, which a reaper holding the cache's lock never lets come", written); err != nil {
 		t.Fatalf("Upsert while the reaper waits on liveness: %v", err)
 	}
@@ -395,7 +341,7 @@ func TestTheReaperAsksLivenessOutsideTheCacheLockAndKeepsAnInterestWrittenSince(
 	}
 }
 
-// A liveness check that could not read a session's record keeps that session's interest.
+// If this test fails because it is brittle, delete it.
 func TestTheReaperKeepsAnInterestWhoseSessionItCouldNotRead(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -414,19 +360,10 @@ func TestTheReaperKeepsAnInterestWhoseSessionItCouldNotRead(t *testing.T) {
 	}
 }
 
-// The reaper judges the row its copy holds, and the row the bucket holds is another one while a
-// recreated bucket's first read is under way: the copy holds no revision for the key then
-// (kvwatch.Copy.FenceFor), and a registration on another listener has already written the
-// session's row into the new bucket. A pass that deleted whatever revision the bucket answered
-// would take that fresh row - a session's live registration, past no allowance, which no pass
-// ever judged - and count it reaped. So the pass reads the row and its revision from the bucket
-// and deletes only the row it judged, which the fresh row's UpdatedAt is not.
 func TestTheReaperKeepsARowWrittenWhileItsCopyHeldNoRevisionForTheKey(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
-	// No stream probe: the watcher would read the recreated bucket by itself (confirmStream,
-	// armReread), which leaves the test unable to tell whether Rewatch reads it.
 	reg, held, delayed := rebuiltRegistry(t, conn, kvwatch.WithStreamProbeInterval(0))
 	reg.watcher.Start()
 	waitFor(t, reg.watcher.Following)
@@ -446,8 +383,6 @@ func TestTheReaperKeepsARowWrittenWhileItsCopyHeldNoRevisionForTheKey(t *testing
 	fresh := reg.now().UnixMilli()
 	putInterest(t, recreated, Interest{SessionID: "ses_x", MachineID: "m1", Topics: []string{"notifications.fresh"}, UpdatedAt: fresh}, reg.now)
 
-	// The new bucket's read is under way and has not delivered ses_x yet, nor swept, so the copy
-	// still holds the old bucket's row and no revision of the new bucket's for it.
 	apply := held.holdApply(t, "ses_x")
 	completion := held.holdCompletion(t, nil)
 	rewatchWhileGated(t, reg, conn)
@@ -474,12 +409,6 @@ func TestTheReaperKeepsARowWrittenWhileItsCopyHeldNoRevisionForTheKey(t *testing
 	}
 }
 
-// A role claim merges its topic into the row the bucket holds, under that row's revision, and
-// never into the row its own copy holds: the claim carries no topic set of its own, so a write
-// built from a stale row stores that row's topics back, dropping every topic a registration on
-// another listener was answered 200 for since and putting back every topic an unsubscribe
-// removed. The bucket refuses the write built from the stale row, and the claim builds it again
-// from the row that refused it (UpsertWithin).
 func TestARoleClaimKeepsATopicAnotherWriterAddedToTheRow(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -493,8 +422,6 @@ func TestARoleClaimKeepsATopicAnotherWriterAddedToTheRow(t *testing.T) {
 	const role, roleTopic = "legion-controller", "notifications.role.legion-controller"
 	putInterest(t, delayed.KeyValue, Interest{SessionID: sessionID, MachineID: "m1", Topics: []string{kept}}, reg.now)
 	waitFor(t, func() bool { _, ok := reg.Cached(sessionID); return ok })
-	// From here the copy is delivered nothing: it holds the row the claim would merge into, and
-	// the bucket holds the row another listener's registration stored after it.
 	reg.StopWatch()
 	putInterest(t, delayed.KeyValue, Interest{SessionID: sessionID, MachineID: "m1", Topics: []string{added, kept}}, reg.now)
 
@@ -510,13 +437,6 @@ func TestARoleClaimKeepsATopicAnotherWriterAddedToTheRow(t *testing.T) {
 	}
 }
 
-// A registration's write judges the row the bucket holds and not the one its copy holds, even
-// where that judgement is to write nothing: a heartbeat whose plan merges to the row the copy
-// holds would otherwise be answered 200 from that row with nothing stored and no
-// compare-and-swap made, while the bucket holds the row a registration on another listener was
-// answered 200 for. The row moved under the plan, so the write is refused and the route plans
-// again over what the bucket holds and filters the session's consumer on that plan
-// (UpsertPlanned, cmd/listener's registerSession).
 func TestAPlannedWriteThatWouldStoreNothingIsRefusedWhenTheRowMoved(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -527,8 +447,6 @@ func TestAPlannedWriteThatWouldStoreNothingIsRefusedWhenTheRowMoved(t *testing.T
 
 	const sessionID = "ses_planned_skip_fence"
 	const kept, added = "notifications.kept", "notifications.added"
-	// The row is stamped at the registry's clock's present, so a heartbeat that merges to it is
-	// young enough to leave alone (InterestRefreshAge) and the plan below would store nothing.
 	putInterest(t, delayed.KeyValue, Interest{SessionID: sessionID, MachineID: "m1", Topics: []string{kept}, UpdatedAt: reg.now().UnixMilli()}, reg.now)
 	waitFor(t, func() bool { _, ok := reg.Cached(sessionID); return ok })
 	plan, err := reg.PlanInterest(context.Background(), sessionID, []string{kept})
@@ -536,8 +454,6 @@ func TestAPlannedWriteThatWouldStoreNothingIsRefusedWhenTheRowMoved(t *testing.T
 		t.Fatalf("plan the registration of %s: %v", sessionID, err)
 	}
 
-	// From here the copy is delivered nothing: it holds the row the plan read, and the bucket
-	// holds the row another listener's registration stored after it.
 	reg.StopWatch()
 	putInterest(t, delayed.KeyValue, Interest{SessionID: sessionID, MachineID: "m1", Topics: []string{added, kept}, UpdatedAt: reg.now().UnixMilli()}, reg.now)
 

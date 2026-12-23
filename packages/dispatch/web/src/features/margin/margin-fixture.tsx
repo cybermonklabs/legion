@@ -125,12 +125,6 @@ export const anchoredAsk: Ask = {
   urgency: "med",
 };
 
-/** The address a margin landing starts from beside its document on the new issue page: the
- *  address of the document the comment is anchored in, with the comment named by `?mark=`
- *  (`issue-page/issue-address.ts`'s `documentItem`). Every other address of the issue that names
- *  the comment - its own route (`/issues/KEY/comments/<id>`), `?comment=` - opens the new page's
- *  outline on the comment's node, and the margin in Details only marks its card there
- *  (`useMarginSheet.ts`'s `routeItemBesideDocument`, R20). */
 export function markedCommentPath(id: string): string {
   return addressPath(
     buildIssuePath({ key: "CORE-1", kind: "artifact", slug: "spec" }),
@@ -151,7 +145,6 @@ export function CommentLink(): ReactNode {
   );
 }
 
-/** A link to the very route the landing tests start on, so following it is a same-URL push. */
 export function SameCommentLink(): ReactNode {
   const navigate = useNavigate();
 
@@ -165,9 +158,6 @@ export function SameCommentLink(): ReactNode {
   );
 }
 
-/** Two links that keep the phone's Details open when followed in it (`Margin.tsx`'s
- *  `KEEPS_DETAILS_ATTRIBUTE`): one that carries the attribute, as a history turn's time link
- *  does, and one inside an element that carries it. Neither leaves the page. */
 export function KeptDetailsLinks(): ReactNode {
   const keeps = { [KEEPS_DETAILS_ATTRIBUTE]: "" };
   return (
@@ -184,7 +174,6 @@ export function KeptDetailsLinks(): ReactNode {
   );
 }
 
-/** A document bridge whose editor actions do nothing unless a test supplies them. */
 export function stubDocumentBridge(
   artifactId: string,
   overrides: Partial<DocumentBridge> = {}
@@ -203,9 +192,6 @@ export function stubDocumentBridge(
   };
 }
 
-/** Stands in for a document registering with the margin and reporting its layout: by default the
- *  spec the landing tests' margin shows. A document with no live mark and no typed ask block
- *  reports empty maps, which is still an answer. */
 export function ReportEmptyLayoutButton({
   artifactId = specArtifact.id,
 }: {
@@ -233,29 +219,14 @@ export function SelectedItemLabel(): ReactNode {
   return <output aria-label="Selected margin item">{selectedItemId ?? "none"}</output>;
 }
 
-/** A phone's width in CSS pixels. It sits below `PHONE_VIEWPORT_QUERY`'s 767 px, so the phone and
- *  compact queries hold there and neither `MD_VIEWPORT_QUERY` nor `READING_PANE_QUERY` does. */
 export const PHONE_WIDTH = 390;
 
-/** A wide desktop's width in CSS pixels. It sits past `READING_PANE_QUERY`'s 80rem (1280 px), so
- *  the reading pane and `MD_VIEWPORT_QUERY` hold there and neither the phone nor the compact query
- *  does. */
 export const DESKTOP_WIDTH = 1440;
 
-/** The CSS pixels in a `rem` at the browser's own default font size, which the stylesheet's `rem`
- *  breakpoints assume and `stubViewport` reads its `rem` bounds at unless told otherwise. */
 const PX_PER_REM = 16;
 
-/** One width clause, in `px` or `rem`: a bound, `(min-width: …)` or `(max-width: …)`, or the range
- *  form Tailwind compiles its breakpoints to and `COMPACT_VIEWPORT_QUERY` is written in,
- *  `(width < …)`, `(width <= …)`, `(width > …)` or `(width >= …)`. */
 const WIDTH_CLAUSE = /^\(\s*(?:(min|max)-width\s*:|width\s*(<=?|>=?))\s*(\d*\.?\d+)(px|rem)\s*\)$/;
 
-/** Whether a viewport `widthPx` wide, for a reader at whose default font a `rem` is `remPx`
- *  pixels, matches `query`, which holds when every clause it joins with `and` holds. A bound
- *  holds at its own edge, as a browser's does, and so `<=` and `>=` do; `<` and `>` do not. A
- *  clause of any other kind throws, naming the query, because a guessed answer would let a row
- *  pass on a layout that no real screen draws. */
 function viewportMatches(widthPx: number, remPx: number, query: string): boolean {
   return query.split(/\s+and\s+/i).every((clause) => {
     const match = WIDTH_CLAUSE.exec(clause.trim());
@@ -270,10 +241,6 @@ function viewportMatches(widthPx: number, remPx: number, query: string): boolean
   });
 }
 
-/** Answers each media query as a real viewport `widthPx` wide does, until the restore it returns
- *  runs. A `rem` bound is read at the reader's default font, `remPx` pixels to a `rem`, as a
- *  browser reads one: the browser's own 16 px unless the row names another. The width never
- *  changes meanwhile, so no `change` is ever sent and the listeners do nothing. */
 export function stubViewport(
   widthPx: number,
   { remPx = PX_PER_REM }: { readonly remPx?: number } = {}

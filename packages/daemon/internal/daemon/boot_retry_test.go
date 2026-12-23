@@ -9,9 +9,6 @@ import (
 	"time"
 )
 
-// The boot fact runs beside the serving API. One that fails while the daemon still serves — a
-// timeout included — is logged at ERROR and applied again, never skipped in silence; only the
-// daemon's stop ends it unapplied, and that stop logs no error.
 func TestABootFactThatFailsWhileServingIsRetriedAndOnlyTheStopEndsIt(t *testing.T) {
 	t.Parallel()
 	var logged bytes.Buffer

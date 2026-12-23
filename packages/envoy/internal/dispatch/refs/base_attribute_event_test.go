@@ -10,39 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// Two values of one base attribute of one node, stated under one event, are both held in the
-// log.
-//
-// This is the hazard the repeat key switched on once base attributes started carrying real
-// events. `graph_tuples_value_once` is the key that makes an append repeat safely: one event
-// states one fact once, so a writer that is retried appends the same row again and
-// `on conflict do nothing` drops it. Its columns decide what "the same fact" means, and until
-// this round they were (from_kind, from_id, kind, source_event, asserted) - the value itself
-// left out, because a value has no length bound and a btree key is bounded at about 2,704
-// bytes. With the value out of the key, two different values of one attribute of one node under
-// one event are one key: the first is kept and the second is dropped, silently, leaving the row
-// holding the last value and the log the first. The key now carries md5(to_id), which is the
-// same fact test for a retry and a different one for a different value
-// (store/migrations/20261109013400_graph_store.up.sql).
-//
-// No writer of this head reaches that, and this test is what holds that true for the next one.
-// Read path by path at this head:
-//
-//   - the comment path writes its node once per request (api's createCommentFor, through
-//     graphstore.QueueNodes) and never states a comment gone: refs/block_nodes.go is the only
-//     file in the tree whose writer puts graphstore.StateGone on a node, the block index's;
-//   - the block index states each node once per pass - the ids a version holds are stated live
-//     and the ids it dropped are stated gone, and the two sets are disjoint - and every caller
-//     causes one pass with one event (docs/block_index.go, docs/service.go, api/artifacts.go
-//     twice, api/issue_create.go, cmd/dispatch-seed/write_docs.go);
-//   - the backfill writes each legacy row once, under that row's own event, and a block's node
-//     address comes from one row;
-//   - the seed writes at the sentinel, which both keys leave out.
-//
-// So the test drives the closest a writer can come: two index passes of one document in one
-// transaction, the first dropping a block and the second restoring it, both appended under one
-// event. Under the key this branch ships the log holds both values; under the key it replaces
-// the restore is dropped and the node row reads live while the log's newest value reads gone.
 func TestTwoValuesOfOneBaseAttributeUnderOneEventAreBothHeld(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -65,7 +32,6 @@ func TestTwoValuesOfOneBaseAttributeUnderOneEventAreBothHeld(t *testing.T) {
 	dropping := document.writeVersion(t, 2, without.markdown, writer)
 	restoring := document.writeVersion(t, 3, whole.markdown, writer)
 
-	// One transaction, one event, two passes: the block is stated gone and then live again.
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the two passes: %v", err)
@@ -113,7 +79,6 @@ func TestTwoValuesOfOneBaseAttributeUnderOneEventAreBothHeld(t *testing.T) {
 			history[1].SourceEvent, history[2].SourceEvent, dropping.event)
 	}
 
-	// The row is the projection of those tuples: what the last pass stated is what it reads.
 	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, BlockNodeKind, address)
 	if err != nil || !held {
 		t.Fatalf("read the block's node: held=%t err=%v", held, err)

@@ -38,8 +38,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
-// The same question handed off twice, and again after a restart, is one question, answered once,
-// and the second and third hand-offs are counted on it.
 func TestAQuestionHandedOffTwiceAndAcrossARestartIsAnsweredOnce(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -58,10 +56,6 @@ func TestAQuestionHandedOffTwiceAndAcrossARestartIsAnsweredOnce(t *testing.T) {
 	}
 }
 
-// One envelope to a role, handed off again after a newer conversation of that role is recorded,
-// is one question: its identity is the envelope's dedupe key with the role's token (QuestionID),
-// stable across retries and restarts, whichever conversation of the role answers it. The sender
-// gets one answer, the model is called once, and the store holds one question.
 func TestOneRoleEnvelopeHandedOffAgainAfterANewerSessionIsAnsweredOnce(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_old", testerToken, 0)
@@ -69,9 +63,7 @@ func TestOneRoleEnvelopeHandedOffAgainAfterANewerSessionIsAnsweredOnce(t *testin
 	h := envoyHandoff(roleTopic, "ses_old", "evt-1", "publish.k1", "Which fruit did you test?")
 	r.receive(h)
 	r.drain()
-	// The role ran again and stopped again; its newer conversation is recorded.
 	r.conversation("ses_new", testerToken, 10)
-	// JetStream delivers the same envelope again after the daemon comes back.
 	r.restart()
 	r.receive(h)
 	r.drain()
@@ -86,12 +78,6 @@ func TestOneRoleEnvelopeHandedOffAgainAfterANewerSessionIsAnsweredOnce(t *testin
 	}
 }
 
-// Receive answers dropped for each hand-off it logs and lets go with nothing recorded, which a
-// replay of a given-up hand-off closes as no fact (intake's replayHandoff): one for a session the
-// daemon's history does not hold, one that asks nothing and carries no decision, and the loop's
-// own answer to an asker the listener refuses to keep it for, since it knows no such session. A
-// question it records, and a person's decision it passes on that asks nothing besides, are kept,
-// and answer not dropped.
 func TestReceiveAnswersDroppedForAHandoffItRecordsNothingOf(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -123,8 +109,6 @@ func TestReceiveAnswersDroppedForAHandoffItRecordsNothingOf(t *testing.T) {
 	}
 }
 
-// A message to a session answers from that session's conversation, an older one a newer session
-// of the role replaced included; a message to the role answers from the role's newest.
 func TestASessionAnswersFromItsOwnConversationAndARoleFromItsNewest(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_old", testerToken, 0)
@@ -140,9 +124,6 @@ func TestASessionAnswersFromItsOwnConversationAndARoleFromItsNewest(t *testing.T
 	}
 }
 
-// Two questions to one conversation are answered one after the other, in the order they were
-// received, each on the agent's own session in its files store's session directory, and each is
-// posted once.
 func TestTwoQuestionsToOneConversationAreAnsweredInOrder(t *testing.T) {
 	r := newRig(t)
 	path := r.conversation("ses_tester", testerToken, 0)
@@ -168,19 +149,12 @@ func TestTwoQuestionsToOneConversationAreAnsweredInOrder(t *testing.T) {
 	}
 }
 
-// The questions to one conversation never overlap, and no more conversations are answered at once
-// than bounds.concurrent. Bound+1 conversations each hold a question, the first a second one too,
-// and every answer is held until the test lets them all go. The test waits for the loop to hold
-// bound answers in flight and to leave a conversation waiting for a free worker, which it does
-// before any held answer can end: a loop that runs more than the bound starts an answer over it,
-// and one that runs fewer never reaches the bound, so either fails rather than passes.
 func TestNoMoreConversationsAreAnsweredAtOnceThanTheBound(t *testing.T) {
 	for _, bound := range []int{1, 2} {
 		answersAtTheBound(t, bound)
 	}
 }
 
-// answersAtTheBound is that test at one bound.
 func answersAtTheBound(t *testing.T, bound int) {
 	r := newRig(t)
 	questions := 0
@@ -225,7 +199,6 @@ func answersAtTheBound(t *testing.T, bound int) {
 	done := make(chan struct{})
 	go func() { r.loop.Run(ctx); close(done) }()
 	defer func() { cancel(); testwait.Receive(t, "the loop's Run to end", done) }()
-	// Past the bound has failed already, at the answer's start; the wait ends there too.
 	atTheBound := testwait.Holds(testwait.Bounded(t, 5*time.Second, time.Second), testwait.Poll, func() bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -244,15 +217,6 @@ func answersAtTheBound(t *testing.T, bound int) {
 	testwait.Eventually(t, "every question answered", func() bool { return r.answerCount() == questions })
 }
 
-// Two conversations answered at once each reach the store on a hold mark of their own. The store's
-// pool refuses a second connection to a caller whose mark says it holds one
-// (poolguard.ErrNestedAcquire), so workers sharing the mark of Run's context would refuse each
-// other. Run's context is marked as the daemon marks it (pg.Worker), and each stand-in answer
-// reaches the store, on the context the loop gives it, inside a transaction of its own while the
-// other answer reads the
-// store: once both answers run, ses_a's holds its transaction until ses_b's has read, and then
-// ses_b's holds its own until ses_a's has read. Every transaction and read succeeds, and both
-// questions are posted.
 func TestAnswersAtOnceEachReachTheStoreOnAHoldMarkOfTheirOwn(t *testing.T) {
 	r := newRig(t)
 	first, second := "ses_a", "ses_b"
@@ -260,8 +224,6 @@ func TestAnswersAtOnceEachReachTheStoreOnAHoldMarkOfTheirOwn(t *testing.T) {
 		r.conversation(session, testerToken, 0)
 		r.receive(messageHandoff(session, "m-"+session, 1, "Q?"))
 	}
-	// Each session's steps, each closed once: entered as its answer starts, holding once its
-	// transaction is open or has failed to open, read once its read of the store has returned.
 	type steps struct{ entered, holding, read chan struct{} }
 	step := map[string]steps{}
 	for _, session := range []string{first, second} {
@@ -344,13 +306,6 @@ func TestAnswersAtOnceEachReachTheStoreOnAHoldMarkOfTheirOwn(t *testing.T) {
 	}
 }
 
-// Each kind of question is answered where it was asked, in the agent's name: a message and a
-// conversation-page message through their delivery attempt, a mention through its own, an ask
-// reply on the ask's thread with the question's marker, a reply in a comment thread in that
-// thread, in reply to it, with the question's marker, an Envoy message back to its sender in
-// reply to its envelope, carrying no `handoff` field, so an answer to a sender that is stopped
-// too is handed to its daemon rather than refused; the loop's own marker, which the body ends
-// with, is what keeps that hand-off from being answered.
 func TestEachAnswerIsPostedWhereItWasAskedAsTheAgent(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -405,8 +360,6 @@ func TestEachAnswerIsPostedWhereItWasAskedAsTheAgent(t *testing.T) {
 	}
 }
 
-// An ask's thread is read before the loop posts there: a reply of the agent's carrying the
-// question's marker, one a post the daemon stopped after left, is not posted again.
 func TestAnAskThreadHoldingTheAnswerIsNotPostedAgain(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -429,8 +382,6 @@ func TestAnAskThreadHoldingTheAnswerIsNotPostedAgain(t *testing.T) {
 	}
 }
 
-// A comment thread is read before the loop posts a reply there: a reply of the agent's carrying
-// the question's marker, one a post the daemon stopped after left, is not posted again.
 func TestACommentThreadHoldingTheAnswerIsNotPostedAgain(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -454,9 +405,6 @@ func TestACommentThreadHoldingTheAnswerIsNotPostedAgain(t *testing.T) {
 	}
 }
 
-// A reply in a comment thread may ask the agent nothing: the model is told it may say so, and a
-// reply of kind none posts nothing in the thread (its exchange is in the session, where the
-// engine's Oh My Pi wrote it).
 func TestAThreadReplyThatAsksNothingPostsNothing(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -480,10 +428,6 @@ func TestAThreadReplyThatAsksNothingPostsNothing(t *testing.T) {
 	}
 }
 
-// A person's answer to the agent's ask that also asks a question is passed on as a decision with
-// the same id at every hand-off (Decisions passes it once by that id), and its question is
-// answered once, the model told it may reply the message asks nothing, on the ask's thread in the
-// agent's name. An agent's reply on the ask, and the loop's own answer there, are no decision.
 func TestAnAnswerThatAlsoAsksIsADecisionAndItsQuestionIsAnswered(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -524,12 +468,6 @@ func TestAnAnswerThatAlsoAsksIsADecisionAndItsQuestionIsAnswered(t *testing.T) {
 	}
 }
 
-// A claim started while the answer runs takes the conversation: the daemon ends the answer before
-// it starts the agent (answer.Engine.End), so the engine returns it ended, nothing is posted or
-// passed on, and the question goes to the running agent on its role topic, with the gh calls the
-// loop already made and their results. A claim that started after the loop read it stopped and
-// before the answer could start is refused by the gate (Gate.Write): no answer runs, and the
-// question is forwarded the same way.
 func TestAStartDuringTheAnswerForwardsTheQuestionAndPostsNothing(t *testing.T) {
 	assertForwarded := func(t *testing.T, r *rig, calls int) {
 		t.Helper()
@@ -580,7 +518,6 @@ func TestAStartDuringTheAnswerForwardsTheQuestionAndPostsNothing(t *testing.T) {
 	t.Run("before the answer starts", func(t *testing.T) {
 		r := newRig(t)
 		r.conversation("ses_tester", testerToken, 0)
-		// The claim starts as the loop prepares the answer, after it read the claim stopped.
 		r.cfg.Issues = issuesFunc(func(string) IssueFacts {
 			r.gate.set(r.gate.started, "ses_tester", true)
 			return IssueFacts{Recorded: true, DispatchStatus: "done", Phase: "done", Repository: ghrepo.MustParse("acme/widgets")}
@@ -595,11 +532,6 @@ func TestAStartDuringTheAnswerForwardsTheQuestionAndPostsNothing(t *testing.T) {
 	})
 }
 
-// An answer that posts nothing and is still the question's to answer leaves the question for a
-// later pass (keep): one the daemon ended (answer.Ended) and one whose Oh My Pi stopped because
-// another process writes the session (answer.Lease). Nothing is recorded, posted or passed to the
-// controller, and the pass ends there; the next pass answers it again, asked as one asked again
-// (answer.Request.Again), and posts that answer.
 func TestAnEndedOrLeasedAnswerPostsNothingAndKeepsTheQuestion(t *testing.T) {
 	for _, fault := range []answer.Fault{answer.Ended, answer.Lease} {
 		t.Run(string(fault), func(t *testing.T) {
@@ -634,11 +566,6 @@ func TestAnEndedOrLeasedAnswerPostsNothingAndKeepsTheQuestion(t *testing.T) {
 	}
 }
 
-// A question the daemon stopped while generating is answered again on restart, the model handed the
-// gh calls the first run made: a finished one with its result, a comment call of unknown outcome
-// with what GitHub shows of it (recorded as its result), and a read of unknown outcome as unknown.
-// The engine is asked it as a question asked again (answer.Request.Again), so it reads first what
-// the session holds of it.
 func TestARestartAnswersAGeneratingQuestionAgainWithItsRecordedCalls(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -676,9 +603,6 @@ func TestARestartAnswersAGeneratingQuestionAgainWithItsRecordedCalls(t *testing.
 	}
 }
 
-// The gh tool an answer opens runs as the agent with the head its recorded round read: the
-// commit the asking conversation's role's phases row records (IssueFacts.HandoffCommits), which a
-// review the tool submits names in its footer (ghtool.Agent.Head), and never another role's.
 func TestTheGhToolRunsAsTheAgentWithItsRolesRecordedHead(t *testing.T) {
 	const tested, reviewed = "8848896da05779c592221b1199ee55ddb11cc3f3", "4c1d0b9a7e52f38610d4c2b7a9e5f0318d6b2c47"
 	r := newRig(t)
@@ -696,9 +620,6 @@ func TestTheGhToolRunsAsTheAgentWithItsRolesRecordedHead(t *testing.T) {
 	}
 }
 
-// The answer and the gh tool it opens name the issue's repository and its pull request as the
-// daemon's record holds them (IssueFacts), the number 0 where the record holds no pull request:
-// what the tool's description and its refusals name (ghtool.Usage), from one read of the record.
 func TestTheAnswerAndItsGhToolNameTheRecordsRepositoryAndPullRequest(t *testing.T) {
 	repository := ghrepo.MustParse("acme/widgets")
 	for _, c := range []struct {
@@ -731,8 +652,6 @@ func TestTheAnswerAndItsGhToolNameTheRecordsRepositoryAndPullRequest(t *testing.
 	}
 }
 
-// A question whose reply was decided before the daemon stopped is posted on restart, as decided,
-// and never answered again.
 func TestARestartPostsAnAppendedAnswerWithoutAnsweringAgain(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -753,11 +672,6 @@ func TestARestartPostsAnAppendedAnswerWithoutAnsweringAgain(t *testing.T) {
 	}
 }
 
-// The engine's Oh My Pi writes the exchange into the agent's session as it answers, and generate
-// records the reply before it marks the question appended. A kill or a store error between the
-// two leaves the question `generating` with its reply recorded, and the next pass posts that reply
-// rather than asking the engine again: one model run, one post and one answer's spend for one
-// question.
 func TestAFailedAppendedMarkDoesNotAnswerTheQuestionTwice(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -777,10 +691,6 @@ func TestAFailedAppendedMarkDoesNotAnswerTheQuestionTwice(t *testing.T) {
 	}
 }
 
-// A question to a running agent goes to it alone. While no session holds its role the forward is
-// held and offered again; once the role is held it is delivered, and the write that marks it
-// delivered records one notice on the worker lane, naming the holder the listener answered. A
-// forward whose claim stops first goes back to the loop, which answers it, and records no notice.
 func TestAForwardIsHeldUntilTheRoleIsHeldAndReturnsWhenTheClaimStops(t *testing.T) {
 	r := newRig(t)
 	var lane struct {
@@ -839,8 +749,6 @@ func TestAForwardIsHeldUntilTheRoleIsHeldAndReturnsWhenTheClaimStops(t *testing.
 	}
 }
 
-// forwardedText is the text a forward's publish gives the agent: the payload's text field, which
-// holds the question and the tool calls already run for it.
 func forwardedText(t *testing.T, publish request) string {
 	t.Helper()
 	encoded, ok := publish.Body["payload"].(string)
@@ -856,10 +764,6 @@ func forwardedText(t *testing.T, publish request) string {
 	return payload.Text
 }
 
-// Two questions forwarded to one agent, from one asker on one issue, that differ only in what they
-// ask have one summary, and their notices name one role, holder, kind and reason; each notice's
-// digest is of the text the agent was given (the forward's payload text), so the two digests
-// differ and a reader tells the two forwards apart.
 func TestTwoForwardedQuestionsThatDifferOnlyInWhatTheyAskHaveDifferentDigests(t *testing.T) {
 	r := newRig(t)
 	var lane struct {
@@ -904,8 +808,6 @@ func TestTwoForwardedQuestionsThatDifferOnlyInWhatTheyAskHaveDifferentDigests(t 
 	}
 }
 
-// Over the day's limit no answer is generated: the daemon replies in the agent's name that it is
-// over its limit, and the question is passed on.
 func TestOverTheDailyLimitTheDaemonRepliesAndPassesTheQuestionOn(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -925,19 +827,12 @@ func TestOverTheDailyLimitTheDaemonRepliesAndPassesTheQuestionOn(t *testing.T) {
 	}
 }
 
-// unreachableURL is a session database URL no server listens at: a connect to it fails at once.
 const unreachableURL = "postgres://legion@127.0.0.1:1/none?sslmode=disable&connect_timeout=1"
 
-// cloudSQLDatabase is the database a cloudsql-iam conversation store names
-// (Answers.ConversationStore.Database), whose instance no test reaches: the loop reads only that
-// the store names one.
 var cloudSQLDatabase = ompsessions.Database{
 	Instance: "example-project:us-central1:example-instance", Name: "legion_sessions", User: "legion-daemon@example-project.iam",
 }
 
-// sessionTable is a session database of the test's own whose session table holds a row at each of
-// rows' paths, last written at its time (ompsessions.Import): dsn is its URL, and dsnFile a file
-// holding that URL, as the providers Secret's key holds the session database's.
 func sessionTable(t *testing.T, prefix string, rows map[string]time.Time) (dsn, dsnFile string) {
 	t.Helper()
 	dsn, dsnFile = testdb.DSNFile(t, prefix)
@@ -959,9 +854,6 @@ func sessionTable(t *testing.T, prefix string, rows map[string]time.Time) (dsn, 
 	return dsn, dsnFile
 }
 
-// postgresRig is a rig whose loop runs on postgres's conversation store: dsnFile and no database,
-// and so no URL of the loop's own (New), each lookup of a session's row connecting with what
-// dsnFile holds then (sessionStore).
 func postgresRig(t *testing.T, dsnFile string) *rig {
 	t.Helper()
 	r := newRig(t)
@@ -970,8 +862,6 @@ func postgresRig(t *testing.T, dsnFile string) *rig {
 	return r
 }
 
-// rowConversation records session's Oh My Pi conversation for the tester's token at location, a
-// session table row's path, as the daemon's history records a conversation a database store keeps.
 func (r *rig) rowConversation(session, location string) {
 	r.t.Helper()
 	if _, err := r.st.RegisterConversation(r.ctx, store.AgentConversation{
@@ -982,16 +872,6 @@ func (r *rig) rowConversation(session, location string) {
 	}
 }
 
-// Under a database store (answers.conversation_store.dsn_file) the engine is handed the newest row
-// the session table holds under the conversation's session id, as the role launcher resumes a
-// session named by its id alone (ompsessions.FindByID): a Store naming that row's path beside the
-// DSN file (answer.Store.SessionFile), and not the older row the conversation's location records,
-// and the answer is posted. A conversation whose session the table holds no row of is no longer
-// kept: the engine is never asked, and its question goes to the controller as no_conversation with
-// the daemon's reply naming it posted in the agent's name. A session table that cannot be asked
-// ends the pass with the engine never asked and nothing posted or passed on, and the question stays
-// received for the next sweep. Each runs on postgres's store, a DSN file and no database, whose
-// lookup connects with what the DSN file holds (sessionStore).
 func TestUnderADatabaseStoreTheEngineResumesTheSessionsNewestRow(t *testing.T) {
 	const kept, gone = "01a1f5de-4835-7667-b005-e99e3e17edd3", "01a1f5de-4835-7667-b005-e99e3e17edd4"
 	const sessions = "/home/legion/.omp/profiles/legion/agent/sessions"
@@ -1055,19 +935,10 @@ func TestUnderADatabaseStoreTheEngineResumesTheSessionsNewestRow(t *testing.T) {
 	})
 }
 
-// Under cloudsql-iam, a conversation store that names its database
-// (Answers.ConversationStore.Database), the question runner's session lookup connects with the pgx
-// URL its configuration gives (SessionTableURL), not with the DSN file's text, which names the
-// session proxy's socket only in Bun's spelling (ompsessions.Endpoint.AgentURL), where pgx reads
-// TCP to localhost: with a DSN file holding that spelling for a socket that does not exist and the
-// lookup URL naming the test database, the lookup finds the agent's row and the engine is handed
-// the DSN file unchanged (answer.Store.DSNFile) beside that row's path.
 func TestUnderCloudSQLIAMTheSessionLookupOpensSessionTableURLAndHandsTheEngineTheDSNFileUnchanged(t *testing.T) {
 	const session = "01a1f5de-4835-7667-b005-e99e3e17edd5"
 	row := "/home/legion/.omp/profiles/legion/agent/sessions/--state-workspaces-cybermonklabs-legion-legion-9--/2026-10-26T01-00-00-000Z_" + session + ".jsonl"
 	dsn, _ := sessionTable(t, "legion_answerloop_lookup_test", map[string]time.Time{row: testNow})
-	// The DSN file as the daemon writes it under cloudsql-iam, for a proxy socket that was never
-	// bound: a lookup that reads it reaches no database.
 	bunSpelled := filepath.Join(t.TempDir(), ompsessions.DSNFileName)
 	agentURL := ompsessions.Endpoint{SocketDir: t.TempDir(), Database: "sessions", User: "legion@example.iam"}.AgentURL()
 	if err := os.WriteFile(bunSpelled, []byte(agentURL), 0o600); err != nil {
@@ -1094,13 +965,6 @@ func TestUnderCloudSQLIAMTheSessionLookupOpensSessionTableURLAndHandsTheEngineTh
 	}
 }
 
-// Under postgres, a conversation store that names a DSN file and no database, the loop keeps no URL
-// of its own: each lookup of a session's row connects with what the DSN file holds then
-// (ompsessions.Connect), since that file is a projection something else may replace. A loop built
-// while the file names a server that is not there cannot ask the session table, and the question
-// stays received; once the file holds the test database's URL in its place, the next lookup finds
-// the agent's row there, and the engine is handed the DSN file unchanged beside that row's path. A
-// loop that read the file once, at New, would still ask the server that is not there.
 func TestUnderPostgresEachSessionLookupReadsTheDSNFileAfresh(t *testing.T) {
 	const session = "01a1f5de-4835-7667-b005-e99e3e17edd6"
 	row := "/home/legion/.omp/profiles/legion/agent/sessions/--state-workspaces-cybermonklabs-legion-legion-9--/2026-10-26T01-00-00-000Z_" + session + ".jsonl"
@@ -1137,18 +1001,8 @@ func TestUnderPostgresEachSessionLookupReadsTheDSNFileAfresh(t *testing.T) {
 	}
 }
 
-// New takes the settings of each of the three stores and refuses every other combination: the
-// files store names no DSN file, no database and no lookup URL; postgres names a DSN file alone,
-// whose lookup connects with what that file holds; and cloudsql-iam names a DSN file, its database
-// (Answers.ConversationStore.Database) and the loop's own lookup URL (SessionTableURL). A store
-// that names its database and no lookup URL is refused, and so are a postgres store that gives
-// one and a lookup URL or a database with no DSN file (Answers.ConversationStore.DSNFile), each
-// refusal naming the settings and never a value: not the URL, whose password it would carry, nor
-// the DSN file's path, nor the database.
 func TestNewTakesEachStoresSettingsAndRefusesEveryOtherCombination(t *testing.T) {
 	const dsnFile = "/run/legion/answers/OMP_SESSION_SQL_DSN"
-	// lookupURL is built at run time, so the source holds no credential-shaped URL for a push's
-	// leak check.
 	lookupURL := (&url.URL{Scheme: "postgres", User: url.UserPassword("legion", "hunter2"), Host: "127.0.0.1:5432", Path: "/sessions", RawQuery: "sslmode=disable"}).String()
 	const dsnFileSetting, databaseSetting, urlSetting = "Answers.ConversationStore.DSNFile", "Answers.ConversationStore.Database", "SessionTableURL"
 	for _, tc := range []struct {
@@ -1156,8 +1010,7 @@ func TestNewTakesEachStoresSettingsAndRefusesEveryOtherCombination(t *testing.T)
 		dsnFile  string
 		database ompsessions.Database
 		url      string
-		// refusal is the settings New's refusal names; nil is a config New takes.
-		refusal []string
+		refusal  []string
 	}{
 		{name: "the files store: none of the three"},
 		{name: "postgres: a DSN file alone", dsnFile: dsnFile},
@@ -1196,10 +1049,6 @@ func TestNewTakesEachStoresSettingsAndRefusesEveryOtherCombination(t *testing.T)
 	}
 }
 
-// An answer the provider metered nothing for is no answer (answer.Unmetered): it is unpriced, so
-// it would move the day's spend by nothing however many calls it made and `daily_usd` would bound
-// no answer. The daemon replies in the agent's name, the day's spend stands where it stood, and the
-// question goes to the controller under that reason, as an unpriced model's question does.
 func TestAnAnswerNothingMeteredIsPassedOnAndTheSpendStands(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -1226,13 +1075,6 @@ func TestAnAnswerNothingMeteredIsPassedOnAndTheSpendStands(t *testing.T) {
 	}
 }
 
-// What the engine gives decides what is posted and whether the question is passed on: a fault is
-// the daemon's reply naming it, and the question goes to the controller under it (a bound passed,
-// the provider's error while the project runs, a reply not in form, no reply, Oh My Pi failed, no
-// provider or no price for the session's model); the tool list refused posts nothing, neither on
-// Dispatch nor through the listener, and the question goes to the controller under it all the
-// same; an answer the agent could not give, or a request for work, is its own text, and passed
-// on; a message that asks nothing gets no reply.
 func TestTheReplyKindDecidesWhatIsPostedAndPassedOn(t *testing.T) {
 	fault := func(f answer.Fault) func(answer.Request) answer.Reply {
 		return func(answer.Request) answer.Reply {
@@ -1306,10 +1148,6 @@ func TestTheReplyKindDecidesWhatIsPostedAndPassedOn(t *testing.T) {
 	}
 }
 
-// A question the tool list refused whose pass stops after PassOn and before the question is
-// marked passed on, the store refusing that write, is passed on by the next pass, after a
-// restart, with no model call and nothing posted: the reason the pass recorded before PassOn is
-// the question's reply (decided), and PassOn passes a question once by its id.
 func TestAToolListPassThatStopsBeforeItsMarkIsPassedOnWithNothingPosted(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -1342,13 +1180,6 @@ func TestAToolListPassThatStopsBeforeItsMarkIsPassedOnWithNothingPosted(t *testi
 	}
 }
 
-// A question whose agent's issue the daemon's record names no repository of, here an issue it
-// holds no record of (IssueFacts.Recorded false), gets the daemon's reply in the agent's name and
-// is passed on as no_repository, with no model call: the answer's gh tool opens on no repository
-// (ghtool.Open, which the rig's gh tool refuses as), so an answer would meet that refusal at every
-// pass. The question ends there rather than staying generating, so the conversation's next
-// question is not left waiting behind it: it gets the same reply while the record names no
-// repository, and once the record names one, the question after it is answered.
 func TestAQuestionWhoseIssueNamesNoRepositoryIsPassedOnAndTheNextIsAnswered(t *testing.T) {
 	r := newRig(t)
 	var recorded atomic.Bool
@@ -1395,11 +1226,6 @@ func TestAQuestionWhoseIssueNamesNoRepositoryIsPassedOnAndTheNextIsAnswered(t *t
 	}
 }
 
-// An answer that ran gh and then passed model_calls is the daemon's reply naming each write the
-// question's recorded calls ran, by its command, repository and exit, and no read and no refused
-// call; and the question is passed on under the fault. The reply is recorded before the question
-// is marked appended, so a pass whose mark of the question appended fails finds the reply on its
-// next try and posts it, with the engine asked once.
 func TestAFaultedAnswerNamesItsWritesAndIsRecordedBeforeItIsPosted(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -1442,10 +1268,6 @@ func TestAFaultedAnswerNamesItsWritesAndIsRecordedBeforeItIsPosted(t *testing.T)
 	}
 }
 
-// A reply Dispatch refuses for good is passed on as post_refused and the question dropped, and
-// the question's row holds that reason before the pass marks it passed: `legion state` lists a
-// passed question with its row's pass_reason, so a read between the two, or a stop before the
-// question is dropped, would list it with none.
 func TestARefusedReplyIsPassedOnWithItsReasonWrittenFirst(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -1471,12 +1293,6 @@ func TestARefusedReplyIsPassedOnWithItsReasonWrittenFirst(t *testing.T) {
 	}
 }
 
-// A reply Dispatch refuses as it refuses no write for good (dispatch.PermanentRefusal, the
-// outbox's rule) is kept, appended, for a later pass to post, and nothing is passed on: a 401 of an
-// expired token, which an operator restores, a 409 ISSUE_CHANGED, and a 400 with no code, which
-// only something in front of Dispatch sends. Once Dispatch takes the post, the question is
-// posted. A refusal the rule reads as permanent, a 404 of an issue Dispatch does not know, drops
-// the question as post_refused.
 func TestAReplyARetryMayPostIsKeptForALaterPass(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -1529,12 +1345,6 @@ func TestAReplyARetryMayPostIsKeptForALaterPass(t *testing.T) {
 	}
 }
 
-// A reply posted on Dispatch is cut, where it must be, so that its body with the question's
-// marker fits whole in the Dispatch event of it (dispatchtool.EventBodyMax units), where the
-// decoder and the loop read the marker: a reply that fits to the unit is posted whole, and one a
-// unit longer, whose last character is outside the Basic Multilingual Plane and so two units, is
-// cut before that character, its surrogate pair kept whole, and ends in "…". The row keeps the
-// reply whole.
 func TestAReplyIsCutSoItsMarkerFitsInTheDispatchEvent(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -1570,10 +1380,6 @@ func TestAReplyIsCutSoItsMarkerFitsInTheDispatchEvent(t *testing.T) {
 	}
 }
 
-// A reply to an Envoy asker that the listener's send route answers with an outage, a 408 or a 429
-// that only something in front of the listener sends (listenerwire.Outage), is no refusal a retry
-// would meet again: the question keeps its reply, appended, for a later pass to post, and nothing
-// is passed on. The route's 404 is such a refusal, and the question is dropped as post_refused.
 func TestAnEnvoyReplyAnsweredWithAnOutageIsKeptForARetry(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

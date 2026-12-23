@@ -1,24 +1,5 @@
 package daemon
 
-// A recorded issue Dispatch moves onto another repository. Since dispatch://INFRA-4401 the daemon
-// reads no repository mapping: every repository both role Apps are installed on records an issue,
-// read from GitHub at each preparation (prepareRead), and a recorded issue's record follows
-// Dispatch onto another repository by its own reads at that preparation (prepareRecorded,
-// correctionReads), always, whatever the repository state keeps (repositories.recordRepository),
-// and once per repository in a follow pass (readCorrection): both Apps installed, the correction
-// applies at the name and default branch GitHub answered then
-// (intake.DispatchIssue.RepositoryRead) through the one writer
-// (workflow.Engine.ApplyRepositoryChange, record.Store.CorrectIssueRepository); a role App not
-// installed is a refusal the preparation carries on the fact
-// (intake.DispatchIssue.RepositoryRefusal), and the change waits on the record with it; a read
-// GitHub did not answer, a read the preparation's bound cut short, or a fact no preparation read
-// GitHub for, applies nothing and says nothing, and a follow reads the issue again until GitHub
-// answers (requestFollow, requestFollowOf, followRecorded). A waiting change is applied at the
-// issue's next event or at the next boot, whatever the repository: nothing reads it again in
-// between. These tests run the daemon's own preparation and handlers over a real PostgreSQL and
-// NATS, with a GitHub that names strangerRepo as strangerNamed, a repository no record names
-// before a test's own.
-
 import (
 	"context"
 	"errors"
@@ -41,9 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// onStranger fails unless key's record is on strangerNamed at branch, GitHub's own spelling and the
-// default branch GitHub answered, having left acme/widgets, with nothing waiting and its generation
-// where it was.
 func onStranger(t *testing.T, w *workflowRuntime, key, branch string) {
 	t.Helper()
 	got := recordedIssue(t, w, key)
@@ -61,8 +39,6 @@ func onStranger(t *testing.T, w *workflowRuntime, key, branch string) {
 	}
 }
 
-// onWidgets fails unless key's record is still on acme/widgets at main, uncorrected, and answers
-// it.
 func onWidgets(t *testing.T, w *workflowRuntime, key string) record.Issue {
 	t.Helper()
 	got := recordedIssue(t, w, key)
@@ -72,24 +48,17 @@ func onWidgets(t *testing.T, w *workflowRuntime, key string) record.Issue {
 	return *got
 }
 
-// waitingNote is what an issue whose change onto strangerRepo waits for role's App is told.
 func waitingNote(role string) string {
 	return "Legion did not move this issue off acme/widgets: the " + role + " App is not installed on " + strangerRepo + ". Install it on " + strangerRepo +
 		", or set another repository (the issue header's Repository picker, or dispatch issue-update --repo owner/name). " +
 		"Legion moves the issue at its next event or at Legion's next boot, once both Legion Apps are installed on " + strangerRepo + "."
 }
 
-// changingGitHub is a GitHub that names the rig's two anchors' repositories at main, answeredRepo
-// as answeredNamed at main, and strangerRepo as strangerNamed at the default branch it holds now,
-// which a test changes (rename), counting the reads of strangerRepo's name and default branch
-// (reads).
 type changingGitHub struct {
 	branch atomic.Pointer[string]
 	reads  atomic.Int64
 }
 
-// answeredRepo is a second repository no record names, which GitHub names as answeredNamed and
-// both Apps are installed on unless a test says otherwise.
 const (
 	answeredRepo  = "kappa/gizmos"
 	answeredNamed = "Kappa/Gizmos"
@@ -121,10 +90,8 @@ func newChangingGitHub(t *testing.T, branch string) (*changingGitHub, string) {
 	return g, url
 }
 
-// rename has GitHub answer strangerRepo's default branch as branch from now on.
 func (g *changingGitHub) rename(branch string) { g.branch.Store(&branch) }
 
-// changingRig is repositoryRigWith over a changingGitHub whose strangerRepo starts at trunk.
 func changingRig(t *testing.T, installs *installations, opts ...func(*workflowRuntime)) (*workflowRuntime, *repositoryDispatch, *changingGitHub) {
 	t.Helper()
 	github, url := newChangingGitHub(t, "trunk")
@@ -134,10 +101,6 @@ func changingRig(t *testing.T, installs *installations, opts ...func(*workflowRu
 	return w, client, github
 }
 
-// keepAnEntry admits LEGION-1100, a root handed to Legion on strangerRepo, which has the daemon
-// keep its read of the repository at trunk (the repository state, repositories.recordRepository,
-// and defaultBranches' own read), and fails unless both hold it: the kept read the corrections
-// below must not write.
 func keepAnEntry(t *testing.T, w *workflowRuntime, client *repositoryDispatch) {
 	t.Helper()
 	deliver(t, w, client, issue("LEGION-1100", strangerRepo, "todo", true, "", 1))
@@ -152,12 +115,6 @@ func keepAnEntry(t *testing.T, w *workflowRuntime, client *repositoryDispatch) {
 	}
 }
 
-// A live event that moves a recorded issue onto a repository both role Apps are installed on
-// corrects the record onto it there and then, at GitHub's own spelling and default branch, with
-// nothing said on the issue: the reads are the preparation's own, made as an admission onto the
-// repository makes them. GitHub intake hears the repository from the correction's commit, as it
-// does from a recording's. Every correction reads GitHub itself, so a second issue moved onto the
-// same repository reads it again rather than taking the read the first kept.
 func TestRepositoryCorrectionFollowsAnEventOntoARepositoryBothAppsAreInstalledOn(t *testing.T) {
 	t.Parallel()
 	w, client, installs, stream := preparationRig(t, &installations{})
@@ -184,14 +141,6 @@ func TestRepositoryCorrectionFollowsAnEventOntoARepositoryBothAppsAreInstalledOn
 	}
 }
 
-// A recorded issue Dispatch moves onto a repository a role App is not installed on keeps its
-// record's repository, the change waiting on the record with GitHub's refusal, the one the
-// preparation carried on the fact, and the issue told once however many events read the same
-// resolution, and told that the change is applied at its next event or at the next boot. Nothing
-// of the refusal is kept, so the event after the App is installed reads GitHub again and applies
-// the change, with no restart. Before dispatch://INFRA-4401 a read of the repository mapping that
-// served such a repository applied a change waiting on it with no event; nothing reads a
-// repository no record names again now, so the next event is what applies it.
 func TestRepositoryCorrectionWaitsWhileARoleAppIsNotInstalledAndTheNextEventAppliesIt(t *testing.T) {
 	t.Parallel()
 	installs := &installations{}
@@ -219,33 +168,17 @@ func TestRepositoryCorrectionWaitsWhileARoleAppIsNotInstalledAndTheNextEventAppl
 	onStranger(t, w, key, "trunk")
 }
 
-// A correction writes GitHub's answer at the correction and never the read the daemon kept of the
-// repository at an earlier preparation (the repository state, repositories.recordRepository, and
-// the default-branch read defaultBranches holds within its TTL): an admission on strangerRepo
-// keeps that read at trunk first, then GitHub's answer changes, and the issue is corrected. A
-// default branch renamed since is the one the record takes; an App uninstalled since leaves the
-// change waiting with GitHub's reason and the record where it was, as for an App never installed;
-// a read GitHub does not answer writes nothing, while its event is applied all the same, the
-// record taking its sequence; and a hand-over, whose preparation (prepareHandover) reads GitHub
-// at the hand-over, takes the renamed branch as an event does.
 func TestRepositoryCorrectionWritesGitHubsAnswerAtTheCorrection(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-1041"
 	for _, tc := range []struct {
-		name string
-		// change is what changes on GitHub after the read was kept.
-		change func(github *changingGitHub, installs *installations)
-		// correct moves key onto strangerRepo as the row's pass does.
+		name    string
+		change  func(github *changingGitHub, installs *installations)
 		correct func(t *testing.T, w *workflowRuntime, client *repositoryDispatch)
-		// branch is the default branch the record is corrected at, "" for a record left on
-		// acme/widgets; waits is the change left waiting there, nil for none.
-		branch string
-		waits  *record.RepositoryChange
-		note   string
-		// seq is the Dispatch sequence the record holds once the row's event is applied, 0 where
-		// the row does not read it: an event whose correction writes nothing is applied all the
-		// same, so a redelivery of it stops at the sequence fence.
-		seq int64
+		branch  string
+		waits   *record.RepositoryChange
+		note    string
+		seq     int64
 	}{
 		{name: "a default branch renamed since the read was kept",
 			change:  func(github *changingGitHub, _ *installations) { github.rename("release/v2") },
@@ -295,16 +228,11 @@ func TestRepositoryCorrectionWritesGitHubsAnswerAtTheCorrection(t *testing.T) {
 	}
 }
 
-// deliverCorrection delivers the live event that moves LEGION-1041 onto strangerRepo, prepared as
-// the Dispatch consumer prepares it.
 func deliverCorrection(t *testing.T, w *workflowRuntime, client *repositoryDispatch) {
 	t.Helper()
 	deliver(t, w, client, issue("LEGION-1041", strangerRepo, "in_progress", true, "", 2))
 }
 
-// handOverCorrection applies the correction the outbox's hand-over applies: its preparation
-// (prepareHandover, which the outbox runs outside the fact lock) and then the engine's pass over
-// the fact admission's consumeHandover builds from it, Dispatch's resolution with GitHub's read.
 func handOverCorrection(t *testing.T, w *workflowRuntime, _ *repositoryDispatch) {
 	t.Helper()
 	ctx := context.Background()
@@ -329,26 +257,13 @@ func handOverCorrection(t *testing.T, w *workflowRuntime, _ *repositoryDispatch)
 	}
 }
 
-// A correction whose reads GitHub does not answer writes nothing and says nothing, and its issue
-// is owed a follow (requestFollowOf) that the refresher makes at once, no other follow being owed
-// here, and again on its backoff (reads().retry) while GitHub still does not answer, each pass
-// reading the repository again and writing nothing: the record stays where it was, with nothing
-// waiting and nothing said. Once GitHub answers, the follow corrects the record onto GitHub's
-// spelling and default branch, with no further event of the issue and no boot, as any correction
-// does, and the follow is settled. A live event and a hand-over owe it alike. The repository is
-// one no record names, which nothing else reads again. Control: with no follow owed for such a
-// correction, nothing in the running process read the change again, and the record stayed on the
-// repository the issue left until the issue's next event or the next boot.
 func TestACorrectionGitHubDidNotAnswerIsFollowedOnceGitHubAnswers(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-1041"
 	for _, tc := range []struct {
-		name string
-		// correct moves key onto strangerRepo as the row's pass does.
+		name    string
 		correct func(t *testing.T, w *workflowRuntime, client *repositoryDispatch)
-		// seq is the Dispatch sequence the record holds once the row's pass is applied: an
-		// event's is applied though its correction writes nothing, and a hand-over carries none.
-		seq int64
+		seq     int64
 	}{
 		{name: "a live event", correct: deliverCorrection, seq: 2},
 		{name: "a hand-over the outbox prepares", correct: handOverCorrection, seq: 1},
@@ -394,11 +309,6 @@ func TestACorrectionGitHubDidNotAnswerIsFollowedOnceGitHubAnswers(t *testing.T) 
 	}
 }
 
-// A follow owed for one issue whose correction GitHub does not answer goes on reading it, and a
-// follow asked for another issue while it is owed reads that issue too: the passes made for the
-// first are not narrowed to it. Each issue is corrected once GitHub answers for the repository it
-// moves onto, the one whose repository answers first while the other's still does not, with no
-// event of either after the one GitHub did not answer, and the follow is settled once both are.
 func TestAFollowOwedForOneIssueReadsAnotherAskedForWhileItIsOwed(t *testing.T) {
 	t.Parallel()
 	const first, second = "LEGION-1091", "LEGION-1092"
@@ -440,15 +350,6 @@ func TestAFollowOwedForOneIssueReadsAnotherAskedForWhileItIsOwed(t *testing.T) {
 	}
 }
 
-// An issue a follow is owed for, whose reads GitHub still does not answer, starts no follow pass
-// when it is asked for again (requestFollowOf), as each event or hand-over of it asks: the pass
-// that left it owed armed the follow's own clock (reads().retry's first wait, 30 s in production,
-// productionRepositoryReads), and the issue waits for that. Each pass reads the records,
-// Dispatch's whole listing and GitHub, so through a GitHub outage a pass at each ask would cost
-// that much per event. The ask is counted all the same, and an issue no pass owes yet is followed
-// at once. A pass is counted by its read of strangerRepo's implement App, which every pass here
-// makes once and nothing else makes. Control: with every ask waking the refresher, the second ask
-// of the owed issue starts a pass at once.
 func TestAnAskOfAnIssueAFollowIsOwedForWaitsTheFollowsClock(t *testing.T) {
 	t.Parallel()
 	const owed, added = "LEGION-1096", "LEGION-1097"
@@ -480,21 +381,12 @@ func TestAnAskOfAnIssueAFollowIsOwedForWaitsTheFollowsClock(t *testing.T) {
 			owed, installs.reads(implement)-read, strangerRepo)
 	}
 
-	// The wait ends well inside the clock's 30 s, so the pass it sees is the ask's own.
 	w.requestFollowOf(added)
 	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "a pass at once for "+added+", which no pass owed", func() bool {
 		return installs.reads(implement) > read
 	})
 }
 
-// The boot's listing reads GitHub for no repository, a recorded issue's change included: it runs
-// inside the boot's bounded reconcile, so the change applies nothing there, whatever read the
-// daemon keeps of the repository, and the boot asks for the follow instead (requestFollow), which
-// the refresher makes once the boot is over and whose own preparation of the issue reads GitHub
-// and corrects the record at GitHub's answer then, with no event of the issue. The read kept here
-// is at trunk while GitHub now answers release/v2: a boot that wrote the kept read would leave the
-// record at trunk, which the follow would then find on the repository Dispatch names and leave.
-// This is the next boot that applies a waiting change, as the next event does.
 func TestTheBootsListingLeavesARepositoryCorrectionToTheFollowAfterIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -531,9 +423,6 @@ func TestTheBootsListingLeavesARepositoryCorrectionToTheFollowAfterIt(t *testing
 	}
 }
 
-// slowInstallations is installations whose reads of strangerRepo GitHub answers after wait each,
-// or, while hang is set, not before the read's context ends, which it counts in cut: a GitHub that
-// answers that repository slowly, or not within a pass's bound.
 type slowInstallations struct {
 	*installations
 	wait time.Duration
@@ -562,16 +451,6 @@ func (i *slowInstallations) InstalledUnder(ctx context.Context, role appauth.App
 	return i.InstalledOn(ctx, role, repo)
 }
 
-// A follow pass (followListing) that moves fifteen recorded issues onto one repository, as a
-// root's move moves every child that inherits its repository, reads that repository once: the
-// first issue's preparation reads both Apps' installations and GitHub's name and default branch,
-// every other issue of the pass takes that read, and each is corrected onto GitHub's spelling and
-// default branch from it. The pass runs within one bound (the App-call attempt bound, callBounds, two seconds here), and
-// GitHub answers each installation read of the repository in a tenth of a second: read once per
-// issue, one after another, the reads would use the bound up two thirds of the way through the
-// issues, and every read after it would fail on the expired context. The follow is asked for as a
-// boot's listing asks for it (requestFollow).
-//
 //nolint:paralleltest // the follow's reads of fifteen issues must fit calls.attempt (two seconds) of real time, which the load of the package's parallel tests on a 4-CPU runner can take from them.
 func TestAFollowReadsARepositoryOnceForEveryIssueItMovesOntoIt(t *testing.T) {
 	calls := productionAppCalls()
@@ -607,13 +486,6 @@ func TestAFollowReadsARepositoryOnceForEveryIssueItMovesOntoIt(t *testing.T) {
 	}
 }
 
-// A follow pass whose bound ends while it reads a repository writes nothing for any issue moved
-// onto it: the read the bound cut short answered for the bound, not for GitHub, so it is no refusal
-// for a change to wait with, nothing is said on any issue, and the repository is not left unread,
-// as it is for a read GitHub does not answer, which would have the refresher recover a repository
-// GitHub never failed. The follow stays owed, and the pass after GitHub answers corrects every
-// issue onto GitHub's spelling and default branch.
-//
 //nolint:paralleltest // the pass after GitHub answers must read and correct three issues within calls.attempt (half a second) of real time, which the load of the package's parallel tests on a 4-CPU runner can take from it.
 func TestAFollowWhoseBoundEndsWhileItReadsARepositoryWritesNothingAndIsMadeAgain(t *testing.T) {
 	calls := productionAppCalls()
@@ -655,15 +527,6 @@ func TestAFollowWhoseBoundEndsWhileItReadsARepositoryWritesNothingAndIsMadeAgain
 	}
 }
 
-// A follow pass whose bound ends after it has read some repositories writes the corrections it
-// prepared before the bound ended: those reads were GitHub's answers, so the issues they move are
-// moved now, onto a repository another record names and onto one no record names alike, and a
-// change GitHub refused waits on its record with the issue told. The issue whose read the bound
-// cut short, and every issue after it, write nothing and say nothing, and the follow stays owed
-// for them. The passes after it read those issues alone: none of them reads a repository the cut
-// pass already read, not even the one whose change still waits, which a full pass would read
-// again every time and ahead of them. Once GitHub answers, the next pass completes the follow.
-//
 //nolint:paralleltest // a pass must read the records, list the issues, prepare three of them and commit their corrections within calls.attempt (half a second) of real time, which the load of the package's parallel tests on a 4-CPU runner can take from it.
 func TestAFollowWhoseBoundEndsWritesWhatItPreparedAndLeavesTheRestOwed(t *testing.T) {
 	calls := productionAppCalls()
@@ -729,10 +592,6 @@ func TestAFollowWhoseBoundEndsWritesWhatItPreparedAndLeavesTheRestOwed(t *testin
 	}
 }
 
-// A follow pass that moves two recorded issues onto a repository a role App is not installed on
-// reads that repository once and gives both issues GitHub's refusal from that one read
-// (followReads): the refusal is GitHub's answer for the repository, not for either issue. Each
-// issue keeps its record's repository with the change waiting on it, and each is told once why.
 func TestAFollowMovingTwoIssuesOntoARepositoryMissingAnAppSharesItsRefusal(t *testing.T) {
 	t.Parallel()
 	installs := &installations{}
@@ -766,13 +625,6 @@ func TestAFollowMovingTwoIssuesOntoARepositoryMissingAnAppSharesItsRefusal(t *te
 	}
 }
 
-// A follow that moves the last live record off a repository asks for a read of the live records
-// at its commit (projectRecords' CorrectIssueRepository, refreshLive), as the rename pass does
-// after its writes: the repository the issue left leaves the cache set and the live set, so its
-// cache retires and the refresher stops reading it. The follow writes no other record that would
-// ask. The record starts on answeredRepo, which no anchor names, moved there through the bare
-// store, which asks for nothing. Control: with the correction asking for no read, the cache set
-// keeps answeredNamed.
 func TestAFollowThatMovesARecordOffARepositoryReadsTheLiveRecordsAgain(t *testing.T) {
 	t.Parallel()
 	w, client, _ := changingRig(t, &installations{})
@@ -796,14 +648,8 @@ func TestAFollowThatMovesARecordOffARepositoryReadsTheLiveRecordsAgain(t *testin
 	})
 }
 
-// sequenceKey is the issue the two tests of a Dispatch fact at the record's own sequence move.
 const sequenceKey = "LEGION-1121"
 
-// followAtTheRecordsSequence records sequenceKey on acme/widgets and applies its live event at
-// sequence 2, still on acme/widgets, so the record takes that sequence. Then Dispatch resolves
-// the issue to strangerRepo at that same sequence, as a move of the project's default repository
-// does, which Dispatch sends no event of the issue for, and the follow runs over that listing
-// (requestFollow). It answers the runtime and the record as the follow left it.
 func followAtTheRecordsSequence(t *testing.T) (*workflowRuntime, record.Issue) {
 	t.Helper()
 	w, client, _ := changingRig(t, &installations{})
@@ -818,13 +664,6 @@ func followAtTheRecordsSequence(t *testing.T) (*workflowRuntime, record.Issue) {
 	return w, *recordedIssue(t, w, sequenceKey)
 }
 
-// A follow's listing at the record's own sequence is no older than the record
-// (record.Issue.Outdates, as of a read): the listing says the issue's log ran no further than the
-// event the record took, and it is Dispatch's resolution of the issue as of the listing, which
-// the project's default repository moved with no event of the issue. So the follow corrects the
-// record onto the repository Dispatch resolves it to now, with nothing said, and the record's
-// sequence stays the event's. Control: with the follow asking whether its listing is older as of
-// an event, the record stays on acme/widgets.
 func TestAFollowAtTheRecordsOwnSequenceCorrectsTheRecord(t *testing.T) {
 	t.Parallel()
 	w, got := followAtTheRecordsSequence(t)
@@ -837,15 +676,6 @@ func TestAFollowAtTheRecordsOwnSequenceCorrectsTheRecord(t *testing.T) {
 	}
 }
 
-// A live event at the record's own sequence is that event delivered again: the event is Dispatch
-// as of its own sequence, which the record took when the event was applied, so it moves nothing
-// (record.Issue.Outdates, as of an event). It reaches the handlers again under another processed
-// id where two doors apply one event, as a route's own status write and its echo from the
-// consumer do (intake.OwnStatusWrite). Here the event at sequence 2 still resolves the issue to
-// acme/widgets, which the follow at that sequence has since moved the record off
-// (followAtTheRecordsSequence): the record stays on strangerRepo with the follow's correction,
-// at sequence 2, with nothing waiting and nothing said. Control: with the engine's fence asking
-// whether the event is older as of a read, the event moves the record back onto acme/widgets.
 func TestAnEventDeliveredAgainAtTheRecordsSequenceLeavesTheFollowsCorrection(t *testing.T) {
 	t.Parallel()
 	w, followed := followAtTheRecordsSequence(t)

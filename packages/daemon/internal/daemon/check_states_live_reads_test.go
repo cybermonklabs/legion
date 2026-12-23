@@ -22,13 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 )
 
-// What a case of the check states proof reads: the run's broker, where Dispatch's outbox publishes
-// each check.state_changed event and the listener each CI settlement; the CI record in the broker's
-// bucket; Dispatch's own published states; and what the daemon took of each event, in its store
-// and in its engine's log.
-
-// statesEvent is one check.state_changed event the bus carried: when the driver read it, its id in
-// the issue's Dispatch event log, and its payload's issue, check, head, state, reason and CI case.
 type statesEvent struct {
 	at                                      time.Time
 	id                                      int64
@@ -45,19 +38,13 @@ func (e statesEvent) String() string {
 	return fmt.Sprintf("#%d %s at %.12s: %s (%s) at %s", e.id, e.check, e.head, e.state, reason, e.at.UTC().Format("15:04:05.000"))
 }
 
-// statesSettlement is one settlement of a pull request's checks the listener published
-// (notifications.github.<owner>.<name>.pr.<n>.checks): when the driver read it, and the pull
-// request.
 type statesSettlement struct {
 	at      time.Time
 	subject string
 	number  int
-	// sha is the head the settlement's payload names, "" where its envelope does not decode.
-	sha string
+	sha     string
 }
 
-// statesBus is what the driver read off the run's broker, from before the first case on: every
-// check.state_changed event of every issue, once each, and every CI settlement.
 type statesBus struct {
 	mu          sync.Mutex
 	events      []statesEvent
@@ -67,9 +54,6 @@ type statesBus struct {
 	js          nats.JetStreamContext
 }
 
-// watchStatesBus subscribes to the subjects Dispatch publishes each issue's events on
-// (`notifications.dispatch.issue.<key>.…`, which holds the subject the daemon's durable consumes)
-// and to the GitHub subjects the listener publishes on, and keeps what each carries.
 func watchStatesBus(t *testing.T, natsURL string) *statesBus {
 	t.Helper()
 	b := &statesBus{seen: map[int64]bool{}}
@@ -90,7 +74,6 @@ func watchStatesBus(t *testing.T, natsURL string) *statesBus {
 	return b
 }
 
-// takeEvent keeps one envelope of an issue event that is a check.state_changed, once.
 func (b *statesBus) takeEvent(message *nats.Msg) {
 	at := time.Now()
 	var envelope struct {
@@ -99,7 +82,6 @@ func (b *statesBus) takeEvent(message *nats.Msg) {
 	if json.Unmarshal(message.Data, &envelope) != nil {
 		return
 	}
-	// The outbox carries the event as the envelope's payload, a string of its JSON.
 	payload := []byte(envelope.Payload)
 	var quoted string
 	if json.Unmarshal(envelope.Payload, &quoted) == nil {
@@ -137,8 +119,6 @@ func (b *statesBus) takeEvent(message *nats.Msg) {
 		ciCase: event.Payload.CICase, serial: event.Payload.Serial})
 }
 
-// takeGitHub keeps one settlement of a pull request's checks, with the head its payload names: the
-// envelope's payload is the settlement's JSON in a string (cistore.Summary's sha).
 func (b *statesBus) takeGitHub(message *nats.Msg) {
 	rest, ok := strings.CutSuffix(message.Subject, ".checks")
 	if !ok {
@@ -166,8 +146,6 @@ func (b *statesBus) takeGitHub(message *nats.Msg) {
 	b.settlements = append(b.settlements, statesSettlement{at: time.Now(), subject: message.Subject, number: number, sha: summary.SHA})
 }
 
-// statesOf is each event of check at head of issue the bus carried at or after from, in the order
-// the driver read them.
 func (b *statesBus) statesOf(issue, check, head string, from time.Time) []statesEvent {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -180,7 +158,6 @@ func (b *statesBus) statesOf(issue, check, head string, from time.Time) []states
 	return out
 }
 
-// settlementsOf is each settlement of pull request number the bus carried at or after from.
 func (b *statesBus) settlementsOf(number int, from time.Time) []statesSettlement {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -193,8 +170,6 @@ func (b *statesBus) settlementsOf(number int, from time.Time) []statesSettlement
 	return out
 }
 
-// settlementsAt is each settlement of any pull request naming head that the bus carried at or
-// after from.
 func (b *statesBus) settlementsAt(head string, from time.Time) []statesSettlement {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -207,15 +182,8 @@ func (b *statesBus) settlementsAt(head string, from time.Time) []statesSettlemen
 	return out
 }
 
-// statesCIBucket is the CI record's bucket, as cistore names it (bus.CIStateBucket).
 const statesCIBucket = "envoy_ci_state"
 
-// makeCIBucket makes the CI record's bucket on the run's broker before the listener starts, with
-// lifetime as its age limit, as the listener would make it (cistore.Open: one copy, file storage)
-// but for that limit: the listener opens a bucket it finds as it is (bus.EnsureKeyValue), and Dispatch
-// reads the limit off the bucket it binds (the CI record watch, the CI reconcile pass), so every
-// record of the run leaves the bucket lifetime after its last write, as a deployment's records
-// leave it seven days after theirs.
 func (b *statesBus) makeCIBucket(t *testing.T, lifetime time.Duration) nats.KeyValue {
 	t.Helper()
 	kv, err := b.js.CreateKeyValue(&nats.KeyValueConfig{Bucket: statesCIBucket, TTL: lifetime, Storage: nats.FileStorage, Replicas: 1})
@@ -225,8 +193,6 @@ func (b *statesBus) makeCIBucket(t *testing.T, lifetime time.Duration) nats.KeyV
 	return kv
 }
 
-// recordHeld is whether the CI record's bucket holds the record of pull request number at head,
-// under the key the listener writes it at (cistore.Key).
 func recordHeld(kv nats.KeyValue, number int, head string) (bool, error) {
 	owner, name, _ := strings.Cut(liveRepo, "/")
 	_, err := kv.Get(fmt.Sprintf("%s.%s.pr%d.%s", owner, name, number, head))
@@ -239,8 +205,6 @@ func recordHeld(kv nats.KeyValue, number int, head string) (bool, error) {
 	return true, nil
 }
 
-// publishedState is the state Dispatch's check_states holds as the newest it published of check at
-// head of issue: state, reason and CI case, and false where it holds none.
 func (r *statesProof) publishedState(issue, check, head string) (state, reason, ciCase string, held bool) {
 	r.t.Helper()
 	err := r.dispatchDB.QueryRow(context.Background(), `
@@ -255,8 +219,6 @@ func (r *statesProof) publishedState(issue, check, head string) (state, reason, 
 	return state, reason, ciCase, true
 }
 
-// daemonHolds is the state the daemon's store holds of check at head of issue in repo, read through
-// the daemon's own store (record.Store.HeadStates), and false where it holds none.
 func (r *statesProof) daemonHolds(issue, repo, head, check string) (record.HeldCheckState, bool) {
 	r.t.Helper()
 	var held record.HeadStates
@@ -271,11 +233,8 @@ func (r *statesProof) daemonHolds(issue, repo, head, check string) (record.HeldC
 	return state, ok
 }
 
-// statesHeldLine is the engine's line for each state event that changed what the daemon holds
-// (workflow's checkState).
 const statesHeldLine = "workflow: a check state is held"
 
-// engineHeld is each line the daemon's engine logged of check at head of issue in state, holding it.
 func (r *statesProof) engineHeld(issue, check, head, state string) []loggedRecord {
 	r.daemonLog.mu.Lock()
 	defer r.daemonLog.mu.Unlock()
@@ -289,7 +248,6 @@ func (r *statesProof) engineHeld(issue, check, head, state string) []loggedRecor
 	return out
 }
 
-// eventLines is events, one per line, for a failure's text.
 func eventLines(events []statesEvent) string {
 	if len(events) == 0 {
 		return "none"
@@ -301,7 +259,6 @@ func eventLines(events []statesEvent) string {
 	return strings.Join(lines, "; ")
 }
 
-// requestLines is requests, one per line, for a failure's text.
 func requestLines(requests []statesLoggedRequest) string {
 	if len(requests) == 0 {
 		return "none"

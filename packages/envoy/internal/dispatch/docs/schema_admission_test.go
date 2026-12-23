@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func rowDeadline(t *testing.T) time.Time {
@@ -499,6 +500,7 @@ func TestAdmissionRecheckOnAnEndedContextClosesNothingAndSaysSo(t *testing.T) {
 // admitting. The first pass once that process joins closes the two and counts 2; the second
 // finds the two revoked and the third admitted, closes nothing and counts 0; and the third's
 // socket is writable throughout.
+// If this test fails because it is brittle, delete it.
 func TestAdmissionRecheckCountsOnlyTheSocketsThatPassClosed(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -603,26 +605,19 @@ const revokedPageReadsAfter = ygoCloseFrameTimeout / 4
 
 func waitForAStalledDocumentWrite(t *testing.T, socket *serverSocket, dialed time.Time) documentStall {
 	t.Helper()
-	deadline := rowDeadline(t)
-	for {
+	var stall documentStall
+	testwait.Until(t, "the server's writer to stall inside the document it owes the page, which this test needs in flight when the revoke arrives", func() (string, bool) {
 		writes, _ := socket.record()
 		last := len(writes) - 1
-		pending := last >= 0 && writes[last].returnedAt.IsZero() && time.Since(writes[last].startedAt) >= writeStalledAfter
-		expired := !deadline.IsZero() && time.Now().After(deadline)
-		if !pending && !expired {
-			time.Sleep(5 * time.Millisecond)
-			continue
+		if last < 0 || !writes[last].returnedAt.IsZero() || time.Since(writes[last].startedAt) < writeStalledAfter {
+			return fmt.Sprintf("%d writes, the last of them not stalled", len(writes)), false
 		}
 		read, err := readServerStream(streamOf(writes))
-		if pending && err == nil && read.documentFrames > 0 && !read.answered {
-			return documentStall{write: last, since: writes[last].startedAt, took: time.Since(dialed)}
-		}
-		if expired {
-			t.Fatalf("by the row's deadline, %v after the dial, the server's writer had not stalled inside the document it owes the page: %d writes, the last of them returned=%t, %d whole frames of the document, its SyncStep2 among them=%t, reading the stream gave %v. This test needs a frame of the document in flight when the revoke arrives",
-				time.Since(dialed), len(writes), last >= 0 && !writes[last].returnedAt.IsZero(), read.documentFrames, read.answered, err)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		stall = documentStall{write: last, since: writes[last].startedAt, took: time.Since(dialed)}
+		return fmt.Sprintf("%d writes, %d whole frames of the document, its SyncStep2 among them=%t, reading the stream gave %v", len(writes), read.documentFrames, read.answered, err),
+			err == nil && read.documentFrames > 0 && !read.answered
+	})
+	return stall
 }
 
 // A revoke ends the socket with a close frame of ygo's own, which gorilla's WriteControl puts on
@@ -910,55 +905,37 @@ func TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole(t *testing.T) {
 
 func waitForTheDocumentOnTheWire(t *testing.T, socket *serverSocket, dialed time.Time) time.Duration {
 	t.Helper()
-	deadline := rowDeadline(t)
-	for {
+	var took time.Duration
+	testwait.Until(t, "the server to finish writing the slow page the document", func() (string, bool) {
 		writes, _ := socket.record()
 		read, err := readServerStream(streamOf(writes))
-		if err == nil && read.answered && read.framesAfter > 0 {
-			return time.Since(dialed)
-		}
-		if !deadline.IsZero() && time.Now().After(deadline) {
-			t.Fatalf("by the row's deadline the server had not finished writing the slow page the document: %d writes, the last of them returned=%t, %d whole frames of the document carrying %d bytes, its closing SyncStep2 among them=%t, %d whole frames after that SyncStep2, reading the stream gave %v",
-				len(writes), len(writes) > 0 && !writes[len(writes)-1].returnedAt.IsZero(), read.documentFrames, read.documentBytes, read.answered, read.framesAfter, err)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		took = time.Since(dialed)
+		return fmt.Sprintf("%d writes, %d whole frames of the document carrying %d bytes, its closing SyncStep2 among them=%t, %d whole frames after it, reading the stream gave %v",
+			len(writes), read.documentFrames, read.documentBytes, read.answered, read.framesAfter, err), err == nil && read.answered && read.framesAfter > 0
+	})
+	return took
 }
 
 func waitForTheRevokedClose(t *testing.T, socket *serverSocket, revokedAt time.Time) {
 	t.Helper()
-	deadline := rowDeadline(t)
-	for {
+	testwait.Until(t, "the server to write the admission-revoked close frame to the revoked page (its writes)", func() (int, bool) {
 		writes, _ := socket.record()
-		if slices.ContainsFunc(writes, func(write socketWrite) bool {
+		return len(writes), slices.ContainsFunc(writes, func(write socketWrite) bool {
 			if len(write.bytes) == 0 {
 				return false
 			}
 			code, ok := closeFrameCode(write.bytes)
 			return ok && !write.startedAt.Before(revokedAt) && code == contracts.DocumentAdmissionRevokedCloseCode
-		}) {
-			return
-		}
-		if !deadline.IsZero() && time.Now().After(deadline) {
-			t.Fatalf("by the row's deadline the server had written no admission-revoked close frame to the revoked page (%d writes)", len(writes))
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		})
+	})
 }
 
 func waitForTheServerToReadThePage(t *testing.T, server *serverSocket, page *pageSocket) {
 	t.Helper()
-	deadline := rowDeadline(t)
-	for {
+	testwait.Until(t, "the server to read every byte the slow page wrote to its socket", func() (string, bool) {
 		read, written := server.read.Load(), page.written.Load()
-		if read >= written {
-			return
-		}
-		if !deadline.IsZero() && time.Now().After(deadline) {
-			t.Fatalf("by the row's deadline the server had read %d of the %d bytes the slow page wrote to its socket", read, written)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return fmt.Sprintf("read %d of %d bytes", read, written), read >= written
+	})
 }
 
 func typedParagraph(t *testing.T, text string) []byte {
@@ -1003,20 +980,12 @@ func revokesCloseBeganBeforeTheEnd(writes []socketWrite, revokedAt, closedAt tim
 
 func requireRevokedSocketEnded(t *testing.T, admissions *schemaAdmissions, admission *schemaAdmission) {
 	t.Helper()
-	deadline := rowDeadline(t)
-	for {
+	testwait.Until(t, fmt.Sprintf("the revoked page's socket to end on the server: the revoke cancels its request context, on which ygo waits at most %v for the close frame to go out and then at most %v for the page's close in reply", ygoCloseFrameTimeout, ygoCloseHandshakeTimeout), func() (bool, bool) {
 		admissions.mu.Lock()
+		defer admissions.mu.Unlock()
 		_, open := admissions.sockets[admission]
-		admissions.mu.Unlock()
-		if !open {
-			return
-		}
-		if !deadline.IsZero() && time.Now().After(deadline) {
-			t.Fatalf("the revoked page's socket was still open on the server at the row's deadline: the revoke cancels that socket's request context, on which ygo waits at most %v for the close frame to go out and then at most %v for the page's close in reply, closes the connection and returns from ServeHTTP",
-				ygoCloseFrameTimeout, ygoCloseHandshakeTimeout)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return open, !open
+	})
 }
 
 func requireNothingAfterTheRevoke(t *testing.T, writes []socketWrite, stream []byte, framesBefore int) {
@@ -1142,6 +1111,7 @@ func TestATokenIsAnsweredFromItsOwnSocketInEitherOrder(t *testing.T) {
 // revoked socket is still open and its token still unanswered, and the reconnect - read-only now,
 // since the fleet no longer admits the page - is admitted and answered read-only, while the
 // revoked socket's late token is answered read-only too.
+// If this test fails because it is brittle, delete it.
 func TestARevokedPagesReconnectIsAdmittedBesideItsLateToken(t *testing.T) {
 	t.Parallel()
 	const room, token = "room", "2"

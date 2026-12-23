@@ -54,9 +54,6 @@ func replayChangedPass(t *testing.T, change func(map[string]any), code int, name
 	checkStackReplay(t, path, stackReplayFlags, code, names...)
 }
 
-// A code owner is a user or a team, never an App, so when main's rules require a code owner's
-// review the run's files must have none: App 5341240's approval cannot be a code owner's. GitHub
-// applies the first CODEOWNERS it finds in .github/, the root and docs/.
 func TestGithubStackCodeOwnersFromChangedPass(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -130,10 +127,6 @@ func TestGithubStackCodeOwnersFromChangedPass(t *testing.T) {
 	}
 }
 
-// GitHub's CODEOWNERS matching, case by case: the examples its documentation ("About code owners")
-// gives, the gitignore rules it keeps, the three it says do not work (negation, character ranges and
-// escapes), and patterns aimed at the run's files. Each is a CODEOWNERS of one owned line, judged
-// against one path.
 func TestGithubStackCodeOwnersMatchAsGitHubDocuments(t *testing.T) {
 	t.Parallel()
 	const run = "merge-bot-stack-0123456789abcdef/group/plain.txt"
@@ -195,8 +188,6 @@ func TestGithubStackCodeOwnersMatchAsGitHubDocuments(t *testing.T) {
 	}
 }
 
-// A recording keeps the rule that asked for the read and what the run read, so its replay judges
-// CODEOWNERS again.
 func TestGithubStackCodeOwnersReadCanBeRecordedAgain(t *testing.T) {
 	t.Parallel()
 	r := readFixture[map[string]any](t, "github-stack", "pass")

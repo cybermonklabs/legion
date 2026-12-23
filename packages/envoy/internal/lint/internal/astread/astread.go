@@ -1,9 +1,3 @@
-// Package astread reads what more than one code-rule analyzer reads of a package's syntax: a
-// package-level variable's value (a census a test file declares), a census's composite literal and
-// the string constants it holds, the declaration a stale census entry is reported at, the name a
-// declared function or method goes by and the name a call is written by, a file by its base name,
-// and the files of a package the build leaves out. A census written in a form a rule cannot read
-// is reported where it is, through package report.
 package astread
 
 import (
@@ -19,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// Vars is each name a top-level var declaration of files declares one name to one value, with
-// that value, in the order of the files and of their declarations.
 func Vars(files []*ast.File) iter.Seq2[*ast.Ident, ast.Expr] {
 	return func(yield func(*ast.Ident, ast.Expr) bool) {
 		for _, file := range files {
@@ -45,8 +37,6 @@ func Vars(files []*ast.File) iter.Seq2[*ast.Ident, ast.Expr] {
 	}
 }
 
-// Value is the value of the package-level variable name that one of files declares one name to
-// one value, or nil.
 func Value(files []*ast.File, name string) ast.Expr {
 	for declared, value := range Vars(files) {
 		if declared.Name == name {
@@ -56,9 +46,6 @@ func Value(files []*ast.File, name string) ast.Expr {
 	return nil
 }
 
-// Composite is value, a census's value, as a composite literal. Where it is none, ok is false
-// and the rule reports at value that it cannot read what the census holds: "<census> is no
-// composite literal, so the rule cannot read <what>".
 func Composite(pass *analysis.Pass, value ast.Expr, census, what string) (literal *ast.CompositeLit, ok bool) {
 	literal, ok = value.(*ast.CompositeLit)
 	if !ok {
@@ -67,7 +54,6 @@ func Composite(pass *analysis.Pass, value ast.Expr, census, what string) (litera
 	return literal, ok
 }
 
-// StringValue is the value of expression where it is a string constant.
 func StringValue(pass *analysis.Pass, expression ast.Expr) (string, bool) {
 	value := pass.TypesInfo.Types[expression].Value
 	if value == nil || value.Kind() != constant.String {
@@ -76,17 +62,12 @@ func StringValue(pass *analysis.Pass, expression ast.Expr) (string, bool) {
 	return constant.StringVal(value), true
 }
 
-// Key is one entry of a census that is a map literal keyed by string constants: its key's value,
-// where the key is written, and the value it maps to.
 type Key struct {
 	Name  string
 	At    token.Pos
 	Value ast.Expr
 }
 
-// Keys is each entry of literal, a census that is a map literal keyed by string constants, in its
-// order. An element that is no key-value pair is reported at it as an entry the rule cannot read
-// as what, and a key that is no string constant at the key; neither is in the answer.
 func Keys(pass *analysis.Pass, literal *ast.CompositeLit, census, what string) []Key {
 	var keys []Key
 	for _, element := range literal.Elts {
@@ -105,10 +86,6 @@ func Keys(pass *analysis.Pass, literal *ast.CompositeLit, census, what string) [
 	return keys
 }
 
-// DeclarationOf is where a census entry that names function, a function or a method declared in
-// file, is reported once the rule no longer sees it: the function's declaration, else file's
-// package clause where file declares no function of that name, else nowhere (token.NoPos) for a
-// nil file, one gone from its package.
 func DeclarationOf(file *ast.File, function string) token.Pos {
 	if file == nil {
 		return token.NoPos
@@ -121,8 +98,6 @@ func DeclarationOf(file *ast.File, function string) token.Pos {
 	return file.Package
 }
 
-// FuncName is the name a declared function goes by in its package, as every rule names one: its
-// own name, or "Recv.Name" for a method, Recv its receiver's base type (Receiver).
 func FuncName(fn *ast.FuncDecl) string {
 	if receiver, _, ok := Receiver(fn); ok {
 		return receiver + "." + fn.Name.Name
@@ -130,10 +105,6 @@ func FuncName(fn *ast.FuncDecl) string {
 	return fn.Name.Name
 }
 
-// Receiver is the base type of a method's receiver, by its name, with each parenthesis, the
-// pointer and the type parameters around it taken off (*T, (T), T[P] and (*T[P, Q]) are all T),
-// and whether the receiver is a pointer to it. ok is false for a function, and for a receiver of
-// any other form, which no package that type-checks declares.
 func Receiver(fn *ast.FuncDecl) (name string, pointer, ok bool) {
 	if fn.Recv == nil || len(fn.Recv.List) == 0 {
 		return "", false, false
@@ -157,8 +128,6 @@ func Receiver(fn *ast.FuncDecl) (name string, pointer, ok bool) {
 	}
 }
 
-// CalledName is the name a call's function fun is written by: an identifier, or a selector's last
-// name; empty for a function of any other shape.
 func CalledName(fun ast.Expr) string {
 	switch fun := fun.(type) {
 	case *ast.Ident:
@@ -169,7 +138,6 @@ func CalledName(fun ast.Expr) string {
 	return ""
 }
 
-// FileNamed is the file of the pass whose base name is name, or nil.
 func FileNamed(pass *analysis.Pass, name string) *ast.File {
 	var named *ast.File
 	for _, file := range pass.Files {
@@ -180,10 +148,6 @@ func FileNamed(pass *analysis.Pass, name string) *ast.File {
 	return named
 }
 
-// IgnoredFiles is each file of pass.IgnoredFiles, the files of the package that its build
-// constraints leave out, whose name reads keeps, parsed into pass.Fset with mode, in their order.
-// A file that cannot be read or parsed is reported at the package clause of the pass's first file
-// as what (such as "a file") the build leaves out, and the walk goes on to the next.
 func IgnoredFiles(pass *analysis.Pass, mode parser.Mode, what string, reads func(name string) bool) iter.Seq[*ast.File] {
 	return func(yield func(*ast.File) bool) {
 		for _, name := range pass.IgnoredFiles {

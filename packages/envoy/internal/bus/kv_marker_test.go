@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// DeleteWithHeader writes a conditional KV delete marker that carries caller-supplied headers
-// (used for Envoy-Holder-Epoch). ReadFromLeader returns that marker with its headers, while
-// nats.go's Get, a watcher and a key scan read the marker as no value. At a wrong revision the
-// conditional delete is refused with a compare-and-swap error that IsCASConflict reads and writes
-// nothing, and keys NATS would refuse are rejected with the same checks as Delete before anything
-// is sent.
 func TestADeleteMarkerCarriesItsHeaderAndKeepsItsCondition(t *testing.T) {
 	t.Parallel()
 
@@ -70,7 +64,6 @@ func TestADeleteMarkerCarriesItsHeaderAndKeepsItsCondition(t *testing.T) {
 			t.Fatalf("GetFromLeader(%s) = %v, want %v", key, err, nats.ErrKeyNotFound)
 		}
 
-		// A watcher ignoring deletes delivers only the end-of-scan nil for the deleted key.
 		ignoreCtx, cancelIgnore := context.WithCancel(context.Background())
 		defer cancelIgnore()
 		ignoreWatcher, err := kv.WatchKeys(ignoreCtx, key, jetstream.IgnoreDeletes())
@@ -85,7 +78,6 @@ func TestADeleteMarkerCarriesItsHeaderAndKeepsItsCondition(t *testing.T) {
 			t.Fatalf("WatchKeys(%s, IgnoreDeletes) delivered %v, want nil (no value)", key, got)
 		}
 
-		// A watcher seeing deletes observes the marker as a KeyValueDelete with no value, then nil.
 		watchCtx, cancelWatch := context.WithCancel(context.Background())
 		defer cancelWatch()
 		watcher, err := kv.WatchKeys(watchCtx, key)
@@ -104,12 +96,10 @@ func TestADeleteMarkerCarriesItsHeaderAndKeepsItsCondition(t *testing.T) {
 			t.Fatalf("WatchKeys(%s) delivered %v after delete marker, want end-of-scan nil", key, end)
 		}
 
-		// A key scan skips the deleted key and returns only the live key.
 		if got := listedKeys(t, kv); !slices.Equal(got, []string{liveKey}) {
 			t.Fatalf("listedKeys = %v, want [%s]: a key scan reads the marker as no value", got, liveKey)
 		}
 
-		// Control: a conditional delete with no extra header still stores a clean marker.
 		noHeaderRev, err := kv.Put("role-no-header", []byte("held"))
 		if err != nil {
 			t.Fatalf("put role-no-header: %v", err)
@@ -158,7 +148,6 @@ func TestADeleteMarkerCarriesItsHeaderAndKeepsItsCondition(t *testing.T) {
 				key, entry.Kind, entry.Revision, entry.Value, rev2)
 		}
 
-		// Absent key at a non-zero revision is also a CAS conflict and leaves the key absent.
 		err = kv.DeleteWithHeader(ctx, "role-never-existed", 42, nats.Header{epochHead: []string{"1764758400000789"}})
 		if !IsCASConflict(err) {
 			t.Fatalf("DeleteWithHeader(absent key, rev 42) = %v, want an error IsCASConflict reads", err)

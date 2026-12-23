@@ -53,10 +53,6 @@ func (s *server) other(w http.ResponseWriter, r *http.Request, err error) {
 	}
 }
 
-// TestANoAccountRefusalReadsEveryProvidersReason: a refusal whose message is a declared
-// *identity.NoAccountError's Reason reads as every reason the registered providers build, a
-// literal and a constant alike, and a refusal whose message is another type's Reason field stays
-// a message refgen cannot spell out: the rule matches the error's type, not the field's name.
 func TestANoAccountRefusalReadsEveryProvidersReason(t *testing.T) {
 	g, err := newGraph(writeTree(t, providerTree(`
 		&identity.NoAccountError{Reason: noVerifiedAccount, Brief: "no verified account"},
@@ -77,8 +73,6 @@ func TestANoAccountRefusalReadsEveryProvidersReason(t *testing.T) {
 	}
 }
 
-// TestANoAccountLiteralRefgenCannotReadIsRefused: a NoAccountError literal whose fields are not
-// named is refused, naming where it is, rather than read by position or crashing refgen.
 func TestANoAccountLiteralRefgenCannotReadIsRefused(t *testing.T) {
 	tree := providerTree(`
 		&identity.NoAccountError{"the example token names no account", "no account"},`)

@@ -15,9 +15,6 @@ type outcomeReadBudget struct {
 	timeouts clock.Timeouts
 }
 
-// readOutcome charges one logical GitHub read, including its pages or artifact
-// body, and gives only that read a deadline. A slow read cannot cancel another
-// group's work.
 func readOutcome[T any](ctx context.Context, state *outcomeState, read func(context.Context) (T, error)) (T, error) {
 	var zero T
 	if err := ctx.Err(); err != nil {

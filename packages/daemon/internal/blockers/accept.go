@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// AcceptMerges records what ended each link wait when admission starts the dependent, without
-// counting a window that had already closed before admission.
 func AcceptMerges(ctx context.Context, tx pgx.Tx, store record.Store, rows map[string]Row, issue record.Issue) error {
 	if !store.BlockerMergesEnabled() {
 		return nil
@@ -19,10 +17,6 @@ func AcceptMerges(ctx context.Context, tx pgx.Tx, store record.Store, rows map[s
 	return err
 }
 
-// AcceptStartedMerges records what ended each started issue's link waits. A provisional done
-// acceptance protects the slot while the blocker has a mirror row, until a current read decides
-// it or the evidence age bound passes after an attempted read could not decide an observed reopen.
-// It reports if a new judgement is needed.
 func AcceptStartedMerges(ctx context.Context, tx pgx.Tx, store record.Store, rows map[string]Row, issues []record.Issue, slots []record.Slot, facts record.LineFacts, now time.Time) (bool, error) {
 	if !store.BlockerMergesEnabled() {
 		return false, nil

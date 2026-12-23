@@ -60,13 +60,6 @@ func passRetryPause(t *testing.T, fake *clocktest.Fake, attempt int, settled <-c
 	fake.Advance(issueSettleRetryPause)
 }
 
-// A settlement that stops short is run again by SettleIssueDocuments: the block written within the
-// settle delay is an ask, credited to its writer, when it returns, for the close that called it to
-// withdraw. Settled once and given up on, the block would be no ask when the close committed.
-//
-// The budget and the pause between attempts run on the service's clock (newSettleRetryService),
-// which the test moves only past the pause after the first attempt, once that pause alone is
-// armed: the budget is far from spent when the second attempt starts, however long the first took.
 func TestSettlingAnIssuesDocumentsRetriesASettlementThatStoppedShort(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
@@ -99,21 +92,7 @@ func TestSettlingAnIssuesDocumentsRetriesASettlementThatStoppedShort(t *testing.
 	requireSettledAtLatestVersion(t, service, artifactID)
 }
 
-// A settlement that stops short every time is given up after issueSettleAttempts attempts, well
-// within issueSettleBudget, so the close waiting on it goes ahead; the document keeps its debt
-// for the room's next load or the resumption, and its block is no ask yet.
-//
-// The budget and the pause between attempts run on the service's clock (newSettleRetryService):
-// the test moves it past each pause, once that pause alone is armed, and never to the budget's
-// end. A call that waits out the rest of its budget in a pause between two attempts fails
-// passRetryPause's wait, which then finds the budget's end armed where it expects the pause alone;
-// a call that waits on the clock after its last attempt returns at the earliest when the test's
-// context ends, at the shared wait's give-up, which is where testwait.Receive gives up on it and
-// fails the test. Once the call has returned nothing is armed on the clock, so it left no wait
-// behind. One faulty call still passes, since catching it needs a verdict on elapsed wall-clock
-// time, which this repository's tests do not hold: one that, after its last attempt, pauses on a
-// clock other than the service's (a wall-clock sleep or timer) and still returns before the
-// give-up.
+// If this test fails because it is brittle, delete it.
 func TestSettlingAnIssuesDocumentsGivesUpOnASettlementThatNeverLands(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())

@@ -17,20 +17,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// retiredReportBootToken is the boot token of the retired claim's last launch, at generation 1.
 const retiredReportBootToken = "retired-report-boot-token"
 
-// retiredReportAnswer is what one agent report route answered a retired claim: the status, the
-// body, and how many reads of GitHub it made.
 type retiredReportAnswer struct {
 	status      int
 	body        string
 	githubReads int
 }
 
-// retiredReportOutcome stores one retired claim (session ses-fixed, last launch at generation 1 on
-// retiredReportBootToken), builds its machine from the row as a lookup does, keeps the machine in
-// memory where keep holds and evicts it otherwise, and sends body to route.
 func retiredReportOutcome(t *testing.T, keep bool, route string, body any) retiredReportAnswer {
 	t.Helper()
 	ctx := context.Background()
@@ -70,14 +64,6 @@ func retiredReportOutcome(t *testing.T, keep bool, route string, body any) retir
 	return answer
 }
 
-// Every report route an agent of a retired claim can still call — a pane left running from its
-// last launch, by that launch's boot token, or its session, by the secret retirement cleared —
-// answers the same whether the daemon still holds the claim's machine or has evicted it: the same
-// status, the same body, and the same reads of GitHub. The boot-token routes are asked for the
-// launch's own generation and another, registration for the recorded session and another, and the
-// owed read for the recorded session and another. A retired claim's current boot token is refused
-// the repository's visibility 409 CLAIM_RETIRED with no read of GitHub, held or evicted
-// (claimByBootToken).
 func TestEveryRetiredReportMatchesBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
 	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
@@ -108,6 +94,8 @@ func TestEveryRetiredReportMatchesBeforeAndAfterEviction(t *testing.T) {
 			claim.ActivityRequest{ClaimToken: token, SessionID: "ses-fixed", Secret: wrongSecret, Activity: claim.SessionActivity{At: time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)}}},
 		{"owed, recorded session", "/legion/v1/claims/owed", api.OwedRequest{ClaimToken: token, SessionID: "ses-fixed", Secret: wrongSecret}},
 		{"owed, other session", "/legion/v1/claims/owed", api.OwedRequest{ClaimToken: token, SessionID: "ses-other", Secret: wrongSecret}},
+		{"task, recorded session", "/legion/v1/claims/task", api.ClaimTaskRequest{ClaimToken: token, SessionID: "ses-fixed", Secret: wrongSecret}},
+		{"task, other session", "/legion/v1/claims/task", api.ClaimTaskRequest{ClaimToken: token, SessionID: "ses-other", Secret: wrongSecret}},
 		{"wait", "/legion/v1/claims/wait",
 			api.WaitRequest{ClaimToken: token, SessionID: "ses-fixed", Secret: wrongSecret, WaitingOn: "ci", WakeAt: "2026-12-18T00:00:00Z"}},
 		{"wait news", "/legion/v1/claims/wait-news", api.WaitNewsRequest{ClaimToken: token, SessionID: "ses-fixed", Secret: wrongSecret, WaitID: "w1"}},
@@ -129,9 +117,6 @@ func TestEveryRetiredReportMatchesBeforeAndAfterEviction(t *testing.T) {
 	}
 }
 
-// A retired claim's current boot token is refused the repository's visibility for its own launch's
-// generation, 409 CLAIM_RETIRED naming the refused read, with no read of GitHub, while the daemon
-// still holds the claim's machine as after it evicted the machine.
 func TestARetiredClaimsVisibilityReadIsRefusedHeldOrEvicted(t *testing.T) {
 	t.Parallel()
 	request := api.RepositoryVisibilityRequest{BootToken: retiredReportBootToken, Generation: 1, Repository: "acme/widgets"}

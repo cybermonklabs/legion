@@ -1,9 +1,3 @@
-// SHA-256 (FIPS 180-4) over bytes, synchronous and without `node:crypto`: the subject helpers that
-// use it are bundled into the Dispatch dashboard's browser build too, where the only digest is Web
-// Crypto's, which answers a Promise.
-
-// Plain arrays rather than typed ones: a bundler drops an unused array literal, but not a call
-// that makes a typed array, from a bundle that never digests.
 const ROUND_CONSTANTS = [
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
   0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -71,7 +65,6 @@ export function sha256Hex(bytes: Uint8Array): string {
       b = a;
       a = (temp1 + temp2) >>> 0;
     }
-    // A Uint32Array keeps each sum modulo 2^32.
     hash[0] = (hash[0] as number) + a;
     hash[1] = (hash[1] as number) + b;
     hash[2] = (hash[2] as number) + c;

@@ -1,11 +1,3 @@
-// Package docspeer speaks the Hocuspocus websocket sync that docs.Service.ServeHTTP serves, as a
-// browser's provider does: a Peer asks the room for the document, applies the sync messages the
-// room sends, sends the updates its own transactions make (Transact), and keeps the awareness
-// states and auth answers the room sends. The load driver loadtest/browsertype types through it,
-// and Dispatch's tests through docstest, which dials it and waits on it through the shared wait.
-// It is not test support: it imports neither package testing nor any test-support package, so a
-// program can link it, and it imports no Dispatch package, so the tests of docs, api and
-// cmd/dispatch can all import it.
 package docspeer
 
 import (
@@ -39,13 +31,6 @@ const (
 	authAuthenticated    = 2
 )
 
-// Peer is a writable connection to a document's room that behaves as a browser's provider does: it
-// asks the room for the document with a sync step 1 of its own as it connects, applies every sync
-// message the room sends to Doc, answers the room's sync step 1, and sends the updates its own
-// transactions make. The room sends its document only in answer to a peer's sync step 1, as the
-// Yjs and Hocuspocus servers do, so a peer that asked for nothing would hold none of it. It keeps
-// the awareness states the room sends it, and can announce awareness states and authenticate as a
-// provider does.
 type Peer struct {
 	Doc           *crdt.Doc
 	Answers       <-chan [][]byte
@@ -71,27 +56,21 @@ type Peer struct {
 	gaveUp           bool
 }
 
-// AwarenessEntry is one client's state in an awareness update: its client id, its clock, and its
-// state as JSON, which is null for a client that left.
 type AwarenessEntry struct {
 	Client uint64
 	Clock  uint64
 	State  json.RawMessage
 }
 
-// Removed reports whether the entry says its client left.
 func (e AwarenessEntry) Removed() bool {
 	return bytes.Equal(bytes.TrimSpace(e.State), []byte("null"))
 }
 
-// AuthReply is the room's answer to an auth token: the scope it granted, or the reason it refused.
 type AuthReply struct {
 	granted bool
 	text    string
 }
 
-// Scope is the scope the reply granted, "read-write" or "readonly", or an error naming the room's
-// refusal.
 func (r AuthReply) Scope() (string, error) {
 	if !r.granted {
 		return "", fmt.Errorf("the room refused the auth token: %s", r.text)
@@ -99,15 +78,6 @@ func (r AuthReply) Scope() (string, error) {
 	return r.text, nil
 }
 
-// DialContext connects a peer to artifactID's room at url, the document websocket's full address
-// with its schema_version, with header naming the caller, starts its reader, and asks the room for
-// what doc lacks. doc is the peer's copy of the document: a new one, or the copy a reconnecting
-// browser kept. The room's answer arrives on Answers. ctx alone bounds the connection's opening
-// (gorilla's own 45 s handshake bound is dropped), a failure is returned, and the caller closes the
-// peer; a test dials through docstest.Dial, which waits through the shared wait and closes the
-// peer with the test. Gorilla uses ctx only for the TCP connect and its deadline, not for its read
-// of the upgrade's answer, so the raw connection is closed when ctx ends while the handshake is
-// under way, and left alone once it is done.
 func DialContext(ctx context.Context, url string, header http.Header, artifactID string, doc *crdt.Doc) (*Peer, error) {
 	dialer := *gws.DefaultDialer
 	dialer.HandshakeTimeout = 0
@@ -164,9 +134,6 @@ func DialContext(ctx context.Context, url string, header http.Header, artifactID
 	return peer, nil
 }
 
-// Write sends syncMessage to the room as Hocuspocus carries it: the document's name, then the sync
-// kind. A sync step 1 counts an answer asked for, which is what tells the reader the frames that
-// follow are an answer's (Answers).
 func (p *Peer) Write(syncMessage []byte) error {
 	if kind, _, err := ygsync.ReadSyncMessage(syncMessage); err == nil && kind == ygsync.MsgSyncStep1 {
 		p.awaiting.Add(1)
@@ -185,8 +152,6 @@ func (p *Peer) writeFrame(kind uint64, body func(*encoding.Encoder)) error {
 	return p.connection.WriteMessage(gws.BinaryMessage, frame)
 }
 
-// Send runs change in one transaction on Doc and sends the room the update it made, as a keystroke
-// does, returning that update.
 func (p *Peer) Send(change func(*crdt.Transaction)) ([]byte, error) {
 	update := Transact(p.Doc, change)
 	if update == nil {
@@ -195,18 +160,10 @@ func (p *Peer) Send(change func(*crdt.Transaction)) ([]byte, error) {
 	return update, p.Write(ygsync.EncodeUpdate(update))
 }
 
-// AskForDocument asks the room for its whole document, a sync step 1 naming no state. The room
-// answers in order on this connection, and the frames of the answer arrive on Answers once Doc
-// holds them all.
 func (p *Peer) AskForDocument() error {
 	return p.Write(ygsync.EncodeSyncStep1(crdt.New()))
 }
 
-// AnswerDoc is the document one answer (Answers) leaves a client holding: the answer's frames
-// applied to a new document in the order the room sent them, which is how a browser's provider
-// applies them. The room cuts its state into frames that each integrate on their own and ends the
-// run with a sync step 2 carrying what no such frame could, so no one frame holds the whole state
-// and a reader of one holds a part of it.
 func AnswerDoc(answer [][]byte) (*crdt.Doc, error) {
 	doc := crdt.New()
 	for i, update := range answer {
@@ -217,10 +174,6 @@ func AnswerDoc(answer [][]byte) (*crdt.Doc, error) {
 	return doc, nil
 }
 
-// SetAwareness announces client's awareness state to the room, as y-protocols encodes an update of
-// one client: state is marshalled to JSON, and nil announces that client gone. Each announcement
-// carries a clock one past the last this peer sent or the room sent it for client, so the room
-// takes it. The room relays it to its other peers, not back to this one.
 func (p *Peer) SetAwareness(client uint64, state any) error {
 	encoded, err := json.Marshal(state)
 	if err != nil {
@@ -239,8 +192,6 @@ func (p *Peer) SetAwareness(client uint64, state any) error {
 	return p.writeFrame(messageAwareness, func(encoder *encoding.Encoder) { encoder.WriteVarBytes(update) })
 }
 
-// AwarenessStates is every client the room has sent this peer a state of and has not since said
-// left, each with its state's JSON.
 func (p *Peer) AwarenessStates() map[uint64]json.RawMessage {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -257,11 +208,6 @@ func (p *Peer) awarenessStatesLocked() map[uint64]json.RawMessage {
 	return states
 }
 
-// WaitForAwareness waits up to within for the awareness states the room has sent this peer
-// (AwarenessStates) to satisfy holds, which it calls each time they change. It fails naming the
-// states it last saw when they do not, or when the connection ends first.
-// A row moved onto the shared wait calls docstest's AwaitAwareness; this form goes with its last
-// caller.
 func (p *Peer) WaitForAwareness(within time.Duration, holds func(map[uint64]json.RawMessage) bool) error {
 	deadline := time.NewTimer(within)
 	defer deadline.Stop()
@@ -285,8 +231,6 @@ func (p *Peer) WaitForAwareness(within time.Duration, holds func(map[uint64]json
 	}
 }
 
-// DescribeStates spells awareness states, as AwarenessStates answers them, for a wait's message:
-// each client with its state's JSON as text.
 func DescribeStates(states map[uint64]json.RawMessage) string {
 	described := make(map[uint64]string, len(states))
 	for client, state := range states {
@@ -295,10 +239,6 @@ func DescribeStates(states map[uint64]json.RawMessage) string {
 	return fmt.Sprint(described)
 }
 
-// WaitForText asks the room for its document until render, which renders the peer's copy, answers
-// want, and fails when it does not within that time or the connection ends first. render is the
-// caller's, since this package imports no document renderer (see the package comment).
-// A row moved onto the shared wait calls docstest's AwaitText; this form goes with its last caller.
 func (p *Peer) WaitForText(render func(*Peer) string, want string, within time.Duration) error {
 	deadline := time.NewTimer(within)
 	defer deadline.Stop()
@@ -317,8 +257,6 @@ func (p *Peer) WaitForText(render func(*Peer) string, want string, within time.D
 	return nil
 }
 
-// SendAuthToken sends the room token, as a Hocuspocus provider authenticates (the document room
-// reads it as the editor's schema version). The room's answer arrives on AuthReplies.
 func (p *Peer) SendAuthToken(token string) error {
 	if err := p.writeFrame(messageAuth, func(encoder *encoding.Encoder) {
 		encoder.WriteVarUint(authToken)
@@ -329,10 +267,6 @@ func (p *Peer) SendAuthToken(token string) error {
 	return nil
 }
 
-// Authenticate sends the room token (SendAuthToken) and waits up to within for the answer: the
-// scope the room granted, "read-write" or "readonly", or an error naming its refusal.
-// A row moved onto the shared wait calls docstest's AwaitAuthentication; this form goes with its
-// last caller.
 func (p *Peer) Authenticate(token string, within time.Duration) (string, error) {
 	if err := p.SendAuthToken(token); err != nil {
 		return "", err
@@ -349,10 +283,6 @@ func (p *Peer) Authenticate(token string, within time.Duration) (string, error) 
 	}
 }
 
-// Ending says how the peer's reader stopped, for a wait its stop ended: it gave up on a frame it
-// could not decode or apply with the socket still open (ReaderGaveUp), or the connection ended,
-// with the room's close frame (CloseFrame), gorilla's close code (CloseCode) and the read's
-// error. It waits for Ended.
 func (p *Peer) Ending() string {
 	gaveUp, err := p.ReaderGaveUp()
 	if gaveUp {
@@ -361,31 +291,17 @@ func (p *Peer) Ending() string {
 	return fmt.Sprintf("the peer's connection ended (close frame %d, close code %d, read error: %v)", p.CloseFrame(), p.CloseCode(), err)
 }
 
-// Scope is the scope the room's last authenticated answer granted, "read-write" or "readonly", or
-// "" before any.
 func (p *Peer) Scope() string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.scope
 }
 
-// Close closes the connection and waits for the reader to stop.
 func (p *Peer) Close() {
 	_ = p.connection.Close()
 	<-p.Ended
 }
 
-// CloseLikeAPage ends the connection as a Chromium page does when it closes: it sends the room a
-// close frame going away (1001, with no reason) behind every frame the peer has sent, then drops
-// the connection at once, without waiting for the room's close in answer, and waits for the reader
-// to stop. The room may not yet have read what the peer sent before the close; the close frame and
-// the dropped connection then stand behind it. Close drops the connection the same way but sends
-// no close frame first. The frame is written under the lock every write of this peer takes
-// (writeFrame), so it goes out after the whole of a message that another write, or the reader's
-// answer to the room, has begun, never between that message's frames, and gorilla writes nothing
-// after it. deadline bounds the frame's write, as gorilla's WriteControl's does; the zero time sets
-// none. The connection is dropped whether or not the frame was written, and the write's error is
-// returned.
 func (p *Peer) CloseLikeAPage(deadline time.Time) error {
 	p.writes.Lock()
 	err := p.connection.WriteControl(gws.CloseMessage, gws.FormatCloseMessage(gws.CloseGoingAway, ""), deadline)
@@ -394,41 +310,26 @@ func (p *Peer) CloseLikeAPage(deadline time.Time) error {
 	return err
 }
 
-// EndedAt is when the connection ended. It is read once Ended is closed.
 func (p *Peer) EndedAt() time.Time {
 	<-p.Ended
 	return p.endedAt
 }
 
-// CloseCode is the websocket close code the connection ended with, as gorilla reports it: the
-// room's close frame's, 1006 for a connection whose stream ended without one, or 0 for one this
-// side closed (Close), one the transport reset, or a reader that stopped without a failed read.
-// CloseFrame reports the code from a received frame. CloseCode waits for Ended.
 func (p *Peer) CloseCode() int {
 	<-p.Ended
 	return p.closeCode
 }
 
-// CloseFrame is the code of the close frame the room sent, 1005 for one that carried no code, or 0
-// when none arrived. Unlike CloseCode it takes no code from gorilla's own reading of a connection
-// that dropped: the end of the stream, which gorilla reports as a 1006 no frame carried, and a
-// reset, which it reports with no code. It waits for Ended.
 func (p *Peer) CloseFrame() int {
 	<-p.Ended
 	return p.frameCode
 }
 
-// DroppedWithoutCloseFrame reports whether the peer received no valid close frame and its read
-// ended on the transport (ReadEndedOnTransport). It returns the last read error for diagnostics.
-// It waits for Ended.
 func (p *Peer) DroppedWithoutCloseFrame() (bool, error) {
 	<-p.Ended
 	return p.frameCode == 0 && ReadEndedOnTransport(p.readErr), p.readErr
 }
 
-// ReaderGaveUp reports whether the reader stopped on a frame it could not decode or apply, with
-// the socket still open, and what it could not do. It waits for Ended. A reader that gave up
-// ended no connection: the peer can still write, and CloseCode and CloseFrame then read 0.
 func (p *Peer) ReaderGaveUp() (bool, error) {
 	<-p.Ended
 	return p.gaveUp, p.readErr
@@ -439,11 +340,6 @@ func (p *Peer) giveUp(err error) {
 	p.gaveUp = true
 }
 
-// ReadEndedOnTransport reports whether err, the error that ended a gorilla read of a websocket,
-// says the connection under it ended: the end of the stream, which gorilla reports as a 1006 no
-// frame carried, or a failed read of the connection, such as a reset. It excludes a timeout, a
-// close this side made, and a protocol or parse error. It reads err alone, so a test of any
-// websocket client can take it.
 func ReadEndedOnTransport(err error) bool {
 	var transport *net.OpError
 	return gws.IsCloseError(err, gws.CloseAbnormalClosure) ||
@@ -603,8 +499,6 @@ func (p *Peer) foldAwareness(entries []AwarenessEntry) {
 	}
 }
 
-// Transact runs change in one transaction on document and returns the update it produced, as a
-// browser's provider sends a keystroke's, or nil when it produced none.
 func Transact(document *crdt.Doc, change func(*crdt.Transaction)) []byte {
 	origin := &transactOrigin{}
 	var update []byte

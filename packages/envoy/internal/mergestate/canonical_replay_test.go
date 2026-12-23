@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/modelreplay"
 )
 
-// This is a trace driver, not a second state machine: each action calls production code.
-// The optional extra ITF file is for planted-fault controls and never replaces healthy traces.
 func TestMergeStateCanonicalDiscoveryAgreesWithTheModel(t *testing.T) {
 	runner := modelreplay.Quint(t)
 	for _, module := range []string{"stall_notice_envoy_namespace_single", "stall_notice_envoy_namespace_ambiguous"} {
@@ -154,7 +152,7 @@ func replayCanonicalTrace(t *testing.T, trace modelreplay.Trace) {
 			err = listener.Scan()
 		case "discoverNamespace", "readPass":
 			reader.Pass(t.Context())
-		case "applyPass": // Reader.Pass applies its answers before returning.
+		case "applyPass":
 		case "tick":
 			now = now.Add(ScanInterval)
 		case "publishNamespace":
@@ -197,7 +195,6 @@ func replayCanonicalTrace(t *testing.T, trace modelreplay.Trace) {
 		if !sameCanonicalPairs(github.reads, wantReads) {
 			return fmt.Errorf("GraphQL canonical targets %v, model %v", github.reads, wantReads)
 		}
-		// Inspect the actual stored envelopes, not a model-derived publication counter.
 		if state.Action == "publishNamespace" || state.Action == "deliverNamespace" {
 			want := canonicalPairs(watch["canonicalPublishes"])
 			got := map[string]string{}
@@ -241,8 +238,6 @@ func replayCanonicalTrace(t *testing.T, trace modelreplay.Trace) {
 	})
 }
 
-// fetchCopies reads n messages from a pull consumer with waiting pulls bound by ctx, the test's own
-// deadline: a stored copy may reach the consumer's pending count after its publish is acknowledged.
 func fetchCopies(ctx context.Context, consumer *nats.Subscription, n int) ([]*nats.Msg, error) {
 	var messages []*nats.Msg
 	for len(messages) < n {

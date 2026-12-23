@@ -11,21 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// TestAPersonsRemovalOfAnAnsweredAskTakesTheStoreLockOrder drives the write of a person's removal
-// of an answered ask's block (graphstore.TupleRemovedBy, planned by removalsOf into the version's
-// block index), along the edit path that reaches it, with the machinery of
-// TestEveryDocsStoreWriterTakesTheStoreLockOrder: the path's steps are checked against the order
-// written on api/inbox_read.go's markInboxReadThreads (requireTheDocsOrderAdmits), and each is held
-// in turn while the path's backend is read at the statement it waits at and at the table locks it
-// holds (requireEachDocsStepIsWaitedAtInTurn).
-//
-// The path is a person's edit that deletes the block of an answered ask, versioned in the same
-// transaction as POST /api/v1/artifacts/{id}/edits versions it: under the issue's owner lock, the
-// version's insert takes the document's fence row, its block index writes the gone block's node and
-// the person's node in its one node statement (the removals ride in the index's plan, refs'
-// beside), and takes the document's block rows and tie rows out; the artifact.version event
-// follows, and what the index stated and the removed_by tuple are appended under it in one
-// statement (graphstore.QueueCaused).
 func TestAPersonsRemovalOfAnAnsweredAskTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

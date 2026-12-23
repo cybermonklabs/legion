@@ -33,8 +33,6 @@ func scopedMintRequest(t *testing.T, w http.ResponseWriter, r *http.Request) (ma
 	return request.Permissions, true
 }
 
-// Installation lookups and scoped mints share one cache in both directions. A refused mint
-// invalidates that entry, so the next lookup reads GitHub again without minting a token.
 func TestRepositoryInstallationSharesScopedTokenCache(t *testing.T) {
 	for _, lookupFirst := range []bool{true, false} {
 		t.Run(fmt.Sprintf("lookup first %t", lookupFirst), func(t *testing.T) {
@@ -143,8 +141,6 @@ func TestWorkerTokenIsRepositoryContentsReadOnly(t *testing.T) {
 	if sent := fake.last(t); sent.path != "/installation/repositories" {
 		t.Fatalf("the listed repository scope was not read: %+v", sent)
 	}
-	// The scoped token's first request is counted under its installation, with the rate-limit
-	// headers GitHub answered it with.
 	want := RequestAnswer{Method: http.MethodGet, PathTemplate: "/installation/repositories", Installation: 7, Answer: http.StatusOK, Rate: RateHeaders{
 		Resource: "core", Limit: 5000, Remaining: 4990, Used: 10, Reset: 1765000000,
 		HasResource: true, HasLimit: true, HasRemaining: true, HasUsed: true, HasReset: true,
@@ -200,18 +196,13 @@ func TestRepositoryChecksTokenDoesNotReturnAnUnusableGrant(t *testing.T) {
 	}
 }
 
-// A scoped mint that fails keeps its cause for errors.Is and errors.As and in its text, and one
-// whose installation lookup fails answers that failure.
 func TestAScopedMintFailureKeepsItsCause(t *testing.T) {
 	for _, row := range []struct {
-		name string
-		// lookup is the status of the installation lookup, mint that of the scoped mint (0 for
-		// none), and granted the installation's grant of checks and pull_requests.
+		name         string
 		lookup, mint int
 		granted      string
 		mintToken    func(*Client, context.Context, string, string) (string, time.Time, error)
-		// cause is what the error must be.
-		cause func(error) bool
+		cause        func(error) bool
 	}{
 		{"a refused mint", http.StatusOK, http.StatusBadGateway, "write", (*Client).RepositoryChecksToken, func(err error) bool {
 			var status *StatusError

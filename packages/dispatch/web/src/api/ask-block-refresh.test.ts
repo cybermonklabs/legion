@@ -5,20 +5,6 @@ import { eventRefreshTargets } from "./event-refresh";
 import { refreshQueries } from "./query-refresh";
 import type { DispatchEvent } from "./types";
 
-/**
- * What refreshes the read a document's ask blocks take their answer state, answer, answerer,
- * time and a copy's source from: the asks of the document's owner, `["asks", <issue>]` for an
- * issue's documents and `["artifact", <id>, "asks"]` for a project document's, and, for a copy on
- * a project document, whose source no route lists, the document's live text
- * (`["artifact", <id>, "text"]`), which renders it. A person's answer is held on the ask. When the
- * answer is the whole change of the one version it writes (the server's changesAskAttributesAlone:
- * text a person was editing in the browser can settle into the same version), that version changes
- * only the server-owned attributes of the ask's block (R3), which the card does not read. So the
- * card learns of it through the ask's own events - an answer, a resolution, an opening - and never
- * through the document.
- */
-
-/** An event of `type` about the ask `id`, whose block is on the document `artifact`. */
 function askEvent(type: string, artifact: string, issueKey: string | null): DispatchEvent {
   return {
     actor: { id: "alice", kind: "user" },
@@ -34,7 +20,6 @@ function askEvent(type: string, artifact: string, issueKey: string | null): Disp
   } as unknown as DispatchEvent;
 }
 
-/** Whether a target of the event's refresh reads key, by prefix or exactly. */
 function refreshes(event: DispatchEvent, key: readonly unknown[]): boolean {
   return eventRefreshTargets(event).some(
     (target) =>
@@ -79,7 +64,6 @@ test.each(["ask.answered", "ask.resolved", "ask.opened"])(
         },
       ],
     });
-    // A text whose own words name the attribute, beside asks that hold no copy, is no copy.
     queryClient.setQueryData(plain, {
       markdown: ":::ask{#q2}\nWhat does copied_from= mean?\n:::\n",
       token: "sha256:plain",

@@ -1,11 +1,3 @@
-// packages/envoy/internal/cipher/requests/minted.go
-// minted.go is the airlock's side of a capability the broker mints and holds: a grant the token
-// exchange writes in place of an access token, which the caller holds only as a placeholder, and
-// which the broker's proxy turns into a token of its own pod's key for each request the kind's dpop
-// entry allows (internal/cipher/proxy's mintedTransport). Each kind keeps its grants in a table of
-// its own (MintedGrants); what is here is how a proxy connection's placeholder and the proxy's read
-// of a grant's values reach that table, and the guards every kind's grant is held to before any
-// token is minted for it.
 package requests
 
 import (

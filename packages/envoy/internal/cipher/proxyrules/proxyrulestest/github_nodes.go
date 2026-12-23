@@ -1,8 +1,3 @@
-// packages/envoy/internal/cipher/proxyrules/proxyrulestest/github_nodes.go
-// The GitHub stand-in's routes that read a repository by its id - GET /repositories/{id}, POST
-// /graphql for six fields, nodes(ids:) among them, and GET /rate_limit - and GitHub's node ids,
-// which the stand mints and reads back by the object they name. The stand's parser is separate
-// from the proxy's, so a fault in one does not make both agree on the wrong ID.
 package proxyrulestest
 
 import (

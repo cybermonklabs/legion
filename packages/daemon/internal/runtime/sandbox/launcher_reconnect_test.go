@@ -18,24 +18,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// reconnectBoot is the boot timeout of the runtimes below: the start bound a kept pod's launch
-// gives its launcher (startBound), long enough that a loaded machine never outruns the reconnect a
-// row makes, and with the termination grace the bound stopIssuedChild waits for a launcher to stop
-// the generation an unanswered Start may have begun.
 const reconnectBoot = 15 * time.Second
 
-// A launch into a kept pod whose role launcher's connection dropped before the launch began
-// starts the role on that launcher once it says hello again during the launch, from the same pod
-// on a new connection: the launch waits for it (awaitRoleLauncher), and the Start goes to the
-// reconnected launcher alone, never to the connection that dropped. A launcher process that
-// restarted reports no child; one whose connection alone dropped reports the generation it still
-// runs, which the launch stops first (TestANewGenerationStopsTheEarlierOneFirst).
 func TestALaunchStartsItsRoleOnALauncherThatReconnectsDuringIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// running is the generation the reconnected launcher's first state reports running, 0 for
-		// none; want is every command it receives.
+		name    string
 		running uint64
 		want    string
 	}{
@@ -52,9 +40,6 @@ func TestALaunchStartsItsRoleOnALauncherThatReconnectsDuringIt(t *testing.T) {
 
 			g.clearActions()
 			result := spawnAsync(g, nextGeneration(workerSpec(t), 2))
-			// The launch reads the role's launcher binding (launcherBound) once it has decided to
-			// keep the pod and before it sends a launcher anything, so from then on it is under way
-			// with the launcher away.
 			binding := roleSecretName(first.Sandbox.Name, claim.RoleTester)
 			testwait.Eventually(t, "the launch to read the tester's launcher binding", func() bool {
 				return slices.ContainsFunc(g.requests(), func(a action) bool {
@@ -85,14 +70,6 @@ func TestALaunchStartsItsRoleOnALauncherThatReconnectsDuringIt(t *testing.T) {
 	}
 }
 
-// A launch whose role launcher reconnects after the launch chose its session — serveLeakCheck has
-// returned and the Start is not written yet — sends that Start to no launcher: the start stays on
-// the session it was prepared for (launchers.start), which has closed, so Spawn fails naming the
-// closed connection, having stopped the Start's generation on the reconnected launcher in case the
-// Start began it (stopIssuedChild). The supervisor's next try, at the next generation, starts the
-// role on the reconnected launcher. The drop comes from launchers.beforeStart, run where a step
-// between the session's choice and the Start's write would run (this daemon reads no saved work
-// there): armed, it drops the connection and waits until the launcher has said hello again.
 func TestALaunchWhoseLauncherReconnectsBeforeItsStartIsWrittenFailsAndTheNextTryStarts(t *testing.T) {
 	t.Parallel()
 	var g *rig
@@ -145,18 +122,10 @@ func TestALaunchWhoseLauncherReconnectsBeforeItsStartIsWrittenFailsAndTheNextTry
 	}
 }
 
-// A launch whose role launcher's connection drops once the Start has crossed it, before the
-// launcher answers, fails naming the connection that closed before its answer. The launcher may
-// have begun the generation, so the launch stops it on the launcher that says hello again
-// (stopIssuedChild), which here reports that generation running, as a launcher that began it before
-// its connection dropped does. The supervisor's next try, at the next generation, starts the role
-// on that launcher.
 func TestALaunchWhoseLauncherDropsAfterReadingItsStartFailsAndTheNextTryStarts(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(func(o *Options) { o.BootTimeout = reconnectBoot }))
 	first := g.spawn(workerSpec(t))
-	// The launcher process restarts: the connection of the one that ran generation 1 ends, and the
-	// new process says hello with no child, to hang up on the first Start it reads.
 	dropLauncher(t, g, workerToken)
 	hangs := redial(t, g, workerToken, 0, true)
 
@@ -188,8 +157,6 @@ func TestALaunchWhoseLauncherDropsAfterReadingItsStartFailsAndTheNextTryStarts(t
 	}
 }
 
-// retryLaunch is the supervisor's next try of the tester at generation, which must start the role
-// in first's pod; it fails the test otherwise.
 func retryLaunch(t *testing.T, g *rig, first runtime.Locator, generation uint64) runtime.Locator {
 	t.Helper()
 	next := awaitLaunch(t, spawnAsync(g, nextGeneration(workerSpec(t), generation)))
@@ -202,13 +169,11 @@ func retryLaunch(t *testing.T, g *rig, first runtime.Locator, generation uint64)
 	return next.loc
 }
 
-// launched is what one Spawn a row runs in a goroutine returned.
 type launched struct {
 	loc runtime.Locator
 	err error
 }
 
-// spawnAsync runs g's Spawn of spec in a goroutine and answers the channel its result arrives on.
 func spawnAsync(g *rig, spec runtime.SpawnSpec) <-chan launched {
 	result := make(chan launched, 1)
 	go func() {
@@ -218,8 +183,6 @@ func spawnAsync(g *rig, spec runtime.SpawnSpec) <-chan launched {
 	return result
 }
 
-// awaitLaunch is the result of the Spawn behind result, failing the test when it has not returned
-// within the hang guard: a launch that waits out its own launcher bound returns well inside it.
 func awaitLaunch(t *testing.T, result <-chan launched) launched {
 	t.Helper()
 	select {
@@ -231,9 +194,6 @@ func awaitLaunch(t *testing.T, result <-chan launched) launched {
 	}
 }
 
-// dropLauncher ends the connection of token's launcher as the daemon sees a dropped connection end:
-// the session closes, its pending requests fail, and no launcher of token is connected until one
-// says hello again.
 func dropLauncher(t *testing.T, g *rig, token claim.Token) {
 	t.Helper()
 	session := launcherSessionOf(g, token)
@@ -243,22 +203,12 @@ func dropLauncher(t *testing.T, g *rig, token claim.Token) {
 	session.close()
 }
 
-// redialedLauncher is one connection of a role's launcher that said hello through the runtime's
-// own LauncherResolver, as a launcher does on every dial. It answers a Start and a Stop as the
-// rig's fake launcher does (answerGeneration) unless it hangs up, when it ends its connection on
-// the first Start it reads without answering it. got is every command it read, so a row tells this
-// connection's commands from those of any other connection of the same role.
 type redialedLauncher struct {
-	mu  sync.Mutex
-	got []shimwire.Frame
-	// hungUp closes once a launcher that hangs up has ended its connection on a Start.
+	mu     sync.Mutex
+	got    []shimwire.Frame
 	hungUp chan struct{}
 }
 
-// redial says hello for token's launcher from its pod as the tracker holds it, with the token of
-// the role's Secret (rigLauncherHello), through the runtime's resolver, and serves the accepted
-// connection as a redialedLauncher whose first state reports running (0 for no child). It fails
-// the test when the resolver refuses the hello.
 func redial(t *testing.T, g *rig, token claim.Token, running uint64, hangUp bool) *redialedLauncher {
 	t.Helper()
 	_, agent, ok := token.Cut()
@@ -283,8 +233,6 @@ func redial(t *testing.T, g *rig, token claim.Token, running uint64, hangUp bool
 	return l
 }
 
-// redialWaiting is redial whose launcher hello advertises CredentialWait = waits, so the launch
-// writes its slot's credential and the launcher waits for it before starting a child.
 func redialWaiting(t *testing.T, g *rig, token claim.Token, running uint64, hangUp, waits bool) *redialedLauncher {
 	t.Helper()
 	_, agent, ok := token.Cut()
@@ -341,14 +289,12 @@ func (l *redialedLauncher) serve(conn net.Conn, running uint64, hangUp bool) {
 	}
 }
 
-// commands names every Start and Stop l read, in order (commandsOf).
 func (l *redialedLauncher) commands() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return commandsOf(l.got)
 }
 
-// commandsOf names each Start and Stop among frames by its generation, in order: "stop 1, start 2".
 func commandsOf(frames []shimwire.Frame) string {
 	var named []string
 	for _, frame := range frames {

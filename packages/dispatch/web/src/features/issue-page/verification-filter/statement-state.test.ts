@@ -27,16 +27,6 @@ import {
   verificationView,
 } from "./verification-fixtures";
 
-/**
- * How the Verification filter reads the issue's results: the one commit the page names, how
- * each statement stands at it, and how many statements carry a check. Each row below is one of
- * the ways a statement can stand, read over the tree the filter leaves and the results read the
- * page already made.
- *
- * What the body draws of this reading is `VerificationFilterBody.drawn.test.tsx`.
- */
-
-/** The reading over the statements given, as the body is handed it. */
 function reading(
   statements: readonly TreeNode[],
   checks: readonly CheckBlock[],
@@ -45,8 +35,6 @@ function reading(
   return verificationReading({ checks, view: verificationView([...statements, ...loose]) });
 }
 
-/** A check that passed at the commit the page names, which is the basis it compares with, so
- *  the server reads its pass there (`at_basis`). */
 function passing(blockId: string): CheckBlock {
   return check({
     block_id: blockId,
@@ -55,7 +43,6 @@ function passing(blockId: string): CheckBlock {
   });
 }
 
-// R17: "a statement reads Met where every check of it passed at that commit".
 test("a statement whose every check passed at the commit the page names reads Met", () => {
   const blocks = [passing("c-one"), passing("c-two")];
   const statement = statementNode("r1", "The page draws the checks.", blocks.map(checkNode));
@@ -68,7 +55,6 @@ test("a statement whose every check passed at the commit the page names reads Me
   expect(statementCounts(read.statements)).toEqual({ met: 1, not_met: 0, unknown: 0 });
 });
 
-// R17: "Not met where one failed there". One failure settles it, whatever the other checks say.
 test("a statement one of whose checks failed at that commit reads Not met", () => {
   const failed = check({
     block_id: "c-two",
@@ -84,11 +70,6 @@ test("a statement one of whose checks failed at that commit reads Not met", () =
   expect(statementCounts(read.statements)).toEqual({ met: 0, not_met: 1, unknown: 0 });
 });
 
-// R17: "a result recorded against another commit reads Out of date and makes its statement
-// Unknown". The commit is the one the server names for the check - the basis it compares with
-// (`compared_with`) - and the server reads this pass at another commit (`other_commit`), so no
-// pass of the check stands (`pass_stands` is `no`) and the check reads Out of date, as the
-// pass's own fact does.
 test("a pass recorded against another commit reads Out of date and leaves its statement Unknown", () => {
   const elsewhere = check({
     block_id: "c-two",
@@ -113,9 +94,6 @@ test("a pass recorded against another commit reads Out of date and leaves its st
   expect(NODE_STATE_WORDS.check.older).toBe("Out of date");
 });
 
-// A statement whose only check passed at another commit than the one its check compares with:
-// the page names the commit of the one result it holds, and the check still reads as the server
-// reads that pass (`other_commit`), since the commit the page names decides no check's state.
 test("a pass at another commit alone names that commit and leaves the statement Unknown", () => {
   const elsewhere = check({
     block_id: "c-one",
@@ -138,8 +116,6 @@ test("a pass at another commit alone names that commit and leaves the statement 
   expect(read.statements.map((held) => held.state)).toEqual(["unknown"]);
 });
 
-// A withdrawn result is no evidence (`results_pass_stands.go`, `statement-rules.ts`), so it neither
-// names the commit the rest of the issue is read against nor leaves its check reading Failed.
 test("a check whose every result was withdrawn reads Retracted and names no commit", () => {
   const withdrawn = check({
     block_id: "c-two",
@@ -162,17 +138,13 @@ test("a check whose every result was withdrawn reads Retracted and names no comm
   const statement = statementNode("r1", "The page draws the checks.", blocks.map(checkNode));
   const read = reading([statement], blocks);
 
-  // The newest result of the issue is the withdrawn one; the commit is the standing pass's.
   expect(read.commit).toBe(COMMIT);
   expect(read.statements[0]?.checks.map((held) => held.state)).toEqual(["passed", "retracted"]);
   expect(read.statements.map((held) => held.state)).toEqual(["unknown"]);
   expect(NODE_STATE_WORDS.check.retracted).toBe("Retracted");
-  // The body still draws the withdrawn result: it is all the check has to show.
   expect(read.statements[0]?.checks[1]?.latest?.id).toBe("result-withdrawn");
 });
 
-// R17's "Unknown otherwise": a check with no result leaves its statement Unknown, and the
-// statement is covered all the same, since a check serves it.
 test("a check with no result reads No result, and its statement is covered and Unknown", () => {
   const unrun = check({ block_id: "c-one", pass_stands: { answer: "no" }, results: [] });
   const read = reading([statementNode("r1", "The page draws it.", [checkNode(unrun)])], [unrun]);
@@ -185,8 +157,6 @@ test("a check with no result reads No result, and its statement is covered and U
   expect(NODE_STATE_WORDS.check["no-result"]).toBe("No result");
 });
 
-// R2: "each check under every requirement it serves as context". The tree holds one node per
-// placement under the one id, and both statements are covered by it.
 test("a check that serves two statements is read under both, and both are covered", () => {
   const shared = passing("c-one");
   const first = statementNode("r1", "The page draws the first.", [checkNode(shared)]);
@@ -204,8 +174,6 @@ test("a check that serves two statements is read under both, and both are covere
   expect(read.covered).toBe(2);
 });
 
-// A statement no check serves is Unknown and is in no covered count: "a statement that has a
-// check is not a statement that is true" cuts both ways (R17).
 test("a statement no check serves is Unknown and is not covered", () => {
   const served = passing("c-one");
   const read = reading(
@@ -221,8 +189,6 @@ test("a statement no check serves is Unknown and is not covered", () => {
   expect(statementCounts(read.statements)).toEqual({ met: 1, not_met: 0, unknown: 1 });
 });
 
-// The commit is the newest result's, read from the times the results carry and not from the
-// order the read answered in.
 test("the commit the page names is the newest standing result's, whatever order they arrive in", () => {
   const older = check({
     block_id: "c-one",
@@ -244,9 +210,6 @@ test("the commit the page names is the newest standing result's, whatever order 
   expect(namedCommit([newer, older])).toBe(COMMIT);
 });
 
-// The server writes its times to the microsecond, and `Date.parse` reads them to the
-// millisecond: two results recorded inside one millisecond are still read newest first by the
-// server's own time, and not left in the order the read happened to send them in.
 test("of two results recorded in one millisecond, the later microsecond is the newest", () => {
   const rerun = check({
     block_id: "c-one",
@@ -265,8 +228,6 @@ test("of two results recorded in one millisecond, the later microsecond is the n
   expect(namedCommit([rerun])).toBe(COMMIT);
 });
 
-// A result whose time the page cannot read is older than every result whose time it can, wherever
-// it arrives, so it never names the commit over a result the page can place; and it throws nothing.
 test("a result whose time is not a timestamp is the oldest, wherever it arrives", () => {
   const unread = result({ commit_sha: OTHER_COMMIT, created_at: "not a time", id: "unread" });
   const placed = result({ created_at: "2026-11-01T00:00:00Z", id: "placed" });
@@ -276,8 +237,6 @@ test("a result whose time is not a timestamp is the oldest, wherever it arrives"
   expect(namedCommit([check({ block_id: "c-one", results: [unread] })])).toBe(OTHER_COMMIT);
 });
 
-// A payload with no answer over the check's results at all is the page's own blindness, and no
-// verdict of the check's: it reads "Could not read" and proves nothing.
 test("a check whose results the page cannot read draws Could not read and no met statement", () => {
   const unreadable = check({
     block_id: "c-one",
@@ -294,8 +253,6 @@ test("a check whose results the page cannot read draws Could not read and no met
   expect(NODE_STATE_WORDS.check.unreadable).toBe("Could not read");
 });
 
-// A commit Dispatch could not place: there is a result, and nothing can be said of how it
-// stands, so neither Met nor Not met is true of its statement.
 test("a check Dispatch cannot judge draws Cannot tell and leaves its statement Unknown", () => {
   const unmarked = check({
     block_id: "c-one",
@@ -312,8 +269,6 @@ test("a check Dispatch cannot judge draws Cannot tell and leaves its statement U
   expect(NODE_STATE_WORDS.check.unmarked).toBe("Cannot tell");
 });
 
-// The latest result the body draws is the newest that stands, so a check whose newest result
-// was withdrawn still shows the evidence it stands on.
 test("the latest result a check draws is the newest that stands", () => {
   const taken = check({
     block_id: "c-one",
@@ -338,10 +293,6 @@ test("the latest result a check draws is the newest that stands", () => {
   expect(read.statements.map((held) => held.state)).toEqual(["met"]);
 });
 
-// A result that counts for nothing stands for nothing, as the server's pass_stands reads it
-// (results_pass_stands.go): here a reading recorded before the current deploy of the program its
-// check reads. Catches: the body drawing such a newer pass as the latest result of a check whose
-// fail at the commit the page names is what decides it.
 test("the latest result a check draws is never one that counts for nothing", () => {
   const proved = check({
     block_id: "c-one",
@@ -366,12 +317,6 @@ test("the latest result a check draws is never one that counts for nothing", () 
   expect(read.statements.map((held) => held.state)).toEqual(["not_met"]);
 });
 
-// R17: "Not met where one failed there". The commit is the one the server names for the check:
-// it compares with the heads of two pull requests, and the server reads both results at its
-// basis (`at_basis`), the older pass at one head and the newer fail at the other, which is the
-// commit the page names too. The server does not send `pass_stands` yes for these results, since
-// the head the page names holds only a fail. This fixture supplies yes, and the row below holds
-// that the page reads the fail at its basis whatever `pass_stands` says.
 const regressed = check({
   block_id: "c-one",
   compared_with: [
@@ -410,8 +355,6 @@ test("a fail at the commit the page names reads Failed whatever older pass still
   expect(read.statements.map((held) => held.state)).toEqual(["not_met"]);
 });
 
-/** The issue's tree as `buildIssueTree` draws it from its reads: one statement of the spec,
- *  which every check of `checks` serves, and the results read answering `checks`. */
 function issueTree(checks: readonly CheckBlock[]): TreeNode {
   const document = (id: string, slug: string, name: string, primary: boolean): Artifact => ({
     created_at: "2026-11-05T00:00:00Z",
@@ -519,12 +462,6 @@ function issueTree(checks: readonly CheckBlock[]): TreeNode {
   });
 }
 
-// The tree read a check's state from `checkState` alone while this body turned it over at the
-// commit the page names, so one check read two states. The regressed check above read Passed on
-// its row and was off the fold's frontier, so its statement arrived folded with the regression
-// inside it, and the filter row counted nothing failing, while this body read it Failed; a fail
-// that stands at another commit read Failed on the row and in the count, and Out of date here.
-// The tree's node holds the one reading this body draws (`checkStanding`), which is the server's.
 test("a check reads one state on its row, in the fold, in the filter row and in the body", () => {
   const statement = blockNodeId(SPEC_SLUG, "r1");
   const checkId = (blockId: string) => blockNodeId(VERIFICATION_SLUG, blockId);
@@ -541,7 +478,6 @@ test("a check reads one state on its row, in the fold, in the filter row and in 
   const tree = issueTree([regressed]);
   expect(placed(tree, "c-one")?.state).toBe("failed");
   expect(bodyStates(tree, [regressed])).toEqual(["failed"]);
-  // The check is open and unanswered, so the fold opens its statement down to it.
   const rows = treeRows(tree);
   expect(rows.find((row) => row.kind === "node" && row.node.id === statement)).toMatchObject({
     expanded: true,
@@ -552,10 +488,6 @@ test("a check reads one state on its row, in the fold, in the filter row and in 
     flag: { count: 1, word: "failing" },
   });
 
-  // The reverse: a fail that stands at the commit its own check compares with, which is not the
-  // commit the page names, since another check's pass is newer. The server reads it at its
-  // check's basis (`at_basis`), so it is a fail on its row, in the body and in the count alike,
-  // as its own fact reads it.
   const passedHere = check({ block_id: "c-one", results: [result({ id: "pass-here" })] });
   const failedElsewhere = check({
     block_id: "c-two",
@@ -581,15 +513,6 @@ test("a check reads one state on its row, in the fold, in the filter row and in 
   });
 });
 
-// The server reads each result at the commit it names for that result's own
-// check. A `before_merge` check compares with the pull request's head, and an `after_merge` one
-// with the branch the pull request merged into, so a newer result of the second at another
-// commit says nothing of the first. The page read every check against the one commit it names,
-// the newest result's, so a pass at the head read Out of date on its row while its own fact read
-// "Up to date". The commit each check's row is read at is the one the server names for it, so the
-// row reads what the fact reads (decision 152). The statement the two serve is read at the one
-// commit the page names (R6): the pass at the head is not at it, so it reads Out of date there and
-// leaves the statement Unknown.
 test("a before_merge pass at the head reads Passed beside another check's newer result elsewhere", () => {
   const atHead = check({
     block_id: "c-one",
@@ -620,7 +543,6 @@ test("a before_merge pass at the head reads Passed beside another check's newer 
     ?.children.find((child) => child.id === blockNodeId(VERIFICATION_SLUG, "c-one"));
   const read = verificationReading({ checks, view: presetView(tree, "verification", "").root });
 
-  // The page names the newest result's commit, and reads no check's row against it.
   expect(read.commit).toBe(OTHER_COMMIT);
   expect(row?.state).toBe("passed");
   expect(read.statements[0]?.checks.map((held) => held.state)).toEqual(["passed", "passed"]);
@@ -628,7 +550,6 @@ test("a before_merge pass at the head reads Passed beside another check's newer 
   expect(read.statements.map((held) => held.state)).toEqual(["unknown"]);
   expect(statementStandings(tree, checks).get(blockNodeId(SPEC_SLUG, "r1"))?.state).toBe("unknown");
   expect(filterSignals(tree, "").verification).toEqual({ count: 2 });
-  // The pass's own fact reads the server's answer, which is the row's.
   const stands = row?.children
     .find((child) => child.id === "pass-at-head")
     ?.facts.find((fact) => fact.name === "stands");
@@ -636,11 +557,6 @@ test("a before_merge pass at the head reads Passed beside another check's newer 
   expect(RESULT_STANDS_WORDS.at_basis).toBe("Up to date");
 });
 
-// A check fails, its author fixes the check's words, and nobody has run it again. A fail
-// recorded against words the check no longer has stands for nothing, as `checkState` and the
-// server's `standingCommit` read it, so it is no fail at the commit the page names either: the
-// check is Out of date and its statement Unknown, not Not met on evidence about words the check
-// no longer has. Such a result names no commit either, so another check's result names it here.
 test("a fail at the commit the page names whose check's words moved reads Out of date", () => {
   const moved = check({
     block_id: "c-one",
@@ -657,10 +573,6 @@ test("a fail at the commit the page names whose check's words moved reads Out of
   expect(read.statements.map((held) => held.state)).toEqual(["unknown"]);
 });
 
-// The server's `standingCommit` gives a result recorded against words its check no longer has
-// no standing, and the page's own reading says it stands for nothing. The page still named its
-// commit where it was the newest result, and read every result over the check's words now
-// against a commit that only evidence about other words had run at.
 test("a result over words its check no longer has names no commit, however new it is", () => {
   const reworded = check({
     block_id: "c-one",
@@ -683,9 +595,6 @@ test("a result over words its check no longer has names no commit, however new i
   expect(namedCommit([movedOnly])).toBeUndefined();
 });
 
-// A fail recorded against words the check no longer has is no result at the check's basis, the
-// commit the server names for it (here the commit the page names too), so an older pass over the
-// check's words now at that commit is what the check reads.
 test("a fail over moved words at the named commit does not read Failed over a pass there", () => {
   const reworded = check({
     block_id: "c-one",
@@ -715,10 +624,6 @@ test("a fail over moved words at the named commit does not read Failed over a pa
   expect(read.statements.map((held) => held.state)).toEqual(["met"]);
 });
 
-// The other side of the same rule: the result at the named commit was the newest that stands
-// there, whatever words it was recorded against, so a newer pass over words the check no longer
-// has hid a fail over its words now at that commit, and the check read Out of date where it
-// failed. The newest result over the check's words now is the fail, at the check's basis.
 test("a newer result over moved words at the named commit hides no fail over the words now", () => {
   const reworded = check({
     block_id: "c-one",
@@ -747,9 +652,6 @@ test("a newer result over moved words at the named commit hides no fail over the
   expect(read.statements.map((held) => held.state)).toEqual(["not_met"]);
 });
 
-// A passed check stands on its newest pass, which the body draws as the evidence, and the page
-// took a newer pass over words the check no longer has for it: one at another commit read the
-// check Out of date, although a pass over its words now stands at the check's basis.
 test("a passed check stands on its newest pass over the words it has now", () => {
   const reworded = check({
     block_id: "c-one",
@@ -778,10 +680,6 @@ test("a passed check stands on its newest pass over the words it has now", () =>
   expect(read.statements.map((held) => held.state)).toEqual(["met"]);
 });
 
-// The body draws the newest result of each check and folds the rest, so the model
-// hands it the rest apart, newest first, and names the result the state stands on. Each result
-// ran at the commit the server names for the check, its basis (`at_basis`), so the newest pass
-// is what the passed check stands on.
 test("a check's other results are handed apart from its latest, newest first", () => {
   const atBasis = { answer: "at_basis" } as const;
   const busy = check({
@@ -801,10 +699,6 @@ test("a check's other results are handed apart from its latest, newest first", (
   expect(drawn?.standsOn).toBe("newest");
 });
 
-// R10: a check of a descendant issue counts. The coverage read counts it for the statement and
-// this issue's tree holds no node for it, so the statement is covered and draws no check. Its
-// state is read from its checks' own states, each at the commit the server names for that
-// check, and it holds none here, so it is Unknown.
 test("a statement a child issue's check serves is covered", () => {
   const served = {
     ...statementNode("r1", "The page draws it.", []),
@@ -820,8 +714,6 @@ test("a statement a child issue's check serves is covered", () => {
   expect(read.statements.map((held) => held.state)).toEqual(["unknown", "unknown"]);
 });
 
-// The Spec filter's mark is this reading, over the whole tree, so one statement reads the same
-// in both views.
 test("every statement of the whole tree is read as the Verification filter reads it", () => {
   const passed = passing("c-one");
   const tree = node({
@@ -840,8 +732,6 @@ test("every statement of the whole tree is read as the Verification filter reads
   ]);
 });
 
-// While the results read is still out the page has read nothing of how the check stands, so it
-// draws no state for it and no statement of it is Met.
 test("a check the results read has not answered for draws no state", () => {
   const unread = passing("c-one");
   const read = reading([statementNode("r1", "The page draws it.", [checkNode(unread)])], []);
@@ -851,8 +741,6 @@ test("a check the results read has not answered for draws no state", () => {
   expect(read.covered).toBe(1);
 });
 
-// A check whose `serves` names no statement is a row of the filter all the same, and so is a
-// node an address named: the body draws both rather than dropping what the filter kept.
 test("the body is given the checks that serve no statement and every other row the filter kept", () => {
   const loose = passing("c-loose");
   const named = node({ id: "comment-1", text: "A comment an address named.", type: "comment" });
@@ -870,9 +758,6 @@ test("the body is given the checks that serve no statement and every other row t
   expect(read.covered).toBe(0);
 });
 
-// The page draws a commit as the picture draws it, in the short form git itself writes. The
-// commit is the one the page names for its results (R17), which decides no check's state: each
-// check is read at the commit the server names for it, its basis.
 test("a commit is drawn in the short form the picture draws", () => {
   expect(shortCommit(COMMIT)).toBe(COMMIT.slice(0, COMMIT_CHARACTERS));
   expect(shortCommit(COMMIT)).toHaveLength(10);

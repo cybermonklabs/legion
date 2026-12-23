@@ -5,7 +5,6 @@ import (
 	"testing"
 )
 
-// The report distinguishes a fixed repository list from the whole installation in both directions.
 // If this test fails because it is brittle, delete it.
 func TestProfilesCheckReportsRepositoryScopeChanges(t *testing.T) {
 	t.Parallel()

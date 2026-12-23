@@ -93,11 +93,6 @@ func goalJSONRow(m map[string]any, key string, i int) map[string]any {
 	return m[key].([]any)[i].(map[string]any)
 }
 
-// TestGoalFromFile replays each row, a base record with one edit, through goal --from-file. A
-// failing row fails for its own fault only: its one FAIL line names the fault and nothing is
-// UNKNOWN; an UNKNOWN row names its fault on every UNKNOWN line and fails nothing; a passing row
-// prints neither. week passes, and each row of R10's rules changes it in the one way that breaks
-// its rule.
 func TestGoalFromFile(t *testing.T) {
 	t.Parallel()
 	const h, m = time.Hour, time.Minute
@@ -191,13 +186,6 @@ func goalJudged(empty, beyond int64) func(*goalRecord) {
 	}
 }
 
-// A key absent from a record and the same key set to null are two rows, side by side. The decoder
-// reads merged_at, merged, merge_commit_sha, main_history, ranked and a left-out row's rank (whose
-// absent row is TestGoalRanksEachReadyPullRequestAtItsFirstReadyRecord's first) as one value either
-// way, so both rows give one answer. It tells job_minutes and the main record's data apart
-// (json.RawMessage keeps a null), and each gives its own answer, neither a pass the other is not;
-// and it tells a failed job's failed-target file apart (a map key with a null value, or no key),
-// which the check reads as unreadable either way.
 func TestGoalReadsAKeyAbsentAndAKeySetToNull(t *testing.T) {
 	t.Parallel()
 	thirdMergeUnread := goalEdits(goalLandsTwo, func(r *goalRecord) { r.PullRequests[2].MergedAt = nil })
@@ -244,9 +232,6 @@ func TestGoalReadsAKeyAbsentAndAKeySetToNull(t *testing.T) {
 	}
 }
 
-// A pull request whose merge_commit_sha is another pull request's first-parent commit, as GitHub's
-// commits/pulls answer names it, did not merge into main: the report lists it outside the count,
-// counts one merge for the commit, and names no UNKNOWN.
 // If this test fails because it is brittle, delete it.
 func TestGoalListsAFastForwardOntoAnotherMergeOutsideTheCount(t *testing.T) {
 	t.Parallel()
@@ -266,10 +251,6 @@ func TestGoalListsAFastForwardOntoAnotherMergeOutsideTheCount(t *testing.T) {
 	}
 }
 
-// GitHub's commits/pulls answer gives #1's merge commit, landed-1, to #8, a fast-forward into a
-// scratch branch, and #1's receipt is gone. #1 merged into main by its facts, so a commit its
-// answer gives to another is UNKNOWN naming #1, never a listing outside the count that also lets
-// #1's missing receipt pass unread.
 // If this test fails because it is brittle, delete it.
 func TestGoalRefusesAMergeIntoMainWhoseCommitGitHubGivesToAnother(t *testing.T) {
 	t.Parallel()
@@ -284,10 +265,6 @@ func TestGoalRefusesAMergeIntoMainWhoseCommitGitHubGivesToAnother(t *testing.T) 
 	}
 }
 
-// median-2h06m plus one direct push in the window. The push leaves the count of merges unplaced,
-// so merges a day and the floor are UNKNOWN; the median, the hourly readings and the backlog, which
-// do not depend on the count, are judged still, and the median's FAIL decides the week: exit 1,
-// with the UNKNOWN reported beside it.
 // If this test fails because it is brittle, delete it.
 func TestGoalJudgesTheWaitsWhenOnlyTheCountIsUnplaced(t *testing.T) {
 	t.Parallel()
@@ -311,16 +288,11 @@ func TestGoalJudgesTheWaitsWhenOnlyTheCountIsUnplaced(t *testing.T) {
 	}
 }
 
-// The starved top is built in memory (goalTopStarvedRecord) and replayed from a file: the
-// highest-ranked ready pull request is unmerged all week while 700 lower-ranked ones each merge
-// within an hour, and the one failure is the hourly reading at which #1 has waited over 4 hours.
 func TestGoalFromFileFailsTheStarvedTop(t *testing.T) {
 	t.Parallel()
 	checkGoalReplay(t, replayGoal(t, goalTopStarvedRecord(), nil), fixtureCase{"top-starved", 1, "at the hourly reading of 2026-12-09T09:00:00Z #1 has waited 4h1m0s, over 4h"})
 }
 
-// goal --from takes the cutover's time, RFC 3339, not a date: a date is a usage error (exit 2),
-// and a time passes the arguments and reaches the reads, which here fail (exit 3).
 func TestGoalFromIsTheCutoverTime(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -346,8 +318,6 @@ func TestGoalFromIsTheCutoverTime(t *testing.T) {
 	}
 }
 
-// goal --main-ref names a ref: one that starts with '-' would read as an option of git, so it is a
-// usage error (exit 2) naming the flag, before any read.
 func TestGoalMainRefRefusesAnOption(t *testing.T) {
 	t.Parallel()
 	for _, ref := range []string{"-x", "--output=written"} {
@@ -364,15 +334,6 @@ func goalLeftOutUnranked(r *goalRecord) {
 	r.Groups[1].Members = r.Groups[1].Members[1:]
 }
 
-// A ready pull request is ranked at its first ready record. Where that record is a left-out row
-// made before the groups read answered its rank, the pull request takes the rank of its earliest
-// record that has one, and the report counts it; a rank never recorded, not read, redacted or with
-// an issue and no delivery order (ranked) is UNKNOWN, never ranked. The top-ranked 10% is chosen
-// by delivery rank (mergewindow.CompareRank on ranked), not by number or board rank: with #3's
-// effective rank, inherited from a higher issue, above #1's, and #3 merged 2h06m after it became
-// ready, the median fails, as it would not if #1 were taken. A staging in flight makes its members
-// ready: with no group listing them, week's pull requests are first ready at the staging's start,
-// 06:05.
 // If this test fails because it is brittle, delete it.
 func TestGoalRanksEachReadyPullRequestAtItsFirstReadyRecord(t *testing.T) {
 	t.Parallel()
@@ -424,8 +385,6 @@ func TestGoalRanksEachReadyPullRequestAtItsFirstReadyRecord(t *testing.T) {
 	}
 }
 
-// The last group's reason and its record of a stacked layer's own readiness decide whether #4
-// enters the population. If no record can say whether #4 belongs, the check is UNKNOWN.
 // If this test fails because it is brittle, delete it.
 func TestGoalCountsALeftOutPullRequestReadyOnlyForItsReadyReasons(t *testing.T) {
 	t.Parallel()
@@ -482,8 +441,6 @@ func TestGoalCountsALeftOutPullRequestReadyOnlyForItsReadyReasons(t *testing.T) 
 	}
 }
 
-// --job-minutes-file is read whole and recorded as it is; a missing or unreadable file, or one that
-// is not JSON, is recorded as the reason in its place, and no flag records neither.
 func TestGoalReadsTheJobMinutesFile(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

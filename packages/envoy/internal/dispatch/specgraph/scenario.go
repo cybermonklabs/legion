@@ -15,14 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 )
 
-// Scenario is a scenario of The Spec, in the format of testdata/scenarios that `spec-check state`
-// reads: the approved spec, the spec files at the commit of each subject, the history of the
-// repository, the tie of each check at each commit, every result, the runs of CI jobs, the
-// subjects, the checks that CI refused at each commit (R48) by commit, and the work units. Units is
-// nil exactly when the scenario has no units.json.
 type Scenario struct {
 	Approved Approved
-	Files    map[string]Tree // by commit
+	Files    map[string]Tree
 	History  FixtureHistory
 	Ties     CommitTies
 	Results  []Result
@@ -52,11 +47,6 @@ func (e *ScenarioError) Error() string {
 
 func (e *ScenarioError) Unwrap() error { return e.Err }
 
-// The files of a scenario, each with its mark: each that it must hold, in the order that
-// ReadScenario names a missing one, and each that it may leave out, with what its absence reads as.
-// A file that says nothing would read as a real value, as a member left out does, so a scenario
-// holds each file that a rule reads: uncited.json, {} when CI refused no check, as jobs.json is []
-// when no job ran (TestNoInputThatSaysNothingMovesAStateTowardTrue takes out each file).
 var (
 	scenarioRequired = []string{"approved.json", "files", "history.json", "jobs.json", "results.json", "subjects.json", "ties.json", "uncited.json"}
 	scenarioOptional = map[string]string{
@@ -79,75 +69,6 @@ const (
 	uncitedForm = `{"<commit>":{"<check id>":"<R48 rule>"}}`
 )
 
-// ReadScenario reads the scenario at the root of fsys, and refuses any file or field that the
-// format does not hold, with a *ScenarioError that names the file. Each JSON file is read by
-// decodeJSON, which refuses a byte that is not UTF-8, a member that the format does not name in
-// its own letters, a member that one object gives two times, text after the value, and a value of
-// another type than the file's form needs, which it names with the form and the place of the value.
-// It refuses each member that the derivation reads and that a file does not set, by the type that it
-// reads the file into (members.go), with the functions that the entry of the derivation refuses the
-// same member with (Input.check): one marked nonzero at its zero value, and one marked present that
-// the file leaves out, since the zero value of such a member would read as a real one and turn a
-// state toward true or hide a failure; a member marked zero that a file leaves out reads as its
-// zero value. Each commit, check, job, leg, deploy, transaction, branch and unit that a file names,
-// as a value or as a key, has a letter or a digit (nameFault), and each path of the repository is a
-// repository path (isRepoPath):
-//
-//   - approved.json, as ReadApproved reads it, a cycle of parent and support relations among the
-//     current statements among what it refuses (R5: "Dispatch refuses a change that makes one").
-//     The rules of the files are not run on it: the person approves a level before the checks of
-//     its statements exist, so an approved leaf can have no check, and the files then do not hold
-//     it;
-//   - subjects.json, [{"commit","branch","deploy","graph_tx","now"}]: at least one subject, each
-//     with a commit, a now, and exactly one of branch and deploy; graph_tx, the transaction of the
-//     graph that the subject reads, only with a deploy; and each of commit, branch, deploy and
-//     graph_tx that it sets has a letter or a digit (subjectFault). A check of production or of
-//     the graph is judged only at a deploy, and a check of the graph reads unknown there when
-//     graph_tx is absent or names a transaction that no result read;
-//   - files/<commit>/: the spec files at the commit of each subject, each a *.yaml file directly in
-//     it of at most notes.MaxFileSize bytes, which Parse reads and Validate judges with no problem,
-//     as `spec-check tree` does, and no directory that no subject reads;
-//   - history.json, as ReadFixtureHistory reads it: it sets commits, [] for none, and each commit
-//     sets its files, a tree of one path or more, each a repository path with a content label that
-//     has a letter or a digit;
-//   - ties.json, {"<commit>":{"<check id>":["<path or pattern>", …]}}, as ReadCommitTies reads it:
-//     a check that the object of a commit does not name has a tie that is not known at that commit,
-//     and so has each check at a commit that the file does not name. A tie says which paths a
-//     fault planted at its commit may change, and decides nowhere where a result counts: a run of
-//     a check of the code counts only at the commit that it read, a failing example at the commit
-//     that it counts from, and a run of the test of a program check of production or of the graph
-//     only where the commit of that test is the subject's (R8). For a program check of the code a
-//     failing example counts from its planted_on when history.json holds that commit, and from its
-//     own commit, which CI tested, otherwise: when it has no planted_on, and when its planted_on
-//     names no commit of the history (unplacedAt);
-//   - results.json, [{"check","check_version","kind","outcome","commit","deploy","graph_tx","job",
-//     "leg","attempt","at","seq","fault_author","test_authors","test_commit","planted_on",
-//     "fault_paths"}]: check_version names an approved version of the check, whose Digest the
-//     result carries, and the result is whole by that version's text (Result.fault): kind is run or
-//     failing_example, outcome pass, fail or could_not_run, it names at most one of the subjects
-//     commit, deploy and graph_tx, the one that it read, and it sets leg ("" for no matrix), at and
-//     seq, from 1; a run, and a failing example of a check of the code, names the subject of its
-//     check's kind, a run of a check of the graph that could not run too, which names the
-//     transaction that it tried to read; a run of a program check that names a job names the job,
-//     and a result of a program check of production or of the graph names test_commit; each of
-//     fault_paths is a repository path. A failing example of a program check of the code counts
-//     from planted_on, the commit that its fault was planted on, and never at its commit, the
-//     fault's own commit (deriveChecks, step 7). No two results of one check have one at and one
-//     seq;
-//   - jobs.json, [{"job","leg","commit","ended"}]: each run sets job and commit, leg ("" for no
-//     matrix), and ended, false for a run that has not ended;
-//   - uncited.json, {"<commit>":{"<check id>":"<R48 rule>"}}: the checks that CI refused at each
-//     commit, {} for none, each with its rule of one character or more (uncitedFault); a commit that
-//     it does not name, or whose map is {}, is one at which CI refused no check;
-//   - units.json (optional), [{"id","serves","needs","waits_on"}]: each id once, each of serves,
-//     needs and waits_on set ([] for none), serves and waits_on naming current statements of the
-//     approved spec, needs naming units of the file; with none, no wait is read;
-//   - want.txt (optional), which ReadScenario does not read.
-//
-// A JSON null is refused at each place of each file (decodeJSON), and so is each JSON file that
-// holds more than fileBound bytes, 16 MiB, and each spec file that holds more than
-// notes.MaxFileSize, 1 MiB, the bound past which `spec-check tree` and Dispatch's importer refuse a
-// spec file; such a file is read no further.
 func ReadScenario(fsys fs.FS) (Scenario, error) {
 	var s Scenario
 	entries, err := fs.ReadDir(fsys, ".")
@@ -232,10 +153,6 @@ func readSubjects(fsys fs.FS) ([]ScenarioSubject, error) {
 	return subjects, nil
 }
 
-// readScenarioFiles reads the spec files at the commit of each subject, files/<commit>/*.yaml, each
-// at most notes.MaxFileSize bytes, the bound of `spec-check tree` and of Dispatch's importer, parses
-// them and judges the tree by Validate, and refuses the first problem of Parse, or else of
-// Validate, with its file and line.
 func readScenarioFiles(fsys fs.FS, subjects []ScenarioSubject) (map[string]Tree, error) {
 	trees := map[string]Tree{}
 	for i, sub := range subjects {
@@ -251,9 +168,6 @@ func readScenarioFiles(fsys fs.FS, subjects []ScenarioSubject) (map[string]Tree,
 			return nil, scenarioFault(dir, "does not exist, and subject %d reads the spec files of its commit there", i+1)
 		}
 		if err != nil {
-			// The error of the file system names the directory, whose name is the commit, the writer's
-			// own text: one too long for a name gives an error that holds it two times. So the line
-			// names the subject, and the commit as quoted prints it, and the cause alone.
 			var pathErr *fs.PathError
 			if errors.As(err, &pathErr) {
 				err = pathErr.Err
@@ -367,9 +281,6 @@ func readJobRuns(fsys fs.FS) ([]JobRun, error) {
 	return runs, nil
 }
 
-// readUnits reads units.json, and refuses units that unitsFault refuses, among them a unit that
-// does not set serves, needs or waits_on, since one that does not would read as one with none,
-// which hides a cycle of waits (R29), [] being none; and one id on two units.
 func readUnits(fsys fs.FS, approved Approved) ([]Unit, error) {
 	units, err := readEach[Unit](fsys, "units.json", "unit", unitForm)
 	if err != nil {

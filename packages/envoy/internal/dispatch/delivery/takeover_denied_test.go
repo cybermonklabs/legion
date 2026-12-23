@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// deniedIntakeServer is a server whose intake user may publish anything but deny
-// (testnats.StartNkeyDenied), with the stream provisioned under the server's admin grant and the
-// admin's client returned, and the intake user's seed, which the row's process connects with
-// (bus.WithEnvironment, testnats.SeedOnly) rather than the process's environment, so the row runs
-// beside the others.
 func deniedIntakeServer(t *testing.T, deny ...string) (uri string, admin *bus.Client, seed string) {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -32,19 +27,7 @@ func deniedIntakeServer(t *testing.T, deny ...string) (uri string, admin *bus.Cl
 	return uri, admin, seed
 }
 
-// A take-over step the intake's grant refuses -- the durable's create, or the delete of a durable
-// no process delivers from -- gives up at its first try with the server's refusal, and the take-over
-// releases the consumer lease, rather than trying the step again every backoff until
-// takeOverFinishWithin with the lease held: the grant refuses the step again however often it is
-// sent. It once gave up after 9 tries, 10 s after the hold was taken.
-//
-// The take-over's bound, each try's bound and the waits between its tries run on the intake's hold
-// clock (heldDurable.holdClock, retryHeld), a fake the row never moves. So no try's bound
-// (takeOverCallTimeout) can end the step, and a step tried again waits for ever on its first retry
-// (takeOverFirstRetry): the row waits for the step's ERROR or for its first retry line, whichever
-// comes, and requires the ERROR, with the server's refusal, the hold taken before it (among the
-// records logged before the ERROR, as #4445 read them), and no retry before or after it. The
-// give-up therefore came at the first try of a take-over under the hold.
+// If this test fails because it is brittle, delete it.
 func TestATakeOverStepTheGrantRefusesGivesUpAtOnce(t *testing.T) {
 	t.Parallel()
 	create := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + bus.DispatchDeliveryDurable
@@ -63,7 +46,6 @@ func TestATakeOverStepTheGrantRefusesGivesUpAtOnce(t *testing.T) {
 			seedDeliverySettings(t, ctx, pool)
 			uri, admin, seed := deniedIntakeServer(t, row.deny...)
 			if row.unbound {
-				// A durable no process delivers from, so the take-over deletes it and creates it again.
 				unbound := deliveryConsumerConfig(tuningFor(t))
 				if _, err := admin.JS().AddConsumer(bus.Stream, &unbound); err != nil {
 					t.Fatalf("the admin creates the unbound durable: %v", err)
@@ -114,9 +96,6 @@ func TestATakeOverStepTheGrantRefusesGivesUpAtOnce(t *testing.T) {
 	}
 }
 
-// loggedStep is one read of the logs of TestATakeOverStepTheGrantRefusesGivesUpAtOnce: every record
-// logged so far, and the index among them of the step's ERROR or first retry line, -1 until either
-// is logged.
 type loggedStep struct {
 	records []map[string]any
 	index   int

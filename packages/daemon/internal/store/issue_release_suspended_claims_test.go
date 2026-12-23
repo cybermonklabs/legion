@@ -8,15 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// Two claims of one issue can hold one role. The release's mark records the
-// token of each claim its stops suspended (issue_releases.suspended, 20261203182606), and the check
-// that the pod went on
-// working after the mark reads those tokens: a claim of the same role that this release did not
-// suspend — here `…-implementer-2`, which the daemon suspended for a stop of its step — is no claim
-// the release suspended and something resumed since, so it cancels nothing, at every idle release
-// of the pod. A claim the release did suspend and that is no longer suspended as `released` still
-// cancels it. The fault: a match by role read the second claim as the first one resumed, and
-// cancelled the release at each idle period, so the pod was never released.
 func TestAClaimOfTheSameRoleTheReleaseDidNotSuspendCancelsNothing(t *testing.T) {
 	t.Parallel()
 	const second = claim.Token("legion-legion-legion-208-implementer-2")

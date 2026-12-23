@@ -12,11 +12,6 @@ import (
 	"time"
 )
 
-// InChain finds a timeout at any depth of the chain, through both forms of Unwrap, and in both
-// shapes net/http gives one read that timed out: the read's error directly under the client's
-// *url.Error, or that error wrapped first by the transport's read loop. *url.Error's own Timeout
-// answers false for the second, so a rule that stops at it misses that timeout. A chain in which no
-// error timed out, a *url.Error over a refused connection among them, is no timeout.
 func TestInChainFindsATimeoutAnywhereInTheChain(t *testing.T) {
 	read := &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ETIMEDOUT)}
 	wrapped := &url.Error{Op: "Get", URL: "http://peer/x", Err: fmt.Errorf("readLoopPeekFailLocked: %w", read)}
@@ -41,11 +36,6 @@ func TestInChainFindsATimeoutAnywhereInTheChain(t *testing.T) {
 	}
 }
 
-// InChain reads context.DeadlineExceeded wherever errors.Is finds it, which is what lets a caller
-// ask InChain alone whether a failure timed out: the sentinel's own Timeout answers true, so a
-// context's error once its deadline passed, which is the sentinel itself, and the sentinel wrapped
-// with %w, under the client's *url.Error or inside errors.Join, is a timeout to both. A cancelled
-// context's error is neither's.
 func TestInChainReadsContextDeadlineExceededWhereverErrorsIsFindsIt(t *testing.T) {
 	expired, cancel := context.WithDeadline(context.Background(), time.Unix(0, 0))
 	defer cancel()

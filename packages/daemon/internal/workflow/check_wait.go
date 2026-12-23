@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// CheckWakeOf is the open production check whose inter-look wait makes token messageable after
-// its issue leaves the workflow. It grants nothing to another claim of the same role, to a new
-// run, or to a closed check. Both listener wakes and outbox delivery wakes read this rule.
 func CheckWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token, openedAt time.Time) (*record.ProductionCheck, error) {
 	if record.RunsAgain(issue) {
 		return nil, nil

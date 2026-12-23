@@ -6,8 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 )
 
-// largeFileStorageVariable is the setting that names where the deployment keeps a file larger than
-// an upload may be (bootConfig.LargeFileStorage).
 const largeFileStorageVariable = "DISPATCH_LARGE_FILE_STORAGE"
 
 var _ = declareSettingGroup(settingGroup{

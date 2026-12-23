@@ -1,0 +1,3 @@
+# Real-clock sleeps that stay in this package's Go tests, paths relative to this directory: packages/envoy/internal/lint/testsleep/testsleep.go says the form.
+errwaitdelay_test.go 1 pending
+task_copy_test.go 3 pending

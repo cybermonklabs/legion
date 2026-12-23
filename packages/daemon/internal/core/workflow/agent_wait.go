@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// An agent has both its plan name and its actual claim's agent name. Either can reserve it.
 type agentIdentity struct {
 	planned string
 	claim   string
@@ -26,11 +25,6 @@ func agentsMatch(a, b agentIdentity) bool {
 	return a.planned != "" && a.planned == b.planned || a.claim != "" && a.claim == b.claim
 }
 
-// startIdentity is the agent a start of t's step at t's place runs under (the engine's busy read took
-// it at workflow/effects.go:951-958): the line's names, but the claim agent of the task's own running
-// step at that place where the record holds one. A run stored with a cross-role step on an
-// agent-named claim keeps that claim (record_running.go's StepRunClaim), so the two names can differ
-// until that run ends; the busy read uses the one the claim runs as.
 func startIdentity(s State, t Task, step LineStep, claim string) agentIdentity {
 	a := agentOfStep(step, claim)
 	if !s.RunningAgentsKnown {
@@ -84,9 +78,6 @@ func (st *stepping) forgetRunningAgent(task string) {
 	}
 }
 
-// rememberRunningAgent records that t occupies the agent its step runs as at its place
-// (startIdentity), so a run stored under an agent-named claim keeps that name in the snapshot the
-// step leaves, as the record's own next read gives it.
 func (st *stepping) rememberRunningAgent(t Task, step LineStep, claim string) {
 	if !st.s.RunningAgentsKnown || t.ID == "" || claim == "" || step.Owner || step.Phase == Merging {
 		return
@@ -96,8 +87,6 @@ func (st *stepping) rememberRunningAgent(t Task, step LineStep, claim string) {
 		func(a, b AgentOccupant) int { return cmp.Compare(a.Task, b.Task) })
 }
 
-// A parent held before its retro is read as occupying its last implementation agent even when the
-// retro is beside the merge; a start held by the issue's children wait occupies no agent.
 func (st *stepping) rememberHeldRetroAgent(task string) {
 	if !st.s.RunningAgentsKnown {
 		return
@@ -120,9 +109,6 @@ func agentWaitSubject(issue string, w AgentWaiter) string {
 	return fmt.Sprintf("%s/%s/%d/%s/agent-wait", issue, w.Task, w.Place, w.Role)
 }
 
-// waitAgent holds start, the start of t's step at its place, on a wait for its busy agent from
-// since: the start's Claim, MovedBack, Report, Reason, Failed and Fresh, and that step's Role, Task,
-// Place and Phase. The task's earlier waits are withdrawn first (mootAgentTask).
 func (st *stepping) waitAgent(t Task, step LineStep, start Owe, since core.Time) {
 	st.mootAgentTask(t.ID, core.EntrySuperseded)
 	claim := start.Claim
@@ -153,8 +139,6 @@ func (st *stepping) setAgentWaitFailure(episode core.EffectID, failed FailedInpu
 	}
 }
 
-// invalidAgentWait distinguishes an obsolete owned wait from a still-held wait. A children-held
-// start stays in the queue until the tree's own return releases it.
 func invalidAgentWait(s State, w AgentWaiter) core.Withdrawal {
 	if w.Generation != s.Generation {
 		return core.RunEnd
@@ -215,10 +199,6 @@ func (st *stepping) mootAgentTask(task string, by core.Withdrawal) {
 	}
 }
 
-// agentAvailable checks a fresh record snapshot. At a work point it only attempts the named wait;
-// on a run-end or task-change event it also withdraws obsolete owned waits and checks every waiter.
-// Each pass visits as many waiters as the list held when the pass began. A waiter that an entry parks
-// again during the pass is not visited again in that pass, so the pass ends whatever an entry does.
 func agentAvailable(s State, at core.Time, generation int64, point *WorkPoint) (State, []Effect) {
 	if generation != s.Generation {
 		return s, nil
@@ -257,8 +237,6 @@ func agentAvailable(s State, at core.Time, generation int64, point *WorkPoint) (
 		st.removeAgentWait(i)
 		t.Wait = ""
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
-		// The re-entry runs the same entry checks as a direct entry: a child that opened while the
-		// start waited for its agent holds the retro and tells the owner, rather than entering it.
 		if st.holdsStart(t, w.Start.MovedBack, w.Start.Report, w.Start.Reason, Notice{}) {
 			st.rememberHeldRetroAgent(t.ID)
 			continue
@@ -269,7 +247,6 @@ func agentAvailable(s State, at core.Time, generation int64, point *WorkPoint) (
 	return st.s, st.effects
 }
 
-// waiterAt is waiters' waiter at i, the empty waiter (Episode 0, which no pass takes) past its end.
 func waiterAt(waiters []AgentWaiter, i int) AgentWaiter {
 	if i < len(waiters) {
 		return waiters[i]
@@ -277,10 +254,6 @@ func waiterAt(waiters []AgentWaiter, i int) AgentWaiter {
 	return AgentWaiter{}
 }
 
-// agentWaitReady says whether the held start at index may start. The agent it reads is the one the
-// start runs under now (startIdentity), not the names the wait recorded: the stored claim of the
-// task's own open run is what the busy read held it against, and what it will run as. An earlier
-// waiter is read by the names it recorded, which can only hold a start back.
 func agentWaitReady(s State, index int) bool {
 	w := s.AgentWaiters[index]
 	ti, ok := taskIndex(s.Tasks, w.Task)
@@ -307,22 +280,6 @@ func agentWaitReady(s State, index int) bool {
 	return true
 }
 
-// awaitAgent takes start, the start of a step the engine's start found its agent busy for (the
-// engine's waitForAgent), onto the issue's one wait for that agent, so the engine writes no wait of
-// its own. It takes it where the task runs at start's place and its step there is start's Role,
-// Phase and Claim; a hand-off of a start the state no longer holds changes nothing. A wait the core
-// holds for that task, place and generation already, still valid (invalidAgentWait), stands as it
-// is: a start found busy again opens no second wait. Otherwise a task still owed at that place and
-// role, the start the busy agent kept from being made, is withdrawn, the task's reservation of its
-// agent is forgotten, and the start waits for its agent (waitAgent), carrying start's MovedBack,
-// Report, Reason and Failed, from the Since of a wait the engine kept for that task and place
-// (Episode 0), so it keeps its place in the queue, and from the hand-off's time where none is.
-//
-// Obligations (C5): it opens the start obligation of the start it holds, or none where that
-// start's obligation is open already; it withdraws, as entry superseded, the step obligation of a
-// task still owed at that place and role, and the start obligation of the task's earlier wait at
-// another place or no longer valid (as run end where that wait is of another generation); it
-// closes none.
 func awaitAgent(s State, at core.Time, start Owe) (State, []Effect) {
 	ti, ok := taskIndex(s.Tasks, start.Task)
 	if !ok {
@@ -348,10 +305,14 @@ func awaitAgent(s State, at core.Time, start Owe) (State, []Effect) {
 	}
 	st := &stepping{s: s, at: at}
 	if !startBusy(s, t, step, start.Claim) {
+		if t.Wait != "" {
+			t.Wait = ""
+			st.s.Tasks = putTask(st.s.Tasks, ti, t)
+		}
 		if slices.ContainsFunc(s.Owed, func(o Owed) bool {
 			return o.Task == t.ID && o.Place == t.At && o.Role == step.Role && o.Claim == start.Claim
 		}) {
-			return s, nil
+			return st.s, nil
 		}
 		st.enterReady(t, step, start.Claim, start.MovedBack, start.Report, start.Reason, Notice{}, true, start.Failed, start.Fresh)
 		return st.s, st.effects

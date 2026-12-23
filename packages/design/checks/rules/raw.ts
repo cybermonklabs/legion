@@ -10,7 +10,6 @@ const NAMED_COLOURS = new Set(
   )
 );
 
-/** Properties whose values are names, where a word like `red` is not a colour. */
 const NAME_VALUES = new Set([
   "font-family",
   "font",
@@ -26,8 +25,6 @@ const NAME_VALUES = new Set([
   "list-style-type",
 ]);
 
-/** Whether `value`, outside its quoted strings, writes a colour: a hex (a transparent `#0000` is
- *  none), a colour function, or, for a property whose value is no name, a named colour. */
 function rawColour(property: string, value: string): boolean {
   const code = value.replace(/(["'])(?:\\.|(?!\1).)*\1/g, '""').replace(/#0{4}(0{4})?\b/g, "");
   if (/#[0-9a-f]{3,8}\b/i.test(code)) return true;
@@ -42,14 +39,10 @@ function rawColour(property: string, value: string): boolean {
   );
 }
 
-/** The SVG presentation attributes that paint, as JSX writes them. */
 const PAINT_ATTRIBUTE =
   /^(fill|stroke|color|stopColor|stop-color|floodColor|flood-color|lightingColor|lighting-color)$/;
-/** The canvas context's colour members. */
 const CANVAS_COLOUR = /^(fillStyle|strokeStyle|shadowColor)$/;
 
-/** A literal's text through a JSX expression or wrappers, as `fill="#fff"` and `fill={"#fff"}`
- *  write it; undefined for any other value. */
 function literalOf(node: ts.Node | undefined): string | undefined {
   if (node === undefined) return undefined;
   if (ts.isJsxExpression(node)) return literalOf(node.expression);
@@ -59,14 +52,11 @@ function literalOf(node: ts.Node | undefined): string | undefined {
 
 const rule: DesignRule = {
   says: "a raw colour: use a theme token",
-  // An image is read as a background image's value, so its named words count too.
   declaration: ({ property, value }) =>
     rawColour(
       propertyKind(unprefixed(property), value) === "an image" ? "background-image" : property,
       value
     ),
-  // A colour a script writes where no class can reach it: an SVG paint attribute, or a colour of
-  // a canvas, where the source shows it as a literal.
   script: (node) => {
     if (ts.isJsxAttribute(node) && PAINT_ATTRIBUTE.test(node.name.getText())) {
       const text = literalOf(node.initializer);

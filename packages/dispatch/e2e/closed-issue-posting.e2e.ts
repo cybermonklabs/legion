@@ -23,19 +23,6 @@ import {
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-// A closed issue still takes comments and messages (dispatch://INFRA-448), so a finished issue's
-// agents can be asked from its page: each row closes the issue, then a person, in the browser,
-// writes a comment, a message to an agent, a reply and a margin comment, and the API reads each
-// back; one row reads the delivery a closed issue's message waits for and then gets.
-//
-// Fixture: before the close, bob posted a plain message, a message to the live planner, and one
-// to the live tester whose listener cannot take it: that listener answers every send 503. A 503
-// is an outage status, which the relay tries again on the outbox's back-off for 24 hours rather
-// than settling the attempt (dispatch://INFRA-7343, R2: `intentShouldRetry`,
-// `api/relay_intent.go:369-381`), so the tester's delivery waits while it stands. A 404 would not
-// hold it so, since Dispatch queues a targeted message for a session no store of the listener's
-// holds.
-
 const spec = "The quick brown fox jumps over the lazy dog.";
 
 const planner: FakeSession = {
@@ -51,11 +38,8 @@ const tester: FakeSession = {
 
 interface Fixture {
   readonly issueKey: string;
-  /** Bob's plain message: a thread a person replies to. */
   readonly questionId: string;
-  /** Bob's message to the planner, delivered. */
   readonly plannerMessageId: string;
-  /** Bob's message to the tester, whose delivery the listener cannot take yet. */
   readonly testerMessageId: string;
 }
 
@@ -84,7 +68,6 @@ async function seedClosedIssue(): Promise<Fixture> {
   };
 }
 
-/** The Conversation's card for message `id`, opened on the closed issue's page. */
 async function openMessage(page: Page, issueKey: string, id: string) {
   await page.goto(`/issues/${issueKey}/conversation`);
   await expect(page.getByRole("button", { name: "Reopen" })).toBeVisible();
@@ -93,7 +76,6 @@ async function openMessage(page: Page, issueKey: string, id: string) {
   return card;
 }
 
-/** Sends what the docked composer holds and waits for the server to take it. */
 async function send(page: Page, path: string): Promise<void> {
   const form = page.getByRole("form", { name: "Comment composer" });
   const posted = page.waitForResponse(
@@ -116,7 +98,6 @@ test("a comment written in a closed issue's Conversation posts", async ({ browse
     const form = page.getByRole("form", { name: "Comment composer" });
     const field = form.getByLabel("Comment");
     await expect(field).toBeVisible();
-    // A closed issue refuses an ask and a suggestion, so the composer offers neither kind.
     await expect(form.getByRole("button", { name: "Suggest" })).toHaveCount(0);
     await expect(form.getByRole("button", { exact: true, name: "Ask" })).toHaveCount(0);
     await field.fill("Posted after the close");
@@ -134,8 +115,6 @@ test("a comment written in a closed issue's Conversation posts", async ({ browse
   }
 });
 
-// A person writes to an agent on an issue from that agent's thread there: the message goes on the
-// issue, addressed to the agent, and is delivered to it.
 test("a message to an agent written on a closed issue posts and reaches the agent", async ({
   browser,
 }) => {
@@ -202,7 +181,6 @@ test("Reply on a closed issue's message thread posts", async ({ browser }) => {
 });
 
 // SLOW(>=2s): the tester's listener refuses every send while the row reads the delivery pending,
-// and the row then waits out the relay's back-off for the try that lands it.
 test("a delivery on a closed issue waits for the listener and lands once it takes sends again", async ({
   browser,
 }) => {
@@ -212,14 +190,10 @@ test("a delivery on a closed issue waits for the listener and lands once it take
   try {
     const page = await alice.newPage();
     const card = await openMessage(page, issueKey, testerMessageId);
-    // Nothing has failed: the relay holds the attempt for its next try, so the closed issue's
-    // card says the message is still going out and offers no Retry of it.
     await expect(card).toContainText("Sending to tester (BTW)");
     await expect(card).not.toContainText("Failed:");
     await expect(card.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
 
-    // The listener takes the tester's sends again: the relay lands that attempt, on the closed
-    // issue, and makes no second attempt for it.
     await setSessionSendStatus(tester.session_id, 200);
     await expect
       .poll(
@@ -240,9 +214,6 @@ test("a delivery on a closed issue waits for the listener and lands once it take
   }
 });
 
-// A closed issue's document takes no edit, so the browser writes no mark: the selection bar offers
-// Comment, and Define, which writes nothing either; the comment names its text
-// by quote, the server writes the mark, and the thread arrives in the margin.
 test("a margin comment on a closed issue's spec posts with its quote @phone", async ({
   browser,
 }) => {
@@ -279,10 +250,6 @@ test("a margin comment on a closed issue's spec posts with its quote @phone", as
   }
 });
 
-// The issue can close while a person has its spec open with the editor focused - the merge closes
-// it - and the open page goes over to the closed document's bar, Comment and Define with no mark
-// to write. A selection made then is offered those two, as it is on a page loaded after the close,
-// on a phone as on a desktop.
 test("a margin comment on a spec whose issue closed while the page was open posts with its quote @phone", async ({
   browser,
 }) => {
@@ -323,9 +290,6 @@ test("a margin comment on a spec whose issue closed while the page was open post
   }
 });
 
-// A closed issue's page is admitted to its document read-only. Reopened from that page, the issue
-// takes edits again, so its document does too, without a reload: the person who reopened it to
-// change its spec can.
 test("a spec opened while its issue was closed takes edits once the issue is reopened from its page", async ({
   browser,
 }) => {
