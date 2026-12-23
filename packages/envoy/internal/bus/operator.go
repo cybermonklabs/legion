@@ -7,13 +7,13 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// NotificationStreamConfig is ENVOY_NOTIFICATIONS as this build makes it, at replicas copies and a
-// byte limit of maxBytes, 0 for none: the stream ConnectOwningStream ensures under WithReplicas and
-// WithStreamMaxBytes, in a configuration of its own. The operator makes the stream with it beside
-// the auth service (internal/streamset, envoy-infra streams), where no start makes it
-// (StreamsOperatorMadeEnvVar).
-func NotificationStreamConfig(replicas int, maxBytes int64) nats.StreamConfig {
-	cfg := parseConnectOptions([]ConnectOption{WithReplicas(replicas), WithStreamMaxBytes(maxBytes)}).streamConfig()
+// NotificationStreamConfig is ENVOY_NOTIFICATIONS as this build makes it, at replicas copies, a
+// byte limit of maxBytes, 0 for none, and per-message TTL allowed when allowMsgTTL: the stream
+// ConnectOwningStream ensures under WithReplicas, WithStreamMaxBytes and WithStreamMessageTTL, in a
+// configuration of its own. The operator makes the stream with it beside the auth service
+// (internal/streamset, envoy-infra streams), where no start makes it (StreamsOperatorMadeEnvVar).
+func NotificationStreamConfig(replicas int, maxBytes int64, allowMsgTTL bool) nats.StreamConfig {
+	cfg := parseConnectOptions([]ConnectOption{WithReplicas(replicas), WithStreamMaxBytes(maxBytes), WithStreamMessageTTL(allowMsgTTL)}).streamConfig()
 	cfg.Subjects = slices.Clone(cfg.Subjects)
 	return cfg
 }

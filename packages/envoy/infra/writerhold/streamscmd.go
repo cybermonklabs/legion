@@ -68,7 +68,8 @@ store whose database does not exist there is gone: the census prints it GONE, re
 daemon's consumers and prints each LEFT. A store it cannot match or read leaves it UNKNOWN.
 
 settings: --replicas (ENVOY_NATS_REPLICAS), --stream-max-bytes (ENVOY_STREAM_MAX_BYTES),
-          --session-max-age (ENVOY_SESSION_MAX_AGE)
+          --session-max-age (ENVOY_SESSION_MAX_AGE),
+          --notifications-allow-msg-ttl (ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL)
 The hold's flags, as envoy-infra hold takes them: --broker-url, --token-file, --verify-keys,
 --signing-key-secret, --nats URL (repeatable), --probe-token-file,
 --kube-namespace, --statefulset and --configmap.
@@ -78,11 +79,11 @@ Exit: 0 clean, 1 a failure or a refusal, 2 UNKNOWN or a usage error.
 // streamsOptions are a streams run's flags.
 type streamsOptions struct {
 	HubFlags
-	word, holdID, reason              string
-	families, machineIDs, daemons     flagerr.StringList
-	replicas, maxBytes, sessionMaxAge string
-	daemonDatabases                   flagerr.StringList
-	dispatchDatabaseFile              string
+	word, holdID, reason                           string
+	families, machineIDs, daemons                  flagerr.StringList
+	replicas, maxBytes, sessionMaxAge, allowMsgTTL string
+	daemonDatabases                                flagerr.StringList
+	dispatchDatabaseFile                           string
 }
 
 // StreamIDWriter reconciles each daemon store's recorded StreamID with the current identity of
@@ -357,6 +358,7 @@ func StreamsCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	flags.StringVar(&o.replicas, "replicas", os.Getenv(bus.ReplicasEnvVar), "the deployment's replica count")
 	flags.StringVar(&o.maxBytes, "stream-max-bytes", os.Getenv(bus.StreamMaxBytesEnvVar), "the notification stream's byte limit")
 	flags.StringVar(&o.sessionMaxAge, "session-max-age", os.Getenv(bus.SessionMaxAgeEnvVar), "the session bucket's age")
+	flags.StringVar(&o.allowMsgTTL, "notifications-allow-msg-ttl", os.Getenv(bus.NotificationsAllowMsgTTLEnvVar), "whether the notification stream allows per-message TTL")
 	if code := flagerr.Parse(flags, args[1:], "streams", streamsUsage, stderr); code >= 0 {
 		return code
 	}
@@ -364,7 +366,7 @@ func StreamsCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	if o.reason == "" {
 		problems = append(problems, "--reason is required")
 	}
-	settings, err := streams.ReadSettings(o.replicas, o.maxBytes, o.sessionMaxAge)
+	settings, err := streams.ReadSettings(o.replicas, o.maxBytes, o.sessionMaxAge, o.allowMsgTTL)
 	if err != nil {
 		problems = append(problems, err.Error())
 	}

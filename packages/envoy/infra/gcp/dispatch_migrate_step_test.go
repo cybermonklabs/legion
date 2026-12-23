@@ -51,6 +51,7 @@ func dispatchPodFixtures(t *testing.T) []dispatchPodFixture {
 		{dispatchEventStoreGolden, "example-dispatch", dispatchArgsWith(setEventStore), 0},
 		{"dispatch-listener-pod.golden", "example-dispatch-listener", dispatchArgs, 0},
 		{"dispatch-listener-pod-with-service-identity.golden", "example-dispatch-listener", dispatchServiceIdentityArgs, 0},
+		{dispatchListenerStreamsOperatorMadeGolden, "example-dispatch-listener", dispatchArgsWith(setStreamsOperatorMade), 0},
 		{"dispatch-tailnet-pod.golden", "example-dispatch-tailnet", dispatchArgs, 0},
 		{"dispatch-tailnet-identity-pod.golden", "example-dispatch-tailnet", dispatchArgsWith(func(a *gcp.DispatchArgs) { useDispatchTailnetIdentity(a) }), 0},
 		// These enabled renders retain the retired inputs from ab9c434a and the seed-stat

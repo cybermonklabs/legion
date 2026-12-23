@@ -6030,19 +6030,19 @@ headed `envoy-infra streams update` or `envoy-infra streams census`.
 - `census` (the writer hold's, inside a hold whose workflow names it), once every family has a
   cutover row in state `done`: it lists every stream and consumer inside the hold's meta barrier,
   removes a stream outside the declared set and a consumer that matches no declared shape by its
-  whole configuration, and updates each declared stream that `hold set`'s preflight does not
-  read back to the build's configuration when it has a
-  source, mirror, republish or subject transform. It updates none the preflight reads: such a
-  stream is a `FAIL` that changes nothing, and `hold set`'s preflight refuses it already, naming how
-  to remove the setting before the hold. A sealed stream, or one that allows per-message TTLs or
-  message schedules, stops it. A listing it cannot complete is `UNKNOWN`. It reads the session
-  consumers the hold records, and the recorded fresh names with the gone stores, only after the
-  hold's barrier on their bucket, so a record committed just before a restart is read. A consumer
-  in a family's fresh form, `<base>~<nuid>`, is kept only when a selection record names it: under
-  a hold no creator runs, so an unrecorded one is a crashed create's orphan, and the census
-  removes it and names it. A
-  consumer of a family whose store is gone (its database no longer exists), in its own name or its
-  fresh form, is left as it is, whatever its configuration, and printed `LEFT` with why: the
+  whole configuration, and updates each declared stream that `hold set`'s preflight does not read
+  back to the build's configuration when it has a source, mirror, republish or subject transform.
+  It updates none the preflight reads: such a stream is a `FAIL` that changes nothing, and `hold
+  set`'s preflight refuses it already, naming how to remove the setting before the hold. A sealed
+  stream, one that allows message schedules, or one that allows per-message TTLs (but
+  `ENVOY_NOTIFICATIONS` under `--notifications-allow-msg-ttl`) stops it. A listing it cannot
+  complete is `UNKNOWN`. It reads the session consumers the hold records, and the recorded fresh
+  names with the gone stores, only after the hold's barrier on their bucket, so a record committed
+  just before a restart is read. A consumer in a family's fresh form, `<base>~<nuid>`, is kept only
+  when a selection record names it: under a hold no creator runs, so an unrecorded one is a crashed
+  create's orphan, and the census removes it and names it. A consumer of a family whose store is
+  gone (its database no longer exists), in its own name or its fresh form, is left as it is,
+  whatever its configuration, and printed `LEFT` with why: the
   records that alone tell an orphan from a selected name went with the store, which is no evidence
   to delete anything. A `LEFT` line is neither a change nor a failure. The census writes, so it runs
   only while the row is `held`; `check` is the read-only word. The writer hold's census reads and
@@ -6067,10 +6067,10 @@ ends `UNKNOWN` (exit 2), naming the reader it lacks, before it sets or takes a h
 until a build passes those readers.
 
 `check`'s token file holds the measurement job's platform token, presented as user `service`. Its
-settings are `--replicas`, `--stream-max-bytes` and `--session-max-age`, which default to
-`ENVOY_NATS_REPLICAS`, `ENVOY_STREAM_MAX_BYTES` and `ENVOY_SESSION_MAX_AGE`, as every program of the
-deployment reads them. It prints one line per failure and unknown read, then `CLEAN`, `FAIL` or
-`UNKNOWN`, and exits 0, 1 or 2; a usage error exits 2.
+settings, as `update` and `census` take them too, are `--replicas`, `--stream-max-bytes`,
+`--session-max-age` and `--notifications-allow-msg-ttl`, which default to `ENVOY_NATS_REPLICAS`,
+`ENVOY_STREAM_MAX_BYTES`, `ENVOY_SESSION_MAX_AGE` and `ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL`. It prints
+one line per failure and unknown read, then `CLEAN`, `FAIL` or `UNKNOWN`, and exits 0, 1 or 2.
 
 **The ordering this needs.** No hub sets `streamsOperatorMade` beside its callout before its static
 listener and Dispatch users start with `ENVOY_STREAMS_OPERATOR_MADE=1`, their streams made by

@@ -259,11 +259,13 @@ var ErrNotConverted = errors.New("the census runs only after convert")
 // STREAM.UPDATE, never deleted. One the preflight reads it updates nowhere: the preflight refuses
 // such a stream before any held command runs (the writer hold's ReadProtectedStreams), naming how
 // to remove the setting before the hold, so under a hold the census never meets one. A declared or
-// retained stream that is sealed, or allows a per-message TTL or message schedules, settings nats-server
-// cannot turn off, fails the census naming the setting, and it stops: the hold's window restores
-// that stream from its backup. Every listing it relies on runs inside in.MetaBarrier, and the
-// census decides and changes nothing until that barrier and its listings were answered by one meta
-// leader; a listing is complete only when STREAM.LIST's own total equals the streams it returned,
+// retained stream that is sealed, or allows message schedules or a per-message TTL its declaration
+// does not (the notification stream's under in.Settings.NotificationsAllowMsgTTL alone), settings
+// nats-server cannot turn off, fails the census naming the setting, and it stops: the hold's
+// window restores that stream from its backup. Every listing it relies on runs inside
+// in.MetaBarrier, and the census decides and changes nothing until that barrier and its listings
+// were answered by one meta leader; a listing is complete only when STREAM.LIST's own total equals
+// the streams it returned,
 // its missing list is empty and STREAM.NAMES agrees (ListStreams), and each kept stream's
 // CONSUMER.LIST is whole (ListConsumers); otherwise the census is UNKNOWN and changes nothing. A
 // consumer in a shape's fresh form, <base>~<nuid>, is kept only when in.RecordedFreshNames names
@@ -354,7 +356,7 @@ func census(ctx context.Context, conn *nats.Conn, in CensusInput, declared []str
 		if stream.Transient {
 			continue
 		}
-		if stop := unswitchable(info); stop != "" {
+		if stop := unswitchable(stream, info); stop != "" {
 			report.Failures = append(report.Failures, Finding{Stream: name, What: stop + ", which nats-server cannot turn off: the census stops; restore the stream from its backup under the hold"})
 			return report, nil
 		}
@@ -435,13 +437,14 @@ func requireConverted(ctx context.Context, in CensusInput) error {
 	return nil
 }
 
-// unswitchable names the first setting of info's stream nats-server cannot turn off once it is on,
-// and is empty for none.
-func unswitchable(info streamset.Info) string {
+// unswitchable names the first setting of info's stream nats-server cannot turn off once it is on
+// and stream, its declaration, does not carry, and is empty for none: only a declaration of the
+// notification stream under Settings.NotificationsAllowMsgTTL carries one, a per-message TTL.
+func unswitchable(stream streamset.Stream, info streamset.Info) string {
 	switch {
 	case info.Config.Sealed:
 		return "sealed"
-	case info.Config.AllowMsgTTL:
+	case info.Config.AllowMsgTTL && !stream.Config.AllowMsgTTL:
 		return "allow_msg_ttl"
 	case info.AllowMsgSchedules:
 		return "allow_msg_schedules"

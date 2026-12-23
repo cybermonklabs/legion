@@ -103,3 +103,50 @@ func TestDeclaredHoldsEveryTopologyRowTheObjectStoreAmongThem(t *testing.T) {
 	require.Equal(t, 3, bodies.Config.Replicas)
 	require.Equal(t, []string{"$O." + topology.IntakeBodiesBucket + ".C.>", "$O." + topology.IntakeBodiesBucket + ".M.>"}, bodies.Config.Subjects)
 }
+
+// ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL declares per-message TTL on the notification stream alone. With
+// the setting on, a deployed notification stream that allows TTL does not drift, and one that does
+// not is a raise the operator's update makes good; with it off, a notification stream that allows
+// TTL drifts, a difference the update cannot undo. No other stream allows TTL under either setting,
+// and every one that does drifts.
+func TestOnlyTheNotificationStreamAllowsMessageTTLAndOnlyUnderTheSetting(t *testing.T) {
+	t.Parallel()
+	ttlDrift := func(stream streamset.Stream, allows bool) []streamset.Difference {
+		info := deployed(stream, 1)
+		info.Config.AllowMsgTTL = allows
+		var found []streamset.Difference
+		for _, difference := range streamset.Drift(stream, info) {
+			if difference.Setting == "allow_msg_ttl" {
+				found = append(found, difference)
+			}
+		}
+		return found
+	}
+	refused := []streamset.Difference{{Setting: "allow_msg_ttl", Want: "false", Got: "true"}}
+	for _, allowed := range []bool{false, true} {
+		declared := streamset.Declared(streamset.Settings{NotificationsAllowMsgTTL: allowed})
+		checked := 0
+		for _, stream := range declared {
+			if stream.Transient {
+				continue
+			}
+			checked++
+			allows := allowed && stream.Name == bus.Stream
+			require.Equal(t, allows, stream.Config.AllowMsgTTL, "%s's declaration with the setting %t", stream.Name, allowed)
+			if allows {
+				require.Empty(t, ttlDrift(stream, true), "%s allowing TTL drifts with the setting on", stream.Name)
+			} else {
+				require.Equal(t, refused, ttlDrift(stream, true), "%s allowing TTL with the setting %t", stream.Name, allowed)
+			}
+		}
+		require.Greater(t, checked, 1, "the declared set holds no stream but the notification stream")
+		notifications, ok := streamset.Find(declared, bus.Stream)
+		require.True(t, ok)
+		if allowed {
+			require.Equal(t, []streamset.Difference{{Setting: "allow_msg_ttl", Want: "true", Got: "false", Raise: true}}, ttlDrift(notifications, false),
+				"a notification stream without TTL under the setting is not a raise")
+		} else {
+			require.Empty(t, ttlDrift(notifications, false), "a notification stream without TTL drifts with the setting off")
+		}
+	}
+}

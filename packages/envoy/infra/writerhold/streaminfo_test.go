@@ -126,11 +126,12 @@ func TestTheRepliesWindowEndsCleanlyOnlyAtItsDeadline(t *testing.T) {
 // waitingForAReply reports whether the goroutine whose id is id (goroutinetest.ID) is parked in the
 // select of nats.go's NextMsgWithContext. The goroutine that reads nc hands the next message it reads
 // to a wait parked there at once, so a close that comes after that read finds the message taken.
+// A trace writes the dot of the import path's last element escaped: github.com/nats-io/nats%2ego.
 func waitingForAReply(id uint64) bool {
 	parked := fmt.Sprintf("goroutine %d [select", id)
 	for _, trace := range goroutinetest.Traces() {
 		if strings.HasPrefix(trace, parked) {
-			return strings.Contains(trace, "github.com/nats-io/nats.go.(*Subscription).nextMsgWithContext(")
+			return strings.Contains(trace, "github.com/nats-io/nats%2ego.(*Subscription).nextMsgWithContext(")
 		}
 	}
 	return false

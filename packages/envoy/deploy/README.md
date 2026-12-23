@@ -517,6 +517,8 @@ refuses the nkey (`nats: nkeys not supported by the server`) instead of connecti
 
 Enable this only on a hub that uses Limits retention. Set `ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL=true` on the shared listener that owns the stream, not on a host or edge listener. A shared listener refuses startup when the setting requests expiry and the stream does not use Limits retention, or the listener also requests `ENVOY_NOTIFICATIONS_RETENTION=interest`.
 
+Beside the auth service (`ENVOY_STREAMS_OPERATOR_MADE=1`) no listener changes the stream, so the operator enables it: run `envoy-infra streams update` under the hold with `ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL=true` (or `--notifications-allow-msg-ttl true`) first, and give the census and `streams check` the same setting, since without it they treat `allow_msg_ttl` as drift. A listener there that sets it refuses startup until the stream already allows per-message TTL under Limits retention.
+
 Before enabling the capability, review which clients can publish directly. Verify in staging that all stream owners preserve `allow_msg_ttl: true` when they change another field. Keep every stream owner on Limits retention, including after enablement. Deploy compatible owners with publisher stamping off. On the target hub, enable the setting. Read the live stream configuration and confirm `retention: limits` and `allow_msg_ttl: true` before publishers stamp messages.
 
 The broker capability applies to the whole stream. An existing direct publisher can request a lifetime beyond the stream's maximum age (`MaxAge`). On a stream that refuses new messages when full, this can exhaust the byte limit.

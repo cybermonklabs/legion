@@ -600,6 +600,49 @@ func TestStreamsUpdateMakesNoCopiedBucket(t *testing.T) {
 	require.Equal(t, []string{"$JS.API.STREAM.CREATE.KV_" + bus.DPoPProofBucket, "$JS.API.STREAM.CREATE." + streamset.MeasureStream}, h.writes.Take(t))
 }
 
+// Under ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL update allows per-message TTL on a notification stream
+// made without it, keeping its Limits retention, and no other stream; a second update under the
+// setting finds the notification stream as declared. Control: an update whose settings leave it
+// off then stops on the notification stream, naming allow_msg_ttl, a setting it cannot turn off.
+func TestStreamsUpdateAllowsMessageTTLOnTheNotificationStreamOnlyUnderTheSetting(t *testing.T) {
+	h := startHub(t, 1, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
+	h.makeDeclared(t, streamset.Settings{})
+	conn := h.connect(t, operatorInbox, nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	on := streamset.Settings{NotificationsAllowMsgTTL: true}
+
+	report, err := streams.Update(ctx, conn, on, phase(natsgrant.OperatorPhaseHeld))
+	require.NoError(t, err)
+	require.Empty(t, report.Unknown)
+	require.Empty(t, report.Failures, "%v", report.Lines())
+	requireFinding(t, report.Changes, bus.Stream, "", "")
+	for _, stream := range streamset.Declared(on) {
+		if stream.Transient {
+			continue
+		}
+		info, err := h.js.StreamInfo(stream.Name)
+		require.NoError(t, err, "%s", stream.Name)
+		require.Equal(t, stream.Name == bus.Stream, info.Config.AllowMsgTTL, "%s's allow_msg_ttl after the update", stream.Name)
+		if stream.Name == bus.Stream {
+			require.Equal(t, natsgo.LimitsPolicy, info.Config.Retention)
+		}
+	}
+
+	report, err = streams.Update(ctx, conn, on, phase(natsgrant.OperatorPhaseHeld))
+	require.NoError(t, err)
+	require.Empty(t, report.Unknown)
+	require.Empty(t, report.Failures, "%v", report.Lines())
+	for _, change := range report.Changes {
+		require.NotEqual(t, bus.Stream, change.Stream, "the second update changed the notification stream: %v", report.Lines())
+	}
+
+	report, err = streams.Update(ctx, conn, streamset.Settings{}, phase(natsgrant.OperatorPhaseHeld))
+	require.NoError(t, err)
+	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
+	requireFinding(t, report.Failures, bus.Stream, "", "allow_msg_ttl is true, want false: streams update does not change this setting")
+}
+
 // check reports a missing stream from the account's stream names, without asking that stream's
 // info: in a cluster only the meta leader answers an info of a stream that does not exist, so during
 // a meta election such an ask draws no answer until its wait ends. A copied bucket's missing line

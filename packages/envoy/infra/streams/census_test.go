@@ -594,6 +594,50 @@ func TestStreamsCensusOfNothingPlantedIsClean(t *testing.T) {
 	require.Empty(t, report.Changes)
 }
 
+// A notification stream that allows per-message TTL, which nats-server cannot turn off, passes the
+// census when the deployment allows it (ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL), and the census changes
+// nothing. Control: under settings that leave it off, the same stream stops the census, naming
+// allow_msg_ttl; and with the setting on, a bucket's stream that allows TTL stops it too, since
+// only the notification stream may carry it.
+func TestStreamsCensusKeepsTheNotificationStreamsTTLOnlyUnderTheSetting(t *testing.T) {
+	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
+	allowTTL := func(stream string) {
+		t.Helper()
+		info, err := c.js.StreamInfo(stream)
+		require.NoError(t, err)
+		config := info.Config
+		config.AllowMsgTTL = true
+		_, err = c.js.UpdateStream(&config)
+		require.NoError(t, err)
+	}
+	allowTTL(bus.Stream)
+	conn := c.connect(t, operatorInbox, nil)
+	on := c.input()
+	on.Settings.NotificationsAllowMsgTTL = true
+	c.writes.Take(t)
+
+	report, err := streams.Census(t.Context(), conn, on)
+	require.NoError(t, err)
+	require.Equal(t, 0, report.ExitCode(), "%v", report.Lines())
+	require.Empty(t, report.Changes)
+	require.Empty(t, c.writes.Take(t), "the census wrote a stream")
+
+	report, err = streams.Census(t.Context(), conn, c.input())
+	require.NoError(t, err)
+	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
+	requireFinding(t, report.Failures, bus.Stream, "", "allow_msg_ttl, which nats-server cannot turn off")
+	require.Empty(t, report.Changes)
+
+	allowTTL("KV_" + bus.LegionAgentBucket)
+	c.writes.Take(t)
+	report, err = streams.Census(t.Context(), conn, on)
+	require.NoError(t, err)
+	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
+	requireFinding(t, report.Failures, "KV_"+bus.LegionAgentBucket, "", "allow_msg_ttl, which nats-server cannot turn off")
+	require.Empty(t, report.Changes)
+	require.Empty(t, c.writes.Take(t), "the census wrote a stream")
+}
+
 // Dispatch's Legion state intake's durable, made as the intake makes it (its shape,
 // bus.DispatchLegionStateConsumer, with a reply inbox of its own), survives the census, as
 // Dispatch's delivery and job durables do. Control: a census whose declared consumers leave that

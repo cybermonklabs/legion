@@ -31,7 +31,8 @@ streams update and streams census are the writer hold's held commands, registere
 write the hold journal's entries; update makes every stream check reports missing or below its
 copies. Exit: 0 clean, 1 a failure, 2 UNKNOWN or a usage error.
 settings: --replicas (ENVOY_NATS_REPLICAS, default 1), --stream-max-bytes (ENVOY_STREAM_MAX_BYTES),
-          --session-max-age (ENVOY_SESSION_MAX_AGE)`
+          --session-max-age (ENVOY_SESSION_MAX_AGE),
+          --notifications-allow-msg-ttl (ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL)`
 
 // Command runs `envoy-infra streams check` with args, the words after check, and returns its exit
 // code: the report's (Report.ExitCode), and 2 for a usage error. writerhold.StreamsCommand routes
@@ -48,6 +49,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	replicas := flags.String("replicas", os.Getenv(bus.ReplicasEnvVar), "the deployment's replica count")
 	maxBytes := flags.String("stream-max-bytes", os.Getenv(bus.StreamMaxBytesEnvVar), "the notification stream's byte limit")
 	maxAge := flags.String("session-max-age", os.Getenv(bus.SessionMaxAgeEnvVar), "the session bucket's age")
+	allowMsgTTL := flags.String("notifications-allow-msg-ttl", os.Getenv(bus.NotificationsAllowMsgTTLEnvVar), "whether the notification stream allows per-message TTL")
 	if code := flagerr.Parse(flags, args, "streams", CheckUsage+"\n", stderr); code >= 0 {
 		return code
 	}
@@ -56,7 +58,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, CheckUsage)
 		return 2
 	}
-	settings, err := ReadSettings(*replicas, *maxBytes, *maxAge)
+	settings, err := ReadSettings(*replicas, *maxBytes, *maxAge, *allowMsgTTL)
 	if err != nil {
 		return usage("%v", err)
 	}
@@ -78,9 +80,9 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 }
 
 // ReadSettings reads the deployment's settings as each program reads them (bus.ParseNATSReplicas,
-// bus.ParseStreamMaxBytes, bus.ParseSessionMaxAge): `envoy-infra streams check` here, and the
-// writer hold's `streams update|census`.
-func ReadSettings(replicas, maxBytes, maxAge string) (streamset.Settings, error) {
+// bus.ParseStreamMaxBytes, bus.ParseSessionMaxAge, bus.ParseNotificationsAllowMsgTTL): `envoy-infra
+// streams check` here, and the writer hold's `streams update|census`.
+func ReadSettings(replicas, maxBytes, maxAge, allowMsgTTL string) (streamset.Settings, error) {
 	var settings streamset.Settings
 	var err error
 	if settings.Replicas, err = bus.ParseNATSReplicas(replicas); err != nil {
@@ -90,6 +92,9 @@ func ReadSettings(replicas, maxBytes, maxAge string) (streamset.Settings, error)
 		return settings, err
 	}
 	if settings.SessionMaxAge, err = bus.ParseSessionMaxAge(maxAge); err != nil {
+		return settings, err
+	}
+	if settings.NotificationsAllowMsgTTL, err = bus.ParseNotificationsAllowMsgTTL(allowMsgTTL); err != nil {
 		return settings, err
 	}
 	return settings, nil

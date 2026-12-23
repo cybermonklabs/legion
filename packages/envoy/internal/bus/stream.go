@@ -1536,16 +1536,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	streamInfo := func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) }
 	readStream := func() (*nats.StreamInfo, error) { return readAgain(ctx, logger, read, limits, streamInfo) }
 	checkMessageTTL := func(current *nats.StreamInfo, mustBeEnabled bool) error {
-		if !cfg.AllowMsgTTL {
-			return nil
-		}
-		if current.Config.Retention != nats.LimitsPolicy {
-			return fmt.Errorf("%s=true requires Limits retention on %s, found %s", NotificationsAllowMsgTTLEnvVar, Stream, current.Config.Retention)
-		}
-		if mustBeEnabled && !current.Config.AllowMsgTTL {
-			return fmt.Errorf("%s=true: %s does not report allow_msg_ttl=true", NotificationsAllowMsgTTLEnvVar, Stream)
-		}
-		return nil
+		return messageTTLRefusal(cfg, current, mustBeEnabled)
 	}
 	info, err := readStream()
 	if errors.Is(err, nats.ErrStreamNotFound) {
@@ -1704,15 +1695,33 @@ func streamNotMade(stream string, answer error) error {
 	return fmt.Errorf("%s is missing, and a start beside the auth service (%s=1) makes no stream: %w (%w)", stream, StreamsOperatorMadeEnvVar, ErrStreamNotMade, answer)
 }
 
+// messageTTLRefusal is why current, the notification stream as read, cannot serve cfg's per-message
+// TTL (NotificationsAllowMsgTTLEnvVar), and nil when cfg does not ask for it or it can: TTL needs
+// Limits retention, and once mustBeEnabled, the stream reporting allow_msg_ttl.
+func messageTTLRefusal(cfg *nats.StreamConfig, current *nats.StreamInfo, mustBeEnabled bool) error {
+	if !cfg.AllowMsgTTL {
+		return nil
+	}
+	if current.Config.Retention != nats.LimitsPolicy {
+		return fmt.Errorf("%s=true requires Limits retention on %s, found %s", NotificationsAllowMsgTTLEnvVar, Stream, current.Config.Retention)
+	}
+	if mustBeEnabled && !current.Config.AllowMsgTTL {
+		return fmt.Errorf("%s=true: %s does not report allow_msg_ttl=true", NotificationsAllowMsgTTLEnvVar, Stream)
+	}
+	return nil
+}
+
 // readOperatorMadeStream is ensureStreamWithConfig for a client beside the auth service
 // (StreamsOperatorMadeEnvVar): it reads the stream, sent again while the server leaves the read
 // unanswered (readAgain), and returns the subjects it carries, and a stream it finds missing is
 // streamNotMade. It writes nothing: no create, no reconcile, no role-lane migration. The stream's
-// configuration is the operator's (envoy-infra streams update), so cfg and defaultsAnUnsetCap,
-// which decide what a reconcile writes, are not read. A start (atStart) that finds the stream with
-// no leader, as a raise the deploy just made leaves it, waits for one, as ensureStreamWithConfig
-// does, since a write sent now draws no answer.
-func readOperatorMadeStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, _ *nats.StreamConfig, _ bool, at streamEnsure) ([]string, error) {
+// configuration is the operator's (envoy-infra streams update), so defaultsAnUnsetCap and every
+// setting of cfg a reconcile writes are not read, but its per-message TTL is: a client that asks
+// for it stops unless the operator's stream already allows it (messageTTLRefusal), since this
+// start cannot enable it. A start (atStart) that finds the stream with no leader, as a raise the
+// deploy just made leaves it, waits for one, as ensureStreamWithConfig does, since a write sent now
+// draws no answer.
+func readOperatorMadeStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, cfg *nats.StreamConfig, _ bool, at streamEnsure) ([]string, error) {
 	ctx, cancel := hangGuard(ctx, startGuardOf(ctx))
 	defer cancel()
 	ctx = withReadLimit(ctx)
@@ -1725,6 +1734,9 @@ func readOperatorMadeStream(ctx context.Context, logger *slog.Logger, js nats.Je
 		return nil, namedRequest(read, err)
 	case err != nil:
 		return nil, err
+	}
+	if err := messageTTLRefusal(cfg, info, true); err != nil {
+		return nil, fmt.Errorf("%w, and a start beside the auth service (%s=1) enables nothing: envoy-infra streams update enables it under the same setting", err, StreamsOperatorMadeEnvVar)
 	}
 	if leaderless(info) && at == atStart {
 		if err := awaitStreamLeader(ctx, logger, js, afterOpen, Stream); err != nil {

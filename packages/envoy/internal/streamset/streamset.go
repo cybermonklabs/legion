@@ -36,6 +36,9 @@ type Settings struct {
 	// SessionMaxAge is ENVOY_SESSION_MAX_AGE, the session bucket's age; 0 is the bucket's own
 	// default, bus.SessionBucketMaxAge (session.BucketMaxAge), the age it is created with.
 	SessionMaxAge time.Duration
+	// NotificationsAllowMsgTTL is ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL: the notification stream allows
+	// per-message TTL (bus.WithStreamMessageTTL). No other declared stream ever does.
+	NotificationsAllowMsgTTL bool
 }
 
 func (s Settings) replicas() int { return max(s.Replicas, 1) }
@@ -86,7 +89,7 @@ type Stream struct {
 // makes it once the topology service can make no stream. The private-projects bucket is such a row
 // (topology.PrivateProjectsBucket): Dispatch writes its keys and makes no bucket.
 func Declared(s Settings) []Stream {
-	notifications := bus.NotificationStreamConfig(s.replicas(), s.StreamMaxBytes)
+	notifications := bus.NotificationStreamConfig(s.replicas(), s.StreamMaxBytes, s.NotificationsAllowMsgTTL)
 	streams := []Stream{{Name: bus.Stream, Protected: true, Config: notifications}}
 	copied := bus.CopiedBuckets()
 	for _, name := range slices.Concat(bus.ListenerBuckets(), []string{bus.WebhookRedeliveryBucket}) {
@@ -310,7 +313,8 @@ type Difference struct {
 	// (internal/bus/stream.go): copies below the deployment's count, a byte limit below its own,
 	// a subject the notification stream lacks, the session bucket's age, and the settings a start
 	// puts back on the notification stream (its age, duplicate window, discard, consumer cap and
-	// id). Every other difference stops the update, naming the stream.
+	// id, and per-message TTL once the deployment allows it). Every other difference stops the
+	// update, naming the stream.
 	Raise bool
 }
 
@@ -322,10 +326,11 @@ func (d Difference) String() string {
 // declared stream: the copies against the deployment's count (s.Config.Replicas), for every
 // stream; each setting through which the server writes with no client (ServerWrites: a source, a
 // mirror, a republish, a subject transform, a message schedule); a sealed stream and a per-message
-// TTL, which nats-server cannot turn off, as it cannot message schedules; the storage and
-// retention; and the settings the build fixes for its kind. A deployed setting above the build's
-// where the build only raises (copies, the notification stream's subjects, byte limit and consumer
-// cap) is no difference. A transient stream has no configuration to drift from.
+// TTL s does not allow (Settings.NotificationsAllowMsgTTL), which nats-server cannot turn off, as
+// it cannot message schedules; the storage and retention; and the settings the build fixes for its
+// kind. A deployed setting above the build's where the build only raises (copies, the notification
+// stream's subjects, byte limit and consumer cap) is no difference. A transient stream has no
+// configuration to drift from.
 func Drift(s Stream, info Info) []Difference {
 	if s.Transient {
 		return nil
@@ -350,7 +355,7 @@ func Drift(s Stream, info Info) []Difference {
 	if got.Sealed {
 		add("sealed", false, false, true)
 	}
-	if got.AllowMsgTTL {
+	if got.AllowMsgTTL && !want.AllowMsgTTL {
 		add("allow_msg_ttl", false, false, true)
 	}
 	if got.Storage != want.Storage {
@@ -377,8 +382,8 @@ func Drift(s Stream, info Info) []Difference {
 
 // notificationDrift is what a start reconciles on the notification stream (ensureStreamWithConfig),
 // each a raise: a subject the build carries that the stream lacks, its age, duplicate window and
-// discard, a byte limit below the deployment's, a consumer cap below the build's, and a missing
-// stream id.
+// discard, a byte limit below the deployment's, a consumer cap below the build's, a missing
+// stream id, and per-message TTL the deployment allows and the stream does not.
 func notificationDrift(want, got nats.StreamConfig) []Difference {
 	var drift []Difference
 	raise := func(setting string, wantValue, gotValue any) {
@@ -401,6 +406,9 @@ func notificationDrift(want, got nats.StreamConfig) []Difference {
 	}
 	if want.MaxConsumers > 0 && got.MaxConsumers > 0 && got.MaxConsumers < want.MaxConsumers {
 		raise("max_consumers", want.MaxConsumers, got.MaxConsumers)
+	}
+	if want.AllowMsgTTL && !got.AllowMsgTTL {
+		raise("allow_msg_ttl", true, false)
 	}
 	if got.Metadata[bus.StreamIDMetadataKey] == "" {
 		raise("metadata."+bus.StreamIDMetadataKey, "an id", "none")

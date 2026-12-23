@@ -151,6 +151,58 @@ func TestAnOperatorMadeStartKeepsNothing(t *testing.T) {
 	require.Equal(t, time.Hour, info.Config.MaxAge, "the keeper put back the stream's age")
 }
 
+// Beside the auth service a start that asks for per-message TTL (WithStreamMessageTTL) checks the
+// stream the operator made as an owning start checks its own, and changes nothing: a stream that
+// does not allow TTL stops it, naming the setting and the operator's command, and once the
+// operator's stream allows TTL it goes on. A start with the setting off goes on either way, and
+// one asking for TTL on a stream of interest retention stops naming Limits retention. No start
+// asks for a stream write.
+func TestAnOperatorMadeStartChecksTheStreamsMessageTTL(t *testing.T) {
+	t.Parallel()
+	start := func(uri string, ttl bool) error {
+		client, err := bus.ConnectOwningStream([]string{uri}, bus.WithEnvironment(operatorMade), bus.WithStreamMessageTTL(ttl))
+		if err == nil {
+			client.Close()
+		}
+		return err
+	}
+	_, uri := testnats.Start(t)
+	admin := testnats.Connect(t, uri)
+	t.Cleanup(admin.Close)
+	adminJS, err := admin.JetStream()
+	require.NoError(t, err)
+	makeNotificationStream(t, adminJS)
+	writes := testnats.WatchStreamWrites(t, uri)
+
+	err = start(uri, true)
+	require.ErrorContains(t, err, bus.NotificationsAllowMsgTTLEnvVar+"=true: "+bus.Stream+" does not report allow_msg_ttl=true")
+	require.ErrorContains(t, err, "envoy-infra streams update")
+	require.NoError(t, start(uri, false), "a start with the setting off stopped on a stream without TTL")
+	require.Empty(t, writes.Take(t), "a start asked for a stream write")
+	info, err := adminJS.StreamInfo(bus.Stream)
+	require.NoError(t, err)
+	require.False(t, info.Config.AllowMsgTTL, "a start enabled TTL on the operator's stream")
+
+	enabled := info.Config
+	enabled.AllowMsgTTL = true
+	_, err = adminJS.UpdateStream(&enabled)
+	require.NoError(t, err)
+	writes.Take(t)
+	require.NoError(t, start(uri, true), "a start asking for TTL stopped on a stream that allows it")
+	require.NoError(t, start(uri, false), "a start with the setting off stopped on a stream that allows TTL")
+	require.Empty(t, writes.Take(t), "a start asked for a stream write")
+
+	_, interestURI := testnats.Start(t)
+	interestAdmin := testnats.Connect(t, interestURI)
+	t.Cleanup(interestAdmin.Close)
+	interestJS, err := interestAdmin.JetStream()
+	require.NoError(t, err)
+	_, err = interestJS.AddStream(&natsgo.StreamConfig{Name: bus.Stream, Subjects: bus.StreamSubjects(), Storage: natsgo.FileStorage, MaxAge: time.Hour, Retention: natsgo.InterestPolicy})
+	require.NoError(t, err)
+	require.ErrorContains(t, start(interestURI, true), bus.NotificationsAllowMsgTTLEnvVar+"=true requires Limits retention on "+bus.Stream)
+	require.NoError(t, start(interestURI, false), "a start with the setting off stopped on an interest stream")
+}
+
 // The setting reads "1" as on, "0", unset or blank as off, and refuses anything else by name,
 // before any dial: a "true" read as off would have the start make its streams.
 func TestTheOperatorMadeSettingIsReadStrictly(t *testing.T) {
