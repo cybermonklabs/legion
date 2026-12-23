@@ -366,6 +366,87 @@ func TestStepFUnansweredExactBrokerReadCannotAuthorizeHTTP(t *testing.T) {
 	}
 }
 
+func TestStepFInteriorReceiptBehindCursorIsRecoveredAfterRestart(t *testing.T) {
+	t.Parallel()
+	r := newStepFRig(t, "2m", true)
+	late := r.missedRun(72005, "step-f-interior-late")
+	r.receipt(r.missedRun(72006, "step-f-interior-first"))
+	tail := r.receipt(r.missedRun(72007, "step-f-interior-second"))
+	r.expire(false)
+	_, stop := r.start()
+	r.awaitAckFloor(tail)
+	if _, err := r.publisher.GitHub.RepositoryToken(t.Context(), "octo-org", "octo-repo"); err != nil {
+		t.Fatal(err)
+	}
+	r.step.ReadsPerPass = 1
+	r.pass(r.stream().Now)
+	if got := r.paths(); !slices.Equal(got, []string{runRead(72006)}) {
+		t.Errorf("first pass must consume its one-read budget in raw sequence order: got %v", got)
+	}
+	stop()
+	tail = r.receipt(late)
+	_, stop = r.start()
+	defer stop()
+	r.awaitAckFloor(tail)
+	r.step = r.newStep()
+	r.step.ReadsPerPass = 1
+	for range 4 {
+		before := len(r.paths())
+		r.pass(r.stream().Now)
+		if after := len(r.paths()); after-before > 1 {
+			t.Errorf("restart sent %d reads in a pass with a one-read budget", after-before)
+		}
+	}
+	if got := r.paths(); !slices.Equal(got, []string{runRead(72006), runRead(72007), runRead(72005)}) {
+		t.Errorf("finish the old page and wrap to the late receipt without repeating a claim: got %v", got)
+	}
+}
+
+func TestStepFOldReceiptCannotUseReplacementStreamAbsence(t *testing.T) {
+	t.Parallel()
+	r := newStepFRig(t, "2m", true)
+	tail := r.receipt(r.missedRun(72008, "step-f-old-epoch-receipt"))
+	r.expire(false)
+	_, stop := r.start()
+	r.awaitAckFloor(tail)
+	if held, answered := r.debts(); held != 1 || answered != 0 {
+		t.Fatalf("the original epoch must leave a usable unapplied receipt: got %d/%d", held, answered)
+	}
+	stop()
+	if err := r.js.DeleteStream(bus.Stream); err != nil {
+		t.Fatal(err)
+	}
+	r.makeStream()
+	r.makeDurable()
+	var reused uint64
+	for i := uint64(1); i <= tail; i++ {
+		if seq := r.publish(stepFPush(fmt.Sprintf("step-f-reused-sequence-%d", i))); seq == r.lost[0] {
+			reused = seq
+		}
+	}
+	if reused == 0 {
+		t.Fatal("replacement stream did not reuse the old raw copy's sequence")
+	}
+	if err := r.js.DeleteMsg(bus.Stream, reused); err != nil {
+		t.Fatal(err)
+	}
+	state := r.stream()
+	if _, err := r.js.GetMsg(bus.Stream, reused); !errors.Is(err, natsgo.ErrMsgNotFound) ||
+		state.FirstSeq >= reused || state.LastSeq < tail || state.Epoch == r.epoch {
+		t.Fatalf("need exact absence at the same interior sequence in a different broker epoch: state=%+v err=%v", state, err)
+	}
+	_, stop = r.start()
+	defer stop()
+	r.awaitFetches(2)
+	r.step.Run(t.Context(), time.Now().Add(10*time.Second))
+	if p, ok := r.ciRig.position(); !ok || p.epoch != state.Epoch || !strings.Contains(r.logs.String(), ciGapStreamRecreated) {
+		t.Fatalf("the intake must record and report replacement before attempting recovery: %+v", p)
+	}
+	if got := r.gh.Requests(); len(got) != 0 {
+		t.Errorf("absence at a reused number in another stream must not send HTTP: got %v", got)
+	}
+}
+
 func TestStepFStatusReceiptDoesNotHoldASameNameCheckRun(t *testing.T) {
 	t.Parallel()
 	r := newStepFRig(t, "2m")
