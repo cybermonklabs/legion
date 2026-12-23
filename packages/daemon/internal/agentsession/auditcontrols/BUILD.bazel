@@ -324,7 +324,7 @@ _CORE = "//packages/daemon/internal/core/agentsession"
         filter = "TestCredentialFilesUnreadableOnOneHost",
         library = "",
         message = "a tool read " + fixture,
-        test = "e2e_tooluser",
+        test = "e2e_tooluser_files",
     )
     for fixture in [
         "executor-dsn",

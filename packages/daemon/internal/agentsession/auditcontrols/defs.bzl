@@ -16,12 +16,21 @@ _E2E_ENV = {
     "LEGION_HARNESS_E2E_MOCKMODEL": "$(rlocationpath %se2e/mockmodel)" % _HARNESS,
     "LEGION_HARNESS_E2E_TOOLWRAP": "$(rlocationpath %s)" % _LEGION_TOOLWRAP,
 }
+_TOOLUSER_ATTRS = {
+    "env": _E2E_ENV | CREDENTIAL_ENV | {
+        "LEGION_HARNESS_E2E_DEFAULT_CREDENTIAL_FIXTURES": "$(rlocationpath :testdata/credential-fixtures.json)",
+        "LEGION_HARNESS_E2E_SCENARIO": "$(rlocationpath :testdata/scenario.yaml)",
+        "LEGION_TEST_CREDENTIAL_GUEST": "$(rlocationpath :e2e_credential_guest)",
+    },
+    "services": ["postgres"],
+    "tags": ["requires-docker", "x86_64"],
+}
 
 _TESTS = {
     "agentdef": struct(label = _HARNESS + "agentdef:agentdef_test", attrs = {}),
     "driver": struct(label = _HARNESS + "driver:driver_test", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
     "driver_executor": struct(label = _HARNESS + "driver:driver_executor_test", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
-    "e2e": struct(label = _HARNESS + "e2e:e2e_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
+    "e2e": struct(label = _HARNESS + "e2e:e2e_test", attrs = {"services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
     "e2e_recovery": struct(label = _HARNESS + "e2e:e2e_recovery_test", attrs = {"services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
     "e2e_recovery_continue": struct(label = _HARNESS + "e2e:e2e_recovery_continue_test", attrs = {"services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
     "e2e_smoke": struct(label = _HARNESS + "e2e:e2e_smoke_test", attrs = {"services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
@@ -31,19 +40,8 @@ _TESTS = {
     "e2e_memory_idle_release_run": struct(label = _HARNESS + "e2e:e2e_memory_idle_release_run_test", attrs = {"services": ["postgres"], "tags": ["cpu:16", "exclusive-if-local", "x86_64"], "env": _E2E_ENV}),
     "e2e_memory_idle_release_split": struct(label = _HARNESS + "e2e:e2e_memory_idle_release_split_test", attrs = {"services": ["postgres"], "tags": ["cpu:16", "exclusive-if-local", "x86_64"], "env": _E2E_ENV}),
     "e2e_steps": struct(label = _HARNESS + "e2e:e2e_steps_test", attrs = {"services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
-    "e2e_tooluser": struct(
-        label = _HARNESS + "e2e:e2e_tooluser_test",
-        attrs = {
-            "env": _E2E_ENV | CREDENTIAL_ENV | {
-                "LEGION_HARNESS_E2E_DEFAULT_CREDENTIAL_FIXTURES": "$(rlocationpath :testdata/credential-fixtures.json)",
-                "LEGION_HARNESS_E2E_SCENARIO": "$(rlocationpath :testdata/scenario.yaml)",
-                "LEGION_TEST_CREDENTIAL_GUEST": "$(rlocationpath :e2e_credential_guest)",
-            },
-            "services": ["postgres"],
-            "tags": ["requires-docker", "x86_64"],
-        },
-        images = CREDENTIAL_IMAGES,
-    ),
+    "e2e_tooluser": struct(label = _HARNESS + "e2e:e2e_tooluser_test", attrs = _TOOLUSER_ATTRS, images = CREDENTIAL_IMAGES),
+    "e2e_tooluser_files": struct(label = _HARNESS + "e2e:e2e_tooluser_files_test", attrs = _TOOLUSER_ATTRS, images = CREDENTIAL_IMAGES),
     "executor_recovery": struct(label = _HARNESS + "executor:executor_recovery_test", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
     "filetool": struct(label = _HARNESS + "filetool:filetool_test", attrs = {}),
     "gateway": struct(label = _HARNESS + "gateway:gateway_test", attrs = {"services": ["postgres"]}),
@@ -65,14 +63,7 @@ def audit_control(name, library, test, filter, message, patch = None, **kwargs):
         attrs["env_inherit"] = image.env_inherit
         attrs["tags"] = attrs["tags"] + image.tags
 
-    if test.startswith("legion_harness_"):
-        attrs.update(size = "small", deadline = 55)
-    elif test in ("executor_recovery", "gateway", "sessionlog"):
-        attrs.update(size = "small", deadline = 60)
-    elif (attrs.get("services") or getattr(target, "images", [])) and not test.startswith("e2e_memory_"):
-        attrs.update(size = "medium", deadline = 300)
-    else:
-        attrs.update(size = "small", deadline = 60)
+    attrs.update(size = "small", deadline = 55 if test.startswith("legion_harness_") else 60)
     if test.startswith("e2e"):
         attrs["tags"] = attrs["tags"] + ["nightly-harness-control"]
         check = "check_" + patch.removesuffix(".patch").replace("-", "_")

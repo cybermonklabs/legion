@@ -21,7 +21,7 @@ func containerToolUser(t *testing.T) *user.User {
 	t.Helper()
 	name := os.Getenv("LEGION_TEST_TOOL_USER")
 	if name == "" {
-		t.Skip("run via the e2e_tooluser_test container launcher")
+		t.Skip("run via the e2e_tooluser_test or e2e_tooluser_files_test container launcher")
 	}
 	if os.Geteuid() != 0 {
 		t.Fatalf("the credential scenario runs as UID %d, want root", os.Geteuid())
