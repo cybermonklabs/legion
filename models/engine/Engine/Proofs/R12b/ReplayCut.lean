@@ -112,6 +112,38 @@ theorem configuredStaleReplayCut :
 
 #print axioms configuredStaleReplayCut
 
+/-- Once an actual earlier stop and resume give the current epoch, a
+disconnected observation from an older epoch is exactly the affected row. -/
+theorem afterStopResumeReconnects {r : Runner Original} {n : Nat} {w : EpochProbe}
+    (history : AfterStopResume r n w) (unattached : (r.state n).modeIssue = none)
+    {cursor : GapControls.Cursor} (tracked : (r.state n).gap = some cursor)
+    (offline : cursor.connected = false)
+    (stale : ∃ status epoch, cursor.observed.issues w.current.issue = some (status, epoch) ∧
+      epoch < w.current.epoch) :
+    ∃ good bad g b,
+      RuleRunner.Step Original (r.state n) .daemon (.gap (.reconnect cursor.published)) good ∧
+      RuleRunner.Step { gap := .losesGapSnapshot } (r.state n) .daemon
+        (.gap (.reconnect cursor.published)) bad ∧ good.gap = some g ∧ bad.gap = some b ∧
+      g.observed.issues w.current.issue = (GapControls.Snapshot.read (timed (r.state n))).issues w.current.issue ∧
+      b.observed.issues w.current.issue ≠ (GapControls.Snapshot.read (timed (r.state n))).issues w.current.issue := by
+  obtain ⟨_, _, _, _, _, _, ⟨row, found, key⟩, _⟩ := history
+  obtain ⟨status, epoch, oldView, older⟩ := stale
+  have newEpoch : row.row.basis.epoch = w.current.epoch := congrArg EscalationKey.epoch key
+  have currentView : (GapControls.Snapshot.read (timed (r.state n))).issues w.current.issue =
+      some (row.row.status, w.current.epoch) := by
+    change ((world (r.state n)).dispatch.issues w.current.issue).map _ = _
+    rw [found]
+    simp [newEpoch]
+  have different : cursor.observed.issues w.current.issue ≠
+      (GapControls.Snapshot.read (timed (r.state n))).issues w.current.issue := by
+    rw [oldView, currentView]
+    intro same
+    exact (Nat.ne_of_lt older) (congrArg Prod.snd (Option.some.inj same))
+  obtain ⟨good, bad, g, b, normal, skipped, gFound, bFound, _, _, _, _, read, wrong⟩ :=
+    exactReconnectFork tracked offline unattached different
+  exact ⟨good, bad, g, b, normal, skipped, gFound, bFound, read, wrong⟩
+
+#print axioms afterStopResumeReconnects
 
 #print axioms exactReconnectFork
 #print axioms staleReconnectRefutesReplay
