@@ -22,7 +22,7 @@ private theorem onlyGapTimed {s t : RuleRunner.State} {part e label}
   case duties =>
     cases ‹NativeDuties.Event› <;> try cases captured <;> simp_all [timedEvent,
       NativeDuties.Event.timedEvent, DaemonTimed, DispatchTimed, DaemonHandler, DispatchHandler]
-    cases ‹NativeDuties.Duty› <;> simp_all [timedEvent, NativeDuties.Event.timedEvent,
+    all_goals cases ‹NativeDuties.Duty› <;> simp_all [timedEvent, NativeDuties.Event.timedEvent,
       DaemonTimed, DispatchTimed, DaemonHandler, DispatchHandler]
   case dutyInput =>
     cases ‹NativeDuties.Duty› <;> cases captured <;> simp_all [DaemonTimed, DispatchTimed, DaemonHandler, DispatchHandler]
@@ -71,6 +71,18 @@ private theorem noRunningAt {merge clock epoch phase s} (f : Frame merge s clock
   rw [f.fleet] at found
   exact noRunning merge clock epoch id esc role found
 
+private theorem noRequestAt {merge clock epoch phase s t p event}
+    (f : Frame merge s clock epoch phase) (move : RuleRunner.Step Original s p (.request event) t) : False := by
+  cases move
+  exact missing f.request (by assumption)
+
+private theorem noWorkerClockAt {merge clock epoch phase s t event}
+    (f : Frame merge s clock epoch phase)
+    (move : RuleRunner.Step Original s .daemon (.workerClock event) t) : False := by
+  cases move
+  cases ‹NativeWorker.Step _ _ _ _ _ .daemon _ _ _› <;>
+    exact noRunningAt f _ _ .worker (by assumption)
+
 private theorem noNativeOther {merge clock epoch phase s t part emits}
     (f : Frame merge s clock epoch phase) (tracked : ∃ c, s.gap = some c)
     (disjoint : (∃ c, s.gap = some c ∧ c.connected = false) ∨ ∃ ep, DutyDrainAt s 0 ep)
@@ -93,31 +105,40 @@ private theorem noNativeOther {merge clock epoch phase s t part emits}
     subst emits
     cases move
     cases ‹GapControls.Step _ _ _ _ _›
-    obtain ⟨a, _, _, found, _, running, _, _⟩ := (by assumption : GapControls.State.olderAttempt _ _ id)
+    expose_names
+    obtain ⟨a, _, _, found, _, running, _, _⟩ := older
     change (NativeDrain.world s.fleet).daemon.attempts id = some a at found
     rw [f.fleet] at found
     exact (by have ended := ended merge clock epoch id a found; rw [ended] at running; cases running)
-  | retry id | receive id | publishReply id =>
-    change emits = .request _ at selection
+  | retry id =>
+    change emits = .request (.retry id) at selection
     subst emits
-    cases move
-    have absent := f.request
-    obtain ⟨_, present⟩ : ∃ cursor, s.request = some cursor := ⟨_, by assumption⟩
-    exact (missing absent present).elim
+    exact (noRequestAt f move).elim
+  | receive id =>
+    change emits = .request (.receive id) at selection
+    subst emits
+    exact (noRequestAt f move).elim
+  | publishReply id =>
+    change emits = .request (.publish id) at selection
+    subst emits
+    exact (noRequestAt f move).elim
   | expire id =>
     change emits = .queueExpired id at selection
     subst emits; cases move
     exact (noPendingAt f id _ (by assumption)).elim
-  | workerDue id since | workerExhaust id =>
-    change emits = .workerClock _ at selection
-    subst emits; cases move
-    cases ‹NativeWorker.Step _ _ _ _ _ .daemon _ _ _›
-    exact (noRunningAt f id _ .worker (by assumption)).elim
+  | workerDue id since =>
+    change emits = .workerClock (.due id since) at selection
+    subst emits
+    exact (noWorkerClockAt f move).elim
+  | workerExhaust id =>
+    change emits = .workerClock (.exhaust id) at selection
+    subst emits
+    exact (noWorkerClockAt f move).elim
   | silent owed attempt =>
     change emits = .replaceSilent owed attempt at selection
     subst emits; cases move
-    have ready : (world s).currentArchitect _ attempt := by assumption
-    exact (noRunningAt f attempt _ .architect ready.2).elim
+    obtain ⟨esc, ready⟩ : ∃ esc, (world s).currentArchitect esc attempt := ⟨_, by assumption⟩
+    exact (noRunningAt f attempt esc .architect ready.2).elim
   | cancel issue id =>
     change emits = .drain (.cancelStart issue id) at selection
     subst emits; cases move
@@ -135,10 +156,16 @@ private theorem noNativeOther {merge clock epoch phase s t part emits}
     change (NativeDrain.world s.fleet).daemon.attempts id = some attempt at found
     rw [f.fleet] at found
     exact (live (ended merge clock epoch id attempt found)).elim
-  | recoverReady id | retireReady id =>
-    change emits = _ at selection
-    cases selection
-    cases move <;> exact (missing (by rw [f.saved]; rfl) (by assumption)).elim
+  | recoverReady id =>
+    change emits = .recoverReady id at selection
+    subst emits
+    cases move
+    exact (missing (by rw [f.saved]; rfl) (by assumption)).elim
+  | retireReady id =>
+    change emits = .retireReady id at selection
+    subst emits
+    cases move
+    exact (missing (by rw [f.saved]; rfl) (by assumption)).elim
   | workerSource attempt since =>
     obtain ⟨owed, rfl⟩ := selection
     cases move
