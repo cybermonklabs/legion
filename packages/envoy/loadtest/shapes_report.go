@@ -212,17 +212,21 @@ const (
 
 var shapeRecallOutcomes = []string{shapeRecallPass, shapeRecallMiss, shapeRecallNoResult, shapeRecallControlNeverFalls, shapeRecallInvalid}
 
-// shapeRecallFaultInput is a record's fault where the check ended on one of the campaign's own
-// inputs, and shapeRecallVerdictNoProof the check's verdict the outcome control_never_falls comes from.
+// The faults the campaign marks on a record that counts toward no stop: the check ended on one of
+// the campaign's own inputs (shapeRecallFaultInput), or a fix with a new input waits for its dry
+// run (shapeRecallFaultAwaitingDryRun); and shapeRecallVerdictNoProof the check's verdict the
+// outcome control_never_falls comes from.
 const (
-	shapeRecallFaultInput     = "campaign_input"
-	shapeRecallVerdictNoProof = "no_proof"
+	shapeRecallFaultInput          = "campaign_input"
+	shapeRecallFaultAwaitingDryRun = "awaiting_dry_run"
+	shapeRecallVerdictNoProof      = "no_proof"
 )
 
 // held is whether the record holds its copy's runs on its dump: no verdict, nothing moved, no
-// rerun and no raise.
+// rerun and no raise. A fix waiting for its dry run holds nothing: its runs wait for the fixed check.
 func (r shapeRecall) held() bool {
-	return r.Outcome == shapeRecallControlNeverFalls || r.Outcome == shapeRecallInvalid || r.Fault == shapeRecallFaultInput
+	return r.Fault != shapeRecallFaultAwaitingDryRun &&
+		(r.Outcome == shapeRecallControlNeverFalls || r.Outcome == shapeRecallInvalid || r.Fault == shapeRecallFaultInput)
 }
 
 // shapeRecallArg is one -recall: the copy, as run.json names it, and its recall record.
@@ -307,8 +311,8 @@ func readRecalls(args shapeRecallArgs, judged []judgedRun) ([]shapeRecall, error
 		switch {
 		case !slices.Contains(shapeRecallOutcomes, r.Outcome):
 			return nil, fmt.Errorf("-recall %s=%s: its outcome %q is not pass, miss, no_result, control_never_falls or invalid, recall.json's outcome", a.copy, a.file, r.Outcome)
-		case r.Fault != "" && r.Fault != shapeRecallFaultInput:
-			return nil, fmt.Errorf("-recall %s=%s: its fault %q is not %s, the campaign's", a.copy, a.file, r.Fault, shapeRecallFaultInput)
+		case r.Fault != "" && r.Fault != shapeRecallFaultInput && r.Fault != shapeRecallFaultAwaitingDryRun:
+			return nil, fmt.Errorf("-recall %s=%s: its fault %q is not %s or %s, the campaign's", a.copy, a.file, r.Fault, shapeRecallFaultInput, shapeRecallFaultAwaitingDryRun)
 		case r.Outcome == shapeRecallPass && r.Verdict == shapeRecallVerdictNoProof && strings.TrimSpace(r.DecidedBy) == "":
 			return nil, fmt.Errorf("-recall %s=%s: a pass whose verdict is no_proof needs decided_by, the reference of the check owner's ruling", a.copy, a.file)
 		}
@@ -345,6 +349,8 @@ func ruleRecalls(runs []judgedRun, recalls []shapeRecall) (voided []int) {
 		switch {
 		case m < 0:
 			r.Pending = fmt.Sprintf("pending: its copy %s's recall check on dump %s is not in", rec.Copy, stamp(rec.DumpSnapshot))
+		case recalls[m].Fault == shapeRecallFaultAwaitingDryRun:
+			r.Pending = fmt.Sprintf("pending: its copy %s's recall check on dump %s waits for a fix's dry run", rec.Copy, stamp(rec.DumpSnapshot))
 		case recalls[m].held():
 			why := "ended " + recalls[m].Outcome
 			if recalls[m].Fault == shapeRecallFaultInput {
@@ -395,50 +401,65 @@ func heldChecks(runs []judgedRun, recalls []shapeRecall) []shapeCopyStop {
 }
 
 // ruleCopyStops stops the runs of each copy whose recall check had no pass, whatever its end (a
-// miss, no result, an invalid check or a control that never fell) in any mix, on two dumps in a row. A copy is known across dumps by the shapes it
+// miss, no result, an invalid check or a control that never fell) in any mix, on two dumps in a
+// row; a dump whose record counts toward no stop (a fault the campaign marks) is passed over, so it
+// neither counts nor breaks the row. A copy is known across dumps by the shapes it
 // serves, each of whose runs at the head's build waited on its check. Each stop is posted for the
 // architect; a stop of a dump's prepared copy (prepared) stops the campaign, which campaign says.
 func ruleCopyStops(runs []judgedRun, recalls []shapeRecall, dumps []time.Time, prepared []shapePrepared) (stops []shapeCopyStop, campaign []string) {
 	stamp := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 	type noPass struct{ copy, outcome string }
-	// at[d] holds, by shape, the copy of its runs on dumps[d] whose check did not pass, and how.
-	at := make([]map[string]noPass, len(dumps))
+	// at[d] holds, by shape, the copy of its runs on dumps[d] whose check did not pass, and how;
+	// skip[d] the shapes whose runs there waited on a record that counts toward no stop.
+	at, skip := make([]map[string]noPass, len(dumps)), make([]map[string]bool, len(dumps))
 	for d := range at {
-		at[d] = map[string]noPass{}
+		at[d], skip[d] = map[string]noPass{}, map[string]bool{}
 	}
+	shapes := map[string]bool{}
 	for _, j := range runs {
 		rec := j.run.Record
+		d := slices.IndexFunc(dumps, rec.DumpSnapshot.Equal)
 		outcome := ""
-		held := slices.IndexFunc(recalls, func(c shapeRecall) bool {
-			return c.held() && c.Fault != shapeRecallFaultInput && c.Copy == rec.Copy && c.DumpSnapshot.Equal(rec.DumpSnapshot)
-		})
+		record := slices.IndexFunc(recalls, func(c shapeRecall) bool { return c.Copy == rec.Copy && c.DumpSnapshot.Equal(rec.DumpSnapshot) })
+		waited := !j.run.Late && !j.run.NextDump && record >= 0
 		switch {
 		case rec.Kind.control():
+			continue
+		case waited && recalls[record].Fault != "":
+			skip[d][j.arg.Name] = true
 			continue
 		case j.hostLost:
 			outcome = "no result"
 		case j.run.VoidClass == voidRecall:
 			outcome = "a miss"
-		case !j.run.Late && !j.run.NextDump && held >= 0:
-			outcome = recalls[held].Outcome
+		case waited && recalls[record].held():
+			outcome = recalls[record].Outcome
 		default:
 			continue
 		}
-		at[slices.IndexFunc(dumps, rec.DumpSnapshot.Equal)][j.arg.Name] = noPass{copy: rec.Copy, outcome: outcome}
+		at[d][j.arg.Name] = noPass{copy: rec.Copy, outcome: outcome}
+		shapes[j.arg.Name] = true
 	}
 	stops = []shapeCopyStop{}
-	for d := 1; d < len(dumps); d++ {
-		for _, shape := range slices.Sorted(maps.Keys(at[d])) {
-			before, ok := at[d-1][shape]
-			if !ok {
+	// last holds, by shape, the latest dump the rule did not pass over.
+	last := map[string]int{}
+	for d := range dumps {
+		for _, shape := range slices.Sorted(maps.Keys(shapes)) {
+			if skip[d][shape] {
 				continue
 			}
-			now := at[d][shape]
+			l, seen := last[shape]
+			last[shape] = d
+			before, was := at[l][shape]
+			now, ok := at[d][shape]
+			if !seen || !was || !ok {
+				continue
+			}
 			i := slices.IndexFunc(stops, func(c shapeCopyStop) bool { return c.Copy == now.copy && c.DumpSnapshots[1].Equal(dumps[d]) })
 			if i < 0 {
 				why := fmt.Sprintf("its recall check had no pass on two dumps in a row: %s on dump %s (copy %s) and %s on dump %s (copy %s)",
-					before.outcome, stamp(dumps[d-1]), before.copy, now.outcome, stamp(dumps[d]), now.copy)
-				stops = append(stops, shapeCopyStop{Copy: now.copy, DumpSnapshots: []time.Time{dumps[d-1], dumps[d]}, Reason: why + "; its runs stop, posted for the architect"})
+					before.outcome, stamp(dumps[l]), before.copy, now.outcome, stamp(dumps[d]), now.copy)
+				stops = append(stops, shapeCopyStop{Copy: now.copy, DumpSnapshots: []time.Time{dumps[l], dumps[d]}, Reason: why + "; its runs stop, posted for the architect"})
 				i = len(stops) - 1
 				if slices.ContainsFunc(prepared, func(p shapePrepared) bool { return p.Snapshot.Equal(dumps[d]) && p.Instance.Name == now.copy }) {
 					campaign = append(campaign, fmt.Sprintf("the prepared copy %s stops: %s", now.copy, why))
@@ -1431,7 +1452,7 @@ func summarizeShapes(args shapeRunArgs, in shapesInputs) (shapesSummary, error) 
 		}
 	}
 	for _, c := range gating {
-		if c.Outcome == shapeRecallNoResult && c.Fault != shapeRecallFaultInput {
+		if c.Outcome == shapeRecallNoResult && c.Fault == "" {
 			noResult = append(noResult, shapeHostLost{copy: c.Copy, dump: c.DumpSnapshot})
 		}
 	}
@@ -2798,9 +2819,11 @@ the architect or, where invalid, with its output for the check's owner, and thei
 (blocked). With -recall-not-gating (the dry run's checks on the seed) every check is posted and
 none gates a verdict (recall_not_gating). A record whose fault is campaign_input (the campaign's
 mark of an exit naming one of its own inputs) holds its copy's runs on its dump for the architect
-(copies_held_check) and counts toward no stop, until a later record replaces it; a pass whose
-verdict is no_proof, ruled a pass by the check owner (decided_by, posted), counts as a pass and
-toward no stop.
+(copies_held_check) until a later record replaces it; one whose fault is awaiting_dry_run (a fix
+with a new input waiting for its dry run) holds nothing, its copy's runs pending. Either counts
+toward no stop, and the two-dumps stop passes over its dump, which neither counts nor breaks the
+row. A pass whose verdict is no_proof, ruled a pass by the check owner (decided_by, posted),
+counts as a pass and toward no stop.
 Each void or late run posts (still_cold), from the files of the step that was void or late
 (shape.json's void_step or late_step; a step after the measured one ships graphs-warm-<step>.json
 and prewarm-log-<step>.txt, a prewarm step's <step> its id), its graphs-warm's large graphs not

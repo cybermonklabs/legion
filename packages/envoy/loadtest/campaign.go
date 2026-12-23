@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -138,10 +139,12 @@ type campaignConfig struct {
 	// HubGrowth is the dry run's hub-store.json (-hub-growth), and Hub what it gives: each stream's
 	// growth an hour at the ten-times rate and its limit, and the hub's max_file_store, from which
 	// each run's claims are sized. DryRun says this campaign is the dry run, whose runs size their
-	// claims from every byte sent and which measures that growth.
+	// claims from every byte sent and which measures that growth; RecallOnly that it is the dry run's
+	// recall part alone, which makes no run.
 	HubGrowth     string           `json:"hub_growth,omitempty"`
 	Hub           *campaignHubFile `json:"hub,omitempty"`
 	DryRun        bool             `json:"dry_run,omitempty"`
+	RecallOnly    bool             `json:"recall_only,omitempty"`
 	ClusterSh     string           `json:"cluster_sh"`
 	Image         string           `json:"image"`
 	DispatchImage string           `json:"dispatch_image"`
@@ -193,14 +196,17 @@ type campaignConfig struct {
 	// The recall check is the psql reference, RecallCommand (absent: no check runs) run beside each
 	// of RecallInputs, every file kept under its own name since the script finds the others by
 	// theirs, from RecallSource at RecallCommit; or INFRA-7302's Go test, RecallTestPackage's
-	// RecallTestRun, built at each dump's server commit for RecallGOARCH under RecallBuildLock.
-	// RecallTime is the check's given time, each attempt's Job bound less campaignRecallMargin.
+	// RecallTestRun, whose own files RecallTestFiles are its version, built into each dump's server
+	// commit for RecallGOARCH under RecallBuildLock. RecallTime is the check's given time, each
+	// attempt's Job bound less campaignRecallMargin. The campaign's state keeps each version of the
+	// check, the first these.
 	RecallCommand     string           `json:"recall_command,omitempty"`
 	RecallInputs      []string         `json:"recall_inputs,omitempty"`
 	RecallSource      string           `json:"recall_source,omitempty"`
 	RecallCommit      string           `json:"recall_commit,omitempty"`
 	RecallTestPackage string           `json:"recall_test_package,omitempty"`
 	RecallTestRun     string           `json:"recall_test_run,omitempty"`
+	RecallTestFiles   []string         `json:"recall_test_files,omitempty"`
 	RecallGOARCH      string           `json:"recall_goarch,omitempty"`
 	RecallBuildLock   string           `json:"recall_build_lock,omitempty"`
 	RecallTime        campaignDuration `json:"recall_time,omitempty"`
@@ -246,13 +252,15 @@ type campaignState struct {
 	StopResolutions []string `json:"stop_resolutions,omitempty"`
 	CaseNone        []string `json:"case_none,omitempty"`
 	// RecallFixes are the check owner's fixes of invalid checks, COPY@SNAPSHOT=REFERENCE, each run
-	// once on the copy's host instance while it lives.
-	RecallFixes []string             `json:"recall_fixes,omitempty"`
-	Dumps       []*campaignDump      `json:"dumps"`
-	Jobs        []*campaignJob       `json:"jobs"`
-	Waves       []*campaignWaveState `json:"waves"`
-	Reports     []string             `json:"reports"`
-	SecondRun   []string             `json:"second_run"`
+	// once on the copy's host instance while it lives; RecallVersions each version of the check, the
+	// start's first, then each a fix or a new head brought.
+	RecallFixes    []string                 `json:"recall_fixes,omitempty"`
+	RecallVersions []*campaignRecallVersion `json:"recall_versions,omitempty"`
+	Dumps          []*campaignDump          `json:"dumps"`
+	Jobs           []*campaignJob           `json:"jobs"`
+	Waves          []*campaignWaveState     `json:"waves"`
+	Reports        []string                 `json:"reports"`
+	SecondRun      []string                 `json:"second_run"`
 	// Taken is the shape the database's architect took where not the named one.
 	Taken        string             `json:"taken,omitempty"`
 	FailureStops map[string]string  `json:"failure_stops"`
@@ -345,14 +353,12 @@ type campaignDump struct {
 	WindowLate   bool            `json:"window_late,omitempty"`
 	// ServerCommit is the head's commit the dump's runs serve. Bounds are the exact-read bounds,
 	// one KIND>N or KIND>=N for each kind as meaning-bounds gives them at it, BoundsRecord its
-	// record of them, and Depths each of the check's depths there, by its name. RecallBinary is the
-	// check's Go test built at the server commit. RecallMissed is whether a copy's recall check
-	// missed on the dump, so the next dump runs at a new server commit.
+	// record of them, and Depths each of the check's depths there, by its name. RecallMissed is
+	// whether a copy's recall check missed on the dump, so the next dump runs at a new server commit.
 	ServerCommit string           `json:"server_commit"`
 	Bounds       []string         `json:"bounds,omitempty"`
 	BoundsRecord json.RawMessage  `json:"bounds_record,omitempty"`
 	Depths       map[string]int64 `json:"depths,omitempty"`
-	RecallBinary string           `json:"recall_binary,omitempty"`
 	RecallMissed bool             `json:"recall_missed,omitempty"`
 }
 
@@ -394,22 +400,55 @@ type campaignCopyRecall struct {
 	NotRun       string                   `json:"not_run,omitempty"`
 	HostLost     string                   `json:"host_lost,omitempty"`
 	// FixWaits is a fix of an invalid check that no kept instance of its host held a full bound for,
-	// which the next run of the copy at the head's build to end its step 2 runs.
+	// which the next run of the copy at the head's build to end its step 2 runs. Awaiting is the
+	// record a fix waiting for its version's dry run set aside, the copy's again once the dry run
+	// passes. WaitHost is the run whose kept instance the check runs on once its version's dry run
+	// passed, while the instance's life holds a full bound.
 	FixWaits string `json:"fix_waits,omitempty"`
+	Awaiting string `json:"awaiting,omitempty"`
+	WaitHost string `json:"wait_host,omitempty"`
 }
 
 // campaignRecallAttempt is one recall Job on the instance of a copy's host run, which pauses after
 // its measured step for it, with its Job's bound; why the attempt ended with no result, and the
 // record of a check with no exit status, which is the copy's where no host is left. Fix is the
-// check owner's fix an attempt after an invalid check runs for.
+// check owner's fix an attempt after an invalid check runs for, and Version the hash of the check
+// version it ran.
 type campaignRecallAttempt struct {
 	Host     string           `json:"host"`
 	Instance string           `json:"instance"`
 	Job      string           `json:"job"`
 	Deadline campaignDuration `json:"deadline"`
 	Fix      string           `json:"fix,omitempty"`
+	Version  string           `json:"version"`
 	Failure  string           `json:"failure,omitempty"`
 	Record   string           `json:"record,omitempty"`
+}
+
+// campaignRecallVersion is one version of the recall check: the sha256 of each of its files by its
+// name (Files) and the hash of them all (Hash, each attempt's record's check_version), from the
+// commit they came from. The psql reference's are kept under inputs/recall/<Hash>/, its script
+// (Command) finding the others (Inputs) beside it; the Go test's are its own files, which each
+// build takes from Commit into a worktree of the runs' server commit. The start's is the first;
+// a fix that is a later version (Fix, its -recall-fix) or a new head whose commit carries one adds
+// another, and the last runs every attempt from then on. Time is its posted time, each attempt's Job
+// bound less campaignRecallMargin; Values the inputs it is given as NAME=VALUE and Constants those
+// read from each dump's server build, NAME=PKG.NAME. Unproven names each input it takes that no dry
+// run passed: while it does, no attempt runs, until the recall part's dry run of it (DryRun) passes;
+// Failed is why that dry run did not, after which it never runs.
+type campaignRecallVersion struct {
+	Hash      string            `json:"hash"`
+	Files     map[string]string `json:"files"`
+	Commit    string            `json:"commit"`
+	Fix       string            `json:"fix,omitempty"`
+	Command   string            `json:"command,omitempty"`
+	Inputs    []string          `json:"inputs,omitempty"`
+	Time      campaignDuration  `json:"time"`
+	Values    map[string]string `json:"values,omitempty"`
+	Constants map[string]string `json:"constants,omitempty"`
+	Unproven  []string          `json:"unproven,omitempty"`
+	DryRun    string            `json:"dry_run,omitempty"`
+	Failed    string            `json:"failed,omitempty"`
 }
 
 // campaignStepMemory is a copy's step and its instance's highest memory use in it, from Cloud
@@ -579,8 +618,9 @@ type campaignCluster interface {
 // tag, the copy's check for tables with no rule, cluster.sh catalog's list of Cloud SQL's SKUs
 // written to out, the harness binary's meaning-bounds output at the head's commit, the scratch
 // instances listed, an instance's highest memory use, the store's up migrations at a commit that
-// name related_checks, each by its path, and the recall check's Go test package pkg built at a
-// commit of repo, static, for goarch, into out, under the lock file lock.
+// name related_checks, each by its path, the recall check's Go test package pkg built at the
+// server commit of repo with its own files from the commit from, static, for goarch, into out,
+// under the lock file lock, and those files' sha256 at a commit, each by its path.
 type campaignTools interface {
 	Loadgen(ctx context.Context, args []string) (int, error)
 	HarnessHelp(ctx context.Context, binary string) (string, error)
@@ -592,7 +632,8 @@ type campaignTools interface {
 	ListInstances(ctx context.Context, project, prefix string) ([]json.RawMessage, error)
 	MemoryMax(ctx context.Context, project, instance string, from, to time.Time) (float64, bool, error)
 	StoreMigrations(ctx context.Context, repo, commit string) (map[string]string, error)
-	BuildRecallTest(ctx context.Context, repo, commit, pkg, goarch, lock, out string) error
+	BuildRecallTest(ctx context.Context, repo, server, from string, files []string, pkg, goarch, lock, out string) error
+	RecallTestFiles(ctx context.Context, repo, commit string, paths []string) (map[string]string, error)
 }
 
 // campaign is one campaign taken up from its state directory.
@@ -663,17 +704,19 @@ func (c *campaign) run(ctx context.Context) error {
 			return err
 		}
 	}
-	if c.st.Outcome == nil && c.st.Catalog == nil {
+	// The dry run's recall part alone makes one copy and runs no run, so it prices nothing.
+	recallOnly := c.st.Config.RecallOnly
+	if c.st.Outcome == nil && c.st.Catalog == nil && !recallOnly {
 		if err := c.catalog(ctx); err != nil {
 			return err
 		}
 	}
-	if c.st.Outcome == nil && c.st.Estimate == nil {
+	if c.st.Outcome == nil && c.st.Estimate == nil && !recallOnly {
 		if err := c.estimate(ctx); err != nil {
 			return err
 		}
 	}
-	if c.st.Outcome == nil && c.st.NeighbourSchema == "" && len(c.st.Config.NeighbourSchemaArgs) > 0 {
+	if c.st.Outcome == nil && c.st.NeighbourSchema == "" && len(c.st.Config.NeighbourSchemaArgs) > 0 && !recallOnly {
 		out := c.path("inputs", "neighbour-schema.json.gz")
 		args := append([]string{"neighbour-schema", "-profile", c.st.Config.NeighbourProfile, "-repo", c.st.Config.Repo, "-out", out}, c.st.Config.NeighbourSchemaArgs...)
 		code, err := c.tools.Loadgen(ctx, args)
@@ -703,6 +746,9 @@ func (c *campaign) run(ctx context.Context) error {
 				return err
 			}
 			continue
+		}
+		if c.st.Config.RecallOnly {
+			return c.recallOnly(ctx, d)
 		}
 		var err error
 		if c.dumpStart(d) {
@@ -738,6 +784,26 @@ func (c *campaign) run(ctx context.Context) error {
 
 func stampUTC(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
+// recallOnly is the dry run's recall part alone, for a check version that takes an input no dry run
+// passed: the dump's prepared copy, made, marked and frozen, hosts its own check, run as every
+// attempt is with every input; no run is made. Its dry-run-check.json, which -resume
+// -recall-version-dry-run takes, records the check whether or not it passed.
+func (c *campaign) recallOnly(ctx context.Context, d *campaignDump) error {
+	prepared, _ := c.copyOf(d, "")
+	rc := c.recallOf(d, prepared)
+	if len(rc.Attempts) == 0 {
+		c.say("dump %d: the copy %s, the recall part's own, hosts its check on its instance %s", d.Index, prepared.Key, prepared.Instance)
+		if _, err := c.recallJob(ctx, c.job(prepared.Job), prepared, prepared.Instance, c.recallBound(), ""); err != nil {
+			return err
+		}
+	}
+	if err := c.finishJobs(ctx); err != nil {
+		return err
+	}
+	c.say("the recall part's dry run of the check version %s ended; %s is its record for -resume -recall-version-dry-run", c.version().Hash, c.path(campaignDryRunCheckFile))
+	return nil
+}
+
 // end sets the campaign's outcome and keeps it.
 func (c *campaign) end(o campaignOutcome) error {
 	o.At = c.now()
@@ -757,6 +823,14 @@ func (c *campaign) check(ctx context.Context) error {
 		return fmt.Errorf("production's instance %s starts with the scratch prefix %s, so the scratch tool could act on it: give the deployment's scratch prefix", cfg.ProdInstance, cfg.InstancePrefix)
 	}
 	checks.ProdInstanceNotScratch = fmt.Sprintf("%s does not start with %s", cfg.ProdInstance, cfg.InstancePrefix)
+	// The recall part alone serves no build and makes no run: only its check's time must fit.
+	if cfg.RecallOnly {
+		if err := c.refuseUnfitTime("-recall-time", c.version().Time); err != nil {
+			return err
+		}
+		c.st.Checks = &checks
+		return c.save()
+	}
 	help, err := c.tools.HarnessHelp(ctx, cfg.HarnessLoadgen)
 	if err != nil {
 		return fmt.Errorf("the harness loadgen %s's stub-embed -h: %w", cfg.HarnessLoadgen, err)
@@ -804,12 +878,8 @@ func (c *campaign) check(ctx context.Context) error {
 			cfg.ServerCommit, cfg.Repo, strings.Join(missing, ", "))
 	}
 	if cfg.RecallCommand != "" || cfg.RecallTestPackage != "" {
-		need := 2*c.recallBound() + campaignRecallStart
-		for _, s := range c.table.Shapes {
-			if life := c.checkLife(s, campaignPlannedRun{Shape: s.Name, Kind: shapeKindFirst, Headroom: true}); life < need {
-				return fmt.Errorf("the recall check's given time -recall-time %s does not fit: an attempt and its rerun, each the given time and %s, and %s to start them, take %s, more than the %s %s's first run's instance leaves its check (its %s life less %s, its clone, warm-up, window and later steps); post it for the architect before the first restore",
-					time.Duration(cfg.RecallTime), campaignRecallMargin, campaignRecallStart, need, life, s.Name, campaignDeleteAfter, campaignLifeMargin)
-			}
+		if err := c.refuseUnfitTime("-recall-time", c.version().Time); err != nil {
+			return fmt.Errorf("%w; post it for the architect before the first restore", err)
 		}
 	}
 	if checks.Room, err = c.kube.Room(ctx, nil); err != nil {
@@ -1053,7 +1123,8 @@ func commandFailed(what string, code int, err error) error {
 
 // copiesOf is each copy the dump's shapes clone: the prepared copy, the A′ copy, a restore straight
 // onto a disk for each shape the routes name, and one derive's move for each derive the other
-// derived shapes share. A nil report routes no shape.
+// derived shapes share; the dry run's recall part alone makes the prepared copy only, which no
+// shape clones. A nil report routes no shape.
 func (c *campaign) copiesOf(routes map[string]string) []*campaignCopy {
 	cfg := c.st.Config
 	var copies []*campaignCopy
@@ -1068,6 +1139,9 @@ func (c *campaign) copiesOf(routes map[string]string) []*campaignCopy {
 		}
 	}
 	add(tableCopyPrepared, campaignRolePrepare, cfg.CopyTier, tableDiskPDSSD, "")
+	if cfg.RecallOnly {
+		return copies
+	}
 	derives := 0
 	for _, s := range c.table.Shapes {
 		if c.st.FailureStops[s.Name] != "" {
@@ -1165,16 +1239,10 @@ func (c *campaign) copies(ctx context.Context, d *campaignDump) error {
 			return err
 		}
 	}
-	if cfg := c.st.Config; cfg.RecallTestPackage != "" && d.RecallBinary == "" {
-		out := c.path("inputs", fmt.Sprintf("recall-%s-%s.test", d.ServerCommit, cfg.RecallGOARCH))
-		if _, err := os.Stat(out); err != nil {
-			if err := c.tools.BuildRecallTest(ctx, cfg.Repo, d.ServerCommit, cfg.RecallTestPackage, cfg.RecallGOARCH, cfg.RecallBuildLock, out); err != nil {
-				return fmt.Errorf("building the recall check's test %s at the server commit %s for %s: %w", cfg.RecallTestPackage, d.ServerCommit, cfg.RecallGOARCH, err)
-			}
-		}
-		d.RecallBinary = out
-		c.say("dump %d: the recall check's test %s, built at the server commit %s for %s, is %s", d.Index, cfg.RecallTestPackage, d.ServerCommit, cfg.RecallGOARCH, out)
-		if err := c.save(); err != nil {
+	// The check's test is built before the first restore, so a build that fails stops the dump
+	// before any copy is made.
+	if c.st.Config.RecallTestPackage != "" {
+		if _, err := c.recallBinary(ctx, d.ServerCommit, c.version()); err != nil {
 			return err
 		}
 	}
@@ -1301,7 +1369,7 @@ func (c *campaign) copyEnded(ctx context.Context, j *campaignJob) error {
 			cp.FrozenAt, cp.Multiple = prepared.FrozenAt, prepared.Multiple
 		} else {
 			cp.FrozenAt = rec.FrozenAt
-			if c.st.Config.RecallCommand != "" {
+			if c.st.Config.RecallCommand != "" || c.st.Config.RecallTestPackage != "" {
 				copied, _, err := readStepFile[struct {
 					Multiple int `json:"multiple"`
 				}](filepath.Join(j.Dir, "copy.json"), "copy", "a copy's copy.json", false)
@@ -1874,7 +1942,7 @@ func (c *campaign) copyArgs(d *campaignDump, cp *campaignCopy) ([]string, error)
 	if cp.Key == tableCopyAPrime {
 		args = append(args, "--before-multiply-sql", cfg.APrimeSQL)
 	}
-	if cp.Key != tableCopyAPrime && slices.ContainsFunc(served, func(name string) bool {
+	if cp.Key != tableCopyAPrime && !cfg.RecallOnly && slices.ContainsFunc(served, func(name string) bool {
 		s, err := c.shapeOf(name)
 		return err == nil && s.Case == shapeShared
 	}) {
@@ -2006,6 +2074,11 @@ func (c *campaign) drive(ctx context.Context, jobs []*campaignJob, places int, d
 		if err != nil {
 			return err
 		}
+		waited, err := c.waitHostRecalls(ctx)
+		if err != nil {
+			return err
+		}
+		fixed = append(fixed, waited...)
 		released, err := c.releaseInstances(ctx)
 		if err != nil {
 			return err
@@ -2026,7 +2099,9 @@ func (c *campaign) drive(ctx context.Context, jobs []*campaignJob, places int, d
 // pause takes up run j's pause after its measured step: the first of its copy's runs at the head's
 // build to pause while the copy's check waits for a host, and that has hosted none of its attempts,
 // hosts it, a recall Job on its instance, and stays paused until its check ends; every other run is
-// resumed at once.
+// resumed at once. While the check's version waits for its dry run, that first run goes on at once
+// and keeps its instance for the check (WaitHost), which runs there after its last step once the
+// dry run passed, as a named fix's does.
 func (c *campaign) pause(ctx context.Context, j *campaignJob) (*campaignJob, error) {
 	paused, err := c.kube.Paused(ctx, j.Name)
 	if err != nil || !paused {
@@ -2042,7 +2117,11 @@ func (c *campaign) pause(ctx context.Context, j *campaignJob) (*campaignJob, err
 	if n := len(rc.Attempts); n > 0 && rc.Attempts[n-1].Host == j.Name && rc.Attempts[n-1].Failure == "" && (rc.File == "" || !c.job(rc.Attempts[n-1].Job).Fetched) {
 		return nil, nil
 	}
-	if c.waitsForHost(d, cp) && !hosted(rc, j) {
+	if c.waitsForHost(d, cp) && !hosted(rc, j) && c.versionWaits() && rc.WaitHost == "" {
+		rc.WaitHost = j.Name
+		c.say("dump %d: the run %s keeps its instance for the copy %s's check, which waits for its version's dry run", j.Dump, j.Name, cp.Key)
+	}
+	if c.waitsForHost(d, cp) && !hosted(rc, j) && !c.versionWaits() {
 		inst, err := readCampaignInstance(j.Dir)
 		if err != nil {
 			return nil, fmt.Errorf("the recall check's host %s: %w", j.Name, err)
@@ -2062,13 +2141,15 @@ func hosted(rc *campaignCopyRecall, j *campaignJob) bool {
 	return slices.ContainsFunc(rc.Attempts, func(a *campaignRecallAttempt) bool { return a.Host == j.Name })
 }
 
-// recallJob records a recall Job on the instance of host, the copy's attempt at its check bounded
-// by deadline, run for the check owner's fix where fix names one, and makes it.
+// recallJob records a recall Job on the instance of host, the copy's attempt at its check with the
+// check's current version bounded by deadline, run for the check owner's fix where fix names one,
+// and makes it.
 func (c *campaign) recallJob(ctx context.Context, host *campaignJob, cp *campaignCopy, instance string, deadline time.Duration, fix string) (*campaignJob, error) {
 	d := c.st.Dumps[host.Dump-1]
+	v := c.version()
 	a := &campaignRecallAttempt{Host: host.Name, Instance: instance, Job: c.followName(host.Name, fmt.Sprintf("rc%d", len(cp.Recall.Attempts)+1)),
-		Deadline: campaignDuration(deadline), Fix: fix}
-	args, err := c.recallArgs(d, cp, host, instance, deadline)
+		Deadline: campaignDuration(deadline), Fix: fix, Version: v.Hash}
+	args, err := c.recallArgs(ctx, d, cp, host, instance, deadline, v)
 	if err != nil {
 		return nil, err
 	}
@@ -2076,6 +2157,7 @@ func (c *campaign) recallJob(ctx context.Context, host *campaignJob, cp *campaig
 	if fix != "" && fix == cp.Recall.FixWaits {
 		cp.Recall.FixWaits = ""
 	}
+	cp.Recall.WaitHost = ""
 	j, err := c.record(&campaignJob{Name: a.Job, Role: campaignRoleRecall, Dump: host.Dump, Copy: cp.Key, Host: host.Name, Dir: c.path("runs", a.Job), Args: args})
 	if err != nil {
 		return nil, err
@@ -2110,9 +2192,29 @@ func campaignCheckNames() []string {
 	return append(campaignDepthNames(), campaignCheckInputs...)
 }
 
-// inputFault is the input a check that exited 3 refused before any reading (recall.json's
-// refused_input), when the campaign passed it, "" for none: the campaign's inputs are at fault, not
-// the copy. psql exits 3 on any error too, and a refusal once readings began is the check's own.
+// campaignCheckVars are the names of the inputs every check is given as psql -v beside the
+// constants: the guard's two prefixes and the copy's frozen_at.
+var campaignCheckVars = []string{"neighbour_prefix", "instance_prefix", "frozen_at"}
+
+// campaignInputName is the form of a psql -v name, which the Go test's env takes in capitals.
+var campaignInputName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+
+// campaignCheckInputName refuses name as a new input of the check: one the campaign passes already,
+// or other than a psql -v name.
+func campaignCheckInputName(name string) error {
+	switch {
+	case slices.Contains(campaignCheckVars, name) || slices.Contains(campaignCheckNames(), name):
+		return fmt.Errorf("the campaign passes %s already", name)
+	case !campaignInputName.MatchString(name):
+		return fmt.Errorf("%q is not a lower-case name of letters, digits and _", name)
+	}
+	return nil
+}
+
+// inputFault is the input a check that exited 3 refused (recall.json's refused_input, the name on
+// its REFUSED|input| line wherever that line is), when the campaign passed it under that name, ""
+// for none: the campaign's inputs are at fault, not the copy. psql exits 3 on any error too, which
+// refuses no input.
 func inputFault(rec map[string]json.RawMessage, args []string) string {
 	var exit *int
 	var refused string
@@ -2124,15 +2226,28 @@ func inputFault(rec map[string]json.RawMessage, args []string) string {
 	return "it refused the input " + refused
 }
 
-// campaignGoTestDSNEnv is where INFRA-7302's Go test reads the instance's DSN.
-const campaignGoTestDSNEnv = "DISPATCH_BENCH_DATABASE_URL"
+// campaignGoTestDSNEnv is where INFRA-7302's Go test reads the instance's DSN, and campaignGoTestEnv
+// the prefix of each of its other inputs' names in its env: each of the command's -v names in
+// capitals, and HEAD_SHA and MAIN_SHA.
+const (
+	campaignGoTestDSNEnv = "DISPATCH_BENCH_DATABASE_URL"
+	campaignGoTestEnv    = "CB_RECALL_"
+)
 
-// recallArgs are cluster.sh recall's args of an attempt at copy cp's check on host's instance, its
-// Job bounded by deadline: the Go test built at the dump's server commit, given only its DSN, its
-// test's name and the check's given time; or the psql reference beside its files, given the host's
-// address, production's, the head's and main's commits and the copy's multiple in its env, and as
-// psql -v the depths it runs at, the guard's prefixes and the copy's frozen_at.
-func (c *campaign) recallArgs(d *campaignDump, cp *campaignCopy, host *campaignJob, instance string, deadline time.Duration) ([]string, error) {
+// campaignRecallTestFiles are the Go test's own files, whose hash is its version, where
+// -recall-test-file names none: its test file and its testdata, not the package, which holds
+// server code too.
+var campaignRecallTestFiles = []string{"packages/envoy/internal/dispatch/api/meaning_recall_check_test.go",
+	"packages/envoy/internal/dispatch/api/testdata/meaning_recall_check/"}
+
+// recallArgs are cluster.sh recall's args of an attempt at copy cp's check of version v on host's
+// instance, its Job bounded by deadline: the host's address, production's, the head's and main's
+// commits and the copy's multiple in its env, and the depths and other constants it runs at, the
+// guard's prefixes, the copy's frozen_at and v's own values; to the psql reference, beside v's
+// files, each of those as psql -v, and to the Go test, v's built at the dump's server commit and
+// given its DSN alone, its test's name and v's time, each in its env under its name in capitals
+// after CB_RECALL_, with CB_RECALL_HEAD_SHA and CB_RECALL_MAIN_SHA.
+func (c *campaign) recallArgs(ctx context.Context, d *campaignDump, cp *campaignCopy, host *campaignJob, instance string, deadline time.Duration, v *campaignRecallVersion) ([]string, error) {
 	cfg := c.st.Config
 	if cp.FrozenAt == nil {
 		return nil, fmt.Errorf("dump %d's copy %s has no frozen_at in its record, the time its recall check holds the copy's rows and queries to, so its check does not start", d.Index, cp.Key)
@@ -2150,24 +2265,33 @@ func (c *campaign) recallArgs(d *campaignDump, cp *campaignCopy, host *campaignJ
 	env := []string{"COPY_HOST=" + inst.Address, "PROD_ADDRESS=" + cfg.ProdAddress, "HEAD_SHA=" + d.ServerCommit, "MAIN_SHA=" + cfg.BaseCommit,
 		"COPY_MULTIPLE=" + strconv.Itoa(cp.Multiple)}
 	vars := map[string]string{"neighbour_prefix": cfg.NeighbourPrefix, "instance_prefix": cfg.InstancePrefix, "frozen_at": cp.FrozenAt.UTC().Format(time.RFC3339Nano)}
-	for name, v := range c.checkValues(d) {
-		vars[name] = strconv.FormatInt(v, 10)
+	values := c.checkValues(d)
+	for _, name := range append(campaignCheckNames(), slices.Sorted(maps.Keys(v.Constants))...) {
+		if n, ok := values[name]; ok {
+			vars[name] = strconv.FormatInt(n, 10)
+		}
 	}
+	maps.Copy(vars, v.Values)
 	if cfg.RecallTestPackage != "" {
-		// The Go test runs the same guard on the same inputs as the command, each in its env under
-		// the command's variable's name in capitals.
-		args = append(args, "--check-commit", d.ServerCommit, "--check-binary", d.RecallBinary, "--check-dsn-env", campaignGoTestDSNEnv,
-			"--check-arg", "-test.run=^("+cfg.RecallTestRun+")$", "--check-arg", "-test.timeout="+clusterSeconds(cfg.RecallTime), "--check-arg", "-test.v")
+		binary, err := c.recallBinary(ctx, d.ServerCommit, v)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, "--check-commit", d.ServerCommit, "--check-binary", binary, "--check-dsn-env", campaignGoTestDSNEnv,
+			"--check-arg", "-test.run=^("+cfg.RecallTestRun+")$", "--check-arg", "-test.timeout="+clusterSeconds(v.Time), "--check-arg", "-test.v")
+		// HEAD_SHA, MAIN_SHA and COPY_MULTIPLE stay as they are beside the test's own inputs:
+		// cluster.sh holds the check's M line to them.
+		env = append(env, campaignGoTestEnv+"HEAD_SHA="+d.ServerCommit, campaignGoTestEnv+"MAIN_SHA="+cfg.BaseCommit)
 		for _, name := range slices.Sorted(maps.Keys(vars)) {
-			env = append(env, strings.ToUpper(name)+"="+vars[name])
+			env = append(env, campaignGoTestEnv+strings.ToUpper(name)+"="+vars[name])
 		}
 		for _, kv := range env {
 			args = append(args, "--check-env", kv)
 		}
 		return args, nil
 	}
-	args = append(args, "--check-commit", cfg.RecallCommit, "--command-file", cfg.RecallCommand)
-	for _, in := range cfg.RecallInputs {
+	args = append(args, "--check-commit", v.Commit, "--command-file", v.Command)
+	for _, in := range v.Inputs {
 		args = append(args, "--check-input", in)
 	}
 	args = append(args, "--check-dsn-env", "COPY_DSN")
@@ -2215,9 +2339,383 @@ const (
 	campaignRecallStart  = 15 * time.Minute
 )
 
-// recallBound is an attempt's Job bound: the check's given time and campaignRecallMargin.
+// recallBound is an attempt's Job bound: the check's current version's time and campaignRecallMargin.
 func (c *campaign) recallBound() time.Duration {
-	return time.Duration(c.st.Config.RecallTime) + campaignRecallMargin
+	return time.Duration(c.version().Time) + campaignRecallMargin
+}
+
+// refuseUnfitTime refuses a check's given time t, flag's, whose attempt and rerun, each t and
+// campaignRecallMargin, and campaignRecallStart to start them take more than a shape's first run's
+// instance leaves its check.
+func (c *campaign) refuseUnfitTime(flag string, t campaignDuration) error {
+	need := 2*(time.Duration(t)+campaignRecallMargin) + campaignRecallStart
+	for _, s := range c.table.Shapes {
+		if life := c.checkLife(s, campaignPlannedRun{Shape: s.Name, Kind: shapeKindFirst, Headroom: true}); life < need {
+			return fmt.Errorf("the recall check's given time %s %s does not fit: an attempt and its rerun, each the given time and %s, and %s to start them, take %s, more than the %s %s's first run's instance leaves its check (its %s life less %s, its clone, warm-up, window and later steps)",
+				flag, time.Duration(t), campaignRecallMargin, campaignRecallStart, need, life, s.Name, campaignDeleteAfter, campaignLifeMargin)
+		}
+	}
+	return nil
+}
+
+// version is the check's version every attempt runs: the last, with no fall back to one before it
+// while it waits for its dry run, when no attempt runs (versionWaits); nil where no check runs.
+func (c *campaign) version() *campaignRecallVersion {
+	if len(c.st.RecallVersions) == 0 {
+		return nil
+	}
+	return c.st.RecallVersions[len(c.st.RecallVersions)-1]
+}
+
+// versionWaits is whether the check's version takes an input no dry run passed, so no attempt runs.
+func (c *campaign) versionWaits() bool {
+	v := c.version()
+	return v != nil && len(v.Unproven) > 0
+}
+
+// versionOf is the check's version of hash, the later where two share it.
+func (c *campaign) versionOf(hash string) *campaignRecallVersion {
+	for _, v := range slices.Backward(c.st.RecallVersions) {
+		if v.Hash == hash {
+			return v
+		}
+	}
+	return nil
+}
+
+// awaitingVersion is the version of the fix named for copy cp's check that waits for its dry run,
+// nil where none does.
+func (c *campaign) awaitingVersion(cp *campaignCopy) *campaignRecallVersion {
+	for _, v := range c.st.RecallVersions {
+		if _, named, _, err := c.recallFixOf(v.Fix); len(v.Unproven) > 0 && v.Failed == "" && err == nil && named == cp {
+			return v
+		}
+	}
+	return nil
+}
+
+// recallVersionHash is the hash of a check version's files, given each one's sha256 by its name.
+func recallVersionHash(files map[string]string) string {
+	sum := sha256.New()
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		_, _ = fmt.Fprintf(sum, "%s %s\n", name, files[name])
+	}
+	return hex.EncodeToString(sum.Sum(nil))
+}
+
+// psqlRecallFiles is the sha256 of the psql reference's script command and each of its inputs, by
+// the name each is kept under beside the others.
+func psqlRecallFiles(command string, inputs []string) (map[string]string, error) {
+	files := map[string]string{}
+	for _, f := range append([]string{command}, inputs...) {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return nil, err
+		}
+		if _, twice := files[filepath.Base(f)]; twice {
+			return nil, fmt.Errorf("the recall check's files name %s twice, where each is kept under its own name beside the others", filepath.Base(f))
+		}
+		sum := sha256.Sum256(b)
+		files[filepath.Base(f)] = hex.EncodeToString(sum[:])
+	}
+	return files, nil
+}
+
+// keepPsqlVersion keeps the psql reference's script command and its inputs, from commit, under the
+// state's inputs/recall/<the version's hash>/, each under its own name since the script finds the
+// others by theirs, and gives that version.
+func (c *campaign) keepPsqlVersion(command string, inputs []string, commit string) (*campaignRecallVersion, error) {
+	files, err := psqlRecallFiles(command, inputs)
+	if err != nil {
+		return nil, err
+	}
+	v := &campaignRecallVersion{Hash: recallVersionHash(files), Files: files, Commit: commit}
+	dir := c.path("inputs", "recall", v.Hash)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	for i, f := range append([]string{command}, inputs...) {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return nil, err
+		}
+		kept := filepath.Join(dir, filepath.Base(f))
+		if err := os.WriteFile(kept, b, 0o644); err != nil {
+			return nil, err
+		}
+		if i == 0 {
+			v.Command = kept
+		} else {
+			v.Inputs = append(v.Inputs, kept)
+		}
+	}
+	return v, nil
+}
+
+// goTestVersion is the version of the Go test cfg names at commit: its own files there.
+func goTestVersion(ctx context.Context, tools campaignTools, cfg campaignConfig, commit string) (*campaignRecallVersion, error) {
+	files, err := tools.RecallTestFiles(ctx, cfg.Repo, commit, cfg.RecallTestFiles)
+	if err != nil {
+		return nil, fmt.Errorf("the recall check's test files %s at %s: %w", strings.Join(cfg.RecallTestFiles, ", "), commit, err)
+	}
+	return &campaignRecallVersion{Hash: recallVersionHash(files), Files: files, Commit: commit}, nil
+}
+
+// recallBinary is the Go test of version v built at the server commit server for the recall pod's
+// architecture, once for that commit and that version: v's own files from their commit over a
+// worktree of server.
+func (c *campaign) recallBinary(ctx context.Context, server string, v *campaignRecallVersion) (string, error) {
+	cfg := c.st.Config
+	out := c.path("inputs", fmt.Sprintf("recall-%s-%s-%s.test", server, v.Hash[:12], cfg.RecallGOARCH))
+	if _, err := os.Stat(out); err == nil {
+		return out, nil
+	}
+	if err := c.tools.BuildRecallTest(ctx, cfg.Repo, server, v.Commit, cfg.RecallTestFiles, cfg.RecallTestPackage, cfg.RecallGOARCH, cfg.RecallBuildLock, out); err != nil {
+		return "", fmt.Errorf("building the recall check's test %s at the server commit %s with its own files from %s for %s: %w", cfg.RecallTestPackage, server, v.Commit, cfg.RecallGOARCH, err)
+	}
+	c.say("the recall check's test %s, version %s with its own files from %s, built at the server commit %s for %s, is %s", cfg.RecallTestPackage, v.Hash, v.Commit, server, cfg.RecallGOARCH, out)
+	return out, nil
+}
+
+// recallVersionInputs are the names of the inputs a check of version v passes, as the check names
+// them: the env variables and the DSN's, and each psql -v name (the guard's prefixes, frozen_at, the
+// 22 constants, and v's own values and constants); to the Go test (goTest), the DSN's in
+// DISPATCH_BENCH_DATABASE_URL, and each -v name in capitals after CB_RECALL_ beside
+// CB_RECALL_HEAD_SHA and CB_RECALL_MAIN_SHA.
+func recallVersionInputs(goTest bool, v *campaignRecallVersion) []string {
+	names := []string{"COPY_HOST", "PROD_ADDRESS", "HEAD_SHA", "MAIN_SHA", "COPY_MULTIPLE"}
+	vars := slices.Concat(campaignCheckVars, campaignCheckNames(), slices.Collect(maps.Keys(v.Values)), slices.Collect(maps.Keys(v.Constants)))
+	if goTest {
+		names = append(names, campaignGoTestDSNEnv, campaignGoTestEnv+"HEAD_SHA", campaignGoTestEnv+"MAIN_SHA")
+		for _, name := range vars {
+			names = append(names, campaignGoTestEnv+strings.ToUpper(name))
+		}
+	} else {
+		names = append(append(names, "COPY_DSN"), vars...)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// checkProof refuses proof, a dry run's record, as the proof of check version v, the Go test's
+// where goTest: one that ran other files, or passed one of v's inputs not. A time other than the dry
+// run's is the fit rule's, not a refusal.
+func checkProof(proof campaignCheckProof, goTest bool, v *campaignRecallVersion) error {
+	var missing []string
+	for _, name := range recallVersionInputs(goTest, v) {
+		if !slices.Contains(proof.Inputs, name) {
+			missing = append(missing, name)
+		}
+	}
+	switch {
+	case !maps.Equal(proof.Version, v.Files):
+		return fmt.Errorf("no dry run ran this check version (%v): the dry run ran %v; run a dry run with it first", v.Files, proof.Version)
+	case len(missing) > 0:
+		return fmt.Errorf("the dry run passed its check no %s, which this campaign passes; run a dry run with every input first", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+// campaignVersionFlags are a check version's flags on -resume: the psql reference's script and its
+// inputs, the commit they came from or the Go test's own files' commit, its posted time, the inputs
+// it takes from the server build and those it is given directly, and a dry run's record of it.
+type campaignVersionFlags struct {
+	command       string
+	inputs        []string
+	commit        string
+	time          campaignDuration
+	takes, values map[string]string
+	dryRun        string
+}
+
+// nextVersion is the check version after the current one that f gives, nil where f changes nothing:
+// the psql reference's own files, kept, from their commit; or the Go test's own files at the commit f
+// gives, else at server (a new head's commit, "" for none); else the current version's files. Its
+// time is f's, else the current version's, and must fit; its values and constants are the current
+// version's with f's. Each input it takes that the current version does not is unproven until a dry
+// run's record of it, f's, shows a dry run of its files that passed every input it passes.
+func (c *campaign) nextVersion(ctx context.Context, f campaignVersionFlags, server string) (*campaignRecallVersion, error) {
+	cfg := c.st.Config
+	cur := c.version()
+	next := &campaignRecallVersion{Hash: cur.Hash, Files: cur.Files, Commit: cur.Commit, Command: cur.Command, Inputs: cur.Inputs,
+		Time: cmp.Or(f.time, cur.Time), Values: maps.Clone(cur.Values), Constants: maps.Clone(cur.Constants)}
+	goTest := cfg.RecallTestPackage != ""
+	switch commit := cmp.Or(f.commit, server); {
+	case !goTest && f.command != "":
+		if len(f.inputs) == 0 || !campaignFullCommit(f.commit) {
+			return nil, fmt.Errorf("-recall-version-command needs its -recall-version-input files and -recall-version-commit, the full commit they came from (given %q)", f.commit)
+		}
+		kept, err := c.keepPsqlVersion(f.command, f.inputs, f.commit)
+		if err != nil {
+			return nil, err
+		}
+		next.Hash, next.Files, next.Commit, next.Command, next.Inputs = kept.Hash, kept.Files, kept.Commit, kept.Command, kept.Inputs
+	case !goTest && (len(f.inputs) > 0 || f.commit != ""):
+		return nil, errors.New("-recall-version-input and -recall-version-commit go with -recall-version-command, the psql reference's version")
+	case goTest && (f.command != "" || len(f.inputs) > 0):
+		return nil, errors.New("the Go test's version is its own files at a commit, -recall-version-commit: -recall-version-command and -recall-version-input give the psql reference's")
+	case goTest && commit != "":
+		if !campaignFullCommit(commit) {
+			return nil, fmt.Errorf("the Go test's version's commit %q is not a full commit (40 lower-case hex digits)", commit)
+		}
+		v, err := goTestVersion(ctx, c.tools, cfg, commit)
+		if err != nil {
+			return nil, err
+		}
+		if v.Hash != cur.Hash {
+			next.Hash, next.Files, next.Commit = v.Hash, v.Files, v.Commit
+		}
+	}
+	if err := c.refuseUnfitTime("-recall-version-time", next.Time); err != nil {
+		return nil, err
+	}
+	// Each input the current version took that no dry run passed is still unproven.
+	added := slices.Clone(cur.Unproven)
+	for _, in := range []struct{ given, into, other map[string]string }{{f.values, next.Values, next.Constants}, {f.takes, next.Constants, next.Values}} {
+		for name := range in.given {
+			if _, taken := in.into[name]; !taken && in.other[name] == "" {
+				added = append(added, name)
+			}
+		}
+	}
+	if next.Values == nil && len(f.values) > 0 {
+		next.Values = map[string]string{}
+	}
+	maps.Copy(next.Values, f.values)
+	if next.Constants == nil && len(f.takes) > 0 {
+		next.Constants = map[string]string{}
+	}
+	maps.Copy(next.Constants, f.takes)
+	if next.Hash == cur.Hash && next.Time == cur.Time && maps.Equal(next.Values, cur.Values) && maps.Equal(next.Constants, cur.Constants) {
+		return nil, nil
+	}
+	slices.Sort(added)
+	next.Unproven = slices.Compact(added)
+	if f.dryRun != "" {
+		proof, err := readRecallOnlyProof(f.dryRun)
+		if err == nil && proof.Failure != "" {
+			err = fmt.Errorf("the recall part's dry run of the version did not pass, which goes to the check's owner as an invalid check does: %s", proof.Failure)
+		}
+		if err == nil {
+			err = c.proveVersion(next, proof)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("-recall-version-dry-run: %w", err)
+		}
+	}
+	return next, nil
+}
+
+// readRecallOnlyProof reads file, the dry-run-check.json of the dry run's recall part alone, the one
+// record -recall-version-dry-run takes.
+func readRecallOnlyProof(file string) (campaignCheckProof, error) {
+	proof, _, err := readStepFile[campaignCheckProof](file, "dry-run check", "a dry run's dry-run-check.json", false)
+	if err == nil && !proof.RecallOnly {
+		err = fmt.Errorf("%s is not the record of the dry run's recall part alone (-dry-run -recall-only)", file)
+	}
+	return proof, err
+}
+
+// proveVersion takes proof, the recall part's dry run that passed, as the proof of version v, kept
+// beside v's files: v runs from then on.
+func (c *campaign) proveVersion(v *campaignRecallVersion, proof campaignCheckProof) error {
+	if err := checkProof(proof, c.st.Config.RecallTestPackage != "", v); err != nil {
+		return err
+	}
+	dir := c.path("inputs", "recall", v.Hash)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if err := writeIndentedJSON(filepath.Join(dir, campaignDryRunCheckFile), proof); err != nil {
+		return err
+	}
+	v.Unproven, v.DryRun = nil, filepath.Join(dir, campaignDryRunCheckFile)
+	return nil
+}
+
+// proveWaiting takes file, the dry-run-check.json of the recall part's dry run alone, for the latest
+// version that waits for one and has the files it ran. One that passed lets the version run, each
+// copy whose check its fix set aside having its record back, which the fix's check replaces by a
+// named fix's route. One that refused an input the campaign passed is the campaign's fault, for the
+// architect: nothing changes, the version waiting for a dry run with the input corrected. Any other
+// that did not pass goes to the check's owner as an invalid check does: the version never runs, and
+// the copy's record is invalid again, held, its dump counting toward the two-dumps stop.
+func (c *campaign) proveWaiting(file string) error {
+	proof, err := readRecallOnlyProof(file)
+	if err != nil {
+		return fmt.Errorf("-recall-version-dry-run: %w", err)
+	}
+	var v *campaignRecallVersion
+	for _, w := range slices.Backward(c.st.RecallVersions) {
+		if len(w.Unproven) > 0 && w.Failed == "" && maps.Equal(w.Files, proof.Version) {
+			v = w
+			break
+		}
+	}
+	if v == nil {
+		return fmt.Errorf("-recall-version-dry-run: no check version waits for a dry run of the files it ran, %v", proof.Version)
+	}
+	d, cp, _, fixErr := c.recallFixOf(v.Fix)
+	if proof.Failure == "" {
+		if err := c.proveVersion(v, proof); err != nil {
+			return fmt.Errorf("-recall-version-dry-run: %w", err)
+		}
+		if fixErr == nil && cp.Recall.Awaiting != "" {
+			cp.Recall.File, cp.Recall.Awaiting = cp.Recall.Awaiting, ""
+		}
+		c.say("the check version %s ran in the recall part's dry run with every input it passes: it runs from now on, the fix %s by a named fix's route", v.Hash, cmp.Or(v.Fix, "none"))
+		return nil
+	}
+	if proof.InputFault != "" {
+		c.say("the recall part's dry run of the check version %s refused an input the campaign passed (%s), a fault of the campaign's inputs: post it for the architect, not the check's owner; the version waits for a dry run with the input corrected", v.Hash, proof.InputFault)
+		return nil
+	}
+	v.Failed = proof.Failure
+	c.say("the recall part's dry run of the check version %s did not pass (%s): post it for the check's owner, as an invalid check; the version never runs, and the check waits for another fix", v.Hash, proof.Failure)
+	if fixErr != nil || cp.Recall.Awaiting == "" {
+		return nil
+	}
+	rc := cp.Recall
+	rec, _, err := readStepFile[map[string]json.RawMessage](rc.File, "recall check", "a recall record", false)
+	if err != nil {
+		return err
+	}
+	delete(rec, "fault")
+	for field, value := range map[string]any{"outcome": shapeRecallInvalid, "dry_run_failure": proof.Failure, "ended_at": c.now()} {
+		if rec[field], err = json.Marshal(value); err != nil {
+			return err
+		}
+	}
+	out := filepath.Join(filepath.Dir(rc.File), "recall-dry-run-failed.json")
+	if err := writeIndentedJSON(out, rec); err != nil {
+		return err
+	}
+	rc.File, rc.Awaiting, rc.Passed, rc.Held = out, "", nil, shapeRecallInvalid
+	c.redecide(d, cp)
+	return nil
+}
+
+// awaitDryRun sets aside copy cp's record on dump d while the fix named for it waits for its
+// version's dry run: the record again, marked awaiting_dry_run, which shapes-report holds nothing on
+// and counts toward no stop, and the copy's runs decided again on it.
+func (c *campaign) awaitDryRun(d *campaignDump, cp *campaignCopy) error {
+	rc := cp.Recall
+	if rc.File != "" && rc.Awaiting == "" {
+		rec, _, err := readStepFile[map[string]json.RawMessage](rc.File, "recall check", "a recall record", false)
+		if err != nil {
+			return err
+		}
+		if rec["fault"], err = json.Marshal(shapeRecallFaultAwaitingDryRun); err != nil {
+			return err
+		}
+		out := filepath.Join(filepath.Dir(rc.File), "recall-awaiting-dry-run.json")
+		if err := writeIndentedJSON(out, rec); err != nil {
+			return err
+		}
+		rc.Awaiting, rc.File = rc.File, out
+	}
+	c.redecide(d, cp)
+	return nil
 }
 
 // laterSteps is the planned time of run r's steps after its pause: its headroom steps where it takes
@@ -2300,6 +2798,7 @@ func (c *campaign) recallEnded(ctx context.Context, j *campaignJob) (*campaignJo
 	}
 	held := (shapeRecall{Outcome: outcome}).held()
 	record := ""
+	v := c.versionOf(a.Version)
 	if found {
 		// Each value's source: the server build's, or in the dry run a stand-in for one it does not map.
 		sources := map[string]string{}
@@ -2307,7 +2806,13 @@ func (c *campaign) recallEnded(ctx context.Context, j *campaignJob) (*campaignJo
 			_, head := d.Depths[name]
 			sources[name] = map[bool]string{true: "head", false: "stand-in"}[head]
 		}
-		fields := map[string]any{"server_commit": rc.ServerCommit, "depths": rc.Depths, "depths_source": sources}
+		// The version that ran, by the hash of its files and the commit they came from, beside
+		// recall.json's hash of what cluster.sh ran, and the fix it ran for.
+		fields := map[string]any{"server_commit": rc.ServerCommit, "depths": rc.Depths, "depths_source": sources,
+			"check_version": v.Hash, "check_commit": v.Commit}
+		if a.Fix != "" {
+			fields["fix"] = a.Fix
+		}
 		// Every end of the check but a pass, a miss or a hold has no result.
 		if outcome != shapeRecallPass && outcome != shapeRecallMiss && !held {
 			fields["outcome"] = shapeRecallNoResult
@@ -2323,16 +2828,18 @@ func (c *campaign) recallEnded(ctx context.Context, j *campaignJob) (*campaignJo
 		}
 	}
 	if c.st.Config.DryRun {
-		if why := dryRunCheckFault(rec, found); why != "" {
+		why := dryRunCheckFault(rec, found)
+		proof := campaignCheckProof{Version: v.Files, Inputs: checkInputNames(j.Args), RecallTime: v.Time, Record: record, RecallOnly: c.st.Config.RecallOnly,
+			Failure: why, InputFault: inputFault(rec, j.Args)}
+		// The recall part's record is kept whether or not its check passed: the campaign that waits
+		// on it sends one that did not to the check's owner.
+		if why == "" || c.st.Config.RecallOnly {
+			if err := writeIndentedJSON(c.path(campaignDryRunCheckFile), proof); err != nil {
+				return nil, err
+			}
+		}
+		if why != "" {
 			return nil, fmt.Errorf("the dry run's recall check of the copy %s on %s (Job %s) %s", cp.Key, a.Instance, j.Name, why)
-		}
-		version, err := checkVersion(c.st.Config, d.ServerCommit)
-		if err != nil {
-			return nil, err
-		}
-		proof := campaignCheckProof{Version: version, Inputs: checkInputNames(j.Args), RecallTime: c.st.Config.RecallTime, Record: record}
-		if err := writeIndentedJSON(c.path(campaignDryRunCheckFile), proof); err != nil {
-			return nil, err
 		}
 		c.say("dump %d: the dry run's recall check of the copy %s ended %s with the inputs %s (the source of each value in %s); %s records the check's version for the campaigns that start with it",
 			j.Dump, cp.Key, outcome, strings.Join(proof.Inputs, ", "), record, c.path(campaignDryRunCheckFile))
@@ -2388,7 +2895,7 @@ func (c *campaign) recallEnded(ctx context.Context, j *campaignJob) (*campaignJo
 			tries++
 		}
 	}
-	if host.State == jobRunning && !host.Resumed && tries < 2 {
+	if host.State == jobRunning && !host.Resumed && tries < 2 && !c.versionWaits() {
 		paused, err := c.kube.Paused(ctx, host.Name)
 		if err != nil {
 			return nil, err
@@ -2451,12 +2958,13 @@ func dryRunCheckFault(rec map[string]json.RawMessage, found bool) string {
 
 // loseHosts ends each recall check of dump d's copies that waits for a host while a run of the copy
 // waits on it for its verdict and no run of the copy at the head's build is left to pause after its
-// measured step: the last record with no result is the check's, else the host is lost; either way
-// the copy's runs on the dump go to the next dump. In the dry run, whose verdicts wait on no check,
-// a copy whose runs at the head's build leave its check no host fails the dry run.
+// measured step, nor kept for the check while its version waits for its dry run (WaitHost): the last
+// record with no result is the check's, else the host is lost; either way the copy's runs on the
+// dump go to the next dump. In the dry run, whose verdicts wait on no check, a copy whose runs at the
+// head's build leave its check no host fails the dry run.
 func (c *campaign) loseHosts(d *campaignDump) error {
 	for _, cp := range d.Copies {
-		if cp.Recall == nil || !c.waitsForHost(d, cp) {
+		if cp.Recall == nil || !c.waitsForHost(d, cp) || cp.Recall.WaitHost != "" {
 			continue
 		}
 		waiting, left, runs := false, false, false
@@ -2513,12 +3021,56 @@ func (c *campaign) loseHosts(d *campaignDump) error {
 	return nil
 }
 
+// waitHostRecalls runs each check that waited for its version's dry run on its WaitHost's kept
+// instance once the dry run passed and that run ended its last step, with a full attempt's bound. A
+// run whose instance is no longer kept for it, or whose life no longer holds that bound, hosts it no
+// more: the next run of the copy to pause after its measured step does, and with none left the
+// copy's runs go to the next dump (loseHosts).
+func (c *campaign) waitHostRecalls(ctx context.Context) ([]*campaignJob, error) {
+	var made []*campaignJob
+	for _, d := range c.st.Dumps {
+		for _, cp := range d.Copies {
+			rc := cp.Recall
+			if rc == nil || rc.WaitHost == "" {
+				continue
+			}
+			host := c.job(rc.WaitHost)
+			if host.State == jobRunning || host.State == jobCreating {
+				continue
+			}
+			if !slices.Contains(host.Args, "--keep-instance") || c.job(c.deleteName(host)) != nil || !c.holdsBound(host) {
+				c.say("dump %d: the run %s's instance no longer holds a full bound for the copy %s's check, which the next run of the copy to end its step 2 hosts", d.Index, host.Name, cp.Key)
+				rc.WaitHost = ""
+				if err := c.save(); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			if c.versionWaits() || !c.waitsForHost(d, cp) {
+				continue
+			}
+			inst, err := readCampaignInstance(host.Dir)
+			if err != nil {
+				return nil, fmt.Errorf("the recall check's host %s: %w", host.Name, err)
+			}
+			c.say("dump %d: the copy %s's check runs on %s, kept by its host %s while its version waited for its dry run", d.Index, cp.Key, inst.Name, host.Name)
+			j, err := c.recallJob(ctx, host, cp, inst.Name, c.recallBound(), c.namedFix(cp))
+			if err != nil {
+				return nil, err
+			}
+			made = append(made, j)
+		}
+	}
+	return made, nil
+}
+
 // fixRecalls runs, once each, every check owner's fix of an invalid check (-recall-fix) once the
 // host that ran it has ended its last step, never in its measured hour or a restart window: the
 // check again on the instance the host kept, with a full attempt's bound while the instance's life
 // holds it (holdsBound). A fix named once it no longer does goes to the next run of the copy at the
 // head's build on the dump to end its step 2 (FixWaits), and with no such run left the copy's runs
-// go to the next dump. A fix runs once, on the first attempt that carries it (namedFix).
+// go to the next dump. A fix runs once, on the first attempt that carries it (namedFix), and none
+// runs while the check's version waits for its dry run.
 func (c *campaign) fixRecalls(ctx context.Context) ([]*campaignJob, error) {
 	var made []*campaignJob
 	for _, v := range c.st.RecallFixes {
@@ -2527,7 +3079,7 @@ func (c *campaign) fixRecalls(ctx context.Context) ([]*campaignJob, error) {
 			return nil, err
 		}
 		rc := cp.Recall
-		if j := c.job(rc.Attempts[len(rc.Attempts)-1].Job); !waitsForFix(rc) || rc.FixWaits != "" || (j != nil && !j.Fetched) ||
+		if j := c.job(rc.Attempts[len(rc.Attempts)-1].Job); !waitsForFix(rc) || rc.FixWaits != "" || (j != nil && !j.Fetched) || c.versionWaits() ||
 			slices.ContainsFunc(rc.Attempts, func(a *campaignRecallAttempt) bool { return a.Fix == ref }) {
 			continue
 		}
@@ -2608,7 +3160,7 @@ func (c *campaign) cutForFixes(ctx context.Context) error {
 			return err
 		}
 		rc := cp.Recall
-		if !waitsForFix(rc) || slices.ContainsFunc(rc.Attempts, func(a *campaignRecallAttempt) bool { return a.Fix == ref }) {
+		if !waitsForFix(rc) || c.versionWaits() || slices.ContainsFunc(rc.Attempts, func(a *campaignRecallAttempt) bool { return a.Fix == ref }) {
 			continue
 		}
 		host := c.job(lastHosted(rc).Host)
@@ -2687,7 +3239,8 @@ func (c *campaign) releaseInstances(ctx context.Context) ([]*campaignJob, error)
 // keptForFix is whether run j's kept instance waits for its copy's check: j ran the check's last
 // hosted attempt, and that attempt still runs on it, or, with no fix's rerun on it ended, the check
 // waits for a fix (waitsForFix) or had no result and waits for its next host, which may leave it
-// waiting for one, while the instance's life still holds a full attempt's bound.
+// waiting for one, or j is the run the check waits on for its version's dry run (WaitHost), while
+// the instance's life still holds a full attempt's bound.
 func (c *campaign) keptForFix(j *campaignJob) bool {
 	d := c.st.Dumps[j.Dump-1]
 	cp, _ := c.copyOf(d, j.Shape)
@@ -2697,6 +3250,8 @@ func (c *campaign) keptForFix(j *campaignJob) bool {
 	}
 	last := lastHosted(rc)
 	switch {
+	case rc.WaitHost == j.Name:
+		return c.holdsBound(j)
 	case last == nil || last.Host != j.Name:
 		return false
 	case !c.job(last.Job).Fetched:
@@ -2726,6 +3281,99 @@ func (c *campaign) recallFixOf(v string) (*campaignDump, *campaignCopy, string, 
 	return nil, nil, "", fmt.Errorf("-recall-fix %q names no copy of the campaign's whose recall check ran on the dump of that snapshot", v)
 }
 
+// fixedCopy is the dump, the copy and the reference of the fix -recall-fix v names, refused where
+// the copy's check neither holds its runs for a fix nor waits for a host.
+func (c *campaign) fixedCopy(v string) (*campaignDump, *campaignCopy, string, error) {
+	d, cp, ref, err := c.recallFixOf(v)
+	if err == nil && !waitsForFix(cp.Recall) && !c.waitsForHost(d, cp) {
+		err = fmt.Errorf("-recall-fix %q names the copy %s, whose recall check neither holds its runs for a fix nor waits for a host", v, cp.Instance)
+	}
+	return d, cp, ref, err
+}
+
+// fixVersion takes the check version f gives as the fix v's, which every attempt runs from then on,
+// the fix's own first. A Go test whose own files do not build at the runs' server commit is a
+// server-code fix, refused here. A version that takes an input no dry run passed waits for that
+// dry run: the fixed copy's record is set aside meanwhile, holding nothing and counting toward no
+// stop.
+func (c *campaign) fixVersion(ctx context.Context, v string, f campaignVersionFlags) error {
+	d, cp, _, err := c.recallFixOf(v)
+	if err != nil {
+		return err
+	}
+	cur := c.version()
+	next, err := c.nextVersion(ctx, f, "")
+	if err != nil || next == nil {
+		return err
+	}
+	if c.st.Config.RecallTestPackage != "" && next.Hash != cur.Hash {
+		if _, err := c.recallBinary(ctx, d.ServerCommit, next); err != nil {
+			return fmt.Errorf("-recall-fix %s: the fixed test's own files from %s do not build at the runs' server commit %s, so it is a server-code fix: give the fix beside -server-commit, -base-commit and -dispatch-image: %w",
+				v, next.Commit, d.ServerCommit, err)
+		}
+	}
+	next.Fix = v
+	c.st.RecallVersions = append(c.st.RecallVersions, next)
+	if len(next.Constants) > len(cur.Constants) {
+		if _, _, d.Depths, err = c.meaningAt(ctx, d.ServerCommit); err != nil {
+			return err
+		}
+	}
+	if len(next.Unproven) == 0 {
+		c.say("the recall check runs version %s from now on, the fix %s's", next.Hash, v)
+		return nil
+	}
+	c.say("the fix %s's check version %s takes %s, which no dry run passed: run its dry run now, and take the campaign up with -resume -recall-version-dry-run FILE, that dry run's %s; meanwhile the copy %s's check holds nothing and counts toward no stop",
+		v, next.Hash, strings.Join(next.Unproven, ", "), campaignDryRunCheckFile, cp.Key)
+	return c.awaitDryRun(d, cp)
+}
+
+// serverFix takes up the fix v as a server-code fix: a new head, its server commit, base and image
+// from the next dump on, with the check version its commit carries and f's. The fixed copy's runs
+// leave their hold and go to the next dump, counting toward no stop, and the dump ends: every run
+// goes again at the new commit, as after a raise.
+func (c *campaign) serverFix(ctx context.Context, v, server, base, image string, f campaignVersionFlags) error {
+	d, cp, ref, err := c.fixedCopy(v)
+	if err != nil {
+		return err
+	}
+	if err := c.newHead(ctx, d, server, base, image, ref); err != nil {
+		return err
+	}
+	if err := c.headVersion(ctx, f, v, server); err != nil {
+		return err
+	}
+	rc := cp.Recall
+	rc.HostLost = fmt.Sprintf("its check's fix %s is a server-code fix at server commit %s, at which the copy's runs go again from the next dump on", ref, server)
+	rc.File, rc.Held, rc.FixWaits, rc.Awaiting = "", "", "", ""
+	c.redecide(d, cp)
+	if last := c.st.Dumps[len(c.st.Dumps)-1]; last.Done == "" {
+		last.Done = fmt.Sprintf("the fix %s of the copy %s's recall check is a server-code fix: every run goes again at server commit %s from the next dump on; take it up with -resume and the next dump's flags",
+			ref, cp.Key, server)
+		c.st.Decisions = append(c.st.Decisions, campaignDecision{At: c.now(), Dump: last.Index, Done: last.Done})
+	}
+	return nil
+}
+
+// headVersion takes the check version a new head's commit, server, carries, with f's, as the fix v's
+// where the head is a server-code fix ("" for a raise). One that takes an input no dry run passed
+// waits for that dry run as a fix's version does: no attempt runs until it passes.
+func (c *campaign) headVersion(ctx context.Context, f campaignVersionFlags, v, server string) error {
+	next, err := c.nextVersion(ctx, f, server)
+	if err != nil || next == nil {
+		return err
+	}
+	next.Fix = v
+	c.st.RecallVersions = append(c.st.RecallVersions, next)
+	if len(next.Unproven) > 0 {
+		c.say("the new head %s's check version %s takes %s, which no dry run passed: no check runs until the recall part's dry run of it passes; run it now, and take the campaign up with -resume -recall-version-dry-run FILE, that dry run's %s",
+			server, next.Hash, strings.Join(next.Unproven, ", "), campaignDryRunCheckFile)
+		return nil
+	}
+	c.say("the recall check runs version %s from the next dump on, the new head %s's", next.Hash, server)
+	return nil
+}
+
 // redecide hands the judged runs of copy cp on dump d to the decision again, which takes their copy's
 // new recall record.
 func (c *campaign) redecide(d *campaignDump, cp *campaignCopy) {
@@ -2746,6 +3394,11 @@ func (c *campaign) waitsFor(d *campaignDump) string {
 			continue
 		}
 		key := cp.Instance + "@" + stampUTC(d.Snapshot)
+		if v := c.awaitingVersion(cp); v != nil {
+			waits = append(waits, fmt.Sprintf("the copy %s's check waits for the dry run of its fix's check version %s, which takes %s that no dry run passed: that dry run's %s, -recall-version-dry-run FILE",
+				cp.Key, v.Hash, strings.Join(v.Unproven, ", "), campaignDryRunCheckFile))
+			continue
+		}
 		switch rc.Held {
 		case shapeRecallControlNeverFalls:
 			waits = append(waits, fmt.Sprintf("the copy %s's check had no proof: the decision, -recall-decision %s=pass:REFERENCE or miss:REFERENCE, or a fix, -recall-fix %s=REFERENCE", cp.Key, key, key))
@@ -2754,6 +3407,10 @@ func (c *campaign) waitsFor(d *campaignDump) string {
 		default:
 			waits = append(waits, fmt.Sprintf("the copy %s's check ended %s: the check owner's fix, -recall-fix %s=REFERENCE", cp.Key, rc.Held, key))
 		}
+	}
+	if v := c.version(); len(waits) == 0 && c.versionWaits() {
+		waits = append(waits, fmt.Sprintf("the check version %s takes %s that no dry run passed, so no check runs: the recall part's dry run of it, -recall-version-dry-run FILE, that dry run's %s",
+			v.Hash, strings.Join(v.Unproven, ", "), campaignDryRunCheckFile))
 	}
 	return cmp.Or(strings.Join(waits, "; "), "no run is under way and no decision is made")
 }
@@ -4093,6 +4750,9 @@ func (c *campaign) decide(rep *campaignReport, d *campaignDump, dumpStart bool) 
 		return j.Role == campaignRoleShape && j.Dump == d.Index && (!j.Decided || j.State == jobCreating || j.State == jobRunning)
 	}):
 		return nil, nil, ""
+	// A copy whose fix waits for its version's dry run has its runs' verdicts still to come.
+	case slices.ContainsFunc(d.Copies, func(cp *campaignCopy) bool { return c.awaitingVersion(cp) != nil }):
+		return nil, nil, ""
 	}
 	var owes []string
 	if rep != nil {
@@ -4859,6 +5519,11 @@ var campaignResumeFlags = []string{"state", "resume", "dump-bucket", "dump-prefi
 	"stop-resolution", "case-none", "poll", "server-commit", "base-commit", "dispatch-image", "campaign-storage-cap", "campaign-storage-cap-source",
 	"recall-fix", "recall-decision", "depth-constant", "dry-run-stand-in"}
 
+// campaignVersionFlagNames are the flags that give a check version on -resume, beside a fix or a
+// new head.
+var campaignVersionFlagNames = []string{"recall-version-command", "recall-version-input", "recall-version-commit", "recall-version-time",
+	"recall-version-takes", "recall-value", "recall-version-dry-run"}
+
 func campaignCommand(ctx context.Context, args []string, deps campaignDeps) error {
 	fs := newCommandFlagSet("campaign", "-state <dir> -table <table.json> -dump-bucket <bucket> -dump-prefix <prefix> -dump-snapshot <RFC 3339> <inputs...> | -state <dir> -resume [-dump-bucket <bucket> -dump-prefix <prefix> -dump-snapshot <RFC 3339>] [-second-run NAME ...]",
 		`Runs the campaign of candidate Cloud SQL shapes at ten times from the issue pod, holding no Cloud SQL
@@ -4966,20 +5631,28 @@ carry. In order:
      and keeps its instance (--keep-instance) for a fix of the check; the campaign reads
      /work/steps/paused each poll, and deletes each kept instance with a Job of cluster.sh
      instance delete once its run ended and no fix of its copy's check can run on it.
-  4. The first such run of a copy on a dump to pause hosts the copy's check, bounded at
-     -recall-time and 30 minutes (--deadline), and /work/steps/resume once the check ends; every
-     other paused run is resumed at once. The psql reference is run-job recall --command-file
-     beside each -recall-input, under its own name, --check-commit -recall-commit, --check-dsn-env
-     COPY_DSN and --check-env COPY_HOST (the host's address), PROD_ADDRESS, HEAD_SHA, MAIN_SHA and
-     COPY_MULTIPLE (copy.json's), and as --check-arg -v NAME=VALUE each depth the -depth-constant
-     values give at the server commit, neighbour_prefix, instance_prefix and the copy's frozen_at
+  4. The first such run of a copy on a dump to pause hosts the copy's check, bounded at the check
+     version's time and 30 minutes (--deadline), and /work/steps/resume once the check ends; every
+     other paused run is resumed at once. Every attempt runs the check's last version: the start's
+     (-recall-command and its -recall-input files from -recall-commit, kept under
+     inputs/recall/<hash>/, or the Go test's own files, -recall-test-file, at -server-commit),
+     then each a fix or a new head brings; its record names its check_version (the hash of its
+     files), check_commit (the commit they came from) and the fix it ran for, beside recall.json's
+     hash of what ran. The psql reference is run-job recall --command-file beside each of its
+     files, under its own name, --check-commit its commit, --check-dsn-env COPY_DSN and
+     --check-env COPY_HOST (the host's address), PROD_ADDRESS, HEAD_SHA, MAIN_SHA and
+     COPY_MULTIPLE (copy.json's), and as --check-arg -v NAME=VALUE each depth and constant at the
+     server commit, each -recall-value, neighbour_prefix, instance_prefix and the copy's frozen_at
      (prepare.json's; a derived copy's is its prepared copy's), refused for a copy with none. The
-     Go test is built once for each server commit (go test -c -p 2, CGO_ENABLED=0, GOOS=linux,
-     GOARCH -recall-goarch, under -recall-build-lock, in a git worktree of -repo) into
-     inputs/recall-<commit>-<arch>.test and run by cluster.sh recall in this pod with
-     --check-binary, --check-commit the server commit, --check-dsn-env DISPATCH_BENCH_DATABASE_URL
-     and -test.run, -test.timeout -recall-time and -test.v. A check that ended with no result (no
-     recall.json, or its outcome no_result: a non-zero exit, no V line, a cut Job, an M line or
+     Go test is built once for each server commit and version (go test -c -p 2, CGO_ENABLED=0,
+     GOOS=linux, GOARCH -recall-goarch, under -recall-build-lock, in a git worktree of -repo at the
+     server commit with the version's own files from their commit) into
+     inputs/recall-<commit>-<version>-<arch>.test and run by cluster.sh recall in this pod with
+     --check-binary, --check-commit the server commit, --check-dsn-env DISPATCH_BENCH_DATABASE_URL,
+     -test.run, -test.timeout the version's time and -test.v, the same env, and each of those inputs
+     as CB_RECALL_<NAME in capitals>, with CB_RECALL_HEAD_SHA and CB_RECALL_MAIN_SHA. A check
+     that ended with no result (no recall.json, or its outcome no_result: a non-zero exit, no V
+     line, a verdict word other than pass, miss, no_proof and invalid, a cut Job, an M line or
      depths other than those given) runs once more on the host's instance while the host is
      paused, bounded within its pause at the same bound, or after an attempt cut at its bound at
      what the instance's life leaves after the host's later steps; after that, or with the host
@@ -4992,20 +5665,37 @@ carry. In order:
      host's Job ended, on the instance it kept, with a full bound while the instance's life holds
      it (the host's step 4 ends where it would no longer fit after step 5), else on the next run of
      the copy at the head's build to end its step 2, else the copy's runs go to the next dump; every
-     attempt runs with the fix named by then. A time whose attempt and rerun do not fit an instance's
-     life is refused before the first restore. Every restore takes --mark-sql, --guard-sql and
-     --neighbour-prefix. A check that exits 3 naming an input the campaign passed is the campaign's
-     fault (fault campaign_input in its record, posted for the architect), and a second no result
-     waits for a fix on its host's kept instance while that instance's life holds a bound, its runs
-     moving to the next dump only once no run is left and the life holds none; a check that had no
-     proof waits for -recall-decision, recorded with decided_by. The dry run (-dry-run) needs a
-     check, runs it as above at the head's values where -depth-constant maps them, else at its
-     -dry-run-stand-in values (each value's source in its record), gives shapes-report
-     -recall-not-gating, records the check's version and every input it passed in
-     dry-run-check.json, which a campaign starts with (-recall-dry-run, refused for any other version
-     or a missing input), and fails on a check with no result, a K line with walked_without_graph or
+     attempt runs with the fix named by then. A fix may be a later version of the check
+     (-recall-version-command, -recall-version-input and -recall-version-commit, or the Go test's
+     -recall-version-commit alone, a test-only fix whose files that do not build at the runs'
+     server commit are refused as a server-code fix), with its own -recall-version-time; a fix
+     beside -server-commit, -base-commit and -dispatch-image is a server-code fix: the dump ends,
+     the fixed copy's runs go to the next dump, and every run goes again at the new commit. A
+     version, or a new head's, that takes an input no dry run passed (-recall-value,
+     -recall-version-takes) runs no attempt until the recall part's dry run of it passes
+     (-recall-version-dry-run): meanwhile the fixed copy's record is marked awaiting_dry_run,
+     holding nothing and counting toward no stop, and the first run of a copy whose check waits for
+     a host goes on and keeps its instance for the check, which runs there after its last step
+     while its life holds a full bound, else on the copy's next run to pause; a dry run that did not
+     pass makes the record invalid again, for the check's owner. A time whose attempt and rerun do
+     not fit an instance's life is refused, before the first restore and for each later version.
+     Every restore takes --mark-sql, --guard-sql and --neighbour-prefix. A check that exits 3 with a
+     REFUSED|input| line naming an input the campaign passed, as the check names it, is the
+     campaign's fault (fault campaign_input in its record, posted for the architect), and a second
+     no result waits for a fix on its host's kept instance while that instance's life holds a
+     bound, its runs moving to the next dump only once no run is left and the life holds none; a
+     check that had no proof waits for -recall-decision, recorded with decided_by. A fix, a decision
+     or a version's dry run on -resume takes up a campaign that stopped waiting for it. The dry run
+     (-dry-run) needs a check, runs it as above at the head's values where -depth-constant maps
+     them, else at its -dry-run-stand-in values (each value's source in its record), gives
+     shapes-report -recall-not-gating, records the check's version and every input it passed in
+     dry-run-check.json, which a campaign starts with (-recall-dry-run, refused for any other
+     version or a missing input; a time other than the dry run's is held to the fit rule alone),
+     and fails on a check with no result, a K line with walked_without_graph or
      graphs_not_as_specified above 0, a check that found no host, or a copy whose prepare.json does
-     not show guard_before refused and guard_after passed.
+     not show guard_before refused and guard_after passed. With -recall-only it is the recall part
+     alone: no catalog, no estimate, the prepared copy only, which hosts its own check, no run, and
+     its dry-run-check.json written whether or not the check passed.
      Each running run's files are read each -poll (job-files-fetch) until its measured step's have
      come, run-measured.json last of them; once a Job ended, its files, read again each poll until
      its last file came (at most 10 reads). A run's verdict is taken once its measured step ended
@@ -5029,9 +5719,10 @@ carry. In order:
      a Job that failed before its measured step among them, stops. A recall check that missed ends
      the dump: the next dump runs at a new head, which -resume takes with that dump's flags as
      -server-commit, -base-commit and -dispatch-image, refused unless each -depth-constant there is
-     at least the missed commit's and one is higher. Its output makes the runs owed now (rerun,
-     second_runs, second_run_asked, each case's ladder_name, the table's shapes with no run yet, and
-     a failed control again; none of a shape and kind under way, and none of a shape a copy served
+     at least the missed commit's and one is higher, with the check version its commit carries. Its
+     output makes the runs owed now (rerun, second_runs, second_run_asked, each case's ladder_name,
+     the table's shapes with no run yet, and a failed control again; none of a shape and kind under
+     way, and none of a shape a copy served
      whose recall check passed on neither of two dumps in a row, copies_stopped, or ended
      control_never_falls or invalid, copies_held_check, posted for the architect), the end of the dump
      (the next dump owes the rest), or the outcome, once no run of the dump is under way: the named
@@ -5051,11 +5742,15 @@ carry. In order:
 Exits 0 with a named shape, 3 when the campaign stopped (the reason on stdout and in state.json's
 outcome), 4 when the dump's runs ended and the next dump owes the rest (resume with that dump's
 -dump-bucket, -dump-prefix and -dump-snapshot), 5 when no Job is under way and the runs wait for an
-input only -resume brings (a fix or a decision, named on stdout), 1 on an error (resume once it is
-fixed), 2 for a flag it refused. -resume takes only -state, the next dump's flags, -second-run,
--taken, -held-ruling, -stop-resolution, -case-none, -recall-fix, -recall-decision, a corrected
--depth-constant or -dry-run-stand-in, -poll, -campaign-storage-cap with -campaign-storage-cap-source
-(0 drops the cap) and, after a missed recall check, -server-commit, -base-commit and -dispatch-image.`)
+input only -resume brings (a fix, a decision or a version's dry run, named on stdout), 1 on an error
+(resume once it is fixed), 2 for a flag it refused. -resume takes only -state, the next dump's
+flags, -second-run, -taken, -held-ruling, -stop-resolution, -case-none, -recall-fix with its
+version's -recall-version-command, -recall-version-input, -recall-version-commit,
+-recall-version-time, -recall-version-takes, -recall-value and -recall-version-dry-run,
+-recall-version-dry-run alone, -recall-decision, a corrected -depth-constant or -dry-run-stand-in,
+-poll, -campaign-storage-cap with -campaign-storage-cap-source (0 drops the cap), and
+-server-commit, -base-commit and -dispatch-image after a missed recall check or beside a
+server-code fix, with the version flags of the check their commit carries.`)
 	stateDir := fs.String("state", "", "the campaign's state directory, which holds state.json, its inputs, its runs and its result (required)")
 	resume := fs.Bool("resume", false, "take the campaign in -state up again: follow its Jobs, make those recorded but not made, read the files of those that ended")
 	tablePath := fs.String("table", "", "the shape table: each shape, each case's ladder of larger tiers (ladders: {shared: [...], alone: [...]}, each tier run as CASE-VCPUS) and the fleet (required)")
@@ -5074,6 +5769,7 @@ fixed), 2 for a flag it refused. -resume takes only -state, the next dump's flag
 	storageCapSource := fs.String("campaign-storage-cap-source", "", "where the wait that caps the runs' storage is posted (required with -campaign-storage-cap)")
 	hubGrowth := fs.String("hub-growth", "", "the dry run's hub-growth.json, or a hub-store.json of its measured step: each stream's growth_bytes_per_hour at the ten-times rate, its max_bytes and discard, and the hub's max_file_store, from which each run's hub claims are sized (required but with -dry-run)")
 	dryRun := fs.Bool("dry-run", false, "this campaign is the dry run: its runs' hub claims are sized from every byte sent, and each run that replays must measure the hub store's growth by stream, posted in hub-growth.json")
+	recallOnly := fs.Bool("recall-only", false, "with -dry-run, the dry run's recall part alone, for a check version that takes an input no dry run passed (-recall-value or -depth-constant): the dump's prepared copy, made, marked and frozen, hosts its own check with every input, and no run is made; its dry-run-check.json, written whether or not the check passed, is what -resume -recall-version-dry-run takes")
 	clusterSh := fs.String("cluster-sh", "", "the cluster.sh whose run-job --create makes each Job (required)")
 	image := fs.String("image", "", "the loadtest image the Jobs run, REF@sha256:<digest> (required)")
 	dispatchImage := fs.String("dispatch-image", "", "the head's Dispatch build every run but the base's control serves, REF@sha256:<digest> (required)")
@@ -5123,13 +5819,15 @@ fixed), 2 for a flag it refused. -resume takes only -state, the next dump's flag
 	fs.Var(&recallInputs, "recall-input", "a file the -recall-command script reads beside it, meaning-recall-check.sql or meaning-recall-worker.sql (repeated)")
 	recallSource := fs.String("recall-source", "", "where -recall-command and its -recall-input files were posted, with their version (required with -recall-command)")
 	recallCommit := fs.String("recall-commit", "", "the full commit -recall-command and its files came from, which the check's record names (required with -recall-command)")
-	recallTestPackage := fs.String("recall-test-package", "", "the recall check's Go test package, such as github.com/sjawhar/envoy/internal/dispatch/api, built with go test -c at each dump's server commit in a git worktree of -repo and run with its DSN alone in DISPATCH_BENCH_DATABASE_URL, in place of -recall-command")
+	recallTestPackage := fs.String("recall-test-package", "", "the recall check's Go test package, such as github.com/sjawhar/envoy/internal/dispatch/api, built with go test -c into each dump's server commit in a git worktree of -repo and run with its DSN alone in DISPATCH_BENCH_DATABASE_URL, in place of -recall-command")
 	recallTestRun := fs.String("recall-test-run", "", "the Go test of -recall-test-package that is the check, run as -test.run=^(NAME)$ (required with -recall-test-package)")
+	var recallTestFiles repeatedValues
+	fs.Var(&recallTestFiles, "recall-test-file", "with -recall-test-package, one of the Go test's own files, or a directory of them ending in /, a path in -repo: their sha256 at their commit is the check's version, which a dry run must have run, and a fix's are taken from its commit into each build (repeated; default "+strings.Join(campaignRecallTestFiles, " and ")+")")
 	recallGOARCH := fs.String("recall-goarch", "", "the architecture of the recall check's pod's node, GOARCH of its static test binary (required with -recall-test-package)")
 	recallBuildLock := fs.String("recall-build-lock", "", "the lock file every build in the issue pod takes, so the check's test build runs alone (required with -recall-test-package)")
 	recallTestSwitch := fs.String("recall-test-switch", "", "where INFRA-7302 posted that its Go test replaces the command, printing the command's lines, running the same guard on the same inputs and taking frozen_at (required with -recall-test-package)")
-	recallDryRun := fs.String("recall-dry-run", "", "the dry run's dry-run-check.json: the check version it ran and every input it passed, which must be this campaign's version and hold every input it passes (and, for the Go test, its time this campaign's -recall-time); required with a check but in the dry run")
-	recallTime := fs.Duration("recall-time", 0, "the recall check's given time, its posted time from a cold start: each attempt's Job is bounded at it and 30 minutes, a run that may host its copy's check pauses for all its instance's life leaves the check, and a time whose attempt and rerun do not fit an instance's life is refused before the first restore (required with a check)")
+	recallDryRun := fs.String("recall-dry-run", "", "the dry run's dry-run-check.json: the check version it ran (the hash of the psql reference's files, or of the Go test's own files at its commit, never the server commit) and every input it passed, which must be this campaign's version and hold every input it passes; a -recall-time other than the dry run's is held to the fit rule alone (required with a check but in the dry run)")
+	recallTime := fs.Duration("recall-time", 0, "the recall check's given time, its posted time from a cold start: each attempt's Job is bounded at it and 30 minutes until a later version brings its own (-recall-version-time), a run that may host its copy's check pauses for all its instance's life leaves the check, and a time whose attempt and rerun do not fit an instance's life is refused before the first restore (required with a check)")
 	depthConstants := map[string]string{}
 	fs.Func("depth-constant", "a depth or other input of the check as NAME=PKG.NAME: NAME <kind>_l, _d, _one or _x of issue, ask, message, document and comment, t (the filter count bound) or cap (the capped scan's cap), and PKG.NAME the server build's constant that sets it (PKG a directory under packages/envoy/internal/dispatch/), read by meaning-bounds -constant at each dump's server commit and passed to the check as -v NAME=VALUE (repeated; each of the 22 with a check)", func(v string) error {
 		name, constant, ok := strings.Cut(v, "=")
@@ -5149,6 +5847,31 @@ fixed), 2 for a flag it refused. -resume takes only -state, the next dump's flag
 	fs.Var(&recallFixes, "recall-fix", "with -resume, the check owner's fix of a recall check that was invalid, had no result, had no proof, or named an input the campaign passed (its correction given with it), as COPY@SNAPSHOT=REFERENCE, the copy's instance and its dump's snapshot: every later attempt runs with it, and a held check runs again once, after its host's last step on the instance the host kept, with a full bound while that instance's life holds it, else on the next run of the copy to end its step 2 (repeated)")
 	var recallDecisions repeatedValues
 	fs.Var(&recallDecisions, "recall-decision", "with -resume, the check owner's architect's decision on a check that had no proof, as COPY@SNAPSHOT=pass:REFERENCE or COPY@SNAPSHOT=miss:REFERENCE: the copy's check on that dump, recorded with decided_by REFERENCE (repeated)")
+	recallVersionCommand := fs.String("recall-version-command", "", "with -resume and the one -recall-fix it is, the fix's own version of the psql reference's script, which runs from then on beside its -recall-version-input files, each kept under its own name in inputs/recall/<the version's hash>/")
+	var versionInputs repeatedValues
+	fs.Var(&versionInputs, "recall-version-input", "with -recall-version-command, a file the fix's script reads beside it (repeated)")
+	recallVersionCommit := fs.String("recall-version-commit", "", "with a fix's version, the full commit it came from: the psql reference's files' (with -recall-version-command), or the Go test's own files', read there and taken into each build of the runs' server commit (a test-only fix; a fixed test that does not build there is a server-code fix, given with -server-commit)")
+	recallVersionTime := fs.Duration("recall-version-time", 0, "with a fix's version or a new head, its posted time, which bounds each attempt from then on at it and 30 minutes and must fit an attempt and its rerun in an instance's life (default: the version before it's)")
+	versionTakes := map[string]string{}
+	fs.Func("recall-version-takes", "with a fix's version or a new head, an input the version takes from the server build, NAME=PKG.NAME as -depth-constant gives one, read at each dump's server commit and passed as -v NAME=VALUE, or as the Go test's CB_RECALL_NAME (repeated)", func(v string) error {
+		name, constant, ok := strings.Cut(v, "=")
+		pkg, constName, dotted := strings.Cut(constant, ".")
+		if err := campaignCheckInputName(name); !ok || !dotted || pkg == "" || constName == "" || err != nil {
+			return fmt.Errorf("%q is not NAME=PKG.NAME, NAME a new input of the check: %v", v, err)
+		}
+		versionTakes[name] = constant
+		return nil
+	})
+	recallValues := map[string]string{}
+	fs.Func("recall-value", "an input of the check given directly, NAME=VALUE, passed as -v NAME=VALUE to the psql reference or as CB_RECALL_NAME in the Go test's env: to start a campaign, or a dry run, whose check takes it, or with -resume beside a fix's version or a new head that takes it (repeated)", func(v string) error {
+		name, value, ok := strings.Cut(v, "=")
+		if err := campaignCheckInputName(name); !ok || err != nil {
+			return fmt.Errorf("%q is not NAME=VALUE, NAME a new input of the check: %v", v, err)
+		}
+		recallValues[name] = value
+		return nil
+	})
+	recallVersionDryRun := fs.String("recall-version-dry-run", "", "with -resume, a dry run's dry-run-check.json of a check version that takes an input no dry run passed, naming every input it passes: given with the version, it runs at once; given later, the version waiting for it runs from then on, its fix by a named fix's route")
 	standIns := map[string]int64{}
 	fs.Func("dry-run-stand-in", "with -dry-run, the stand-in value check doc v2 names for a depth or other input the head does not map, NAME=N (NAME as -depth-constant names it), passed to the dry run's check in its place, its source named in the record; with -resume, a corrected one (repeated)", func(v string) error {
 		name, number, ok := strings.Cut(v, "=")
@@ -5212,10 +5935,15 @@ fixed), 2 for a flag it refused. -resume takes only -state, the next dump's flag
 				return fmt.Errorf("-%s comes with -resume, once the database's architect ruled on a campaign under way", name)
 			}
 		}
+		for _, name := range campaignVersionFlagNames {
+			if given[name] && name != "recall-value" {
+				return fmt.Errorf("-%s comes with -resume, beside the fix or the new head whose check version it gives", name)
+			}
+		}
 	}
 	if *resume {
 		for name := range given {
-			if !slices.Contains(campaignResumeFlags, name) {
+			if !slices.Contains(campaignResumeFlags, name) && !slices.Contains(campaignVersionFlagNames, name) {
 				return fmt.Errorf("-resume takes the campaign's inputs from its state, so -%s is refused: start a new campaign to change it", name)
 			}
 		}
@@ -5248,13 +5976,30 @@ fixed), 2 for a flag it refused. -resume takes only -state, the next dump's flag
 				st.Outcome, st.InstancesAfter = nil, ""
 			}
 		}
+		// A fix that comes with a new head is a server-code fix; a check version comes with its fix or
+		// with a new head, whose commit may carry the Go test's.
+		serverFix := newHead && len(recallFixes) > 0
+		versionGiven := slices.ContainsFunc(campaignVersionFlagNames, func(name string) bool { return given[name] && name != "recall-version-dry-run" })
 		switch {
 		case newHead && !(given["server-commit"] && given["base-commit"] && given["dispatch-image"]):
 			return errors.New("-resume takes a new head as -server-commit, -base-commit and -dispatch-image together")
-		case newHead && !(newDump && last.RecallMissed):
-			return fmt.Errorf("-server-commit changes only on the next dump after a recall check missed, since the decision counts runs on one server commit: dump %d's check did not miss, or no next dump is given", last.Index)
+		case serverFix && len(recallFixes) > 1:
+			return errors.New("a server-code fix is one -recall-fix beside the -server-commit, -base-commit and -dispatch-image it brings")
+		case newHead && !serverFix && !(newDump && last.RecallMissed):
+			return fmt.Errorf("-server-commit changes only on the next dump after a recall check missed, or beside the -recall-fix that is a server-code fix, since the decision counts runs on one server commit: dump %d's check did not miss, or no next dump is given", last.Index)
 		case newDump && last.RecallMissed && !newHead:
 			return fmt.Errorf("dump %d's recall check missed on server commit %s: the next dump runs at a new -server-commit, with its -base-commit and -dispatch-image, whose depths are higher", last.Index, last.ServerCommit)
+		case versionGiven && len(recallFixes) != 1 && !newHead:
+			return errors.New("a check version comes beside the one -recall-fix it is, or a new head's -server-commit: -recall-version-command, -recall-version-input, -recall-version-commit, -recall-version-time, -recall-version-takes and -recall-value give it")
+		}
+		version := campaignVersionFlags{command: *recallVersionCommand, inputs: versionInputs, commit: *recallVersionCommit, time: campaignDuration(*recallVersionTime),
+			takes: versionTakes, values: recallValues, dryRun: *recallVersionDryRun}
+		rereport := false
+		if serverFix {
+			if err := c.serverFix(ctx, recallFixes[0], *serverCommit, *baseCommit, *dispatchImage, version); err != nil {
+				return err
+			}
+			rereport = true
 		}
 		if newDump {
 			switch {
@@ -5263,8 +6008,11 @@ fixed), 2 for a flag it refused. -resume takes only -state, the next dump's flag
 			case !snapshot.After(last.Snapshot):
 				return fmt.Errorf("-dump-snapshot %s is not after dump %d's %s", *dumpSnapshot, last.Index, stampUTC(last.Snapshot))
 			}
-			if newHead {
-				if err := c.newHead(ctx, last, *serverCommit, *baseCommit, *dispatchImage); err != nil {
+			if newHead && !serverFix {
+				if err := c.newHead(ctx, last, *serverCommit, *baseCommit, *dispatchImage, ""); err != nil {
+					return err
+				}
+				if err := c.headVersion(ctx, version, "", *serverCommit); err != nil {
 					return err
 				}
 			}
@@ -5323,14 +6071,23 @@ fixed), 2 for a flag it refused. -resume takes only -state, the next dump's flag
 			}
 		}
 		for _, v := range recallFixes {
-			d, cp, _, err := c.recallFixOf(v)
-			if err != nil {
+			if serverFix {
+				break
+			}
+			if _, _, _, err := c.fixedCopy(v); err != nil {
 				return err
 			}
-			if !waitsForFix(cp.Recall) && !c.waitsForHost(d, cp) {
-				return fmt.Errorf("-recall-fix %q names the copy %s, whose recall check neither holds its runs for a fix nor waits for a host", v, cp.Instance)
-			}
 			st.RecallFixes = append(st.RecallFixes, v)
+		}
+		switch {
+		case versionGiven && !newHead:
+			if err := c.fixVersion(ctx, recallFixes[0], version); err != nil {
+				return err
+			}
+		case given["recall-version-dry-run"] && !versionGiven && !newHead:
+			if err := c.proveWaiting(*recallVersionDryRun); err != nil {
+				return err
+			}
 		}
 		for _, v := range recallDecisions {
 			d, cp, decision, err := c.recallFixOf(v)
@@ -5341,6 +6098,11 @@ fixed), 2 for a flag it refused. -resume takes only -state, the next dump's flag
 				return fmt.Errorf("-recall-decision: %w", err)
 			}
 		}
+		// A campaign that stopped with a check holding its case waits for that check's fix or decision,
+		// and goes on once one comes.
+		if st.Outcome != nil && st.Outcome.Named == "" && (len(recallFixes) > 0 || len(recallDecisions) > 0 || given["recall-version-dry-run"]) {
+			st.Outcome, st.InstancesAfter = nil, ""
+		}
 		if given["campaign-storage-cap"] || given["campaign-storage-cap-source"] {
 			if st.Config.StorageCap, st.Config.StorageCapSource, err = campaignStorageCap(*storageCap, *storageCapSource); err != nil {
 				return err
@@ -5350,8 +6112,9 @@ fixed), 2 for a flag it refused. -resume takes only -state, the next dump's flag
 		if err := c.save(); err != nil {
 			return err
 		}
-		// The last report was made before the architect took the shape, so it asks for no second run of it.
-		if reopened {
+		// The last report was made before the architect took the shape, so it asks for no second run
+		// of it; or before a server-code fix moved its copy's runs to the next dump, so it holds them.
+		if reopened || rereport {
 			out, err := c.report(ctx)
 			if err != nil {
 				return err
@@ -5362,13 +6125,13 @@ fixed), 2 for a flag it refused. -resume takes only -state, the next dump's flag
 			}
 		}
 	} else {
-		if err := c.start(c.dir, given, campaignStart{
+		if err := c.start(ctx, c.dir, given, campaignStart{
 			table: *tablePath, bucket: *dumpBucket, prefix: *dumpPrefix, snapshot: snapshot, upArgs: *upArgsFile, replayArgs: *replayArgsFile,
 			prepareArgs: *prepareArgsFile, aprimeSQL: *aprimeSQL, neighbourProfile: *neighbourProfile, neighbourSchemaArgs: *neighbourSchemaArgs, secondRun: secondRun,
 			storageCap: *storageCap, storageCapSource: *storageCapSource,
 			config: campaignConfig{Project: *project, ProdInstance: *prodInstance, ProdAddress: *prodAddress, InstancePrefix: *instancePrefix,
 				ToolConfigMap: *toolConfigMap, ToolKey: *toolKey, ScratchSQLImage: *scratchSQLImage, Namespace: *namespace, ClusterSh: *clusterSh,
-				HubGrowth: *hubGrowth, DryRun: *dryRun,
+				HubGrowth: *hubGrowth, DryRun: *dryRun, RecallOnly: *recallOnly,
 				Image: *image, DispatchImage: *dispatchImage, BaseCommit: *baseCommit, JobDeadline: campaignDuration(*jobDeadline),
 				NeighbourTier: *neighbourTier, FirstWaveWaits: *firstWaveWaits, CopyTier: *copyTier, HyperdiskTier: *hyperdiskTier, CopyStorageGB: *copyStorageGB,
 				CopyTime: campaignDuration(*copyTime), Clone: campaignDuration(*clone), Warmup: campaignDuration(*warmup), Window: campaignDuration(*window),
@@ -5378,11 +6141,11 @@ fixed), 2 for a flag it refused. -resume takes only -state, the next dump's flag
 				HarnessLoadgen: *harnessLoadgen, DegradedEvidence: *degradedEvidence,
 				RulesSeedDSNFile: *rulesSeed, NamedChanges: *namedChanges, ServerCommit: *serverCommit, Repo: *repo, Floors: *floors,
 				RecallCommand: *recallCommand, RecallInputs: recallInputs, RecallSource: *recallSource, RecallCommit: *recallCommit,
-				RecallTestPackage: *recallTestPackage, RecallTestRun: *recallTestRun, RecallGOARCH: *recallGOARCH, RecallBuildLock: *recallBuildLock,
-				RecallTestSwitch: *recallTestSwitch, RecallDryRun: *recallDryRun,
+				RecallTestPackage: *recallTestPackage, RecallTestRun: *recallTestRun, RecallTestFiles: recallTestFiles, RecallGOARCH: *recallGOARCH,
+				RecallBuildLock: *recallBuildLock, RecallTestSwitch: *recallTestSwitch, RecallDryRun: *recallDryRun,
 				RecallTime: campaignDuration(*recallTime), DepthConstants: depthConstants, StandIns: standIns, NeighbourPrefix: *neighbourPrefix,
 				MarkSQL: *markSQL, MarkSource: *markSource, GuardSQL: *guardSQL, GuardSource: *guardSource},
-			headroom: *headroom,
+			headroom: *headroom, values: recallValues,
 		}); err != nil {
 			return err
 		}
@@ -5403,7 +6166,8 @@ fixed), 2 for a flag it refused. -resume takes only -state, the next dump's flag
 	return err
 }
 
-// campaignStart is a new campaign's inputs as its flags give them.
+// campaignStart is a new campaign's inputs as its flags give them; values are the check's inputs
+// given directly (-recall-value).
 type campaignStart struct {
 	table, bucket, prefix                 string
 	snapshot                              time.Time
@@ -5412,12 +6176,13 @@ type campaignStart struct {
 	neighbourSchemaArgs                   string
 	storageCap, storageCapSource          string
 	secondRun                             []string
+	values                                map[string]string
 	config                                campaignConfig
 }
 
 // start checks a new campaign's inputs, each refused by name, copies its files into the state
 // directory's inputs, and writes its first state.
-func (c *campaign) start(dir string, given map[string]bool, in campaignStart) error {
+func (c *campaign) start(ctx context.Context, dir string, given map[string]bool, in campaignStart) error {
 	cfg := in.config
 	required := []string{"table", "dump-bucket", "project", "prod-instance", "prod-address", "instance-prefix", "tool-configmap", "tool-key",
 		"namespace", "cluster-sh", "image", "dispatch-image", "base-commit", "up-args", "replay-args", "prepare-args", "copy-tier",
@@ -5439,6 +6204,8 @@ func (c *campaign) start(dir string, given map[string]bool, in campaignStart) er
 		return err
 	}
 	switch {
+	case cfg.RecallOnly && !cfg.DryRun:
+		return errors.New("-recall-only goes with -dry-run: it is the dry run's recall part alone")
 	case cfg.DryRun && cfg.HubGrowth != "":
 		return errors.New("-hub-growth is refused with -dry-run: the dry run measures the hub store's growth itself")
 	case !cfg.DryRun && cfg.HubGrowth == "":
@@ -5538,8 +6305,14 @@ func (c *campaign) start(dir string, given map[string]bool, in campaignStart) er
 			return err
 		}
 	}
+	if cfg.RecallTestPackage != "" && len(cfg.RecallTestFiles) == 0 {
+		cfg.RecallTestFiles = campaignRecallTestFiles
+	}
 	if err := checkRecallInputs(cfg); err != nil {
 		return err
+	}
+	if len(in.values) > 0 && cfg.RecallCommand == "" && cfg.RecallTestPackage == "" {
+		return errors.New("-recall-value goes with a recall check, -recall-command or -recall-test-package")
 	}
 	if !(cfg.PrewarmSessionMiBps > 0 && cfg.PrewarmProbeMs > 0) {
 		return fmt.Errorf("-prewarm-session-mibps %g and -prewarm-probe-ms %g must be above 0: a restart's session count is computed from them", cfg.PrewarmSessionMiBps, cfg.PrewarmProbeMs)
@@ -5627,18 +6400,18 @@ func (c *campaign) start(dir string, given map[string]bool, in campaignStart) er
 	if cfg.GuardSQL, err = keep(cfg.GuardSQL, "guard.sql"); err != nil {
 		return err
 	}
-	// The check's script finds each of its files beside it by its name, so each keeps it.
-	if cfg.RecallCommand != "" {
-		if err := os.MkdirAll(filepath.Join(inputs, "recall"), 0o755); err != nil {
+	// The check's first version: the psql reference's files, kept, or the Go test's own files at the
+	// server commit, which a dry run must have run with every input this campaign passes.
+	var version *campaignRecallVersion
+	switch {
+	case cfg.RecallCommand != "":
+		if version, err = c.keepPsqlVersion(cfg.RecallCommand, cfg.RecallInputs, cfg.RecallCommit); err != nil {
 			return err
 		}
-		if cfg.RecallCommand, err = keep(cfg.RecallCommand, filepath.Join("recall", filepath.Base(cfg.RecallCommand))); err != nil {
+		cfg.RecallCommand, cfg.RecallInputs = version.Command, version.Inputs
+	case cfg.RecallTestPackage != "":
+		if version, err = goTestVersion(ctx, c.tools, cfg, cfg.ServerCommit); err != nil {
 			return err
-		}
-		for i, f := range cfg.RecallInputs {
-			if cfg.RecallInputs[i], err = keep(f, filepath.Join("recall", filepath.Base(f))); err != nil {
-				return err
-			}
 		}
 	}
 	if cfg.RecallBuildLock != "" {
@@ -5646,11 +6419,16 @@ func (c *campaign) start(dir string, given map[string]bool, in campaignStart) er
 			return err
 		}
 	}
+	var versions []*campaignRecallVersion
+	if version != nil {
+		version.Time, version.Values = cfg.RecallTime, in.values
+		versions = append(versions, version)
+	}
 	if cfg.RecallDryRun != "" {
 		if cfg.RecallDryRun, err = keep(cfg.RecallDryRun, campaignDryRunCheckFile); err != nil {
 			return err
 		}
-		if err := refuseUnprovenCheck(cfg); err != nil {
+		if err := refuseUnprovenCheck(cfg, version); err != nil {
 			return err
 		}
 	}
@@ -5659,7 +6437,7 @@ func (c *campaign) start(dir string, given map[string]bool, in campaignStart) er
 		return err
 	}
 	c.table = table
-	c.st = &campaignState{Schema: campaignSchema, ID: "c" + hex.EncodeToString(id), StartedAt: c.now(), Config: cfg,
+	c.st = &campaignState{Schema: campaignSchema, ID: "c" + hex.EncodeToString(id), StartedAt: c.now(), Config: cfg, RecallVersions: versions,
 		Dumps: []*campaignDump{{Index: 1, Bucket: in.bucket, Prefix: in.prefix, Snapshot: in.snapshot, ServerCommit: cfg.ServerCommit}}, SecondRun: in.secondRun,
 		FailureStops: map[string]string{}}
 	return c.save()
@@ -5687,12 +6465,12 @@ func checkRecallInputs(cfg campaignConfig) error {
 		return errors.New("-recall-dry-run is required: a campaign starts only with a check version a dry run ran with every input the campaign passes, its dry-run-check.json")
 	case binary && !campaignFullCommit(cfg.ServerCommit):
 		return fmt.Errorf("-server-commit %q is not a full commit (40 lower-case hex digits): the recall check's test is built at it, and its record names it", cfg.ServerCommit)
-	case !binary && (cfg.RecallTestRun != "" || cfg.RecallGOARCH != "" || cfg.RecallBuildLock != ""):
-		return errors.New("-recall-test-run, -recall-goarch and -recall-build-lock go with -recall-test-package")
+	case !binary && (cfg.RecallTestRun != "" || cfg.RecallGOARCH != "" || cfg.RecallBuildLock != "" || len(cfg.RecallTestFiles) > 0):
+		return errors.New("-recall-test-run, -recall-test-file, -recall-goarch and -recall-build-lock go with -recall-test-package")
 	case !psql && !binary && cfg.DryRun:
 		return errors.New("-dry-run runs the recall check through its route: give -recall-command or -recall-test-package")
-	case !psql && !binary && (cfg.RecallTime != 0 || len(cfg.DepthConstants) > 0):
-		return errors.New("-recall-time and -depth-constant go with a recall check, -recall-command or -recall-test-package")
+	case !psql && !binary && (cfg.RecallTime != 0 || len(cfg.DepthConstants) > 0 || cfg.RecallDryRun != ""):
+		return errors.New("-recall-time, -depth-constant and -recall-dry-run go with a recall check, -recall-command or -recall-test-package")
 	case !psql && !binary:
 		return nil
 	case cfg.RecallTime <= 0:
@@ -5718,74 +6496,29 @@ func checkRecallInputs(cfg campaignConfig) error {
 const campaignDryRunCheckFile = "dry-run-check.json"
 
 // campaignCheckProof is campaignDryRunCheckFile: the check's version, the names of the inputs the
-// dry run passed it, its given time, and the check's record.
+// dry run passed it, its given time, and the check's record; RecallOnly says the dry run was its
+// recall part alone, Failure why its check did not pass, and InputFault, where it refused an input
+// the campaign passed, which one.
 type campaignCheckProof struct {
 	Version    map[string]string `json:"version"`
 	Inputs     []string          `json:"inputs"`
 	RecallTime campaignDuration  `json:"recall_time"`
 	Record     string            `json:"record"`
+	RecallOnly bool              `json:"recall_only,omitempty"`
+	Failure    string            `json:"failure,omitempty"`
+	InputFault string            `json:"input_fault,omitempty"`
 }
 
-// checkVersion is the version of the check cfg runs at the server commit server: each psql file's
-// sha256 by its name, or the Go test's package and test and that commit, which it is built at.
-func checkVersion(cfg campaignConfig, server string) (map[string]string, error) {
-	if cfg.RecallTestPackage != "" {
-		return map[string]string{"test": cfg.RecallTestPackage + " " + cfg.RecallTestRun, "commit": server}, nil
-	}
-	v := map[string]string{}
-	for _, f := range append([]string{cfg.RecallCommand}, cfg.RecallInputs...) {
-		b, err := os.ReadFile(f)
-		if err != nil {
-			return nil, err
-		}
-		sum := sha256.Sum256(b)
-		v[filepath.Base(f)] = hex.EncodeToString(sum[:])
-	}
-	return v, nil
-}
-
-// checkInputs are the names of the inputs a campaign of cfg passes its check: the DSN's and the five
-// other variables, and the guard's and the check's own (both prefixes, frozen_at, the 20 depths, t
-// and cap), as psql -v, or in the Go test's env in capitals.
-func checkInputs(cfg campaignConfig) []string {
-	names := []string{"COPY_HOST", "PROD_ADDRESS", "HEAD_SHA", "MAIN_SHA", "COPY_MULTIPLE", "COPY_DSN"}
-	vars := append([]string{"neighbour_prefix", "instance_prefix", "frozen_at"}, campaignCheckNames()...)
-	if cfg.RecallTestPackage != "" {
-		names[len(names)-1] = campaignGoTestDSNEnv
-		for i, v := range vars {
-			vars[i] = strings.ToUpper(v)
-		}
-	}
-	names = append(names, vars...)
-	slices.Sort(names)
-	return names
-}
-
-// refuseUnprovenCheck refuses a campaign whose check version no dry run ran with every input the
+// refuseUnprovenCheck refuses a campaign whose check version v no dry run ran with every input the
 // campaign passes (cfg.RecallDryRun's record), and a Go test whose dry run's time is not the time
 // that bounds its Jobs here. A later version is a named fix, run by the fix route.
-func refuseUnprovenCheck(cfg campaignConfig) error {
+func refuseUnprovenCheck(cfg campaignConfig, v *campaignRecallVersion) error {
 	proof, _, err := readStepFile[campaignCheckProof](cfg.RecallDryRun, "dry-run check", "a dry run's dry-run-check.json", false)
+	if err == nil {
+		err = checkProof(proof, cfg.RecallTestPackage != "", v)
+	}
 	if err != nil {
 		return fmt.Errorf("-recall-dry-run: %w", err)
-	}
-	version, err := checkVersion(cfg, cfg.ServerCommit)
-	if err != nil {
-		return err
-	}
-	var missing []string
-	for _, name := range checkInputs(cfg) {
-		if !slices.Contains(proof.Inputs, name) {
-			missing = append(missing, name)
-		}
-	}
-	switch {
-	case !maps.Equal(proof.Version, version):
-		return fmt.Errorf("-recall-dry-run: no dry run ran this check version (%v): the dry run ran %v; run a dry run with it first", version, proof.Version)
-	case len(missing) > 0:
-		return fmt.Errorf("-recall-dry-run: the dry run passed its check no %s, which this campaign passes; run a dry run with every input first", strings.Join(missing, ", "))
-	case cfg.RecallTestPackage != "" && proof.RecallTime != cfg.RecallTime:
-		return fmt.Errorf("-recall-time %s is not the Go test's time %s the dry run checked by the fit rule, which bounds its Jobs", time.Duration(cfg.RecallTime), time.Duration(proof.RecallTime))
 	}
 	return nil
 }
@@ -6394,10 +7127,11 @@ func (podCampaignTools) MeaningBounds(ctx context.Context, binary, repo, commit 
 	return string(out), nil
 }
 
-// newHead takes the campaign up at a new head after a recall check missed on dump missed: the new
-// commit's depths must each be at least the missed commit's and one of them higher, and the base and
+// newHead takes the campaign up at a new head from dump from on: after a recall check missed there,
+// the new commit's depths must each be at least the missed commit's and one of them higher; for a
+// server-code fix (fix, its reference) the new commit is the fix, whatever its depths. The base and
 // the checks are read again before the next dump's first create.
-func (c *campaign) newHead(ctx context.Context, missed *campaignDump, server, base, image string) error {
+func (c *campaign) newHead(ctx context.Context, from *campaignDump, server, base, image, fix string) error {
 	switch {
 	case !campaignDigestRef(image):
 		return fmt.Errorf("-dispatch-image %q is not REF@sha256:<64 hex digits>: a Job runs an image by digest", image)
@@ -6410,34 +7144,51 @@ func (c *campaign) newHead(ctx context.Context, missed *campaignDump, server, ba
 	if err != nil {
 		return err
 	}
-	higher := false
-	for _, name := range slices.Sorted(maps.Keys(c.st.Config.DepthConstants)) {
-		// The check's other inputs neither need raising nor block a raise.
-		if slices.Contains(campaignCheckInputs, name) {
-			continue
+	if fix == "" {
+		higher := false
+		for _, name := range slices.Sorted(maps.Keys(c.st.Config.DepthConstants)) {
+			// The check's other inputs neither need raising nor block a raise.
+			if slices.Contains(campaignCheckInputs, name) {
+				continue
+			}
+			was, now := from.Depths[name], depths[name]
+			if now < was {
+				return fmt.Errorf("-server-commit %s lowers the depth %s (%s) from %d at the missed commit %s to %d", server, name, c.st.Config.DepthConstants[name], was, from.ServerCommit, now)
+			}
+			higher = higher || now > was
 		}
-		was, now := missed.Depths[name], depths[name]
-		if now < was {
-			return fmt.Errorf("-server-commit %s lowers the depth %s (%s) from %d at the missed commit %s to %d", server, name, c.st.Config.DepthConstants[name], was, missed.ServerCommit, now)
+		if !higher {
+			return fmt.Errorf("-server-commit %s raises no depth over the missed commit %s's (%v there, %v here), so its recall check would miss again", server, from.ServerCommit, from.Depths, depths)
 		}
-		higher = higher || now > was
-	}
-	if !higher {
-		return fmt.Errorf("-server-commit %s raises no depth over the missed commit %s's (%v there, %v here), so its recall check would miss again", server, missed.ServerCommit, missed.Depths, depths)
 	}
 	c.st.Config.ServerCommit, c.st.Config.BaseCommit, c.st.Config.DispatchImage = server, base, image
 	c.st.Checks = nil
-	c.say("the next dump runs at server commit %s, depths %v (the missed commit %s's were %v)", server, depths, missed.ServerCommit, missed.Depths)
+	c.say("the next dump runs at server commit %s, depths %v (dump %d's commit %s's were %v)%s", server, depths, from.Index, from.ServerCommit, from.Depths,
+		map[bool]string{true: "", false: ", the server-code fix " + fix}[fix == ""])
 	return nil
 }
 
+// constants maps each of the check's inputs read from the server build to its constant PKG.NAME:
+// -depth-constant's and each check version's own.
+func (c *campaign) constants() map[string]string {
+	constants := maps.Clone(c.st.Config.DepthConstants)
+	for _, v := range c.st.RecallVersions {
+		if constants == nil && len(v.Constants) > 0 {
+			constants = map[string]string{}
+		}
+		maps.Copy(constants, v.Constants)
+	}
+	return constants
+}
+
 // meaningAt reads meaning-bounds at a head's commit: its exact-read bounds, its record, and there
-// each of the check's depths, by its name, as its depth constant's value.
+// each of the check's depths and other constants, by its name, as its constant's value.
 func (c *campaign) meaningAt(ctx context.Context, commit string) ([]string, json.RawMessage, map[string]int64, error) {
 	cfg := c.st.Config
-	names := slices.Sorted(maps.Keys(cfg.DepthConstants))
+	mapped := c.constants()
+	names := slices.Sorted(maps.Keys(mapped))
 	// Two depths may share a constant, which meaning-bounds reads once.
-	constants := slices.Compact(slices.Sorted(maps.Values(cfg.DepthConstants)))
+	constants := slices.Compact(slices.Sorted(maps.Values(mapped)))
 	out, err := c.tools.MeaningBounds(ctx, cfg.HarnessLoadgen, cfg.Repo, commit, constants)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("meaning-bounds at the head's commit %s: %w", commit, err)
@@ -6456,12 +7207,12 @@ func (c *campaign) meaningAt(ctx context.Context, commit string) ([]string, json
 	}
 	var depths map[string]int64
 	for _, name := range names {
-		v, ok := rec.Constants[cfg.DepthConstants[name]]
+		v, ok := rec.Constants[mapped[name]]
 		if _, standIn := cfg.StandIns[name]; !ok && standIn {
 			continue
 		}
 		if !ok {
-			return nil, nil, nil, fmt.Errorf("meaning-bounds' record at %s holds no value of the depth constant %s, the check's %s", commit, cfg.DepthConstants[name], name)
+			return nil, nil, nil, fmt.Errorf("meaning-bounds' record at %s holds no value of the depth constant %s, the check's %s", commit, mapped[name], name)
 		}
 		if depths == nil {
 			depths = map[string]int64{}
@@ -6511,11 +7262,13 @@ func (podCampaignTools) UnruledTables(ctx context.Context, dsnFile string) ([]st
 	return copyTablesWithNoRule(ctx, database.Pool)
 }
 
-// BuildRecallTest builds the Go test package pkg at commit, in a git worktree of repo removed
-// after, static (CGO_ENABLED=0) for linux and goarch, with go test -c -p 2 since the pod's memory
-// is shared, into out through a file renamed over it, so a cut build leaves no binary. It holds the
-// lock file lock throughout, so no other build in the pod runs beside it.
-func (podCampaignTools) BuildRecallTest(ctx context.Context, repo, commit, pkg, goarch, lock, out string) error {
+// BuildRecallTest builds the Go test package pkg at the server commit server, in a git worktree of
+// repo removed after, with the test's own files (files, each a file or a directory ending in /) taken
+// whole from the commit from where it is another, static (CGO_ENABLED=0) for linux and goarch, with
+// go test -c -p 2 since the pod's memory is shared, into out through a file renamed over it, so a cut
+// build leaves no binary. It holds the lock file lock throughout, so no other build in the pod runs
+// beside it.
+func (podCampaignTools) BuildRecallTest(ctx context.Context, repo, server, from string, files []string, pkg, goarch, lock, out string) error {
 	held, err := os.OpenFile(lock, os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
 		return err
@@ -6538,14 +7291,59 @@ func (podCampaignTools) BuildRecallTest(ctx context.Context, repo, commit, pkg, 
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 	tree := filepath.Join(tmp, "tree")
-	if err := run(repo, nil, "git", "worktree", "add", "--detach", tree, commit); err != nil {
+	if err := run(repo, nil, "git", "worktree", "add", "--detach", tree, server); err != nil {
 		return err
 	}
 	defer func() { _ = run(repo, nil, "git", "worktree", "remove", "--force", tree) }()
+	if from != server {
+		// A file the test's own files at from no longer hold goes too.
+		if err := run(tree, nil, "git", append([]string{"rm", "-r", "-q", "--ignore-unmatch", "--"}, files...)...); err != nil {
+			return err
+		}
+		if err := run(tree, nil, "git", append([]string{"checkout", from, "--"}, files...)...); err != nil {
+			return err
+		}
+	}
 	if err := run(tree, []string{"CGO_ENABLED=0", "GOOS=linux", "GOARCH=" + goarch}, "go", "test", "-c", "-p", "2", "-o", out+".tmp", pkg); err != nil {
 		return err
 	}
 	return os.Rename(out+".tmp", out)
+}
+
+// RecallTestFiles gives each file under paths (a file, or a directory ending in /) at commit in
+// repo, by its path, the sha256 of its content, refusing a path that names no file there.
+func (podCampaignTools) RecallTestFiles(ctx context.Context, repo, commit string, paths []string) (map[string]string, error) {
+	git := func(args ...string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Dir = repo
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			return nil, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		}
+		return out, nil
+	}
+	files := map[string]string{}
+	for _, p := range paths {
+		list, err := git("ls-tree", "-r", "-z", "--name-only", commit, "--", p)
+		if err != nil {
+			return nil, err
+		}
+		names := strings.FieldsFunc(string(list), func(r rune) bool { return r == 0 })
+		if len(names) == 0 {
+			return nil, fmt.Errorf("%s names no file at %s in %s", p, commit, repo)
+		}
+		for _, name := range names {
+			b, err := git("cat-file", "blob", commit+":"+name)
+			if err != nil {
+				return nil, err
+			}
+			sum := sha256.Sum256(b)
+			files[name] = hex.EncodeToString(sum[:])
+		}
+	}
+	return files, nil
 }
 
 func (podCampaignTools) Catalog(ctx context.Context, clusterSh, namespace, image, out string) error {

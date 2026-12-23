@@ -8061,8 +8061,10 @@ provision_seen=$tmp/provision-log-seen
   chmod +x "$FIXTUREBUCKETS"
   : >"$provision_seen"
   set -T
+  # BASH_COMMAND is the command's text before expansion, timeout 300 kubectl ... port-forward
+  # "svc/${P}nats" :4222; its first look is the parent's, just before the background shell forks.
   # shellcheck disable=SC2016 # expanded when the trap runs, inside nats_provision
-  trap '[[ $BASH_COMMAND != *" port-forward svc/nats "* ]] || { [ -e "$RUN_DIR/logs/nats-provision.log" ] && echo present || echo missing; } >>"$provision_seen"' DEBUG
+  trap '[[ $BASH_COMMAND != "timeout 300 kubectl"*" port-forward "* ]] || [ -s "$provision_seen" ] || { [ -e "$RUN_DIR/logs/nats-provision.log" ] && echo present || echo missing; } >>"$provision_seen"' DEBUG
   nats_provision
   trap - DEBUG
   [ "$(cat "$provision_seen")" = present ] ||
@@ -8674,8 +8676,8 @@ grep -q -- '-server http://dispatch-rank.loadtest-test.svc:8766' "$fake/rank-clo
 grep -q 'DSN_DBNAME=dispatch_rank' "$fake/rank-clone-runs" || fail "the source's ranking does not read dispatch_rank: $(cat "$fake/rank-clone-runs")"
 grep -q -- '-out /work/copy' "$fake/rank-clone-runs" || fail "the source's ranking does not write /work/copy: $(cat "$fake/rank-clone-runs")"
 grep -qE 'scale deployment dispatch-rank --replicas 0' "$fake/kubectl.log" || fail "copy did not scale dispatch-rank to 0"
-grep -qE 'delete deployment dispatch-rank service dispatch-rank dispatch-rank-pprof' "$fake/kubectl.log" ||
-  fail "copy did not delete every object the ranking render made: $(grep 'delete deployment dispatch-rank' "$fake/kubectl.log" || echo none)"
+grep -qE 'delete deployment/dispatch-rank service/dispatch-rank service/dispatch-rank-pprof' "$fake/kubectl.log" ||
+  fail "copy did not delete every object the ranking render made: $(grep 'delete deployment/dispatch-rank' "$fake/kubectl.log" || echo none)"
 # Steps 2 to 5 ran as runner jobs, in order (each record's first line names its job).
 [ "$(grep -oE '^copy-[a-z-]+ sh -c' "$fake/runner-starts" | awk '{print $1}' | paste -sd, -)" = copy-rank-make,copy-rank-drop,copy-multiply,copy-probe,copy-seed-finish,copy-rank-copy ] ||
   fail "copy's runner jobs did not run in order: $(grep -oE '^copy-[a-z-]+ sh -c' "$fake/runner-starts" | awk '{print $1}' | paste -sd, -)"

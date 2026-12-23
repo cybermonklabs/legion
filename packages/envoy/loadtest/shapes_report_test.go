@@ -1048,6 +1048,35 @@ func TestShapesReportHoldsACopyOnACampaignInputFaultAndCountsANoProofRuledAPass(
 	}
 }
 
+func TestShapesReportPassesOverADumpWhoseRecallCheckCountsTowardNoStop(t *testing.T) {
+	missOn := func(dump, copyID string) testRun {
+		return withRecall(on(shared("a", 3000, passingLines()), dump, copyID, "first", 1), recallMissed)
+	}
+	b := on(shared("b", 3500, passingLines()), testDump1, "copy-b", "first", 1)
+	waitsOn2 := withRecall(on(shared("a", 3000, passingLines()), testDump2, "copy-2", "first", 1), recallNone)
+	for _, c := range []struct{ fault, outcome, pending string }{
+		{"campaign_input", "no_result", "held:"}, {"awaiting_dry_run", "no_result", "pending:"}, {"awaiting_dry_run", "invalid", "pending:"},
+	} {
+		// A miss on dump 1, a check on dump 2 whose fault counts toward no stop, a miss on dump 3.
+		root := t.TempDir()
+		record := filepath.Join(root, "dump-2.json")
+		if err := os.WriteFile(record, []byte(`{"instance": "scratch-a-2", "server_commit": "`+testCommit+`", "command_sha256": "5eed", "ended_at": "2026-12-08T20:30:00Z", "exit_status": 3, "outcome": "`+c.outcome+`", "fault": "`+c.fault+`"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sum, _ := runShapesReportIn(t, root, []string{"-recall", "copy-2=" + record}, missOn(testDump1, "copy-1"), b, waitsOn2, missOn(testDump3, "copy-3"))
+		if len(sum.CopiesStopped) != 1 || sum.CopiesStopped[0].Copy != "copy-3" || !slices.Equal(sum.CopiesStopped[0].Shapes, []string{"a"}) ||
+			!strings.Contains(sum.CopiesStopped[0].Reason, testDump1) || !strings.Contains(sum.CopiesStopped[0].Reason, testDump3) {
+			t.Fatalf("%s %s: copies_stopped %+v, want copy-3's runs, a's, stopped on the misses on dumps 1 and 3: dump 2's check counts toward no stop and breaks no row", c.fault, c.outcome, sum.CopiesStopped)
+		}
+		a := shapeNamed(t, sum, "a")
+		i := slices.IndexFunc(a.Runs, func(r shapeRun) bool { return r.Record.Copy == "copy-2" })
+		held := slices.ContainsFunc(sum.CopiesHeldCheck, func(h shapeCopyStop) bool { return h.Copy == "copy-2" })
+		if i < 0 || a.Runs[i].NextDump || !strings.HasPrefix(a.Runs[i].Pending, c.pending) || held != (c.fault == "campaign_input") {
+			t.Fatalf("%s %s: a's dump-2 run %+v, copy-2 in copies_held_check %v, want it %s and not moved, and the copy held only for an input refusal: a fix waiting for its dry run holds nothing", c.fault, c.outcome, a.Runs, held, c.pending)
+		}
+	}
+}
+
 // writeRecallForm writes a recall record of the form before outcome, exit_status and passed alone,
 // and returns its path.
 func writeRecallForm(t *testing.T, root string) string {
