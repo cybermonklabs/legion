@@ -8,7 +8,6 @@ oci.pull(
         "linux/arm64/v8",
     ],
 )
-
 oci.pull(
     name = "ci_clickhouse_server",
     digest = "sha256:8b28eb09479c36c4533eec7a6268917d04ba3a6fd90e3f4205f70e761b6d7779",
@@ -18,7 +17,6 @@ oci.pull(
         "linux/arm64",
     ],
 )
-
 oci.pull(
     name = "ci_nats_2_10",
     digest = "sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f",
@@ -28,7 +26,6 @@ oci.pull(
         "linux/arm64/v8",
     ],
 )
-
 oci.pull(
     name = "ci_nats_2_15_4",
     digest = "sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d",
@@ -38,7 +35,6 @@ oci.pull(
         "linux/arm64/v8",
     ],
 )
-
 oci.pull(
     name = "ci_nats_2_15_4_alpine",
     digest = "sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523",
@@ -48,7 +44,6 @@ oci.pull(
         "linux/arm64/v8",
     ],
 )
-
 oci.pull(
     name = "ci_pgvector_textsearch",
     digest = "sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442",
@@ -58,7 +53,6 @@ oci.pull(
         "linux/arm64",
     ],
 )
-
 oci.pull(
     name = "ci_playwright_v1_64_1_noble",
     digest = "sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f",
@@ -68,7 +62,6 @@ oci.pull(
         "linux/arm64",
     ],
 )
-
 oci.pull(
     name = "ci_redpanda_connect",
     digest = "sha256:ab3201976be78c5c3cf96abe4931a208b450cea368ad181c0e3e413429b2fc3e",
@@ -78,7 +71,6 @@ oci.pull(
         "linux/arm64",
     ],
 )
-
 oci.pull(
     name = "ci_ubuntu_24_04",
     digest = "sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55",

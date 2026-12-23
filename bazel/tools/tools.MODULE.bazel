@@ -1,15 +1,3 @@
-alpine_tools = use_repo_rule("//bazel/tools:alpine_tools.bzl", "alpine_tools")
-
-alpine_tools(
-    name = "alpine_tools_linux_amd64",
-    arch = "x86_64",
-)
-
-alpine_tools(
-    name = "alpine_tools_linux_arm64",
-    arch = "aarch64",
-)
-
 ci_tools_archive = use_repo_rule("//bazel:ci_tools.bzl", "ci_tools_archive")
 
 ci_tools_archive(
@@ -416,30 +404,6 @@ ci_tools_archive(
     row = "watchman-aarch64",
 )
 
-deb_package = use_repo_rule("//bazel/deb:repositories.bzl", "deb_package")
-
-deb_package(
-    name = "bubblewrap",
-    executables = {"bwrap": "usr/bin/bwrap"},
-    package = "bubblewrap",
-)
-
-deb_package(
-    name = "postgresql",
-    executables = {
-        "pg_dump": "usr/lib/postgresql/18/bin/pg_dump",
-        "pg_restore": "usr/lib/postgresql/18/bin/pg_restore",
-        "psql": "usr/lib/postgresql/18/bin/psql",
-    },
-    package = "postgresql",
-)
-
-deb_package(
-    name = "tmux",
-    executables = {"tmux": "usr/bin/tmux"},
-    package = "tmux",
-)
-
 http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
 
 http_file(
@@ -456,6 +420,18 @@ http_file(
     executable = True,
     sha256 = "d26373b19e89160546d15407516cc59f453030d9bc5b43ba7faf16f7b4980137",
     urls = ["https://github.com/docker/compose/releases/download/v2.40.3/docker-compose-linux-aarch64"],
+)
+
+pinned_release_archive = use_repo_rule("//bazel:ci_tools.bzl", "pinned_release_archive")
+
+pinned_release_archive(
+    name = "omp_linux_amd64",
+    build_file_content = 'exports_files(["bin/omp"])',
+    digest_arg = "OMP_SHA256",
+    digest_file = "//packages/daemon:docker/worker.Dockerfile",
+    pin = "//:.omp-pin",
+    strip_prefix = "omp-v{version}-linux-x64",
+    url = "https://github.com/{owner}/{repo}/releases/download/v{version}/omp-v{version}-linux-x64.tar.gz",
 )
 
 npm_pinned_tarball = use_repo_rule("//bazel:ci_tools.bzl", "npm_pinned_tarball")
@@ -492,16 +468,4 @@ npm_pinned_tarball(
     pin = "//:.codex-pin",
     pin_integrity = True,
     version = "{version}-linux-arm64",
-)
-
-pinned_release_archive = use_repo_rule("//bazel:ci_tools.bzl", "pinned_release_archive")
-
-pinned_release_archive(
-    name = "omp_linux_amd64",
-    build_file_content = 'exports_files(["bin/omp"])',
-    digest_arg = "OMP_SHA256",
-    digest_file = "//packages/daemon:docker/worker.Dockerfile",
-    pin = "//:.omp-pin",
-    strip_prefix = "omp-v{version}-linux-x64",
-    url = "https://github.com/{owner}/{repo}/releases/download/v{version}/omp-v{version}-linux-x64.tar.gz",
 )

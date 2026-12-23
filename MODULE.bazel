@@ -38,8 +38,8 @@ bazel_dep(name = "rules_oci", version = "2.3.5")
 bazel_dep(name = "tar.bzl", version = "0.7.0")
 
 include("//bazel/images:images.MODULE.bazel")
+
 include("//bazel/tools:tools.MODULE.bazel")
-include("//bazel:archives.MODULE.bazel")
 
 # Go: the SDK of go.work's go line, and one version of each Go module for the five modules of the
 # root workspace (packages/daemon, packages/daemon/stockgit, packages/envoy, packages/envoy/infra
@@ -287,6 +287,8 @@ bun_install(
     package_json = "//packages/daemon:docker/codegraph/package.json",
 )
 
+include("//bazel:archives.MODULE.bazel")
+
 # PostgreSQL 18 with pgvector, PostgreSQL 16 and PgBouncer 1.25.2, one tree of each for each CPU
 # type (bazel/postgres/extensions.bzl).
 postgres = use_extension("//bazel/postgres:extensions.bzl", "postgres")
@@ -332,6 +334,30 @@ quality_npm_cache = use_repo_rule("//tools/quality/internal/tools:npm_cache.bzl"
 
 quality_npm_cache(name = "quality_npm_cache")
 
+deb_package = use_repo_rule("//bazel/deb:repositories.bzl", "deb_package")
+
+deb_package(
+    name = "bubblewrap",
+    executables = {"bwrap": "usr/bin/bwrap"},
+    package = "bubblewrap",
+)
+
+deb_package(
+    name = "postgresql",
+    executables = {
+        "pg_dump": "usr/lib/postgresql/18/bin/pg_dump",
+        "pg_restore": "usr/lib/postgresql/18/bin/pg_restore",
+        "psql": "usr/lib/postgresql/18/bin/psql",
+    },
+    package = "postgresql",
+)
+
+deb_package(
+    name = "tmux",
+    executables = {"tmux": "usr/bin/tmux"},
+    package = "tmux",
+)
+
 # The bytes a test compares at the change base, LEGION_BASE_SHA, read in a repository keyed on it
 # (bazel/change_base.bzl), so the test reads them in the sandbox and its key holds them: the
 # Dispatch store's migrations, with which //packages/envoy/internal/dispatch/store:store_test's
@@ -363,6 +389,19 @@ change_base(
 registry_inputs = use_repo_rule("//tools/moves/registry:inputs.bzl", "registry_inputs")
 
 registry_inputs(name = "registry_inputs")
+
+# Git, with its pinned libraries and templates.
+alpine_tools = use_repo_rule("//bazel/tools:alpine_tools.bzl", "alpine_tools")
+
+alpine_tools(
+    name = "alpine_tools_linux_amd64",
+    arch = "x86_64",
+)
+
+alpine_tools(
+    name = "alpine_tools_linux_arm64",
+    arch = "aarch64",
+)
 
 # The commits of the earlier Dispatch builds the two-build tests run beside this tree, as
 # @dispatch_build_pins//:pins.bzl's PINS, from packages/envoy/scripts/dispatch-build-pins.txt
