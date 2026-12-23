@@ -159,10 +159,6 @@ func trailerWrapperDir(t *testing.T, legion string) string {
 	return bin
 }
 
-// A tmux pane's git runs the next git on PATH after its own directory, a host's git script
-// included: the script receives each argument of a commit, the trailers among them, and the
-// commit carries both lines. With no LEGION_* variable in the environment, a `git status` and a
-// `git commit` still reach the script, and the commit carries the session line alone.
 func TestGitWrapperAfterRunsTheNextGitOnPathAScriptIncluded(t *testing.T) {
 	t.Parallel()
 	git := fixturegit.CompiledGit(t)
@@ -249,21 +245,6 @@ const realGit = `real_git() {
 }
 `
 
-// A host's git wrapper that runs the git after its own PATH entry, as dotfiles' shim does, ends
-// when PATH names the pane's git twice around it, and when it names the host's wrapper twice
-// around the pane's git: the host's wrapper runs, and the commit carries each line once. It ends
-// too when the host's wrapper puts a new entry in front of PATH before it runs the next git, which
-// moves every entry's index.
-//
-// A host's wrapper that runs the first git on PATH that is not itself ends too: a compiled one,
-// whose runs the chain lists as it lists a script's (the commit is made once, with both lines),
-// and a script reached through two PATH entries that name one directory, one a symbolic link to
-// the other (the chain compares files, so the script runs once). Where PATH holds no real git,
-// two such scripts, or one compiled wrapper, run one another and the pane's git without end, and
-// the pane's git stops the chain with exit 127 and says so.
-//
-// Each case runs `sh -c 'git …'` with the case's PATH in the command's environment, since
-// exec.Command("git") would look git up on the test process's own PATH.
 func TestGitWrapperAfterEndsAHostWrapperLoop(t *testing.T) {
 	t.Parallel()
 	git := fixturegit.CompiledGit(t)
@@ -427,11 +408,6 @@ func copyExecutable(t *testing.T, from, to string) {
 	}
 }
 
-// A WRAPPED_GIT_AT that names no git on PATH is stale and no re-entry: the commit through the
-// pane's git carries both lines. Among the values are some of another form. The pane's git starts
-// a new chain for the git it runs, so an alias `!env` run through it sees the variable name that
-// git alone: a git that git itself starts never reaches the pane's git, so the value in a real
-// git's environment changes nothing.
 func TestGitWrapperAfterClearsAMarkerItDoesNotNeed(t *testing.T) {
 	t.Parallel()
 	git := fixturegit.CompiledGit(t)
@@ -463,9 +439,6 @@ func TestGitWrapperAfterClearsAMarkerItDoesNotNeed(t *testing.T) {
 	}
 }
 
-// The pane's git replaces itself with the next git: a script there sees the pid of the process
-// that ran legion as its own, and that process's parent as its parent. So a host's wrapper that
-// reads its parent (dotfiles' from_jj) sees jj when jj ran git.
 func TestGitWrapperAfterExecsTheNextGit(t *testing.T) {
 	t.Parallel()
 	legion := trailerLegion(t)
@@ -492,10 +465,6 @@ func TestGitWrapperAfterExecsTheNextGit(t *testing.T) {
 	}
 }
 
-// workerbin.Install writes a tmux pane's git where the first git on the PATH it is given is not
-// the image's wrapper. A commit through the launcher directory reaches the host's git script after
-// it, with the trailers among its arguments, and the commit carries both lines. A command in an
-// environment that holds no LEGION_* variable still runs through it.
 func TestGitWrapperInstallsAPanesTrailers(t *testing.T) {
 	t.Parallel()
 	git := fixturegit.CompiledGit(t)
@@ -541,9 +510,6 @@ func TestGitWrapperInstallsAPanesTrailers(t *testing.T) {
 	}
 }
 
-// gitSubcommand finds the subcommand of each argument list of the table that the pod's wrapper's
-// test reads too (fixturegit.Subcommands), so legion git and packages/daemon/docker/git agree on
-// which command is a commit.
 func TestGitWrapperFindsTheSubcommandThePodsWrapperFinds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range fixturegit.Subcommands() {
@@ -553,11 +519,6 @@ func TestGitWrapperFindsTheSubcommandThePodsWrapperFinds(t *testing.T) {
 	}
 }
 
-// A word that ends git's own options before any subcommand makes git run its help or version
-// command, or print a path and end, whatever follows: `git --help commit` is no commit. legion git
-// hands git each command of the shared table (fixturegit.Subcommands) that has no subcommand as it
-// came, under either form. Under --real the git it runs also answers its reads, and that git runs
-// once, so legion git read nothing first.
 func TestGitWrapperLeavesGitsHelpAndPathWordsAlone(t *testing.T) {
 	t.Parallel()
 	legion := trailerLegion(t)
@@ -586,9 +547,6 @@ func TestGitWrapperLeavesGitsHelpAndPathWordsAlone(t *testing.T) {
 	}
 }
 
-// legion git answers -h, -help and --help with its usage on stderr and exit 0: it reads its own
-// arguments (passThrough), so a help request is its own to answer. The usage starts
-// `usage: legion git --`.
 func TestGitWrapperHelpPrintsUsage(t *testing.T) {
 	t.Parallel()
 	for _, help := range []string{"-h", "-help", "--help"} {
@@ -600,9 +558,6 @@ func TestGitWrapperHelpPrintsUsage(t *testing.T) {
 	}
 }
 
-// Any first argument but --real, --after or a help request is a usage error, exit 2, and so is a
-// form without its value or its `--`. A help request after `--` is git's
-// (TestGitWrapperLeavesGitsHelpAndPathWordsAlone).
 func TestGitWrapperRefusesAnyOtherForm(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{
@@ -620,25 +575,6 @@ func TestGitWrapperRefusesAnyOtherForm(t *testing.T) {
 	}
 }
 
-// A host's git wrapper that closes every descriptor above 2 before it runs the next git, as
-// Python's subprocess, Node's spawn and sudo do, still gets each message or template that the
-// pane's git kept for Git: it hands the message over on descriptor 0, which every host keeps
-// open. The rows run through a script and a compiled Git fixture that close descriptors, and
-// one script that keeps them. In each row but one, the commit is Git alone's, and the pane's
-// Git adds both lines where Git alone commits:
-//
-//   - -F - through the host's script, -F /dev/stdin from a regular file and from a pipe, and -F
-//     <a FIFO>: both commit `msg`.
-//   - -m msg -t <a FIFO> that holds another text: both commit `msg`.
-//   - -t /dev/stdin and -t <a FIFO> beside --amend, from a template that is HEAD's message: both
-//     refuse the commit, and HEAD stays as it was.
-//   - -F <(printf msg) through the host's script that keeps descriptors: both commit `msg`.
-//
-// The one row that differs from git alone on purpose is -F <(printf msg) through a host that
-// closes descriptors. The substitution's path names a descriptor above 2, and the host closes it.
-// So git alone cannot read the message (`could not read log file`) and makes no commit. The pane's
-// git read the substitution before the host ran, so it commits `msg` with both lines: each git
-// commit gets the two lines (R2).
 func TestGitWrapperAfterHandsStandardInputThroughAHostThatClosesDescriptors(t *testing.T) {
 	t.Parallel()
 	git := fixturegit.CompiledGit(t)
@@ -734,9 +670,6 @@ func TestGitWrapperAfterHandsStandardInputThroughAHostThatClosesDescriptors(t *t
 	}
 }
 
-// A host's git that is a script with no `#!` line, which the kernel refuses to run, runs as a
-// shell and execvp run it, with /bin/sh. It counts as a script, not the real git: the helper is the
-// real git after it, and a commit through it carries both lines.
 func TestGitWrapperAfterRunsAHostScriptWithNoInterpreterLine(t *testing.T) {
 	t.Parallel()
 	git := fixturegit.CompiledGit(t)
@@ -759,15 +692,6 @@ func TestGitWrapperAfterRunsAHostScriptWithNoInterpreterLine(t *testing.T) {
 	}
 }
 
-// SIGTERM ends legion git while it reads a `-F -` message from a standard input that never ends,
-// as it ends git alone: the command dies of the signal, and no commit is made. Standard input holds
-// the first bytes of the message, and the signal is sent once legion git has read them (pipeEmpty),
-// so it finds the read. A signal that came before the read would be answered before it, as runGit
-// answers a signal that came before it put back the signal's own action (endedBySignal), and the
-// row would pass without reading what the signal does to the read: a fixed second and a half
-// before the signal let a loaded machine send it there. A legion git that ends before it reads, or
-// that still runs after the signal, fails the row by name when its wait, testwait.Eventually or
-// testwait.Receive, gives up.
 func TestGitWrapperEndsOnSIGTERMWhileItReads(t *testing.T) {
 	t.Parallel()
 	git := fixturegit.CompiledGit(t)

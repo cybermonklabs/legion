@@ -73,11 +73,6 @@ func assertReadmitted(t *testing.T, got record.Issue) {
 	}
 }
 
-// A child handed to Legion as a root of its own, whose repository Dispatch changed while it was
-// out of the workflow, comes back on the repository Dispatch resolves it to now: the outbox's read
-// answered acme/tools where the record held acme/widgets, so the new generation is on acme/tools
-// at that repository's own default branch, keeping acme/widgets as the repository the issue left
-// and the moment it moved. Nothing is said to the issue: its record followed Dispatch.
 func TestRepositoryCorrectionFollowsAHandOver(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -103,9 +98,6 @@ func TestRepositoryCorrectionFollowsAHandOver(t *testing.T) {
 	}
 }
 
-// A hand-over whose Dispatch read answered no repository carries none, and an absent resolution is
-// no statement by Dispatch that the issue is on no repository: the child comes back on the
-// repository its own record holds, with no correction written and nothing said to it.
 func TestRepositoryCorrectionIsNotMadeByAHandOverWhoseDispatchReadAnsweredNoRepository(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -131,10 +123,6 @@ func TestRepositoryCorrectionIsNotMadeByAHandOverWhoseDispatchReadAnsweredNoRepo
 	}
 }
 
-// A hand-over onto a repository the project serves no installation of leaves the record where it
-// is and the change waiting on it, as the live event and the boot listing do: the child still
-// comes back as a root of its own, on the repository it holds, and is told once why its repository
-// has not moved. The waiting pair is what the first pass that finds the repository served reads.
 func TestRepositoryCorrectionOfAHandOverOntoAnUnservedRepositoryWaitsOnTheRecord(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -158,15 +146,6 @@ func TestRepositoryCorrectionOfAHandOverOntoAnUnservedRepositoryWaitsOnTheRecord
 	}
 }
 
-// A hand-over corrects nothing from a Dispatch read older than the record (intake.Handover.Seq
-// below record.Issue.LastDispatchSeq): the outbox reads GitHub between its read of Dispatch and the
-// fact's apply, and a person's change of the repository applied in that time is Dispatch's newer
-// word, which the old read would undo. Here the outbox read the child at sequence 5, then an event
-// at sequence 6 moved it onto sjawhar/legion and was applied first. The hand-over's read names
-// acme/tools, which would move the record back, or acme/gadgets, whose review App is not
-// installed, which would leave a change waiting and tell the issue so. Either way the record stays
-// on sjawhar/legion with nothing waiting and nothing said, and the child is still re-admitted.
-// Control: with that check deleted from admit's consumeHandover, both rows fail.
 func TestAHandOverWhoseReadIsOlderThanTheRecordCorrectsNothing(t *testing.T) {
 	t.Parallel()
 	for _, resolved := range []string{"acme/tools", "acme/gadgets"} {
@@ -204,14 +183,6 @@ func TestAHandOverWhoseReadIsOlderThanTheRecordCorrectsNothing(t *testing.T) {
 	}
 }
 
-// A hand-over whose Dispatch read is at the record's own sequence is no older than the record
-// (record.Issue.Outdates, as of a read): the read says the issue's log ran no further than the
-// event the record took last, and it carries what Dispatch resolves the issue to as of the read,
-// which a move of the project's default repository changes with no event of the issue. Here the
-// record took sequence 4 on acme/widgets and the outbox read the child at sequence 4 resolved to
-// acme/tools, so the child comes back on acme/tools, at that repository's default branch, with
-// nothing said. Control: with consumeHandover asking whether its read is older as of an event,
-// the child comes back on acme/widgets.
 func TestAHandOverWhoseReadIsAtTheRecordsSequenceCorrectsTheRecord(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

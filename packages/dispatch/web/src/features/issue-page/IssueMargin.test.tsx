@@ -17,6 +17,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { realClock } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { heldNotDisabled } from "../../__tests__/held-press";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
@@ -168,6 +169,10 @@ async function readWhatWaits(
 
 function readFailure(): ApiError {
   return new ApiError(500, { code: "INTERNAL", error: "read failed" });
+}
+
+function advancesRefusal(): ApiError {
+  return new ApiError(409, { code: "ADVANCES_REVISION", error: "the priorities moved meanwhile" });
 }
 
 function keysFrom2(count: number): string[] {
@@ -2398,7 +2403,7 @@ test("outside Details, Referenced by draws its line over the list it holds, and 
     await screen.findByText("Nothing references this yet.");
     getReferences.mockRejectedValueOnce(readFailure());
     await act(() => queryClient.refetchQueries({ queryKey: ["references", "to", reference] }));
-    const retry = await screen.findByRole("button", { name: "Retry" });
+    const retry = await screen.findByRole<HTMLButtonElement>("button", { name: "Retry" });
     expect(
       screen.queryByText("Nothing references this yet."),
       "outside Details, the line took away the list it is drawn over"
@@ -2406,10 +2411,10 @@ test("outside Details, Referenced by draws its line over the list it holds, and 
     getReferences.mockImplementationOnce(() => new Promise(() => undefined));
     await user.click(retry);
     await waitFor(() =>
-      expect(retry, "Retry outside Details is not held while its read is out").toHaveAttribute(
-        "aria-disabled",
-        "true"
-      )
+      expect(
+        heldNotDisabled(retry, "Retry outside Details"),
+        "Retry outside Details is not held while its read is out"
+      ).toBe(true)
     );
     expect(retry, "Retry outside Details is disabled while its read is out").not.toBeDisabled();
   } finally {
@@ -3121,6 +3126,58 @@ test.each(LAST_REMOVED)(
     }
   }
 );
+
+test("the last priority removed by a write that may have been made hands the focus from its picker's trigger to the add control beside Add when a read draws the row gone", async () => {
+  const user = userEvent.setup();
+  const { getIssue, patchIssue, restore } = stubIssueApi();
+  const priorities = spyOn(api, "listPriorities").mockResolvedValue(oneLivePriority);
+  getIssue.mockResolvedValue(advancingEvals(4));
+  patchIssue
+    .mockRejectedValueOnce(
+      new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
+    )
+    .mockRejectedValueOnce(advancesRefusal());
+  const { queryClient, unmount } = renderDetails();
+  try {
+    const trigger = await waitFor(advancesRowTrigger);
+    await toggleEvals(user, trigger);
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(2), { timeout: 5_000 });
+    await waitFor(() =>
+      expect(
+        queryClient.getMutationCache().getAll().at(-1)?.state.status,
+        "the removal ended without Dispatch's verdict"
+      ).toBe("error")
+    );
+    await waitFor(() =>
+      expect(
+        trigger,
+        "the trigger still refuses a press after its write ended"
+      ).not.toHaveAttribute("aria-disabled")
+    );
+    expect(document.activeElement, "the trigger lost the focus before the row left").toBe(trigger);
+
+    drawIssue(getIssue, queryClient, { ...advancesOnly, advances_revision: 5 });
+    await waitFor(() =>
+      expect(
+        screen.queryByText(PROPERTY_LABELS.advances, {
+          exact: true,
+          selector: "[data-page-chrome]",
+        }),
+        "the issue advances nothing, and Details still draws the Advances row"
+      ).toBeNull()
+    );
+    await settleFocus();
+    const add = screen.getByRole("button", { name: addPriorityControlName("CORE-1") });
+    expect(
+      document.activeElement === add,
+      `Focus was ${document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.tagName}`
+    ).toBe(true);
+  } finally {
+    unmount();
+    priorities.mockRestore();
+    restore();
+  }
+});
 
 function advancingEvals(revision: number): IssueDetails {
   return {

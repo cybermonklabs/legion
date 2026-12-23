@@ -11,20 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A member of a lingering tree that stands in verifying has its pod suspended when its production
-// check closes there and stops the last claim in the pod, the check's worker, which the linger
-// spared and queued no suspension for (beginLinger). In a running tree the member's own close or
-// the idle passes take the pod, but in a lingering tree a member that stays in verifying after its
-// check's close closes no further, and no idle pass lists a member of a lingering tree whose
-// claims have all stopped, so its pod stood with nobody in it until the linger ended. The check's
-// close in verifying suspends the pod whatever closed the check: a pass, after which the member
-// closes on its checks and queues no second suspension; a fail; a last look nobody reported, which
-// closes it as not run; and a pass beside a check of the read that has none. In each the tester's
-// claim is closed once, and every case but the pass leaves the member in verifying. The controls are
-// the running tree's child (TestAChildThatClosesOnItsChecksIsSuspendedOnce), whose check's close
-// queues no suspension and whose close queues one, a check that closes past the linger
-// (TestACheckThatClosesInVerifyingReArmsALingeringTreesClose), which queues none, and a retro open at
-// the check's close (TestALingeringMembersRetroThatEndsInVerifyingStopsItsAgentAndSuspendsItsPod).
 func TestALingeringMembersCheckThatClosesInVerifyingSuspendsItsPod(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -100,17 +86,6 @@ func TestALingeringMembersCheckThatClosesInVerifyingSuspendsItsPod(t *testing.T)
 	}
 }
 
-// A member walks into merging on the line of the retro beside the merge, so its implementer works
-// that retro. In the lingering case the root closes there, and the linger spares the implementer
-// (beginLinger), leaving the pod's suspension to the retro's end. The merge stands the member in
-// verifying, where its production check closes with a pass while the retro is still open: the
-// implementer still works in the pod, so the check's close queues no suspension. The retro then
-// reports, the member still in verifying. Lingering: the report closes the implementer's claim and
-// queues the suspension, since no idle rule stops a claim of a lingering tree (LeftPodClose) and the
-// claim would stand idle in its pod until the linger ends; the member's close on its checks then
-// queues nothing more. Running (control): the report stops nothing and suspends nothing, since the
-// run's claims and pod are its own, and the member's close on its checks closes the implementer
-// (leave) and queues the one suspension.
 func TestALingeringMembersRetroThatEndsInVerifyingStopsItsAgentAndSuspendsItsPod(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

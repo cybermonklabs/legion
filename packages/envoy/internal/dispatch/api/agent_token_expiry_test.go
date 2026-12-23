@@ -128,9 +128,6 @@ func setTokenExpiry(t *testing.T, database *store.Store, kind tokenKind, id stri
 	}
 }
 
-// A mint that names no expiry gets one 90 days after the mint: the mint of each version, of a
-// token that writes and of a read-only one, answers an expires_at 90 days after its created_at by
-// the database's own arithmetic, and the list of each version answers the same.
 func TestAMintThatNamesNoExpiryGetsNinetyDays(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -153,9 +150,6 @@ func TestAMintThatNamesNoExpiryGetsNinetyDays(t *testing.T) {
 	}
 }
 
-// A mint may name the token's expiry as expires_at: the mint of each version, of a token that
-// writes and of a read-only one, that names an expiry 10 days ahead answers that time to the
-// microsecond, and the list of each version answers the same.
 func TestAMintThatNamesAnExpiryStoresIt(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -177,12 +171,6 @@ func TestAMintThatNamesAnExpiryStoresIt(t *testing.T) {
 	}
 }
 
-// A mint naming an expiry that is not in the future, or that is more than 366 days after the
-// mint, is refused 400 AGENT_TOKEN_INPUT, judged by the database's clock: every mint here runs on
-// a database whose now() stands at one moment (databaseClockAt), so each row stands exactly where
-// it says. Now and one second ago are refused, and so is 366 days and one second ahead; 366 days
-// ahead to the microsecond and 30 seconds ahead are minted with the time named. Each row runs on
-// both versions' mints and for both kinds of token, and a refused mint leaves no token behind.
 func TestAMintRefusesAnExpiryNotInTheFutureOrPast366Days(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -234,15 +222,6 @@ func TestAMintRefusesAnExpiryNotInTheFutureOrPast366Days(t *testing.T) {
 	}
 }
 
-// From its expiry on, a token gets 401 TOKEN_EXPIRED on each request: a token that writes and
-// a read-only one, each with its expiry moved by SQL to an hour ahead, answer GET
-// /api/v1/whoami 200 a microsecond before it, and 401 TOKEN_EXPIRED at it and a minute after it,
-// with a message that names the expiry. Each moment is read through a server of its own, on a
-// store whose now() stands at that moment (databaseClockAt) and an identity cache whose clock
-// stands too, so no server answers from an earlier read of the token, and the database's clock
-// decides: the time it says is left runs out on the cache's clock no sooner than the clock moves
-// (KeptToken.ExpiresBy). A token that is revoked keeps its 401 TOKEN_REVOKED once its expiry has
-// passed too.
 func TestATokenFromItsExpiryOnGets401TokenExpired(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -294,18 +273,6 @@ func TestATokenFromItsExpiryOnGets401TokenExpired(t *testing.T) {
 	})
 }
 
-// A request that joins a token's lookup after the token's expiry is refused too, though the
-// lookup read the token live: on a store whose now() stands still (databaseClockAt), so the
-// database never sees the expiry come, a token is three seconds from its expiry, its use due. The
-// first request's lookup reads it live and three seconds left, and its write of the token's use
-// waits on a row lock the row holds. The identity cache's clock then moves past those three
-// seconds, and inside the time an entry stands (identity.IdentityCacheTTL), so the answer is not
-// too old to hand on. A second request joins the lookup (identity.Cache.JoinToken), and once the
-// lock is let go both requests are answered 401 TOKEN_EXPIRED: the lookup's deadline on the
-// cache's clock (KeptToken.ExpiresBy) has passed, whatever the read said.
-//
-// Control: personalTokenActor reading Expired alone answers both requests 200.
-//
 //nolint:paralleltest // it counts the requests waiting on a token's flight in the whole process (requestsWaitingOnATokenFlight), which would count every parallel test's too.
 func TestARequestJoinedToALookupPastTheTokensExpiryIsRefused(t *testing.T) {
 	_, database := newTestHandlerWithStore(t)
@@ -518,9 +485,6 @@ func TestADropBetweenTwoMissesOnATokenSendsItsUseOnce(t *testing.T) {
 	}
 }
 
-// A change of a token's scopes keeps its expiry: the scope patch of each version, of a token
-// minted naming an expiry and of one minted with the default, answers the expires_at the token
-// had, and the list of each version answers it after the patch too.
 func TestAScopeChangeKeepsTheExpiry(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -557,10 +521,6 @@ func TestAScopeChangeKeepsTheExpiry(t *testing.T) {
 	}
 }
 
-// The use update (agentTokenUse) writes no last use to a token past its expiry, in either table:
-// run as lookUpPersonalToken runs it, on a token whose expiry SQL moved a minute into the past, it
-// changes no row and leaves last_used_at null. On a token before its expiry, the control, it
-// writes the use.
 func TestTheUseUpdateSkipsAnExpiredToken(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

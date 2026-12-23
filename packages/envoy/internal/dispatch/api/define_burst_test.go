@@ -108,15 +108,6 @@ func refillTime(tokens, perMinute int) time.Duration {
 	return time.Duration(tokens) * time.Minute / time.Duration(perMinute)
 }
 
-// A burst of Defines waits only until the first calls end. The pacer charges each call its whole
-// reply bound when it starts, so a quota of 200,000 tokens a minute serves only a few Defines at
-// once; each of those ends, after 3 s on the pacer's clock, with 300 output tokens the stand-in
-// reports, and its settlement gives the rest of its charge back. The others reach the stand-in at
-// that moment, not when the quota would have refilled. The arrivals are read at the stand-in's
-// door, on the pacer's clock; which calls fit at once is computed from each request's own prompt.
-// The control is the server's own pacer before the first calls end: it has each waiting call
-// asleep until the refill would serve it, after the first calls take, and the last until the
-// refill of every charge but the quota.
 func TestABurstOfDefinesWaitsOnlyUntilTheFirstCallsSettle(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())

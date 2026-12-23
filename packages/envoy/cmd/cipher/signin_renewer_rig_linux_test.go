@@ -1,8 +1,5 @@
 //go:build linux
 
-// The fixture of signin_renewer_linux_test.go's rows: one machine with a person's sign-in on it,
-// the broker behind it, and the reads of the renewal directory, the renewers it records and the
-// broker's own tables that those rows share.
 package main
 
 import (

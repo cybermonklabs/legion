@@ -1,5 +1,3 @@
-// Package registry holds one directory per structural move, tools/moves/registry/<id>/, with the
-// move's map in manifest.json. Its test is each move pull request's own map test.
 package registry_test
 
 import (
@@ -16,12 +14,6 @@ import (
 
 const main = "origin/main"
 
-// TestRegistryMoves checks the declared Bazel comparison. CI selects head or merged-range
-// with REGISTRY_MODE and names the endpoints in REGISTRY_HEAD_SHA and LEGION_BASE_SHA.
-// Head checks new maps against the merge base and rejects edits to merged maps. Merged-range
-// checks each registry-changing commit on the first-parent line against its first parent.
-// Native go test checks the checkout against origin/main (registryReport).
-// CI_COMPARISON_KIND=none skips only this comparison, not the scratch repository tests.
 func TestRegistryMoves(t *testing.T) {
 	if os.Getenv("TEST_SRCDIR") != "" {
 		checkDeclared(t)

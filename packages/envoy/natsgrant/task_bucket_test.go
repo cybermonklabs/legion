@@ -22,7 +22,6 @@ var taskBucketCalls = []string{
 	"$JS.FC.KV_legion_tasks.>",
 }
 
-// Topology keeps its declared store's provisioning calls and is not a serving grant.
 // If this test fails because it is brittle, delete it.
 func TestListenerGrantsHoldNoTaskBucketSubjects(t *testing.T) {
 	const id = "example-host-a"
@@ -49,11 +48,6 @@ func TestListenerGrantsHoldNoTaskBucketSubjects(t *testing.T) {
 	requireTheWholeJetStreamAPICollides(t, taskBucketCalls)
 }
 
-// The daemon's grant holds no subject of the task bucket: no entry of Daemon names the bucket or
-// its stream, and no publish entry of it collides, by nats-server's own rule for two subjects one
-// literal subject could both match (SubjectsCollide), with a call on the bucket. The control is a
-// grant of the calls a writer of the bucket makes (KVWrite), which collides with every call but
-// the purge, which KVWrite does not hold.
 // If this test fails because it is brittle, delete it.
 func TestDaemonHoldsNoSubjectOfTheTaskBucket(t *testing.T) {
 	daemon := natsgrant.Daemon()

@@ -27,28 +27,6 @@ func answeredBy(response *httptest.ResponseRecorder) tokenAnswered {
 	return tokenAnswered{status: response.Code, header: response.Header(), body: response.Body.String()}
 }
 
-// Each answer to a request a personal token makes carries Dispatch-Token-Expires, the token's
-// expires_at exactly as the token list answers it, and no
-// other answer does. The rows run on a server whose person signs in with a session cookie, the
-// credential a person mints and lists tokens with, beside the shared bearer (newCookieServerOn):
-// a token that writes, on a read of each version, on a write and on a write a later gate refuses
-// 403 (the route's scopes, which a token holding person alone lacks for a mint); a read-only
-// token, on a read, on the write its own gate refuses 403 READ_ONLY_TOKEN, and on that write with
-// a body past the JSON limit, which the drain answers 413 in place of the refusal; and the GET
-// /ws/live upgrade with a token. No header goes on the answer to the cookie, to the shared token,
-// to a revoked token (401 TOKEN_REVOKED) or to an expired one (401 TOKEN_EXPIRED).
-//
-// A keyed write belongs to its person whichever of their credentials sends it (requestKeyLogin),
-// so the person's other token, or their cookie, can repeat a token's write under its key. The
-// repeat is answered Idempotency-Replayed: ?1 with the expiry of the token that repeats it, never
-// the one whose write the key stored, and the cookie's with none: a write's stored answer, and a
-// resolve's, whose comment is read again (keyedRereads). A row stored by a build that kept the
-// expiry with the answer is replayed with the repeating token's expiry alone, and this build keeps
-// none.
-//
-// Each token is minted naming an expiry 6 days ahead to the microsecond, so the header's text is
-// held to every fractional digit the list answers, but other, the second token that writes, whose
-// expiry is a day later, so a replay's header says which of the two it names.
 func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
