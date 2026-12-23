@@ -39,7 +39,7 @@ func (s *Service) SpellUploadBeforeLock(ctx context.Context, artifactID, markdow
 // artifactID: the batch the edit routes run under the lock (ApplyOps), from the document's tree as
 // it stands, with the latest version's seeds (spellWrite), and makes the searches of that write's
 // judgement of the text it stores (refuseWrittenTree). Where that spelling's update would pass the
-// decode cap, it spells the tree as written too (foreseeDecodeCap).
+// decode cap, it makes them for the tree as written too (foreseeDecodeCap).
 func (s *Service) SpellEditBeforeLock(ctx context.Context, artifactID string, ops []model.EditOp, precondition *model.EditPrecondition) {
 	if len(ops) == 0 {
 		return
@@ -75,10 +75,10 @@ func (s *Service) SpellEditBeforeLock(ctx context.Context, artifactID string, op
 		return
 	}
 	w.judgementSearches(tree, next, spelling)
-	s.foreseeDecodeCap(ctx, artifactID, tree, batch.tree, spelling, seeds)
+	s.foreseeDecodeCap(ctx, artifactID, tree, next, spelling)
 }
 
-func (s *Service) foreseeDecodeCap(ctx context.Context, artifactID string, before, written *pmdoc.Node, spelling pmdoc.DocumentSpelling, seeds *storedSeeds) {
+func (s *Service) foreseeDecodeCap(ctx context.Context, artifactID string, before, written *pmdoc.Node, spelling pmdoc.DocumentSpelling) {
 	run := spellRunFrom(ctx)
 	if run == nil || !spelling.Rendered || len(spelling.Losses) == 0 {
 		return
@@ -103,15 +103,8 @@ func (s *Service) foreseeDecodeCap(ctx context.Context, artifactID string, befor
 	if updateErr != nil || refuseUndecodable(state) == nil {
 		return
 	}
-	form := pmdoc.Form{}.Unspelled()
-	run.foresee(artifactID, vector, form)
-	next := form.Tree(written)
-	if seeds.seed(next) != nil {
-		return
-	}
-	if unspelled, err := s.spellInRun(ctx, artifactID, pathEdit, form, next); err == nil {
-		s.searchesOf(ctx).judgementSearches(before, next, unspelled)
-	}
+	run.foresee(artifactID, vector)
+	s.searchesOf(ctx).judgementSearches(before, written, asWrittenSpelling(pmdoc.Form{}, written, spelling))
 }
 
 func (s *Service) stateBeforeLock(ctx context.Context, artifactID string) (*crdt.Doc, error) {

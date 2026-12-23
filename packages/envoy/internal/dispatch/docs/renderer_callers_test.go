@@ -409,7 +409,7 @@ var rendererCallerTable = map[string]rendererCallerRow{
 		"a read of a room or a stored document that keeps no rendering spells within a read place it takes, outside every lock, seeded from the latest stored version; inside a transaction it spells through the request's run (spellInRun); reads of one room version or stored state share the spelling"},
 	"internal/dispatch/docs.Service.spelledReadRendering": {ruleUnsearched,
 		"a read's spelling of a tree that holds no candidate renders it once, which reads nothing back"},
-	"internal/dispatch/docs.Service.spellInRun": {rulePlace,
+	"internal/dispatch/docs.Service.spellInRunAs": {rulePlace,
 		"the request's run: a write's spelling before its lock within the write's place, or its one try under the lock within that place"},
 	"internal/dispatch/docs.versionTreeRendering": {ruleUnsearched,
 		"a stored version's parse, rendered at the rungs it was written at: the version's blocks (VersionRenderingBlocks) and a test hook"},

@@ -52,6 +52,7 @@ type liveWrite struct {
 	lost               []int
 	lostVerdict        bool
 	spelled            *stagedSpelling
+	asWritten          bool
 	done               chan struct{}
 	finished           bool
 }
@@ -104,7 +105,8 @@ func (s *Service) spellWrite(ctx context.Context, artifactID string, form pmdoc.
 }
 
 func (s *Service) spellParsedWrite(ctx context.Context, artifactID string, form pmdoc.Form, path string, tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
-	spelling, err := s.spellInRun(ctx, artifactID, path, form, tree)
+	write := joinedLiveWrite(ctx, artifactID)
+	spelling, err := s.spellInRunAs(ctx, artifactID, path, form, write != nil && write.asWritten, tree)
 	var refusal *pmdoc.HeldRefusal
 	if errors.Is(err, errSpellBeforeLock) || errors.As(err, &refusal) {
 		return pmdoc.DocumentSpelling{}, err
@@ -115,7 +117,7 @@ func (s *Service) spellParsedWrite(ctx context.Context, artifactID string, form 
 	if spelling.Rendered {
 		countDocumentRender(spelling.Markdown)
 	}
-	if write := joinedLiveWrite(ctx, artifactID); write != nil {
+	if write != nil {
 		write.spelled = &stagedSpelling{written: form.Tree(tree), spelling: spelling, path: path}
 	}
 	return spelling, nil

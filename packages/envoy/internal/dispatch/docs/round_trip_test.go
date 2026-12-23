@@ -834,10 +834,10 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 		// two short of the bound, so this build's faithful spelling passes it and the title's fallback
 		// brings it within, and its spelling's rewrite of the title and of every HTML value passes the
 		// cap where the insert as written does not. The base's bytes of the document it leaves fit the
-		// bound, so the write runs unspelled within the bound: the history keeps the written tree, and
-		// the store holds the rendering the fallbacks bring within the bound. A version in the base's
-		// bytes fits, so the next settlement, whose repair would pass the cap too, versions that
-		// rendering of its read.
+		// bound, so the write keeps the tree as written within the bound: the history keeps the
+		// written tree, and the store holds the rendering the fallbacks bring within the bound. A
+		// version in the base's bytes fits, so the next settlement, whose repair would pass the cap
+		// too, versions that rendering of its read.
 		for _, open := range []bool{false, true} {
 			name := "no room open"
 			if open {
@@ -910,11 +910,11 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 		// A browser wrote a link title holding a blank line, the document's only shape. The insert
 		// takes the base's bytes of the document to two short of the bound, so the title's fallback
 		// brings this build's faithful spelling within it, and that fallback's rewrite of the title
-		// passes the cap where the insert as written does not: the write runs unspelled within the
-		// bound, and the next settlement, whose repair would rewrite the title past the cap too,
-		// versions that rendering of its read. Each logs the title once with both causes: the bound
-		// gave the store the fallback, and the decode cap left the room and the history the title as
-		// written.
+		// passes the cap where the insert as written does not: the write keeps the tree as written
+		// within the bound, and the next settlement, whose repair would rewrite the title past the
+		// cap too, versions that rendering of its read. Each logs the title once with both causes:
+		// the bound gave the store the fallback, and the decode cap left the room and the history the
+		// title as written.
 		t.Run("an insert at the byte bound whose only shape is a title, its fallback past the cap", func(t *testing.T) {
 			service, artifactID, logs := roundTripService(t)
 			const title = "a\n\nb"

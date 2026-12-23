@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -44,7 +45,9 @@ func seedPastTheBound() (seed, stored string) {
 // (repairSpellings): the base spelled its read four times, rendering it, finding its losses, in the
 // repair's transaction and once more to version the repaired read. A seed whose spelling with no
 // bound passes the bound spells once, within the bound (seedInForm): the base spelled it with no
-// bound first.
+// bound first. An edit request whose spelling's update would pass the decode cap spells its tree
+// once, before its lock: the tree as written that the write stores beside that spelling's
+// rendering is taken from it (asWrittenSpelling), both before the lock and under it.
 //
 //nolint:paralleltest // it records every spelling the package makes (documentSpellings).
 func TestAWriteSpellsEachOfItsTreesOnce(t *testing.T) {
@@ -76,5 +79,20 @@ func TestAWriteSpellsEachOfItsTreesOnce(t *testing.T) {
 		if spelled := record.rendered(); len(spelled) != 1 || spelled[0] != stored {
 			t.Fatalf("the seed spelled %d trees, want one, within the bound:\n%s", len(spelled), renderedList(spelled))
 		}
+	})
+	t.Run("an edit request whose spelling's update would pass the decode cap", func(t *testing.T) {
+		service, artifactID, logs := roundTripService(t)
+		nearCapHistory(t, service, artifactID, insertRoom(t, parsed(t, "Inserted.\n").Children[0]))
+		record := recordSpellings(t)
+		tries := editRequest(t, service, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: "Inserted.\n"}}, nil)
+		spelled := record.rendered()
+		sizes := make([]int, len(spelled))
+		for index, markdown := range spelled {
+			sizes[index] = len(markdown)
+		}
+		if tries != 1 || len(spelled) != 1 {
+			t.Fatalf("the edit ran %d tries and %d spellings of %v bytes, want one of each: the tree as written takes the spelling's rendering", tries, len(spelled), sizes)
+		}
+		requireLossLines(t, logs, "edit", "decode-cap", slices.Repeat([]string{"writer=html shape=not-one-construct"}, nearCapHTML)...)
 	})
 }

@@ -165,6 +165,42 @@ func TestAContextKeptPastItsRequestKeepsNoneOfItsSpellings(t *testing.T) {
 	}
 }
 
+// A spelling or a search that took its request's run from its context as the run ended, and
+// reaches the run's lock only after the end, spells or searches as one with no run does: it holds
+// a place only while it runs, and keeps nothing in the ended run.
+func TestASpellingThatMeetsItsRunEndedKeepsNothingInIt(t *testing.T) {
+	t.Parallel()
+	service := &Service{places: newSpellPlaces(1, holdBound, time.Now)}
+	tree, err := pmdoc.Parse(craftedDocument)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pmdoc.EnsureBlockIDs(tree)
+	var kept context.Context
+	var run *spellRun
+	if err := service.SpellingTries(context.Background(), nil, func(ctx context.Context) {
+		kept, run = ctx, spellRunFrom(ctx)
+	}); err != nil {
+		t.Fatalf("the request ended with %v, want none", err)
+	}
+	if _, err := run.spell(kept, "document", pathReplace, pmdoc.Form{}, false, tree); err != nil {
+		t.Fatalf("a spelling on the ended run answered %v, want the tree spelled", err)
+	}
+	if err := run.search(kept, func(memo *pmdoc.Spellings, form pmdoc.Form) error {
+		_, err := memo.Spell(form, tree)
+		return err
+	}); err != nil {
+		t.Fatalf("a search on the ended run answered %v, want the tree spelled", err)
+	}
+	held, _ := service.SpellPlacesHeldForTest()
+	run.mu.Lock()
+	place, spelled, memo := run.place, len(run.spelled), run.memo.Spelled()
+	run.mu.Unlock()
+	if held != 0 || place != nil || spelled != 0 || memo != 0 {
+		t.Fatalf("the ended run holds a place (%t), %d spellings and a memo of %d, with %d places held, want none", place != nil, spelled, memo, held)
+	}
+}
+
 // A request whose tree changes under its lock three times, as a person typing in the room makes
 // it, lets go and spells again twice before its lock, then spells once under the lock on its
 // third try, and is stored, never refused: the series counts three retries and one spelling under
@@ -278,6 +314,74 @@ func TestAnInsertAfterAParagraphTheWorkBoundStopsIsStored(t *testing.T) {
 	if last := back.Children[len(back.Children)-1]; last.Type != "paragraph" || pmdoc.TextContent(last) != "Inserted." {
 		t.Fatalf("the version's last block reads %s %q, want the inserted paragraph", last.Type, pmdoc.TextContent(last))
 	}
+}
+
+// A spelling kept as written (asWrittenSpelling) holds the tree given, beside the rendering its
+// room spelled: a shape no markdown spells is lost with the decode cap, and a node the room took
+// to its fallback with both the bound and the decode cap, on one loss, while a node the work bound
+// stopped keeps that cause. The spelling it was kept from, which the run's memo shares, still
+// names its own causes.
+func TestASpellingKeptAsWrittenNamesTheDecodeCap(t *testing.T) {
+	t.Parallel()
+	keys := func(losses []pmdoc.Loss) []string {
+		keys := make([]string, 0, len(losses))
+		for _, loss := range losses {
+			keys = append(keys, loss.Writer+"/"+loss.Shape+"/"+loss.Cause)
+		}
+		slices.Sort(keys)
+		return keys
+	}
+	filler := &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: strings.Repeat("filler ", 40)}}}
+	for _, row := range []struct {
+		name          string
+		tree          *pmdoc.Node
+		spelled, kept []string
+	}{
+		{
+			"a shape no markdown spells, and a title the room takes to its fallback",
+			&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{htmlNode("~~~")}}, filler, titledParagraph("a\n\nb")}},
+			[]string{"html/not-one-construct/nearest-spelling", "title/line-break/bound"},
+			[]string{"html/not-one-construct/decode-cap", "title/line-break/bound+decode-cap"},
+		},
+		{
+			"an HTML value the room takes to its fallback",
+			&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{filler, htmlAfterText()}},
+			[]string{"html/removed/bound"},
+			[]string{"html/removed/bound+decode-cap"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			faithful, err := pmdoc.Render(row.tree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			form := pmdoc.Form{}.Within(len(faithful) - 1)
+			spelling, err := form.Spell(row.tree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			kept := asWrittenSpelling(form, row.tree, spelling)
+			if kept.Tree != row.tree || kept.Markdown != spelling.Markdown || !kept.Fits {
+				got, _ := kept.Tree.JSON()
+				t.Fatalf("the spelling kept as written holds %s, %d bytes, fits %t, want the tree given beside the %d bytes spelled within the room", got, len(kept.Markdown), kept.Fits, len(spelling.Markdown))
+			}
+			if got := keys(kept.Losses); !slices.Equal(got, row.kept) {
+				t.Fatalf("the spelling kept as written loses %q, want %q", got, row.kept)
+			}
+			if got := keys(spelling.Losses); !slices.Equal(got, row.spelled) {
+				t.Fatalf("the spelling it was kept from loses %q, want %q, its own causes", got, row.spelled)
+			}
+		})
+	}
+	t.Run("a node the work bound stopped", func(t *testing.T) {
+		t.Parallel()
+		tree := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{titledParagraph("a\n\nb")}}
+		stopped := pmdoc.DocumentSpelling{Losses: []pmdoc.Loss{{Writer: pmdoc.WriterTitle, Shape: "line-break", Cause: pmdoc.CauseWorkBound, Cut: true}}}
+		if got := keys(asWrittenSpelling(pmdoc.Form{}, tree, stopped).Losses); !slices.Equal(got, []string{"title/line-break/work-bound"}) {
+			t.Fatalf("the spelling kept as written loses %q, want the title with the work bound", got)
+		}
+	})
 }
 
 // The places never run more spellings at once than their capacity, however many writes take one,

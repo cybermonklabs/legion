@@ -23,14 +23,11 @@ const (
 	WriterCode        = "code"
 )
 
-// The cause a Loss names: the nearest spelling of a shape no markdown spells, a fallback the
-// document byte bound took (Spell's room), the decode cap a write's repair update would pass
-// (Form.Unspelled), or both of the last two, for a fallback of an unspelled form's rendering.
+// The cause a Loss names: the nearest spelling of a shape no markdown spells, or a fallback the
+// document byte bound took (Spell's room).
 const (
-	CauseNearestSpelling   = "nearest-spelling"
-	CauseBound             = "bound"
-	CauseDecodeCap         = "decode-cap"
-	CauseBoundAndDecodeCap = "bound+decode-cap"
+	CauseNearestSpelling = "nearest-spelling"
+	CauseBound           = "bound"
 )
 
 // Loss is one node a write stores otherwise than it was written: the id of the block holding it
@@ -46,20 +43,20 @@ type Loss struct {
 }
 
 // DocumentSpelling is what Spell makes of a document: the tree the write stores, which is what its
-// rendering reads back as (the tree given where nothing of it is lost, and the tree as written for
-// an unspelled form, Form.Unspelled), the losses, the rendering with its offsets and layout, and
-// that rendering read back (ReadBack, ParseRendering's), which a write that reads its rendering
-// again shares. Rendered is false where the tree holds no candidate (HoldsCandidate): nothing was
-// rendered, and the caller renders the tree as it always does. Fits is whether the rendering is
-// within the room Spell was given. Fitted is whether the room brought the rendering within it: the
-// rendering with no room passed the room, and the fit (documentSpeller.fit) brought it within, by
-// titles written raw again, by fallbacks, or both; Unbound and UnboundOffsets are then that
-// rendering with no room and its offsets, which a render of the tree writes
-// (RenderWithBlockOffsets). A spelling that is not Fitted is the spelling with no room: its
-// rendering, offsets and losses are that spelling's, and its rendering is the render's. Work is the
-// spelling's work in the work bound's unit, and Bound that bound (WorkBound); Stopped is whether the
-// bound stopped it, each node it left unread then lost with CauseWorkBound. Held is set where the
-// spelling's place reached its deadline and the hold path stored it (HeldSpelling).
+// rendering reads back as (the tree given where nothing of it is lost), the losses, the rendering
+// with its offsets and layout, and that rendering read back (ReadBack, ParseRendering's), which a
+// write that reads its rendering again shares. Rendered is false where the tree holds no candidate
+// (HoldsCandidate): nothing was rendered, and the caller renders the tree as it always does. Fits
+// is whether the rendering is within the room Spell was given. Fitted is whether the room brought
+// the rendering within it: the rendering with no room passed the room, and the fit
+// (documentSpeller.fit) brought it within, by titles written raw again, by fallbacks, or both;
+// Unbound and UnboundOffsets are then that rendering with no room and its offsets, which a render
+// of the tree writes (RenderWithBlockOffsets). A spelling that is not Fitted is the spelling with
+// no room: its rendering, offsets and losses are that spelling's, and its rendering is the
+// render's. Work is the spelling's work in the work bound's unit, and Bound that bound (WorkBound);
+// Stopped is whether the bound stopped it, each node it left unread then lost with CauseWorkBound.
+// Held is set where the spelling's place reached its deadline and the hold path stored it
+// (HeldSpelling).
 type DocumentSpelling struct {
 	Tree           *Node
 	Losses         []Loss
@@ -202,25 +199,10 @@ func (f Form) Room() int { return f.room }
 // Base reports whether f is the base's form (BaseForm), within a room or not.
 func (f Form) Base() bool { return f.base }
 
-// Unspelled is f writing the tree as written: Spell in it returns the tree unchanged, with the
-// rendering Spell writes within f's room, whose losses of a shape no markdown spells name
-// CauseDecodeCap and of a fallback CauseBoundAndDecodeCap: the store holds the fallback the bound
-// took while the room and the history keep the node as written, which the decode cap leaves them.
-// A write whose spelled tree's update the decode cap refuses runs again so (docs'
-// recordLiveOperation), and the history keeps the written tree.
-func (f Form) Unspelled() Form {
-	f.unspelled = true
-	return f
-}
-
-// IsUnspelled reports whether f writes the tree as written (Unspelled).
-func (f Form) IsUnspelled() bool { return f.unspelled }
-
-// Spell is Spell of f's tree of tree (Form.Tree) within f's room, or where f is Unspelled the tree
-// as written beside that rendering. It validates the tree first. It spells within f's place (In):
-// past the place's deadline the hold path stores the tree (HeldSpelling), and where no rendering
-// of it reads back, the write takes the release before's outcome for tree (HeldSpelling.Base), or
-// its refusal (HeldRefusal).
+// Spell is Spell of f's tree of tree (Form.Tree) within f's room. It validates the tree first. It
+// spells within f's place (In): past the place's deadline the hold path stores the tree
+// (HeldSpelling), and where no rendering of it reads back, the write takes the release before's
+// outcome for tree (HeldSpelling.Base), or its refusal (HeldRefusal).
 func (f Form) Spell(tree *Node) (DocumentSpelling, error) {
 	valid, err := ValidateDocument(f.Tree(tree), "Spell")
 	if err != nil {
@@ -234,19 +216,7 @@ func (f Form) Spell(tree *Node) (DocumentSpelling, error) {
 	if errors.Is(err, errHoldUnreadable) {
 		return baseHeld(tree, f.settling, budget)
 	}
-	if err != nil || !f.unspelled {
-		return spelling, err
-	}
-	for index := range spelling.Losses {
-		switch spelling.Losses[index].Cause {
-		case CauseNearestSpelling:
-			spelling.Losses[index].Cause = CauseDecodeCap
-		case CauseBound:
-			spelling.Losses[index].Cause = CauseBoundAndDecodeCap
-		}
-	}
-	spelling.Tree = valid.doc
-	return spelling, nil
+	return spelling, err
 }
 
 // LossyAsBaseBytes is the markdown tree is written as with no shape replaced by its nearest

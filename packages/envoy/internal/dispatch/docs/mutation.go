@@ -93,12 +93,17 @@ func (op *liveOperation) retriesInBaseForm(tree *pmdoc.Node) bool {
 	return op.retries && pmdoc.BaseFormDiffers(tree)
 }
 
-func inBaseForm(form pmdoc.Form) pmdoc.Form {
-	based := pmdoc.BaseForm.Within(form.Room())
-	if form.IsUnspelled() {
-		based = based.Unspelled()
-	}
-	return based
+// liveForm is the form a live operation stores its tree in, and whether its spellings keep the tree
+// as written (asWrittenSpelling), which its write carries for them (liveWrite.asWritten): a write
+// whose spelled tree's update the decode cap refuses runs again so (recordLiveOperation), and the
+// history keeps the written tree.
+type liveForm struct {
+	pmdoc.Form
+	asWritten bool
+}
+
+func (op *liveOperation) inBaseForm() liveForm {
+	return liveForm{Form: pmdoc.BaseForm.Within(op.form.Room()), asWritten: op.write.asWritten}
 }
 
 func (s *Service) openLiveOperation(ctx context.Context, artifactID string) (liveOperation, error) {
@@ -118,9 +123,9 @@ func (s *Service) openLiveOperation(ctx context.Context, artifactID string) (liv
 	if err != nil {
 		return liveOperation{}, err
 	}
-	// What an earlier operation of the transaction spelled and did not record goes: this
-	// operation's own spelling is the only one its record takes.
-	write.spelled = nil
+	// What an earlier operation of the transaction spelled and did not record goes, and the form it
+	// spelled in: this operation's own spelling is the only one its record takes.
+	write.spelled, write.asWritten = nil, false
 	return liveOperation{tx: tx, write: write, fork: fork, read: write.forkRead, loss: write.loss, logger: s.logger}, nil
 }
 
@@ -153,10 +158,10 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 	var version persistence.Version
 	if refusal := refuseUndecodable(op.fork); refusal != nil {
 		switch {
-		case op.write.spelled.changed() && !op.form.IsUnspelled():
-			return &formRetry{refusal: refusal, next: op.form.Unspelled()}
+		case op.write.spelled.changed() && !op.write.asWritten:
+			return &formRetry{refusal: refusal, next: liveForm{Form: op.form, asWritten: true}}
 		case op.retriesInBaseForm(rendered.tree):
-			return &formRetry{refusal: refusal, next: inBaseForm(op.form)}
+			return &formRetry{refusal: refusal, next: op.inBaseForm()}
 		// kept for one release: decisions-step
 		case op.capRebuild == capRebuildNone && !op.decisionsStep:
 			return refusal
@@ -216,7 +221,7 @@ type liveWriteOptions struct {
 // Each form a retry names holds more than the form it was refused in - a room, the base's form,
 // the tree as written - so the runs end.
 func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, actor model.Actor, opts liveWriteOptions, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), form pmdoc.Form) error) error {
-	form := pmdoc.Form{}
+	var form liveForm
 	for {
 		err := s.applyLiveOperationIn(ctx, artifactID, actor, form, opts, mutate)
 		var retry *formRetry
@@ -230,7 +235,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	}
 }
 
-func (s *Service) applyLiveOperationIn(ctx context.Context, artifactID string, actor model.Actor, form pmdoc.Form, opts liveWriteOptions, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), form pmdoc.Form) error) error {
+func (s *Service) applyLiveOperationIn(ctx context.Context, artifactID string, actor model.Actor, form liveForm, opts liveWriteOptions, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), form pmdoc.Form) error) error {
 	op, err := s.openLiveOperation(ctx, artifactID)
 	if err != nil {
 		return err
@@ -239,12 +244,10 @@ func (s *Service) applyLiveOperationIn(ctx context.Context, artifactID string, a
 	op.capRebuild = opts.capRebuild
 	// kept for one release: decisions-step
 	op.decisionsStep = opts.decisionsStep
-	if form == (pmdoc.Form{}) {
-		if foreseen, ok := spellRunFrom(ctx).foreseenForm(artifactID, op.fork.StateVector()); ok {
-			form = foreseen
-		}
+	if form == (liveForm{}) {
+		form.asWritten = spellRunFrom(ctx).foreseesAsWritten(artifactID, op.fork.StateVector())
 	}
-	op.form, op.retries = form, !form.Base()
+	op.form, op.retries, op.write.asWritten = form.Form, !form.Base(), form.asWritten
 	fork, write := op.fork, op.write
 	before, startErr := s.readForkTree(fork)
 	if startErr != nil && !errors.Is(startErr, ErrDocOutsideSchema) {
@@ -279,7 +282,7 @@ func (s *Service) applyLiveOperationIn(ctx context.Context, artifactID string, a
 		return startErr
 	}
 	margin, mutateErr := op.change(func() error {
-		return mutate(fork, before, func(inner func(*crdt.Transaction)) { fork.Transact(inner) }, form)
+		return mutate(fork, before, func(inner func(*crdt.Transaction)) { fork.Transact(inner) }, form.Form)
 	})
 	if mutateErr != nil {
 		return joinedSchemaError(s.qualifyPlacementRetries(ctx, op.tx, artifactID, before.Node(), opts.refuse, actor, func() (string, error) {
@@ -679,7 +682,7 @@ func unstagedLosses(losses, staged []pmdoc.Loss) []pmdoc.Loss {
 func (s *Service) admitPastTheBound(refusal error, op liveOperation, before, after *pmdoc.Node) error {
 	if op.form.Room() > 0 {
 		if op.retriesInBaseForm(after) {
-			return &formRetry{refusal: refusal, next: inBaseForm(op.form)}
+			return &formRetry{refusal: refusal, next: op.inBaseForm()}
 		}
 		return refusal
 	}
@@ -701,7 +704,7 @@ func (s *Service) admitPastTheBound(refusal error, op liveOperation, before, aft
 	if baseRefusal := weighRendering(baseBefore, baseAfter); baseRefusal != nil {
 		return baseRefusal
 	}
-	return &formRetry{refusal: refusal, next: op.form.Within(max(pmdoc.MaxDocumentBytes, len(baseBefore)))}
+	return &formRetry{refusal: refusal, next: liveForm{Form: op.form.Within(max(pmdoc.MaxDocumentBytes, len(baseBefore))), asWritten: op.write.asWritten}}
 }
 
 func (s *Service) applyMargin(ctx context.Context, artifactID string, actor model.Actor, markID string, record map[string]any) error {

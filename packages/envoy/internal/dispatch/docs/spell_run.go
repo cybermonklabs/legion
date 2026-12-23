@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -43,7 +44,7 @@ type spellRun struct {
 	needs          []*pmdoc.NeedsSpelling
 	document, path string
 	freshStamps    int
-	foreseen       map[string]foreseenForm
+	foreseen       map[string]crdt.StateVector
 	measuredMu     sync.Mutex
 	measured       map[string]pmdoc.DocumentSize
 
@@ -64,6 +65,7 @@ type runSpelling struct {
 type wantedSpelling struct {
 	artifactID, path string
 	form             pmdoc.Form
+	asWritten        bool
 	tree             *pmdoc.Node
 }
 
@@ -132,13 +134,30 @@ func (s *Service) SpellingTries(ctx context.Context, prelock func(ctx context.Co
 }
 
 func (s *Service) spellInRun(ctx context.Context, artifactID, path string, form pmdoc.Form, tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
+	return s.spellInRunAs(ctx, artifactID, path, form, false, tree)
+}
+
+// spellInRunAs is spellInRun's spelling of tree, kept as written where asWritten is set
+// (asWrittenSpelling): the run keeps one spelling of tree in form for both.
+func (s *Service) spellInRunAs(ctx context.Context, artifactID, path string, form pmdoc.Form, asWritten bool, tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
 	form = heldForm(path, form)
-	if tree == nil || !pmdoc.HoldsCandidate(tree) {
-		return form.Spell(tree)
+	var spelling pmdoc.DocumentSpelling
+	var err error
+	switch run := spellRunFrom(ctx); {
+	case tree == nil || !pmdoc.HoldsCandidate(tree):
+		spelling, err = form.Spell(tree)
+	case run != nil:
+		spelling, err = run.spell(ctx, artifactID, path, form, asWritten, tree)
+	default:
+		spelling, err = s.spellAlone(ctx, artifactID, path, form, tree)
 	}
-	if run := spellRunFrom(ctx); run != nil {
-		return run.spell(ctx, artifactID, path, form, tree)
+	if err != nil || !asWritten {
+		return spelling, err
 	}
+	return asWrittenSpelling(form, tree, spelling), nil
+}
+
+func (s *Service) spellAlone(ctx context.Context, artifactID, path string, form pmdoc.Form, tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
 	place, err := s.places.take(ctx, false)
 	if err != nil {
 		return pmdoc.DocumentSpelling{}, err
@@ -187,8 +206,41 @@ func heldAsBase(spelling pmdoc.DocumentSpelling) bool {
 	return spelling.Held != nil && spelling.Held.Base
 }
 
-func (r *spellRun) spell(ctx context.Context, artifactID, path string, form pmdoc.Form, tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
+// The causes of a spelling kept as written (asWrittenSpelling).
+const (
+	causeDecodeCap         = "decode-cap"
+	causeBoundAndDecodeCap = "bound+decode-cap"
+)
+
+// asWrittenSpelling is spelling, form's spelling of tree, with tree as written in form for its tree:
+// the store holds the rendering, while the room and the history keep each node as written, which
+// the decode cap leaves them, so a loss of a shape no markdown spells names causeDecodeCap and one
+// of a fallback causeBoundAndDecodeCap. A write whose spelled tree's update the decode cap refuses
+// runs again so (liveForm). The release before's outcome the hold path took keeps the tree as
+// written and loses nothing already (heldAsBase).
+func asWrittenSpelling(form pmdoc.Form, tree *pmdoc.Node, spelling pmdoc.DocumentSpelling) pmdoc.DocumentSpelling {
+	if heldAsBase(spelling) {
+		return spelling
+	}
+	spelling.Losses = slices.Clone(spelling.Losses)
+	for index := range spelling.Losses {
+		switch spelling.Losses[index].Cause {
+		case pmdoc.CauseNearestSpelling:
+			spelling.Losses[index].Cause = causeDecodeCap
+		case pmdoc.CauseBound:
+			spelling.Losses[index].Cause = causeBoundAndDecodeCap
+		}
+	}
+	spelling.Tree = form.Tree(tree)
+	return spelling
+}
+
+func (r *spellRun) spell(ctx context.Context, artifactID, path string, form pmdoc.Form, asWritten bool, tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
 	r.mu.Lock()
+	if r.ended.Load() {
+		r.mu.Unlock()
+		return r.service.spellAlone(ctx, artifactID, path, form, tree)
+	}
 	defer r.mu.Unlock()
 	r.document, r.path = artifactID, path
 	if spelling, index, ok := r.lookup(form, tree); ok {
@@ -201,7 +253,7 @@ func (r *spellRun) spell(ctx context.Context, artifactID, path string, form pmdo
 	}
 	switch {
 	case !r.locked.Load():
-		spelling, index, err := r.spellBefore(ctx, wantedSpelling{artifactID: artifactID, path: path, form: form, tree: tree})
+		spelling, index, err := r.spellBefore(ctx, wantedSpelling{artifactID: artifactID, path: path, form: form, asWritten: asWritten, tree: tree})
 		if err == nil {
 			r.use(ctx, index)
 		}
@@ -221,7 +273,7 @@ func (r *spellRun) spell(ctx context.Context, artifactID, path string, form pmdo
 		}
 		return spelling, err
 	}
-	r.wanted = &wantedSpelling{artifactID: artifactID, path: path, form: form, tree: tree}
+	r.wanted = &wantedSpelling{artifactID: artifactID, path: path, form: form, asWritten: asWritten, tree: tree}
 	return pmdoc.DocumentSpelling{}, errSpellBeforeLock
 }
 
@@ -304,31 +356,23 @@ func (r *spellRun) spellLocked(ctx context.Context, artifactID, path string, for
 	return spelled.spelling, r.keep(spelled), nil
 }
 
-type foreseenForm struct {
-	vector crdt.StateVector
-	form   pmdoc.Form
-}
-
-func (r *spellRun) foresee(artifactID string, vector crdt.StateVector, form pmdoc.Form) {
+func (r *spellRun) foresee(artifactID string, vector crdt.StateVector) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.foreseen == nil {
-		r.foreseen = map[string]foreseenForm{}
+		r.foreseen = map[string]crdt.StateVector{}
 	}
-	r.foreseen[artifactID] = foreseenForm{vector: vector, form: form}
+	r.foreseen[artifactID] = vector
 }
 
-func (r *spellRun) foreseenForm(artifactID string, vector crdt.StateVector) (pmdoc.Form, bool) {
+func (r *spellRun) foreseesAsWritten(artifactID string, vector crdt.StateVector) bool {
 	if r == nil {
-		return pmdoc.Form{}, false
+		return false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	foreseen, ok := r.foreseen[artifactID]
-	if !ok || !maps.Equal(foreseen.vector, vector) {
-		return pmdoc.Form{}, false
-	}
-	return foreseen.form, true
+	return ok && maps.Equal(foreseen, vector)
 }
 
 func (r *spellRun) keep(spelled runSpelling) int {
@@ -352,6 +396,10 @@ func (r *spellRun) takePlace(ctx context.Context) error {
 
 func (r *spellRun) search(ctx context.Context, fn func(memo *pmdoc.Spellings, form pmdoc.Form) error) error {
 	r.mu.Lock()
+	if r.ended.Load() {
+		r.mu.Unlock()
+		return r.service.searchesOf(ctx).search(fn)
+	}
 	defer r.mu.Unlock()
 	if r.locked.Load() && !r.underLock {
 		err := fn(r.memo.LookupOnly(), pmdoc.Form{})
@@ -392,6 +440,9 @@ func (r *spellRun) spellMissed(ctx context.Context) error {
 		spelling, _, err := r.spellBefore(ctx, *wanted)
 		if err != nil && ctx.Err() != nil {
 			return err
+		}
+		if err == nil && wanted.asWritten {
+			spelling = asWrittenSpelling(wanted.form, wanted.tree, spelling)
 		}
 		if err == nil && len(spelling.Losses) > 0 && !r.settlement {
 			if _, err := r.memo.LossyAsBaseBytes(pmdoc.Form{}.In(r.place), boundedAsStored(wanted.form.Tree(wanted.tree), spelling)); err != nil && ctx.Err() != nil {

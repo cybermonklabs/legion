@@ -42,7 +42,7 @@ func refuseGrowth(g growth) error {
 
 type formRetry struct {
 	refusal error
-	next    pmdoc.Form
+	next    liveForm
 }
 
 func (r *formRetry) Error() string { return r.refusal.Error() }

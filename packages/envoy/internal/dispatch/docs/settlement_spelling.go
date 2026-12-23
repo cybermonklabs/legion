@@ -207,7 +207,7 @@ func (st *settlement) rendering(ctx context.Context, tree *pmdoc.Node) (string, 
 }
 
 func (st *settlement) cappedSpelling(ctx context.Context, tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
-	return st.service.spellInRun(ctx, st.room, pathSettlement, pmdoc.Form{}.Unspelled().Within(pmdoc.MaxDocumentBytes), tree)
+	return st.service.spellInRunAs(ctx, st.room, pathSettlement, settlementForm, true, tree)
 }
 
 type spellingRepair struct {
