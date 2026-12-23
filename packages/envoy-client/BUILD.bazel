@@ -342,8 +342,7 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The test helpers the exports map names (@legion/envoy-client/test/*), which the suites of other
-# packages import, beside their runtime inventory, the sources and @legion/test-fixtures.
+# The test helpers at @legion/envoy-client/test/*, with the sources and @legion/test-fixtures.
 filegroup(
     name = "test_support",
     srcs = glob(
@@ -352,7 +351,6 @@ filegroup(
     ) + [
         ":srcs",
         "//packages/contracts:api_documents",
-        "//packages/contracts:testdata/approval-readers.json",  # keep
         "//packages/test-fixtures:srcs",
     ],
     visibility = ["//visibility:public"],
