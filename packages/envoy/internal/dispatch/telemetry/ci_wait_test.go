@@ -599,7 +599,7 @@ SELECT 'acme/widgets','%s','%s',%d,'%s','',1,'oversize',%s,'',now64(3)`, id, eve
 // Thousands of distinct boundaries must still produce a union within the
 // dispatch reader's time and memory limits.
 func TestIssueCIWaitUnionsManyJobs(t *testing.T) {
-	store := migratedStore(t)
+	store := sharedStore.StartMigratedForData(t, telemetrytest.EnvOptions())
 	f := newTimelineFixture(t)
 	f.issue("TL-97", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
 	f.dispatch("TL-97", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "a/target", "number": 97, "to": "TL-97"})
@@ -891,7 +891,7 @@ VALUES ('a/target','1111111111111111111111111111111111111111',10,%d,'completed',
 
 // A run delivery without an attempt and a completion for the same start are one attempt.
 func TestIssueCIWaitReconcilesRunAttemptByStart(t *testing.T) {
-	store := migratedStore(t)
+	store := sharedStore.StartMigratedForData(t, telemetrytest.EnvOptions())
 	addCIAttemptFixture(t, store)
 	admin := store.Client(telemetrytest.Admin)
 	const runs = `INSERT INTO events.ci_runs (repository,head_sha,run_id,run_attempt,action,action_rank,status,created_at,run_started_at,updated_at,received_at,written_at) VALUES
@@ -942,8 +942,12 @@ func TestIssueCIWaitReconcilesRunAttemptByStart(t *testing.T) {
 
 // Two absent attempt numbers do not identify a job's workflow attempt.
 func TestIssueCIWaitUnknownParentAttemptStaysUnknown(t *testing.T) {
-	store := migratedStore(t)
+	store := sharedStore.StartMigratedForData(t, telemetrytest.EnvOptions())
 	addCIAttemptFixture(t, store)
+	const priorRuns = "SELECT count() FROM events.issue_ci_runs(project = 'TL', issue_key = 'TL-120')"
+	if got := timelineRows(t, store, priorRuns); got != "0" {
+		t.Fatalf("a credited head with no run deliveries has %s workflow attempts, want none", got)
+	}
 	admin := store.Client(telemetrytest.Admin)
 	const runs = `INSERT INTO events.ci_runs (repository,head_sha,run_id,run_attempt,action,action_rank,status,created_at,run_started_at,updated_at,received_at,written_at)
 SELECT 'a/target','1111111111111111111111111111111111111111',run_id,attempt,'completed',3,'completed',
