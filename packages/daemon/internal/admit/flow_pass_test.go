@@ -144,3 +144,20 @@ func TestFlowPassAtHoldsSwitch(t *testing.T) {
 		t.Fatalf("after enabling the holds: got starts %v, want none", got)
 	}
 }
+
+func TestFlowPassAfterBootCatchUp(t *testing.T) {
+	t.Parallel()
+	const waiter = "ACME-200"
+	db := migratedPool(t)
+	a := ruledAdmission(t, 8, record.MainRule, silent())
+	flowSeedRuns(t, db, acmeProject, flowRepoA, 1, 1)
+	flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(48, 1)}, nil)
+	flowQueue(t, db, acmeProject, waiter, flowRepoA, "A")
+	a.HoldForCatchUp(waiter)
+	flowPass(t, db, a, "still-catching-up")
+	if got := flowStarts(t, db, waiter); len(got) != 0 {
+		t.Fatalf("held for boot catch-up: got starts %v, want none", got)
+	}
+	a.ReleaseCatchUp(waiter)
+	flowFactCommitsStart(t, db, a, intake.CatchUpApplied{Issue: waiter, Through: 2}, waiter)
+}
