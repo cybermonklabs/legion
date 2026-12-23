@@ -208,7 +208,7 @@ func TestAnAnswerAndItsObligationCommitWithoutStartingTheIssue(t *testing.T) {
 			var statusEvents int
 			if err := database.Pool.QueryRow(ctx, `
 				select i.status, o.obligation_id::text, e.payload->>'obligation_id',
-				       (select count(*) from events where issue_key = i.key and type = 'issue.status_changed' and id > $3)
+				       (select count(*) from events where coalesce(engine_issue_key, issue_key) = i.key and type = 'issue.status_changed' and id > $3)
 				from issues i
 				join events e on e.issue_key = i.key and e.type = 'ask.answered' and e.payload->>'id' = $2
 				join work_obligations o on o.addressed_issue = i.key and o.kind = 'ask_answer' and o.obligation_id::text = e.payload->>'obligation_id'
