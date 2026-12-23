@@ -1741,7 +1741,7 @@ private theorem secondSettled (merge : OpaqueMerge.State) (bad : Bool) :
     rw [missing]
     cases frame : (NativeDrain.world (secondClean merge bad).fleet).dispatch.issues i <;>
       first | (intro impossible; cases impossible) | (rw [frame]; intro impossible; cases impossible)
-  · intro id _ held missing
+  · intro id _ held _ missing
     rw [(secondReplies merge bad id).1] at held
     rw [(secondReplies merge bad id).2.1] at missing
     by_cases same : id = 3

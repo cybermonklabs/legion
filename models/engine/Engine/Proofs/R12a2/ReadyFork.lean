@@ -534,7 +534,7 @@ private theorem readySettled (merge : OpaqueMerge.State) (bad : Bool) :
     rw [missing]
     cases row : (NativeDrain.world (cleared merge bad).fleet).dispatch.issues i <;>
       first | (intro impossible; cases impossible) | (rw [row]; intro impossible; cases impossible)
-  · intro id _ held missing
+  · intro id _ held _ missing
     rw [(readyReplyFrame merge bad id).1] at held
     rw [(readyReplyFrame merge bad id).2.1] at missing
     by_cases same : id = 3

@@ -18,24 +18,26 @@ private def releasedFleet (s : RuleRunner.State) : TimedFleet.State :=
   let cleared := { w with daemon := { w.daemon with slots := [] } }
   { s.fleet with fleet := { f with engine := { f.engine with world := cleared }, occupied := [] } }
 
-def released (s : RuleRunner.State) : RuleRunner.State :=
+def releasedFor (s : RuleRunner.State) (r : Admission.Reservation) : RuleRunner.State :=
   let t := releasedFleet s
-  { s with fleet := t, native := s.native.captureFleet s.fleet releaseEvent t }
+  { s with fleet := t, native := s.native.captureFleet s.fleet (.base (.admission (.release r.id))) t }
 
-theorem releaseEdge {rules : Rules} {s : RuleRunner.State} {row : Issue}
+def released (s : RuleRunner.State) : RuleRunner.State := releasedFor s reservation
+
+theorem releaseOneReservation {rules : Rules} {s : RuleRunner.State} {row : Issue} {res : Admission.Reservation}
     (parent : rules.parent = .original)
     (cfg : s.native.limits = some {}) (unattached : s.modeIssue = none) (ungapped : s.gap = none)
-    (unbuffered : s.native.pendingInput = none) (found : (world s).dispatch.issues 0 = some row)
-    (stale : row.key 0 ≠ root) (held : (fleet s).occupied = [reservation])
-    (onlySlot : (world s).daemon.slots = [0]) :
-    RuleRunner.Step rules s .daemon (.fleet releaseEvent) (released s) := by
-  have edge : Admission.Step (fleet s).admission .daemon (.release 3)
-      { (fleet s).admission with world := world (released s), occupied := [] } := by
-    have move := Admission.Step.release (fleet s).admission reservation
-      (by change reservation ∈ (fleet s).occupied; rw [held]; exact List.mem_cons_self ..)
+    (unbuffered : s.native.pendingInput = none) (found : (world s).dispatch.issues res.key.issue = some row)
+    (stale : row.key res.key.issue ≠ res.key) (held : (fleet s).occupied = [res])
+    (onlySlot : (world s).daemon.slots = [res.key.issue]) :
+    RuleRunner.Step rules s .daemon (.fleet (.base (.admission (.release res.id)))) (releasedFor s res) := by
+  have edge : Admission.Step (fleet s).admission .daemon (.release res.id)
+      { (fleet s).admission with world := world (releasedFor s res), occupied := [] } := by
+    have move := Admission.Step.release (fleet s).admission res
+      (by change res ∈ (fleet s).occupied; rw [held]; exact List.mem_cons_self ..)
       (.inr ⟨row, found, .inl stale⟩)
-    simpa [released, releasedFleet, Fleet.State.admission, held, onlySlot, reservation, root] using move
-  have move : TimedFleet.Step s.fleet .daemon releaseEvent (releasedFleet s) :=
+    simpa [releasedFor, releasedFleet, Fleet.State.admission, held, onlySlot] using move
+  have move : TimedFleet.Step s.fleet .daemon (.base (.admission (.release res.id))) (releasedFleet s) :=
     .base _ _ _ _ (.admission _ _ _ _ edge trivial trivial) trivial trivial
   refine .fleet _ (.native move) (by intro i attached; rw [unattached] at attached; cases attached)
     ungapped trivial (.inl parent) ?_ ?_
@@ -47,6 +49,15 @@ theorem releaseEdge {rules : Rules} {s : RuleRunner.State} {row : Issue}
       cases kind <;> cases impossible
     · rintro _ ⟨kind, _⟩ impossible
       cases kind <;> cases impossible
+
+theorem releaseEdge {rules : Rules} {s : RuleRunner.State} {row : Issue}
+    (parent : rules.parent = .original)
+    (cfg : s.native.limits = some {}) (unattached : s.modeIssue = none) (ungapped : s.gap = none)
+    (unbuffered : s.native.pendingInput = none) (found : (world s).dispatch.issues 0 = some row)
+    (stale : row.key 0 ≠ root) (held : (fleet s).occupied = [reservation])
+    (onlySlot : (world s).daemon.slots = [0]) :
+    RuleRunner.Step rules s .daemon (.fleet releaseEvent) (released s) :=
+  releaseOneReservation parent cfg unattached ungapped unbuffered found stale held onlySlot
 
 /-- Both terminal arms retire the same earlier architect through actual
 reconciliation, then hand back the old reservation. No stop-feed label or
@@ -74,5 +85,7 @@ theorem retireAndRelease {rules : Rules} {s : RuleRunner.State} {row : Issue}
 #print axioms released
 #print axioms retireAndRelease
 #print axioms releaseEdge
+#print axioms releasedFor
+#print axioms releaseOneReservation
 
 end Engine.V7.Contracts.Proofs.R12a2.CloseCleanup

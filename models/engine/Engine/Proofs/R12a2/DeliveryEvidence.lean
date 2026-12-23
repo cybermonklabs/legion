@@ -792,7 +792,7 @@ private theorem deliveredCleared (merge : OpaqueMerge.State) (outside wrong : Bo
     rw [noneRecorded]
     cases row : (NativeDrain.world (deliveredClean merge outside wrong).fleet).dispatch.issues i <;>
       first | (intro impossible; cases impossible) | (rw [row]; intro impossible; cases impossible)
-  · intro id reservation read absent
+  · intro id reservation read _ absent
     obtain ⟨requests, replies⟩ := deliveredGrantRows merge outside wrong id
     rw [requests] at read
     rw [replies] at absent

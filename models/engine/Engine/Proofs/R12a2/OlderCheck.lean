@@ -787,7 +787,7 @@ private theorem cleanCutHasNoOutstandingHandlers (merge : OpaqueMerge.State) (wr
     rw [absent]
     cases row : (NativeDrain.world (cleaned merge wrong).fleet).dispatch.issues i <;>
       first | (intro impossible; cases impossible) | (rw [row]; intro impossible; cases impossible)
-  · intro id res recorded none
+  · intro id res recorded _ none
     obtain ⟨requests, replies⟩ := cleanedGrant merge wrong id
     rw [requests] at recorded
     rw [replies] at none
