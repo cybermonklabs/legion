@@ -83,21 +83,12 @@ async function exec(argv: readonly string[], env: Readonly<Record<string, string
   return { code, stdout, stderr };
 }
 
-/** Why an effect of a step's success cannot come once the step `ran` has ended: it failed. */
 function failure({ code }: Ran): string | false {
   return code !== 0 && `the step ended with exit ${code}`;
 }
 
-/** A job's step {@link withStep} runs, and the waits that read it. */
 interface Step {
-  /** The step's own process's exit, then what the step printed, whose pipes close once the group's
-   *  watch has killed what the step left running. */
   readonly end: (what: string) => Promise<Ran>;
-  /**
-   * `until(what, probe)`, which also fails at once, with the step's output, when the step had ended
-   * before a probe that found nothing and `ruledOut` reads in that output a reason the fact cannot
-   * come.
-   */
   readonly until: <T>(
     what: string,
     ruledOut: (ran: Ran) => string | false,
@@ -105,18 +96,6 @@ interface Step {
   ) => Promise<Truthy<Awaited<T>>>;
 }
 
-/**
- * `body`'s value, given the job's step that runs `argv` with `env` as {@link exec} runs it, but in a
- * process group of its own that ends with this process however it ends (`spawnWatched`): a step's
- * own process can leave others running, as A4's gated shell runs its first write as its child and
- * then replaces itself with the second. The group's number is the step's pid, which stays the
- * step's own only until Bun reaps it: after that, an emptied group's number can be a new group's
- * by the time of a kill. So only a way out of `body` before the step's exit kills the group from
- * outside (`endGroup`). Every way out closes the watch's pipe, and the watch then kills the group
- * from inside it, which ends what the step left running after its exit. Every way out waits for
- * the step's own process. That wait fails the row only after a body that succeeded: a body that
- * failed at the deadline leaves it none of the deadline, and the row names the first error it met.
- */
 async function withStep<T>(
   argv: readonly string[],
   env: Readonly<Record<string, string>>,
@@ -131,20 +110,15 @@ async function withStep<T>(
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
   ]);
-  // A body that fails before it reads the output would leave a failed read unhandled.
   void output.catch((error: unknown) => {
     console.error("the step's output could not be read:", error);
   });
-  // Bun sets either as it reaps the step's process.
   const ended = (): boolean => child.exitCode !== null || child.signalCode !== null;
-  // Bun also closes the pipe at the step's exit, which its documentation does not promise; a second
-  // close does nothing.
   const closeWatch = (): void => {
     void child.stdin.end();
   };
   const end = async (what: string): Promise<Ran> => {
     const code = await settled(what, child.exited);
-    // A process the step left running holds its output open until the watch kills it.
     closeWatch();
     const [stdout, stderr] = await settled(`${what}, and its output to close`, output);
     return { code, stdout, stderr };
@@ -154,10 +128,8 @@ async function withStep<T>(
     until: (what, ruledOut, probe) => {
       let read = false;
       return until(what, async () => {
-        // Read before the probe, so a fact the step made just before it ended is still found.
         const endedBefore = ended();
         const found = await probe();
-        // An ended step's output does not change, so it is read once.
         if (found || !endedBefore || read) return found;
         read = true;
         const ran = await end(`${what}: the step's end`);
@@ -208,11 +180,6 @@ function resultArgv(
   ];
 }
 
-/** `read`'s value once `done` holds of it, or its last value when `withinMs` has passed: the
- *  window in which A2 and A7 watch for a log line that must not come. A log line is written as its
- *  call ends, which can be after the command that made the call exits. The brokers and Dispatch
- *  are real processes writing their own logs, so there is no event of theirs to await and no clock
- *  of theirs to drive: the window reads the log at once and then every 100 ms. */
 async function observeQuietWindow<T>(
   read: () => T | Promise<T>,
   done: (value: T) => boolean,
@@ -860,7 +827,6 @@ console.log(JSON.stringify(answers));
 await response.text();
 console.log(JSON.stringify({ status: response.status, forwarded: response.headers.get("Cipher-Proxy-Forwarded"), code: response.headers.get("Cipher-Proxy-Code") }));
 `;
-      /** What the job's fetch printed, one JSON line, once it exited 0. */
       const answerOf = (ran: Ran): { readonly forwarded: string | null } => {
         if (ran.code !== 0) throw new Error(`the job's fetch failed: ${JSON.stringify(ran)}`);
         try {
@@ -878,7 +844,6 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
           env,
           async (step) => {
             const answer = answerOf(await step.end("the job's fetch to end"));
-            // The proxy answers a write it refused itself, and the fetch then exits 0.
             const unforwarded = (): string | false =>
               answer.forwarded !== "true" &&
               `the proxy answered forwarded: ${JSON.stringify(answer.forwarded)}`;
@@ -946,7 +911,6 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
         async (step) => {
           const first = await step.until(
             "the gated step's first write to record its exit status",
-            // A step that ended without the marker never writes it.
             () => "the gated step ended",
             () => (existsSync(firstExit) ? readFileSync(firstExit, "utf8").trim() : "")
           );
@@ -964,10 +928,7 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
           }
           const mark = live.logMark();
           writeFileSync(go, "");
-          // The step's end, whatever its exit status: the second write exits 1 where the grant has
-          // ended.
           const ran = await step.end("the gated step to end after its gate's release");
-          // Only a write the proxy refused at the CONNECT brings a broker's refusal line.
           const unrefused = ({ code, stdout, stderr }: Ran): string | false => {
             if (code !== 1) return `the step ended with exit ${code}`;
             return (
