@@ -141,17 +141,23 @@ The browser step's bound is then what the job's ceiling leaves, in whole minutes
   job                    browser step, longest  x 1.15 ->  bound  job sum                 ceiling
   shard                  1,599 s                31 min     34   2,828 s, 47 min  8 s        56, 532 s for unmeasured steps
   alone                    367 s                8 min      8     1,273 s, 21 min 13 s        22, 47 s left
-  layout                   743 s                15 min     15   1,700 s, 28 min 20 s        29, 40 s before checkout contracts setup
-  multiprocess             431 s                9 min     10   1,899 s, 31 min 39 s        33, 81 s left
+  layout                   743 s                15 min     15   1,700 s, 28 min 20 s        29, 40 s for staging declared contracts files
+  multiprocess             431 s                9 min     10   1,899 s, 31 min 39 s        33, 81 s for staging declared contracts files
   multiprocess-witness   1,079 s                21 min     21   1,723 s, 28 min 43 s        37, 497 s left
   embedder                  94 s                2 min      3     1,035 s, 17 min 15 s        19, 105 s left
-  visual                   183 s                4 min      4     990 s, 16 min 30 s        17, 30 s before checkout contracts setup
+  visual                   183 s                4 min      4     990 s, 16 min 30 s        17, 30 s left
 
 The browser step's longest is the most over the runs its own section reads, 40 green merge-group runs of main (72 alone legs at most 64 s, 18 embedder runs at most 94 s, 18 visual runs at most 130 s) and the runs above.
 Each job sum is the sum its own section writes, with the browser step's bound replaced by the one above and the three steps added at their maxima, 32 + 32 + 296 = 360 s; the verified GitHub and two-process witness jobs, which publish no install, add the other two, 32 + 296 = 328 s; each job's head comment writes it out.
 A job's `bun install` step, which the publish replaced, stays inside the figure its section counts for the steps without a budget, so each sum counts both, as an upper bound.
-These sums do not time the current checkout contracts setup, which fetches Bazel outputs and builds the JavaScript bundle.
-The earlier 2 s observation below was for a different command and does not bound that setup. The job ceilings are unchanged.
+The shared checkout contracts build took 92.176 s on its first invocation and 2.323 s on an immediate warm repeat on one Linux build worker at `d84f833fc742`.
+Those samples are not nightly GitHub runner timings or upper bounds.
+The first invocation exceeded the remaining margins for layout (40 s), visual (30 s), alone (47 s), and multiprocess (81 s).
+Layout and multiprocess now copy the declared files after their existing Bazel data build.
+Alone and visual run from their declared files and need no checkout contracts step.
+After the data build, staging took 0.834 s for layout and 0.588 s for multiprocess in worker runs in the browser image.
+Both layout shards passed, with 48 rows, no skips, and no failures.
+All four job ceilings are unchanged.
 The alone and visual ceilings are 22 and 17 minutes for the cold data build.
 The alone row is chromium-alone's, whose browser step also runs `conversation-large.e2e.ts` and `deep-documents.e2e.ts`, and also the Dismissed timing row: its 367 s, which [the alone job's budget](#alone-budget) derives from the 333 s of job 151060783510 of run 49107222212 and the timing row's thirty-two counted pairs; the other legs' bound stays 3 minutes, from 141 s.
 Its Bazel target, `//packages/dispatch:e2e_chromium_alone`, takes Bazel's `long` timeout, 900 s, above the browser step's 8 minutes, so the step's bound fires first: the target's attempt in run 48960447382 took 273.68 s, and 274 x 1.15 = 315 s passes `moderate`'s 300 s, which the other three alone targets keep ([the alone job's budget](#alone-budget)).
@@ -168,7 +174,8 @@ The two-process witness job's browser step runs the two-process witness file's r
 The sums leave room below the ceilings for steps not yet measured; the shard job's section identifies them.
 The shard job's browser step has 34 minutes, the hang guard its own section derives, under the 42 its ceiling leaves beside the steps the job counts (3,360 - 792 = 2,568 s), and 31 minutes (the longest plus 15 per cent) is under the guard.
 The alone and visual jobs carry no bound beside the browser step's, and the rest of each sum is the measured maxima its section counts.
-The alone and visual sums are 47 s and 30 s below their ceilings, before the current checkout contracts setup. The shard job's 56 minutes leave 532 s for its unmeasured steps.
+The alone and visual sums leave 47 s and 30 s respectively, without a checkout contracts build.
+The shard job's 56 minutes leave 532 s for its unmeasured steps.
 The shard legs pass `LC_ALL` and `LANG` through `--test_env`: they are the image's C.UTF-8, which Bazel's test environment drops, and Chromium on Linux turns a download's name into a file name in the locale's own encoding, so in the C locale a name outside ASCII cannot be one and the file saves as `download` (net/base/filename_util_internal.cc, FilePathToString16, through base's SysNativeMBToWide).
 The shard script runs its own file store, writes reports and diagnostics into Bazel test
 outputs, and uses the image's browsers through `PLAYWRIGHT_BROWSERS_PATH`. The nightly restores
@@ -479,13 +486,11 @@ imports `e2e/api.ts`, which imports `@legion/contracts`. Playwright runs on Node
 package's `default` export to `dist/`, so the bundle must exist before `globalSetup`.
 For local runs, `bun run e2e` runs `build:contracts` before Playwright.
 
-In this workflow, the jobs with a checkout setup step build `//packages/contracts:api_generated`,
-install its two OpenAPI documents at `packages/contracts/generated/`, and run `build:dispatch`
-with `DISPATCH_OPENAPI_PREBUILT=1`. This renders the types from the Bazel documents and builds the
-JavaScript bundle without running the Go emitter in the checkout.
-The browser targets that declare `:e2e_data` get the bundle and the v1 document as Bazel inputs.
-Their runners do not build another copy. The verified GitHub and two-process witness jobs use
-those inputs without a checkout contracts step.
+The shared checkout setup builds `//packages/contracts:api_generated`, installs both OpenAPI documents, and runs `build:dispatch` with `DISPATCH_OPENAPI_PREBUILT=1`.
+That renders the TypeScript and builds the bundle without running the Go emitter in the checkout.
+The layout shards run Playwright from the checkout, but need only the bundle and v1 document.
+The layout job copies those two outputs from its existing `:e2e_harness_data` build.
+The verified GitHub, two-process witness and visual targets run from a copy of their declared files and need no checkout contracts setup.
 
 ## Shard Postgres
 
@@ -1089,8 +1094,8 @@ budget gives every leg. That is well under one shard leg, whose browser step too
 
 ## Alone contracts
 
-The job uses the [checkout contracts setup shared with the shard job](#why-every-job-that-runs-the-suite-builds-contracts-first).
-The Bazel target takes its own declared contracts inputs.
+The alone targets run in copies of their declared files, including the contracts bundle and v1 OpenAPI document.
+They do not read either from the checkout.
 
 ## Alone Postgres
 
@@ -1203,7 +1208,7 @@ In ci.yaml every merge group, train, daily run and named `test-browser` dispatch
 `.github/ci/test-times.json` holds [its reading](#layout-budget) as the target's `uncached_seconds`, so the packing weighs its leg by it rather than by the job's 90th percentile.
 `exclusive-if-local` runs it alone in its `test-browser` leg, and a failed or missing record of it fails ci-ok ([the verdict](ci-job-targets.md#the-selection-and-the-verdict)).
 
-The nightly's `layout` job takes the alone job's steps, in the same container, with the PostgreSQL reading counting four copies, and runs the target by name.
+The nightly's `layout` job runs in the alone job's container, stages the contracts files from its Bazel data build, measures four PostgreSQL copies, and runs the target by name.
 Its blob, record and traces artifacts carry the same leg name, `<job>-blob-alone-chromium-layout-<attempt>` and the like; `.github/scripts/dispatch-browser-run-reads.sh` gives the job the leg `alone-chromium-layout`, so reading one holds its blob and row count against the merged report.
 The merge job needs it and its verdict reads its result; it carries no `continue-on-error`.
 
@@ -1221,7 +1226,8 @@ The deadline counts the attempt alone, so it fires before the step's bound where
 The nightly `layout` job never ran at that head, since the nightly runs main's tip, so its ceiling stands on measured steps of the alone and shard jobs, which run the same commands in the same container.
 440 s for the steps without a budget: the 433 s that [the alone job's budget](#alone-budget) counts for them (its nine legs of nightly runs 42481269619, 42483357068 and 42487610878, the image pull at the 355 s of run 44213916667, and checkout and install at the 26 s and 18 s of run 48960447382), less the 3 s of its one-copy PostgreSQL reading, plus the 10 s of the shard job's four-copy reading of the same script (run 44495468251, job 135462529348, [the shard job's table](#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget)).
 360 s for the three Bazel steps at their maxima, 32 + 32 + 296 s ([the Bazel steps' section](#bazel-budgets), whose cold run is 49238021681).
-900 + 440 + 360 = 1,700 s, 28 min 20 s, before the current checkout contracts setup. The ceiling remains 29 minutes.
+900 + 440 + 360 = 1,700 s, 28 min 20 s, before staging the declared contracts files.
+The 29-minute ceiling leaves 40 s for the copy of the v1 document and contracts bundle.
 
 ## Multiprocess rows
 
@@ -1374,9 +1380,9 @@ server nor its `dispatch` command, which the script builds with it, so a miss pa
 
 ## Multiprocess contracts
 
-The job uses the [checkout contracts setup shared with the shard job](#why-every-job-that-runs-the-suite-builds-contracts-first).
-The Bazel target takes the declared contracts inputs. A local `bun run e2e:multiprocess` builds
-the contracts before running Playwright; `bun run e2e:multiprocess:run` does not.
+The multiprocess target runs from the checkout.
+The job copies the declared v1 OpenAPI document and contracts bundle after its existing Bazel data build, the same way as layout.
+For a local run, `bun run e2e:multiprocess` builds the contracts before Playwright; `bun run e2e:multiprocess:run` does not.
 
 ## Retention pair
 
@@ -1821,13 +1827,12 @@ cache restore (17 s), since Bazel builds the dashboard and the server
 ([what the legs take from Bazel](#what-the-legs-take-from-bazel)). The steps without a budget
 total 333 - 37 - 9 - 17 = 270 s. The browser step, those steps and the container pull sum to
 240 + 270 + 120 = 630 s. With the three Bazel steps (32, 32 and 296 s), the sum is 990 s,
-16 min 30 s, before the current checkout contracts setup. The job's ceiling remains 17 minutes
-([the section on the Bazel steps](#bazel-budgets)).
+16 min 30 s ([the section on the Bazel steps](#bazel-budgets)), leaving 30 s under the job's 17-minute ceiling.
 
 ## Visual contracts
 
-The job uses the [checkout contracts setup shared with the shard job](#why-every-job-that-runs-the-suite-builds-contracts-first).
-The Bazel target takes the declared contracts bundle and v1 OpenAPI document for the browser run.
+The visual target runs in a copy of its declared files, including the contracts bundle and the v1 OpenAPI document.
+It does not read either from the checkout or run a separate contracts build.
 
 ## Visual browsers
 

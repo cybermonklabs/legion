@@ -132,8 +132,6 @@ jobs:
       - *setup_bazel
       # why: .github/ci-notes/dispatch-browser.md#one-install
       - *publish_install
-      # why: .github/ci-notes/dispatch-browser.md#alone-contracts
-      - *build_dispatch_contracts
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_harness_data
@@ -187,7 +185,7 @@ jobs:
       image: ghcr.io:443/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
       options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
     # why: .github/ci-notes/dispatch-browser.md#layout-budget
-    timeout-minutes: 29 # 900 + 440 + 360 = 1,700 s before checkout contracts setup.
+    timeout-minutes: 29 # 900 + 440 + 360 = 1,700 s before staging the declared contracts files.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -197,11 +195,15 @@ jobs:
       - *setup_bazel
       # why: .github/ci-notes/dispatch-browser.md#one-install
       - *publish_install
-      # why: .github/ci-notes/dispatch-browser.md#alone-contracts
-      - *build_dispatch_contracts
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
+      - &build_and_stage_contracts
+        name: Build the legs' data with Bazel and stage its contracts files
+        run: |
+          bazel build --config=ci //packages/dispatch:e2e_harness_data
+          bazel_bin=$(bazel info --config=ci bazel-bin)
+          doc=packages/contracts/generated/dispatch-api-v1/openapi.json
+          install -D -m 0644 "$bazel_bin/$doc" "$doc"
+          cp -RL --no-preserve=mode "$bazel_bin/packages/contracts/dist" packages/contracts/dist
       # why: .github/ci-notes/dispatch-browser.md#alone-postgres
       - name: Read the lanes' PostgreSQL and time its provider
         run: .github/scripts/dispatch-browser-postgres.sh 4
@@ -342,10 +344,7 @@ jobs:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
         run: packages/envoy/scripts/build-dispatch-build.sh --commit "$PREVIOUS_COMMIT" --out "$DISPATCH_PREVIOUS_BUILD"
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-contracts
-      - *build_dispatch_contracts
-      # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
+      - *build_and_stage_contracts
       # why: .github/ci-notes/dispatch-browser.md#what-the-legs-take-from-bazel
       - name: Find this tree's web dist, which the build above downloaded
         id: web-dist
@@ -511,8 +510,6 @@ jobs:
       - *setup_bazel
       # why: .github/ci-notes/dispatch-browser.md#one-install
       - *publish_install
-      # why: .github/ci-notes/dispatch-browser.md#visual-contracts
-      - *build_dispatch_contracts
       # why: .github/ci-notes/dispatch-browser.md#visual-browsers
       - name: Pull the pinned Playwright copy
         # why: .github/ci-notes/dispatch-browser.md#visual-image

@@ -80,20 +80,35 @@ func eachOpenAPIVersion(t *testing.T, check func(t *testing.T, version apiVersio
 
 func TestEachDocumentDescriptionSaysTheBuildWritesIt(t *testing.T) {
 	const sentence = "Edit those, never this document: the build writes it, and git does not track it."
+	const v2Opening = "Read the OpenAPI 3.1 document of this server's mounted /api/v2 routes. " +
+		"A server without test hooks omits them. " +
+		"With DISPATCH_TEST_HOOKS=1, the response matches the v2 build output byte for byte."
 	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
 		var document struct {
 			Info struct {
 				Description string `json:"description"`
 			} `json:"info"`
+			Paths map[string]map[string]struct {
+				Description string `json:"description"`
+			} `json:"paths"`
 		}
 		if err := json.Unmarshal(renderOpenAPI(t, version), &document); err != nil {
-			t.Fatalf("read info.description: %v", err)
+			t.Fatalf("read the emitted /api/v%d document: %v", version, err)
 		}
 		if got := strings.Count(document.Info.Description, sentence); got != 1 {
 			t.Errorf("info.description contains the build sentence %d times, want 1", got)
 		}
 		if strings.Contains(document.Info.Description, "it is committed") {
 			t.Error(`info.description contains the obsolete clause "it is committed"`)
+		}
+		if version == apiV2 {
+			description := document.Paths[OpenAPIV2Path]["get"].Description
+			if !strings.HasPrefix(description, v2Opening+" ") || strings.Count(description, v2Opening) != 1 {
+				t.Error("GET /api/v2/openapi description does not begin with the build output wording exactly once")
+			}
+			if strings.Contains(description, "committed entries") {
+				t.Error(`GET /api/v2/openapi description contains the obsolete clause "committed entries"`)
+			}
 		}
 	})
 }
