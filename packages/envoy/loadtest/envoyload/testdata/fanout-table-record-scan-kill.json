@@ -252,6 +252,8 @@
             "notifications.envoy.deadletter.\u003e",
             "notifications.envoy.agentinput.cut",
             "private.*.notifications.legion.*.wake",
+            "notifications.envoy.brokerwake.\u003e",
+            "notifications.envoy.notice.\u003e",
             "notifications.load.\u003e"
           ],
           "retention": "limits",
