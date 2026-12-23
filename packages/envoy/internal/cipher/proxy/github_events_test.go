@@ -229,7 +229,10 @@ func TestRecordedSubscriptionRejectsConflictingRepositoryHint(t *testing.T) {
 	if answer.StatusCode != http.StatusOK {
 		t.Fatalf("matching hint answered %d %q; want 200", answer.StatusCode, body)
 	}
-	checkAccountLine(t, "matching hint", rr.logs.callsAtLeast(t, 2)[1], routedApp, requests.GitHubSlot("beta"), "beta", "subscription", 7002)
+	if calls := rr.standCalls(1); len(calls) != 1 || calls[0].Method != http.MethodGet || calls[0].Path != path ||
+		calls[0].Installation != 7002 || calls[0].EventSubscription != id {
+		t.Errorf("matching hint reached the stand as %+v; want one GET %s for subscription %s under installation 7002", calls, path, id)
+	}
 }
 
 func TestRecordedSubscriptionRejectsReplacedInstallation(t *testing.T) {

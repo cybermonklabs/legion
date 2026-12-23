@@ -300,8 +300,12 @@ func TestAStopLongerThanMaxAgeRecordsOneGap(t *testing.T) {
 	testwait.Span(t, 3*time.Second, "pending message to expire")
 	r.start()
 	gap := r.awaitGaps(1)[0]
-	if p.behindSince == nil || !gap.from.Equal(*p.behindSince) || r.gapCounter() != 1 {
-		t.Errorf("gap %+v, stored %+v, count %d", gap, p, r.gapCounter())
+	count := testwait.Until(t, "the committed gap to increment its metric", func() (int, bool) {
+		count := r.gapCounter()
+		return count, count > 0
+	})
+	if p.behindSince == nil || !gap.from.Equal(*p.behindSince) || count != 1 {
+		t.Errorf("gap %+v, stored %+v, count %d", gap, p, count)
 	}
 }
 
