@@ -130,26 +130,6 @@ go_test_part(
     ],
 )
 
-# MEASUREMENTS, by hand only: tagged manual, so no CI selection names it.
-# keep
-go_test_part(
-    name = "embedqueue_measurements_test",
-    of = "embedqueue_test",
-    args = [
-        "-test.run",
-        anchored(MEASUREMENTS),
-    ],
-    env_inherit = [
-        "COVERAGE_SCALE_SERVE",
-        "DISPATCH_COVERAGE_SCALES",
-        "DISPATCH_COVERAGE_SCALE_URL",
-    ],
-    tags = [
-        "ci-excluded",
-        "manual",
-    ],
-)
-
 # Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(

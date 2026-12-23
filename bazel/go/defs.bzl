@@ -445,8 +445,7 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
 
     Read build attributes, data and the user's env from the inner of a wrapper, and run
     attributes from its public test. A deadline is inherited unless this part gives its own;
-    deadline = 0 gives it none, for a part that is no test run of its own (a rig's executable,
-    which its runner calls with test flags, so it must be the Go test binary, not a wrapper).
+    deadline = 0 cancels the inherited deadline without changing which tests Bazel selects.
     Tools, check and race_memory_limit_kb are per target. A part starts `of`'s images, or those
     `images` names, and `images = []` with no requires-docker tag of its own starts none; a part
     with deadline = 0, the Go test binary itself, loads none, so it is refused images, its base's
@@ -490,7 +489,7 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
     part_data = build["data"] if data == None else merge_data(data, [":test_files"])
     part_tags = common.pop("tags", [])
     if no_deadline:
-        part_tags = [tag for tag in part_tags if not tag.startswith("deadline:") and tag != "manual"] + ["manual"]
+        part_tags = [tag for tag in part_tags if not tag.startswith("deadline:")]
     given_images = _image_inheritance(public) if images == None else images
     if no_deadline and given_images:
         fail("%s: deadline = 0 makes a part the Go test binary itself, which loads no images: give it images = [] (its base %s loads %s), or a deadline" % (name, of, ", ".join(given_images)))
