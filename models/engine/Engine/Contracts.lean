@@ -1792,7 +1792,8 @@ theorem projectedFinalizationPublication {rules : Rules} (r : Runner rules) (inp
     (n : Nat) (key : NativeFinalization.DeliveryKey) (result : TrainResult) :
     (project r input).finalizedPublished n key.issue key.pr key.revision result ↔
       r.event n = .finalization (.publish key result.native) ∧
-      NativeFinalization.Step (r.state n).native.finalization (r.state n).fleet
+      NativeFinalization.StepWith (decide ((r.policy n).fleet = .acceptsSelfPass))
+        (r.state n).native.finalization (r.state n).fleet
         (r.owner n) (.publish key result.native) (r.state (n + 1)).native.finalization (r.state (n + 1)).fleet := by
   cases key
   change (r.event n = .finalization (.publish _ result.native) ∧ _) ↔ _
@@ -1815,7 +1816,8 @@ theorem projectedTrainApproval {rules : Rules} (r : Runner rules) (input : Input
     (n : Nat) (key : NativeFinalization.DeliveryKey) :
     (project r input).trainApproved n key.issue key.pr key.revision ↔
       ∃ check, r.event n = .finalization (.approve key check) ∧
-        NativeFinalization.Step (r.state n).native.finalization (r.state n).fleet
+        NativeFinalization.StepWith (decide ((r.policy n).fleet = .acceptsSelfPass))
+          (r.state n).native.finalization (r.state n).fleet
           (r.owner n) (.approve key check) (r.state (n + 1)).native.finalization (r.state (n + 1)).fleet := by
   cases key
   constructor
