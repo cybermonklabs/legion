@@ -52,28 +52,71 @@ func TestVerdictTimeFromFile(t *testing.T) {
 	}
 }
 
-func TestVerdictTimeRequiresTheWholeSourcePopulation(t *testing.T) {
-	// The control's manifest is independent of the data under test. In each case the data
-	// omits the only event for one pull request, but the manifest still names that event.
+// TestVerdictTimeRejectsAMissingManifestEvent supplies an independent capture
+// whose extra event has no corresponding timing input.
+func TestVerdictTimeRejectsAMissingManifestEvent(t *testing.T) {
+	t.Parallel()
+	r := readFixture[verdictTimeRecord](t, "verdict-time", "pass")
+	capture := readFixture[verdictSourceManifest](t, "verdict-time", "source-manifest")
+	r.SourceManifest = append(capture.Events, verdictManifestEvent{
+		Source: "github", Kind: "approved", Number: 9101, Head: "missing-head", At: verdictDayAt("13:00"),
+	})
+	got := checkVerdictTime(&r, options{})
+	const want = "source manifest github approved of #9101 at 2026-12-07T13:00:00Z is missing from the timing inputs"
+	if len(got.unknown) != 0 || !slices.Equal(got.failures, []string{want}) {
+		t.Fatalf("missing event: got failures %v and unknown %v, want %q", got.failures, got.unknown, want)
+	}
+}
+
+// TestVerdictTimeCollectorKeepsHistoricalPullRequests puts a real event on
+// each fixture's pull request and follows it from the API to the timing inputs.
+func TestVerdictTimeCollectorKeepsHistoricalPullRequests(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		number int
+		name, source, kind string
 	}{
-		{"non_newest_layer", 9101},
-		{"unlinked", 9102},
-		{"since_closed", 9103},
+		{"now closed", "github", "ready_for_review"},
+		{"credit on continuation page", "dispatch", "result"},
+		{"credit moved after the day", "dispatch", "result"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := readFixture[verdictTimeRecord](t, "verdict-time", "pass")
-			capture := readFixture[verdictSourceManifest](t, "verdict-time", "source-manifest")
-			r.SourceManifest = append(capture.Events, verdictManifestEvent{
-				Source: "github", Kind: "approved", Number: tc.number, Head: "missing-head",
-				At: time.Date(2026, 12, 7, 13, 0, 0, 0, time.UTC),
-			})
+			const repo, issue, number = "acme/widgets", "ACME-9101", 9101
+			day := verdictDayAt("00:00")
+			at := verdictDayAt("13:00")
+			fixture := readFixture[map[string]any](t, "verdict-time", "pass")
+			pull := map[string]any{"number": number, "head": "history-head", "head_ref": "history-branch",
+				"created_at": "2026-12-06T00:00:00Z", "issue_events": []any{}, "reviews": []any{}, "check_runs": []any{}}
+			fixture["pull_requests"] = append(fixture["pull_requests"].([]any), pull)
+			if tc.source == "github" {
+				pull["closed_at"] = "2026-12-08T00:00:00Z"
+				pull["issue_events"] = []any{map[string]any{"id": 9102, "event": tc.kind, "created_at": at}}
+			} else {
+				fixture["workflow_changes"] = append(fixture["workflow_changes"].([]any),
+					workflowChange{Node: "plan-9101", Kind: "plan", Issue: issue, ChangedAt: at})
+				if tc.name == "credit on continuation page" {
+					credits := make([]issuePull, 201)
+					for i := range credits[:200] {
+						credits[i] = issuePull{Repo: "acme/other", Number: i + 1}
+					}
+					credits[200] = issuePull{Repo: repo, Number: number}
+					fixture["issue_pulls"].(map[string]any)[issue] = credits
+				} else {
+					fixture["events"] = append(fixture["events"].([]any), map[string]any{
+						"id": float64(9102), "issue_key": issue, "type": attributionEvent, "created_at": "2026-12-08T12:00:00Z",
+						"payload": map[string]any{"repo": repo, "number": number, "from": issue, "to": nil},
+					})
+				}
+			}
+			var byEnded atomic.Int64
+			server := verdictTimeStandIn(t, fixture, standInShape{}, &byEnded)
+			client := apiClient{http: server.Client(), github: server.URL, dispatch: server.URL}
+			r := verdictTimeRecord{Repo: repo, Day: day.Format(time.DateOnly)}
+			client.collectVerdictDispatch(t.Context(), &r, day)
+			client.collectVerdictGitHub(t.Context(), &r, day)
 			got := checkVerdictTime(&r, options{})
-			want := fmt.Sprintf("source manifest github approved of #%d at 2026-12-07T13:00:00Z is missing from the timing inputs", tc.number)
-			if len(got.unknown) != 0 || !slices.Equal(got.failures, []string{want}) {
-				t.Fatalf("lost #%d and its source event: got failures %v and unknown %v, want %q", tc.number, got.failures, got.unknown, want)
+			want := fmt.Sprintf("no journal row for %s %s of #9101 at history-head (2026-12-07T13:00:00Z)", tc.source, tc.kind)
+			if len(got.unknown) != 0 || !slices.Contains(got.failures, want) {
+				t.Fatalf("collector lost the event: want %q, failures %v and unknown %v", want, got.failures, got.unknown)
 			}
 		})
 	}
@@ -194,11 +237,23 @@ func verdictTimeStandIn(t *testing.T, fixture map[string]any, shape standInShape
 			write(map[string]any{"items": eventLogPage(t, fixture["events"].([]any), shape.pagedEvents, query), "total": nil, "limit": 1000, "offset": 0})
 		case strings.HasPrefix(path, "/api/v2/issues/") && strings.HasSuffix(path, "/pull-requests"):
 			key := strings.TrimSuffix(strings.TrimPrefix(path, "/api/v2/issues/"), "/pull-requests")
-			items := []any{}
-			if p := fixture["issue_pulls"].(map[string]any)[key]; p != nil {
-				items = append(items, p)
+			rows := []any{}
+			switch p := fixture["issue_pulls"].(map[string]any)[key].(type) {
+			case nil:
+			case []issuePull:
+				for _, pull := range p {
+					rows = append(rows, pull)
+				}
+			default:
+				rows = append(rows, p)
 			}
-			write(map[string]any{"items": items, "total": len(items), "limit": 200, "offset": 0, "revision": key})
+			offset, err := strconv.Atoi(query.Get("offset"))
+			if err != nil || offset < 0 || offset > len(rows) {
+				t.Errorf("unexpected association offset in %s", r.URL)
+				http.NotFound(w, r)
+				return
+			}
+			write(map[string]any{"items": rows[offset:min(offset+200, len(rows))], "total": len(rows), "limit": 200, "offset": offset, "revision": key})
 		case path == "/repos/acme/widgets/rulesets":
 			if query.Get("includes_parents") != "true" || query.Get("targets") != "branch" {
 				t.Errorf("the rulesets are read with %q, want includes_parents=true and targets=branch", r.URL.RawQuery)
