@@ -946,7 +946,18 @@ func (r *leftRun) heldAppend(ctx context.Context, client packageClient, path str
 		}
 	}
 	if seen && timed {
-		time.Sleep(leftRowHold)
+		holding := time.Now()
+		returned = testwait.Holds(leftRowHold, 5*time.Millisecond, func() bool {
+			if !returned {
+				select {
+				case appended = <-done:
+					returned = true
+				default:
+				}
+			}
+			// An early Append failure must not shorten the row's timed hold.
+			return returned && time.Since(holding) >= leftRowHold
+		})
 	}
 	if err := lock.Commit(ctx); err != nil {
 		_ = lock.Rollback(ctx)

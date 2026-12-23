@@ -505,25 +505,30 @@ func poolInFrontOf(t *testing.T, pgbouncer, direct string, settings pool) string
 // the test with the log of server, which serves it, where server exits first or the bound passes.
 func awaitConnection(t *testing.T, server *ownedServer, address string) {
 	t.Helper()
-	deadline := time.Now().Add(serverReadiness)
-	for {
+	var err error
+	exited := false
+	// Keep failures outside the condition so t.Helper attributes them to the caller.
+	answered := testwait.Holds(serverReadiness, 100*time.Millisecond, func() bool {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		conn, err := pgx.Connect(ctx, address)
-		if err == nil {
+		defer cancel()
+		var conn *pgx.Conn
+		if conn, err = pgx.Connect(ctx, address); err == nil {
 			_ = conn.Close(ctx)
-			cancel()
-			return
+			return true
 		}
-		cancel()
 		select {
 		case <-server.exited:
-			t.Fatalf("%s exited (%v) before it answered a connection (%v); its log:\n%s", server.what, server.exit, err, server.output())
+			exited = true
+			return true
 		default:
+			return false
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s answered no connection within %s (%v); its log:\n%s", server.what, serverReadiness, err, server.output())
-		}
-		time.Sleep(100 * time.Millisecond)
+	})
+	switch {
+	case exited:
+		t.Fatalf("%s exited (%v) before it answered a connection (%v); its log:\n%s", server.what, server.exit, err, server.output())
+	case !answered:
+		t.Fatalf("%s answered no connection within %s (%v); its log:\n%s", server.what, serverReadiness, err, server.output())
 	}
 }
 
