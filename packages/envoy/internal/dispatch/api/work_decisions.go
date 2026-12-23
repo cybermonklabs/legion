@@ -143,9 +143,6 @@ func (s *server) applyWorkDecision(ctx context.Context, tx pgx.Tx, issue engineI
 		decision.DecisionID, issue.Key, revision, decision); err != nil {
 		return zero, err
 	}
-	if err := s.disposeWorkObligations(ctx, tx, issue, actor, decision, ids); err != nil {
-		return zero, err
-	}
 	result := engineevent.EngineRequestWorkDecisionResult{
 		DecisionID: decision.DecisionID, RecordRevision: revision,
 		Actions:      make([]engineevent.EngineDecisionActionResult, 0, len(ids)),
@@ -171,6 +168,9 @@ func (s *server) applyWorkDecision(ctx context.Context, tx pgx.Tx, issue engineI
 			return engineAnswerRefused(reason), nil
 		}
 		result.Actions = append(result.Actions, action)
+	}
+	if err := s.disposeWorkObligations(ctx, tx, issue, actor, decision, ids); err != nil {
+		return zero, err
 	}
 	if slices.Contains(kinds, "session_request") {
 		if err := s.refreshEngineCloseBasis(ctx, tx, issue.Key, actor); err != nil {

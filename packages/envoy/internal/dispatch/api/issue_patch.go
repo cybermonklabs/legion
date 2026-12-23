@@ -290,7 +290,7 @@ type issueWriteResult struct {
 // comment included, in a transaction of its own, which it commits. Then it publishes what it
 // appended. Each refusal is an error that writeHandlerError answers with the status, code and text
 // the PATCH answers.
-func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
+func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, settleBeforeClose func(context.Context, string)) (issueWriteResult, error) {
 	held := call.heldClose
 	input, actor := call.fields, call.writer.actor
 	// needs or blocked_by replaces the issue's whole list of blocked-by links, and needs_add and
@@ -462,7 +462,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 		// Before the transaction, which settlement's own would queue behind on the issue's owner
 		// lock.
-		s.settleIssueBeforeClose(call.outliving, key)
+		settleBeforeClose(call.outliving, key)
 	}
 	var tx pgx.Tx
 	if held == nil {
@@ -1301,7 +1301,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	appended = append(appended, event)
 	engineController := statusAuthority.controller
 	if statusChanged && !engineController && !s.deps.ParentStatusRule.holds(before.Project) {
-		engineController, err = lockProjectStatusControllerMatch(ctx, tx, call.writer, before.Project)
+		engineController, err = lockStatusControllerForIssueWrite(ctx, tx, call.writer, before.Project)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
@@ -1325,6 +1325,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	var closeFact *issueCloseCoreFact
 	if held != nil {
 		closeFact = &held.fact
+		if closeFact.basis != nil {
+			if err := s.saveEngineCloseBasis(ctx, tx, closeFact.issue, actor, *closeFact.basis); err != nil {
+				return issueWriteResult{}, err
+			}
+		}
 	}
 	engineEvents, err := s.queueIssueEngineEvents(ledger, call.writer, engineController, before, after, changedFields, call.writeID, closeFact)
 	if err != nil {
@@ -1494,14 +1499,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	for _, moved := range above.keys() {
 		s.storeBodyDisplayTrees(ctx, moved, aboveComments[moved])
-	}
-	if closing && (step == nil || !step.sweepsLater) {
-		// The commit's notification closes the issue's rooms on every process; the sweep catches
-		// the ask blocks written since the close forked each document (sweepClosedIssueAsks).
-		// It runs after the publish so every event reaches subscribers in commit order. A step of
-		// a status change that sweeps later leaves it to its caller, which runs it after the
-		// call's last step with the asks this answers.
-		s.sweepClosedIssueAsks(call.outliving, key, withdrawn, actor)
 	}
 	return issueWriteResult{
 		issue: after, advice: advice, previousLastSeq: before.LastSeq, wrote: true, appended: appended,

@@ -55,6 +55,7 @@ func (s *server) persistEngineCloseBasis(ctx context.Context, tx pgx.Tx, issue e
 func (s *server) tryEngineClose(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, request, result string, revision int64, canCommit bool) (engineevent.EngineHTTPAnswer, error) {
 	var zero engineevent.EngineHTTPAnswer
 	closeWork := ctx.Value(engineCloseRequestKey{}).(*engineCloseRequestContext)
+	fact := issueCloseCoreFact{requestID: request, reason: "close", issue: issue}
 	if result == "verified" {
 		basis, err := s.engineCloseBasisWithPlacement(ctx, tx, issue, revision, closeWork.placement[issue.Key])
 		if err != nil {
@@ -71,9 +72,7 @@ func (s *server) tryEngineClose(ctx context.Context, tx pgx.Tx, issue engineIssu
 		if !canCommit {
 			return engineAnswerRefused("writer_not_permitted"), nil
 		}
-		if err := s.saveEngineCloseBasis(ctx, tx, issue, actor, basis); err != nil {
-			return zero, err
-		}
+		fact.basis = &basis
 	}
 	before, err := s.loadIssue(ctx, tx, issue.Key)
 	if err != nil {
@@ -82,11 +81,10 @@ func (s *server) tryEngineClose(ctx context.Context, tx pgx.Tx, issue engineIssu
 	if before.Status == "done" {
 		return committedWorkResult(engineevent.EngineRequestCloseRequestResult{Revision: int64(before.LastSeq)})
 	}
-	reason := "close"
 	if result == "cancelled" {
-		reason = "cancelled_by_parent"
+		fact.reason = "cancelled_by_parent"
 	}
-	sequence, appended, err := s.applyEngineIssueClose(ctx, tx, &closeWork.closes, before, actor, request, reason)
+	sequence, appended, err := s.applyEngineIssueClose(ctx, tx, &closeWork.closes, before, actor, fact)
 	if err != nil {
 		return zero, err
 	}

@@ -489,10 +489,16 @@ describe("dispatchToolSpecs", () => {
       false
     );
     for (const project of ["core", ""]) {
-      const refused = schema.safeParse({ project, default_mode: "a2" });
-      expect(refused.error?.issues.map((issue) => issue.message)).toEqual([
-        `Name a valid project (${PROJECT_KEY_RULE}) and at least one of proven_sessions or default_mode.`,
-      ]);
+      for (const settings of [
+        { default_mode: "a2" },
+        { proven_sessions: "on" },
+        { proven_sessions: "off" },
+      ]) {
+        const refused = schema.safeParse({ project, ...settings });
+        expect(refused.error?.issues.map((issue) => issue.message)).toEqual([
+          `Name a valid project (${PROJECT_KEY_RULE}) and at least one of proven_sessions or default_mode.`,
+        ]);
+      }
     }
   });
 

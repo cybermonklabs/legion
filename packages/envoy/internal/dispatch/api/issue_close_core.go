@@ -13,6 +13,8 @@ import (
 type issueCloseCoreFact struct {
 	requestID string
 	reason    string
+	basis     *engineCloseBasis
+	issue     engineIssue
 }
 
 type issueCloseCoreAttempt struct {
@@ -53,7 +55,7 @@ func (c *issueCloseCoreCommit) Sweep(ctx context.Context, s *server) {
 
 // applyEngineIssueClose takes an authorized close under the target and parent locks.
 // It leaves both the receipt and the commit to the request.
-func (s *server) applyEngineIssueClose(ctx context.Context, tx pgx.Tx, commit *issueCloseCoreCommit, before model.Issue, actor model.Actor, requestID, reason string) (int64, []model.Event, error) {
+func (s *server) applyEngineIssueClose(ctx context.Context, tx pgx.Tx, commit *issueCloseCoreCommit, before model.Issue, actor model.Actor, fact issueCloseCoreFact) (int64, []model.Event, error) {
 	call := issueWriteCall{
 		key: before.Key,
 		writer: issueWriter{
@@ -62,10 +64,10 @@ func (s *server) applyEngineIssueClose(ctx context.Context, tx pgx.Tx, commit *i
 		},
 		fields: updateIssueInput{Status: new("done")},
 		heldClose: &issueCloseCoreAttempt{
-			tx: tx, before: before, fact: issueCloseCoreFact{requestID: requestID, reason: reason}, commit: commit,
+			tx: tx, before: before, fact: fact, commit: commit,
 		},
 	}
-	result, err := s.writeIssueAttempt(ctx, call)
+	result, err := s.writeIssueAttempt(ctx, call, nil)
 	if err != nil {
 		return 0, nil, err
 	}
