@@ -108,6 +108,59 @@ func TestReadinessFenceRejectsAStalePolicyResponseStartedAfterDelivery(t *testin
 	}
 }
 
+func TestReadinessFenceAppliesRulesetRefConditionsBeforeComparingAppPins(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name             string
+		include, exclude []string
+		applicable       bool
+	}{
+		{"release-only", []string{"refs/heads/release/*"}, nil, false},
+		{"excludes-main", []string{"~ALL"}, []string{"refs/heads/m*"}, false},
+		{"applies-to-main", []string{"refs/heads/m*"}, nil, true},
+		{"globstar-applies-to-main", []string{"refs/**/main"}, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+			active := readinessBranchRule("ci-ok")
+			if tc.applicable {
+				active["parameters"].(map[string]any)["required_status_checks"].([]any)[0].(map[string]any)["integration_id"] = 12345
+			} else {
+				active["ruleset_id"] = 72
+			}
+			fake.readinessBranchRules = []any{active}
+			primeReadiness(t, r)
+			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+			e := readinessDelivery(t, "repository_ruleset", map[string]any{
+				"action": "edited", "repository": map[string]any{"full_name": "acme/widgets", "default_branch": "main"},
+				"repository_ruleset": map[string]any{"id": 71, "target": "branch", "enforcement": "active", "updated_at": "2026-09-03T12:03:00Z",
+					"conditions": map[string]any{"ref_name": map[string]any{"include": tc.include, "exclude": tc.exclude}},
+					"rules":      []any{readinessBranchRule("ci-ok")}},
+			})
+			if _, err := in.route(ctx, nil, e); err != nil {
+				t.Fatal(err)
+			}
+			err := r.sweepGitHubReadiness(ctx)
+			got := readGitHubReadinessTest(t, r)["rules"]
+			if !tc.applicable {
+				if err != nil || got == nil {
+					t.Fatalf("a rule that does not target main left its rules unread: %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, errReadinessIncomplete) || got != nil {
+				t.Fatalf("an applicable rule's missing App pin went unnoticed: %v (rules %v)", err, got)
+			}
+			fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
+			if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["rules"] == nil {
+				t.Fatalf("the witnessed App pin did not restore main's rules: %v", err)
+			}
+		})
+	}
+}
+
 func TestReadinessFenceKeepsNewRequiredRunsUntilPolicyIsVerified(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
