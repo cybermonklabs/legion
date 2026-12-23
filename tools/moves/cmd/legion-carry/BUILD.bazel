@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 load("//bazel/go:module_proxy.bzl", "go_module_proxy")  # keep
+load(":native_clock.bzl", "native_clock_carried")
 
 go_library(
     name = "legion-carry_lib",
@@ -114,18 +115,35 @@ go_module_proxy(
     mode = "sums",
 )
 
+# The carried fixture: the native clock scenario's two maps applied once to its fixture, with the
+# inputs of the tests below, by TestNativeClockBuild run as a build action.
+native_clock_carried(
+    name = "native_clock_carried",
+    testonly = True,
+    bazel = ":native_clock_bazel",
+    buildifier = "@com_github_bazelbuild_buildtools//buildifier",
+    buildozer = "@com_github_bazelbuild_buildtools//buildozer",
+    fixture = "@native_clock_inputs//:fixture.tar",
+    git = "//bazel/tools:git",
+    go_sdk = "@native_clock_inputs//:go-sdk.txt",
+    legion_carry = ":legion-carry",
+    modules = ":native_clock_modules",
+    repository_cache = "@native_clock_inputs//:repository_cache",
+    repository_cache_listing = "@native_clock_inputs//:repository-cache.txt",
+    test = ":legion-carry_test_inner",
+)
+
 # The sealed native clock scenario (TestNativeClockBuild; tools/moves/README.md, "Native clock
-# build"), one test for each shard of the importer packages it builds (nativeClockShardOf): each
-# carries the fixture and builds the moved packages, untouched model and its shard's importers,
-# and together they build every Go target the scenario derives. Each declares every input its
-# nested Bazel reads: that Bazel, the fixture commit, the repository cache of the fixture's module
-# graph and the fixture's Go SDK, and its Go modules, so it runs in the sandbox with no network and
-# Bazel's cache answers each test while none of them changes. Each reserves the larger peak memory,
-# in MB, that its process tree held in sizing runs 51234190014 and 51247578067 on an arm64 CI
-# runner, and a tenth more, as .bazelrc's local_resources note asks; the dispatch and infra
-# shards' is more than a CI leg hands out at once, so each of them runs alone. Each reserves four
-# CPUs: its nested build runs two actions at once, but the tree's CPU use, Bazel's server and
-# Gazelle beside those actions, reached 3.7 CPUs over 30 s in those runs.
+# build"), one test for each shard of the importer packages it builds (nativeClockShardOf), which
+# together build every Go target the scenario derives. The cipher shard applies the maps itself,
+# makes the scenario's checks, builds the moved packages and untouched model, and requires the
+# carried fixture to hold its own carry; the others build their importers on that fixture. Each
+# declares every input its nested Bazel reads: that Bazel, the fixture commit, the repository
+# cache of the fixture's module graph and the fixture's Go SDK, and its Go modules, so it runs in
+# the sandbox with no network and Bazel's cache answers each test while none of them changes.
+# Each reserves the peak memory, in MB, that its process tree held in its sizing runs on an arm64
+# CI runner, and a tenth more, as .bazelrc's local_resources note asks, and four CPUs, the
+# runner's all, which its nested build and Bazel's server beside it use.
 [
     go_test_part(
         name = "native_clock_%s_test" % shard,
@@ -139,6 +157,7 @@ go_module_proxy(
         data = [
             ":legion-carry",
             ":native_clock_bazel",
+            ":native_clock_carried",
             ":native_clock_modules",
             "@com_github_bazelbuild_buildtools//buildifier",
             "@com_github_bazelbuild_buildtools//buildozer",
@@ -153,6 +172,7 @@ go_module_proxy(
             "LEGION_TEST_BUILDIFIER": "$(rlocationpath @com_github_bazelbuild_buildtools//buildifier)",
             "LEGION_TEST_BUILDOZER": "$(rlocationpath @com_github_bazelbuild_buildtools//buildozer)",
             "NATIVE_CLOCK_BAZEL": "$(rlocationpath :native_clock_bazel)",
+            "NATIVE_CLOCK_CARRIED": "$(rlocationpath :native_clock_carried)",
             "NATIVE_CLOCK_FIXTURE": "$(rlocationpath @native_clock_inputs//:fixture.tar)",
             "NATIVE_CLOCK_GO_MODULES": "$(rlocationpath :native_clock_modules)",
             "NATIVE_CLOCK_GO_SDK": "$(rlocationpath @native_clock_inputs//:go-sdk.txt)",
@@ -166,8 +186,8 @@ go_module_proxy(
         tools = ["git"],
     )
     for shard, memory in [
-        ("cipher", 6112),
-        ("dispatch", 11774),
+        ("cipher", 6762),
+        ("dispatch", 11759),
         ("infra", 13681),
         ("other", 5922),
     ]
