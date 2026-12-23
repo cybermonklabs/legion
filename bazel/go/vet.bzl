@@ -345,7 +345,7 @@ def _nogo_findings_impl(ctx):
     findings = go.archive(go, new_go_info(go, ctx.attr)).data._nogo_diagnostics
     if not findings:
         fail("%s: no nogo ran on the package" % ctx.label)
-    return [DefaultInfo(files = depset([findings]))]
+    return [DefaultInfo(files = depset([findings]), runfiles = ctx.runfiles(files = [findings]))]
 
 # The nogo findings of a package compiled from srcs, as a directory: nogo.log holds them where there
 # are any. It is the directory a go_library's nogo validation reads, without the validation, so a
