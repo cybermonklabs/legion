@@ -203,8 +203,10 @@ private theorem tickLateStep (s : RuleRunner.State) (unattached : s.modeIssue = 
     (config : s.native.limits = some limits) :
     RuleRunner.Step Original s .daemon (.fleet .tick) (tickLate s) := by
   have native : Original.permitsNativeFleet s .tick (tickLate s).fleet := by
-    rw [RuleRunner.Rules.permitsNativeFleet, config]
-    exact ⟨by simp [RuleRunner.Rules.allowsNormal, quiet], by intro id impossible; cases impossible⟩
+    unfold RuleRunner.Rules.permitsNativeFleet
+    split
+    · trivial
+    · exact ⟨by simp [RuleRunner.Rules.allowsNormal, quiet], trivial⟩
   have drain : Original.permitsDrainFleet s .tick (tickLate s).fleet := by
     rw [RuleRunner.Rules.permitsDrainFleet, config]
     refine ⟨fun _ x row => ⟨x, row, rfl, rfl⟩, ?_, ?_⟩
@@ -315,7 +317,8 @@ private def advance (p : Stage n) : Stage (n + 1) := by
     ?_, ?_, p.undecided, p.noSnapshot, p.noInherited, p.noDisposition, ?_, freshDebt p, rfl, checkedEligible p⟩
   · have configured : (carried p).native.limits = some {} := p.limits
     change ((carried p).native.captureFleet (carried p).fleet .tick t.fleet).drain.control 0 = _
-    simpa [RuleRunner.NativeState.captureFleet, NativeDrain.State.afterFleet, configured] using p.control
+    have control : (carried p).native.drain.control 0 = _ := p.control
+    simpa [RuleRunner.NativeState.captureFleet, NativeDrain.State.afterFleet, configured] using control
   · intro i later
     have different : lateSubject i ≠ lateSubject (n + 1) := fun same => by
       have equal := congrArg CheckSubject.check same
@@ -329,7 +332,7 @@ private def advance (p : Stage n) : Stage (n + 1) := by
     constructor
     · have configured : (carried p).native.limits = some {} := p.limits
       change ((carried p).native.captureFleet (carried p).fleet .tick t.fleet).duties.sources i = none
-      simp only [RuleRunner.NativeState.captureFleet, configured, Option.isSome_some, Bool.true_eq,
+      simp only [RuleRunner.NativeState.captureFleet, configured, Option.isSome_some,
         ite_true, NativeDuties.State.captureFleet]
       change put p.state.native.duties.sources (n + 1) (some (.check (lateSubject (n + 1)), lateKey)) i = none
       simpa only [put, ite_eq_right different] using old.1
@@ -361,6 +364,43 @@ private theorem advanceIsActual (p : Stage n) :
     RuleRunner.Step Original (carried p) .daemon (.fleet .tick) (advance p).state :=
   tickLateStep _ p.unattached p.untracked p.quiet _ p.limits
 
+private def NeverConcludesAt (s : RuleRunner.State) : Prop :=
+  (∀ next target, ¬ RuleRunner.Step Original s .dispatch (.drain (.finishSwitch 0 1 target)) next) ∧
+  (∀ next, ¬ RuleRunner.Step Original s .dispatch (.drain (.abortSwitch 0 1)) next)
+
+private theorem uncoveredRejectsConclusion (s : RuleRunner.State)
+    (config : s.native.limits = some {})
+    (control : s.native.drain.control 0 = some ⟨.draining .a2 .a1, 1, .running⟩)
+    (uncovered : ¬ s.native.dutyDrain.covered s.fleet 0 .a2 0) : NeverConcludesAt s := by
+  have impossible (e : NativeDrain.Event)
+      (kind : (∃ target, e = .finishSwitch 0 1 target) ∨ e = .abortSwitch 0 1)
+      (guard : Original.permitsNativeDutyDrain s 0 e) : False := by
+    have ledger : (s.native.drain.ledger s.fleet 0).toControl = ⟨.draining .a2 .a1, 1, .running⟩ := by
+      change (s.native.drain.control 0).getD _ = _
+      rw [control]
+      rfl
+    have phase := congrArg NativeDrain.Control.phase ledger
+    have stamp := congrArg NativeDrain.Control.epoch ledger
+    have gate : Original.permitsDutyConclusion s 0 (.draining .a2 .a1) 1 := by
+      rcases kind with ⟨target, rfl⟩ | rfl <;>
+        simpa only [RuleRunner.Rules.permitsNativeDutyDrain, phase, stamp] using guard
+    rcases gate with noLimits | wrongRule | covered
+    · rw [config] at noLimits
+      cases noLimits
+    · cases wrongRule
+    · exact uncovered covered
+  constructor
+  · intro next target selected
+    cases selected
+    expose_names
+    obtain rfl : 0 = issue := Option.some.inj identified
+    exact impossible _ (Or.inl ⟨target, rfl⟩) duties
+  · intro next selected
+    cases selected
+    expose_names
+    obtain rfl : 0 = issue := Option.some.inj identified
+    exact impossible _ (Or.inr rfl) duties
+
 /-- The exact original runner has an unbounded check/carry/tick schedule from
 the admitted cut. Each round services the previous duty but leaves the new
 one uncovered, and time advances. The separate service check must still
@@ -374,22 +414,22 @@ theorem recurringLateDutyRounds (merge : OpaqueMerge.State) :
         RuleRunner.Step Original (carriedAt n) .daemon (.fleet .tick) (before (n + 1)) ∧
         (before (n + 1)).fleet.now = (before n).fleet.now + 1) ∧
       ∀ n,
-        ¬ (before n).native.dutyDrain.covered (before n).fleet 0 .a2 0 ∧
-        ¬ (checkedAt n).native.dutyDrain.covered (checkedAt n).fleet 0 .a2 0 ∧
-        ¬ (carriedAt n).native.dutyDrain.covered (carriedAt n).fleet 0 .a2 0 := by
+        NeverConcludesAt (before n) ∧ NeverConcludesAt (checkedAt n) ∧ NeverConcludesAt (carriedAt n) := by
   refine ⟨fun n => (stage merge n).state, fun n => checked (stage merge n), fun n => carried (stage merge n),
     fun n => (stage merge n).debt, (lateDutyObstructsReadyDrain merge).1, ?_, ?_⟩
   · intro n
     exact ⟨checkedIsActual _, carriedIsActual _, advanceIsActual _, rfl⟩
   · intro n
     let p := stage merge n
-    refine ⟨notCoveredWithFreshLate (p.noSnapshot n) (p.noInherited n) p.eligible
-      (p.freshProposal n (Nat.le_refl n)) (p.noDisposition n),
-      notCoveredWithFreshLate (p.noSnapshot (n + 1)) (p.noInherited (n + 1)) (checkedEligible p)
-        (p.freshProposal (n + 1) (Nat.le_succ n)) (p.noDisposition (n + 1)), ?_⟩
-    exact notCoveredWithFreshLate ((advance p).noSnapshot (n + 1)) ((advance p).noInherited (n + 1))
-      (checkedEligible p) ((advance p).freshProposal (n + 1) (Nat.le_refl _))
-      ((advance p).noDisposition (n + 1))
+    refine ⟨uncoveredRejectsConclusion _ p.limits p.control
+      (notCoveredWithFreshLate (p.noSnapshot n) (p.noInherited n) p.eligible
+        (p.freshProposal n (Nat.le_refl n)) (p.noDisposition n)),
+      uncoveredRejectsConclusion _ p.limits p.control ?_, uncoveredRejectsConclusion _ p.limits p.control ?_⟩
+    · exact notCoveredWithFreshLate (p.noSnapshot (n + 1)) (p.noInherited (n + 1)) (checkedEligible p)
+        (p.freshProposal (n + 1) (Nat.le_succ n)) (p.noDisposition (n + 1))
+    · exact notCoveredWithFreshLate ((advance p).noSnapshot (n + 1)) ((advance p).noInherited (n + 1))
+        (checkedEligible p) ((advance p).freshProposal (n + 1) (Nat.le_refl _))
+        ((advance p).noDisposition (n + 1))
 
 #print axioms recurringLateDutyRounds
 
