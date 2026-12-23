@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func scrape(t *testing.T, r *Registry) string {
@@ -82,6 +83,53 @@ func TestADeclaredCounterReadsZeroBeforeItsFirstIncrement(t *testing.T) {
 	if body, want := scrape(t, r), help+"envoy_test_declared_total 1\n"+
 		labelledHelp+`envoy_test_labelled_total{kind="repair"} 1`+"\n"+undeclared; body != want {
 		t.Fatalf("after one increment of each declared series the scrape reads\n%s\nwant\n%s", body, want)
+	}
+}
+
+func TestADurationCounterAccumulatesNanosecondsAndExportsSeconds(t *testing.T) {
+	t.Parallel()
+	r := New()
+	duration := r.NewDurationCounter("envoy_test_read_seconds_total", "Seconds spent reading")
+	labels := [][2]string{{"session", "0"}, {"scope", "graphs"}}
+	duration.Declare(labels...)
+	const sample = `envoy_test_read_seconds_total{session="0",scope="graphs"} `
+	for _, step := range []struct {
+		add  time.Duration
+		want string
+	}{
+		{0, "0"},
+		{125 * time.Millisecond, "0.125"},
+		{375 * time.Millisecond, "0.5"},
+		{-time.Second, "0.5"},
+		{time.Second, "1.5"},
+		{time.Nanosecond, "1.500000001"},
+	} {
+		duration.Add(int64(step.add), labels...)
+		body := scrape(t, r)
+		if !strings.Contains(body, "# TYPE envoy_test_read_seconds_total counter\n") ||
+			!strings.Contains(body, "\n"+sample+step.want+"\n") {
+			t.Fatalf("after adding %s the duration counter lacks %s%s:\n%s", step.add, sample, step.want, body)
+		}
+		duration.Declare(labels...)
+	}
+	duration.Add(int64(250*time.Millisecond), [2]string{"session", "1"}, [2]string{"scope", "rerank"})
+	if body := scrape(t, r); !strings.Contains(body, "\n"+sample+"1.500000001\n") ||
+		!strings.Contains(body, "\n"+`envoy_test_read_seconds_total{session="1",scope="rerank"} 0.25`+"\n") {
+		t.Fatalf("adding another session changed the first session or lost the second:\n%s", body)
+	}
+}
+
+func TestAnIntegerCounterKeepsPrecisionBesideADurationCounter(t *testing.T) {
+	t.Parallel()
+	r := New()
+	count := r.NewCounter("envoy_test_bytes_total", "Bytes read")
+	r.NewDurationCounter("envoy_test_read_seconds_total", "Seconds spent reading").Add(int64(125 * time.Millisecond))
+	count.Add(9_007_199_254_740_992)
+	count.Inc()
+	count.Add(0)
+	count.Add(-1)
+	if body := scrape(t, r); !strings.Contains(body, "\nenvoy_test_bytes_total 9007199254740993\n") {
+		t.Fatalf("an integer counter lost precision or moved backwards:\n%s", body)
 	}
 }
 

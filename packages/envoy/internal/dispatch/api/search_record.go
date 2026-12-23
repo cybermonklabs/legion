@@ -83,8 +83,9 @@ const (
 	// (searchAsksAtTheCut), and searchStepDisplay the reads a route search makes for its reader
 	// once runSearch answered: the display trees, the ask states, the authors and the trees'
 	// resolution (searchAnswer).
-	searchStepAsksAtCut = "asks_at_cut"
-	searchStepDisplay   = "display"
+	searchStepAsksAtCut   = "asks_at_cut"
+	searchStepDisplay     = "display"
+	searchStepColdDropped = "cold_dropped"
 )
 
 // The usual outcomes of a step and the statuses of a search: ok; failed; timed_out, a statement
@@ -127,15 +128,6 @@ var SearchRecordFallbackReasons = []string{
 	searchFallbackNoEmbedder, searchFallbackEmbedTimeout, searchFallbackEmbedCancelled, searchFallbackEmbedFailed, searchFallbackMeaningTimeout,
 }
 
-// The causes a degraded answer's reason takes, which its record, its request line and
-// searchDegradedMetric name beside the reason (settle). Beside meaning_partial, where the meaning
-// half left a slice out or answered a filtered document or comment slice from a short walk: the
-// slice's graph is not built, valid and ready (graph_missing); it is, but this server's start has
-// not recorded it warm (graph_cold); the reach read failed (reach_failed); a rebuild's swap held the
-// graph (graph_held); or the filtered walk came back short with no count to prove it complete
-// (filter_budget). Beside embedder_unavailable: no meaning slot came free (slots_busy, the
-// keyword-busy shape), or no query embedding came back, an embedder configured or not (embed_failed,
-// the keyword-degraded shape). The other reasons take none.
 const (
 	searchCauseGraphMissing = "graph_missing"
 	searchCauseGraphCold    = "graph_cold"
@@ -143,7 +135,6 @@ const (
 	searchCauseGraphHeld    = "graph_held"
 	searchCauseFilterBudget = "filter_budget"
 	searchCauseSlotsBusy    = "slots_busy"
-	searchCauseEmbedFailed  = "embed_failed"
 )
 
 // SearchRecordDegradedReasons are the reasons the search writer records for a degraded answer: the
@@ -158,7 +149,7 @@ var SearchRecordDegradedReasons = []string{
 // counter name the first.
 var SearchRecordDegradedCauses = []string{
 	searchCauseGraphMissing, searchCauseGraphCold, searchCauseReachFailed, searchCauseGraphHeld, searchCauseFilterBudget,
-	searchCauseSlotsBusy, searchCauseEmbedFailed,
+	searchCauseSlotsBusy, searchFallbackEmbedTimeout, searchFallbackEmbedCancelled, searchFallbackEmbedFailed, searchFallbackNoEmbedder,
 }
 
 // searchRecordProjectKeys is how many of the projects a search names its record keeps, beside the
@@ -205,7 +196,10 @@ func registerSearchDegraded(registry *metrics.Registry) *metrics.Counter {
 	counter := registry.NewCounter(searchDegradedMetric, "Search answers marked degraded, by the reason the answer names and its cause")
 	for _, mark := range [][2]string{
 		{contracts.SearchDegradedEmbedderUnavailable, searchCauseSlotsBusy},
-		{contracts.SearchDegradedEmbedderUnavailable, searchCauseEmbedFailed},
+		{contracts.SearchDegradedEmbedderUnavailable, searchFallbackEmbedFailed},
+		{contracts.SearchDegradedEmbedderUnavailable, searchFallbackEmbedTimeout},
+		{contracts.SearchDegradedEmbedderUnavailable, searchFallbackEmbedCancelled},
+		{contracts.SearchDegradedEmbedderUnavailable, searchFallbackNoEmbedder},
 		{contracts.SearchDegradedMeaningTimeout, ""},
 		{contracts.SearchDegradedIndexesBuilding, ""},
 		{contracts.SearchDegradedMeaningPartial, searchCauseGraphMissing},
@@ -246,7 +240,24 @@ type searchStep struct {
 	// which says which index each kind's candidates came from and how they were scored
 	// (searchBM25PathFor). Every other step, a read that failed before it chose its path, and every
 	// step of a record an older build stored leave it out.
-	Path string `json:"path,omitempty"`
+	Path    string           `json:"path,omitempty"`
+	Dropped *searchColdDrops `json:"dropped,omitempty"`
+}
+
+// Pairs avoid repeating object keys in the record's bounded 9,000-byte row.
+type searchColdDrops struct {
+	Count  int         `json:"count"`
+	Sample [][2]string `json:"sample"`
+}
+
+func (d *searchColdDrops) add(kind, project string) {
+	d.Count++
+	if len(d.Sample) < searchRecordProjectKeys {
+		if d.Sample == nil {
+			d.Sample = make([][2]string, 0, searchRecordProjectKeys)
+		}
+		d.Sample = append(d.Sample, [2]string{kind, project})
+	}
 }
 
 // searchRecordFilters is what a search narrowed by, as its record's filters hold it, each left
@@ -614,21 +625,18 @@ func (t *searchTrace) noteDegraded(reason, cause string) {
 	t.noted, t.notedCause = reason, cause
 }
 
-// degradedCauseOf is the cause of an answer marked reason: the cause the search noted for reason;
-// for embedder_unavailable, which the keyword runs mark with no note (runKeywordFallback,
-// runMeaningSearch), the one the shape tells; and "" for any other.
 func (t *searchTrace) degradedCauseOf(reason string) string {
 	switch {
 	case reason == t.noted:
 		return t.notedCause
 	case reason != contracts.SearchDegradedEmbedderUnavailable:
 		return ""
-	case t.shape == searchShapeKeywordBusy:
+	case t.fallback == searchFallbackNoEmbedder || t.fallback == searchFallbackEmbedTimeout ||
+		t.fallback == searchFallbackEmbedCancelled || t.fallback == searchFallbackEmbedFailed:
+		return t.fallback
+	default:
 		return searchCauseSlotsBusy
-	case t.shape == searchShapeKeywordDegraded:
-		return searchCauseEmbedFailed
 	}
-	return ""
 }
 
 // settle records how runSearch ended on ctx: its status, and where it answered, each result's
@@ -653,6 +661,9 @@ func (t *searchTrace) settle(ctx context.Context, response displaymodel.SearchRe
 				accesslog.NoteSearchDegraded(ctx, t.degraded, t.degradedCause)
 			}
 		}
+	}
+	if t.fallback == searchFallbackEmbedCancelled && t.ownLine {
+		accesslog.NoteSearchDegraded(ctx, contracts.SearchDegradedEmbedderUnavailable, t.fallback)
 	}
 }
 

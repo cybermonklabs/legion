@@ -803,8 +803,7 @@ func searchAsOfMeaningItems(cut string, scope meaningProjectScope, labelled bool
 // from, and the versions of the issue's primary document. The first helper locks them
 // (meaningQueue.lockRelations). They are listed and not read off the statements, since only
 // libpg_query could read them there, which this serving process does not load
-// (store.meaningGraphIndexBuild says why); TestEveryWalkedSliceReadsItsKindsGraph holds every
-// relation an item's plan scans to the lock list.
+// (store.meaningGraphIndexBuild says why).
 var searchAsOfItemRelations = []string{"artifact_versions", "events", "search_text_versions"}
 
 // searchAsOfCutArm is one meaning arm at a cut: the arm of the present it stands for, the arm at the

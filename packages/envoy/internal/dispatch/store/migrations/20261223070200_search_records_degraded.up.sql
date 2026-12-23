@@ -6,8 +6,8 @@
 --                   SearchRecordDegradedReasons); null for an answer that was not marked.
 --   degraded_cause  the reason's cause, where it takes one: graph_missing, graph_cold,
 --                   reach_failed, graph_held or filter_budget beside meaning_partial, and
---                   slots_busy or embed_failed beside embedder_unavailable (api's
---                   SearchRecordDegradedCauses); null otherwise.
+--                   slots_busy, no_embedder, embed_timeout, embed_cancelled or embed_failed
+--                   beside embedder_unavailable (api's SearchRecordDegradedCauses); null otherwise.
 -- Every record stored before this migration holds null in both.
 --
 -- Two nullable columns with no default, and their checks added not valid: the add writes the
@@ -26,4 +26,4 @@ alter table search_records
     add constraint search_records_degraded_check
         check (degraded in ('embedder_unavailable', 'meaning_timeout', 'indexes_building', 'meaning_partial')) not valid,
     add constraint search_records_degraded_cause_check
-        check (degraded_cause in ('graph_missing', 'graph_cold', 'reach_failed', 'graph_held', 'filter_budget', 'slots_busy', 'embed_failed')) not valid;
+        check (degraded_cause in ('graph_missing', 'graph_cold', 'reach_failed', 'graph_held', 'filter_budget', 'slots_busy', 'embed_timeout', 'embed_cancelled', 'embed_failed', 'no_embedder')) not valid;

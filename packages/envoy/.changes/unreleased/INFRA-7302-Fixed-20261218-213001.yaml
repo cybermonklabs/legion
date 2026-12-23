@@ -2,8 +2,9 @@ kind: Fixed
 body: |-
   The term-statistics refresh outlives the drop of the tables it reads: where an issue's, a
   comment's, an ask's or a message's `search` column, `document_search`, `search_term_queue`,
-  `search_term_stats` or `search_term_totals` is gone, a pass reads and writes nothing, and the
-  process logs once which input is gone, in place of a warning for every project at every pass.
+  `search_term_stats` or `search_term_totals` is gone, a pass reads and writes nothing, returns one
+  `SearchTermStatsRefreshOutcome` naming the missing inputs and no error, and the process logs once
+  which inputs are gone, in place of a warning for every project at every pass.
   A document's removal no longer deletes its rows of `search_term_queue`, which the refresh's sweep
   drops, so a removal still succeeds once that queue is dropped.
 time: 2026-12-18T21:30:01Z

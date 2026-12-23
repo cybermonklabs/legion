@@ -749,6 +749,16 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 			trace.start(step).end(searchOutcomeTimedOut)
 		}
 	}
+	dropped := searchColdDrops{Count: math.MaxInt}
+	for index := range 10 {
+		dropped.Sample = append(dropped.Sample, [2]string{"message_block", projects[index]})
+	}
+	sampleJSON, err := json.Marshal(dropped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("the full cold-budget drop sample takes %d JSON bytes", len(sampleJSON))
+	trace.steps = append(trace.steps, searchStep{Name: searchStepColdDropped, Dropped: &dropped})
 	trace.noteShape(searchShapeMeaningAsOfScoped)
 	trace.noteVectorSet(embed.BedrockModel)
 	trace.settle(context.Background(), answered, nil)
@@ -773,6 +783,11 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		!slices.Equal(exactRecord.Filters.Projects, projects[:10]) || exactRecord.Filters.Author != author || len(exactRecord.Filters.Kinds) != 4 {
 		t.Errorf("the exact worst record holds %d results, the caller kind %s and the filters %+v, want every field of the worst case",
 			len(exactRecord.ResultIDs), exactRecord.CallerKind, exactRecord.Filters)
+	}
+	dropAt := slices.IndexFunc(exactRecord.Steps, func(step searchStep) bool { return step.Name == searchStepColdDropped })
+	if dropAt < 0 || exactRecord.Steps[dropAt].Dropped == nil || exactRecord.Steps[dropAt].Dropped.Count != math.MaxInt ||
+		!slices.Equal(exactRecord.Steps[dropAt].Dropped.Sample, dropped.Sample) {
+		t.Fatalf("the exact worst record did not retain all 10 dropped meaning items: %+v", exactRecord.Steps)
 	}
 	if err := database.Pool.QueryRow(context.Background(),
 		`select pg_column_size(t.*), t::text from search_records t where t.id = $1::uuid`, exactRecord.ID).Scan(&size, &row); err != nil {

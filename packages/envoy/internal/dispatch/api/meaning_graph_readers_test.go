@@ -1,73 +1,154 @@
 package api
 
 import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// storeAdmits is the store's own rule for a node write (graphstore.CheckVisibilityAdmitted), over
-// an id that names no finding of a lens, as no node a meaning graph serves is addressed by one.
-func storeAdmits(nodeKind, visibility string) bool {
-	return graphstore.CheckVisibilityAdmitted(nodeKind, "a-node-of-"+nodeKind, visibility) == nil
+const meaningGraphReadersBootEnv = "DISPATCH_TEST_MEANING_GRAPH_READERS_BOOT"
+
+type meaningGraphReadersBoot struct {
+	Database  string
+	NodeKind  string
+	Graph     string
+	LeavesOut bool
 }
 
-// storeAdmitsAuthorFor is storeAdmits with author admitted for nodeKind too, as a registry change
-// that let that kind hold a node reserved for its author would make the store answer.
-func storeAdmitsAuthorFor(nodeKind string) func(string, string) bool {
-	return func(kind, visibility string) bool {
-		return (kind == nodeKind && visibility == graphstore.VisibilityAuthor) || storeAdmits(kind, visibility)
-	}
-}
-
-// TestNoMeaningGraphKindAdmitsAVisibilityItsGraphDoesNotLeaveOut holds the five meaning graphs
-// (store.MeaningGraphKinds), the two bit graphs among them, to the store's visibilities
-// (graphstore.Visibilities) and to its rule for a node write: no node kind a graph serves may be
-// written at a visibility other than project unless that graph leaves the visibility out.
-//
-// Its controls change the rule's inputs as a later change could: author admitted for message,
-// comment, block or comment_block names the graph that serves that kind; author admitted for
-// message and left out by the message graph is answered empty; and a third visibility, which the
-// store's rule passes for every kind, names each node kind of every graph.
 func TestNoMeaningGraphKindAdmitsAVisibilityItsGraphDoesNotLeaveOut(t *testing.T) {
 	t.Parallel()
-	visibilities := graphstore.Visibilities()
-	if splitting := meaningGraphsSplittingReaders(store.MeaningGraphKinds, visibilities, storeAdmits); len(splitting) != 0 {
-		t.Errorf("the store takes visibilities that split a project's readers for node kinds that meaning graphs hold, and no graph leaves them out: %v", splitting)
+	if encoded := os.Getenv(meaningGraphReadersBootEnv); encoded != "" {
+		var boot meaningGraphReadersBoot
+		if err := json.Unmarshal([]byte(encoded), &boot); err != nil {
+			t.Fatalf("decode the server boot's registry variation: %v", err)
+		}
+		runMeaningGraphReadersBoot(t, boot)
+		return
 	}
 
-	for _, control := range []struct{ nodeKind, want string }{
-		{"message", "message graph: message at author"},
-		{"comment", "comment graph: comment at author"},
-		{"block", "document graph: block at author"},
-		{"comment_block", "comment graph: comment_block at author"},
+	database := storetest.Open(t)
+	for _, row := range []struct {
+		name, nodeKind, graph string
+		leavesOut             bool
+	}{
+		{name: "the shipped registry"},
+		{name: "author admitted for message", nodeKind: "message", graph: "message"},
+		{name: "author admitted for comment", nodeKind: "comment", graph: "comment"},
+		{name: "author admitted for document block", nodeKind: "block", graph: "document"},
+		{name: "author admitted for comment block", nodeKind: "comment_block", graph: "comment"},
+		{name: "author admitted for a kind no graph serves", nodeKind: "meaning_graph_readers_test"},
+		{name: "author left out of the message graph", nodeKind: "message", graph: "message", leavesOut: true},
 	} {
-		splitting := meaningGraphsSplittingReaders(store.MeaningGraphKinds, visibilities, storeAdmitsAuthorFor(control.nodeKind))
-		if !slices.Equal(splitting, []string{control.want}) {
-			t.Errorf("control: with author admitted for %s the answer is %v, want [%s]", control.nodeKind, splitting, control.want)
-		}
+		t.Run(row.name, func(t *testing.T) {
+			encoded, err := json.Marshal(meaningGraphReadersBoot{
+				Database: database.Pool.Config().ConnString(),
+				NodeKind: row.nodeKind, Graph: row.graph, LeavesOut: row.leavesOut,
+			})
+			if err != nil {
+				t.Fatalf("encode the server boot's registry variation: %v", err)
+			}
+			stdout, stderr, err := testwait.RunChild(t, os.Args[0], 3*time.Minute,
+				"^TestNoMeaningGraphKindAdmitsAVisibilityItsGraphDoesNotLeaveOut$",
+				meaningGraphReadersBootEnv+"="+string(encoded))
+			if err != nil {
+				t.Fatalf("server boot with %s: %v\nstdout:\n%s\nstderr:\n%s", row.name, err, stdout, stderr)
+			}
+			t.Logf("server boot with %s:\n%s", row.name, stdout)
+		})
 	}
+}
 
-	leftOut := slices.Clone(store.MeaningGraphKinds)
-	for index, graph := range leftOut {
-		if graph.Key == "message" {
-			leftOut[index].LeavesOut = []string{graphstore.VisibilityAuthor}
+func runMeaningGraphReadersBoot(t *testing.T, boot meaningGraphReadersBoot) {
+	t.Helper()
+	database, err := store.Open(t.Context(), boot.Database)
+	if err != nil {
+		t.Fatalf("open the boot fixture's database: %v", err)
+	}
+	testcleanup.Add(t, database.Pool.Close)
+	// Admission is fixed for a process's life, so each variation starts in a separate process.
+	if boot.NodeKind != "" {
+		graphstore.AdmitAuthorOnly(boot.NodeKind)
+	}
+	if boot.LeavesOut {
+		graphs := slices.Clone(store.MeaningGraphKinds)
+		for index := range graphs {
+			if graphs[index].Key == boot.Graph {
+				graphs[index].LeavesOut = []string{graphstore.VisibilityAuthor}
+			}
 		}
+		store.MeaningGraphKinds = graphs
 	}
-	if splitting := meaningGraphsSplittingReaders(leftOut, visibilities, storeAdmitsAuthorFor("message")); len(splitting) != 0 {
-		t.Errorf("control: with author admitted for message and left out by the message graph the answer is %v, want none", splitting)
+	deps, err := NewDeps(withDocumentService(t, DepsInput{
+		Store: database, Identity: headerIdentity(database), ServerURL: testServerURL,
+		AgentTokens: sharedAgentTokens(t, "agent-token"), Logger: testServerLogger(t),
+	}))
+	if err != nil {
+		t.Fatalf("build the server's dependencies: %v", err)
 	}
-
-	want := []string{
-		"issue graph: issue at team",
-		"ask graph: ask at team", "ask graph: ask_block at team",
-		"message graph: message at team", "message graph: message_block at team",
-		"document graph: artifact at team", "document graph: block at team",
-		"comment graph: comment at team", "comment graph: comment_block at team",
+	lifetime, stop := context.WithCancel(t.Context())
+	defer stop()
+	mux := http.NewServeMux()
+	var background Background
+	refused := func() (refusal any) {
+		defer func() { refusal = recover() }()
+		background = Register(mux, lifetime, deps)
+		return nil
+	}()
+	if refused == nil {
+		testcleanup.Add(t, func() {
+			stop()
+			background.Wait()
+		})
 	}
-	if splitting := meaningGraphsSplittingReaders(store.MeaningGraphKinds, append(visibilities, "team"), storeAdmits); !slices.Equal(splitting, want) {
-		t.Errorf("control: with a visibility team beside the store's the answer is %v, want %v", splitting, want)
+	if boot.Graph != "" && !boot.LeavesOut {
+		refusal, ok := refused.(string)
+		if !ok || !strings.Contains(refusal, boot.Graph+" graph:") ||
+			!strings.Contains(refusal, boot.NodeKind+" at "+graphstore.VisibilityAuthor) {
+			t.Fatalf("server startup with author admitted for %s refused with %v, want a refusal naming the %s graph, %s and author",
+				boot.NodeKind, refused, boot.Graph, boot.NodeKind)
+		}
+		t.Logf("server startup refused: %s", refusal)
+		return
 	}
+	if refused != nil {
+		t.Fatalf("server startup with author admitted for %q and graph leave-out %t refused: %v", boot.NodeKind, boot.LeavesOut, refused)
+	}
+	started := httptest.NewServer(mux)
+	testcleanup.Add(t, started.Close)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, started.URL+"/api/v1/projects", nil)
+	if err != nil {
+		t.Fatalf("make the started server's request: %v", err)
+	}
+	request.Header.Set("X-Dispatch-User", "alice")
+	response, err := started.Client().Do(request)
+	if err != nil {
+		t.Fatalf("read projects from the started server: %v", err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("read the started server's answer: %v", err)
+	}
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("the started server's project list answered %d: %s", response.StatusCode, body)
+	}
+	var projects []model.Project
+	if err := json.Unmarshal(body, &projects); err != nil {
+		t.Fatalf("decode the started server's project list: %v: %s", err, body)
+	}
+	t.Logf("server startup served GET /api/v1/projects: %d %s", response.StatusCode, body)
 }

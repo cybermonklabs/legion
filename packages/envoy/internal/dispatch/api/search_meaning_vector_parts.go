@@ -228,15 +228,17 @@ func searchMeaningVectorArm(k *meaningVectorArmKind, window searchWindow, seen i
 // walk is an item of a meaning queue (meaningItemArm.statement). At the present it reads its
 // projects' rows of embeddings, each with the owner and project meaning_vectors_sync would copy it
 // under (meaning_vectors_owner), since no queue reads the kind and meaning_vectors may not hold
-// every vector yet. Every owner, visibility and query filter applies before the candidate limit.
+// every vector yet. It reads them in two scans: its projects' rows by their label, and the rows
+// labelled with no project, keeping each whose owner is of one of its projects. Every owner,
+// visibility and query filter applies before the candidate limit.
 //
 // At a cut (meaningVectorParams.cut) every copy's source row must have been embedded at or before
 // the cut, and the kind's tests at the cut (meaningVectorArmKind.atCut) join its other tests, all
 // before the read's limit. A search at a cut answers what it answered then, so every distance an
 // arm at a cut keeps is its window's full vector's, as main measures it. It reads its projects from
 // embeddings, each row its own source row, so no copy is scanned and no row probed again; until the
-// project_key fill is done (meaningVectorParams.labelled) it also reads the rows labelled with no
-// project whose item is of one of those projects.
+// project_key fill is done it also reads the rows labelled with no project whose item at the cut is
+// of one of those projects.
 func searchMeaningVectorArmAt(k *meaningVectorArmKind, window searchWindow, seen, exact, noProject int, p meaningVectorParams) string {
 	credential := searchParam(seen)
 	tests := `
@@ -262,15 +264,32 @@ func searchMeaningVectorArmAt(k *meaningVectorArmKind, window searchWindow, seen
 	// (copiesOf). The distance is written with + 0, an expression no index serves, as the
 	// no-project read writes it: ordered by the bare distance, the planner may serve it with the
 	// kind's HNSW graph of embeddings, an approximate walk.
-	copies := `select o.project_key, w.kind, w.id, o.owner_id, w.model, (w.embedding <=> $9::vector) + 0 as distance
+	present := func(labels string) string {
+		return `select o.project_key, w.kind, w.id, o.owner_id, w.model, w.embedding
             from embeddings w cross join lateral public.meaning_vectors_owner(w.kind, w.id) o
-           where w.project_key = any(` + exactProjects + `) and w.kind = '` + k.kind + `' and w.model = $11
+           where ` + labels + ` and w.kind = '` + k.kind + `' and w.model = $11
              and w.embedding is not null`
+	}
+	copies := present("w.project_key = any(" + exactProjects + ")")
 	if p.cut != "" {
 		copies = copiesOf("v.project_key = any(" + exactProjects + ")")
 	}
 	exactWhere := "true"
-	if p.cut != "" && !p.labelled {
+	switch {
+	case p.cut == "":
+		// A row stored before migration 20261109120000 may be labelled with no project until the
+		// project_key fill labels it, and only its owner says which project it is of. A set's
+		// statements of the present hold one form of the arm whatever the fill's progress, so the
+		// read always takes the rows labelled with none too, in a scan of their own beside the scan
+		// of its projects' rows, and keeps each whose owner is of a project it reads, so a row of an
+		// item of no project stays the read of no project's. Once the fill is done that scan reads
+		// the rows of items of no project alone.
+		copies += "\n           union all\n" + present("w.project_key is null and o.project_key = any("+exactProjects+")")
+		// Keep scoring above the disjoint scans so both feed one distance projection.
+		copies = `select w.project_key, w.kind, w.id, w.owner_id, w.model, (w.embedding <=> $9::vector) + 0 as distance
+            from (` + copies + `
+                  offset 0) w`
+	case !p.labelled:
 		// Until the project_key fill records itself done, a row stored before migration
 		// 20261109120000 may be labelled with no project, and only its item says which project it
 		// is of. The exact read takes those rows too, in a scan of their own beside the scan of its

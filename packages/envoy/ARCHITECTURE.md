@@ -184,7 +184,8 @@ The three share one module, which pins their dependency versions, and one image;
   The related-item check's arms and its cross-project leg walk the same graphs, as items of a meaning queue, each on one connection of its own.
   With `DISPATCH_MEANING_VECTOR_ARMS` off, or until the meaning vector fill records itself done, the issue, ask and message arms read `embeddings` exactly and walk no graph.
   This rests on the fact the word counts rest on: a row of a project is readable by exactly the readers of the project, apart from a node reserved for its author, which no searchable kind takes; `TestEachItemClausePassesAProjectRowByItsProjectAlone` (`internal/dispatch/access`) fails an item clause that tests a row of a project by anything but its project.
-  A change that admits, for a node kind a graph serves, a visibility that splits a project's readers names that visibility in the graph's `LeavesOut`, with the column of `meaning_vectors` that keeps such rows out of the graph, in the same pull request: `TestNoMeaningGraphKindAdmitsAVisibilityItsGraphDoesNotLeaveOut` fails until it does.
+  A change that admits, for a node kind a graph serves, a visibility that splits a project's readers names that visibility in the graph's `LeavesOut`, with the column of `meaning_vectors` that keeps such rows out of the graph, in the same pull request.
+  Until it does, `api.Register` refuses to start the server and names each graph, node kind and visibility that splits a project's readers (`meaningGraphsSplittingReaders`, `internal/dispatch/api/meaning_graph_readers.go`); `TestNoMeaningGraphKindAdmitsAVisibilityItsGraphDoesNotLeaveOut` starts a server with such a visibility admitted and sees it refused.
   The ask and comment arms read the windows of no project exactly, under their owner's rule, before their limit; an arm at a past time tests the cut inside its walk, before its limit.
 
 ## Delegated credentials

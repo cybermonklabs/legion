@@ -7,13 +7,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// meaningGraphsSplittingReaders answers, as "<graph> graph: <node kind> at <visibility>", each
-// node kind of graphs that admitted takes at a visibility other than project and that its graph
-// does not leave out (store.MeaningGraphKind.LeavesOut). A node at such a visibility is a row only
-// some readers of its project may read, and a graph holds every copy of its kind in its project, so
-// a walk of that graph in which the row takes a place can answer the project's other readers
-// otherwise than a walk without it. Every reader of a project walks its graphs only while this
-// answers nothing.
+// A graph holds every copy of its kind in a project, so a row only some readers may read
+// could change the other readers' approximate results even when the walk filters that row out.
 func meaningGraphsSplittingReaders(graphs []store.MeaningGraphKind, visibilities []string, admitted func(nodeKind, visibility string) bool) []string {
 	var splitting []string
 	for _, graph := range graphs {
@@ -27,4 +22,8 @@ func meaningGraphsSplittingReaders(graphs []store.MeaningGraphKind, visibilities
 		}
 	}
 	return splitting
+}
+
+func meaningGraphVisibilityAdmitted(nodeKind, visibility string) bool {
+	return graphstore.CheckVisibilityAdmitted(nodeKind, "meaning-graph-node", visibility) == nil
 }

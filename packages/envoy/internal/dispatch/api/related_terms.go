@@ -352,13 +352,8 @@ func refreshSearchTermStats(ctx context.Context, pool *store.Pool, project strin
 	return searchTermRefresh{Items: items, Mode: searchTermModeFull, Changes: items}, tx.Commit(ctx)
 }
 
-// searchTermStatsInputsGone names, comma-separated, each input a refresh pass reads that the
-// database no longer holds, or answers empty. Each input is one table with a column the pass
-// reads: the search columns the keyword triggers keep, document_search, the queue and the two
-// tables of counts. The contract step drops them while a build that runs this refresh may still
-// serve the database (a roll, a rollback), and a pass then reads and writes nothing
-// (searchTermStatsSkip). The names resolve through the search path, as the pass's own statements
-// do.
+// Resolve names through the search path, as the pass's own statements do, so the
+// contract step can remove an input while this build still serves the database.
 const searchTermStatsInputsGone = `
 select coalesce(string_agg(input.rel || '.' || input.col, ', ' order by input.rel), '')
   from (values ('issues', 'search'), ('document_search', 'search'), ('comments', 'search'),
@@ -367,63 +362,66 @@ select coalesce(string_agg(input.rel || '.' || input.col, ', ' order by input.re
  where not exists (select 1 from pg_attribute a
                     where a.attrelid = to_regclass(input.rel) and a.attname = input.col and not a.attisdropped)`
 
-// searchTermStatsSkip is what one process's refresh has said about inputs that are gone, so it
-// says it once rather than once a pass.
+// A rolling contraction leaves every later pass unable to run, but needs only one process log.
 type searchTermStatsSkip struct {
 	logged bool
 }
 
-// gone reports whether a pass must skip: an input of it is gone, or the read of the catalogue
-// failed, which no pass would get past either. The first pass that finds an input gone logs which.
-func (skip *searchTermStatsSkip) gone(ctx context.Context, pool *store.Pool) bool {
+func (skip *searchTermStatsSkip) gone(ctx context.Context, pool *store.Pool) (string, error) {
 	var gone string
 	if err := pool.QueryRow(ctx, searchTermStatsInputsGone).Scan(&gone); err != nil {
 		if ctx.Err() == nil {
 			slog.Warn("dispatch: read whether the inputs of the search term statistics are there", "error", err)
 		}
-		return true
+		return "", fmt.Errorf("read the search term statistics refresh inputs: %w", err)
 	}
 	if gone == "" {
-		return false
+		return "", nil
 	}
 	if !skip.logged {
 		skip.logged = true
 		slog.Info("dispatch: the search term statistics refresh reads and writes nothing, since an input it reads is gone",
 			"gone", gone)
 	}
-	return true
+	return gone, nil
 }
 
-// RefreshEverySearchTermStats is one pass of RunSearchTermStatsRefresh: every project, each in its
-// own transaction, so one project's failure leaves the others' rows fresh, and then one sweep of
-// the queued changes no project can apply. It is exported for cmd/dispatch-seed, which runs it
-// at the end of a seed of a database at this head so that `search_term_totals` holds a row for
-// every project and no measured refresh is a first-use full build.
-//
-// Every project it changes is logged on a line of its own, with the mode it ran in and how many
-// items it applied, which is what says on a running server that the pass read a queue rather than
-// every item of every project. Where an input of the pass is gone it reads and writes nothing
-// (searchTermStatsSkip).
-func RefreshEverySearchTermStats(ctx context.Context, pool *store.Pool) {
-	refreshEverySearchTermStats(ctx, pool, &searchTermStatsSkip{})
+// SearchTermStatsRefreshOutcome separates expected contraction from a failed refresh.
+type SearchTermStatsRefreshOutcome struct {
+	// MissingInputs names missing relation.column inputs, comma-separated; empty means none.
+	MissingInputs string
 }
 
-func refreshEverySearchTermStats(ctx context.Context, pool *store.Pool, skip *searchTermStatsSkip) {
-	if skip.gone(ctx, pool) {
-		return
+// RefreshEverySearchTermStats keeps the release before's counts current during a roll or rollback.
+// Each project commits separately so a failed project leaves the others' rows fresh.
+// A missing input after contraction is a pass outcome, not a project failure; other failures
+// are returned without preventing the remaining projects from refreshing.
+func RefreshEverySearchTermStats(ctx context.Context, pool *store.Pool) (SearchTermStatsRefreshOutcome, error) {
+	return refreshEverySearchTermStats(ctx, pool, &searchTermStatsSkip{})
+}
+
+func refreshEverySearchTermStats(ctx context.Context, pool *store.Pool, skip *searchTermStatsSkip) (SearchTermStatsRefreshOutcome, error) {
+	gone, err := skip.gone(ctx, pool)
+	if err != nil {
+		return SearchTermStatsRefreshOutcome{}, err
+	}
+	if gone != "" {
+		return SearchTermStatsRefreshOutcome{MissingInputs: gone}, nil
 	}
 	started := time.Now()
 	projects, err := SearchTermStatsProjects(ctx, pool)
 	if err != nil {
 		slog.Warn("dispatch: list the projects whose search term statistics to refresh", "error", err)
-		return
+		return SearchTermStatsRefreshOutcome{}, fmt.Errorf("list the projects whose search term statistics to refresh: %w", err)
 	}
 	refreshed, items, changes := 0, 0, 0
+	var failures []error
 	for _, project := range projects {
 		result, err := refreshSearchTermStats(ctx, pool, project)
 		if err != nil {
+			failures = append(failures, fmt.Errorf("refresh project %s's search term statistics: %w", project, err))
 			if ctx.Err() != nil {
-				return
+				return SearchTermStatsRefreshOutcome{}, errors.Join(failures...)
 			}
 			slog.Warn("dispatch: refresh a project's search term statistics", "project", project, "error", err)
 			continue
@@ -436,10 +434,14 @@ func refreshEverySearchTermStats(ctx context.Context, pool *store.Pool, skip *se
 				"project", project, "mode", result.Mode, "changes", result.Changes)
 		}
 	}
-	swept := sweepSearchTermQueue(ctx, pool)
+	swept, err := sweepSearchTermQueue(ctx, pool)
+	if err != nil {
+		failures = append(failures, err)
+	}
 	slog.Info("dispatch: search term statistics refreshed",
 		"projects", refreshed, "failed", len(projects)-refreshed, "items", items, "changes", changes,
 		"swept", swept, "duration", time.Since(started).Round(time.Millisecond))
+	return SearchTermStatsRefreshOutcome{}, errors.Join(failures...)
 }
 
 // SearchTermStatsProjects returns the project keys in key order. Both the server refresh and
@@ -452,18 +454,15 @@ func SearchTermStatsProjects(ctx context.Context, pool *store.Pool) ([]string, e
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// sweepSearchTermQueue drops the queued changes no project's pass can apply and answers how many
-// it dropped; searchTermQueueSweep says which rows those are. A failure is logged and no more:
-// the rows it leaves cost the queue its space, never a wrong count.
-func sweepSearchTermQueue(ctx context.Context, pool *store.Pool) int64 {
+func sweepSearchTermQueue(ctx context.Context, pool *store.Pool) (int64, error) {
 	tag, err := pool.Exec(ctx, searchTermQueueSweep)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Warn("dispatch: drop the queued search term changes that name no project", "error", err)
 		}
-		return 0
+		return 0, fmt.Errorf("drop the queued search term changes that name no project: %w", err)
 	}
-	return tag.RowsAffected()
+	return tag.RowsAffected(), nil
 }
 
 // RunSearchTermStatsRefresh keeps every project's term statistics, the release before's
@@ -476,7 +475,7 @@ func sweepSearchTermQueue(ctx context.Context, pool *store.Pool) int64 {
 func RunSearchTermStatsRefresh(ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases) {
 	skip := &searchTermStatsSkip{}
 	duty.RunLeased(ctx, leases, searchTermStatsLease, interval, duty.TickAtStart, func(ctx context.Context) {
-		refreshEverySearchTermStats(ctx, pool, skip)
+		_, _ = refreshEverySearchTermStats(ctx, pool, skip)
 	})
 }
 

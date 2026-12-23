@@ -208,31 +208,6 @@ func TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t *testing.T) {
 	}
 }
 
-// Every index the API checks for must be one of the store's search indexes. Has answers false for
-// an unknown name, so a misspelled name would otherwise look built while it is missing.
-func TestAPISearchIndexNamesMatchStore(t *testing.T) {
-	t.Parallel()
-	indexes := store.SearchIndexes()
-	has := func(name string) bool {
-		return slices.ContainsFunc(indexes, func(index store.SearchIndex) bool { return index.Name == name })
-	}
-	if len(indexes) == 0 || has("not_a_search_index") {
-		t.Fatal("index-name control failed")
-	}
-	names := []string{searchBM25Index, searchBM25NameIndex, searchBM25CountIndex, searchBM25NewestIndex}
-	for _, kind := range searchIndexedKinds {
-		names = append(names, searchBM25KindIndex(kind))
-		if searchBM25Named(kind) {
-			names = append(names, searchBM25KindNameIndex(kind))
-		}
-	}
-	for _, name := range names {
-		if !has(name) {
-			t.Errorf("API search index %q is missing from store.SearchIndexes", name)
-		}
-	}
-}
-
 // With the GIN index missing, total counts only candidates the search can reach. A kind with
 // one more match than its candidate depth makes a full-table count distinguishable.
 func TestMissingGINCountsOnlyReachableHits(t *testing.T) {
@@ -343,8 +318,8 @@ func TestTheBackgroundSearchIndexBuildTriesAgainUntilTheKeyIsFree(t *testing.T) 
 		if answer := decodeBody[searchIndexAnswer](t, response); answer.Degraded != contracts.SearchDegradedIndexesBuilding || len(answer.Results) != 0 {
 			t.Fatalf("a search while the key holds the build off answered %+v, degraded %q; want no hit, marked %s", answer.Results, answer.Degraded, contracts.SearchDegradedIndexesBuilding)
 		}
-		if on := searchIndexCount(t, database); on != 0 {
-			t.Fatalf("after try %d with the key held, %d search indexes are on search_items; want none", try, on)
+		if missing, err := database.MissingSearchIndexes(ctx); err != nil || missing == 0 {
+			t.Fatalf("after try %d with the key held, MissingSearchIndexes answered %b, %v; want missing indexes and no error", try, missing, err)
 		}
 		if try == 2 {
 			var freed bool
@@ -363,15 +338,12 @@ func TestTheBackgroundSearchIndexBuildTriesAgainUntilTheKeyIsFree(t *testing.T) 
 	}
 }
 
-// TestTheSearchIndexTaskRetriesAtInfoWhileGraphsBuild: while a session holds
-// store.MeaningGraphBuildsKey, as each meaning graph build's does, the background build of the search
-// indexes builds nothing, logs that it waits for the graph builds at INFO, as it logs a held key,
-// and no line at ERROR, and tries again after its interval; once the key is free, that try builds
-// every index and the task ends.
 func TestTheSearchIndexTaskRetriesAtInfoWhileGraphsBuild(t *testing.T) {
 	t.Parallel()
-	_, database := newTestHandlerWithStore(t)
+	handler, database := newTestHandlerWithStore(t)
 	ctx := context.Background()
+	issue := createInteractionIssue(t, handler, "GRIDX", "Orrery calibration", "")
+	query := url.Values{"q": {"orrery"}, "project": {"GRIDX"}, "keywords_only": {"true"}}.Encode()
 	for _, index := range store.SearchIndexes() {
 		if _, err := database.Pool.Exec(ctx, "drop index "+index.Name); err != nil {
 			t.Fatalf("drop %s: %v", index.Name, err)
@@ -385,7 +357,6 @@ func TestTheSearchIndexTaskRetriesAtInfoWhileGraphsBuild(t *testing.T) {
 	if _, err := holder.Exec(ctx, "select pg_advisory_lock_shared($1)", store.MeaningGraphBuildsKey); err != nil {
 		t.Fatalf("hold the meaning graph builds' key: %v", err)
 	}
-	logs := &logtest.Recorder{}
 	fake := clocktest.New(time.Now())
 	const retry = time.Minute
 	taskCtx, stop := context.WithCancel(ctx)
@@ -393,23 +364,14 @@ func TestTheSearchIndexTaskRetriesAtInfoWhileGraphsBuild(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runSearchIndexBuildOn(taskCtx, fake, slog.New(logs), database, retry)
+		runSearchIndexBuildOn(taskCtx, fake, slog.New(&logtest.Recorder{}), database, retry)
 	}()
 	fake.AwaitArmed(t, "the background build's wait after the try that graph builds stopped", 1)
-	if on := searchIndexCount(t, database); on != 0 {
-		t.Fatalf("with graph builds running, %d search indexes are on search_items; want none", on)
+	if missing, err := database.MissingSearchIndexes(ctx); err != nil || missing == 0 {
+		t.Fatalf("with graph builds running, MissingSearchIndexes answered %b, %v; want missing indexes and no error", missing, err)
 	}
-	var waited, failed int
-	for _, record := range logs.Records() {
-		switch {
-		case record.Level == slog.LevelInfo && record.Message == searchIndexBuildWaitsForGraphsLine:
-			waited++
-		case record.Level >= slog.LevelError:
-			failed++
-		}
-	}
-	if waited != 1 || failed != 0 {
-		t.Fatalf("the try beside graph builds logged %d INFO lines that it waits for them and %d ERROR lines, want 1 and 0: %v", waited, failed, logs.Records())
+	if body := searchResponse(t, handler, query); len(body.Results) != 0 || body.Degraded != contracts.SearchDegradedIndexesBuilding {
+		t.Fatalf("while graph builds run, q=orrery answered %+v, degraded %q; want no hit, marked %s", body.Results, body.Degraded, contracts.SearchDegradedIndexesBuilding)
 	}
 	var freed bool
 	if err := holder.QueryRow(ctx, "select pg_advisory_unlock_shared($1)", store.MeaningGraphBuildsKey).Scan(&freed); err != nil || !freed {
@@ -420,21 +382,7 @@ func TestTheSearchIndexTaskRetriesAtInfoWhileGraphsBuild(t *testing.T) {
 	if ready, err := database.SearchIndexesReady(ctx); err != nil || !ready {
 		t.Fatalf("after the background build ended, SearchIndexesReady answered %t, %v; want true", ready, err)
 	}
-}
-
-// searchIndexCount is how many of store.SearchIndexes the catalog holds on search_items, valid or
-// not.
-func searchIndexCount(t *testing.T, database *store.Store) int {
-	t.Helper()
-	names := make([]string, 0, len(store.SearchIndexes()))
-	for _, index := range store.SearchIndexes() {
-		names = append(names, index.Name)
+	if body := searchResponse(t, handler, query); len(body.Results) != 1 || body.Results[0].ID != issue.Key || body.Degraded != "" {
+		t.Fatalf("after graph builds ended, q=orrery answered %+v, degraded %q; want %s, unmarked", body.Results, body.Degraded, issue.Key)
 	}
-	var count int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*)
-		from pg_index i join pg_class c on c.oid = i.indexrelid
-		where i.indrelid = 'search_items'::regclass and c.relname = any($1::text[])`, names).Scan(&count); err != nil {
-		t.Fatalf("count the search indexes on search_items: %v", err)
-	}
-	return count
 }

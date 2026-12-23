@@ -41,19 +41,19 @@ func RunSearchIndexBuild(ctx context.Context, database *store.Store, retry time.
 func runSearchIndexBuildOn(ctx context.Context, c clock.Clock, log *slog.Logger, database *store.Store, retry time.Duration) {
 	started := time.Now()
 	for {
-		built, err := database.BuildSearchIndexes(ctx)
+		results, err := database.BuildSearchIndexes(ctx)
 		switch {
 		case err == nil:
-			log.Info(searchIndexesBuiltLine, "built", len(built), "took", time.Since(started).String())
+			log.Info(searchIndexesBuiltLine, "built", len(results), "took", time.Since(started).String())
 			return
 		case ctx.Err() != nil:
 			return
 		case errors.Is(err, store.ErrSearchIndexBuildHeld):
 			log.Info(searchIndexBuildHeldLine, "retry", retry.String())
 		case errors.Is(err, store.ErrMeaningGraphBuildsRunning):
-			log.Info(searchIndexBuildWaitsForGraphsLine, "built", built, "retry", retry.String())
+			log.Info(searchIndexBuildWaitsForGraphsLine, "built", results, "retry", retry.String())
 		default:
-			log.Error(searchIndexBuildFailedLine, "error", err, "built", built, "retry", retry.String())
+			log.Error(searchIndexBuildFailedLine, "error", err, "built", results, "retry", retry.String())
 		}
 		if c.Sleep(ctx, retry) != nil {
 			return

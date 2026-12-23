@@ -531,11 +531,10 @@ func relatedVectorCrowd(count int) ([]string, [][]float32) {
 // arc from the query, so the index's graph links each to its neighbours along it and a wide
 // enough walk reaches them all; vectors that are all equally far from each other leave some
 // unreachable in a graph this small. The check's server here runs with sequential scans and sorts
-// made costly, as a corpus large enough for the planner to choose the index does on its own (a
-// handful of test rows is otherwise read whole and sorted exactly,
-// TestEveryWalkedSliceReadsItsKindsGraph); the pool copies the shared pool's
-// configuration, so it runs without JIT, which the disabled plans' inflated costs would otherwise
-// spend seconds compiling (store's sessionSettings).
+// made costly, as a corpus large enough for the planner to choose the index does on its own:
+// a handful of test rows is otherwise read whole and sorted exactly. The pool copies the shared
+// pool's configuration, so it runs without JIT, which the disabled plans' inflated costs would
+// otherwise spend seconds compiling (store's sessionSettings).
 func TestRelatedCheckMeaningFindsAProjectsItemBeyondOtherProjectsNearerVectors(t *testing.T) {
 	t.Parallel()
 	const text = "Find what this is about"

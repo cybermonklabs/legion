@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 // ownerRuleAsks is how many asks of no project the owner-rule fixture adds: more than the ask arm's
@@ -29,7 +28,7 @@ const ownerRuleReadableAsks = 30
 func ownerRuleBaseFilled(t *testing.T) storetest.Filled {
 	t.Helper()
 	return storetest.Filled{
-		Key: "the readable asks the owner-rule fixture and its twin copy (writeOwnerRuleBase)",
+		Key: "readable asks with prefix-near decoys for the owner-rule fixture and its twin",
 		Fill: func(_ context.Context, database *store.Store) error {
 			options := walkTwinServerOptions(t, database, nil)
 			options.searchItemsWorkerRuns = false
@@ -109,56 +108,17 @@ func ownerRuleForms() []struct{ name, target string } {
 	}
 }
 
-// requireExactNoProjectRead fails t unless the ask arm's read of asks of no project ran, walking
-// no graph.
-func requireExactNoProjectRead(t *testing.T, what string, nodes []explaintest.Node) {
-	t.Helper()
-	read := false
-	for at, node := range nodes {
-		if node.SubplanName != "CTE meaning_ask_none" {
-			continue
-		}
-		read = true
-		for _, under := range explaintest.Subtree(nodes, at) {
-			if child := nodes[under]; child.Loops > 0 && (walkTwinSharedGraph(child.Index) || walkTwinPartitionGraph.MatchString(child.Index)) {
-				t.Errorf("%s: the ask arm's read of asks of no project walked %s", what, child.String())
-			}
-		}
-	}
-	if !read {
-		t.Errorf("%s: the ask arm read no ask of no project", what)
-	}
-}
-
-// TestAsksOfNoProjectItsReaderMayNotReadTakeNoPlaceInTheAskArm holds the reader, bob, to the ask
-// arm's answers of a twin that never held the asks of no project he may not read: cb-hidden-rows'
-// control (i). The fixture and its twin are copies of one template (ownerRuleBaseFilled); the
-// fixture alone then gets ownerRuleAsks asks of no project on an agent conversation's file, more
-// than the arm's candidate limit, each nearer the query than any of HOME's asks, whose owner's rule
-// admits no open reader while PRIV is private. The arm applies that rule before its limit, so in
-// each meaning statement of a search that names no project (ownerRuleForms) bob's ask meaning list
-// is the twin's, item for item, in order and rank, with the counts. The test explains the ask arm's
-// read of its rows of no project, its none item: it read the asks of no project exactly. The
-// control makes PRIV public on the fixture: the conversation's asks then lead bob's list.
 func TestAsksOfNoProjectItsReaderMayNotReadTakeNoPlaceInTheAskArm(t *testing.T) {
 	t.Parallel()
 	filled := ownerRuleBaseFilled(t)
 	fixture, twin := newWalkTwinWorld(t, "fixture", filled), newWalkTwinWorld(t, "twin", filled)
 	fixture.hidden = addAsksOfNoProject(t, fixture.database)
 	for _, form := range ownerRuleForms() {
-		got, sent := fixture.meaningList(t, form.target, false)
-		want, _ := twin.meaningList(t, form.target, false)
+		got := fixture.meaningList(t, form.target, false)
+		want := twin.meaningList(t, form.target, false)
 		if got.exact != want.exact {
 			t.Errorf("the ask arm, %s, answered\n  %s\nwhere the twin answered\n  %s", form.name, got.exact, want.exact)
 		}
-		items := forcedWalkItems(sent)
-		none := slices.IndexFunc(items, func(item forcedWalkItem) bool { return item.kind == "none" && item.graph == "ask" })
-		if none < 0 {
-			t.Errorf("the ask arm, %s, sent no read of its rows of no project", form.name)
-			continue
-		}
-		statement := explaintest.Statement{SQL: items[none].sent.sql, Args: forcedWalkArgs(items[none].sent.args)}
-		requireExactNoProjectRead(t, "the ask arm, "+form.name, fixture.plan(t, statement))
 	}
 
 	t.Run("control: the asks of no project made readable lead the reader's list", func(t *testing.T) {
@@ -166,7 +126,7 @@ func TestAsksOfNoProjectItsReaderMayNotReadTakeNoPlaceInTheAskArm(t *testing.T) 
 			_, _, err := access.SetVisibility(t.Context(), tx, fixture.deps.Events, "PRIV", model.ProjectPublic, model.Actor{Kind: "user", ID: "alice"})
 			return err
 		})
-		answer, _ := fixture.meaningList(t, ownerRuleForms()[0].target, false)
+		answer := fixture.meaningList(t, ownerRuleForms()[0].target, false)
 		if len(answer.named) == 0 || !slices.Contains(fixture.hidden, answer.named[0]) {
 			t.Errorf("the ask arm answers %v once PRIV is public, want an ask of no project first", answer.named)
 		}

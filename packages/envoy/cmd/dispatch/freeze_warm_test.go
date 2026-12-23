@@ -346,8 +346,8 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		if err != nil {
 			t.Fatalf("build the missing search index: %v", err)
 		}
-		if len(built) != 1 || built[0] != index.Name {
-			t.Fatalf("BuildSearchIndexes built %q, want only %s", built, index.Name)
+		if len(built) != 1 || built[0] != (store.SearchIndexBuildResult{Name: index.Name, Outcome: store.SearchIndexBuilt}) {
+			t.Fatalf("BuildSearchIndexes returned %+v, want only %s built", built, index.Name)
 		}
 		h.Record = record
 		if _, err := h.Warm(ctx, p, "rebuilt-search-index"); err != nil {

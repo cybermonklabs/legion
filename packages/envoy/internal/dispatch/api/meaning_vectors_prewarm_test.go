@@ -2,21 +2,20 @@ package api
 
 import (
 	"context"
-	"log/slog"
+	"math"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// prewarmScopeSet is what a prewarm of scope reads, by relation name and its blocks, read from the
-// catalog alone: for every partition of meaning_vectors that has a graph, its heap and each of its
-// indexes, its btrees and its graphs, and in rerank its TOAST relation and that relation's index;
-// and the owner tables' primary keys and artifacts_id_text. graphs holds the graphs, and others the
-// rest.
 func prewarmScopeSet(t *testing.T, database *store.Store, scope MeaningPrewarmScope) (graphs, others map[string]int64) {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `with parts as (
@@ -75,7 +74,6 @@ func sumBlocks(relations ...map[string]int64) (total int64) {
 	return total
 }
 
-// meaningVectorPartitionOf is the name of project's partition of meaning_vectors.
 func meaningVectorPartitionOf(t *testing.T, database *store.Store, project string) string {
 	t.Helper()
 	var partition string
@@ -85,7 +83,6 @@ func meaningVectorPartitionOf(t *testing.T, database *store.Store, project strin
 	return partition
 }
 
-// graphRecorded is whether meaning_vectors_residency holds the row of the graph named graph.
 func graphRecorded(t *testing.T, database *store.Store, graph string) bool {
 	t.Helper()
 	var recorded bool
@@ -96,13 +93,6 @@ func graphRecorded(t *testing.T, database *store.Store, graph string) bool {
 	return recorded
 }
 
-// TestThePrewarmStartsOnceTheFillIsDoneWithTheArmsOff holds RunMeaningVectorPrewarm to the fill's
-// record, not the arms switch: on a server built with DISPATCH_MEANING_VECTOR_ARMS off (no residency
-// handed to its searches), with the partition's graphs built, two prewarm intervals on the test
-// clock while meaning_vectors_fill reads done = false write no residency row; once it reads done,
-// one interval later every graph of the partition has its row. Its controls: a prewarm that does
-// not read the fill's record writes rows before done, and one that starts only where the arms are
-// on writes none after it.
 func TestThePrewarmStartsOnceTheFillIsDoneWithTheArmsOff(t *testing.T) {
 	t.Parallel()
 	w := buildVectorArmWorld(t, "VFIL", testServerOptions{}, nil)
@@ -152,14 +142,6 @@ func TestThePrewarmStartsOnceTheFillIsDoneWithTheArmsOff(t *testing.T) {
 	}
 }
 
-// TestAGraphLargerThanOnePassBecomesWalkable holds the prewarm to its place across passes: with one
-// session and a pass budget of a sixth of the scope's blocks, smaller than the set a document graph
-// is recorded after, and the documents' exact-read bound lowered to 0 so that the partition's slice
-// is a large one, the reach answers the slice cold after each pass until the one that reads the
-// last range of that set, and walked after it, within the passes the scope's blocks take at that
-// budget, and the graph's residency row exists. Its control is a prewarm that starts each pass over
-// from each relation's first block: no row, and the slice still cold after three times as many
-// passes.
 func TestAGraphLargerThanOnePassBecomesWalkable(t *testing.T) {
 	t.Parallel()
 	w := newVectorArmWorld(t, "VBIG")
@@ -212,59 +194,105 @@ func TestAGraphLargerThanOnePassBecomesWalkable(t *testing.T) {
 	}
 }
 
-// prewarmPassLine is one session's line of one pass, as the prewarm logs it.
-type prewarmPassLine struct {
-	pass, session                                  int
-	scope                                          string
-	sequential, probe, recorded, left              int64
-	sequentialSeconds, probeSeconds, readBytes, ms float64
+type prewarmMetricLabels struct {
+	session, scope, read string
 }
 
-// prewarmPassLines is each pass line logs holds after its first skip lines.
-func prewarmPassLines(t *testing.T, logs *logtest.Buffer, skip int) (lines []prewarmPassLine, all int) {
+type prewarmMetricSample struct {
+	sequential, probe, seconds, passes float64
+}
+
+func prewarmMetricSamples(t *testing.T, registry *metrics.Registry, sessions int, scope string) []prewarmMetricSample {
 	t.Helper()
-	written := logtest.JSONLines(t, logs.String())
-	for _, line := range written[skip:] {
-		if line["msg"] != meaningVectorPrewarmPassLine {
+	response := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("/metrics answered %d: %s", response.Code, response.Body.String())
+	}
+	samples := make([]prewarmMetricSample, sessions)
+	seen := map[prewarmMetricLabels]bool{}
+	for line := range strings.SplitSeq(response.Body.String(), "\n") {
+		if !strings.HasPrefix(line, "envoy_dispatch_meaning_prewarm_") {
 			continue
 		}
-		number := func(key string) float64 {
-			value, ok := line[key].(float64)
-			if !ok {
-				t.Fatalf("the pass line %v has no number %s", line, key)
-			}
-			return value
+		metric, value, ok := strings.Cut(line, " ")
+		if !ok {
+			t.Fatalf("/metrics holds a prewarm sample with no value: %q", line)
 		}
-		scope, _ := line["scope"].(string)
-		lines = append(lines, prewarmPassLine{pass: int(number("pass")), session: int(number("session")), scope: scope,
-			sequential: int64(number("sequential_bytes")), probe: int64(number("probe_bytes")),
-			recorded: int64(number("graphs_recorded")), left: int64(number("graphs_left")),
-			sequentialSeconds: number("sequential_seconds"), probeSeconds: number("probe_seconds"),
-			readBytes: number("read_bytes"), ms: number("read_ms")})
+		name, labels, ok := strings.Cut(metric, "{")
+		if !ok || !strings.HasSuffix(labels, "}") {
+			t.Fatalf("/metrics holds a prewarm sample with no labels: %q", line)
+		}
+		var key prewarmMetricLabels
+		for label := range strings.SplitSeq(strings.TrimSuffix(labels, "}"), ",") {
+			name, quoted, ok := strings.Cut(label, "=")
+			value, err := strconv.Unquote(quoted)
+			if !ok || err != nil {
+				t.Fatalf("/metrics holds an invalid prewarm label %q: %v", label, err)
+			}
+			switch name {
+			case "session":
+				key.session = value
+			case "scope":
+				key.scope = value
+			case "read":
+				key.read = value
+			default:
+				t.Fatalf("/metrics holds an unexpected prewarm label %q", label)
+			}
+		}
+		session, err := strconv.Atoi(key.session)
+		if err != nil || session < 0 || session >= sessions || key.scope != scope {
+			t.Fatalf("/metrics holds prewarm labels %+v, want sessions 0 to %d under %s", key, sessions-1, scope)
+		}
+		number, err := strconv.ParseFloat(value, 64)
+		if err != nil || math.IsNaN(number) || math.IsInf(number, 0) || number < 0 {
+			t.Fatalf("/metrics holds an invalid prewarm value %q: %v", value, err)
+		}
+		sample := &samples[session]
+		switch name {
+		case "envoy_dispatch_meaning_prewarm_bytes_total":
+			switch key.read {
+			case "sequential":
+				sample.sequential = number
+			case "probe":
+				sample.probe = number
+			default:
+				t.Fatalf("/metrics holds an unexpected prewarm read label %+v", key)
+			}
+		case "envoy_dispatch_meaning_prewarm_read_seconds_total":
+			if key.read != "" {
+				t.Fatalf("the read-seconds counter has a read label: %q", line)
+			}
+			key.read = "seconds"
+			sample.seconds = number
+		case "envoy_dispatch_meaning_prewarm_passes_total":
+			if key.read != "" {
+				t.Fatalf("the passes counter has a read label: %q", line)
+			}
+			key.read = "passes"
+			sample.passes = number
+		default:
+			t.Fatalf("/metrics holds an unexpected prewarm counter %q", name)
+		}
+		if seen[key] {
+			t.Fatalf("/metrics repeats the prewarm sample %+v", key)
+		}
+		seen[key] = true
 	}
-	return lines, len(written)
+	for session := range sessions {
+		for _, read := range []string{"sequential", "probe", "seconds", "passes"} {
+			key := prewarmMetricLabels{session: strconv.Itoa(session), scope: scope, read: read}
+			if !seen[key] {
+				t.Errorf("/metrics has no prewarm sample %+v", key)
+			}
+		}
+	}
+	return samples
 }
 
-// TestThePrewarmPassLineReportsEachSessionsBytesTimeAndScope holds each session's pass line to
-// every byte the session read, over passes cut by a small block budget, with every relation of the
-// database evicted from shared buffers before each pass, so a probe reads storage:
-//   - graphs, two sessions: over the passes that record every graph, the sessions'
-//     sequential_bytes add up to the scope's blocks times 8,192, every line names scope=graphs and
-//     probe_bytes=0, and each pass logs one line per session; a pass after every graph is recorded
-//     still logs one line per session, each with no bytes and graphs_left=0;
-//   - rerank, two sessions: every line names scope=rerank, and the probe_bytes add up to more than 0;
-//   - one session with a budget of every block that is not a graph's and half the first graph's:
-//     the first pass records no graph and reports exactly those blocks, and the passes after it go
-//     on from there, reading each block once.
-//
-// Its controls: a line that counts only the blocks of the graphs it records reports too little for
-// the pass cut inside a graph, and a line logged only where a pass read something fails the pass
-// that reads nothing.
-//
-//nolint:paralleltest // logtest.SetDefault
-func TestThePrewarmPassLineReportsEachSessionsBytesTimeAndScope(t *testing.T) {
-	logs := &logtest.Buffer{}
-	logtest.SetDefault(t, slog.NewJSONHandler(logs, nil))
+func TestThePrewarmPassReportsEachSessionsBytesTimeAndScope(t *testing.T) {
+	t.Parallel()
 	w := newVectorArmWorld(t, "VLIN")
 	ctx := context.Background()
 	if err := w.database.EnsureMeaningVectorPartitions(ctx); err != nil {
@@ -297,55 +325,68 @@ func TestThePrewarmPassLineReportsEachSessionsBytesTimeAndScope(t *testing.T) {
 		t.Helper()
 		seedExec(t, w.database, "clear the residency", `truncate meaning_vectors_residency`)
 	}
-	// run passes residency until every graph is recorded, at most limit, and answers the lines they
-	// logged.
-	run := func(t *testing.T, residency *MeaningVectorResidency, limit int) []prewarmPassLine {
-		t.Helper()
-		_, skip := prewarmPassLines(t, logs, 0)
-		for pass := 0; pass < limit && !allRecorded(t); pass++ {
-			evict(t)
-			residency.Prewarm(ctx, w.database, time.Minute)
-		}
-		if !allRecorded(t) {
-			t.Fatalf("%d passes recorded not every graph", limit)
-		}
-		lines, _ := prewarmPassLines(t, logs, skip)
-		return lines
-	}
 	graphBlocks, otherBlocks := prewarmScopeSet(t, w.database, MeaningPrewarmGraphs)
 	total := sumBlocks(graphBlocks, otherBlocks)
+	runPass := func(t *testing.T, residency *MeaningVectorResidency, registry *metrics.Registry, before []prewarmMetricSample) []prewarmMetricSample {
+		t.Helper()
+		evict(t)
+		reads := residency.pass(ctx, w.database, time.Minute)
+		after := prewarmMetricSamples(t, registry, residency.prewarm.Sessions, residency.prewarm.Scope.String())
+		if len(reads) != len(after) {
+			t.Fatalf("the pass returned %d sessions, want %d", len(reads), len(after))
+		}
+		for session, read := range reads {
+			if read.session != session || read.readsUnavailable != nil {
+				t.Fatalf("session %d returned %+v, want its ordinal and available backend reads", session, read)
+			}
+			if after[session].passes != before[session].passes+1 {
+				t.Errorf("session %d's passes rose from %v to %v, want one", session, before[session].passes, after[session].passes)
+			}
+			if got, want := after[session].sequential-before[session].sequential, float64(read.blocks*8192); got != want {
+				t.Errorf("session %d's sequential counter rose by %v, want the pass's %v bytes", session, got, want)
+			}
+			if got, want := after[session].probe-before[session].probe, float64(read.probeBytes); got != want {
+				t.Errorf("session %d's probe counter rose by %v, want the pass's %v bytes", session, got, want)
+			}
+			if got, want := after[session].seconds-before[session].seconds, read.readTime.Seconds(); math.Abs(got-want) > 1e-9 {
+				t.Errorf("session %d's read-seconds counter rose by %v, want its backend's %v seconds", session, got, want)
+			}
+		}
+		return after
+	}
+	run := func(t *testing.T, residency *MeaningVectorResidency, registry *metrics.Registry) []prewarmMetricSample {
+		t.Helper()
+		before := make([]prewarmMetricSample, residency.prewarm.Sessions)
+		for pass := 0; pass < 20 && !allRecorded(t); pass++ {
+			before = runPass(t, residency, registry, before)
+		}
+		if !allRecorded(t) {
+			t.Fatal("20 passes recorded not every graph")
+		}
+		return before
+	}
 
 	t.Run("graphs, two sessions", func(t *testing.T) {
 		residency := NewMeaningVectorResidency()
 		residency.prewarm = MeaningVectorPrewarm{Scope: MeaningPrewarmGraphs, Sessions: 2}
 		residency.passBudget = max(total/3, 1)
-		lines := run(t, residency, 20)
-		var sequential int64
-		perPass := map[int][]int{}
-		for _, line := range lines {
-			sequential += line.sequential
-			perPass[line.pass] = append(perPass[line.pass], line.session)
-			if line.scope != "graphs" || line.probe != 0 {
-				t.Errorf("the line %+v names scope %q and probe_bytes %d, want graphs and 0", line, line.scope, line.probe)
+		registry := metrics.New()
+		RegisterMeaningGraphMisses(registry, residency)
+		after := run(t, residency, registry)
+		var sequential float64
+		for session, sample := range after {
+			sequential += sample.sequential
+			if sample.probe != 0 {
+				t.Errorf("session %d under graphs counted %v probe bytes, want 0", session, sample.probe)
 			}
 		}
-		if sequential != total*8192 {
-			t.Errorf("the graphs scope's sessions read %d sequential bytes in all, want its %d blocks times 8,192, %d", sequential, total, total*8192)
+		if sequential != float64(total*8192) {
+			t.Errorf("the graphs scope's sessions counted %v sequential bytes, want its %d blocks times 8,192, %d", sequential, total, total*8192)
 		}
-		for pass, sessions := range perPass {
-			if slices.Sort(sessions); !slices.Equal(sessions, []int{1, 2}) {
-				t.Errorf("pass %d logged the sessions %v, want 1 and 2", pass, sessions)
-			}
-		}
-		_, skip := prewarmPassLines(t, logs, 0)
-		residency.Prewarm(ctx, w.database, time.Minute)
-		idle, _ := prewarmPassLines(t, logs, skip)
-		if len(idle) != 2 {
-			t.Fatalf("the pass after every graph is recorded logged %v, want one line for each of its 2 sessions", idle)
-		}
-		for _, line := range idle {
-			if line.sequential != 0 || line.probe != 0 || line.left != 0 {
-				t.Errorf("the pass after every graph is recorded logged %+v, want no bytes and graphs_left 0", line)
+		idle := runPass(t, residency, registry, after)
+		for session, sample := range idle {
+			if sample.sequential != after[session].sequential || sample.probe != after[session].probe || sample.seconds != after[session].seconds {
+				t.Errorf("idle session %d changed its bytes or read time from %+v to %+v", session, after[session], sample)
 			}
 		}
 	})
@@ -356,15 +397,14 @@ func TestThePrewarmPassLineReportsEachSessionsBytesTimeAndScope(t *testing.T) {
 		residency.prewarm = MeaningVectorPrewarm{Scope: MeaningPrewarmRerank, Sessions: 2}
 		rerankGraphs, rerankOthers := prewarmScopeSet(t, w.database, MeaningPrewarmRerank)
 		residency.passBudget = max(sumBlocks(rerankGraphs, rerankOthers)/3, 1)
-		var probed int64
-		for _, line := range run(t, residency, 20) {
-			probed += line.probe
-			if line.scope != "rerank" {
-				t.Errorf("the line %+v names scope %q, want rerank", line, line.scope)
-			}
+		registry := metrics.New()
+		RegisterMeaningGraphMisses(registry, residency)
+		var probed float64
+		for _, sample := range run(t, residency, registry) {
+			probed += sample.probe
 		}
 		if probed <= 0 {
-			t.Errorf("the rerank scope's sessions report %d probe bytes in all, want more than 0", probed)
+			t.Errorf("the rerank scope's sessions counted %v probe bytes, want more than 0", probed)
 		}
 	})
 
@@ -381,17 +421,24 @@ func TestThePrewarmPassLineReportsEachSessionsBytesTimeAndScope(t *testing.T) {
 		cut := sumBlocks(otherBlocks) + first.Blocks/2
 		residency := NewMeaningVectorResidency()
 		residency.passBudget = cut
-		lines := run(t, residency, 20)
-		if lines[0].pass != 1 || lines[0].recorded != 0 || lines[0].sequential != cut*8192 {
-			t.Errorf("the pass cut inside %s logged %+v, want pass 1 with no graph recorded and %d sequential bytes, every block that is no graph's and half of it",
-				first.Index, lines[0], cut*8192)
+		registry := metrics.New()
+		RegisterMeaningGraphMisses(registry, residency)
+		after := runPass(t, residency, registry, make([]prewarmMetricSample, 1))
+		if after[0].sequential != float64(cut*8192) {
+			t.Errorf("the pass cut inside %s counted %v sequential bytes, want %d", first.Index, after[0].sequential, cut*8192)
 		}
-		var sequential int64
-		for _, line := range lines {
-			sequential += line.sequential
+		var recorded int
+		if err := w.database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_residency`).Scan(&recorded); err != nil {
+			t.Fatal(err)
 		}
-		if sequential != total*8192 {
-			t.Errorf("the passes read %d sequential bytes in all, want the scope's %d blocks once, %d", sequential, total, total*8192)
+		if recorded != 0 {
+			t.Errorf("the pass cut inside %s recorded %d graphs, want none", first.Index, recorded)
+		}
+		for pass := 0; pass < 20 && !allRecorded(t); pass++ {
+			after = runPass(t, residency, registry, after)
+		}
+		if !allRecorded(t) || after[0].sequential != float64(total*8192) {
+			t.Errorf("the passes recorded every graph %t and counted %v sequential bytes, want all and %d", allRecorded(t), after[0].sequential, total*8192)
 		}
 	})
 }

@@ -323,9 +323,10 @@
 // envoy_dispatch_search_degraded_total{reason, cause} counts each search answer that carried a
 // degraded mark once: reason is embedder_unavailable, meaning_timeout, indexes_building or
 // meaning_partial, and cause the first in order of graph_missing, graph_cold, reach_failed,
-// graph_held or filter_budget beside meaning_partial, slots_busy or embed_failed beside
-// embedder_unavailable, and empty where the reason has none. The search's request line and its
-// search record name the same pair.
+// graph_held or filter_budget beside meaning_partial, slots_busy or the fallback reason
+// (no_embedder, embed_timeout, embed_cancelled or embed_failed) beside embedder_unavailable, and
+// empty where the reason has none. The search's request line and its search record name the same
+// pair; a search abandoned while embedding has no answer and is not counted.
 //
 // envoy_dispatch_meaning_vector_repeat_queue_rows is the rows of meaning_vectors_repeat_queue the
 // last repeat pass of this process left for a later pass (store.MarkMeaningVectorRepeats), with no
@@ -335,6 +336,12 @@
 // the blocks of the graph read from outside shared buffers between the prewarm's last two readings,
 // a pass apart (api.RegisterMeaningGraphMisses). A graph that keeps missing is one shared buffers
 // no longer hold.
+//
+// envoy_dispatch_meaning_prewarm_bytes_total{session, scope, read},
+// envoy_dispatch_meaning_prewarm_read_seconds_total{session, scope} and
+// envoy_dispatch_meaning_prewarm_passes_total{session, scope} count each prewarm session's
+// sequential and row-read bytes, backend I/O time and passes. session is the zero-based ordinal its
+// pass line names; a missing backend reading adds no time.
 //
 // envoy_dispatch_result_roles_named_total{held} counts committed result writes whose body named a
 // role: held is yes where the named role is the role Dispatch stored, and no where it is not. Each

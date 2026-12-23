@@ -12,6 +12,8 @@ body: |-
   nothing after it. A later build finishes a swap whose new index stands valid, builds again one
   left not valid, and drops what a swap left under either name; `store.SearchIndexesReady` is
   false until then, so the boot leaves the replacement to the background build on a large table.
+  Its per-index results distinguish an index built during the call from a finished swap that
+  reused an already-valid temporary index, and retain completed results before an error.
 time: 2026-12-20T16:08:04Z
 custom:
   Issue: INFRA-7302

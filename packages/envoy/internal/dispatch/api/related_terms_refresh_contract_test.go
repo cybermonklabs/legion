@@ -2,107 +2,152 @@ package api
 
 import (
 	"context"
-	"strings"
+	"errors"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// termStatsRefreshLines are the lines a refresh pass wrote after mark: every line naming the
-// search term statistics.
-func termStatsRefreshLines(logged *logBuffer, mark int) []string {
-	var lines []string
-	for _, line := range strings.Split(logged.String()[mark:], "\n") {
-		if strings.Contains(line, "search term statistics") {
-			lines = append(lines, line)
-		}
-	}
-	return lines
-}
-
-// TestTheTermStatisticsRefreshReadsAndWritesNothingOnceAnInputIsGone: the refresh outlives the
-// contract step's drops of what it reads. With any one of its inputs gone - a search column the
-// keyword triggers keep, document_search, the queue or a table of counts - a pass reads and writes
-// nothing and fails nothing: no line is a WARN, and a project holds no totals row the pass would
-// otherwise have claimed. The process says which input is gone once, not once a pass. The control,
-// with every input there, writes the project's totals row and says nothing is gone.
 func TestTheTermStatisticsRefreshReadsAndWritesNothingOnceAnInputIsGone(t *testing.T) {
-	// Not parallel: it reads the lines the refresh writes to the default logger.
-	logged := captureLog(t)
+	t.Parallel()
 	ctx := context.Background()
-	const skipped = `msg="dispatch: the search term statistics refresh reads and writes nothing, since an input it reads is gone"`
 	open := func(t *testing.T) *store.Store {
 		t.Helper()
 		database := storetest.Open(t)
-		if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('GONE', 'Gone', 'alice')`); err != nil {
-			t.Fatalf("seed the project: %v", err)
+		if _, err := database.Pool.Exec(ctx, `
+			insert into projects (key, name, default_assignee)
+			values ('GONE', 'Gone', 'alice'), ('NEXT', 'Next', 'alice');
+			insert into issues (key, project_key, number, title, created_by, rank)
+			values ('GONE-1', 'GONE', 1, 'Astrolabe survey', '{"kind":"user","id":"alice"}', 'U')`); err != nil {
+			t.Fatalf("seed the two projects and an issue: %v", err)
 		}
 		return database
+	}
+	storedRows := func(t *testing.T, database *store.Store, absent string) map[string]string {
+		t.Helper()
+		rows := make(map[string]string)
+		for _, table := range []string{"search_term_queue", "search_term_stats", "search_term_totals"} {
+			if table == absent {
+				continue
+			}
+			var snapshot string
+			if err := database.Pool.QueryRow(ctx, `
+				select coalesce(jsonb_agg(entry order by entry::text), '[]'::jsonb)::text
+				  from (select to_jsonb(r) || jsonb_build_object('xmin', r.xmin::text) as entry
+				          from `+table+` r) snapshots`).Scan(&snapshot); err != nil {
+				t.Fatalf("read %s: %v", table, err)
+			}
+			rows[table] = snapshot
+		}
+		return rows
 	}
 
 	t.Run("every input there", func(t *testing.T) {
 		database := open(t)
-		mark := len(logged.String())
-		refreshEverySearchTermStats(ctx, database.Pool, &searchTermStatsSkip{})
-		for _, line := range termStatsRefreshLines(logged, mark) {
-			if strings.Contains(line, "level=WARN") || strings.Contains(line, skipped) {
-				t.Fatalf("the pass with every input there wrote %q", line)
-			}
+		outcome, err := RefreshEverySearchTermStats(ctx, database.Pool)
+		if err != nil || outcome.MissingInputs != "" {
+			t.Fatalf("the pass with every input there returned %+v, %v", outcome, err)
 		}
-		if rows := countRows(t, database, `select count(*) from search_term_totals`); rows != 1 {
-			t.Fatalf("search_term_totals holds %d rows after the pass, want the project's one", rows)
+		if rows := countRows(t, database, `select count(*) from search_term_totals`); rows != 2 {
+			t.Fatalf("search_term_totals holds %d rows after the pass, want one for each of the two projects", rows)
 		}
 	})
 
-	for _, input := range []struct{ name, drop string }{
-		{"issues.search", `alter table issues drop column search cascade`},
-		{"document_search.search", `drop table document_search cascade`},
-		{"comments.search", `alter table comments drop column search cascade`},
-		{"asks.search", `alter table asks drop column search cascade`},
-		{"messages.search", `alter table messages drop column search cascade`},
-		{"search_term_queue.old_search", `drop table search_term_queue cascade`},
-		{"search_term_stats.ndoc", `drop table search_term_stats cascade`},
-		{"search_term_totals.snapshot", `drop table search_term_totals cascade`},
+	for _, input := range []struct{ name, drop, table string }{
+		{"issues.search", `alter table issues drop column search cascade`, ""},
+		{"document_search.search", `drop table document_search cascade`, ""},
+		{"comments.search", `alter table comments drop column search cascade`, ""},
+		{"asks.search", `alter table asks drop column search cascade`, ""},
+		{"messages.search", `alter table messages drop column search cascade`, ""},
+		{"search_term_queue.old_search", `drop table search_term_queue cascade`, "search_term_queue"},
+		{"search_term_stats.ndoc", `drop table search_term_stats cascade`, "search_term_stats"},
+		{"search_term_totals.snapshot", `drop table search_term_totals cascade`, "search_term_totals"},
 	} {
 		t.Run(input.name+" gone", func(t *testing.T) {
 			database := open(t)
 			if _, err := database.Pool.Exec(ctx, input.drop); err != nil {
 				t.Fatalf("drop %s: %v", input.name, err)
 			}
-			mark := len(logged.String())
+			before := storedRows(t, database, input.table)
 			skip := &searchTermStatsSkip{}
-			refreshEverySearchTermStats(ctx, database.Pool, skip)
-			refreshEverySearchTermStats(ctx, database.Pool, skip)
-			lines := termStatsRefreshLines(logged, mark)
-			said := 0
-			for _, line := range lines {
-				if strings.Contains(line, "level=WARN") {
-					t.Fatalf("a pass with %s gone wrote %q", input.name, line)
+			passes := []func() (SearchTermStatsRefreshOutcome, error){
+				func() (SearchTermStatsRefreshOutcome, error) {
+					return RefreshEverySearchTermStats(ctx, database.Pool)
+				},
+				func() (SearchTermStatsRefreshOutcome, error) {
+					return refreshEverySearchTermStats(ctx, database.Pool, skip)
+				},
+				func() (SearchTermStatsRefreshOutcome, error) {
+					return refreshEverySearchTermStats(ctx, database.Pool, skip)
+				},
+			}
+			for pass, run := range passes {
+				outcome, err := run()
+				if err != nil || outcome.MissingInputs != input.name {
+					t.Fatalf("pass %d with %s gone returned %+v, %v; want one pass outcome naming the missing input and no error",
+						pass+1, input.name, outcome, err)
 				}
-				if strings.Contains(line, skipped) {
-					said++
-					if !strings.Contains(line, input.name) {
-						t.Fatalf("the line %q does not name %s", line, input.name)
+				for table, after := range storedRows(t, database, input.table) {
+					if after != before[table] {
+						t.Fatalf("pass %d with %s gone changed %s: before %s, after %s",
+							pass+1, input.name, table, before[table], after)
 					}
-				}
-			}
-			if said != 1 || len(lines) != 1 {
-				t.Fatalf("two passes with %s gone wrote %q, want the one line saying so", input.name, lines)
-			}
-			if input.name != "search_term_totals.snapshot" {
-				if rows := countRows(t, database, `select count(*) from search_term_totals`); rows != 0 {
-					t.Fatalf("search_term_totals holds %d rows after passes with %s gone, want none written", rows, input.name)
 				}
 			}
 		})
 	}
+
+	t.Run("project failure", func(t *testing.T) {
+		database := open(t)
+		if _, err := database.Pool.Exec(ctx, `
+			alter table search_term_totals add constraint refresh_test_refuses_gone check (project_key <> 'GONE')`); err != nil {
+			t.Fatalf("refuse the first project's refresh: %v", err)
+		}
+		outcome, err := RefreshEverySearchTermStats(ctx, database.Pool)
+		var refused *pgconn.PgError
+		if outcome.MissingInputs != "" || !errors.As(err, &refused) || refused.Code != "23514" {
+			t.Fatalf("the refused project returned %+v, %v; want its constraint error, not a missing input", outcome, err)
+		}
+		if rows := countRows(t, database, `select count(*) from search_term_totals where project_key = 'NEXT'`); rows != 1 {
+			t.Fatalf("the next project holds %d totals rows, want its refresh to succeed after the first project's failure", rows)
+		}
+	})
+
+	t.Run("catalogue failure", func(t *testing.T) {
+		database := open(t)
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		outcome, err := RefreshEverySearchTermStats(cancelled, database.Pool)
+		if outcome.MissingInputs != "" || !errors.Is(err, context.Canceled) {
+			t.Fatalf("the cancelled catalogue read returned %+v, %v; want cancellation, not a missing input", outcome, err)
+		}
+		if rows := countRows(t, database, `select count(*) from search_term_totals`); rows != 0 {
+			t.Fatalf("the cancelled pass wrote %d totals rows, want none", rows)
+		}
+	})
+
+	t.Run("sweep failure", func(t *testing.T) {
+		database := storetest.Open(t)
+		if _, err := database.Pool.Exec(ctx, `
+			create function refresh_test_refuse_sweep() returns trigger language plpgsql as $$
+			begin
+				raise check_violation;
+			end $$;
+			create trigger refresh_test_refuse_sweep before delete on search_term_queue
+				for each statement execute function refresh_test_refuse_sweep()`); err != nil {
+			t.Fatalf("refuse the queue sweep: %v", err)
+		}
+		outcome, err := RefreshEverySearchTermStats(ctx, database.Pool)
+		var refused *pgconn.PgError
+		if outcome.MissingInputs != "" || !errors.As(err, &refused) || refused.Code != "23514" {
+			t.Fatalf("the refused sweep returned %+v, %v; want its constraint error, not a missing input", outcome, err)
+		}
+	})
 }
 
-// TestADocumentsRemovalLeavesItsQueuedTermChangeToTheRefreshsSweep: a document's removal no
-// longer deletes its rows of search_term_queue. Its first version queued one (20261101182522's
-// trigger on document_search), the removal leaves it, and the refresh's next pass sweeps it, the
-// document being gone. Once the contract step has dropped the queue, a removal still answers 204.
 func TestADocumentsRemovalLeavesItsQueuedTermChangeToTheRefreshsSweep(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -127,7 +172,9 @@ func TestADocumentsRemovalLeavesItsQueuedTermChangeToTheRefreshsSweep(t *testing
 	if !queued(notes.ID) {
 		t.Fatalf("the removal of %s deleted its queued row, want it left to the refresh's sweep", notes.ID)
 	}
-	RefreshEverySearchTermStats(ctx, database.Pool)
+	if outcome, err := RefreshEverySearchTermStats(ctx, database.Pool); err != nil || outcome.MissingInputs != "" {
+		t.Fatalf("refresh the term statistics after removal: %+v, %v", outcome, err)
+	}
 	if queued(notes.ID) {
 		t.Fatalf("the queue still holds a row of the removed %s after a pass, want the sweep to drop it", notes.ID)
 	}
@@ -135,6 +182,9 @@ func TestADocumentsRemovalLeavesItsQueuedTermChangeToTheRefreshsSweep(t *testing
 	later := emptyDocument(t, handler, key, "Later notes")
 	if _, err := database.Pool.Exec(ctx, `drop table search_term_queue cascade`); err != nil {
 		t.Fatalf("drop search_term_queue as the contract step does: %v", err)
+	}
+	if outcome, err := RefreshEverySearchTermStats(ctx, database.Pool); err != nil || outcome.MissingInputs != "search_term_queue.old_search" {
+		t.Fatalf("refresh after the contract step dropped the queue: %+v, %v", outcome, err)
 	}
 	removedDocument(t, handler, later.ID)
 }

@@ -3,202 +3,334 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The marks of a degraded answer (search_record.go, settle): the reason the answer's degraded
-// names and its cause, on the search's request line, in its record and in
-// envoy_dispatch_search_degraded_total.
+func searchDegradedCounts(t *testing.T, registry *metrics.Registry) map[string]int64 {
+	t.Helper()
+	counts := map[string]int64{}
+	for _, line := range strings.Split(scrape(t, registry), "\n") {
+		if !strings.HasPrefix(line, searchDegradedMetric+"{") {
+			continue
+		}
+		series, value, found := strings.Cut(line, " ")
+		count, err := strconv.ParseInt(value, 10, 64)
+		if !found || err != nil {
+			t.Fatalf("read the degraded counter %q: %v", line, err)
+		}
+		counts[series] = count
+	}
+	return counts
+}
 
-// A degraded answer's line names the reason its answer carries and, of the causes the search noted
-// for that reason, the first in SearchRecordDegradedCauses' order, whatever order they were noted
-// in; a cause noted for a reason the answer does not carry is dropped; embedder_unavailable takes
-// its cause from the shape the search noted; and the search of an answer run, whose context is
-// another request's, names nothing on that request's line.
+func searchRecordThroughAPI(t *testing.T, handler http.Handler, id string) searchRecordRead {
+	t.Helper()
+	target := "/api/v2/search-records?" + url.Values{
+		"from": {time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)},
+		"to":   {time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)},
+	}.Encode()
+	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read the search records: %d %s", response.Code, response.Body.String())
+	}
+	for _, record := range decodeBody[struct {
+		Items []searchRecordRead `json:"items"`
+	}](t, response).Items {
+		if record.ID == id {
+			return record
+		}
+	}
+	t.Fatalf("the search-records API returned no record of %s: %s", id, response.Body.String())
+	return searchRecordRead{}
+}
+
+func requireSearchDegradedCountChange(t *testing.T, registry *metrics.Registry, before map[string]int64, reason, cause string, rise int64) {
+	t.Helper()
+	wanted := fmt.Sprintf(`%s{reason=%q,cause=%q}`, searchDegradedMetric, reason, cause)
+	after := searchDegradedCounts(t, registry)
+	for series, count := range after {
+		want := int64(0)
+		if series == wanted {
+			want = rise
+		}
+		if got := count - before[series]; got != want {
+			t.Errorf("the counter %s rose by %d, want %d", series, got, want)
+		}
+	}
+	if rise != 0 {
+		if _, found := after[wanted]; !found {
+			t.Errorf("the degraded counter has no series %s", wanted)
+		}
+	}
+}
+
 func TestADegradedAnswerNamesTheFirstCauseOfItsReasonInOrder(t *testing.T) {
 	t.Parallel()
-	const partial = "meaning_partial"
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
 	for _, row := range []struct {
-		name     string
-		logKey   string
-		shape    string
-		noted    [][2]string
-		answered string
-		// reason and cause are the fields the line names, "" for a field it leaves out; causeField
-		// is the field the cause is under.
-		reason, causeField, cause string
+		name, shape, fallback, answered, reason, cause string
+		noted                                          [][2]string
 	}{
-		{name: "an unmarked answer", logKey: "0123456789abcdef", shape: "meaning-every"},
-		{name: "one missing graph", logKey: "0123456789abcdef", shape: "meaning-every",
-			noted: [][2]string{{partial, "graph_missing"}}, answered: partial,
-			reason: partial, causeField: "search_meaning_partial", cause: "graph_missing"},
-		{name: "a held graph, then a cold one", logKey: "0123456789abcdef", shape: "meaning-every",
-			noted: [][2]string{{partial, "graph_held"}, {partial, "graph_cold"}}, answered: partial,
-			reason: partial, causeField: "search_meaning_partial", cause: "graph_cold"},
-		{name: "a cold graph, then a held one", logKey: "0123456789abcdef", shape: "meaning-every",
-			noted: [][2]string{{partial, "graph_cold"}, {partial, "graph_held"}}, answered: partial,
-			reason: partial, causeField: "search_meaning_partial", cause: "graph_cold"},
-		{name: "a short walk, a failed reach, then a missing graph", logKey: "0123456789abcdef", shape: "meaning-every",
-			noted: [][2]string{{partial, "filter_budget"}, {partial, "reach_failed"}, {partial, "graph_missing"}}, answered: partial,
-			reason: partial, causeField: "search_meaning_partial", cause: "graph_missing"},
-		{name: "a short walk alone", logKey: "0123456789abcdef", shape: "meaning-every",
-			noted: [][2]string{{partial, "filter_budget"}}, answered: partial,
-			reason: partial, causeField: "search_meaning_partial", cause: "filter_budget"},
-		{name: "a cold graph, then the meaning statement ended at its bound", logKey: "0123456789abcdef", shape: "meaning-every",
-			noted: [][2]string{{partial, "graph_cold"}}, answered: "meaning_timeout", reason: "meaning_timeout"},
-		{name: "a cold graph noted on an unmarked answer", logKey: "0123456789abcdef", shape: "meaning-every",
-			noted: [][2]string{{partial, "graph_cold"}}},
-		{name: "every meaning slot held", logKey: "0123456789abcdef", shape: "keyword-busy", answered: "embedder_unavailable",
-			reason: "embedder_unavailable", causeField: "search_embedder_unavailable", cause: "slots_busy"},
-		{name: "no query embedding", logKey: "0123456789abcdef", shape: "keyword-degraded", answered: "embedder_unavailable",
-			reason: "embedder_unavailable", causeField: "search_embedder_unavailable", cause: "embed_failed"},
-		{name: "a search index still building", logKey: "0123456789abcdef", shape: "meaning-every",
-			answered: "indexes_building", reason: "indexes_building"},
-		{name: "an answer run's search", shape: "meaning-every",
-			noted: [][2]string{{partial, "graph_cold"}}, answered: partial},
+		{name: "an unmarked answer", shape: "meaning-every"},
+		{name: "one missing graph", noted: [][2]string{{"meaning_partial", "graph_missing"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "graph_missing"},
+		{name: "a held graph, then a cold one", noted: [][2]string{{"meaning_partial", "graph_held"}, {"meaning_partial", "graph_cold"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "graph_cold"},
+		{name: "a cold graph, then a held one", noted: [][2]string{{"meaning_partial", "graph_cold"}, {"meaning_partial", "graph_held"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "graph_cold"},
+		{name: "a short walk, a failed reach, then a missing graph", noted: [][2]string{{"meaning_partial", "filter_budget"}, {"meaning_partial", "reach_failed"}, {"meaning_partial", "graph_missing"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "graph_missing"},
+		{name: "a short walk alone", noted: [][2]string{{"meaning_partial", "filter_budget"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "filter_budget"},
+		{name: "a cold graph, then a meaning timeout", noted: [][2]string{{"meaning_partial", "graph_cold"}}, answered: "meaning_timeout", reason: "meaning_timeout"},
+		{name: "a cold graph noted on an unmarked answer", noted: [][2]string{{"meaning_partial", "graph_cold"}}},
+		{name: "every meaning slot held", shape: "keyword-busy", answered: "embedder_unavailable", reason: "embedder_unavailable", cause: "slots_busy"},
+		{name: "no query embedding", shape: "keyword-degraded", fallback: "embed_failed", answered: "embedder_unavailable", reason: "embedder_unavailable", cause: "embed_failed"},
+		{name: "no embedder", shape: "keyword-degraded", fallback: "no_embedder", answered: "embedder_unavailable", reason: "embedder_unavailable", cause: "no_embedder"},
+		{name: "embedding timeout", shape: "keyword-degraded", fallback: "embed_timeout", answered: "embedder_unavailable", reason: "embedder_unavailable", cause: "embed_timeout"},
+		{name: "a search index still building", answered: "indexes_building", reason: "indexes_building"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			logged, logger := serverLog()
-			accesslog.HandlerFuncOn("/api/v1/search", func(w http.ResponseWriter, r *http.Request) {
-				trace := newSearchTrace()
-				trace.take(directSearchOrigin(), searchParameters{text: "lighthouse", limit: searchDefaultLimit, logKey: row.logKey})
-				trace.noteShape(row.shape)
-				for _, noted := range row.noted {
-					trace.noteDegraded(noted[0], noted[1])
-				}
-				trace.settle(r.Context(), displaymodel.SearchResponse{Degraded: row.answered}, nil)
-			}, nil, logger).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/search", nil))
-			lines := accessLines(t, logged)
-			if len(lines) != 1 {
-				t.Fatalf("the search wrote %d request lines, want one: %q", len(lines), lines)
+			registry := metrics.New()
+			served.searchDegraded = registerSearchDegraded(registry)
+			before := searchDegradedCounts(t, registry)
+			trace := newSearchTrace()
+			trace.take(directSearchOrigin(), searchParameters{text: "lighthouse " + row.name, limit: searchDefaultLimit})
+			trace.noteShape(row.shape)
+			trace.noteEmbedding(0, row.fallback)
+			for _, noted := range row.noted {
+				trace.noteDegraded(noted[0], noted[1])
 			}
-			line := lines[0]
-			reason, named := horizontest.Field(line, "search_degraded")
-			if reason != row.reason || named != (row.reason != "") {
-				t.Errorf("the line names search_degraded=%q (named %t), want %q: %s", reason, named, row.reason, line)
+			trace.settle(t.Context(), displaymodel.SearchResponse{Degraded: row.answered}, nil)
+			served.storeSearchRecord(t.Context(), trace)
+			served.detached.Wait()
+			record := searchRecordThroughAPI(t, handler, trace.id)
+			if deref(record.Degraded) != row.reason || deref(record.DegradedCause) != row.cause {
+				t.Errorf("the record of %q holds degraded %q and degraded_cause %q, want %q and %q", row.name,
+					deref(record.Degraded), deref(record.DegradedCause), row.reason, row.cause)
 			}
-			for _, field := range []string{"search_meaning_partial", "search_embedder_unavailable"} {
-				want := ""
-				if field == row.causeField {
-					want = row.cause
-				}
-				if cause, named := horizontest.Field(line, field); cause != want || named != (want != "") {
-					t.Errorf("the line names %s=%q (named %t), want %q: %s", field, cause, named, want, line)
-				}
+			rise := int64(0)
+			if row.reason != "" {
+				rise = 1
 			}
+			requireSearchDegradedCountChange(t, registry, before, row.reason, row.cause, rise)
 		})
 	}
 }
 
-// searchDegradedRecord is the two members of a record /api/v2/search-records answers that name its
-// answer's mark, with the words that tell the record of one search from another's.
-type searchDegradedRecord struct {
-	Words         string  `json:"words"`
-	Degraded      *string `json:"degraded"`
-	DegradedCause *string `json:"degraded_cause"`
+func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, reason, cause string
+	}{
+		{"slots busy", "embedder_unavailable", "slots_busy"},
+		{"embedding fails", "embedder_unavailable", "embed_failed"},
+		{"embedding timeout", "embedder_unavailable", "embed_timeout"},
+		{"no embedder", "embedder_unavailable", "no_embedder"},
+		{"embedding canceled", "embedder_unavailable", "embed_cancelled"},
+		{"meaning timeout", "meaning_timeout", ""},
+		{"indexes building", "indexes_building", ""},
+		{"missing document graph", "meaning_partial", "graph_missing"},
+		{"cold document graph", "meaning_partial", "graph_cold"},
+		{"cold issue share", "meaning_partial", "graph_cold"},
+		{"reach fails", "meaning_partial", "reach_failed"},
+		{"held comment graph", "meaning_partial", "graph_held"},
+		{"cold document and held comment", "meaning_partial", "graph_cold"},
+		{"unmarked", "", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			database := storetest.OpenFilled(t, walkTwinBaseFilled(t))
+			markMeaningVectorGraphsResident(t, database)
+			registry, fake := metrics.New(), clocktest.New(time.Now())
+			options := walkTwinServerOptions(t, database, nil)
+			options.metrics, options.clock = registry, fake
+			entered := make(chan struct{}, 1)
+			switch row.name {
+			case "no embedder":
+				options.embedder = nil
+			case "embedding fails":
+				options.embedder = &scriptedEmbedder{queries: map[string]func(context.Context) ([][]float32, error){"meridian": embeddingFails}}
+			case "embedding timeout", "embedding canceled":
+				options.embedder = &scriptedEmbedder{queries: map[string]func(context.Context) ([][]float32, error){"meridian": embeddingSignals(entered)}}
+			}
+			handler, _, _, served := newRegisteredTestServer(t, options)
+			served.meaningArmsInline = true
+			parameters := searchParameters{text: "meridian", limit: searchMaxLimit, viewer: everyProjectViewer, clock: clocktest.Held()}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var drive, finish func()
+			switch row.name {
+			case "slots busy":
+				holdEverySlot(t, served)
+				served.slotWait = time.Millisecond
+			case "embedding timeout":
+				drive = func() {
+					testwait.Receive(t, "the embedding to start", entered)
+					fake.Advance(searchEmbedTimeout)
+				}
+			case "embedding canceled":
+				drive = func() {
+					testwait.Receive(t, "the embedding to start", entered)
+					cancel()
+				}
+			case "meaning timeout":
+				served.searchBound = armsBoundForTest
+				served.beforeMeaningItem = func(context.Context, meaningItemSeen) []string {
+					return []string{`select pg_sleep(60)`}
+				}
+			case "indexes building":
+				seedExec(t, database, "drop a search index", `drop index public.search_items_kind_written_at`)
+				served.searchIndexesBuilt.Store(false)
+			case "missing document graph":
+				seedExec(t, database, "drop HOME's document graph", `drop index public.`+store.MeaningGraphName("meaning_vectors_p_home", "document"))
+			case "cold document graph", "cold document and held comment":
+				seedExec(t, database, "forget HOME's document graph", `delete from public.meaning_vectors_residency where graph_oid = to_regclass($1)`, "public."+store.MeaningGraphName("meaning_vectors_p_home", "document"))
+			case "cold issue share":
+				seedExec(t, database, "forget HOME's issue graph", `delete from public.meaning_vectors_residency where graph_oid = to_regclass($1)`, "public."+store.MeaningGraphName("meaning_vectors_p_home", "issue"))
+				served.meaningColdBudget = -1
+				served.beforeMeaningItem = func(_ context.Context, item meaningItemSeen) []string {
+					if item.cold {
+						return []string{fmt.Sprintf("select pg_sleep(%.3f)", (item.share + time.Second).Seconds())}
+					}
+					return nil
+				}
+			case "reach fails":
+				seedExec(t, database, "make the reach unavailable", `alter table public.meaning_vectors_residency rename to unavailable_residency`)
+			}
+			if strings.HasPrefix(row.cause, "embed_") || row.cause == "no_embedder" {
+				served.meaningArmsInline = false
+			}
+			if row.name == "held comment graph" || row.name == "cold document and held comment" {
+				drive, finish = holdDegradedGraphSwap(t, served, database)
+			}
+			before := searchDegradedCounts(t, registry)
+			type result struct {
+				answer displaymodel.SearchResponse
+				err    error
+			}
+			answered := make(chan result, 1)
+			go func() {
+				answer, err := served.runSearch(ctx, directSearchOrigin(), parameters)
+				answered <- result{answer, err}
+			}()
+			if drive != nil {
+				drive()
+			}
+			got := testwait.Receive(t, "the search's return", answered)
+			if finish != nil {
+				finish()
+			}
+			served.detached.Wait()
+			stored := oneSearchRecord(t, database, "words = $1", "meridian")
+			record := searchRecordThroughAPI(t, handler, stored.ID)
+			if row.name == "embedding canceled" {
+				if got.err == nil || len(got.answer.Results) != 0 || got.answer.Total != 0 || got.answer.Degraded != "" {
+					t.Errorf("the abandoned search returned %+v, %v, want no answer", got.answer, got.err)
+				}
+				if deref(record.FallbackReason) != "embed_cancelled" || record.Status != "canceled" || record.Total != nil || len(record.Results) != 0 {
+					t.Errorf("the abandoned search's record is %+v, want embed_cancelled, canceled and no result", record)
+				}
+				if record.Degraded != nil || record.DegradedCause != nil {
+					t.Errorf("the abandoned search recorded an answer's mark: %q/%q", deref(record.Degraded), deref(record.DegradedCause))
+				}
+				requireSearchDegradedCountChange(t, registry, before, row.reason, row.cause, 0)
+				return
+			}
+			if got.err != nil || got.answer.Degraded != row.reason || len(got.answer.Results) == 0 {
+				t.Fatalf("the search returned %d results marked %q, %v; want results marked %q", len(got.answer.Results), got.answer.Degraded, got.err, row.reason)
+			}
+			if deref(record.Degraded) != row.reason || deref(record.DegradedCause) != row.cause || record.Status != "ok" {
+				t.Errorf("the record holds degraded %q, cause %q and status %q, want %q, %q and ok", deref(record.Degraded), deref(record.DegradedCause), record.Status, row.reason, row.cause)
+			}
+			rise := int64(1)
+			if row.reason == "" {
+				rise = 0
+				if record.Degraded != nil || record.DegradedCause != nil {
+					t.Errorf("the unmarked record retained a mark: %+v", record)
+				}
+			}
+			requireSearchDegradedCountChange(t, registry, before, row.reason, row.cause, rise)
+		})
+	}
 }
 
-// Only a degraded search writes its mark, and it writes it in all three places: on one server, the
-// search whose query embedding the model service did not answer names embedder_unavailable and
-// embed_failed on its request line, in its record as /api/v2/search-records reads it, and as one
-// rise of the counter's series for that pair; the search before it, whose meaning statement
-// answered, names neither field, reads both members null and moves no series.
-func TestOnlyADegradedSearchWritesItsMarkOnTheLineTheRecordAndTheCounter(t *testing.T) {
-	t.Parallel()
-	const refused = "lighthouse keeper"
-	logged, logger := serverLog()
-	registry := metrics.New()
-	embedder := refusingQueryEmbedder{fakeEmbedder: &fakeEmbedder{}, refused: refused}
-	// A held clock never makes the query's embedding bound due (embedQuery), so a slow machine
-	// cannot turn the unmarked search's meaning statement into a keyword fallback.
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held(), logger: logger, metrics: registry})
-	createInteractionIssue(t, handler, "MARKS", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
-	processAllPending(t, database, embedder)
-	recordEmbeddingProjectKeyFill(t, database, true)
-	from := time.Now().Add(-time.Minute)
-
-	risen := func(t *testing.T) []string {
-		t.Helper()
-		var lines []string
-		for _, line := range strings.Split(scrape(t, registry), "\n") {
-			if strings.HasPrefix(line, searchDegradedMetric+"{") && !strings.HasSuffix(line, " 0") {
-				lines = append(lines, line)
+func holdDegradedGraphSwap(t *testing.T, served *server, database *store.Store) (drive, finish func()) {
+	t.Helper()
+	ctx := t.Context()
+	graph := "public." + store.MeaningGraphName("meaning_vectors_p_home", "comment")
+	var original uint32
+	if err := database.Pool.QueryRow(ctx, `select to_regclass($1)::oid`, graph).Scan(&original); err != nil {
+		t.Fatal(err)
+	}
+	older, err := ownConnection(t, database).BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() { _ = older.Rollback(context.Background()) })
+	if _, err := older.Exec(ctx, `select 1`); err != nil {
+		t.Fatal(err)
+	}
+	rebuild := startRebuild(t, database, `reindex index concurrently `+graph)
+	testwait.Until(t, "the rebuild to await the older snapshot", func() (string, bool) {
+		var phase string
+		if err := database.Pool.QueryRow(ctx, `select coalesce((select phase from pg_stat_progress_create_index where pid = $1), '')`, rebuild.pid).Scan(&phase); err != nil {
+			t.Fatal(err)
+		}
+		return phase, phase == "waiting for old snapshots"
+	})
+	taken, proceed := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	release := sync.OnceFunc(func() { close(proceed) })
+	testcleanup.Add(t, release)
+	served.beforeMeaningItem = func(context.Context, meaningItemSeen) []string {
+		once.Do(func() { close(taken) })
+		<-proceed
+		return nil
+	}
+	return func() {
+			testwait.Receive(t, "the search's first item", taken)
+			if err := older.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Until(t, "the rebuilt graph to replace the read graph", func() (uint32, bool) {
+				var now uint32
+				if err := database.Pool.QueryRow(ctx, `select to_regclass($1)::oid`, graph).Scan(&now); err != nil {
+					t.Fatal(err)
+				}
+				return now, now != original
+			})
+			release()
+		}, func() {
+			if err := rebuild.wait(t, "the rebuild to finish after the search"); err != nil {
+				t.Fatal(err)
 			}
 		}
-		return lines
-	}
-
-	unmarked, _ := sendSearch(t, handler, logged, "/api/v1/search", url.Values{"q": {"lighthouse"}}, false)
-	for _, field := range []string{"search_degraded", "search_meaning_partial", "search_embedder_unavailable"} {
-		if value, named := horizontest.Field(unmarked, field); named {
-			t.Errorf("the unmarked search's line names %s=%q: %s", field, value, unmarked)
-		}
-	}
-	if lines := risen(t); len(lines) != 0 {
-		t.Errorf("after the unmarked search the counter reads %q, want every series at 0", lines)
-	}
-
-	degraded, _ := sendSearch(t, handler, logged, "/api/v1/search", url.Values{"q": {refused}}, false)
-	reason, _ := horizontest.Field(degraded, "search_degraded")
-	cause, _ := horizontest.Field(degraded, "search_embedder_unavailable")
-	if reason != "embedder_unavailable" || cause != "embed_failed" {
-		t.Errorf("the degraded search's line names search_degraded=%q search_embedder_unavailable=%q, want embedder_unavailable and embed_failed: %s",
-			reason, cause, degraded)
-	}
-	want := searchDegradedMetric + `{reason="embedder_unavailable",cause="embed_failed"} 1`
-	if lines := risen(t); len(lines) != 1 || lines[0] != want {
-		t.Errorf("after the degraded search the counter reads %q, want %q alone above 0", lines, want)
-	}
-
-	served.detached.Wait()
-	target := "/api/v2/search-records?" + url.Values{
-		"from": {from.UTC().Format(time.RFC3339Nano)}, "to": {time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano)},
-	}.Encode()
-	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET %s answered %d %s, want 200", target, response.Code, response.Body.String())
-	}
-	records := map[string]searchDegradedRecord{}
-	for _, record := range decodeBody[struct {
-		Items []searchDegradedRecord `json:"items"`
-	}](t, response).Items {
-		records[record.Words] = record
-	}
-	if record, found := records["lighthouse"]; !found || record.Degraded != nil || record.DegradedCause != nil {
-		t.Errorf("the unmarked search's record reads %+v (found %t), want degraded and degraded_cause null", record, found)
-	}
-	if record, found := records[refused]; !found || deref(record.Degraded) != "embedder_unavailable" || deref(record.DegradedCause) != "embed_failed" {
-		t.Errorf("the degraded search's record reads degraded %q and degraded_cause %q (found %t), want embedder_unavailable and embed_failed",
-			deref(record.Degraded), deref(record.DegradedCause), found)
-	}
 }
 
-// search_records refuses a reason or a cause outside its lists (SQLSTATE 23514, naming the
-// column's check), though both checks were added not valid: not valid leaves the rows already
-// there unchecked, and every row written after it is checked. A record of a cause in the list is
-// stored.
 func TestASearchRecordRefusesADegradedReasonOrCauseOutsideItsLists(t *testing.T) {
 	t.Parallel()
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	for _, row := range []struct {
 		name, reason, cause, refusedBy string
 	}{
-		{name: "a cause in the list", reason: "meaning_partial", cause: "graph_cold"},
+		{name: "a graph cause", reason: "meaning_partial", cause: "graph_cold"},
+		{name: "no embedder", reason: "embedder_unavailable", cause: "no_embedder"},
+		{name: "embedding timeout", reason: "embedder_unavailable", cause: "embed_timeout"},
+		{name: "embedding canceled", reason: "embedder_unavailable", cause: "embed_cancelled"},
 		{name: "a cause outside the list", reason: "meaning_partial", cause: "cold", refusedBy: "search_records_degraded_cause_check"},
 		{name: "a reason outside the list", reason: "slow", refusedBy: "search_records_degraded_check"},
 	} {
@@ -206,8 +338,8 @@ func TestASearchRecordRefusesADegradedReasonOrCauseOutsideItsLists(t *testing.T)
 			trace := newSearchTrace()
 			trace.take(directSearchOrigin(), searchParameters{text: "lighthouse " + row.name, limit: searchDefaultLimit})
 			trace.noteDegraded(row.reason, row.cause)
-			trace.settle(context.Background(), displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Degraded: row.reason}, nil)
-			err := served.insertSearchRecord(context.Background(), trace, "marks-test")
+			trace.settle(t.Context(), displaymodel.SearchResponse{Degraded: row.reason}, nil)
+			err := served.insertSearchRecord(t.Context(), trace, "marks-test")
 			var refusal *pgconn.PgError
 			switch {
 			case row.refusedBy == "" && err != nil:

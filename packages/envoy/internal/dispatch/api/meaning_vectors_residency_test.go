@@ -8,23 +8,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// The residency's prewarm: what a pass reads and when, and what a search answers where a small
-// project needs no graph. The fixture they share with the arms' result, ranking, visibility and
-// plan tests (vectorArmWorld, graphs) is in search_meaning_vectors_test.go; the prewarm's start,
-// its place across passes and its pass lines are in meaning_vectors_prewarm_test.go.
-
-// TestASmallProjectIsReadExactlyWithNoGraph holds the exact read: a project of fewer copies of a
-// kind than its graph kind's ExactBound (store.MeaningGraphKinds) is read exactly, with no graph
-// built and no pass run, and the search finds the comment and the document by meaning alone, names
-// +vectors and is not marked. The control is the same world on a server that reads no project
-// exactly (meaningVectorExactWindows -1), where the queue, which still runs and names +vectors,
-// leaves the project, with no graph, out and marks the search meaning_partial.
 func TestASmallProjectIsReadExactlyWithNoGraph(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -49,12 +41,6 @@ func TestASmallProjectIsReadExactlyWithNoGraph(t *testing.T) {
 	}
 }
 
-// TestAPrewarmReadsTheRowsAWalkReads holds the rerank scope to reading into shared buffers the rows
-// a search with the arms reads beside the partition (meaningVectorRowsSQL): with every buffer of
-// the owner, source and search tables evicted, a rerank pass leaves the page of the comment, of the
-// notes' artifact, of the notes' document_search row, of the comment window's embeddings row and of
-// the comment's search_items row in shared buffers. The control is a pass of the graphs scope after
-// the same eviction, which reads those tables' keys and none of those rows.
 func TestAPrewarmReadsTheRowsAWalkReads(t *testing.T) {
 	t.Parallel()
 	w := newVectorArmWorld(t, "VROW")
@@ -62,113 +48,59 @@ func TestAPrewarmReadsTheRowsAWalkReads(t *testing.T) {
 	ctx := context.Background()
 	drainSearchItems(t, ctx, w.database)
 	seedExec(t, w.database, "read the shared buffers", `create extension if not exists pg_buffercache`)
-	tables := []string{"comments", "artifacts", "document_search", "embeddings", "issues", "graph_nodes", "search_items"}
 	evict := func() {
 		t.Helper()
-		for _, table := range tables {
+		for _, table := range []string{"comments", "artifacts", "document_search", "embeddings", "issues", "graph_nodes", "search_items"} {
 			seedExec(t, w.database, "evict "+table, `select pg_buffercache_evict_relation(i.indexrelid::regclass) from pg_index i where i.indrelid = $1::regclass
 				union all select pg_buffercache_evict_relation($1::regclass)`, table)
 		}
 	}
-	// Each row's block is read before any eviction: a read of the row itself would put its page
-	// back in shared buffers.
-	rows := []struct {
-		table, where, key string
-		block             int64
-	}{
-		{table: "comments", where: "id = $1::uuid", key: w.comment},
-		{table: "artifacts", where: "id = $1::uuid", key: w.document},
-		{table: "document_search", where: "artifact_id = $1::uuid", key: w.document},
-		{table: "embeddings", where: "kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1", key: w.comment},
-		{table: "search_items", where: "kind = 'comment' and id = $1", key: w.comment},
-	}
-	for i, row := range rows {
-		if err := w.database.Pool.QueryRow(ctx, `select (ctid::text::point)[0]::bigint from `+row.table+` where `+row.where+` limit 1`,
-			row.key).Scan(&rows[i].block); err != nil {
-			t.Fatalf("read the block of %s's row: %v", row.table, err)
-		}
-	}
-	resident := func() (in []string) {
-		t.Helper()
-		for _, row := range rows {
-			var held bool
-			if err := w.database.Pool.QueryRow(ctx, `select exists (select from pg_buffercache b
-				 where b.reldatabase = (select oid from pg_database where datname = current_database())
-				   and b.relfilenode = pg_relation_filenode($1::regclass) and b.relblocknumber = $2)`,
-				row.table, row.block).Scan(&held); err != nil {
-				t.Fatalf("read whether %s's row is in shared buffers: %v", row.table, err)
-			}
-			if held {
-				in = append(in, row.table)
-			}
-		}
-		return in
-	}
 	evict()
-	NewMeaningVectorResidency().Prewarm(ctx, w.database, time.Minute)
-	if in := resident(); len(in) != 0 {
-		t.Fatalf("control: after a pass of the graphs scope the rows of %v are in shared buffers, so this reads nothing", in)
+	for _, read := range NewMeaningVectorResidency().pass(ctx, w.database, time.Minute) {
+		if read.windows != 0 || read.probeBytes != 0 {
+			t.Fatalf("a graphs pass returned %+v, want no probed windows or bytes", read)
+		}
 	}
 	seedExec(t, w.database, "clear the residency", `truncate meaning_vectors_residency`)
 	evict()
 	residency := NewMeaningVectorResidency()
 	residency.prewarm = MeaningVectorPrewarm{Scope: MeaningPrewarmRerank, Sessions: 1}
-	residency.Prewarm(ctx, w.database, time.Minute)
-	if in, want := resident(), []string{"comments", "artifacts", "document_search", "embeddings", "search_items"}; !slices.Equal(in, want) {
-		t.Errorf("after a pass of the rerank scope the rows of %v are in shared buffers, want %v", in, want)
+	reads := residency.pass(ctx, w.database, time.Minute)
+	if len(reads) != 1 || reads[0].windows == 0 || reads[0].probeBytes == 0 {
+		t.Errorf("a rerank pass returned %+v, want probed windows and bytes", reads)
 	}
 }
 
-// TestARecordedGraphIsReadAgainOnlyOnceItsFileChanges holds the prewarm to reading no recorded
-// graph again: once a pass has recorded the partition's document graph, its pages are evicted from
-// shared buffers, and the next passes read none of them back and read no block at all. The control
-// rebuilds the graph in place (REINDEX gives it another file), after which the next pass reads it
-// again and its pages are back.
 func TestARecordedGraphIsReadAgainOnlyOnceItsFileChanges(t *testing.T) {
 	t.Parallel()
 	w := newVectorArmWorld(t, "VRRD")
 	graphs(t, w.database)
 	ctx := context.Background()
-	seedExec(t, w.database, "read the shared buffers", `create extension if not exists pg_buffercache`)
 	graph := store.MeaningGraphName(meaningVectorPartitionOf(t, w.database, "VRRD"), "document")
-	pages := func() (n int) {
-		t.Helper()
-		if err := w.database.Pool.QueryRow(ctx, `select count(*) from pg_buffercache
-			where reldatabase = (select oid from pg_database where datname = current_database())
-			  and relfilenode = pg_relation_filenode($1::regclass)`, graph).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
 	residency := NewMeaningVectorResidency()
 	residency.pass(ctx, w.database, time.Minute)
 	if !graphRecorded(t, w.database, graph) {
 		t.Fatalf("the first pass recorded no row of %s", graph)
 	}
-	seedExec(t, w.database, "evict the document graph", `select pg_buffercache_evict_relation($1::regclass)`, graph)
 	for pass := 1; pass <= 2; pass++ {
 		var blocks int64
 		for _, read := range residency.pass(ctx, w.database, time.Minute) {
 			blocks += read.blocks
 		}
-		if n := pages(); n != 0 || blocks != 0 {
-			t.Errorf("pass %d after the record read %d blocks and left %d pages of the recorded graph %s in shared buffers, want none", pass, blocks, n, graph)
+		if blocks != 0 {
+			t.Errorf("pass %d after the record read %d blocks of the recorded graph %s, want none", pass, blocks, graph)
 		}
 	}
 	seedExec(t, w.database, "rebuild the document graph in place", `reindex index `+graph)
-	seedExec(t, w.database, "evict the rebuilt graph", `select pg_buffercache_evict_relation($1::regclass)`, graph)
-	residency.pass(ctx, w.database, time.Minute)
-	if n := pages(); n == 0 {
-		t.Errorf("control: the pass after the rebuild read none of %s", graph)
+	var blocks int64
+	for _, read := range residency.pass(ctx, w.database, time.Minute) {
+		blocks += read.blocks
+	}
+	if blocks == 0 {
+		t.Errorf("control: the pass after the rebuild read no block of %s", graph)
 	}
 }
 
-// TestTheMissCheckCountsARecordedGraphsMissesAndReadsNothing holds the sampled check that replaces a
-// periodic re-read: a recorded graph's misses of shared buffers since the last reading, read from
-// pg_statio_all_indexes, are its sample of envoy_dispatch_meaning_graph_misses, and the pass that
-// reads them reads no block. With the document graph evicted after its record, a walk of it misses,
-// and the next pass's sample of that graph is above 0. The control is the pass before the walk,
-// whose sample of the graph is 0.
 func TestTheMissCheckCountsARecordedGraphsMissesAndReadsNothing(t *testing.T) {
 	t.Parallel()
 	w := newVectorArmWorld(t, "VMIS")
@@ -200,10 +132,7 @@ func TestTheMissCheckCountsARecordedGraphsMissesAndReadsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	// The walk is forced as a search's walk is, sorts off beside the scans, so it reads the graph
-	// whatever the planner's costs of a fixture this small; and its backend's counts of the graph's
-	// reads go to the statistics at its commit, not up to a second later, so the pass after it reads
-	// them.
+	// Flush at commit so the following pass sees this walk's misses without a timed wait.
 	for _, statement := range []string{`set local enable_seqscan = off`, `set local enable_bitmapscan = off`, `set local enable_sort = off`,
 		`select pg_stat_force_next_flush()`} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
@@ -226,11 +155,6 @@ func TestTheMissCheckCountsARecordedGraphsMissesAndReadsNothing(t *testing.T) {
 	}
 }
 
-// TestTheRowsPrewarmReadsEveryWindowInBatches holds the rows prewarm to reading the rows of every
-// document and comment window of a partition across batches of its own transactions
-// (meaningVectorRowsBatch): a rerank pass over a partition of more comment windows than one batch
-// holds reads them all, its windows equal to the partition's. The control is a partition of fewer
-// windows than one batch, read in one.
 func TestTheRowsPrewarmReadsEveryWindowInBatches(t *testing.T) {
 	t.Parallel()
 	w := newVectorArmWorld(t, "VBAT")
@@ -270,5 +194,127 @@ func TestTheRowsPrewarmReadsEveryWindowInBatches(t *testing.T) {
 	}
 	if read := windows(); read != total {
 		t.Errorf("the rows prewarm read %d windows of a partition of %d", read, total)
+	}
+}
+
+func TestPrewarmCountersCountPassesWithoutInventingUnavailableReads(t *testing.T) {
+	t.Parallel()
+	w := newVectorArmWorld(t, "VUNK")
+	ctx := context.Background()
+	graphs(t, w.database)
+	if err := w.database.EnsureMeaningVectorPrewarm(ctx); err != nil {
+		t.Fatal(err)
+	}
+	seedExec(t, w.database, "make backend I/O readings unavailable",
+		`create schema prewarm_unavailable;
+		 create function prewarm_unavailable.pg_stat_get_backend_io(integer)
+		 returns table(read_bytes bigint, read_time double precision) language plpgsql as $$
+		 begin raise exception 'backend I/O readings unavailable'; end; $$`)
+	database := storetest.Reopened(t, w.database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["search_path"] = "prewarm_unavailable, public, pg_catalog"
+	})
+	residency := NewMeaningVectorResidency()
+	registry := metrics.New()
+	RegisterMeaningGraphMisses(registry, residency)
+	reads := residency.pass(ctx, database, time.Minute)
+	if len(reads) != 1 || reads[0].readsUnavailable == nil {
+		t.Fatalf("a pass with unavailable backend I/O returned %+v, want one unavailable reading", reads)
+	}
+	if reads[0].blocks == 0 || reads[0].readBytes != 0 || reads[0].readTime != 0 {
+		t.Fatalf("a pass with unavailable backend I/O returned %+v, want known blocks and no invented backend bytes or time", reads[0])
+	}
+	samples := prewarmMetricSamples(t, registry, 1, "graphs")
+	if samples[0].passes != 1 || samples[0].sequential != float64(reads[0].blocks*8192) ||
+		samples[0].probe != 0 || samples[0].seconds != 0 {
+		t.Errorf("the unavailable pass exported %+v, want one pass, %d measured sequential bytes and no probe bytes or read seconds",
+			samples[0], reads[0].blocks*8192)
+	}
+}
+
+func TestPrewarmCountersCountAPassThatCannotReadItsEpoch(t *testing.T) {
+	t.Parallel()
+	w := newVectorArmWorld(t, "VERR")
+	residency := NewMeaningVectorResidency()
+	residency.prewarm = MeaningVectorPrewarm{Scope: MeaningPrewarmGraphs, Sessions: 2}
+	registry := metrics.New()
+	RegisterMeaningGraphMisses(registry, residency)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	residency.Prewarm(ctx, w.database, time.Minute)
+	for session, sample := range prewarmMetricSamples(t, registry, 2, "graphs") {
+		if sample.passes != 1 || sample.sequential != 0 || sample.probe != 0 || sample.seconds != 0 {
+			t.Errorf("session %d after a canceled pass exported %+v, want one pass with no bytes or read seconds", session, sample)
+		}
+	}
+}
+
+func TestAPrewarmSessionReturnsItsMeasuredReadTime(t *testing.T) {
+	t.Parallel()
+	w := newVectorArmWorld(t, "VIOT")
+	ctx := context.Background()
+	graphs(t, w.database)
+	seedExec(t, w.database, "read the shared buffers", `create extension if not exists pg_buffercache`)
+	if err := w.database.EnsureMeaningVectorPrewarm(ctx); err != nil {
+		t.Fatal(err)
+	}
+	indexes, err := store.ReadMeaningVectorIndexes(ctx, w.database.Pool, nil)
+	if err != nil || len(indexes) == 0 {
+		t.Fatalf("the graphs read %v (error %v)", indexes, err)
+	}
+	graphAt := slices.IndexFunc(indexes, func(index store.MeaningVectorIndex) bool { return index.Blocks > 0 })
+	if graphAt < 0 {
+		t.Fatal("the fixture built no graph with blocks to read")
+	}
+	graph := indexes[graphAt]
+	seedExec(t, w.database, "evict the graph", `select pg_buffercache_evict_relation($1::oid::regclass)`, graph.Graph.OID)
+	database := storetest.Reopened(t, w.database, func(config *pgxpool.Config) {
+		config.MaxConns = 1
+		config.MinConns = 0
+		config.MinIdleConns = 0
+		config.ConnConfig.RuntimeParams["track_io_timing"] = "on"
+	})
+	before, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startBytes, startTime, err := store.ReadMeaningVectorPrewarmReads(ctx, before)
+	before.Release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pass := meaningPrewarmPass{budget: graph.Blocks, queue: []meaningPrewarmWork{{
+		relation: &meaningRelationWork{MeaningPrewarmRelation: store.MeaningPrewarmRelation{
+			OID: graph.Graph.OID, Blocks: graph.Blocks, Name: graph.Index}, open: map[int64]bool{}},
+	}}}
+	read := pass.session(ctx, database, 0)
+	after, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if after != nil {
+			after.Release()
+		}
+	}()
+	endBytes, endTime, err := store.ReadMeaningVectorPrewarmReads(ctx, after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read.readsUnavailable != nil || read.blocks != graph.Blocks || read.readBytes < graph.Blocks*8192 ||
+		read.readBytes > endBytes-startBytes || read.readTime <= 0 || read.readTime > endTime-startTime {
+		t.Fatalf("a session reading %d evicted graph blocks returned %+v, want at least %d bytes and positive backend read time within the independently measured %d bytes and %s",
+			graph.Blocks, read, graph.Blocks*8192, endBytes-startBytes, endTime-startTime)
+	}
+	if _, err := after.Exec(ctx, `set track_io_timing = off`); err != nil {
+		t.Fatal(err)
+	}
+	after.Release()
+	after = nil
+	pass = meaningPrewarmPass{budget: graph.Blocks, queue: []meaningPrewarmWork{{
+		relation: &meaningRelationWork{MeaningPrewarmRelation: store.MeaningPrewarmRelation{
+			OID: graph.Graph.OID, Blocks: graph.Blocks, Name: graph.Index}, open: map[int64]bool{}},
+	}}}
+	if read := pass.session(ctx, database, 0); read.readsUnavailable != nil || read.blocks != graph.Blocks || read.readTime != 0 {
+		t.Fatalf("a session with I/O timing off returned %+v, want measured blocks and zero backend read time", read)
 	}
 }

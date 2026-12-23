@@ -73,17 +73,17 @@ func buildSearchIndexesWhereSmall(ctx context.Context, database *store.Store, fo
 	pause := store.KeyPollFirstPause
 	waited := false
 	for {
-		built, err := database.BuildSearchIndexes(ctx)
+		results, err := database.BuildSearchIndexes(ctx)
 		if err == nil {
-			slog.Info(lines.built, "built", len(built), "search_items_bytes", size, "took", time.Since(started).String())
+			slog.Info(lines.built, "built", len(results), "search_items_bytes", size, "took", time.Since(started).String())
 			return false
 		}
 		if errors.Is(err, store.ErrMeaningGraphBuildsRunning) {
-			slog.Info(lines.graphsRunning, "built", built)
+			slog.Info(lines.graphsRunning, "built", results)
 			return true
 		}
 		if !errors.Is(err, store.ErrSearchIndexBuildHeld) {
-			slog.Error(lines.buildFailed, "error", err, "built", built)
+			slog.Error(lines.buildFailed, "error", err, "built", results)
 			return true
 		}
 		if !waited {

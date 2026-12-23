@@ -261,8 +261,11 @@ func TestAHiddenRowChangesNoReadersMeaningResults(t *testing.T) {
 		// every test of the reader's access - the owner rule, the comment's node and its blocks'
 		// sight (meaningVectorCommentArm's no-project tests) - and the hidden comment is removed from
 		// the answer afterwards, as tests applied past the read's limit remove it; its windows take
-		// every place of the read first.
-		tests := meaningVectorCommentArm.none.where(searchParam(searchMeaningSeenParam))
+		// every place of the read first. Those tests are the none item's only read of the acting
+		// credential, which the item still binds, so the control keeps one test of it that is always
+		// true: a bound parameter no statement reads has no type, and PostgreSQL refuses it.
+		seen := searchParam(searchMeaningSeenParam)
+		tests := meaningVectorCommentArm.none.where(seen)
 		drop := func(statement string) string {
 			if !strings.HasPrefix(statement, "/* meaning "+meaningItemMarker[meaningNoneItem]+" comment ") {
 				return statement
@@ -270,7 +273,8 @@ func TestAHiddenRowChangesNoReadersMeaningResults(t *testing.T) {
 			if count := strings.Count(statement, tests); count != 1 {
 				t.Fatalf("control: the no-project item holds the read's access tests %d times, want 1", count)
 			}
-			return strings.Replace(statement, tests, "c.deleted_at is null and c.issue_key is null and c.artifact_id is not null and a.project_key is null", 1)
+			return strings.Replace(statement, tests, "c.deleted_at is null and c.issue_key is null and c.artifact_id is not null and a.project_key is null"+
+				" and ("+seen+"::text is null or "+seen+"::text is not null)", 1)
 		}
 		// The read of the comments of no project is exact: it walks no graph of every project's
 		// vectors (embeddings_cosine; the issue, ask and message arms walk their own kinds' graphs,

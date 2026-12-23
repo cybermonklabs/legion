@@ -235,11 +235,6 @@ func phraseBoundText(random *rand.Rand, chars int, holds phraseBoundHolds) strin
 // TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent holds them to.
 const cutReadsBound = 1.5
 
-// TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent holds a phrase search's
-// keyword legs at a cut, less the leg of the documents whose present version is after the cut, to
-// reading at most cutReadsBound times the shared buffers the same search's keyword legs read at
-// the present, counted as TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent counts an arm's.
-//
 // The keyword table holds every version of every item. Of the versions that hold the phrase's
 // words (the corpus, phraseBoundChaff and the constants beside it), most started after the cut or
 // were replaced before it, and every vector is stored out of line, as an issue's or a comment's on
@@ -248,15 +243,6 @@ const cutReadsBound = 1.5
 // present tests it on the present rows alone. The keyword table's match reads the index by the
 // words alone (searchAsOfVersions), which needs no vector, keeps the versions at the cut, and
 // reads the vectors of those alone.
-//
-// It sends the phrase search, keywords only, through the server at the present and at the cut,
-// and records the statement each run sent (the keyword statement at the present, searchAsOfQuery
-// bound to the cut at the cut). At the cut it explains that statement; at the present, the
-// weighted statement over the same keyword legs with the arguments the present search sent (a
-// search of the present reads search_items by BM25 and runs no keyword legs). Each runs as
-// EXPLAIN (ANALYZE, BUFFERS, VERBOSE, FORMAT JSON), once to warm the buffers and then several
-// times to count them, and each keyword leg (phraseLegBlocks) is read, in the count whose plan
-// read the fewest, for the shared buffers its subtree hit and read.
 func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

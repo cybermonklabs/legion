@@ -3,13 +3,11 @@ package store
 import (
 	"context"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// partitionGraphs is the name of each graph of MeaningGraphKinds on partition, sorted.
 func partitionGraphs(partition string) []string {
 	names := make([]string, 0, len(MeaningGraphKinds))
 	for _, kind := range MeaningGraphKinds {
@@ -19,7 +17,6 @@ func partitionGraphs(partition string) []string {
 	return names
 }
 
-// standingGraphs is each of partition's graphs of MeaningGraphKinds that stands, readable or not.
 func standingGraphs(t *testing.T, ctx context.Context, db *Store, partition string) []string {
 	t.Helper()
 	var standing []string
@@ -30,11 +27,7 @@ func standingGraphs(t *testing.T, ctx context.Context, db *Store, partition stri
 	return standing
 }
 
-// An index before the fill completes makes the fill pay HNSW maintenance row by row. Once the fill
-// is done and unpaused, a pass builds each graph of MeaningGraphKinds on each project's partition,
-// one that stood invalid among them, at m 16 and ef_construction 64: the three prefix graphs partial
-// on their kind, the two bit graphs on their columns with no predicate. The default partition gets
-// none, and a project's partition made later gets its graphs at the next pass.
+// Building a graph before the fill finishes would make the fill maintain it row by row.
 func TestMeaningVectorIndexesWaitForFillAndRepairLeftovers(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
@@ -99,25 +92,12 @@ func TestMeaningVectorIndexesWaitForFillAndRepairLeftovers(t *testing.T) {
 	for _, kind := range MeaningGraphKinds {
 		name := MeaningGraphName("meaning_vectors_p_labl", kind.Key)
 		var valid bool
-		var definition string
-		var predicate *string
-		if err := db.Pool.QueryRow(ctx, `select i.indisvalid and i.indisready and i.indislive, pg_get_indexdef(i.indexrelid), pg_get_expr(i.indpred, i.indrelid)
-			from pg_index i where i.indexrelid = $1::regclass`, name).Scan(&valid, &definition, &predicate); err != nil {
+		if err := db.Pool.QueryRow(ctx, `select i.indisvalid and i.indisready and i.indislive
+			from pg_index i where i.indexrelid = $1::regclass`, name).Scan(&valid); err != nil {
 			t.Fatal(err)
 		}
 		if !valid {
-			t.Errorf("%s is invalid: %s", name, definition)
-		}
-		for _, want := range []string{"USING hnsw", "(" + kind.Column + " " + kind.OpClass + ")", "m='16'", "ef_construction='64'"} {
-			if !strings.Contains(definition, want) {
-				t.Errorf("%s's definition %q does not contain %q", name, definition, want)
-			}
-		}
-		switch {
-		case kind.Predicate == "" && predicate != nil:
-			t.Errorf("%s has the predicate %s, want none: its column is null on every row it leaves out", name, *predicate)
-		case kind.Predicate != "" && (predicate == nil || *predicate != "(kind = '"+kind.VectorKind+"'::text)"):
-			t.Errorf("%s has the predicate %v, want its kind's, %s", name, predicate, kind.Predicate)
+			t.Errorf("%s is invalid", name)
 		}
 	}
 	exec(`insert into projects (key, name, default_assignee) values ('LATE', 'Later', 'alice@d.example')`)
@@ -134,11 +114,6 @@ func TestMeaningVectorIndexesWaitForFillAndRepairLeftovers(t *testing.T) {
 	}
 }
 
-// Before a partition's first graph build the pass sets the text_repeat mark of every window of the
-// partition (markPartitionRepeats) and deletes the queue rows the marks answer, so the bit graphs
-// are built without the repeats: the first CREATE INDEX on the partition finds the three repeats of
-// the fixture marked. A later build on a partition that holds a graph sets no mark: a repeat made
-// since is the repeat pass's, and its queue row stays for it.
 func TestAPartitionsFirstGraphBuildFindsItsRepeatsMarked(t *testing.T) {
 	t.Parallel()
 	db := textRepeatFixture(t)

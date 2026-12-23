@@ -77,7 +77,7 @@ var (
 // lateral probe of its key, as every arm's owner read is, so a walk reads each
 // owner the same way whether its sorts are off or on: a plain join lets the planner hash a whole
 // table under a read sorted after the fact and probe it under the walk, and the forced walk must
-// change nothing but the walk's order (TestEveryWalkedSliceReadsItsKindsGraph).
+// change nothing but the walk's order.
 func meaningVectorAskOwners(id string) string {
 	return `
     join lateral (select * from asks k where k.id = ` + id + ` limit 1) k on true

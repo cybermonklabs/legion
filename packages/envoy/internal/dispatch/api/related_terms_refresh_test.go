@@ -368,7 +368,9 @@ func TestRefreshCountsAProjectCreatedSinceTheLastPass(t *testing.T) {
 		}
 	}
 
-	RefreshEverySearchTermStats(ctx, fixture.database.Pool)
+	if outcome, err := RefreshEverySearchTermStats(ctx, fixture.database.Pool); err != nil || outcome.MissingInputs != "" {
+		t.Fatalf("refresh every project's term statistics: %+v, %v", outcome, err)
+	}
 
 	var items int
 	if err := fixture.database.Pool.QueryRow(ctx,
@@ -408,7 +410,9 @@ func TestAPassDropsTheQueuedChangesThatNameNoProject(t *testing.T) {
 		t.Fatal("the delete queued nothing, so the test holds nothing")
 	}
 
-	RefreshEverySearchTermStats(ctx, fixture.database.Pool)
+	if outcome, err := RefreshEverySearchTermStats(ctx, fixture.database.Pool); err != nil || outcome.MissingInputs != "" {
+		t.Fatalf("refresh every project's term statistics: %+v, %v", outcome, err)
+	}
 
 	if queued := queuedChanges(t, fixture.database); queued != 0 {
 		t.Fatalf("%d changes that name no project are still queued after a pass", queued)

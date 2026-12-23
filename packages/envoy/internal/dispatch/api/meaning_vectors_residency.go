@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -65,7 +66,10 @@ var DefaultMeaningVectorPrewarm = MeaningVectorPrewarm{Scope: MeaningPrewarmGrap
 // a clean restart leaves an epoch of another start, so after either every graph is cold until a
 // pass reads it again. Make one with NewMeaningVectorResidency.
 type MeaningVectorResidency struct {
-	misses atomic.Pointer[[]metrics.GaugeSample]
+	misses             atomic.Pointer[[]metrics.GaugeSample]
+	prewarmBytes       *metrics.Counter
+	prewarmReadSeconds *metrics.Counter
+	prewarmPasses      *metrics.Counter
 	// The prewarm's one goroutine alone reads and writes the fields below.
 	prewarm MeaningVectorPrewarm
 	clock   clock.Clock
@@ -114,6 +118,12 @@ const (
 	meaningVectorGraphMissesLine        = "dispatch: recorded meaning vector graphs missed shared buffers since the last reading"
 )
 
+const (
+	meaningPrewarmBytesMetric       = "envoy_dispatch_meaning_prewarm_bytes_total"
+	meaningPrewarmReadSecondsMetric = "envoy_dispatch_meaning_prewarm_read_seconds_total"
+	meaningPrewarmPassesMetric      = "envoy_dispatch_meaning_prewarm_passes_total"
+)
+
 // RunMeaningVectorPrewarm reads, every meaningVectorPrewarmEvery, whether the meaning_vectors fill
 // is done, and once it is, runs a pass of residency under meaningVectorPrewarmBound, with prewarm's
 // scope and sessions, and another every meaningVectorPrewarmEvery after it, until ctx ends. It runs
@@ -159,10 +169,7 @@ func (r *MeaningVectorResidency) Prewarm(ctx context.Context, database *store.St
 	r.pass(ctx, database, bound)
 }
 
-// meaningSessionRead is what one session of a pass read: the blocks its pg_prewarm calls answered
-// and their time, the bytes its backend read from storage for its rows statements and their time,
-// the windows those statements read, its backend's reads over the whole pass, and the graphs it
-// recorded.
+// Only this session holds its connection, so the backend I/O deltas exclude other sessions' reads.
 type meaningSessionRead struct {
 	session          int
 	blocks           int64
@@ -176,17 +183,49 @@ type meaningSessionRead struct {
 	readsUnavailable error
 }
 
-// pass is Prewarm, which answers what each session read.
 func (r *MeaningVectorResidency) pass(ctx context.Context, database *store.Store, bound time.Duration) []meaningSessionRead {
 	bounded, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
 	r.passes++
+	scope := [2]string{"scope", r.prewarm.Scope.String()}
+	sequential, probe := [2]string{"read", "sequential"}, [2]string{"read", "probe"}
+	reads := make([]meaningSessionRead, r.prewarm.Sessions)
+	for session := range reads {
+		reads[session].session = session
+		label := [2]string{"session", strconv.Itoa(session)}
+		r.prewarmBytes.Declare(label, scope, sequential)
+		r.prewarmBytes.Declare(label, scope, probe)
+		r.prewarmReadSeconds.Declare(label, scope)
+		r.prewarmPasses.Declare(label, scope)
+	}
+	left := -1
+	defer func() {
+		for _, read := range reads {
+			session := [2]string{"session", strconv.Itoa(read.session)}
+			r.prewarmBytes.Add(read.blocks*8192, session, scope, sequential)
+			r.prewarmBytes.Add(read.probeBytes, session, scope, probe)
+			if read.readsUnavailable == nil {
+				r.prewarmReadSeconds.Add(int64(read.readTime), session, scope)
+			}
+			r.prewarmPasses.Inc(session, scope)
+			attrs := []any{"pass", r.passes, "session", read.session, "scope", scope[1],
+				"sequential_bytes", read.blocks * 8192, "sequential_seconds", read.sequential.Seconds(),
+				"probe_bytes", read.probeBytes, "probe_seconds", read.probe.Seconds(),
+				"graphs_recorded", read.recorded, "graphs_left", left}
+			if read.readsUnavailable != nil {
+				attrs = append(attrs, "read_error", read.readsUnavailable.Error())
+			} else {
+				attrs = append(attrs, "read_bytes", read.readBytes, "read_ms", read.readTime.Milliseconds())
+			}
+			slog.Info(meaningVectorPrewarmPassLine, attrs...)
+		}
+	}()
 	epoch, err := database.MeaningVectorResidencyEpoch(bounded)
 	if err != nil {
 		if bounded.Err() == nil {
 			slog.Warn(meaningVectorPrewarmReadFailedLine, "error", err)
 		}
-		return nil
+		return reads
 	}
 	if epoch != r.place.epoch {
 		r.place = meaningPrewarmPlace{epoch: epoch, relations: map[uint32]meaningRelationPlace{}, rows: map[meaningRowsKey]meaningRowsPlace{}}
@@ -196,14 +235,14 @@ func (r *MeaningVectorResidency) pass(ctx context.Context, database *store.Store
 		if bounded.Err() == nil {
 			slog.Warn(meaningVectorPrewarmReadFailedLine, "error", err)
 		}
-		return nil
+		return reads
 	}
 	pass, err := r.plan(bounded, database, indexes, epoch)
 	if err != nil {
 		if bounded.Err() == nil {
 			slog.Warn(meaningVectorPrewarmReadFailedLine, "error", err)
 		}
-		return nil
+		return reads
 	}
 	if len(pass.queue) > 0 {
 		if err := database.EnsureMeaningVectorPrewarm(bounded); err != nil {
@@ -215,13 +254,12 @@ func (r *MeaningVectorResidency) pass(ctx context.Context, database *store.Store
 			} else if bounded.Err() == nil {
 				slog.Warn(meaningVectorPrewarmReadFailedLine, "error", err)
 			}
-			return nil
+			return reads
 		}
 	}
-	reads := make([]meaningSessionRead, r.prewarm.Sessions)
 	var sessions sync.WaitGroup
 	for i := range reads {
-		sessions.Go(func() { reads[i] = pass.session(bounded, database, i+1) })
+		sessions.Go(func() { reads[i] = pass.session(bounded, database, i) })
 	}
 	sessions.Wait()
 	for _, graph := range pass.ready() {
@@ -230,7 +268,6 @@ func (r *MeaningVectorResidency) pass(ctx context.Context, database *store.Store
 		}
 	}
 	r.keep(pass)
-	left := -1
 	if reach, err := store.ReadMeaningReach(ctx, database.Pool, nil, store.MeaningGraphKinds); err == nil {
 		left = 0
 		for _, byProject := range reach {
@@ -242,17 +279,6 @@ func (r *MeaningVectorResidency) pass(ctx context.Context, database *store.Store
 		}
 	} else if ctx.Err() == nil {
 		slog.Warn(meaningVectorPrewarmReadFailedLine, "error", err)
-	}
-	for _, read := range reads {
-		attrs := []any{"pass", r.passes, "session", read.session, "scope", r.prewarm.Scope.String(),
-			"sequential_bytes", read.blocks * 8192, "sequential_seconds", read.sequential.Seconds(),
-			"probe_bytes", read.probeBytes, "probe_seconds", read.probe.Seconds(),
-			"read_bytes", read.readBytes, "read_ms", read.readTime.Milliseconds(),
-			"graphs_recorded", read.recorded, "graphs_left", left}
-		if read.readsUnavailable != nil {
-			attrs = append(attrs, "read_error", read.readsUnavailable.Error())
-		}
-		slog.Info(meaningVectorPrewarmPassLine, attrs...)
 	}
 	r.checkMisses(ctx, database, indexes, pass)
 	return reads
@@ -538,11 +564,9 @@ func (p *meaningPrewarmPass) ready() []*meaningGraphWork {
 	return ready
 }
 
-// session is one session of the pass: on one connection, which it takes at its first item and
-// holds to the pass's end, so its backend's reads are its own, it reads the items it takes until
-// the queue or the bound ends, records each graph whose set is then read, and answers what it read.
-func (p *meaningPrewarmPass) session(ctx context.Context, database *store.Store, number int) meaningSessionRead {
-	read := meaningSessionRead{session: number}
+// Hold the connection until the final statistics read so pool reuse cannot add another caller's I/O.
+func (p *meaningPrewarmPass) session(ctx context.Context, database *store.Store, number int) (read meaningSessionRead) {
+	read.session = number
 	var conn *pgxpool.Conn
 	var startBytes int64
 	var startTime time.Duration
@@ -643,8 +667,7 @@ func (p *meaningPrewarmPass) record(ctx context.Context, graph *meaningGraphWork
 	return recorded
 }
 
-// meaningRowsRead is what one batch of the rows prewarm read: the windows, the last of them, and
-// the bytes the session's backend read from storage for the batch and its time.
+// Batch I/O excludes the session's sequential prewarm ranges.
 type meaningRowsRead struct {
 	windows int64
 	last    string
@@ -652,16 +675,8 @@ type meaningRowsRead struct {
 	took    time.Duration
 }
 
-// prewarmMeaningVectorRowsBatch reads, on conn and in a transaction of its own, every row a search
-// with the arms reads for each of the next limit windows of arm's kind after last in project's
-// partition (meaningVectorRowsSQL). A walk reads one owner, its issue and document, the owner's
-// graph_nodes row, the graph_nodes row of each block the window covers and the window's source
-// embeddings row for each window it visits; a graph prewarmed without them left the first search
-// after a restart reading them from disk, up to 17.7 s on the production-shaped seeded corpus of
-// 2026-12-09, past the statement's bound. The read runs with hash and merge joins off, so each row
-// is reached by the index probe a walk makes, and with no credential, so a node reserved for its
-// author is read and not admitted, as a walk reads it. Its bytes are the backend's reads across
-// the batch alone.
+// prewarmMeaningVectorRowsBatch uses the walk's index probes rather than hash or merge joins:
+// reading a graph without the owner and source rows leaves the first search fetching them.
 func prewarmMeaningVectorRowsBatch(ctx context.Context, conn *pgxpool.Conn, project string, arm *meaningVectorArmKind, last string, limit int64) (meaningRowsRead, error) {
 	read := meaningRowsRead{last: last}
 	before, _, err := store.ReadMeaningVectorPrewarmReads(ctx, conn)
@@ -748,10 +763,14 @@ func (r *MeaningVectorResidency) checkMisses(ctx context.Context, database *stor
 	}
 }
 
-// RegisterMeaningGraphMisses registers on registry the gauge envoy_dispatch_meaning_graph_misses:
-// for each graph residency's prewarm records warm, the blocks of the graph its last reading found
-// read from outside shared buffers since the reading before it, a pass earlier.
+// RegisterMeaningGraphMisses registers the graph-miss gauge and the prewarm's per-session counters.
 func RegisterMeaningGraphMisses(registry *metrics.Registry, residency *MeaningVectorResidency) {
+	residency.prewarmBytes = registry.NewCounter(meaningPrewarmBytesMetric,
+		"Bytes read by meaning prewarm sessions, by session ordinal, scope and sequential or probe read")
+	residency.prewarmReadSeconds = registry.NewDurationCounter(meaningPrewarmReadSecondsMetric,
+		"Backend I/O read seconds of meaning prewarm sessions, by session ordinal and scope")
+	residency.prewarmPasses = registry.NewCounter(meaningPrewarmPassesMetric,
+		"Meaning prewarm passes, including passes that read nothing, by session ordinal and scope")
 	registry.NewGaugeSetFunc("envoy_dispatch_meaning_graph_misses",
 		"Blocks of each recorded meaning vector graph read from outside shared buffers between the prewarm's last two readings",
 		func() []metrics.GaugeSample {

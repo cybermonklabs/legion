@@ -525,11 +525,9 @@ func fillReusedAsOfCorpus(t *testing.T, database *store.Store) {
 	t.Logf("filled issue_sessions on the copy an earlier run derived: %d rows in %v", written, time.Since(started).Round(time.Millisecond))
 }
 
-// asOfSearchItemsPrepared is what fillAsOfSearchItems did: whether it ran the fill, the search
-// indexes it built, and each step it took with its time.
 type asOfSearchItemsPrepared struct {
 	filled bool
-	built  []string
+	built  []store.SearchIndexBuildResult
 	steps  []string
 }
 
@@ -587,8 +585,12 @@ func fillAsOfSearchItems(t *testing.T, database *store.Store) asOfSearchItemsPre
 	if _, err := database.Pool.Exec(ctx, `vacuum analyze public.search_items`); err != nil {
 		t.Fatalf("vacuum search_items: %v", err)
 	}
+	names := make([]string, len(built))
+	for i, result := range built {
+		names[i] = result.Name
+	}
 	prepared.steps = append(prepared.steps, fmt.Sprintf("search indexes built (%s) and the table analyzed in %v",
-		strings.Join(built, ", "), time.Since(started).Round(time.Millisecond)))
+		strings.Join(names, ", "), time.Since(started).Round(time.Millisecond)))
 	return prepared
 }
 
@@ -895,7 +897,7 @@ func TestAsOfCorpusFillsSearchItemsAfterTheDerivation(t *testing.T) {
 	}
 	first := completed()
 	if again := fillAsOfSearchItems(t, database); again.filled || len(again.built) != 0 {
-		t.Errorf("a second fillAsOfSearchItems on the filled corpus filled: %t and built %q; want no fill and no index built", again.filled, again.built)
+		t.Errorf("a second fillAsOfSearchItems on the filled corpus filled: %t and returned %+v; want no fill and no index built", again.filled, again.built)
 	}
 	if now := completed(); !now.Equal(first) {
 		t.Errorf("after a second fillAsOfSearchItems the fill finished at %s; want %s, unchanged, since the filled corpus needs no fill", now, first)

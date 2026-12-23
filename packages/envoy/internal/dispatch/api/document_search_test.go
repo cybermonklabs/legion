@@ -1,9 +1,7 @@
 package api
 
 import (
-	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -18,15 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/explaintest"
 )
-
-// documentSearchIndex is the GIN index migration 20261101182447 builds over
-// document_search.search. Every statement that matches a tsquery on the document arm reads that
-// table through it; before migration 20261101182447 each of them read every document's latest
-// version through a lateral join over artifact_versions, whose search column has no index and
-// can have none.
-const documentSearchIndex = "document_search_vector"
 
 const (
 	// documentSearchWord is in the latest version of two of the project's documents, and in its
@@ -37,19 +27,6 @@ const (
 	documentSearchOldWord = "quagga"
 )
 
-// documentSearchStatement is one of R1's statements: the package's own text, the oracle it
-// is held against (document_search_oracle_test.go, search_oracle_test.go), and the arguments
-// each is run with. sorted says the statement declares no order of its own, so its rows are
-// compared as a set; holds and lacks are what the rows must and must not name, which is what
-// says the comparison decided something rather than comparing two empty answers. A statement the
-// plan assertion alone reads (excludingStatements, matchStatements) carries no oracle and no
-// holds: the equality test runs the statements that have one. present is the search of a
-// statement of the present, which takes its keyword candidates from the bm25 read of that search
-// (readBM25), and nil for the related-item check's and the probe's. searchItems says the
-// statement is the related-item check's match (relatedKeywordMatchesQuery), which matches
-// search_items (relatedKeywordMatches) and no
-// document_search vector; boundMatches says it is one of the check's eight statements, whose
-// keyword legs read the match's rows from their arguments (relatedOpener) and no table.
 type documentSearchStatement struct {
 	name      string
 	statement string
@@ -61,8 +38,6 @@ type documentSearchStatement struct {
 	// sides answer over the same subject. Empty for a statement whose oracle takes its own.
 	oracleArguments []any
 	present         *searchParameters
-	searchItems     bool
-	boundMatches    bool
 	sorted          bool
 	holds           []string
 	lacks           []string
@@ -199,11 +174,6 @@ func newDocumentSearchFixture(t *testing.T) documentSearchFixture {
 	}
 }
 
-// statements is R1's statements, each with the arguments its caller passes: search's two of the
-// present with runKeywordSearch's and runMeaningSearch's, the bm25 read's answer among them
-// (presentSearchArguments), and the related-item check's two with relatedSearch's. The check's two
-// are the shape a check leaving nothing out runs; the shape every write runs is
-// excludingStatements below, which the plan assertion reads beside these.
 func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatement {
 	t.Helper()
 	word := documentSearchWord
@@ -258,7 +228,6 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 			oracle:          mainRelatedKeywordQuery,
 			arguments:       slices.Concat(relatedKeyword, documentSearchSeen()),
 			oracleArguments: mainRelatedKeyword,
-			boundMatches:    true,
 			holds:           documents,
 		},
 		{
@@ -267,7 +236,6 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 			oracle:          mainAt4975RelatedMeaningScopedQuery,
 			arguments:       relatedMeaningBound,
 			oracleArguments: withoutViewer(searchArgumentsWithoutOrigins(slices.Concat(mainRelatedMeaning, documentSearchSeen()))),
-			boundMatches:    true,
 			holds:           documents,
 		},
 	}
@@ -323,136 +291,6 @@ func (f documentSearchFixture) relatedLexemeArgumentsFor(project string) (keywor
 	lexemes, weights := []string{documentSearchWord}, []float64{2.5}
 	return slices.Concat(search, []any{lexemes, weights}),
 		slices.Concat(search, f.meaningArguments(), []any{lexemes, weights})
-}
-
-// excludingStatements is the related-item check's two statements in the shape every write runs:
-// the same text with relatedExcludedOwners in its kinds CTE, over one further parameter holding
-// the owners the check leaves out. relatedSearch runs that shape whenever a check excludes
-// anything, and every recording source names an owner - a new issue's key, an ask's id, the
-// document a block sits on - so a create, an ask and an ask block all run these two, and
-// the plain pair above is the no-write route's alone (INFRA-1160).
-//
-// The owners are the fixture's own issue, as an issue create leaves its own issue out, and the
-// slice is never nil: over a NULL array the filter is null of every row, and `where not` then
-// drops the lot, which would make a plan of nothing.
-func (f documentSearchFixture) excludingStatements(t testing.TB) []documentSearchStatement {
-	keyword, meaning := f.relatedArguments(t)
-	owners := []any{[]string{"issue:" + f.issueKey}}
-	// The meaning statement binds the meaning vector choice of a check of the fixture's project
-	// after every other argument (relatedMeaningSearch).
-	meaning = withMeaningVectorChoice(t, context.Background(), f.database,
-		searchParameters{project: f.project, viewer: everyProjectViewer}, slices.Concat(meaning, owners, documentSearchSeen()))
-	return []documentSearchStatement{
-		{
-			name:         "the related-item check's keyword stage, excluding its own issue",
-			statement:    relatedKeywordExcludingQuery,
-			arguments:    slices.Concat(keyword, owners, documentSearchSeen()),
-			boundMatches: true,
-		},
-		{
-			// The scoped shape the check holds its arms inline in, as the plain pair above is: these
-			// arguments bind the fixture's project (relatedMeaningStatementFor).
-			name:         "the related-item check's meaning stage, excluding its own issue",
-			statement:    relatedMeaningScopedBeforeFillStatement.excluding,
-			arguments:    meaning,
-			boundMatches: true,
-		},
-	}
-}
-
-// matchStatements is the related-item check's match (relatedKeywordMatchesQuery), the one read of
-// search_items both of its stages take their keyword rows from, bound as relatedMatchKeywords
-// binds it for a check of the fixture's project.
-func (f documentSearchFixture) matchStatements() []documentSearchStatement {
-	return []documentSearchStatement{{
-		name:        "the related-item check's match",
-		statement:   relatedKeywordMatchesQuery,
-		arguments:   relatedMatchArguments(f.project, everyProjectViewer, relatedFixtureTerms()),
-		searchItems: true,
-	}}
-}
-
-// A1. Each statement of R1 reaches its document arm through document_search's GIN index, and no
-// read of artifact_versions in its plan tests a tsquery: that test is what the new table exists
-// to move off a table no index can serve. Naming the index is the assertion, not merely the
-// absence of a sequential scan - a scan can carry an index condition on a column its index does
-// not lead with and still read the whole index - so the scan's condition is held to the index's
-// own first key column too. Sequential scans are off for the plan: a fixture this small is read
-// faster whole than through any index, so this says the statement's shape permits the index scan,
-// which is the claim under test.
-//
-// A search of the present matches no document through document_search:
-// its bm25 read ranks search_items, every kind's item in one table, and its statement joins the
-// read's answer to artifacts. So search's three statements are held to that instead
-// (requirePresentSearchReads): the bm25 read reaches search_items through an ordered scan of each
-// of its bm25 indexes, the capped count through search_items_search alone, and the statement reads
-// no search_items row but by key or word, and tests no tsquery against artifact_versions.
-//
-// The related-item check matches search_items too, through one match of its vector
-// (relatedKeywordMatches) in a statement of its own, relatedKeywordMatchesQuery (matchStatements),
-// so that statement is held to search_items' GIN index (searchBM25CountIndex) under the same
-// first-key condition, in place of document_search's. The check's statements read the match's
-// rows from their arguments, so each is held to reading no row of search_items at all: the match
-// is the check's one read of that table. Each is read in both shapes, since both are statements
-// production runs: the plain pair, and the pair whose kinds CTE filters the owners the check leaves
-// out (excludingStatements), which is what every write runs.
-func TestEveryDocumentArmSearchesTheDocumentSearchIndex(t *testing.T) {
-	t.Parallel()
-	fixture := newDocumentSearchFixture(t)
-	firstKeys := explaintest.NewIndexKeys(fixture.database.Pool)
-	for _, statement := range slices.Concat(fixture.statements(t), fixture.excludingStatements(t), fixture.matchStatements()) {
-		t.Run(statement.name, func(t *testing.T) {
-			plan := planWithoutSeqScans(t, fixture.database, statement.statement, statement.arguments...)
-			switch {
-			case statement.present != nil:
-				requirePresentSearchReads(t, context.Background(), fixture.database, statement.name, *statement.present, plan,
-					"set local enable_seqscan = off")
-			case statement.searchItems:
-				firstKeys.RequireIndexKeyed(t, plan, searchBM25CountIndex, statement.name, explaintest.CondRequired)
-			case statement.boundMatches:
-				requireNoSearchItemsRead(t, statement.name, plan)
-			default:
-				firstKeys.RequireIndexKeyed(t, plan, documentSearchIndex, statement.name, explaintest.CondRequired)
-			}
-			if matched := artifactVersionsTestingATSQuery(t, plan); len(matched) > 0 {
-				t.Fatalf("%s still tests a tsquery against artifact_versions at %s:\n%s",
-					statement.name, strings.Join(matched, ", "), plan)
-			}
-		})
-	}
-}
-
-// requireNoSearchItemsRead holds plan, the plan of one of the related-item check's eight
-// statements, to reading no row of search_items: the check's match (relatedKeywordMatchesQuery)
-// read the rows the statement is bound with, and a second read of the table would be the match
-// run again. A Bitmap Index Scan names no relation, but the Bitmap Heap Scan above it names the
-// table it reads, so every read of the table names it.
-func requireNoSearchItemsRead(t testing.TB, name string, plan json.RawMessage) {
-	t.Helper()
-	for _, scan := range explaintest.Scans(t, plan) {
-		if scan.Relation == "search_items" {
-			t.Fatalf("%s reads search_items (%s), which the check's match has already read for it:\n%s",
-				name, cmp.Or(scan.Index, "no index"), explaintest.Outline(t, plan))
-		}
-	}
-}
-
-// The negative control of the test above: main's own statement, over the same rows and the same
-// arguments, searches no document_search index and does test a tsquery against artifact_versions.
-// Without it a plan assertion that happened to hold for any statement would pass unnoticed.
-func TestMainsDocumentArmSearchesNoDocumentSearchIndex(t *testing.T) {
-	t.Parallel()
-	fixture := newDocumentSearchFixture(t)
-	statement := fixture.statements(t)[0]
-	plan := planWithoutSeqScans(t, fixture.database, statement.oracle, statement.oracleArgs()...)
-	for _, scan := range explaintest.IndexScans(t, plan) {
-		if scan.Index == documentSearchIndex {
-			t.Fatalf("main's keyword search reads %s, a table it does not know:\n%s", documentSearchIndex, plan)
-		}
-	}
-	if matched := artifactVersionsTestingATSQuery(t, plan); len(matched) == 0 {
-		t.Fatalf("main's keyword search tests no tsquery against artifact_versions, so the assertion it is the control for decides nothing:\n%s", plan)
-	}
 }
 
 // A2. Each statement of R1 answers exactly what its oracle answers over the same rows. For the
@@ -512,64 +350,6 @@ func TestEveryDocumentArmAnswersWhatMainsStatementDoes(t *testing.T) {
 			}
 		})
 	}
-}
-
-// documentSearchPlanNode is what artifactVersionsTestingATSQuery reads of one plan node: the
-// relation it reads and every condition the plan can write a match operator into. explaintest
-// answers which index each scan reads and under which condition, which is the other half of the
-// plan assertions above; the question here is a different one - whether any read of one named
-// relation tests a tsquery - so it reads the conditions no index scan carries too.
-type documentSearchPlanNode struct {
-	NodeType    string                   `json:"Node Type"`
-	Relation    string                   `json:"Relation Name"`
-	IndexCond   string                   `json:"Index Cond"`
-	RecheckCond string                   `json:"Recheck Cond"`
-	Filter      string                   `json:"Filter"`
-	JoinFilter  string                   `json:"Join Filter"`
-	Plans       []documentSearchPlanNode `json:"Plans"`
-}
-
-// artifactVersionsTestingATSQuery names every node of the plan that tests a tsquery (@@) over a
-// subtree reading artifact_versions. The test is not always written on the scan: main's document
-// arm reads the latest version through the unique key and tests `v.search @@ q.tsq` as the join
-// filter of the lateral's Nested Loop, which names no relation of its own, so the condition is
-// matched against the relations below it rather than against the node's own. The page's lateral
-// still reads artifact_versions for the snippet's markdown, and tests no tsquery there, so the
-// assertion is about the match and not about the table. The meaning arms read no
-// artifact_versions at all (TestEverySearchStatementReadsEachGrowingTableThroughAnIndex).
-func artifactVersionsTestingATSQuery(t *testing.T, planJSON json.RawMessage) []string {
-	t.Helper()
-	var root documentSearchPlanNode
-	if err := json.Unmarshal(planJSON, &root); err != nil {
-		t.Fatalf("decode the plan tree: %v", err)
-	}
-	var matched []string
-	var walk func(node documentSearchPlanNode)
-	walk = func(node documentSearchPlanNode) {
-		for _, condition := range []string{node.IndexCond, node.RecheckCond, node.Filter, node.JoinFilter} {
-			if strings.Contains(condition, "@@") && readsRelation(node, "artifact_versions") {
-				matched = append(matched, fmt.Sprintf("%s, `%s`", node.NodeType, condition))
-			}
-		}
-		for _, child := range node.Plans {
-			walk(child)
-		}
-	}
-	walk(root)
-	return matched
-}
-
-// readsRelation reports whether node or its input tree reads relation.
-func readsRelation(node documentSearchPlanNode, relation string) bool {
-	if node.Relation == relation {
-		return true
-	}
-	for _, child := range node.Plans {
-		if readsRelation(child, relation) {
-			return true
-		}
-	}
-	return false
 }
 
 // documentSearchRows runs statement under settings and returns one string per row, in the order

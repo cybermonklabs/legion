@@ -225,7 +225,7 @@ const SearchIndexLockKey int64 = 0x5352434849445842
 // that stopped or was killed in mid-build, which builds on to the build's end.
 var ErrSearchIndexBuildHeld = errors.New("another session holds the search index build's advisory lock (store.SearchIndexLockKey), so this process builds nothing now")
 
-// ErrMeaningGraphBuildsRunning is what BuildSearchIndexes answers, with the names it built before,
+// ErrMeaningGraphBuildsRunning is what BuildSearchIndexes answers, with its completed results,
 // where it finds MeaningGraphBuildsKey held before an index it is to build, drop or swap: meaning
 // graph builds run, and a concurrent build of its own would wait for a running partial graph build
 // up to pgmigrate.IndexBuildLockTimeout and then fail. It changes no index while they run, and its
@@ -273,9 +273,24 @@ const searchBM25HOTRootDefect = "pg_textsearch: Multi-term scores leave out a te
 // searchBM25RepackProcedure is the README section that gives the repack's command and its rules.
 const searchBM25RepackProcedure = "packages/envoy/internal/dispatch/store/README.md#repacking-search_items-after-a-bm25-index-build"
 
-// BuildSearchIndexes builds each of searchIndexes that is not on search_items valid with its
-// definition, in order, and answers the names of those it built or replaced (buildSearchIndexes).
-func (s *Store) BuildSearchIndexes(ctx context.Context) ([]string, error) {
+type SearchIndexBuildOutcome string
+
+const (
+	SearchIndexBuilt        SearchIndexBuildOutcome = "built"
+	SearchIndexSwapFinished SearchIndexBuildOutcome = "swap_finished"
+)
+
+// SearchIndexBuildResult distinguishes a build in this call from a swap that reused a temporary
+// index already valid when the call reached it. A build includes a fresh index, an invalid index
+// built again, and a replacement definition built before its swap.
+type SearchIndexBuildResult struct {
+	Name    string
+	Outcome SearchIndexBuildOutcome
+}
+
+// BuildSearchIndexes returns completed builds and swaps in build order, including those completed
+// before an error. Unchanged indexes and leftover-only cleanup have no result.
+func (s *Store) BuildSearchIndexes(ctx context.Context) ([]SearchIndexBuildResult, error) {
 	return s.buildSearchIndexes(ctx, searchIndexes)
 }
 
@@ -318,7 +333,7 @@ func (s *Store) finishIndexBuildSession(ctx context.Context, pooled *pgxpool.Con
 }
 
 // buildSearchIndexes builds each of indexes, each an index on search_items, that is not yet valid
-// with its definition, in order, and answers the names of those it built or replaced. It runs on
+// with its definition, in order, and returns its completed build and swap outcomes. It runs on
 // one connection of the shared pool, which it ends as the migration runner ends the connection it
 // holds its key on: it frees the key, then closes the connection and drops it from the pool rather
 // than give it back (freeKeyThenClose), so no session state of the build reaches the pool's next
@@ -347,7 +362,7 @@ func (s *Store) finishIndexBuildSession(ctx context.Context, pooled *pgxpool.Con
 // start, and its end with how long it took, and after a bm25 build over a search_items that held a
 // row when its first bm25 build began (or as it leaves such a build to run on past ctx's end),
 // searchIndexBM25RepackLine at ERROR. A build that fails releases the key and connection,
-// diagnoses any timed-out wait, then returns its error with the names built before it; the next
+// diagnoses any timed-out wait, then returns its error with the results completed before it; the next
 // call drops the INVALID index it left and builds it again. Before it changes an index, it reads
 // whether a session holds MeaningGraphBuildsKey, and while one does it changes nothing more and
 // answers ErrMeaningGraphBuildsRunning: it holds its own key before that read and a graph build
@@ -380,7 +395,7 @@ func (s *Store) finishIndexBuildSession(ctx context.Context, pooled *pgxpool.Con
 // cancellation. A deploy in mid-build then costs the build nothing, but in the cases the package's
 // first comment names: the next process finds the key held until the backend has finished, and
 // then the index built.
-func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (built []string, err error) {
+func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (built []SearchIndexBuildResult, err error) {
 	pooled, err := s.acquireIndexBuildSession(ctx, SearchIndexLockKey, ErrSearchIndexBuildHeld)
 	if err != nil {
 		return nil, err
@@ -482,7 +497,11 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 				return built, err
 			}
 		}
-		built = append(built, index.Name)
+		outcome := SearchIndexBuilt
+		if keepNext {
+			outcome = SearchIndexSwapFinished
+		}
+		built = append(built, SearchIndexBuildResult{Name: index.Name, Outcome: outcome})
 	}
 	return built, nil
 }

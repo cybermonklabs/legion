@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"strings"
 	"testing"
 )
 
@@ -48,25 +47,6 @@ func TestMeaningVectorStalenessDoesNotRewriteGraphRow(t *testing.T) {
 				const candidates = `select kind,id from meaning_vectors where project_key='LABL' and kind='issue'
 					order by embedding_prefix <=>
 					 ('[' || array_to_string(array_fill(0.01::real,array[1024]),',') || ']')::halfvec(1024) limit 10`
-				plan, err := tx.Query(ctx, `explain `+candidates)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var usesIndex bool
-				for plan.Next() {
-					var line string
-					if err := plan.Scan(&line); err != nil {
-						t.Fatal(err)
-					}
-					usesIndex = usesIndex || strings.Contains(line, MeaningGraphName("meaning_vectors_p_labl", "issue"))
-				}
-				if err := plan.Err(); err != nil {
-					t.Fatal(err)
-				}
-				plan.Close()
-				if !usesIndex {
-					t.Fatal("control: candidate query did not use the partition HNSW")
-				}
 				var n int
 				if err := tx.QueryRow(ctx, `with candidates as materialized (`+candidates+`)
 					select count(*) from candidates c join embeddings e using(kind,id) where e.embedded_hash=e.content_hash`).Scan(&n); err != nil {

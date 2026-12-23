@@ -17,13 +17,13 @@ var _ = declareRow(func(s *server) routeRow {
 		Sight: sightFiltered,
 		// Reads the records, their opened hits, the nodes they name and the projects the caller sees.
 		Read: readNoHistory,
-		Description: "The record of each search Dispatch answered whose searched_at is within from and to, RFC3339, from " +
+		Description: "The record of each search Dispatch handled whose searched_at is within from and to, RFC3339, from " +
 			"inclusive and to exclusive, each from GET /api/v1/search, GET /api/v1/search/results, GET " +
 			"/api/v2/search-results or the answerer searching for an answer run (its source: one of those paths, " +
 			"or answerer); a record is kept 90 days after its search. from and to are required and at most " +
 			strconv.Itoa(wholeDurationUnits(searchRecordsWindowMax, time.Hour)) + " hours apart: a request without both, or with a wider window, is 400 " +
 			apicode.SearchRecordsWindowOver24Hours.Name() + ". Each item names the search's id (the " +
-			"search_id its answer carried), searched_at, source, the caller as the request's access-log line names " +
+			"search_id its answer carried, if it answered), searched_at, source, the caller as the request's access-log line names " +
 			"it (caller_kind and caller_id), its client (the User-Agent, and for an answerer search the asking " +
 			"request's), the words (their first " + strconv.Itoa(contracts.SearchQueryMax) + " UTF-16 units) and " +
 			"words_cut (true where the search's words were longer), the filters it narrowed by, keywords_only, " +
@@ -33,19 +33,22 @@ var _ = declareRow(func(s *server) routeRow {
 			"with none, as its answer's query.broadened says), the shape of its statement, fallback_reason (no_embedder, " +
 			"embed_timeout, embed_cancelled or embed_failed, the four ways it had no query embedding, or " +
 			"meaning_timeout, its meaning statement ended at its bound and the one keyword read after it ran, " +
-			"whether that read found hits or none; null where its meaning half did not fall back), degraded (the " +
+			"whether that read found hits or none; null where its meaning half did not fall back). A search canceled " +
+			"while embedding has fallback_reason embed_cancelled, status canceled and no answer. degraded is the " +
 			"mark its answer carried: embedder_unavailable, meaning_timeout, indexes_building or meaning_partial; " +
-			"null where it carried none) and degraded_cause (the mark's cause: beside meaning_partial, graph_missing, " +
+			"null where it answered no page or carried none. degraded_cause is the mark's cause: beside meaning_partial, graph_missing, " +
 			"graph_cold, reach_failed, graph_held or filter_budget, the first in that order where its meaning half " +
-			"met several; beside embedder_unavailable, slots_busy, no meaning slot came free, or embed_failed, no " +
-			"query embedding came back; null for any other mark and where it carried none), the vector " +
+			"met several; beside embedder_unavailable, slots_busy where every meaning slot is held, otherwise " +
+			"the fallback_reason no_embedder, embed_timeout, embed_cancelled or embed_failed; null for any other mark and where it carried none. The vector " +
 			"set its meaning statement read (embedder and text_version, both null where it read none or fell " +
 			"back), each step that ran in the order it began {name, us, outcome}, the bm25_read step with path besides (wide, " +
 			"each kind's keyword candidates read from the index over every kind and scored by that scan, the first " +
 			strconv.Itoa(searchBM25RescoreDepth) + " of each kind in its order again from their text, or narrow, " +
 			"read from each kind's own index and scored from their text, or by that scan while the index over every " +
 			"kind is missing; absent where the read failed before it " +
-			"chose one, and in a record an older build stored), total_us, embed_us (the time " +
+			"chose one, and in a record an older build stored); a cold_dropped step holds dropped {count, sample}, " +
+			"the full number of meaning items dropped before their walk because the cold budget ended, and at most " +
+			strconv.Itoa(searchRecordProjectKeys) + " pairs [kind, project] sampled from those items; total_us, embed_us (the time " +
 			"of the query embedding it waited for, null where none ran or where it ended before collecting it; a " +
 			"search of the present embeds beside its bm25_read step, so the two overlap, and its embed_wait step " +
 			"is how long it then waited for the embedding), " +

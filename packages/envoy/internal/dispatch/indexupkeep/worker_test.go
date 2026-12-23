@@ -210,36 +210,27 @@ func TestAPartitionsCountersResetMakeItsGraphDue(t *testing.T) {
 	}
 }
 
-// TestARefusedStartLogsItsGuardAndStartsNothing (cf-rebuild d): a graph due at once starts no
-// rebuild under each guard in turn: free disk below 2.0 times the graph while room to grow would
-// cover it; a fresh reading at the CPU bar; a reading whose newest sample is 7 minutes old; samples
-// of 32 reserved cores at 40% on an instance of 16 cores; a gauge error; a relation past the freeze
-// threshold; another index build in the same database; a session holding
-// store.MeaningGraphBuildsKey, as meaning graph builds do also between their builds; and the pause.
-// Each pass logs the refusal with its guard and reading, and the record keeps the guard as what held
-// the cycle. With the guard lifted, the next pass starts the rebuild.
-func TestARefusedStartLogsItsGuardAndStartsNothing(t *testing.T) {
+func TestARefusedStartRecordsItsGuardAndStartsNothing(t *testing.T) {
 	t.Parallel()
 	const gib = int64(1) << 30
 	for _, row := range []struct {
-		name    string
-		guard   Guard
-		reading string
-		gauge   string
-		config  Config
-		hold    func(h *harness) (release func())
+		name   string
+		guard  Guard
+		gauge  string
+		config Config
+		hold   func(h *harness) (release func())
 	}{
-		{name: "free disk below the need, room to grow above it", guard: GuardDisk, reading: "need_bytes",
+		{name: "free disk below the need, room to grow above it", guard: GuardDisk,
 			gauge: gauged(100*gib-9*gib-1000, 1<<40, 16, "1m", 0.1, 16)},
-		{name: "a fresh reading at the bar", guard: GuardLoad, reading: "busy_cores", gauge: gauged(10*gib, 0, 16, "1m", 0.54, 16)},
-		{name: "a newest sample 7 minutes old", guard: GuardLoad, reading: "sample_age", gauge: gauged(10*gib, 0, 16, "7m", 0.1, 16)},
-		{name: "32 reserved cores at 40% on 16 current", guard: GuardLoad, reading: "busy_cores", gauge: gauged(10*gib, 0, 16, "1m", 0.4, 32)},
-		{name: "a gauge error", guard: GuardGauge, reading: "error",
+		{name: "a fresh reading at the bar", guard: GuardLoad, gauge: gauged(10*gib, 0, 16, "1m", 0.54, 16)},
+		{name: "a newest sample 7 minutes old", guard: GuardLoad, gauge: gauged(10*gib, 0, 16, "7m", 0.1, 16)},
+		{name: "32 reserved cores at 40% on 16 current", guard: GuardLoad, gauge: gauged(10*gib, 0, 16, "1m", 0.4, 32)},
+		{name: "a gauge error", guard: GuardGauge,
 			gauge: `{"quota_bytes":107374182400,"used_bytes":1,"current_cores":16,"samples":[],"error":"timeSeries.list answered 403"}`},
-		{name: "a relation past the freeze threshold", guard: GuardFreezing, reading: "freeze_threshold", config: Config{FreezeThreshold: 1}},
-		{name: "another index build in this database", guard: GuardOtherBuilds, reading: "other_builds",
+		{name: "a relation past the freeze threshold", guard: GuardFreezing, config: Config{FreezeThreshold: 1}},
+		{name: "another index build in this database", guard: GuardOtherBuilds,
 			hold: func(h *harness) func() { return h.otherBuild("elsewhere") }},
-		{name: "meaning graph builds holding their key", guard: GuardGraphBuilds, reading: "graph_builds",
+		{name: "meaning graph builds holding their key", guard: GuardGraphBuilds,
 			hold: func(h *harness) func() {
 				holder := h.connect()
 				if _, err := holder.Exec(h.ctx, `select pg_advisory_lock_shared($1)`, store.MeaningGraphBuildsKey); err != nil {
@@ -251,7 +242,7 @@ func TestARefusedStartLogsItsGuardAndStartsNothing(t *testing.T) {
 					}
 				}
 			}},
-		{name: "the pause", guard: GuardPause, reading: "paused", hold: func(h *harness) func() {
+		{name: "the pause", guard: GuardPause, hold: func(h *harness) func() {
 			h.exec(`update index_upkeep_state set paused = true`)
 			return func() { h.exec(`update index_upkeep_state set paused = false`) }
 		}},
@@ -263,6 +254,7 @@ func TestARefusedStartLogsItsGuardAndStartsNothing(t *testing.T) {
 			config.Tables = named(t, "public.refused_t")
 			h.upkeep = h.buildWith(config)
 			h.graphTable("refused_t", true, "a")
+			before := h.oid("refused_t_a")
 			if row.gauge != "" {
 				h.writeGauge(row.gauge)
 			}
@@ -272,30 +264,30 @@ func TestARefusedStartLogsItsGuardAndStartsNothing(t *testing.T) {
 			}
 			for range 2 {
 				h.passAndSettle()
-			}
-			if started := h.lines(LineStarted); len(started) != 0 {
-				t.Fatalf("under %s the passes started %q, want nothing", row.name, started)
-			}
-			refused := h.linesWhere(LineRefused, "table", "public.refused_t")
-			if len(refused) != 2 {
-				t.Fatalf("the two passes logged the refusals %q, want two; the log:\n%s", refused, h.logs.String())
-			}
-			for _, line := range refused {
-				if h.field(line, "guard") != string(row.guard) || h.field(line, "statement") != string(StatementRebuild) ||
-					h.field(line, "index") != "public.refused_t_a" {
-					t.Errorf("a refusal reads %q, want guard %s, statement rebuild and index public.refused_t_a", line, row.guard)
+				if _, started := h.recordedStart("refused_t_a", false); started || h.oid("refused_t_a") != before {
+					t.Fatalf("under %s the record holds a rebuild start or the graph was replaced, want neither", row.name)
 				}
-				h.field(line, row.reading)
+				if held := h.held("refused_t"); held["reason"] != "guard" || held["guard"] != string(row.guard) {
+					t.Errorf("the record keeps %v as what held the cycle, want the guard %s", held, row.guard)
+				}
 			}
-			if held := h.held("refused_t"); held["reason"] != "guard" || held["guard"] != string(row.guard) {
-				t.Errorf("the record keeps %v as what held the cycle, want the guard %s", held, row.guard)
+			held := h.held("refused_t")
+			if held["statement"] != string(StatementRebuild) || held["index"] != "public.refused_t_a" {
+				t.Errorf("the guard's record keeps %v, want the refused rebuild", held)
 			}
 			release()
 			h.writeGauge(passingGauge)
 			h.upkeep = h.buildWith(Config{Tables: config.Tables})
-			h.passAndSettle()
-			if got := h.started(StatementRebuild); !slices.Equal(got, []string{"public.refused_t_a"}) {
-				t.Errorf("with the guard lifted the pass started the rebuilds %q, want public.refused_t_a", got)
+			freeWriter := h.writer("refused_t")
+			defer freeWriter()
+			h.pass()
+			if _, started := h.recordedStart("refused_t_a", false); !started {
+				t.Error("with the guard lifted the record holds no rebuild start")
+			}
+			freeWriter()
+			h.idle(h.upkeep)
+			if h.oid("refused_t_a") == before {
+				t.Error("with the guard lifted the graph kept its old OID, want a completed rebuild")
 			}
 		})
 	}

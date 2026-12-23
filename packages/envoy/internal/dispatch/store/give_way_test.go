@@ -241,8 +241,8 @@ func TestTheSearchIndexBuildGivesWayToAMaintenanceBackend(t *testing.T) {
 			h := holdUpAsMaintenance(t, ctx, s, "")
 			built, err := s.BuildSearchIndexes(ctx)
 			requireGaveWay(t, ctx, s, row, err, gave, h, "search index "+searchIndexes[0].Name, "ShareLock on virtualxid")
-			if row.giving && !slices.Equal(built, searchIndexNames()) {
-				t.Fatalf("the build built %q, want every search index: %q", built, searchIndexNames())
+			if row.giving && !slices.Equal(built, searchIndexBuildResults()) {
+				t.Fatalf("the build returned %+v, want every search index built: %+v", built, searchIndexBuildResults())
 			}
 		})
 	}
@@ -397,7 +397,7 @@ func TestAServerIndexBuildCarriesTheMaintenanceIdentity(t *testing.T) {
 	}
 	slow := slowSearchIndex(t, s, false)
 	type answer struct {
-		built []string
+		built []SearchIndexBuildResult
 		err   error
 	}
 	answered := make(chan answer, 1)
@@ -416,8 +416,8 @@ func TestAServerIndexBuildCarriesTheMaintenanceIdentity(t *testing.T) {
 		t.Errorf("the building backend %d is named %q (a maintenance backend: %t), want %q", pid, name, maintenance, MaintenanceIndexBuildApplication)
 	}
 	got := testwait.Receive(t, "the build's answer", answered)
-	if got.err != nil || !slices.Equal(got.built, []string{slow.Name}) {
-		t.Fatalf("the build answered %q, %v, want %s built", got.built, got.err, slow.Name)
+	if got.err != nil || !slices.Equal(got.built, []SearchIndexBuildResult{{Name: slow.Name, Outcome: SearchIndexBuilt}}) {
+		t.Fatalf("the build returned %+v, %v, want %s built", got.built, got.err, slow.Name)
 	}
 	var held []*pgxpool.Conn
 	t.Cleanup(func() {

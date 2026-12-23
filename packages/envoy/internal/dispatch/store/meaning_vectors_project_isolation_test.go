@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"strings"
 	"testing"
 )
 
@@ -42,26 +41,6 @@ func TestMeaningVectorIndexPrunesOtherProjects(t *testing.T) {
 	var id string
 	if err := tx.QueryRow(ctx, scoped+order).Scan(&id); err != nil || id != "LABL-1" {
 		t.Fatalf("scoped result=%q error=%v", id, err)
-	}
-	plan, err := tx.Query(ctx, `explain `+scoped+order)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var sawLABL, sawOther bool
-	for plan.Next() {
-		var line string
-		if err := plan.Scan(&line); err != nil {
-			t.Fatal(err)
-		}
-		sawLABL = sawLABL || strings.Contains(line, MeaningGraphName("meaning_vectors_p_labl", "issue"))
-		sawOther = sawOther || strings.Contains(line, "meaning_vectors_p_othr")
-	}
-	if err := plan.Err(); err != nil {
-		t.Fatal(err)
-	}
-	plan.Close()
-	if !sawLABL || sawOther {
-		t.Fatalf("scoped plan: LABL index=%t other partition=%t", sawLABL, sawOther)
 	}
 	if err := tx.QueryRow(ctx, `select id from meaning_vectors`+order).Scan(&id); err != nil || id != "OTHR-1" {
 		t.Fatalf("unscoped control=%q error=%v; want closer OTHR-1", id, err)

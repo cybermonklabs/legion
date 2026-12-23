@@ -14,8 +14,11 @@ body: |-
   warm partition every 10 minutes, and after each pass the prewarm publishes each recorded graph's
   blocks read from outside shared buffers since the pass before as
   `envoy_dispatch_meaning_graph_misses{graph}`. Each session logs
-  `dispatch: meaning vector prewarm session read` at the end of each pass, with its bytes, its time
-  and its scope, also where it read nothing.
+  `dispatch: meaning vector prewarm session read` at the end of each pass, with its zero-based
+  session ordinal, bytes, time and scope, also where it read nothing. The same ordinal and scope
+  label `envoy_dispatch_meaning_prewarm_bytes_total` (also labelled by sequential or probe reads),
+  `envoy_dispatch_meaning_prewarm_read_seconds_total` and `envoy_dispatch_meaning_prewarm_passes_total`.
+  The time counter uses backend I/O time; unavailable backend readings add no time.
 time: 2026-12-23T08:00:02Z
 custom:
   Issue: INFRA-7302

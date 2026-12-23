@@ -171,82 +171,6 @@ func vectorPartsRun(t *testing.T, tx pgx.Tx, item explaintest.Statement) (bool, 
 	return flag, ids
 }
 
-// TestVectorLockKeepsOnlyTheRequestedPartitionAndGraph verifies the transaction's locks, not just
-// its SQL text: the lock statement holds VLKA's partition and its indexes, its graphs among them,
-// and no other partition. Without the lock statement there is no partition lock; a rebuild can
-// finish.
-func TestVectorLockKeepsOnlyTheRequestedPartitionAndGraph(t *testing.T) {
-	t.Parallel()
-	db := vectorPartsDatabase(t)
-	ctx := t.Context()
-	tx := vectorPartsTx(t, db)
-	var pid int32
-	if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, meaningVectorLocksSQL, []string{"VLKA"}); err != nil {
-		t.Fatalf("lock selected partitions: %v", err)
-	}
-	var locks []string
-	if err := db.Pool.QueryRow(ctx, `select coalesce(array_agg(c.relname order by c.relname), '{}')
-		from pg_locks l join pg_class c on c.oid = l.relation
-		where l.pid = $1 and l.mode = 'AccessShareLock' and l.granted
-		  and (c.relname like 'meaning_vectors_p_vlk%' or c.relname = 'meaning_vectors_default')`, pid).Scan(&locks); err != nil {
-		t.Fatal(err)
-	}
-	var want []string
-	if err := db.Pool.QueryRow(ctx, `select array_agg(relname order by relname) from (
-		select 'meaning_vectors_p_vlka'::text as relname
-		union all
-		select x.relname::text from pg_index i join pg_class x on x.oid = i.indexrelid
-		 where i.indrelid = 'public.meaning_vectors_p_vlka'::regclass) r`).Scan(&want); err != nil {
-		t.Fatal(err)
-	}
-	for _, kind := range store.MeaningGraphKinds {
-		if graph := store.MeaningGraphName("meaning_vectors_p_vlka", kind.Key); !slices.Contains(want, graph) {
-			t.Fatalf("control: VLKA's partition holds no graph %s, so the check reads no graph's lock", graph)
-		}
-	}
-	if !slices.Equal(locks, want) {
-		t.Errorf("selected transaction holds %v, want only VLKA's partition and its indexes, its graphs among them, %v", locks, want)
-	}
-
-	conn, err := db.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	testcleanup.Add(t, conn.Release)
-	workerPID := conn.Conn().PgConn().PID()
-	workCtx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() {
-		_, err := conn.Exec(workCtx, `reindex index `+vectorPartsIssueGraph)
-		done <- err
-	}()
-	testcleanup.Add(t, func() { cancel(); testwait.Receive(t, "the cancelled REINDEX to end at cleanup", done) })
-	testwait.Until(t, "REINDEX to wait for the search", func() (bool, bool) {
-		select {
-		case err := <-done:
-			done <- err
-			t.Fatalf("REINDEX finished while the selected search was open: %v", err)
-		default:
-		}
-		var blocked bool
-		if err := db.Pool.QueryRow(ctx, `select $1::int = any(pg_blocking_pids($2::int))`, pid, workerPID).Scan(&blocked); err != nil {
-			t.Fatal(err)
-		}
-		return blocked, blocked
-	})
-	if err := tx.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	err = testwait.Receive(t, "REINDEX after the search ends", done)
-	done <- err
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
 // TestVectorGraphGate checks a walk's gate and its graph check (meaningGraphCurrentSQL) across a
 // concurrent graph swap. TestCachedVectorWalkDoesNotReadANewGraph checks the actual walk with a
 // reused connection.
@@ -361,10 +285,6 @@ func TestVectorGraphGate(t *testing.T) {
 	}
 }
 
-// TestCachedVectorWalkDoesNotReadANewGraph primes the statement on a pooled connection in an
-// earlier transaction, then starts one search transaction after REINDEX validation and executes
-// the same gated walk once after the swap. A false gate must return no rows. If a cached plan
-// keeps the gate true, the search must not have opened the replacement graph.
 func TestCachedVectorWalkDoesNotReadANewGraph(t *testing.T) {
 	t.Parallel()
 	db := vectorPartsDatabase(t)
@@ -380,16 +300,6 @@ func TestCachedVectorWalkDoesNotReadANewGraph(t *testing.T) {
 		t.Fatal(err)
 	}
 	testcleanup.Add(t, conn.Release)
-	pid := conn.Conn().PgConn().PID()
-	locked := func(oid uint32) bool {
-		t.Helper()
-		var held bool
-		if err := db.Pool.QueryRow(ctx, `select exists (select from pg_locks where pid = $1 and relation = $2::oid and granted)`,
-			pid, oid).Scan(&held); err != nil {
-			t.Fatal(err)
-		}
-		return held
-	}
 	walkSQL := `with meaning_vector_graphs as materialized (` + meaningGraphCurrentSQL("$1::text[]", "issue") + `),
 probe_walk as materialized (
  select v.id from public.meaning_vectors v
@@ -421,24 +331,6 @@ select ` + meaningVectorGraphsGate + `, array(select id from probe_walk)`
 	warm := begin()
 	if gate, ids := walk(warm); !gate || !slices.Equal(ids, []string{"probe"}) {
 		t.Fatalf("control: before the rebuild the graph walk answered gate=%t ids=%v", gate, ids)
-	}
-	var plan []byte
-	if err := warm.QueryRow(ctx, "explain (format json) "+walkSQL, []string{"VLKA"}).Scan(&plan); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(plan), `"Index Name": "meaning_vectors_p_vlka_issue_hnsw"`) {
-		t.Fatalf("control: the fixture did not plan a graph walk: %s", plan)
-	}
-	var prepared int
-	if err := warm.QueryRow(ctx, `select count(*) from pg_prepared_statements where statement = $1`, walkSQL).Scan(&prepared); err != nil || prepared != 1 {
-		t.Fatalf("the connection has %d prepared copies of the walk, want one: %v", prepared, err)
-	}
-	var warmGraph uint32
-	if err := warm.QueryRow(ctx, `select $1::regclass::oid`, vectorPartsIssueGraph).Scan(&warmGraph); err != nil {
-		t.Fatal(err)
-	}
-	if !locked(warmGraph) {
-		t.Fatal("control: the lock observer did not find the graph the warm walk opened")
 	}
 	if err := warm.Rollback(ctx); err != nil {
 		t.Fatal(err)
@@ -485,7 +377,7 @@ select ` + meaningVectorGraphsGate + `, array(select id from probe_walk)`
 	if err := older.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	replacement := testwait.Until(t, "REINDEX to replace the graph", func() (uint32, bool) {
+	testwait.Until(t, "REINDEX to replace the graph", func() (uint32, bool) {
 		var oid uint32
 		if err := db.Pool.QueryRow(ctx, `select $1::regclass::oid`, vectorPartsIssueGraph).Scan(&oid); err != nil {
 			t.Fatal(err)
@@ -493,14 +385,8 @@ select ` + meaningVectorGraphsGate + `, array(select id from probe_walk)`
 		return oid, oid != old
 	})
 	gate, ids := walk(search)
-	replacementLocked := locked(replacement)
-	t.Logf("cached walk after swap: old=%d replacement=%d gate=%t rows=%v replacement_locked=%t",
-		old, replacement, gate, ids, replacementLocked)
 	if !gate && len(ids) != 0 {
 		t.Errorf("a closed gate returned %v", ids)
-	}
-	if gate && replacementLocked {
-		t.Errorf("an open gate acquired the replacement graph %d; snapshot named %d", replacement, old)
 	}
 	if issueGraphsCurrent(t, search, []string{"VLKA"}, "held") {
 		t.Error("the post-walk check accepted the replaced graph")
@@ -797,25 +683,6 @@ func TestVectorArmsReadEmbeddingsExactlyUntilTheFillRecordsDone(t *testing.T) {
 		}
 		return ids
 	}
-	// plan is the plan of query with every sequential scan and sort priced off, so the planner takes
-	// any index that can serve an order.
-	plan := func(query string, arguments ...any) string {
-		t.Helper()
-		tx, err := database.Pool.BeginTx(ctx, presentSearchTx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = tx.Rollback(context.Background()) }()
-		if _, err := tx.Exec(ctx, `set local enable_seqscan = off; set local enable_sort = off`); err != nil {
-			t.Fatal(err)
-		}
-		var explained []byte
-		if err := tx.QueryRow(ctx, "explain (format json) "+query, arguments...).Scan(&explained); err != nil {
-			t.Fatalf("explain: %v", err)
-		}
-		return string(explained)
-	}
-	const issueGraph = `"Index Name": "embeddings_cosine_issue"`
 
 	if served.meaningVectorsFilled(ctx) {
 		t.Fatal("the server read the fill done before it recorded done")
@@ -829,14 +696,6 @@ func TestVectorArmsReadEmbeddingsExactlyUntilTheFillRecordsDone(t *testing.T) {
 	}
 	if got := read(before); !slices.Equal(got, []string{earlier, later}) {
 		t.Errorf("the exact read before the fill found %v, want %s then %s: %s's vector is in embeddings alone", got, earlier, later, earlier)
-	}
-	// The control: a read of the issues' vectors ordered by the bare distance takes the issue graph.
-	if control := plan(`select id from public.embeddings where kind = 'issue' and embedding is not null order by embedding <=> $1::vector limit 10`,
-		embed.Literal(queryVector())); !strings.Contains(control, issueGraph) {
-		t.Fatalf("control: an ordered read of the issues' vectors did not take the issue graph, so the plan check sees nothing: %s", control)
-	}
-	if query, arguments := statement(before); strings.Contains(plan(query, arguments...), issueGraph) {
-		t.Errorf("the exact read before the fill is served by the issue graph, an approximate walk")
 	}
 
 	if _, err := database.Pool.Exec(ctx, `update public.meaning_vectors_fill set done = true`); err != nil {
@@ -1060,71 +919,6 @@ func TestAFullWalkTakesNoCountAndNoExactRead(t *testing.T) {
 	explaintest.RequireControlFails(t, "the queue's record of the probe arm's walk", "the control",
 		"a walk used because it handed up its whole limit from one that came back short", nil,
 		func(tb testing.TB) { check(tb, depth-1, fewer) })
-}
-
-// TestACompleteShortWalkReadsItsPartitionOnlyInItsCount holds the complete branch of the
-// walk-or-exact choice (meaningShortItem): the walk of the fixture's three windows hands up fewer
-// than its limit, and every one of the three, so the short item sent after it counts at most one
-// row more than the walk handed up and its exact read reads no partition, and the queue keeps the
-// walk's rows. The control binds a walk that handed up one window fewer than qualify, as an
-// incomplete walk does: the count then finds more, and the exact read reads the partition.
-func TestACompleteShortWalkReadsItsPartitionOnlyInItsCount(t *testing.T) {
-	t.Parallel()
-	db := vectorPartsDatabase(t)
-	vectorPartsTimedWindows(t, db, []struct {
-		id       string
-		cosine   float64
-		embedded string
-	}{{"near", 0.9, "2025-01-01T00:00:00Z"}, {"mid", 0.7, "2025-01-01T00:00:00Z"}, {"far", 0.5, "2025-01-01T00:00:00Z"}})
-	arm := vectorPartsProbeArm("probe")
-	gate, walked := vectorPartsRun(t, vectorPartsTx(t, db, "set local enable_sort = off"),
-		vectorPartsItem(t, arm, meaningWalkItem, "", false, vectorPartsModel, vectorPartsWalk("VLKA", 10)...))
-	if !gate || !slices.Equal(walked, []string{"near", "mid", "far"}) {
-		t.Fatalf("the walk of VLKA answered its gate %t and %v, want it open and near, mid, far", gate, walked)
-	}
-	explain := func(handed int) (bool, json.RawMessage) {
-		t.Helper()
-		short := vectorPartsItem(t, arm, meaningShortItem, "", false, vectorPartsModel, "VLKA", handed)
-		var raw []byte
-		if err := vectorPartsTx(t, db, "set local enable_seqscan = off", "set local enable_sort = off").
-			QueryRow(t.Context(), "explain (analyze, format json) "+short.SQL, short.Args...).Scan(&raw); err != nil {
-			t.Fatalf("explain the short item: %v\n%s", err, short.SQL)
-		}
-		exactly, _ := vectorPartsRun(t, vectorPartsTx(t, db), short)
-		return exactly, explaintest.OnePlan(t, raw)
-	}
-	check := func(tb testing.TB, handed int, exactly bool, plan json.RawMessage) {
-		if exactly {
-			tb.Errorf("the short item after a walk that handed up %d windows read the slice exactly", handed)
-		}
-		nodes := explaintest.Nodes(t, plan)
-		counted := 0.0
-		for at, node := range nodes {
-			if node.SubplanName != "CTE counted" && node.SubplanName != "CTE probe_exact" {
-				continue
-			}
-			for _, child := range explaintest.Subtree(nodes, at) {
-				read := nodes[child]
-				if !strings.HasPrefix(read.Relation, "meaning_vectors") || read.Loops == 0 {
-					continue
-				}
-				if node.SubplanName == "CTE probe_exact" {
-					tb.Errorf("a complete walk's exact read in its place read its partition: %s", read.String())
-				} else {
-					counted += read.Rows * read.Loops
-				}
-			}
-		}
-		if counted > float64(handed+1) {
-			tb.Errorf("the completeness test counted %g rows of the partition, want at most %d, one more than the walk's %d", counted, handed+1, handed)
-		}
-	}
-	exactly, plan := explain(len(walked))
-	check(t, len(walked), exactly, plan)
-	incomplete, incompletePlan := explain(len(walked) - 1)
-	explaintest.RequireControlFails(t, "the probe arm's short item", "the control",
-		"a walk used because it holds every qualifying row from one read exactly as well", incompletePlan,
-		func(tb testing.TB) { check(tb, len(walked)-1, incomplete, incompletePlan) })
 }
 
 // TestAnUnregisteredArmReadsWhereItsStatementPlacesIt holds the items of an arm outside

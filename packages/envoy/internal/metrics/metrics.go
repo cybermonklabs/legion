@@ -60,10 +60,11 @@ func New() *Registry { return &Registry{} }
 
 // Counter is a monotonically increasing metric with optional labels.
 type Counter struct {
-	name   string
-	help   string
-	mu     sync.Mutex
-	series map[string]*counterEntry
+	name    string
+	help    string
+	divisor int64
+	mu      sync.Mutex
+	series  map[string]*counterEntry
 }
 
 type counterEntry struct {
@@ -80,21 +81,24 @@ func (r *Registry) NewCounter(name, help string) *Counter {
 	return c
 }
 
-// Inc increments the counter for the given label set by 1.
+// NewDurationCounter registers a counter whose Add takes nanoseconds and whose samples are seconds.
+// It accumulates integer nanoseconds so subsecond additions lose no precision before a scrape.
+func (r *Registry) NewDurationCounter(name, help string) *Counter {
+	c := &Counter{name: name, help: help, divisor: int64(time.Second), series: make(map[string]*counterEntry)}
+	r.mu.Lock()
+	r.counters = append(r.counters, c)
+	r.mu.Unlock()
+	return c
+}
+
+// Inc increments the stored counter by 1, one nanosecond for a duration counter.
 func (c *Counter) Inc(labels ...[2]string) {
 	c.Add(1, labels...)
 }
 
-// Add advances the counter for the given label set by delta, for a caller that counts a batch it
-// has already tallied - the messages one session's reaped record had stored for it - rather than
-// taking the series lock once per unit. A counter only ever rises, so a negative delta is
-// dropped: a series that went backwards would make every rate computed over it meaningless, and
-// there is no value to answer with instead.
-//
-// A nil counter counts nothing rather than panicking, so a struct field a caller leaves unset -
-// every listener test that builds a handler config by hand - still runs the code under test. A
-// deployed binary registers every counter it names at start, in one place (cmd/listener/main.go),
-// so no deployed path can be the one that leaves one unset.
+// Add takes integer units, nanoseconds for a NewDurationCounter.
+// Negative deltas are ignored because counter rates require monotonic samples.
+// A nil counter counts nothing so callers without a registry can still run.
 func (c *Counter) Add(delta int64, labels ...[2]string) {
 	if c == nil || delta <= 0 {
 		return
@@ -386,7 +390,12 @@ func (r *Registry) render(keep func(name string) bool) []byte {
 		c.mu.Lock()
 		for _, key := range sortedKeys(c.series) {
 			e := c.series[key]
-			fmt.Fprintf(&w, "%s%s %d\n", c.name, e.formatted, e.value.Load())
+			if c.divisor == 0 {
+				fmt.Fprintf(&w, "%s%s %d\n", c.name, e.formatted, e.value.Load())
+			} else {
+				seconds := float64(e.value.Load()) / float64(c.divisor)
+				fmt.Fprintf(&w, "%s%s %s\n", c.name, e.formatted, strconv.FormatFloat(seconds, 'g', -1, 64))
+			}
 		}
 		c.mu.Unlock()
 	}

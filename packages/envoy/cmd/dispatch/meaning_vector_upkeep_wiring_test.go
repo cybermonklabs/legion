@@ -6,22 +6,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// meaningVectorKeptWindows is the windows of the fixture's document that stays. The upkeep starts a
-// partition's cycle once its updates and deletes reach 10% of its population
-// (indexupkeep.DuePartitionWrites); beside these, the hide's store.MeaningVectorRebuildCopies deletes
-// stay under 5% of it, so the want is the only thing that can start a rebuild of the graph.
+// The kept windows leave the hide below the upkeep's 10% churn threshold, so only its want can
+// start a rebuild.
 const meaningVectorKeptWindows = 2000
 
-// meaningVectorHideFixture seeds a project and two documents, each window embedded: the one a test
-// hides, of store.MeaningVectorRebuildCopies windows, and one of meaningVectorKeptWindows that stays.
-// It makes the project's meaning vector partition and builds its graph, and answers the partition's
-// table name as the index upkeep names it and the hidden document's id.
 func meaningVectorHideFixture(t *testing.T, database *store.Store, project string) (partition, document string) {
 	t.Helper()
 	ctx := context.Background()
@@ -66,19 +59,6 @@ func meaningVectorHideFixture(t *testing.T, database *store.Store, project strin
 	return "public." + indexes[0].Table, document
 }
 
-// TestTheIndexUpkeepServesAHidesRebuildWantAndTheCountClears runs the rebuild want end to end
-// against the server's own index upkeep, where the store's tests write the record a rebuild leaves:
-// with the partition of a project named in DISPATCH_INDEX_UPKEEP_TABLES held by the running
-// server's upkeep, a hide of store.MeaningVectorRebuildCopies copies (the document's delete) writes
-// one want of a rebuild of its graph and counts its copies; the upkeep rebuilds the graph and
-// records the horizon its rebuild read, which passes the hide, so the partition's count of copies
-// hidden since a rebuild (meaning_vectors_hidden_since_rebuild) reads 0 and no want is left. The
-// partition's other document keeps the hide's deletes under the upkeep's own 10% rule, so the want
-// alone starts the rebuild: with every write to index_upkeep_wants dropped (R5Build's fault run,
-// 2026-12-19), no rebuild comes and the test fails waiting for it. Its other controls are in the
-// store: a partition the upkeep does not hold gets no want
-// (TestAHideOfTCopiesAsksTheUpkeepForARebuild), and a rebuild whose snapshot predates a hide leaves
-// the hide counted (TestARebuildBegunBeforeAHideCommitsLeavesItCounted).
 func TestTheIndexUpkeepServesAHidesRebuildWantAndTheCountClears(t *testing.T) {
 	t.Parallel()
 	const project = "UPKP"
@@ -113,9 +93,10 @@ func TestTheIndexUpkeepServesAHidesRebuildWantAndTheCountClears(t *testing.T) {
 		t.Fatalf("after the hide %s counts %d copies hidden since a rebuild, want %d", partition, hidden, store.MeaningVectorRebuildCopies)
 	}
 	graph := store.MeaningGraphName(partition, "document")
-	testwait.Until(t, "the index upkeep's rebuild of "+graph, func() (withOutput[string], bool) {
-		lines := process.logLines(`msg="`+indexupkeep.LineRebuild+`"`, "index="+graph, "outcome=completed")
-		return readWith("no completed rebuild line yet", process.Output), len(lines) > 0
+	testwait.Until(t, "the index upkeep to record its rebuild of "+graph, func() (withOutput[int], bool) {
+		recorded := count(`select count(*) from index_upkeep where index_name = $1
+			and rebuild_horizon is not null and rebuild_filenode is not null and rebuild_started_at is null`, graph)
+		return readWith(recorded, process.Output), recorded == 1
 	})
 	testwait.Until(t, "the count of "+partition+" to clear and its want to be served", func() (withOutput[[2]int], bool) {
 		state := [2]int{

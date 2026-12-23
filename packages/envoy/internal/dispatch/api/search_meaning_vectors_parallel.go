@@ -403,6 +403,7 @@ type meaningQueue struct {
 	fatal                   error
 	rows                    map[*meaningVectorArmKind]*meaningArmRows
 	causes                  []string
+	coldDrops               searchColdDrops
 	plans                   []SearchPlanItem
 }
 
@@ -803,6 +804,7 @@ func (q *meaningQueue) cost(item *meaningItem) float64 {
 // left and every running item has ended, and restores its lock_timeout. It answers the error that
 // ends the search, where one did.
 func (q *meaningQueue) join(ctx context.Context, tx pgx.Tx, vector []float32) error {
+	defer q.recordColdDrops(searchTraceOf(ctx))
 	q.setVector(ctx, vector)
 	reads := false
 	q.mu.Lock()
@@ -1215,6 +1217,7 @@ func (q *meaningQueue) settle(ctx context.Context, role meaningRole, item *meani
 	if err == nil {
 		if answer.dropped {
 			q.causes = append(q.causes, searchCauseGraphCold)
+			q.coldDrops.add(item.arm.kind, item.project)
 			return false
 		}
 		if recordErr := q.record(item, answer); recordErr != nil {
@@ -1440,6 +1443,20 @@ func (q *meaningQueue) degraded() []string {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	return slices.Clone(q.causes)
+}
+
+func (q *meaningQueue) recordColdDrops(trace *searchTrace) {
+	if trace == nil {
+		return
+	}
+	q.mu.Lock()
+	if q.coldDrops.Count == 0 {
+		q.mu.Unlock()
+		return
+	}
+	dropped := searchColdDrops{Count: q.coldDrops.Count, Sample: slices.Clone(q.coldDrops.Sample)}
+	q.mu.Unlock()
+	trace.steps = append(trace.steps, searchStep{Name: searchStepColdDropped, Dropped: &dropped})
 }
 
 // recordPlan keeps, for ExplainSearch, item's statement, its arguments, the settings its batch set

@@ -648,7 +648,7 @@ func searchReadable(project string) string {
 // scan, which is where a test of the owner's column alone is placed, it is a cost every issue the
 // arm could hash pays, which can tilt the message arm's issue join from a hash of issues to a probe
 // of issues_pkey per window, or move its embeddings read from embeddings_kind_project to the
-// whole table (TestTheProjectAccessTestsKeepEachStatementsPlan).
+// whole table.
 func searchJoinedReadable(project string) string {
 	return searchPlanNeutral(access.ProjectClause(`(case when e.id is not null then `+project+` end)`, "q.viewer"))
 }
@@ -666,9 +666,8 @@ func searchPlanNeutral(test string) string {
 	return searchAccessTestMarker + `(nullif(` + test + `, false) is not null)`
 }
 
-// searchAccessTestMarker opens each access test searchPlanNeutral writes, so a reader of a
-// statement finds every one of them: TestTheProjectAccessTestsKeepEachStatementsPlan reads each
-// statement's plan beside the plan of the same statement with each of them made true.
+// The marker lets access-plan measurements find every access test and compare the same
+// statement with those tests made true.
 const searchAccessTestMarker = "/* access test */ "
 
 // searchOwnedReadable is searchReadable for a comment's or an ask's row, which can belong to no
@@ -1891,8 +1890,7 @@ type searchOwnWindowKind struct {
 
 // searchOwnWindowKinds is each kind an own-window leg can read. searchOwnWindowLegs reads only
 // those searchMeaningUnindexedKinds holds, the kinds whose meaning arms the present leaves out, so
-// that constant switches a kind's arm off and its leg on together
-// (TestNoKindIsBothAMeaningArmAndAnOwnWindowLeg).
+// that constant switches a kind's arm off and its leg on together.
 var searchOwnWindowKinds = [...]searchOwnWindowKind{searchOwnWindowDocument, searchOwnWindowComment}
 
 // searchOwnWindowDocument and searchOwnWindowComment are the two kinds of searchOwnWindowKinds,
@@ -1944,8 +1942,7 @@ func (own searchOwnWindowKind) blocksSeen(window, owner, seen string) string {
 // at the present.
 //
 // Each read is bounded by the item's own windows, reached through embeddings_window_owner keyed on
-// the item's owner key: never a read of every window of the kind
-// (TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner). Each kind's budget
+// the item's owner key: never a read of every window of the kind. Each kind's budget
 // (searchOwnWindowDocumentWindows, searchOwnWindowCommentWindows) bounds the vectors read and the
 // visible windows counted for the kind, not every window row inspected: a window the reader may not
 // see is tested and rejected before the count's limit, and tested again by the nearest-window read,
@@ -2027,9 +2024,6 @@ func searchOwnWindowLegs(kinds searchKinds, seen, vectorParams int) string {
 // vector reads, a few hundred milliseconds, beside its hidden rows. On production's shape
 // (documents 29.7 windows on average, comments 1.9) that gives the term to about the first eight
 // keyword documents and the first 26 comments.
-// TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore holds the comment budget,
-// TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget the count, and
-// TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner the reads through the owner.
 // The numbers are contracts' (SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS and
 // SEARCH_OWN_WINDOW_COMMENT_WINDOWS), so the tools' account of them and the routes' descriptions
 // (searchOwnWindowBudgetDescription) read the same two.
@@ -2062,13 +2056,9 @@ func searchOwnWindowLegName(own searchOwnWindowKind) string {
 // (searchMeaningDocumentProjection), and the row's order is ranked's, own being false for every
 // row.
 //
-// A window with no vector is left out by its similarity, which is null: it sorts after every
-// window that has one (nulls last) and fails the floor. Written as a condition, `embedding is not
-// null` proves the predicate of embeddings_vector_model, an index of every kind's embedded rows
-// by model, and with it the planner of
-// TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner's fixture read a comment's
-// windows by `model = $11` - every embedded row of the model, once for each candidate - rather
-// than by its owner key.
+// Leaving a missing vector to fail the similarity floor avoids proving embeddings_vector_model's
+// partial predicate. An `embedding is not null` condition can make the planner read every embedded
+// row of the model once per candidate instead of probing by owner.
 //
 // found, where it is not empty, is true of a candidate the kind's vector arm reaches and can find
 // (searchOwnWindowLegs): both reads of its windows then read none, so it counts no window and takes

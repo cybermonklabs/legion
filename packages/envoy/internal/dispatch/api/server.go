@@ -1365,6 +1365,9 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
 	}
+	if splitting := meaningGraphsSplittingReaders(store.MeaningGraphKinds, graphstore.Visibilities(), meaningGraphVisibilityAdmitted); len(splitting) > 0 {
+		panic("api.Register: meaning graphs admit rows that only some readers of their project may read: " + strings.Join(splitting, "; "))
+	}
 	memory := memorybudget.Limit()
 	s := &server{
 		deps: deps, lifetime: lifetime, telemetry: deps.Telemetry,
