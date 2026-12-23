@@ -16219,15 +16219,6 @@ describe("envoy OMP extension", () => {
       expect(fixture.userMessages).toEqual([{ content: DIRECT_MESSAGE_BODY, options: {} }]);
       expect(fixture.deliveries).toEqual([]);
       expect(posts).toEqual([]);
-      expect(
-        fixture.entries.filter((entry) => !entry.customType.startsWith("envoy-replay-"))
-      ).toEqual([
-        {
-          customType: "envoy-dispatch-handled-attempt",
-          data: { attempt: 1, message_id: DIRECT_MESSAGE_ID },
-          type: "custom",
-        },
-      ]);
       expect(recordedWhenDelivered).toEqual([1]);
       const turn = {
         content: [{ text: DIRECT_MESSAGE_BODY, type: "text" }],

@@ -3071,7 +3071,11 @@ test("Retry hands the focus on at its press", async () => {
       within(region).getByRole("checkbox", { name: "Select Planner for broadcast" })
     );
     const composer = within(within(region).getByRole("region", { name: "Broadcast" }));
-    await type(user, composer.getByRole("textbox", { name: "Broadcast message" }), "Still here?");
+    await type(
+      user,
+      composer.getByRole("textbox", { name: "Broadcast message" }),
+      "/aside Still here?"
+    );
     await user.click(composer.getByRole("button", { name: "Send to 1" }));
     const retry = await within(await screen.findByRole("region", { name: "Sends" })).findByRole(
       "button",
@@ -3080,6 +3084,12 @@ test("Retry hands the focus on at its press", async () => {
     act(() => retry.focus());
     await user.keyboard("{Enter}");
     await waitFor(() => expect(page.createBroadcast).toHaveBeenCalledTimes(2));
+    expect(posted(page, 0)).toEqual({
+      body: "Still here?",
+      delivery: "aside",
+      session_ids: ["planner-session"],
+    });
+    expect(posted(page, 1)).toEqual(posted(page, 0));
     await afterFrameAndTasks();
     expect(retry).not.toBeInTheDocument();
     expect(document.activeElement).toBe(within(region).getByRole("button", { name: "Quiet (0)" }));

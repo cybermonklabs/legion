@@ -604,26 +604,26 @@ test("the margin's wait for this browser's edits is answered by a report taken a
     await Promise.resolve();
     expect(answered).toBe(false);
 
-    act(() =>
+    await act(async () => {
       pending({
         count: 0,
         readOnly: false,
         kept: 0,
         stored: true,
-      })
-    );
-    await waiting;
+      });
+      await waiting;
+    });
     expect(answered).toBe(true);
 
-    act(() =>
+    await act(async () => {
       pending({
         count: 1,
         readOnly: true,
         kept: 0,
         stored: true,
-      })
-    );
-    await bridge.whenSent(0);
+      });
+      await bridge.whenSent(0);
+    });
   } finally {
     view.unmount();
   }

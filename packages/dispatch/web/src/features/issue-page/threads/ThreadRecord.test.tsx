@@ -36,6 +36,7 @@ import {
   answerThreadReads,
 } from "../../../__tests__/send-answers";
 import { sentRequest, stopSend } from "../../../__tests__/stop-late-write";
+import { userOnFakeClock } from "../../../__tests__/user";
 import { api } from "../../../api/client";
 import { DispatchQueryClient } from "../../../api/query-client";
 import type { Comment, CommentWithTrees, Message } from "../../../api/types";
@@ -637,11 +638,12 @@ describe("the boxes and the send (R9, R11)", () => {
       issueCollaborators({ issue_key: KEY })
     );
     const search = spyOn(api, "search").mockResolvedValue(searchResponse([]));
-    const user = userEvent.setup();
     const drawn = drawThreads(threadsAt(FIRST_MESSAGE?.message.id));
     const agents = spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]);
     try {
       await waitFor(() => expect(box("foot")).toBeDefined());
+      jest.useFakeTimers();
+      const user = userOnFakeClock();
       await user.click(replyField("foot"));
       await user.paste("@plan");
       await settleRefPickerSearch();

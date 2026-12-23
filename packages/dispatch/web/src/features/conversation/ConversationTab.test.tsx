@@ -3094,6 +3094,43 @@ test("a reply's targeted-message retry checks the thread's current role holder a
   }
 });
 
+test("a comment keeps each target's attempts but offers Retry only on its latest failed one", async () => {
+  const failed = (session: string, attempt: number) =>
+    mentionAttempt({
+      attempt,
+      comment_id: "delivery-comment",
+      error: `no live session ${session}`,
+      session_id: session,
+      target: `session:${session}`,
+    });
+  const stub = stubLists({
+    agents: ["s1", "s2", "s3"].map((session) => agent(session, session, ["steer"])),
+    comments: [
+      comment("delivery-comment", {
+        deliveries: [
+          failed("s1", 2),
+          failed("s2", 1),
+          { ...failed("s3", 2), error: null, state: "sent" },
+          failed("s3", 1),
+          failed("s1", 1),
+        ],
+      }),
+    ],
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    const deliveries = await screen.findByRole("list", { name: "Mention deliveries" });
+    const attempts = within(deliveries).getAllByRole("listitem");
+    expect(attempts).toHaveLength(5);
+    expect(
+      attempts.map((attempt) => within(attempt).queryByRole("button", { name: "Retry" }) !== null)
+    ).toEqual([true, true, false, false, false]);
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
 for (const location of ["root", "reply"] as const) {
   for (const control of ["Retry", "Use BTW instead", "Use Send instead"] as const) {
     test(`${control} hands the focus on once its write lands`, async () => {
@@ -3157,6 +3194,12 @@ for (const location of ["root", "reply"] as const) {
         expect(document.activeElement).toBe(button);
         await act(async () => reread.resolve(commentThreadPage(delivered)));
         await waitFor(() => expect(button).not.toBeInTheDocument());
+        const attempts = within(
+          scope.getByRole("list", { name: "Mention deliveries" })
+        ).getAllByRole("listitem");
+        expect(attempts).toHaveLength(2);
+        expect(attempts[0]).toHaveTextContent("failed · no live session s1");
+        expect(attempts[1]).toHaveTextContent("sent");
         await afterFrameAndTasks();
         const surviving = [...scope.getAllByRole("button"), ...scope.getAllByRole("link")];
         expect<(Element | null)[]>(surviving).toContain(document.activeElement);

@@ -221,7 +221,7 @@ test.each([
   }
 });
 
-test("Retry hands the focus on at its press", async () => {
+test("Retry hands the focus to Send while the reply is out, then to Reply once it lands", async () => {
   const window = stubWindow(1440);
   answerThreads();
   const user = userEvent.setup();
@@ -243,6 +243,10 @@ test("Retry hands the focus on at its press", async () => {
     await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
     await afterFrameAndTasks();
     expect(retry).not.toBeInTheDocument();
+    expect(composer.getByRole("button", { name: "Sending…" })).toHaveFocus();
+    await act(async () => answer.resolve(CREATED));
+    await waitFor(() => expect(box(ROOT.id)).toBeUndefined());
+    await afterFrameAndTasks();
     const replies = screen.getAllByRole("button", { name: CONTROL_LABELS.reply });
     expect<(Element | null)[]>(replies).toContain(document.activeElement);
   } finally {

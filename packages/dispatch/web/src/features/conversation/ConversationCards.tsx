@@ -225,17 +225,15 @@ function CommentDeliveryList({
           answeredWithError: delivery.answeredWithError,
           error: delivery.error,
         };
-        const safeRetry = offered && isSafeRetry(outcome);
+        const actionable = offered && latest.get(delivery.target) === delivery.attempt;
+        const safeRetry = actionable && isSafeRetry(outcome);
         const canRetry = capabilities === undefined || capabilities.includes(delivery.delivery);
-        const guidance = offered ? failureGuidance(outcome, "mention") : undefined;
+        const guidance = actionable ? failureGuidance(outcome, "mention") : undefined;
         const recipient = targetPart(delivery.target, mentionTitles);
         const ended = delivery.state === "failed" && delivery.error === DELETED_POST_DELIVERY_ERROR;
         const withdrawn = delivery.withdrawn_at != null;
         const otherModes =
-          offered &&
-          !ended &&
-          latest.get(delivery.target) === delivery.attempt &&
-          (withdrawn || delivery.state === "failed")
+          actionable && !ended && (withdrawn || delivery.state === "failed")
             ? (["btw", "steer"] as const).filter(
                 (mode) =>
                   mode !== delivery.delivery &&
