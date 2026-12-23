@@ -27,13 +27,28 @@ claude-envoy is the same design for Claude Code.
   a steer joins the queue a person's typed message waits in, which releases one per step, so cards would pile up ahead of the person.
   The exceptions are a startup-phase card (`src/card-wake.ts`) and an inert card, a steer handed only to a settled host (`src/unwritten-frames.ts`).
 
-- A `task` subagent registers no session, since it would heartbeat a row for the life of its parent's process.
-  Its reply address is its parent's, found among the sessions each top-level instance publishes (`src/envoy-session.ts`), and never an unrelated session's.
+- A `task` subagent's private address is an exact subject on its parent's consumer, so broker-bound pods do not need a new token or connection.
+  The plugin advertises it only after the listener confirms support and accepts the subject.
+  The host's roster or transcript ancestry identifies the owning relay.
+  Worker-thread subagents use the main thread's relay through a process-local channel.
+  The parent can revive a parked child to deliver a reply.
+  The parent also routes ordinary topics to the main-thread conversations that follow them.
+  Subagent interests are not restored as the parent's on resume.
 
-- A Legion controller is told every event delivered to it; a person's Dispatch message is first checked against Dispatch's stored copy.
+- A Legion controller is told every event delivered to its conversation; a person's Dispatch message is first checked against Dispatch's stored copy.
+
+- Every path that runs per model request, per watch or per history page follows pi-shared's read-once rule (`packages/pi-shared/ARCHITECTURE.md`): what names a stored entry, a typed turn's tag, a card's details, an answers message's record, is read once per process, and the projection of a card names the entry it wraps (`STORED_SOURCE`), so its readers share that read.
+  A model request's takes, Stop withdrawals, answers records, cards' ages and failed replies, and a history page's handled deliveries and history start, are walked only over the entries the session gained since the last walk (pi-shared's grown fold).
+  Before a model request's answers list is decided, the takes' walks are advanced over what the session gained in slices that yield the event loop (`readTakesAhead`): the first request after a resume would otherwise read every card's details and every typed turn's tag back from the session store in one block.
+
+- The agent stream's history source hands the same array of the active branch's messages, and only appends to it, while the branch only grows at its tip, as the publisher's page index needs; a branch move, a cut, or a runtime note that goes after a message it names hands a new array.
+  The first watch's projection of the branch is made as the stream's walk of the whole transcript reads it, so the walk's slices of the event loop hold its work too.
 
 - The bundle loads on our pinned fork and on upstream Oh My Pi, each of which refuses a whole extension for one statically imported name its module lacks, and upstream also for a dynamically imported `@oh-my-pi/pi-tui/` subpath it does not serve.
   So the message renderer returns rows drawn at a width, the one form both hosts take, and imports nothing from `@oh-my-pi/pi-tui` statically; the pack check (`scripts/pack-check.sh`) holds the packed bundle to what upstream serves (`scripts/host-exports.json`), and the `*-omp` suites load the extension in the fork `.omp-pin` names.
+
+- On Linux, at load, before Oh My Pi takes the snapshot of `process.env` it builds every command's and every service's environment from, the extension sets `OMP_SERVICE_REQUESTER` to name its own process, `<boot id>:<pid>:<start ticks>`, over any inherited value (`src/service-requester.ts`).
+  agent-secrets-helper signs a service under Oh My Pi's service broker as the session of the process that value names, so the services this process asks for name it rather than a value it inherited (its limits: `packages/envoy/cmd/cipher/README.md`, `register`); where `/proc` cannot name it the value is empty, which the helper refuses.
 
 ## Build and deploy
 

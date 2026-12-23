@@ -2,6 +2,7 @@ package workflowcore
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -77,6 +79,27 @@ func heldApply(result corerun.Result[composed.WorkflowEffect], what string) erro
 	return fmt.Errorf("%s: %w: %s", what, corerun.ErrSubjectHeld, result.Held)
 }
 
+func (e Events) ShareReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, failed record.Attestation, report record.PhaseRow, text string) error {
+	l, ok := lineOf(linesOf(stored), failed.Task)
+	if !ok {
+		return nil
+	}
+	task, err := e.core.task(ctx, tx, issue, l)
+	if err != nil {
+		return err
+	}
+	open, err := e.core.openRuns(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	target, shared := workflow.SharedReturnTarget(workflow.State{Generation: int64(issue.Generation), OpenRuns: open}, task, failed.SourceHead)
+	if !shared {
+		return nil
+	}
+	target.Reviewed = failed.Attester
+	return e.core.queueSharedReturn(ctx, tx, issue, target, report, text)
+}
+
 // storedPullRequest is the row the record holds for pr, read in the order a read keyed by a
 // repository takes (ghrepo.Under): under pr's repository, then under the other name of the
 // configured rename that names it. A pull request the record holds under neither is an error.
@@ -122,7 +145,7 @@ func (e Events) Settle(ctx context.Context, tx pgx.Tx, issue, key string) error 
 // earliest start held for an agent no running step holds starts. The engine raises it after the
 // starts the fact's settle made are given (SettleFact), so a start the settle made has waited
 // behind each start held for its agent already, and holds that agent no more, before the hand-on
-// reads it (the held release, Cores/Workflow/HeldRelease.lean). An issue the record does not hold
+// reads it. An issue the record does not hold
 // hands nothing on, and neither does a record key that is no issue key. key names the fact's settle
 // of issue; the event spends no key (Core.Spent). Its source time is the engine's clock as it
 // raises it (Engine.Now).
@@ -192,6 +215,52 @@ func (e Events) Delivered(ctx context.Context, tx pgx.Tx, issue string, id core.
 	// the owe is the core's own and nothing reads it back from the record. A held answer here is
 	// therefore a defect of the load, not the hold at work, and the outbox must not finish the row.
 	return heldApply(result, fmt.Sprintf("tell the workflow core that the start effect %d of %s owed is finished", id, issue))
+}
+
+// Request has the core judge and apply r, a request it decides on issue (a move back, a retry of a
+// step's worker, a lost worker: workflow.NewBackward, NewRetry, NewWorkerLost), in the transaction
+// of the engine's fact, and answers the core's refusal as the fact's, with its status, code and
+// words, the fact left unspent where the core says so (workflow.Refusal.Unspent: a move back's
+// fences and a claim that does not work the step). key is the request's own, which spends it: a
+// request under a key the core spent already is a repeat, which changes nothing and answers
+// Duplicate, as a lost worker's report again of one attempt of its claim is. "" names none, for a
+// request whose fact carries no id of its own: its key is its kind and issue with a nonce, so a
+// second request alike is a request again, which the core
+// judges on the state the first left. Its source time is the engine's clock (Engine.Now). A record
+// key that is no issue key holds no state the core loads, so it answers nothing. A request the core
+// refused for the hold of its issue's plan is answered corerun.ErrSubjectHeld (heldApply), never
+// as taken: the engine keeps a lost worker of a held issue for the version that ends the hold (its
+// holdLostWorker), and refuses a move back and a retry of a held issue before it asks (its
+// sinksHeldCall and restartPhase).
+func (e Events) Request(ctx context.Context, tx pgx.Tx, issue, key string, r workflow.Event) (intake.Result, error) {
+	if !claim.IsIssueKey(issue) {
+		return intake.Result{}, nil
+	}
+	if key == "" {
+		key = string(r.Kind) + ":" + issue + ":" + rand.Text()
+	}
+	r.At = TimeOf(e.core.flow.Now())
+	result, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, r))
+	if err != nil {
+		return intake.Result{}, fmt.Errorf("apply the %s request to %s: %w", r.Kind, issue, err)
+	}
+	if result.Repeat {
+		return intake.Result{Duplicate: true}, nil
+	}
+	if err := heldApply(result, fmt.Sprintf("apply the %s request to %s", r.Kind, issue)); err != nil {
+		return intake.Result{}, err
+	}
+	if refusal := AnswerOf(result).Refusal; refusal != nil {
+		return intake.Result{Refusal: &intake.Refusal{Status: int(refusal.Status), Code: refusal.Code, Message: refusal.Words},
+			Unspent: refusal.Unspent}, nil
+	}
+	return intake.Result{}, nil
+}
+
+// StepEntryOf is the run of a step a request names (record.StepEntry: the run of accepting the
+// architect's route read, record.Store.OpenStep) as the core reads it (workflow.StepEntry).
+func StepEntryOf(e record.StepEntry) workflow.StepEntry {
+	return workflow.StepEntry{Task: e.Place.Task, Kind: e.Place.Kind, Place: int64(e.Place.Place), Starts: e.Starts}
 }
 
 // Start hands the core the start of task's step at place of issue that the engine made and the core

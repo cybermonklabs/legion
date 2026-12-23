@@ -31,6 +31,10 @@ func TestPublishReadsAnEnvelopeAnswerThatCarriesTheRoleFieldAsWithoutIt(t *testi
 	}
 	withRole := maps.Clone(envelope)
 	withRole["role"] = "legion-legion-legion-1-architect"
+	// The holder epoch a role frame carries (holder_epoch), which an answer that echoes a frame
+	// the listener forwarded can carry too.
+	withEpoch := maps.Clone(envelope)
+	withEpoch["holder_epoch"] = int64(1794992400000000)
 	for _, tc := range []struct {
 		name     string
 		status   int
@@ -69,6 +73,10 @@ func TestPublishReadsAnEnvelopeAnswerThatCarriesTheRoleFieldAsWithoutIt(t *testi
 			keptWithRole, errWithRole := read(withRole)
 			if errWithRole != nil || keptWithRole != kept {
 				t.Fatalf("an answer with the field = kept %t, %v; want kept %t and no error, as without it", keptWithRole, errWithRole, kept)
+			}
+			keptWithEpoch, errWithEpoch := read(withEpoch)
+			if errWithEpoch != nil || keptWithEpoch != kept {
+				t.Fatalf("an answer with holder_epoch = kept %t, %v; want kept %t and no error, as without it", keptWithEpoch, errWithEpoch, kept)
 			}
 		})
 	}

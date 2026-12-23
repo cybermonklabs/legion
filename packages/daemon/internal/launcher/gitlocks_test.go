@@ -335,26 +335,26 @@ func newGatedProc(t *testing.T, pids ...int) *gatedProc {
 // Every wait of the package's tests for a fact whose span is not the claim is bounded by it, or by
 // cleanupBound in a cleanup, in the test process and in every process the test binary re-enters
 // alike (a *Helper test, the role stage, role-init, the session-peer stand-ins, the PID 1 helpers).
-// The exceptions are main's own: the sites #4901 wrote bound their waits with testwait.Bounded of
-// three years and a margin of their own, 30 s at reaperBound (the waits on PID 1's reaper), at
-// pidNamespace's probe, at runAsPIDOne's wait for sudo and at the put-back case's checks of the
-// restored workspaces, and 15 s at the put-back helper's wait for a put-back, which must give up
-// after the waits on the reaper. Each has waitBound's latest end and no testwait.DefaultSpan, or is
-// ordered against that end, but hands back a bound already spent where waitBound fails t; each site
-// names its margin in its own failure. A re-entered process is given a -test.timeout that ends
-// reentryMargin before its starter's own deadline (reentry), or helperDeadlineGap before it for
+// The exceptions bound their waits with testwait.Bounded and a margin of their own: 30 s at
+// reaperBound (the waits on PID 1's reaper, whose span is testwait.DefaultSpan), and 15 s at the
+// leak-check PID 1 helper's wait for an install, whose span is 15 s longer, so it gives up after
+// the waits on the reaper. Each hands back a bound already spent where waitBound fails t, and each
+// site names its end in its own failure. runAsPIDOne's wait for sudo has no span: its backstop,
+// 30 s before the test binary's deadline, must end after its helper's own deadline. A re-entered
+// process is given a -test.timeout that ends reentrySpan from its start, or reentryMargin before
+// its starter's own deadline where that is sooner (reentry), or helperDeadlineGap before it for
 // runAsPIDOne's helpers, so waitBound there ends before the starter's own waitBound where the
 // starter's deadline, not testwait.DefaultSpan, sets that end. A starter's wait for a child's end
 // ends no sooner than the child's own deadline, so the child's failure, its cleanups and its alarm
-// all come while the starter still waits (reentry). A child started with too little time for a wait
-// of its own fails at that wait, on the line above, which its starter prints with the rest of what
-// it said. The re-entries whose argv the test does not write wait on nothing of their own: the
-// session peer's shim (roleShim's `worker-shim`) hands its agent the deadline its plan carries
-// (peerPlan.End), and mainHelpers, the controller guard's shim, agent and eval kernel, which
-// TestMain runs with no testing.T, live until their parent's pipe ends (untilStdinEnds), with two
-// minutes as a cap on what a failed run leaves behind, never a wait a case reads. The role stage
-// and its agents wait to the Deadline their plan carries (stagePlan): the case's waitBound, read
-// once in the case, which ends before the stage's own.
+// all come while the starter still waits, within reentrySpan of the child's start (reentry). A
+// child started with too little time for a wait of its own fails at that wait, on the line above,
+// which its starter prints with the rest of what it said. The re-entries whose argv the test does
+// not write wait on nothing of their own: the session peer's shim (roleShim's `worker-shim`) hands
+// its agent the end its plan carries (peerPlan.End), and mainHelpers, the controller guard's shim,
+// agent and eval kernel, which TestMain runs with no testing.T, live until their parent's pipe
+// ends (untilStdinEnds), with two minutes as a cap on what a failed run leaves behind, never a wait
+// a case reads. The role stage and its agents wait to the Deadline their plan carries (stagePlan):
+// the case's waitBound, read once in the case, which ends before the stage's own.
 //
 // Not hang guards, so not bounded by it: a span that is part of a case's claim, or an answer a
 // re-entered process prints and then goes on from. These are the race cases' two-minute search
@@ -1128,7 +1128,7 @@ func TestTheSweepRunsAgainOnItsClockForTheLifeOfThePod(t *testing.T) {
 	s.interval = 20 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	done := s.serve(ctx)
-	t.Cleanup(func() { cancel(); <-done })
+	t.Cleanup(func() { cancel(); testwait.Receive(t, "the sweep's ticker to return", done) })
 	// Each of these is planted after the pass before it has run, so each goes on a clock pass of
 	// its own, and the last two are passes the sweep ran with nothing but its ticker to run them.
 	// The wait is for the line and not for the file: the pass removes the lock and writes its
@@ -1386,9 +1386,9 @@ func TestAClockPassKeepsALockAProcessHoldsOpen(t *testing.T) {
 // through the container's own /proc, so a lock a role is writing is kept whatever namespace its
 // writer is in. A comparison by the path the descriptor's link prints would be a comparison of
 // two different mount namespaces' names for one file.
+//
+//nolint:paralleltest // it writes the package variable roleHome (roleNamespaceHolder), which parallel tests read.
 func TestAClockPassKeepsALockAGitOfARoleNamespaceHoldsOpen(t *testing.T) {
-	// Not parallel: it writes the package variable roleHome (roleNamespaceHolder), which parallel
-	// tests read.
 	requireRoleNamespaces(t)
 	scratch := namespaceScratch(t, "")
 	c := newLockCloneUnder(t, filepath.Join(scratch, "issue"))
@@ -1658,10 +1658,27 @@ func TestAClockPassRemovesALockWhileAnotherGitRunsInTheContainer(t *testing.T) {
 		_ = git.Wait()
 	})
 	// What the walk reads that process as, so a row whose git had already exited would fail here
-	// rather than pass for the wrong reason.
-	comm, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(git.Process.Pid), "comm"))
-	if err != nil || strings.TrimSpace(string(comm)) != "git" {
+	// rather than pass for the wrong reason. Start can return as soon as the exec has closed the
+	// child's close-on-exec files, and Linux names the process after the file it runs only later in
+	// that exec, so the row waits for the name. Its exit is read from its stat, as the walk reads it
+	// (liveTask): a git that has exited and that nothing has waited on is a zombie whose comm still
+	// reads git.
+	pid := git.Process.Pid
+	var comm []byte
+	var state string
+	var listed, exited bool
+	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
+		comm, err = os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "comm"))
+		state, _, _, listed = statStateParentAndGroup("/proc", pid)
+		exited = listed && liveTask("/proc", pid, state) == 0
+		return exited || (err == nil && strings.TrimSpace(string(comm)) == "git")
+	}) {
 		t.Fatalf("the row's own git reads its comm as %q (%v)", comm, err)
+	}
+	if exited {
+		_ = git.Wait()
+		t.Fatalf("the row's own git exited before the pass (%v): its stat reads state %q, its comm %q",
+			git.ProcessState, state, comm)
 	}
 	log := &lockedBuffer{}
 	s := c.sweep(log, procRoot(t, git.Process.Pid, os.Getpid()))
@@ -1718,7 +1735,7 @@ func TestTheSweepLeavesAnotherWorkspacesWorktreeEntryAlone(t *testing.T) {
 		mine := c.lock("packed-refs.lock", "ours", time.Hour)
 		t.Chdir(c.dir)
 		log := &lockedBuffer{}
-		s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{})
+		s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
 		s.proc = procRoot(t, os.Getpid())
 		s.recheck = time.Millisecond
 		s.pass(context.Background(), false)
@@ -1780,7 +1797,7 @@ func TestTheSweepLeavesAnotherWorkspacesWorktreeEntryAlone(t *testing.T) {
 			mine := d.lock("index.lock", "ours", time.Hour)
 			t.Chdir(d.dir)
 			log := &lockedBuffer{}
-			s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{})
+			s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
 			s.proc = procRoot(t, os.Getpid())
 			s.pass(context.Background(), true)
 			// The sibling directory first: a reverted derivation empties it, and that is the
@@ -1794,7 +1811,7 @@ func TestTheSweepLeavesAnotherWorkspacesWorktreeEntryAlone(t *testing.T) {
 			mine := d.lock("index.lock", "ours", time.Hour)
 			t.Chdir(t.TempDir())
 			log := &lockedBuffer{}
-			s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{})
+			s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
 			s.proc = procRoot(t, os.Getpid())
 			s.learn(context.Background(), d.dir)
 			untouched(t, d, log)
@@ -1954,7 +1971,7 @@ func TestTheSweepSkipsAWorktreeEntryWhoseGitdirIsNoFileGitWrote(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{})
+				s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
 				s.proc, s.recheck = proc, time.Millisecond
 				s.pass(context.Background(), false)
 			}()
@@ -2163,7 +2180,7 @@ func TestTheSweepNamesThisWorkspacesUnreadableWorktreeEntryOnceAndSweepsTheRest(
 			c := newLockClone(t)
 			t.Chdir(c.dir)
 			log := &lockedBuffer{}
-			s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{})
+			s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
 			if s.ws.Dir == "" {
 				t.Fatalf("the launcher derived no workspace from a sound clone; its log:\n%s", log.String())
 			}
@@ -2226,7 +2243,7 @@ func TestTheDerivationNamesThisWorkspacesUnreadableWorktreeEntry(t *testing.T) {
 				entry := c.worktreeLock("index.lock", "ours", time.Hour)
 				t.Chdir(c.dir)
 				log := &lockedBuffer{}
-				s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{})
+				s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
 				requireLine(t, log, fmt.Sprintf("launcher: the git lock sweep works the workspace %q, which is the launcher's own working directory, and its clone %q", c.dir, c.clone))
 				if s.ws.Dir != c.dir {
 					t.Fatalf("a launcher whose own worktree entry is unreadable gave its sweep the workspace %q, want %q; log:\n%s", s.ws.Dir, c.dir, log.String())
@@ -2254,7 +2271,7 @@ func TestTheDerivationNamesThisWorkspacesUnreadableWorktreeEntry(t *testing.T) {
 				stale := c.lock("refs/heads/main.lock", "stale", time.Hour)
 				t.Chdir(t.TempDir())
 				log := &lockedBuffer{}
-				s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{})
+				s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
 				s.proc = procRoot(t, os.Getpid())
 				s.learn(context.Background(), c.dir)
 				requireLine(t, log, fmt.Sprintf("launcher: the git lock sweep works the workspace %q, which the first role start named, and its clone %q", c.dir, c.clone))
@@ -2265,6 +2282,57 @@ func TestTheDerivationNamesThisWorkspacesUnreadableWorktreeEntry(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// A launcher told its workspace (Config.Workspace, --workspace), as a pod that mounts a virtual
+// workspace tells it while its container works in /legion, sweeps that workspace's clone, not its
+// working directory's. The control is the same launcher told nothing: its working directory, which
+// is no workspace, gives it none, and it waits for the first role start.
+func TestTheSweepWorksTheWorkspaceItIsToldOverItsWorkingDirectory(t *testing.T) {
+	// Not parallel: it changes the whole process's working directory.
+	c := newLockClone(t)
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	log := &lockedBuffer{}
+	s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, c.dir)
+	requireLine(t, log, fmt.Sprintf("launcher: the git lock sweep works the workspace %q, which --workspace names, and its clone %q", c.dir, c.clone))
+	if s.ws.Dir != c.dir || s.ws.Clone != c.clone {
+		t.Fatalf("a launcher told the workspace %s in the working directory %s sweeps %+v; log:\n%s", c.dir, cwd, s.ws, log.String())
+	}
+
+	control := &lockedBuffer{}
+	untold := newGitLockSweep((&roleLog{stdout: control, stderr: control}).linef, procgroup.NoReaper, RoleCover{}, "")
+	if untold.ws.Dir != "" || !strings.Contains(control.String(), fmt.Sprintf("the git lock sweep's working directory %q is no jj workspace it can sweep", cwd)) {
+		t.Fatalf("the control, a launcher told no workspace in the working directory %s, sweeps %+v; log:\n%s", cwd, untold.ws, control.String())
+	}
+}
+
+// A launcher told the virtual workspace of a pod that got a checkout in its place, which
+// workspace-init left a symbolic link to that checkout (workspace.ProvisionVirtual), sweeps the
+// checkout's clone: it follows that one link to that one checkout. The control is the same virtual
+// workspace linked to a path that itself reaches the checkout: the derivation refuses it as a link,
+// and the sweep waits for the first role start.
+func TestTheSweepWorksAFallbackPodsCheckoutThroughItsWorkspaceLink(t *testing.T) {
+	// Not parallel: it writes the package variables virtualRoot and virtualStateDir.
+	c := newLockClone(t)
+	useVirtualPaths(t, filepath.Join(t.TempDir(), "vws", "workspaces"), c.root)
+	link := linkFallback(t, c.dir, c.dir)
+	log := &lockedBuffer{}
+	s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, link)
+	if s.ws.Dir != c.dir || s.ws.Clone != c.clone {
+		t.Fatalf("a launcher told the fallback's link %s sweeps %+v, want the checkout %s and its clone %s; log:\n%s", link, s.ws, c.dir, c.clone, log.String())
+	}
+
+	elsewhere := filepath.Join(t.TempDir(), "elsewhere")
+	if err := os.Symlink(c.dir, elsewhere); err != nil {
+		t.Fatal(err)
+	}
+	linkFallback(t, c.dir, elsewhere)
+	control := &lockedBuffer{}
+	refused := newGitLockSweep((&roleLog{stdout: control, stderr: control}).linef, procgroup.NoReaper, RoleCover{}, link)
+	if refused.ws.Dir != "" || !strings.Contains(control.String(), link+" is a symlink") {
+		t.Fatalf("the control, %s linked to %s, sweeps %+v; log:\n%s", link, elsewhere, refused.ws, control.String())
 	}
 }
 
@@ -2433,7 +2501,7 @@ func TestTheDerivationRefusesAPointerThatNamesNoEntryItCanRead(t *testing.T) {
 			proc := procRoot(t, os.Getpid())
 			var s *gitLockSweep
 			withinBound(t, log, filepath.Join(c.dir, ".git"), unstick, func() {
-				s = newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{})
+				s = newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
 				s.proc, s.recheck = proc, time.Millisecond
 				s.learn(context.Background(), c.dir)
 			})
@@ -2464,7 +2532,7 @@ func TestTheSweepNamesAPointerThatNamesNoEntryOnceAndSweepsTheGitDirectory(t *te
 			c := newLockClone(t)
 			t.Chdir(c.dir)
 			log := &lockedBuffer{}
-			s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{})
+			s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
 			if s.ws.Dir == "" {
 				t.Fatalf("the launcher derived no workspace from a sound clone; its log:\n%s", log.String())
 			}
@@ -2503,7 +2571,7 @@ func TestTheSweepKeepsTheLocksOfTheEntryItsPointerNamesWhenNoEntryIsItsOwn(t *te
 	c := newLockClone(t)
 	t.Chdir(c.dir)
 	log := &lockedBuffer{}
-	s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{})
+	s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
 	if s.ws.Dir == "" {
 		t.Fatalf("the launcher derived no workspace from a sound clone; its log:\n%s", log.String())
 	}
@@ -2571,7 +2639,7 @@ func TestTheSweepReadsNoPointerWhileThisWorkspacesEntryIsSound(t *testing.T) {
 			entry := c.worktreeLock("index.lock", "ours", time.Hour)
 			t.Chdir(c.dir)
 			log := &lockedBuffer{}
-			s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{})
+			s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
 			s.proc, s.recheck = procRoot(t, os.Getpid()), time.Millisecond
 			s.pass(context.Background(), true)
 			requireRemoved(t, log, entry)
@@ -2608,7 +2676,7 @@ func TestTheSweepReadsNoPointerWhileThisWorkspacesEntryIsSound(t *testing.T) {
 			proc := procRoot(t, os.Getpid())
 			var s *gitLockSweep
 			withinBound(t, log, filepath.Join(c.dir, ".git"), unstick, func() {
-				s = newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{})
+				s = newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
 				s.proc, s.recheck = proc, time.Millisecond
 				s.pass(context.Background(), false)
 			})
@@ -2787,7 +2855,7 @@ func TestTheDerivationRefusesACloneThatIsASymlinkBeforeTheSweepStarts(t *testing
 	planted := filepath.Join(elsewhere, ".git", "refs", "heads", "main.lock")
 	t.Chdir(c.dir)
 	log := &lockedBuffer{}
-	s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{})
+	s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
 	refusal := fmt.Sprintf("launcher: the git lock sweep's working directory %q is no jj workspace it can sweep (%q); it takes its workspace from the first role start",
 		c.dir, fmt.Sprintf("refusing workspace operation in %s: %s is a symlink, and no directory of the workspace layout below the state directory is one", c.dir, c.clone))
 	requireLine(t, log, refusal)

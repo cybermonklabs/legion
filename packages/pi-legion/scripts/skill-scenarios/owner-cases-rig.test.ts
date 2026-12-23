@@ -15,7 +15,6 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { spawnWithin, spawnWithinAsync, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
-import type { LaunchRole } from "./deployment-roles";
 import { capturedAnswer, dispatchIssue, parserProgramFor, plansPath } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import { checkLabelPlan } from "./label-features";
@@ -38,7 +37,7 @@ import { cutWhoami } from "./rebuild";
 import { StagedCase } from "./rebuild-case";
 import { OWNER_CASES } from "./run-names";
 import { clauseOf, planOf, sha256 } from "./scored-run-fixtures";
-import { OwnerCasesLaunchRequest, ReplayRunRow, RunRow } from "./scored-runs-contracts";
+import { LaunchRequest, ReplayRunRow, RunRow } from "./scored-runs-contracts";
 import { RIG_STEP, rowWithLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
 const SCENARIO_ROW_GUARD_MS = 300_000;
@@ -362,17 +361,25 @@ describe("label-tree", () => {
       `${defs("fail", "label_dir", "cmd_label_tree", "label_tree_apply", "label_tree_text")}\nroot=$1 here=$2 rig_files=$3 work=$4 maps=$4/maps\nshift 4\ncmd_label_tree "$@"`,
       [repo, scenarios, rigFiles, work, ...args]
     );
+  /** A label checkout's skill-scenarios directory, holding the text controls/drops/drop.txt
+   * ("drop me\n") and the manifest controls/NAME of the one line LINE; it and the manifest's path. */
+  function labelFiles(name: string, line: string): { files: string; manifest: string } {
+    const files = fresh("label-files");
+    mkdirSync(path.join(files, "controls/drops"), { recursive: true });
+    writeFileSync(path.join(files, "controls/drops/drop.txt"), "drop me\n");
+    const manifest = path.join(files, `controls/${name}`);
+    writeFileSync(manifest, line);
+    return { files, manifest };
+  }
 
   // Catches: an arm's manifest whose drop texts are read from the rig's own directory, where the
   // label checkout's texts are not, and a head label that needs a manifest of its own.
   test("label-tree takes its manifest's files from the directory it is given, and `-` makes the commit's tree as it is", () => {
     const repo = repository({ "b.md": "keep\ndrop me\nkeep too\n", "a.txt": "a\n" });
-    // The label checkout's skill-scenarios directory: the manifest and the text it drops.
-    const files = fresh("label-files");
-    mkdirSync(path.join(files, "controls/drops"), { recursive: true });
-    writeFileSync(path.join(files, "controls/drops/drop.txt"), "drop me\n");
-    const manifest = path.join(files, "controls/owner-cases-E.txt");
-    writeFileSync(manifest, "drop b.md controls/drops/drop.txt\n");
+    const { files, manifest } = labelFiles(
+      "owner-cases-E.txt",
+      "drop b.md controls/drops/drop.txt\n"
+    );
     const rigFiles = fresh("rig-files");
 
     const work = fresh("work");
@@ -405,6 +412,46 @@ describe("label-tree", () => {
     expect(readFileSync(path.join(dir, "tree/b.md"), "utf8")).toBe("keep\ndrop me\nkeep too\n");
     expect(readFileSync(path.join(dir, "diff.numstat"), "utf8")).toBe("");
     expect(existsSync(path.join(dir, "manifest"))).toBe(false);
+  });
+
+  // Catches: a drop or replace whose target file the commit does not hold, refused with the last
+  // line of the reader's stack trace (`Bun v1.4.4 (Linux x64)`) as its reason, so the refusal
+  // never names the file that is missing.
+  test("a manifest line whose target file the commit does not hold refuses the tree, naming that file", () => {
+    const repo = repository({ "b.md": "keep\ndrop me\n" });
+    const { files, manifest } = labelFiles(
+      "forward-gone.txt",
+      "drop gone/b.md controls/drops/drop.txt\n"
+    );
+
+    const work = fresh("work");
+    const refused = labelTree(repo.dir, files, work, ["ctl-gone", repo.commit, manifest, files]);
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain(
+      `line 1 of ${manifest} (drop gone/b.md controls/drops/drop.txt) does not apply: the label tree holds no file gone/b.md`
+    );
+    expect(existsSync(path.join(work, "label-trees/ctl-gone"))).toBe(false);
+
+    // A replace line meets the same refusal.
+    writeFileSync(manifest, "replace gone/b.md controls/drops/drop.txt controls/drops/drop.txt\n");
+    const replaced = labelTree(repo.dir, files, fresh("work"), [
+      "ctl-gone",
+      repo.commit,
+      manifest,
+      files,
+    ]);
+    expect(replaced.code).toBe(1);
+    expect(replaced.stderr).toContain("does not apply: the label tree holds no file gone/b.md");
+
+    // The control: the same manifest line on the file the commit holds builds the tree.
+    writeFileSync(manifest, "drop b.md controls/drops/drop.txt\n");
+    const made = labelTree(repo.dir, files, fresh("work"), [
+      "ctl-gone",
+      repo.commit,
+      manifest,
+      files,
+    ]);
+    expect({ code: made.code, stderr: made.stderr }).toEqual({ code: 0, stderr: "" });
   });
 });
 
@@ -531,8 +578,9 @@ describe("owner_cases_session", () => {
   const BATCH_SOCKET = "/tmp/rig-pg.planted";
 
   /** Runs infra6680's owner session against the real daemon stand-in. The label and RPC session
-   * are scripted. PROBE_PLAN_ISSUE makes the session call register_plan and read the stand-in's
-   * state and record for that issue. */
+   * are scripted. R's `started` holds the arguments of each process the session starts, a line
+   * each. PROBE_PLAN_ISSUE makes the session call register_plan and read the stand-in's state and
+   * record for that issue. */
   function session(
     arm: string,
     guidance: string,
@@ -609,6 +657,8 @@ describe("owner_cases_session", () => {
       "model_standin=standin/standin-model owner_cases_repo=cybermonklabs/legion owner_cases_branch=main",
       "evidence=$R timeout_hook= rpc_cwd='' rpc_session='' rpc_sessions='' rpc_part_done=()",
       '. "$root/scripts/e2e/lib/rig.sh"',
+      "eval \"$(declare -f start_process | sed '1s/^start_process/real_start_process/')\"",
+      `start_process() { printf "%s\\n" "$*" >>"$R/started"; real_start_process "$@"; }`,
       `docker() { if [ "$1" = inspect ] && [ "$4" = "$tag-pg" ] && [ ${postgres} = container ]; then printf "%s\\n" ${BATCH_SOCKET}; else return 1; fi; }`,
       // The label's entries, as TestRigWorld and TestRigLaunch answer. Its world: a start of the
       // subject's architect, a notice of another kind, and the subject's catch-up, whose payload
@@ -724,42 +774,25 @@ describe("owner_cases_session", () => {
     });
   });
 
-  // Catches: a case of B3 whose roles the owner's launch does not take in one of its arms, or
-  // takes in a shape the label's launch could not read as `roles`; or a run of another case that
-  // gives its launch a `roles` field.
+  // A role directory belongs to the plan check, not the launch request.
   guardedScenario(
-    "the owner's launch of a case of B3 takes the roles of its roles file in arms h and r, and a launch with no roles file names none",
+    "the owner's launch of a case of B3 carries guidance but no role fields in arms h and r",
     () => {
       const guidance = path.join(fresh("guidance"), "guidance.md");
       writeFileSync(guidance, "# Plan guidance\n");
-      const roles: LaunchRole[] = [
-        {
-          name: "security-reviewer",
-          type: "review",
-          promptFile: "/work/runs/r/roles/security-reviewer.md",
-        },
-      ];
-      const file = path.join(fresh("roles"), "roles.json");
-      writeFileSync(file, `${JSON.stringify(roles)}\n`);
+      const dir = path.join(fresh("roles"), ".legion", "roles");
+      mkdirSync(dir, { recursive: true });
       for (const arm of ["h", "r"]) {
-        const { result, read } = session(arm, guidance, { SKILL_SCENARIOS_REPLAY_ROLES: file });
+        const { result, read } = session(arm, guidance, { SKILL_SCENARIOS_REPLAY_ROLES: dir });
         expect({ arm, code: result.code, stderr: result.stderr }).toEqual({
           arm,
           code: 0,
           stderr: "",
         });
-        const request = OwnerCasesLaunchRequest.parse(
-          JSON.parse(read("texts/launch-request.json"))
-        );
-        expect({ arm, roles: request.roles, guidance: request.planGuidanceFile }).toEqual({
-          arm,
-          roles,
-          guidance,
-        });
+        const request = LaunchRequest.parse(JSON.parse(read("texts/launch-request.json")));
+        expect(request.planGuidanceFile).toBe(guidance);
+        expect(read("started")).toContain(` --roles ${dir}`);
       }
-      const none = session("h", guidance);
-      expect(none.result.code).toBe(0);
-      expect(JSON.parse(none.read("texts/launch-request.json"))).not.toHaveProperty("roles");
     }
   );
 });
@@ -772,7 +805,6 @@ describe("owner_cases_publish_notice", () => {
   const TOPIC = "notifications.role.legion-infra-infra-5535-architect";
   const MESSAGE = "catch-up on INFRA-5535";
   const KEY = "legion-outbox:4";
-  /** The rig's Envoy token, random as every fixture secret is (fixture-secrets.test.ts). */
   const ENVOY_TOKEN = fixtureSecret("envoy");
 
   /** owner_cases_publish_notice with curl stubbed to answer `misses` publishes 404 (no live holder
@@ -927,14 +959,15 @@ describe("owner-cases-run.ts", () => {
 
   for (const arm of ["h", "r"] as const) {
     guardedScenario(
-      `B3 arm ${arm} sends deployment roles to its stored joined-plan consult and takes the role step`,
+      `B3 arm ${arm} sends its role files to its stored joined-plan consult and takes the role step`,
       () => {
         const seen = path.join(fresh("seen"), "request.json");
         const origin = repository({
           "packages/pi-legion/scripts/skill-scenarios/label-texts.sh": [
             "#!/usr/bin/env bash",
             `cp "$2" '${seen}'`,
-            'if jq -e \'(.roles // []) | any(.name == "security-reviewer" and .type == "review")\' "$2" >/dev/null; then',
+            "dir=$(jq -r '.rolesDir // empty' \"$2\")",
+            'if [ -n "$dir" ] && grep -qx \'type: review\' "$dir/security-reviewer.md" 2>/dev/null; then',
             '  printf \'%s\\n\' \'{"status":200,"body":"{\\"taken\\":true}"}\' >"$3"',
             "else",
             '  printf \'%s\\n\' \'{"status":409,"body":"{\\"code\\":\\"PLAN_REFUSED\\",\\"reasons\\":[{\\"reason\\":\\"security-reviewer is undefined\\"}]}"}\' >"$3"',
@@ -946,7 +979,7 @@ describe("owner-cases-run.ts", () => {
         const list = path.join(fresh("cases"), "owner-cases.json");
         writeFileSync(list, JSON.stringify([...OWNER_CASES, entry]));
         const roles = [{ name: "security-reviewer", type: "review", prompt: "Check refusals." }];
-        const fact = "The deployment defines security-reviewer, of type review, to check refusals.";
+        const fact = "The repository defines security-reviewer, of type review, to check refusals.";
         const bundle = bundleOf(origin.commit, { served: origin.commit, roles, fact });
         const features = {
           ...ROLES_FEATURES_FIXTURE,
@@ -1003,9 +1036,9 @@ describe("owner-cases-run.ts", () => {
         const check = record.planChecks?.[0];
         if (check === undefined) throw new Error("the joined plan has no label decision");
         expect(check.answer.status).toBe(200);
-        expect(check.request.roles).toMatchObject([{ name: "security-reviewer", type: "review" }]);
+        expect(check.request.rolesDir).toMatch(/^\/.*\/\.legion\/roles$/);
         expect(JSON.parse(readFileSync(seen, "utf8"))).toEqual(check.request);
-        const { roles: _roles, ...withoutRoles } = check.request;
+        const { rolesDir: _rolesDir, ...withoutRoles } = check.request;
         expect(checkLabelPlan(origin.dir, withoutRoles).answer.status).toBe(409);
         mkdirSync(path.join(launched.R, "sessions"), { recursive: true });
         writeFileSync(path.join(launched.R, "task.txt"), TASK);
@@ -1059,7 +1092,7 @@ describe("owner-cases-run.ts", () => {
 
   // Catches: a run started with no record of its label's features or none of the original source
   // head's, which an empty variable would leave to a read of no file, and a run of a set the
-  // source head requires but cannot run, B3 where the launch refuses the field `roles`, or any set
+  // source head requires but cannot run, B3 where the owner's launch reads no role file, or any set
   // of a head that holds sub-owners and whose launch composes no sub-owner's, started and scored as
   // if the set ran. Each is refused before the replay starts: no session, no case. Each run names
   // both records, empty ones too, so the run() helper plants none of its own.
@@ -1077,12 +1110,13 @@ describe("owner-cases-run.ts", () => {
           roles: {
             present: true,
             launchable: false,
-            evidence: 'planted daemon: DeploymentRolesFragment; launch: unknown field "roles"',
+            evidence:
+              "planted daemon: DeploymentRolesFragment; its prompt does not name zqprobedrole (testing)",
           },
         },
       });
       const launched = featuresFile(ROLES_FEATURES_FIXTURE);
-      const fact = "The deployment defines one role more than Legion's own, security-reviewer.";
+      const fact = "The repository defines one role more than Legion's own, security-reviewer.";
       const roles = [
         { name: "security-reviewer", type: "review", prompt: "You check each refusal." },
       ];
@@ -1110,23 +1144,22 @@ describe("owner-cases-run.ts", () => {
             SKILL_SCENARIOS_LABEL_FEATURES: label,
             SKILL_SCENARIOS_SOURCE_FEATURES: unlaunched,
           },
-          refusal: 'set b3 not run: roles present, but launch refuses the field "roles"',
+          refusal:
+            "set b3 not run: roles present, but the owner's launch tells it no role of its workspace's role files",
         },
-        // Catches: a case of B3 run with no role of its deployment, or with no fact naming it, so
-        // the owner's launch takes no role or the judge reads no fact; or a case of another set run
-        // with roles, which its owner's launch takes nowhere else.
+        // B3 needs both the role file and the fact the judge reads. Other sets must not add roles.
         {
           set: "b3",
           features: b3,
           refusal:
-            "the staged case of infra6680b3, a case of b3, lacks world.roles, the roles its deployment defines, and world.fact, the fact that names them",
+            "the staged case of infra6680b3, a case of b3, lacks world.roles, the roles its repository defines, and world.fact, the fact that names them",
         },
         {
           set: "b3",
           features: b3,
           world: { fact },
           refusal:
-            "the staged case of infra6680b3, a case of b3, lacks world.roles, the roles its deployment defines",
+            "the staged case of infra6680b3, a case of b3, lacks world.roles, the roles its repository defines",
         },
         {
           set: "twelve",
@@ -1191,12 +1224,11 @@ describe("owner-cases-run.ts", () => {
     }
   );
 
-  // Catches: a case of B3 whose roles reach the owner's session in one arm and not the other, a
-  // prompt file that holds another role's text or none, a roles file whose prompt files are named
-  // by a relative path, a case.json that drops the roles, or a session of a case of another set
-  // handed a roles file its caller's environment held.
+  // Catches: a case of B3 whose role files are not in its checkout in one arm, a file that holds
+  // another role's text or none, a file the owner's git status shows, a case.json that drops the
+  // roles, or a session of a case of another set handed a directory its caller's environment held.
   guardedScenario(
-    "a run of a case of B3 writes each role's prompt to a file of its own and hands the session the roles in arms h and r, and a run of another set hands it none",
+    "a run of a case of B3 writes each role as a role file of its checkout and hands the session that directory in arms h and r, and a run of another set hands it none",
     () => {
       if (CHILD === undefined) throw new Error("the tests' case list holds no infra6680");
       const origin = repository({ "README.md": "the case's commit\n" });
@@ -1209,7 +1241,8 @@ describe("owner-cases-run.ts", () => {
           "#!/usr/bin/env bash",
           "set -u",
           "[ -v SKILL_SCENARIOS_REPLAY_ROLES ] && roles=$SKILL_SCENARIOS_REPLAY_ROLES || roles=",
-          'case $roles in "") echo "roles=none" >"$1" ;; *) echo "roles=$roles" >"$1" && cp "$roles" "$1.json" ;; esac',
+          'echo "roles=$roles" >"$1"',
+          'case $roles in "") ;; *) cp -r "$roles" "$1.d" && git -C "$SKILL_SCENARIOS_REPLAY_CHECKOUT" status --porcelain >"$1.status" ;; esac',
           "",
         ].join("\n")
       );
@@ -1217,7 +1250,7 @@ describe("owner-cases-run.ts", () => {
         { name: "security-reviewer", type: "review", prompt: "You check each refusal.\n" },
         { name: "page-checker", type: "review", prompt: "You check each page at each width.\n" },
       ];
-      const fact = "The deployment defines security-reviewer and page-checker, of the type review.";
+      const fact = "The repository defines security-reviewer and page-checker, of the type review.";
       const launch = (set: "b3" | "twelve", arm: string, world: Record<string, unknown>) => {
         const R = realpathSync(fresh("run"));
         const bundle = path.join(fresh("bundle"), "infra6680.json");
@@ -1247,7 +1280,7 @@ describe("owner-cases-run.ts", () => {
             SKILL_SCENARIOS_DISPATCH_BLOCKS: program,
             SKILL_SCENARIOS_LABEL_FEATURES: features,
             SKILL_SCENARIOS_SOURCE_FEATURES: features,
-            SKILL_SCENARIOS_REPLAY_ROLES: "/the-callers/stale-roles.json",
+            SKILL_SCENARIOS_REPLAY_ROLES: "/the-callers/stale-roles",
           }
         );
         expect({ set, arm, code: result.code, stderr: result.stderr }).toEqual({
@@ -1260,26 +1293,14 @@ describe("owner-cases-run.ts", () => {
       };
       for (const arm of ["h", "r"]) {
         const { R, seen } = launch("b3", arm, { roles, fact });
-        const file = path.join(R, "roles.json");
-        expect(readFileSync(seen, "utf8")).toBe(`roles=${file}\n`);
-        const handed = OwnerCasesLaunchRequest.shape.roles.parse(
-          JSON.parse(readFileSync(`${seen}.json`, "utf8"))
-        );
-        expect(handed).toEqual([
-          {
-            name: "security-reviewer",
-            type: "review",
-            promptFile: path.join(R, "roles/security-reviewer.md"),
-          },
-          {
-            name: "page-checker",
-            type: "review",
-            promptFile: path.join(R, "roles/page-checker.md"),
-          },
-        ]);
-        expect(handed?.map((role) => readFileSync(role.promptFile, "utf8"))).toEqual(
-          roles.map((role) => role.prompt)
-        );
+        const handed = readFileSync(seen, "utf8")
+          .trim()
+          .replace(/^roles=/, "");
+        expect(handed.endsWith("/.legion/roles")).toBe(true);
+        expect(
+          roles.map((role) => readFileSync(path.join(`${seen}.d`, `${role.name}.md`), "utf8"))
+        ).toEqual(roles.map((role) => `---\ntype: ${role.type}\n---\n${role.prompt}`));
+        expect(readFileSync(`${seen}.status`, "utf8")).toBe("");
         expect(JSON.parse(readFileSync(path.join(R, "case.json"), "utf8"))).toMatchObject({
           id: "infra6680b3",
           set: "b3",
@@ -1289,8 +1310,7 @@ describe("owner-cases-run.ts", () => {
         });
       }
       const twelve = launch("twelve", "h", {});
-      expect(readFileSync(twelve.seen, "utf8")).toBe("roles=none\n");
-      expect(existsSync(path.join(twelve.R, "roles.json"))).toBe(false);
+      expect(readFileSync(twelve.seen, "utf8")).toBe("roles=\n");
     }
   );
 

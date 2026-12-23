@@ -50,8 +50,8 @@ const (
 	// read-only token (ReadToken), and empty otherwise.
 	TokenCommandReadOnly = "LEGION_GITHUB_READ_ONLY"
 	// TokenCommandRole names, in a token_command's environment, the role whose lease the daemon
-	// wants (LeaseRoleFor): a role of Legion's by its name, and a role the deployment or an
-	// issue's plan defines as implementer or architect by its type. It is empty for a call that is
+	// wants (LeaseRoleFor): a role of Legion's by its name, and a role an issue's plan defines as
+	// implementer or architect by its type. It is empty for a call that is
 	// no role's: a read lease (ReadToken), the release of every installation (InstalledOwners,
 	// AppLogin) and a write lease the daemon asks for itself (Token without leaseRoleOf).
 	TokenCommandRole = "LEGION_GITHUB_ROLE"
@@ -121,15 +121,13 @@ var tokenCommandLimit = 35 * time.Minute
 // when its wait ended: no answer about the App, so a later run may pass.
 const exitPending = 75
 
-// brokerRequestPending is the code the secrets broker refuses a request with while another request
-// of the session for the same name waits (packages/envoy/internal/cipher/api,
-// handlers_requests.go), which `agent-secrets` prints on stderr and exits exitRefused with. A
-// profile's grant is reused, and its waiting request joined, only for the same target, so while a
-// human-tier profile's request for one owner waits on a person, the request for another owner is
-// refused this way. Like exit 75 it is no answer about the App: a later run may pass. Only a run
-// that exited exitRefused is read so; the text in a run that exited otherwise is not
-// `agent-secrets`' refusal.
+// The broker refuses an overlapping pending request of the same session if it cannot join.
+// An exit of exitRefused with this code or the enrollment cap below gives no answer about
+// the App. A later run can succeed.
 const brokerRequestPending = "(REQUEST_PENDING)"
+
+// The shared enrollment can be full even though this session has no pending request of its own.
+const brokerPendingRequestLimit = "(PENDING_REQUEST_LIMIT)"
 
 // exitRefused is `agent-secrets`' exit status for a refusal its message names.
 const exitRefused = 1
@@ -139,10 +137,9 @@ const exitRefused = 1
 // caller's next attempt joins it.
 var ErrCommandPending = errors.New("token_command is still running")
 
-// ErrApprovalPending is a token_command that ended on the secrets broker's request waiting on a
-// person: `agent-secrets` exited 75 (exitPending), or the broker refused it REQUEST_PENDING
-// (brokerRequestPending). Its TransientError carries the command's own failure, which reads as
-// this error too (approvalPending).
+// ErrApprovalPending means a token_command is waiting for a broker approval or that the
+// enrollment has no room for another pending request. Its TransientError carries the command's
+// own failure, which reads as this error too (approvalPending).
 var ErrApprovalPending = errors.New("the secrets broker's request waits on a person's approval")
 
 // approvalPending is a token_command's failure that ErrApprovalPending names, with the failure's
@@ -327,10 +324,12 @@ func (m *Manager) execTokenCommand(ctx context.Context, app config.GitHubApp, re
 			return nil, fmt.Errorf("%s could not run: %w", field, err)
 		}
 		failed := fmt.Errorf("%s failed (%s)", field, end)
-		if message := strings.TrimSpace(stderr.String()); message != "" {
+		message := strings.TrimSpace(stderr.String())
+		if message != "" {
 			failed = fmt.Errorf("%s failed (%s): %s", field, end, message)
 		}
-		if end.ExitedWith(exitPending) || (end.ExitedWith(exitRefused) && strings.Contains(stderr.String(), brokerRequestPending)) {
+		if end.ExitedWith(exitPending) || (end.ExitedWith(exitRefused) &&
+			(strings.Contains(message, brokerRequestPending) || strings.Contains(message, brokerPendingRequestLimit))) {
 			return nil, &TransientError{Err: approvalPending{err: failed}}
 		}
 		return nil, failed
@@ -543,9 +542,8 @@ func (m *Manager) mintFromCommand(ctx context.Context, app config.GitHubApp, req
 	return Lease{Token: installation.token, ExpiresAt: installation.expiresAt, Minted: m.now(), Identity: identity, Installation: installation.id}, nil
 }
 
-// anyInstallation is one installation of the release of every installation app's token_command
-// gives, the first by account login: AppLogin needs a token of any installation, and no
-// owner's.
+// anyInstallation takes a token to identify the App at boot only when no App operations
+// endpoint is configured. No particular owner is needed for that check.
 //
 // It is the one release the daemon asks for that names no owner, and it is the write profile's:
 // the run is told no owner and no read-only flag. The release is what lists the installations

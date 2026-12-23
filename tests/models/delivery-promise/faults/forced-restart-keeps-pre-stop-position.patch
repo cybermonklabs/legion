@@ -1,0 +1,12 @@
+# forced-restart-keeps-pre-stop-position: after a restore puts back an older mailbox fence and refuses the owner's write, its forced restart keeps the position it reached before the stop, so it skips a source above its checkpoint whose copies the restore lost, which violates deliveredOrGap.
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -859,7 +859,7 @@
+     val fenced = { ...mailbox, fences: mailbox.fences.append({ term: n, at: items.length() }) }
+     all {
+       if (fencedOut) all {
+-        fanout' = { ...restarted(stoppedProc, n, fanout.cp.seq + 1), rebuildAt: rebuildFrom(items), rebuildTo: fanout.cp.seq + 1 },
++        fanout' = { ...restarted(stoppedProc, n, boundary(proc(stoppedProc))), rebuildAt: rebuildFrom(items), rebuildTo: fanout.cp.seq + 1 },
+         mailbox' = { ...fenced, items: out._1 },
+         env' = env, clients' = out._2,
+       } else all {
