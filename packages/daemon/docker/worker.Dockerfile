@@ -842,13 +842,15 @@ ENV GOMODCACHE=/gomodcache
 COPY go.work go.work.sum ./
 COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
 COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
+# stockgit, the daemon's one module of this repository beside Envoy, requires nothing: no go.sum.
+COPY packages/daemon/stockgit/go.mod packages/daemon/stockgit/
 # why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-module
 COPY tools/go.mod tools/go.sum tools/
 # go.work also uses packages/envoy/infra, which no stage of this image copies or compiles
 # (.dockerignore leaves it out of the context): the stage drops it from its go.work, since a go
 # command refuses a work file whose module it cannot read. tools stays in it, so the download
-# below fetches the modules legion-carry links with the daemon's and Envoy's. The three still
-# build with the versions the four-module workspace resolves: the test job's
+# below fetches the modules legion-carry links with the daemon's and Envoy's. The four still
+# build with the versions the five-module workspace resolves: the test job's
 # .github/scripts/check-go-work-sum.sh fails when go work sync would change any module's go.mod,
 # so each go.mod holds that resolution.
 RUN go work edit -dropuse=./packages/envoy/infra
@@ -888,9 +890,9 @@ RUN CGO_ENABLED=0 GOPROXY=off GOSUMDB=off go -C /src/tools build -o /out/ \
     github.com/bazelbuild/buildtools/buildozer github.com/bazelbuild/buildtools/buildifier
 
 # ------------------------------------------------------------------------------------------------
-# go-source: this checkout's daemon and Envoy modules and the carry command's tools source on
-# go-modules, which the go and go-notices stages build from, beside each other. No tools registry,
-# documentation or other tools command enters the build.
+# go-source: this checkout's daemon (including stockgit), Envoy and the carry command's tools
+# source on go-modules, which the go and go-notices stages build from, beside each other. No tools
+# registry, documentation or other tools command enters the build.
 FROM go-modules AS go-source
 COPY packages/daemon packages/daemon
 COPY packages/envoy packages/envoy
