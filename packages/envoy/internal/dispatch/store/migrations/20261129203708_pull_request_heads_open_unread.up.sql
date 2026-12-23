@@ -5,14 +5,18 @@
 -- reconcile's head pass reads an open row, but for a fork parent's pull request (below), only
 -- while it is unread, or once when the rule that judged it is older than
 -- delivery.AttributionRuleVersion (delivery.ListStalePullRequestHeads): a write that carries no
--- read of GitHub leaves a row unread (delivery.UpsertPullRequestHead), and the pull request's own
--- `pull_request` events carry every later change of it. Until now it read every open row again at
--- every pass, and that read was the one repair of an open row whose stored copy is wrong: a closed
--- pull request an earlier release stored as open from an event's action, and a row an older
--- attribution rule judged. This release's rule arm reads the second once. The first was stamped by
--- the read that last decided it, so the unread arm would never offer it. Unread, each open row is
--- read once by the first passes of this release, at most delivery.PullRequestHeadBatch a pass, and
--- then the head pass reads it no more until a write leaves it unread again or a later build raises
+-- read of GitHub leaves a row unread, but for an event's copy no newer than the row that agrees
+-- with its state and its head, and a write older than the row, which the event-time guard refuses
+-- (delivery.UpsertPullRequestHead); and the pull request's own `pull_request` events carry each
+-- later change GitHub makes to it, but for the cases delivery.ListStalePullRequestHeads lists,
+-- such as GitHub's own retarget of a pull request when its base branch is merged and deleted, or
+-- renamed. Until now the reconcile read every open row again at every pass, and that read was the
+-- one repair of an open row whose stored copy is wrong: a closed pull request an earlier release
+-- stored as open from an event's action, and a row an older attribution rule judged. This
+-- release's rule arm reads the second once. The first was stamped by the read that last decided
+-- it, so the unread arm would never offer it. Unread, each open row is read once by the first
+-- passes of this release, at most delivery.PullRequestHeadBatch a pass, and then the head pass
+-- reads it no more until a write leaves it unread again or a later build raises
 -- delivery.AttributionRuleVersion. Since 20261222142000_pull_request_heads_read_via,
 -- delivery.ListStalePullRequestHeads offers no row with a read_via, a pull request of a fork's
 -- parent that no event of Dispatch's App reaches; the reconcile reads such an open row once its
