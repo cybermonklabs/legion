@@ -4,7 +4,7 @@ import { createServer, type Socket } from "node:net"
 import { join } from "node:path"
 import { BUS_UNANSWERED_PREFIX, legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
-import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
+import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
 import { INBOUND_FIRST_OPEN_BOUND_MS } from "@legion/envoy-client/inbound-outage"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import {
@@ -15,8 +15,10 @@ import {
 } from "@legion/envoy-client/transport"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import type { ModCallArguments, ModCallName, ModCallResults } from "../hooks/mod-protocol"
 import { startChannelSession } from "../src/envoy-channel-server"
 import { createInboxNotifier, INBOX_CAPABILITIES } from "../src/legion-inbox"
+import { type ModLink, ModRequestFailedError, ModRequestNotSentError } from "../src/mod-link"
 import { modSession } from "../src/mod-session"
 import { readReplayState, replayStateFile } from "../src/replay-state"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
@@ -26,6 +28,7 @@ import {
   FakeNotifier,
   heldNotifier,
   noInterest,
+  personSend,
   recordingClient,
   sessionOptions,
   settled,
@@ -1116,5 +1119,261 @@ test("a gap the registration reports is told once, through the notice path", asy
   } finally {
     for (const write of notifier.pending) write.resolve()
     await session.shutdown()
+  }
+})
+
+/** The line the relay writes for each offer of a frame it naks because the tmux mod did not answer
+ *  the admission read. */
+const ADMISSION_UNANSWERED = "waits for Claude Code's mod, which did not answer the admission read"
+
+/** A mod link of a terminal session whose mod sends nothing while `silent()` holds, as when Claude
+ *  Code is stopped: no request of it is sent. Otherwise its `session.state` reads an interactive,
+ *  idle session with no unread rows, and each `session.message` is pushed to `writes` and answered
+ *  as `answer` gives, else as a prompt the engine took. */
+function terminalModLink(
+  silent: () => boolean,
+  writes: ModCallArguments["session.message"][],
+  answer: (index: number) => ModCallResults["session.message"] = () => ({ as: "prompt" }),
+): Pick<ModLink, "request" | "connected"> {
+  return {
+    connected: () => true,
+    request: async <N extends ModCallName>(
+      call: N,
+      args: ModCallArguments[N],
+    ): Promise<ModCallResults[N]> => {
+      if (silent()) {
+        throw new ModRequestNotSentError(
+          `the mod request ${call} was not sent before its 1000 ms timeout`,
+        )
+      }
+      if (call === "session.state") {
+        return { interactive: true, idle: true, unread: [] } as unknown as ModCallResults[N]
+      }
+      if (call === "session.message") {
+        writes.push(args as ModCallArguments["session.message"])
+        return answer(writes.length - 1) as unknown as ModCallResults[N]
+      }
+      throw new Error(`the stand-in mod takes no ${call}`)
+    },
+  }
+}
+
+/** A terminal session in tmux whose one mod serves both its router and its Stop, so the relay reads
+ *  the mod's unread messages before each accept (`terminalModLink`). Dispatch accepts each Send as
+ *  `accept` answers, after pushing the options of each accept to `accepts`, and recovers each with
+ *  a write receipt still to post, pushed to `recoveries`. */
+async function tmuxSession(
+  link: Pick<ModLink, "request" | "connected">,
+  accept: (id: string) => unknown,
+) {
+  const directory = scratchState()
+  const nats = new FakeNats()
+  const notifier = new FakeNotifier()
+  const accepts: unknown[] = []
+  const recoveries: string[] = []
+  const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+  const mod = modSession({ link, warn: () => undefined })
+  const stored = (id: string) => ({
+    message_id: id,
+    body: "Dispatch's stored body",
+    delivery: "steer",
+    write_receipt: "pending",
+  })
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier,
+      client,
+      claudeStop: {
+        inboxSocket: undefined,
+        stopSocket: undefined,
+        tmux: { pane: { verify: async () => undefined, key: async () => false }, mod },
+      },
+      router: (state, reply, taken) =>
+        createUserTurnRouter({
+          state,
+          reply,
+          taken,
+          sessionId: () => SESSION,
+          dispatch: async () =>
+            withHandoffRoutes({
+              acceptMessageDelivery: async (
+                id: string,
+                _attempt: number,
+                _actor: unknown,
+                options: unknown,
+              ) => {
+                accepts.push(options)
+                return accept(id)
+              },
+              recoverMessageDelivery: async (id: string) => {
+                recoveries.push(id)
+                return stored(id)
+              },
+            } as unknown as DispatchClient),
+          session: mod,
+          refreshSettings: () => undefined,
+          effortPicked: () => undefined,
+          warn: () => undefined,
+        }),
+    }),
+  )
+  /** Offers the frame of attempt 1 of the Send `messageId` the `delivered`th time, and answers how
+   *  the relay settled it. */
+  const offer = async (messageId: string, delivered: number): Promise<string> => {
+    const reply = `_INBOX.${messageId}-${delivered}`
+    nats.emitRelay(SESSION, { ...personSend(messageId, 1), seq: 1, reply, delivered })
+    return await nats.settled(reply)
+  }
+  return { session, notifier, accepts, recoveries, offer }
+}
+
+/** The stderr lines written while `act` runs. */
+async function stderrDuring(act: () => Promise<void>): Promise<string[]> {
+  const stderr = spyOn(process.stderr, "write")
+  try {
+    await act()
+    return stderr.mock.calls.map(([chunk]) => String(chunk))
+  } finally {
+    stderr.mockRestore()
+  }
+}
+
+// A person's Send reaches a tmux terminal session while Claude Code is stopped, so the mod answers
+// nothing and the relay cannot read its unread messages before the accept. That read failing is no
+// failed offer: the relay naks each offer as one it owns, with one stderr line, and the frame
+// comes again. Past the third offer and inside Dispatch's minute the mod answers: the Send is
+// accepted once as the person's turn and handed over once, and no failure notice is shown.
+// Controls: today's give-up at the third offer (`admission-read-gives-up`); the read's failure
+// counted as a failed offer (`admission-read-counted`).
+test("in a tmux terminal session, a Send whose admission read the silent mod never answers is offered again past the third offer, then accepted once and handed over once when the mod answers", async () => {
+  const messageId = "55555555-5555-4555-8555-555555555555"
+  let silent = true
+  const writes: ModCallArguments["session.message"][] = []
+  const terminal = await tmuxSession(
+    terminalModLink(() => silent, writes),
+    (id) => ({
+      message_id: id,
+      body: "Dispatch's stored body",
+      delivery: "steer",
+      write_receipt: "pending",
+    }),
+  )
+  try {
+    const lines = await stderrDuring(async () => {
+      for (const delivered of [1, 2, 3, 4, 5]) {
+        expect(await terminal.offer(messageId, delivered)).toBe("nak")
+      }
+      silent = false
+      expect(await terminal.offer(messageId, 6)).toBe("done")
+    })
+    expect(terminal.accepts).toHaveLength(1)
+    expect(writes.map((write) => write.message.kind)).toEqual(["person"])
+    expect(lines.filter((line) => line.includes(ADMISSION_UNANSWERED))).toEqual(
+      [1, 2, 3, 4, 5].map(
+        () =>
+          `envoy-channel: frame 1 ${ADMISSION_UNANSWERED}; it comes again — the mod request session.state was not sent before its 1000 ms timeout\n`,
+      ),
+    )
+    expect(lines.filter((line) => line.includes("consumer delivery: frame 1 failed"))).toEqual([])
+    expect(
+      terminal.notifier.notifications.filter((shown) =>
+        shown.content.includes("message not shown"),
+      ),
+    ).toEqual([])
+  } finally {
+    await terminal.session.shutdown()
+  }
+})
+
+// The same Send, whose mod answers only past Dispatch's minute, which takes a first accept only
+// within a minute of the attempt: the plugin states no late reason, Dispatch refuses the accept as
+// stale, and the Send goes to the agent once as a card. Nothing is written as the person's turn,
+// and no failure notice is shown. Controls: today's give-up at the third offer
+// (`admission-read-gives-up`); the read's failure counted as a failed offer
+// (`admission-read-counted`).
+test("in a tmux terminal session, a Send whose silent mod answers its admission read only past Dispatch's minute is shown once as a card, and nothing is written as the person's turn", async () => {
+  const messageId = "66666666-6666-4666-8666-666666666666"
+  let silent = true
+  const writes: ModCallArguments["session.message"][] = []
+  const terminal = await tmuxSession(
+    terminalModLink(() => silent, writes),
+    () => {
+      throw new DispatchServiceError(
+        "ACCEPT_STALE",
+        409,
+        "attempt 1 was requested more than a minute ago",
+      )
+    },
+  )
+  try {
+    for (const delivered of [1, 2, 3, 4, 5]) {
+      expect(await terminal.offer(messageId, delivered)).toBe("nak")
+    }
+    silent = false
+    expect(await terminal.offer(messageId, 6)).toBe("done")
+    expect(terminal.accepts).toHaveLength(1)
+    expect(terminal.accepts[0]).not.toHaveProperty("handled")
+    expect(
+      terminal.notifier.notifications.filter((shown) => shown.dispatchMessageId === messageId),
+    ).toHaveLength(1)
+    expect(writes).toEqual([])
+    expect(
+      terminal.notifier.notifications.filter((shown) =>
+        shown.content.includes("message not shown"),
+      ),
+    ).toEqual([])
+  } finally {
+    await terminal.session.shutdown()
+  }
+})
+
+// A Send Dispatch accepted while the mod answered, whose first write the mod refused having
+// written nothing, so its reservation stands: once the mod goes silent the relay naks its offers as
+// the accepted Send's own, as before, with no admission line, and once the mod answers it is
+// recovered and written once more, with no second accept and no failure notice.
+test("in a tmux terminal session, a Send accepted before its mod went silent has its frames nak'd as its own, with no admission line, and is written once when the mod answers", async () => {
+  const messageId = "77777777-7777-4777-8777-777777777777"
+  let silent = false
+  const writes: ModCallArguments["session.message"][] = []
+  const terminal = await tmuxSession(
+    terminalModLink(
+      () => silent,
+      writes,
+      (index) => {
+        if (index === 0) {
+          throw new ModRequestFailedError("the composer refused the message", "nothing")
+        }
+        return { as: "prompt" }
+      },
+    ),
+    (id) => ({
+      message_id: id,
+      body: "Dispatch's stored body",
+      delivery: "steer",
+      write_receipt: "pending",
+    }),
+  )
+  try {
+    expect(await terminal.offer(messageId, 1)).toBe("nak")
+    silent = true
+    const lines = await stderrDuring(async () => {
+      for (const delivered of [2, 3, 4, 5]) {
+        expect(await terminal.offer(messageId, delivered)).toBe("nak")
+      }
+    })
+    expect(lines.filter((line) => line.includes(ADMISSION_UNANSWERED))).toEqual([])
+    silent = false
+    expect(await terminal.offer(messageId, 6)).toBe("done")
+    expect(terminal.accepts).toHaveLength(1)
+    expect(terminal.recoveries).toEqual([messageId])
+    expect(writes.map((write) => write.message.kind)).toEqual(["person", "person"])
+    expect(
+      terminal.notifier.notifications.filter((shown) =>
+        shown.content.includes("message not shown"),
+      ),
+    ).toEqual([])
+  } finally {
+    await terminal.session.shutdown()
   }
 })
