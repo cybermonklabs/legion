@@ -176,8 +176,11 @@ const KeptRoleClaimWindow = 60 * time.Second
 // write that moves Kept past the copy, so a walk that ends between the two leaves Kept short of
 // the copy and the next walk reads that copy again. A claim is also the lane's lock while it is
 // outstanding (ClaimOutstanding). ForwardUnconfirmed names, beside a Claiming of 0, the copy after
-// Kept as one whose forward a walk began and no walk confirmed, and EndID the one write that
-// finished the copy at Kept with no claim before it (below).
+// Kept as one whose forward a walk began and no walk confirmed; Released names, beside a Claiming
+// of 0, the copy after Kept whose claim a walk gave up with DeadLetter still naming that claim's
+// reason, so the next walk reads a reason it cannot work out from the copy without the lane held
+// as an outstanding claim holds it; and EndID names the one write that finished the copy at Kept
+// with no claim before it (below).
 //
 // The listener's drain is its only writer, which writes it with Client.PublishCursorAt as this
 // small body rather than an envelope (cmd/listener/role_keep.go). It lives here because
@@ -191,6 +194,7 @@ type KeptRoleCursor struct {
 	Claiming           uint64 `json:"claiming"`
 	DeadLetter         string `json:"dead_letter,omitempty"`
 	ForwardUnconfirmed uint64 `json:"forward_unconfirmed,omitempty"`
+	Released           uint64 `json:"released,omitempty"`
 	EndID              string `json:"end_id,omitempty"`
 }
 

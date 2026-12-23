@@ -1829,6 +1829,11 @@ and where it had taken over another walk's forward claim or its own forward may 
 stored, the cursor it writes names the copy as one whose forward may have reached the holder
 (`forward_unconfirmed` on the drain cursor, `bus.KeptRoleCursor`), which the next walk reads as
 a forward's claim, so the notice still says so.
+A walk that took over a loss's or a refusal's claim and whose notice or dead letter the bus
+refuses unsent gives the claim up the same way, and the cursor it writes names the copy with that
+claim (`released` beside `dead_letter`), which the next walk reads as the claim again: no walk can
+work a loss or a refusal out from the copy, so without it the copy would end as an expiry or be
+forwarded. `released` holds no lock, so the lane is not held for the claim window.
 The subject lies under the listener's own kept
 lane. So only a NATS user whose grant publishes every notification topic writes it: `Listener`,
 `Dispatch` (its envoy-listener runs beside envoy-dispatch), and the legacy `ListenerHost` and

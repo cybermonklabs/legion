@@ -353,10 +353,10 @@ func (c *roleKeepLaneCursor) write(ctx context.Context, cursor bus.KeptRoleCurso
 //
 //   - kept at cursor.Kept with nothing claimed is this write, or the release of a walk that
 //     started from this write, claimed the copy after it and gave that claim up
-//     ({Kept: cursor.Kept}, with or without that copy named forward-unconfirmed, release): no
-//     walk writes that cursor unless this write landed, so either is proof of it. Its sequence
-//     is the one the next write names, so confirm adopts it, logs it at debug, and reports it
-//     landed with no error, and the walk goes on.
+//     ({Kept: cursor.Kept}, with or without that copy named forward-unconfirmed or released,
+//     release): no walk writes that cursor unless this write landed, so either is proof of it.
+//     Its sequence is the one the next write names, so confirm adopts it, logs it at debug, and
+//     reports it landed with no error, and the walk goes on.
 //   - kept past cursor.Kept, or at it with a claim of a later copy, is this write with another
 //     walk gone on from it: it is reported landed, so the walk reports the copy, with an error
 //     wrapping bus.ErrCursorMoved, which ends the walk as roleKeepLaneBusy (roleKeepWriteFailed).
@@ -682,29 +682,30 @@ func (c *roleKeepLaneCursor) end(ctx context.Context, kept uint64) error {
 }
 
 // release gives up the claim this walk holds on one copy, so the role's next walk reads that copy
-// again at once: it writes the cursor the claim replaced, kept where the lane was finished and
-// nothing claimed. It is the end of a walk that claimed a copy it will not forward after all, or
-// whose dead letter or expiry notice the bus refused unsent (endKeptCopyWithPublish), and it returns
-// that walk's error, failure. A release the cursor refused or failed leaves a claim the next walk
-// takes over once bus.KeptRoleClaimWindow has passed, so it is logged at debug and changes nothing
-// the walk says. One the bus refused unsent (bus.RequestUnsent), the walk holding the role's guard
-// while the connection was down, is returned with failure instead (unsentCursorWrite), so the
-// handover sends it again once the connection is back.
+// again at once: it writes released, the cursor the claim replaced, kept where the lane was
+// finished and claiming nothing. It is the end of a walk that claimed a copy it will not forward
+// after all, or whose dead letter or expiry notice the bus refused unsent (endKeptCopyWithPublish),
+// and it returns that walk's error, failure. A release the cursor refused or failed leaves a claim
+// the next walk takes over once bus.KeptRoleClaimWindow has passed, so it is logged at debug and
+// changes nothing the walk says. One the bus refused unsent (bus.RequestUnsent), the walk holding
+// the role's guard while the connection was down, is returned with failure instead
+// (unsentCursorWrite), so the handover sends it again once the connection is back.
 //
-// forwardUnconfirmed is the claimed copy's sequence where the stream may hold a forward of it, so
-// the copy may have reached the role's holder - the claim this walk took over was a forward's or a
-// dead letter's that says so (keptCopyClaim.forwardUnconfirmed), or this walk's own forward may
-// have stored the copy (mayHaveStored) - and 0 where no forward of it can have been stored. The
-// cursor written names it (bus.KeptRoleCursor.ForwardUnconfirmed), so the next walk, which reads
-// the copy at once since nothing is claimed, still judges it as one under a forward's claim
-// (keptCopyClaimOf): its dead letter or its expiry notice, when its keep window ends or the holder
-// refuses its mode, says that it may have reached a holder, as the claim given up would have made
-// it say.
-func (c *roleKeepLaneCursor) release(ctx context.Context, kept, forwardUnconfirmed uint64, failure error) error {
-	cursor := bus.KeptRoleCursor{Kept: kept, ForwardUnconfirmed: forwardUnconfirmed}
-	err := c.write(ctx, cursor)
+// released keeps what the claim given up said that the next walk, which reads the copy at once
+// since nothing is claimed, cannot work out again from the copy (keptCopyClaimOf). Where the stream
+// may hold a forward of the copy, so the copy may have reached the role's holder - the claim this
+// walk took over was a forward's or a dead letter's that says so (keptCopyClaim.forwardUnconfirmed),
+// or this walk's own forward may have stored the copy (mayHaveStored) - it names the copy
+// forward-unconfirmed (bus.KeptRoleCursor.ForwardUnconfirmed), so the next walk still judges it as
+// one under a forward's claim: its dead letter or its expiry notice, when its keep window ends or
+// the holder refuses its mode, says that it may have reached a holder, as the claim given up would
+// have made it say. Where the claim given up was a loss's or a refusal's, it names the copy
+// released with that claim's reason and qualifier (bus.KeptRoleCursor.Released,
+// endKeptCopyWithPublish).
+func (c *roleKeepLaneCursor) release(ctx context.Context, released bus.KeptRoleCursor, failure error) error {
+	err := c.write(ctx, released)
 	if bus.RequestUnsent(err) {
-		return &unsentCursorWrite{lane: c, cursor: cursor, failure: failure, err: err}
+		return &unsentCursorWrite{lane: c, cursor: released, failure: failure, err: err}
 	}
 	if err != nil {
 		c.releaseFailed(err)
@@ -1467,9 +1468,9 @@ type roleKeepDrainResult struct {
 	waiting uint64
 	// unconfirmed is a copy this walk forwarded, or sent the dead letter of, and could not confirm
 	// (roleKeepLaneCursor.confirm), or whose failed forward it released still named as one that may
-	// have reached the holder (roleKeepLaneCursor.release's forwardUnconfirmed). The next walk
-	// forwards or sends it again, so this walk's failure stands until a later walk sets the lane's
-	// result, and is reported at ERROR however the handover ended (keptLaneHandover.pass,
+	// have reached the holder (bus.KeptRoleCursor.ForwardUnconfirmed, roleKeepLaneCursor.release).
+	// The next walk forwards or sends it again, so this walk's failure stands until a later walk sets
+	// the lane's result, and is reported at ERROR however the handover ended (keptLaneHandover.pass,
 	// reportKeptRoleDrain).
 	unconfirmed bool
 }
@@ -1651,7 +1652,9 @@ func readKeptLaneHead(ctx context.Context, client *bus.Client, lane keptLane) (k
 // forward's claim up without losing that either: its release names the copy as one whose forward
 // may have reached the holder (bus.KeptRoleCursor.ForwardUnconfirmed) where it took over a
 // forward's claim or its own forward may have stored the copy, and the next walk reads that as a
-// forward's claim (keptCopyClaimOf).
+// forward's claim (keptCopyClaimOf). A walk whose dead letter the bus refused unsent gives a loss's
+// or a refusal's claim up keeping its reason and qualifier (bus.KeptRoleCursor.Released), and the
+// next walk reads that as the same claim, since no walk can work either out again from the copy.
 //
 // The last write of those three is a confirm (roleKeepLaneCursor.confirm), whether the copy was
 // forwarded or ended with a dead letter. A confirm the stream stored with its answer lost is read
@@ -1881,7 +1884,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			}
 			result.unconfirmed = unconfirmed != 0
 			result.end = roleKeepDrainFailed
-			return result, lane.release(ctx, kept, unconfirmed, fmt.Errorf("forward role %s's kept message %s to %s: %w", role, item.EventID, holder, forwarded))
+			return result, lane.release(ctx, bus.KeptRoleCursor{Kept: kept, ForwardUnconfirmed: unconfirmed}, fmt.Errorf("forward role %s's kept message %s to %s: %w", role, item.EventID, holder, forwarded))
 		}
 		landed, err := lane.confirm(ctx, bus.KeptRoleCursor{Kept: stored.Sequence})
 		// The copy reached the role's holder, the stream's acknowledgement of the forward being
@@ -2114,9 +2117,14 @@ func (c keptCopyClaim) forwardUnconfirmed() bool {
 // same reason and with the same qualifier. The cursor's suffix qualifies the reason, a loss's and a
 // refusal's as every other: lost_unconfirmed is a loss whose forward may have reached the holder.
 // A loss and a refusal, which the listener never claims a copy for, are read as their own
-// terminal claims and never as expiry. An unknown reason falls back to expiry without the
+// terminal claims and never as expiry, and so is a loss's or a refusal's claim a walk gave up when
+// the bus refused its publish unsent, which names the copy as bus.KeptRoleCursor.Released beside no
+// claim (roleKeepLaneCursor.release). An unknown reason falls back to expiry without the
 // qualifier. No reason is an error: the cursor's value is an open string.
 func keptCopyClaimOf(cursor bus.KeptRoleCursor, seq uint64) keptCopyClaim {
+	if cursor.Claiming == 0 {
+		cursor.Claiming = cursor.Released
+	}
 	switch {
 	case cursor.Claiming == 0 && cursor.ForwardUnconfirmed == seq:
 		return keptCopyClaim{kind: keptCopyForwardClaimed}
@@ -2463,13 +2471,16 @@ func claimReason(d rolenotice.Drop) string {
 	return string(d.Reason)
 }
 
-// deadLetterKeyPrefix and receiptKeyPrefix open the dedupe keys of the two messages from Envoy a
-// kept copy's sender can get: the dead letter of a copy no session took (keptRoleDeadLetter) and
-// the receipt of a copy a holder took (keptRoleReceipt). A reader tells the two apart by them.
-const (
-	deadLetterKeyPrefix = "envoy.dead-letter."
-	receiptKeyPrefix    = "envoy.receipt."
-)
+// claimOnlyReason reports whether reason is one only another writer's claim tells a walk, a loss or
+// a refusal (keptCopyLostClaimed, keptCopyRefusedClaimed): the listener finds neither itself, so no
+// walk can work either out again from the copy once the claim is gone.
+func claimOnlyReason(reason rolenotice.Reason) bool {
+	return reason == rolenotice.Lost || reason == rolenotice.RecipientRefused
+}
+
+// receiptKeyPrefix opens the dedupe key of the receipt of a copy a holder took (keptRoleReceipt),
+// by which a reader tells that receipt from Envoy's other messages to a sender (envoyReceipt).
+const receiptKeyPrefix = "envoy.receipt."
 
 // keptRoleDeadLetter is the dead letter of the copy item, stored at stored on role's kept lane and
 // dropped at dropped for drop, and the message id it is published under: the listener's dead
@@ -2695,10 +2706,14 @@ type keptCopyPublish struct {
 // returned with the claim left where it is, so the copy is not confirmed, and the walk ends as a
 // failed one. A publish the bus refused unsent (bus.RequestUnsent), made under the role's guard
 // while the connection was down, ends the walk the same way but gives the claim up
-// (roleKeepLaneCursor.release), naming the copy forward-unconfirmed where the drop says its forward
-// may have reached the holder: left, that claim would hold the lane until it is older than
+// (roleKeepLaneCursor.release): left, that claim would hold the lane until it is older than
 // bus.KeptRoleClaimWindow however soon the connection came back, and the handover sends a release
-// the bus refused unsent too once the connection is back. A refusal for good (forwardRefused) ends
+// the bus refused unsent too once the connection is back. The release keeps a loss's or a refusal's
+// claim, with its reason and qualifier (end.claim), beside no claim (bus.KeptRoleCursor.Released):
+// no walk can work either out again from the copy (claimOnlyReason), so the next walk ends the copy
+// for that reason again rather than judge it by its age and its holder. Every other drop the next
+// walk works out again from the copy, so its release names the copy only forward-unconfirmed, where
+// the drop says its forward may have reached the holder. A refusal for good (forwardRefused) ends
 // the copy all the same, with one Error line and a count, and is not sent again: nothing a later
 // walk sends would be taken.
 func endKeptCopyWithPublish(ctx context.Context, lane *roleKeepLaneCursor, kept uint64, stored bus.StoredMessage, end keptCopyPublish) (ended, unconfirmed bool, err error) {
@@ -2711,11 +2726,14 @@ func endKeptCopyWithPublish(ctx context.Context, lane *roleKeepLaneCursor, kept 
 		if !bus.RequestUnsent(published) {
 			return false, false, failure
 		}
-		var forwardUnconfirmed uint64
-		if end.judged.drop.Forwarded {
-			forwardUnconfirmed = stored.Sequence
+		released := bus.KeptRoleCursor{Kept: kept}
+		switch {
+		case claimOnlyReason(end.judged.drop.Reason):
+			released.Released, released.DeadLetter = stored.Sequence, end.claim
+		case end.judged.drop.Forwarded:
+			released.ForwardUnconfirmed = stored.Sequence
 		}
-		return false, false, lane.release(ctx, kept, forwardUnconfirmed, failure)
+		return false, false, lane.release(ctx, released, failure)
 	}
 	landed, err := lane.confirm(ctx, bus.KeptRoleCursor{Kept: stored.Sequence})
 	if !landed {

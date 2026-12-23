@@ -9,9 +9,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -381,6 +384,145 @@ func TestADeadLetterTheBusRefusedUnsentGivesItsClaimUp(t *testing.T) {
 	}
 }
 
+// A walk that takes over another writer's claim of a kept copy for a loss (lost) or a recipient's
+// refusal (recipient_refused) ends the copy for that reason, with the claim's qualifier of a forward
+// that may have reached the holder, whatever the copy's age and whoever holds the role
+// (keptTerminalVerdict): with a dead letter to the copy's sender session, or, for a copy Dispatch
+// answers for, with an expiry notice that names the reason as its final reason. With the main
+// connection down by the publish, the bus refuses the publish unsent under the role's guard, and the
+// walk gives its claim up, so the lane is held no longer than the outage (endKeptCopyWithPublish).
+// A walk cannot work a loss or a refusal out again from the copy, so the cursor that release writes
+// still names the claim's reason and qualifier, and the pass after the handover's pause ends the copy
+// again for that reason, with that qualifier, and forwards nothing, though the copy is inside its
+// keep window and the role has a live holder.
+//
+// Each row writes the claim as its writer writes it, read past bus.KeptRoleClaimWindow on the
+// walk's clock, and holds the walk at its first publish, as
+// TestADeadLetterTheBusRefusedUnsentGivesItsClaimUp does. The rows cover both reasons, with and
+// without the qualifier, on a sender's copy and on an outbox copy.
+//
+// The control is role_keep.go's release that gives a loss's or a refusal's claim up as it gives up
+// an expiry's, as {kept} or, for a qualified claim, {kept, forward_unconfirmed}: the next walk reads
+// the copy as unclaimed or as under a forward's claim, judges it by its age and its holder, and
+// forwards it, and each row fails at its count of forwards.
+func TestALossOrRefusalWhoseEndTheBusRefusedUnsentIsEndedAgainForItsReason(t *testing.T) {
+	t.Parallel()
+	const mayHaveReached = "The message may have reached that session."
+	for _, row := range []struct {
+		role, claim string
+		dispatch    bool
+		// summary is what the dead letter of a sender's copy says after the role, and finalReason
+		// what the expiry notice of an outbox copy names.
+		summary, finalReason string
+		forwarded            bool
+	}{
+		{role: "unsent-lost-session", claim: "lost", summary: "Envoy lost it and will not deliver it"},
+		{role: "unsent-refused-session", claim: "recipient_refused_unconfirmed", summary: "the session that held the role refused it", forwarded: true},
+		{role: "unsent-lost-dispatch", claim: "lost_unconfirmed", dispatch: true, finalReason: "lost", forwarded: true},
+		{role: "unsent-refused-dispatch", claim: "recipient_refused", dispatch: true, finalReason: "recipient_refused"},
+	} {
+		t.Run(row.role, func(t *testing.T) {
+			t.Parallel()
+			sender := "ses_" + row.role + "_sender"
+			item := listenerCopy(row.role, sender, "a message another writer claimed to end")
+			if row.dispatch {
+				item = outboxCopy(row.role, sender, "an outbox copy another writer claimed to end")
+			}
+			rig := newUnsentWriteRigKeeping(t, row.role, item, func(client *bus.Client, clk *clocktest.Fake) roleForwardStart {
+				return startRoleForward(client, clk)
+			})
+			claim := fmt.Sprintf(`{"kept":0,"claiming":%d,"dead_letter":%q}`, rig.kept.sequence, row.claim)
+			if _, err := rig.client.PublishCursorAt(testwait.Context(t), bus.KeptRoleCursorSubject(row.role), []byte(claim), 0); err != nil {
+				t.Fatalf("write the claim %s of role %s's copy: %v", claim, row.role, err)
+			}
+			paused := newPausedForward(t)
+			var publishes atomic.Int32
+			if row.dispatch {
+				publish := rig.cfg.publishExpiryNotice
+				rig.cfg.publishExpiryNotice = func(ctx context.Context, notice bus.KeptCopyExpiry) error {
+					if err := paused.forward(int(publishes.Add(1))); err != nil {
+						return err
+					}
+					return publish(ctx, notice)
+				}
+			} else {
+				publish := rig.cfg.publishDeadLetter
+				rig.cfg.publishDeadLetter = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error {
+					if err := paused.forward(int(publishes.Add(1))); err != nil {
+						return err
+					}
+					return publish(ctx, subject, item, msgID)
+				}
+			}
+			pastTheClaim := func() time.Time { return time.Now().Add(bus.KeptRoleClaimWindow + time.Minute) }
+			ended := startDrain(testwait.Context(t), rig.cfg, row.role, pastTheClaim)
+			testwait.Receive(t, "the walk's publish of the copy's end", paused.made)
+			cutMainConnection(t, rig.hold, rig.client)
+			paused.letGo()
+			requireGuardLetGoWhileDown(t, rig.cfg.roleKeepDrains, rig.client, row.role, ended)
+			rig.hold.Restore()
+
+			awaitHandoverPause(t, rig.clk, roleKeepDrainRetryPause)
+			if cursor := rig.cursor(t); cursor.Claiming != 0 || cursor.Kept >= rig.kept.sequence {
+				t.Fatalf("role %s's cursor once the connection was back is %+v, want the claim of the copy at %d given up: the walk kept the claim of a copy whose end the bus refused unsent",
+					row.role, cursor, rig.kept.sequence)
+			}
+			rig.clk.Advance(roleKeepDrainRetryPause)
+			if err := testwait.Receive(t, "the handover to end once it ended the copy again", ended); err != nil {
+				t.Fatalf("the handover that ended the copy again reported %v, want nothing:\n%s", err, rig.harness.logs.String())
+			}
+			if forwarded := rig.forwardsMade(); forwarded != 0 {
+				t.Fatalf("the walks made %d forwards of the copy under the claim %q, want none: the pass after the pause judged it by its age and its holder, not by the claim the walk gave up:\n%s",
+					forwarded, row.claim, rig.harness.logs.String())
+			}
+			if sent := publishes.Load(); sent != 2 {
+				t.Fatalf("the walks published %d ends of the copy, want the one refused unsent and the one after the pause", sent)
+			}
+			if cursor := rig.cursor(t); cursor != (bus.KeptRoleCursor{Kept: rig.kept.sequence}) {
+				t.Fatalf("role %s's cursor after the handover is %+v, want it kept at the copy at %d with nothing claimed", row.role, cursor, rig.kept.sequence)
+			}
+			if row.dispatch {
+				stored, err := readStored(testwait.Context(t), rig.client, bus.KeptExpiredSubject(row.role))
+				if err != nil {
+					t.Fatalf("read role %s's expiry notices: %v", row.role, err)
+				}
+				var notices []bus.KeptCopyExpiry
+				for _, message := range stored {
+					var notice bus.KeptCopyExpiry
+					if err := json.Unmarshal(message.Data, &notice); err != nil {
+						t.Fatalf("decode the expiry notice stored at %d: %v", message.Sequence, err)
+					}
+					notices = append(notices, notice)
+				}
+				if len(notices) != 1 || notices[0].EventID != rig.kept.item.EventID || notices[0].Sequence != rig.kept.sequence ||
+					notices[0].FinalReason != row.finalReason || notices[0].ForwardUnconfirmed != row.forwarded {
+					t.Fatalf("role %s's expiry subject holds %+v, want one notice of event %s at %d with final reason %q and forward_unconfirmed %t",
+						row.role, notices, rig.kept.item.EventID, rig.kept.sequence, row.finalReason, row.forwarded)
+				}
+				return
+			}
+			stored, err := readStored(testwait.Context(t), rig.client, contracts.LegacyAgentSubject(sender))
+			if err != nil {
+				t.Fatalf("read the sender %s's agent subject: %v", sender, err)
+			}
+			var letters []contracts.Envelope
+			for _, message := range stored {
+				var letter contracts.Envelope
+				if err := json.Unmarshal(message.Data, &letter); err != nil {
+					t.Fatalf("decode the message stored at %d on the sender's subject: %v", message.Sequence, err)
+				}
+				letters = append(letters, letter)
+			}
+			summary := "Envoy dropped your message to role " + row.role + ": " + row.summary + "."
+			if len(letters) != 1 || letters[0].Source != "envoy" || letters[0].PayloadSummary != summary ||
+				strings.Contains(letters[0].Payload, mayHaveReached) != row.forwarded {
+				t.Fatalf("the sender's subject holds %+v, want one dead letter from envoy summarized %q whose text says %q exactly when the claim is qualified (%t)",
+					letters, summary, mayHaveReached, row.forwarded)
+			}
+		})
+	}
+}
+
 // A walk's forward of a kept copy is made under the handover's context, marked as made under the
 // role's guard (bus.WithLockHeld), so a forward made while the listener's main connection is down
 // sends nothing and answers the loss at once (bus.Client.StartRequestStoredWithin), as every other
@@ -612,9 +754,9 @@ func (p *pausedLine) letGo() { p.release.Do(func() { close(p.proceed) }) }
 
 // unsentWriteRig is a listener whose main client - the one its kept-lane reads, its cursor writes
 // and its holder resolution go through - reaches the hub through a hold (testnats.ReplyHold), with
-// one copy kept on role's default lane, from a sender of its own, and holder holding role. Its
-// handovers wait their pauses and bound their discovery and resolution on clk, a fake only the row
-// moves, and every forward its walks make is counted before it is made.
+// one copy kept on role's default lane and holder holding role. Its handovers wait their pauses and
+// bound their discovery and resolution on clk, a fake only the row moves, and every forward its
+// walks make is counted before it is made.
 type unsentWriteRig struct {
 	hold         *testnats.ReplyHold
 	client       *bus.Client
@@ -626,9 +768,17 @@ type unsentWriteRig struct {
 	forwards     atomic.Int32
 }
 
-// newUnsentWriteRig builds the rig for role, whose forwards go through what forward builds on the
-// rig's client and clock.
+// newUnsentWriteRig builds the rig for role, with a copy from a sender of its own, whose forwards go
+// through what forward builds on the rig's client and clock.
 func newUnsentWriteRig(t *testing.T, role string, forward func(*bus.Client, *clocktest.Fake) roleForwardStart) *unsentWriteRig {
+	t.Helper()
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-1")
+	item.SourceSession = "ses_" + role + "_sender"
+	return newUnsentWriteRigKeeping(t, role, item, forward)
+}
+
+// newUnsentWriteRigKeeping is newUnsentWriteRig with item as the copy kept on role's default lane.
+func newUnsentWriteRigKeeping(t *testing.T, role string, item contracts.Envelope, forward func(*bus.Client, *clocktest.Fake) roleForwardStart) *unsentWriteRig {
 	t.Helper()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
 	client := setupPublishTestClientOn(t, hold.URL())
@@ -636,8 +786,6 @@ func newUnsentWriteRig(t *testing.T, role string, forward func(*bus.Client, *clo
 	rig := &unsentWriteRig{hold: hold, client: client, harness: harness, clk: clocktest.New(time.Now()), role: role, holder: "ses_" + role}
 	rig.cfg = harness.config
 	rig.cfg.clock = rig.clk
-	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-1")
-	item.SourceSession = "ses_" + role + "_sender"
 	// Kept on the rig's clock, which bounds the keep's publish (roleKeepPublishWindow) on a fake
 	// nothing moves, so a loaded machine does not end the rig's setup.
 	kept, err := keepRoleMessage(rig.cfg, role, item, bus.Keep{})

@@ -561,9 +561,10 @@ func (r *hourRig) envoyLetters() []contracts.Envelope {
 	return found
 }
 
-// isDeadLetter reports whether item is a dead letter: from Envoy, under a dead letter's key.
+// isDeadLetter reports whether item is a listener's dead letter: from Envoy, under the key
+// rolenotice.ListenerDeadLetter gives it.
 func isDeadLetter(item contracts.Envelope) bool {
-	return item.Source == "envoy" && strings.HasPrefix(item.DedupeKey, deadLetterKeyPrefix)
+	return item.Source == "envoy" && strings.HasPrefix(item.DedupeKey, "envoy.dead-letter.")
 }
 
 // cursor is role's drain cursor.
@@ -1826,6 +1827,10 @@ func TestADeadLetterClaimIsTakenOverForTheReasonItWasMade(t *testing.T) {
 		{"a forward's claim", forward, keptCopyClaim{kind: keptCopyForwardClaimed}},
 		{"a forward's claim given up with its forward unconfirmed", bus.KeptRoleCursor{Kept: 6, ForwardUnconfirmed: 7}, keptCopyClaim{kind: keptCopyForwardClaimed}},
 		{"the copy before it given up with its forward unconfirmed", bus.KeptRoleCursor{Kept: 5, ForwardUnconfirmed: 6}, keptCopyClaim{kind: keptCopyUnclaimed}},
+		{"a loss's claim given up with its publish unsent", bus.KeptRoleCursor{Kept: 6, Released: 7, DeadLetter: "lost_unconfirmed"}, keptCopyClaim{kind: keptCopyLostClaimed, unconfirmed: true}},
+		{"a refusal's claim given up with its publish unsent", bus.KeptRoleCursor{Kept: 6, Released: 7, DeadLetter: "recipient_refused"}, keptCopyClaim{kind: keptCopyRefusedClaimed}},
+		{"the copy before it given up with its loss's publish unsent", bus.KeptRoleCursor{Kept: 5, Released: 6, DeadLetter: "lost"}, keptCopyClaim{kind: keptCopyUnclaimed}},
+		{"a claim for a reason no walk writes given up with its publish unsent", bus.KeptRoleCursor{Kept: 6, Released: 7, DeadLetter: "retired_unconfirmed"}, keptCopyClaim{kind: keptCopyExpiryClaimed}},
 		{"a dead letter's claim for the copy's delivery mode", mode, keptCopyClaim{kind: keptCopyModeClaimed}},
 		{"a dead letter's claim for the copy's hour", expiry, keptCopyClaim{kind: keptCopyExpiryClaimed}},
 		{"a dead letter's claim for the hour of a copy whose forward was claimed",
