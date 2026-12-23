@@ -139,16 +139,20 @@ export function goInDaemonModule(
     return withGoOverlay(
       replace,
       (overlay) => {
+        // A pane's standard error is part of what the rig reads of it (rig.test.ts reads the
+        // tester's empty), so go's own output, such as `go: downloading` lines on a cold module
+        // cache, stays off it and reaches only the error a failed go throws.
         if (command === "run") {
           return goOutputSync(["run", "-overlay", overlay, "./cmd/daemon-pane", ...args], {
             cwd: module,
             stdin: new TextEncoder().encode(input ?? ""),
+            quiet: true,
           });
         }
         const binary = path.join(scratch, "daemon-pane.test");
         const built = goOutputSync(
           ["test", "-c", "-vet=off", "-o", binary, "-overlay", overlay, "./cmd/daemon-pane"],
-          { cwd: module }
+          { cwd: module, quiet: true }
         );
         // `go test -c` exits 0 and writes no binary for a package with no test file.
         if (!existsSync(binary)) {
