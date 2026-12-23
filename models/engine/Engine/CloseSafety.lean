@@ -54,7 +54,7 @@ theorem onlyAuthorizedCloseWritesDone {s t : World} {p : Part} {e : Event} (i : 
   case stop j row actor key _ _ _ _ =>
     by_cases self : i = key.issue
     · simp [World.stopFamily, statusAt, put, self, Issue.withStop, V3.IssueRow.edit] at after
-    · by_cases child : s.dispatch.parents i = some key.issue
+    · by_cases child : s.stopDescendant key.issue i = true
       · cases found : s.dispatch.issues i with
         | none => simp [World.stopFamily, statusAt, put, self, child, found] at after
         | some childRow =>

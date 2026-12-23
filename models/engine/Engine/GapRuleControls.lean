@@ -206,6 +206,8 @@ private def stopReq : TerminalRequest := .stop root (.person 0) 0 0
 private def submittedFleet : TimedFleet.State := { originalFleet with fleet := { originalFleet.fleet with
   finalRequests := put originalFleet.fleet.finalRequests 2 (some stopReq) } }
 private def submitted := disconnected.afterFleet .agent submittedFleet
+noncomputable section StopFixtures
+
 private def stoppedWorld := originalFleet.fleet.engine.world.stopFamily root issue (.person 0)
 private def stoppedFleet : TimedFleet.State := { submittedFleet with fleet := { submittedFleet.fleet with
   finalReplies := put submittedFleet.fleet.finalReplies 2 (some .committed)
@@ -400,6 +402,8 @@ theorem nextEpochActBeforeRetirementControl :
   obtain ⟨retired, endMove, _, attemptEnd, phase⟩ := runningOldEpochCanRetire newViewed 0 5 rfl older
   exact ⟨readmission _, ⟨retired, endMove, by rw [attemptEnd, Option.map_some, phase]⟩,
     _, .next (readmission _) bad, bad, rfl, fun correct => correct.2 ⟨5, older⟩⟩
+
+end StopFixtures
 
 structure Cursor where
   observed : Snapshot

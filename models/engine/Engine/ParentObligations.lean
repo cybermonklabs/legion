@@ -110,7 +110,7 @@ def State.firstOrRearmed (s : State) (key : ParentDutyKey) (now : Nat) : Prop :=
     key.episode = k + 1 ∧
     s.decisions { key with episode := k } = some (.waitUntil earlier) ∧ earlier ≤ now
 
-def State.recordParentStop (s : State) (key : ParentDutyKey)
+noncomputable def State.recordParentStop (s : State) (key : ParentDutyKey)
     (choice : ParentChoice) (parent : Issue) : State :=
   { s with
     decisions := put s.decisions key (some .stopParent)
