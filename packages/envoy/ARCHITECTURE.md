@@ -36,6 +36,10 @@ The three share one module, which pins their dependency versions, and one image;
   A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked, and a schema change made outside Dispatch's migrations to a counted table (a child table attached, a column swapped) or to a function the count calls marks nothing either: after either, the operator inserts `('everything', '')` into `backlink_pending`.
   A migration that changes a counted table's inheritance or columns, or a function the count calls, inserts that row in its last statement.
 
+- A typed block's wider content rule (`content_versions`) is read from its own `since` and created from its own `creatable_since`, and no build creates it while that is null.
+  `requirement`, `plan_task`, `check` and `reading` hold `block+`, what a decision holds, read and created from block schema version 23.
+  Of the writers of a list, only a page reads another build's version, through the page admission over the fleet, which holds every page read-only while a build of an earlier version serves; a server write reads none, and a build of an earlier version reads a document that holds a list as outside its schema (`docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once").
+
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
   A rebuild of the database's indexes must read the store's retired-index list and rebuild no index on it.
