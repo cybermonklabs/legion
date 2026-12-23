@@ -216,7 +216,12 @@ import {
   type LegionToolRuntime,
   legionToolDefinition,
 } from "./legion-tool"
-import { type ModLink, startModLink } from "./mod-link"
+import {
+  type ModLink,
+  ModRequestNotSentError,
+  ModRequestUnansweredError,
+  startModLink,
+} from "./mod-link"
 import { type ModSession, modSession } from "./mod-session"
 import {
   type ReplayStateFile,
@@ -582,6 +587,17 @@ class ClosedRelayError extends Error {
   }
 }
 
+/** The tmux mod did not answer the read of its unread messages that admits a person's Send before
+ *  its accept, as while Claude Code is stopped. Nothing of the Send was accepted, so this is no
+ *  failed offer: the relay naks the frame as its own, and it comes again (`deliverRelayed`). */
+class TerminalAdmissionUnansweredError extends Error {
+  override readonly name = "TerminalAdmissionUnansweredError"
+
+  constructor(cause: Error) {
+    super(cause.message, { cause })
+  }
+}
+
 class PersonSendFailedError extends Error {
   override readonly name = "PersonSendFailedError"
 
@@ -905,7 +921,16 @@ export function createChannelDelivery(input: {
       })
       readingUnread = { recipient: entry.recipient, promise }
     }
-    for (const id of await readingUnread.promise) held.add(id)
+    let unreadIds: readonly string[]
+    try {
+      unreadIds = await readingUnread.promise
+    } catch (error) {
+      if (error instanceof ModRequestNotSentError || error instanceof ModRequestUnansweredError) {
+        throw new TerminalAdmissionUnansweredError(error)
+      }
+      throw error
+    }
+    for (const id of unreadIds) held.add(id)
     if (!entry.lifetime.isOpen()) return undefined
     for (const other of reservations) {
       if (other.recipient === entry.recipient && other.lifetime.isOpen() && other.admitted) {
@@ -2301,6 +2326,13 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       }
       claim.release()
       if (recoveryOwns(owner, frame, error)) {
+        frame.nak()
+        return
+      }
+      if (error instanceof TerminalAdmissionUnansweredError) {
+        sessionStderr(
+          `envoy-channel: frame ${frame.streamSeq} waits for Claude Code's mod, which did not answer the admission read; it comes again — ${messageFor(error.cause)}\n`,
+        )
         frame.nak()
         return
       }
