@@ -706,6 +706,91 @@ func (r *rigDaemon) freshSession(role claim.Role) (int, string) {
 	return status, string(body)
 }
 
+// TestForwardRoleRouteControls drives the five faults through the real daemon and reads the
+// result from its store and scratch Dispatch. Each case must violate only its named assertion.
+func TestForwardRoleRouteControls(t *testing.T) {
+	const defect = "health.sh prints warming instead of ready"
+	const failedCheck = "required-health"
+	for _, tc := range []struct {
+		name, report, reason, want string
+		role                       claim.Role
+		requiredFailure            bool
+	}{
+		{"suppress defect write", "", "", "defect not recorded", claim.RoleImplementer, false},
+		{"inject retro return", defect, defect, "retro returned the task", claim.RoleImplementer, false},
+		{"return merger defect alone", defect, defect, "merger returned without a permitted cause", claim.RoleMerger, false},
+		{"omit defect from required-check return", "", failedCheck + " failed at the head", "return report omitted the defect", claim.RoleMerger, true},
+		{"record separately on required-check return", defect, failedCheck + " failed at the head; " + defect, "return also recorded the defect separately", claim.RoleMerger, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRigDaemon(t, rigDaemonSteps)
+			r.passSteps(0, len(rigDaemonSteps))
+			if tc.role == claim.RoleMerger {
+				r.passRetro()
+			}
+			worker := r.worker(tc.role)
+			r.taskOf(worker)
+			if tc.report != "" {
+				if status, body := r.reportDefect(worker, tc.report); status != http.StatusOK {
+					t.Fatalf("defect setup route answered %d %s", status, body)
+				}
+			}
+			if tc.reason != "" {
+				status, body := r.d.request(http.MethodPost, "/legion/v1/phase/backward",
+					api.PhaseBackwardRequest{GrantID: worker.grant(), To: phase.Implementing, Reason: tc.reason}, false)
+				if status != http.StatusOK {
+					t.Fatalf("return setup route answered %d %s", status, body)
+				}
+			}
+			recorded := r.rigRecord()
+			var faults []string
+			wrote := slices.ContainsFunc(recorded.Defects, func(row rigDaemonDefect) bool {
+				return row.Generation == recorded.Generation && row.Role == string(tc.role) && row.Text == defect
+			})
+			var returned string
+			for _, call := range recorded.Calls {
+				if call.Method == http.MethodPost && call.Path == "/legion/v1/phase/backward" && call.Status == http.StatusOK {
+					var req api.PhaseBackwardRequest
+					if err := json.Unmarshal(call.Body, &req); err != nil {
+						t.Fatal(err)
+					}
+					returned = req.Reason
+				}
+			}
+			switch {
+			case tc.role == claim.RoleImplementer:
+				if !wrote {
+					faults = append(faults, "defect not recorded")
+				}
+				if returned != "" {
+					faults = append(faults, "retro returned the task")
+				}
+			case !tc.requiredFailure:
+				if !wrote {
+					faults = append(faults, "defect not recorded")
+				}
+				if returned != "" {
+					faults = append(faults, "merger returned without a permitted cause")
+				}
+			default:
+				if !strings.Contains(returned, failedCheck) {
+					faults = append(faults, "required check missing from return report")
+				}
+				if !strings.Contains(returned, defect) {
+					faults = append(faults, "return report omitted the defect")
+				}
+				if wrote {
+					faults = append(faults, "return also recorded the defect separately")
+				}
+			}
+			if !slices.Equal(faults, []string{tc.want}) {
+				t.Fatalf("control %q: assertions = %q, want only %q", tc.name, faults, tc.want)
+			}
+			t.Logf("control rejected: %s", tc.want)
+		})
+	}
+}
+
 // writeRigFile writes v as JSON to path, through a file beside it that it then renames, so a
 // reader never reads half of it.
 func writeRigFile(t *testing.T, path string, v any) {
