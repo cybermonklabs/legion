@@ -931,14 +931,14 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 					rows: []string{row(t, map[string]any{"version": 1, "name": "0001_control.up.sql", "checksum": "aa"})}},
 				"server_processes": {primaryKey: []string{"instance"}, rows: []string{
 					row(t, map[string]any{"instance": killed, "commit": hCommit, "heartbeat_at": at(-11 * time.Minute)}),
-					row(t, map[string]any{"instance": live, "commit": hCommit, "heartbeat_at": at(-time.Minute)}),
+					row(t, map[string]any{"instance": live, "commit": hCommit, "dashboard_build": "h-build", "heartbeat_at": at(-time.Minute)}),
 				}},
 				"server_process_keyword_spec_vectors": {primaryKey: []string{"instance"}, rows: []string{
 					row(t, map[string]any{"instance": killed, "keyword_spec_vectors": 1}),
 					row(t, map[string]any{"instance": live, "keyword_spec_vectors": 1}),
 				}},
 				"duty_holds": {primaryKey: []string{"name"}, rows: []string{
-					row(t, map[string]any{"name": "dispatch-outbox", "holder": "h0", "token": "", "expires_at": at(-time.Minute)}),
+					row(t, map[string]any{"name": "delivery-intake-delivery-events", "holder": "h0", "token": "", "expires_at": at(-time.Minute)}),
 					row(t, map[string]any{"name": recoveryStartupFillHold, "holder": "h1", "token": "t1", "expires_at": at(-time.Minute)}),
 				}},
 				"duty_passes": {primaryKey: []string{"lease"}, rows: []string{
@@ -947,11 +947,15 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 				}},
 				"text_tree_builds": {primaryKey: []string{"build_commit"},
 					rows: []string{row(t, map[string]any{"build_commit": hCommit, "version": 10, "last_started": at(-30 * time.Minute)})}},
-				"dashboard_builds":       {primaryKey: []string{"build"}, rows: []string{row(t, map[string]any{"build": "h-build", "commit": hCommit})}},
+				"dashboard_builds":       {primaryKey: []string{"build"}, rows: []string{row(t, map[string]any{"build": "h-build", "entry": "/assets/index-h.js", "commit": ""})}},
 				"dashboard_build_assets": {primaryKey: []string{"build", "path"}, rows: []string{row(t, map[string]any{"build": "h-build", "path": "/a.js"})}},
 				"dashboard_assets":       {primaryKey: []string{"path"}, rows: []string{row(t, map[string]any{"path": "/a.js", "size": 1})}},
 				"server_build_announcements": {primaryKey: []string{"seq"},
 					rows: []string{row(t, map[string]any{"seq": 1, "commit": hCommit, "published_at": nil})}},
+				"release_pass_receipts": {primaryKey: []string{"pass", "build"}, rows: []string{
+					row(t, map[string]any{"pass": "decisions-phase-1", "build": hCommit, "completed_at": at(-5 * time.Minute)}),
+					row(t, map[string]any{"pass": "version-counts-fill", "build": hCommit, "completed_at": at(-5 * time.Minute)}),
+				}},
 				"issue_facts_cursor": {primaryKey: []string{"name"}, rows: []string{
 					row(t, map[string]any{"name": "events", "position": 41, "at": nil, "updated_at": at(-5 * time.Minute)}),
 					row(t, map[string]any{"name": recoveryFactsAheadCursor, "position": 0, "at": at(-5 * time.Minute), "updated_at": at(-5 * time.Minute)}),
@@ -1053,12 +1057,13 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 					t.Fatal(err)
 				}
 				// startup is base as a startup that does all its allowances permit leaves it: its
-				// migrations recorded, the killed process's registry rows pruned and its own added, the
-				// keyword fill's hold taken, a pass of a lease the exercise does not hold (the reference
-				// forms drain's, an idle duty it leaves free, among them), its display
-				// tree build, its dashboard build, its announcement, the Legion facts cursors stamped,
-				// the keyword fill's cursor row held and its reach moved, the tables its migrations
-				// create and a partition the index build loop creates.
+				// migrations recorded, the killed process's registry rows pruned and its own added,
+				// naming its dashboard build, the keyword fill's hold and the outbox's publisher hold
+				// taken, a pass of a lease the exercise does not hold (the reference forms drain's, an
+				// idle duty it leaves free, among them), its display tree build, its dashboard build,
+				// its announcement, the receipts of its release passes, the Legion facts cursors
+				// stamped, the keyword fill's cursor row held and its reach moved, the tables its
+				// migrations create and a partition the index build loop creates.
 				startup := func(t *testing.T) startupInputs {
 					in := base(t)
 					for _, name := range expectation.Migrations {
@@ -1071,7 +1076,7 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 					}
 					in["server_processes"].rows = []string{
 						in["server_processes"].rows[1],
-						row(t, map[string]any{"instance": own, "commit": rCommit, "heartbeat_at": at(0)}),
+						row(t, map[string]any{"instance": own, "commit": rCommit, "dashboard_build": "r-build", "heartbeat_at": at(0)}),
 					}
 					in["server_process_keyword_spec_vectors"].rows = []string{
 						in["server_process_keyword_spec_vectors"].rows[1],
@@ -1079,6 +1084,8 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 					}
 					fill := in["duty_holds"].rows[1]
 					in["duty_holds"].rows[1] = with(t, with(t, with(t, fill, "holder", "r1"), "token", "t2"), "expires_at", at(time.Minute))
+					in["duty_holds"].rows = append(in["duty_holds"].rows, row(t, map[string]any{
+						"name": recoveryStartupOutboxHold, "holder": "r2", "token": "r-host/1", "expires_at": at(6 * time.Second), "token_write": "w2"}))
 					in["duty_passes"].rows = []string{
 						in["duty_passes"].rows[0],
 						row(t, map[string]any{"lease": "maintenance-sweep", "boundary": at(0), "period_ns": 60000000000}),
@@ -1090,10 +1097,13 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 						with(t, in["text_tree_builds"].rows[0], "last_started", at(0)),
 						row(t, map[string]any{"build_commit": rCommit, "version": 10, "last_started": at(0)}),
 					}
-					in["dashboard_builds"].rows = append(in["dashboard_builds"].rows, row(t, map[string]any{"build": "r-build", "commit": rCommit}))
+					in["dashboard_builds"].rows = append(in["dashboard_builds"].rows, row(t, map[string]any{"build": "r-build", "entry": "/assets/index-r.js", "commit": ""}))
 					in["dashboard_build_assets"].rows = append(in["dashboard_build_assets"].rows, row(t, map[string]any{"build": "r-build", "path": "/b.js"}))
 					in["dashboard_assets"].rows = append(in["dashboard_assets"].rows, row(t, map[string]any{"path": "/b.js", "size": 2}))
 					in["server_build_announcements"].rows = append(in["server_build_announcements"].rows, row(t, map[string]any{"seq": 2, "commit": rCommit, "published_at": nil}))
+					in["release_pass_receipts"].rows = append(in["release_pass_receipts"].rows,
+						row(t, map[string]any{"pass": "decisions-phase-1", "build": rCommit, "completed_at": at(-30 * time.Second)}),
+						row(t, map[string]any{"pass": "version-counts-fill", "build": rCommit, "completed_at": at(-30 * time.Second)}))
 					for i, line := range in["issue_facts_cursor"].rows {
 						in["issue_facts_cursor"].rows[i] = with(t, line, "updated_at", at(-30*time.Second))
 					}
@@ -1119,6 +1129,12 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 				}
 				if changes := changesOf(t, expectation, base(t), startup(t)); len(changes) != 0 {
 					t.Fatalf("a startup that did only what its allowances and expectation permit was refused: %v", changes)
+				}
+				// H releases both holds as it stops, so the startup adds the rows it takes.
+				released := base(t)
+				released["duty_holds"].rows = released["duty_holds"].rows[:1]
+				if changes := changesOf(t, expectation, released, startup(t)); len(changes) != 0 {
+					t.Fatalf("a startup that took the keyword fill's hold and the outbox's publisher hold where neither had a row was refused: %v", changes)
 				}
 				type control struct {
 					name, table string
@@ -1195,11 +1211,15 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 					control{name: "row-of-another-instance", table: "server_process_keyword_spec_vectors",
 						after: add("server_process_keyword_spec_vectors", map[string]any{"instance": "0195d1a0-3242-7000-8000-0000000000a4", "keyword_spec_vectors": 2})},
 					control{name: "another-hold-changed", table: "duty_holds", after: set("duty_holds", 0, "token", "t9")},
+					control{name: "another-hold-added", table: "duty_holds",
+						after: add("duty_holds", map[string]any{"name": "delivery-intake-delivery-jobs", "holder": "r3", "token": "", "expires_at": at(time.Minute)})},
+					control{name: "outbox-hold-taken-over", table: "duty_holds", before: add("duty_holds", map[string]any{
+						"name": recoveryStartupOutboxHold, "holder": "h2", "token": "h-host/2", "expires_at": at(-time.Minute), "token_write": "w1"})},
 					// The fill row's holder allowance rests on the fill hold the after snapshot holds
 					// (recoveryStartupContext.fillHolder), so with that hold released the holder the
 					// startup wrote is refused too.
 					control{name: "fill-hold-released", table: "duty_holds", dependent: "search_text_versions_fill", after: func(t *testing.T, in startupInputs) {
-						in["duty_holds"].rows = in["duty_holds"].rows[:1]
+						in["duty_holds"].rows = slices.Delete(in["duty_holds"].rows, 1, 2)
 					}},
 					control{name: "boundary-moved-backward", table: "duty_passes", after: set("duty_passes", 2, "boundary", at(-3*time.Minute))},
 					control{name: "held-lease-passed", table: "duty_passes", after: set("duty_passes", 0, "boundary", at(0))},
@@ -1207,12 +1227,19 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 					control{name: "row-of-another-commit", table: "text_tree_builds",
 						after: add("text_tree_builds", map[string]any{"build_commit": otherCommit, "version": 10, "last_started": at(0)})},
 					control{name: "version-changed", table: "text_tree_builds", after: set("text_tree_builds", 1, "version", 11)},
-					control{name: "build-of-another-commit", table: "dashboard_builds", after: add("dashboard_builds", map[string]any{"build": "x-build", "commit": otherCommit})},
+					control{name: "build-no-own-registry-row-names", table: "dashboard_builds",
+						after: add("dashboard_builds", map[string]any{"build": "x-build", "entry": "/assets/index-x.js", "commit": ""})},
+					control{name: "build-of-its-commit-no-own-registry-row-names", table: "dashboard_builds",
+						after: add("dashboard_builds", map[string]any{"build": "x-build", "entry": "/assets/index-x.js", "commit": rCommit})},
+					control{name: "existing-build-restamped", table: "dashboard_builds", after: set("dashboard_builds", 0, "last_started_at", at(0))},
 					control{name: "asset-row-of-another-build", table: "dashboard_build_assets", after: add("dashboard_build_assets", map[string]any{"build": "h-build", "path": "/b.js"})},
 					control{name: "asset-of-no-own-build", table: "dashboard_assets", after: add("dashboard_assets", map[string]any{"path": "/c.js", "size": 3})},
 					control{name: "row-of-another-commit", table: "server_build_announcements",
 						after: add("server_build_announcements", map[string]any{"seq": 3, "commit": otherCommit, "published_at": nil})},
 					control{name: "earlier-row-published", table: "server_build_announcements", after: set("server_build_announcements", 0, "published_at", at(0))},
+					control{name: "receipt-of-another-build", table: "release_pass_receipts",
+						after: add("release_pass_receipts", map[string]any{"pass": "version-counts-fill", "build": otherCommit, "completed_at": at(-30 * time.Second)})},
+					control{name: "existing-receipt-renewed", table: "release_pass_receipts", after: set("release_pass_receipts", 0, "completed_at", at(-30*time.Second))},
 					control{name: "position-moved", table: "issue_facts_cursor", after: set("issue_facts_cursor", 0, "position", 42)},
 					control{name: "events-at-set", table: "issue_facts_cursor", after: set("issue_facts_cursor", 0, "at", at(-30*time.Second))},
 					control{name: "ahead-at-moved-backward", table: "issue_facts_cursor", after: set("issue_facts_cursor", 1, "at", at(-10*time.Minute))},
@@ -4464,8 +4491,14 @@ type recoveryStartupSnapshot struct {
 const recoveryStartupLargeValue = 4096
 
 // recoveryStartupFillHold is the duty hold the keyword fill takes once a process serves
-// (textversions/fill.go fillHoldName), the one hold a process without NATS takes.
+// (textversions/fill.go fillHoldName).
 const recoveryStartupFillHold = "search-text-versions-fill"
+
+// recoveryStartupOutboxHold is the events outbox's publisher hold, which a process takes once it
+// serves, with NATS or without it, to relay the delivery intents (publisherHold and tryHold,
+// outbox/lease.go:23 and :438-445; startOutbox, cmd/dispatch/startup_outbox.go:33-34 and :60-77, at
+// B d00d0711).
+const recoveryStartupOutboxHold = "dispatch-outbox"
 
 // recoveryStartupPruneAge is how old a heartbeat must be before the registry's prune deletes its row
 // (processes.PruneAge): the rows of the processes the seeds kill, which never deregister.
@@ -4727,10 +4760,10 @@ func recoveryStartupChangedColumns(was, is map[string]json.RawMessage) []string 
 // recoveryStartupContext is what the allowances judge a row change by: the recovery commit and its
 // expectation, both snapshots, and what the after snapshot holds of the target's own: the registry
 // instances added under the recovery commit, every instance registered after the startup, the
-// dashboard builds added under the recovery commit and their assets, and the holder of the keyword
-// fill's hold, "" where it holds none. retained and dropped are, in the forced-retention case alone,
-// what its retention may take (allowRetention): the keys of the rows it may delete by table, and
-// the partitions of text_trees it may drop; nil otherwise.
+// dashboard builds those instances name and their assets, and the holder of the keyword fill's
+// hold, "" where it holds none. retained and dropped are, in the forced-retention case alone, what
+// its retention may take (allowRetention): the keys of the rows it may delete by table, and the
+// partitions of text_trees it may drop; nil otherwise.
 type recoveryStartupContext struct {
 	commit        string
 	expectation   recoveryStartupExpectation
@@ -4766,15 +4799,18 @@ func newRecoveryStartupContext(commit string, expectation recoveryStartupExpecta
 	for _, d := range recoveryStartupDeltas(before.Tables["server_processes"], after.Tables["server_processes"]) {
 		if d.Before == nil && recoveryStartupString(d.After, "commit") == commit {
 			c.instances[recoveryStartupString(d.After, "instance")] = true
+			// A registry row names the build of the web dist its process published (admit,
+			// processes.go:699-705; joinProcessRegistry, cmd/dispatch/startup_http.go:124-126;
+			// readinessBuildForDist, readiness_build.go:31, at B d00d0711), while the build's own row
+			// names no commit: Publish writes its build, entry and owner_lock_protocol and leaves
+			// commit at its default '' (dashboard/dashboard.go:141-143 at B d00d0711).
+			if build := recoveryStartupString(d.After, "dashboard_build"); build != "" {
+				c.builds[build] = true
+			}
 		}
 	}
 	for _, row := range after.Tables["server_processes"].Rows {
 		c.registered[recoveryStartupString(recoveryStartupDecode(row), "instance")] = true
-	}
-	for _, d := range recoveryStartupDeltas(before.Tables["dashboard_builds"], after.Tables["dashboard_builds"]) {
-		if d.Before == nil && recoveryStartupString(d.After, "commit") == commit {
-			c.builds[recoveryStartupString(d.After, "build")] = true
-		}
 	}
 	for _, row := range after.Tables["dashboard_build_assets"].Rows {
 		if columns := recoveryStartupDecode(row); c.builds[recoveryStartupString(columns, "build")] {
@@ -4867,11 +4903,12 @@ func recoveryStartupRetainedAllowance(table string) recoveryStartupAllowance {
 // recoveryStartupAllowances are the row changes R's boot code makes whatever the database holds, by
 // table: its migrations' schema_migrations rows (startup_database.go Migrate), its registry row and
 // the prune of rows ten minutes stale (processes.go Register and prune), the keyword fill's hold
-// (textversions), the passes of the leased loops the exercise does not hold (duty.Exclusive), its
-// display tree build (texttreefill.RecordBuild), its dashboard build (dashboard.Publish), its build
-// announcement (startup.Announcer), the stamps of its Legion facts pass, the keyword fill's hold on
-// its cursor row with the reach its batch stores, and, in the forced-retention case alone, the trees
-// and cursors its retention deletes as predicted (recoveryStartupRetainedAllowance).
+// (textversions) and the outbox's publisher hold (outbox), the passes of the leased loops the
+// exercise does not hold (duty.Exclusive), its display tree build (texttreefill.RecordBuild), its
+// dashboard build (dashboard.Publish), its build announcement (startup.Announcer), the receipts of
+// its release passes (readiness.RecordPassReceipt), the stamps of its Legion facts pass, the keyword
+// fill's hold on its cursor row with the reach its batch stores, and, in the forced-retention case
+// alone, the trees and cursors its retention deletes as predicted (recoveryStartupRetainedAllowance).
 // Every other table must keep its rows:
 // the work H owes is drained before H stops (recoveryOwedWork), and the target starts only once
 // no row of another build is live in the registry (recoveryLiveRegistryRows), so its facts pass
@@ -4902,11 +4939,23 @@ var recoveryStartupAllowances = map[string]recoveryStartupAllowance{
 	"server_process_mergeable_barriers":        recoveryStartupSideAllowance,
 	"server_process_rank_lock_order":           recoveryStartupSideAllowance,
 	"server_process_version_forms":             recoveryStartupSideAllowance,
+	// H's stop releases the outbox's publisher hold, deleting its row (publish, outbox/lease.go:575-580
+	// at B d00d0711 and H), and the target, the one process that serves between the two snapshots,
+	// takes it whether or not it has NATS (recoveryStartupOutboxHold), so its take adds the row.
 	"duty_holds": {
-		rule: "the keyword fill's hold " + recoveryStartupFillHold + " taken: its row added, or changed in holder, token and expires_at",
+		rule: "the keyword fill's hold " + recoveryStartupFillHold + " taken: its row added, or changed in holder, token and expires_at; " +
+			"the outbox's publisher hold " + recoveryStartupOutboxHold + " taken: its row added",
 		allows: func(c *recoveryStartupContext, d recoveryStartupDelta) bool {
-			return d.After != nil && recoveryStartupString(d.After, "name") == recoveryStartupFillHold &&
-				recoveryStartupOnly(d.Columns, "holder", "token", "expires_at")
+			if d.After == nil {
+				return false
+			}
+			switch recoveryStartupString(d.After, "name") {
+			case recoveryStartupFillHold:
+				return recoveryStartupOnly(d.Columns, "holder", "token", "expires_at")
+			case recoveryStartupOutboxHold:
+				return d.Before == nil
+			}
+			return false
 		},
 	},
 	"duty_passes": {
@@ -4941,7 +4990,7 @@ var recoveryStartupAllowances = map[string]recoveryStartupAllowance{
 	"text_trees":        recoveryStartupRetainedAllowance("text_trees"),
 	"text_tree_rebuild": recoveryStartupRetainedAllowance("text_tree_rebuild"),
 	"dashboard_builds": {
-		rule: "its own build's row added",
+		rule: "the row of its own build, the one its registry row names, added",
 		allows: func(c *recoveryStartupContext, d recoveryStartupDelta) bool {
 			return d.Before == nil && c.builds[recoveryStartupString(d.After, "build")]
 		},
@@ -4962,6 +5011,18 @@ var recoveryStartupAllowances = map[string]recoveryStartupAllowance{
 		rule: "an announcement of its own commit added",
 		allows: func(c *recoveryStartupContext, d recoveryStartupDelta) bool {
 			return d.Before == nil && recoveryStartupString(d.After, "commit") == c.commit
+		},
+	},
+	// A boot whose migrate step is off runs the release passes before it serves, and the version
+	// counts fill, the decisions step's first phase and, where a project is listed, the parent status
+	// repair each record their receipt for the release build (startup_database.go:201-219,
+	// startup_application.go:97-115, release_passes.go:120, :158 and :179,
+	// readiness/readiness.go:46-53 at B d00d0711): the stamped commit (release_build.go:16-24), which
+	// the image stamps from LEGION_COMMIT (docker/Dockerfile:89).
+	"release_pass_receipts": {
+		rule: "a receipt of its own build added",
+		allows: func(c *recoveryStartupContext, d recoveryStartupDelta) bool {
+			return d.Before == nil && recoveryStartupString(d.After, "build") == c.commit
 		},
 	},
 	// A pass writes every row (legionfacts/feeds.go:981-1000 at R): each row's updated_at, and the
