@@ -14,9 +14,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"the result line the record would answer, with nothing recorded and no event appended. " +
 			resultLineMarksText + " A closed issue, " +
 			"a screenshot and a check reworded while the record writes are refused by the record alone. " +
-			"A pass of a check of any when whose negative_control is absent, empty or whitespace alone is 400 " +
-			"NEGATIVE_CONTROL_REQUIRED, asked once the check is resolved, so after 400 UNKNOWN_CHECK; the record " +
-			"asks it again after 409 ISSUE_CLOSED. 404 ISSUE_NOT_FOUND.",
+			"Only a before_merge pass with an absent, empty or whitespace-only negative_control returns 400 NEGATIVE_CONTROL_REQUIRED. " +
+			"The dry run checks this after resolving the check. The record checks it after the closed-issue refusal. " +
+			"404 ISSUE_NOT_FOUND.",
 		Handler:  s.dryRunIssueResultV2,
 		Resource: "dry-run", Kind: kindComputation,
 		Body:  requestBody{Kind: bodyJSON, Type: checkResultInput{}},
