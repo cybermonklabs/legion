@@ -159,18 +159,12 @@ func TestTheOutputIsCutAt2000Characters(t *testing.T) {
 	}
 }
 
-// TestEachCommitStatusKeepsItsStateCreatedAtAndTexts holds a commit status of each state GitHub
-// gives, pending among them, to every field the contract names for it, each kept through its JSON
-// text under the names a reader reads. A status names no creator (INFRA-7179's spec v29 dropped
-// it).
+// Event-fed statuses carry every value GitHub's lane keeps, without the creator required by
+// the legacy revision format.
 func TestEachCommitStatusKeepsItsStateCreatedAtAndTexts(t *testing.T) {
 	statusMembers := map[string]string{
 		"Context": "context", "State": "state", "CreatedAt": "created_at", "TargetURL": "target_url",
 		"Description": "description", "ID": "id",
-	}
-	statusType := reflect.TypeFor[cievidence.Status]()
-	if statusType.NumField() != len(statusMembers) {
-		t.Errorf("the contract's status has %d fields, want %d: name a new one here", statusType.NumField(), len(statusMembers))
 	}
 	for _, state := range []cievidence.StatusState{cievidence.StatePending, cievidence.StateSuccess, cievidence.StateFailure, cievidence.StateError} {
 		t.Run(string(state), func(t *testing.T) {
@@ -186,6 +180,9 @@ func TestEachCommitStatusKeepsItsStateCreatedAtAndTexts(t *testing.T) {
 			var members map[string]json.RawMessage
 			if err := json.Unmarshal(text, &members); err != nil {
 				t.Fatal(err)
+			}
+			if len(members) != len(statusMembers) {
+				t.Errorf("the event-fed status has unexpected JSON members: %s", text)
 			}
 			for field, member := range statusMembers {
 				value, ok := fieldAt(reflect.ValueOf(decoded), field)
