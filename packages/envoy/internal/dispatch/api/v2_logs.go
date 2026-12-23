@@ -1,5 +1,19 @@
 package api
 
+// v2_logs.go is logs of /api/v2 (R5 of dispatch://INFRA-4071/spec): the
+// global event log, an issue's and a project document's event logs, the reference graph's edges of
+// one node, and the caller's Inbox threads; a post's corrections are
+// v2_threads.go's (correctionPosition). Each is a list with one position field, which its row
+// names (routeRow.Position) and its index entry and description carry: after and before read that
+// field (the references are in created_at order, newest first, unless sort names another order or,
+// with no sort, an after reads up source_seq and a before alone down it; the caller's threads take
+// a position under state=dismissed alone), and a value that is no position of it, or an after
+// above the last one the log has written, is 400 POSITION_INVALID naming the parameter and the
+// field. Each takes limit and offset beside them, and answers the envelope with its exact total -
+// but the global event log and the caller's dismissed threads, whose total is null (logPage):
+// counting the global log costs about ten times its page for a reader near the oldest event, and
+// counting the dismissed threads is a count of every thread the caller has ever dismissed.
+
 import (
 	"cmp"
 	"context"
@@ -20,6 +34,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+// The refusals a /api/v2 read of a list declares, one code per condition (R7): a query key the
+// route does not declare, and a limit or an offset outside the route's bounds (R4, R1.4); and a
+// log's position that names none of its positions (R5).
 var (
 	undeclaredKeyRefusal = apicode.Refusal{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown}
 	limitRefusal         = apicode.Refusal{Condition: apicode.LimitOutOfBounds, Code: apicode.InvalidLimit}
@@ -27,10 +44,15 @@ var (
 	positionRefusal      = apicode.Refusal{Condition: apicode.PositionMalformed, Code: apicode.PositionInvalid}
 )
 
+// listRefusals are the refusals of a list route, with the route's own after them.
 func listRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{undeclaredKeyRefusal, limitRefusal, offsetRefusal}, more...)
 }
 
+// The position fields of this file's logs (R5; a post's corrections read correctionPosition,
+// v2_threads.go): an owner's events by seq, the global log by id, the references by source_seq,
+// each mention's publication position, and the caller's dismissed threads by when each was
+// dismissed, ties broken by the thread's id.
 var (
 	seqPosition       = positionField{Field: "seq", Type: positionInteger}
 	eventIDPosition   = positionField{Field: "id", Type: positionInteger}
@@ -38,6 +60,8 @@ var (
 	dismissedPosition = positionField{Field: "dismissed_at,thread_id", Type: positionTimeAndID}
 )
 
+// ownerLogText is what the descriptions of an issue's and a document's event log say alike: the
+// position, the filters, the order, the bounds and the refusal of a position.
 const ownerLogText = "Position: seq, each event's place in its owner's log. after=<seq> keeps the events above it and " +
 	"before=<seq> those below it, both together a window; ids=<id>,<id>... (event ids, at most 50) keeps those events alone. " +
 	"sort=seq (the default, oldest first) or -seq; with no sort, a before alone reads down from it, newest first, so a before " +
@@ -46,58 +70,93 @@ const ownerLogText = "Position: seq, each event's place in its owner's log. afte
 	"integer from 0 to 2147483647 (the largest seq the store holds), is 400 POSITION_INVALID naming the parameter and " +
 	"seq; more than 50 ids is 400 INVALID_QUERY."
 
+// eventLogV2Query is GET /api/v2/events's query: one page of the whole event log, by id.
 type eventLogV2Query struct {
 	pageQuery
-	After  *string   `query:"after"`
-	Before *string   `query:"before"`
-	Sort   querySort `query:"sort" enum:"id" default:"id"`
+	// After keeps the events above this id, and Before those below it: each an event id, read
+	// by integerPositions rather than by the decoder, so one that is no id is the log's own
+	// refusal, POSITION_INVALID, naming the field (R5).
+	After  *string `query:"after"`
+	Before *string `query:"before"`
+	// Sort is id, oldest first, or -id, newest first.
+	Sort querySort `query:"sort" enum:"id" default:"id"`
 }
 
+// ownerEventsV2Query is the query of an issue's and a project document's event log: one page of
+// it, by seq.
 type ownerEventsV2Query struct {
 	pageQuery
-	After  *string   `query:"after"`
-	Before *string   `query:"before"`
-	IDs    []int64   `query:"ids,comma" min:"1"`
-	Sort   querySort `query:"sort" enum:"seq" default:"seq"`
+	// After keeps the events above this seq, and Before those below it.
+	After  *string `query:"after"`
+	Before *string `query:"before"`
+	// IDs keeps these events alone, by event id, at most maxEventIDs of them.
+	IDs []int64 `query:"ids,comma" min:"1"`
+	// Sort is seq, oldest first, or -seq, newest first.
+	Sort querySort `query:"sort" enum:"seq" default:"seq"`
 }
 
+// maxEventIDs is the most event ids one read of an owner's log names, as parseEventIDs holds
+// /api/v1's to.
 const maxEventIDs = 50
 
+// referencesV2Query is GET /api/v2/references's query: the edges of one node.
 type referencesV2Query struct {
 	pageQuery
-	To     string    `query:"to"`
-	From   string    `query:"from"`
-	Kind   []string  `query:"kind,comma"`
-	After  *string   `query:"after"`
-	Before *string   `query:"before"`
-	Sort   querySort `query:"sort" enum:"created_at,source_seq" default:"-created_at"`
+	// To reads the backlinks of this dispatch:// reference and From its links; exactly one.
+	To   string `query:"to"`
+	From string `query:"from"`
+	// Kind keeps only these edge kinds.
+	Kind []string `query:"kind,comma"`
+	// After keeps the mentions above this source_seq, up to the event log's safe horizon, and
+	// Before those below it.
+	After  *string `query:"after"`
+	Before *string `query:"before"`
+	// Sort is -created_at, newest first, created_at, source_seq or -source_seq.
+	Sort querySort `query:"sort" enum:"created_at,source_seq" default:"-created_at"`
 }
 
+// referencesV2 is the body GET /api/v2/references answers: the envelope of the node's edges, each
+// as GET /api/v1/references answers it (graphEdgeRead, its excerpt's text_tree for a caller that
+// sent Dispatch-Trees: 1), with the node and the kinds this build does not emit beside it.
 type referencesV2 struct {
 	Node         graphNodeRead `json:"node"`
 	UnknownKinds []string      `json:"unknown_kinds,omitempty"`
 	page[graphEdgeRead]
 }
 
+// myThreadsV2Query is GET /api/v2/me/threads's query.
 type myThreadsV2Query struct {
 	pageQuery
-	Kind     []string `query:"kind,comma" enum:"reply,agent"`
-	State    string   `query:"state" enum:"unread,inbox,dismissed" default:"unread"`
-	After    *string  `query:"after"`
-	Before   *string  `query:"before"`
-	Issue    string   `query:"issue"`
-	Artifact string   `query:"artifact"`
+	// Kind is the kinds of row answered; none is reply alone.
+	Kind []string `query:"kind,comma" enum:"reply,agent"`
+	// State is unread, inbox or dismissed.
+	State string `query:"state" enum:"unread,inbox,dismissed" default:"unread"`
+	// After and Before bound a page of the dismissed threads, each the dismissed_at and thread_id
+	// of a row: After keeps the rows dismissed after it, oldest dismissal first, and Before the
+	// rows dismissed before it, newest dismissal first where no After is given.
+	After  *string `query:"after"`
+	Before *string `query:"before"`
+	// Issue and Artifact narrow the rows to one owner's threads.
+	Issue    string `query:"issue"`
+	Artifact string `query:"artifact"`
 }
 
+// myThreadsV2 is the body GET /api/v2/me/threads answers: the envelope, its total null under
+// state=dismissed (logPage), with the snapshot every row was read in beside it.
 type myThreadsV2 struct {
 	logPage[displaymodel.MyReplyRow]
 	AsOf time.Time `json:"as_of"`
 }
 
+// logPositions are the after and before one read of a log names, each nil where it names none.
 type logPositions struct {
 	after, before *int64
 }
 
+// integerPositions reads the after and before a request gives a log whose position is an integer
+// (R5): each an integer of 0 or more, or 400 POSITION_INVALID naming the parameter and the field.
+// An after above the last position the log has written is the same refusal, as there is nothing
+// above it to read; last reads that position, and only when an after is given.
 func integerPositions(after, before *string, field string, last func() (int64, error)) (logPositions, error) {
 	var positions logPositions
 	for _, position := range []struct {
@@ -129,10 +188,14 @@ func integerPositions(after, before *string, field string, last func() (int64, e
 	return positions, nil
 }
 
+// knownPosition is a last position integerPositions reads where the caller already holds it.
 func knownPosition(last int64) func() (int64, error) {
 	return func() (int64, error) { return last, nil }
 }
 
+// highestEventID is the highest event id written, the last position of the global event log and
+// of the references: max(id), not the safe horizon, so an after the next read will reach is no
+// refusal.
 func (s *server) highestEventID(ctx context.Context) func() (int64, error) {
 	return func() (int64, error) {
 		var highest int64
@@ -143,6 +206,10 @@ func (s *server) highestEventID(ctx context.Context) func() (int64, error) {
 	}
 }
 
+// logOrder is the order one read of a log is answered in: the sort the request names, and where it
+// names none, up the log's position field from an after and down it from a before that comes
+// alone, and otherwise the route's own default. A before reads down because a page ends at it: a
+// before past the end of the log answers its newest page (R5).
 func logOrder(r *http.Request, sort querySort, field string, positions logPositions) querySort {
 	if decoded, ok := decodedV2(r); ok {
 		if _, named := decoded.values["sort"]; named {
@@ -158,6 +225,7 @@ func logOrder(r *http.Request, sort querySort, field string, positions logPositi
 	return sort
 }
 
+// sqlDirection is the ORDER BY direction of a sort.
 func sqlDirection(sort querySort) string {
 	if sort.Descending {
 		return "desc"
@@ -165,6 +233,8 @@ func sqlDirection(sort querySort) string {
 	return "asc"
 }
 
+// listEventLogV2 answers GET /api/v2/events: one page of the global event log by id, capped at the
+// safe horizon as GET /api/v1/events/log is (listEventLog), with a null total.
 func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -204,6 +274,7 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, logPage[model.Event]{Items: events, Total: nil, Limit: query.Limit, Offset: query.Offset})
 }
 
+// ownerEventsRead is one read of an owner's event log, as an /api/v2 request names it.
 type ownerEventsRead struct {
 	logPositions
 	ids  []int64
@@ -211,6 +282,11 @@ type ownerEventsRead struct {
 	page pageQuery
 }
 
+// ownerEventsReadOf reads an owner's log's query: its positions against last, the log's last seq,
+// its ids, and its order. A seq is kept in an integer column (events.seq, fitsIntegerColumn), so
+// a position past that column's range is no position of any owner's log and is refused as any
+// position that is none, 400 POSITION_INVALID, before a query is made with it, where /api/v1's
+// lists refuse it 400 INVALID_QUERY (parseEventPosition).
 func ownerEventsReadOf(r *http.Request, query ownerEventsV2Query, last int64) (ownerEventsRead, error) {
 	positions, err := integerPositions(query.After, query.Before, seqPosition.Field, knownPosition(last))
 	if err != nil {
@@ -234,6 +310,8 @@ func ownerEventsReadOf(r *http.Request, query ownerEventsV2Query, last int64) (o
 	}, nil
 }
 
+// readOwnerEventsV2 reads one page of owner's event log, an issue's or a document's, as read names
+// it and who may see it, and the count of every event its filters keep, the page's total.
 func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner owner, read ownerEventsRead) (page[model.Event], error) {
 	var arguments []any
 	argument := func(value any) string {
@@ -259,6 +337,10 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 		conditions = append(conditions, "e.id = any("+argument(read.ids)+")")
 	}
 	where := strings.Join(conditions, " and ")
+	if owner.IssueKey != nil {
+		visible, bound := childEventVisibility(ctx, arguments)
+		where, arguments = where+visible, bound
+	}
 	var total int
 	if err := s.deps.Store.Pool.QueryRow(ctx, `select count(*) from events e where `+where, arguments...).Scan(&total); err != nil {
 		return page[model.Event]{}, fmt.Errorf("count the owner's events: %w", err)
@@ -272,9 +354,14 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 	return newPage(events, total, read.page), nil
 }
 
+// eventFeedV2Route names the kept answers of GET /api/v2/issues/{key}/events apart from those of
+// /api/v1's feed (eventFeedRoute), whose bodies for the same issue and query differ.
 const eventFeedV2Route = http.MethodGet + " /api/v2/issues/{key}/events"
 
-func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEventsRead, trees bool) string {
+// eventFeedV2ETag is eventFeedETag for the /api/v2 feed: the issue, its newest event sequence and
+// the query that pages it, read as read names it, under a line naming the version, so no
+// validator one version gave matches the other's answer.
+func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEventsRead, sight string, trees bool) string {
 	position := func(value *int64) string {
 		if value == nil {
 			return "none"
@@ -284,12 +371,18 @@ func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEve
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\ncreated=%d\nlast_seq=%d\nafter=%s\nbefore=%s\ndescending=%t\nlimit=%d\noffset=%d\n",
 		createdAt.UnixMicro(), lastSeq, position(read.after), position(read.before), read.sort.Descending, read.page.Limit, read.page.Offset)
+	if sight != "" {
+		_, _ = fmt.Fprintf(hash, "sight=%s\n", sight)
+	}
 	for _, id := range read.ids {
 		_, _ = fmt.Fprintf(hash, "id=%d\n", id)
 	}
 	return s.listETag(hash, trees)
 }
 
+// listIssueEventsV2 answers GET /api/v2/issues/{key}/events: one page of an issue's event log by
+// seq, under the ETag and the kept answers GET /api/v1/issues/{key}/events answers under
+// (listIssueEvents), keyed apart from that feed's.
 func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -310,11 +403,11 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	etag := s.eventFeedV2ETag(lastSeq, createdAt, read, trees)
-	if answerNotModified(w, r, etag) {
+	kept := listAnswerKeyFor(r, eventFeedV2Route, key, "")
+	kept.etag = s.eventFeedV2ETag(lastSeq, createdAt, read, kept.sight, trees)
+	if answerNotModified(w, r, kept.etag) {
 		return
 	}
-	kept := listAnswerKeyFor(r, eventFeedV2Route, key, etag)
 	if s.listAnswers.answer(w, kept) {
 		return
 	}
@@ -334,6 +427,9 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	s.writeListAnswer(w, kept, encoded, true)
 }
 
+// listArtifactEventsV2 answers GET /api/v2/artifacts/{id}/events: one page of a project document's
+// event log by seq, the document held to what GET /api/v1/artifacts/{id}/events holds it to
+// (documentOwnerFromRequest).
 func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -346,6 +442,8 @@ func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 	var lastSeq int64
 	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select last_seq from artifacts where id = $1`, artifact.ID).Scan(&lastSeq); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
+			// Removed since documentOwnerFromRequest read it, by an earlier build's removal, which
+			// kept no row: a document nothing holds.
 			s.writeHandlerError(w, r, errorf(apicode.ArtifactNotFound, "no document %s", artifact.ID))
 			return
 		}
@@ -368,6 +466,8 @@ func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, events)
 }
 
+// listReferencesV2 answers GET /api/v2/references: the read GET /api/v1/references makes
+// (readReferences), its since read as after, its edges kept below a before, ordered and paged.
 func (s *server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 	actor, human, err := s.optionalActor(r)
 	if err != nil {
@@ -400,6 +500,9 @@ func (s *server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, referencesV2{Node: answer.Node, UnknownKinds: answer.UnknownKinds, page: pageOf(edges, query.pageQuery)})
 }
 
+// sortReferenceEdges orders edges, which refs.Edges answers newest first (-created_at), by sort:
+// created_at is that order backwards, and source_seq orders by it, an edge with none after every
+// edge with one and ties left in the newest-first order.
 func sortReferenceEdges(edges []graphEdgeRead, sort querySort) {
 	switch {
 	case sort.Field == "created_at" && !sort.Descending:
@@ -417,6 +520,7 @@ func sortReferenceEdges(edges []graphEdgeRead, sort querySort) {
 	}
 }
 
+// boolOrder orders false before true.
 func boolOrder(left, right bool) int {
 	switch {
 	case left == right:
@@ -427,6 +531,9 @@ func boolOrder(left, right bool) int {
 	return -1
 }
 
+// listMyThreadsV2 answers GET /api/v2/me/threads: the read GET /api/v1/me/replies makes
+// (readMyReplies), paged by limit and offset in every state, the dismissed threads between an after
+// and a before in place of a cursor, and every state's total counted but the dismissed threads'.
 func (s *server) listMyThreadsV2(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
@@ -476,6 +583,9 @@ func (s *server) listMyThreadsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// The dismissed threads are every thread the caller has ever dismissed, read a page at a time
+	// from a position, so their total is not counted (null), as the global event log's is not;
+	// every other state's is the exact count readMyReplies read.
 	answer := myThreadsV2{logPage: logPage[displaymodel.MyReplyRow]{Items: response.Rows, Limit: query.Limit, Offset: query.Offset}, AsOf: response.AsOf}
 	if query.State != myRepliesStateDismissed {
 		answer.Total = &response.Total
@@ -483,6 +593,11 @@ func (s *server) listMyThreadsV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
+// dismissedThreadPosition reads a position of the dismissed threads, `<RFC3339 time>,<thread id>`,
+// that the parameter name gives: the dismissed_at and thread_id of a row, as the answer writes
+// them, the id in any spelling uuid.Parse reads, and kept in its canonical spelling, which is the
+// one Postgres's uuid reads for every one of them (it refuses urn:uuid:…). One that is not is 400
+// POSITION_INVALID naming the parameter and the two fields (R5).
 func dismissedThreadPosition(name, raw string) (*myRepliesCursor, error) {
 	at, thread, found := strings.Cut(raw, ",")
 	refusal := errorf(apicode.PositionInvalid,
@@ -500,6 +615,9 @@ func dismissedThreadPosition(name, raw string) (*myRepliesCursor, error) {
 	return &myRepliesCursor{at: at, thread: parsed.String()}, nil
 }
 
+// dismissedAfterWritten refuses an after above the last position the caller's dismissed threads
+// hold, 400 POSITION_INVALID naming after and the two fields (R5): no thread has been dismissed at
+// or after it, so it names no row this log has written.
 func dismissedAfterWritten(ctx context.Context, tx pgx.Tx, login, raw string, after *myRepliesCursor, visibility []byte) error {
 	var reached bool
 	if err := tx.QueryRow(ctx, myDismissedReachesQuery, login, after.at, after.thread, visibility).Scan(&reached); err != nil {

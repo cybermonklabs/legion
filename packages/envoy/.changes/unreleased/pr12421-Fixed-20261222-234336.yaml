@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Envoy and Dispatch's per-issue event endpoints omit a parent's child event when the reader cannot see the child's project. Readers with access to both projects still receive the complete event.
+  New status-change comments omit cross-project issue keys and status transitions. Same-project comments keep their details.
+time: 2026-12-22T23:43:36Z
+custom:
+    Issue: pr12421
