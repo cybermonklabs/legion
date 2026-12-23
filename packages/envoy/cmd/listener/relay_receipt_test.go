@@ -667,7 +667,8 @@ func TestAWholeFrameDoneSendsItsReceiptWhateverNoticeWentOutUnderTheFrame(t *tes
 			msg := bus.SessionMessage{Subject: stored.Subject, Header: stored.Header, Data: stored.Data, StreamSeq: stored.Sequence, StoredAt: stored.Time, Delivered: 1}
 			send := func(gap bool, reason bus.RelayGapReason) relayedFrame {
 				t.Helper()
-				if err := rig.relays.sendFrame(ctx, run, msg, frameStream, gap, reason, whole.msg.Reply); err != nil {
+				frame := &relayFrame{streamID: frameStream, gap: gap, gapReason: reason, reply: whole.msg.Reply}
+				if err := rig.relays.sendFrame(ctx, run, msg, frame); err != nil {
 					t.Fatalf("send the frame again, gap mark %t: %v", gap, err)
 				}
 				return session.receive(t, 1)[0]

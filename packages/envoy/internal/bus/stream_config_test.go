@@ -176,6 +176,20 @@ func TestEnsureStreamWithConfig_updatesMaxAgeWhenExistingStreamDiffers(t *testin
 	}
 }
 
+func TestStreamKeepsDirectSendReceiptsAndGitHubRateEvents(t *testing.T) {
+	t.Parallel()
+	subjects := StreamCarriedSubjects()
+	filters := retentionFilters(subjects)
+	for _, lane := range []string{"envoy.private.direct_send.>", "notifications.envoy.github_rate.>"} {
+		if !slices.Contains(subjects, lane) {
+			t.Errorf("stream generation %d does not carry %s", streamConfigGeneration, lane)
+		}
+		if !slices.Contains(filters, lane) {
+			t.Errorf("retention durable %s does not keep %s", RetentionDurable, lane)
+		}
+	}
+}
+
 func TestNoListenerConsumerFilterTakesTheGithubRateLane(t *testing.T) {
 	t.Parallel()
 	lane := contracts.GithubRateTopicPrefix + ">"
