@@ -9,6 +9,9 @@
         "array"
       ]
     },
+    "block_id": {
+      "type": "string"
+    },
     "id": {
       "type": "string"
     },
