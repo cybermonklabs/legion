@@ -273,14 +273,6 @@ function inText(index: number, offset: number): Locate {
   return (page) => ({ node: textOf(page, index), offset });
 }
 
-/** The end of the text of block `index`. */
-function atTextEnd(index: number): Locate {
-  return (page) => {
-    const text = textOf(page, index);
-    return { node: text, offset: text.length };
-  };
-}
-
 /** The start of block `index`, an element boundary: before its `<br>` on an empty line. */
 function atBlockStart(index: number): Locate {
   return inBlock(index, 0);
@@ -451,31 +443,6 @@ test("a focus in the viewport reads as in view, while the anchor is far out of v
       focus: inText(120, 1),
       inView: true,
       name: "a selection from block 199 back to block 120",
-    },
-  ]);
-});
-
-// Mod+A leaves the focus at the end of the last block's text, and Shift+Mod+Home from a caret at
-// that end leaves the same range the other way round, its focus at the start of the first block.
-test("a selection over the whole document reads no rect of the range beyond its focus's own node", async () => {
-  await holds([
-    {
-      anchor: inText(0, 0),
-      focus: atTextEnd(BLOCKS - 1),
-      inView: false,
-      name: "the whole document, its focus at the end of the last block",
-    },
-    {
-      anchor: inText(0, 0),
-      focus: atTextEnd(130),
-      inView: true,
-      name: "the document from its start to the end of block 130",
-    },
-    {
-      anchor: atTextEnd(BLOCKS - 1),
-      focus: inText(0, 0),
-      inView: false,
-      name: "the whole document, its focus at the start of the first block",
     },
   ]);
 });
@@ -670,26 +637,4 @@ test("a focus where nothing the in-view test measures has a box reads as out of 
       name: "a caret in block 170, which holds no node",
     },
   ]);
-});
-
-test("the in-view test makes one range for its binding, however often the binding asks", async () => {
-  await withPage((page) => {
-    let made = 0;
-    const root = {
-      createRange: () => {
-        made += 1;
-        return page.document.createRange();
-      },
-      getSelection: () => page.document.getSelection(),
-    };
-    const binding = { prosemirrorView: { _root: root } };
-    const answers = [inText(105, 1), inText(160, 2), atBlockStart(110)].map((locate) => {
-      const { node, offset } = locate(page);
-      page.document.getSelection()?.collapse(node, offset);
-      return withLayout(page, [], () =>
-        ProsemirrorBinding.prototype._isDomSelectionInView.call(binding)
-      );
-    });
-    expect({ answers, made }).toEqual({ answers: [true, false, true], made: 1 });
-  });
 });

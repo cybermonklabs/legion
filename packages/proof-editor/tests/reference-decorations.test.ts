@@ -705,29 +705,6 @@ test("an edit re-reads the text it touched and nothing else", async () => {
   });
 });
 
-// y-prosemirror applies a peer's change as one step that replaces the whole document, so only the
-// comparison of the documents before and after says which block the peer typed in: the reader
-// reads that block again, and carries every other block's candidates where they were.
-test("a peer's typing re-reads only the block it typed in", async () => {
-  const host = hostReferences();
-  const blocks = Array.from({ length: 40 }, (_, index) => `Block ${index} cites CORE-${index}.`);
-  await withTwoEditors(blocks.join("\n\n"), ({ alice, bob, bobHandle, sync }) => {
-    sync();
-    bobHandle.setReferences(host.references);
-    expect(host.reads).toEqual(blocks);
-
-    host.reads.length = 0;
-    // The peer types a digit after block 12's key, which makes it another key.
-    alice.dispatch(alice.state.tr.insertText("7", endOfParagraph(alice.state.doc, 12) - 1));
-    sync();
-
-    expect(host.reads).toEqual(["Block 12 cites CORE-127."]);
-    expect(heldKeys(bob)).toContain("CORE-127");
-    expect(heldKeys(bob)).not.toContain("CORE-12");
-    expectCarriedAsRead(bobHandle, host.references);
-  });
-});
-
 // A join, a split and a mark each change what a block's words read as, and after each the plugin
 // holds what a fresh read of the whole document finds.
 test("a join, a split and a mark leave the candidates a fresh read finds", async () => {

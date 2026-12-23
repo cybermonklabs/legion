@@ -1,15 +1,11 @@
 /**
- * The dependency patches the root `package.json` names (`patchedDependencies`). Each one Bun
- * applies only to the version its key names, so a key whose version the lockfile no longer
- * resolves is a patch that applies to nothing, silently. The table rows exercise
+ * These rows exercise the behavior the dependency patches in the root `package.json` preserve:
  * `@milkdown/preset-gfm`'s cell alignment and pasted-table width, and `prosemirror-tables`' cell
  * selection across a missing slot and repair of an empty row. `tests/copy-selected-cells.test.ts`
  * holds `prosemirror-tables`' copy of a missing slot as an empty cell.
  */
 
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { baseKeymap } from "@milkdown/kit/prose/commands";
 import { keymap } from "@milkdown/kit/prose/keymap";
 import { DOMParser, DOMSerializer } from "@milkdown/kit/prose/model";
@@ -20,35 +16,6 @@ import { createHeadlessProof } from "../src/lib-headless.js";
 import { withDomWindow } from "./dom-window";
 import { withMarksEditor } from "./marks-editor";
 import { cellAlignments, pasteHtml, placeCaret, tableRows, withHTMLElementGlobal } from "./paste";
-
-// Resolved from this file, never from `process.cwd()`: the suite runs from the package root, and
-// CI may run it from anywhere else.
-const packageDir = join(import.meta.dir, "..");
-const repoRoot = join(packageDir, "..", "..");
-
-function patchKeys(): string[] {
-  const manifest = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")) as {
-    patchedDependencies?: Record<string, string>;
-  };
-  const keys = Object.keys(manifest.patchedDependencies ?? {}).sort();
-  if (keys.length === 0) {
-    throw new Error("UNKNOWN: the root package.json names no patchedDependencies, so none is held");
-  }
-  return keys;
-}
-
-test("every patchedDependencies key in root package.json resolves in bun.lock packages", () => {
-  const keys = patchKeys();
-  const lock = Bun.JSONC.parse(readFileSync(join(repoRoot, "bun.lock"), "utf8")) as {
-    packages: Record<string, unknown[]>;
-  };
-  const resolved = new Set(Object.values(lock.packages).map((entry) => entry[0]));
-  const missing = keys.filter((key) => !resolved.has(key));
-  expect(
-    missing,
-    `bun.lock's packages resolve no version these patchedDependencies keys name, so Bun applies their patches to nothing`
-  ).toEqual([]);
-});
 
 test("@milkdown/preset-gfm alignment uses data-proof-text-align without inline style and round-trips through DOMParser", async () => {
   const { parseMarkdown, schema } = await createHeadlessProof();

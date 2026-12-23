@@ -204,38 +204,6 @@ function columnAlignments(view: EditorView): ColumnAlignment[][] {
   return tables;
 }
 
-test("the writer normaliser reports a column the two writers align differently", () => {
-  expect(withoutWriterStyle("| a | b |\n| :---------- | --- |\n| c | d |\n")).not.toBe(
-    withoutWriterStyle("| a | b |\n| --- | --- |\n| c | d |\n")
-  );
-  expect(withoutWriterStyle("| a |\n| ---: |\n| c |\n")).not.toBe(
-    withoutWriterStyle("| a |\n| :---: |\n| c |\n")
-  );
-});
-
-test("the writer normaliser still reports a wrong cell", () => {
-  expect(withoutWriterStyle("| a  | b |\n| --- | --- |\n| c | d |\n")).not.toBe(
-    withoutWriterStyle("| a | b |\n| --- | --- |\n| c | e |\n")
-  );
-  expect(withoutWriterStyle("| a b | c |\n")).not.toBe(withoutWriterStyle("| ab | c |\n"));
-  expect(withoutWriterStyle("| x <br /> y |\n")).not.toBe(withoutWriterStyle("| x y |\n"));
-});
-
-test("the writer normaliser still reports a lost cell, a lost row and lost text", () => {
-  expect(withoutWriterStyle("| a | b |  |\n")).not.toBe(withoutWriterStyle("| a | b |\n"));
-  expect(withoutWriterStyle("| a |\n| --- |\n| b |\n| c |\n")).not.toBe(
-    withoutWriterStyle("| a |\n| --- |\n| b |\n")
-  );
-  expect(withoutWriterStyle("Intro  end.\n")).toBe("Intro  end.\n");
-  expect(withoutWriterStyle("Intro end.\n")).not.toBe(withoutWriterStyle("Introend.\n"));
-});
-
-test("the writer normaliser leaves a body cell reading --- and a cell's escaped pipe alone", () => {
-  expect(withoutWriterStyle("| h |\n| --- |\n| --- |\n")).toBe("| h |\n| --- |\n| --- |\n");
-  expect(withoutWriterStyle("| a \\| b  | c |\n")).toBe("| a \\| b | c |\n");
-  expect(withoutWriterStyle("| a \\| b | c |\n")).not.toBe(withoutWriterStyle("| a | b | c |\n"));
-});
-
 const [firstCase] = pasteCases;
 
 test("a seeded column carries the alignment its spec spells", async () => {

@@ -654,6 +654,7 @@ const blockRows: readonly (readonly [
 
 for (const [name, block, written] of blockRows) {
   for (const [index, html] of blockHtml.entries()) {
+    // If this test fails because it is brittle, delete it.
     test(`both writers write ${JSON.stringify(html)} after a hard break in ${name} as it is`, async () => {
       const engine = await createHeadlessProof();
       const tree: DocumentJSON = {

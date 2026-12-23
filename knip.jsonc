@@ -1,7 +1,6 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema-jsonc.json",
   "ignore": [
-    "packages/proof-editor/copies/**",
     "docs/research/**",
     "**/testdata/**",
     "**/fixtures/**",
