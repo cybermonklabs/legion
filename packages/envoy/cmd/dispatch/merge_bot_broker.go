@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -88,7 +89,7 @@ func mergeBotNeedsAppKey(boot bootConfig, app *auth.AppConfig) error {
 // bot profile refused` for each repository and profile, and refuses, naming each, a profile that
 // a repository's mode needs and that failed for that repository; a writing mode with no broker
 // configured is refused too.
-func openMergeBotWriter(ctx context.Context, boot bootConfig, app *auth.AppConfig, repos []string, log *slog.Logger, options ...githubapp.Option) (mergeBotWriter, error) {
+func openMergeBotWriter(ctx context.Context, boot bootConfig, app *auth.AppConfig, repos []string, log *slog.Logger, counted *githubrate.Counter, options ...githubapp.Option) (mergeBotWriter, error) {
 	var writing []string
 	for _, repo := range repos {
 		if mergeBotModeProfiles(boot.MergeBotModes.Of(repo)) != nil {
@@ -107,10 +108,11 @@ func openMergeBotWriter(ctx context.Context, boot bootConfig, app *auth.AppConfi
 	if err != nil {
 		return mergeBotWriter{}, err
 	}
+	probing := githubrate.WithCaller(ctx, mergebot.GitHubCaller)
 	var refusals []string
 	for _, repo := range writing {
 		mode := boot.MergeBotModes.Of(repo)
-		failed := broker.Probe(ctx, boot.GitHubAPIBase, []string{repo}, brokertokens.Profiles)
+		failed := broker.Probe(probing, boot.GitHubAPIBase, []string{repo}, brokertokens.Profiles, counted)
 		for _, profile := range brokertokens.Profiles {
 			err, refused := failed[profile]
 			if !refused {
@@ -126,7 +128,7 @@ func openMergeBotWriter(ctx context.Context, boot bootConfig, app *auth.AppConfi
 	if len(refusals) > 0 {
 		return mergeBotWriter{}, errors.New("the secrets broker refused a profile the merge bot needs: " + strings.Join(refusals, "; "))
 	}
-	gitHub, err := githubapp.New(app, boot.GitHubAPIBase, append(slices.Clip(options), githubapp.WithHTTPClient(broker.HTTPClient()))...)
+	gitHub, err := githubapp.New(app, boot.GitHubAPIBase, append(slices.Clip(options), githubapp.WithHTTPClient(broker.HTTPClient()), githubapp.WithRateCounter(counted))...)
 	if err != nil {
 		return mergeBotWriter{}, err
 	}

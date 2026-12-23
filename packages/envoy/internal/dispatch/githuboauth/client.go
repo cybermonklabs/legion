@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
@@ -21,6 +22,8 @@ const Timeout = 30 * time.Second
 const maxAnswer = 1 << 20
 
 const defaultAPIBase = "https://api.github.com"
+
+const GitHubCaller = "github_oauth"
 
 var (
 	ErrRefused = errors.New("GitHub refused the grant")
@@ -34,9 +37,13 @@ type Client struct {
 	http                   *http.Client
 }
 
-func New(clientID, clientSecret, webOrigin, apiBase string) *Client {
+func New(clientID, clientSecret, webOrigin, apiBase string, counted *githubrate.Counter) *Client {
 	if apiBase == "" {
 		apiBase = defaultAPIBase
+	}
+	transport := accesslog.GitHubTransport(nil)
+	if counted != nil {
+		transport = counted.CountingTransport(apiBase, transport)
 	}
 	return &Client{
 		clientID:     clientID,
@@ -44,7 +51,7 @@ func New(clientID, clientSecret, webOrigin, apiBase string) *Client {
 		webOrigin:    strings.TrimSuffix(webOrigin, "/"),
 		apiBase:      strings.TrimSuffix(apiBase, "/"),
 		http: &http.Client{
-			Transport:     accesslog.GitHubTransport(nil),
+			Transport:     transport,
 			Timeout:       Timeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
@@ -204,7 +211,7 @@ func (c *Client) Revoke(ctx context.Context, accessToken string) error {
 }
 
 func (c *Client) do(request *http.Request) (int, []byte, error) {
-	response, err := c.http.Do(request)
+	response, err := c.http.Do(request.WithContext(githubrate.WithCaller(request.Context(), GitHubCaller)))
 	if err != nil {
 		var failed *url.Error
 		if errors.As(err, &failed) {

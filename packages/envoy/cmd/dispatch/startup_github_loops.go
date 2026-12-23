@@ -191,8 +191,8 @@ func (startup *startupState) startGitHubLoops() {
 		// The bot's writes take the secrets broker's profiles, on the process's shared rate limits
 		// and count of calls to GitHub; a mode that writes refuses the start while a profile it
 		// needs is not served (openMergeBotWriter).
-		writer, err := openMergeBotWriter(ctx, boot, appCfg, mergeWindow, slog.Default(),
-			githubapp.WithLimits(ratelimit.New(database.Pool)), githubapp.WithRateCounter(gitHubCalls))
+		writer, err := openMergeBotWriter(ctx, boot, appCfg, mergeWindow, slog.Default(), gitHubCalls,
+			githubapp.WithLimits(ratelimit.New(database.Pool)))
 		if err != nil {
 			slog.Error("dispatch: open the merge bot's writer", "error", err)
 			startup.exitBoot()

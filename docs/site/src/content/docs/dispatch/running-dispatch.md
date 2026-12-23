@@ -854,9 +854,9 @@ its first reading, and after GitHub no longer has the repository it read before.
   prints, since it lists the primary App's installations alone; the cancel's `dispatch: merge
   group cancel request` lines carry those calls and their rate headers instead.
   Its calls with the cancel App's JWT appear in `app_jwt_own` under `merge_group_cancel`.
-  The account link's calls (`githuboauth`) count in neither own count: GitHub charges none of them
-  to an installation, since its `/user` read spends the person's own limit and its token requests
-  and revocation the App's OAuth client's.
+  GitHub account linking uses caller `github_oauth` in the request metrics and `github_rate` messages.
+  Its calls count in neither installation total: GitHub charges the account read to the person and the token requests to the OAuth client.
+  The merge bot's startup permission probes use caller `merge_bot` and installation `none` because Dispatch sees the broker's placeholder, not its installation token.
   The first counted call from each code path that names no kind logs a JSON `github_call_untagged`
   warning with the request's method, path, installation and caller stack.
 - `graphql_points_own` and `graphql_points_bound`: the GraphQL points of this server's own calls

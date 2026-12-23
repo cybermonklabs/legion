@@ -128,6 +128,36 @@ func openState(tb testing.TB) bus.KeyValue {
 	return state
 }
 
+func TestStandaloneSweepCountsGitHubCallsUnderWebhookRedelivery(t *testing.T) {
+	t.Parallel()
+	state := openState(t)
+	key, pem := githubtest.Key(t)
+	webhook := githubtest.NewWebhook(t, &key.PublicKey, clientID, nil)
+	counter := githubrate.NewCounter()
+	var callers []string
+	counter.SetRecorder(func(call githubrate.Call) { callers = append(callers, call.Caller) })
+	client, err := githubapp.New(&auth.AppConfig{ClientID: clientID, PEM: pem}, webhook.URL(), githubapp.WithRateCounter(counter))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sweeper := &redeliver.Sweeper{
+		GitHub: client,
+		Open:   func(context.Context) (bus.KeyValue, error) { return state, nil },
+		Logger: slog.New(slog.DiscardHandler),
+	}
+	if _, err := sweeper.Sweep(t.Context(), redeliver.Options{DryRun: true, Since: time.Now().Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if len(callers) == 0 {
+		t.Fatal("the standalone sweep counted no GitHub calls")
+	}
+	for _, caller := range callers {
+		if caller != "webhook_redelivery" {
+			t.Errorf("standalone sweep counted under %q, want webhook_redelivery", caller)
+		}
+	}
+}
+
 func (h *harness) sweeper() *redeliver.Sweeper {
 	return &redeliver.Sweeper{
 		GitHub: h.client,

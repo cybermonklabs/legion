@@ -393,7 +393,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	// where every setting a code exchange needs is set; the callback URL is the router's alone.
 	var githubOAuth *githuboauth.Client
 	if link := opts.GitHubLink; link.ClientID != "" && link.ClientSecret != "" && link.WebOrigin != "" {
-		githubOAuth = githuboauth.New(link.ClientID, link.ClientSecret, link.WebOrigin, opts.GitHubAPIBase)
+		githubOAuth = githuboauth.New(link.ClientID, link.ClientSecret, link.WebOrigin, opts.GitHubAPIBase, opts.GitHubRate)
 	}
 	apiDeps, err := api.NewDeps(api.DepsInput{
 		Store:                    opts.Store,

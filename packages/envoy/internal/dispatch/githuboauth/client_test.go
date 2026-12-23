@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/githubrate"
 )
 
 const (
@@ -102,6 +104,8 @@ func TestRequestsCarryTheirGrantAndLostAnswersAreUncertain(t *testing.T) {
 			_, _ = w.Write([]byte(`{"access_token":"`))
 		case r.URL.Path == "/login/oauth/access_token":
 			_, _ = w.Write([]byte(oauthExpiring))
+		case r.URL.Path == "/user":
+			_, _ = w.Write([]byte(githubUserExample))
 		case r.URL.Path == "/applications/Iv1.client/token":
 			w.WriteHeader(http.StatusNoContent)
 		default:
@@ -109,7 +113,10 @@ func TestRequestsCarryTheirGrantAndLostAnswersAreUncertain(t *testing.T) {
 		}
 	}))
 	t.Cleanup(github.Close)
-	client := New("Iv1.client", secret, github.URL, github.URL)
+	counter := githubrate.NewCounter()
+	calls := make(chan githubrate.Call, 4)
+	counter.SetRecorder(func(call githubrate.Call) { calls <- call })
+	client := New("Iv1.client", secret, github.URL, github.URL, counter)
 
 	tokens, err := client.Exchange(t.Context(), "the-code", "the-verifier", "https://dispatch.example/auth/github/callback")
 	if err != nil || tokens.AccessToken != "replaced-access-token-not-a-secret" {
@@ -122,6 +129,11 @@ func TestRequestsCarryTheirGrantAndLostAnswersAreUncertain(t *testing.T) {
 		exchange.form.Get("redirect_uri") != "https://dispatch.example/auth/github/callback" || exchange.form.Has("grant_type") {
 		t.Errorf("the exchange sent %+v", exchange)
 	}
+
+	if user, err := client.User(t.Context(), tokens.AccessToken); err != nil || user.ID != 1 {
+		t.Fatalf("read the linked account: %+v, %v", user, err)
+	}
+	<-requests
 
 	_, err = client.Refresh(t.Context(), "the-refresh-token")
 	if err == nil || errors.Is(err, ErrRefused) || errors.Is(err, ErrClient) || errors.Is(err, ErrUnsent) {
@@ -143,6 +155,14 @@ func TestRequestsCarryTheirGrantAndLostAnswersAreUncertain(t *testing.T) {
 	if revoke.method != http.MethodDelete || revoke.path != "/applications/Iv1.client/token" || revoke.authorization != request.Header.Get("Authorization") {
 		t.Errorf("the revocation sent %+v", revoke)
 	}
+	if len(calls) != 4 {
+		t.Fatalf("counted %d GitHub requests, want the exchange, user read, refresh and revocation", len(calls))
+	}
+	for _, operation := range []string{"exchange", "user read", "refresh", "revocation"} {
+		if got := (<-calls).Caller; got != "github_oauth" {
+			t.Errorf("%s counted under %q, want github_oauth", operation, got)
+		}
+	}
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -150,7 +170,7 @@ func TestRequestsCarryTheirGrantAndLostAnswersAreUncertain(t *testing.T) {
 	}
 	closed := "http://" + listener.Addr().String()
 	_ = listener.Close()
-	if _, err := New("Iv1.client", secret, closed, closed).Refresh(t.Context(), "the-refresh-token"); !errors.Is(err, ErrUnsent) {
+	if _, err := New("Iv1.client", secret, closed, closed, nil).Refresh(t.Context(), "the-refresh-token"); !errors.Is(err, ErrUnsent) {
 		t.Errorf("a refresh to an address nothing listens at: %v, want ErrUnsent", err)
 	}
 }

@@ -359,6 +359,7 @@ func (s *Sweeper) sweepAndReport(ctx context.Context) {
 // for a running sweep, every open one of the hook for a sweep given a window of its own; and then,
 // for a running sweep, the older stretch an earlier sweep left unfinished.
 func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
+	ctx = githubrate.WithCaller(ctx, string(githubreads.WebhookRedelivery))
 	if err := s.openState(ctx); err != nil {
 		return Report{}, err
 	}

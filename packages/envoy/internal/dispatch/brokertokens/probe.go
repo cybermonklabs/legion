@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -15,14 +16,18 @@ const gitHubAPI = "https://api.github.com"
 
 const readTimeout = 30 * time.Second
 
-func (c *Client) Probe(ctx context.Context, apiBase string, repos, profiles []string) map[string]error {
+func (c *Client) Probe(ctx context.Context, apiBase string, repos, profiles []string, counted *githubrate.Counter) map[string]error {
 	if apiBase == "" {
 		apiBase = gitHubAPI
 	}
 	apiBase = strings.TrimRight(apiBase, "/")
 	failed := map[string]error{}
-	client := c.HTTPClient()
-	defer client.CloseIdleConnections()
+	base := c.HTTPClient()
+	defer base.CloseIdleConnections()
+	client := *base
+	if counted != nil {
+		client.Transport = counted.CountingTransport(apiBase, client.Transport)
+	}
 	for _, profile := range profiles {
 		grant, err := c.Grant(ctx, profile)
 		if err != nil {
@@ -30,7 +35,7 @@ func (c *Client) Probe(ctx context.Context, apiBase string, repos, profiles []st
 			continue
 		}
 		for _, repo := range repos {
-			if err := readRepository(WithGrant(ctx, grant), client, apiBase, repo, grant.Placeholder); err != nil {
+			if err := readRepository(WithGrant(ctx, grant), &client, apiBase, repo, grant.Placeholder); err != nil {
 				failed[profile] = err
 				break
 			}

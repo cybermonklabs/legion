@@ -192,7 +192,7 @@ func TestBrokerTokensProbeReadsEachRepositoryThroughTheProxy(t *testing.T) {
 	rig.GitHub("api.github.test")
 	rig.Refuse(brokertokens.GITHUB_DISPATCH_CHECKS, "requester-not-listed")
 	client := newClient(t, rig)
-	failed := client.Probe(t.Context(), "https://api.github.test", []string{"cybermonklabs/legion"}, everyProfile[:5])
+	failed := client.Probe(t.Context(), "https://api.github.test", []string{"cybermonklabs/legion"}, everyProfile[:5], nil)
 	require.Len(t, failed, 1)
 	require.ErrorContains(t, failed[brokertokens.GITHUB_DISPATCH_CHECKS], "requester-not-listed")
 	var read []string

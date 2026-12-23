@@ -97,7 +97,7 @@ func newDriveRig(t *testing.T) *driveWorld {
 		app:                   &auth.AppConfig{ClientID: driveAppClientID, PEM: pemText},
 		githubAPIBase:         githubBase,
 		identity:              &onePrincipalIdentity{header: headerIdentity(raw), login: drivePerson, principal: drivePrincipal},
-		githubOAuth:           githuboauth.New(driveAppClientID, driveAppClientSecret, githubBase, githubBase),
+		githubOAuth:           githuboauth.New(driveAppClientID, driveAppClientSecret, githubBase, githubBase, nil),
 		envoyURL: driveListener(t, driveSessionsJSON, map[string][]string{
 			driveSession: {"notifications.dispatch.issue." + driveProject + "-1.>", "notifications.dispatch.document." + driveProject + ".>"},
 		}),

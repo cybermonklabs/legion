@@ -115,9 +115,7 @@ import (
 //   - webhook_redelivery: redeliver/listing.go and sweep.go.
 //   - rate_reading: cmd/dispatch/ratereading.go.
 //   - merge_state: cmd/dispatch/merge_state.go, from the merge-state reader's pass as main builds
-//     it (mergeStateLoop), over one record that owes a read: its repository token's mint and its
-//     merge-state query, on the context the loop's pass tags. Its catalog reads (ReadInstallations
-//     and ReadInstallationRepositoriesByID) run on the same context, for a topic record.
+//     it (mergeStateLoop), over a canonical record and a record that needs repository discovery.
 //   - merge_group_cancel: mergewindow/cancel/github.go and modes.go, from the cancel worker's pass
 //     (mergecancel.Worker.Pass), its event's asking run recorded (mergecancel.RecordRun) so the
 //     pass reads it. Its first call, the installation lookup of the read token's mint (readToken,
@@ -492,20 +490,34 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			if err := mergestate.Open(t.Context(), natsClient, 1); err != nil {
 				t.Fatalf("open the merge-state bucket: %v", err)
 			}
-			owed := mergestate.Record{PullRequest: mergestate.PullRequest{Owner: "acme", Repo: "merge-state", Number: "7"}, Owed: true, OwedSeq: 1}
-			value, err := json.Marshal(owed)
-			if err != nil {
-				t.Fatal(err)
-			}
 			bucket := &mergestate.Bound{Client: natsClient, Log: slog.New(slog.DiscardHandler)}
-			if _, err := bucket.Create(mergestate.Key(owed.PullRequest), value); err != nil {
-				t.Fatalf("store the record that owes a read: %v", err)
+			for _, pr := range []mergestate.PullRequest{
+				{Owner: "acme", Repo: "merge-state", Number: "7"},
+				{Owner: "acme", Repo: "widgets", Number: "8", TopicOnly: true},
+			} {
+				value, err := json.Marshal(mergestate.Record{PullRequest: pr, Owed: true, OwedSeq: 1})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := bucket.Create(mergestate.Key(pr), value); err != nil {
+					t.Fatalf("store the record that owes a read: %v", err)
+				}
 			}
 			loop, err := mergeStateLoop(natsClient, database, app, server.URL, counter)
 			if err != nil || loop == nil {
 				t.Fatalf("build the merge-state loop: %v, %v", loop, err)
 			}
+			endpoints := []string{"/app/installations", "/installation/repositories", "/repos/acme/merge-state/installation", "/app/installations/1/access_tokens", "/graphql"}
+			before := make([]int, len(endpoints))
+			for i, path := range endpoints {
+				before[i] = sentTo(path)
+			}
 			loop.Pass(t.Context())
+			for i, path := range endpoints {
+				if sentTo(path) <= before[i] {
+					t.Errorf("merge-state pass did not send a request to %s", path)
+				}
+			}
 		}},
 		{"merge_window_pass", "the merge window reconcile's complete pass (delivery.WindowReconcile.Pass)", "merge_window", func(t *testing.T) {
 			_ = window.Pass(t.Context())

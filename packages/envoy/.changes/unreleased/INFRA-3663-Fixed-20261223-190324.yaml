@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  Dispatch counts GitHub account linking and merge-bot startup probes under their own caller kinds, and the manual webhook redelivery sweep uses the same caller kind as the scheduled sweep.
+time: 2026-12-23T19:03:24Z

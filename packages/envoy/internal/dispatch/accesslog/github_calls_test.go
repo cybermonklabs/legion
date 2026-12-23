@@ -161,7 +161,7 @@ func TestTheAccessLineCountsTheRequestsGitHubCalls(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the App's client: %v", err)
 			}
-			link := githuboauth.New("Iv1.accesslog", "link-secret", fake.URL, fake.URL)
+			link := githuboauth.New("Iv1.accesslog", "link-secret", fake.URL, fake.URL, nil)
 			logged := &logtest.Buffer{}
 			accesslog.HandlerOn("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 				row.serve(t, r.Context(), app, link)
