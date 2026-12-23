@@ -37,7 +37,9 @@ private theorem sentFailureTimed {s t : RuleRunner.State} {p label event} {id : 
       rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with actual | ⟨_, observed⟩
       · exact actual
       · rcases failure with rfl | rfl <;> cases observed
+    | dropChildFailureDuty => rcases failure with impossible | impossible <;> cases impossible
   · cases move
+    case gapDropChildFailureDuty => rcases failure with impossible | impossible <;> cases impossible
     cases ‹GapControls.Step _ _ _ _ _›
     assumption
 
@@ -61,7 +63,12 @@ private theorem observeFailure {s t : TimedFleet.State} {id ticket edge}
     (result : t.results id = some (edge.receipt s.now))
     (cause : t.fleet.engine.failures id = some edge.cause) :
     NativeDuties.failedWorker s t edge id = some ticket.key := by
-  simp only [NativeDuties.failedWorker, known, if_pos ⟨worker, missing, sent, pending, ended, result, cause⟩]
+  have good : ticket.role = .worker ∧ s.results id = none ∧ s.sent id = edge.sent ∧
+      (NativeDuties.world s).daemon.attempts id = some ⟨ticket.key, .worker, .pending⟩ ∧
+      (NativeDuties.world t).daemon.attempts id = some ⟨ticket.key, .worker, .ended⟩ ∧
+      t.results id = some (edge.receipt s.now) ∧ t.fleet.engine.failures id = some edge.cause :=
+    ⟨worker, missing, sent, pending, ended, result, cause⟩
+  simp only [NativeDuties.failedWorker, known, ite_eq_left good]
 
 private theorem captureSequence (s : NativeDuties.State) {f g : TimedFleet.State} {edge id key}
     (observed : NativeDuties.failedWorker f g edge id = some key) (fresh : s.failures id = none) :
@@ -86,6 +93,8 @@ private theorem capturedSentFailure {r : Runner Original} {m id : Nat} {e : Time
     rcases route with route | route <;> rw [route] <;> rfl
   have move := r.nativeStepAt m _ rfl (by intro action impossible; rw [impossible] at captured; cases captured)
   have writes := (move.captureEdge configured captured).2.2
+  have original : r.policy m = Original := by simp [Runner.policy]
+  rw [original] at move
   refine ⟨?_, sentFailureTimed move failed seen⟩
   rcases kind with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> exact writes
 

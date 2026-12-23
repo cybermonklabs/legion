@@ -84,13 +84,13 @@ private theorem coreRetains {s t : World} {p event} (move : Move s p event t) : 
     rcases prior with older | ⟨_, live⟩
     · exact Or.inl older
     · simp [Issue.active, stopped] at live
-  case reparent => exact updated (by assumption) rfl (fun _ => sameShape rfl rfl)
-  case recordBasis => exact updated (by assumption) rfl (fun _ => sameShape rfl rfl)
+  case reparent => expose_names; exact updated (old := x) found rfl (fun _ => sameShape rfl rfl)
+  case recordBasis => expose_names; exact updated (old := x) found rfl (fun _ => sameShape rfl rfl)
   case close => exact updated (by assumption) rfl (fun _ => advance (Nat.lt_succ_self _))
   case stop =>
     expose_names
     exact stopPreserves (epoch.symm ▸ current)
-  case fenceMode => exact updated (by assumption) rfl (fun _ => sameShape rfl rfl)
+  case fenceMode => expose_names; exact updated (old := x) found rfl (fun _ => sameShape rfl rfl)
 
 private theorem engineRetains {s t : Engine.V7.State} {p event} (move : Engine.V7.Step s p event t) :
     RetainsRun s.world t.world := by
@@ -116,6 +116,9 @@ private theorem fleetRetains {s t : Fleet.State} {p event} (move : Fleet.Step s 
     | exact coreRetains (by assumption)
     | exact stopPreserves (by assumption)
     | contradiction
+    case answer =>
+      expose_names
+      exact admissionAnswerRetains s.admission r
   case work =>
     cases ‹WorkStep _ _ _ _› <;> first
     | exact unchanged rfl
@@ -135,29 +138,30 @@ private theorem timedRetains {s t : TimedFleet.State} {p event} (move : TimedFle
 private theorem observedRetains {s t : TimedFleet.State} {event}
     (move : AdmissionControls.DispatchObservation s event t) : RetainsRun (NativeDuties.world s) (NativeDuties.world t) := by
   cases move <;> try exact unchanged rfl
-  exact updated (by assumption) rfl (fun _ before => before.imp id fun ⟨same, _⟩ => ⟨same, Or.inl rfl⟩)
+  expose_names
+  exact updated (old := x) found rfl (fun _ before => before.imp id fun ⟨same, _⟩ => ⟨same, Or.inl rfl⟩)
 
 private theorem finalizedRetains {flag s t f g p event}
     (move : NativeFinalization.StepWith flag s f p event t g) : RetainsRun (NativeDuties.world f) (NativeDuties.world g) := by
   cases move <;> try exact unchanged rfl
-  case select => exact updated (by assumption) rfl (fun _ => sameShape rfl rfl)
-  case approve => exact updated (by assumption) rfl (fun _ => sameShape rfl rfl)
+  case select => expose_names; exact updated (old := x) found rfl (fun _ => sameShape rfl rfl)
+  case approve => expose_names; exact updated (old := x) found rfl (fun _ => sameShape rfl rfl)
   case observeOpen =>
     unfold NativeFinalization.observeOpenFleet
     split
-    · exact updated (by assumption) rfl (fun _ => sameShape rfl rfl)
+    · expose_names; exact updated (old := x) found rfl (fun _ => sameShape rfl rfl)
     · exact unchanged rfl
   case record =>
     unfold NativeFinalization.recordFleet
     split
-    · exact updated (by assumption) rfl (fun _ => sameShape rfl rfl)
+    · expose_names; exact updated (old := x) found rfl (fun _ => sameShape rfl rfl)
     · exact unchanged rfl
 
 private theorem dutyRetains {s t f g z z' p event}
     (move : NativeDuties.Step s f z p event t g z') : RetainsRun (NativeDuties.world f) (NativeDuties.world g) := by
   cases move <;> try exact unchanged rfl
   case delivery => cases ‹NativeDuties.Duty› <;> exact unchanged rfl
-  case check => exact updated (by assumption) rfl (fun _ => sameShape rfl rfl)
+  case check => expose_names; exact updated (old := x) found rfl (fun _ => sameShape rfl rfl)
   case finalized =>
     have original := finalizedRetains (‹NativeFinalization.Step _ _ _ _ _ _›)
     exact original
@@ -182,7 +186,8 @@ private theorem attachedRetains (f : TimedFleet.State) (i : IssueId) (mode : Opa
       { row with modeEpoch := mode.epoch, stepless := RuleRunner.modeIsA2 mode })) issue = some x ∧ Footprint epoch x
   by_cases same : issue = i
   · subst issue
-    exact ⟨_, by simp [put, found], sameShape rfl rfl known⟩
+    exact ⟨{ row with modeEpoch := mode.epoch, stepless := RuleRunner.modeIsA2 mode },
+      by simp [put, found], sameShape rfl rfl known⟩
   · exact ⟨row, by simp [put, same, found], known⟩
 
 private theorem drainRetains {s t f g p event} (move : NativeDrain.Step s f p event t g) :
@@ -190,7 +195,7 @@ private theorem drainRetains {s t f g p event} (move : NativeDrain.Step s f p ev
   cases move <;> first
   | exact unchanged rfl
   | exact timedRetains (by assumption)
-  | exact updated (by assumption) rfl (fun _ => sameShape rfl rfl)
+  | (expose_names; exact updated (old := x) found rfl (fun _ => sameShape rfl rfl))
 
 private theorem runnerRetains {s t : RuleRunner.State} {p event}
     (move : RuleRunner.Step Original s p event t) : RetainsRun (world s) (world t) := by

@@ -20,24 +20,25 @@ private theorem readRejection {s t : WorkState} {p : Part} {obligation transport
 
 private theorem fleetReject {s t : Fleet.State} {p : Part} {obligation transport : Nat}
     (move : Fleet.Step s p (.work (.rejectDecision obligation transport)) t) :
-    ∃ d row, t.engine.world.agents.decisions obligation = some d ∧
+    ∃ d row, s.engine.world.agents.decisions obligation = some d ∧ t.engine.world.agents.decisions obligation = some d ∧
       t.engine.world.dispatch.workRejections obligation = some ⟨transport, d⟩ ∧
       t.workRequests transport = none ∧ t.workReplies transport = some .preconditionFailed ∧
       t.engine.world.dispatch.issues d.key.issue = some row ∧
       d.key = row.key d.key.issue ∧ row.active ∧ row.stepless = true := by
   cases move
-  obtain ⟨d, row, _, rest⟩ := readRejection (‹WorkStep _ _ _ _›)
+  obtain ⟨d, row, rest⟩ := readRejection (‹WorkStep _ _ _ _›)
   exact ⟨d, row, rest⟩
 
 theorem timedReject {s t : TimedFleet.State} {p : Part} {obligation transport : Nat}
     (move : TimedFleet.Step s p (.base (.work (.rejectDecision obligation transport))) t) :
-    ∃ d, (NativeDuties.world t).agents.decisions obligation = some d ∧
+    ∃ d, (NativeDuties.world s).agents.decisions obligation = some d ∧
+      (NativeDuties.world t).agents.decisions obligation = some d ∧
       (NativeDuties.world t).dispatch.workRejections obligation = some ⟨transport, d⟩ ∧
       t.fleet.workRequests transport = none ∧ t.fleet.workReplies transport = some .preconditionFailed ∧
       t.refusalDuties (.work transport) = some ⟨d.key, s.now + s.startLimit⟩ := by
   cases move
   expose_names
-  obtain ⟨d, row, authored, rejection, request, reply, snapshot, key, active, native⟩ :=
+  obtain ⟨d, row, before, authored, rejection, request, reply, snapshot, key, active, native⟩ :=
     fleetReject (‹Fleet.Step _ _ _ _›)
   let event : Fleet.Action := .work (.rejectDecision obligation transport)
   let nextFleet := next
@@ -53,7 +54,7 @@ theorem timedReject {s t : TimedFleet.State} {p : Part} {obligation transport : 
     rw [snapshot]
     exact congrArg (Option.map (fun key => (RefusalAddress.work transport, key)))
       (ite_eq_left ⟨key.symm, active, native⟩)
-  refine ⟨d, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨d, before, ?_, ?_, ?_, ?_, ?_⟩
   · change (s.afterBase event nextFleet).fleet.engine.world.agents.decisions obligation = some d
     rw [afterBaseFleet]
     exact authored
