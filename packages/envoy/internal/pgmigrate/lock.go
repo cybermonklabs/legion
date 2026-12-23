@@ -17,108 +17,14 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// LockTimeout bounds every lock wait of every transactional migration a production runner applies,
-// and of the runner's own statements: it is the zero Locking's Timeout (Locking), which the package
-// functions Exec, ExecNonTransactional, Pin and PinSession run under. A non-transactional
-// migration's concurrent index build or drop, and the drop of a build's leftover, wait under
-// IndexBuildLockTimeout instead. A migration's statements take locks production's reads and
-// writes queue behind - ALTER TABLE takes ACCESS EXCLUSIVE, which conflicts with a plain read -
-// and Postgres waits for a lock without limit unless lock_timeout says otherwise, so a migration
-// queued behind one long transaction (a psql session left idle in its transaction, a stuck job)
-// holds every caller of that table queued behind its own request for as long as the holder lives.
-// Five seconds is far longer than any of the services' own transactions holds a table, so an
-// ordinary deploy never trips it, and short enough that a deploy stalled behind a stray holder
-// fails, and is noticed, instead of being absorbed by every request queued behind it. Exec sets it
-// on every migration it runs; a migration that needs another bound sets its own with SET LOCAL
-// lock_timeout, which lasts until its statements have run. Exec then sets LockTimeout again (Pin)
-// for the runner's own statements after them, such as its insert of the migration's version.
 const LockTimeout = 5 * time.Second
 
-// FirstLockTimeout bounds the runner's SHARE UPDATE EXCLUSIVE first lock on each existing table a
-// transactional migration locks in a mode an autovacuum blocks (FirstLockTables), which
-// Locking.Exec takes before the migration's own statements run, under its Locking's
-// firstLockTimeout, min(Locking.Timeout, FirstLockTimeout): 2 s in production, shorter only under a
-// test's shorter Timeout. Two seconds is longer than production's deadlock_timeout (1 s), so
-// Postgres cancels a routine autovacuum that holds one of those tables, even when the migration's
-// own statements set a 500 ms lock_timeout.
-//
-// Why the first lock is safe: SHARE UPDATE EXCLUSIVE conflicts with autovacuum's lock (and with
-// VACUUM, ANALYZE, CREATE INDEX [CONCURRENTLY], some ALTER TABLE forms and another migration),
-// never with ACCESS SHARE, ROW SHARE or ROW EXCLUSIVE, so a plain read or write never waits for
-// the first lock and can never be in a deadlock cycle with it. Once it is held, no autovacuum holds
-// up the migration's own statements, even under a lock_timeout shorter than deadlock_timeout, such
-// as 0066's 500 ms: a routine autovacuum skips a table whose lock it cannot take at once
-// (VACOPT_SKIP_LOCKED), and an anti-wraparound one, which waits for that lock instead, waits
-// behind the first lock, and Postgres queues a stronger lock the runner then asks for on the table
-// ahead of a waiter whose request conflicts with a lock the runner holds. The cost: while the
-// migration runs, the first lock holds up Dispatch's own ANALYZE in
-// internal/dispatch/graphcensus/backfill.go, a manual VACUUM or ANALYZE, and another session's DDL
-// or index build on those tables. Postgres cancels none of those, nor an anti-wraparound
-// autovacuum: the first lock waits for each FirstLockTimeout an attempt, whatever lock_timeout the
-// migration sets for its own statements, and times out on one that outlasts it, as any wait does.
 const FirstLockTimeout = 2 * time.Second
 
-// IndexBuildLockTimeout bounds each lock wait of a non-transactional migration's concurrent index
-// build or drop, and of the drop of the INVALID index an earlier build left
-// (ExecNonTransactional): it is the zero Locking's IndexBuildTimeout. A concurrent build waits, as
-// a ShareLock on a virtualxid, for every transaction in its database whose snapshot is older than
-// its own, and a DROP INDEX CONCURRENTLY waits the same way for every transaction holding any lock
-// on its table. Serving pods run search statements of up to 15 s all the time
-// (searchStatementBound in internal/dispatch/api/search.go), and production records statements of
-// up to 165.2 s (max_exec_time in pg_stat_statements), so the bound is five minutes, above both.
-// It does not bound a transaction: one that runs several statements, or one of the serving
-// process's loops whose transactions no statement_timeout bounds, can outlast it, and the build
-// then gives up.
-// It blocks no read or write: while it waits, a concurrent build or drop holds only SHARE
-// UPDATE EXCLUSIVE on its table, which no plain read or write conflicts with, and the drop's last
-// ACCESS EXCLUSIVE is on an index no session can use any more. The cost is that it holds SHARE
-// UPDATE EXCLUSIVE longer, which holds up an autovacuum, an ANALYZE, another index build or DDL on
-// that table, and that it delays the boot. Each wait is bounded, not the attempt: a build waits
-// more than once (for the table's writers, then for older snapshots), and an attempt that follows
-// a timed-out one first drops its leftover. A build or drop that gives up on its first wait spends
-// more than LockTimeoutRetryBudget in that one wait, so that attempt is the start's last, and the
-// next start tries again (RetryLockTimeouts); a build or drop that succeeds spends none of the
-// budget, however long it ran. The cut of a run's budget (ForRun, budgetCut) cancels only a wait
-// that holds readers (cancelWaitQuery), so a concurrent build's wait for older snapshots is not
-// cancelled once its attempt would take the run past the budget: the build still makes each of its
-// remaining waits (for writers, for older snapshots, and the drop of a leftover), each up to
-// IndexBuildLockTimeout. Nothing stops a build or drop at the Deployment's 600 s progress
-// deadline: the deploy's apply reports a roll whose build or drop runs past it as failed, and the
-// build or drop goes on, up to the app container's startup probe of 30 minutes
-// (packages/envoy/infra/gcp/dispatch_kube.go).
 const IndexBuildLockTimeout = 5 * time.Minute
 
-// MigrationStatementTimeout bounds each statement of a transactional migration a runner applies,
-// and of the runner's own statements in that migration's transaction: Pin sets it
-// transaction-local beside lock_timeout, and a migration that needs longer raises its own bound
-// with SET LOCAL statement_timeout, which reviewers and the migration linter can see. A statement
-// in the runner's transaction keeps its locks until that transaction ends, so this stops an
-// unexpected long scan or rewrite from holding a table for an hour while leaving room for ordinary
-// migrations on a busy database. A non-transactional concurrent build or drop gets no statement
-// bound: it can run longer on a large table, and it holds no lock that stops ordinary writes.
 const MigrationStatementTimeout = 5 * time.Minute
 
-// IndexBuildMaintenanceWorkMem is the maintenance_work_mem a non-transactional migration's
-// concurrent index build runs with (ExecNonTransactional), set for its session alone and given
-// back after it. A build reads the server's setting otherwise, and production's Cloud SQL instance
-// holds the default, 64 MB (dispatch://INFRA-6601/artifact/infra6601-meaning-plans-out-txt). An HNSW
-// build keeps its graph in that memory: a graph past it goes on to insert each further vector into
-// the index on disk, which pgvector warns "takes significantly more time". Each vector of 1,536
-// dimensions is about 6.5 kB of graph, so 64 MB holds about 9,800 of them, and the per-kind meaning
-// indexes of dispatch://INFRA-6601 hold 21,947 to 75,079 (production's counts on 2026-12-06). On
-// PostgreSQL 18.6 with pgvector 0.8.7, a build over 75,000 random vectors of 1,536 dimensions with
-// two parallel maintenance workers took 10 min 51 s at 64 MB and 2 min 56 s at 1 GB, and with
-// none took 2 min 51 s at 1 GB.
-// The build takes this or the session's own maintenance_work_mem, whichever is larger, so an
-// operator's larger setting stands. It runs with no parallel maintenance worker: a parallel HNSW
-// build asks the host for one dynamic shared memory segment of nearly the whole allotment
-// (pgvector's HnswBeginParallel), and a container holds /dev/shm to 64 MB by default, so a server
-// in one refused a 1 GB segment ("could not resize shared memory segment ... No space left on
-// device", a review's probe on PostgreSQL 18.6 and pgvector 0.8.7), where a serial build keeps its
-// graph in the backend's own memory and asks the host for nothing (cmd/dispatch-seed's
-// hnswBuildSettings says the same). Serial cost nothing measurable: the 75,000-vector build above
-// took 2 min 51 s serial and 2 min 56 s with two workers. The migration runner serializes its
-// builds under its advisory lock; the post-boot search build has a separate key and may overlap.
 const IndexBuildMaintenanceWorkMem = "1GB"
 
 const indexBuildSettings = `select set_config('maintenance_work_mem',
@@ -138,38 +44,6 @@ const lockNotAvailable = "55P03"
 
 const queryCanceled = "57014"
 
-// Locking is the lock discipline a runner applies its migrations
-// under: Timeout, the lock_timeout each lock wait of a transactional migration and of the runner's
-// own statements runs under; IndexBuildTimeout, the lock_timeout each lock wait of a
-// non-transactional migration's concurrent index build or drop, and of the drop of a build's
-// leftover, runs under; RetryBudget, how much time timed-out attempts and pauses may spend before
-// the runner stops trying and, for a run (ForRun), when the lock watch cuts a wait that holds
-// readers; Deadline, the end the bounds of holder diagnosis and session settings restore take in
-// place of their durations; Clock, which the runner's timers and budget use; and WatchConn, where
-// the watch and holder diagnosis take their connection. Each package function that sets or reads
-// the runner's lock_timeout is a method of Locking; its package-level counterpart runs the zero
-// Locking: LockTimeout and IndexBuildLockTimeout, retried within LockTimeoutRetryBudget, with each
-// bound at its own duration, on clock.Real(). A test can change those bounds or RetryBudget, set a
-// Deadline, and use a clocktest.Fake: a watch on a fake the test never moves never reads or dials,
-// and its cut never comes.
-//
-// A Timeout or an IndexBuildTimeout is zero, which is LockTimeout or IndexBuildLockTimeout, or else
-// a whole number of milliseconds from 1 to 2147483647 (maxLockTimeout). Pin, PinSession, Exec and
-// ExecNonTransactional refuse a Locking that holds any other with an error before they
-// set or start anything, and never round it or lower it (timeoutRefusal), because Postgres takes
-// lock_timeout in whole milliseconds, reads 0 as no bound at all and refuses one above
-// 2147483647 ms, and so that the lock_timeout Postgres runs under is the bound a LockTimeoutError
-// names. Written in whole milliseconds, as lock_timeout takes it, a bound
-// under a millisecond would be 0, no bound on any lock wait at all, and one of 1.5 ms would have
-// Postgres give up at 1 ms while its errors said 1.5ms. One above 2147483647 ms would fail only
-// when Postgres refused it, after PinSession had already reset the session's search_path.
-//
-// A RetryBudget is zero, which is LockTimeoutRetryBudget, or else positive. RetryLockTimeouts,
-// RetryVersionTableLockTimeouts and RetryTableLockTimeouts refuse a negative one with an error
-// (errNegativeRetryBudget) before their first attempt, and so does BeforeStep, as Pin refuses a
-// Timeout, rather than read it as a budget already spent, which would end the retries at the first
-// timed-out attempt whatever the holder. budgetCut, which a run's Exec and ExecNonTransactional
-// read, does not check it.
 type Locking struct {
 	Timeout           time.Duration
 	IndexBuildTimeout time.Duration
@@ -315,64 +189,11 @@ func currentSettings(ctx context.Context, conn *pgx.Conn, names []string) ([]set
 	return available, nil
 }
 
-// LockTimeoutRetryPause is the first pause between the attempts of a step whose lock wait timed
-// out (RetryLockTimeouts), on its Locking's Clock, holding nothing: the attempt's transaction has
-// rolled back, so the reads and writes that queued behind the migration's lock request run. The
-// pause doubles after each timed-out attempt up to LockTimeoutRetryPauseMax: 2 s after the first
-// attempt, 4 s after the second, 8 s after the third and 10 s after each one after it. The cap
-// keeps the attempts frequent: uncapped, the pauses would reach 64 s within LockTimeoutRetryBudget,
-// and a lull between the holders could come and go with no attempt in it, where capped, the
-// budget's three minutes hold fourteen attempts that each wait 5 s and twenty that each give up
-// at once (lock_test.go's TestARetryThatAlwaysTimesOutMakesTheAttemptsItsBudgetHolds). A holder
-// that ends within a pause, or soon after, lets the next attempt through; holders that outlive
-// every attempt fail the start. Each lock wait is bounded by its lock_timeout — the Locking's
-// Timeout (LockTimeout in production), FirstLockTimeout for the first lock, a migration's own
-// SET LOCAL lock_timeout, or IndexBuildTimeout (IndexBuildLockTimeout in production) for a
-// concurrent build or drop or the drop of a build's leftover — not the whole attempt: a read of a
-// table that an earlier statement in the transaction already locked ACCESS EXCLUSIVE waits through
-// the later statements' lock waits, their execution and the commit or rollback too.
 const (
 	LockTimeoutRetryPause    = 2 * time.Second
 	LockTimeoutRetryPauseMax = 10 * time.Second
 )
 
-// LockTimeoutRetryBudget is how much time the zero Locking's RetryLockTimeouts,
-// RetryVersionTableLockTimeouts and RetryTableLockTimeouts may spend on the steps of one migration
-// run whose lock waits time out (Locking's RetryBudget, shared across the run through
-// Locking.ForRun): 3 min. Each attempt that ends in a lock timeout spends the time it took, the
-// diagnosis of its holders included, and each pause between attempts spends its own; an attempt
-// that succeeds spends none, a concurrent index build's whole run included, so a migration's own
-// run time spends none of it unless its attempt times out. After a timed-out attempt the runner
-// tries the step again only while what the run has spent, plus the pause, fits within the budget,
-// whatever the attempt's number, and it reads the budget again once the pause has run: a pause that
-// wakes past the end of the budget ends the step with its last error and starts no further attempt,
-// while a next attempt due exactly at the budget still runs. Once the budget is spent, the step's
-// error ends the start, no later step begins, and the next start, or the next roll, goes on from
-// that step. Within an attempt, from its cut on (when it began plus what was left of the budget
-// then, budgetCut) and while the watch can read, the lock watch cancels only a wait of the runner's
-// backend that holds readers (cancelWaitQuery states the rule and its bound, and the build case
-// that keeps its own waits up to IndexBuildLockTimeout). Each lock wait is bounded by its
-// lock_timeout, not the attempt: a read of a table that an earlier statement in the transaction
-// locked waits through the later statements' lock waits, their execution and the commit or rollback
-// too; and the runner applies its migrations before the server listens, so meanwhile the pod is not
-// Ready and the release before it serves every request. What the runner waits for is a lull in the
-// holders: reads that follow one another with no gap time out each of the migration's short waits,
-// and minutes of attempts outlast such a run of reads.
-//
-// So the budget bounds the time a start spends in attempts that time out and in the pauses
-// between them, not the start: a start also takes its migrations' successful attempts, however
-// long they run, and the attempt running when the budget runs out overruns it. Where that
-// attempt's wait holds readers, the watch cuts it within deadlineInterval of the cut, and the
-// package's own steps after that take at most deadlineCleanup (8 s), once a cutting reading sends
-// its query: each cutting reading before the one that cancels adds its own bound and the next
-// tick's interval. Where its waits hold none, it keeps each wait up to its own bound (its
-// lock_timeout, or IndexBuildLockTimeout for a concurrent build or drop), and the diagnosis after
-// it follows (LockTimeout and diagnosisCleanupTimeout, 6 s). In both cases the rollback of the
-// attempt's transaction comes on top, and in Dispatch the advisory key's release. The deploy's
-// Pulumi apply waits for the Deployment's roll up to its progress deadline of 600 s (Kubernetes's
-// default progressDeadlineSeconds, which Dispatch's Deployment in
-// packages/envoy/infra/gcp/dispatch_kube.go keeps): a release whose migrations run long must fit
-// that deadline itself, since the runner does not enforce it.
 const LockTimeoutRetryBudget = 3 * time.Minute
 
 const deadlineCancelTimeout = 1 * time.Second
@@ -390,14 +211,6 @@ func (l Locking) retryBudgetRefusal(what, name string) error {
 	return nil
 }
 
-// BeforeStep is what a runner calls before it begins a step of its run, what name, that no retry
-// begins for it, such as a broker transaction applying a batch of pending migrations. Where l is a
-// run's (ForRun), it sets that step's cut: now plus what is left of the run's budget, from which
-// the lock watch of an Exec or ExecNonTransactional in the step cancels a wait that holds readers
-// (budgetCut). Without it the step would run under the cut of the run's last attempt, which can
-// lie minutes behind: an attempt that succeeds after a long wait spends nothing, but its cut stays
-// where the attempt began. Where l's RetryBudget is negative, it returns errNegativeRetryBudget,
-// whether or not l is a run's; otherwise it returns nil.
 func (l Locking) BeforeStep(what, name string) error {
 	if err := l.retryBudgetRefusal(what, name); err != nil {
 		return err
@@ -410,23 +223,6 @@ func (l Locking) BeforeStep(what, name string) error {
 
 func (l Locking) retryBudget() time.Duration { return cmp.Or(l.RetryBudget, LockTimeoutRetryBudget) }
 
-// ForRun returns a copy of l that holds the state of one migration run, which every copy of it
-// shares: what the run has spent of l's retryBudget (3 min in production) across every step of the
-// run (RetryVersionTableLockTimeouts, RetryTableLockTimeouts and each RetryLockTimeouts), rather
-// than a budget for each step, and the cut of the attempt or step the run makes now, which its Exec
-// and ExecNonTransactional run under (budgetCut; BeforeStep sets it for a step no retry begins). A
-// runner starts its run with it before its first step and calls each step's retry, BeforeStep, Exec
-// and ExecNonTransactional on the copy or on copies of it. Only the attempts that end in a lock
-// timeout, with their diagnoses, and the pauses between attempts spend the budget; an attempt that
-// succeeds spends none, however long it ran. So a run whose steps meet holders shares one budget
-// across them all: no attempt starts once what the run has spent, plus the pause before it, would
-// pass the budget, or once that pause has woken past its end; the step then returns its last error,
-// the start fails, no later step begins, and the next start goes on from that step. Within an
-// attempt, from its cut on (when it began plus what was left of the budget then) and while the
-// watch can read, the lock watch of an Exec or ExecNonTransactional on the copy cancels only a wait
-// of the runner's backend that holds readers (cancelWaitQuery states the rule, its bound, and the
-// build case), and the attempt fails with a *LockTimeoutError whose RunDeadline is true. A Locking
-// without ForRun spends a budget of its own on each retry call, and no cut ends its lock waits.
 func (l Locking) ForRun() Locking {
 	l.run = &runBudget{cut: l.clock().Now().Add(l.retryBudget())}
 	return l
@@ -439,31 +235,10 @@ func (l Locking) budgetCut() (cut time.Time, ok bool) {
 	return l.run.cut, true
 }
 
-// RetryLockTimeouts is the zero Locking's RetryLockTimeouts, production's: it pauses on the wall
-// clock.
 func RetryLockTimeouts(ctx context.Context, migration string, attempt func(context.Context) error) error {
 	return Locking{}.RetryLockTimeouts(ctx, migration, attempt)
 }
 
-// RetryLockTimeouts runs attempt, which applies the migration named migration, until it succeeds,
-// fails with anything but a *LockTimeoutError, or has timed out with what its budget has spent,
-// plus the next pause, past l's RetryBudget (LockTimeoutRetryBudget in production), or with a
-// pause that woke past it, whatever the attempt's number. The budget is l's run's (ForRun), or one
-// of this call's own where ForRun was not called, and only the attempts that time out, with their
-// diagnoses, and the pauses spend it, on l's Clock. It makes the first attempt whatever the budget:
-// a run whose budget is spent past its end has already ended at the step that spent it. Once each
-// attempt returns, it runs the diagnosis of the holders that the attempt's *LockTimeoutError holds
-// (DiagnoseLockTimeout). Dispatch has released its attempt's connection and session key by then;
-// the broker keeps its acquired connection and, on a mixed run, its session key until the run ends.
-// It logs each timed-out attempt at WARN with its number, what the
-// budget has spent, the budget and its error, which names the lock, the sessions holding it and
-// their diagnoses (LockTimeoutError), and pauses on l's Clock before the next, doubling from
-// LockTimeoutRetryPause up to LockTimeoutRetryPauseMax (2 s, 4 s, 8 s, then 10 s). The last
-// attempt's error comes back, wrapped with the number of attempts, so errors.As still finds the
-// *LockTimeoutError. A Locking whose RetryBudget is negative is refused before the first attempt.
-// A runner that applies every migration in one transaction cannot use it: rolling back an attempt
-// there would roll back the earlier migrations too, and retrying inside it would hold their locks
-// across the pause.
 func (l Locking) RetryLockTimeouts(ctx context.Context, migration string, attempt func(context.Context) error) error {
 	return l.retryLockTimeouts(ctx, "a migration", "migration", migration, func(err error) bool {
 		var lockTimeout *LockTimeoutError
@@ -471,29 +246,14 @@ func (l Locking) RetryLockTimeouts(ctx context.Context, migration string, attemp
 	}, attempt)
 }
 
-// RetryVersionTableLockTimeouts is the zero Locking's RetryVersionTableLockTimeouts,
-// production's: it pauses on the wall clock.
 func RetryVersionTableLockTimeouts(ctx context.Context, table string, attempt func(context.Context) error) error {
 	return Locking{}.RetryVersionTableLockTimeouts(ctx, table, attempt)
 }
 
-// RetryVersionTableLockTimeouts runs attempt, which readies a runner's version table table in a
-// transaction of its own (the one-time ALTER TABLE that adds the identity columns, and the reads
-// around it), as RetryLockTimeouts runs a migration: again after the same pauses on l's Clock,
-// while it fails with a lock timeout (SQLSTATE 55P03) and what its budget has spent, plus the
-// next pause, fits within l's RetryBudget, and no pause has woken past it. A boot that starts
-// while a pg_dump holds a lock on the table then waits the holder out, within the same budget a
-// migration has, rather than fail on its first wait. The last attempt's error comes back, wrapped
-// with the number of attempts, so a timeout that persists still reads as one and not as a
-// refusal.
 func (l Locking) RetryVersionTableLockTimeouts(ctx context.Context, table string, attempt func(context.Context) error) error {
 	return l.retryLockTimeouts(ctx, "a runner's step on its version table", "table", table, lockTimedOut, attempt)
 }
 
-// RetryTableLockTimeouts runs attempt, a runner's statement on table outside any migration and
-// outside a transaction, such as a vacuum, as RetryVersionTableLockTimeouts runs a step on the
-// version table: again after the same pauses, while it fails with a lock timeout and the run's
-// retry budget holds. what names the statement in its log lines.
 func (l Locking) RetryTableLockTimeouts(ctx context.Context, what, table string, attempt func(context.Context) error) error {
 	return l.retryLockTimeouts(ctx, what, "table", table, lockTimedOut, attempt)
 }
@@ -558,36 +318,18 @@ func attemptsMade(n int) string {
 	return strconv.Itoa(n) + " attempts"
 }
 
-// Pin is the zero Locking's Pin, production's: lock_timeout at LockTimeout and statement_timeout at
-// MigrationStatementTimeout.
 func Pin(ctx context.Context, tx pgx.Tx) error {
 	return Locking{}.Pin(ctx, tx)
 }
 
-// Pin gives tx, until it ends, the settings under which a runner applies a migration and records
-// it: session_authorization, role and search_path at the values that RESET gives them
-// (resetSettings), so a name resolves as it would on a new connection, then, in one select,
-// lock_timeout at l's Timeout, statement_timeout at MigrationStatementTimeout and the text
-// settings (textSettings). Exec pins the migration's own statements with it. A runner also pins
-// its own statements on its version table with it, since the connection its transaction runs on
-// can carry a session that an earlier migration's stored code changed: a check whether a migration
-// is applied that resolved the version table under such a session could read another schema's
-// table of that name.
 func (l Locking) Pin(ctx context.Context, tx pgx.Tx) error {
 	return l.pin(ctx, tx, true)
 }
 
-// PinSession is the zero Locking's PinSession, production's: lock_timeout at LockTimeout.
 func PinSession(ctx context.Context, conn *pgx.Conn) error {
 	return Locking{}.PinSession(ctx, conn)
 }
 
-// PinSession gives conn's session the reset values and lock and text settings that Pin gives a
-// transaction, for a runner that applies a migration outside a transaction
-// (ExecNonTransactional) and records it on the same connection. These seven settings leave
-// statement_timeout unchanged. Nothing gives the session its earlier values back: a caller that
-// keeps using conn reads them first, as ExecNonTransactional does, or closes conn or resets its
-// session when it is done, as Dispatch's runner does.
 func (l Locking) PinSession(ctx context.Context, conn *pgx.Conn) error {
 	return l.pin(ctx, conn, false)
 }
@@ -621,25 +363,6 @@ func (l Locking) pin(ctx context.Context, db execer, local bool) error {
 	return nil
 }
 
-// ResetSession returns conn's session to the state a new pooled connection has, so a connection a
-// migration ran on goes back to the pool with nothing the migration's own text left on its
-// session. A migration's text can run a SET without LOCAL, and stored code can call
-// set_config(name, value, false). Either one leaves a run-time parameter, a SET ROLE, a temporary
-// table or a prepared statement on the session, which the next caller of that pooled connection
-// would then meet. DISCARD ALL gives all of that back at once. RESET ALL does not, so DISCARD ALL
-// is the one run here: it also drops temporary tables and deallocates prepared statements that
-// stored code left.
-//
-// DISCARD ALL runs outside a transaction block, so conn holds no open transaction when this runs.
-// DISCARD ALL also releases the session's advisory locks, so a caller that holds an advisory lock
-// on conn gives that lock back before this runs, never after.
-//
-// DeallocateAll follows because the pool runs its connections in cache-statement mode. DISCARD ALL
-// deallocates the server's prepared statements while pgx still names them in its own cache, so the
-// next cached query would fail with SQLSTATE 26000 ("prepared statement ... does not exist").
-// DeallocateAll clears pgx's statement and description caches, so the next query prepares again.
-// The pool's AfterConnect (scanTimestampsInUTC in internal/dispatch/store) registers type codecs
-// on the connection and sets nothing on the server, so this reset takes nothing the pool set up.
 func ResetSession(ctx context.Context, conn *pgx.Conn) error {
 	if _, err := conn.Exec(ctx, "discard all"); err != nil {
 		return fmt.Errorf("discard the session's state: %w", err)
@@ -650,59 +373,10 @@ func ResetSession(ctx context.Context, conn *pgx.Conn) error {
 	return nil
 }
 
-// Exec is the zero Locking's Exec, production's: every lock wait of the migration bounded by
-// LockTimeout, and the lock watch reading on the wall clock.
 func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
 	return Locking{}.Exec(ctx, tx, migration, signIn)
 }
 
-// Exec is how a runner applies one migration's statements in tx. It first pins tx (Pin):
-// session_authorization, role and search_path at the values that RESET gives them
-// (resetSettings), so the migration resolves its names as it would on a new connection, then tx's
-// lock_timeout at l's Timeout and statement_timeout at MigrationStatementTimeout. The text
-// settings (textSettings) make Postgres read the migration's text as libpg_query reads it.
-// All eight settings are transaction-local: they end with tx, and they apply
-// whatever the connection's session carries, a setting an earlier migration left on a pooled
-// connection by a SET or through stored code that called set_config, a connection option or a
-// database default. A setting the migration's own statements change takes effect only after
-// Postgres has read the text, since Postgres reads a migration's whole text before it runs the
-// first statement.
-//
-// Before running the migration's own statements, Exec takes a first lock (takeFirstLocks): SHARE
-// UPDATE EXCLUSIVE on each table of FirstLockTables, under l's firstLockTimeout. Why that wait
-// outwaits a routine autovacuum, why no plain read or write can wait for it or deadlock with it,
-// and what it costs are FirstLockTimeout's doc. Exec then sets lock_timeout back to l's Timeout
-// and runs the migration's statements while a watch reads what tx's backend waits for, at the
-// ticks of l's Clock (watch). Once they have run without an error, Exec pins tx again. Stored code
-// that the migration ran can change a setting for the rest of tx, as set_config(name, value, true)
-// does, and the runner's next statements in tx, its insert of the migration's version among them,
-// must resolve the version table's name under the values that RESET gives. A runner calls Exec
-// once it holds its own advisory lock, never before: a second process's runner waiting for that
-// lock is waiting for the first to finish, which queues no read or write behind it, since nothing
-// but a runner takes that lock.
-//
-// signIn is the BeforeConnect of the pool tx came from, nil when the pool has none: the watch's
-// own connection signs in as the pool's new connections do. A pool that signs in with a token
-// minted per connection needs it, because tx's connection may have signed in long before (up to
-// the pool's connection lifetime, an hour by default, plus however long the runner's advisory
-// lock and earlier migrations took), past a token's own life, so its configuration's password
-// cannot sign the watch in.
-//
-// Postgres cancels a statement whose lock wait outlasts lock_timeout saying only "canceling
-// statement due to lock timeout", so Exec reports that cancellation as a *LockTimeoutError naming
-// the migration, the bound that ran out (the first lock's timeout for the first lock, or l's
-// Timeout for the migration's statements), the lock it wanted and the sessions holding it, as the
-// watch last saw them. Where l is a run's (ForRun), the watch also cancels, from the attempt's cut
-// on (budgetCut: once the attempt would take the run past its retry budget) and while it can
-// read, each lock wait it sees that holds readers (cancelWaitQuery), and Exec reports that as a
-// *LockTimeoutError whose RunDeadline is true. The holders' diagnoses
-// are not read yet: the error holds them pending, and DiagnoseLockTimeout reads them once tx has
-// rolled back (watchExec says why). Any other error comes back prefixed with the migration's file
-// name, the refusal of a Timeout that Postgres
-// cannot take among them: the first Pin returns it before it sets anything, so Exec runs no
-// statement of the migration and starts no watch under such a Timeout. It refuses a baseline, as it
-// refuses a non-transactional file, before it sends a statement: a runner that plans baselines runs
-// one with ExecBaseline, and one that plans none, the broker's, applies none.
 func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
 	if migration.NonTransactional || nonTransactionalHeader(migration.SQL) {
 		return fmt.Errorf("migration %s is non-transactional; this transactional runner cannot apply it", migration.Name)
@@ -842,20 +516,6 @@ func isStatementTimeout(pgErr *pgconn.PgError) bool {
 	return pgErr.Code == queryCanceled && strings.Contains(pgErr.Message, "statement timeout")
 }
 
-// DiagnoseLockTimeout runs the diagnosis of the holders that err's *LockTimeoutError names, once,
-// and fills its Diagnoses; for any other error, nil among them, it does nothing. Exec and
-// ExecNonTransactional leave that diagnosis pending in the error they return (watchExec), because
-// it dials a connection and reads, and run before the attempt ends it can hold the aborted
-// transaction and, inside a savepoint, an outer transaction's locks. RetryLockTimeouts,
-// RetryVersionTableLockTimeouts and RetryTableLockTimeouts call it after each attempt has returned.
-// Dispatch also releases its attempt's connection and session key by then; the broker retains its
-// connection and, on a mixed run, its session key until the run ends. A runner that calls Exec
-// outside them calls it once the attempt's transaction has rolled back. The diagnosis runs within
-// LockTimeout, and its cleanup within diagnosisCleanupTimeout, or each by the Locking's Deadline,
-// on the Locking's Clock (diagnoseHolders). An error that an attempt wraps around the
-// *LockTimeoutError before this runs must render its message when it is read, not when it is made:
-// fmt.Errorf writes its message once, at the call, before the diagnosis exists, so a wrap of that
-// kind would leave the diagnoses out of every message read from it.
 func DiagnoseLockTimeout(ctx context.Context, err error) {
 	var timedOut *LockTimeoutError
 	if !errors.As(err, &timedOut) || timedOut.diagnose == nil {
@@ -1005,7 +665,6 @@ func visibleQuery(query *string) string {
 	return strconv.Quote(redactedQuery(*query))
 }
 
-// LockWait is a lock a migration's backend was waiting for and the sessions ahead of it.
 type LockWait struct {
 	LockType string
 	Mode     string
@@ -1013,15 +672,6 @@ type LockWait struct {
 	Holders  []Session
 }
 
-// Session is a database session a migration was queued behind. It holds no query text: what
-// names a session here goes to the service's or the deployment's logs, and the one place the
-// runner prints a session's query, a lock holder's diagnosis, prints it redacted
-// (holderDiagnosis). XactAge is how long its transaction had been open when it was read, to the
-// microsecond Postgres keeps, nil when it was in no transaction or the reading role cannot see
-// its transaction: pg_stat_activity shows another role's xact_start, and its state, only to a
-// superuser, a member of that role or a member of pg_read_all_stats, records neither for a
-// session with track_activities off, and never records a WAL sender's xact_start, to any role,
-// though a replication=database connection runs SQL in transactions.
 type Session struct {
 	PID         uint32         `json:"pid"`
 	User        string         `json:"user"`
@@ -1032,7 +682,6 @@ type Session struct {
 
 const idleState = "idle"
 
-// String is the session as every message names it, saying which fields Postgres hid.
 func (s Session) String() string {
 	user := "user " + s.User
 	if s.User == "" {
@@ -1063,11 +712,6 @@ func sessionList(sessions []Session) string {
 	return strings.Join(parts, "; ")
 }
 
-// LockTimeoutError is a migration that gave up waiting for a lock, when its lock_timeout ran out
-// or, once its attempt would take the run past its retry budget, when the lock watch cancelled
-// the wait (RunDeadline). A transactional migration rolled back; a concurrent build may have left
-// an INVALID index, which the next attempt, or the next start, drops, and a build then builds
-// again; a concurrent drop may have left its index INVALID, which the next attempt drops.
 type LockTimeoutError struct {
 	Migration        string
 	NonTransactional bool

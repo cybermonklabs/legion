@@ -15,32 +15,15 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Identity names a migration file: its name as Load gives it, with no directory, and the sha256
-// of its whole text in lower-case hex (Checksum). A runner records two facts of the file it applies
-// under a version. The first is the identity of the version's first file, which every later edit
-// of the file declares in its first replaces line (Migration.RecordedIdentity): it tells another
-// branch's new file of the same number apart, and stays the same across edits, so the release
-// before an edit still accepts the row. The second is the sha256 of the text it applied
-// (Recorded.Applied): it tells apart an edit of the file that the database did not run, such as
-// another branch's edit, or an earlier commit's, of a migration the database applied from that
-// text. A version alone tells neither.
 type Identity struct {
 	Name     string
 	Checksum string
 }
 
-// String writes the identity as a replaces line names it: <name> sha256:<hex>.
 func (i Identity) String() string { return i.Name + " sha256:" + i.Checksum }
 
-// Identity is the migration's own identity: its file's name and the sha256 of its text.
 func (m Migration) Identity() Identity { return Identity{Name: m.Name, Checksum: m.Checksum} }
 
-// RecordedIdentity is the identity a runner records of the migration, when it applies it and when
-// it fills a row that records no name: the first identity the file declares it replaces, or its own
-// where it declares none. Each edit of a shipped file keeps the replaces lines before it, in their
-// order, and adds its own after them (CheckEdits holds a change to that), so the first line names
-// the version's first file, and every release whose file of the version is in the chain accepts
-// the identity any of them records.
 func (m Migration) RecordedIdentity() Identity {
 	if len(m.Replaces) > 0 {
 		return m.Replaces[0]
@@ -52,8 +35,6 @@ func (m Migration) acceptsText(checksum string) bool {
 	return checksum == m.Checksum || slices.ContainsFunc(m.Replaces, func(replaced Identity) bool { return replaced.Checksum == checksum })
 }
 
-// AppliedChecksum is the checksum a runner records as the text it applied of the migration
-// (Recorded.Applied): AppliedAs where a store set it, else the file's own.
 func (m Migration) AppliedChecksum() string {
 	if m.AppliedAs != "" {
 		return m.AppliedAs
@@ -61,21 +42,11 @@ func (m Migration) AppliedChecksum() string {
 	return m.Checksum
 }
 
-// EarlierTexts says which earlier text of a version a store's runner records as the one it applied
-// (Migration.AppliedAs) when its file was edited after it shipped. A comment changes no statement,
-// so a database that applied the edited file holds what one that applied the earlier text holds.
-// Recording the earlier text keeps each release whose file is that text, or names it, booting on a
-// database this runner created from empty: a release cannot name a text written after it, so it
-// refuses a row that records the edit's own text. A runner holds only the checksums its replaces
-// lines name, not those texts, so it cannot compare the statements itself: the store says which.
 type EarlierTexts struct {
 	FirstText bool
 	Versions  map[int]string
 }
 
-// RecordEarlierTexts sets AppliedAs on each migration of set as texts says. It refuses an entry of
-// texts.Versions whose version set holds no file of, and one whose checksum the file neither is nor
-// names in a replaces line, since a runner would record a text no build of the version accepts.
 func RecordEarlierTexts(set []Migration, texts EarlierTexts) error {
 	var problems []error
 	listed := make(map[int]bool, len(texts.Versions))
@@ -100,7 +71,6 @@ func RecordEarlierTexts(set []Migration, texts EarlierTexts) error {
 	return errors.Join(problems...)
 }
 
-// Checksum is the sha256 of text in lower-case hex: a migration file's, as a runner records it.
 func Checksum(text []byte) string {
 	sum := sha256.Sum256(text)
 	return hex.EncodeToString(sum[:])
@@ -187,17 +157,10 @@ func hasPrefixFold(s, prefix string) bool {
 	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
 }
 
-// IdentityColumnNames are the columns of a version table that hold what a runner records of an
-// applied migration: the name and checksum of its RecordedIdentity, and the checksum of the text it
-// applied. Each is nullable text with no default, so a row an earlier runner wrote, and one an
-// earlier release still writes while it rolls, records none of them.
 var IdentityColumnNames = []string{"name", "checksum", "applied_checksum"}
 
-// IdentityColumns is IdentityColumnNames as a create table statement declares them.
 var IdentityColumns = strings.Join(IdentityColumnNames, " text, ") + " text"
 
-// VersionTableColumns reads the data type of each column of table, in the schema the runner
-// creates its tables in (current_schema()); none where the table is not there.
 func VersionTableColumns(ctx context.Context, q Querier, table string) (map[string]string, error) {
 	rows, err := q.Query(ctx, `select column_name::text, data_type::text from information_schema.columns
 		where table_schema = current_schema() and table_name = $1`, table)
@@ -215,11 +178,6 @@ func VersionTableColumns(ctx context.Context, q Querier, table string) (map[stri
 	return columns, nil
 }
 
-// EnsureIdentityColumns gives the version table table on q, where it exists, the identity columns
-// it lacks (IdentityColumnNames), and the clauses extra answers for its columns, nil for none, in
-// one ALTER TABLE. It reads the columns first and alters only where a clause is owed, because
-// ALTER TABLE takes ACCESS EXCLUSIVE on the table even where IF NOT EXISTS would leave it as it
-// is. Where the table does not exist it does nothing.
 func EnsureIdentityColumns(ctx context.Context, q versionTable, table string, extra func(columns map[string]string) []string) error {
 	columns, err := VersionTableColumns(ctx, q, table)
 	if err != nil || len(columns) == 0 {
@@ -243,11 +201,6 @@ func EnsureIdentityColumns(ctx context.Context, q versionTable, table string, ex
 	return nil
 }
 
-// Recorded is one row of a runner's version table. Unnamed is true where the row's name is null:
-// every row a runner wrote before the runners recorded identities, and one written by hand. A
-// name that is not null, the empty string included, is an identity like any other. Applied is
-// the sha256 of the text the runner applied under the version, empty where the row records none:
-// a row an earlier runner wrote, and one a runner filled, since nothing says which text ran.
 type Recorded struct {
 	Version  int
 	Identity Identity
@@ -269,41 +222,11 @@ func recordedRow(version int, name, checksum, applied *string) Recorded {
 	return row
 }
 
-// Fix is a write a runner makes to one row of its version table before it applies anything: the
-// row of Version recorded no name, and the runner records To, the identity it records of the set's
-// file of that version (Migration.RecordedIdentity). It records no applied text.
 type Fix struct {
 	Version int
 	To      Identity
 }
 
-// Reconcile judges each recorded row against the set's file of its version, and answers the writes
-// the rows need, in the order of recorded, or, when it refuses any row, every refusal and no
-// write. A row is:
-//
-//   - left as it is where no file of the set has its version, as the runners have always left
-//     it: a database that a later release migrated and an earlier one runs over, as an image
-//     rollback does, records versions the earlier set does not hold;
-//   - backfilled where its name is null, with the identity a runner records of the file
-//     (Migration.RecordedIdentity) and no applied text. Nothing says which file wrote it, so it is
-//     never refused, and the fill records the booting build's file, not the text the database
-//     ran: an edited text a database ran before the runners recorded identities is not detected,
-//     and a branch's build that first boots a database records its own file's first identity:
-//     the branch's own where its edit does not yet declare main's identity in a replaces line,
-//     which main then refuses, and main's where it does, on which main boots;
-//   - refused, by a *Refusal, where it records an identity other than the file's own and other
-//     than any the file declares it replaces (Migration.Replaces);
-//   - refused, by a *Refusal, where it records the text it applied and that text is neither the
-//     file's own nor one a replaces line names: the database ran an edit of the file this build does
-//     not hold, such as another branch's, or a later release's that applied the version, as one
-//     does on a database it creates from empty, or on one that skipped this release and is rolled
-//     back to it by hand;
-//   - left as it is otherwise. A row that records an identity the file replaces keeps it, so the
-//     release that recorded it still finds its own file's identity there and boots, as a rolling
-//     update and a rollback to a release the database ran need; a row a later release filled has
-//     no applied text, so the release before boots on it too.
-//
-// The refusals come back joined, each a *Refusal, which IsRefusal finds.
 func Reconcile(migrations []Migration, recorded []Recorded) ([]Fix, error) {
 	check := judge(migrations, recorded)
 	if len(check.Refusals) > 0 {
@@ -338,17 +261,6 @@ func judge(migrations []Migration, recorded []Recorded) *VersionCheck {
 	return check
 }
 
-// Refusal is Reconcile's refusal of one recorded row against File, the set's file of its
-// version. Where Text is false the row records an identity other than the file's own and other
-// than any it replaces; where it is true the row's identity passes, but the text the row says the
-// runner applied is neither the file's own nor one it replaces. Its message names the version,
-// what the row records, the file and the remedies: a database that ran another branch's or an
-// earlier commit's migration, or an edited schema migration, is reset, and an intended edit
-// declares what the row records in a replaces line, offered only where the row records something a
-// replaces line can name (replacesLineFor), since Load refuses any other line. A replaces line
-// accepts the database as it is, so it fits an edit that changes no schema (a comment, say), or one
-// where every later release supports both schema histories; on any other edit that changes the
-// schema it would leave that database without the edit's tables or columns.
 type Refusal struct {
 	Recorded Recorded
 	File     Migration
@@ -389,17 +301,11 @@ func (r *Refusal) Error() string {
 		version, r.Recorded.Identity, version, file.Identity(), declared, reset, replacesSafe, file.Name, version, line)
 }
 
-// IsRefusal says whether err holds a *Refusal: a recorded row the set refuses, rather than a
-// failure to read or write the version table, such as a lock timeout, which needs no reset.
 func IsRefusal(err error) bool {
 	var refusal *Refusal
 	return errors.As(err, &refusal)
 }
 
-// Labelled is err, from a runner's judgment of its version table table, as the runner reports it.
-// A refusal (IsRefusal) reads "migrations refused, none applied", the label the runbooks answer
-// with a reset or a replaces line. Any other failure, a lock timeout or a failed read or write of
-// the table, is labelled as such, since dropping a database is no answer to it.
 func Labelled(table string, err error) error {
 	if IsRefusal(err) {
 		return fmt.Errorf("migrations refused, none applied: %w", err)
@@ -412,12 +318,6 @@ type versionTable interface {
 	execer
 }
 
-// ReadRecorded reads every row of the version table table on q, in version order, in the schema
-// the runner creates its tables in (VersionTableColumns). A table without an identity column, as
-// every runner before identities left it, reads null for that column, so its rows record no name,
-// and a table that does not exist reads as no row, so a read-only check can read any database; the
-// runners add the columns before they read (each store's migrate), and judge the rows with
-// ReconcileRecorded, which reads no column list.
 func ReadRecorded(ctx context.Context, q Querier, table string) ([]Recorded, error) {
 	columns, err := VersionTableColumns(ctx, q, table)
 	if err != nil || len(columns) == 0 {
@@ -452,26 +352,6 @@ func readRecorded(ctx context.Context, q Querier, table string, selected []strin
 	return recorded, nil
 }
 
-// ReconcileRecorded is a runner's judgment of its version table table before it applies anything,
-// on q, which holds the runner's advisory lock: it reads every row, judges them against
-// migrations (Reconcile) and, where it refuses none, writes each fix. It answers the rows the
-// table recorded before the fixes, and the fixes it wrote, for LogFixes once that transaction
-// commits. A refusal writes nothing.
-//
-// It reads the rows with the identity columns named (IdentityColumnNames), not through
-// ReadRecorded's read of the table's columns from information_schema.columns: each runner creates
-// the table and gives it the columns it lacks (EnsureIdentityColumns) in the same transaction
-// before it calls this, so every column it names is one the table holds, as RecheckRecorded's
-// reads name them too.
-//
-// The rows it answers have two uses. A runner that applies its whole set in the same transaction
-// reads them there. A runner that applies each migration in a transaction of its own, as
-// Dispatch's does, takes them as the versions it applies nothing for, after this transaction has
-// ended: a row answered here is one this judgment accepted under the rule the per-version
-// recheck (RecheckRecorded) applies, and no runner deletes or renames a recorded row of a version
-// in its set - the only writes are Record's insert of a version it has just applied and the fill
-// of a null name, both under the advisory lock. A row an operator deletes by hand, as a `.down`
-// file's text does, is applied again at the next boot, which is what that text promises.
 func ReconcileRecorded(ctx context.Context, q versionTable, table string, migrations []Migration) ([]Recorded, []Fix, error) {
 	recorded, err := readRecorded(ctx, q, table, IdentityColumnNames)
 	if err != nil {
@@ -492,34 +372,6 @@ func reconcileRows(ctx context.Context, q versionTable, table string, migrations
 	return fixes, writeFixes(ctx, q, table, fixes)
 }
 
-// RecheckRecorded is a runner's judgment, on q, of its version table before it applies migration,
-// for a runner that releases its advisory lock between its first judgment of the table
-// (ReconcileRecorded) and each migration, as Dispatch's does: another process may have recorded
-// any version in between, this one or another. Where the table records migration's version, that
-// row is judged as Reconcile judges it, applied is true, and nothing else is read: the runner
-// applies nothing. Where it does not, the runner is about to apply migration, so every row is
-// read and judged again against migrations, the runner's whole set, as ReconcileRecorded judges
-// them, and a refusal of any of them is the error: no migration is applied while the table records
-// a version under an identity the set refuses. Either way a fix is written and answered, for
-// LogFixes once q's transaction commits.
-//
-// The table holds every identity column (IdentityColumnNames) by the time a runner rechecks it:
-// its first judgment added each one the table lacked, under the key, before it read the table
-// (EnsureIdentityColumns, in each store's migrate), and no runner drops a column. So both reads
-// here select the columns by name and read no list of the table's columns (VersionTableColumns),
-// a read that cost each migration about 2 ms on CI. The read of every row is the one ReadRecorded
-// sends on a table that has every identity column, so it judges every row as a read that listed
-// the columns again would: each identity column that read would find is one the first judgment
-// added and no runner has dropped since, and a column another release adds is one this release
-// selects in neither case.
-//
-// Its statements, like writeFixes' and Record's, go with QueryExecModeExec: one round trip each
-// and no named statement, so none is prepared again for each migration after the reset that ends
-// the runner's use of a pooled connection (ResetSession) has emptied its statement cache. In that
-// mode pgx sends each argument as text with no type, and Postgres takes the parameter's type
-// from the statement. Each statement casts the version to bigint, so it is a bigint whatever the
-// column is: Dispatch's column can be an integer until the boot that widens it, and Postgres
-// compares an integer with a bigint, and stores a bigint that fits in an integer column.
 func RecheckRecorded(ctx context.Context, q versionTable, table string, migrations []Migration, migration Migration) (applied bool, fixes []Fix, err error) {
 	var name, checksum, text *string
 	err = q.QueryRow(ctx, "select name, checksum, applied_checksum from "+pgx.Identifier{table}.Sanitize()+" where version = $1::bigint", pgx.QueryExecModeExec, migration.Version).Scan(&name, &checksum, &text)
@@ -551,10 +403,6 @@ func writeFixes(ctx context.Context, q versionTable, table string, fixes []Fix) 
 	return nil
 }
 
-// Record inserts into table on q, once the runner has applied migration, its version, the identity
-// a runner records of it (RecordedIdentity) and the checksum of the text it applied
-// (AppliedChecksum). The insert is sent as RecheckRecorded sends its statements, the version cast
-// as they cast it.
 func Record(ctx context.Context, q versionTable, table string, migration Migration) error {
 	recorded := migration.RecordedIdentity()
 	if _, err := q.Exec(ctx, "insert into "+pgx.Identifier{table}.Sanitize()+" (version, name, checksum, applied_checksum) values ($1::bigint, $2, $3, $4)",
@@ -564,8 +412,6 @@ func Record(ctx context.Context, q versionTable, table string, migration Migrati
 	return nil
 }
 
-// LogFixes logs one line for each fix a runner wrote to table, once the transaction that wrote
-// them has committed, naming the version and the identity it recorded.
 func LogFixes(table string, fixes []Fix) {
 	for _, fix := range fixes {
 		slog.Info("pgmigrate: recorded the identity of a migration applied before the runners recorded identities",
@@ -573,8 +419,6 @@ func LogFixes(table string, fixes []Fix) {
 	}
 }
 
-// VersionCheck is what CheckVersions reads of a database's version table against a set, writing
-// nothing: what the runner would do with each row at its next boot (judge).
 type VersionCheck struct {
 	Table     string
 	Recorded  int
@@ -586,15 +430,10 @@ type VersionCheck struct {
 	Refusals  []error
 }
 
-// OK says whether the table records at least one version, holds only versions the set has files
-// for, and the runner's next boot refuses none of them. A table that records nothing, or does not
-// exist, is not OK: the check compared nothing, and a clean report of nothing would read the same
-// as a clean report of a migrated database.
 func (c *VersionCheck) OK() bool {
 	return c.Recorded > 0 && len(c.Refusals) == 0 && len(c.NoFile) == 0
 }
 
-// Write prints the check, one fact to a line, ending with its verdict.
 func (c *VersionCheck) Write(w io.Writer) {
 	if c.Recorded == 0 {
 		fmt.Fprintf(w, "versions: NOTHING CHECKED: %s records no version or does not exist on this connection's search_path, so no row was compared with a file; the next boot would apply every migration\n", c.Table)
@@ -622,13 +461,6 @@ func (c *VersionCheck) Write(w io.Writer) {
 	fmt.Fprintln(w, "versions: NOT OK")
 }
 
-// CheckVersions reads the version table table on conn's database, in a read-only transaction of
-// its own, and says what the runner would do with each row at its next boot against migrations
-// (VersionCheck). It writes nothing, and needs no column the runners add, so it reads a database
-// that a runner from before identities migrated as well as one this runner did. A connection
-// whose search_path names no schema that exists cannot be checked, since neither the table nor
-// anything else resolves there, and the runner could create nothing on it: that is an error, not
-// an empty check.
 func CheckVersions(ctx context.Context, conn *pgx.Conn, migrations []Migration, table string) (*VersionCheck, error) {
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -651,10 +483,6 @@ func CheckVersions(ctx context.Context, conn *pgx.Conn, migrations []Migration, 
 	return check, nil
 }
 
-// CheckRecorded is CheckVersions over recorded, rows a version table records, read already: what
-// the runner's next boot would do with each row against migrations (judge), and each file the rows
-// do not record (Pending). A recorded inventory of a database a person cannot reach from a build is
-// judged by the same code as a live one. Its Table is empty for the caller to name.
 func CheckRecorded(migrations []Migration, recorded []Recorded) *VersionCheck {
 	check := judge(migrations, recorded)
 	versions := make(map[int]bool, len(recorded))
@@ -669,9 +497,6 @@ func CheckRecorded(migrations []Migration, recorded []Recorded) *VersionCheck {
 	return check
 }
 
-// RecordedVersions reads every version versionTable records; none when the table does not exist.
-// A reader that holds a database to the migrations its binary embeds reads it so (dispatch's
-// store.UnappliedRequiredMigrations).
 func RecordedVersions(ctx context.Context, tx pgx.Tx, versionTable string) (map[int]bool, error) {
 	recorded := map[int]bool{}
 	var exists bool

@@ -1,23 +1,3 @@
-// Package routes reads the route table of the Dispatch server's package api
-// (internal/dispatch/api) from its route files' declarations, as the code rules about routes read
-// it: each `var _ = declareRoute(routeDecl{…})`, a route of /api/v1 or a test hook, and each
-// `var _ = declareRow(func(s *server) routeRow { …; return routeRow{…} })`, a routeRow that the
-// function's last statement returns, its only return, whatever statements but a defer come
-// before it (routes_table.go, routes_versions.go). Of each it reads the method (a constant of
-// net/http), the pattern (a literal or a constant, through go/types), the handler (a method of
-// the package), the scopes, the versions, the test-hook and INFRA-979 marks, and the query and
-// body types. The routes the server mounts with its test hooks in, which of them register keys,
-// and which the rules of /api/v2 bind, are derived from them as routes(), keyedMethod
-// (request_keys.go) and apiRoute.v2Bound (decode_v2.go) compute them (Table.Routes).
-//
-// A declaration, or a field of one, in a form the reader does not know is never a row it passes
-// over: the table lists it (Table.Unread), and each rule that reads the table reports it.
-//
-// Analyzer holds no rule and reports nothing. Its pass of package api exports the table as a
-// package fact, and the pass of every package that imports a package carrying the table carries it
-// in turn, so a rule judged in a root package (cmd/dispatch, a test package) reads it there
-// (Result.Table). It stays out of lint.Analyzers: the multichecker runs it because the rules that
-// read routes require it.
 package routes
 
 import (
@@ -40,10 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// APIPackage is the package whose route files declare the server's routes.
 const APIPackage = report.ModulePath + "/internal/dispatch/api"
 
-// The fields of a declaration the reader reads, which an Unread names.
 const (
 	FieldMethod       = "Method"
 	FieldPattern      = "Pattern"
@@ -63,12 +41,6 @@ var readFields = map[string][]string{
 	"routeRow":  {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldShape, FieldVersions, FieldOfINFRA979, FieldQuery, FieldBody, FieldNoRequestKey},
 }
 
-// Unmodelled is each field of routeDecl and routeRow the reader leaves unread, by its struct, with
-// why no rule about routes depends on it: none changes a route's method, pattern, handler or
-// scopes, the versions that serve it, whether the decoder reads it, its query and body types, or
-// whether register keys it. The reader lists as unreadable each field of either struct that it
-// neither reads nor names here, so a field that comes to decide one of those, as NoRequestKey
-// decides keyedMethod, is reported by every rule about routes until the reader reads it.
 var Unmodelled = map[string]map[string]string{
 	"routeDecl": {
 		"Auth":                "who may call the route, which its handler checks",
@@ -131,8 +103,6 @@ var Unmodelled = map[string]map[string]string{
 	},
 }
 
-// Analyzer reads the route table of package api, and carries it to every package that imports
-// one carrying it.
 var Analyzer = &analysis.Analyzer{
 	Name:       "routes",
 	Doc:        "reads the route table of package internal/dispatch/api from its route files' declarations for the code rules about routes; it holds no rule and reports nothing",
@@ -141,9 +111,6 @@ var Analyzer = &analysis.Analyzer{
 	ResultType: reflect.TypeFor[*Result](),
 }
 
-// Table is the route table of package api: every declaration of its non-test files, in the order
-// of the pass's files and of each file's source. It is the package fact the pass of api exports,
-// and the pass of each package that imports a package carrying it carries it in turn.
 type Table struct {
 	Declarations []Declaration
 	Unreadable   []Unread
@@ -151,8 +118,6 @@ type Table struct {
 
 func (*Table) AFact() {}
 
-// String lists the table's declarations and its unreadable calls, one after another, so a fact
-// row of a test names what the table holds.
 func (t *Table) String() string {
 	parts := make([]string, 0, len(t.Declarations)+len(t.Unreadable))
 	for index := range t.Declarations {
@@ -164,7 +129,6 @@ func (t *Table) String() string {
 	return fmt.Sprintf("%d declarations: %s", len(t.Declarations), strings.Join(parts, "; "))
 }
 
-// Declaration is one route as its file declares it.
 type Declaration struct {
 	Site         report.Site
 	Row          bool
@@ -184,25 +148,15 @@ type Declaration struct {
 	Unread       []Unread
 }
 
-// Arm is one arm of a union body: the value of the member that picks it, and the type it is
-// decoded into. The arms are a slice, not a map, so the fact that carries them encodes to the
-// same bytes on every run, which the vet driver's cached fact files and the analysis checker's
-// check of a fact's encoding both need.
 type Arm struct {
 	Value string
 	Type  string
 }
 
-// Unknown reports whether the reader could not read field of the declaration.
 func (d *Declaration) Unknown(field string) bool {
 	return slices.ContainsFunc(d.Unread, func(unread Unread) bool { return unread.Field == field })
 }
 
-// Unread is each call of declareRoute or declareRow the reader could not read as a declaration at
-// all, each of the two functions the package does not declare and each field of routeDecl and
-// routeRow it neither reads nor names in Unmodelled (Table.Unreadable), then each field it could
-// not read of each declaration of the table that is one of fields, in the table's order and then
-// each declaration's: what a rule that reads those fields reports, never passing a row over.
 func (t *Table) Unread(fields ...string) iter.Seq[Unread] {
 	return func(yield func(Unread) bool) {
 		for _, unread := range t.Unreadable {
@@ -220,9 +174,6 @@ func (t *Table) Unread(fields ...string) iter.Seq[Unread] {
 	}
 }
 
-// String names the declaration as a fact row of a test reads it: "row " for a routeRow, the
-// method, the pattern, the handler, and each mark and type it names, with the paths of packages
-// left out.
 func (d *Declaration) String() string {
 	var text strings.Builder
 	if d.Row {
@@ -264,7 +215,6 @@ func short(name string) string {
 	return packagePath.ReplaceAllString(name, "")
 }
 
-// Unread is a declaration, or one field of one, in a form the reader does not know.
 type Unread struct {
 	Site  report.Site
 	Field string
@@ -272,17 +222,10 @@ type Unread struct {
 	pos   token.Pos
 }
 
-// Pos is where the unread declaration or field is in the pass of package api, which reads the
-// table, token.NoPos for a function the package does not declare: what a rule judged in that pass
-// reports at. A rule judged in another pass reports at Site.
 func (u Unread) Pos() token.Pos {
 	return u.pos
 }
 
-// Route is one route the server mounts with its test hooks in, as routes() builds the table of a
-// server whose Deps.TestHooksEnabled is true: a routeDecl at its pattern (v1Route), a test hook
-// at its /api/v1 pattern and at its /api/v2/_test pattern (testHookRoutes), a routeRow at
-// /api/v1, but where its Versions is onlyV2, and at /api/v2 (mountRow).
 type Route struct {
 	Method      string
 	Pattern     string
@@ -291,23 +234,18 @@ type Route struct {
 	Declaration *Declaration
 }
 
-// Name is the route as the server's tables key it, "<method> <pattern>".
 func (r Route) Name() string {
 	return r.Method + " " + r.Pattern
 }
 
-// Decoded is apiRoute.decoded: the mount of a routeRow outside the INFRA-979 tree.
 func (r Route) Decoded() bool {
 	return r.Columns && !r.Declaration.OfINFRA979
 }
 
-// V2Bound is apiRoute.v2Bound: a decoded route mounted under /api/v2.
 func (r Route) V2Bound() bool {
 	return r.V2 && r.Decoded()
 }
 
-// Keyed is keyedMethod: never a routeRow declared with NoRequestKey; otherwise a POST or a PATCH,
-// and a PUT or a DELETE of a route the rules of /api/v2 bind.
 func (r Route) Keyed() bool {
 	if r.Declaration.NoRequestKey {
 		return false
@@ -321,9 +259,6 @@ func (r Route) Keyed() bool {
 	return false
 }
 
-// Routes is every route the server mounts with its test hooks in, in the order of the
-// declarations, a routeRow's /api/v1 mount before its /api/v2 one. A declaration whose method or
-// pattern the reader could not read mounts none.
 func (t *Table) Routes() []Route {
 	var routes []Route
 	for index := range t.Declarations {
@@ -356,13 +291,11 @@ func testHookV2Pattern(pattern string) string {
 	return "/api/v2/_test" + rest
 }
 
-// Result is what the reader gives the rules of one pass.
 type Result struct {
 	Table    *Table
 	Declared []Declared
 }
 
-// Declared is one declaration of the pass's own files.
 type Declared struct {
 	Declaration *Declaration
 	Call        *ast.CallExpr

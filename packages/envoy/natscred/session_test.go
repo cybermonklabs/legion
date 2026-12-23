@@ -62,12 +62,6 @@ func connect(t *testing.T, url string, options ...nats.Option) (*nats.Conn, erro
 	return nc, err
 }
 
-// The session credential's proof is the one ciphertoken checks: a session trading at its broker
-// connects through the auth service and is admitted to its own channel. One token is taken per
-// CONNECT, so a token that rotates between the signature and the token handler is not what the
-// connection presents: the proof's 'ath' names the token sent, and the connection is admitted.
-// The control reads the token again in its token handler, sends the rotated one beside a proof of
-// the first, and is refused for the proof's 'ath'.
 func TestConnectionProofVerifiesWithBrokertoken(t *testing.T) {
 	key, err := proof.NewKey()
 	require.NoError(t, err)
@@ -121,8 +115,6 @@ func TestConnectionProofVerifiesWithBrokertoken(t *testing.T) {
 	})
 }
 
-// The renewal loop's first token is no renewal while the presented token outlives its renewal, so
-// the reconnect a real server sees is the one on the second.
 func TestSessionKeeperReconnectsOnEachTokenAfterTheFirst(t *testing.T) {
 	_, url := testnats.Start(t)
 	var reconnected atomic.Int64
@@ -187,9 +179,6 @@ func TestSessionKeeperReconnectsOnEachTokenAfterTheFirst(t *testing.T) {
 	require.EqualValues(t, 1, reconnected.Load())
 }
 
-// A presented token that lapses before the loop's first token is renewed would be dropped by the
-// server at its own expiry before a later token landed, so the keeper reconnects on the first,
-// and the reconnect presents the token the loop holds rather than trading again.
 func TestSessionKeeperMovesOffAPresentedTokenThatLapsesFirst(t *testing.T) {
 	key, err := proof.NewKey()
 	require.NoError(t, err)

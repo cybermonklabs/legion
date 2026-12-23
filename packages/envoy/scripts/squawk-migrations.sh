@@ -1,46 +1,4 @@
 #!/usr/bin/env bash
-# squawk-migrations lints each migration a change adds under a migrations directory of
-# packages/envoy. The repository root's .squawk.toml holds its configuration.
-# It skips migrations the base already holds. The edited-migrations check separately checks
-# their identities and requires -- replaces: lines for edits (internal/pgmigrate's Reconcile).
-#
-# The base is a change-base repository (bazel/change_base.bzl), whose state file the argument names
-# and whose named listing beside it holds the path of every `*.up.sql` file the base holds, read with
-# --name '*.up.sql' (MODULE.bazel's envoy_migrations_base). The files it lints are the tree's
-# `<version>_<name>.up.sql` files in a directory named migrations, at any depth under
-# packages/envoy, whose path the listing lacks: the files git would list as added from the base
-# to the tree, a migration moved to a new path among them. It lints no `.down.sql`, a rollback
-# script an operator runs by hand and no runner applies (internal/pgmigrate/set.go), and nothing
-# under a `testdata` directory, which holds fixtures the go tool ignores and no runner applies. It
-# reads both listings NUL-delimited, so a name with a newline is one name. It prints each name it
-# lints shell-quoted (printf %q) on the line that announces the call; Squawk's own report prints
-# each name raw, and a log line that starts with `::` is a GitHub workflow command, so when an
-# added migration's name holds a control character, which no migration name needs, it calls Squawk
-# on no file of the change and prints that name shell-quoted on a line that refuses it.
-#
-# It lints the repository that contains packages/envoy/scripts, whatever directory it is
-# called from: //packages/envoy:squawk_migrations runs it in the tree of its declared files
-# (the source_tree tool), which holds .squawk.toml and every `*.up.sql` file of packages/envoy.
-#
-# The runner reads `-- pgmigrate:non-transactional` on the first line, with LF or CRLF endings.
-# Such a file runs outside a transaction (pgmigrate.ExecNonTransactional) and is linted with
-# --no-assume-in-transaction. Every other file runs inside one transaction the runner opens
-# (pgmigrate.Exec) and is linted with --assume-in-transaction.
-# A first line of `-- pgmigrate:baseline` marks a schema dump. Print each added baseline's path
-# and leave it out of the lint, because the migrations it covers were linted when added.
-#
-# Usage: packages/envoy/scripts/squawk-migrations.sh <state>
-#   <state>  the change-base repository's state file: base, or the no-base fact none, or unset.
-#   SQUAWK   the Squawk command, split on spaces (default `squawk`). //packages/envoy:squawk_migrations
-#            runs the default: the squawk tool on its PATH, the release .github/ci-tools.yaml's
-#            squawk rows pin.
-# Exit 0: no added migration, or no finding. Exit 1: the change is at fault: a finding, with
-# Squawk's own report, which names each rule, or an added migration whose name holds a control
-# character. Exit 2: the script could not run: no state file, a run with no base (none: the
-# no-base fact CI_COMPARISON_KIND=none, so no change is known; unset: no LEGION_BASE_SHA), a base
-# whose names lack *.up.sql or that holds no named listing, or a tree with no packages/envoy.
-#
-# squawk-migrations.test.sh is its test.
 set -uo pipefail
 
 if (($# != 1)) || [[ -z $1 ]]; then

@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/migrationid"
 )
 
-// Migration is one forward migration, identified by the version its file name carries, with its
-// rollback script where the set holds one.
 type Migration struct {
 	Version          int
 	Name             string
@@ -28,76 +26,10 @@ type Migration struct {
 	DownName         string
 }
 
-// Load reads every entry of dir in fsys and returns the forward migrations in version order.
-//
-// An entry is <version>_<name>.up.sql, a forward migration, or <version>_<name>.down.sql, a
-// rollback script an operator runs by hand and no runner applies, which Load reads onto its
-// forward migration (Migration.Down). <version> is decimal digits naming a positive number the
-// runners' bigint version column holds: a number throughout the broker's set; in Dispatch's set,
-// one of the numbers it grew up with or, for every migration added since its numbered series
-// closed, the UTC moment its author created it, 14 digits YYYYMMDDHHMMSS.
-// Load refuses the whole set, naming the files, when:
-//
-//   - two forward migrations share a version: a runner records a migration by its version, so it
-//     would apply the first, pass over the rest as already applied, and report success;
-//   - an entry is named any other way: a runner reading only *.up.sql would never see it, while
-//     whoever wrote it believes it runs;
-//   - a -- pgmigrate:non-transactional first-line marker does not hold exactly one statement,
-//     a CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS or a DROP INDEX CONCURRENTLY IF EXISTS
-//     of one index with RESTRICT (concurrentIndex), or the marker stands, as a comment of its
-//     own, on any other line (misplacedMarker);
-//   - a rollback script has no forward migration of its name, or its forward migration is a
-//     baseline, which no rollback script takes back;
-//   - an entry is a .census.sql file: the pre-deploy migration census was removed;
-//   - a -- replaces: line is not written as `-- replaces: <version>_<name>.up.sql sha256:<hex>`,
-//     alone on its line with 64 lower-case hex digits, names a file of another version, or stands
-//     where Postgres reads it as part of a literal rather than as a comment (readReplaces);
-//   - a baseline's header is not its first line's marker, then `-- pgmigrate:from <commit>` and
-//     `-- pgmigrate:release <commit>`, each 40 lower-case hex digits, then one or more
-//     `-- pgmigrate:covers <version>_<name>.up.sql sha256:<hex> applied sha256:<hex>` lines in
-//     version order, or any of those directives stands on another line of any file (readBaseline,
-//     misplacedMarker);
-//   - a baseline covers a version the set holds no ordinary file of, pins an identity the file
-//     neither is nor names in a replaces line or an applied text the file does not accept, covers a
-//     version at or above its own, or, where an older baseline stands, does not cover each file that
-//     one covers with the same pinned record (checkBaselines). A file merged later with a version
-//     below a baseline's stays an ordinary file the baseline does not cover;
-//   - a forward migration or a rollback script cannot be read.
-//
-// It reports every problem it finds and returns no migration when it finds one, so a runner that
-// calls it before opening a transaction applies nothing from a set it refuses. The order is the
-// versions', never the file names': 9_a.up.sql runs before 0010_b.up.sql, and every timestamp
-// after every number. Load judges no version past its digits; that a set's numbered versions run
-// 1 to the file its series closed at (recorded once in migrationid), each taken once,
-// and that every version above them is a real UTC instant is the repository's rule about handing
-// identifiers out, which migrationid.Check holds Dispatch's set to and
-// pgmigratetest.CheckNumberedOneToN the broker's, which is numbered throughout.
-//
-// A runner reads its set with LoadBuilt rather than this, and reads a marked migration's
-// statement when it applies it with this package's own scanner (ExecNonTransactional,
-// scanConcurrentIndex), not with the libpg_query parse this makes: LoadBuilt says why.
 func Load(fsys fs.FS, dir string) ([]Migration, error) {
 	return load(fsys, dir, true)
 }
 
-// LoadBuilt is Load for the set a runner's binary embeds, which is fixed when the binary is built
-// and which a test of the runner's package holds to Load at every change. It makes every check
-// Load makes but one: it does not parse each non-transactional migration's statement with
-// libpg_query (concurrentIndex), which runs as WebAssembly in this process and compiles that
-// module on its first parse, about 1.7 s of CPU and 220 MiB of heap at a boot, and about ten
-// times that time under -race, which Load would pay at every start of the runner, whether or not
-// the database owes a migration. Nor does the runner parse the statement when it applies it:
-// ExecNonTransactional reads it then with this package's own scanner (scanConcurrentIndex), which
-// compiles nothing and reads a build's head or a concurrent drop of one index. Before the
-// statement runs, the scanner refuses a text that holds no statement, a statement whose head is
-// neither CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS <name> ON [ONLY] <table> nor DROP INDEX
-// CONCURRENTLY IF EXISTS <one index> [RESTRICT], and every second statement; Postgres refuses the
-// rest of what Load refuses when it runs the statement, after a build's leftover check.
-// TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes holds the scanner's reading of each
-// marked migration of Dispatch's set to libpg_query's. What a runner gives up is Load's refusal of
-// the whole set before it applies anything: a bad marked migration is refused at its turn, after
-// the pending migrations before it have been applied. The runner's package test makes the whole
-// check of the embedded set instead, so such a set does not ship.
 func LoadBuilt(fsys fs.FS, dir string) ([]Migration, error) {
 	return load(fsys, dir, false)
 }
@@ -261,7 +193,6 @@ func joinNames(migrations []Migration) string {
 	return strings.Join(names[:last], ", ") + " and " + names[last]
 }
 
-// Thousands writes n with , separators for counts in reports.
 func Thousands(n int64) string {
 	s := strconv.FormatInt(n, 10)
 	for i := len(s) - 3; i > 0; i -= 3 {

@@ -92,7 +92,6 @@ tree_files(
     names = ["go.mod"],
 )
 
-# Embedded commands can import the browser harness from an arbitrary file, not just TS/JS.
 bun_test(
     name = "dispatch_harness_imports_test",
     size = "medium",

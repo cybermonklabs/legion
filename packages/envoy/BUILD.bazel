@@ -111,7 +111,6 @@ _INTAKE_LOADER = "//packages/envoy:intake_receiver_image_built_load"
 
 _INTAKE_NATS = "//bazel/images:ci_nats_2_15_4_alpine"
 
-# One native startup check for each architecture of the release.
 # keep
 [
     go_test(
@@ -150,7 +149,6 @@ _INTAKE_NATS = "//bazel/images:ci_nats_2_15_4_alpine"
     ]
 ]
 
-# Validate the OCI artifact before the listener smoke test runs.
 # keep
 genrule(
     name = "smoke_image_notices",
@@ -317,7 +315,6 @@ tree_files(
     name_suffixes = [".up.sql"],
 )
 
-# The Squawk lint's tree: its migrations, .squawk.toml and the script, run by checkout.sh.
 # keep
 sh_binary(
     name = "squawk_migrations_command",
@@ -329,14 +326,6 @@ sh_binary(
     ],
 )
 
-# Job test-arm64: Squawk lints the tree's migrations whose paths the base, the commit
-# the change lands onto (LEGION_BASE_SHA), does not hold. Squawk 2.75.0 is the release
-# .github/ci-tools.yaml's squawk rows pin for each CPU (the squawk tool), within a one-minute
-# deadline. It runs in the sandbox, in the tree of :squawk_migrations_command's declared files
-# (source_tree), and reads the base from @envoy_migrations_base (bazel/change_base.bzl): the
-# listing of every *.up.sql file the base holds, beside the base's migrations. Its key holds the
-# tree's migrations and those bytes, and no commit id, so a result is reused until a migration
-# changes at the head or the base. A run with no base fails, naming why.
 # keep
 with_tools_test(
     name = "squawk_migrations",
@@ -357,9 +346,6 @@ with_tools_test(
     ],
 )
 
-# The files the edited-migrations check compares: every file of :tree below a store's directory
-# (the stores of internal/pgmigrate/cmd/edited-migrations), so a file a change adds there joins
-# them, and an edit to any other file leaves the check cached.
 # keep
 tree_files(
     name = "edited_migrations_files",
@@ -371,7 +357,6 @@ tree_files(
     ],
 )
 
-# The edited-migrations check's tree: the stores' migrations and the command, run by checkout.sh.
 # keep
 sh_binary(
     name = "edited_migrations_command",

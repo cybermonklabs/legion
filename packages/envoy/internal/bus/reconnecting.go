@@ -13,16 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// ErrReconnecting is wrapped by the error of a send made while nats.go connects or reconnects the
-// connection the send would go on. Nothing of such a send was sent, and nothing of it is sent
-// later: the client keeps no reconnect buffer (connect.go, options).
-//
-// Two errors wrap it. A send that waited for the connection (ensureConnWithContext for a publish
-// or a request, Bounded for a bucket call a caller bounds by its deadline) and whose ctx ended
-// first is `bus: NATS is reconnecting: context deadline exceeded`, which wraps ctx's error too. So
-// is a bucket call whose ctx ended before it started while nats.go reconnects the connection
-// (Bounded, endedUnsent). A send that did not wait, or that the connection dropped under after its
-// wait, is `bus: NATS is reconnecting` (Reconnecting).
 var ErrReconnecting = errors.New("NATS is reconnecting")
 
 type reconnectingSend struct {
@@ -32,33 +22,6 @@ type reconnectingSend struct {
 func (e reconnectingSend) Error() string   { return "bus: " + ErrReconnecting.Error() }
 func (e reconnectingSend) Unwrap() []error { return []error{ErrReconnecting, e.refusal} }
 
-// Reconnecting names err as the ErrReconnecting it is when it is nats.go's refusal of a send while
-// it connects or reconnects the connection (reconnectingSend), and returns any other err as it is.
-// This package calls it once for each kind of send it makes, at the one place that kind is sent:
-//   - a JetStream request through a legacy JetStream context (namedRequests), which also names
-//     any error a request returns while the connection reconnects, and which wraps every such
-//     context the package builds and every one a caller builds through it (JetStreamOn), and
-//     every one a caller hands it (namedJetStream): the client's own, which Client.JS hands its
-//     callers, the stream ensure's, the subject read's, the leader read of a key
-//     (KeyValue.GetFromLeader), the known-session store's lookup of its bucket
-//     (internal/session), and the contexts EnsureKeyValue, OpenKeyValue and SetKeyValueMaxAge are
-//     handed;
-//   - a JetStream API request this package builds itself (Client.requestConfirmed), which also
-//     names any error a request returns while the connection reconnects (namedOn): every request
-//     SessionConsumers sends - a consumer's info, create, update and delete, the consumer list
-//     and the stream read - and each stored-message read (Client.NextStoredMessage,
-//     Client.LastStoredMessage); and a SessionConsumers call that waits for a stream read another
-//     call started (streamRead.wait);
-//   - a session consumer's pull request (SessionPull.pull) and each answer to a message it pulled
-//     (sessionAck);
-//   - a publish, JetStream or core, and a core request (Client.refused, window.unsent,
-//     SessionConsumers.Publish);
-//   - a call through a KV bucket's handles (watchedOn): each call of a KeyValue, the open of its
-//     jetstream handle (wrapKeyValue) and a watcher's stop (KeyWatcher.Stop); and a watcher's
-//     create, which goes through no watchedOn (kvAnswer).
-//
-// A caller that sends through a nats.go handle none of these cover names its error with it too,
-// such as cmd/listener's relay socket's publishes.
 func Reconnecting(err error) error {
 	if err == nil {
 		return nil
@@ -82,10 +45,6 @@ type namedRequests struct {
 
 func (j namedRequests) connection() *nats.Conn { return j.conn }
 
-// JetStreamOn is conn's legacy JetStream context, built with opts. Its requests name reconnects
-// and, when a bus client owns conn, end an in-flight wait at that connection's loss
-// (namedRequests). Every legacy JetStream context this package builds is built here; a caller
-// outside the package that sends requests through its own context builds it here too.
 func JetStreamOn(conn *nats.Conn, opts ...nats.JSOpt) (nats.JetStreamContext, error) {
 	return jetStreamOn(conn, 0, opts...)
 }
@@ -278,18 +237,12 @@ func (j namedRequests) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.Stre
 	})
 }
 
-// StreamNameBySubject reads the name of the stream whose subjects capture subject, a STREAM.NAMES
-// request filtered by subject: sendStored's read of whether a stream will take a send no stream
-// took (streamAssigned). Promoted from the legacy context, it would wait out its own bound through
-// a drop that lost its reply. A refusalReads context passes it through to this method.
 func (j namedRequests) StreamNameBySubject(subject string, opts ...nats.JSOpt) (string, error) {
 	return namedRead(j, opts, func(opts ...nats.JSOpt) (string, error) {
 		return j.JetStreamContext.StreamNameBySubject(subject, opts...)
 	})
 }
 
-// AccountInfo reads the account's JetStream info: the first request of the create of a bucket's
-// stream (createBucketStream).
 func (j namedRequests) AccountInfo(opts ...nats.JSOpt) (*nats.AccountInfo, error) {
 	return namedRead(j, opts, j.JetStreamContext.AccountInfo)
 }
@@ -339,32 +292,23 @@ func (j namedRequests) DeleteConsumer(stream, consumer string, opts ...nats.JSOp
 	return err
 }
 
-// KeyValue looks the bucket up: a STREAM.INFO of its stream, after a check of the server's version.
-// The call takes no options, so it is made with no nats.Context.
 func (j namedRequests) KeyValue(bucket string) (nats.KeyValue, error) {
 	return namedCall(j, context.Background(), func() (nats.KeyValue, error) {
 		return j.JetStreamContext.KeyValue(bucket)
 	})
 }
 
-// CreateKeyValue creates the bucket: after a check of the server's version, the account's
-// JetStream info, then its stream's create. The call takes no options, so it is made with no
-// nats.Context.
 func (j namedRequests) CreateKeyValue(cfg *nats.KeyValueConfig) (nats.KeyValue, error) {
 	return namedCall(j, context.Background(), func() (nats.KeyValue, error) {
 		return j.JetStreamContext.CreateKeyValue(cfg)
 	})
 }
 
-// Subscribe binds or creates the subscription's consumer: a CONSUMER.INFO, and a CONSUMER.CREATE
-// when it creates one.
 func (j namedRequests) Subscribe(subject string, handler nats.MsgHandler, opts ...nats.SubOpt) (*nats.Subscription, error) {
 	sub, err := j.JetStreamContext.Subscribe(subject, handler, opts...)
 	return sub, namedWith(j, err, opts)
 }
 
-// Publish and PublishMsg wait for the stream's acknowledgement. sendStored reads publish refusals
-// itself; these methods add only the watch and the shared reconnect name.
 func (j namedRequests) Publish(subject string, data []byte, opts ...nats.PubOpt) (*nats.PubAck, error) {
 	return namedCall(j, requestContext(opts), func() (*nats.PubAck, error) {
 		return j.JetStreamContext.Publish(subject, data, opts...)
@@ -481,8 +425,6 @@ func connecting(conn *nats.Conn) bool {
 	}
 }
 
-// GetMsg is the stream message get of one sequence (KeyValue.GetRevisionFromLeader), named as
-// GetLastMsg is.
 func (j namedRequests) GetMsg(stream string, seq uint64, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
 	return namedRead(j, opts, func(opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
 		return j.JetStreamContext.GetMsg(stream, seq, opts...)

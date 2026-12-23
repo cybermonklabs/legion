@@ -11,19 +11,12 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// StreamConfig is the notification stream as this binary creates it (streamCfg), before a
-// deployment's replica count and byte limit: a test that makes the stream itself takes it, so its
-// copy stores exactly the subjects, and keeps messages for exactly the retention, the deployed
-// stream does. Each call returns fresh values.
 func StreamConfig() nats.StreamConfig {
 	cfg := *streamCfg
 	cfg.Subjects = slices.Clone(streamCfg.Subjects)
 	return cfg
 }
 
-// NotificationStreamState is what one STREAM.INFO reads of the notification stream (Stream): the
-// first sequence it still holds and the last it stored, with their publish times, its epoch, and
-// the server's clock when it answered.
 type NotificationStreamState struct {
 	FirstSeq, LastSeq   uint64
 	FirstTime, LastTime time.Time
@@ -32,14 +25,8 @@ type NotificationStreamState struct {
 	MaxAge              time.Duration
 }
 
-// StreamEpoch is the canonical epoch of a stream created at created: microseconds since the Unix
-// epoch, truncated once here. NATS reports created in nanoseconds and Postgres keeps microseconds,
-// so the epoch is carried as this integer everywhere after (bigint columns, a repair payload's
-// boundary_epoch, a replay's id), never as a time.
 func StreamEpoch(created time.Time) int64 { return created.UnixMicro() }
 
-// NotificationStreamInfo reads the notification stream's state with one STREAM.INFO, within ctx's
-// bound, on a subject Dispatch's grant holds ($JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS).
 func (c *Client) NotificationStreamInfo(ctx context.Context) (NotificationStreamState, error) {
 	reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.INFO."+Stream, nil)
 	if err != nil {
@@ -72,11 +59,6 @@ func (c *Client) NotificationStreamInfo(ctx context.Context) (NotificationStream
 	}, nil
 }
 
-// FirstStoredAfter reads, for each of filters, the first message the notification stream holds
-// under it at a sequence above seq, with one STREAM.MSG.GET each (next_by_subj, from seq + 1, on
-// $JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS, which Dispatch's grant holds), each within ctx's
-// bound, and answers the earliest publish time among them; found is false where the stream holds
-// none under any filter above seq.
 func (c *Client) FirstStoredAfter(ctx context.Context, seq uint64, filters []string) (published time.Time, found bool, err error) {
 	for _, filter := range filters {
 		request, err := json.Marshal(struct {

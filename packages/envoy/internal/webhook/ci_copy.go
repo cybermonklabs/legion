@@ -12,19 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 )
 
-// WithCICopies has GitHubHandler publish, when on is true, the copy of each CI delivery on
-// GitHub's lane (publishCICopy), as ENVOY_GITHUB_CI_COPIES asks (GitHubWebhook.CICopies). Off, or
-// without the option, the route publishes no copy, and each delivery publishes only its other
-// envelopes.
 func WithCICopies(on bool) GitHubOption {
 	return func(o *githubOptions) { o.ciCopies = on }
 }
 
-// WithStatusApp names appID the App whose webhook alone may deliver a `status` the route publishes
-// a copy of (githubAppWebhook): the merge window's App, ENVOY_MERGE_WINDOW_APP_ID
-// (GitHubWebhook.MergeWindowAppID). A route without the option, or with an empty appID, publishes
-// no status's copy. The copy carries GitHub's body and not the hook target headers, so no reader of
-// it can tell afterwards which webhook delivered it.
 func WithStatusApp(appID string) GitHubOption {
 	return func(o *githubOptions) { o.statusApp = appID }
 }

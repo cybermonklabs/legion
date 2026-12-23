@@ -1,10 +1,3 @@
-// Package lint holds the module's code-rule analyzers, each an analyzer of
-// golang.org/x/tools/go/analysis in a package of its own under internal/lint, and Analyzers lists
-// them. //bazel/go:nogo runs each in non-race builds of the module.
-// //packages/envoy:code_rules_vet fails on findings under the Linux build tag sets.
-// The command cmd/code-rules runs them with go vet. The sleep rule of the tests of every Go module,
-// internal/lint/testsleep, is no analyzer: it reads files by their syntax alone, and each package's
-// Bazel test go_sleep_test (internal/lint/testsleep/defs.bzl) runs it.
 package lint
 
 import (
@@ -60,9 +53,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/v2rawquery"
 )
 
-// Analyzers is every code-rule analyzer of the module, sorted by name. An analyzer that holds no
-// rule and only gives other analyzers its facts or its result stays out of the list: the
-// multichecker runs it because the analyzers that require it are here.
 var Analyzers = []*analysis.Analyzer{
 	appendonly.Analyzer,
 	approvalreaders.Analyzer,
@@ -111,11 +101,6 @@ var Analyzers = []*analysis.Analyzer{
 	v2rawquery.Analyzer,
 }
 
-// FactAnalyzers is every analyzer that declares facts and that an analyzer of Analyzers is or
-// requires, sorted by name. cmd/code-rules runs only these in go vet's facts-only run of a package
-// that a vetted package imports: no other analyzer exports a fact, and go vet drops what that run
-// reports. One left out would leave its facts unwritten for every package that imports the one it
-// analyses, so the list is read off Analyzers and what each requires.
 var FactAnalyzers = declaringFacts(Analyzers)
 
 func declaringFacts(analyzers []*analysis.Analyzer) []*analysis.Analyzer {

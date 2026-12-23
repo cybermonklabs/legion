@@ -1,35 +1,3 @@
-// Package approvalreaders holds the two arms of the approval reader inventory over the module's
-// Go code: each declaration that holds model.ArtifactReview, and each file whose strings name
-// artifact_reviews, has an anchor of the inventory in it.
-//
-// Anchors is the source of truth for Envoy. Paths are relative to packages/. A trailing /
-// names a package directory: its anchor may stand in any of its non-test Go files. The
-// contracts package's approval reader inventory retains the non-Envoy anchors.
-//
-// The holding arm reads the declarations at the top level of each non-test file: a function, or a
-// type or variable spec, a spec of a declaration without parentheses with its keyword. A
-// declaration holds the review where it holds one of these:
-//   - a declared type, named or an alias, whose type reaches the review through its storage: a
-//     field of a struct, the element of a pointer, slice, array, map or channel, a type argument
-//     (of another module's generic type too), and the storage of each named type of the module it
-//     reaches;
-//   - a variable, parameter or result, or a type written in the source, that is the review or
-//     reaches it through storage of its own, entering no named type of the module.
-//
-// Such a declaration is reported where the text of no anchor of its file, or of its package's
-// directory, starts inside it.
-//
-// The select arm reads each non-test file's strings: each statement package sqltext folds
-// (literals, + chains, constants and package-level string variables of the module) and the value
-// of each constant expression, lower-cased with its whitespace collapsed. A file whose string
-// names artifact_reviews as SQL names it, bare, quoted or schema-qualified after no other
-// character of a name, is reported at that string where the text of no anchor of the file, or of
-// its package's directory, stands in the file. The packages Excluded names are outside the select
-// arm.
-//
-// An anchor of a non-test file of the pass's package whose text is empty or not in its file is
-// reported at the file's package clause, and an anchor of the package's directory whose text is
-// empty or in none of its non-test files at the package clause of its first file by name.
 package approvalreaders
 
 import (
@@ -49,10 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-// Analyzer reports each declaration of a non-test file that holds model.ArtifactReview, and each
-// non-test file outside Excluded whose string names artifact_reviews, where no anchor of the
-// inventory stands, and each anchor of a non-test file or of a package's directory that cites text
-// it does not hold.
 var Analyzer = newAnalyzer(Anchors)
 
 func newAnalyzer(anchors []Anchor) *analysis.Analyzer {
@@ -64,14 +28,10 @@ func newAnalyzer(anchors []Anchor) *analysis.Analyzer {
 	}
 }
 
-// Anchor is an anchor of the inventory in a file of this module: its entry's id, its file as the
-// inventory writes it (relative to packages/, "envoy/..."), or its package directory with a
-// trailing /, and its text.
 type Anchor struct {
 	ID, File, Text string
 }
 
-// Anchors lists Envoy's approval reader anchors.
 var Anchors = []Anchor{
 	{"G1", "envoy/internal/dispatch/model/", "type ArtifactReview struct {"},
 	{"G2", "envoy/internal/dispatch/docs/approval_review.go", "func ScanReview("},
@@ -154,8 +114,6 @@ var Anchors = []Anchor{
 	{"T12", "envoy/cmd/listener/edge_frames.go", "contracts.DispatchPayloadIsEvent(payload)"},
 }
 
-// Excluded names each package, with the packages under it, whose strings the select arm does not
-// read, with the reason.
 var Excluded = map[string]string{
 	report.ModulePath + "/internal/lint": "the code-rule analyzers name the tables their rules are about, and read no row of artifact_reviews",
 }

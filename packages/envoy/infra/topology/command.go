@@ -1,4 +1,3 @@
-// Package topology runs the commands that apply and check Envoy's declared JetStream topology.
 package topology
 
 import (
@@ -65,9 +64,6 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
 
 const admissionInterval = 10 * time.Second
 
-// Command runs `envoy-infra topology` with args, the words after "topology", and returns its
-// exit code. It reads the consumer-name mode once through the caller's environment lookup before
-// connecting, so concurrent calls need not change the process environment.
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	return commandWithClock(ctx, args, stdout, stderr, getenv, clock.Real())
 }

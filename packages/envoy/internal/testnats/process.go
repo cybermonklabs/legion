@@ -24,24 +24,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// ProcessReady opens the line a Process prints once it serves, which StartProcess and
-// StartCalloutHubProcess wait for: what follows it on that line is the process's answer to the
-// test that started it, a URL say.
 const ProcessReady = "testnats helper process ready: "
 
 var processReadyPrefix = []byte(ProcessReady)
 
 const processRunnerEnv = "TESTNATS_PROCESS_RUNNER"
 
-// Process is a program in a process of its own: this test binary run again as one test of its own,
-// a helper (StartProcess), or a command a test built (HubProcess). A test runs part of its rig there
-// when that part must not share this process's Go scheduler, such as a hub or an authorization
-// service beside a reconnect storm's clients.
-//
-// Stop closes the process's stdin and waits for the owned command to exit and for its output to
-// drain; if this process ends without calling Stop, the kernel closes the parent's write end of
-// stdin as well. A process that does not stop on stdin EOF, or a runner that does not tear down its
-// remote process when its stdin closes or it is killed, can outlive this process.
 type Process struct {
 	name    string
 	program string
@@ -71,8 +59,6 @@ func newProcessOutput() *processOutput {
 	return &processOutput{ready: make(chan string, 1)}
 }
 
-// Write appends all bytes of p to the captured output, then checks each line they complete for
-// ProcessReady, so a caller woken by ready can read that line through String.
 func (o *processOutput) Write(p []byte) (int, error) {
 	n, err := o.logCapture.Write(p)
 	if !o.readySent {
@@ -124,10 +110,6 @@ func cleanupBound(t testing.TB) waitEnd {
 	return waitEnd{end: time.Now().Add(share), bounded: true}
 }
 
-// StartProcess runs helper, a test of binary, as a Process (startProcess). binary is the test
-// binary itself, os.Args[0] in its caller's test file, so that a test that starts itself names it
-// there. env must carry the variable the helper checks first, so that the helper runs only as a
-// Process.
 func StartProcess(t testing.TB, binary, helper string, env ...string) (*Process, string) {
 	t.Helper()
 	return startProcess(t, helper, binary, []string{"-test.run=^" + helper + "$", "-test.count=1", "-test.v", helperTimeoutArg(t)}, env)
@@ -293,11 +275,6 @@ func (p *Process) finish(t testing.TB, bound waitEnd) error {
 	return errors.New(strings.Join(problems, "; "))
 }
 
-// Stop closes the process's stdin, which asks it to exit, and returns once it has been reaped and
-// its output has drained. A process that fails, whose output must be forcibly closed, or that has
-// not exited by the end of a wait on a server's own fact (boundOf) fails the test naming it.
-// Overlapping or repeated Stop calls wait for the shared shutdown completion without reporting
-// twice.
 func (p *Process) Stop(t testing.TB) {
 	t.Helper()
 	owned, err := p.shutdown(t, boundOf(t))
@@ -307,21 +284,10 @@ func (p *Process) Stop(t testing.TB) {
 	t.Errorf("the process %s (pid %d) failed to stop cleanly (%v); it printed:\n%s", p.name, p.cmd.Process.Pid, err, p.output.String())
 }
 
-// AwaitStop returns once the test that started this process (StartProcess,
-// StartCalloutHubProcess) stops it, or ends.
 func AwaitStop() { _, _ = io.Copy(io.Discard, os.Stdin) }
 
 const hubProcessEnv = "TESTNATS_HUB_PROCESS_DIR"
 
-// HubProcess is a nats-server in a process of its own (Process), served by the hubprocess command
-// (cmd/hubprocess, ServeHub). Its client URL stays the same across every Restart; each start gives
-// it a new monitoring port, which MonitorURL reads.
-//
-// The command is a build of its own so that a race-detector test binary does not serve its hub:
-// under the race detector the server takes several times as long over each message, and it reads
-// all of an auth service's answers from that service's one connection, one after another, so a
-// reconnect storm's answers wait in it past its authorization timeout. A deployed hub is a plain
-// build.
 type HubProcess struct {
 	binary string
 	dir    string
@@ -332,10 +298,6 @@ type HubProcess struct {
 	monitor string
 }
 
-// StartCalloutHubProcess is StartWithCalloutServer with the server in a process of its own, served
-// by binary, a build of the hubprocess command with no race detector (HubProcess says why), which
-// a test gets from cmdtest.BuildCommand: it returns the hub and its client URL once the hub admits
-// the service's own user.
 func StartCalloutHubProcess(t testing.TB, binary string, keys CalloutKeys, static ...StaticUser) (*HubProcess, string) {
 	t.Helper()
 	ip := testport.LoopbackIP()
@@ -358,16 +320,12 @@ func StartCalloutHubProcess(t testing.TB, binary string, keys CalloutKeys, stati
 	return h, h.url
 }
 
-// MonitorURL is the monitoring endpoint of the hub's current process, where /varz and /connz are.
 func (h *HubProcess) MonitorURL() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.monitor
 }
 
-// Restart stops the hub's process and starts a new one on config, at the same client address and
-// on the same store, as an operator restarts a hub: every client and service connected to it is
-// dropped, reconnects to the same URL and sends its subscriptions again.
 func (h *HubProcess) Restart(t testing.TB, config string) {
 	t.Helper()
 	h.mu.Lock()
@@ -391,14 +349,6 @@ func (h *HubProcess) launch(t testing.TB, config string) {
 
 const hubReadyProbe = 100 * time.Millisecond
 
-// ServeHub serves the hub of a HubProcess in the hubprocess command's process, from the directory
-// hubProcessEnv names: it prints ProcessReady and the hub's monitoring URL once the hub accepts
-// connections, serves until the test that started it stops it (AwaitStop), and then shuts the hub
-// down. A hub that logs a fatal error ends it, with that log. Its wait for the hub to accept
-// connections has no end of its own: the test's wait for the ready line (startProcess) has one,
-// and stops the process at it. Unlike start's servers, it listens on the hub's own client address
-// with no relay. It is never reloaded, so the race outliveResponseTimers keeps a reloaded server
-// from does not arise in it.
 func ServeHub() error {
 	dir := os.Getenv(hubProcessEnv)
 	if dir == "" {

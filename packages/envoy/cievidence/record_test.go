@@ -36,9 +36,6 @@ func everyFieldStatus(context string, id int64, state cievidence.StatusState) ci
 	}
 }
 
-// TestTheOutputIsCutAt2000Characters holds the output title and summary of a check run to 2,000
-// characters together, the title's first: characters and not bytes, so a title of two-byte or
-// four-byte characters keeps 2,000 of them.
 func TestTheOutputIsCutAt2000Characters(t *testing.T) {
 	for _, tc := range []struct {
 		name                   string
@@ -80,9 +77,6 @@ func TestTheOutputIsCutAt2000Characters(t *testing.T) {
 	}
 }
 
-// TestEachCommitStatusKeepsItsStateCreatedAtAndCreator holds a commit status of each state GitHub
-// gives, pending among them, to every field the contract names for it, each kept through a
-// revision under the names a reader reads.
 func TestEachCommitStatusKeepsItsStateCreatedAtAndCreator(t *testing.T) {
 	statusMembers := []string{"context", "state", "created_at", "target_url", "description", "creator_login", "creator_id", "id"}
 	for _, state := range []cievidence.StatusState{cievidence.StatePending, cievidence.StateSuccess, cievidence.StateFailure, cievidence.StateError} {
@@ -116,10 +110,6 @@ func TestEachCommitStatusKeepsItsStateCreatedAtAndCreator(t *testing.T) {
 	}
 }
 
-// TestAReadAnswerCarriesItsBoundaryAndReadTime holds a read answer to GitHub's state of each run
-// and status at its read, of any status, with its snapshot boundary and read time, through its
-// text, and each run the record takes from it to the answer's read point, which orders it against
-// what the record holds.
 func TestAReadAnswerCarriesItsBoundaryAndReadTime(t *testing.T) {
 	queued := everyFieldRun(9201)
 	queued.Status, queued.Conclusion, queued.CompletedAt, queued.Unresolved, queued.Read, queued.Seq = cievidence.RunQueued, "", time.Time{}, false, nil, 0

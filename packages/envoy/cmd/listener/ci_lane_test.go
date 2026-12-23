@@ -539,8 +539,6 @@ func TestAWorkflowJobTheCILaneCannotStoreIsAnswered5xx(t *testing.T) {
 	queued := recordedDelivery(t, "workflow_job-queued")
 	requireDelivered(t, listener, "workflow_job", uuid.NewString(), queued)
 
-	// Keep exactly this publish from reaching the stream, without affecting the bus connection.
-	// The listener must send a response even if the stream never answers.
 	delivery := uuid.NewString()
 	held := proxy.Withhold("notifications.ci.scrubbed-login-2.Hello-World.workflow_job", delivery)
 	if status, answer := postSignedDelivery(t, listener, "workflow_job", delivery, queued); status != http.StatusServiceUnavailable {

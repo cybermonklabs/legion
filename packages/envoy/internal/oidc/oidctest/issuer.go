@@ -1,17 +1,3 @@
-// Package oidctest is a local OIDC issuer for tests of the code that verifies
-// OIDC tokens: an httptest server answering discovery and JWKS for keys the
-// test controls, the minting side a Kubernetes pod's projected service-account
-// token would come from, and, once EnableCodeFlow arms it, the authorization,
-// token and revocation endpoints a person's sign-in goes through
-// (authorization code with optional PKCE S256, refresh token, RFC 7009
-// revocation), and, once EnableDeviceFlow arms it, the device authorization
-// endpoint and the device code grant a device with no browser signs in
-// through (RFC 8628). It is an ordinary
-// package rather than a _test.go file so the packages that need it —
-// internal/oidc, internal/dispatch/api, internal/dispatch/routes,
-// internal/dispatch/store, cmd/dispatch and cmd/listener — can all import it;
-// Go cannot share test-only code across packages. cmd/dev-oidc-issuer serves it
-// outside any test, as the local development stand-in for a cluster's issuer.
 package oidctest
 
 import (
@@ -41,28 +27,20 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// TB is the part of *testing.T this package uses. Taking the interface keeps
-// the testing package out of a non-test build.
 type TB interface {
 	Helper()
 	Fatalf(format string, args ...any)
 	Cleanup(func())
 }
 
-// Key is one signing key of the issuer: an RSA key it signs with RS256 (NewKey), or a P-256 key it
-// signs with ES256 (NewES256Key). A key exists as soon as it is generated; it is only verifiable
-// once Publish puts it in the served set.
 type Key struct {
 	kid  string
 	alg  jose.SignatureAlgorithm
 	priv crypto.Signer
 }
 
-// KeyID is the key's `kid`, which a test needs to mint a foreign key under the
-// same id — the one shape where the key set resolves and only the signature fails.
 func (k *Key) KeyID() string { return k.kid }
 
-// NewKey generates an RS256 signing key the issuer does not serve until Publish.
 func NewKey(t TB, kid string) *Key {
 	t.Helper()
 	priv, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -72,8 +50,6 @@ func NewKey(t TB, kid string) *Key {
 	return &Key{kid: kid, alg: jose.RS256, priv: priv}
 }
 
-// NewES256Key generates a P-256 signing key the issuer signs with ES256, as Identity-Aware Proxy
-// signs its assertions, and does not serve until Publish.
 func NewES256Key(t TB, kid string) *Key {
 	t.Helper()
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -83,7 +59,6 @@ func NewES256Key(t TB, kid string) *Key {
 	return &Key{kid: kid, alg: jose.ES256, priv: priv}
 }
 
-// Issuer serves a discovery document and a key set, both under the test's control.
 type Issuer struct {
 	server *httptest.Server
 	mux    *http.ServeMux
@@ -186,22 +161,11 @@ const (
 
 var googleTokenAuthMethods = []string{"client_secret_post", "client_secret_basic"}
 
-// New starts an issuer on a random loopback port, serving no keys yet, whose moments are the wall
-// clock's. The server is closed at cleanup.
 func New(t TB) *Issuer {
 	t.Helper()
 	return NewOn(t, clock.Real())
 }
 
-// NewOn is New with every moment the issuer reads taken from c: when a device grant is issued, when
-// it is approved and when the token endpoint is polled for it, the iat and exp of each ID token the
-// token endpoint issues, the moment ExpireDeviceCodes ends the grants at, and the iat and exp of
-// Claims. A test that hands it a clocktest.Fake and verifies the tokens on that fake
-// (oidc.NewOn) reads no moment of the wall clock. The waits before
-// an answer are not moments and stay on the wall clock (DelayKeys,
-// DelayRevocation), but the token endpoint's, which runs on the clock DelayTokenOn names and
-// DelayToken makes the wall clock: a test whose issuer runs on a fake and holds the token endpoint
-// back passes that fake to DelayTokenOn.
 func NewOn(t TB, c clock.Clock) *Issuer {
 	t.Helper()
 	issuer := &Issuer{mux: http.NewServeMux(), clock: c}
@@ -220,20 +184,12 @@ func NewOn(t TB, c clock.Clock) *Issuer {
 	return issuer
 }
 
-// URL is the issuer's base URL, which is also the `iss` it advertises and mints
-// until AdvertiseIssuer says otherwise.
 func (i *Issuer) URL() string { return i.server.URL }
 
-// Handle serves handler for pattern (an http.ServeMux pattern) alongside the
-// issuer's own endpoints, so a caller can add a route of its own at the
-// issuer's URL: cmd/dev-oidc-issuer's control route that queues the next
-// sign-in.
 func (i *Issuer) Handle(pattern string, handler http.Handler) {
 	i.mux.Handle(pattern, handler)
 }
 
-// PublishKey generates a key and serves it — the common case, for a test that
-// only needs one working signing key.
 func (i *Issuer) PublishKey(t TB, kid string) *Key {
 	t.Helper()
 	key := NewKey(t, kid)
@@ -241,7 +197,6 @@ func (i *Issuer) PublishKey(t TB, kid string) *Key {
 	return key
 }
 
-// Publish adds a key to the served set.
 func (i *Issuer) Publish(key *Key) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -253,56 +208,36 @@ func (i *Issuer) Publish(key *Key) {
 	})
 }
 
-// Withdraw removes the key kid from the served set, as an issuer does once that key has leaked.
 func (i *Issuer) Withdraw(kid string) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.served = slices.DeleteFunc(i.served, func(key jose.JSONWebKey) bool { return key.KeyID == kid })
 }
 
-// AdvertiseIssuer makes the discovery document name a different issuer than the
-// URL it is served from.
 func (i *Issuer) AdvertiseIssuer(issuer string) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.issuerClaim = issuer
 }
 
-// FailDiscovery makes the discovery document answer with an HTTP status; a
-// status of 0 makes it answer the document again.
 func (i *Issuer) FailDiscovery(status int) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.discoveryStatus = status
 }
 
-// DiscoveryRequests counts the discovery document's reads, whatever it
-// answered, so a test can prove when discovery happened and how often.
 func (i *Issuer) DiscoveryRequests() int {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	return i.discoveryRequests
 }
 
-// DelayKeys makes the key-set endpoint wait before answering. A test about a
-// caller that goes away mid-verification needs this: go-oidc selects between
-// the caller's ctx.Done() and its own inflight fetch, and against a local
-// issuer that answers in microseconds both cases are ready at once, so Go
-// picks between them at random. Over a network the fetch is the slow one,
-// which is the case the test means to describe.
 func (i *Issuer) DelayKeys(d time.Duration) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.keysDelay = d
 }
 
-// HoldDiscovery makes the discovery document, from now on, wait until the test
-// calls release or the client hangs up: an issuer slow to answer whose answer
-// comes at the moment the test chooses, on a fake clock of its own, rather
-// than once a span of the machine's clock has passed. release
-// lets every held answer go and every later one answer at once; the test's
-// end calls it too, so no held answer outlives the test, and a second call
-// does nothing. Each held read is counted as it arrives (DiscoveryRequests).
 func (i *Issuer) HoldDiscovery(t TB) (release func()) {
 	t.Helper()
 	hold, release := newHold(t)
@@ -312,10 +247,6 @@ func (i *Issuer) HoldDiscovery(t TB) (release func()) {
 	return release
 }
 
-// HoldKeys is HoldDiscovery for the key-set endpoint: every read from now on
-// waits until the test calls release or the client hangs up, and is counted
-// as it arrives (JWKSFetches), so a test sees a read under way and lets it
-// land when it chooses.
 func (i *Issuer) HoldKeys(t TB) (release func()) {
 	t.Helper()
 	hold, release := newHold(t)
@@ -332,43 +263,18 @@ func newHold(t TB) (<-chan struct{}, func()) {
 	return hold, release
 }
 
-// FailKeys makes the key-set endpoint answer with an HTTP status instead of
-// the set; a status of 0 makes it answer the set again. It is an issuer whose
-// JWKS cannot be read while its discovery document still reads, the outage a
-// verifier reports as the issuer being unavailable rather than as a bad
-// signature.
 func (i *Issuer) FailKeys(status int) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.keysStatus = status
 }
 
-// JWKSFetches counts key-set reads, so a test can prove a refresh happened.
 func (i *Issuer) JWKSFetches() int {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	return i.jwksRequests
 }
 
-// EnableCodeFlow arms the authorization and token endpoints for one
-// confidential client, signing every ID token they issue to it with key (which
-// the caller publishes). redirectURIs are the client's registered redirect
-// URIs, as a client registers its own at Google: an authorization naming any
-// other is refused 400 redirect_uri_mismatch and sends the browser nowhere
-// (RFC 6749 section 4.1.2.1), so a client that registers none signs nobody
-// in. A registered loopback IP literal URI with no port is taken at any port
-// the request names (RFC 8252 section 7.3), for a server that binds a port the
-// OS chooses after the issuer starts. EnableCodeFlow panics on a redirect URI
-// ParseRedirectURI refuses, as regexp.MustCompile panics on a bad pattern: it
-// is the caller's own mistake.
-//
-// Call it again with another client id to serve that client too: one issuer
-// holds a set of clients keyed by client id, each with its own secret, signing
-// key and redirect URIs, while the queued sign-ins, the token failure and the
-// revocation state stay the issuer's own, shared by all of them. A client id
-// already served is replaced, and the codes and refresh tokens already issued
-// stand; a code or a refresh token is exchanged only by the client it was
-// issued to.
 func (i *Issuer) EnableCodeFlow(key *Key, clientID, clientSecret string, redirectURIs ...string) {
 	registered := make([]*url.URL, len(redirectURIs))
 	for at, raw := range redirectURIs {
@@ -383,14 +289,6 @@ func (i *Issuer) EnableCodeFlow(key *Key, clientID, clientSecret string, redirec
 	i.enableClient(&codeFlowClient{key: key, clientSecret: clientSecret, redirectURIs: registered}, clientID)
 }
 
-// EnableDeviceFlow arms the device authorization endpoint and the device code
-// grant for one confidential client, the way EnableCodeFlow arms the
-// authorization and token endpoints, and on the same terms: the client's own
-// signing key and secret, the issuer's own queued sign-ins. A client id
-// already served is replaced, so a client serves the device grant or the code
-// flow, not both, as a Google client registered for limited-input devices is
-// not the one a browser signs in at: it registers no redirect URI. The device
-// codes it issues are approved by ApproveDeviceCode.
 func (i *Issuer) EnableDeviceFlow(key *Key, clientID, clientSecret string) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -409,9 +307,6 @@ func (i *Issuer) enableClient(client *codeFlowClient, clientID string) {
 	i.codeFlow.clients[clientID] = client
 }
 
-// ParseRedirectURI reads raw as a redirect URI a client may register: an
-// absolute http or https URL naming a host, with no fragment (RFC 6749 section
-// 3.1.2). cmd/dev-oidc-issuer refuses a --code-flow callback with its error.
 func ParseRedirectURI(raw string) (*url.URL, error) {
 	parsed, err := url.Parse(raw)
 	switch {
@@ -456,78 +351,48 @@ func loopbackIP(host string) bool {
 	return err == nil && addr.Zone() == "" && !addr.Is4In6() && addr.IsLoopback()
 }
 
-// OmitCodeFlowEndpoints makes the discovery document name no authorization or
-// token endpoint, the shape of an issuer that offers no sign-in.
 func (i *Issuer) OmitCodeFlowEndpoints() {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.omitCodeFlow = true
 }
 
-// OmitRevocationEndpoint makes the discovery document name no revocation
-// endpoint, the shape of an issuer that offers no token revocation.
 func (i *Issuer) OmitRevocationEndpoint() {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.omitRevocation = true
 }
 
-// AdvertiseTokenAuthMethods makes the discovery document list methods as its
-// token_endpoint_auth_methods_supported (RFC 8414 section 2), how the token endpoint takes a
-// client's credentials, in place of Google's list, which it names until then. With no methods
-// the document names no such member, the shape of an issuer that does not say. Whatever it
-// lists, the token endpoint takes the client's secret by HTTP Basic or in the form, as Google's
-// and Cognito's do, and TokenRequests records which one each request used.
 func (i *Issuer) AdvertiseTokenAuthMethods(methods ...string) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.tokenAuthMethods = slices.Clone(methods)
 }
 
-// FailToken makes the token endpoint answer every grant, a code exchange or a
-// refresh, with status instead of granting it, with code as the body's OAuth
-// error when code is not empty: 400 invalid_grant is an issuer refusing the
-// refresh token, a 5xx, a 408 or a 429 one that cannot answer now. A status of 0
-// makes it grant again, and undoes DropToken too.
 func (i *Issuer) FailToken(status int, code string) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.codeFlow.token = tokenFailure{status: status, code: code}
 }
 
-// DropToken makes the token endpoint close every connection a grant arrives
-// on without answering: a client sees a transport failure, as it does when
-// the issuer's network path breaks mid-request. FailToken(0, "") undoes it.
 func (i *Issuer) DropToken() {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.codeFlow.token = tokenFailure{drop: true}
 }
 
-// CutToken makes the token endpoint answer every grant with status and a body
-// cut off: it promises 200 bytes, sends 10 and closes the connection, as an
-// issuer does that fails part of the way through its answer. A client reads the
-// status and then fails to read the body. FailToken(0, "") undoes it.
 func (i *Issuer) CutToken(status int) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.codeFlow.token = tokenFailure{status: status, cut: cutClose}
 }
 
-// ResetToken is CutToken with the connection reset (a TCP RST) after the 10
-// bytes, where CutToken closes it. FailToken(0, "") undoes it.
 func (i *Issuer) ResetToken(status int) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.codeFlow.token = tokenFailure{status: status, cut: cutReset}
 }
 
-// StallToken is CutToken with nothing more sent after the 10 bytes until the
-// client hangs up, so the client's own timeout ends its read of the body.
-// The channel it returns receives once an answer has flushed those bytes, so a test ends its
-// caller's context while the body is owed; it holds one report and drops another while that one
-// is unread.
-// FailToken(0, "") undoes it.
 func (i *Issuer) StallToken(status int) <-chan struct{} {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -536,113 +401,76 @@ func (i *Issuer) StallToken(status int) <-chan struct{} {
 	return stalled
 }
 
-// DelayToken makes the token endpoint wait d on the wall clock before it answers each grant.
 func (i *Issuer) DelayToken(d time.Duration) {
 	i.DelayTokenOn(clock.Real(), d)
 }
 
-// DelayTokenOn makes the token endpoint wait d on c before it answers each grant, or until the
-// client hangs up. The answer is the grant or refusal the issuer's state gives once the wait ends.
 func (i *Issuer) DelayTokenOn(c clock.Clock, d time.Duration) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.codeFlow.tokenClock, i.codeFlow.tokenDelay = c, d
 }
 
-// SlowTokenBodyOn flushes the headers and the first part of each granted token response,
-// then waits d on c or until the client hangs up before sending the rest.
-// Call SlowTokenBodyOn(c, 0) to stop delaying responses.
 func (i *Issuer) SlowTokenBodyOn(c clock.Clock, d time.Duration) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.codeFlow.tokenBodyClock, i.codeFlow.tokenBodyDelay = c, d
 }
 
-// TokenRequests is how every request the token endpoint has received authenticated its client,
-// in order, whatever it answered, each named as token_endpoint_auth_methods_supported names it:
-// client_secret_basic for HTTP Basic, client_secret_post for the client's secret in the form,
-// and none for neither. A client that asks once by HTTP Basic and again in the form is two
-// entries.
 func (i *Issuer) TokenRequests() []string {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	return slices.Clone(i.codeFlow.tokenRequests)
 }
 
-// FailRevocation makes the revocation endpoint answer status, with code as the
-// body's OAuth error when code is not empty, instead of revoking; a status of 0
-// makes it revoke again. Cognito answers 400 invalid_request to a client with
-// revocation turned off.
 func (i *Issuer) FailRevocation(status int, code string) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.codeFlow.revocation.status, i.codeFlow.revocation.code = status, code
 }
 
-// DelayRevocation makes the revocation endpoint wait d before answering, or
-// until the client hangs up: a pool that accepts the connection and does not
-// answer.
 func (i *Issuer) DelayRevocation(d time.Duration) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.codeFlow.revocation.delay = d
 }
 
-// RedirectRevocation makes the revocation endpoint answer 307 to target
-// instead of revoking: a client that follows it re-sends the token there.
 func (i *Issuer) RedirectRevocation(target string) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.codeFlow.revocation.redirect = target
 }
 
-// RevocationRequests is every token the client has sent the revocation
-// endpoint, in order, whatever it answered.
 func (i *Issuer) RevocationRequests() []string {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	return append([]string(nil), i.codeFlow.revocation.requests...)
 }
 
-// OmitRefreshTokens makes every code exchange from now on answer with no
-// refresh token, as Google does for a sign-in that did not ask for offline
-// access.
 func (i *Issuer) OmitRefreshTokens() {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.codeFlow.omitRefresh = true
 }
 
-// SpoilIDTokens makes change rewrite the claims of every ID token the token
-// endpoint mints from now on, after the issuer has set iss, aud, iat, exp and
-// the nonce, so a test can spoil one of them in a token the code flow
-// otherwise issues as usual. A nil change mints them unspoiled again.
 func (i *Issuer) SpoilIDTokens(change func(claims map[string]any)) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.codeFlow.spoil = change
 }
 
-// SignInAs queues the claims the next authorization request signs in with: the
-// person who completes the sign-in at the identity provider. The issuer adds
-// iss, aud, iat, exp and the request's nonce when it mints the ID token.
 func (i *Issuer) SignInAs(claims map[string]any) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.codeFlow.queued = append(i.codeFlow.queued, maps.Clone(claims))
 }
 
-// SignInByDefault sets the claims an authorization request signs in with when
-// SignInAs has queued none, so every sign-in completes as that person until a
-// queued one takes a turn. Without it, such a request is refused.
 func (i *Issuer) SignInByDefault(claims map[string]any) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.codeFlow.signInByDefault = maps.Clone(claims)
 }
 
-// UpdateGrants changes the claims every refresh token issued so far answers
-// with, as a pool does when a user's groups change.
 func (i *Issuer) UpdateGrants(change func(claims map[string]any)) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -651,8 +479,6 @@ func (i *Issuer) UpdateGrants(change func(claims map[string]any)) {
 	}
 }
 
-// RevokeGrants ends every refresh token issued so far: the next refresh with any
-// of them answers invalid_grant, as a pool does for a disabled or deleted user.
 func (i *Issuer) RevokeGrants() {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -661,22 +487,12 @@ func (i *Issuer) RevokeGrants() {
 	}
 }
 
-// Refreshes counts the refresh-token grants the token endpoint has answered,
-// successful or not.
 func (i *Issuer) Refreshes() int {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	return i.codeFlow.refreshes
 }
 
-// ApproveDeviceCode approves the device authorization whose user code a person
-// has typed in, signing it in as the next person SignInAs queued or, with none
-// queued, the one SignInByDefault set, the way an authorization request signs
-// one in. The user code is read as the person types it, whatever its case and
-// surrounding space. A user code no device authorization is waiting on, one
-// approved already and one whose device code has expired are each refused, as
-// is an approval with nobody to sign in. It takes no TB because a command
-// calls it: cmd/dev-oidc-issuer's control route that approves a user code.
 func (i *Issuer) ApproveDeviceCode(userCode string) error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -706,9 +522,6 @@ func (i *Issuer) ApproveDeviceCode(userCode string) error {
 	return fmt.Errorf("no device authorization is waiting on the user code %q", typed)
 }
 
-// ExpireDeviceCodes ends every device authorization issued so far: the next
-// poll with any of their device codes answers expired_token, as one does once
-// the person took longer than deviceCodeLifetime to approve it.
 func (i *Issuer) ExpireDeviceCodes() {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -718,10 +531,6 @@ func (i *Issuer) ExpireDeviceCodes() {
 	}
 }
 
-// Authorize follows authURL the way a browser does through the identity
-// provider's sign-in, and returns the code and state the issuer redirects back
-// with. The person signed in is the one SignInAs queued, or, when none is
-// queued, the one SignInByDefault set.
 func (i *Issuer) Authorize(t TB, authURL string) (code, state string) {
 	t.Helper()
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -743,8 +552,6 @@ func (i *Issuer) Authorize(t TB, authURL string) (code, state string) {
 	return location.Query().Get("code"), location.Query().Get("state")
 }
 
-// Claims is a valid projected service-account token's claim set, for a test to
-// spoil one claim at a time.
 func (i *Issuer) Claims(subject, audience string) map[string]any {
 	now := i.clock.Now()
 	return map[string]any{
@@ -756,7 +563,6 @@ func (i *Issuer) Claims(subject, audience string) map[string]any {
 	}
 }
 
-// Mint signs claims with key, producing the compact token a pod would present.
 func (i *Issuer) Mint(t TB, key *Key, claims map[string]any) string {
 	t.Helper()
 	raw, err := sign(key, claims)

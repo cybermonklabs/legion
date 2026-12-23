@@ -16,35 +16,14 @@ import (
 
 const defaultKeepInterval = 30 * time.Second
 
-// WithKeepInterval sets the keeper's period in place of defaultKeepInterval, so a test sees a
-// period pass without waiting one. The period is armed on the keeper's clock (WithKeepClock). It is
-// exported for the tests of the programs that connect through this package, as
-// WithReconnectErrClock is: no deployment sets it, and no caller outside a test may.
 func WithKeepInterval(interval time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.keepInterval = interval })
 }
 
-// WithKeepClock replaces the clock the keeper arms each period on, the process's (clock.Real),
-// with c: each period, defaultKeepInterval or WithKeepInterval's, is one tick of a clock.Ticker on
-// c (keep). A test of a program that connects through this package hands it a clocktest.Fake,
-// which reports the period the keeper arms (AwaitArmedAt), so the test moves the keeper's time
-// past that period and waits for what the pass keeps, without waiting out a period or shortening
-// it. Only the period is on c: the hang guard of a pass's steps runs on the client's own clock
-// (WithClock), and the limit of each read of a pass on the wall clock (keepPass). It is exported for
-// those tests, as WithKeepInterval is: no deployment sets it, and no caller outside a test may.
 func WithKeepClock(c clock.Clock) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.keepClock = c })
 }
 
-// WithPullClock replaces the clock each session consumer pull of a SessionConsumers over this
-// client marks the server heard on, times its stall by (SessionPull.take) and measures how long
-// ago it last heard the server on (SessionPull.HeardServer), the process's (clock.Real), with c.
-// A pull that hears nothing from the server for twice its heartbeat on c ends with
-// ErrSessionPullStalled, so a test of a program that connects through this package hands it a
-// clocktest.Fake that nothing moves where the server stays live: no pull then calls itself stalled
-// because a loaded machine delayed the server's heartbeats past the stall on the machine's clock.
-// It is exported for those tests, as WithKeepClock is: no deployment sets it, and no caller
-// outside a test may.
 func WithPullClock(c clock.Clock) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.pullClock = c })
 }
@@ -53,17 +32,6 @@ func withKeeperStepGuard(guard time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.keeperStepGuard = guard })
 }
 
-// WithStartHangGuard sets the start's hang guard of the client in place of startHangGuard: the
-// bound of each step of a start that waits on the cluster, which each open of a bucket on the
-// client's connection (EnsureKeyValue), each update of such a bucket's age (SetKeyValueMaxAge) and
-// the client's own ensure of the stream (ensureStreamWithConfig) arm, and which each step of its
-// keeper's passes arms too, unless withKeeperStepGuard set that one. A d of zero or less keeps
-// startHangGuard. It serves two kinds of caller: a test build of a program that connects through
-// this package, whose process no clock or option of a test reaches (cmd/listener's main sets it
-// only from its test-build variable, storeRequestWaitBuild, which is empty in every deployed
-// build), and a client in a test's own process whose start the row needs answered, which sets the
-// time left to the shared give-up. No deployment sets it, and production keeps startHangGuard's
-// 36 s.
 func WithStartHangGuard(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.startGuard = d })
 }

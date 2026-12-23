@@ -18,11 +18,6 @@ import (
 
 const ciPurgeWait = 10 * time.Second
 
-// CIPurgeOperator is the connection `envoy-dispatch ci-purge` makes as the deployment's operator,
-// the BROKER_NATS_SERVICES entry of kind operator, under a writer hold: the held operator's grant
-// (natsgrant.Operator of held) holds the four subjects it sends on, the notification stream's info,
-// dispatch-ci's info, the stream's stored-message get and its purge, and released's holds neither
-// of the last two. Dispatch's own user holds no purge of the stream.
 type CIPurgeOperator struct {
 	conn    *nats.Conn
 	js      nats.JetStreamContext
@@ -30,11 +25,6 @@ type CIPurgeOperator struct {
 	release context.CancelCauseFunc
 }
 
-// ConnectCIPurgeOperator connects to urls as the deployment's operator: CONNECT user
-// natscred.ServiceUser with token, the operator's platform identity token, as its password, which
-// the hub's auth service answers with the operator's grant, and every reply under inboxPrefix, the
-// one prefix that grant subscribes (natsgrant.OperatorInbox, which this package cannot import,
-// since natsgrant imports it).
 func ConnectCIPurgeOperator(urls []string, token, inboxPrefix string) (*CIPurgeOperator, error) {
 	if len(urls) == 0 || strings.TrimSpace(token) == "" || inboxPrefix == "" {
 		return nil, errors.New("NATS URLs, the operator's token and the operator's inbox prefix are required")
@@ -61,7 +51,6 @@ func ConnectCIPurgeOperator(urls []string, token, inboxPrefix string) (*CIPurgeO
 	return &CIPurgeOperator{conn: conn, js: js, refused: refused, release: refuse}, nil
 }
 
-// Close closes the operator's connection.
 func (o *CIPurgeOperator) Close() {
 	o.conn.Close()
 	o.release(nil)
@@ -85,16 +74,11 @@ func (o *CIPurgeOperator) failed(err error) error {
 	return err
 }
 
-// CIPurgeGap is the span a purge may remove unread: from the first CI message above dispatch-ci's
-// acknowledgement floor to the last sequence the purge removes, with that first message's publish
-// time.
 type CIPurgeGap struct {
 	First, Last uint64
 	From        time.Time
 }
 
-// CIPurgePlan bounds the purge to the last sequence read before the consumer was inspected. At is
-// the server's time at that read; Gap is nil when no CI message above the floor lies below Cutoff.
 type CIPurgePlan struct {
 	Epoch           int64
 	Cutoff          uint64
@@ -104,11 +88,6 @@ type CIPurgePlan struct {
 	Gap             *CIPurgeGap
 }
 
-// InspectCIPurge reads the stream and dispatch-ci, and plans one gap from the first stored message
-// under dispatch-ci's filters above its acknowledgement floor to the purge's last sequence. Every
-// such message counts as possibly unread, since NATS reports no ids of messages acknowledged out of
-// order. It sends one stored-message get per filter, whatever the backlog. A cutoff of zero asks
-// for every message present at the stream's read.
 func (o *CIPurgeOperator) InspectCIPurge(ctx context.Context, cutoff uint64) (CIPurgePlan, error) {
 	stream, err := o.streamInfo(ctx)
 	if err != nil {
@@ -232,7 +211,6 @@ func (o *CIPurgeOperator) nextCIPurgeMessage(ctx context.Context, filter string,
 	return *response.Message, true, nil
 }
 
-// PurgeCIThrough deletes only messages below the inspected exclusive cutoff.
 func (o *CIPurgeOperator) PurgeCIThrough(ctx context.Context, cutoff uint64) error {
 	purgeCtx, cancel := o.request(ctx)
 	defer cancel()
@@ -242,8 +220,6 @@ func (o *CIPurgeOperator) PurgeCIThrough(ctx context.Context, cutoff uint64) err
 	return nil
 }
 
-// CheckCIPurgePlan catches replacement or reconfiguration before the purge request. The check and
-// purge are not atomic, so operators must not replace the stream or change the consumer meanwhile.
 func (o *CIPurgeOperator) CheckCIPurgePlan(ctx context.Context, plan CIPurgePlan) error {
 	readCtx, cancel := o.request(ctx)
 	info, err := o.js.StreamInfo(Stream, nats.Context(readCtx))

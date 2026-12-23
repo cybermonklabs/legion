@@ -18,20 +18,13 @@ import (
 	"github.com/sjawhar/envoy/checknames"
 )
 
-// LegionDaemonSessionPrefix mirrors oauthwire for packages that cannot import Cipher.
-// TestTheLegionDaemonSessionPrefixIsCiphers holds both values equal.
 const LegionDaemonSessionPrefix = "legion-daemon:"
 
-// IsLegionDaemonSession recognizes a Legion daemon's session for any Dispatch project.
 func IsLegionDaemonSession(id string) bool {
 	project, found := strings.CutPrefix(id, LegionDaemonSessionPrefix)
 	return found && projectKey.MatchString(project)
 }
 
-// GithubEnvelopeInput is one GitHub delivery: its event (X-GitHub-Event), its delivery GUID, its
-// body decoded, and the ids its envelopes take. Raw is the body as GitHub sent it, given where the
-// listener publishes GitHub's body (ENVOY_GITHUB_BODIES): GithubEnvelopes then carries it whole on
-// each envelope of a non-CI kind (githubBodyEvent). Nil, no envelope carries a body.
 type GithubEnvelopeInput struct {
 	Event    string
 	Delivery string
@@ -57,24 +50,11 @@ func GithubEnvelope(input GithubEnvelopeInput) Envelope {
 	}
 }
 
-// The two workflow files whose runs Dispatch records the results of, as GitHub's path names each
-// (workflow_run.path): CIResultsPath is the reusable workflow whose jobs run the checks and upload
-// their reports, run on a schedule at main or called, and CIResultsPushPath is its caller on a push
-// of a branch, whose one job calls main's copy of it. GithubEnvelopes relays a run of either
-// whatever pull requests it names, and Dispatch's reader of such a run (package delivery's
-// CIResults) holds a run to these two paths.
 const (
 	CIResultsPath     = ".github/workflows/ci-results.yaml"
 	CIResultsPushPath = ".github/workflows/ci-results-push.yaml"
 )
 
-// GithubEnvelopes is the envelopes the listener publishes for one GitHub delivery, in the order it
-// publishes them, and none for a delivery it publishes nowhere.
-//
-// A workflow_run that names a pull request is published nowhere, since the pull request's checks
-// settlement carries it, unless it is a run of CIResultsPath or CIResultsPushPath: Dispatch hears of
-// a CI-results run from its workflow_run event, and a push run of a branch that an open pull
-// request of the repository's own has as its head names that pull request.
 func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 	if input.Event == "workflow_run" && len(sliceValue(nested(input.Body, "workflow_run", "pull_requests"))) > 0 &&
 		!IsCIResultsPath(nestedString(input.Body, "workflow_run", "path")) {
@@ -147,18 +127,10 @@ func githubDefaultBranchWorkflowCopy(input GithubEnvelopeInput, item Envelope) (
 	return item, true
 }
 
-// IsCIResultsPath reports whether path, a workflow run's path as GitHub names it, is CIResultsPath or
-// CIResultsPushPath, compared exactly as GitHub names a path. GithubEnvelopes relays a run of such a
-// path whatever pull requests it names, and Dispatch's intake (package delivery's Intake) hands a
-// completed one to the reader of CI-results runs, so the runs the listener relays and the runs the
-// intake reads are told by one test.
 func IsCIResultsPath(path string) bool {
 	return path == CIResultsPath || path == CIResultsPushPath
 }
 
-// CIHead names one pull request head of the CI state aggregator: the identity a record's key is
-// built from (cistore.Key). It is here rather than in cistore so that a writer of the CI store
-// (Dispatch's CI reconcile) can speak to it through an interface without importing the store.
 type CIHead struct {
 	Owner  string `json:"owner"`
 	Repo   string `json:"repo"`
@@ -166,16 +138,6 @@ type CIHead struct {
 	SHA    string `json:"sha"`
 }
 
-// CIVerifyRequest is one verify request of the CI store: a head whose settlement a listener holds
-// until Dispatch's CI reconcile has read it from GitHub; the KV revision of the request as the
-// reconcile read it, which its answer carries back (cistore.Writer.MarkVerified); the settlement
-// episode it asks for, the generation of the claim it was written for, which every rewrite of one
-// episode shares; the identity of the bucket's stream the revision is of (its creation time in
-// Unix nanoseconds), since a revision compares only with revisions of the same stream; and the ID
-// of the claim the request was written for, which binds it to one incarnation of the head's
-// record, since a record deleted and created again gets a new claim ID. ClaimID is empty for a
-// request that names none, as a listener that mints no claim ID writes, and such a request is
-// never retired (cistore.Writer.RetireVerify).
 type CIVerifyRequest struct {
 	Head     CIHead
 	Revision uint64
@@ -184,20 +146,12 @@ type CIVerifyRequest struct {
 	ClaimID  string
 }
 
-// CIReadRequest is one read request of the CI store: a head whose record the listener holds on a
-// check run or a suite that has not finished, quiet long enough that the webhook of its end may be
-// lost, which it asks Dispatch's CI verify loop to read from GitHub whole; and the KV revision of
-// the request as the loop read it, which the loop deletes it at once it has answered
-// (cistore.Writer.DoneReading), and when the bucket stored it, which tells a head a pull request
-// moved on from after the listener asked from one its row has not learned yet.
 type CIReadRequest struct {
 	Head     CIHead
 	Revision uint64
 	Created  time.Time
 }
 
-// CIObservation is a per-PR check_run or check_suite fact for the CI state
-// aggregator.
 type CIObservation struct {
 	Owner                   string
 	Repo                    string
@@ -215,34 +169,6 @@ type CIObservation struct {
 	StartedAt               string
 }
 
-// GithubCIObservations extracts one CI observation per associated PR. Both check runs and suites
-// are folded into durable per-head state; neither emits a raw webhook envelope. A delivery that
-// names no pull request maps to none here, and GithubCIUnattributed maps it for the records the
-// listener already holds of its commit.
-//
-// A delivery names a pull request through its pull_requests list, or, for a check suite GitHub
-// runs on a pull request's head, through its head branch, which carries that head's ref even
-// where the list is empty (githubCIHeadBranchPullRequest).
-//
-// The rules both mappings apply, in githubCIObservationOf:
-//
-// A check_suite delivery whose action is requested or rerequested maps to none. GitHub sends it
-// to the App that owns the suite alone, to ask that App to run its checks: it is an instruction,
-// never a CI result, and the suite it carries is queued with no run. An App that never adds a run
-// leaves that suite queued for ever, and the CI store, which settles no head while a suite of its
-// record holds it (cistore's SettlementReady), would hold the head for ever. These two mappings
-// are the one place a webhook's CI observations are built (the webhook route's only source of
-// them), so the CI store takes a check suite only once it completes, as Dispatch's CI reconcile
-// records only completed suites.
-//
-// A check suite the verdict App created (VerdictAppsOwnSuite) maps to nothing, in every action,
-// and the listener logs a line for each one left out, a requested suite's too.
-//
-// A check suite whose App cannot hold a head (GithubSuiteCanHold) maps to nothing too, whatever
-// the verdict App setting, and the listener logs a line for each one it leaves out. The App
-// is the body's check_suite.app.id, which the delivery's signature covers; the delivery's target
-// headers, which it does not, choose nothing here. Each check run maps whatever its App, the merge
-// window's `merge-window` run included.
 func GithubCIObservations(event string, body map[string]any, verdictAppID string) []CIObservation {
 	numbers := githubCIPullRequests(event, body)
 	if len(numbers) == 0 {
@@ -264,12 +190,6 @@ func GithubCIObservations(event string, body map[string]any, verdictAppID string
 	return out
 }
 
-// GithubCIUnattributed maps a check_run or check_suite delivery that names no pull request
-// (neither its pull_requests list nor a refs/pull/<n>/head head branch) to the observation
-// GithubCIObservations would map it to for a pull request, under the same verdict and suite
-// rules, with Number "": the listener records it onto the records it already holds of that commit
-// (cistore.Store.RecordHeld). ok is false where the delivery names a pull request, which
-// GithubCIObservations takes, and where it carries nothing recordable.
 func GithubCIUnattributed(event string, body map[string]any, verdictAppID string) (CIObservation, bool) {
 	if !githubCIEvent(event) {
 		return CIObservation{}, false
@@ -306,35 +226,16 @@ func githubCIObservationOf(event string, body map[string]any, verdictAppID strin
 	return obs, true
 }
 
-// VerdictAppsOwnSuite reports whether an observation is a check suite the verdict App created,
-// in any state, which is no CI result: GitHub makes the App a check suite on every push, queued
-// until the App writes a run in it, and a head's record that kept it would never settle. With no
-// verdict App id nothing is the App's own.
 func VerdictAppsOwnSuite(observation CIObservation, verdictAppID string) bool {
 	return verdictAppID != "" && observation.CheckName == "" && observation.AppID == verdictAppID
 }
 
-// GithubActionsAppID is the id of the GitHub App GitHub Actions runs as (15368), the same on every
-// repository. An Actions suite that is not completed holds its head, run or none (cistore's
-// suiteHolds).
 const GithubActionsAppID = "15368"
 
-// GithubSuiteCanHold reports whether a check suite of the App appID can hold a head: GitHub
-// Actions' (GithubActionsAppID), or a suite that names no App, which may be Actions'. Both writers
-// of the CI record, the listener's webhook route (GithubCIObservations) and Dispatch's CI
-// reconcile, record only such suites, and cistore's suiteHolds holds a head only on one of them
-// that is not completed. Another App's suite is no CI result of the head: GitHub creates one for
-// each App that may write checks, on every push, and the merge window's App completes its own
-// when it posts its run. Recorded, that suite would change a settled record, re-arm it, and
-// publish the head a second time. Every check run is recorded whatever its App.
 func GithubSuiteCanHold(appID string) bool {
 	return appID == "" || appID == GithubActionsAppID
 }
 
-// IsGithubAppID reports whether id is a GitHub App's id as GitHub's JSON gives it and an
-// observation's AppID writes it (nestedNumberString): a whole number above 0, in decimal digits
-// with no leading zero. Any other id would match no App's suite, so a verdict App setting of one
-// is refused rather than read as a filter that leaves nothing out.
 func IsGithubAppID(id string) bool {
 	if id == "" || id[0] == '0' {
 		return false
@@ -347,16 +248,6 @@ func IsGithubAppID(id string) bool {
 	return true
 }
 
-// GithubCIObservation maps one GitHub check-run or check-suite object (event is "check_run" or
-// "check_suite") to the observation the CI store records under owner/repo and pull request
-// number. ok is false when the object carries nothing recordable.
-//
-// The object is the check itself, not the webhook body that carries it, and the caller supplies
-// the pull request number: GithubCIObservations takes it from the object's pull_requests, else
-// from the suite's head branch. The CI reconcile maps the same check, read from GitHub's REST
-// listing, through its typed mappings into NormalizeCIObservation, and takes the number from its
-// caller too, because GET /repos/{owner}/{repo}/commits/{sha}/check-runs returns a short
-// check_suite with no head_branch to attribute the run by.
 func GithubCIObservation(event string, object map[string]any, owner, repo, number string) (CIObservation, bool) {
 	obs := CIObservation{
 		Owner:      owner,
@@ -391,8 +282,6 @@ func GithubCIObservation(event string, object map[string]any, owner, repo, numbe
 	return NormalizeCIObservation(obs, run)
 }
 
-// NormalizeCIObservation checks required fields and caps text from a webhook or REST read.
-// A check run needs an ID and name; a check suite needs a suite ID.
 func NormalizeCIObservation(obs CIObservation, run bool) (CIObservation, bool) {
 	if obs.SHA == "" || (run && (obs.CheckRunID == 0 || obs.CheckName == "")) || (!run && obs.SuiteID == "") {
 		return CIObservation{}, false
@@ -414,17 +303,10 @@ func checkName(name string) string {
 	return truncateWithEllipsis(name, maxEnvelopeTextRunes) + " " + hex.EncodeToString(digest[:8])
 }
 
-// CheckNameKey is name as the CI store keys a check run of that name (checkName): the key a
-// reader of the store's record looks the run up by, so a name past maxEnvelopeTextRunes is found
-// under the cut text and digest the listener wrote it under, never under the whole name.
 func CheckNameKey(name string) string {
 	return checkName(name)
 }
 
-// StatusObservation is one commit status of a pull request's head for the CI state aggregator:
-// the newest status GitHub holds for one context, in a state the record keeps
-// (TerminalStatusState). A status is an entry of its own kind in the record, apart from any check
-// run of the same name.
 type StatusObservation struct {
 	Owner       string
 	Repo        string
@@ -437,10 +319,6 @@ type StatusObservation struct {
 	Description string
 }
 
-// TerminalStatusState reports whether state is a commit status state the CI record keeps:
-// success, failure or error. GitHub's other states, pending and GraphQL's EXPECTED, say the
-// context has not finished, and the record keeps no such status, so a context that stays pending
-// holds no head back.
 func TerminalStatusState(state string) bool {
 	switch state {
 	case "success", "failure", "error":
@@ -449,16 +327,6 @@ func TerminalStatusState(state string) bool {
 	return false
 }
 
-// NormalizeStatusObservation lowercases the state and caps each text as a check run's is; a
-// context past the cap keeps a digest of the whole context (checkName), because the record is
-// keyed by context. ok is false for a status with no context or no head, and for one in a state
-// the record does not keep (TerminalStatusState): a pending status is never recorded, so a newer
-// pending status leaves the recorded one in place.
-//
-// Its caller is the CI reconcile's githubRepoStatusObservation, for each status of
-// GET /repos/{owner}/{repo}/commits/{sha}/status. No webhook maps a status: GitHub's status event
-// carries no pull request, and the listener records none; it publishes a status's copy alone
-// (GithubCICopy).
 func NormalizeStatusObservation(obs StatusObservation) (StatusObservation, bool) {
 	obs.Context = checkName(obs.Context)
 	obs.State = strings.ToLower(obs.State)
@@ -471,45 +339,20 @@ func NormalizeStatusObservation(obs StatusObservation) (StatusObservation, bool)
 	return obs, true
 }
 
-// SelfDependentCheck reports whether name is `merge-bot` or `merge-window`. Dispatch posts these
-// runs about a head's CI, never as a part of it.
-// A Verification check cannot take either as its CI proof (docs.CICheckRule): the bot's run passes
-// only after the head's group passed, and a group takes only approved heads, so a reviewer who
-// waited for it would never approve. Names compare exactly, as GitHub's check runs are named.
 func SelfDependentCheck(name string) bool {
 	return name == checknames.MergeBotCheck || name == checknames.MergeWindowCheck
 }
 
-// ReviewerVerdict is what the shared rule says about one check run's name and the App that
-// created it, against the verdict App's id.
 type ReviewerVerdict int
 
 const (
-	// VerdictNotAVerdict: the check is not a verdict check (`legion-verdict`, `tester`,
-	// `architect`); record it.
 	VerdictNotAVerdict ReviewerVerdict = iota
-	// VerdictNoVerdictApp: a verdict check while the verdict App's id is unset; drop it.
 	VerdictNoVerdictApp
-	// VerdictUntrusted: a verdict check another App created; drop it.
 	VerdictUntrusted
-	// VerdictTrusted: a `tester` or `architect` run the verdict App created; record it.
 	VerdictTrusted
-	// VerdictAppsOwnRun: the verdict App's own `legion-verdict` run, the Legion daemon's output
-	// rather than a CI result; drop it.
 	VerdictAppsOwnRun
 )
 
-// ReviewerVerdictDecision decides one check run. A `tester` or `architect` run says a review
-// passed or failed, so it is recorded only when the verdict App created it. A `legion-verdict` run
-// is recorded from no App: the verdict App's is the Legion daemon's own output, which a record
-// that kept it would settle a head on and wake a role on a second time, and any other App's is
-// untrusted. The caller logs what it drops; the rule itself logs nothing, so every caller of it
-// decides alike.
-//
-// The rule is about check runs only. A check suite has no name, and its recorder runs before the
-// gate, so a suite never goes through it. A commit status carries no App, so a status named for a
-// verdict check never stands in for one: it is an entry of its own kind, and never goes through
-// the rule.
 func ReviewerVerdictDecision(checkName, appID, verdictAppID string) ReviewerVerdict {
 	switch checkName {
 	case checknames.LegionVerdictCheck, "tester", "architect":
@@ -725,10 +568,8 @@ const githubMentionKind = "mention"
 
 const githubDefaultBranchKind = "default_branch"
 
-// GithubEventStreamsKind separates cipher's Event Streams from webhook deliveries.
 const GithubEventStreamsKind = "stream"
 
-// GithubTopicKinds lists the kinds after a GitHub topic's owner and repository, in sorted order.
 var GithubTopicKinds = githubTopicKinds()
 
 func githubTopicKinds() []string {
@@ -743,14 +584,10 @@ func githubTopicKinds() []string {
 	return slices.Compact(kinds)
 }
 
-// GithubFiltersWithoutCI keeps normal GitHub events, including Event Streams, without the raw CI
-// copies. prefix ends at the repository token, without a trailing dot.
 func GithubFiltersWithoutCI(prefix string) []string {
 	return githubFiltersWithout(prefix, []string{GithubCIKind})
 }
 
-// GithubFiltersWithoutNamedOnly keeps webhook and settlement topics without the CI copies
-// or Event Streams kinds that sessions must name explicitly.
 func GithubFiltersWithoutNamedOnly(prefix string) []string {
 	return githubFiltersWithout(prefix, githubKindsNamedOnly)
 }
@@ -766,7 +603,6 @@ func githubFiltersWithout(prefix string, excluded []string) []string {
 	return filters
 }
 
-// GithubPRNumber returns a non-negative integer encoded as a JSON number or decimal-digit string.
 func GithubPRNumber(value any) string {
 	switch number := value.(type) {
 	case float64:
@@ -1721,9 +1557,6 @@ func first(s string, maxRunes int) string {
 	return truncateWithEllipsis(FirstNonEmptyLine(s), maxRunes)
 }
 
-// FirstNonEmptyLine is the first line of s that holds more than whitespace, without its leading
-// spaces, tabs and carriage returns: the line OneLineSummary cuts, and the line Dispatch cuts
-// where no reference crosses the cut (refs.FirstLine).
 func FirstNonEmptyLine(s string) string {
 	for line := range strings.SplitSeq(s, "\n") {
 		line = strings.TrimLeft(line, " \t\r")
@@ -1734,9 +1567,6 @@ func FirstNonEmptyLine(s string) string {
 	return ""
 }
 
-// OneLineSummary returns the first non-empty message line, capped at 160 runes
-// including its ellipsis. It is the common human-facing summary contract for
-// normalized webhooks, listener API messages, and settled CI notifications.
 func OneLineSummary(s string) string {
 	line := FirstNonEmptyLine(s)
 	runes := []rune(line)

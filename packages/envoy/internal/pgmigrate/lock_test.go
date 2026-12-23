@@ -1393,7 +1393,6 @@ func TestTheFirstLockHonorsAlterTableOnly(t *testing.T) {
 			return err
 		}
 		if sql == only {
-			// PostgreSQL reports the preparatory lock and the ALTER's own lock separately.
 			var modes []string
 			if err := tx.QueryRow(ctx, `select coalesce(array_agg(mode order by mode), '{}')
 				from pg_locks
@@ -1415,8 +1414,6 @@ func TestTheFirstLockHonorsAlterTableOnly(t *testing.T) {
 		`alter table only parent enable row level security; alter table rls_first_lock.parent add column note text;`,
 		`alter table only (rls_first_lock.parent) detach partition rls_first_lock.child;`,
 	} {
-		// The mixed names resolve to one parent; its recursive touch must win in
-		// either sort order. DETACH keeps recursion despite its ONLY keyword.
 		err := run(control)
 		var refusal *LockTimeoutError
 		if !errors.As(err, &refusal) || !refusal.FirstLock {
