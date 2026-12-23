@@ -92,11 +92,9 @@ func retainedIssueEnvelope(t *testing.T, key string, id, seq int64, status strin
 	return envelope
 }
 
-// An event JetStream retained from before the Dispatch upgrade carries no resolved_repo, and keeps
-// its actor: a session writing backlog on an admitted root is refused by the workflow's session
-// fence whether its event names the repository or not. Neither event is terminated, so the boot
-// snapshot admission holds behind it never stands in for the event's own, actor-bearing write. The
-// daemon's preparation fills a recorded issue's missing repository from its record.
+// Admission holds the boot summary behind the retained session event, including when
+// the event predates resolved_repo and the daemon must use the recorded repository.
+// The workflow follows the event's backlog rather than restoring the root's running status.
 func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -187,15 +185,23 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 				t.Fatal(err)
 			}
 			var got *record.Issue
+			var reversals map[string]bool
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				var err error
 				got, err = records.Issue(ctx, tx, root.Key)
+				if err != nil {
+					return err
+				}
+				reversals, err = record.ReassertedStatuses(ctx, records, tx, root.Key)
 				return err
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if got.Status != root.Status || got.Phase != root.Phase || got.LingerUntil != nil || got.Repo != "acme/widgets" {
-				t.Fatalf("after the session's backlog: status %s, phase %s, linger %v, repo %s; want the root running on acme/widgets",
+			if len(reversals) != 0 {
+				t.Fatalf("after the session's backlog: queued status reversals %v, want none", reversals)
+			}
+			if got.Status != "backlog" || got.Phase != phase.Done || got.LingerUntil == nil || got.Repo != "acme/widgets" {
+				t.Fatalf("after the session's backlog: status %s, phase %s, linger %v, repo %s; want backlog, done, a linger deadline and acme/widgets",
 					got.Status, got.Phase, got.LingerUntil, got.Repo)
 			}
 			if reads := client.readCount(); reads != 0 {
