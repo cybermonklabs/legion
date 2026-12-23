@@ -146,7 +146,7 @@ The route then leaves out each reached test that a pull request's legs do not ru
 
 - a test tagged `external`, whose result Bazel never takes from its cache: `requires-network` adds the tag, and so does `no-sandbox` or `local` without `cacheable` (`bazel/sh/defs.bzl`);
 
-- a test that reads the listener image (`ENVOY_SMOKE_IMAGE` or `ENVOY_SMOKE_HELD_PORT_IMAGE` in its `env_inherit`), so a pull request starts no image leg of `test-x86_64` ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
+- a test that reads the listener image (`ENVOY_SMOKE_IMAGE` or `ENVOY_SMOKE_HELD_PORT_IMAGE` in its `env` or `env_inherit`), so a pull request starts no image leg of `test-x86_64` ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
 
 A test is left out for the first of those that holds it, in that order.
 `pr-left-out.json` in `ci-targets` maps each such label to its reason, `timeout long`, `timeout eternal`, `external` or `listener image`, and the `targets` log names each one; on every other route the file is `{}`.
