@@ -2964,11 +2964,13 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	}
 	var cases []cutCase
 	for _, statement := range statements {
+		checkedSlice := false
 		for _, filter := range filters {
 			if statement.ranksFirst && filter.filtered || statement.meaning && filter.wordsAlone || statement.inline && !filter.wordsAlone ||
 				filter.scopedOnly && !statement.scoped {
 				continue
 			}
+			var firstPage statementAnswer
 			for _, page := range pages {
 				parameters := searchParameters{text: word, limit: page.limit, offset: page.offset, viewer: everyProjectViewer}
 				if filter.narrow != nil {
@@ -2993,7 +2995,30 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				if statement.meaning {
 					base = mainAt8853AsOfMeaningWithoutDocumentAndCommentArms(text, statement.scoped, set)
 				}
-				mainAnswer := read(t, mainAt8853AsOfStatement(base, statement.meaning, cut.Time(), set), arguments, settings)
+				reference := mainAt8853AsOfStatement(base, statement.meaning, cut.Time(), set)
+				before, after, pageOnly := strings.Cut(reference, "limit $3 offset $6")
+				pageOnly = pageOnly && !strings.Contains(before, "$3") && !strings.Contains(before, "$6") &&
+					!strings.Contains(after, "$3") && !strings.Contains(after, "$6")
+				var mainAnswer statementAnswer
+				if pageOnly && page.offset > 0 && page.offset < len(firstPage.items) &&
+					page.offset+page.limit <= pages[0].limit {
+					mainAnswer = firstPage.page(page.offset, page.limit)
+					mainAnswer.rows = firstPage.rows[page.offset:min(page.offset+page.limit, len(firstPage.rows))]
+					if !checkedSlice {
+						direct := read(t, reference, arguments, settings)
+						if !slices.Equal(direct.rows, mainAnswer.rows) || direct.total != mainAnswer.total ||
+							direct.reachable != mainAnswer.reachable {
+							t.Fatalf("%s, %s: first-page slice and direct page at offset %d differ:\ngot %+v\nwant %+v",
+								statement.name, filter.name, page.offset, mainAnswer, direct)
+						}
+						checkedSlice = true
+					}
+				} else {
+					mainAnswer = read(t, reference, arguments, settings)
+				}
+				if page.offset == 0 {
+					firstPage = mainAnswer
+				}
 				unfiltered := filter.narrow == nil && page.offset == 0
 				if statement.meaning && unfiltered && !slices.Contains(mainAnswer.items, "message/"+otherMessage) {
 					t.Fatalf("%s, unfiltered first page: main's statement answers no message %s of %s by meaning, so no row could find a scoped statement that reads another project's windows:\n%s",

@@ -128,7 +128,7 @@ func TestAQueryWithNoIndexablePartAtACutFindsTheVersionsThenWithoutTheWord(t *te
 const (
 	phraseBoundChaff         = 40
 	phraseBoundNeedles       = 1
-	phraseBoundChars         = 30000
+	phraseBoundChars         = 12000
 	phraseBoundReplacedEvery = 4
 	phraseBoundEditsAfter    = 3
 	phraseBoundFiller        = 200
@@ -184,9 +184,7 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	statements := &statementCounter{}
 	w := newSearchAtCutWorldWith(t, testServerOptions{tracer: statements}, "PHRASEB", "Survey the canal locks", "The lock keeper's log.")
 	random := rand.New(rand.NewPCG(phraseBoundSeed, 1))
-	for range phraseBoundFiller {
-		w.comment(t, phraseBoundText(random, phraseBoundFillerChars, phraseBoundNone))
-	}
+	writePhraseBoundFillers(t, w.database, w.issue, random)
 	posts := make([]string, 0, phraseBoundChaff+phraseBoundNeedles)
 	holds := map[string]phraseBoundHolds{}
 	needles := map[string]bool{}
@@ -260,9 +258,38 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	}
 }
 
+func writePhraseBoundFillers(t *testing.T, database *store.Store, issue string, random *rand.Rand) {
+	t.Helper()
+	bodies := make([]string, phraseBoundFiller)
+	for at := range bodies {
+		bodies[at] = phraseBoundText(random, phraseBoundFillerChars, phraseBoundNone)
+	}
+	tag, err := database.Pool.Exec(t.Context(), `
+		with written as (
+		  insert into comments (issue_key, author, body)
+		  select $1, '{"kind":"user","id":"alice"}'::jsonb, body
+		  from unnest($2::text[]) as bodies(body)
+		  returning id, author, body, created_at
+		), bumped as (
+		  update issues set last_seq = last_seq + cardinality($2::text[])
+		  where key = $1 returning last_seq
+		)
+		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		select $1, bumped.last_seq - cardinality($2::text[]) + row_number() over (order by written.id),
+		       'comment.created', written.author,
+		       jsonb_build_object('id', written.id, 'issue_key', $1, 'author', written.author,
+		                          'body', written.body, 'created_at', written.created_at),
+		       false, written.created_at
+		from written, bumped
+	`, issue, bodies)
+	if err != nil || tag.RowsAffected() != int64(len(bodies)) {
+		t.Fatalf("seed %d filler comments and creation events: wrote %d, %v", len(bodies), tag.RowsAffected(), err)
+	}
+}
+
 func phraseBoundCorpus(t *testing.T, database *store.Store, cut asof.Cut) {
 	t.Helper()
-	var all, after, replaced, outOfLine, versions, pages int
+	var all, after, replaced, outOfLine, versions, pages, fillers int
 	var size float64
 	if err := database.Pool.QueryRow(t.Context(), `
 		select count(*),
@@ -273,11 +300,22 @@ func phraseBoundCorpus(t *testing.T, database *store.Store, cut asof.Cut) {
 		       count(*) filter (where pg_column_toast_chunk_id(v.search) is not null),
 		       coalesce(avg(pg_column_size(v.search)), 0),
 		       (select count(*) from public.search_text_versions),
-		       (select relpages from pg_class where oid = 'public.search_text_versions'::regclass)
+		       (select relpages from pg_class where oid = 'public.search_text_versions'::regclass),
+		       (select count(*) from public.search_text_versions f
+		        where f.kind = 'comment' and not (f.search @@ to_tsquery('english', $2)))
 		  from public.search_text_versions v
 		 where v.search @@ to_tsquery('english', $2)`,
-		cut.Time(), strings.Join(phraseBoundWords[:], " & ")).Scan(&all, &after, &replaced, &outOfLine, &size, &versions, &pages); err != nil {
+		cut.Time(), strings.Join(phraseBoundWords[:], " & ")).Scan(&all, &after, &replaced, &outOfLine, &size, &versions, &pages, &fillers); err != nil {
 		t.Fatalf("read the keyword table's versions of the phrase's words: %v", err)
+	}
+	if fillers != phraseBoundFiller {
+		t.Fatalf("the phrase fixture has %d nonmatching comment versions, want %d", fillers, phraseBoundFiller)
+	}
+	const posts = phraseBoundChaff + phraseBoundNeedles
+	const priorEdits = (posts + phraseBoundReplacedEvery - 1) / phraseBoundReplacedEvery
+	if after != posts*phraseBoundEditsAfter || replaced != priorEdits || all-after-replaced != posts {
+		t.Fatalf("the phrase fixture has %d post-cut, %d replaced, and %d live versions; want %d, %d, and %d",
+			after, replaced, all-after-replaced, posts*phraseBoundEditsAfter, priorEdits, posts)
 	}
 	t.Logf("the keyword table holds %d versions in %d pages; %d of them hold the phrase's words: %d started after the cut, %d were replaced before it, %d are versions at the cut; %d have their vector stored out of line, of %.0f bytes on average",
 		versions, pages, all, after, replaced, all-after-replaced, outOfLine, size)

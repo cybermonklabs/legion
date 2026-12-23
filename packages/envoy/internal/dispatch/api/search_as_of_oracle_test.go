@@ -192,7 +192,7 @@ func cutMainMessageUnchangedAfter(message, cut string) string {
 // If this test fails because it is brittle, delete it.
 func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsCounts, false)
+	built := newUnsharedCutReadsCorpus(t, cutWalkFixtureCounts())
 	database, cut := built.database, built.cut
 	args := searchMeaningQueryArguments(asof.WithCut(t.Context(), cut), searchParameters{text: searchAtCutQuery, project: built.project, limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}, queryVector(), (&fakeEmbedder{}).Identity())
@@ -206,6 +206,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	}
 	live, main := explaintest.Statement{SQL: liveSQL, Args: args}, explaintest.Statement{SQL: mainSQL, Args: args}
 	raw := cutWalkRawCounts(t, database, cut, live)
+	requireCutWalkBeyondLimits(t, raw)
 	cutReadsEachCase(t, database, func(t *testing.T, c cutReadsCase) {
 		label := c.label()
 		kinds := searchKindsAsked(searchMeaningUnindexedKinds)
@@ -366,15 +367,7 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 	scoped := cutSearchAt(t, database, cut, identity, "", rawByProject,
 		searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true)
 	if controls {
-		for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
-			var windows int
-			for _, count := range scoped.raw[kind] {
-				windows += count
-			}
-			if limit := cutWalkLimit(kind); windows <= limit {
-				t.Fatalf("the %s walk has %d input windows, want more than its limit %d", kind, windows, limit)
-			}
-		}
+		requireCutWalkBeyondLimits(t, scoped.raw)
 	}
 	scoped.routes = newRoutes()
 	var others, filtered []cutSearch
@@ -458,10 +451,7 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 }
 
 func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
-	counts := cutReadsCounts
-	counts.issues, counts.issueWindows = 700, 700
-	counts.documents, counts.issueComments = 400, 600
-	counts.documentWindows, counts.commentWindows = 320, 320
+	counts := cutWalkFixtureCounts()
 	corpus := cutReadsCorpusFilled(t, counts, true)
 	return storetest.Filled{Key: fmt.Sprintf("%s, one_message_crosses_cap %t (cutScenarioFilled)", corpus.Key, crossing), From: &corpus,
 		Fill: func(_ context.Context, database *store.Store) error {
@@ -480,6 +470,27 @@ func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
 			recordCutScenario(t, database, written)
 			return nil
 		}}
+}
+
+func cutWalkFixtureCounts() asOfSyntheticCounts {
+	counts := cutReadsCounts
+	counts.issues, counts.issueWindows = 700, 700
+	counts.documents, counts.issueComments = 400, 600
+	counts.documentWindows, counts.commentWindows = 320, 320
+	return counts
+}
+
+func requireCutWalkBeyondLimits(t *testing.T, raw map[string]map[string]int) {
+	t.Helper()
+	for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
+		var windows int
+		for _, count := range raw[kind] {
+			windows += count
+		}
+		if limit := cutWalkLimit(kind); windows <= limit {
+			t.Fatalf("the %s walk has %d input windows, want more than its limit %d", kind, windows, limit)
+		}
+	}
 }
 
 type cutScenarioWrites struct {

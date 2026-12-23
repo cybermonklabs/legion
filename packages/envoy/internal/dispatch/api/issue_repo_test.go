@@ -230,7 +230,7 @@ func TestIssueRepoWalkStopsAtTheDepthCap(t *testing.T) {
 	ctx := context.Background()
 	createTestProject(t, handler, "DEEP")
 	setDefaultRepository(t, handler, "DEEP", "acme/widgets")
-	const length = 2000
+	const length = 4*parentDepthCap + 1
 	if _, err := database.Pool.Exec(ctx, `
 		insert into issues (key, project_key, number, title, parent_key, created_by, rank)
 		select 'DEEP-' || n, 'DEEP', n, 'Deep ' || n, case when n = 1 then null else 'DEEP-' || (n - 1) end,

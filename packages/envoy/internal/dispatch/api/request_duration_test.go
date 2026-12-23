@@ -15,12 +15,14 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -45,6 +47,7 @@ func (w *slowWriter) Flush() {
 
 type durationRig struct {
 	handler  http.Handler
+	database *store.Store
 	observer *accesslog.Observer
 	registry *metrics.Registry
 	clock    *clocktest.Fake
@@ -55,7 +58,7 @@ func newDurationRig(t *testing.T) durationRig {
 	t.Helper()
 	clock := clocktest.Held()
 	registry := metrics.New()
-	handler, _, _ := newTestServer(t, testServerOptions{clock: clock, files: filestest.NewMemory(), documentSocket: true})
+	handler, database, _ := newTestServer(t, testServerOptions{clock: clock, files: filestest.NewMemory(), documentSocket: true})
 	methods := []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
 	observer := accesslog.NewObserver(registry, methods)
 	server := httptest.NewUnstartedServer(handler)
@@ -64,7 +67,7 @@ func newDurationRig(t *testing.T) durationRig {
 	}
 	server.Start()
 	testcleanup.Add(t, server.Close)
-	return durationRig{handler: handler, observer: observer, registry: registry, clock: clock, url: server.URL}
+	return durationRig{handler: handler, database: database, observer: observer, registry: registry, clock: clock, url: server.URL}
 }
 
 func (rig durationRig) series(t *testing.T, route, code string) (int64, float64) {
@@ -156,7 +159,7 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 		return owner + "/artifacts/" + artifact.Slug + "/versions/1"
 	}
 	issueOwner := func(t *testing.T, rig durationRig) string { return "/api/v1/issues/" + fileIssue(t, rig.handler) }
-	going := func(prefix string) streamingCase {
+	goingStream := func(prefix string) streamingCase {
 		return func(t *testing.T, rig durationRig, route string) {
 			seedGoingProject(t, rig.handler, "GOS")
 			asked := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/going/requests", map[string]any{"words": "pelicans", "project": "GOS"}, "alice")
@@ -165,6 +168,9 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 			}
 			run := decodeBody[askedRun](t, asked)
 			rig.requireTimedAtItsLastWrite(t, route, "4xx", prefix+"00000000-0000-4000-8000-000000000000/stream", "alice")
+			if _, err := endGoingRun(t.Context(), rig.database.Pool, run.ID, going.End(0, 0)); err != nil {
+				t.Fatalf("end the going request: %v", err)
+			}
 			rig.requireTimedAtItsFirstByte(t, route, "2xx", prefix+run.ID+"/stream", "alice")
 		}
 	}
@@ -211,8 +217,8 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 			rig.requireTimedAtItsLastWrite(t, route, "4xx", owner+"/artifacts/"+file.Slug+"/versions/9", "alice")
 			rig.requireTimedAtItsFirstByte(t, route, "2xx", bySlug(owner, file), "alice")
 		},
-		"GET /api/v1/going/requests/{id}/stream": going("/api/v1/going/requests/"),
-		"GET /api/v2/going-requests/{id}/stream": going("/api/v2/going-requests/"),
+		"GET /api/v1/going/requests/{id}/stream": goingStream("/api/v1/going/requests/"),
+		"GET /api/v2/going-requests/{id}/stream": goingStream("/api/v2/going-requests/"),
 		"GET /api/v1/asks/{id}/rewrites/stream":  rewriteDraft("/api/v1/asks/"),
 		"GET /api/v2/asks/{id}/rewrites/stream":  rewriteDraft("/api/v2/asks/"),
 		"GET /api/v2/going-runs/{id}/events": func(t *testing.T, rig durationRig, route string) {
