@@ -16,6 +16,7 @@ import {
   inboxThreadsKey,
   myAsksKey,
   myRepliesKey,
+  projectAccessQuery,
   projectArchitectureSourcesQuery,
   projectDefaultAssigneesQuery,
   projectsQuery,
@@ -1797,11 +1798,13 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // A create, a rename, a move, a description or a delete of a priority, by anybody.
     return priorityWriteTargets(event);
   }
-  if (event.type === "project.access_changed" || event.type === "access_group.changed") {
-    // An owner given, a group written, or another change of who may see a project: no read of the
-    // dashboard carries a project's owner, visibility or access list, or a group, yet, so nothing
-    // is refreshed here. What the reader may see of each question map is read again by
-    // `questionMapTargets`.
+  if (event.type === "project.access_changed") {
+    const project = payloadString(event, "project") ?? event.project;
+    return project === undefined
+      ? []
+      : [{ exact: true, queryKey: projectAccessQuery(project).queryKey }];
+  }
+  if (event.type === "access_group.changed") {
     return [];
   }
   if (event.type === "github_repository.invalidated") {
