@@ -311,6 +311,50 @@ theorem nativeDispositionSafety (r : Runner Original) (input : InputTrace) (n is
       exact ⟨by simpa [project, ProjectedModeLedger, configured, NativeDrain.State.ledger] using missing,
         deadline, id, owed, label.trans (congrArg RuleRunner.Event.drain transfer), unused, committed, exactIssue, kept⟩
 
+private theorem attachedNativeCovered {s t : RuleRunner.State} {p i event}
+    (edge : RuleRunner.Step Original s p (.mode event) t)
+    (attached : s.modeIssue = some i) (configured : s.native.limits.isSome = true)
+    (exit : (∃ epoch target, event = .finishSwitch epoch target) ∨
+      (∃ epoch, event = .abortSwitch epoch)) :
+    (s.native.drain.ledger s.fleet i).covered ∧
+      (t.native.drain.rows i).dispositions = (s.native.drain.rows i).dispositions := by
+  cases edge
+  rename_i next j move bound observes permits
+  have equal := Option.some.inj (bound.symm.trans attached)
+  subst j
+  refine ⟨?_, attachedDispositions _ _ _ _ _⟩
+  cases cfg : s.native.limits with
+  | none => simp [cfg] at configured
+  | some limits =>
+    have both : s.native.drain.permitsAttached s.fleet i Original.mode event ∧
+        (NativeDrain.mirrorsControl event = true → s.attachedControlAgrees i) := by
+      simpa only [RuleRunner.Rules.permitsAttachedMode, cfg] using permits
+    have guard := both.1
+    rcases exit with ⟨_, _, rfl⟩ | ⟨_, rfl⟩
+    · exact guard.resolve_right (by intro impossible; cases impossible.1)
+    · exact guard
+
+theorem attachedDrainCoverage (r : Runner Original) (input : InputTrace) (n i : Nat)
+    (event : OpaqueModeDrain.Event) (label : r.event n = .mode event)
+    (attached : (r.state n).modeIssue = some i) (configured : (r.state n).native.limits.isSome = true)
+    (exit : (∃ epoch target, event = .finishSwitch epoch target) ∨
+      (∃ epoch, event = .abortSwitch epoch)) :
+    ∀ addr effect, ((project r input).modeLedger n i).effects addr = some effect →
+    ∃ d, ((project r input).modeLedger n i).nativeDispositions addr = some d ∧
+      ((project r input).modeLedger (n+1) i).nativeDispositions addr = some d := by
+  have edge := r.nativeStepAt n _ label (by intro a bad; cases bad)
+  have still : (r.state (n+1)).native.limits.isSome = true := by rw [edge.keepsLimits]; exact configured
+  rw [originalPolicy] at edge
+  obtain ⟨coverage, unchanged⟩ := attachedNativeCovered edge attached configured exit
+  intro addr effect listed
+  have queued : ((r.state n).native.drain.rows i).effects addr = some effect := by
+    simpa [project, ProjectedModeLedger, configured, NativeDrain.State.ledger] using listed
+  obtain ⟨d, known⟩ := coverage addr effect queued
+  change ((r.state n).native.drain.rows i).dispositions addr = some d at known
+  exact ⟨d, by simpa [project, ProjectedModeLedger, configured, NativeDrain.State.ledger] using known,
+    by simpa [project, ProjectedModeLedger, still, NativeDrain.State.ledger, unchanged] using known⟩
+
+#print axioms attachedDrainCoverage
 #print axioms nativeDispositionSafety
 
 #print axioms attachedCommitFence
