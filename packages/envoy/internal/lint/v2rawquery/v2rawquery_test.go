@@ -41,15 +41,6 @@ func reads(root string) []string {
 	}
 }
 
-// In each root that holds api: a read
-// the index's handler hands a call in a function literal, the plant in
-// listUsersV2, a read of a helper a /api/v2 handler calls, one a /api/v1 handler and a /api/v2 one
-// both reach, one no handler reaches, a /api/v2 handler's ParseForm, and the read of a method of a
-// writer the census does not name, which a /api/v2 handler's WriteHeader reaches through
-// http.ResponseWriter, are reported where they are. What the rule leaves is not: the decoder the
-// census lists, a read in a function literal of a reader the census lists, a /api/v1 handler's
-// read, a test hook's, the read of a row of the INFRA-979 tree, the read of a method of a writer
-// only a /api/v1 chain builds, and a route and a read that api's own test file declares.
 func TestEachRawQueryReadAV2HandlerReachesIsReported(t *testing.T) {
 	t.Parallel()
 	var want []string

@@ -12,23 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/keyedwrite"
 )
 
-// In two roots that hold api, a main package and a test package: from the handlers of the keyed
-// routes (a POST, a test hook's POST, a PATCH, a PUT and a DELETE of rows /api/v2 binds, a POST of
-// a row /api/v2 alone serves), each bare write on the shared pool or on another pool or connection
-// (pgxpool's Pool and Conn, pgx's Conn) is reported where it is made: in the handler, in a
-// function literal handed to a Go method of an errgroup or of a duty.Work other than the server's
-// detached one, to a go statement, to a deferred call or to time.AfterFunc, through the caller
-// that names the SQL of a function that takes it as a parameter, a select of a SQL function that
-// writes, an unreadable statement, a CopyFrom, a SendBatch and a transaction begun on another
-// pool; the plant, in createStoredMessage, is reported. A function a main package stores in a
-// variable a handler calls through is reported by the main package's pass alone, at its // want
-// row. What the rule leaves is not: a stop, an allowed write, the server's detached work (the Go
-// of the field detached of the state server embeds), reads, a select of SQL functions that write
-// nothing, the shared pool's transaction, a read-only one, the routes that are no keyed route (a
-// GET, a PUT of /api/v1, a DELETE of the INFRA-979 tree, a test hook's PUT and DELETE), and a store
-// a test file makes. Nor is the row write of specresults.Insert, which its one caller hands a
-// transaction. The censuses' entries this tree does not hold are left out:
-// TestAStaleEntryOfACensusIsReported holds them.
 func TestEachBareWriteAKeyedHandlerReachesIsReported(t *testing.T) {
 	t.Parallel()
 	var want []string
@@ -69,8 +52,6 @@ func censusLine(line string) bool {
 	return strings.Contains(line, "a census of keyedwrite names") || strings.Contains(line, "(keyedwrite.")
 }
 
-// The SQL functions the migrations define to write make a select of them a write, and a select of
-// SQL functions that write nothing is none.
 func TestASelectOfAWritingSQLFunctionIsAWrite(t *testing.T) {
 	t.Parallel()
 	for _, statement := range []string{

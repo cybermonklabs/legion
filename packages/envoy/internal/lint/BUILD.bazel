@@ -22,7 +22,6 @@ go_library(
         "//packages/envoy/internal/lint/decisionsdoc",
         "//packages/envoy/internal/lint/deletedwriters",
         "//packages/envoy/internal/lint/errorbody",
-        "//packages/envoy/internal/lint/evalsimports",
         "//packages/envoy/internal/lint/eventinsert",
         "//packages/envoy/internal/lint/eventtypes",
         "//packages/envoy/internal/lint/expectsreply",

@@ -8,14 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/revieworder"
 )
 
-// The order 0120 replaced (the plant in
-// loadReviews among them), through a join and an alias, an order by another column with
-// ReviewOrder in no clause, either of two windows in the old order, and the reviews' own id
-// beside ReviewOrder are reported; ReviewOrder, a read that orders nothing, another table's
-// order and id, a join that picks no newest row, a test file and the rule's own pattern are not.
-// readMyReviews in reviews_mine.go, the one history across owners, passes in its own order and is
-// reported in a timestamp-only order and in ReviewOrder; the same order is reported in another
-// reader of its file and in a readMyReviews of another file.
 func TestAReviewReadOrderedOtherwiseIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), revieworder.Analyzer,

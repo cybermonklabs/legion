@@ -27,26 +27,6 @@ func unchecked(root string, line int, route string) string {
 	return fmt.Sprintf("%s: internal/dispatch/api/routes_table.go:%d: decisionblock: %s takes a body string a person reads and never reaches api.blockBoundError(itemblocks.Check(...)), so it stores an ask block unrefused", root, line, route)
 }
 
-// In each root that
-// holds api: a keyed route whose request carries a body string and reaches no check is reported
-// at its declaration: the plant, an edit whose check is gone, at both its
-// mounts; an arm of a kind union that a package-level variable holds, whose body is named under
-// tag options, at its /api/v2 mount, the one the server keys; a DELETE at its /api/v2 mount, the
-// one the server keys; a test hook's POST at both its mounts; and a route that words a refusal of
-// its own beside a check it does not hand the helper. An exemption whose route reaches the check
-// is reported at its declaration, and one whose route the server does not serve at api's clause.
-// What the rule leaves is not: a check in the handler, in a helper, in a function literal handed
-// to a call, in a function a field holds, in the method an interface's call reaches, and under a
-// condition; a request whose body is read through a pointer or promoted from an embedded struct
-// and checked; a request whose body is a member of an embedded struct a json tag names; the arms
-// of a state union that carry no body; a keyed route with no request type; a member named body in
-// Go and something else in JSON; a body that is no string; an exempt route; a GET; a row of the
-// INFRA-979 tree; and a route api's own test file declares. The census's three seen routes hold.
-//
-// The request types here: none at all (the pin), no body (the ask's state), the comment write, the
-// comment edit (a pointer), the broadcast (promoted from an embedded struct), a body under tag
-// options (the note), a body in Go and reason in JSON, a body that is no string, a body under a
-// named embedded struct.
 func TestEachKeyedRouteThatTakesABodyAndReachesNoCheckIsReported(t *testing.T) {
 	t.Parallel()
 	var want []string

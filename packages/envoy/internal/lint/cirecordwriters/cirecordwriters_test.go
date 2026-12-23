@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/cirecordwriters"
 )
 
-// A write of a CI record table outside its writers is reported: in a constant (the plant), in any
-// case and whitespace, built from a constant, a CopyFrom's pgx.Identifier, and a table a writer may
-// not write. Each writer's own writes, a test file's, another table's, a read and a bare name are
-// not.
 func TestAWriteOutsideTheIntakeIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), cirecordwriters.Analyzer,
@@ -21,8 +17,6 @@ func TestAWriteOutsideTheIntakeIsReported(t *testing.T) {
 		"github.com/sjawhar/envoy/internal/dispatch/delivery")
 }
 
-// WritesIn reads every shape of a write the rule refuses, and no read, no other table and no
-// sentence that names a table.
 func TestWritesInReadsEachShapeOfAWrite(t *testing.T) {
 	t.Parallel()
 	for statement, want := range map[string][]string{

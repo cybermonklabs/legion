@@ -8,11 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/regexguard"
 )
 
-// A function of regexp that takes a pattern used outside wordRegexp is reported (the
-// plant nameWord's MustCompile beside the guard, Compile and MustCompilePOSIX through another name
-// of the package, MatchString, Match, CompilePOSIX, MatchReader taken as a value, and Compile in a
-// method of the guard's name), and so is a dot import of regexp; the guard's own MustCompile, a
-// pattern built through the guard, QuoteMeta, a test file and another package are not.
 func TestAPatternBuiltOutsideTheGuardIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), regexguard.Analyzer,

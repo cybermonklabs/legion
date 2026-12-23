@@ -14,27 +14,6 @@ var testWriters = []Writer{
 	{"planted.handed", "internal/dispatch/api/shapes.go", "internal/dispatch/api/shapes.go"},
 }
 
-// Each type the list lacks is reported where it becomes an event's type, in each shape the rule
-// follows (shapes.go): a string literal, a constant of another package, a struct literal by
-// position, its type written or elided, an assignment of the field, a local variable through each
-// of its stores, a parameter of a method through each call of it (the empty string and a listed
-// type passed to it are not reported), a struct field through two parameters, a field set in an
-// assignment of several values, a concatenation, a conversion, a range over a literal, a
-// function's result and a named result, a package-level variable, a promoted method reached
-// through an interface call alone,
-// and the parameter and the field of another package's sinks, which the pass of the package that
-// calls or stores there follows, cmd/dispatch's own among them (its // want row); the type of
-// another event adds none. Each value the rule cannot follow is reported at its place (faults.go):
-// a call of another package's function, a function literal's parameter, whose store is not
-// followed, a parameter of a function used as a value, of an exported method and of a function no
-// call reaches, a field and a variable of another package, one of several values, a compound
-// assignment, an interface method's result, a read of a map, another package's sink used as a
-// value, a call that passes another call's several results, a range over a slice an element write
-// changes, a range over an exported package-level variable, a receiver the body assigns, and a
-// range over such a receiver, and a concatenation onto another event's type or onto its own value
-// through a cycle; and (other.go) an exported field and an exported variable no package stores a
-// value in, where an exported field api stores in is not reported, and an exported function's
-// parameter and an exported field a concatenation joins into a type.
 func TestATypeTheListLacksIsReportedInEachShape(t *testing.T) {
 	t.Parallel()
 	faults := "cmd/dispatch: internal/dispatch/api/faults.go:"
