@@ -597,8 +597,8 @@ const kept: Readonly<Record<string, string>> = {
 // the reset's to end. A terminate returns once its signal is sent, before the backend has ended.
 // The lock loop after it is what waits for it: a backend lets go of its locks only as it ends, so
 // a try that meets one of them waits for that table, and holds none while it does. This is the
-// one account of the abandoned reset; e2e/psql.ts, e2e/no-browser-rows.ts and the row that stands
-// one up, e2e/reset.e2e.ts, point here.
+// one account of the abandoned reset; e2e/psql.ts and the row that stands one up,
+// e2e/reset.e2e.ts, point here.
 //
 // The deletes check foreign keys one row at a time: each row the graph_nodes delete takes is
 // looked up in document_blocks, block_refs and comments, one query per row and key. A session
