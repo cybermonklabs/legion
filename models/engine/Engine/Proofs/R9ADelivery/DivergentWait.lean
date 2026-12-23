@@ -641,5 +641,135 @@ theorem carriedDutyEnablesWithinDrain (merge : OpaqueMerge.State) (beforeProposa
 
 #print axioms carriedDutyEnablesWithinDrain
 
+private def lateSubject : CheckSubject := ⟨0, 2⟩
+private def drainRow : Issue := {row with modeEpoch := 1}
+private def lateRow : Issue :=
+  {drainRow with closeBasis := {drainRow.closeBasis with
+    results := put drainRow.closeBasis.results lateSubject none}}
+
+private def withLateCheck (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := typedSettled merge
+  let f := NativeDuties.recordCheck s.fleet key drainRow lateSubject none 9
+  {s with fleet := f, native := {s.native with
+    duties := s.native.duties.markSource (.check lateSubject) key 9
+    choice := s.native.captureChoice s.fleet f}}
+
+private theorem lateCheckEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (typedSettled merge) .dispatch (.duties (.check key lateSubject none 9))
+      (withLateCheck merge) :=
+  .duties _ trivial (.check _ _ _ key lateSubject none 9 drainRow rfl rfl rfl
+    (by intro same; cases same) ⟨rfl, rfl⟩) (by intro _ h; cases h)
+
+private theorem lateCheckRetainsOldResolution (merge : OpaqueMerge.State) (id : Nat) (relevant : id = 4 ∨ id = 7) :
+    (withLateCheck merge).native.dutyDrain.resolve (withLateCheck merge).fleet 0 0 (.work id) =
+      some ⟨deliveredDebt, .carry⟩ := by
+  rcases relevant with rfl | rfl <;>
+    apply NativeDutyDrain.State.resolveCarry rfl rfl (by intro h; exact h rfl) _
+  all_goals try (exact NativeDutyDrain.eligibleOfSource rfl rfl ⟨lateRow, rfl, rfl, Or.inl rfl⟩ ⟨_, rfl, rfl, rfl⟩)
+  all_goals
+    rintro (⟨x, found, bad⟩ | impossible)
+    · have same : lateRow = x := Option.some.inj found
+      subst x
+      rcases bad with stale | closed | ⟨_, stopped, _⟩
+      · exact stale rfl
+      · cases closed
+      · cases stopped
+    · exact impossible
+
+private theorem lateCheckLeavesTypedCoverage (merge : OpaqueMerge.State) :
+    (withLateCheck merge).native.dutyDrain.covered (withLateCheck merge).fleet 0 .a2 0 := by
+  have covered (duty : NativeDuties.Duty) (which : duty = .work 4 ∨ duty = .work 7) :
+      ((withLateCheck merge).native.dutyDrain.resolve (withLateCheck merge).fleet 0 0 duty).isSome := by
+    rcases which with rfl | rfl
+    · rw [lateCheckRetainsOldResolution merge 4 (Or.inl rfl)]; rfl
+    · rw [lateCheckRetainsOldResolution merge 7 (Or.inr rfl)]; rfl
+  refine ⟨?_, fun duty record saved => covered duty (supportsTypedCut merge duty (Or.inr ⟨record, saved⟩))⟩
+  intro duty debt saved
+  have same : (withLateCheck merge).native.dutyDrain.cut (withLateCheck merge).fleet 0 .a2 0 duty =
+      (typedSettled merge).native.dutyDrain.cut (typedSettled merge).fleet 0 .a2 0 duty :=
+    (NativeDutyDrain.State.frozenCut rfl).trans (NativeDutyDrain.State.frozenCut rfl).symm
+  exact covered duty (supportsTypedCut merge duty (Or.inl ⟨debt, same.symm.trans saved⟩))
+
+private def lateLegacy (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := withLateCheck merge
+  let f := NativeDrain.reflect s.fleet 0 lateRow .a1 1
+  {s with fleet := f, native := {s.native with
+    drain := (s.native.drain.handoverGrants s.fleet 0 .a1 1).setControl 0 {phase := .active .a1, epoch := 1}
+    dutyDrain := Original.afterNativeDutyDrain s 0 f (.finishSwitch 0 1 .a1)}}
+
+private theorem finishesWithLateSource (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (withLateCheck merge) .dispatch (.drain (.finishSwitch 0 1 .a1)) (lateLegacy merge) := by
+  have noHeld (id : Nat) : ¬ NativeDrain.HeldPendingGrant (withLateCheck merge).fleet 0 id := by
+    rintro ⟨res, held, exactId, _, _, _, pending, _⟩
+    change res ∈ [⟨3, key, ⟨1, 0⟩, .needsGrant⟩] at held
+    obtain rfl := List.mem_singleton.mp held
+    change 3 = id at exactId
+    subst id
+    cases pending
+  have allOrdinary := NativeDrain.State.coveredAtSwitchOfNoneHeld _ _ _ 1 (ordinaryCoverage merge) noHeld
+  exact .drain _ rfl (.finishSwitch _ _ 0 lateRow .a2 .a1 1
+    rfl (by intro h; cases h) rfl rfl rfl allOrdinary) (by intro _ h; cases h)
+    (Or.inr (Or.inr (by intro h; cases h))) (Or.inr (Or.inr (lateCheckLeavesTypedCoverage merge)))
+
+private theorem lateCheckHasNoSnapshot (merge : OpaqueMerge.State) :
+    (withLateCheck merge).native.dutyDrain.snapshots (0, 0, .work 9) = none := by
+  change (NativeDutyDrain.eligible (beforeFence merge).fleet 0 (.work 9)).orElse (fun _ => none) = none
+  cases h : NativeDutyDrain.eligible (beforeFence merge).fleet 0 (.work 9)
+  · rfl
+  · cases (NativeDutyDrain.eligibleSource h).1
+
+private theorem lateCheckHasNoFinalRows (merge : OpaqueMerge.State) :
+    (lateLegacy merge).native.dutyDrain.dispositions (0, 0, .work 9) = none ∧
+    (lateLegacy merge).native.dutyDrain.successors (0, 0, .work 9) = none := by
+  have none := NativeDutyDrain.State.resolveWithoutProposal
+    (s := (withLateCheck merge).native.dutyDrain) (f := (withLateCheck merge).fleet)
+    (i := 0) (epoch := 0) (duty := .work 9) rfl rfl
+  change ((withLateCheck merge).native.dutyDrain.conclude (withLateCheck merge).fleet 0 .a2 0 .a1 1).dispositions
+      (0, 0, .work 9) = none ∧
+    ((withLateCheck merge).native.dutyDrain.conclude (withLateCheck merge).fleet 0 .a2 0 .a1 1).successors
+      (0, 0, .work 9) = none
+  simp [NativeDutyDrain.State.conclude, none]
+
+/-- A source born during the drain can first become executable after
+its legacy installation, without a typed carry under the old fence. -/
+theorem lateDutyFirstEnablesAfterLegacyInstall (merge : OpaqueMerge.State) :
+    ∃ before late installed ready,
+      RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) before ∧
+      IssueDrainPhase before 0 .a2 .a1 ∧ NativeDutyDrain.source before.fleet (.work 9) = none ∧
+      RuleRunner.Step Original before .dispatch (.duties (.check key lateSubject none 9)) late ∧
+      NativeDutyDrain.source late.fleet (.work 9) = some deliveredDebt ∧
+      late.native.dutyDrain.snapshots (0, 0, .work 9) = none ∧ ¬ DutyExecutable late key (.work 9) ∧
+      RuleRunner.Step Original late .dispatch (.drain (.finishSwitch 0 1 .a1)) installed ∧
+      installed.native.dutyDrain.dispositions (0, 0, .work 9) = none ∧
+      installed.native.dutyDrain.successors (0, 0, .work 9) = none ∧ ¬ DutyExecutable installed key (.work 9) ∧
+      RuleRunner.Step Original installed .dispatch (.duties (.answer 5 8)) ready ∧
+      (ready.native.drain.ledger ready.fleet 0).phase = .active .a1 ∧
+      DutyExecutable ready key (.work 9) ∧ (world ready).currentArchitect key 3 := by
+  have append {a b c : RuleRunner.State} (left : RuleRunner.Path Original a b) (right : RuleRunner.Path Original b c) :
+      RuleRunner.Path Original a c := by
+    induction right with
+    | initial => exact left
+    | next _ edge ih => exact ih.next edge
+  obtain ⟨boot, waits⟩ := divergentPrefix merge
+  have source := (append boot waits).next (answerEdge _ 6 7 rfl rfl rfl ⟨rfl, rfl⟩)
+  have prefix := append (source.next (fenceEdge merge)) (completesOrdinary merge)
+  obtain ⟨noFinal, noSuccessor⟩ := lateCheckHasNoFinalRows merge
+  refine ⟨typedSettled merge, withLateCheck merge, lateLegacy merge, answered (lateLegacy merge) 5 8,
+    append prefix (completesProposals merge), rfl, rfl, lateCheckEdge merge, rfl, lateCheckHasNoSnapshot merge,
+    ?_, finishesWithLateSource merge, noFinal, noSuccessor, ?_,
+    answerEdge _ 5 8 rfl rfl rfl ⟨rfl, rfl⟩, rfl, ?_, ⟨rfl, rfl⟩⟩
+  · intro executable
+    exact executable.2.2.2.1 ⟨5, ask, rfl, rfl, rfl, rfl⟩
+  · intro executable
+    exact executable.2.2.2.1 ⟨5, ask, rfl, rfl, rfl, rfl⟩
+  · refine ⟨⟨_, rfl, rfl, rfl⟩, ⟨{lateRow with stepless := false}, rfl, rfl, Or.inl rfl⟩,
+      ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩, ?_, Or.inl ⟨3, rfl, rfl⟩⟩
+    rintro ⟨id, _, registered, _, _, unanswered⟩
+    have same : 5 = id := Option.some.inj registered
+    subst id
+    cases unanswered
+
+#print axioms lateDutyFirstEnablesAfterLegacyInstall
+
 end
 end Engine.V7.Contracts.Proofs.R9ADelivery
