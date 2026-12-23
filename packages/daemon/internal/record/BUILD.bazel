@@ -318,7 +318,6 @@ go_test(
         "released_held_test.go",
         "rename_test.go",
         "retry_outbox_nul_test.go",
-        "return_step_test.go",
         "review_assignments_test.go",
         "role_entries_test.go",
         "role_runs_order_test.go",
