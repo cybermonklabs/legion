@@ -240,7 +240,7 @@ export interface ReceiptDecideInput {
 }
 
 /** What a frame of a session whose bridge takes receipts does (`FrameAnswer`). That session's
- *  recovery pass, Stop and give-up read the same facts themselves (`answerUnknownWrite`,
+ *  recovery pass, Stop and give-up read the same facts themselves (`answerByRecord`,
  *  `canWithdrawByReceipts` and `answerGivenUpByReceipts` in `./user-turn-router`). */
 export interface ReceiptDecision {
   readonly frame: Extract<FrameAnswer, "hand-over" | "take" | "taken" | "wait" | "refuse">
