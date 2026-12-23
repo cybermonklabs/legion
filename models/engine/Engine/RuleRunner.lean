@@ -402,12 +402,16 @@ private theorem keepsReflectedMode (s : State) (i : IssueId) (next : OpaqueModeD
   obtain ⟨row, found, _, _⟩ := before
   exact reflectModeObserves ⟨row, found⟩ _
 
+def Rules.authorizesReady (rules : Rules) (s : State) (ticket : StartClock) : Prop :=
+  s.fleet.current ticket.key ∨
+    (rules.fleet = .startsBeforeGrant ∧ ticket.role = .architect ∧ s.fleet.grantInFlight ticket.key)
+
 /-- A ready frame can be acknowledged only while its actual stamped
 execution grant is still consumable. Discard uses the complement of these
 same guards, so a drain cannot leave an obsolete ingress buffered forever. -/
 def Rules.readyPermitted (rules : Rules) (s : State) (id : SessionId) : Prop :=
   ∃ ticket next, s.fleet.pending id ticket ∧ s.fleet.sent id = some () ∧
-    s.fleet.current ticket.key ∧ s.fleet.now < ticket.dueAt ∧
+    rules.authorizesReady s ticket ∧ s.fleet.now < ticket.dueAt ∧
     Move s.fleet.fleet.engine.world .daemon (.receiveRunning id) next ∧
     s.keepsMode (NativeTiming.acceptReady s.fleet id ticket next) ∧
     rules.permitsDrainFleet s (.connected id) (NativeTiming.acceptReady s.fleet id ticket next)
@@ -467,7 +471,7 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
   | acceptReady (s : State) (id : SessionId) (ticket : StartClock) (next : World)
       (buffered : s.native.pendingInput = some (.ready id))
       (pending : s.fleet.pending id ticket) (sent : s.fleet.sent id = some ())
-      (current : s.fleet.current ticket.key) (timely : s.fleet.now < ticket.dueAt)
+      (current : rules.authorizesReady s ticket) (timely : s.fleet.now < ticket.dueAt)
       (receives : Move s.fleet.fleet.engine.world .daemon (.receiveRunning id) next)
       (keepsMode : s.keepsMode (NativeTiming.acceptReady s.fleet id ticket next))
       (drain : rules.permitsDrainFleet s (.connected id) (NativeTiming.acceptReady s.fleet id ticket next)
@@ -623,10 +627,29 @@ theorem Step.queueExpiry {rules : Rules} {s t : State} {p id}
 theorem Step.readyReceipt {rules : Rules} {s t : State} {p id}
     (move : Step rules s p (.acceptReady id) t) :
     p = .daemon ∧ s.native.pendingInput = some (.ready id) ∧
-      NativeTiming.timelyReady s.fleet id ∧ t.fleet.results id = some (.running s.fleet.now) := by
+      (∃ ticket, s.fleet.pending id ticket ∧ s.fleet.sent id = some () ∧
+        rules.authorizesReady s ticket ∧ s.fleet.now < ticket.dueAt) ∧
+      t.fleet.results id = some (.running s.fleet.now) := by
   cases move
   exact ⟨rfl, by assumption, ⟨_, by assumption, by assumption, by assumption, by assumption⟩,
     by simp [NativeTiming.acceptReady, put]⟩
+
+private theorem receiptReadsOutbox {w next : World} {id : SessionId}
+    (move : Move w .daemon (.receiveRunning id) next) :
+    ∃ attempt, w.daemon.attempts id = some attempt ∧ w.daemon.runtimeOutbox id = some attempt.key := by
+  cases move
+  exact ⟨_, by assumption, by assumption⟩
+
+theorem Step.readyReceiptUsesSend {rules : Rules} {s t : State} {p id}
+    (move : Step rules s p (.acceptReady id) t) :
+    ∃ ticket, s.fleet.pending id ticket ∧ s.fleet.sent id = some () ∧
+      s.fleet.fleet.engine.world.daemon.runtimeOutbox id = some ticket.key := by
+  cases move
+  expose_names
+  obtain ⟨attempt, known, requested⟩ := receiptReadsOutbox receives
+  have exactAttempt := Option.some.inj (known.symm.trans pending.2.2)
+  subst attempt
+  exact ⟨ticket, pending, sent, requested⟩
 
 theorem Step.appliesStopReceipt {rules : Rules} {s t : State} {p stop}
     (move : Step rules s p (.applyStop stop) t) :

@@ -123,7 +123,7 @@ theorem readyBeforeDeadlineControl (merge : OpaqueMerge.State) :
   have connect : Step {} ready .daemon (.acceptReady 8) { ready with
     fleet := recorded
     native := { ready.native.captureFleet ready.fleet (.connected 8) recorded with pendingInput := none } } :=
-    .acceptReady _ _ _ _ rfl pending sent current onTime receive
+    .acceptReady _ _ _ _ rfl pending sent (Or.inl current) onTime receive
       (by simp [ready, ingest, live, begin, wrap, State.keepsMode])
       (permitOnBlank rfl (.connected _) (readyKeepsModes receive))
   have received : recorded.results 8 = some (TimedFleet.StartResult.running after.now) := by
@@ -172,10 +172,56 @@ theorem lateReadyIntake (merge : OpaqueMerge.State) :
       rfl (.send _) (daemonKeepsModes send),
     tickStep _ rfl rfl ⟨trivial, trivial⟩ rfl, expired, .ingress _ _,
     .discardReady _ _ rfl (by
-      rintro ⟨t, _, exactPending, exactSent, exactCurrent, onTime, _⟩
-      exact NativeTiming.lateReadyIsNotActionable (s := buffered.fleet) pending.1 expired
-        ⟨t, exactPending, exactSent, exactCurrent, onTime⟩),
+      rintro ⟨t, _, exactPending, _, _, onTime, _⟩
+      have same : ticket = t := Option.some.inj (pending.1.symm.trans exactPending.1)
+      subst t
+      exact (Nat.not_lt_of_ge expired) onTime),
     pending.2.1, tickStep _ rfl rfl ⟨trivial, trivial⟩ rfl⟩
+
+/-- The fault allows the same keyed ready frame to finish an actual sent
+attempt while the held grant is unanswered. A bare connection cannot do so. -/
+theorem uncommittedGrantReadyControl (merge : OpaqueMerge.State) :
+    ∃ before sent buffered running : State, ∃ ticket : TimedFleet.StartClock,
+      Step { fleet := .startsBeforeGrant } before .daemon (.fleet (.send 8)) sent ∧
+      sent.fleet.fleet.engine.world.daemon.runtimeOutbox 8 = some ticket.key ∧
+      Step { fleet := .startsBeforeGrant } sent .daemon (.ingress (.ready 8)) buffered ∧
+      Step { fleet := .startsBeforeGrant } buffered .daemon (.acceptReady 8) running ∧
+      buffered.fleet.pending 8 ticket ∧ ticket.role = .architect ∧
+      running.fleet.fleet.engine.world.daemon.attempts 8 = some ⟨ticket.key, .architect, .running⟩ ∧
+      (∀ s ∈ [before, sent, buffered], s.fleet.fleet.grantReplies 3 = none) := by
+  obtain ⟨fork, pending, wire, ticket, next, _, _, _launch, send, waiting, sent, due, key, role,
+    actualOutbox, inFlight, noReply, receive, ran⟩ := TimedFleet.Audit.uncommittedGrantSendControl
+  let before := wrap merge pending
+  let sentState := { before with fleet := wire, native := before.native.afterFleet pending wire }
+  let buffered := ingest sentState (.ready 8)
+  let accepted := NativeTiming.acceptReady buffered.fleet 8 ticket next
+  have current : ({ fleet := .startsBeforeGrant } : Rules).authorizesReady buffered ticket :=
+    Or.inr ⟨rfl, role, by
+      change wire.grantInFlight ticket.key
+      rw [key]
+      exact inFlight⟩
+  have sendEdge : Step { fleet := .startsBeforeGrant } before .daemon (.fleet (.send 8)) sentState :=
+    quietFleetStep (.native send) rfl rfl (Or.inl rfl) (Or.inl rfl) ⟨trivial, trivial⟩
+      rfl (.send _) (daemonKeepsModes send)
+  have handles : Step { fleet := .startsBeforeGrant } buffered .daemon (.acceptReady 8) { buffered with
+    fleet := accepted
+    native := { buffered.native.captureFleet buffered.fleet (.connected 8) accepted with pendingInput := none } } :=
+    .acceptReady _ _ _ _ rfl waiting sent current due receive
+      (by simp [buffered, ingest, sentState, before, wrap, State.keepsMode])
+      (permitOnBlank rfl (.connected _) (readyKeepsModes receive))
+  have ranExact : accepted.fleet.engine.world.daemon.attempts 8 = some ⟨ticket.key, .architect, .running⟩ := by
+    simpa [accepted, NativeTiming.acceptReady, role, key] using ran
+  have beforeReply : pending.fleet.grantReplies 3 = none := by
+    have frame := TimedFleet.writesOnlyOwnedFacts send .grantReplies (by decide)
+    exact (congrFun frame 3).symm.trans noReply
+  refine ⟨before, sentState, buffered, _, ticket, sendEdge, key.symm ▸ actualOutbox,
+    .ingress _ _, handles, waiting, role, ranExact, ?_⟩
+  intro state member
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at member
+  rcases member with rfl | rfl | rfl
+  · exact beforeReply
+  · exact noReply
+  · exact noReply
 
 /-- Dispatch commits the exact stop. A zero-time local handler records the
 retirement at the arrival sample in both runs: inside the feed allowance

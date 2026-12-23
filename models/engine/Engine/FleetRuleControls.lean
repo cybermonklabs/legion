@@ -61,13 +61,17 @@ inductive MoveWith (variant : Variant) : State → Part → Event → State → 
           s.fleet.engine.world.dispatch with rank := put s.fleet.engine.world.dispatch.rank i (some rank) } } } } }
   | startsBeforeGrant (s : State) (key : EscalationKey) (id : SessionId)
       (mutant : variant = .startsBeforeGrant) (occupied : s.grantInFlight key)
-      (fresh : s.fleet.engine.world.daemon.attempts id = none) :
-      MoveWith variant s .daemon (.connected id) { s with
+      (release : s.fleet.startsOpen) (slot : key.issue ∈ s.fleet.engine.world.daemon.slots)
+      (retryDue : ((s.fleet.engine.retries key).getD {}).nextAt ≤ s.now)
+      (unique : ¬ LiveOrReplacing s.fleet.engine.world key)
+      (noWait : ¬ s.fleet.engine.world.openPersonWait key)
+      (fresh : s.fleet.engine.world.daemon.attempts id = none)
+      (ticket : s.starts id = none) (outbox : s.sent id = none) (result : s.results id = none) :
+      MoveWith variant s .daemon (.start key id) { s with
         fleet := { s.fleet with engine := { s.fleet.engine with world := { s.fleet.engine.world with daemon := {
           s.fleet.engine.world.daemon with
-          attempts := put s.fleet.engine.world.daemon.attempts id (some ⟨key, .architect, .running⟩) } } } }
-        starts := put s.starts id (some ⟨key, .architect, s.now + s.startLimit⟩)
-        results := put s.results id (some (.running s.now)) }
+          attempts := put s.fleet.engine.world.daemon.attempts id (some ⟨key, .architect, .pending⟩) } } } }
+        starts := put s.starts id (some ⟨key, .architect, s.now + s.startLimit⟩) }
   | releasesSlotOnWait (s t : State) (i : IssueId) (mutant : variant = .releasesSlotOnWait)
       (actual : Step s .daemon (.base (.engine (.engine (.acceptPersonWait i)))) t) :
       MoveWith variant s .daemon (.base (.engine (.engine (.acceptPersonWait i)))) { t with
@@ -260,24 +264,68 @@ private theorem reservedNotGranted : ¬ reserved.hasAdmittedSlot root := by
   · cases route
   · cases committed
 
-/-- Removing the route-1 grant check gives the architect a running receipt
-    before the admission grant is answered. Both branches start at the same
-    reachable, reserved state. -/
-theorem uncommittedGrantFirstTurnControl :
-    Reachable (start reserved) ∧
-    (∀ t, ¬ MoveWith .original (start reserved) .daemon (.connected 8) t) ∧
-    (∃ t, MoveWith .startsBeforeGrant (start reserved) .daemon (.connected 8) t ∧
-      t.fleet.engine.world.daemon.attempts 8 = some ⟨root, .architect, .running⟩ ∧
-      ¬ t.fleet.hasAdmittedSlot root) ∧
-    MoveWith .original (start reserved) .dispatch (.base (.admission (.reply 3))) (start granted) := by
-  refine ⟨reachedReserved, ?_, ⟨_, .startsBeforeGrant _ root 8 rfl reservedGrantInFlight rfl,
-    rfl, reservedNotGranted⟩, .native (.base _ _ _ _ grantStep trivial trivial)⟩
+/-- Removing the route-1 grant check creates a pending intent, not a running
+receipt. The normal daemon send must still put that attempt into the outbox. -/
+theorem uncommittedGrantSendControl :
+    ∃ fork pending sent : State, ∃ ticket : StartClock, ∃ next : World,
+      Reachable fork ∧ fork.grantInFlight root ∧
+      MoveWith .startsBeforeGrant fork .daemon (.start root 8) pending ∧
+      Step pending .daemon (.send 8) sent ∧
+      sent.pending 8 ticket ∧ sent.sent 8 = some () ∧ sent.now < ticket.dueAt ∧
+      ticket.key = root ∧ ticket.role = .architect ∧
+      sent.fleet.engine.world.daemon.runtimeOutbox 8 = some root ∧
+      sent.grantInFlight root ∧ sent.fleet.grantReplies 3 = none ∧
+      Move sent.fleet.engine.world .daemon (.receiveRunning 8) next ∧
+      next.daemon.attempts 8 = some ⟨root, .architect, .running⟩ := by
+  let fork := start reserved
+  let w := reserved.engine.world
+  let pendingWorld := { w with daemon := { w.daemon with
+    attempts := put w.daemon.attempts 8 (some ⟨root, .architect, .pending⟩) } }
+  let pendingFleet := { reserved with engine := { reserved.engine with world := pendingWorld } }
+  let ticket : StartClock := ⟨root, .architect, 1⟩
+  let pending := { fork with fleet := pendingFleet, starts := put fork.starts 8 (some ticket) }
+  let sentWorld := { pendingWorld with daemon := { pendingWorld.daemon with
+    runtimeOutbox := put pendingWorld.daemon.runtimeOutbox 8 (some root) } }
+  let sentFleet := { pendingFleet with engine := { pendingFleet.engine with world := sentWorld } }
+  let sent := { pending with fleet := sentFleet, sent := put pending.sent 8 (some ()) }
+  obtain ⟨reservation, held, key, route, found, unanswered, row, exactRow, epoch⟩ := reservedGrantInFlight
+  have noLive : ¬ LiveOrReplacing reserved.engine.world root := by
+    rintro ⟨_, _, stored, _⟩
+    cases stored
+  have noWait : ¬ reserved.engine.world.openPersonWait root := by
+    rintro ⟨_, _, registered, _⟩
+    cases registered
+  have launch : MoveWith .startsBeforeGrant fork .daemon (.start root 8) pending :=
+    .startsBeforeGrant _ _ _ rfl reservedGrantInFlight ⟨0, rfl⟩ (List.mem_cons_self ..)
+      (Nat.le_refl 0) noLive noWait rfl rfl rfl rfl
+  have launchSend : Step pending .daemon (.send 8) sent :=
+    .send _ _ ticket _ ⟨rfl, rfl, rfl⟩ (.engine _ _ _ _ (.engine _ _ _ _
+      (.sendStart _ 8 ⟨root, .architect, .pending⟩ row rfl rfl exactRow epoch.symm) rfl) trivial ⟨0, rfl⟩)
+  have receives := Move.receiveRunning sentWorld 8 ⟨root, .architect, .pending⟩ row
+    rfl rfl rfl exactRow epoch.symm
+  exact ⟨fork, pending, sent, ticket, _, reachedReserved, reservedGrantInFlight, launch, launchSend,
+    ⟨rfl, rfl, rfl⟩, rfl, by decide, rfl, rfl, rfl,
+    ⟨reservation, held, key, route, found, unanswered, row, exactRow, epoch⟩, rfl, receives, rfl⟩
+
+theorem uncommittedGrantCannotReceiveWithoutSend :
+    ∀ t, ¬ MoveWith .original (start reserved) .daemon (.connected 8) t := by
   intro t mutation
   have step := originalStep mutation
   cases step
   have impossible : ∃ clock, (start reserved).pending 8 clock := ⟨_, by assumption⟩
   obtain ⟨_, absent, _⟩ := impossible
   cases absent
+
+theorem uncommittedGrantCannotLaunchOriginally (id : SessionId) :
+    ∀ t, ¬ MoveWith .original (start reserved) .daemon (.start root id) t := by
+  intro t mutant
+  have launch := originalStep mutant
+  cases launch
+  obtain ⟨_, action⟩ : ∃ next, Fleet.Step reserved .daemon (.engine (.retryArchitect root id)) next :=
+    ⟨_, by assumption⟩
+  cases action
+  have gate : reserved.engineGate (.retryArchitect root id) := by assumption
+  exact reservedNotGranted gate.2
 
 /-- An owner-label mutation really changes a Dispatch-owned field, from the
     same reachable original state where a correct Dispatch commit changes it. -/
