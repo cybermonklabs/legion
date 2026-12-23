@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Test hook: {type, payload} appends to the issue an event of any type, one no writer of this build appends among them, with the payload ({} where the body gives none), as the caller, and answers the event 201. An issue that does not exist is 404 ISSUE_NOT_FOUND; a body with no type 400 INVALID_BODY.",
+    "description": "Test hook: {type, payload} appends an artifact.removed or artifact.restored event to the issue as the caller, using {} when payload is absent, and answers the event 201. An unknown issue is 404 ISSUE_NOT_FOUND; a missing or unsupported type is 400 INVALID_BODY.",
     "operationId": "postApiV1IssuesByKeyTestEvents",
     "parameters": [
       {

@@ -42,10 +42,10 @@ const docSocketCredentialRefusal = "the document socket takes a sign-in, a perso
 //     proof is single use, and the kept answer it left (seedBrokerSocketKept);
 //   - the store's transaction tracking (trackTransactions);
 //   - the credential rule (refuseDocumentSocketCredential), which reads no room;
+//   - the admitted caller (decideDocumentSocketCaller), which resolves the selected credential
+//     before validating the room parameters;
 //   - the parameter check (refuseUnstorableParameters), so no room Postgres refuses as text
 //     reaches a read;
-//   - the token's caller (decideDocumentSocketCaller), which hands the document service the
-//     session a broker-issued token names;
 //   - the end of the upgrade's authentication (observeUpgradeAuth), which observes its time once
 //     the caller is decided, since the upgraded request runs for the socket's whole life;
 //   - the checks (whileCallerResolves), which ask each CredentialCheck, a second, whether the

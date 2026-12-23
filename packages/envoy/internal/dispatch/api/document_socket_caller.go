@@ -85,16 +85,16 @@ func (s *server) pageLogin(w http.ResponseWriter, r *http.Request) (login string
 // and pageLogin answers it.
 const authWhoamiRoute = http.MethodGet + " /auth/whoami"
 
-// documentSocketStillResolves is what a document socket's heartbeat asks (whileCallerResolves):
+// documentSocketStillResolves is what the socket's credential check asks (whileCallerResolves):
 // whether the selected credential still admits the socket. Personal bearers are resolved again
 // and compared with the admission's scopes and read-only flag. The broker checks liveness without
 // spending the proof again. No other credential can keep the socket open.
 func (s *server) documentSocketStillResolves(r *http.Request) error {
-	var held *socketAdmission
+	var held *admittedCredential
 	if record, ok := r.Context().Value(socketAdmissionKey{}).(*socketAdmissionRecord); ok {
 		select {
 		case <-record.recorded:
-			held = record.admitted
+			held = &record.admitted
 		default:
 		}
 	}
@@ -120,39 +120,31 @@ func (s *server) documentSocketStillResolves(r *http.Request) error {
 		if held == nil {
 			return errSocketNotAdmitted
 		}
-		if admissionOf(resolved).credential != held.credential {
+		if admissionOf(resolved) != *held {
 			return errSocketCredentialChanged
 		}
 	}
 	return nil
 }
 
-// errSocketCredentialChanged is a document socket's heartbeat finding that the token which
+// errSocketCredentialChanged is a credential check finding that the token which
 // admitted it no longer holds what admitted it (documentSocketStillResolves).
 var errSocketCredentialChanged = errors.New("the token this document socket was admitted with has changed its scopes since")
 
-// errSocketNotAdmitted is a document socket's heartbeat finding no recorded admission for a
-// broker-issued token, whose spent proof the heartbeat cannot check again
-// (documentSocketStillResolves).
-var errSocketNotAdmitted = errors.New("no admission of this document socket records the broker token it presented")
-
-// socketAdmission records the scopes and read-only authority that admitted a socket.
-type socketAdmission struct {
-	credential admittedCredential
-}
+// errSocketNotAdmitted means the document socket has no recorded admission.
+var errSocketNotAdmitted = errors.New("the document socket has no recorded admission")
 
 // admittedCredential is a credential's scopes, sorted and joined, and whether it reads only: a
-// comparable value, so the heartbeat compares two with !=.
+// comparable value, so the credential check compares two with !=.
 type admittedCredential struct {
 	scopes   string
 	readOnly bool
 }
 
-// admissionOf is page as socketAdmission records it.
-func admissionOf(page pageCaller) *socketAdmission {
+func admissionOf(page pageCaller) admittedCredential {
 	scopes := slices.Clone(page.caller.Credential.Scopes)
 	slices.Sort(scopes)
-	return &socketAdmission{credential: admittedCredential{scopes: strings.Join(scopes, " "), readOnly: page.caller.Credential.ReadOnly}}
+	return admittedCredential{scopes: strings.Join(scopes, " "), readOnly: page.caller.Credential.ReadOnly}
 }
 
 type socketAdmissionKey struct{}
@@ -162,13 +154,13 @@ type socketAdmissionKey struct{}
 // starts only once recorded is closed (whileCallerResolves), so it never judges a socket whose
 // admission is still being decided, and it reads admitted only after the write.
 type socketAdmissionRecord struct {
-	admitted *socketAdmission
+	admitted admittedCredential
 	recorded chan struct{}
 }
 
 // recordSocketAdmission gives a document socket's request the place its admission records what
-// admitted it (socketAdmissionRecord), outside whileCallerResolves, so the heartbeat reads it too
-// and waits for it before it starts (socketAdmissionRecorded).
+// admitted it (socketAdmissionRecord), outside whileCallerResolves, so the credential check
+// reads it too and waits for it before it starts (socketAdmissionRecorded).
 func recordSocketAdmission(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		record := &socketAdmissionRecord{recorded: make(chan struct{})}
@@ -176,7 +168,7 @@ func recordSocketAdmission(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// socketAdmissionRecorded is the document socket's heartbeat start (whileCallerResolves): the
+// socketAdmissionRecorded is the document socket's credential-check start (whileCallerResolves):
 // channel r's admission closes once it has recorded what admitted it, nil for a request
 // recordSocketAdmission did not give a record.
 func socketAdmissionRecorded(r *http.Request) <-chan struct{} {

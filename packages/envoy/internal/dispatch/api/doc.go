@@ -467,7 +467,7 @@
 // adding one to its count of deletes, or clears the mark ({"action": "clear"}), in SQL, as the
 // delete and the restore of a written document write them.
 //
-// POST /api/v1/issues/{key}/_test/events appends an event of any type to the issue.
+// POST /api/v1/issues/{key}/_test/events appends an artifact.removed or artifact.restored event to the issue.
 //
 // POST /api/v1/live/_test/disconnect closes each open live socket with code 1012 (restart).
 //

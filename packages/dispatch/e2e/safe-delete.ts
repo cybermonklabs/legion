@@ -1,5 +1,5 @@
 /** What the safe delete's cross-build rows (e2e/cross-build.multiprocess.e2e.ts, "safe delete: ")
- *  share: a document's delete and restore, the safe-delete switches, an event of any type, and the
+ *  share: a document's delete and restore, the safe-delete switches, its removal or restore event, and the
  *  reads of what Postgres holds of a document, its stored updates (`doc_updates`) and its newest
  *  version.
  *

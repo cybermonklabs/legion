@@ -2,7 +2,7 @@
  *  bearer and no cookie (e2e/bearer-browser.ts): the server resolves the bearer on the
  *  identity read, the document socket and the live socket as the API does, refuses a read-only
  *  bearer's live socket and edits, signs in nobody for a bearer without the person scope, and
- *  closes a revoked bearer's document socket at its next heartbeat; the context reaches no host
+ *  closes a revoked bearer's document socket at its next credential check; the context reaches no host
  *  but the server */
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -488,8 +488,8 @@ test("an agent's page under a bearer without the person scope shows that nobody 
   });
 });
 
-// SLOW(>=2s): the server ends a revoked bearer's document socket at the socket's next heartbeat,
-// which it takes every fifteen seconds, and its live socket at that socket's own.
+// SLOW(>=2s): the server checks each socket's credential once a second by default, independently
+// of the document socket's project read. The same process invalidates the token cache on revocation.
 test("a revoked bearer's document socket closes, and the text its page had not sent stays a saved row", async ({
   browser,
 }) => {
