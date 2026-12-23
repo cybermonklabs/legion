@@ -3,6 +3,7 @@ import Engine.Proofs.R12a.SenderReceipt
 import Engine.Proofs.R12a.WorkerLaunch
 import Engine.Proofs.R12a.Originals
 import Engine.Proofs.R12a.ReportFair
+import Engine.Proofs.R12a.ParentFair
 import Engine.Proofs.R12a.EpochReadmit
 import Engine.Proofs.R12a.ReplayFair
 import Engine.Proofs.R12a.StartFork
