@@ -34,11 +34,37 @@ func writeReadyz(w http.ResponseWriter, missing []string) {
 	api.WriteJSON(w, http.StatusServiceUnavailable, readyzResponse{Missing: missing})
 }
 
-// readyzHandler is the steady-state check. Release prerequisites have already passed, so the
-// only read is a bounded round trip on the health pool, even after an outage.
-func readyzHandler(database *store.Store) http.HandlerFunc {
+// readyzHandler answers /readyz once a process serves. A step-on process's readiness gate read
+// every release prerequisite before it opened, so its only read is a bounded round trip on the
+// health pool, even after an outage. A step-off process (release is its readiness build) serves
+// before it builds the optional indexes (store.MigrateDeferredIndexes), so until one read finds
+// every prerequisite of its build done it reads them as the gate does, within readyzTimeout;
+// after that it only pings. A failed optional build stays pending, so such a process answers
+// 503 naming it until `envoy-dispatch migrate` or a restart builds it.
+func readyzHandler(database *store.Store, release *readiness.Build) http.HandlerFunc {
+	var prerequisitesDone atomic.Bool
+	prerequisitesDone.Store(release == nil)
 	return func(w http.ResponseWriter, r *http.Request) {
-		if database == nil || database.Pool.PingHealthWithin(r.Context(), readyzTimeout) != nil {
+		if database == nil {
+			writeReadyz(w, []string{"database"})
+			return
+		}
+		if !prerequisitesDone.Load() {
+			ctx, cancel := context.WithTimeout(r.Context(), readyzTimeout)
+			report, err := readiness.Check(ctx, database.Pool, *release)
+			cancel()
+			switch {
+			case err != nil:
+				writeReadyz(w, []string{"database"})
+			case !report.Ready():
+				writeReadyz(w, report.Missing)
+			default:
+				prerequisitesDone.Store(true)
+				writeReadyz(w, nil)
+			}
+			return
+		}
+		if database.Pool.PingHealthWithin(r.Context(), readyzTimeout) != nil {
 			writeReadyz(w, []string{"database"})
 			return
 		}

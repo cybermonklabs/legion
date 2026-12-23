@@ -12,9 +12,17 @@ ref='' out='' patch='' image=''
 # one-minute peak, 7.2 cores, nearly fills the 8.
 timeout=60m deadline=7200 cpu=8 memory=32Gi disk=20Gi race=false nats=true dry=false
 wait_slack=${LEGION_DAEMON_GO_JOB_WAIT_SLACK:-3600}
+gcloud_timeout=${LEGION_DAEMON_GO_JOB_GCLOUD_TIMEOUT:-120}
+gcloud_transfer_timeout=1200
 session=${OMP_SESSION_ID:-} title=''
 steps=() envs=()
 refuse() { echo "daemon-go-job: $*" >&2; exit 2; }
+daemon_go_gcloud() {
+  local limit=$1
+  shift
+  # Let the caller handle the failure, including the launcher's ERR trap.
+  timeout -k 10 --verbose "$limit" gcloud "$@" || return
+}
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --race) race=true; shift ;;
@@ -37,6 +45,8 @@ image=${image:-$(awk '/^# default-image: / {print $3; exit}' "$here/daemon-go-jo
 [[ $image =~ ^[^[:space:]@]+@sha256:[0-9a-f]{64}$ ]] || refuse '--image must be a digest'
 [[ $deadline =~ ^[1-9][0-9]*$ ]] || refuse '--deadline must be seconds'
 [[ $wait_slack =~ ^(0|[1-9][0-9]*)$ ]] || refuse 'LEGION_DAEMON_GO_JOB_WAIT_SLACK must be nonnegative decimal seconds without leading zeroes'
+[[ $gcloud_timeout =~ ^[1-9][0-9]{0,2}$ ]] && [ "$gcloud_timeout" -le 120 ] ||
+  refuse 'LEGION_DAEMON_GO_JOB_GCLOUD_TIMEOUT must be whole seconds from 1 to 120'
 [[ $timeout = 0 || $timeout =~ ^([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h)(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))*$ ]] || refuse '--timeout must be a Go duration'
 [[ $cpu =~ ^[0-9]+([.][0-9]+)?m?$ ]] || refuse '--cpu is not a quantity'
 [[ $memory =~ ^[0-9]+([.][0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$ ]] || refuse '--memory is not a quantity'
@@ -54,15 +64,15 @@ for pair in "${envs[@]}"; do
 done
 root=$(cd "$here/../.." && pwd)
 # daemon_go_tools_tar <tar>: the Job's tools.tar: the checkout that makes REF's tree, the runner,
-# the port reporter it sources, and the nats-server fetch it runs beside itself. The Job checks out
-# REF, which may predate .github/scripts/fetch-ci-tool.sh, so the runner never takes the fetch from
-# REF. The three fetch files keep their layout from the root, so ci-tools.sh's default manifest,
-# ../ci-tools.yaml from its own directory, resolves. lib/daemon-go-job.test.ts stages its runner
-# and checkout with this function.
+# the reader of the bucket's shared copies, the port reporter the runner sources, and
+# daemon-go-job-envoy.py with the name lists, build tags, Bazel patterns and database skips it
+# reads, in their layout from the root. The Job runs these from the tar and not from REF, which may
+# hold older copies or none.
+# lib/daemon-go-job.test.ts stages its runner and checkout with this function.
 daemon_go_tools_tar() {
   tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh report-port.sh \
-    -C "$root" .github/scripts/fetch-ci-tool.sh .github/scripts/ci-tools.sh \
-    -C "${2:-$root}" .github/ci-tools.yaml
+    -C "$root" .github/scripts/go_name_lists.py .github/scripts/go_build_tags.py bazel/bazel_patterns.py \
+    scripts/e2e/lib/daemon-go-job-envoy.py packages/envoy/scripts/database-skips.sh
 }
 # daemon_go_pg_stat_tests: the tests that the go_test_part targets of the BUILD.bazel text on stdin
 # run on //bazel/postgres:server_pg_stat, one a line: a target that sets
@@ -118,6 +128,7 @@ for step in "${steps[@]}"; do
   [[ $step != *$'\n'* && $step != *$'\r'* && $step == *:*:* && ${step//[^:]/} == '::' ]] || refuse "invalid step: $step"
   IFS=: read -r dir pkgs tests <<< "$step"
   [[ $dir =~ ^[A-Za-z0-9_./-]+$ && $dir != /* && /$dir/ != *'/../'* && -n $pkgs && -n $tests ]] || refuse "invalid step: $step"
+  dir=$(realpath -ms --relative-to="$root" -- "$root/$dir")
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" cat-file -e ":$dir/go.mod" 2>/dev/null || refuse "no go.mod at $dir in the tested tree"
   [[ $pkgs != ,* && $pkgs != *, && $pkgs != *,,* && $tests != ,* && $tests != *, && $tests != *,,* ]] || refuse "empty package or test in $step"
   IFS=, read -r -a package_list <<< "$pkgs"
@@ -177,7 +188,7 @@ fi
 title=${title:-Daemon Go test Job}
 trap 'echo "daemon-go-job: could not obtain a verdict" >&2; exit 3' ERR
 mkdir -p "$out"
-job='' downloaded=false finished=false create_started=false
+job='' finished=false create_started=false
 # shellcheck disable=SC2329 # invoked by the EXIT trap
 cleanup() {
   local status=$?
@@ -197,7 +208,7 @@ cleanup() {
   fi
   if [ -n "$job" ] && [ "$finished" != true ]; then
     for ((n=1; n<=job_steps; n++)); do
-      gcloud storage cp "$output/step-$n.log" "$out/step-$n.log" 2>/dev/null || true
+      daemon_go_gcloud "$gcloud_timeout" storage cp "$output/step-$n.log" "$out/step-$n.log" 2>/dev/null || true
     done
     kubectl --kubeconfig "$kube" -n "$namespace" delete job "$job" --ignore-not-found --wait=false >&2 || true
   fi
@@ -240,17 +251,17 @@ daemon_go_shared() {
       custom_time=$(date -u +%Y-%m-%dT%H:%M:%SZ) || return 1
       time_flags=("--custom-time=$custom_time")
     fi
-    if ! info=$(gcloud storage objects describe "$object" --format='value(generation,custom_fields.sha256)' 2>/dev/null) || [ -z "$info" ]; then
+    if ! info=$(daemon_go_gcloud "$gcloud_timeout" storage objects describe "$object" --format='value(generation,custom_fields.sha256)' 2>/dev/null) || [ -z "$info" ]; then
       [ -f "$file" ] || "$@" "$file" >&2 || return 1
       sha=$(sha256sum "$file") || return 1
       sha=${sha%% *}
       [[ $sha =~ ^[0-9a-f]{64}$ ]] || return 1
-      gcloud storage cp --if-generation-match=0 --custom-metadata="sha256=$sha" "${time_flags[@]}" "$file" "$object" >&2 || true
-      info=$(gcloud storage objects describe "$object" --format='value(generation,custom_fields.sha256)') || continue
+      daemon_go_gcloud "$gcloud_transfer_timeout" storage cp --if-generation-match=0 --custom-metadata="sha256=$sha" "${time_flags[@]}" "$file" "$object" >&2 || true
+      info=$(daemon_go_gcloud "$gcloud_timeout" storage objects describe "$object" --format='value(generation,custom_fields.sha256)') || continue
     fi
     [[ $info =~ ^[0-9]+[[:space:]]+[0-9a-f]{64}$ ]] || { echo "$object records no generation and sha256: $info" >&2; return 1; }
     gen=${info%%[[:space:]]*}
-    if [ "$policy" != refresh ] || gcloud storage objects update "$object" "${time_flags[@]}" --if-generation-match="$gen" >&2; then
+    if [ "$policy" != refresh ] || daemon_go_gcloud "$gcloud_timeout" storage objects update "$object" "${time_flags[@]}" --if-generation-match="$gen" >&2; then
       printf '%s\n' "$info"
       return 0
     fi
@@ -265,7 +276,7 @@ daemon_go_shared() {
 
 daemon_go_recent_generation() {
   local fields generation stamp stamp_seconds requested_seconds
-  fields=$(gcloud storage objects describe "$1" --format='value(generation,custom_time)') || return 1
+  fields=$(daemon_go_gcloud "$gcloud_timeout" storage objects describe "$1" --format='value(generation,custom_time)') || return 1
   read -r generation stamp <<<"$fields"
   [ "$generation" = "$2" ] && [ -n "$stamp" ] || return 1
   stamp_seconds=$(date -u -d "$stamp" +%s) || return 1
@@ -308,14 +319,22 @@ daemon_go_modules() {
   done
   tar -C "$work/gomod/cache" -cf "$1" download
 }
+# daemon_go_nats_copy <file>: builds at <file>, a path that ends in /nats-server, the nats-server
+# of the tested tree's packages/envoy/go.mod and go.sum (nats_tree) with lib/daemon-go-job-run.sh's
+# daemon_go_nats_build, in a shell of its own so the runner's functions stay out of this one.
+# shellcheck disable=SC2329 # run by daemon_go_shared
+daemon_go_nats_copy() {
+  [ "${1##*/}" = nats-server ] || return 1
+  (cd "$nats_tree" && bash -c '. "$1" && daemon_go_nats_build "$2"' _ "$here/lib/daemon-go-job-run.sh" "${1%/*}")
+}
 if [ "$dry" = false ]; then
   # The run pack carries the history this checkout holds, and the Job's checkout has no shallow
   # boundary, so a shallow checkout would send a history whose walk fails in the Job.
   [ "$(git -C "$root" rev-parse --is-shallow-repository)" = false ] ||
     refuse "this checkout is shallow, and the Job needs its whole history: run 'git fetch --unshallow origin' first"
-  # ci-tools.sh reads the jj and nats-server rows of .github/ci-tools.yaml with PyYAML.
+  # ci-tools.sh reads the jj row of .github/ci-tools.yaml with PyYAML.
   python3 -c 'import yaml' 2>/dev/null ||
-    refuse 'reading the jj and nats-server rows of .github/ci-tools.yaml needs python3 with PyYAML (python3-yaml); install it'
+    refuse 'reading the jj row of .github/ci-tools.yaml needs python3 with PyYAML (python3-yaml); install it'
   # The recorder is the build of this checkout's install-strace, so the tree the Job tests (REF, with
   # the patch) must hold the same one.
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" diff --quiet -- .github/actions/install-strace ||
@@ -330,19 +349,19 @@ if [ "$dry" = false ]; then
   # cannot read the bucket, so a denied or failed read is not taken for a missing build. It also
   # holds the versions a replace or a delete left, which the bucket keeps for a day, each with a
   # noncurrent_time; only a version without one is the object.
-  strace_listing=$(gcloud storage objects list "$strace_store/install-identity.json" --format=json) ||
+  strace_listing=$(daemon_go_gcloud "$gcloud_timeout" storage objects list "$strace_store/install-identity.json" --format=json) ||
     refuse "could not list $strace_store/install-identity.json (gcloud's error is above), so whether the bucket holds the prepush strace recorder of install-strace inputs $strace_inputs is unknown"
   jq -e 'any(.[]; .noncurrent_time == null)' <<<"$strace_listing" >/dev/null || case $? in
     1) refuse "the bucket holds no prepush strace recorder of install-strace inputs $strace_inputs. $strace_rebuild" ;;
     *) refuse "the listing of $strace_store/install-identity.json is no JSON list of objects: $strace_listing" ;;
   esac
-  gcloud storage cp "$strace_store/install-identity.json" "$work/prepush-strace.json" ||
+  daemon_go_gcloud "$gcloud_timeout" storage cp "$strace_store/install-identity.json" "$work/prepush-strace.json" ||
     refuse "could not read $strace_store/install-identity.json, which the bucket lists (gcloud's error is above)"
   strace_sha=$(jq -er --arg inputs "$strace_inputs" 'select(.inputs_sha256 == $inputs) | .binary_sha256 | select(test("^[0-9a-f]{64}$"))' "$work/prepush-strace.json") ||
     refuse "$strace_store/install-identity.json does not record a build of install-strace inputs $strace_inputs. The objects there must be removed before a build of these inputs can be uploaded, from a machine with make and a glibc no newer than the worker image's: $strace_upload"
-  gcloud storage cp --if-generation-match=0 "$strace_store/strace" "$input/prepush-strace" ||
+  daemon_go_gcloud "$gcloud_timeout" storage cp --if-generation-match=0 "$strace_store/strace" "$input/prepush-strace" ||
     refuse "could not copy $strace_store/strace, beside an identity of install-strace inputs $strace_inputs, into the run's input (gcloud's error is above)"
-  strace_gen=$(gcloud storage objects describe "$input/prepush-strace" --format='value(generation)')
+  strace_gen=$(daemon_go_gcloud "$gcloud_timeout" storage objects describe "$input/prepush-strace" --format='value(generation)')
   prepush_strace=$(jq -cn --arg object "$input/prepush-strace" --arg generation "$strace_gen" --arg sha256 "$strace_sha" --arg inputs "$strace_inputs" \
     '{object:$object,generation:$generation,sha256:$sha256,inputs:$inputs}')
   # The Job's jj is the one the tested tree's .github/ci-tools.yaml pins (its jj row), as
@@ -363,17 +382,26 @@ if [ "$dry" = false ]; then
   read -r jj_gen jj_sha <<<"$jj_copy"
   [ "$jj_sha" = "$jj_digest" ] || refuse "$jj_object records sha256 $jj_sha, not $jj_digest, the jj binary the tested tree pins"
   jj=$(jq -cn --arg object "$jj_object" --arg generation "$jj_gen" --arg sha256 "$jj_sha" '{object:$object,generation:$generation,sha256:$sha256}')
-  # The Job's nats-server is the binary of the release tarball .github/ci-tools.yaml pins, which
-  # fetch-ci-tool.sh holds to the row's digest; the bucket keeps one copy per digest.
+  # The Job's nats-server is the build of the nats-server the tested tree's packages/envoy/go.mod
+  # names, made here by daemon_go_nats_copy with lib/daemon-go-job-run.sh's daemon_go_nats_build,
+  # which the Job runs itself where it has no copy. The client runs on x86_64 Linux, as the build
+  # nodes do, and the build uses no cgo, so the binary runs on the worker image whatever its C
+  # library. The bucket keeps one copy per build, and the key hashes all that shapes it: the text
+  # of the two functions, the Go release the build selects in that tree (`go env GOVERSION` there
+  # with no workspace, as the build runs, so go.mod's toolchain line and this machine's Go both
+  # count), and that go.mod and go.sum.
   if [ "$nats" = true ]; then
-    [ "$(uname -m)" = x86_64 ] || refuse "the build nodes are x86_64, and this $(uname -m) machine would fetch another nats-server"
-    # ci-tools.sh reads the row as every reader of the manifest does, in a shell of its own so its
-    # functions stay out of this one.
-    nats_digest=$(CI_TOOLS_MANIFEST="$work/tested/.github/ci-tools.yaml" bash -c '. "$0" && ci_tools_digest nats-server' "$root/.github/scripts/ci-tools.sh") ||
-      refuse '.github/ci-tools.yaml names no nats-server digest'
-    [[ $nats_digest =~ ^[0-9a-f]{64}$ ]] || refuse '.github/ci-tools.yaml names no nats-server digest'
-    nats_object="gs://$bucket/out/builds/$project/nats-server/$nats_digest/nats-server"
-    nats_copy=$(daemon_go_shared "$nats_object" "$work/nats-server" fixed env CI_TOOLS_MANIFEST="$work/tested/.github/ci-tools.yaml" "$root/.github/scripts/fetch-ci-tool.sh" nats-server) ||
+    [ "$(uname -m)" = x86_64 ] || refuse "the build nodes are x86_64, and this $(uname -m) machine would build another nats-server"
+    nats_tree=$work/nats-tree
+    GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index --prefix="$nats_tree/" -- packages/envoy/go.mod packages/envoy/go.sum ||
+      refuse 'the tree the Job tests holds no packages/envoy/go.mod and go.sum to build its nats-server from'
+    nats_recipe=$({ declare -f daemon_go_nats_copy; bash -c '. "$1" && declare -f daemon_go_nats_build' _ "$here/lib/daemon-go-job-run.sh"; }) ||
+      refuse "lib/daemon-go-job-run.sh defines no daemon_go_nats_build"
+    nats_go=$(GOWORK=off go -C "$nats_tree/packages/envoy" env GOVERSION) ||
+      refuse "go could not name the Go release that builds nats-server from the tested tree's packages/envoy/go.mod (go's error is above)"
+    nats_key=$({ printf '%s\n%s\n' "$nats_recipe" "$nats_go"; cat "$nats_tree/packages/envoy/go.mod" "$nats_tree/packages/envoy/go.sum"; } | sha256sum | cut -d ' ' -f1)
+    nats_object="gs://$bucket/out/builds/$project/nats-server/$nats_key/nats-server"
+    nats_copy=$(daemon_go_shared "$nats_object" "$work/nats-server" fixed daemon_go_nats_copy) ||
       refuse "no copy of nats-server at $nats_object"
     read -r nats_gen nats_sha <<<"$nats_copy"
     nats_server=$(jq -cn --arg object "$nats_object" --arg generation "$nats_gen" --arg sha256 "$nats_sha" '{object:$object,generation:$generation,sha256:$sha256}')
@@ -445,8 +473,8 @@ if [ "$dry" = false ]; then
     git -C "$root" rev-list --objects --no-walk "$ref" | LC_ALL=C sort -k1,1 | LC_ALL=C join -v1 - "$work/anchor.objects"; } |
     git -C "$root" pack-objects --stdout -q > "$work/legion.pack"
   source_sha=$(sha256sum "$work/legion.pack" | cut -d ' ' -f1)
-  gcloud storage cp --if-generation-match=0 "$work/legion.pack" "$input/legion.pack"
-  source_gen=$(gcloud storage objects describe "$input/legion.pack" --format='value(generation)')
+  daemon_go_gcloud "$gcloud_transfer_timeout" storage cp --if-generation-match=0 "$work/legion.pack" "$input/legion.pack"
+  source_gen=$(daemon_go_gcloud "$gcloud_timeout" storage objects describe "$input/legion.pack" --format='value(generation)')
   # The Job's Go module cache comes from the bucket too, one copy per set of the tested tree's
   # go.work and go.mod files and step directories.
   mapfile -t module_files < <(GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files -- ':(glob)**/go.work' ':(glob)**/go.work.sum' ':(glob)**/go.mod' ':(glob)**/go.sum')
@@ -455,15 +483,15 @@ if [ "$dry" = false ]; then
   modules="gs://$bucket/out/builds/$project/gomodcache/$modules_key.tar"
   daemon_go_pin_modules || exit 2
   if [ -n "$patch" ]; then
-    gcloud storage cp --if-generation-match=0 "$patch" "$input/change.patch"
-    patch_gen=$(gcloud storage objects describe "$input/change.patch" --format='value(generation)')
+    daemon_go_gcloud "$gcloud_timeout" storage cp --if-generation-match=0 "$patch" "$input/change.patch"
+    patch_gen=$(daemon_go_gcloud "$gcloud_timeout" storage objects describe "$input/change.patch" --format='value(generation)')
   fi
-  daemon_go_tools_tar "$work/tools.tar" "$work/tested"
+  daemon_go_tools_tar "$work/tools.tar"
   tools_sha=$(sha256sum "$work/tools.tar" | cut -d ' ' -f1)
-  gcloud storage cp --if-generation-match=0 "$work/tools.tar" "$input/tools.tar"
-  tools_gen=$(gcloud storage objects describe "$input/tools.tar" --format='value(generation)')
-  gcloud storage cp --if-generation-match=0 "$work/config.json" "$input/config.json"
-  config_gen=$(gcloud storage objects describe "$input/config.json" --format='value(generation)')
+  daemon_go_gcloud "$gcloud_transfer_timeout" storage cp --if-generation-match=0 "$work/tools.tar" "$input/tools.tar"
+  tools_gen=$(daemon_go_gcloud "$gcloud_timeout" storage objects describe "$input/tools.tar" --format='value(generation)')
+  daemon_go_gcloud "$gcloud_timeout" storage cp --if-generation-match=0 "$work/config.json" "$input/config.json"
+  config_gen=$(daemon_go_gcloud "$gcloud_timeout" storage objects describe "$input/config.json" --format='value(generation)')
 fi
 # JSON strings are valid YAML scalars and keep input values out of the pod's shell program.
 CALLER_ENV_JSON="$env_json"
@@ -519,7 +547,6 @@ while [ "$SECONDS" -lt "$wait_end" ]; do
     continue
   fi
   read_failures=0
-  if gcloud storage cp "$output/verdict.tsv" "$work/verdict.tsv" 2>/dev/null; then downloaded=true; fi
   current_admission=$(jq -r '"suspended=\(.spec.suspend // false) start=\(.status.startTime // "not-started")"' <<<"$state")
   if [ "$current_admission" != "$admission" ]; then
     echo "Job admission: $current_admission"
@@ -527,10 +554,10 @@ while [ "$SECONDS" -lt "$wait_end" ]; do
   fi
   if jq -e '[.status.conditions[]? | select(.type == "Failed" and .status == "True")] | length > 0' <<<"$state" >/dev/null; then
     jq -r '.status.conditions[]? | select(.type == "Failed" and .status == "True") | "Job failed: \(.reason // "unknown"): \(.message // "")"' <<<"$state" >&2
-    if gcloud storage cp "$output/bootstrap.log" "$work/bootstrap.log" 2>/dev/null && [ -f "$work/bootstrap.log" ]; then cat "$work/bootstrap.log" >&2 || true; fi
+    if daemon_go_gcloud "$gcloud_timeout" storage cp "$output/bootstrap.log" "$work/bootstrap.log" 2>/dev/null && [ -f "$work/bootstrap.log" ]; then cat "$work/bootstrap.log" >&2 || true; fi
     if [ "$replayed" = false ] &&
       failed_pod=$(daemon_go_cache_miss_pod) &&
-      gcloud storage cp "$output/shared-cache-miss-$failed_pod" "$work/shared-cache-miss" 2>/dev/null &&
+      daemon_go_gcloud "$gcloud_timeout" storage cp "$output/shared-cache-miss-$failed_pod" "$work/shared-cache-miss" 2>/dev/null &&
       printf '%s %s\n' "$job" "$failed_pod" | cmp -s - "$work/shared-cache-miss"; then
       echo "Shared cache changed before Job $job could read it; resolving the inputs again." >&2
       kubectl --kubeconfig "$kube" -n "$namespace" delete job "$job" --ignore-not-found --wait=true --timeout=30s || exit 3
@@ -538,22 +565,22 @@ while [ "$SECONDS" -lt "$wait_end" ]; do
       daemon_go_pin_snapshot || exit 3
       daemon_go_pin_modules || exit 3
       [ "$SECONDS" -lt "$wait_end" ] || { echo 'wait limit reached while resolving the shared cache' >&2; exit 3; }
-      replayed=true admission='' downloaded=false
+      replayed=true admission=''
       daemon_go_submit
       continue
     fi
     exit 3
   fi
   if jq -e '[.status.conditions[]? | select(.type == "Complete" and .status == "True")] | length > 0' <<<"$state" >/dev/null; then
-    if gcloud storage cp "$output/verdict.tsv" "$work/verdict.tsv" 2>/dev/null; then downloaded=true; complete=true; break; fi
-    if gcloud storage cp "$output/bootstrap.log" "$work/bootstrap.log" 2>/dev/null && [ -f "$work/bootstrap.log" ]; then cat "$work/bootstrap.log" >&2 || true; fi
+    if daemon_go_gcloud "$gcloud_timeout" storage cp "$output/verdict.tsv" "$work/verdict.tsv" 2>/dev/null; then complete=true; break; fi
+    if daemon_go_gcloud "$gcloud_timeout" storage cp "$output/bootstrap.log" "$work/bootstrap.log" 2>/dev/null && [ -f "$work/bootstrap.log" ]; then cat "$work/bootstrap.log" >&2 || true; fi
     echo 'Job ended before verdict' >&2
     exit 3
   fi
   sleep 15
 done
-[[ $complete = true && $downloaded = true && -s "$work/verdict.tsv" ]] || { echo 'no completed verdict' >&2; exit 3; }
-gcloud storage cp "$output/run.json" "$out/run.json" || exit 3
+[[ $complete = true && -s "$work/verdict.tsv" ]] || { echo 'no completed verdict' >&2; exit 3; }
+daemon_go_gcloud "$gcloud_timeout" storage cp "$output/run.json" "$out/run.json" || exit 3
 if jq -e 'any(.[]; .whole_package)' <<<"$step_json" >/dev/null; then
   # Only a whole-package step gets its names from Go on the Job. All other request fields stay fixed.
   step_json=$(jq -ce --slurpfile requested <(printf '%s' "$step_json") '
@@ -571,12 +598,12 @@ awk -F '\t' 'NF != 4 { exit 1 }' "$work/verdict.tsv" || { echo 'malformed verdic
 cut -f 1,2 "$work/verdict.tsv" > "$work/actual"
 diff -u "$work/expected" "$work/actual" || { echo 'verdict does not match the requested tests' >&2; exit 3; }
 for ((n=1; n<=job_steps; n++)); do
-  gcloud storage cp "$output/step-$n.log" "$out/step-$n.log" || exit 3
-  gcloud storage cp "$output/step-$n.stderr.log" "$out/step-$n.stderr.log" || exit 3
+  daemon_go_gcloud "$gcloud_timeout" storage cp "$output/step-$n.log" "$out/step-$n.log" || exit 3
+  daemon_go_gcloud "$gcloud_timeout" storage cp "$output/step-$n.stderr.log" "$out/step-$n.stderr.log" || exit 3
 done
-remote_archive_size=$(gcloud storage objects describe "$output/artifacts.tar" --format='value(size)') || exit 3
+remote_archive_size=$(daemon_go_gcloud "$gcloud_timeout" storage objects describe "$output/artifacts.tar" --format='value(size)') || exit 3
 [[ $remote_archive_size =~ ^[0-9]+$ ]] && [ "$remote_archive_size" -le 1073741824 ] || { echo 'artifact archive exceeds 1 GiB or has invalid size' >&2; exit 3; }
-gcloud storage cp "$output/artifacts.tar" "$work/artifacts.tar" || exit 3
+daemon_go_gcloud "$gcloud_transfer_timeout" storage cp "$output/artifacts.tar" "$work/artifacts.tar" || exit 3
 archive_size=$(stat -c %s "$work/artifacts.tar")
 [[ $archive_size =~ ^[0-9]+$ ]] && [ "$archive_size" -le 1073741824 ] || { echo 'artifact archive exceeds 1 GiB' >&2; exit 3; }
 mkdir -p "$out/artifacts"
@@ -587,13 +614,54 @@ echo "Job failed pods: $failed_pods"
 jq -e --argjson count "$job_steps" '.step_exit_codes | type == "array" and length == $count and all(.[]; type == "number" and . >= 0 and floor == .)' "$out/run.json" >/dev/null || exit 3
 jq --arg job "$job" --argjson failed "$failed_pods" '.job=$job | .job_failed_pods=$failed' "$out/run.json" > "$work/run.json"
 mv "$work/run.json" "$out/run.json"
-gcloud storage cp "$out/run.json" "$output/run.json" || exit 3
+daemon_go_gcloud "$gcloud_timeout" storage cp "$out/run.json" "$output/run.json" || exit 3
 result=0 skipped=()
 declare -A subtest_skips=()
 while IFS=$'\t' read -r number name count; do
   subtest_skips["$number:$name"]=$count
 done < <(jq -r '.skipped_subtests[]? | [.step, .test, .count] | @tsv' "$out/run.json")
 if jq -e 'any(.step_exit_codes[]; . != 0)' "$out/run.json" >/dev/null; then result=1; fi
+declare -A checked_envoy_steps=() envoy_skips=()
+check_steps=$(jq -c --slurpfile steps <(printf '%s' "$step_json") '
+  . as $run |
+  $steps[0] | to_entries[] | select(.value.dir == "packages/envoy") |
+  {index: .key, whole: (.value.whole_package // false), check: $run.database_skip_checks[.key]}
+' "$out/run.json") || exit 3
+# Use the patched test index, not the staged checker's presence or the report's absence.
+if [ -n "$check_steps" ]; then
+  checker=packages/envoy/scripts/database-skips.sh
+  tested_checker=$(GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files -- "$checker") || exit 3
+  if [ -z "$tested_checker" ]; then
+    printf 'The tested tree has no %s; the Envoy database skip rule is not applied.\n' "$checker"
+    check_steps=''
+  fi
+fi
+while IFS= read -r step; do
+  [ -n "$step" ] || continue
+  number=$(jq -er '.index + 1' <<<"$step") || exit 3
+  whole=$(jq -r '.whole' <<<"$step") || exit 3
+  check=$(jq -c '.check' <<<"$step") || exit 3
+  checked_envoy_steps["$number"]=1
+  # Validate this report against the downloaded Go log before rendering its verdict.
+  projected=$(jq -cen --slurpfile report <(printf '%s' "$check") --argjson whole "$whole" \
+    -f "$here/lib/daemon-go-skip-report.jq" "$out/step-$number.log") || exit 3
+  if jq -e '.status != 0' <<<"$projected" >/dev/null; then
+    echo "step $number: Envoy database skip check failed" >&2
+    cat "$out/step-$number.stderr.log" >&2
+    result=1
+  fi
+  skip_details=$(jq -r '.tests[] | [.disposition, .blocking, .test, .message] | @tsv' <<<"$projected") || exit 3
+  while IFS=$'\t' read -r disposition blocking test_name message; do
+    [ -n "$disposition" ] || continue
+    printf '%s\n' "$message"
+    if [[ $disposition != opt-in ]]; then
+      envoy_skips["$number:$test_name"]=1
+    fi
+    if [[ $blocking = true && " ${skipped[*]} " != *" $test_name "* ]]; then
+      skipped+=("$test_name")
+    fi
+  done <<<"$skip_details"
+done <<<"$check_steps"
 while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
   [ -n "$number" ] && [ -n "$name" ] && [ -n "$packages" ] || exit 3
   case "$job_verdict" in PASS|FAIL|SKIP|MISSING) ;; *) exit 3 ;; esac
@@ -601,12 +669,15 @@ while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
   printf 'RESULT %s %s packages=%s skipped_subtests=%s\n' "$name" "${job_verdict,,}" "$packages" "${subtest_skips[$subtest_key]:-0}"
   case "$job_verdict" in
     PASS) ;;
-    SKIP) [[ " ${skipped[*]} " == *" $name "* ]] || skipped+=("$name") ;;
+    SKIP)
+      if [[ ${checked_envoy_steps[$number]:-} ]]; then
+        [[ ${envoy_skips[$subtest_key]:-} ]] || { echo "step $number: no Envoy skip detail for $name" >&2; exit 3; }
+      elif [[ " ${skipped[*]} " != *" $name "* ]]; then
+        skipped+=("$name")
+      fi ;;
     *) result=1 ;;
   esac
 done < "$work/verdict.tsv"
-# A requested test that skipped proves nothing, so it is no pass; it did not fail either, so the
-# verdict names it apart, with an exit of its own.
 if [ "$result" = 0 ] && [ "${#skipped[@]}" -gt 0 ]; then result=4; fi
 cache_report=$(jq -er '
   .go_module_cache_misses as $misses |

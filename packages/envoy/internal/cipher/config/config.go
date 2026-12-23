@@ -1301,11 +1301,13 @@ type JudgeDispatchSettings struct {
 	JudgeDispatchExchangeTokenFile string
 }
 
+// JudgeDispatchCheck names the public issue and answered ask read by the startup check.
 type JudgeDispatchCheck struct {
 	Issue string
 	Ask   string
 }
 
+// ValidJudgeDispatchCheckIDs reports whether issue is a Dispatch key and ask is a nonzero canonical UUID.
 func ValidJudgeDispatchCheckIDs(issue, ask string) bool {
 	if issue == "" || record.IssueKeyInReason(issue) != issue {
 		return false

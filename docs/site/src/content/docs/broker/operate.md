@@ -349,7 +349,7 @@ Three settings turn the model judge on, which decides one narrow class of the re
 otherwise wait for a person ([Concepts](/legion/broker/concepts/#the-model-judge)): the endpoint
 and the id of the model it asks, and the audience of the Google identity token the broker presents
 to that endpoint. The judge also needs the Dispatch reader, `BROKER_JUDGE_DISPATCH_URL` and
-`BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE` (the table below), and the broker refuses to start
+`BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE` ([see the dependency table](#what-it-depends-on)), and the broker refuses to start
 with the three set and the reader unset. The three are all-or-none: with none of them set there is no
 judge, and every human-tier request waits for the person who decides it today, except on a broker
 with `BROKER_SIGNIN=off`, which denies every such request at once and takes no judge

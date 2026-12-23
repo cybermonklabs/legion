@@ -108,19 +108,20 @@
 # Kubernetes ServiceAccount token (BROKER_API_ACCOUNTS, verified against BROKER_K8S_OIDC_ISSUER),
 # and so does the RFC 8693 token exchange's subject token. With no cluster to mint one, this
 # script starts cmd/dev-oidc-issuer, the Go tests' local issuer (internal/oidc/oidctest) served on
-# a loopback port, which keeps seven tokens in WORK_DIR and rewrites each before it lapses, as a
+# a loopback port, which keeps eight tokens in WORK_DIR and rewrites each before it lapses, as a
 # kubelet does a pod's projected token: account-token, for API_ACCOUNT, the caller "dispatch" the
 # broker lists, which agent-secrets-devrelay presents in Dispatch's place to decide a machine
 # login; listener-token, for LISTENER_ACCOUNT, the caller "listener", which the broker lists for
 # introspection alone, so a person can see a listed caller refused a route its name does not
 # carry (403 ACCOUNT_LACKS_POWER); exchange-token, for EXCHANGE_ACCOUNT's pod, which the broker's
 # exchange takes for a Dispatch access token; read-token, for READ_ACCOUNT's pod, which the
-# broker's exchange takes for a Dispatch access token that only reads; job-token, for
+# broker's exchange takes for a Dispatch access token that only reads; judge-exchange-token,
+# for JUDGE_EXCHANGE_ACCOUNT's pod, which the airlock broker trades for the judge's reads; job-token, for
 # JOB_ACCOUNT's pod, which the broker's exchange takes for a job's Dispatch access token (below);
 # pod-token, EXCHANGE_ACCOUNT's pod's token for the broker's own audience, which names it in its
 # registration; and registrar-token, for REGISTRAR_ACCOUNT, the service login
 # (BROKER_SERVICE_LOGINS) that stands in for the deployment's daemon and registers the pod under
-# the session name it writes as. The broker trusts that issuer for all seven. A login alone
+# the session name it writes as. The broker trusts that issuer for all eight. A login alone
 # registers nothing: BROKER_POD_REGISTRARS pairs REGISTRAR_ACCOUNT with EXCHANGE_ACCOUNT, the one
 # registrar and pod account pair this stack's registration needs, and a broker whose list holds
 # no such entry (or is unset) refuses that registration 403 POD_REGISTRAR_NOT_LISTED.
@@ -530,7 +531,8 @@ for entry in broker=cipherd dev-oidc-issuer=dev-oidc-issuer dev-airlock-stands=d
     cp "$DEV_BROKER_BROKER_BIN" "$BROKER_BIN"
     continue
   fi
-  ( cd "$ENVOY_DIR" && GOTOOLCHAIN=go1.27.3 go build -o "$BIN_DIR/${entry%%=*}" "./cmd/${entry#*=}" )
+  # Follow the module's toolchain, even when CI's environment sets GOTOOLCHAIN=local.
+  ( cd "$ENVOY_DIR" && GOTOOLCHAIN=auto go build -o "$BIN_DIR/${entry%%=*}" "./cmd/${entry#*=}" )
 done
 # The end of the build, which github-profile-check.sh waits for under a bound of its own: on a
 # cold build cache the six builds take far longer than the start of what they built.
