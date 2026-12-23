@@ -1439,7 +1439,7 @@ function run(
   tool: string,
   args: Record<string, unknown>,
   answer: NonNullable<Parameters<typeof fakeDispatchFetch>[0]>["handler"],
-  env: Record<string, string> = {}
+  env: Record<string, string> | null = {}
 ) {
   const dispatch = fakeDispatchFetch({ handler: answer });
   const result = executeDispatchTool({
@@ -1449,7 +1449,7 @@ function run(
     host: "omp",
     sessionId: "session-1",
     config,
-    env,
+    ...(env === null ? {} : { env }),
     exec: async (file, argv) => {
       throw new Error(`unexpected command: ${file} ${argv.join(" ")}`);
     },
@@ -1476,7 +1476,14 @@ test("dispatch engine snapshot reads the project's state and watermark as JSON",
   ]);
 });
 
-test("work close uses its start epoch rather than the replacement's epoch", async () => {
+test.each([
+  {
+    name: "uses its start epoch rather than the replacement's epoch",
+    env: { LEGION_AUTHORITY_EPOCH: "1" },
+    epoch: 1,
+  },
+  { name: "sends a null epoch when no environment was provided", env: null, epoch: null },
+])("work close $name", async ({ env, epoch }) => {
   const { result, requests } = run(
     "dispatch_work_close",
     { issue: "CORE-1", result: "verified" },
@@ -1501,11 +1508,11 @@ test("work close uses its start epoch rather than the replacement's epoch", asyn
           : { key: "CORE-1", last_seq: 21 }
       );
     },
-    { LEGION_AUTHORITY_EPOCH: "1" }
+    env
   );
   expect((await result).refused).toBe(true);
   const sent = requests.find((request) => request.method === "POST");
-  expect(JSON.parse(sent?.body ?? "{}").authority_epoch).toBe(1);
+  expect(JSON.parse(sent?.body ?? "{}").authority_epoch).toBe(epoch);
 });
 
 // `dispatch project-update` turns a project's proven-sessions setting on with a PUT and off with a

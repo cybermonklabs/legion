@@ -19,7 +19,7 @@ function jsonAnswer(answer: RouteAnswer): DispatchToolResult {
 }
 
 function startAuthorityEpoch(context: CommandContext): number | null {
-  const raw = context.input.env.LEGION_AUTHORITY_EPOCH;
+  const raw = context.input.env?.LEGION_AUTHORITY_EPOCH;
   if (raw === undefined) return null;
   const epoch = Number(raw);
   if (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(epoch)) {
