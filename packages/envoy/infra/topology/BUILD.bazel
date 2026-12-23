@@ -39,7 +39,7 @@ go_test(
             "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
         }],
     })},  # keep
-    shards = 3,  # keep
+    shards = 4,  # keep
     deps = select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/infra/core",

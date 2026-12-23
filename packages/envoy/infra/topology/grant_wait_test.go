@@ -122,134 +122,163 @@ func applyWithin(t *testing.T, args []string, admitWait time.Duration, want int,
 	return r
 }
 
-// A grant that lacks a row's calls, as the auth service answers the topology identity before
-// broker/'s apply gives it a new row, is waited for within --admit-wait, from the command's start:
-// apply logs each refused subject with its time, waits 10 s, connects again, which takes the auth
-// service's grant at that moment, and applies again. A grant that comes within the bound, for a
-// refused request or a refused reply subscription, after admission or after an admission wait
-// too, ends in exit 0 and each change printed once. A grant that never comes ends in exit 1 at the
-// bound, naming the last refused subject, with the changes the attempts made, and an admission
-// wait and a grant wait together end at one bound counted from the command's start, not from
+// grantCase is what a grant-wait test runs against: the table's last row, the topology identity's
+// full grant, and that grant less the last row's calls, as the auth service answers the identity
+// before broker/'s apply gives it a new row.
+type grantCase struct {
+	last        string
+	full, short natsgrant.Permissions
+}
+
+// grantRetry is the wait apply takes after each refusal, at connect or of a grant.
+const grantRetry = 10 * time.Second
+
+func newGrantCase(t *testing.T) grantCase {
+	t.Helper()
+	declared := topology.Declared()
+	c := grantCase{last: declared[len(declared)-1].Name(), full: natsgrant.Topology()}
+	c.short = lacking(c.full, c.last)
+	require.Less(t, len(c.short.Publish), len(c.full.Publish), "the grant names no call of the row %s", c.last)
+	return c
+}
+
+func (c grantCase) namesRow(subject string) bool {
+	return slices.Contains(strings.Split(subject, "."), c.last)
+}
+
+// widen writes the full grant into file at the first refused subject of the row.
+func (c grantCase) widen(t *testing.T, file grantFile) (func(string), *bool) {
+	widened := false
+	return func(refused string) {
+		if widened || !c.namesRow(refused) {
+			return
+		}
+		widened = true
+		if err := file.write(c.full); err != nil {
+			t.Errorf("widen the grant: %v", err)
+		}
+	}, &widened
+}
+
+// subjectOf is the subject of the run's refused line i, which must name the row.
+func (c grantCase) subjectOf(t *testing.T, r grantRun, i int) string {
+	t.Helper()
+	require.Greater(t, len(r.refused), i, "refused lines: %+v", r.refused)
+	require.True(t, c.namesRow(r.refused[i].subject), "refusal %d names no subject of %s: %+v", i, c.last, r.refused)
+	return r.refused[i].subject
+}
+
+// admittedAtThirdTry makes args name a token file the auth service refuses until the command's
+// second wait between refusals, so the command is admitted at its third connect, at 20 s.
+func admittedAtThirdTry(t *testing.T, h *commandHub) ([]string, func(int)) {
+	dir := t.TempDir()
+	path := writeFile(t, dir, "token", unlistedToken)
+	return []string{"apply", "--servers", h.url, "--token-file", path}, func(attempt int) {
+		if attempt == 2 {
+			writeFile(t, dir, "token", listedToken)
+		}
+	}
+}
+
+// A grant that lacks a row's calls is waited for within --admit-wait: apply logs the refused
+// subject with its time, waits 10 s, connects again, which takes the auth service's grant at that
+// moment, and applies again, and prints each change once.
+//
+//nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
+func TestTopologyApplyWaitsForALateGrant(t *testing.T) {
+	c := newGrantCase(t)
+	h, file := startGrantHub(t, calloutBinary(t), c.short)
+	on, widened := c.widen(t, file)
+	r := applyWithin(t, h.args("apply"), time.Minute, 0, on, nil)
+	require.True(t, *widened, "no refused line named a subject of %s", c.last)
+	require.Equal(t, madeLines(), lines(r.stdout))
+	subject := c.subjectOf(t, r, 0)
+	require.Equal(t, []refusedLine{{0, subject}}, r.refused)
+	require.Equal(t, []time.Duration{grantRetry}, r.waits)
+	require.Equal(t, grantRetry, r.elapsed)
+}
+
+// A grant that never comes ends apply in exit 1 at --admit-wait, naming the last refused subject,
+// with the changes its attempts made, each once.
+//
+//nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
+func TestTopologyApplyEndsItsGrantWaitAtTheBound(t *testing.T) {
+	c := newGrantCase(t)
+	h, _ := startGrantHub(t, calloutBinary(t), c.short)
+	r := applyWithin(t, h.args("apply"), 25*time.Second, 1, nil, nil)
+	require.Len(t, r.refused, 3, "one connect at 0, 10 s and 20 s")
+	for i, after := range []time.Duration{0, grantRetry, 2 * grantRetry} {
+		c.subjectOf(t, r, i)
+		require.Equal(t, after, r.refused[i].after, "refusal %d", i)
+	}
+	require.Equal(t, []time.Duration{grantRetry, grantRetry, 5 * time.Second}, r.waits)
+	require.Equal(t, 25*time.Second, r.elapsed)
+	require.Contains(t, r.stderr, "grant wait of 25s ended; last refused subject: "+r.refused[2].subject)
+	made := slices.DeleteFunc(madeLines(), func(line string) bool { return strings.HasSuffix(line, " "+c.last) })
+	require.Equal(t, made, lines(r.stdout), "each change the attempts made, once")
+}
+
+// A refused reply subscription is waited for as a refused request is.
+//
+//nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
+func TestTopologyApplyWaitsForAGrantOfItsReplySubscription(t *testing.T) {
+	c := newGrantCase(t)
+	// calloutd's guard refuses an empty Subscribe at connect (natsgrant.OpenDirection), so the grant
+	// names another reply root: the connect is admitted and the reply subscription refused.
+	elsewhere := c.full
+	elsewhere.Subscribe = []string{natsgrant.ReplyRoot + "._other.>"}
+	h, file := startGrantHub(t, calloutBinary(t), elsewhere)
+	inbox := natsgrant.TopologyInbox + "."
+	restored := false
+	r := applyWithin(t, h.args("apply"), time.Minute, 0, func(refused string) {
+		if restored || !strings.HasPrefix(refused, inbox) {
+			return
+		}
+		restored = true
+		if err := file.write(c.full); err != nil {
+			t.Errorf("restore the grant: %v", err)
+		}
+	}, nil)
+	require.True(t, restored, "no refused line named the reply subscription under %s", inbox)
+	require.Equal(t, madeLines(), lines(r.stdout))
+	require.Len(t, r.refused, 1)
+	require.Equal(t, []time.Duration{grantRetry}, r.waits)
+	require.Equal(t, grantRetry, r.elapsed)
+}
+
+// An admission wait and a grant wait end at one bound counted from the command's start, not from
 // admission.
 //
 //nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
-func TestTopologyApplyWaitsForAGrantThatLacksARow(t *testing.T) {
-	binary := calloutBinary(t)
-	declared := topology.Declared()
-	last := declared[len(declared)-1].Name()
-	full := natsgrant.Topology()
-	short := lacking(full, last)
-	require.Less(t, len(short.Publish), len(full.Publish), "the grant names no call of the row %s", last)
-	namesRow := func(subject string) bool { return slices.Contains(strings.Split(subject, "."), last) }
-	const retry = 10 * time.Second
-	// widen writes the full grant into file at the first refused subject of the row.
-	widen := func(t *testing.T, file grantFile) (func(string), *bool) {
-		widened := false
-		return func(refused string) {
-			if widened || !namesRow(refused) {
-				return
-			}
-			widened = true
-			if err := file.write(full); err != nil {
-				t.Errorf("widen the grant: %v", err)
-			}
-		}, &widened
-	}
-	// admittedAtThirdTry makes args name a token file the auth service refuses until the
-	// command's second wait between refusals, so the command is admitted at its third connect, at
-	// 20 s.
-	admittedAtThirdTry := func(t *testing.T, h *commandHub) ([]string, func(int)) {
-		dir := t.TempDir()
-		path := writeFile(t, dir, "token", unlistedToken)
-		return []string{"apply", "--servers", h.url, "--token-file", path}, func(attempt int) {
-			if attempt == 2 {
-				writeFile(t, dir, "token", listedToken)
-			}
-		}
-	}
-	subjectOf := func(t *testing.T, r grantRun, i int) string {
-		t.Helper()
-		require.Greater(t, len(r.refused), i, "refused lines: %+v", r.refused)
-		require.True(t, namesRow(r.refused[i].subject), "refusal %d names no subject of %s: %+v", i, last, r.refused)
-		return r.refused[i].subject
-	}
+func TestTopologyApplyAdmissionAndGrantWaitsShareOneBound(t *testing.T) {
+	c := newGrantCase(t)
+	h, _ := startGrantHub(t, calloutBinary(t), c.short)
+	args, onWait := admittedAtThirdTry(t, h)
+	r := applyWithin(t, args, 30*time.Second, 1, nil, onWait)
+	require.Len(t, r.refused, 3, "two admission refusals, then one refused subject: %+v", r.refused)
+	require.Equal(t, refusedLine{0, ""}, r.refused[0])
+	require.Equal(t, refusedLine{grantRetry, ""}, r.refused[1])
+	subject := c.subjectOf(t, r, 2)
+	require.Equal(t, 2*grantRetry, r.refused[2].after)
+	require.Equal(t, []time.Duration{grantRetry, grantRetry, grantRetry}, r.waits)
+	require.Equal(t, 30*time.Second, r.elapsed, "a bound counted from admission would end at 50 s")
+	require.Contains(t, r.stderr, "grant wait of 30s ended; last refused subject: "+subject)
+}
 
-	t.Run("late-grant", func(t *testing.T) {
-		h, file := startGrantHub(t, binary, short)
-		on, widened := widen(t, file)
-		r := applyWithin(t, h.args("apply"), time.Minute, 0, on, nil)
-		require.True(t, *widened, "no refused line named a subject of %s", last)
-		require.Equal(t, madeLines(), lines(r.stdout))
-		subject := subjectOf(t, r, 0)
-		require.Equal(t, []refusedLine{{0, subject}}, r.refused)
-		require.Equal(t, []time.Duration{retry}, r.waits)
-		require.Equal(t, retry, r.elapsed)
-	})
-
-	t.Run("grant-never-comes", func(t *testing.T) {
-		h, _ := startGrantHub(t, binary, short)
-		r := applyWithin(t, h.args("apply"), 25*time.Second, 1, nil, nil)
-		require.Len(t, r.refused, 3, "one connect at 0, 10 s and 20 s")
-		for i, after := range []time.Duration{0, retry, 2 * retry} {
-			subjectOf(t, r, i)
-			require.Equal(t, after, r.refused[i].after, "refusal %d", i)
-		}
-		require.Equal(t, []time.Duration{retry, retry, 5 * time.Second}, r.waits)
-		require.Equal(t, 25*time.Second, r.elapsed)
-		require.Contains(t, r.stderr, "grant wait of 25s ended; last refused subject: "+r.refused[2].subject)
-		made := slices.DeleteFunc(madeLines(), func(line string) bool { return strings.HasSuffix(line, " "+last) })
-		require.Equal(t, made, lines(r.stdout), "each change the attempts made, once")
-	})
-
-	t.Run("subscribe-refused-then-granted", func(t *testing.T) {
-		// calloutd's guard refuses an empty Subscribe at connect (natsgrant.OpenDirection), so the grant
-		// names another reply root: the connect is admitted and the reply subscription refused.
-		elsewhere := full
-		elsewhere.Subscribe = []string{natsgrant.ReplyRoot + "._other.>"}
-		h, file := startGrantHub(t, binary, elsewhere)
-		inbox := natsgrant.TopologyInbox + "."
-		restored := false
-		r := applyWithin(t, h.args("apply"), time.Minute, 0, func(refused string) {
-			if restored || !strings.HasPrefix(refused, inbox) {
-				return
-			}
-			restored = true
-			if err := file.write(full); err != nil {
-				t.Errorf("restore the grant: %v", err)
-			}
-		}, nil)
-		require.True(t, restored, "no refused line named the reply subscription under %s", inbox)
-		require.Equal(t, madeLines(), lines(r.stdout))
-		require.Len(t, r.refused, 1)
-		require.Equal(t, []time.Duration{retry}, r.waits)
-		require.Equal(t, retry, r.elapsed)
-	})
-
-	t.Run("admission-and-grant-share-one-bound", func(t *testing.T) {
-		h, _ := startGrantHub(t, binary, short)
-		args, onWait := admittedAtThirdTry(t, h)
-		r := applyWithin(t, args, 30*time.Second, 1, nil, onWait)
-		require.Len(t, r.refused, 3, "two admission refusals, then one refused subject: %+v", r.refused)
-		require.Equal(t, refusedLine{0, ""}, r.refused[0])
-		require.Equal(t, refusedLine{retry, ""}, r.refused[1])
-		subject := subjectOf(t, r, 2)
-		require.Equal(t, 2*retry, r.refused[2].after)
-		require.Equal(t, []time.Duration{retry, retry, retry}, r.waits)
-		require.Equal(t, 30*time.Second, r.elapsed, "a bound counted from admission would end at 50 s")
-		require.Contains(t, r.stderr, "grant wait of 30s ended; last refused subject: "+subject)
-	})
-
-	t.Run("admission-then-late-grant", func(t *testing.T) {
-		h, file := startGrantHub(t, binary, short)
-		args, onWait := admittedAtThirdTry(t, h)
-		on, widened := widen(t, file)
-		r := applyWithin(t, args, time.Minute, 0, on, onWait)
-		require.True(t, *widened, "no refused line named a subject of %s", last)
-		require.Equal(t, madeLines(), lines(r.stdout))
-		require.Len(t, r.refused, 3, "two admission refusals, then one refused subject: %+v", r.refused)
-		subjectOf(t, r, 2)
-		require.Equal(t, 2*retry, r.refused[2].after)
-		require.Equal(t, []time.Duration{retry, retry, retry}, r.waits)
-		require.Equal(t, 3*retry, r.elapsed)
-	})
+// A grant that comes after an admission wait and a refusal of the grant ends apply in exit 0.
+//
+//nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
+func TestTopologyApplyWaitsForAGrantAfterAnAdmissionWait(t *testing.T) {
+	c := newGrantCase(t)
+	h, file := startGrantHub(t, calloutBinary(t), c.short)
+	args, onWait := admittedAtThirdTry(t, h)
+	on, widened := c.widen(t, file)
+	r := applyWithin(t, args, time.Minute, 0, on, onWait)
+	require.True(t, *widened, "no refused line named a subject of %s", c.last)
+	require.Equal(t, madeLines(), lines(r.stdout))
+	require.Len(t, r.refused, 3, "two admission refusals, then one refused subject: %+v", r.refused)
+	c.subjectOf(t, r, 2)
+	require.Equal(t, 2*grantRetry, r.refused[2].after)
+	require.Equal(t, []time.Duration{grantRetry, grantRetry, grantRetry}, r.waits)
+	require.Equal(t, 3*grantRetry, r.elapsed)
 }
