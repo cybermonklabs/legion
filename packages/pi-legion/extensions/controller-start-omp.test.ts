@@ -487,7 +487,7 @@ test.skipIf(skip)(
   "the operator can steer a turn started by their first input",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const session = await startController();
+    const session = await startController({ waitForInputReady: true });
     const input = `FIRST-${randomUUID().slice(0, 8)}`;
     await submit(session, input);
     const first = await session.nextTurn("the first input's model request");
@@ -720,6 +720,7 @@ test.skipIf(skip)(
     );
     let registrations = 0;
     const session = await startController({
+      waitForInputReady: true,
       register: () => {
         registrations += 1;
         return registrations === 1
@@ -861,6 +862,7 @@ test.skipIf(skip)(
     );
     let registrations = 0;
     const session = await startController({
+      waitForInputReady: true,
       register: () => {
         registrations += 1;
         return registrations === 1

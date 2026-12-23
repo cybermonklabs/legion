@@ -231,8 +231,19 @@ const STARTUP_HOLD_EXTENSION = `export default function startupHold(pi) {
 }
 `;
 
+const INPUT_READY_COMMAND = "/test-controller-input-ready";
+const INPUT_READY_NOTICE = "Controller fixture: terminal input ready";
+const INPUT_READY_EXTENSION = `export default function inputReady(pi) {
+  pi.registerCommand(${JSON.stringify(INPUT_READY_COMMAND.slice(1))}, {
+    handler: async (_, ctx) => ctx.ui.notify(${JSON.stringify(INPUT_READY_NOTICE)}, "info"),
+  });
+}
+`;
+
 /** What a case's stand-in does beyond answering the controller's claim. */
 interface StandinHooks {
+  /** Print a marker from a CLI command, after the host enables Submit and before the claim starts. */
+  readonly waitForInputReady?: true;
   /**
    * The daemon's answer to the controller's registration (its request body given), in place of
    * the fixture's; a promise holds the registration until it settles.
@@ -522,6 +533,12 @@ async function startController(
   await writeFile(secretFile, `${fixtureSecret("ctl")}\n`, { mode: 0o600 });
   const startupHold = path.join(root, "startup-hold.ts");
   if (hooks.startupHold !== undefined) await writeFile(startupHold, STARTUP_HOLD_EXTENSION);
+  const inputReady = path.join(root, "input-ready.ts");
+  if (hooks.waitForInputReady) {
+    if (args.at(-1) !== START_COMMAND)
+      throw new Error("input marker requires a terminal start command");
+    await writeFile(inputReady, INPUT_READY_EXTENSION);
+  }
 
   const terminal = spawnInteractive(
     binary,
@@ -529,6 +546,7 @@ async function startController(
       extensions: [
         ...CONTROLLER_EXTENSIONS,
         ...(hooks.startupHold === undefined ? [] : [startupHold]),
+        ...(hooks.waitForInputReady ? [inputReady] : []),
       ],
       home,
       workspace,
@@ -549,7 +567,9 @@ async function startController(
               LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS: String(launch.roleClaimRetryFirstDelayMs),
             }),
       },
-      args,
+      args: hooks.waitForInputReady
+        ? [...args.slice(0, -1), INPUT_READY_COMMAND, START_COMMAND]
+        : args,
       cols: COLUMNS,
     },
     cleanup
@@ -583,6 +603,12 @@ async function startController(
     });
     return answered.value;
   };
+  if (hooks.waitForInputReady) {
+    await waitFor(
+      "the post-initialization input marker",
+      () => terminal.screen().includes(INPUT_READY_NOTICE) || undefined
+    );
+  }
 
   // Which of the two states the transcript's writer is in, sampled before each read of the file
   // and never after (`transcriptLines`): the pane appends to its transcript until Oh My Pi has
