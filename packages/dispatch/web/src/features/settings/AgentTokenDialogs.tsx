@@ -136,17 +136,6 @@ export interface NewTokenInput {
   readonly scopes: readonly DispatchTokenScope[];
 }
 
-/**
- * The dialog New token opens: the token's label, its scopes with what each allows (Act as you
- * and Approve to start with, `NEW_TOKEN_SCOPES`, as a mint that names none gets), and its
- * expiry, 90 days unless the reader picks 7, 30 or 366 days or a date, with the date it gives
- * under the choices. Create
- * token mints it (`onMint`); a label left empty, and a date that is not from tomorrow to 366
- * days ahead, send nothing. `offered` is the boxes the dialog draws; while the mint is out,
- * `minting` holds the boxes and Create token and disables the expiry choices and the date; and
- * `refusal` is the mint's refusal, drawn above the buttons. `onLabelChange` runs on each edit of
- * the label.
- */
 export function NewTokenDialog({
   minting,
   offered,

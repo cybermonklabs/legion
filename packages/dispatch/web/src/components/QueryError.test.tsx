@@ -52,8 +52,6 @@ test("Retry keeps the focus while the read it sent is out, and a press then send
   }
 });
 
-/** A retry whose error goes at its press, or, given the read it sends (`answer`), once that read
- *  answers. */
 function RetryPage({ answer }: { answer?: Promise<void> }): ReactNode {
   const [retrying, setRetrying] = useState(false);
   const [failed, setFailed] = useState(true);

@@ -37,8 +37,6 @@ interface HeaderFormProps {
   isClosed: boolean;
   onCancel: () => void;
   onSaved: () => void;
-  /** The form, for the hand-off of the editor's opener once the reader closes it
-   *  (`useEditorHandOff`). */
   ref?: Ref<HTMLFormElement>;
   saving: boolean;
 }
@@ -51,20 +49,6 @@ function useFocusOnOpen() {
   return input;
 }
 
-/**
- * The focus of an editor of Details that the reader closes. Save route or Save parent, Enter in
- * the editor's field, its Cancel, or Escape in its field closes the editor, and the close draws
- * the control that opened it again in its place: that control takes the focus where it was inside
- * the form as it left, or after a press of the reader's in the form, where Safari's pointer press
- * of Save or Cancel leaves it: on the page's main element, the nearest element above the form
- * that takes a mouse focus (`useFormFocusHandOff`). So a keyboard reader goes on from the row they
- * saved or left rather than from the page's body. A focus that the reader has moved out of the
- * editor by then stays where it is. Only the reader's own close hands it on: the editor notes it
- * (`pressed`) as its save or its cancel closes it, and each editor starts with none noted, so
- * Details closing the editor with it hands nothing on. Cancel and Escape hand the focus on too.
- * Answers the ref of the form, the ref of the control that opens the editor, and the editor's
- * `onCancel` and `onSaved`.
- */
 function useEditorHandOff(
   onEditingChange: (editing: boolean) => void,
   onCancel: () => void
@@ -77,8 +61,6 @@ function useEditorHandOff(
   const opener = useRef<HTMLButtonElement>(null);
   const pressed = useRef(false);
   const formLeft = useFormFocusHandOff(() => (pressed.current ? opener.current : null));
-  // Each editor starts with no close noted, so an earlier editor's close hands on none of this
-  // one's closes. The ref is the same in every render, so React sets it once for each form.
   const formRef = useCallback(
     (form: HTMLFormElement | null) => {
       if (form !== null) pressed.current = false;

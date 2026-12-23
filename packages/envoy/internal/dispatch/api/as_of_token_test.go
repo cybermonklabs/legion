@@ -1,11 +1,3 @@
-// as_of_token_test.go holds Dispatch to the cut a read-only token carries (model.Credential.Cut,
-// decision 6 of INFRA-4620's plan). A row of kind answers answers such a token as of its cut,
-// whatever as_of the request sends, and names that cut in Dispatch-As-Of. GET /api/v1/whoami
-// and GET /api/v2/me name the cut. Caller-introspection routes answer with no cut, and the reads
-// of several records leave each member's own route to answer the token. Every other read and
-// GET /ws/live answer 403 AS_OF_TOKEN_NOT_SERVED naming the cut, and never read as_of. Every
-// other row outside the read class and the caller-introspection routes answers 403
-// READ_ONLY_TOKEN, as it answers every read-only token.
 package api
 
 import (
@@ -69,19 +61,6 @@ func cutTokenRefusalDifference(response *httptest.ResponseRecorder, cut asof.Cut
 
 const malformedAsOf = "yesterday"
 
-// TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends reads every route of kind answers, taken
-// from the routes' declarations (declaredReads), with a read-only token cut at the cut. The world
-// is the t-routes harness's (seedAsOfWorld), written again after the cut (writeAfterTheCut), and
-// each read is the harness's read of that route (asOfEqualityRows). For each read, the read-only
-// token that holds person and no cut, sent as_of at the cut, gives the answer the cut token must
-// give: 200 naming the cut in Dispatch-As-Of, or 404 for what the world holds only after the cut.
-// The cut token, the same token but for its cut, sends the read four times: with no as_of, with an
-// as_of an hour before the cut, before the world was written, with an as_of later than the cut,
-// the database's clock after the later writes, and with an as_of that is no time (yesterday),
-// which a token with no cut is refused 400. Each answer must be that answer: the same status, the
-// same Dispatch-As-Of and Dispatch-As-Of-Absent, and the same body but for took_ms. A token whose
-// cut lost to its as_of, whose as_of was read at all, or that was answered the present, answers
-// otherwise.
 func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
 	t.Parallel()
 	rig := newAsOfRig(t)
@@ -183,32 +162,6 @@ func cutTokenAnswerDifference(want, got asOfAnswer) string {
 	return ""
 }
 
-// TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken builds every row's own chain as register
-// does (routeHandler), test hooks in, and sends each its probe body and a valid Idempotency-Key
-// under a read-only token cut an hour before the database's clock. The rows are read off the
-// table, not listed, and their kinds off their declarations (declaredClass), not off the mounted
-// route. The walk runs four times: with no as_of, with an as_of half an hour after the
-// token's cut, with an as_of an hour after the database's clock, and with an as_of that is no
-// time (yesterday). A token with no cut is refused each of the last two 400 INVALID_AS_OF on a
-// row of kind answers. On every pass:
-//
-//   - a row of kind answers runs its handler, replaced by a recorder, once under the token's cut,
-//     and its answer names that cut in Dispatch-As-Of;
-//   - GET /api/v1/whoami runs its own handler once, with no cut on the context, and answers 200
-//     naming the token's cut, and so does its /api/v2 successor GET /api/v2/me on the pass with
-//     no as_of; on a pass with as_of, GET /api/v2/me, whose query the decoder reads and declares no
-//     as_of since /api/v2 stands at main's freeze (dispatch://INFRA-4071/spec R2), answers 400
-//     QUERY_KEY_UNKNOWN, and its handler does not run;
-//   - a caller-introspection route or a read of several records runs its handler once with no
-//     cut and no Dispatch-As-Of header; an as_of is refused 400 QUERY_KEY_UNKNOWN before the
-//     handler runs, at the /api/v1 path of the read of several records as at its /api/v2 path;
-//   - every other read answers 403 AS_OF_TOKEN_NOT_SERVED naming the cut and the row, and never
-//     a 400, and its handler does not run;
-//   - every other row outside the read class, every other write among them, answers 403
-//     READ_ONLY_TOKEN, without running its handler.
-//
-// A row is counted once its assertions have run, and the count is held to the rows the
-// registered server mounts, so a walk that skipped a row fails.
 func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
@@ -332,13 +285,6 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 	}
 }
 
-// TestTheLiveSocketRefusesACutTokenNamingTheCut: GET /ws/live under a read-only token that
-// carries a cut is 403 AS_OF_TOKEN_NOT_SERVED naming the cut, not READ_ONLY_TOKEN, and no socket
-// opens: a socket delivers the present as it changes, so it holds no past answer. The token is
-// sent through the socket's own chain (liveSocketHandler), with the socket replaced by a counter,
-// which shows the socket never opens, and through the mounted server, which shows the refusal is
-// what a client is answered. The control is the same token with no cut, the machine login's read
-// token: the same chain answers it 403 READ_ONLY_TOKEN, so the cut decides the code.
 func TestTheLiveSocketRefusesACutTokenNamingTheCut(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)

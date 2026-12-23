@@ -41,11 +41,6 @@ func parentsOf(t *testing.T, ws, rev string) string {
 	return testrepo.JJ(t, ws, "log", "--no-graph", "-r", rev, "-T", `parents.map(|c| c.commit_id()).join(" ")`)
 }
 
-// A person's jj configuration can make commits immutable by its own rule, and every Legion agent
-// runs under one that does: omp's attribution configuration makes each commit without the
-// session's trailer immutable. The carry's own commits are the carry's to rewrite and remove, so
-// apply, apply onto main, --no-commit and a conflicted carry must finish there as they do under a
-// plain configuration, and leave no commit or bookmark of the carry's behind.
 func TestJJCarryWhereThePersonsConfigMakesTheCarrysCommitsImmutable(t *testing.T) {
 	testrepo.RequireJJ(t)
 	testrepo.Isolate(t)

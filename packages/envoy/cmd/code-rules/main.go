@@ -3,11 +3,11 @@
 //
 // Usage:
 //
-//	go build -o <dir>/code-rules ./cmd/code-rules
-//	go vet -vettool=<dir>/code-rules [-tags <tags>] ./...
+//	bash scripts/code-rules-vet.sh
 //	code-rules help [<analyzer>]
 //
 // It runs the rules outside Bazel; non-race Bazel builds run the same analyzers in //bazel/go:nogo.
+// The script keeps Go's cache warm without reusing results after edits to build-excluded files.
 // The Bazel test //packages/envoy:code_rules_vet fails on findings under the Linux build tag sets.
 // Each diagnostic from this command is one line on standard error,
 // "<file>:<line>:<column>: <analyzer>: <detail>", naming the file and line that break the rule

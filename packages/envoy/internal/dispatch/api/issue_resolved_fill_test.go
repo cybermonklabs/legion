@@ -9,30 +9,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestRunIssueResolvedFillStopsWhenItsProgressRowIsGone verifies that RunIssueResolvedFill logs
-// one error and exits when issue_resolved_fill has no row, rather than retrying forever.
-//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault), which RunIssueResolvedFill writes its error lines to.
 func TestRunIssueResolvedFillStopsWhenItsProgressRowIsGone(t *testing.T) {
 	fillStopsWhenProgressGone(t, "delete from issue_resolved_fill", "RunIssueResolvedFill", &store.IssueResolvedFill)
 }
 
-// TestRunIssueResolvedFillStopsWhenItsProgressTableIsGone verifies the same stop when the
-// issue_resolved_fill table itself is absent (SQLSTATE 42P01).
-//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault), which RunIssueResolvedFill writes its error lines to.
 func TestRunIssueResolvedFillStopsWhenItsProgressTableIsGone(t *testing.T) {
 	fillStopsWhenProgressGone(t, "drop table issue_resolved_fill", "RunIssueResolvedFill", &store.IssueResolvedFill)
 }
 
-// TestAPriorityListAnswersAlikeWhileTheResolvedFillRuns holds a priority's whole list to one
-// answer from before the fill of issue_resolved begins until after it has recorded itself done,
-// as a deployment that boots this release serves it. Over the corpus of production's counts with
-// component attachments of every kind, the test empties issue_resolved and sets the fill's record
-// back to its start, which is what this release's migrations leave over issues stored before the
-// triggers. Every answer while the fill runs is the same bytes as the first and the general
-// statement's. Once the record reads done and the server reads it again (at most a
-// fillRecordReread later), it must still answer those bytes.
 func TestAPriorityListAnswersAlikeWhileTheResolvedFillRuns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

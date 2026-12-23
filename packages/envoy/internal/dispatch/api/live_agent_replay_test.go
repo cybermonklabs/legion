@@ -218,27 +218,6 @@ func (r *replayRig) endByOverflow(t *testing.T) {
 	}
 }
 
-// When the page opens a view again - after a drop of Dispatch's own NATS connection, or after the
-// view before it fell behind - the session may have published frames the view never got. The page
-// would mark a gap before a frame sent ahead of the replay, but could load that gap only from the
-// cursor a replay gives, so the relay sends the replay first. The relay cannot tell such an open
-// from a first one. So in each, a session that answers on its control subject but holds back its
-// replay past agentStreamReplayTimeout gets no frame to the page before its replay, or the relay
-// ends the view; once the session answers, the view gets the replay and then the frame within
-// agentStreamWatchInterval, or the relay ends it and a view opened again gets the replay. Should
-// the session stop listening instead, the relay ends the view within agentStreamWatchInterval, with
-// none of the frames held for a replay, and the view the page opens again hears that the session is
-// not answering. A session whose history is empty has none to miss: its view stays open and gets its
-// frames, before and after agentStreamReplayTimeout.
-//
-// Each row is a relay of its own, its agent stream Dispatch's own NATS connection to a real NATS
-// server through a proxy, and a stand-in for the session on the same server. The server's clock is
-// a fake only the row moves, so the replay's wait ends and the view re-arms when the row says.
-// The row that drops the connection restores it before it opens the view it judges; should the
-// connection's life end again while the row runs (a report of a failed redial taken late), a view
-// could end by that and not by its replay, so the row fails rather than judge it. The row that
-// overflows a view fails at once in the same way should the connection's life end before that
-// view's end (endByOverflow).
 func TestAnAgentViewSendsNoFrameOfTheSessionBeforeItsReplay(t *testing.T) {
 	t.Parallel()
 	opens := []struct {

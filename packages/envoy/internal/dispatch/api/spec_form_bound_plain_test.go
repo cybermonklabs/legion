@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The read route judges any document, at any setting of the roots, for any signed-in caller, so
-// its judgment of the largest document holds a bound. A document of about 1 MB (the markdown of a
-// document holds at most 1 MiB) whose every statement is boundBroken stands on an issue, with no
-// root named. The route answers at most specFormFindingsHeld findings, and counts them all in
-// findings_total. A context that ends stops the judgment: it answers the context's error at the
-// next text, and judges no text after it.
 func TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{})

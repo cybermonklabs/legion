@@ -41,8 +41,6 @@ interface CommentsTabProps {
   arriving: boolean;
   artifactSlug: string;
   commentsError: boolean;
-  /** Whether the comments read is out: the Retry of its failure is held, and its press kept the
-   *  reader's, until that read ends (`QueryError`'s `retrying`). */
   commentsFetching: boolean;
   commentsPending: boolean;
   decisions: readonly DecisionMarginItem[];
@@ -86,8 +84,6 @@ export function MarginComposerSlot({
   composer: MarginComposer;
   hidden: boolean;
   isClosed: boolean;
-  /** The compose ends: by the reader's own Close, Escape or Discard (`byReader`), or as its send
-   *  lands. */
   onClose: (composer: MarginComposer, byReader: boolean) => void;
   onKindChange: (artifact: string, kind: ComposerKind) => string | undefined;
   onScreen: boolean;

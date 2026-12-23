@@ -1,16 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `squawk-migrations.sh`: which migrations the CI lint hands Squawk, in which mode, which
-# names it refuses, how its log lines name them, and its refusal of a run with no base.
-#
-# Each case builds a fixture repository with a base commit and a head commit, reads the base's
-# change-base listing with bazel/change-base.sh --name '*.up.sql', as MODULE.bazel's
-# envoy_migrations_base reads it, and runs the script's copy in the fixture's tree, the head's files,
-# with SQUAWK set to a stub, which records each call's arguments and fails for an unreadable file or
-# one whose text holds the word FINDING, as Squawk fails for a finding. The stub stands in for
-# Squawk, since what is under test is the file selection, the transaction mode and the script's own
-# log lines, not Squawk's rules.
-#
-# Run from anywhere: packages/envoy/scripts/squawk-migrations.test.sh
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -33,8 +21,6 @@ git_fixture() {
     -c user.email=ci-test@example.com "$@"
 }
 
-# The stub: one line per call in $work/calls, the mode then the files; exit 2 when it cannot read
-# the configuration or a file it is given, and exit 1 when such a file holds FINDING.
 stub="$work/squawk"
 cat >"$stub" <<'STUB'
 #!/usr/bin/env bash
@@ -68,8 +54,6 @@ chmod +x "$stub"
 store=packages/envoy/internal/dispatch/store/migrations
 cipher=packages/envoy/internal/cipher/store/migrations
 
-# repo <name>: a fixture repository whose base commit holds one migration with a finding, which the
-# script must never lint; prints its directory. The caller adds the head's files and commits them.
 repo() {
   local dir="$work/$1"
   mkdir -p "$dir/$store" "$dir/$cipher"
@@ -81,16 +65,12 @@ repo() {
   echo "$dir"
 }
 
-# run <dir> [<from>]: the change base of dir's base commit (its state base, its named listing read by
-# change-base.sh), then the script's copy in dir's packages/envoy/scripts run from <from> (dir by default)
-# with that base, capturing its output and exit code. The base is in $base.
 run() {
   local dir=$1 from=${2:-$1}
   base="$work/base-${dir##*/}"
   rm -rf "$base"
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 bash "$change_base" --name '*.up.sql' "$dir" \
     "$(git_fixture -C "$dir" rev-parse HEAD~1)" "$base" .squawk.toml
-  # The files change_base.bzl writes beside the reader's: the state and the names patterns.
   echo base >"$base/state"
   printf '*.up.sql\n' >"$base/names"
   mkdir -p "$dir/packages/envoy/scripts"
@@ -98,8 +78,6 @@ run() {
   again "$dir" "$from" "$base/state"
 }
 
-# again <dir> <from> <argument>...: the script's copy in dir run again from <from> with those
-# arguments, capturing its output and exit code.
 again() {
   local dir=$1 from=$2
   shift 2
@@ -148,7 +126,6 @@ check "it prints the non-ASCII file's finding" "$(contains "$out" 'stub-finding'
 check "it hands Squawk the unquoted non-ASCII filename" \
   "$(is "$calls" "transaction $store/20261209120000_café.up.sql")"
 
-# The line that refuses an added migration's name, before the name shell-quoted.
 refusal="squawk-migrations: refusing an added migration whose name holds a control character, which no migration name needs and which Squawk's report would print raw:"
 
 echo "case: an added migration whose filename holds a newline is refused and starts no line of the log"
@@ -300,7 +277,6 @@ check "it calls Squawk no time for a baseline alone" "$(is "$calls" '')"
 check "it names the baseline it skips" "$(contains "$out" "^squawk-migrations: skipping 1 baseline(s), .*: $store/20261231000010_baseline.up.sql\$")"
 check "it says no migration is left to lint" "$(contains "$out" 'adds no migration to lint')"
 
-# has <text> <string>: true where the text holds the string as it is, with no pattern read.
 has() { [[ $1 == *"$2"* ]] && echo true || echo false; }
 
 echo "control: a run with no base, or a base it cannot read, refuses to run, naming why"

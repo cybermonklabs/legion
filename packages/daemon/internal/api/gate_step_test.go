@@ -25,17 +25,6 @@ func gateStepDocuments() map[string]dispatch.Approval {
 	}
 }
 
-// register_gate records one step of the tree's design gate, and each step records one document of
-// the issue: the spec step its primary document, the criteria step its Verification document. A
-// deployment takes the steps it gates, and one that gates the spec and not criteria takes criteria
-// too, which holds the tree of the root that registers it. A call naming the `decisions` step, as a
-// plugin of an earlier release may, is refused where the deployment gates a step, as a step it does
-// not gate, since no deployment gates it (config's readDesignSteps); a deployment that gates no
-// step records `spec` whatever step the call names (registeredStep).
-//
-// The registrations a deployment takes and the ones it refuses are driven together, so a build
-// that refuses every registration fails on the accepted arms and one that takes any document for
-// any step fails on the refused ones.
 func TestRegisterGateStepRefusals(t *testing.T) {
 	t.Parallel()
 	all := []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}

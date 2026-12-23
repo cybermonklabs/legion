@@ -9,7 +9,6 @@ interface HeldRequests {
   release(): Promise<void>;
 }
 
-/** Hold every matching request, including any duplicate sent by the second key press. */
 export async function holdRequests(
   page: Page,
   method: string,
@@ -36,13 +35,6 @@ export async function holdRequests(
   };
 }
 
-/**
- * Resolves once a request of `page` reaches its routes. Chromium starts pausing a page's requests
- * for interception a moment after the page's first route is added, or the first after its last
- * was removed, and Playwright reports no request Chromium did not pause, neither to a route nor as
- * a `request` event: a press made within that moment sends its request past every route unseen.
- * A request of the page's own that a route answers shows the moment has passed.
- */
 export async function untilRoutesSeeRequests(page: Page): Promise<void> {
   const deadline = Date.now() + 5_000;
   for (let probes = 1; ; probes += 1) {
@@ -68,18 +60,15 @@ export async function untilRoutesSeeRequests(page: Page): Promise<void> {
   }
 }
 
-/** Read the same element before and after the press, even if its accessible name changes. */
 export async function captureControl(control: Locator, label: string) {
   await expect(control, `${label}: control is visible before pressing it`).toBeVisible();
   return control.elementHandle();
 }
 
-/** Name the current holder by its ARIA role and name, or by its DOM tag and label. */
 async function describeFocus(target: ElementHandle | Locator): Promise<string> {
   const scope = "page" in target ? target.page() : await target.ownerFrame();
   if (scope === null) return "focus unavailable";
 
-  // This read supplies the fallback for the failure report, not the assertion's result.
   const fallback = await scope
     .evaluate(() => {
       const node = document.activeElement;
@@ -94,7 +83,6 @@ async function describeFocus(target: ElementHandle | Locator): Promise<string> {
     .catch(() => "focus unavailable");
   if (fallback === "BODY" || fallback === "none") return fallback;
 
-  // A role-less holder can be omitted from the tree. Use only a node marked active.
   const focused = scope.locator("*:focus");
   const nodes: { active?: boolean; name?: string; ref?: string; role: string }[] = await focused
     .ariaSnapshotJSON({ depth: 1, mode: "ai", timeout: 100 })
@@ -105,8 +93,6 @@ async function describeFocus(target: ElementHandle | Locator): Promise<string> {
   if (holder.role === "generic") return fallback;
   if (!holder.ref) return holder.role;
 
-  // AI mode can move a name from the node to its text children. Read default mode on
-  // the same holder, only if it is still focused; a new role-less holder may show its children.
   const namedNodes: { name?: string; role: string }[] = await focused
     .and(scope.locator(`aria-ref=${holder.ref}`))
     .ariaSnapshotJSON({ depth: 1, timeout: 100 })
@@ -117,12 +103,6 @@ async function describeFocus(target: ElementHandle | Locator): Promise<string> {
     : holder.role;
 }
 
-/**
- * With `expected`, read focus once and use the label as the expected value. `soft`
- * makes that assertion nonfatal. Describe the holder only after a mismatch.
- * With `timeout`, poll for the target. If the poll fails, describe the holder once
- * and throw the poll failure even if focus has since arrived.
- */
 export async function expectFocus(
   target: ElementHandle | Locator,
   options:
@@ -145,12 +125,10 @@ export async function expectFocus(
   }
 
   const { expected, soft } = options;
-  // A held press checks this instant; a later focus change cannot rescue it.
   const actual = (await targetHasFocus()) ? expected : await describeFocus(target);
   (soft ? expect.soft : expect)(actual, message).toBe(expected);
 }
 
-/** Wait for rendering and let a request started by the key reach the route handler. */
 export function afterPress(page: Page): Promise<void> {
   return page.evaluate(() => {
     const frame = Promise.withResolvers<void>();

@@ -27,11 +27,6 @@ const (
 	relatedCommonFloor = 10
 )
 
-// SearchTermStatsInterval is how often RunSearchTermStatsRefresh brings every project's term
-// statistics up to date: it applies the items 20261101182522's triggers queued since the last
-// pass, and counts every item of a project again only where no pass of this build has counted
-// it. A lexeme written since the last pass is probed live (relatedProbeLimit), so a stale table
-// costs probes, not results.
 const SearchTermStatsInterval = 10 * time.Minute
 
 const searchTermStatsLease = "search-term-stats"
@@ -224,15 +219,6 @@ func refreshSearchTermStats(ctx context.Context, pool *store.Pool, project strin
 	return searchTermRefresh{Items: items, Mode: searchTermModeFull, Changes: items}, tx.Commit(ctx)
 }
 
-// RefreshEverySearchTermStats is one pass of RunSearchTermStatsRefresh: every project, each in its
-// own transaction, so one project's failure leaves the others' rows fresh, and then one sweep of
-// the queued changes no project can apply. It is exported for cmd/dispatch-seed, which runs it
-// at the end of a seed of a database at this head so that `search_term_totals` holds a row for
-// every project and no measured refresh is a first-use full build.
-//
-// Every project it changes is logged on a line of its own, with the mode it ran in and how many
-// items it applied, which is what says on a running server that the pass read a queue rather than
-// every item of every project.
 func RefreshEverySearchTermStats(ctx context.Context, pool *store.Pool) {
 	started := time.Now()
 	projects, err := SearchTermStatsProjects(ctx, pool)
@@ -264,8 +250,6 @@ func RefreshEverySearchTermStats(ctx context.Context, pool *store.Pool) {
 		"swept", swept, "duration", time.Since(started).Round(time.Millisecond))
 }
 
-// SearchTermStatsProjects returns the project keys in key order. Both the server refresh and
-// the seed build on the schema before snapshots read this list.
 func SearchTermStatsProjects(ctx context.Context, pool *store.Pool) ([]string, error) {
 	rows, err := pool.Query(ctx, `select key from projects order by key`)
 	if err != nil {
@@ -285,11 +269,6 @@ func sweepSearchTermQueue(ctx context.Context, pool *store.Pool) int64 {
 	return tag.RowsAffected()
 }
 
-// RunSearchTermStatsRefresh keeps every project's term statistics, the related-item check's df
-// and N, up to date at boot and then every interval, until ctx is done. Each pass runs under
-// searchTermStatsLease for one interval, so one process refreshes per interval however many serve
-// the database; leases is required, as it is of every leased loop. The ticks are
-// duty.RunLeased's, a ticker's: the first at the moment the call starts, then one each interval.
 func RunSearchTermStatsRefresh(ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases) {
 	duty.RunLeased(ctx, leases, searchTermStatsLease, interval, duty.TickAtStart, func(ctx context.Context) {
 		RefreshEverySearchTermStats(ctx, pool)

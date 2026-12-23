@@ -80,7 +80,6 @@ func inFactTx(t *testing.T, pool *pgxpool.Pool, write func(ctx context.Context, 
 	}
 }
 
-// seedSilence and applySilence drive the same stored run and sweep fact as the ordinary repair.
 func TestADeclaredWaitStopsSilenceRepairUntilSessionNewsEndsIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

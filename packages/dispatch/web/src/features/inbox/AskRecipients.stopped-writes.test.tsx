@@ -142,8 +142,6 @@ test("AskRecipients retries a stopped unfollow on the ask it was pressed on afte
 
     page.rerender({ askId: "ask-2" });
     removeFollower.mockImplementation(async () => {});
-    // The Retry's landing reads the ask again (`reread`) under the hold the card draws for ask-2
-    // by now, which updates the card. user-event turns React's act environment off while its
     // press runs, so the row presses Retry inside act and waits there until that read is done.
     fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }));
     await tick(1_000);

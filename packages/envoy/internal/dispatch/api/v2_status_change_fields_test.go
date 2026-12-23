@@ -7,9 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestEveryPatchMemberButTheStatusOnesIsRefusedBesideAV2StatusChange sends each non-status member
-// of PATCH /api/v2/issues/{key} beside status and a status-change option (dry_run, then
-// include_children). Each must answer 400 STATUS_CHANGE_INPUT and change nothing.
 func TestEveryPatchMemberButTheStatusOnesIsRefusedBesideAV2StatusChange(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

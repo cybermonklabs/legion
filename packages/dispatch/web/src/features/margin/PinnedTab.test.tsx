@@ -131,7 +131,6 @@ test("Unpin hands the focus on at its press", async () => {
   const client = new QueryClient();
   function MarginPins() {
     const [pinned, setPinned] = useState(true);
-    // The shell draws this tab in the review margin's aside.
     return (
       <aside>
         <button type="button">Pinned</button>

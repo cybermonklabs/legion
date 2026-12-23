@@ -528,7 +528,6 @@ async function heldChangeRequest(control: "reason" | "opener") {
       act(() => submit.focus());
       await user.keyboard("{Enter}");
       await waitFor(() => expect(sent()).toBe(1));
-      // Cancel is disabled while the review is out; the backdrop still closes the dialog.
       const backdrop = dialog.parentElement?.previousElementSibling;
       if (!(backdrop instanceof HTMLElement)) throw new Error("no dialog backdrop");
       await user.click(backdrop);
@@ -578,7 +577,6 @@ test("Request changes hands the focus on once its write lands", async () => {
   const createReview = answerArtifactReviews().mockReturnValue(written.promise);
   const before = artifact({ latest_version: 3, state: "awaiting" });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  // Like the Inbox reading pane, this host moves to the next item as the review is saved.
   function Host() {
     const [reviewed, setReviewed] = useState(false);
     return (
@@ -646,7 +644,6 @@ test("outside NoTooltips, Request changes on the chip says it is busy once its d
     act(() => within(dialog).getByRole("button", { name: "Request changes" }).focus());
     await user.keyboard("{Enter}");
     await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
-    // The backdrop closes the dialog while the review is out, as the row above closes it.
     const backdrop = dialog.parentElement?.previousElementSibling;
     if (!(backdrop instanceof HTMLElement)) throw new Error("no dialog backdrop");
     await user.click(backdrop);
@@ -697,7 +694,6 @@ test("outside NoTooltips, closing the dialog in the same moment as Request chang
     const backdrop = dialog.parentElement?.previousElementSibling;
     if (!(backdrop instanceof HTMLElement)) throw new Error("no dialog backdrop");
 
-    // Closing via the backdrop reaches the handler before React draws the pending review.
     act(() => {
       submit.click();
       backdrop.click();
@@ -1084,12 +1080,8 @@ test("inside NoTooltips an approval that lands after the reader pressed the page
   }
 });
 
-/** The new issue page's two places for one document's Approve: the header's chip, and Details'
- *  approval steps, which draw the chip of the document's step with its actions. */
 const NEW_PAGE_APPROVES = ["the header's chip", "Details' approval steps"] as const;
 
-/** `target` inside `NoTooltips`, in main, drawn as `host` draws it: the steps link each document
- *  at the version its approval speaks for, so they are drawn under a router. */
 function onNewPage(target: Artifact, host: (typeof NEW_PAGE_APPROVES)[number]): ReactNode {
   return (
     <MemoryRouter>
@@ -1114,9 +1106,6 @@ function onNewPage(target: Artifact, host: (typeof NEW_PAGE_APPROVES)[number]): 
   );
 }
 
-// An Approve that may have been made - stopped, with no verdict of Dispatch's - is the reader's as
-// one that landed is, while its press is: the chip keeps its watch, and the later read that draws
-// the approval, taking Approve away, gives the focus to the chip, as after a landing.
 test.each([...NEW_PAGE_APPROVES])(
   "inside NoTooltips an Approve on %s that may have been made gives the focus to the chip once a later read draws it approved",
   async (host) => {
@@ -1149,9 +1138,6 @@ test.each([...NEW_PAGE_APPROVES])(
   }
 );
 
-// The press of an Approve that may have been made is the reader's only up to its bound from the
-// write's end: a read that draws the approval after that bound takes Approve away as another
-// writer's update would. The chip's watch still holds, but no live press asks it for the loss.
 test("guard: inside NoTooltips an Approve that may have been made leaves the focus on the body when a read past its press's bound draws it approved", async () => {
   jest.useFakeTimers();
   const createArtifactReview = answerArtifactReviews().mockRejectedValue(new SendStoppedError());
@@ -1200,10 +1186,6 @@ const changesRequested: ArtifactReview = {
   version: 3,
 };
 
-/** Presses `action` on today's header from the keyboard - a change request with its reason, from
- *  its dialog - and lets its review land past the write deadline, where its control's own hold
- *  keeps the press live no longer. Approve's landing reads the document again, which takes Approve
- *  away; a change request's closes its dialog and its host moves on, which takes the chip away. */
 async function reviewLandingLate(action: "Approve" | "Request changes") {
   jest.useFakeTimers();
   const awaiting = artifact({ latest_version: 3, state: "awaiting" });
@@ -1272,14 +1254,9 @@ async function reviewLandingLate(action: "Approve" | "Request changes") {
   }
 }
 
-// A review still out past the write deadline keeps its press the reader's while it is out: the
-// read Approve's late landing starts takes it away, and the focus goes to Request changes beside
-// it.
 test("Approve that lands past the write deadline hands the focus on once its write lands", () =>
   reviewLandingLate("Approve"));
 
-// The change request's dialog, closing as its late review lands, gives the focus back by its own
-// return, with or without a live press: the host's control at the chip's place takes it.
 test("guard: Request changes that lands past the write deadline hands the focus on once its write lands", () =>
   reviewLandingLate("Request changes"));
 

@@ -110,9 +110,6 @@ export interface InboxSelection {
   readonly selectedAsks: readonly string[];
   readonly selectedThreads: readonly InboxDismissRow[];
   readonly snoozePick: (until: string) => Promise<void>;
-  /** The press the reader made the bar's newest Snooze pick under (`pressOfWrite`), where that
-   *  pick covered the ask with this id and Dispatch gave no reason refusing its snooze: out,
-   *  landed or stopped. Else null. */
   readonly snoozePress: (id: string) => WritePress;
   readonly snoozeRefusal: string | undefined;
   readonly snoozeRefused: (id: string) => boolean;
@@ -144,8 +141,6 @@ export function useInboxSelection({
   const barRef = useRef<HTMLElement>(null);
   const [snoozeRefusal, setSnoozeRefusal] = useState<string | undefined>(undefined);
   const refusedPick = useRef<ReadonlySet<string>>(new Set());
-  /** The bar's newest pick's press, with the asks it covered but those Dispatch refused with a
-   *  reason (`snoozePress`). */
   const pickTakes = useRef<{ readonly ids: Set<string>; readonly press: WritePress } | null>(null);
   const pressedHere = useRef<Set<string>>(new Set());
   const takenHere = useRef<Set<string>>(new Set());

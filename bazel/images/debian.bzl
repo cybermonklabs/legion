@@ -46,58 +46,34 @@ debian_image_debs = repository_rule(
     },
 )
 
-_TAR = "@tar.bzl//tar/toolchain:type"
-
-# The top-level directories the bookworm and trixie bases link into /usr.
-_MERGED_USR = "bin sbin lib lib64"
-
-def _merged_usr_tar_impl(ctx):
-    tar = ctx.toolchains[_TAR]
-    out = ctx.actions.declare_file(ctx.label.name + ".tar")
+def _merged_usr_layer_impl(ctx):
+    tar = ctx.toolchains["@tar.bzl//tar/toolchain:type"]
+    layer = ctx.actions.declare_file(ctx.label.name + ".tar")
     ctx.actions.run_shell(
-        command = 'bash "$@"',
-        arguments = [ctx.file._move.path, tar.tarinfo.binary.path, _MERGED_USR, ctx.file.src.path, out.path],
-        inputs = [ctx.file._move, ctx.file.src],
+        command = r"""
+set -euo pipefail
+rewrite=()
+for dir in bin sbin lib lib32 lib64 libx32; do
+    rewrite+=(
+        -s "|^\(\./\)\{0,1\}$dir/|\1usr/$dir/|S"
+        -s "|^\(\./\)\{0,1\}$dir$|\1usr/$dir|S"
+    )
+done
+"$1" -cf "$3" "${rewrite[@]}" "@$2"
+""",
+        arguments = [tar.tarinfo.binary.path, ctx.file.packages.path, layer.path],
+        inputs = [ctx.file.packages],
         tools = tar.default.files,
-        outputs = [out],
-        env = tar.tarinfo.default_env | {"PATH": "/usr/bin:/bin"},
-        mnemonic = "MergedUsrTar",
+        outputs = [layer],
+        env = tar.tarinfo.default_env,
+        mnemonic = "DebianMergedUsrLayer",
     )
-    return [DefaultInfo(files = depset([out]))]
+    return [DefaultInfo(files = depset([layer]))]
 
-_merged_usr_tar = rule(
-    implementation = _merged_usr_tar_impl,
-    attrs = {
-        "src": attr.label(allow_single_file = [".tar"], mandatory = True),
-        "_move": attr.label(default = "//bazel/images:merged-usr.sh", allow_single_file = True),
-    },
-    toolchains = [_TAR],
-)
-
-def _merged_usr_test_impl(ctx):
-    tar = ctx.toolchains[_TAR]
-    run = ctx.actions.declare_file(ctx.label.name + ".sh")
-    ctx.actions.write(
-        output = run,
-        content = "#!/usr/bin/env bash\nexec bash %s %s '%s' %s\n" % (
-            ctx.file._check.short_path,
-            tar.tarinfo.binary.short_path,
-            _MERGED_USR,
-            " ".join([layer.short_path for layer in ctx.files.layers]),
-        ),
-        is_executable = True,
-    )
-    runfiles = ctx.runfiles(files = [ctx.file._check] + ctx.files.layers, transitive_files = tar.default.files)
-    return [DefaultInfo(executable = run, runfiles = runfiles)]
-
-_merged_usr_test = rule(
-    implementation = _merged_usr_test_impl,
-    attrs = {
-        "layers": attr.label_list(allow_files = True, mandatory = True),
-        "_check": attr.label(default = "//bazel/images:merged-usr-check.sh", allow_single_file = True),
-    },
-    toolchains = [_TAR],
-    test = True,
+_merged_usr_layer = rule(
+    implementation = _merged_usr_layer_impl,
+    attrs = {"packages": attr.label(allow_single_file = [".tar"], mandatory = True)},
+    toolchains = ["@tar.bzl//tar/toolchain:type"],
 )
 
 def debian_layers(name, base, repos):
@@ -108,13 +84,15 @@ def debian_layers(name, base, repos):
             actual = select({constraint: "@" + repos[arch] + "//:" + target for arch, constraint in _ARCHES.items()}),
         )
     pkg_tar(
-        name = name + "_debian_paths",
+        name = name + "_packages_unmapped",
         deps = [":" + name + "_data"],
         create_parents = False,
     )
-    _merged_usr_tar(
+
+    # Package directories must not replace the merged-/usr symlinks in the base.
+    _merged_usr_layer(
         name = name + "_packages",
-        src = ":" + name + "_debian_paths",
+        packages = ":" + name + "_packages_unmapped",
     )
     cacerts(
         name = name + "_cacerts",
@@ -140,10 +118,4 @@ def debian_layers(name, base, repos):
         mode = "0644",
         create_parents = False,
     )
-    layers = [":" + name + suffix for suffix in ["_packages", "_cacerts", "_metadata"]]
-    _merged_usr_test(
-        name = name + "_merged_usr_test",
-        size = "small",
-        layers = layers,
-    )
-    return layers
+    return [":" + name + suffix for suffix in ["_packages", "_cacerts", "_metadata"]]

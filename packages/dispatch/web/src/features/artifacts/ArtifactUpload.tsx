@@ -155,8 +155,6 @@ export function ReplacingUploadNote(): ReactNode {
   );
 }
 
-/** Refreshes the lists a write to `owner` changes. A removal waits for both issue reads: the
- *  artifact list supplies the row and the issue read supplies the document page's header. */
 export function refreshOwnerArtifacts(
   queryClient: QueryClient,
   owner: ArtifactOwner
@@ -411,7 +409,6 @@ export function useArtifactUpload(
   }: {
     immediate?: boolean;
     name?: string;
-    /** A repair keeps the staged file drawn until the host reads the replacement. */
     onReplaced?: (press: WritePress) => Promise<void>;
     refusal?: string | null;
   } = {}
