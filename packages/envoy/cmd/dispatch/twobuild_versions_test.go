@@ -722,17 +722,20 @@ func recordManifest(t *testing.T, p *dispatchProcess, reads []versionRead) versi
 // builds send an ETag or neither does and its value is each build's own validator; and its body,
 // decoded from its Content-Encoding, but the members a server makes again on each read
 // (unreadMembers) and each member the previous release does not send, an addition a deployed client
-// ignores, which the test names in its output and does not compare. So does every answer of the
-// previous build, which still serves beside it, where a member one answer holds and the other lacks
-// differs; each version keeps its id and raw SHA-256 and each approval its content hash; no row
-// holds a delta, and none the previous build wrote before the record holds a schema version. A
-// difference names the build, the version or list, the route and the request. Outside that
-// comparison, this build answers a change set from a former file version of a document, on both
-// APIs, with 400 NOT_DOCUMENT naming that version: a change set compares two versions that store
-// document text, and the previous release can answer that one otherwise. Last, this build approves
-// each version the previous build approved, and its approval's content hash is the one the previous
-// build's holds. Each control first finds this build's answer to its read equal to the manifest's,
-// then changes one answer and must fail the comparison with a line naming that version and route.
+// ignores, which the test names in its output and does not compare; a read at the cut of a route
+// that answers no as_of is refused QUERY_KEY_UNKNOWN by both builds, and a query key this build's
+// route declares beside the previous release's keys is such an addition (declaredKeysAdded). So
+// does every answer of the previous build, which still serves beside it, where a member one answer
+// holds and the other lacks differs; each version keeps its id and raw SHA-256 and each approval
+// its content hash; no row holds a delta, and none the previous build wrote before the record holds
+// a schema version. A difference names the build, the version or list, the route and the request.
+// Outside that comparison, this build answers a change set from a former file version of a
+// document, on both APIs, with 400 NOT_DOCUMENT naming that version: a change set compares two
+// versions that store document text, and the previous release can answer that one otherwise. Last,
+// this build approves each version the previous build approved, and its approval's content hash is
+// the one the previous build's holds. Each control first finds this build's answer to its read
+// equal to the manifest's, then changes one answer and must fail the comparison with a line naming
+// that version and route.
 func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	ctx := context.Background()
 	builds := newTwoBuildsOnThePreviousSchema(t)

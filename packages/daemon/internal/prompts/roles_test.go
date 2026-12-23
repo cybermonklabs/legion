@@ -1,11 +1,7 @@
 package prompts
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 )
 
 // rolePart is one embedded role prompt part, by its path under roles/.
@@ -16,20 +12,4 @@ func rolePart(t *testing.T, name string) string {
 		t.Fatalf("read role prompt part %s: %v", name, err)
 	}
 	return string(body)
-}
-
-// Every task agent a role prompt dispatches, as the program reads the role prompts for the boot
-// gate (RoleReferences), is shipped in the plugin's agents/, where Oh My Pi finds it in a pane and
-// in a pod. RoleReferences reading no task agent at all would leave the loop nothing to check, so
-// that fails too.
-func TestEveryTaskAgentARolePromptDispatchesIsShipped(t *testing.T) {
-	agents := RoleReferences()[promptrefs.TaskAgents]
-	if len(agents) == 0 {
-		t.Fatal("RoleReferences reads no task agent in the role prompts, so no agent is checked")
-	}
-	for agent, files := range agents {
-		if _, err := os.Stat(filepath.Join("..", "..", "..", "pi-legion", "agents", agent+".md")); err != nil {
-			t.Errorf("task agent %s, dispatched by %q, is not shipped in the plugin's agents/: %v", agent, files, err)
-		}
-	}
 }

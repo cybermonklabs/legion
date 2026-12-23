@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { verifiedGithubSpecs } from "./configurations";
-import { specFiles } from "./no-browser-rows";
+import { sourceFiles } from "./source-files";
 
 /** packages/dispatch, the directory the index names paths from. */
 const packageDir = fileURLToPath(new URL("..", import.meta.url));
@@ -173,7 +173,10 @@ test("the index holds targets and specs, so a count over it counts something", (
 });
 
 test("every browser spec file of this package is in the index, with a target or a reason", () => {
-  const onDisk = specFiles(join(packageDir, "e2e")).map((spec) => `e2e/${spec}`);
+  const onDisk = sourceFiles(join(packageDir, "e2e"), {
+    directory: (name) => name !== "node_modules" && name !== "test-results",
+    file: (name) => name.endsWith(".e2e.ts"),
+  }).map((spec) => `e2e/${spec}`);
   expect(
     onDisk.length,
     "this package holds no e2e/**/*.e2e.ts, so this test read nothing"

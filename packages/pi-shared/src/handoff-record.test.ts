@@ -307,9 +307,7 @@ test("every other completion sends the commit the workspace stands on, and any r
   }
 });
 
-// A role of the deployment completes the step it works, `step`, which ends with no handoff record,
-// so it sends the commit its workspace stands on wherever its issue stands.
-test("a role of the deployment sends the commit the workspace stands on", async () => {
+test("a role of the issue's plan sends the commit the workspace stands on", async () => {
   for (const [phase, role] of [
     ["step", "checker"],
     ["step", "code-checker"],
@@ -454,7 +452,7 @@ const WRITTEN: Readonly<Partial<Record<LegionPhase, { word: HandoffWord; role: L
   reviewing: { word: "review", role: "reviewer" },
 };
 
-// Every role, a role of the deployment among them, completing each phase a daemon can name for its
+// Every role, a role of the issue's plan among them, completing each phase a daemon can name for its
 // claim while the issue stands in each phase it can stand in, with the shared workspace standing
 // on `SIBLING`, and giving the report of that phase where the role writes one. The phase the
 // daemon names decides what is sent, and the issue's phase only whether that is the issue's own
@@ -556,7 +554,7 @@ test("the pane sends for the phase the daemon names for the claim, not one the r
 // other than an architect's, that has no run of a known phase at the issue's generation, or one of
 // no task of the plan. Every such completion is refused before the workspace is read, where the
 // role works the issue's phase as much as where it does not: the tester in testing, the
-// implementer in retro, a role of the deployment at its own step, the tester once the issue moved
+// implementer in retro, a role of the issue's plan at its own step, the tester once the issue moved
 // on to reviewing, and the merger on a done issue.
 test("a record that names no completion phase is refused before the workspace is read, wherever the issue stands", async () => {
   for (const [phase, role] of [
