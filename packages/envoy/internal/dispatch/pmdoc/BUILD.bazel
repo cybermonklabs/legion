@@ -73,6 +73,7 @@ go_library(
         "line_cursor.go",
         "line_suffix.go",
         "lines.go",
+        "link_definitions.go",
         "linkify.go",
         "list_spacing.go",
         "logged_error.go",
