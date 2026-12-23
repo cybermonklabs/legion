@@ -223,11 +223,11 @@ const InboxTakenReportSchema = z.object({
 })
 
 /** The bridge's report of a take whose transcript record is missing, on a `transcript_unread`
- *  answer or line: Claude Code took the Send, proved by evidence other than its row. The session
- *  posts it to Dispatch as the attempt's taken receipt in place of the cannot-tell reply
- *  (`DeliveryTake` in `@legion/contracts`, whose fields, words and limits it carries). A report
- *  past those limits, which Dispatch would refuse, reads as none, and the session posts the
- *  cannot-tell reply. */
+ *  answer or line, or on a `taken` line: Claude Code took the Send, proved by evidence other than
+ *  its row. The session posts it to Dispatch as the attempt's taken receipt in place of, or over,
+ *  the cannot-tell reply (`DeliveryTake` in `@legion/contracts`, whose fields, words and limits it
+ *  carries). A report past those limits, which Dispatch would refuse, reads as none, and the
+ *  session posts the cannot-tell reply, or nothing over it. */
 export type InboxTakenReport = z.output<typeof InboxTakenReportSchema>
 
 /** Where a receipt-capable notifier saves its holds (`InboxReceipts.bind`). Each method that
@@ -270,6 +270,13 @@ export interface InboxReceiptsHost {
    *  or, where the line carries the bridge's report of the take (`taken`), the taken receipt, and
    *  the Send watched for the `settled` line the bridge sends once a sync covers the row. */
   unread(hold: InboxHold, reason: string, taken: InboxTakenReport | undefined): Promise<void>
+  /** Takes the bridge's `taken` line of a hold, with its report of the take (`taken`): evidence
+   *  other than the Send's row, its echo or a result naming it alone, proved the take after the
+   *  bridge's `transcript_unread` answer or line of the Send went out, which told nothing of it.
+   *  It resolves once the taken receipt is posted, or nothing is left to post, since the bridge
+   *  sends the line again on each receipts connection until its ack. The Send stays watched for
+   *  the `settled` line a sync of its row sends, whose write receipt replaces the taken one. */
+  taken(hold: InboxHold, taken: InboxTakenReport): Promise<void>
   /** Takes the bridge's `handoff` line of a person's Send `hold` names: the bridge hands the line
    *  to Claude Code once this session acknowledges it. It resolves once Dispatch holds the Send's
    *  handoff record, or with none where Dispatch serves no route for that record, and the notifier
@@ -377,7 +384,7 @@ const REFUSALS_REMEMBERED = 3_000
 
 /** What the plugin reads on its receipts connection beyond `settled` and `refused`, which its
  *  opening line lists, so the bridge sends nothing else to a plugin that lists nothing. */
-const RECEIPTS_READS = ["transcript_unread", "rehand", "handoff"] as const
+const RECEIPTS_READS = ["transcript_unread", "taken", "rehand", "handoff"] as const
 
 export const ReceiptLineSchema = z.discriminatedUnion("kind", [
   z.object({
@@ -402,6 +409,12 @@ export const ReceiptLineSchema = z.discriminatedUnion("kind", [
     error: z.string().optional(),
     // A report Dispatch would refuse reads as none, rather than failing the line, which the bridge
     // would then send again on every receipts connection.
+    taken: InboxTakenReportSchema.optional().catch(undefined),
+  }),
+  z.object({
+    kind: z.literal("taken"),
+    id: z.string().min(1),
+    uuid: z.string().min(1),
     taken: InboxTakenReportSchema.optional().catch(undefined),
   }),
   z.object({
@@ -540,6 +553,10 @@ function reopenWithTimer(reopen: () => void, ms: number): () => void {
  * watched: a hold with no `ChannelHold`, saved as any hold is, whose later `settled` or `refused`
  * line, sent once the bridge's later evidence decides its attempt, goes to the host's `settled` or
  * `refused`. A bridge that sends no such line leaves the watch, and its receipts connection, open.
+ * Before its settled line, the bridge sends a `taken` line of such a watch, or of a hold whose
+ * `transcript_unread` line went out, where its echo or a result naming it alone proves the take
+ * only after that answer or line: its report goes to the host's `taken`, after what that line
+ * changes is saved, and the watch stays for the settled line.
  * A line that hands a person's Send over and is answered taken is watched the same way, for the
  * `settled` line the bridge sends of that take, which goes to the host's `settled` too: only that
  * line proves the Send's write where Claude Code reports no row of it. A line `receipts.rowSeen`
@@ -815,6 +832,14 @@ export function createInboxNotifier(
     await host?.unread([hold.id, hold.uuid], reason, line.taken)
   }
 
+  /** Hands the host the report of the bridge's `taken` line of `hold` (`InboxReceiptsHost.taken`)
+   *  once what a `transcript_unread` line of the hold read before it changes is saved: the taken
+   *  receipt goes over the cannot-tell reply that line posts. */
+  const takenLate = async (hold: Hold, taken: InboxTakenReport): Promise<void> => {
+    await hold.unread
+    await host?.taken([hold.id, hold.uuid], taken)
+  }
+
   /** Saves what the bridge's `refused` line of `hold` changes. A hold no frame holds ends once its
    *  host saved the refusal (`InboxReceiptsHost.refused`); a frame's hold ends at once and rejects
    *  its frame, but not a `frame_unrecorded` one below the third refusal, which the bridge keeps.
@@ -896,6 +921,11 @@ export function createInboxNotifier(
         })
       }
       acknowledgeAfter(socket, line, hold.unread)
+      return
+    }
+    if (line.kind === "taken") {
+      if (hold === undefined || line.taken === undefined) acknowledge(socket, line)
+      else acknowledgeAfter(socket, line, takenLate(hold, line.taken))
       return
     }
     const counted = `${key}\n${line.count}`

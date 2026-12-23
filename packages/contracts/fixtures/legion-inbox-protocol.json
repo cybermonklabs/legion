@@ -44,7 +44,7 @@
     "receipts": {
       "kind": "receipts",
       "id": "receipts-1",
-      "reads": ["transcript_unread", "rehand", "handoff"]
+      "reads": ["transcript_unread", "taken", "rehand", "handoff"]
     }
   },
   "answers": {
@@ -152,6 +152,12 @@
       "error": "no sync of the transcript covers this delivery's row",
       "taken": { "reason": "row_unsaved" }
     },
+    "taken": {
+      "kind": "taken",
+      "id": "evt-send",
+      "uuid": "0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e83",
+      "taken": { "reason": "row_unsaved" }
+    },
     "handoff": {
       "kind": "handoff",
       "id": "evt-send",
@@ -183,6 +189,12 @@
       "id": "evt-send",
       "uuid": "0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e83",
       "of": "transcript_unread"
+    },
+    "taken": {
+      "kind": "ack",
+      "id": "evt-send",
+      "uuid": "0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e83",
+      "of": "taken"
     },
     "handoff": {
       "kind": "ack",

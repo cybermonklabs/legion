@@ -1104,6 +1104,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  cannot-tell reply (`answerUnknownWrite`). In memory, as `cannotTell` is: the bridge sends its
    *  line again on each new receipts connection until it is acknowledged. */
   const takenReports = new Map<string, InboxTakenReport>()
+  /** The attempts whose taken receipt this process posted, oldest first, so a report the bridge
+   *  gives twice, on the Send's `transcript_unread` answer and its `taken` line, or on a `taken`
+   *  line it sends again, posts once (`answerTakenLine`). */
+  const takenPosted = new Set<string>()
   let recovering: Promise<void> | undefined
   let recoverAgain = false
   /** When, on the turn state's clock, Dispatch's router last answered a handoff record `404
@@ -1178,6 +1182,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       refused: (hold, reason, withdrawn) => lateRefusal(hold, reason, withdrawn),
       saveRow: (hold, row) => rehanded(hold, row),
       unread: (hold, _reason, taken) => answerUnreadLine(state, hold, taken),
+      taken: (hold, taken) => answerTakenLine(hold, taken),
       handedOver: (hold) => recordHandoff(hold),
     })
   }
@@ -1290,6 +1295,60 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     if (state.receiptAttempts().includes(key)) {
       throw new Error(`the cannot-tell reply of attempt ${key} is not recorded yet`)
     }
+  }
+
+  /** Takes the bridge's `taken` line of the attempt `hold` names, a watched Send's or a reserved
+   *  one's, with the bridge's report of a take that its echo or a result naming it alone proved
+   *  after its `transcript_unread` answer or line went out. Where the cannot-tell reply has not
+   *  posted, the report goes in its place, as one on that answer or line does
+   *  (`answerUnknownWrite`). Once it has, the report posts as the taken receipt over it, so the
+   *  person reads that the session took the Send and that its transcript record is not saved yet,
+   *  until the written receipt of the Send's settled line replaces it; a watch that line ended
+   *  meanwhile posts nothing. A report this process posted already, from that answer or an earlier
+   *  taken line, posts nothing more (`takenPosted`). It resolves once the receipt is posted, so the
+   *  inbox acknowledges the line only then; a receipt not posted rejects, and the line comes
+   *  again. */
+  const answerTakenLine = async (hold: InboxHold, taken: InboxTakenReport): Promise<void> => {
+    const late = lateWrite(hold)
+    const key = late?.key ?? settledAttempt(hold)
+    const attempt = key === undefined ? undefined : parseAttemptKey(key)
+    if (key === undefined || attempt === undefined || takenPosted.has(key)) return
+    if (state.receiptAttempts().includes(key)) {
+      if (!takenReports.has(key)) takenReports.set(key, taken)
+      await recoverUnknownWrites(options.sessionId())
+      if (state.receiptAttempts().includes(key)) {
+        throw new Error(`the taken receipt of attempt ${key} is not recorded yet`)
+      }
+      return
+    }
+    await actOnAttempt(key, async () => {
+      if (takenPosted.has(key) || (late !== undefined && lateWrites.get(hold[1]) !== late)) return
+      await postTakenReport({
+        report: taken,
+        delivery: { id: attempt.messageId, attempt: attempt.attempt },
+      })
+      rememberBounded(takenPosted, key, ANSWERED_DELIVERIES_MAX)
+    })
+  }
+
+  /** Posts the bridge's report `report` as the taken receipt of `delivery`, and records nothing:
+   *  its caller records what the post settles. */
+  const postTakenReport = async ({
+    report,
+    delivery,
+  }: {
+    readonly report: InboxTakenReport
+    readonly delivery: { readonly id: string; readonly attempt: number }
+  }): Promise<void> => {
+    const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
+    if (dispatch === undefined) throw new Error("Dispatch is not configured to record a take")
+    await posted(
+      delivery,
+      dispatch.confirmMessageDeliveryWritten(delivery.id, delivery.attempt, {
+        actor: { kind: "session", id: options.sessionId() },
+        taken: report,
+      }),
+    )
   }
 
   /** The reserved attempt whose line the bridge holds as `hold`: the one attempt of the hold's
@@ -3442,6 +3501,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           taken,
         }),
       )
+      rememberBounded(takenPosted, key, ANSWERED_DELIVERIES_MAX)
       await recordReply(key)
       takenReports.delete(key)
     }

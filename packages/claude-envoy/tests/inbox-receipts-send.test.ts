@@ -120,7 +120,8 @@ interface Line {
  *  behind it only once that handoff line is acknowledged; `written` lists the lines it handed to
  *  Claude Code, in that order. `reportTake` adds the bridge's report of the take (`taken`) to each
  *  answer with a code, as an answer coded transcript_unread carries it where evidence other than
- *  the Send's row proves the take. */
+ *  the Send's row proves the take. As the bridge does, it sends a taken line only on a receipts
+ *  connection whose opening line lists taken in its reads. */
 async function bridge(
   path: string,
   code: string | undefined,
@@ -138,9 +139,13 @@ async function bridge(
   const lines: Line[] = []
   const written: Line[] = []
   const receipts: Socket[] = []
+  /** What each receipts connection's opening line lists in its reads. */
+  const reading = new Map<Socket, readonly string[]>()
   // The receipts lines not acknowledged yet, which the bridge's journal owes and writes again on
   // each new receipts connection (`Journal.Receipts`).
   const owed: Record<string, unknown>[] = []
+  const reads = (socket: Socket, receipt: Record<string, unknown>): boolean =>
+    receipt["kind"] !== "taken" || (reading.get(socket)?.includes("taken") ?? false)
   /** The end of the bridge's queue while it asks for handoffs: each line is answered after it. */
   let queue = Promise.resolve()
   /** What each handoff line still unacknowledged lets go of once its ack comes, by id and uuid. */
@@ -157,7 +162,10 @@ async function bridge(
         lines.push(line)
         if (line.kind === "receipts") {
           receipts.push(socket)
-          for (const receipt of owed) socket.write(`${JSON.stringify(receipt)}\n`)
+          reading.set(socket, line.reads ?? [])
+          for (const receipt of owed) {
+            if (reads(socket, receipt)) socket.write(`${JSON.stringify(receipt)}\n`)
+          }
         }
         if (line.kind === "ack") {
           const acked = owed.findIndex(
@@ -235,7 +243,7 @@ async function bridge(
     const socket = await until("the receipts connection", () => receipts.at(-1))
     const line = { ...fields, id: about?.id ?? "evt-saved", uuid: about?.uuid ?? "uuid-saved" }
     owed.push(line)
-    if (socket.writable) socket.write(`${JSON.stringify(line)}\n`)
+    if (socket.writable && reads(socket, line)) socket.write(`${JSON.stringify(line)}\n`)
   }
   /** Asks for the handoff of `about` on the receipts connection, and resolves once the plugin has
    *  acknowledged that handoff line. */
@@ -289,6 +297,11 @@ async function bridge(
      *  `taken` is the bridge's report of a take evidence other than its row proves. */
     unread: (error = "no sync of the transcript has covered its row", taken?: object) =>
       receipt({ kind: "transcript_unread", error, ...(taken === undefined ? {} : { taken }) }),
+    /** A taken line: evidence other than the Send's row, its echo or a result naming it alone,
+     *  proved its take after its transcript_unread answer or line went out. */
+    taken: () => receipt({ kind: "taken", taken: TAKEN_ROW_UNSAVED }),
+    /** The acknowledgements of the Send's taken lines. */
+    takenAcks: () => lines.filter((line) => line.kind === "ack" && line.of === "taken"),
     /** A handoff line: the bridge hands the Send over once its handoff is recorded. */
     handoff: () => receipt({ kind: "handoff" }),
   }
@@ -1528,6 +1541,7 @@ async function unreadAtBridge(
   await until("the receipts connection", () => inbox.receipts[0])
   expect(inbox.lines.find((line) => line.kind === "receipts")?.reads).toEqual([
     "transcript_unread",
+    "taken",
     "rehand",
     "handoff",
   ])
@@ -1538,6 +1552,144 @@ async function unreadAtBridge(
   await until("the acknowledgement", () => inbox.lines.some((line) => line.kind === "ack"))
   expect(session.replies).toEqual([CANNOT_TELL])
   return sent
+}
+
+// The bridge sends a taken line of a Send whose transcript_unread answer or line went out with no
+// report of its take, since only the Send's row proved the take then, once its echo or a result
+// naming it alone proves it: after the answer at the bridge's bound, its echo, or after a stalled
+// sync of its row, whose bound sends the line, a result. The plugin posts that line's report as the
+// taken receipt over the cannot-tell reply, so the person reads that the session took the Send and
+// that its transcript record is not saved yet, and acknowledges the line once the receipt is
+// posted. The Send's row, once a sync covers it, still sends the settled line, whose write receipt
+// replaces the taken one.
+const TAKEN_ROW_UNSAVED = { reason: "row_unsaved" }
+
+const LATE_TAKES = [
+  [
+    "answer",
+    "a Send the bridge answered transcript_unread with no report, whose echo then proves its take,",
+  ],
+  [
+    "line",
+    "a held Send whose transcript_unread line at its row's stalled sync carried no report, whose take a result naming it then proves,",
+  ],
+] as const
+
+/** The pane and the bridge of a Send the bridge says transcript_unread of with no report, on
+ *  `surface`: the answer to its line, or the receipts line of the Send it held take_unrecorded,
+ *  once recovery has posted the cannot-tell reply; and the Send's line. */
+async function unreadUnreported(surface: "answer" | "line") {
+  const directory = scratch()
+  const inbox = await bridge(
+    join(directory, "inbox.sock"),
+    surface === "answer" ? "transcript_unread" : "take_unrecorded",
+  )
+  const session = await pane(directory)
+  try {
+    const sent =
+      surface === "answer"
+        ? await answeredUnread(session, inbox)
+        : await unreadAtBridge(session, inbox)
+    return { inbox, session, sent }
+  } catch (error) {
+    await session.close()
+    throw error
+  }
+}
+
+for (const [surface, send] of LATE_TAKES) {
+  test(`${send} gets one taken receipt with the report row_unsaved over the cannot-tell reply at the bridge's taken line, which is acknowledged`, async () => {
+    const { inbox, session } = await unreadUnreported(surface)
+    try {
+      await inbox.taken()
+      await until("the taken receipt", () => session.posts.some(([post]) => post === "taken"))
+      await until("the taken line's acknowledgement", () => inbox.takenAcks().length === 1)
+      await session.router().recover()
+      await actOnAttempt(KEY, () => undefined)
+      expect(session.posts).toEqual([
+        ["reply", CANNOT_TELL.result],
+        ["taken", MESSAGE, 1, TAKEN_ROW_UNSAVED],
+      ])
+    } finally {
+      await session.close()
+    }
+  })
+
+  test(`${send} and whose row then syncs gets one write receipt at the bridge's settled line, after the taken receipt, and no second`, async () => {
+    const { inbox, session } = await unreadUnreported(surface)
+    try {
+      await inbox.taken()
+      await until("the taken receipt", () => session.posts.some(([post]) => post === "taken"))
+      await inbox.settle()
+      await until("the write receipt", () => session.posts.some(([post]) => post === "written"))
+      await until(
+        "the watch's end saved",
+        async () => (await session.savedLateWrites()) === undefined,
+      )
+      await session.router().recover()
+      await actOnAttempt(KEY, () => undefined)
+      expect(session.posts).toEqual([
+        ["reply", CANNOT_TELL.result],
+        ["taken", MESSAGE, 1, TAKEN_ROW_UNSAVED],
+        ["written", MESSAGE, 1],
+      ])
+    } finally {
+      await session.close()
+    }
+  })
+}
+
+// The bridge sends a taken line once on each receipts connection until its ack, so a line whose
+// ack the bridge lost comes again: the receipt it posted stands, and nothing more is posted.
+test("a taken line that comes again, as after an ack the bridge lost, posts no second taken receipt", async () => {
+  const { inbox, session } = await unreadUnreported("answer")
+  try {
+    await inbox.taken()
+    await inbox.taken()
+    await until("both taken lines' acknowledgements", () => inbox.takenAcks().length === 2)
+    await session.router().recover()
+    await actOnAttempt(KEY, () => undefined)
+    expect(session.posts).toEqual([
+      ["reply", CANNOT_TELL.result],
+      ["taken", MESSAGE, 1, TAKEN_ROW_UNSAVED],
+    ])
+  } finally {
+    await session.close()
+  }
+})
+
+// A Send the bridge answers transcript_unread after the late take carries the bridge's report on
+// that answer, and the bridge sends the taken line too: the report is posted once, in place of the
+// cannot-tell reply, whether recovery posts it before the taken line comes or the line comes
+// first. A taken line that comes before recovery has posted the cannot-tell reply of an answer
+// with no report puts its report in that reply's place.
+for (const [report, order] of [
+  ["the report", "recovery, then the taken line"],
+  ["the report", "the taken line, then recovery"],
+  ["no report", "the taken line, then recovery"],
+] as const) {
+  test(`a Send the bridge answered transcript_unread with ${report} gets one taken receipt, and no cannot-tell reply, at ${order}`, async () => {
+    const directory = scratch()
+    const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
+    if (report === "the report") inbox.reportTake(TAKEN_ROW_UNSAVED)
+    const session = await pane(directory)
+    try {
+      expect(await session.deliver(1)).toBe("nak")
+      await until("the receipts connection of the watch", () => inbox.receipts[0])
+      if (order === "recovery, then the taken line") {
+        await session.router().recover()
+        expect(session.posts).toEqual([["taken", MESSAGE, 1, TAKEN_ROW_UNSAVED]])
+      }
+      await inbox.taken()
+      await until("the taken line's acknowledgement", () => inbox.takenAcks().length === 1)
+      await session.router().recover()
+      await actOnAttempt(KEY, () => undefined)
+      expect(session.posts).toEqual([["taken", MESSAGE, 1, TAKEN_ROW_UNSAVED]])
+      expect(session.replies).toEqual([])
+    } finally {
+      await session.close()
+    }
+  })
 }
 
 // The bridge's refused line of a watched Send says whether a Stop withdrew it (`withdrawn`): a
