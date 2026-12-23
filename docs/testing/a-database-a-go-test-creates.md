@@ -17,7 +17,6 @@ The setting is the database's, and a clone does not copy its template's, so each
 In Envoy, a test that already holds a server's URL makes its database with `internal/testpg/testdb`'s `DatabaseOn`, never `internal/testpg`'s:
 `testpg` links testcontainers, whose package init walks every process on the machine before any test runs, and on a box running some 26,000 processes that cost a test binary about 9.8 seconds of start (`GODEBUG=inittrace=1`).
 `testpg.URL`, which may start a container, keeps that cost for the tests that need it.
-The broker's `storetest` holds itself to it: `TestStoretestLinksNoContainerRuntime` fails when its dependencies reach testcontainers.
 
 A test that needs the schema takes a clone of a template its package migrated once, rather than running the migrations itself:
 `packages/daemon/internal/testpg`'s `Clone` answers the clone's URL, `ClonePool` an open `pgxpool` on it and `CloneStore` the opened store, each dropped when the test ends, and the package's `TestMain` is `testpg.Main("<prefix>", m.Run)`, which drops the template when the run ends and composes with the `TestMain` a package already has (`testpg.Main(prefix, func() int { return testnats.Main(m) })`).
@@ -61,7 +60,7 @@ A clone copies the template's files between two checkpoints, which took about 80
 So two spare makers (`testdb.Template`'s `makeSpares`) each make a clone of `Main`'s prefix ahead of the test that asks for one, on the admin connections no drop holds, and `Main` drops the spares they hold when the run ends; a clone of another prefix is made when it is asked for.
 
 A scratch Dispatch that `internal/daemon`'s tests start from this process's build starts on a file copy of one template database, with JIT off, at a URL of `testdb.DatabaseURL` with no pgxpool key, because a child process reads it (`scratchDispatchClone`).
-A boot on an empty database runs Dispatch's newest migration baseline and then each migration file the baseline does not name before it serves, except three optional index migrations, which `Store.MigrateForServing` leaves and `Store.MigrateDeferredIndexes` builds once it serves.
+A boot on an empty database runs Dispatch's newest migration baseline and then each migration file the baseline does not name before it serves, except six optional index migrations, which `Store.MigrateForServing` leaves and `Store.MigrateDeferredIndexes` builds once it serves.
 The template's build deletes the `duty_passes` rows its boot wrote, so a copy's periodic duties run at its boot as a fresh database's do.
 A build that fails fails its test and every later test that asks for the template, with its error, and no test falls back to an empty database.
 A scratch Dispatch of an archived checkout's binary still gets an empty database (`testdb.PlainDatabase`), since that binary migrates the schema of another build.

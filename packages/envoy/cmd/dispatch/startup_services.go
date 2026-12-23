@@ -292,6 +292,8 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.Decider = newDecider(boot.Decision)
 	built.SignInRule = signInRule(boot)
 	built.AgentTokens = boot.AgentTokens
+	built.Admins = boot.Admins
+	built.AccessAccounts = boot.AccessAccounts
 	built.NewIssueLabel = boot.NewIssueLabel
 	built.NewIssueSession = boot.NewIssueSession
 	built.ServedOrigins = boot.ServedOrigins
@@ -305,6 +307,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.EnvoyGoogleAudience = boot.EnvoyGoogleAudience
 	built.EnvoyCallDeadline = boot.EnvoyCallDeadline
 	built.GitHubAPIBase = boot.GitHubAPIBase
+	built.ResultsGitHubTokenSource = boot.ResultsGitHubTokenSource
 	// The link names the App main loaded: DISPATCH_APP_CLIENT_ID's client id where it is set,
 	// which the App's own client id then is, and app.json's where only that file names the App.
 	built.GitHubLink = boot.GitHubLink

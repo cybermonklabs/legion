@@ -1,5 +1,5 @@
 import { isEventType } from "@legion/contracts/dispatch-api-constants";
-import { focusManager, type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 
 import { reaskHeldCredentialList } from "../features/credentials/pending";
@@ -16,12 +16,7 @@ import { liveSocketFor } from "./live-socket";
 import { inboxQuery } from "./queries";
 import { countHeldRefreshes, TEST_HOOKS } from "./query-activity";
 import { hearLiveEvent } from "./query-client";
-import {
-  type RefreshTarget,
-  refreshOnFocus,
-  refreshQueries,
-  trackQueryFetches,
-} from "./query-refresh";
+import { type RefreshTarget, refreshQueries, trackQueryFetches } from "./query-refresh";
 import type { AuthenticatedUser, DispatchEvent } from "./types";
 
 const inboxQueryKey = inboxQuery().queryKey;
@@ -76,9 +71,6 @@ export function prependEventToLog(queryClient: QueryClient, event: DispatchEvent
 // the refresh scheduler (`api/query-refresh.ts`) as one batch, 100ms after the first event of the
 // burst - later events join the pending batch but do not extend the window.
 export const BATCH_WINDOW_MS = 100;
-
-// Give a replay or event batch one more interval to reach the scheduler before a visibility read.
-const INBOX_FOCUS_WAIT_MS = BATCH_WINDOW_MS * 2;
 
 // Only an incomplete replay refreshes the whole cache. It also withdraws snippet authority.
 // Repeated gaps share one leading/trailing throttle so a rolling
@@ -240,19 +232,27 @@ export function useEventFeed({
     const stop = liveSocketFor(queryClient).subscribeEvents({
       since: () => (cursor === null ? null : cursor.toString()),
       onStart: (since, afterGap, replayComplete) => {
-        const resumed = cursor !== null;
         if (cursor === null) {
           cursor = eventPosition(since);
         }
-        // A first subscription without a cursor starts at the head and requests no replay.
-        // For any resume, the server decides whether the replay covered it, even when the
-        // socket rotated normally. A refused replay cannot repair cached reads by itself.
-        const missedReplay = !replayComplete && (resumed || afterGap);
         if (!replayComplete) invalidateGitHubSnippets();
-        if (missedReplay) {
+        if (!afterGap) {
+          return;
+        }
+        // Events may have committed while nothing carried the feed - or, when the first handshake
+        // failed, since the page's own reads - so Dispatch queries refresh, once the
+        // feed has started again (refreshing at each send would refetch everything again and
+        // again while Dispatch cannot start it), unless Dispatch says this subscription replays
+        // every event after the resume it was sent (`replay_complete`: a resume the log still
+        // holds): those events refresh what they changed, as any other does. A resume above a
+        // reset log's head says no such thing. The scheduler excludes live-owned and GitHub
+        // queries: Dispatch events change neither. The refresh runs at the start itself, which
+        // follows a reopen `reconnectDelayMs` (`api/live-socket.ts`) already spreads after a
+        // dropped socket, so it waits no further: tabs a restart dropped together and Dispatch
+        // does not replay in full refresh spread as well.
+        if (!replayComplete) {
           refreshEverything();
         }
-        if (!afterGap && !missedReplay) return;
         // The one query a refresh skips: a credential list held at `null` (no broker), which a
         // server restarted since with a broker configured would now answer with a list. A
         // restart replays nothing that says so.
@@ -313,13 +313,9 @@ export function useEventFeed({
         queueRefresh(targets);
       },
     });
-    const stopFocus = focusManager.subscribe((focused) => {
-      if (focused) refreshOnFocus(queryClient, inboxQueryKey, INBOX_FOCUS_WAIT_MS);
-    });
 
     return () => {
       stop();
-      stopFocus();
       window.clearTimeout(flush);
       window.clearTimeout(wholeCacheTrailing);
       pending = [];
