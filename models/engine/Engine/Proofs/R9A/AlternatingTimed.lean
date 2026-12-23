@@ -136,6 +136,7 @@ private theorem noTimedEngine {f : TimedFleet.State} {part : Part} {e : Engine.V
     cases (quiet.noParent _).symm.trans parent
   case commitDuty => exact (Option.noConfusion ((quiet.noPending _).symm.trans (by assumption)) : False)
   case refuseStaleDuty => exact (Option.noConfusion ((quiet.noPending _).symm.trans (by assumption)) : False)
+  case rearmDuty => exact (Option.noConfusion ((quiet.noPending _).symm.trans (by assumption)) : False)
   case commitParentChoice => exact (Option.noConfusion ((quiet.noChoice _).symm.trans (by assumption)) : False)
   case cancelParentChoice =>
     have no : ∀ k, (f.fleet.engine.owed k).isSome = false := by intro k; rw [quiet.noOwed]; rfl

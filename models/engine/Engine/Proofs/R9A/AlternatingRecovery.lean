@@ -1331,6 +1331,11 @@ theorem alternatingScopedServices (merge : OpaqueMerge.State) {selects}
     cases active.symm.trans draining
   | attachedDisposition i ep source =>
     cases facts.noAttached.symm.trans selected.1
+  | dutyDisposition i ep duty =>
+    obtain ⟨record, _, allowed⟩ := selected
+    obtain ⟨_, _, _, _, _, draining, _⟩ := allowed
+    obtain ⟨_, active⟩ := facts.noDraining i
+    cases active.symm.trans draining
 
 theorem alternatingReleaseOperator (merge : OpaqueMerge.State) :
     ReleaseOperatorService (alternatingSettledTail merge) := by
@@ -1687,7 +1692,7 @@ private theorem trackingRaw {s t : RuleRunner.State} {p e} (move : RuleRunner.St
   · cases move
     exact .openChoice _ _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption) (by assumption)
   · cases move
-    exact .dutyInput _ (by assumption) (by assumption)
+    exact .dutyInput _ (by assumption) (by assumption) (by assumption)
 
 private def workerCursor (merge : OpaqueMerge.State) : GapControls.Cursor :=
   published (grantCursor merge) .dispatch

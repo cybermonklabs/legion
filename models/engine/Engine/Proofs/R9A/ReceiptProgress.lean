@@ -1,4 +1,4 @@
-import Engine.Proofs.R9.Delivery
+import Engine.Proofs.R9A.AccountableReceipt
 
 namespace Engine.V7.Contracts.Proofs.R9A
 
@@ -91,13 +91,17 @@ private theorem dutyDeliveryKeepsModes (s : RuleRunner.State) (duty : NativeDuti
 private theorem opportunityEnabled (r : Runner Original) (boot : Boots r) (n : Nat) (key : EscalationKey)
     (duty : DutyId) (attempt : SessionId) (present : DeliveryOpportunity r n key duty attempt) :
     DutyDeliveryEnabled r n duty.native attempt := by
-  obtain ⟨⟨openDuty, current, _, _, _⟩, reader, fresh, urgent⟩ := present
+  obtain ⟨⟨openDuty, current, _, _, _⟩, reader, fresh, accountable, urgent⟩ := present
   have openNative : NativeDuties.Open (timed (r.state n)) key duty.native := by cases duty <;> exact openDuty
   have existsIssue : HasIssue (r.state n) := by
     obtain ⟨row, found, _⟩ := current
     exact ⟨key.issue, row, found⟩
-  exact ⟨⟨_, _, _, .delivery _ _ _ _ _ key openNative current reader fresh,
-    dutyDeliveryKeepsModes _ _ _ (keepsAtIssue r boot n existsIssue)⟩, urgent⟩
+  refine ⟨⟨_, _, _, .delivery _ _ _ _ _ key openNative current reader fresh,
+    dutyDeliveryKeepsModes _ _ _ (keepsAtIssue r boot n existsIssue), ?_⟩, urgent⟩
+  intro observed recorded
+  have exactKey : key = observed := Option.some.inj (by simpa [put] using recorded)
+  subst observed
+  exact accountable
 
 private theorem serviceFor (r : Runner Original) (daemon : DaemonService r) (duty : DutyId) (attempt : SessionId) :
     DutyService r duty.native attempt := by
@@ -113,7 +117,7 @@ theorem recurringDeliveryOpportunitySettles (r : Runner Original) (input : Input
     (daemon : DaemonService r) (n : Nat) (key : EscalationKey) (duty : DutyId) (attempt : SessionId)
     (recurs : ∀ k ≥ n, ∃ m ≥ k, DeliveryOpportunity r m key duty attempt) :
     DeliveryOutcome r (project r input) n key duty := by
-  apply Proofs.R9.recurringDutyDelivered r input n key duty attempt (serviceFor r daemon duty attempt)
+  apply recurringAccountableDutyDelivered r input n key duty attempt (serviceFor r daemon duty attempt)
   intro k later
   obtain ⟨m, after, present⟩ := recurs k later
   exact ⟨m, after, opportunityEnabled r boot m key duty attempt present⟩
