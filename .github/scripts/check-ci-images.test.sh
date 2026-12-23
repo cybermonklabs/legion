@@ -142,6 +142,7 @@ fixture() {
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/docker" \
     "$root/.github/actions/pull-test-images" \
     "$root/.github/pgvector-textsearch" "$root/.github/tar-build" "$root/.github/ci-tools" \
+    "$root/.github/runner-image" \
     "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
     "$root/packages/envoy/infra/frontdoor-tailscale" \
     "$root/packages/daemon/docker" \
@@ -222,6 +223,10 @@ YAML
   cat > "$root/.github/tar-build/tar-build.Dockerfile" <<YAML
 FROM $REGISTRY@$NATS
 RUN echo the tar builder packages
+YAML
+  cat > "$root/.github/runner-image/runner.Dockerfile" <<YAML
+FROM $REGISTRY@$NATS
+RUN echo the runner image
 YAML
   cat > "$root/.github/ci-tools/ci-tools.Dockerfile" <<YAML
 FROM $REGISTRY@$NATS

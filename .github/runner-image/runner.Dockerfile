@@ -29,7 +29,9 @@ RUN set -eu; \
       "deb [check-valid-until=no] https://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}/ trixie-security main" \
       > /etc/apt/sources.list.d/legion-snapshot.list; \
     rm /etc/apt/sources.list.d/debian.sources; \
-    apt-get -o Acquire::Retries=3 update; \
+    printf '%s\n' 'Acquire::https::CaInfo "/etc/ssl/certs/ca-certificates.crt";' \
+      > /etc/apt/apt.conf.d/90legion-ca; \
+    apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update; \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       ca-certificates curl file git jq openssh-client python3 python3-yaml unzip xz-utils zip; \
     rm -rf /var/lib/apt/lists/* /var/log/apt/* /var/log/dpkg.log /var/cache/ldconfig/aux-cache; \
@@ -79,7 +81,7 @@ LABEL org.opencontainers.image.description="Legion's Linux Bazel runner"
 COPY --from=rootfs / /
 
 ENV BAZELISK_HOME=/opt/legion/bazelisk \
-    USE_BAZEL_VERSION=${BAZEL_VERSION} \
+    USE_BAZEL_FALLBACK_VERSION=${BAZEL_VERSION} \
     PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     HOME=/home/runner
 WORKDIR /home/runner
