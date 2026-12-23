@@ -825,13 +825,13 @@ func DispatchReservedDurables() []string {
 // payload onto a session's frames, since
 // NATS checks no push consumer's deliver subject. Publish, in this order: the stream calls and
 // acknowledgements of each durable it takes over (DispatchDurables), the CI intake's calls, the
-// merge bot's runner durable's calls, the KV calls for its webhook-redelivery bucket, every
-// session's agent stream control subject, the document-room subjects, and last the read of the
-// stream's consumer names (migrationNames), with which the start of the listener beside
-// envoy-dispatch, an owning one, lists the consumers of a stream that still carries the role lanes;
-// envoy-dispatch's own start owns no stream. This user reads no consumer but Dispatch's durables and
-// its listener's, so that start is refused the read of the first other consumer it lists, and
-// returns the refusal.
+// merge bot's runner durable's calls, the KV calls for its webhook-redelivery bucket, the info of
+// ClickHouse's durable, every session's agent stream control subject, the document-room subjects,
+// and last the read of the stream's consumer names (migrationNames), with which the start of the
+// listener beside envoy-dispatch, an owning one, lists the consumers of a stream that still
+// carries the role lanes; envoy-dispatch's own start owns no stream. This user reads no consumer
+// but Dispatch's durables, its listener's and ClickHouse's durable, so that start is refused the
+// read of the first other consumer it lists, and returns the refusal.
 // Subscribe: every session's agent stream frames, and the document-room subjects.
 //
 // Dispatch's CI intake creates dispatch-ci itself with action create (bus.Client.CreateCIDurable).

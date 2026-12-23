@@ -13,10 +13,11 @@
 --   and the lifetime's own start to that record;
 --   unproven_tail: what follows a lifetime's last record may be lost: after a stopping record whose
 --   Shutdown did not complete or that counts an open relay socket, to 60 seconds after it or to
---   the start of the replica's next lifetime where that comes first, since every listener exits
---   right after its stopping record and no pod's grace period passes 60 seconds; and after the last
---   kept record of a lifetime with no kept stopping record, as a killed process's, to the start of
---   the replica's next lifetime or to the window's end.
+--   the start of the replica's next lifetime where that comes first, since a listener's ordered
+--   stop exits within its budget, 28 seconds from the stop's start, which ends before 60 seconds
+--   after its stopping record; and after the last kept record of a lifetime with no kept stopping
+--   record, as a killed process's, to the start of the replica's next lifetime or to the window's
+--   end.
 --
 -- The records are read over every kept entry of the copy, so a kept record after the window bounds
 -- a lifetime's tail at its end, and one before it bounds its start. A stopping record whose

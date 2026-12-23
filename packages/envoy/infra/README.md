@@ -8365,7 +8365,7 @@ consumers, reads each one it listed, updates each whose one filter is `notificat
 purges the role lanes.
 The set grants the list (`$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`) and, through the session consumers' calls, the read and update of every consumer, but not the purge of `ENVOY_NOTIFICATIONS`.
 On such a stream, as on a hub given a backup of one, the server refuses the migration at its purge.
-The listener beside `envoy-dispatch`, which shares Dispatch's user and owns the stream (`bus.ConnectOwningStream`), attempts the same migration: its grant holds the list but reads no consumer but Dispatch's own durables and its listener's, so the server refuses it the read of the first other consumer the list names, and the start returns that refusal, naming the consumer.
+The listener beside `envoy-dispatch`, which shares Dispatch's user and owns the stream (`bus.ConnectOwningStream`), attempts the same migration: its grant holds the list but reads no consumer but Dispatch's own durables, its listener's and ClickHouse's durable (`bus.ClickHouseDurable`), so the server refuses it the read of the first other consumer the list names, and the start returns that refusal, naming the consumer.
 `envoy-dispatch` itself connects with `bus.Connect` and does not attempt the stream migration.
 It does not set the stream's byte limit; `streamMaxBytes` applies only to the dispatch-listener.
 
@@ -8386,7 +8386,8 @@ go test -count=1 -tags pulumilive -v -timeout 15m ./host/
 
 The unit tests need no Pulumi CLI and no Docker. The `gcp` ones run the rendered shell scripts
 under `/bin/sh` (`ENVOY_TEST_SHELL=bash` runs them under bash) and need `curl`, `jq`, `openssl`,
-`blkid`, `mkfs.ext4` and GNU `cmp` on the machine; without one they fail, they do not skip.
+`blkid`, `mkfs.ext4` and GNU `cmp` on the machine; `host`'s watchdog test runs both watchdog
+scripts under bash with the machine's `jq`. Without one of them those tests fail; they do not skip.
 
 `gcp`'s `TestTheScriptFixturesWriteEachTemporaryPathAsOneShellWord` (`gcp/quoted_paths_test.go`)
 runs the script tests of `gcp/data_disk_test.go` and `gcp/tailnet_service_test.go` again, as its

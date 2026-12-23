@@ -14,8 +14,10 @@ body: |-
   of the process takes. Every 60 seconds each program writes an `envoy.mark` line with the last
   number it issued, and the listener's mark also names the roles it holds, so a lost line shows as
   a gap. A write never waits for standard error: a line the queue (4096 lines and 4 MiB) has no
-  room for is lost and shows as a gap, and each program writes what is queued before it exits,
-  within its own stop budget.
+  room for is lost and shows as a gap. Dispatch and the intake receiver write what is queued
+  before each exit, until half a second before their runtime's kill counted from the signal's
+  arrival, and for at most 5 seconds on an exit no signal began; the listener writes it on its
+  ordered stop within that stop's budget, and its other exits write nothing more.
   At production's rates the lines are about 6 to 7 million a day, about $4 a day in Cloud Logging,
   and `dispatch-ci`'s add at most about 2 million a day, about $1 a day, by GitHub's webhook rate on
   2026-12-01;
