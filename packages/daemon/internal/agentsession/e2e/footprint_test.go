@@ -681,6 +681,11 @@ func (r *rig) measureSteps(sid uuid.UUID, from int64, rule string, offset, want 
 		if res.Status != event.StatusOK || res.Result.IsError {
 			t.Fatalf("step %d: call %q ended %s: %s", k, call, res.Status, resultText(res))
 		}
+		// A real call prints, and its output reaches the log before the next request. A step whose
+		// tool printed nothing measures a step without that cost.
+		if res.OutputRef == nil || res.OutputRef.To < 1 {
+			t.Fatalf("step %d: call %q stored no output chunk; a measured step's tool must print", k, call)
+		}
 		times := [...]time.Time{reqs[k].Answered, reply.At, plan.At, start.At, result.At, reqs[k+1].Received}
 		for i := range samples {
 			samples[i] = append(samples[i], times[i+1].Sub(times[i]))

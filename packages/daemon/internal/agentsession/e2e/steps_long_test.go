@@ -59,7 +59,7 @@ func stepLongWindow(t *testing.T, m mode, start, stop int) {
 		var first event.ModelReply
 		r.waitStepEvent(t, sid, last, event.KindModelReply, &first)
 		read := r.dbRead.Load()
-		wantArgs := fmt.Sprintf(`{"command":"true step %d"}`, start)
+		wantArgs := fmt.Sprintf(`{"command":"echo step %d"}`, start)
 		if first.Step != start+1 || len(first.Items) != 1 || first.Items[0].Arguments != wantArgs {
 			t.Fatalf("step window resumed at the wrong depth: reply step %d items %+v, want step %d calling %s", first.Step, first.Items, start+1, wantArgs)
 		}
@@ -111,7 +111,7 @@ func checkStepPrefix(t *testing.T, request json.RawMessage, count int) {
 		for _, block := range message.Content {
 			switch block.Type {
 			case "tool_use":
-				want := fmt.Sprintf("true step %d", seen)
+				want := fmt.Sprintf("echo step %d", seen)
 				if pending != "" || block.ID == "" || block.Name != "bash" || block.Input.Command != want {
 					t.Fatalf("prefix exchange %d used %+v with %q pending, want bash %q", seen, block, pending, want)
 				}
@@ -132,7 +132,8 @@ func checkStepPrefix(t *testing.T, request json.RawMessage, count int) {
 
 // seedStepPrefix installs the input, open turn and already completed exchanges
 // in one transaction. Use the live schemas and event codec: the real driver
-// must replay these rows before it asks the mock model for the next step.
+// must replay these rows before it asks the mock model for the next step. Each
+// call's result and output chunk are those the printing command leaves.
 func seedStepPrefix(t *testing.T, r *rig, prompt string, count int) (uuid.UUID, int64) {
 	t.Helper()
 	owner := event.Person("e2e-owner@example.com")
@@ -153,6 +154,7 @@ func seedStepPrefix(t *testing.T, r *rig, prompt string, count int) (uuid.UUID, 
 	}
 	defer tx.Rollback(r.ctx)
 	rows := make([][]any, 0, 2+4*count)
+	chunks := make([][]any, 0, count)
 	add := func(kind event.Kind, author event.Author, epoch int, actor any, body any) {
 		ev, err := event.New(kind, author, body)
 		if err != nil {
@@ -167,7 +169,8 @@ func seedStepPrefix(t *testing.T, r *rig, prompt string, count int) (uuid.UUID, 
 	add(event.KindTurnStarted, event.AuthorDriver, 1, nil, event.TurnStarted{Turn: 1, InputSeqs: []int64{1}})
 	for i := range count {
 		call := fmt.Sprintf("t1s%d_toolu_s%d_c0", i+1, i)
-		args := fmt.Sprintf(`{"command":"true step %d"}`, i)
+		args := fmt.Sprintf(`{"command":"echo step %d"}`, i)
+		output := fmt.Sprintf("step %d\n", i)
 		add(event.KindModelReply, event.AuthorDriver, 1, nil, event.ModelReply{
 			Turn: 1, Step: i + 1, Provider: "mock", API: "anthropic-messages", Model: "mock-model", APIVersion: "2023-06-01",
 			Items:  []event.Item{{Type: event.ItemFunctionCall, CallID: call, Name: "bash", Arguments: args}},
@@ -178,13 +181,17 @@ func seedStepPrefix(t *testing.T, r *rig, prompt string, count int) (uuid.UUID, 
 		})
 		add(event.KindToolStarted, event.AuthorExecutor, 1, nil, event.ToolStarted{CallID: call, ExecutorID: executorID, PID: 1, PGID: 1})
 		add(event.KindToolResult, event.AuthorExecutor, 1, nil, event.ToolResult{
-			CallID: call, Status: event.StatusOK, Result: event.TextResult("", false), ExitCode: new(int),
+			CallID: call, Status: event.StatusOK, Result: event.TextResult(output, false), OutputRef: &event.OutputRef{From: 0, To: 1}, ExitCode: new(int),
 		})
+		chunks = append(chunks, []any{sid, call, 0, []byte(output)})
 	}
 	const table = "events"
 	n, err := tx.CopyFrom(r.ctx, pgx.Identifier{table}, []string{"session_id", "seq", "kind", "author", "epoch", "body", "actor"}, pgx.CopyFromRows(rows))
 	if err != nil || n != int64(len(rows)) {
 		t.Fatalf("copied %d of %d fixture events: %v", n, len(rows), err)
+	}
+	if copied, err := tx.CopyFrom(r.ctx, pgx.Identifier{"output_chunks"}, []string{"session_id", "call_id", "n", "bytes"}, pgx.CopyFromRows(chunks)); err != nil || copied != int64(len(chunks)) {
+		t.Fatalf("copied %d of %d fixture output chunks: %v", copied, len(chunks), err)
 	}
 	res, err := tx.Exec(r.ctx, `update sessions set head_seq=$2, lease_epoch=1, open_turn=1 where id=$1`, sid, n)
 	if err != nil || res.RowsAffected() != 1 {
