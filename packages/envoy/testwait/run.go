@@ -86,8 +86,8 @@ func ByOuterDeadline(deadline time.Time, bounded bool) (time.Time, bool) {
 
 // Run runs m's tests, m.Run, with go test's alarm due by OuterDeadline, and returns m.Run's code.
 // Every TestMain runs its tests through Run, its own module's Run (Envoy's and the daemon's
-// internal/testwait call this one), or a helper that calls Run, and the check of
-// run_callers_test.go refuses any other use of m.Run in the repository's Go modules.
+// internal/testwait call this one), or a helper that calls Run. The per-package testmainrun
+// analyzer reports other uses of m.Run.
 //
 // Go starts its alarm inside m.Run, at the -test.timeout span from then, and rules_go sets that
 // span from TEST_TIMEOUT, which deadline.sh sets to the whole budget. So a TestMain that spends part

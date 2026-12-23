@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"runtime/debug"
@@ -32,6 +33,11 @@ const (
 	countedShapeEnv = "PMDOC_COUNTED_SHAPE"
 	countedOpEnv    = "PMDOC_COUNTED_OP"
 	countedSizeEnv  = "PMDOC_COUNTED_SIZE"
+)
+
+const (
+	countedBinaryEnv  = "PMDOC_COUNTED_BINARY"
+	countedModulesEnv = "PMDOC_COUNTED_MODULES"
 )
 
 // countedMark begins the line that proves the requested child operation ran and reports its result.
@@ -174,10 +180,9 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// countedCommand waits on the test's deadline and keeps the command's output with a failure. It
-// runs in dir, or in the test's own working directory when dir is empty.
+// countedCommand waits on the test's deadline and keeps the command's output with a failure.
 // Go writes module-download diagnostics to standard error, not to its package-data stream.
-func countedCommand(t *testing.T, what string, env []string, dir, binary string, args ...string) ([]byte, error) {
+func countedCommand(t *testing.T, what string, env []string, binary string, args ...string) ([]byte, error) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	// A subprocess of go can inherit these descriptors. Files let the wait end
@@ -194,7 +199,6 @@ func countedCommand(t *testing.T, what string, env []string, dir, binary string,
 	}
 	defer stderr.Close()
 	cmd := exec.CommandContext(ctx, binary, args...)
-	cmd.Dir = dir
 	if len(env) != 0 {
 		cmd.Env = append(cmd.Environ(), env...)
 	}
@@ -220,41 +224,36 @@ func countedCommand(t *testing.T, what string, env []string, dir, binary string,
 	return out, nil
 }
 
-// buildCounted instruments every non-standard dependency and countedStdPackages in count mode,
-// builds internal/bytealg from genbytealg's overlay (countedStdToolchain), and refuses a build
-// whose standard-library counts are dead (countedStdLive). The command-line -race=false overrides
-// GOFLAGS, including when cgo is disabled.
+// buildCounted takes the binary and module map Bazel built (pmdoc_counted_binary), or, under go
+// test outside Bazel, builds the same binary itself: count mode over every non-standard dependency
+// and countedStdPackages, with internal/bytealg from genbytealg's overlay (countedStdToolchain).
+// Either way it refuses a binary whose standard-library counts are dead (countedStdLive). The
+// command-line -race=false overrides GOFLAGS, including when cgo is disabled.
 func buildCounted(t *testing.T) error {
 	t.Helper()
-	// go runs in the checkout's copy of this package: under Bazel the test's working directory is
-	// its runfiles tree, which holds no module (testcheckout).
-	checkout, err := testcheckout.Find()
-	if err != nil {
-		return err
+	if os.Getenv("TEST_SRCDIR") != "" {
+		binary, modules := os.Getenv(countedBinaryEnv), os.Getenv(countedModulesEnv)
+		if binary == "" || modules == "" {
+			return fmt.Errorf("the counted Bazel target must declare both %s and %s", countedBinaryEnv, countedModulesEnv)
+		}
+		listed, err := os.ReadFile(testcheckout.Runfile(modules))
+		if err != nil {
+			return fmt.Errorf("read the counted module map: %w", err)
+		}
+		countedBuild.binary = testcheckout.Runfile(binary)
+		if _, countedBuild.modules, err = countedPackages(listed); err != nil {
+			return err
+		}
+		return countedStdLive(t, countedBuild.binary)
 	}
-	listed, err := countedCommand(t, "list the packages to count", nil, checkout, "go", "list", "-race=false", "-deps",
+	listed, err := countedCommand(t, "list the packages to count", nil, "go", "list", "-race=false", "-deps",
 		"-f", "{{if not .Standard}}{{.ImportPath}} {{with .Module}}{{.Path}}{{end}}{{end}}", ".")
 	if err != nil {
 		return err
 	}
-	var packages []string
-	modules := make(map[string]string)
-	for _, line := range strings.Split(string(listed), "\n") {
-		if line == "" {
-			continue
-		}
-		pkg, module, ok := strings.Cut(line, " ")
-		if !ok || pkg == "" || module == "" || strings.ContainsAny(module, " \t") {
-			return fmt.Errorf("go list did not name a package and its module in %q", line)
-		}
-		packages = append(packages, pkg)
-		modules[pkg] = module
-	}
-	if len(packages) < 2 {
-		return fmt.Errorf("go list named %d packages to count, want pmdoc and its non-standard dependencies", len(packages))
-	}
-	if _, ok := modules["github.com/yuin/goldmark/extension"]; !ok {
-		return fmt.Errorf("go list did not name github.com/yuin/goldmark/extension among the counted packages")
+	packages, modules, err := countedPackages(listed)
+	if err != nil {
+		return err
 	}
 	dir, err := os.MkdirTemp("", "pmdoc-counted-")
 	if err != nil {
@@ -266,17 +265,40 @@ func buildCounted(t *testing.T) error {
 	}
 	countedBuild.dir = dir
 	countedBuild.binary = filepath.Join(dir, "pmdoc.test")
-	toolchain, err := countedStdToolchain(t, checkout, dir)
+	toolchain, err := countedStdToolchain(t, dir)
 	if err != nil {
 		return err
 	}
-	if _, err := countedCommand(t, "build the counted pmdoc test binary", toolchain.env, checkout, toolchain.binary, "test", "-c", "-race=false",
+	if _, err := countedCommand(t, "build the counted pmdoc test binary", toolchain.env, toolchain.binary, "test", "-c", "-race=false",
 		"-overlay="+toolchain.overlay, "-cover", "-covermode=count", "-coverpkg="+strings.Join(slices.Concat(packages, countedStdPackages), ","),
 		"-o", countedBuild.binary, "."); err != nil {
 		return err
 	}
 	countedBuild.modules = modules
 	return countedStdLive(t, countedBuild.binary)
+}
+
+func countedPackages(listed []byte) ([]string, map[string]string, error) {
+	var packages []string
+	modules := make(map[string]string)
+	for _, line := range strings.Split(string(listed), "\n") {
+		if line == "" {
+			continue
+		}
+		pkg, module, ok := strings.Cut(line, " ")
+		if !ok || pkg == "" || module == "" || strings.ContainsAny(module, " \t") {
+			return nil, nil, fmt.Errorf("go list did not name a package and its module in %q", line)
+		}
+		packages = append(packages, pkg)
+		modules[pkg] = module
+	}
+	if len(packages) < 2 {
+		return nil, nil, fmt.Errorf("go list named %d packages to count, want pmdoc and its non-standard dependencies", len(packages))
+	}
+	if _, ok := modules["github.com/yuin/goldmark/extension"]; !ok {
+		return nil, nil, fmt.Errorf("go list did not name github.com/yuin/goldmark/extension among the counted packages")
+	}
+	return packages, modules, nil
 }
 
 // readCountedProfile reads the text file that testing writes when the child finishes.
@@ -309,7 +331,7 @@ func runCountedChild(t *testing.T, binary, what, profile string, env ...string) 
 	if inherited := os.Getenv("GODEBUG"); inherited != "" {
 		godebug = inherited + "," + godebug
 	}
-	output, err := countedCommand(t, what, append(env[:len(env):len(env)], "GODEBUG="+godebug), "", binary, args...)
+	output, err := countedCommand(t, what, append(env[:len(env):len(env)], "GODEBUG="+godebug), binary, args...)
 	if err != nil {
 		return countedMeasurement{}, err
 	}
@@ -562,20 +584,19 @@ func measureCountedOperation(t *testing.T, measured countedMeasurement, run func
 	runtime.MemProfileRate = 1
 	runtime.GC()
 	runtime.GC()
-	bookkeepingBefore := runtimeBookkeepingBytes()
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	defer debug.SetMemoryLimit(debug.SetMemoryLimit(min(debug.SetMemoryLimit(-1), countedWindowMemoryLimit)))
 
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	start := readCountedStages()
-	result := run()
+	result := callCountedOperation(run)
 	end := readCountedStages()
 	runtime.ReadMemStats(&after)
 	// The memory profile shows an allocation once a collection has completed after it.
 	runtime.GC()
 	runtime.GC()
-	bookkeeping := runtimeBookkeepingBytes() - bookkeepingBefore
+	bookkeeping := runtimeBookkeepingBytes()
 	allocated := after.TotalAlloc - before.TotalAlloc
 	if bookkeeping > allocated {
 		t.Fatalf("the runtime's bookkeeping took %d bytes of a window that allocated %d", bookkeeping, allocated)
@@ -587,12 +608,20 @@ func measureCountedOperation(t *testing.T, measured countedMeasurement, run func
 	return measured
 }
 
+// callCountedOperation marks allocations made by the operation on the profile's
+// stacks. A profile published by GC can include allocation activity before or
+// after the MemStats window, including growth of the runtime's timer heap.
+//
+//go:noinline
+func callCountedOperation(run func() countedResult) countedResult {
+	return run()
+}
+
 // runtimeBookkeeping are the runtime functions whose allocations measureCountedOperation leaves out.
 var runtimeBookkeeping = []string{"runtime.buildTypeAssertCache", "runtime.buildInterfaceSwitchCache", "runtime.(*timers).addHeap"}
 
-// runtimeBookkeepingBytes sums the bytes the memory profile records under runtimeBookkeeping.
-// With runtime.MemProfileRate at 1 the profile records every allocation. It makes no type
-// assertion, no interface switch and no timer of its own, so reading it adds nothing it counts.
+// runtimeBookkeepingBytes counts bookkeeping on the operation's stack, not on
+// stacks from the surrounding test or GC. Each child calls the operation once.
 func runtimeBookkeepingBytes() uint64 {
 	var records []runtime.MemProfileRecord
 	for n, _ := runtime.MemProfile(nil, true); ; {
@@ -603,11 +632,21 @@ func runtimeBookkeepingBytes() uint64 {
 			break
 		}
 	}
+	operation := reflect.ValueOf(callCountedOperation).Pointer()
 	var total uint64
 	for _, record := range records {
-		for _, pc := range record.Stack() {
-			if f := runtime.FuncForPC(pc); f != nil && slices.Contains(runtimeBookkeeping, f.Name()) {
-				total += uint64(record.AllocBytes)
+		var bookkeeping bool
+		frames := runtime.CallersFrames(record.Stack())
+		for {
+			frame, more := frames.Next()
+			if frame.Entry == operation {
+				if bookkeeping {
+					total += uint64(record.AllocBytes)
+				}
+				break
+			}
+			bookkeeping = bookkeeping || slices.Contains(runtimeBookkeeping, frame.Function)
+			if !more {
 				break
 			}
 		}

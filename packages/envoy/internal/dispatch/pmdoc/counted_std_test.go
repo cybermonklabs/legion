@@ -1,9 +1,9 @@
 package pmdoc
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -22,15 +22,12 @@ import (
 // other packages stay uncounted.
 
 // countedStdPackages are the standard-library packages whose statements the counted build counts:
-// those pmdoc searches a text with.
+// those pmdoc searches a text with. pmdoc_counted_binary's std_coverpkg names them again for
+// Bazel's build, and countedStdLive refuses a binary whose coverage holds a different list.
 var countedStdPackages = []string{"bytes", "strings", "unicode/utf8"}
 
-// countedStdReader is the file the counted build adds to pmdoc's tests to read the overlay's count.
-// It is testdata, so no other build compiles it: no other has the function it links to.
-const countedStdReader = "testdata/bytealgcount/counted_std_search_test.go"
-
 // countedStdSearched reads the bytes the standard library's searches have read in this process.
-// countedStdReader sets it in the counted build; in any other build it reads none.
+// genbytealg.Reader sets it in the counted build; in any other build it reads none.
 var countedStdSearched = func() uint64 { return 0 }
 
 // countedToolchain is the go command that builds the counted binary, and the overlay it builds
@@ -40,13 +37,13 @@ type countedToolchain struct {
 	env             []string
 }
 
-// countedStdToolchain generates, into dir, genbytealg's overlay of the internal/bytealg of the
-// GOROOT that go reads in checkout, and returns that GOROOT's go command. go refuses an overlay of a
-// file beneath GOMODCACHE, where GOTOOLCHAIN=auto installs a toolchain it downloads, so the build
-// then names that GOROOT by a link in dir.
-func countedStdToolchain(t *testing.T, checkout, dir string) (countedToolchain, error) {
+// countedStdToolchain writes, into dir, genbytealg's overlay of the internal/bytealg of the GOROOT
+// that go reads in this package's directory, and returns that GOROOT's go command. go refuses an
+// overlay of a file beneath GOMODCACHE, where GOTOOLCHAIN=auto installs a toolchain it downloads,
+// so the build then names that GOROOT by a link in dir.
+func countedStdToolchain(t *testing.T, dir string) (countedToolchain, error) {
 	t.Helper()
-	env, err := countedCommand(t, "read the go command's GOROOT", nil, checkout, "go", "env", "GOROOT", "GOVERSION", "GOMODCACHE")
+	env, err := countedCommand(t, "read the go command's GOROOT", nil, "go", "env", "GOROOT", "GOVERSION", "GOMODCACHE")
 	if err != nil {
 		return countedToolchain{}, err
 	}
@@ -55,10 +52,6 @@ func countedStdToolchain(t *testing.T, checkout, dir string) (countedToolchain, 
 		return countedToolchain{}, fmt.Errorf("go env GOROOT GOVERSION GOMODCACHE printed %q, want three lines", env)
 	}
 	goroot, version, modcache := lines[0], lines[1], lines[2]
-	overlay, err := genbytealg.Generate(filepath.Join(goroot, "src", "internal", "bytealg"))
-	if err != nil {
-		return countedToolchain{}, fmt.Errorf("generate the counted build's internal/bytealg from %s's: %w", version, err)
-	}
 	root := goroot
 	if within, err := filepath.Rel(modcache, goroot); err == nil && filepath.IsLocal(within) {
 		root = filepath.Join(dir, "goroot")
@@ -66,31 +59,19 @@ func countedStdToolchain(t *testing.T, checkout, dir string) (countedToolchain, 
 			return countedToolchain{}, err
 		}
 	}
+	pmdoc, err := os.Getwd()
+	if err != nil {
+		return countedToolchain{}, err
+	}
 	generated := filepath.Join(dir, "bytealg")
 	if err := os.Mkdir(generated, 0o755); err != nil {
 		return countedToolchain{}, err
 	}
-	bytealg := filepath.Join(root, "src", "internal", "bytealg")
-	replace := map[string]string{filepath.Join(checkout, filepath.Base(countedStdReader)): filepath.Join(checkout, countedStdReader)}
-	for name, content := range overlay.Files {
-		path := filepath.Join(generated, name)
-		if err := os.WriteFile(path, content, 0o644); err != nil {
-			return countedToolchain{}, err
-		}
-		replace[filepath.Join(bytealg, name)] = path
+	overlay := filepath.Join(generated, "overlay.json")
+	if err := genbytealg.Write(goroot, root, pmdoc, overlay); err != nil {
+		return countedToolchain{}, fmt.Errorf("generate the counted build's internal/bytealg from %s's: %w", version, err)
 	}
-	for _, name := range overlay.Removed {
-		replace[filepath.Join(bytealg, name)] = ""
-	}
-	encoded, err := json.Marshal(map[string]any{"Replace": replace})
-	if err != nil {
-		return countedToolchain{}, err
-	}
-	path := filepath.Join(dir, "overlay.json")
-	if err := os.WriteFile(path, encoded, 0o644); err != nil {
-		return countedToolchain{}, err
-	}
-	return countedToolchain{binary: filepath.Join(root, "bin", "go"), overlay: path, env: []string{"GOROOT=" + root, "GOTOOLCHAIN=local"}}, nil
+	return countedToolchain{binary: filepath.Join(root, "bin", "go"), overlay: overlay, env: []string{"GOROOT=" + root, "GOTOOLCHAIN=local"}}, nil
 }
 
 // stdCheckMode is the counted child that runs a strings.IndexByte and a strings.LastIndexAny over
@@ -105,7 +86,9 @@ const (
 // library repeats. In binary, a strings.IndexByte that reaches its match at the last of
 // stdCheckBytes bytes adds them to Std, and a strings.LastIndexAny that finds nothing in them runs a
 // statement of strings for each, beside the statements of countedStdPackages the rest of the child
-// runs.
+// runs. A profile names every block of each package the build counts, run or not, so it also
+// refuses a binary that leaves out a package of countedStdPackages, as parseCountedProfile refuses
+// one that counts a standard-library package beyond them.
 func countedStdLive(t *testing.T, binary string) error {
 	t.Helper()
 	what := "the counted build's standard-library check"
@@ -125,6 +108,18 @@ func countedStdLive(t *testing.T, binary string) error {
 	if counted.std < stdCheckBytes {
 		return fmt.Errorf("the counted build counted %d statements of %s in a child whose strings.LastIndexAny read %d bytes: coverage does not count them",
 			counted.std, strings.Join(countedStdPackages, ", "), stdCheckBytes)
+	}
+	held := make(map[string]bool)
+	for _, block := range counted.blocks {
+		if block.std {
+			file, _, _ := strings.Cut(block.position, ":")
+			held[path.Dir(file)] = true
+		}
+	}
+	for _, pkg := range countedStdPackages {
+		if !held[pkg] {
+			return fmt.Errorf("the counted build's coverage holds no block of %s: its -coverpkg leaves it out", pkg)
+		}
 	}
 	return nil
 }

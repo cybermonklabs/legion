@@ -1,21 +1,27 @@
 kind: Changed
 body: |-
-  `pmdoc`'s counted test build (`pmdoc_counted_test`) now counts the standard library's searches, in
-  two stages of their own. It counts the bytes the searches of `internal/bytealg` read: at each
-  build, `genbytealg` generates an overlay of that package from the GOROOT the build compiles with,
-  which builds the Go form of each search the Go SDK writes in assembly on amd64 and arm64 and adds
-  the bytes each search read to one count. It also counts the statements of `strings`, `bytes` and
-  `unicode/utf8`, whose searches are loops in Go. Each counted leaf holds the growth of both counts
-  as it holds its statements'. The runtime's copies and comparisons (`memmove`, `memequal`) and the
-  loops of the standard library's other packages are not counted. The `a_b&` render of
-  `TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText` is judged by these counts at 2 KiB,
-  32 KiB and 512 KiB (its `a_b&/Render steps` leaf) instead of by its CPU time, so no machine's
-  speed or load decides it. A search for `;` from each `&` over the rest of the text fails it,
-  whether it is a loop in pmdoc, a `strings.IndexByte` or a `strings.LastIndexAny`. The counted
-  build refuses an `internal/bytealg` with a file or a function the generator has no rule for, and
-  a binary that does not count the bytes and statements of a search. Where the GOROOT is beneath
-  GOMODCACHE, as a toolchain that `GOTOOLCHAIN=auto` downloads is, the build names it by a link
-  outside GOMODCACHE, since `go` refuses an overlay of a file there.
+  `pmdoc`'s counted tests (`pmdoc_counted_test`) now count the standard library's searches, in two
+  stages of their own. They count the bytes the searches of `internal/bytealg` read: at each build
+  of the counted binary, `genbytealg` generates an overlay of that package from the GOROOT the
+  build compiles with, which builds the Go form of each search the Go SDK writes in assembly on
+  amd64 and arm64 and adds the bytes each search read to one count. They also count the statements
+  of `strings`, `bytes` and `unicode/utf8`, whose searches are loops in Go. Each counted leaf holds
+  the growth of both counts as it holds its statements'. The runtime's copies and comparisons
+  (`memmove`, `memequal`) and the loops of the standard library's other packages are not counted.
+  The `a_b&` render of `TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText` is judged by
+  these counts at 2 KiB, 32 KiB and 512 KiB (its `a_b&/Render steps` leaf) instead of by its CPU
+  time, so no machine's speed or load decides it. A search for `;` from each `&` over the rest of
+  the text fails it, whether it is a loop in pmdoc, a `strings.IndexByte` or a
+  `strings.LastIndexAny`. The build refuses an `internal/bytealg` with a file or a function the
+  generator has no rule for, and the tests refuse a binary that does not count the bytes and
+  statements of a search or leaves out one of the three packages. Under Bazel,
+  `pmdoc_counted_binary` builds the binary with two new attributes of `go_coverage_test_binary`:
+  `std_coverpkg`, which names the three packages, and `overlay_tool`, which runs `genbytealg/cmd`
+  in the build on the declared Go SDK, whose directory is outside the build's GOMODCACHE. The
+  dispatch API's counted binary sets neither, and the command and arguments of its build are
+  unchanged. Under `go test` outside Bazel, where the GOROOT is beneath GOMODCACHE, as a toolchain
+  that `GOTOOLCHAIN=auto` downloads is, the build names it by a link outside GOMODCACHE, since `go`
+  refuses an overlay of a file there.
 time: 2026-12-23T02:00:00Z
 custom:
     Issue: INFRA-8087

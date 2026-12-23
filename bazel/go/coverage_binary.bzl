@@ -18,14 +18,36 @@ a file no Go build reads builds no new binary. The action copies the srcs, links
 go:embed refuses a link), to their workspace paths in a temporary tree, and runs the
 SDK's go test -c in the package's directory there: that SDK as GOROOT, the declared module tree
 (bazel/go/module_proxy.bzl) as its one module source, build and module caches of its own, no go env
-file or toolchain switch, without cgo, and with -trimpath, so the binary's bytes depend on its
-declared inputs. Like bazel/go/sdk_command.bzl's action it also runs the host's shell and GNU
-coreutils (mktemp, cp, xargs, rm), which its key does not hold and which copy files and nothing
-the binary is made of.
+file or toolchain switch, without cgo, and with -trimpath. The host's shell and file utilities
+stage the declared files, and awk and paste turn go list's output into the comma-separated
+-coverpkg argument. These host tools are not declared inputs to the action.
+
+An explicit coverpkg selects packages such as the standard-library walks above. Alternatively,
+modules emits the go list mapping of every non-standard dependency to its module. The same
+list selects the instrumented packages, so counts grouped by module cannot drift from the build.
+
+Two more attributes, each empty by default, change what the binary counts. std_coverpkg adds
+standard-library packages to the -coverpkg that modules derives; the modules file still names
+only non-standard packages. overlay_tool names a tool, built for the platform that runs the
+action, which the action runs in the package's directory of its tree before go test -c, as
+`<tool> <GOROOT> <file>`, with the SDK's directory as GOROOT: it writes at <file> the JSON that go
+test -c then reads by -overlay, and beside it the files that JSON names. A file of the tree that
+the JSON names is among the srcs. The SDK's directory is outside the action's GOMODCACHE, beneath
+which go refuses to overlay a file. pmdoc's counted binary sets both: its tool
+(pmdoc/genbytealg/cmd) replaces the SDK's internal/bytealg with a form that counts the bytes its
+searches read, and adds to the package's tests the file that reads that count.
+
+A target that sets neither runs _BUILD with no argument for either: their shell and their
+arguments are _BUILD_EXTENDED's alone. A change to them thus leaves the key of that target's
+action as it was, the dispatch API's among them, and Bazel keeps the binary it built.
 """
 
-_BUILD = """set -euo pipefail
+_ARGUMENTS = """set -euo pipefail
 go=$PWD/$1 goroot=$PWD/$2 proxy=$PWD/$3 out=$PWD/$4 dir=$5 coverpkg=$6 sources=$7 generated=$8
+modules=$9 covermode=${10}
+"""
+
+_STAGE = """if [ -n "$modules" ]; then modules=$PWD/$modules; fi
 tmp=$(mktemp -d)
 trap 'chmod -R u+w "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/src" "$tmp/home"
@@ -39,8 +61,27 @@ cd "$tmp/src/$dir"
 export HOME="$tmp/home" GOROOT="$goroot" GOCACHE="$tmp/cache" GOMODCACHE="$tmp/modcache" \\
   GOPATH="$tmp/path" GOENV=off GOFLAGS=-modcacherw GOWORK='' GOTOOLCHAIN=local \\
   GOPROXY="file://$proxy" GOSUMDB=off GONOSUMDB='' GONOPROXY='' GOPRIVATE='' GOINSECURE=''
-"$go" test -c -o "$out" -p 4 -trimpath -vet=off -covermode=atomic -coverpkg="$coverpkg" .
+if [ -n "$modules" ]; then
+  "$go" list -deps -f '{{if not .Standard}}{{.ImportPath}} {{with .Module}}{{.Path}}{{end}}{{end}}' . > "$modules"
+  coverpkg=$(awk 'NF {print $1}' "$modules" | paste -sd, -)
+  [ -n "$coverpkg" ] || { echo "no non-standard Go packages to instrument" >&2; exit 1; }
+fi
 """
+
+_TEST = '"$go" test -c -o "$out" -p 4 -trimpath -vet=off -covermode="$covermode" -coverpkg="$coverpkg"'
+
+_BUILD = _ARGUMENTS + _STAGE + _TEST + " .\n"
+
+_BUILD_EXTENDED = _ARGUMENTS + """std=${11} tool=${12}
+if [ -n "$tool" ]; then tool=$PWD/$tool; fi
+""" + _STAGE + """if [ -n "$std" ]; then coverpkg=$coverpkg,$std; fi
+overlay=
+if [ -n "$tool" ]; then
+  overlay=$tmp/overlay/overlay.json
+  mkdir "$tmp/overlay"
+  "$tool" "$goroot" "$overlay"
+fi
+""" + _TEST + ' ${overlay:+"-overlay=$overlay"} .\n'
 
 # What the action reserves from Bazel's local resources: the 4 CPUs go compiles packages on at once
 # (-p 4), and a bound on its memory. The dispatch API's binary peaked at 6.31 GiB of go's processes'
@@ -56,6 +97,11 @@ def _generated_pair(src):
     return "%s=%s" % (src.path, src.short_path)
 
 def _go_coverage_test_binary_impl(ctx):
+    modules = ctx.outputs.modules
+    if bool(ctx.attr.coverpkg) == bool(modules):
+        fail("%s: supply either coverpkg or a modules output, not both" % ctx.label)
+    if ctx.attr.std_coverpkg and not modules:
+        fail("%s: std_coverpkg adds to the packages modules lists; name standard-library packages in coverpkg instead" % ctx.label)
     toolchain = ctx.toolchains["@rules_go//go:toolchain"]
     sdk = toolchain.sdk
     for src in ctx.files.srcs:
@@ -80,12 +126,24 @@ def _go_coverage_test_binary_impl(ctx):
     generated.set_param_file_format("multiline")
     generated.use_param_file("%s", use_always = True)
     generated.add_all([src for src in ctx.files.srcs if not src.is_source], map_each = _generated_pair)
+    options = ctx.actions.args()
+    options.add(modules.path if modules else "")
+    options.add(ctx.attr.covermode)
+    command, arguments, tools = _BUILD, [args, sources, generated, options], [sdk.go]
+    tool = ctx.attr.overlay_tool
+    if ctx.attr.std_coverpkg or tool:
+        extended = ctx.actions.args()
+        extended.add(",".join(ctx.attr.std_coverpkg))
+        extended.add(ctx.executable.overlay_tool.path if tool else "")
+        command, arguments = _BUILD_EXTENDED, arguments + [extended]
+        if tool:
+            tools = tools + [tool[DefaultInfo].files_to_run]
     ctx.actions.run_shell(
-        outputs = [binary],
+        outputs = [binary, modules] if modules else [binary],
         inputs = depset(ctx.files.srcs + [ctx.file._proxy, sdk.root_file, sdk.package_list], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers]),
-        tools = [sdk.go],
-        command = _BUILD,
-        arguments = [args, sources, generated],
+        tools = tools,
+        command = command,
+        arguments = arguments,
         env = {
             "CGO_ENABLED": "0",
             "GOARCH": toolchain.default_goarch,
@@ -102,11 +160,15 @@ def _go_coverage_test_binary_impl(ctx):
 go_coverage_test_binary = rule(
     implementation = _go_coverage_test_binary_impl,
     attrs = {
-        "coverpkg": attr.string_list(mandatory = True, doc = "The packages whose statements the binary counts, go test's -coverpkg."),
-        "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The source files the build reads, at their workspace paths: a go_srcs over the package's test (bazel/go/srcs.bzl) and //:go_work."),
+        "covermode": attr.string(default = "atomic", values = ["atomic", "count"], doc = "The Go coverage counter mode."),
+        "coverpkg": attr.string_list(doc = "The packages whose statements the binary counts, go test's -coverpkg."),
+        "modules": attr.output(doc = "Instead of coverpkg, count every non-standard dependency and write the package to module mapping to this file."),
+        "overlay_tool": attr.label(executable = True, cfg = "exec", doc = "A tool the action runs in the package's directory before go test -c, as `<tool> <GOROOT> <file>`: it writes at <file> the JSON of go's -overlay, and beside it the files that JSON names."),
+        "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The source files the build reads, at their workspace paths: a go_srcs over the package's test (bazel/go/srcs.bzl), //:go_work and each file overlay_tool's overlay adds."),
+        "std_coverpkg": attr.string_list(doc = "Standard-library packages the binary also counts, added to the -coverpkg that modules derives."),
         "_proxy": attr.label(default = Label("@go_module_proxy//:proxy"), allow_single_file = True, doc = "The declared module tree, go's one module source."),
     },
     executable = True,
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "The test binary of the package this target is in, built by go test -c with coverage counters in coverpkg.",
+    doc = "The test binary of this package, with statement coverage in the selected packages.",
 )

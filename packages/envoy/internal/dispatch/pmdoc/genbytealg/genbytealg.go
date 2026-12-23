@@ -1,5 +1,6 @@
 // Package genbytealg generates the overlay of GOROOT's internal/bytealg that pmdoc's counted test
-// build compiles (buildCounted, which generates it from the GOROOT it is about to compile with).
+// build compiles, from the GOROOT that build compiles with: buildCounted writes it outside Bazel,
+// and the command genbytealg/cmd in the Bazel action that builds pmdoc_counted_binary.
 // For each search internal/bytealg writes in assembly on amd64 and arm64, the overlay builds the Go
 // form instead, and each search it holds adds the bytes it read to one count, which the counted
 // build reads (SearchedBytes). It refuses an internal/bytealg with a file or a function it has no
@@ -8,6 +9,7 @@ package genbytealg
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/build"
@@ -143,10 +145,16 @@ func Generate(dir string) (Overlay, error) {
 	}
 	sources := map[string][]byte{}
 	for _, entry := range entries {
-		if !entry.Type().IsRegular() {
+		path := filepath.Join(dir, entry.Name())
+		// Stat, not the entry's type: a Bazel action's sandbox links each file of the SDK it reads.
+		info, err := os.Stat(path)
+		if err != nil {
+			return Overlay{}, err
+		}
+		if !info.Mode().IsRegular() {
 			return Overlay{}, fmt.Errorf("%s holds %s, which is not a regular file", dir, entry.Name())
 		}
-		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		data, err := os.ReadFile(path)
 		if err != nil {
 			return Overlay{}, err
 		}
@@ -215,6 +223,40 @@ func Generate(dir string) (Overlay, error) {
 		overlay.Files[name] = formatted
 	}
 	return overlay, nil
+}
+
+// Reader is the test file of pmdoc, by its path from pmdoc's directory, that reads SearchedBytes.
+// It is testdata, so only a build with the overlay compiles it, which Write adds to pmdoc's tests:
+// no other build has the function it links to.
+const Reader = "testdata/bytealgcount/counted_std_search_test.go"
+
+// Write generates the overlay of goroot's internal/bytealg and writes it for go's -overlay flag:
+// its files into the directory of path, and at path the JSON that replaces the files of
+// internal/bytealg beneath root, the directory the build names goroot by, and adds Reader to the
+// tests of the package in pmdoc. Each argument is an absolute path.
+func Write(goroot, root, pmdoc, path string) error {
+	overlay, err := Generate(filepath.Join(goroot, "src", "internal", "bytealg"))
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	bytealg := filepath.Join(root, "src", "internal", "bytealg")
+	replace := map[string]string{filepath.Join(pmdoc, filepath.Base(Reader)): filepath.Join(pmdoc, Reader)}
+	for name, content := range overlay.Files {
+		file := filepath.Join(dir, name)
+		if err := os.WriteFile(file, content, 0o644); err != nil {
+			return err
+		}
+		replace[filepath.Join(bytealg, name)] = file
+	}
+	for _, name := range overlay.Removed {
+		replace[filepath.Join(bytealg, name)] = ""
+	}
+	encoded, err := json.Marshal(map[string]any{"Replace": replace})
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, encoded, 0o644)
 }
 
 // checkLayout refuses a file that builds on a counted architecture and a function that the
