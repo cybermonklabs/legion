@@ -45,7 +45,8 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A row's name can differ from GitHub's in case: a read-through keys its rows by the repository a check's issue resolves to, which Dispatch stores lower-cased, while the listener keys a webhook's record by GitHub's own case.
   A head whose record now carries it is stamped, and its record carries it on from there, a restart of Dispatch included: a run GitHub has not finished is the listener's read requests' to read, as is a workflow run waiting for approval.
   The stamp is written only where the row still holds the head the pass read, so a head an event moved meanwhile stays unread.
-  Migration `20261130021129` adds the column null on every row, so the first passes of this release take up every open head once, and each costs a read of 2 or 3 requests, 500ms apart, since no record written before this release carries the webhook mark: some 200 of them fill a pass, and those passes end on their bound.
+  Migration `20261130021129` adds the column null on every row, so the first passes of this release take up every open head once.
+  No record written before this release carries the webhook mark, so of those heads one that an overflowed record carries (above) is stamped with no GitHub read, and each one whose records carry nothing costs a whole read of at least 2 or 3 requests (`readWhole`), `cireconcile.RequestPace` apart: some 200 such heads fill a pass, and those passes end on their bound.
 
 - **A stopped head that is current again.**
   Before the pass reads the head whole, `cistore.Writer.CarriesHead` reports the stop of the record under the key the pass asks: the record's generation, its three `verify_*` fields, its exact KV revision and the bucket's stream identity.
