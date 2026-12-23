@@ -226,7 +226,7 @@ type Config struct {
 	// Clock is what every timer of the bridge runs on: start and turn stop, process shutdown,
 	// and the turn report. Nil is the wall clock. A test gives a clock of its own so it can
 	// read a bound by moving the clock, not by how long a loaded machine took.
-	// No other wall-clock wait is in the bridge (TestTheBridgeWaitsOnlyOnItsClock).
+	// No other wall-clock wait is in the bridge.
 	Clock Clock
 	// JournalSink is the launcher's store of the bridge's journal, beside its local file
 	// (journal.go); nil keeps the journal in the local file alone.

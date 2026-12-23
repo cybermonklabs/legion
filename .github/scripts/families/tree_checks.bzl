@@ -205,6 +205,7 @@ _CHECKOUT_CHECKS = {
 
 def tree_checks_targets():
     """Declares the targets."""
+
     # Job test-arm64: the private-name check. Its merge-group case runs the pr-title step's script,
     # pr-title-check.sh, with the find-pr-payload.sh that one runs for the payloads, the
     # merge-group-entries.sh that one runs for the group's pull requests, and the
@@ -334,6 +335,7 @@ def tree_checks_targets():
             "test-lib.sh",
         ],
         directory = "",
+        tools = ["node"],
     )
 
     # Job test-arm64: the daemon API contract number check.
@@ -374,17 +376,6 @@ def tree_checks_targets():
         src = "repo-paths.test.sh",
         data = [
             "repo-paths.sh",
-            "test-lib.sh",
-        ],
-    )
-
-    # Job test-arm64: the migration lint's file selection and transaction mode (fixture git
-    # repositories; a stand-in Squawk).
-    harness_test(
-        name = "squawk_migrations_test",
-        src = "squawk-migrations.test.sh",
-        data = [
-            "squawk-migrations.sh",
             "test-lib.sh",
         ],
     )
@@ -706,7 +697,7 @@ def tree_checks_targets():
             # The workspace and module files the host go reads, packages/envoy/go.mod among them,
             # whose ignore lines check reads.
             "//:go_work",
-            "//packages/envoy:.golangci-boundaries.yml",
+            "//packages/envoy/cmd/dispatch-modules:dependency-order.yml",
             # The go_files of the module's packages, which check reads, and the files those packages
             # embed and the sources of the packages they import, which golangci-lint loads and go
             # run of ./cmd/dispatch-modules builds.

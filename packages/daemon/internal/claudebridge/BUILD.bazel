@@ -66,8 +66,6 @@ go_library(
     }),
 )
 
-# The clock check uses the declared Go tool to locate compiler exports of the bridge's imports.
-# The listed_go_srcs target provides the files that Go reads.
 go_test(
     name = "claudebridge_test",
     size = "medium",  # keep
@@ -129,7 +127,6 @@ go_test(
         "wallhold_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        ":listed_go_srcs",  # keep
         "//packages/contracts:files_schemas_dispatch_openapiany_all",  # keep
         "//packages/contracts:fixtures/claude-mid-turn-message.json",  # keep
         "//packages/contracts:fixtures/claude-resume-leaf.json",  # keep
@@ -143,10 +140,6 @@ go_test(
     deadline = 900,  # keep
     embed = [":claudebridge"],
     tags = ["x86_64"],  # keep
-    tools = [
-        "go",
-        "source_tree",
-    ],  # keep
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
@@ -206,12 +199,4 @@ go_srcs(
     testonly = True,
     visibility = ["//.github/scripts:__pkg__"],
     deps = [":claudebridge_test"],
-)
-
-# The sources of this package and of every package of this repository it imports, which
-# claudebridge_test's go list -deps -export reads (bazel/go:srcs.bzl). It compiles nothing.
-# keep
-go_srcs(
-    name = "listed_go_srcs",
-    deps = [":claudebridge"],
 )

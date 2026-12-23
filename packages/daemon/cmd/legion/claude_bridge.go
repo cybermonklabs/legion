@@ -21,14 +21,6 @@ import (
 
 const claudeBridgeUsage = "usage: legion claude-bridge -- <claude argv…>"
 
-// newClaudeBridgeCommand is `legion claude-bridge`, which `legion worker-shim` runs in Oh My Pi's
-// place for a phase worker whose role runs on Claude Code (`worker_backends`): Oh My Pi's RPC
-// frames on its stdin and stdout, Claude Code's stream-json to the `claude -p` after `--`
-// (internal/claudebridge). Its own lines and refusals go to stderr, which the pane shows, through
-// the URL rule (claudebridge.Run's log, printRefusal); Claude Code's stderr goes there as Claude
-// Code writes it, since stderr is handed to it as the file it is. Its exit status is Claude Code's.
-// SIGHUP ends it as SIGTERM does: every process of a tmux pane gets it when the pane or its server
-// goes, and the bridge's shutdown is what ends Claude Code and removes its inbox.
 func newClaudeBridgeCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:    "claude-bridge -- <claude argv…>",
@@ -77,9 +69,6 @@ func runClaudeBridge(ctx context.Context, cmd *cobra.Command, args []string, std
 	return code
 }
 
-// claudeBridgeHeld is where the bridge reports the Sends it holds: Dispatch, as the bridge's own
-// Claude Code session. It is nil, and the bridge reports nothing, where the pane gives the bridge
-// no Dispatch or no credential (claudeBridgeHeldClient logs which).
 func claudeBridgeHeld(cfg claudebridge.Config, getenv func(string) string, stderr io.Writer) claudebridge.HeldReporter {
 	client := claudeBridgeHeldClient(getenv, cfg.SessionID, stderr)
 	if client == nil {
@@ -91,13 +80,6 @@ func claudeBridgeHeld(cfg claudebridge.Config, getenv func(string) string, stder
 	})
 }
 
-// keepJournalInSessionTable gives cfg the launcher's store of its journal where the environment
-// keeps the session in Oh My Pi's session table, so a record counts as durable only once that row
-// holds it too and a pod whose disk is lost restores it (internal/launcher's claudeKeeper). The
-// launcher and the bridge are separate processes, so the store is opened here, where both
-// packages are in reach. A store the environment names but cannot key refuses the start rather
-// than leave the journal on the pod's disk alone. A journal whose path cannot be resolved gets no
-// store: the bridge's own open of it fails the same way, and it hands nothing over unrecorded.
 func keepJournalInSessionTable(cfg *claudebridge.Config) error {
 	path, err := cfg.JournalPath()
 	if err != nil {
@@ -107,25 +89,12 @@ func keepJournalInSessionTable(cfg *claudebridge.Config) error {
 	if err != nil {
 		return err
 	}
-	// A nil *JournalStore in the interface would read as a sink and panic at its first call.
 	if store != nil {
 		cfg.JournalSink = store
 	}
 	return nil
 }
 
-// becomeNotDumpable makes the bridge not dumpable where its shim named itself the bridge's parent
-// (shimwire.NotDumpableParentVariable), which a microVM pod's shim does for its agent's exec alone
-// (shimwire.PreloadedAgentEnv). A microVM guest has no Yama, so a process of the role, Claude Code
-// and every command it runs among them, could otherwise act as the bridge through ptrace access to
-// it and use its connection to the session database, and the launcher's session peer check refuses
-// the bridge's connections while it is dumpable (internal/launcher's requireNotDumpable). The
-// preload that makes Oh My Pi so is Bun's, which never runs in a Go program, so the bridge does it
-// itself, before anything else and so before its journal store's first connection. It reads the
-// flag back and refuses to start, naming what it read, rather than start and have every journal
-// batch refused. A named parent that is not this process's leaves it dumpable: such a bridge is no
-// shim's direct child, which is the one process the launcher admits. A value that is no pid is
-// refused. An exec makes a process dumpable again, so Claude Code, which the bridge execs, is.
 func becomeNotDumpable(getenv func(string) string) error {
 	named := getenv(shimwire.NotDumpableParentVariable)
 	if named == "" {
@@ -149,12 +118,6 @@ func becomeNotDumpable(getenv func(string) string) error {
 	return nil
 }
 
-// ownDescriptor is where the bridge writes its frames to the shim: stdout, and when stdout is a file,
-// a close-on-exec duplicate of it on a descriptor of its own, which release closes. Go ends a process
-// with SIGPIPE when a write to descriptor 1 or 2 finds no reader, and a pane's shim dies with the
-// pane while the bridge still answers Claude Code's last lines; on any other descriptor that write
-// fails with EPIPE, which the bridge logs and outlives, so its shutdown still ends Claude Code and
-// removes its inbox. release never closes stdout itself.
 func ownDescriptor(stdout io.Writer) (frames io.Writer, release func(), err error) {
 	file, ok := stdout.(*os.File)
 	if !ok {

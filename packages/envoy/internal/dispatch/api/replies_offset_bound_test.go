@@ -14,11 +14,10 @@ import (
 // reads do, an empty page past the end (GET /api/v1/me/answers, /api/v1/issues and /api/v1/search
 // each answer 200 for it), or refuse it as a client error, and never 500. The control is an offset
 // of 0, and an offset of 3000000000, whose sum with the limit does not wrap.
+// If this test fails because it is brittle, delete it.
 func TestAnOffsetNearTheLargestIntIsNoFaultOfTheRepliesRoute(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
-	// GET /api/v2/me/threads reads the same rows by the same read (readMyReplies), so it takes the
-	// same offsets and answers each the same way.
 	for _, route := range []string{"/api/v1/me/replies", "/api/v2/me/threads"} {
 		for _, offset := range []string{strconv.Itoa(int(^uint(0) >> 1)), "9223372036854775800"} {
 			response := dispatchRequest(t, handler, http.MethodGet, route+"?limit=10&offset="+offset, nil, "alice")

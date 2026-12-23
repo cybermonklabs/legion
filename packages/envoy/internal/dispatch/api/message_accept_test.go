@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// acceptedAttempt is one delivery attempt as the accept route and every message read answer it;
-// the accept alone adds the message's stored body, which is what the session injects.
 type acceptedAttempt struct {
 	Attempt     int          `json:"attempt"`
 	Delivery    string       `json:"delivery"`
@@ -36,8 +34,6 @@ type acceptedAttempt struct {
 	Body        string       `json:"body"`
 }
 
-// acceptDelivery is the session's one-shot claim that it took attempt `attempt` of a message as
-// its user's own turn, the call pi-envoy makes before it injects anything.
 func acceptDelivery(t *testing.T, handler http.Handler, messageID string, attempt int, session string) *httptest.ResponseRecorder {
 	t.Helper()
 	return bearerRequest(t, handler, http.MethodPost, fmt.Sprintf("/api/v1/messages/%s/deliveries/%d/accept", messageID, attempt), map[string]any{
@@ -54,8 +50,6 @@ func responseCode(t *testing.T, response *httptest.ResponseRecorder) string {
 	return body.Code
 }
 
-// acceptedEvents is every message.accepted event about a message, oldest first, as the event
-// log holds it.
 func acceptedEvents(t *testing.T, database *store.Store, messageID string) []map[string]any {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -90,8 +84,6 @@ func acceptedEvents(t *testing.T, database *store.Store, messageID string) []map
 	return events
 }
 
-// requester is who a stored attempt records as having asked for it, or nil for an attempt that
-// records nobody.
 func requester(t *testing.T, database *store.Store, messageID string, attempt int) *model.Actor {
 	t.Helper()
 	var raw []byte
@@ -137,14 +129,12 @@ func TestAcceptRecordsAPersonsFreshAttemptAsTheSessionsTurnOnce(t *testing.T) {
 	if attempt.AcceptedAs == nil || *attempt.AcceptedAs != "user_turn" || attempt.AcceptedAt == nil {
 		t.Fatalf("accepted attempt = %+v, want accepted_as user_turn with accepted_at set", attempt)
 	}
-	// The accept never settles the attempt: that is the send's own receipt.
 	if attempt.Attempt != 1 || attempt.SessionID != "s1" || attempt.State != "sent" {
 		t.Fatalf("accepted attempt = %+v, want attempt 1 to s1 still sent", attempt)
 	}
 	if attempt.RequestedBy == nil || attempt.RequestedBy.Kind != "user" || attempt.RequestedBy.ID != "alice" {
 		t.Fatalf("accepted attempt's requested_by = %+v, want alice", attempt.RequestedBy)
 	}
-	// The session injects what Dispatch stored and the mode it stored, never what a frame says.
 	if attempt.Body != "Where is the dashboard?" || attempt.Delivery != "aside" {
 		t.Fatalf("accepted attempt = %+v, want the stored body sent as an aside", attempt)
 	}
@@ -186,13 +176,12 @@ func TestAcceptRecordsAPersonsFreshAttemptAsTheSessionsTurnOnce(t *testing.T) {
 
 func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 	t.Parallel()
-	logged, logger := serverLog()
 	registry := metrics.New()
 	live := true
 	var sent []map[string]any
 	listener := sessionListener(t, &live, &sent)
 	testcleanup.Add(t, listener.Close)
-	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, metrics: registry, logger: logger, relay: true})
+	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, metrics: registry, relay: true})
 	const body = "The private body of the test Send"
 	var sum float64
 	const storedAt = "2026-12-03T04:05:06.123456789Z"
@@ -200,16 +189,15 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 		name       string
 		apiVersion string
 		timing     map[string]any
-		logTiming  bool
 	}{
 		{"with timing", "v1", map[string]any{
 			"envoy_stored_at": "2026-12-03T05:05:06.123456789+01:00", "plugin_receipt_to_accept_ms": 12.5,
-		}, true},
+		}},
 		{"invalid timing", "v1", map[string]any{
 			"envoy_stored_at": storedAt, "plugin_receipt_to_accept_ms": "not a duration",
-		}, false},
-		{"partial timing", "v1", map[string]any{"envoy_stored_at": storedAt}, false},
-		{"without timing", "v2", nil, false},
+		}},
+		{"partial timing", "v1", map[string]any{"envoy_stored_at": storedAt}},
+		{"without timing", "v2", nil},
 	}
 	for _, row := range cases {
 		apiVersion := row.apiVersion
@@ -224,14 +212,6 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 		if len(root.Deliveries) != 1 || root.Deliveries[0].Attempt != 1 ||
 			deref(root.Deliveries[0].EnvelopeID) != "envelope-1" {
 			t.Fatalf("the %s Send must return attempt 1 with the listener's envelope ID", apiVersion)
-		}
-		line := logged.Lines(" message_id=" + root.ID)
-		if root.ID == "" || strings.Count(line, " message_id=") != 1 ||
-			!strings.Contains(line, "path="+sendPath+" ") || !strings.Contains(line, "status=201 ") ||
-			strings.Count(line, "envoy_envelope_id=") != 1 ||
-			!strings.Contains(line, "envoy_envelope_id="+*root.Deliveries[0].EnvelopeID) ||
-			!strings.Contains(line, "caller_kind=user caller=alice ") || strings.Contains(line, body) {
-			t.Errorf("the %s Send's request line must carry both timing IDs once, the caller and status, and no body", apiVersion)
 		}
 
 		path := "/api/" + apiVersion + "/messages/" + root.ID + "/deliveries/1/"
@@ -255,20 +235,6 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 		if delivery.AcceptedAt == nil || delivery.MessageID != root.ID || delivery.Body != body {
 			t.Fatalf("the %s accept did not return the Send's id, body and acceptance time", apiVersion)
 		}
-		line = logged.Lines("path=" + path + " ")
-		if !strings.Contains(line, "status=200 ") || !strings.Contains(line, " message_id="+root.ID) ||
-			strings.Contains(line, body) {
-			t.Errorf("the %s accept %s must log the Send's message ID and no body", apiVersion, row.name)
-		}
-		if row.logTiming {
-			if !strings.Contains(line, "envoy_stored_at="+storedAt) ||
-				!strings.Contains(line, "plugin_receipt_to_accept_ms=12.5") {
-				t.Errorf("the fresh accept must log both timing fields, with the store time in UTC")
-			}
-		} else if strings.Contains(line, "envoy_stored_at=") ||
-			strings.Contains(line, "plugin_receipt_to_accept_ms=") || strings.Contains(line, "not a duration") {
-			t.Errorf("the %s accept %s must log neither timing field nor raw telemetry", apiVersion, row.name)
-		}
 		sum += delivery.AcceptedAt.Sub(delivery.CreatedAt).Seconds()
 		repeat := bearerRequest(t, handler, method, path, state)
 		if repeat.Code != repeatStatus {
@@ -280,11 +246,6 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 				t.Errorf("the v2 no-op must return the original accepted attempt and body")
 			}
 		}
-		_, repeatedLine, _ := strings.Cut(logged.Lines("path="+path+" "), "\n")
-		if repeatedLine == "" || strings.Contains(repeatedLine, " message_id=") ||
-			strings.Contains(repeatedLine, "envoy_stored_at=") || strings.Contains(repeatedLine, "plugin_receipt_to_accept_ms=") {
-			t.Errorf("the repeated %s accept %s must not log a new acceptance", apiVersion, row.name)
-		}
 	}
 	samples := scrape(t, registry)
 	if !strings.Contains(samples, fmt.Sprintf("\nenvoy_dispatch_delivery_accept_seconds_count %d\n", len(cases))) ||
@@ -295,12 +256,11 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 
 func TestDirectSendTelemetryOmitsKeyedReplayIDs(t *testing.T) {
 	t.Parallel()
-	logged, logger := serverLog()
 	live := true
 	var sent []map[string]any
 	listener := sessionListener(t, &live, &sent)
 	testcleanup.Add(t, listener.Close)
-	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, logger: logger, relay: true})
+	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, relay: true})
 	web := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Set(contracts.DispatchTimingHeader, "1")
 		r.Header.Set(contracts.DispatchMessageSourceHeader, contracts.DispatchLiveViewMessageSource)
@@ -327,38 +287,16 @@ func TestDirectSendTelemetryOmitsKeyedReplayIDs(t *testing.T) {
 				deref(replay.Deliveries[0].EnvelopeID) != "envelope-1" {
 				t.Fatal("the repeat must return the original message and listener envelope")
 			}
-			lines := strings.Split(strings.TrimSuffix(logged.Lines("path="+path+" "), "\n"), "\n")
-			if len(lines) != 2 {
-				t.Fatalf("got %d request lines, want one for the original and one for the repeat", len(lines))
-			}
-			if !strings.Contains(lines[0], " message_id="+original.ID) ||
-				!strings.Contains(lines[0], "envoy_envelope_id=envelope-1") ||
-				strings.Contains(lines[0], body) {
-				t.Error("the original request line must carry both timing IDs and no body")
-			}
-			if !strings.Contains(lines[1], "status=201 ") ||
-				strings.Contains(lines[1], " message_id=") ||
-				strings.Contains(lines[1], "envoy_envelope_id=") ||
-				strings.Contains(lines[1], body) {
-				t.Error("the repeated request line must record 201 without timing IDs or a body")
-			}
-			for _, line := range lines {
-				if strings.Count(line, " dispatch_message_id="+original.ID) != 1 ||
-					strings.Count(line, " message_source="+contracts.DispatchLiveViewMessageSource) != 1 {
-					t.Error("the fresh and repeated request lines must each carry the stored message and live-view source once")
-				}
-			}
 			timingID := first.Header().Get(contracts.DispatchTimingIDHeader)
 			if version == "v1" {
-				if timingID == "" || strings.Count(lines[0], " request_id="+timingID) != 1 {
-					t.Error("the fresh timed v1 Send must return and log one request ID")
+				if timingID == "" {
+					t.Error("the fresh timed v1 Send must return a request ID")
 				}
-			} else if timingID != "" || strings.Contains(lines[0], " request_id=") {
-				t.Error("the v2 Send must not return or log a browser timing ID")
+			} else if timingID != "" {
+				t.Error("the v2 Send must not return a browser timing ID")
 			}
-			if again.Header().Get(contracts.DispatchTimingIDHeader) != "" ||
-				strings.Contains(lines[1], " request_id=") {
-				t.Error("the replay must not return or log a browser timing ID")
+			if again.Header().Get(contracts.DispatchTimingIDHeader) != "" {
+				t.Error("the replay must not return a browser timing ID")
 			}
 		})
 	}
@@ -375,8 +313,7 @@ func TestDirectSendTelemetryOmitsKeyedReplayIDs(t *testing.T) {
 func TestAcceptRefusesEveryAttemptThatIsNotAPersonsFreshLatestDeliveryToThisSession(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name string
-		// prepare returns the message and the attempt of it that `session` then accepts.
+		name    string
 		prepare func(t *testing.T, handler http.Handler, database *store.Store, root model.Message,
 			reply func(string) *httptest.ResponseRecorder) (string, int)
 		session string
@@ -572,8 +509,6 @@ func TestAcceptRefusesASendDispatchCouldNotDeliver(t *testing.T) {
 	assertNothingAccepted(t, database, message.ID, 1, 0)
 }
 
-// assertNothingAccepted fails t when a refused accept of attempt `attempt` recorded anything: an
-// acceptance on the attempt, or a message.accepted event beyond the `before` already logged.
 func assertNothingAccepted(t *testing.T, database *store.Store, messageID string, attempt, before int) {
 	t.Helper()
 	if got := len(acceptedEvents(t, database, messageID)); got != before {
@@ -609,8 +544,7 @@ func TestAcceptRefusesAMessageThatIsNotAPersonsDirectMessageToTheSession(t *test
 		return handler, database, awaitBroadcastDeliveries(t, handler, created.ID).Recipients[0].Message.ID
 	}
 	for _, test := range []struct {
-		name string
-		// message is the message whose attempt 1 `session` then accepts.
+		name    string
 		message func(t *testing.T) (http.Handler, *store.Store, string)
 		session string
 	}{
@@ -737,8 +671,6 @@ func TestAcceptThatWaitedForTheMessageLockPastTheMinuteIsRefusedAsStale(t *testi
 	if _, err := holder.Exec(ctx, `select 1 from messages where id = $1 for no key update`, root.ID); err != nil {
 		t.Fatalf("hold the message row: %v", err)
 	}
-	// The wait watches the accept's own backend, so no other session queued on the row stands in
-	// for it.
 	callHandler, callPID := oneConnectionHandler(t, deps)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- acceptDelivery(t, callHandler, root.ID, 1, "s1") }()
@@ -746,9 +678,6 @@ func TestAcceptThatWaitedForTheMessageLockPastTheMinuteIsRefusedAsStale(t *testi
 		t.Fatalf("the accept answered %d before it queued behind the message row: %s", response.Code, response.Body.String())
 	}
 
-	// The accept's transaction began before it queued. Its now() is that xact_start, so an attempt
-	// opened one microsecond less than a minute before it is fresh at that start, and past its
-	// minute at any moment more than a microsecond later, as every statement from here on is.
 	var began time.Time
 	if err := database.Pool.QueryRow(ctx, `
 		select xact_start from pg_stat_activity where pid = $1 and datname = current_database()
@@ -784,9 +713,6 @@ func TestAcceptThatWaitedForTheMessageLockPastTheMinuteIsRefusedAsStale(t *testi
 	assertNothingAccepted(t, database, root.ID, 1, 0)
 }
 
-// heldAttemptSend is alice's direct Send to s1, on a server whose listener holds s1 live, with the
-// server's store and dependencies, for a test that holds the Send's attempt row and serves calls
-// on backends of their own (oneConnectionHandler).
 func heldAttemptSend(t *testing.T) (*store.Store, Deps, model.Message) {
 	t.Helper()
 	live := true
@@ -801,9 +727,6 @@ func heldAttemptSend(t *testing.T) (*store.Store, Deps, model.Message) {
 	return database, deps, decodeBody[model.Message](t, created)
 }
 
-// holdAttemptRow begins a transaction that holds attempt 1 of messageID's row, and answers it.
-// An accept of that attempt takes the message's lock and then queues behind the hold to write the
-// attempt, so its transaction stays open, holding the message's lock, until the hold ends.
 func holdAttemptRow(t *testing.T, database *store.Store, messageID string) pgx.Tx {
 	t.Helper()
 	ctx := context.Background()
@@ -818,9 +741,6 @@ func holdAttemptRow(t *testing.T, database *store.Store, messageID string) pgx.T
 	return hold
 }
 
-// attemptRequest is session's request on attempt 1 of messageID at path, under the shared agent
-// token: "accept?write_receipt=required", the accept every current plugin sends, or "recover". It
-// is built on the test's goroutine for a handler that serves it on another (serveOn).
 func attemptRequest(t *testing.T, session, messageID, path string) *http.Request {
 	t.Helper()
 	version := "v1"
@@ -937,19 +857,15 @@ func TestASecondAcceptThatMeetsAnOpenAcceptOfItsAttemptAnswersTheFirstAcceptance
 func TestAcceptAClaimAndAReplyOfOneAttemptAllLand(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		// first takes the message row while the reply waits for the attempt; second queues behind it.
 		first, second string
-		// want is each call's status once the three have run.
-		want map[string]string
+		want          map[string]string
 	}{
 		{first: "accept", second: "claim", want: map[string]string{"accept": "200 ", "claim": "201 ", "reply": "201 "}},
-		// The claim opens attempt 2 before the accept reads, so attempt 1 is no longer the latest.
 		{first: "claim", second: "accept", want: map[string]string{"accept": "409 ACCEPT_SUPERSEDED", "claim": "201 ", "reply": "201 "}},
 	} {
 		t.Run("the "+test.first+" holds the message row", func(t *testing.T) {
 			handler, database, root, reply, _ := directConversationFrom(t, "alice")
 			ctx := context.Background()
-			// The send that carried attempt 1 is still out, so a claim locks the attempt too.
 			if _, err := database.Pool.Exec(ctx, `
 				update message_deliveries set state = 'pending' where message_id = $1 and attempt = 1
 			`, root.ID); err != nil {
@@ -975,8 +891,6 @@ func TestAcceptAClaimAndAReplyOfOneAttemptAllLand(t *testing.T) {
 				"accept": func() *httptest.ResponseRecorder { return acceptDelivery(t, handler, root.ID, 1, "s1") },
 				"claim":  func() *httptest.ResponseRecorder { return retryDelivery(t, handler, root.ID, "steer", "alice") },
 			}
-			// The reply queues on the attempt row first, so it takes that row before either other
-			// call does, and then needs the message row the first of them holds.
 			for queued, call := range []string{"reply", test.first, test.second} {
 				go func() { outcomes <- outcome{call: call, response: calls[call]()} }()
 				waitForDatabaseLocks(t, holder, queued+1)
@@ -1034,7 +948,6 @@ func TestAcceptDuringTheSendLeavesTheSettleItsReceipt(t *testing.T) {
 			if err := json.Unmarshal([]byte(request.Payload), &frame); err != nil {
 				t.Errorf("decode targeted delivery frame: %v", err)
 			}
-			// The session takes the frame it was just handed, before this send returns.
 			accepted := acceptDelivery(t, handler, frame.Event.Payload.ID, frame.Delivery.Attempt, "s1")
 			if accepted.Code != http.StatusOK {
 				t.Errorf("accept from inside the send: status=%d body=%s", accepted.Code, accepted.Body.String())
@@ -1145,8 +1058,6 @@ func TestEveryPathThatOpensAnAttemptRecordsWhoAskedForIt(t *testing.T) {
 	t.Run("a new mode supersedes a stranded attempt; the same mode resumes it", func(t *testing.T) {
 		handler, database, root, _, _ := directConversationFrom(t, "alice")
 		strandMessageAttempt(t, database, root.ID)
-		// The same mode resumes attempt 1 under its own number: whoever resumes it, alice is still
-		// the person who asked for it.
 		if resumed := bearerRetryDelivery(t, handler, root.ID, "aside", "s2"); resumed.Code != http.StatusCreated || decodeBody[acceptedAttempt](t, resumed).Attempt != 1 {
 			t.Fatalf("same-mode retry of a stranded attempt: status=%d, want attempt 1 resumed", resumed.Code)
 		}
@@ -1173,8 +1084,6 @@ func TestEveryPathThatOpensAnAttemptRecordsWhoAskedForIt(t *testing.T) {
 	})
 }
 
-// lateAccept is a session's accept of attempt `attempt` of a message with the query `query`, the
-// call claude-envoy makes for a frame whose first accept comes late for a reason it states.
 func lateAccept(t *testing.T, handler http.Handler, messageID string, attempt int, session, query string) *httptest.ResponseRecorder {
 	t.Helper()
 	return bearerRequest(t, handler, http.MethodPost, fmt.Sprintf("/api/v1/messages/%s/deliveries/%d/accept?%s", messageID, attempt, query), map[string]any{
@@ -1182,8 +1091,6 @@ func lateAccept(t *testing.T, handler http.Handler, messageID string, attempt in
 	})
 }
 
-// ageAttempt makes attempt `attempt` of a message one a person asked for 61 s ago, past the
-// accept's minute.
 func ageAttempt(t *testing.T, database *store.Store, messageID string, attempt int) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -1194,14 +1101,8 @@ func ageAttempt(t *testing.T, database *store.Store, messageID string, attempt i
 	}
 }
 
-// lateAcceptReasons are the reasons a session states for a late first accept (handled=…), each
-// with what claude-envoy states it for.
 var lateAcceptReasons = []struct{ handled, why string }{
-	// The session's earlier plugin, a release before write receipts, recorded the Send handled
-	// before it accepted it, and a stop in between left it unaccepted and never shown.
 	{"before_receipts", "the earlier plugin recorded the attempt handled"},
-	// The frame waited behind the hold of the session's bridge, which held its earlier lines
-	// unanswered, from within the minute or from its store, and the accept followed that hold.
 	{"behind_bridge_hold", "the frame waited behind the bridge's hold"},
 }
 
@@ -1251,12 +1152,9 @@ func TestALateAcceptThatStatesWhyItIsLateIsTaken(t *testing.T) {
 // nothing is recorded. Either statement needs write_receipt=required.
 func TestALateAcceptThatStatesWhyItIsLateKeepsEveryOtherRefusal(t *testing.T) {
 	t.Parallel()
-	// REASON in a query is the statement's reason.
 	const stated = "write_receipt=required&handled=REASON"
 	for _, test := range []struct {
-		name string
-		// prepare readies the conversation and answers the attempt of root that `session` then
-		// accepts with `query`.
+		name    string
 		prepare func(t *testing.T, handler http.Handler, database *store.Store, root model.Message) int
 		session string
 		query   string

@@ -6,6 +6,8 @@ import { type ReactNode, useCallback, useLayoutEffect, useMemo, useState } from 
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
+import { invalidateWaitingForPaused } from "../../api/query-client";
+import { useReadBound } from "../../api/read-bound";
 import type {
   Actor,
   Artifact,
@@ -14,6 +16,7 @@ import type {
   MessageDeliveryMode,
   MessageWithTrees,
 } from "../../api/types";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { PinButton } from "../../components/PinButton";
 import { useTurnFirstScreen } from "../../components/turn-first-screen";
@@ -97,17 +100,27 @@ function recipientOf(deliveries: readonly MessageDelivery[], target: string | nu
     : { sessionId: last.session_id, storedTitle: undefined };
 }
 
-function useMessageDeliveryRetry(
+/** The Retry of a targeted message's delivery, the root's or a reply's (`messageId`): it sends the
+ *  delivery to `targetName` again in the mode pressed, and keeps the press that began it live
+ *  until the read of the issue's messages that its answer asks for has answered (`useReadBound`),
+ *  so the pressed Retry, held while that read is out (`heldPress`), hands its focus on when the
+ *  read takes it away. Its label names `targetName` by `text`, the caller's agent text bound to
+ *  the message the recipient comes from (`useAgentText`). */
+function useDeliveryRetry(
   issueKey: string,
   messageId: string,
   targetName: AgentPart,
-  text: AgentText
+  text: Pick<AgentText, "part">
 ) {
+  const messagesKey = ["issue-messages", issueKey];
+  const [, holdThroughRead] = useReadBound(messagesKey);
   const queryClient = useQueryClient();
   return useKeyedWrite({
     label: (delivery: MessageDeliveryMode) =>
       `Delivery to ${text.part(targetName)} again, as ${MODE_LABELS[delivery]}`,
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["issue-messages", issueKey] }),
+    onMutate: pressOfWrite,
+    onSuccess: (_attempt, _delivery, press: WritePress) =>
+      holdThroughRead(invalidateWaitingForPaused(queryClient, messagesKey), press),
     method: "POST",
     write: (delivery, bounds) => api.createMessageDelivery(messageId, delivery, bounds),
   });
@@ -188,7 +201,7 @@ function ConversationReply({
   const liveSessions = useTabLiveSessions(
     (reply.deliveries ?? []).map((attempt) => attempt.session_id)
   );
-  const retry = useMessageDeliveryRetry(issueKey, reply.id, targetName, text);
+  const retry = useDeliveryRetry(issueKey, reply.id, targetName, text);
   const lastAttempt = (reply.deliveries ?? []).at(-1);
   const answer = root.replies.find(
     (candidate) => candidate.in_reply_to === reply.id && candidate.author.kind === "session"
@@ -591,11 +604,11 @@ function CommentDeliveryList({
             </span>
             {!canRetry || !safeRetry ? null : (
               <button
-                className={`min-h-8 font-medium ${linkText}`}
+                className={`min-h-8 font-medium refused:cursor-not-allowed refused:opacity-50 ${linkText}`}
                 {...heldPress(retrying, () => onRetry(delivery, recipient))}
                 type="button"
               >
-                Retry
+                {retrying ? "Retrying…" : "Retry"}
               </button>
             )}
             {canRetry ? null : (
@@ -819,6 +832,7 @@ export function CommentTurn({
         <CopyRefButton route={{ id: item.root.id, key: issueKey, kind: "comment" }} />
         {postDeletion(item.root) === null ? (
           <ReplyButton
+            comment={item.root.id}
             disabled={replyDisabled}
             onClick={() => {
               if (onReply(commentReplyTarget(item.root, agentText, issueKey)) && !isPhone) {
@@ -857,7 +871,7 @@ export function TargetedMessageTurn({
   const liveSessions = useTabLiveSessions(
     (item.root.deliveries ?? []).map((attempt) => attempt.session_id)
   );
-  const retry = useMessageDeliveryRetry(issueKey, item.root.id, targetName, text);
+  const retry = useDeliveryRetry(issueKey, item.root.id, targetName, text);
   const asker = item.root.author;
 
   return (

@@ -410,6 +410,56 @@ test("a press held across a scroll answering a growth above the document leaves 
   }
 });
 
+// A keeper left the page where it stood before the landing took the reader on to the target. A
+// record says where the page once left the box, not who moved it there last: a press that drags
+// the page back there has moved the reader, and a landing that went on would pull them back.
+test("a press that drags the page back to where the page's own place-keeping left it before the press ends the landing", async () => {
+  const page = pageScroll();
+  const drawn = drawnRoot();
+  moveTheScroll(drawn.element, 900);
+  await turn();
+  // The landing's own focus takes the reader on in the task that arms the watch, and the browser
+  // tells the listeners a turn later.
+  const landing = page.to(1_000);
+  let focused = 0;
+  const stop = refocusWhenSettled(() => (focused += 1), drawn.element);
+  try {
+    await landing;
+    await finishCorrectionScroll();
+    document.body.dispatchEvent(eventOf({ pointerType: "mouse", type: "pointerdown" }));
+    await page.to(900);
+    drawn.grow(300);
+    await nextFrame();
+
+    expect(focused).toBe(0);
+  } finally {
+    document.body.dispatchEvent(new Event("pointerup", { bubbles: true }));
+    stop();
+  }
+});
+
+// The column dragged across on the line the landing left it on: where the box stands is read on
+// both axes, and a landing that went on would pull the reader back across.
+test("a press that drags the reading column sideways ends the landing", async () => {
+  const { column, drawn } = readingColumn();
+  let focused = 0;
+  const stop = refocusWhenSettled(() => (focused += 1), drawn.element);
+  try {
+    await finishCorrectionScroll();
+    document.body.dispatchEvent(eventOf({ pointerType: "mouse", type: "pointerdown" }));
+    column.scrollLeft = 40;
+    await toldTheListeners();
+    drawn.grow(300);
+    await nextFrame();
+
+    expect(focused).toBe(0);
+  } finally {
+    document.body.dispatchEvent(new Event("pointerup", { bubbles: true }));
+    stop();
+    column.remove();
+  }
+});
+
 test("the reading column's own placement leaves the watch watching", async () => {
   const { column, drawn, heading } = readingColumn();
   let focused = 0;

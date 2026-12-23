@@ -488,9 +488,8 @@ func requireOwnerKeyed(t *testing.T, store *telemetrytest.Store, servers []strin
 
 // k-no-loss, on the two-replica rig with Legion's migrations applied and the reader on the
 // configuration the schema ships, which inserts at the server's insert_quorum, 0, so one replica's
-// write is the insert's (quorum 1; ClickHouse turns quorum writes off below 2), through one name
-// that resolves to both replicas, as the deployment's headless Service does. Each phase has a time
-// of its own (phase), so none spends another's:
+// write is the insert's (quorum 1; ClickHouse turns quorum writes off below 2). Bazel
+// gives the driver both native endpoints; the Docker fixture gives it the shared hostname.
 //
 //   - 1,000 messages, through two kills, each while a barrier holds the reader's insert of one
 //     message on the server that runs it (telemetrytest.InsertBarrier), which the test logs by
@@ -885,6 +884,14 @@ func TestNoLossCICases(t *testing.T) {
 	if window <= 0 {
 		t.Fatalf("the CI stream %s keeps no duplicate window, so no redelivery can come after one", testnatsstream.CIStream)
 	}
+	// The case depends on expiry, not on the production window's duration.
+	cfg := stream.Config
+	cfg.Duplicates = time.Second
+	stream, err = store.JS.UpdateStream(&cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	window = stream.Config.Duplicates
 	jobID := time.Now().UnixNano() % 1_000_000_000
 	job := func(delivery string, installation int) telemetrytest.Publish {
 		body := fmt.Sprintf(`{"action":"completed","installation":{"id":%d},"repository":{"full_name":"acme/no-loss"},"workflow_job":{"id":%d,"run_id":9100,"run_attempt":1,"name":"test","workflow_name":"CI","head_branch":"main","head_sha":"0123456789abcdef0123456789abcdef01234567","status":"completed","conclusion":"success","labels":["ubuntu-24.04"],"runner_name":"runner-1","created_at":"2026-12-21T06:00:00Z","started_at":"2026-12-21T06:01:00Z","completed_at":"2026-12-21T06:05:00Z"}}`, installation, jobID)
@@ -926,7 +933,7 @@ func TestNoLossCICases(t *testing.T) {
 	}
 	first, second := uuid.NewString(), uuid.NewString()
 	original := publish("GitHub's delivery", job(first, 1))
-	testwait.Span(t, window+5*time.Second, "GitHub's redelivery comes after the CI stream's duplicate window, which no event of the stream marks")
+	testwait.Span(t, window+100*time.Millisecond, "the CI stream does not signal when a message ID expires")
 	redelivery := publish("GitHub's redelivery after the duplicate window", job(first, 1))
 	originalData, err := store.JS.GetMsg(original.stream, original.sequence)
 	if err != nil {

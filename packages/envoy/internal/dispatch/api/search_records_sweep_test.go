@@ -11,19 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The sweep of the search records (sweepSearchRecords): a record and its opened hits are deleted
-// 90 days after the search, at most 1,000 records a pass, the oldest first, by each pass of the
-// maintenance sweep.
-
-// ageSearchRecord moves record's searched_at back to age before the database's clock, an interval
-// Postgres reads ("90 days 1 second"): no search a test runs is that old.
 func ageSearchRecord(t *testing.T, database *store.Store, record, age string) {
 	t.Helper()
 	seedExec(t, database, "an aged search record",
 		`update search_records set searched_at = now() - $2::interval where id = $1::uuid`, record, age)
 }
 
-// searchRecordsLeft is the id of every record database holds, oldest first.
 func searchRecordsLeft(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	var ids []string
@@ -68,7 +61,6 @@ func TestOnePassOfTheSweepDeletesAtMostOneThousandOldestFirst(t *testing.T) {
 	t.Parallel()
 	_, database, _, _ := newRegisteredTestServer(t, testServerOptions{})
 	today := seedSearchRecords(t, database, seededSearchRecord{callerID: "alice"})[0]
-	// 1,001 records, the nth n seconds older than 91 days, so the 0th is the youngest of them.
 	ctx := context.Background()
 	seedExec(t, database, "1,001 aged search records", `
 		insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, filters,
@@ -97,7 +89,6 @@ func TestOnePassOfTheSweepDeletesAtMostOneThousandOldestFirst(t *testing.T) {
 	}
 }
 
-// cutList is the first five of ids, for a failure to show.
 func cutList(ids []string) []string {
 	return ids[:min(len(ids), 5)]
 }

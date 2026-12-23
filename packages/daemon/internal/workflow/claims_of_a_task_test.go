@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// twoReviewerClaims seeds LEGION-208 in reviewing with tasks a and b each at its reviewer step,
-// each on its own branch with its own pull request, and c, which needs both, waiting: a's step
-// runs on the reviewer's own claim and b's on its second agent's, reviewer-2 (record.PlaceAgents),
-// and b stands in state b. Each step's open run is on its claim (seedRunAt), a's at the higher
-// entry, so the reviewer's entry now across the issue (record.RoleEntryRun) is a's run's, the
-// role's own token, while b's own run is reviewer-2's. It answers the pool, the engine, the
-// reviewer's own claim and reviewer-2's.
 func twoReviewerClaims(t *testing.T, b record.TaskState) (*pgxpool.Pool, *Engine, claim.Token, claim.Token) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -132,7 +125,6 @@ func TestTheWorkerOfAStepIsOneClaimBeforeItsRowStands(t *testing.T) {
 	const key = "LEGION-208"
 	steps := []string{"implementer", "reviewer", "implementer"}
 	agents := []claim.Agent{"implementer", "reviewer", "implementer-2"}
-	// endedRun is a run of task a's step at place, ended, on agent's claim, whose start raised entry.
 	type endedRun struct {
 		place int
 		agent claim.Agent
@@ -140,10 +132,9 @@ func TestTheWorkerOfAStepIsOneClaimBeforeItsRowStands(t *testing.T) {
 	}
 	before := []endedRun{{1, "implementer", 1}, {2, "reviewer", 2}}
 	for _, tc := range []struct {
-		name  string
-		at    phase.Phase
-		place record.TaskPlace
-		// ran are the runs of generation 1; generation is the one the task stands at.
+		name       string
+		at         phase.Phase
+		place      record.TaskPlace
 		ran        []endedRun
 		generation uint64
 	}{
@@ -159,7 +150,6 @@ func TestTheWorkerOfAStepIsOneClaimBeforeItsRowStands(t *testing.T) {
 			root := stepRoot(t, pool, tc.at)
 			first := planTask{id: "a", steps: steps, agents: agents, state: record.TaskRunning, place: tc.place}
 			if tc.generation > 1 {
-				// The earlier generation ended at a's second step, the runs it left kept.
 				first.place = stepPlace(2)
 			}
 			seedTasks(t, pool, root.Key, root.Generation, first)
@@ -178,8 +168,6 @@ func TestTheWorkerOfAStepIsOneClaimBeforeItsRowStands(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				// The premise: no run of the step raised the entry the role stands on there; after a
-				// new generation the earlier generation's run stands for it (record.EntryRunAt).
 				earlier := entry.Entry.Entry != 0 && entry.Ref.Generation() < s.issue.Generation
 				if entry.Entry.Entry != 0 && !earlier || earlier != (tc.generation > 1) {
 					return fmt.Errorf("the implementer's entry where a stands = %+v, want none of generation %d: the case's premise", entry, s.issue.Generation)

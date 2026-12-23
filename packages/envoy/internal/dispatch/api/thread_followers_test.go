@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
 )
 
-// followThread follows (PUT) or leaves (DELETE) the thread of commentID as session itself.
 func (f *answersFixture) followThread(t *testing.T, method, commentID, session string) {
 	t.Helper()
 	response := sessionRequest(t, f.handler, method, "/api/v1/comments/"+commentID+"/followers/"+session, map[string]any{
@@ -23,8 +22,6 @@ func (f *answersFixture) followThread(t *testing.T, method, commentID, session s
 	}
 }
 
-// reaches says whether the comment.created event of commentID was published to session's own
-// topic.
 func (f *answersFixture) reaches(t *testing.T, commentID, session string) bool {
 	t.Helper()
 	return slices.Contains(f.destinations(t, "comment.created", commentID), contracts.LegacyAgentSubject(session))
@@ -213,6 +210,7 @@ func TestThreadFollowChangesAppendOneEventEach(t *testing.T) {
 // A session credential leaves or joins a thread for itself alone; a person may move any session,
 // and the write is the person's. An ask's thread is the ask's to follow, so its comments refuse the
 // route, naming the ask.
+// If this test fails because it is brittle, delete it.
 func TestTheThreadFollowRouteActsOnTheCallersOwnSessionAndRefusesAnAsksThread(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -257,8 +255,6 @@ func TestTheThreadFollowRouteActsOnTheCallersOwnSessionAndRefusesAnAsksThread(t 
 	}
 }
 
-// threadFollowersOf reads GET <version>/comments/<commentID>/followers under the deployment's
-// shared token, which holds no scope, and fails t unless the read answers 200 with a list.
 func (f *answersFixture) threadFollowersOf(t *testing.T, version, commentID string) []commentThreadFollower {
 	t.Helper()
 	response := dispatchRequestBearer(t, f.handler, version+"/comments/"+commentID+"/followers")
@@ -375,11 +371,8 @@ func TestTheThreadFollowersReadRefusesAnAsksThreadAMissingCommentAndAProjectTheC
 	}
 }
 
-// specSession is a session the spec tests credit through the fixture issue's spec alone.
 const specSession = "session-spec"
 
-// requireThreadFollowers fails t unless both versions list exactly want as the followers of the
-// thread of commentID; when says at which step of the test.
 func (f *answersFixture) requireThreadFollowers(t *testing.T, commentID, when string, want []commentThreadFollower) {
 	t.Helper()
 	for _, version := range []string{"/api/v1", "/api/v2"} {

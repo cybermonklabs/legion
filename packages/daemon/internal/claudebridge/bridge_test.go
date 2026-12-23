@@ -114,8 +114,7 @@ func (c *stopClock) fire(timer stopTimer) bool {
 // TestMain runs this binary as the fake Claude Code where fakeClaudeEnv is set, and runs the tests
 // otherwise. Only TestMain makes the fake of a copy a test starts: in a build of these tests
 // without it, such a copy runs the tests, each of which starts copies that run them again.
-// fakeClaudeCopy refuses to start a copy in such a process (fakeClaudeCopyRefusal), and
-// TestACopyStartedAsTheFakeClaudeRunsAsTheFake fails in such a build by name.
+// fakeClaudeCopy refuses to start a copy in such a process (fakeClaudeCopyRefusal).
 func TestMain(m *testing.M) {
 	if os.Getenv(fakeClaudeEnv) == "1" {
 		os.Exit(fakeClaude())
@@ -2057,8 +2056,7 @@ func TestADeliveryWithPicturesIsSentAsItsBlocks(t *testing.T) {
 // a machine that is merely slow, which moves no clock, does not. The row reads no wall time, by
 // design: a hold on the wall clock (a read deadline set seconds ahead, a sleep) ends on its own,
 // and the row cannot tell it from a slow machine without a wall-clock bound, which a loaded runner
-// would race. TestTheBridgeWaitsOnlyOnItsClock (clockwaits_test.go) is the row that fails such a
-// hold, by the package's types.
+// would race.
 func TestTheBridgeEndsWithAnInboxClientConnected(t *testing.T) {
 	clock := &stopClock{}
 	r := newRigOn(t, clock, "-p", "--resume", sessionID)

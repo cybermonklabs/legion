@@ -1,5 +1,6 @@
 import { type ReactNode, type RefObject, useRef, useState } from "react";
 
+import { armHeldControl, pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { SplitButton, type SplitButtonItem } from "../../components/SplitButton";
@@ -61,7 +62,6 @@ export function useAskCardMenu({
     otherSelected,
     pickHeld,
     questionBackOut,
-    refusedWhileOut,
     refusing,
     selected,
     sendClarification,
@@ -85,16 +85,44 @@ export function useAskCardMenu({
     !otherSelected &&
     !answerOut &&
     !pickHeld;
-  const askBackNow = () => {
+  // The press `b` armed (`askBackNow`), held while the form refuses after its question back
+  // (`refusing`) and through the commit after: inside `NoTooltips` the form refuses, and the
+  // offered choice stays on the page, until the thread read after the question back is drawn, so a
+  // hold that ended with the write would end the press before the choice leaves.
+  const [keyPress, setKeyPress] = useState<WritePress>(null);
+  useHeldThroughAnswer(refusing && keyPress !== null, keyPress);
+  // `b` and the menu's Ask back: what the box holds goes as a question back now, through the
+  // action's own send. An empty box is refused as the action refuses it, and a picture pasted
+  // into the box holds it as the card's send key is held (`uploading`): a question back sent
+  // before the upload lands goes without the picture; and while the form holds its sends
+  // (`refusing`) nothing goes. The menu item names those refusals, so the menu never runs it; `b`
+  // answers an empty box through the reason the host draws under the box (`askBackRefused`), and
+  // says nothing of an upload, which the line under the box already says.
+  // `b` takes the control the key acted from (`keyTarget`); the menu's item takes none:
+  // `SplitButton` moves the focus to its chevron before it runs the item, and the chevron stays.
+  const askBackNow = (keyTarget: Element | null = null) => {
     if (refusing || uploading) return;
     if (clarificationRefusal !== null) {
       askBackRefused?.();
       return;
     }
+    // A key presses no control, so it arms none of the hand-offs a press arms. The question's
+    // landing takes an offered choice away with its focused button, so the control `b` acted
+    // from is armed here, as Ask back instead's own press arms itself (`heldPress`), and the
+    // press is held through the question back's answer (`keyPress`, above): a control already held
+    // as `b` acts, as Answer with it anyway is after Dispatch refused a question back, holds no
+    // write of this one. The focus then goes on to a control that stays rather than to the page
+    // body.
+    if (keyTarget !== null && root?.contains(keyTarget) === true) {
+      armHeldControl(keyTarget);
+      setKeyPress(pressOfWrite());
+    } else {
+      setKeyPress(null);
+    }
     sendClarification();
   };
   const [heldAskingBack, setHeldAskingBack] = useState<boolean | null>(null);
-  const pressAskedBack = refusedWhileOut ? (heldAskingBack ?? asksBack) : null;
+  const pressAskedBack = refusing ? (heldAskingBack ?? asksBack) : null;
   if (pressAskedBack !== heldAskingBack) setHeldAskingBack(pressAskedBack);
   const sendsQuestionBack = pressAskedBack ?? asksBack;
   const wordsInCard = () => {
@@ -141,7 +169,7 @@ export function useAskCardMenu({
     root === null || (!isOpen && !changing)
       ? null
       : {
-          askBack: isOpen ? askBackNow : undefined,
+          askBack: isOpen ? () => askBackNow(document.activeElement) : undefined,
           canDefine,
           closeDefinition: definition === null ? undefined : () => setDefinition(null),
           decline: declinable ? () => setDeclineOpen(true) : undefined,
@@ -181,7 +209,7 @@ export function useAskCardMenu({
                     : uploading
                       ? ASK_MENU_WORDS.ask_back_uploading
                       : (clarificationRefusal ?? undefined),
-                  run: askBackNow,
+                  run: () => askBackNow(),
                 },
               ]),
           {

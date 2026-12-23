@@ -4,6 +4,7 @@ import { act, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
+import { disarm } from "../../__tests__/armed-press";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import {
   type Commits,
@@ -12,7 +13,7 @@ import {
   recordCommits,
 } from "../../__tests__/commits";
 import { jump, onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
-import { nextFrame } from "../../__tests__/frames";
+import { afterFrameAndTasks, nextFrame } from "../../__tests__/frames";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -34,7 +35,9 @@ import type {
   MyRepliesResponse,
 } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { heldPress } from "../../components/held-press";
 import { MentionComposer } from "../conversation/MentionComposer";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
 import { AskCard } from "./AskCard";
@@ -51,7 +54,7 @@ import {
   useOutstandingAnswerWrites,
 } from "./outstanding-answers";
 import { InboxOwnSendContext, useInboxOwnSend } from "./own-send-landing";
-import type { PlacedRow } from "./pane-selection";
+import type { PlacedRow } from "./selection-place";
 import { threadSendKey } from "./ThreadBody";
 
 beforeAll(async () => {
@@ -340,6 +343,97 @@ test("an Inbox Answer drawn again after its write landed and before the Inbox's 
     await act(async () => nextRead.resolve([]));
   } finally {
     view.unmount();
+  }
+});
+
+/** The list the reader moves over while an answer of the question is out: another row, and the
+ *  question's row while `listed`, each a control whose press selects it, over the reading pane,
+ *  which draws the question's card while its row is selected. */
+function QuestionList({ listed, open }: { listed: boolean; open: Ask }): ReactNode {
+  const [selected, setSelected] = useState(true);
+  return (
+    <main>
+      <button {...heldPress(false, () => setSelected(false))} type="button">
+        Other row
+      </button>
+      {listed ? (
+        <button {...heldPress(false, () => setSelected(true))} type="button">
+          Question row
+        </button>
+      ) : null}
+      <div data-testid="inbox-pane">
+        {listed && selected ? (
+          <AskCard
+            ask={open}
+            getAskThread={async () => thread(open)}
+            initialThread={thread(open)}
+          />
+        ) : null}
+      </div>
+    </main>
+  );
+}
+
+// The reader answers, then moves to another row and back while the answer is out: the press of
+// the question's row draws its card again, and that press began no write. The form drawn again
+// holds no press of it, so once the answer has landed and the Inbox's read after it takes the row
+// away, past the frame and the task the row's press lives, the focus falls to the body, as it does
+// for an update.
+test("an Inbox answer form drawn again while its answer is out holds no press, and the read that takes its row leaves the focus on the body", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const out = Promise.withResolvers<Ask>();
+  const nextRead = Promise.withResolvers<InboxRow[]>();
+  let reads = 0;
+  const read = () => (reads++ === 0 ? Promise.resolve([]) : nextRead.promise);
+  const answerAsk = answerAskAnswers().mockImplementation(() => out.promise);
+  const open = answeredAsk({ answer: null, state: "open" });
+  const subject: InboxListRow = { ask: issueAsk({ id: open.id }), kind: "ask" };
+  const inbox = (listed: boolean) => (
+    <InboxWrites subject={subject}>
+      <InboxAnswerRead read={read} />
+      <QuestionList listed={listed} open={open} />
+    </InboxWrites>
+  );
+  const { rerender, view } = renderCard(
+    inbox(true),
+    new DispatchQueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    })
+  );
+  const press = async (control: HTMLElement) => {
+    act(() => control.focus());
+    await user.keyboard("{Enter}");
+  };
+  try {
+    await user.click(await view.findByRole("radio", { name: "Ship" }));
+    await press(view.getByRole("button", { name: "Answer" }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    await press(view.getByRole("button", { name: "Other row" }));
+    expect(within(view.getByTestId("inbox-pane")).queryByRole("radio")).toBeNull();
+    await afterFrameAndTasks();
+
+    const row = view.getByRole("button", { name: "Question row" });
+    await press(row);
+    const pane = within(view.getByTestId("inbox-pane"));
+    const answering = await pane.findByRole<HTMLButtonElement>("button", { name: "Answering…" });
+    expect(heldNotDisabled(answering, "Answering…")).toBe(true);
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(row);
+
+    await act(async () => out.resolve(null as unknown as Ask));
+    await waitFor(() => expect(reads).toBe(2));
+    act(() => rerender(inbox(false)));
+    await act(async () => nextRead.resolve([]));
+    await afterFrameAndTasks();
+    expect(row).not.toBeInTheDocument();
+    expect(document.activeElement, "the form drawn again held the row's press").toBe(document.body);
+  } finally {
+    out.resolve(null as unknown as Ask);
+    nextRead.resolve([]);
+    disarm();
+    view.unmount();
+    stopFocusFixup();
   }
 });
 

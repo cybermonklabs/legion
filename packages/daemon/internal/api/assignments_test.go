@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// assignmentsOf is the `assignments` of one issue of a state body, as the plugin's reader sees
-// them: the list of objects, and nil where the issue carries no key at all.
 func assignmentsOf(t *testing.T, body []byte, key string) []map[string]any {
 	t.Helper()
 	view, shown := issueViews(t, body)[key]
@@ -54,9 +52,7 @@ func TestTheStateShowsEveryIssueTheExperimentsItRunsUnder(t *testing.T) {
 			{"experiment": "plan-length", "variant": "long", "mode": "random", "drawnAt": planned},
 			{"experiment": "planning", "variant": "b", "mode": "random", "drawnAt": planned, "plan": "default"},
 		},
-		// The hand-over's answer: an arm and a mode on the wire, both empty, and no instant.
 		"LEGION-210": {{"experiment": "plan-length", "variant": "", "mode": ""}},
-		// An issue of a tree no experiment has reached carries no key.
 		"LEGION-211": nil,
 	} {
 		if got := assignmentsOf(t, body, key); !reflect.DeepEqual(got, want) {

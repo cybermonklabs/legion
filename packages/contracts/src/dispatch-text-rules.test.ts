@@ -29,8 +29,6 @@ describe("isSessionId", () => {
     }
   });
 
-  // The maintainability gate on #1800 found a third reader accepting `abc[1]` and `` abc`x ``,
-  // which the server and the dashboard refuse: one rule, so no reader can be looser again.
   test("refuses the characters that structure or end a reference, every separator and a control", () => {
     for (const value of [
       "",
@@ -62,9 +60,6 @@ describe("isSessionId", () => {
   });
 });
 
-// A string's UTF-8 bytes as Go's `len` counts them: a multi-byte character in its bytes wherever
-// it stands, a Latin-1 one ending a run past 1024 characters too (Bun 1.3's TextEncoder writes that
-// one as a single NUL byte), and a lone surrogate as the three of the U+FFFD encoding writes.
 test.each([
   ["", 0],
   ["ship-it", 7],
@@ -121,9 +116,6 @@ describe("pending picture addresses", () => {
   });
 });
 
-// The caption and title bounds, which keep a reader from rescanning a body of many `![` from
-// every one of them: a picture written the ordinary way still reads, and one whose caption or
-// title runs past its bound is no picture at all.
 describe("pictureSyntax", () => {
   const address = "dispatch://LEGION-1/artifact/shot-png@v1";
 
@@ -152,16 +144,12 @@ describe("pictureSyntax", () => {
     expect([...longTitle.matchAll(pictureSyntax())]).toEqual([]);
   });
 
-  // A line break ends a picture in markdown, so a caption that crosses one is text, not a
-  // caption: the picture on the second line still reads.
   test("reads no caption across a line break", () => {
     const text = `![shot\n.png](${address})\n![two.png](${address})`;
     expect([...text.matchAll(pictureSyntax())].map((match) => match[1])).toEqual([address]);
   });
 });
 
-// The one rule the Claude Code plugin tags a streamed row by and the Agents page reads a stored
-// body by, so a person's message shows once (INFRA-1026).
 describe("comparableLines", () => {
   const address = "dispatch://agent/s1/artifact/i3-blue96-png@v1";
 
@@ -183,10 +171,6 @@ describe("comparableLines", () => {
   });
 });
 
-// The daemon's Claude Code bridge copies this rule by hand into Go (comparableWords and
-// pictureSyntax, packages/daemon/internal/claudebridge/native_writes.go), and its
-// TestComparableWordsReadsTheContractsFixture reads these same rows: a change to the rule changes
-// the fixture and the Go copy with it.
 describe("comparableLines, as fixtures/comparable-lines.json holds the Go copy to it", () => {
   for (const row of comparableLinesFixture.cases) {
     test(row.name, () => {
@@ -195,9 +179,6 @@ describe("comparableLines, as fixtures/comparable-lines.json holds the Go copy t
   }
 });
 
-// The line step both sides of the Agents page's comparison share: the body's through
-// `comparableLines`, the streamed row's through `rowLines`, which strips the row's pictures its
-// own way first (INFRA-1026).
 describe("trimmedLines", () => {
   test("trims each line and drops the empty ones, whatever the line endings", () => {
     expect(trimmedLines("  Look at this  \r\n\r\n\tand this\n")).toEqual([
