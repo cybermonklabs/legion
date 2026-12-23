@@ -14,7 +14,13 @@ func referenceSectionsForTest(t *testing.T) (http.Handler, string, string) {
 	handler := newTestHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
-	other := createReferenceAPIIssue(t, handler, "CORE")
+	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+		"project": "CORE", "title": "Independent source for inbound links",
+	}, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create source issue: %d %s", response.Code, response.Body)
+	}
+	other := decodeBody[model.Issue](t, response)
 	both := createReferenceAPIComment(t, handler, other.Key, "A link back to dispatch://"+issue.Key)
 	createReferenceAPIComment(t, handler, other.Key, "Incoming only: dispatch://"+issue.Key)
 	out := createReferenceAPIComment(t, handler, other.Key, "Outgoing only")

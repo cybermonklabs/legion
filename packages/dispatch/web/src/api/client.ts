@@ -2012,8 +2012,6 @@ export class DispatchApiClient {
     );
   }
 
-  getIssueReferences(key: string): Promise<IssueReferencesAnswer>;
-  getIssueReferences(key: string, shape: IssueReferenceShape): Promise<IssueReferencePresentation>;
   getIssueReferences(
     key: string,
     shape?: IssueReferenceShape

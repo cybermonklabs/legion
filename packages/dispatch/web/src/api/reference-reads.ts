@@ -57,8 +57,11 @@ export const issueReferencesPageQuery = (issueKey: string, direction: ReferenceD
       const sections = issueReferenceSections(answer);
       const rows =
         direction === "out"
-          ? sections.references
-          : sections.referencedBy.map((row) => ({ row, alsoReferences: false }));
+          ? sections.references.map(({ row, alsoReferences }) => ({
+              row,
+              also_references: alsoReferences,
+            }))
+          : sections.referencedBy.map((row) => ({ row, also_references: false }));
       return {
         items: rows.slice(pageParam),
         total: rows.length,

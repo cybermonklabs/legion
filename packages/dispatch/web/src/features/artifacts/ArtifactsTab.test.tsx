@@ -113,7 +113,7 @@ function renderTab(
   if (references instanceof Error) {
     getIssueReferences.mockRejectedValue(references);
   } else if (typeof references === "function") {
-    getIssueReferences.mockImplementation((_key, shape) => references(shape));
+    getIssueReferences.mockImplementation((_key, shape) => references(shape ?? {}));
   } else {
     getIssueReferences.mockResolvedValue(references);
   }
