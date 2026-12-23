@@ -70,6 +70,14 @@ func ReplaceEngineSnapshot(ctx context.Context, tx pgx.Tx, snapshot engineevent.
 			and engine_obligations.applied_event_seq <= excluded.applied_event_seq`, snapshot.Project, snapshot.Watermark, snapshot.Obligations); err != nil {
 		return err
 	}
+	for _, authority := range snapshot.ArchitectAuthority {
+		if claim.ProjectOfKey(authority.IssueKey) != snapshot.Project || authority.AuthorityEpoch < 1 {
+			return fmt.Errorf("snapshot of %s has invalid architect authority for %s", snapshot.Project, authority.IssueKey)
+		}
+		if err := ProjectArchitectAuthority(ctx, tx, authority.IssueKey, authority.AuthorityEpoch, 0); err != nil {
+			return err
+		}
+	}
 	if err := PutEngineRank(ctx, tx, snapshot.Project, snapshot.Rank); err != nil {
 		return err
 	}

@@ -61,7 +61,7 @@ func TestAControllerPaneIsToldTheControllerMarkerInPlaceOfATree(t *testing.T) {
 	for name := range runtimeOwned {
 		switch name {
 		case "LEGION_TREE", "LEGION_ISSUE", "LEGION_ISSUE_TRAILER", "LEGION_WORKSPACE",
-			runtime.IssueModeVariable, runtime.RunEpochVariable, runtime.ModeEpochVariable,
+			runtime.IssueModeVariable, runtime.RunEpochVariable, runtime.ModeEpochVariable, runtime.AuthorityEpochVariable,
 			runtime.SessionRequestVariable, runtime.SessionAttemptVariable:
 			continue
 		}
