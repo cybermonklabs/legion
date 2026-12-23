@@ -731,7 +731,7 @@ func TestARoleClaimsEpochRisesOnlyWhenItsHolderChanges(t *testing.T) {
 
 	t.Run("an adoption whose wait outlasts its context", func(t *testing.T) {
 		t.Parallel()
-		_, reg, _ := epochRegistry(t, epochBaseTime)
+		_, reg, clk := epochRegistry(t, epochBaseTime)
 		ledger := newEpochLedger()
 
 		// Clock stays at epochBaseTime (equal to E), so adoption cannot raise before ctx ends.
@@ -743,11 +743,34 @@ func TestARoleClaimsEpochRisesOnlyWhenItsHolderChanges(t *testing.T) {
 		ledger.recordRaised(t, "processless grant", initial)
 
 		row := registeredRow(t, reg, holderA)
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+		// The renewal's context ends on a fake the row moves once the adoption waits on its clock
+		// behind E, so the end of that context, and nothing the parallel tests' load does, ends it.
+		budget := clocktest.New(epochBaseTime)
+		ctx, cancel := budget.WithTimeout(context.Background(), 60*time.Millisecond)
 		defer cancel()
-		renewal, err := reg.RenewRoleClaims(ctx, holderA, roleClaimInstance, row, 0, nil, HolderStatement{})
-		if err == nil {
-			t.Fatalf("adoption with clock stuck at E succeeded (%+v), want error when wait outlasts context", renewal)
+		behindReads := clk.armWait(4)
+		type renewed struct {
+			renewal RoleRenewal
+			err     error
+		}
+		done := make(chan renewed, 1)
+		go func() {
+			renewal, err := reg.RenewRoleClaims(ctx, holderA, roleClaimInstance, row, 0, nil, HolderStatement{})
+			done <- renewed{renewal: renewal, err: err}
+		}()
+		select {
+		case res := <-done:
+			t.Fatalf("adoption finished before its context ended while the clock was at E: %+v, %v", res.renewal, res.err)
+		case <-behindReads:
+		case <-testwait.Context(t).Done():
+			t.Fatal("timed out waiting for the adoption to wait on the clock behind E")
+		}
+		budget.Advance(60 * time.Millisecond)
+
+		res := testwait.Receive(t, "adoption after its context ended", done)
+		renewal, err := res.renewal, res.err
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("adoption with clock stuck at E answered %+v, %v; want the end of its context once its wait outlasted it", renewal, err)
 		}
 		if len(renewal.Renewed) != 0 {
 			t.Fatalf("adoption renewed %v after wait outlasted context, want none", renewal.Renewed)
