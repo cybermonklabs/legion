@@ -43,6 +43,8 @@ One that lists the directory it runs in lists only the files it reads (`filepath
 For a Bun or shell test that invokes the host Go tool, use `go_srcs` (`bazel/go/srcs.bzl`) for its repository sources.
 Include its overlay sources and `//:go_work` in the test's `data` too.
 A test that reads the source files of a package of another module names its import path in `external_importpaths` of a `go_srcs` whose deps build with it, and finds the files through `$(rlocationpaths)` in its `env`, so it reads no module cache.
+A wire-contract check that uses `internal/wirecheck.Check` can declare `go_export_data` (`bazel/go/export_data.bzl`) for the client library and supply its manifest as `LEGION_TEST_GO_EXPORT_DATA`, with the client's source files in `data`.
+With that manifest, the check imports the compiler's declared export files instead of invoking the host Go tool; an unreadable or incomplete manifest fails the check.
 A test that invokes the host `go` and inherits CI's `GOCACHE` needs `no-sandbox` when that cache is outside the sandbox's writable directories.
 A test that needs a build of this repository's Go code that no `go_binary` gives (one with files edited, say) takes it as data from a build action, not by running `go` itself: build it once in an action from a `go_source_tree` (`bazel/go/srcs.bzl`) with the declared SDK and `@go_module_proxy`, as `dispatch_next_release_build` (`packages/envoy/scripts/defs.bzl`) builds release N+1 for `//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test`.
 `//packages/daemon/cmd/legion:legion_test` takes its standalone commands and compiled Git stand-ins as `go_binary` runfiles, so the test runs no `go build`.

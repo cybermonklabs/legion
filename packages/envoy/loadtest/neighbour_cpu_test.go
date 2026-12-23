@@ -364,8 +364,12 @@ func TestNeighbourCPUPostsTheComparisonBesideProductionsFigures(t *testing.T) {
 	if err := neighbourCPUCommand([]string{"-neighbour", path, "-project", cloudsqlTestProject, "-instance", "example-scratch-calibration", "-api", srv.URL}, cloudsqlTestTokens); err != nil {
 		t.Fatalf("neighbour-cpu: %v", err)
 	}
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(path), neighbourCPUFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
 	var f neighbourCPUFile
-	if err := json.Unmarshal([]byte(readText(t, filepath.Join(filepath.Dir(path), neighbourCPUFileName))), &f); err != nil {
+	if err := json.Unmarshal(b, &f); err != nil {
 		t.Fatal(err)
 	}
 	broker, infra := f.Databases[0], f.Databases[1]
@@ -379,7 +383,11 @@ func TestNeighbourCPUPostsTheComparisonBesideProductionsFigures(t *testing.T) {
 		t.Errorf("the daemons' judged minutes are %d at %s and %d at %s (replayed %s), want their target's p95 minute 0 and its highest 7",
 			d.CPUP95Minute, d.CPUP95MinuteAt, d.CPUPeakMinute, d.CPUPeakMinuteAt, d.CPUPeakReplayedAt)
 	}
-	md := readText(t, filepath.Join(filepath.Dir(path), "neighbour-cpu.md"))
+	b, err = os.ReadFile(filepath.Join(filepath.Dir(path), "neighbour-cpu.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	md := string(b)
 	section := neighbourPostSection(t, md, "legion_infra")
 	for _, c := range []struct{ what, in, want string }{
 		{"each source's share of the work", md, "| own | 60.0% | broker, legion_infra |"},
@@ -395,7 +403,7 @@ func TestNeighbourCPUPostsTheComparisonBesideProductionsFigures(t *testing.T) {
 			t.Errorf("the comparison lacks %s, %q:\n%s", c.what, c.want, c.in)
 		}
 	}
-	err := neighbourCPUCommand([]string{"-neighbour", path, "-project", cloudsqlTestProject, "-instance", "example-scratch-calibration", "-api", srv.URL,
+	err = neighbourCPUCommand([]string{"-neighbour", path, "-project", cloudsqlTestProject, "-instance", "example-scratch-calibration", "-api", srv.URL,
 		"-out", filepath.Join(t.TempDir(), "neighbour-cpu.txt")}, cloudsqlTestTokens)
 	if err == nil || !strings.Contains(err.Error(), ".json") {
 		t.Errorf("an -out of neighbour-cpu.txt answered %v, want a refusal naming .json", err)

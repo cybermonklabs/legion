@@ -3,8 +3,8 @@
 // from an answer, whose type the wire package does not declare. The rule is type identity, not
 // field likeness: a struct of the client's own with one field of the wire body is a finding as
 // surely as a copy of the whole body, and so are a map, an anonymous struct and a value held as an
-// interface. It reads only the standard library, and the compiler's export data for every
-// package the clients import (go list -deps -export), so it adds no module to the one it runs in.
+// interface. It reads the compiler's export data for every package the clients import:
+// LEGION_TEST_GO_EXPORT_DATA under Bazel, or go list -deps -export when that variable is unset.
 package wirecheck
 
 import (
@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/importer"
 	"go/parser"
 	"go/token"
@@ -22,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -63,8 +65,9 @@ var requestBuilders = map[string]bool{
 	"net/http.NewRequestWithContext": true,
 }
 
-// Check type-checks pkgs, the patterns go list resolves in dir, and returns every value their
-// party calls encode or decode whose type wirePkg, an import path, does not declare.
+// Check type-checks pkgs in dir and returns every value their party calls encode or decode
+// whose type wirePkg, an import path, does not declare. With LEGION_TEST_GO_EXPORT_DATA set,
+// pkgs names packages of dir's module; otherwise the go command resolves its patterns.
 //
 // A party call is a function or method of pkgs (its function literals included) that sends a
 // request to the other party or reads its answer: one that calls net/http.NewRequest or
@@ -91,37 +94,28 @@ var requestBuilders = map[string]bool{
 // UNKNOWN, when any package of pkgs holds no party call: a check that saw nothing has not passed.
 func Check(t testing.TB, dir string, pkgs []string, wirePkg string, transport []string) []Finding {
 	t.Helper()
-	// The checkout's copy of dir under Bazel, whose runfiles hold no module to list (testcheckout).
 	dir, err := testcheckout.Path(dir)
 	if err != nil {
 		t.Fatalf("wirecheck: %v", err)
 		return nil
 	}
-	listed, err := goList(dir, pkgs)
+	listed, lookup, err := packageInputs(dir, pkgs)
 	if err != nil {
 		t.Fatalf("wirecheck: %v", err)
 		return nil
 	}
 	fset := token.NewFileSet()
-	exports := map[string]string{}
 	var targets []listedPackage
 	for _, p := range listed {
-		exports[p.ImportPath] = p.Export
 		if !p.DepOnly {
 			targets = append(targets, p)
 		}
 	}
 	if len(targets) == 0 {
-		t.Fatalf("wirecheck: UNKNOWN: go list in %s matched no package of %v", dir, pkgs)
+		t.Fatalf("wirecheck: UNKNOWN: %s matched no package of %v", dir, pkgs)
 		return nil
 	}
-	compiled := importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
-		file := exports[path]
-		if file == "" {
-			return nil, fmt.Errorf("go list gave no export data for %s", path)
-		}
-		return os.Open(file)
-	})
+	compiled := importer.ForCompiler(fset, "gc", lookup)
 	a := &analysis{wirePkg: wirePkg, transport: map[string]bool{}, helpers: map[string]map[int]bool{}}
 	for _, name := range transport {
 		a.transport[name] = true
@@ -173,6 +167,110 @@ type listedPackage struct {
 	ImportMap  map[string]string
 	DepOnly    bool
 	Error      *struct{ Err string }
+}
+
+func packageInputs(dir string, patterns []string) ([]listedPackage, importer.Lookup, error) {
+	if manifest := os.Getenv("LEGION_TEST_GO_EXPORT_DATA"); manifest != "" {
+		return declaredInputs(dir, patterns, manifest)
+	}
+	listed, err := goList(dir, patterns)
+	if err != nil {
+		return nil, nil, err
+	}
+	exports := make(map[string]string, len(listed))
+	for _, p := range listed {
+		exports[p.ImportPath] = p.Export
+	}
+	return listed, func(path string) (io.ReadCloser, error) {
+		file := exports[path]
+		if file == "" {
+			return nil, fmt.Errorf("go list gave no export data for %s", path)
+		}
+		return os.Open(file)
+	}, nil
+}
+
+func declaredInputs(dir string, patterns []string, manifest string) ([]listedPackage, importer.Lookup, error) {
+	resolve := func(path string) string {
+		if filepath.IsAbs(path) {
+			return path
+		}
+		return filepath.Join(os.Getenv("TEST_SRCDIR"), filepath.FromSlash(path))
+	}
+	data, err := os.ReadFile(resolve(manifest))
+	if err != nil {
+		return nil, nil, fmt.Errorf("read export manifest %s: %w", manifest, err)
+	}
+	var exports struct {
+		Packages map[string]string `json:"packages"`
+		Stdlib   string            `json:"stdlib"`
+	}
+	if err := json.Unmarshal(data, &exports); err != nil {
+		return nil, nil, fmt.Errorf("read export manifest %s: %w", manifest, err)
+	}
+	if exports.Stdlib == "" {
+		return nil, nil, fmt.Errorf("export manifest %s names no standard library", manifest)
+	}
+	stdlib := resolve(exports.Stdlib)
+	platforms, err := filepath.Glob(filepath.Join(stdlib, runtime.GOOS+"_"+runtime.GOARCH+"*"))
+	if err != nil || len(platforms) != 1 {
+		return nil, nil, fmt.Errorf("export manifest %s: %s holds %d standard libraries for %s/%s, want one: %v",
+			manifest, stdlib, len(platforms), runtime.GOOS, runtime.GOARCH, err)
+	}
+	moduleFile := filepath.Join(dir, "go.mod")
+	moduleData, err := os.ReadFile(moduleFile)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read checked module %s: %w", moduleFile, err)
+	}
+	var module string
+	for line := range strings.Lines(string(moduleData)) {
+		code, _, _ := strings.Cut(line, "//")
+		fields := strings.Fields(code)
+		if len(fields) == 2 && fields[0] == "module" {
+			module = strings.Trim(fields[1], "\"`")
+			break
+		}
+	}
+	if module == "" {
+		return nil, nil, fmt.Errorf("%s declares no module", moduleFile)
+	}
+	listed := make([]listedPackage, 0, len(patterns))
+	for _, pattern := range patterns {
+		relative := pattern
+		if pattern == module {
+			relative = "."
+		} else if strings.HasPrefix(pattern, module+"/") {
+			relative = "./" + strings.TrimPrefix(pattern, module+"/")
+		} else if pattern != "." && !strings.HasPrefix(pattern, "./") {
+			return nil, nil, fmt.Errorf("declared export data: %s is no package of module %s", pattern, module)
+		}
+		sourceDir := filepath.Join(dir, relative)
+		source, err := build.ImportDir(sourceDir, 0)
+		if err != nil {
+			return nil, nil, fmt.Errorf("read checked package %s: %w", pattern, err)
+		}
+		importPath := module
+		if relative = filepath.ToSlash(filepath.Clean(relative)); relative != "." {
+			importPath += "/" + relative
+		}
+		listed = append(listed, listedPackage{
+			ImportPath: importPath,
+			Dir:        sourceDir,
+			GoFiles:    source.GoFiles,
+			CgoFiles:   source.CgoFiles,
+		})
+	}
+	return listed, func(path string) (io.ReadCloser, error) {
+		if file := exports.Packages[path]; file != "" {
+			return os.Open(resolve(file))
+		}
+		file := filepath.Join(platforms[0], filepath.FromSlash(path)+".a")
+		input, err := os.Open(file)
+		if err != nil {
+			return nil, fmt.Errorf("export manifest %s has no readable compiled types for %s: %w", manifest, path, err)
+		}
+		return input, nil
+	}, nil
 }
 
 // goList is `go list -deps -export -json` of pkgs in dir: every package pkgs reach, each with the

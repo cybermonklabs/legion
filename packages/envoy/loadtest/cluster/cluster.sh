@@ -1184,10 +1184,10 @@
 #       (each of them, under keys
 #       before-multiply-sql, before-multiply-sql-2, ...) or recall's --instance-file, --command-file
 #       and --check-input (the last two each under its own name in a directory of its key), one
-#       ConfigMap holding them, mounted
-#       read-only; files
-#       over 1 MiB, alone or together, are refused, since Kubernetes holds one ConfigMap's data to
-#       1 MiB. Carrying a sample needs loadgen sample-filter on PATH or the prebuilt
+#       ConfigMap holding them, mounted read-only. The gzip --neighbour-schema goes in binaryData
+#       as base64; other inputs go in data. Files over 1 MiB, alone or together before base64
+#       encoding, are refused, since Kubernetes holds one ConfigMap's decoded data to 1 MiB.
+#       Carrying a sample needs loadgen sample-filter on PATH or the prebuilt
 #       LOADTEST_CLUSTER_LOADGEN; in-cluster it uses the baked loadgen. Raw inputs stay unchanged;
 #       only filtered timing/window fields enter the ConfigMap, and its cap applies after filtering.
 #       The Job:
@@ -1207,6 +1207,9 @@
 #       runs given names of their own go at once in one namespace, each with its own lock, NATS hub,
 #       Dispatch, listener, runner and stand-ins. RUN is then at most 30 characters, and the run
 #       takes --database cloudsql (the in-cluster guard reads the namespace's one lock).
+#       Prepare, replay and step output frames use that Job name as their run id; retrieve them
+#       with job-files-fetch -job RUN -run RUN. Without --own-names, frames use the generated
+#       lt-... run id. The run id for local directories and teardown stays generated in both cases.
 #
 # An image for a commit
 # Outside in-cluster mode, up resolves --dispatch-commit to
@@ -9803,7 +9806,7 @@ replay_judge() {
   # files.
   # shellcheck disable=SC2016 # $1 to $8, $@, $f and $c are the runner's sh's
   runner_exec sh -c 'cd "/work/steps/$1" || exit 1; [ "$3" = judge-input.json ] || cp -f judge-input.json "$3" || exit 1; [ "$4" = meta.json ] || cp -f meta.json "$4" || exit 1; [ "$5" = summary.json ] || cp -f summary.json "$5" || exit 1; run=$2 j=$3 m=$4 s=$5 log=$6 rate=$7 warm=$8; shift 8; for f in '"${REPLAY_STEP_OWN_FILES[*]}"'; do c=$1; shift; [ -e "$f" ] || continue; [ "$f" = "$c" ] || cp -f "$f" "$c" || exit 1; set -- "$@" "$c"; done; exec /work/loadgen job-files -step . -run "$run" "$j" "$m" "$s" $(ls copy.json census-*.md rank-*.json db-cpu.json rollout.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json replay-prepared.json pods-window-deleted.json effects-faults.json instance.json neighbour.json "$warm" "$log" "$rate" 2>/dev/null) "$@"' sh \
-    "$name" "$RUN" "$(step_file "$name" judge-input.json)" "$(step_file "$name" meta.json)" "$(step_file "$name" summary.json)" "$(prewarm_log_file "$name")" "$(prewarm_rate_file "$name")" \
+    "$name" "${RUN_NAME:-$RUN}" "$(step_file "$name" judge-input.json)" "$(step_file "$name" meta.json)" "$(step_file "$name" summary.json)" "$(prewarm_log_file "$name")" "$(prewarm_rate_file "$name")" \
     "$(step_file "$name" graphs-warm.json)" "${own[@]}" ||
     die "replay-mix $name: loadgen job-files failed; the judge's input did not reach the Job's log"
 }
@@ -10648,15 +10651,24 @@ cmd_run_job() {
       else . end') || die "run-job: could not render the Job"
   local items_json
   if ((has_files)); then
-    local cm_data='{}' idx cm
+    local cm_data='{"data":{}}' idx cm
     for idx in "${!found_flags[@]}"; do
-      cm_data=$(jq --arg k "${found_flags[idx]}" --rawfile v "${found_files[idx]}" '. + {($k): $v}' <<<"$cm_data") ||
-        die "run-job: could not read ${found_files[idx]} for the Job's ConfigMap"
+      case ${found_flags[idx]} in
+        neighbour-schema | neighbour-schema-*)
+          cm_data=$(base64 -w0 <"${found_files[idx]}" | jq -Rs --arg k "${found_flags[idx]}" \
+            --slurpfile cm <(printf '%s\n' "$cm_data") '. as $v | $cm[0] | .binaryData[$k] = $v') ||
+            die "run-job: could not read ${found_files[idx]} for the Job's ConfigMap"
+          ;;
+        *)
+          cm_data=$(jq --arg k "${found_flags[idx]}" --rawfile v "${found_files[idx]}" '.data[$k] = $v' <<<"$cm_data") ||
+            die "run-job: could not read ${found_files[idx]} for the Job's ConfigMap"
+          ;;
+      esac
     done
     # The data goes to jq on standard input: an argument holds at most 128 KiB on Linux
     # (MAX_ARG_STRLEN), and a file the ConfigMap carries may hold up to 1 MiB.
     cm=$(jq --arg name "$cmname" --arg ns "$NS" --arg runlabel "$RUN_LABEL" --arg run "$name" \
-      '{apiVersion: "v1", kind: "ConfigMap", metadata: {name: $name, namespace: $ns, labels: {($runlabel): $run}}, data: .}' <<<"$cm_data") ||
+      '{apiVersion: "v1", kind: "ConfigMap", metadata: {name: $name, namespace: $ns, labels: {($runlabel): $run}}} + .' <<<"$cm_data") ||
       die "run-job: could not render the Job's ConfigMap"
     items_json=$(jq -c --argjson job "$job" '[., $job]' <<<"$cm")
   else
@@ -11419,7 +11431,7 @@ step_job_files() {
   local name=$1
   shift
   # shellcheck disable=SC2016 # $1, $2 and $@ are the runner's sh's
-  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; run=$2; shift 2; exec /work/loadgen job-files -step . -run "$run" "$@"' sh "$name" "$RUN" "$@" ||
+  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; run=$2; shift 2; exec /work/loadgen job-files -step . -run "$run" "$@"' sh "$name" "${RUN_NAME:-$RUN}" "$@" ||
     die "$CMD: loadgen job-files of $* in the step $name failed; they did not reach the Job's log"
 }
 
@@ -12388,7 +12400,7 @@ prepare_ship() {
   note "prepare: writing ${files[*]}, the census and the rankings to the Job's log (loadgen job-files)"
   # shellcheck disable=SC2016 # $1 and $@ are the runner's sh's
   runner_exec sh -c "cd $COPY_DIR || exit 1; "'run=$1; shift; exec /work/loadgen job-files -step . -run "$run" "$@" $(ls census-*.md rank-*.json 2>/dev/null)' sh \
-    "$RUN" "${files[@]}" ||
+    "${RUN_NAME:-$RUN}" "${files[@]}" ||
     die "prepare: loadgen job-files failed; the prepared copy's records did not reach the Job's log"
 }
 

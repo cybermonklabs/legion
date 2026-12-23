@@ -10070,18 +10070,27 @@ done
 # --neighbour-profile and --neighbour-schema, and its --mark-sql and --guard-sql.
 printf 'the first SQL\n' >"$before1"
 printf 'the second SQL\n' >"$before2"
-printf 'the schemas\n' >"$tmp/rj-schema.json"
+printf '{"schema":1,"databases":[]}\n' | gzip -n >"$tmp/rj-schema.json.gz"
 printf 'the mark\n' >"$tmp/rj-mark.sql"
 printf 'the guard\n' >"$tmp/rj-guard.sql"
 run_cluster run-job --name lt-20261222t010101-ab12 --namespace dispatch-scratch --image "$image" --active-deadline-seconds 14400 -- \
-  prepare --before-multiply-sql "$before1" --before-multiply-sql "$before2" --neighbour-profile "${files[neighbour-profile]}" --neighbour-schema "$tmp/rj-schema.json" \
+  prepare --before-multiply-sql "$before1" --before-multiply-sql "$before2" --neighbour-profile "${files[neighbour-profile]}" --neighbour-schema "$tmp/rj-schema.json.gz" \
   --mark-sql "$tmp/rj-mark.sql" --guard-sql "$tmp/rj-guard.sql"
 ((RC == 0)) || fail "run-job -- prepare exited $RC: $(cat "$tmp/out")"
 run_job_doc
 jq -e '(.data["before-multiply-sql"] | rtrimstr("\n")) == "the first SQL" and (.data["before-multiply-sql-2"] | rtrimstr("\n")) == "the second SQL"
-  and (.data["neighbour-schema"] | rtrimstr("\n")) == "the schemas" and (.data["neighbour-profile"] | rtrimstr("\n")) == "the neighbour-profile file"
+  and (.data["neighbour-profile"] | rtrimstr("\n")) == "the neighbour-profile file"
   and .data["mark-sql"] == "the mark\n" and .data["guard-sql"] == "the guard\n"' <<<"$cm" >/dev/null ||
   fail "the Job's ConfigMap does not carry each --before-multiply-sql under a key of its own, the neighbour files and the mark and guard: $(jq -c .data <<<"$cm")"
+if jq -e '.binaryData | has("neighbour-schema")' <<<"$cm" >/dev/null; then
+  jq -er '.binaryData["neighbour-schema"]' <<<"$cm" | base64 -d >"$tmp/rj-schema-mounted.json.gz" ||
+    fail "the Job's ConfigMap could not mount --neighbour-schema"
+else
+  jq -ej '.data["neighbour-schema"]' <<<"$cm" >"$tmp/rj-schema-mounted.json.gz" ||
+    fail "the Job's ConfigMap carries no --neighbour-schema"
+fi
+cmp -s "$tmp/rj-schema.json.gz" "$tmp/rj-schema-mounted.json.gz" ||
+  fail "the Job's ConfigMap changed the gzip bytes of --neighbour-schema"
 jq -e --arg d "$mountdir" '[.spec.template.spec.containers[0].args[] | select(startswith($d))] == [($d + "/before-multiply-sql"), ($d + "/before-multiply-sql-2"),
   ($d + "/neighbour-profile"), ($d + "/neighbour-schema"), ($d + "/mark-sql"), ($d + "/guard-sql")]' <<<"$job" >/dev/null ||
   fail "the Job's --before-multiply-sql, neighbour, mark and guard args are not each its own mounted path, in order: $(jq -c '.spec.template.spec.containers[0].args' <<<"$job")"

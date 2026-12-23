@@ -1,9 +1,13 @@
 package wirecheck_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -601,5 +605,111 @@ func TestCheckFindsAnUntypedArgument(t *testing.T) {
 	findings := check(t, source)
 	if len(findings) != 2 || findings[1].Type != "UNTYPED" {
 		t.Fatalf("findings = %v, want the copied reply and then UNTYPED", findings)
+	}
+}
+
+type exportManifest struct {
+	Packages map[string]string `json:"packages"`
+	Stdlib   string            `json:"stdlib"`
+}
+
+func declaredExportFixture(t *testing.T) (string, string, exportManifest) {
+	t.Helper()
+	dir := fixtureModule(t, sendFixture)
+	command := exec.Command("go", "list", "-deps", "-export", "-json=ImportPath,Export,Standard", "./fixture")
+	command.Dir = dir
+	out, err := command.Output()
+	if err != nil {
+		t.Fatalf("compile the fixture's export data: %v", err)
+	}
+	runfiles := t.TempDir()
+	manifest := exportManifest{Packages: map[string]string{}, Stdlib: "stdlib/pkg"}
+	decoder := json.NewDecoder(bytes.NewReader(out))
+	for decoder.More() {
+		var dependency struct {
+			ImportPath string
+			Export     string
+			Standard   bool
+		}
+		if err := decoder.Decode(&dependency); err != nil {
+			t.Fatal(err)
+		}
+		if dependency.Export == "" {
+			continue
+		}
+		var relative string
+		if dependency.Standard {
+			relative = filepath.Join(manifest.Stdlib, runtime.GOOS+"_"+runtime.GOARCH, dependency.ImportPath+".a")
+		} else {
+			relative = filepath.Join("exports", dependency.ImportPath+".x")
+			manifest.Packages[dependency.ImportPath] = filepath.ToSlash(relative)
+		}
+		path := filepath.Join(runfiles, relative)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(dependency.Export, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir, runfiles, manifest
+}
+
+func writeExportManifest(t *testing.T, runfiles string, manifest exportManifest) string {
+	t.Helper()
+	data, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "exports.json"
+	if err := os.WriteFile(filepath.Join(runfiles, name), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return name
+}
+
+func TestCheckUsesDeclaredExportDataWithoutGo(t *testing.T) {
+	dir, runfiles, manifest := declaredExportFixture(t)
+	name := writeExportManifest(t, runfiles, manifest)
+	t.Setenv("TEST_SRCDIR", runfiles)
+	t.Setenv("LEGION_TEST_GO_EXPORT_DATA", name)
+	t.Setenv("PATH", t.TempDir())
+	want(t, wirecheck.Check(t, dir, []string{"./fixture"}, fixtureWire, []string{"fixture/fixture.post"}),
+		"encoding/json.Marshal", "fixture.sendBody")
+}
+
+func TestCheckRefusesBrokenDeclaredExportData(t *testing.T) {
+	dir, runfiles, manifest := declaredExportFixture(t)
+	t.Setenv("TEST_SRCDIR", runfiles)
+	t.Setenv("PATH", t.TempDir())
+	for _, test := range []struct {
+		name string
+		data string
+		want string
+	}{
+		{name: "missing manifest", want: "missing.json"},
+		{name: "malformed manifest", data: "{", want: "exports.json"},
+		{name: "missing package", data: `{"packages":{},"stdlib":"stdlib/pkg"}`, want: fixtureWire},
+		{name: "unreadable package", data: `{"packages":{"fixture/wire":"missing.x"},"stdlib":"stdlib/pkg"}`, want: "missing.x"},
+		{name: "missing standard library", data: `{"packages":{"fixture/wire":"exports/fixture/wire.x"},"stdlib":"missing/pkg"}`, want: "missing/pkg"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			name := "missing.json"
+			if test.data != "" {
+				name = writeExportManifest(t, runfiles, manifest)
+				if err := os.WriteFile(filepath.Join(runfiles, name), []byte(test.data), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("LEGION_TEST_GO_EXPORT_DATA", name)
+			recorded := &failures{TB: t}
+			findings := wirecheck.Check(recorded, dir, []string{"./fixture"}, fixtureWire, nil)
+			if len(findings) != 0 {
+				t.Errorf("findings = %v, want none from a check that failed", findings)
+			}
+			if len(recorded.messages) == 0 || !strings.Contains(strings.Join(recorded.messages, "\n"), test.want) {
+				t.Errorf("Check failed with %q, want a failure naming %q", recorded.messages, test.want)
+			}
+		})
 	}
 }

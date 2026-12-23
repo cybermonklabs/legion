@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -108,10 +109,21 @@ func jobFilesStep(t *testing.T) (dir string, want map[string][]byte) {
 
 // TestJobFilesRoundTripsThroughCloudLogging: job-files frames the step's files, a fake Cloud
 // Logging holds the lines out of order and across two pages, and job-files-fetch gives back the
-// same bytes.
+// same bytes. Each of cluster.sh's three framing calls, run as shell, frames under the name of
+// a run-job --own-names Job, which the campaign fetches by, and under the generated run id
+// without one.
 //
 //nolint:paralleltest // it sends on http.DefaultTransport (fetchJobFiles in job_files.go), whose idle connections another test's httptest.Server.Close closes.
 func TestJobFilesRoundTripsThroughCloudLogging(t *testing.T) {
+	if os.Getenv("LOADTEST_JOB_FILES_PROCESS") == "1" {
+		at := slices.Index(os.Args, "--")
+		if at < 0 {
+			t.Fatal("the shell producer supplied no loadgen command")
+		}
+		code, _ := runLoadgen(os.Args[at+1:], os.Stdout, os.Stderr)
+		os.Exit(code)
+	}
+
 	step, want := jobFilesStep(t)
 	lines := frameToLines(t, step, "run-7", "judge-input.json", "final-metrics-10.0.0.1.log")
 	slices.Reverse(lines) // out of order: ends and chunks before their begins
@@ -128,6 +140,147 @@ func TestJobFilesRoundTripsThroughCloudLogging(t *testing.T) {
 		if !bytes.Equal(got, b) {
 			t.Errorf("%s came back as %d bytes, want the %d it was framed from", name, len(got), len(b))
 		}
+	}
+
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const produce = `if [ -n "$2" ]; then
+  export LOADTEST_RUN_NAME=$2
+else
+  unset LOADTEST_RUN_NAME
+fi
+source cluster/cluster.sh
+[ -n "$2" ] || unset RUN_NAME
+CLUSTER_ROOT=$1/runs
+set_run "lt-$(date -u +%Y%m%dt%H%M%S)-$(random_hex 2)"
+mkdir -p "$RUN_DIR"
+printf '%s\n' "$RUN" >"$1/generated-run"
+export JOB_FILES_WORK=$1/work
+runner_exec() {
+  local arg args=()
+  for arg in "$@"; do args+=("${arg//\/work/$JOB_FILES_WORK}"); done
+  "${args[@]}"
+}
+runner_put() { cp -- "$1" "${2//\/work/$JOB_FILES_WORK}"; }
+CMD=shape
+case $3 in
+  step_job_files)
+    step_job_files shape judge-input.json final-metrics-10.0.0.1.log
+    ;;
+  replay_judge)
+    replay_judge shape /work/steps/shape/mix-2026-11-30.json
+    ;;
+  prepare_ship)
+    CMD=prepare COPY_DIR=/work/steps/shape
+    cp -- "$JOB_FILES_WORK/steps/shape/instance.json" "$RUN_DIR/instance.json"
+    printf '%s\n' '{"restore":{"snapshot":"2026-11-30T11:00:00Z","build_started_at":"2026-11-30T11:30:00Z"},"dispatch_env":{}}' >"$STATE"
+    OPT[guard-sql]=$1/guard.sql
+    SCRATCH_STEPS='[]' SCRATCH_SIZE=123 PREPARE_GRAPH_DROP='[]'
+    PREPARE_DISK='{}' PREPARE_BEFORE_WRITES='[]'
+    SCRATCH_SETTINGS='{}' SCRATCH_TRACK_IO='{}'
+    PREPARE_LARGEST_GRAPH=null PREPARE_LARGEST_GRAPH_NOTE=""
+    PREPARE_DATABASES='["dispatch"]' SCRATCH_FROZEN_AT=2026-11-30T12:00:00Z
+    PREPARE_MARK='{}' PREPARE_GUARD_BEFORE=passed PREPARE_GUARD_AFTER=passed
+    PREPARE_GRAPH_BUILD_TIMEOUT=20h
+    prepare_ship
+    ;;
+esac`
+	for _, producer := range []struct {
+		name  string
+		files []string
+	}{
+		{"step_job_files", []string{"judge-input.json", "final-metrics-10.0.0.1.log"}},
+		{"replay_judge", []string{"judge-input.json", "meta.json", "summary.json", "census-copy.md"}},
+		{"prepare_ship", []string{"instance.json", "copy.json", "hnsw-m1.json", "hnsw-m10.json", "prepare.json", "census-copy.md"}},
+	} {
+		t.Run(producer.name, func(t *testing.T) {
+			for _, naming := range []struct {
+				name string
+				job  string
+			}{
+				{"named", "campaign-shape"},
+				{"unnamed", ""},
+			} {
+				t.Run(naming.name, func(t *testing.T) {
+					root := t.TempDir()
+					step := filepath.Join(root, "work", "steps", "shape")
+					if err := os.MkdirAll(step, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if producer.name == "replay_judge" {
+						if err := os.CopyFS(step, os.DirFS(judgeInputFixture(t))); err != nil {
+							t.Fatal(err)
+						}
+					}
+					for name, b := range map[string][]byte{
+						"judge-input.json":           want["judge-input.json"],
+						"final-metrics-10.0.0.1.log": want["final-metrics-10.0.0.1.log"],
+						"instance.json":              []byte(`{"name":"example-copy"}`),
+						"copy.json":                  []byte("{}\n"),
+						"hnsw-m1.json":               []byte("{}\n"),
+						"hnsw-m10.json":              []byte("{}\n"),
+						"census-copy.md":             want["judge-input.json"],
+					} {
+						if err := os.WriteFile(filepath.Join(step, name), b, 0o600); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if err := os.WriteFile(filepath.Join(root, "guard.sql"), []byte("select true;\n"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					loadgen := "#!/usr/bin/env bash\nexec \"$JOB_FILES_TEST_BINARY\" -test.run '^TestJobFilesRoundTripsThroughCloudLogging$' -- \"$@\"\n"
+					if err := os.WriteFile(filepath.Join(root, "work", "loadgen"), []byte(loadgen), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					cmd := exec.Command("bash", "-c", produce, "job-files", root, naming.job, producer.name)
+					cmd.Env = append(os.Environ(), "LOADTEST_JOB_FILES_PROCESS=1", "JOB_FILES_TEST_BINARY="+binary,
+						"DISPATCH_TEST_DATABASE_URL=", "DISPATCH_TEST_DATABASE_URL_FROM=")
+					var stdout, stderr bytes.Buffer
+					cmd.Stdout, cmd.Stderr = &stdout, &stderr
+					if err := cmd.Run(); err != nil {
+						t.Fatalf("%s: %v\n%s", producer.name, err, &stderr)
+					}
+					generated, err := os.ReadFile(filepath.Join(root, "generated-run"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					run := strings.TrimSpace(string(generated))
+					if !strings.HasPrefix(run, "lt-") || run == naming.job {
+						t.Fatalf("the generated run %q is not distinct from Job %q", run, naming.job)
+					}
+					if naming.job != "" {
+						run = naming.job
+					}
+					lines := strings.Split(strings.TrimRight(stdout.String(), "\n"), "\n")
+					slices.Reverse(lines)
+					srv := httptest.NewServer(&fakeJobLogging{lines: lines, maxPage: 3, at: winStart.Add(30 * time.Minute)})
+					defer srv.Close()
+					out := t.TempDir()
+					args := []string{
+						"-project", "example-project", "-namespace", "dispatch-scratch", "-job", "campaign-shape", "-run", run,
+						"-from", winStart.Format(time.RFC3339), "-to", winStart.Add(time.Hour).Format(time.RFC3339),
+						"-out", out, "-logging-api", srv.URL,
+					}
+					if err := jobFilesFetchCommand(context.Background(), args, cloudsqlTestTokens, loggingPacing{}); err != nil {
+						t.Fatalf("job-files-fetch: %v", err)
+					}
+					for _, name := range producer.files {
+						want, err := os.ReadFile(filepath.Join(step, name))
+						if err != nil {
+							t.Fatal(err)
+						}
+						got, err := os.ReadFile(filepath.Join(out, name))
+						if err != nil {
+							t.Errorf("job-files-fetch -run %s wrote no %s: %v", run, name, err)
+						} else if !bytes.Equal(got, want) {
+							t.Errorf("%s came back as %d bytes, want the %d shipped bytes", name, len(got), len(want))
+						}
+					}
+				})
+			}
+		})
 	}
 }
 

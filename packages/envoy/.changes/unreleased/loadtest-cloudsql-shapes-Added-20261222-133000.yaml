@@ -4,7 +4,9 @@ body: |-
   `loadgen campaign` runs the whole campaign from the issue pod and resumes from its state: each
   dump's copies and shape runs as Jobs of `cluster.sh run-job --create` under run names of their
   own, each run's verdict as it comes, and the runs it owes, within the namespace's storage quota
-  read before each start. `cluster.sh prepare` makes a prepared copy on a
+  read before each start. Named Jobs frame their output files under the Job name so the campaign
+  can fetch them; gzip neighbour schemas keep their bytes through ConfigMap binaryData.
+  `cluster.sh prepare` makes a prepared copy on a
   scratch instance (the restore, the build's migrations, the meaning-vector fill, the graphs built
   and counted at multiple 1 on a parallel clone, the multiply, the neighbour databases), refusing a
   copy whose graphs grew by less than nine tenths of its multiple (`loadgen hnsw-count`); `derive`
@@ -30,6 +32,8 @@ body: |-
   shapes-report` decides the shared and alone cases with their ladders, the late-run and
   24-hour rules and the recall check's outcomes, posts what the named shape is worked out from,
   and names the shape production takes; `loadgen campaign-plan` plans each dump's places.
+  The replay's Bazel shape check reads declared compiler export data without running host Go,
+  and its database-backed tests start the target's declared PostgreSQL service.
 time: 2026-12-22T13:30:00Z
 custom:
   Issue: INFRA-9502
