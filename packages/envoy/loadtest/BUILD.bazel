@@ -514,13 +514,18 @@ exports_files(
 )
 
 # These tests need only captured curve inputs, not a Listener build or services.
+# gazelle:exclude cgroup_test.go
+# gazelle:exclude cgroup_report_cases_test.go
 # gazelle:exclude cgroup_fixture_test.go
 # gazelle:exclude curves_test.go
 # keep
 go_test(
     name = "loadtest_curves_test",
+    size = "medium",
     srcs = [
         "cgroup_fixture_test.go",
+        "cgroup_report_cases_test.go",
+        "cgroup_test.go",
         "curves_test.go",
     ],
     embed = [":loadtest_lib"],
