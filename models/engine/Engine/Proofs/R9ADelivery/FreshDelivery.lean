@@ -588,7 +588,6 @@ with the clock established before send. A later switch is returned only
 with the exact accepted attempt's original execution-grant stamp. -/
 theorem acceptedFreshDeliveryOrSwitch (r : Runner Original) (input : InputTrace)
     (boot : Boots r) (causal : CausalInputs r input) (daemon : DaemonService r)
-    (wake : WakeProgress r (project r input))
     {n send accepted id : Nat} {ticket : StartClock} {duty : DutyId}
     (first : FirstExecutable r n ticket.key duty) (before : n ≤ send) (after : send < accepted)
     (role : ticket.role = .architect)
@@ -614,7 +613,7 @@ theorem acceptedFreshDeliveryOrSwitch (r : Runner Original) (input : InputTrace)
   have clockAt := dutyClockPersists r boot n (accepted + 1) ticket.key duty first.1.1 later
   have opened : DutyOpen (r.state (accepted + 1)) ticket.key duty := Classical.byContradiction
     (fun closed => settled (Or.inr ⟨accepted + 1, later, Or.inr (Or.inr closed)⟩))
-  rcases nativeReaderDeliveryOrDepartureOrFence r input boot causal daemon wake (accepted + 1) ticket.key duty id
+  rcases nativeReaderDeliveryOrDepartureOrFence r input boot causal daemon (accepted + 1) ticket.key duty id
     (keepsRun _ later) running owner slot opened stamped with
     outcome | departure | ⟨fence, future, prefixReader, target, actual⟩
   · rcases outcome with ⟨h, earlier, reader, accountable, readNow, _⟩ | ⟨m, afterReady, wrote⟩
@@ -657,7 +656,7 @@ the switch branch. Both ready invalidation and a later reader interruption
 are tied to the same fence as the execution grant, not a later install. -/
 theorem freshDeliveryOrSettledExecutionAtFence (r : Runner Original) (input : InputTrace)
     (boot : Boots r) (causal : CausalInputs r input) (daemon : DaemonService r)
-    (dispatch : DispatchService r) (wake : WakeProgress r (project r input))
+    (dispatch : DispatchService r)
     {n send id : Nat} {ticket : StartClock} {duty : DutyId}
     (first : FirstExecutable r n ticket.key duty) (after : n ≤ send)
     (service : ReadyFrameService r (project r input)) (role : ticket.role = .architect)
@@ -680,7 +679,7 @@ theorem freshDeliveryOrSettledExecutionAtFence (r : Runner Original) (input : In
   rcases freshReadyOrExactNativeFence r input boot causal first after service role available with
     settled | ⟨accepted, later, received, _⟩ | ⟨old, fence, target, later, fenced, next, exactEffect, fresh⟩
   · exact Or.inl settled
-  · rcases acceptedFreshDeliveryOrSwitch r input boot causal daemon wake first after later role available.1 available.2.1
+  · rcases acceptedFreshDeliveryOrSwitch r input boot causal daemon first after later role available.1 available.2.1
       received with settled | departed | ⟨old, fence, target, future, fenced, epoch, stamp, fresh⟩
     · exact Or.inl settled
     · exact Or.inr (Or.inl ⟨accepted, later, received, departed⟩)

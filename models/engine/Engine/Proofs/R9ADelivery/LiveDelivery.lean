@@ -12,6 +12,7 @@ import Engine.Proofs.R9ADelivery.ParentClock
 import Engine.Proofs.R9ADelivery.AuthorityExit
 import Engine.Proofs.R9A.AdmittedSlotFrame
 import Engine.Proofs.R9ADelivery.RefusalClock
+import Engine.Proofs.R9.WakeDischarge
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -139,31 +140,16 @@ theorem dutyClockPersists (r : Runner Original) (boot : Boots r) (n m : Nat)
 #print axioms dutyClockPersists
 
 private theorem waitDeliveryDebtOfClock (r : Runner Original) (input : InputTrace) (boot : Boots r)
-    (daemon : DaemonService r) (wake : WakeProgress r (project r input))
+    (causal : CausalInputs r input) (daemon : DaemonService r)
     (n : Nat) (key : EscalationKey) (duty : DutyId)
     (clock : ∀ m ≥ n, DutyOpen (r.state m) key duty →
       DutyClock (r.state m) duty = DutyClock (r.state n) duty) :
     WaitDeliveryDebt r (project r input) n key duty := by
   refine ⟨clock, ?_, ?_⟩
   · intro m _ ask _ waiting answered
-    rcases wake m key ask waiting answered with ended | service
-    · exact Or.inl ended
-    · exact Or.inr fun available => by
-        obtain ⟨when, later, exactWake, _⟩ := service available
-        exact ⟨when, later, exactWake⟩
+    exact R9.registeredWakeDischarges r input boot causal daemon m key ask waiting answered
   · intro m _ attempt recurring
     exact R9A.recurringDeliveryOpportunitySettles r input boot daemon m key duty attempt recurring
-
-/-- A permitted wait keeps the exact work clock and delegates only the
-outside answer. -/
-theorem workWaitDeliveryDebt (r : Runner Original) (input : InputTrace) (boot : Boots r)
-    (daemon : DaemonService r) (wake : WakeProgress r (project r input))
-    (n : Nat) (key : EscalationKey) (id : Nat) (opened : DutyOpen (r.state n) key (.work id)) :
-    WaitDeliveryDebt r (project r input) n key (.work id) :=
-  waitDeliveryDebtOfClock r input boot daemon wake n key (.work id)
-    (fun m later _ => workDutyClockPersists r n m key id opened later)
-
-#print axioms workWaitDeliveryDebt
 
 private theorem earlierAuthorizedReaderWasActive (r : Runner Original) (boot : Boots r) {limits : Limits}
     (configured : (r.state 0).native.limits = some limits) {h m : Nat} (later : h ≤ m)
@@ -265,34 +251,10 @@ theorem accountableDepartureKeepsDebt {rules : Rules} {r : Runner rules} {b : Bo
 
 #print axioms accountableDepartureKeepsDebt
 
-/-- The accepted wait, not the latest declaration, accounts for this
-departure. The original work clock is recovered from its durable row. -/
-theorem workDepartureUnderRegisteredWait (r : Runner Original) (input : InputTrace)
-    (boot : Boots r) (daemon : DaemonService r) (wake : WakeProgress r (project r input))
-    {n m attempt ask id : Nat} {key : EscalationKey} (later : n ≤ m)
-    (opened : DutyOpen (r.state n) key (.work id))
-    (reader : (world (r.state m)).currentArchitect key attempt)
-    (gone : ¬ (world (r.state (m + 1))).currentArchitect key attempt)
-    (accountable : ∀ h, n ≤ h → h ≤ m → ActiveDeliveryReader (r.state h) key attempt)
-    (registered : RegisteredWait (r.state (m + 1)) key ask)
-    (unanswered : (world (r.state (m + 1))).dispatch.personAnswers ask = none)
-    (held : (fleet (r.state (m + 1))).hasAdmittedSlot key) :
-    DeliveryOutcome r (project r input) n key (.work id) ∨
-      DepartedDuty r (project r input) n key (.work id) attempt := by
-  by_cases outcome : DeliveryOutcome r (project r input) n key (.work id)
-  · exact Or.inl outcome
-  have after := Nat.le_trans later (Nat.le_succ m)
-  have ongoing : DutyOpen (r.state (m + 1)) key (.work id) :=
-    Classical.byContradiction (fun closed => outcome (Or.inr ⟨m + 1, after, Or.inr (Or.inr closed)⟩))
-  exact accountableDepartureKeepsDebt later reader gone accountable (workDutyClockPersists r n (m + 1) key id opened after)
-    (Or.inr (Or.inr ⟨ask, registered, unanswered, held, workWaitDeliveryDebt r input boot daemon wake _ key id ongoing⟩))
-
-#print axioms workDepartureUnderRegisteredWait
-
 /-- At the ordinary end of a native reader, a still-open duty is owed
 to a retry or held by the actual unanswered registration. -/
 theorem ordinaryNativeDepartureKeepsDebt (r : Runner Original) (input : InputTrace)
-    (boot : Boots r) (daemon : DaemonService r) (wake : WakeProgress r (project r input))
+    (boot : Boots r) (causal : CausalInputs r input) (daemon : DaemonService r)
     {n m attempt : Nat} {key : EscalationKey} {duty : DutyId} (later : n ≤ m)
     (opened : DutyOpen (r.state n) key duty)
     (reader : (world (r.state m)).currentArchitect key attempt)
@@ -314,7 +276,7 @@ theorem ordinaryNativeDepartureKeepsDebt (r : Runner Original) (input : InputTra
   rcases vacantNativeIssueOwesOrWaits r boot (m + 1) key current held native vacant with owes | ⟨ask, waiting, answer⟩
   · exact Or.inl owes
   · refine Or.inr (Or.inr ⟨ask, waiting, answer, held, ?_⟩)
-    apply waitDeliveryDebtOfClock r input boot daemon wake (m + 1) key duty
+    apply waitDeliveryDebtOfClock r input boot causal daemon (m + 1) key duty
     intro j atLeast _
     exact (clock j (Nat.le_trans after atLeast)).trans (clock (m + 1) after).symm
 
@@ -529,7 +491,6 @@ theorem slotThroughCurrentRun (r : Runner Original) (boot : Boots r)
 real departure keeps the debt or this very generation is fenced first. -/
 theorem nativeReaderDeliveryOrDepartureOrFence (r : Runner Original) (input : InputTrace)
     (boot : Boots r) (causal : CausalInputs r input) (daemon : DaemonService r)
-    (wake : WakeProgress r (project r input))
     (n : Nat) (key : EscalationKey) (duty : DutyId) (id : SessionId)
     (current : (timed (r.state n)).current key) (running : (world (r.state n)).currentArchitect key id)
     (native : RuleRunner.nativeDeciderOwns (r.state n).native.drain (timed (r.state n)) key)
@@ -554,7 +515,7 @@ theorem nativeReaderDeliveryOrDepartureOrFence (r : Runner Original) (input : In
   · have prior := (accountable m later (Nat.le_refl _)).1
     have ended := architectLossEndsExactAttempt r boot m key id prior gone
     have after := Nat.le_trans later (Nat.le_succ m)
-    rcases ordinaryNativeDepartureKeepsDebt r input boot daemon wake later opened prior ended
+    rcases ordinaryNativeDepartureKeepsDebt r input boot causal daemon later opened prior ended
       (fun h lower upper => (accountable h lower upper).2) (keepsRun (m + 1) after)
       (slotThroughCurrentRun r boot n key keepsRun held (m + 1) after) owns with settled | departed
     · exact Or.inl settled
