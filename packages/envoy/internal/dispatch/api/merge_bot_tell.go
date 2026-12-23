@@ -36,9 +36,10 @@ func NewMergeBotTeller(deps Deps) *MergeBotTeller {
 // Its transaction holds, from before it begins, the issue's owner lock where the departure names an
 // issue, and then the repository's staging key with the departure's row and the staging's, which
 // the tell's insert runs a trigger to mark told (mergebotstore.TellHold): every staging writer of
-// this build holds that key, and a writer of an earlier build that holds one of those rows is waited
-// for before BEGIN, the rows then taken NOWAIT as it begins (store.Pool.RunHolding). The comment is
-// the owner's write. No holder of the staging key waits for an owner, so the order adds no cycle.
+// this build holds that key, and the rows are taken NOWAIT as it begins, a writer of an earlier
+// build that holds one of them waited for outside it before it begins again
+// (store.Pool.RunHolding). The comment is the owner's write. No holder of the staging key waits for
+// an owner, so the order adds no cycle.
 // The bot's context is no request's, so the call tracks its transactions itself.
 func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
 	ctx = poolguard.WithTransactionTracking(ctx)

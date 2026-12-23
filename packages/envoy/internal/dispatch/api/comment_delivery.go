@@ -834,10 +834,11 @@ type mentionKey struct {
 // 20261106020619 and 20261213074229). Every other writer of this build of the list's comments,
 // mentions and attempts holds the list's owner through its commit, so the transaction holds the
 // owners of those lists from before it begins and takes their locks first inside it. A sender
-// that holds no owner is waited for on its rows: the transaction waits for each attempt row and
-// each list's watermark row (commentAttemptWait, store.HoldStep.AwaitingCommentWatermarks) before
-// it begins, keeping the owners, and takes them without waiting in its first round trip, and a row
-// such a sender took between the two rolls the attempt back to wait again (store.Pool.RunHolding).
+// that holds no owner is waited for on its rows: the transaction takes each attempt row and each
+// list's watermark row without waiting in its first round trip (commentAttemptRows,
+// store.HoldStep.AwaitingCommentWatermarks), and where such a sender holds one, rolls back and
+// waits for each row outside any transaction (commentAttemptWait), keeping the owners, before it
+// begins again (store.Pool.RunHolding).
 func writeHoldingCommentOwners[T any](ctx context.Context, s *server, prefix string, owners []store.Owner, attempts []mentionKey, write func(pgx.Tx) (T, bool, error)) (T, error) {
 	comments, targets, numbers := make([]string, len(attempts)), make([]string, len(attempts)), make([]int32, len(attempts))
 	attemptRows := make([][]any, len(attempts))

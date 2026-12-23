@@ -6769,7 +6769,8 @@ the relay makes comes after the request committed, so it may come after the requ
 Five more delivery sites drive the writers of a comment list's rows that took no owner lock and,
 at the base, waited at their commit for the list's watermark row (`comment_watermarks`, raised by
 the deferred watermark triggers) inside their transaction; the head's relay and outbox take the
-list owner's lock and the list's rows before `BEGIN` (`writeHoldingCommentOwners`,
+list owner's lock before `BEGIN` and the list's rows `NOWAIT` in the transaction's first round trip,
+waiting for a held one outside it before they begin again (`writeHoldingCommentOwners`,
 `store.Pool.RunHolding`). Each holder (`watermark-row`) holds, in one transaction, the issue's
 owner lock and then its watermark row `for update`, so the base's writer runs its update and waits
 on the row at its commit, and the head's queues on `owner_lock_hold` outside any transaction and
@@ -7727,10 +7728,12 @@ and the baseline accepts only that explicit record for a site the recipe marks b
 
 The five merge window and merge bot drives hold their row as an earlier build's writer holds it,
 `for update` in the holder's own transaction. At the head, each shared helper takes its advisory
-keys and waits for the row before `store.Pool.RunHolding` opens the write transaction:
-`windowPullHold`, `windowChecksHold`, `windowReposHold`, and `RecordGroup`'s marker hold. The merge
-group's writer instead probes its busy insert in rollback-only tries, then writes in a new
-transaction. Every caller passes the pool, not a transaction, so one drive covers each helper.
+keys before `BEGIN` and the row `NOWAIT` in the write transaction's first round trip, and the held
+row refuses it, so `store.Pool.RunHolding` rolls back and waits for the row outside before it
+begins again: `windowPullHold`, `windowChecksHold`, `windowReposHold`, and `RecordGroup`'s marker
+hold. The merge group's writer instead probes its busy insert in rollback-only tries, then writes
+in a new transaction. Every caller passes the pool, not a transaction, so one drive covers each
+helper.
 The intake drives restart the phase's intake with the merge window on; the next ordinary intake
 site restarts it with the window off. `merge-bot-judgement-row` and `merge-bot-outcome-claim` are
 head-only: `31c9b42d` has no merge bot, and main commit `67d27b26` adds `RecordGroup`,

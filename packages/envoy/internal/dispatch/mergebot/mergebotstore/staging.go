@@ -33,10 +33,11 @@ func StagingKey(repo string) store.AdvisoryKey {
 }
 
 // A writer of a build before StagingKey takes a stagings row without the key: each transaction
-// waits for its rows on the held connection before BEGIN (store.HoldStep.AwaitingRows) and takes
-// them NOWAIT as it begins. stagingRowWait and stagingRowTake are one staging's row, inFlightWait
-// and inFlightTake the repository's in-flight row, if any, and leftRowWait and leftRowTake one
-// member's departure from a staging, if recorded.
+// takes its rows NOWAIT as it begins and, where such a writer holds one, waits for them on the held
+// connection outside the transaction (store.HoldStep.AwaitingRows) before it begins again.
+// stagingRowWait and stagingRowTake are one staging's row, inFlightWait and inFlightTake the
+// repository's in-flight row, if any, and leftRowWait and leftRowTake one member's departure from a
+// staging, if recorded.
 const (
 	stagingRowWait = `select 1 from merge_bot_stagings where repo=$1 and id=$2 for update`
 	stagingRowTake = stagingRowWait + ` nowait`
@@ -161,7 +162,7 @@ func (s *Store) DayStagings(ctx context.Context, repo string, day time.Time) ([]
 // drops, each a member the half's selection or a read of its head left out, as departures of the
 // split, in the same transaction (consumeStartedHalfTx). Any other start takes no drops. Starts of
 // one repository are admitted in turn by its staging key, and an earlier build's writer of the
-// in-flight row or of the parent is waited for before BEGIN.
+// in-flight row or of the parent is waited for outside the transaction.
 func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drops []mergebot.StagingDrop) (bool, error) {
 	if staging.ID.Version() != 7 || len(staging.Members) == 0 {
 		return false, errors.New("staging needs a version-7 id and members")

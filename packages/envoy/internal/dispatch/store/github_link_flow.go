@@ -197,14 +197,15 @@ func (s *GitHubConnections) CompleteLink(ctx context.Context, claim GitHubLinkCl
 // token the completion wrote, which no other write ever holds, at the connection generation it
 // wrote, one past claim's. The completion's transaction deleted claim's pending row first and holds
 // that row's lock until it commits or aborts, and a COMMIT whose answer was lost can still be
-// committing, so it waits for that lock first, in tries outside any transaction (Pool.RunHolding's
-// wait for its step's rows), and reads the connection in a transaction of its own once a try took
-// the row or found it gone: only once the completion's transaction has ended does the connection
-// row tell its outcome. An unlink or relink after the commit leaves another row, which is no write
-// of this completion's. The error is the database's where it could not be read within ctx.
+// committing, so the read's transaction takes that row NOWAIT first, where it is not gone, and
+// reads the connection; where the row is held, it waits for it in tries outside any transaction and
+// begins again (Pool.RunHolding's wait for its step's rows): only once the completion's
+// transaction has ended does the connection row tell its outcome. An unlink or relink after the
+// commit leaves another row, which is no write of this completion's. The error is the database's
+// where it could not be read within ctx.
 func (s *GitHubConnections) completionStands(ctx context.Context, claim GitHubLinkClaim, access string) (bool, error) {
-	wait := HoldKeys().AwaitingRows(`select 1 from github_pending_links where nonce = $1 and issuer = $2 and subject = $3 for update`, "",
-		claim.Nonce, claim.Principal.Issuer, claim.Principal.Subject)
+	const row = `select 1 from github_pending_links where nonce = $1 and issuer = $2 and subject = $3 for update`
+	wait := HoldKeys().AwaitingRows(row, row+` nowait`, claim.Nonce, claim.Principal.Issuer, claim.Principal.Subject)
 	var held int
 	err := s.pool.RunHolding(ctx, pgx.TxOptions{}, []HoldStep{wait}, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `select count(*) from github_connections

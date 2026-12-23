@@ -14,8 +14,8 @@ import (
 // Event intake and the reconcile's lease holder both write the window's rows. Repository keys
 // exclude multi-pull writers from single-pull writers without taking every pull's key. All writes
 // take repository keys first, ordered by the lowered names they hash, then a pull's key if needed.
-// Earlier builds hold only rows, so writes also wait for those rows outside the transaction and
-// take them NOWAIT inside, or use TryWrite's rollback-only probe for an insert.
+// Earlier builds hold only rows, so writes also take those rows NOWAIT inside and wait for a held
+// one outside the transaction, or use TryWrite's rollback-only probe for an insert.
 
 // windowRepoKey is the key of the merge window rows of repo, shared or exclusive.
 func windowRepoKey(repo string, shared bool) store.AdvisoryKey {

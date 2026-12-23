@@ -29,7 +29,7 @@ var publicationReceiptBound = transactionBound{text: "none",
 var movedWaitTransactions = map[string]inventoriedTransaction{
 	"internal/dispatch/mergebot/mergebotstore.(*Store).runStaging": {way: acquiredBegin, bound: transactionBound{text: "none",
 		why: "StartStaging, transition, RecordStagingRefsDeleted, ConsumeStagingHalf, IntendMerge, FailLanding, FinishLanding, DiscardStaging and SettleStageEraHalves: the repository's StagingKey, and the staging's row, the repository's in-flight row or the splits a settle consumes, " +
-			"are waited for on the held connection before BEGIN and taken at once or NOWAIT in its first round trip, and RecordLandingDeparture holds the key alone; inside it reads and writes one repository's staging rows by key, " +
+			"are taken at once or NOWAIT in its first round trip, a row an earlier build's writer holds waited for on the held connection outside it before it begins again, and RecordLandingDeparture holds the key alone; inside it reads and writes one repository's staging rows by key, " +
 			"IntendMerge's journal insert and RecordLandingDeparture's departure insert each a try (store.TryRow, store.TryWrite, lock_timeout 1 ms), and makes no network call; no statement_timeout"}},
 	"internal/dispatch/mergebot/mergebotstore.(*Store).tryMergeWrite": {way: acquiredBegin, bound: transactionBound{text: "none",
 		why: "PostedSuccess, RecordStackMerge and RefuseMerge: one update of one landing journal row by key, a try (store.TryWrite, lock_timeout 1 ms); a busy row is waited for in rolled-back tries outside it; no statement_timeout"}},
@@ -40,14 +40,14 @@ var movedWaitTransactions = map[string]inventoriedTransaction{
 			"or an artifact row a removal holds, is waited for in rolled-back tries outside it and the batch run again; no statement_timeout"}},
 	"internal/dispatch/mergebot/mergebotstore.(*Store).RetireStagingHalf": {way: acquiredBegin, bound: transactionBound{text: "none",
 		why: "the members' head link read locks, read in key order on the pool first (headLinkReadsInKeyOrder), then StagingKey, each member's head row and the parent's row " +
-			"are waited for before BEGIN and taken at once or NOWAIT inside; it reads the members' head versions and writes the parent's row; no statement_timeout"}},
+			"are taken at once or NOWAIT in its first round trip, a held row waited for outside it before it begins again; it reads the members' head versions and writes the parent's row; no statement_timeout"}},
 	"internal/dispatch/mergebot/mergebotstore.(*Store).ClaimStagingStep": {way: acquiredBegin, bound: transactionBound{text: "none",
 		why: "stagingClaimKey is held before BEGIN; its one upsert of the repository's claim row is a try (store.TryWrite, lock_timeout 1 ms), a busy row waited for in rolled-back tries outside it; no statement_timeout"}},
 	"internal/dispatch/mergebot/mergebotstore.(*Store).saveHalfCursor": {way: acquiredBegin, bound: transactionBound{text: "none",
 		why: "stagingClaimKey is held before BEGIN; its one upsert of the repository's claim row is a try (store.TryWrite, lock_timeout 1 ms), a busy row waited for in rolled-back tries outside it; no statement_timeout"}},
 	"internal/dispatch/api.(*MergeBotTeller).Tell": {way: acquiredBegin, bound: transactionBound{text: "none",
 		why: "the departure's issue's owner lock, where it names an issue, then the repository's StagingKey are held before BEGIN, and the departure's row and the staging's row " +
-			"are waited for before BEGIN and taken NOWAIT in its first round trip (mergebotstore.TellHold); " +
+			"are taken NOWAIT in its first round trip, a held row waited for outside it before it begins again (mergebotstore.TellHold); " +
 			"inside it inserts the tell, whose trigger marks the departure and the staging told, and queues one issue comment; no statement_timeout"}},
 	"internal/dispatch/store.(*Store).drainSearchItemsQueue": {way: "Pool.BeginHolding", bound: transactionBound{text: "none",
 		why: "the search items lock is held before BEGIN; a batch reads at most SearchItemsQueueBatch queue rows, 64 at a time, and writes the items whose text fits SearchItemsBatchBytes, " +
@@ -100,17 +100,17 @@ var movedWaitTransactions = map[string]inventoriedTransaction{
 			"no network call; no statement_timeout"}},
 	"internal/dispatch/api.writeHolding": {way: acquiredBegin, bound: transactionBound{text: "none",
 		why: "each transaction of the delivery relay that writes an attempt: a mention's claim, resolution, undo and settle (writeHoldingCommentOwners) and a message's claim, prepare, re-check, undo and settle (writeHoldingMessageAttempt). " +
-			"The post's owner, where it has one, is held before BEGIN, and the attempt's row and, for a mention, its list's watermark row are waited for on the held connection before BEGIN and taken NOWAIT in its first round trip, " +
-			"a row another writer took between the two rolling it back to wait again (store.Pool.RunHolding); inside it locks the owner and the attempt row it holds, reads and writes that row and its delivery intent by key, " +
+			"The post's owner, where it has one, is held before BEGIN, and the attempt's row and, for a mention, its list's watermark row are taken NOWAIT in its first round trip, " +
+			"a row another writer holds rolling it back to wait for that row on the held connection outside it before it begins again (store.Pool.RunHolding); inside it locks the owner and the attempt row it holds, reads and writes that row and its delivery intent by key, " +
 			"and a settle appends the attempt's receipt and its reached node under the owner; its listener calls run before it; no statement_timeout"}},
 	"internal/dispatch/outbox.(*Outbox).renewFreeCommentLists": {way: "Pool.Begin", bound: transactionBound{text: "none",
 		why: "the claim renewal's transaction of the comment lists nobody writes now: it reads the lists of the due mention intents, tries each list's owner (store.TryLockOwners), takes their watermark rows, " +
 			"the due intents and their attempt rows skip locked, and renews those it took by key; it waits for no lock, and a list or row held now is left to a later tick or to renewHeldCommentList; no statement_timeout"}},
 	"internal/dispatch/outbox.(*Outbox).renewHeldCommentList": {way: acquiredBegin, bound: transactionBound{text: "none",
-		why: "the claim renewal of one comment list another transaction held: the list's owner is held before BEGIN and its watermark row made, waited for before BEGIN and taken NOWAIT in its first round trip (store.Pool.RunHolding), " +
+		why: "the claim renewal of one comment list another transaction held: the list's owner is held before BEGIN and its watermark row taken NOWAIT in its first round trip, made and waited for outside it where missing or held (store.Pool.RunHolding), " +
 			"all within one tick of the renewal; inside it takes the due intents and their attempt rows skip locked and renews those it took by key; no statement_timeout"}},
 	"internal/dispatch/outbox.(*Outbox).adoptAttempt": {way: acquiredBegin, bound: transactionBound{text: "none",
-		why: "the adoption of a mention an earlier build left: the comment list's owner is held before BEGIN and its watermark row made, waited for before BEGIN and taken NOWAIT in its first round trip (store.Pool.RunHolding); " +
+		why: "the adoption of a mention an earlier build left: the comment list's owner is held before BEGIN and its watermark row taken NOWAIT in its first round trip, made and waited for outside it where missing or held (store.Pool.RunHolding); " +
 			"inside it takes the attempt row skip locked and, in the same statement, claims it and inserts its intent by key; a message's adoption is that statement alone; no statement_timeout"}},
 	"internal/dispatch/api.(*server).writeUnheld": {way: "Pool.Begin", bound: transactionBound{text: "none",
 		why: "the delivery relay's writes of an intent alone - a settle that writes no attempt, deferHeldIntent, recordIntentRetry: one update of the intent by key, then the publisher hold's row for share NOWAIT as its last statement (model.Fence); " +
@@ -165,7 +165,7 @@ var movedWaitTransactions = map[string]inventoriedTransaction{
 		why: "TryExec of one statement that answers a row: the reconcile's leaveExpired, which leaves a held row for the next pass, and the snippet cache hit's mark of a file (GitHubSnippets.File), " +
 			"which reads the file unmarked beside a publication that holds its row; no statement_timeout"}},
 	"internal/dispatch/store.(GitHubSnippets).Publish": {way: acquiredBegin, bound: transactionBound{text: "none",
-		why: "the cache's lock (GitHubSnippetCacheKey) where it writes files, then its claim's row, the repository's generation row and a reader's connection row, are held before BEGIN and taken NOWAIT in its first round trip; " +
+		why: "the cache's lock (GitHubSnippetCacheKey) where it writes files is held before BEGIN, and its claim's row, the repository's generation row and a reader's connection row are taken NOWAIT in its first round trip, a held one waited for outside it; " +
 			"its proof and file writes are tries (store.TryWrite, lock_timeout 1 ms), a held row waited for in rolled-back tries outside it; its prune reads the cache's rows, at most 32 MiB charged; no network call; no statement_timeout"}},
 	"internal/dispatch/store.(GitHubSnippets).Claim": {way: acquiredBegin, bound: transactionBound{text: "none",
 		why: "two inserts by key, each a try (store.TryWrite, lock_timeout 1 ms); a claim row or an uncommitted generation row another transaction holds is waited for in rolled-back tries outside it; no statement_timeout"}},

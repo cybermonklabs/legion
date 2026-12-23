@@ -234,7 +234,7 @@ func (s *Store) recordGroupOnce(ctx context.Context, g mergebot.Group) (bool, er
 	if err != nil {
 		return false, fmt.Errorf("record group of %s: %w", g.Repo, err)
 	}
-	steps := []store.HoldStep{store.HoldKeys(judgementKey(g.Repo)).AwaitingRows(judgementMarkerWait, judgementMarkerTake, g.Repo)}
+	steps := []store.HoldStep{store.HoldKeys(judgementKey(g.Repo)).AwaitingMadeRow(judgementMarkerWait, judgementMarkerTake, g.Repo)}
 	if len(projects) > 0 {
 		owners := make([]store.Owner, len(projects))
 		for index, project := range projects {
@@ -272,7 +272,8 @@ func judgementKey(repo string) store.AdvisoryKey {
 
 // judgementMarkerWait makes the repository's marker where none stands and waits for a record of an
 // earlier build, which takes the marker's row without the judgement key; judgementMarkerTake takes
-// that row in the record's transaction without waiting.
+// that row in the record's transaction without waiting, and a take that finds no marker sends the
+// record to make it outside first (store.HoldStep.AwaitingMadeRow).
 const (
 	judgementMarkerWait = `with made as (
 		insert into merge_bot_judgements (repo, judgement) values ($1, 0) on conflict (repo) do nothing)

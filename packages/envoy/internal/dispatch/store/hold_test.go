@@ -1869,3 +1869,171 @@ func TestAHeldRunsRowWaitThatADeadlockEndsWaitsAgain(t *testing.T) {
 		return count, count > before
 	})
 }
+
+// A held run whose row another transaction holds waits for it outside its transaction and then
+// commits its attempt, once: its first attempt takes the row NOWAIT and rolls back before the
+// attempt's own statements run, and the one wait the database shows behind the holder is the
+// step's wait statement, never a statement of the attempt's transaction. A comment list whose
+// watermark row an uncommitted insert is making holds no row a NOWAIT take can be refused by, so
+// the take's count of rows (rowWait.want) sends the run to make the row and wait outside.
+func TestAContendedHeldRunWaitsOutsideItsTransactionThenCommits(t *testing.T) {
+	t.Parallel()
+	s, _ := heldStore(t)
+	ctx := context.Background()
+	if _, err := s.Pool.Exec(ctx, `
+		create table held_contended (id int primary key, n int not null);
+		insert into held_contended values (1, 0);
+		create table held_ran (name text not null);
+		delete from comment_watermarks where issue_key = 'HLD-1'`); err != nil {
+		t.Fatalf("make the held rows: %v", err)
+	}
+	const heldRow = `select 1 from held_contended where id = 1 for update`
+	holder := connectApart(t, s)
+	// The two share the holder's connection, so they run one after the other.
+	for _, held := range []struct {
+		name, hold, wait, write string
+		step                    HoldStep
+	}{
+		{"a held row", heldRow, heldRow, `update held_contended set n = n + 1 where id = 1`,
+			HoldKeys().AwaitingRows(heldRow, heldRow+` nowait`)},
+		{"a watermark row an uncommitted insert makes", `insert into comment_watermarks (issue_key, artifact_id, seq) values ('HLD-1', null, 0)`,
+			CommentWatermarkMade, `insert into comment_watermarks (issue_key, seq) values ('HLD-1', 1) on conflict do nothing`,
+			HoldKeys().AwaitingCommentWatermarks(IssueOwner("HLD-1"))},
+	} {
+		t.Run(held.name, func(t *testing.T) {
+			tx, err := holder.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the holder: %v", err)
+			}
+			defer tx.Rollback(ctx)
+			if _, err := tx.Exec(ctx, held.hold); err != nil {
+				t.Fatalf("hold the row: %v", err)
+			}
+			var holderPID int32
+			if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&holderPID); err != nil {
+				t.Fatalf("read the holder's backend: %v", err)
+			}
+			var attempts int
+			answered := make(chan error, 1)
+			go func() {
+				answered <- s.Pool.RunHolding(poolguard.WithTransactionTracking(ctx), pgx.TxOptions{}, []HoldStep{held.step}, func(run pgx.Tx) error {
+					attempts++
+					if _, err := run.Exec(ctx, held.write); err != nil {
+						return err
+					}
+					_, err := run.Exec(ctx, `insert into held_ran values ($1)`, held.name)
+					return err
+				})
+			}()
+			// Read on a connection of the pool, one statement a transaction: a transaction reads
+			// pg_stat_activity once, so the holder's own would keep showing the query it first saw.
+			waiting := testwait.Until(t, "one backend to wait behind the holder (the statements last read)", func() ([]string, bool) {
+				rows, err := s.Pool.Query(ctx, `select query from pg_stat_activity where $1 = any(pg_blocking_pids(pid))`, holderPID)
+				if err != nil {
+					t.Fatalf("read the backends waiting behind the holder: %v", err)
+				}
+				queries, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				if err != nil {
+					t.Fatalf("read the backends waiting behind the holder: %v", err)
+				}
+				return queries, len(queries) == 1
+			})
+			if waiting[0] != held.wait {
+				t.Errorf("the run waited behind the holder on %q, want only its step's wait outside its transaction, %q", waiting[0], held.wait)
+			}
+			if err := tx.Rollback(ctx); err != nil {
+				t.Fatalf("let the row go: %v", err)
+			}
+			if err := testwait.Receive(t, "the run to answer once the row is let go", answered); err != nil {
+				t.Fatalf("the run answered %v once the row was let go, want its attempt committed", err)
+			}
+			var ran int
+			if err := s.Pool.QueryRow(ctx, `select count(*) from held_ran where name = $1`, held.name).Scan(&ran); err != nil {
+				t.Fatalf("read the attempt's committed write: %v", err)
+			}
+			if attempts != 1 || ran != 1 {
+				t.Errorf("the run's attempt ran %d times and committed %d, want once each: the refused first attempt rolls back before the attempt runs", attempts, ran)
+			}
+		})
+	}
+}
+
+// everyStatement is a pool's tracer that keeps the text of every statement its connections send,
+// alone or in a batch, where sentStatements keeps those sent alone.
+type everyStatement struct {
+	mu   sync.Mutex
+	sent []string
+}
+
+func (s *everyStatement) keep(sql string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sent = append(s.sent, sql)
+}
+
+// taken answers the statements kept since the last call, and forgets them.
+func (s *everyStatement) taken() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sent := s.sent
+	s.sent = nil
+	return sent
+}
+
+func (s *everyStatement) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	s.keep(data.SQL)
+	return ctx
+}
+
+func (*everyStatement) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (*everyStatement) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (s *everyStatement) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	s.keep(data.SQL)
+}
+
+func (*everyStatement) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+// A held run whose rows no other transaction holds sends none of its steps' wait statements, nor
+// makes a comment list's watermark row that is there: its first round trip takes every row NOWAIT,
+// each take once, and the attempt commits.
+func TestAnUncontendedHeldRunSendsNoRowWait(t *testing.T) {
+	t.Parallel()
+	sent := &everyStatement{}
+	s := openTestStoreWithPool(t, func(config *pgxpool.Config) { config.ConnConfig.Tracer = sent })
+	ctx := context.Background()
+	if _, err := s.Pool.Exec(ctx, `
+		create table held_free (id int primary key, n int not null);
+		insert into held_free values (1, 0);
+		insert into comment_watermarks (issue_key, artifact_id, seq) values ('FREE-1', null, 0)
+		on conflict do nothing`); err != nil {
+		t.Fatalf("make the rows: %v", err)
+	}
+	const wait, take = `select 1 from held_free where id = 1 for update`, `select 1 from held_free where id = 1 for update nowait`
+	step := HoldKeys().AwaitingRows(wait, take).AwaitingCommentWatermarks(IssueOwner("FREE-1"))
+	sent.taken()
+	if err := s.Pool.RunHolding(poolguard.WithTransactionTracking(ctx), pgx.TxOptions{}, []HoldStep{step}, func(run pgx.Tx) error {
+		_, err := run.Exec(ctx, `update held_free set n = n + 1 where id = 1`)
+		return err
+	}); err != nil {
+		t.Fatalf("the uncontended run: %v", err)
+	}
+	statements := sent.taken()
+	for _, statement := range []string{wait, CommentWatermarkMade, CommentWatermarkWait} {
+		if slices.Contains(statements, statement) {
+			t.Errorf("the uncontended run sent %q, a wait no row it takes needed; it sent %q", statement, statements)
+		}
+	}
+	for _, statement := range []string{take, CommentWatermarkRows} {
+		if sends := slices.Index(statements, statement); sends < 0 || slices.Contains(statements[sends+1:], statement) {
+			t.Errorf("the uncontended run sent %q other than once; it sent %q", statement, statements)
+		}
+	}
+	var n int
+	if err := s.Pool.QueryRow(ctx, `select n from held_free where id = 1`).Scan(&n); err != nil || n != 1 {
+		t.Errorf("the row holds %d (%v) after the run, want its attempt's write committed once", n, err)
+	}
+}

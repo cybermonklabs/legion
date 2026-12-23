@@ -264,8 +264,9 @@ func scanLists(rows pgx.Rows, err error) ([]store.Owner, error) {
 
 // renewHeldCommentList renews list's due mention attempts in a transaction of its own that holds
 // the list's owner from before it begins and takes its lock first inside it, with the list's
-// watermark row made where it is missing, waited for before it begins and taken NOWAIT in its
-// first round trip (store.HoldStep.AwaitingCommentWatermarks, store.Pool.RunHolding), as the
+// watermark row taken NOWAIT in its first round trip, and made where it is missing and waited for
+// outside the transaction where that take finds it missing or held
+// (store.HoldStep.AwaitingCommentWatermarks, store.Pool.RunHolding), as the
 // relay's writers of a list's attempts hold it (writeHoldingCommentOwners in
 // internal/dispatch/api). Its attempt rows and their intents are taken skip locked.
 func (o *Outbox) renewHeldCommentList(ctx context.Context, name string, holder uuid.UUID, list store.Owner) error {

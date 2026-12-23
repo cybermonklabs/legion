@@ -114,9 +114,15 @@ func HoldOwnersShared(owners ...Owner) HoldStep { return HoldStep{owners: owners
 // HoldKeys holds keys in the order given.
 func HoldKeys(keys ...AdvisoryKey) HoldStep { return HoldStep{keys: keys} }
 
+// rowWait is one row wait of a step: wait, sent outside any transaction (waitForHeldRows), and
+// take, sent NOWAIT in the transaction's first round trip, each with args. want, where it is not
+// 0, is how many rows take must lock in a RunHolding attempt that waited for nothing first: fewer
+// means a row the step's waits make is still missing, and the attempt rolls back to make and wait
+// for it outside, as for a row another transaction holds.
 type rowWait struct {
 	wait, take string
 	args       []any
+	want       int
 }
 
 // AwaitingRows is s with rows a writer of a build before its keys may hold: take locks them NOWAIT
@@ -124,15 +130,26 @@ type rowWait struct {
 // transaction, in tries of SessionLockTry (each a transaction of its own under RowTryBound that
 // gives the rows back as it ends, waitForHeldRows). BeginHolding takes them once it holds its keys,
 // and where another transaction holds one it rolls back, waits for the rows keeping its keys, and
-// begins again. RunHolding waits for them before each attempt: a writer that takes a row between
-// the wait and the take answers ErrRowsBusy, and RunHolding waits again keeping its keys.
+// begins again. RunHolding's first attempt takes them without waiting first, and only an attempt
+// another transaction's row refused (ErrRowsBusy) waits for them before the next, keeping its keys.
 //
 // An empty take leaves the take to the transaction's own write, in the round trip of the write
 // that needs the rows, since a row lock gives its transaction an xid: BeginHolding then waits for
 // the rows before it begins, and a write that finds one held answers ErrRowsBusy for its caller to
-// roll back and begin again.
+// roll back and begin again. RunHolding's first attempt waits for none of them, so that write must
+// be a try (TryWrite).
 func (s HoldStep) AwaitingRows(wait, take string, args ...any) HoldStep {
 	s.rows = append(slices.Clone(s.rows), rowWait{wait: wait, take: take, args: args})
+	return s
+}
+
+// AwaitingMadeRow is AwaitingRows of one row that wait makes where it is missing, as an insert that
+// does nothing on conflict before the row's lock does: a RunHolding attempt that waited for nothing
+// first and whose take locks no row rolls back to make the row and wait for it outside, as for a
+// row another transaction holds (rowWait.want), rather than run without it.
+func (s HoldStep) AwaitingMadeRow(wait, take string, args ...any) HoldStep {
+	s = s.AwaitingRows(wait, take, args...)
+	s.rows[len(s.rows)-1].want = 1
 	return s
 }
 
@@ -702,11 +719,14 @@ func (r *holdRun) free() {
 	r.release()
 }
 
-// RunHolding retains the session-level admission keys until the complete operation ends. Unlike
-// BeginHolding, a row taken by an earlier build between the outside wait and the NOWAIT take can
-// roll the transaction back without releasing those keys and admitting a later operation first.
-// attempt may commit itself (including a committed partial result with an error); otherwise a
-// successful attempt is committed here. Only ErrRowsBusy retries a rolled-back attempt.
+// RunHolding retains the session-level admission keys until the complete operation ends. Its first
+// attempt waits for no row: its first round trip takes its steps' rows NOWAIT, so an uncontended
+// write sends no wait. Where another transaction holds one (55P03, or a try of the attempt's own,
+// ErrRowsBusy), or a row the steps' waits make is still missing (rowWait.want), the attempt rolls
+// back, RunHolding waits for every step's rows outside any transaction, keeping those keys, so no
+// later operation is admitted first, and it runs the attempt again; it waits so before every later
+// attempt. attempt may commit itself (including a committed partial result with an error);
+// otherwise a successful attempt is committed here. Only ErrRowsBusy retries a rolled-back attempt.
 //
 // Where steps hold owners, each attempt's transaction is a held one to its owner calls, as a
 // BeginHolding transaction is: they are checked against the hold (heldOwners.admit).
@@ -749,14 +769,17 @@ func (p *Pool) RunHolding(ctx context.Context, options pgx.TxOptions, steps []Ho
 			}
 		}
 	}
+	waited := false
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		for _, step := range steps {
-			for _, rows := range step.rows {
-				if err := waitForHeldRows(ctx, conn, name, rows); err != nil {
-					return err
+			if waited {
+				for _, rows := range step.rows {
+					if err := waitForHeldRows(ctx, conn, name, rows); err != nil {
+						return err
+					}
 				}
 			}
 			if step.then != nil {
@@ -765,7 +788,8 @@ func (p *Pool) RunHolding(ctx context.Context, options pgx.TxOptions, steps []Ho
 				}
 			}
 		}
-		err := run.rowAttempt(ctx, options, steps, attempt)
+		err := run.rowAttempt(ctx, options, steps, attempt, !waited)
+		waited = true
 		if !errors.Is(err, ErrRowsBusy) {
 			return err
 		}
@@ -823,7 +847,13 @@ func deadlockDetected(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "40P01"
 }
 
-func (r *holdRun) rowAttempt(ctx context.Context, options pgx.TxOptions, steps []HoldStep, attempt func(pgx.Tx) error) error {
+// errRowMissing is a first attempt's take that locked fewer rows than its rowWait.want.
+var errRowMissing = fmt.Errorf("%w: a row the hold's waits make is missing", ErrRowsBusy)
+
+// rowAttempt runs one attempt of RunHolding: its first round trip takes the held keys at
+// transaction level and the steps' rows NOWAIT, and first, set where no wait came before it, counts
+// the rows of each take that names a want.
+func (r *holdRun) rowAttempt(ctx context.Context, options pgx.TxOptions, steps []HoldStep, attempt func(pgx.Tx) error, first bool) error {
 	raw, err := r.conn.BeginTx(ctx, options)
 	if err != nil {
 		return err
@@ -844,10 +874,19 @@ func (r *holdRun) rowAttempt(ctx context.Context, options pgx.TxOptions, steps [
 	for _, key := range r.held {
 		batch.Queue(key.Xact, key.Args...)
 	}
+	missing := false
 	for _, step := range steps {
 		for _, rows := range step.rows {
-			if rows.take != "" {
-				batch.Queue(rows.take, rows.args...)
+			if rows.take == "" {
+				continue
+			}
+			queued := batch.Queue(rows.take, rows.args...)
+			if first && rows.want > 0 {
+				want := int64(rows.want)
+				queued.Exec(func(tag pgconn.CommandTag) error {
+					missing = missing || tag.RowsAffected() < want
+					return nil
+				})
 			}
 		}
 	}
@@ -858,6 +897,9 @@ func (r *holdRun) rowAttempt(ctx context.Context, options pgx.TxOptions, steps [
 			}
 			return err
 		}
+	}
+	if missing {
+		return errRowMissing
 	}
 	err = attempt(tx)
 	if tx.Conn().PgConn().TxStatus() == 'I' {
