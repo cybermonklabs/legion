@@ -1842,8 +1842,9 @@ var wtobWB36Columns = map[string]string{
 }
 
 // wtobWB36Streams are the R4 log streams, a part of a stream's name between its "|"s, whose lines'
-// error attribute holds a failed pass's or backfill step's text.
-var wtobWB36Streams = []string{"error-log", "pass-log", "backfill-log"}
+// error attribute holds a failed pass's or backfill step's text: the cause family's loop-log holds
+// the failure lines of the pass its case drives (r4PreparedObserveCauseLog).
+var wtobWB36Streams = []string{"error-log", "pass-log", "backfill-log", "loop-log"}
 
 // wtobWB36Observation permits the same words in the column of wtobWB36Columns of an R4
 // observation's own rows, and in the error attribute of the lines of its wtobWB36Streams, and B's
