@@ -9,6 +9,8 @@ _SMOKE_IMAGE = "//packages/envoy:smoke_image_built_load"
 
 _SYSTEMROOTS = "//packages/envoy/internal/smoke/systemroots"
 
+_EMBEDDED_LICENSE = "//packages/envoy/internal/dispatch/writingcheck/plainwords:skill/LICENSE"
+
 go_test(
     name = "smoke_test",
     size = "medium",  # keep
@@ -22,9 +24,11 @@ go_test(
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
         "//packages/envoy:smoke_image_notices",  # keep
         _SYSTEMROOTS,  # keep
+        _EMBEDDED_LICENSE,  # keep
     ],
     deadline = 300,  # keep
     env = {
+        "ENVOY_SMOKE_EMBEDDED_LICENSE": "$(rlocationpath %s)" % _EMBEDDED_LICENSE,
         "ENVOY_SMOKE_IMAGE": built_image_tag(_SMOKE_IMAGE),
         "ENVOY_SMOKE_NATS_IMAGE": IMAGE_TAGS[_NATS_IMAGE],
         "ENVOY_SMOKE_SYSTEMROOTS": "$(rlocationpath %s)" % _SYSTEMROOTS,

@@ -13,13 +13,14 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/testcontainers/testcontainers-go"
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
 )
 
 func TestMain(m *testing.M) {
 	if os.Getenv("TEST_SRCDIR") != "" {
-		os.Exit(m.Run())
+		os.Exit(testwait.Run(m))
 	}
 	os.Exit(cmdtest.Main(m))
 }

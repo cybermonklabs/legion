@@ -7,12 +7,15 @@ package smoke
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -48,7 +51,11 @@ func TestSmoke(t *testing.T) {
 	}
 	// The listener copies buckets; it does not create them.
 	bustest.ProvisionURL(t, natsURL, 1)
-	baseURL := startSmokeListener(t, net, image)
+	baseURL, listener := startSmokeListener(t, net, image)
+
+	t.Run("notices", func(t *testing.T) {
+		assertImageNotices(t, listener)
+	})
 
 	t.Run("healthz", func(t *testing.T) {
 		resp, err := http.Get(baseURL + "/healthz")
@@ -129,6 +136,48 @@ func TestSmoke(t *testing.T) {
 			t.Errorf("GET /v1/sessions after registration: got %+v, want only ses_smoke_test", sessions)
 		}
 	})
+}
+
+func assertImageNotices(t *testing.T, listener testcontainers.Container) {
+	t.Helper()
+	const combined = "/usr/share/doc/legion/THIRD_PARTY_NOTICES"
+	const web = "/srv/dispatch-web/THIRD_PARTY_NOTICES.txt"
+
+	licensePath := "../dispatch/writingcheck/plainwords/skill/LICENSE"
+	if root := os.Getenv("TEST_SRCDIR"); root != "" {
+		path := os.Getenv("ENVOY_SMOKE_EMBEDDED_LICENSE")
+		if path == "" {
+			t.Fatal("Bazel did not set ENVOY_SMOKE_EMBEDDED_LICENSE to the license runfile")
+		}
+		licensePath = filepath.Join(root, path)
+	}
+	license, err := os.ReadFile(licensePath)
+	if err != nil || len(bytes.TrimSpace(license)) == 0 {
+		t.Fatalf("read nonempty embedded license %s: %v", licensePath, err)
+	}
+	for _, path := range []string{combined, web} {
+		reader, err := listener.CopyFileFromContainer(t.Context(), path)
+		if err != nil {
+			t.Fatalf("copy image notices %s: %v", path, err)
+		}
+		data, err := io.ReadAll(reader)
+		if err := errors.Join(err, reader.Close()); err != nil {
+			t.Fatalf("read image notices %s: %v", path, err)
+		}
+		found := false
+		for line := range bytes.Lines(data) {
+			if text, ok := bytes.CutPrefix(line, []byte("License: ")); ok && len(bytes.TrimSpace(text)) != 0 {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("image notices %s have no License section", path)
+		}
+		if path == combined && !bytes.Contains(data, license) {
+			t.Errorf("image notices %s omit the embedded license text", path)
+		}
+	}
 }
 
 // assertStartupMetrics reads the Prometheus type declarations and the two unlabelled gauge
@@ -272,9 +321,7 @@ func startSmokeNATS(t *testing.T, options ...testcontainers.ContainerCustomizer)
 	return net, natsC
 }
 
-// startSmokeListener starts the image beside the provisioned NATS server and returns its base
-// URL once /healthz says healthy.
-func startSmokeListener(t *testing.T, net *testcontainers.DockerNetwork, image string) string {
+func startSmokeListener(t *testing.T, net *testcontainers.DockerNetwork, image string) (string, testcontainers.Container) {
 	t.Helper()
 	ctx := context.Background()
 
@@ -328,7 +375,7 @@ func startSmokeListener(t *testing.T, net *testcontainers.DockerNetwork, image s
 	if err != nil {
 		t.Fatalf("get mapped port: %v", err)
 	}
-	return fmt.Sprintf("http://%s:%s", host, port.Port())
+	return fmt.Sprintf("http://%s:%s", host, port.Port()), listenerC
 }
 
 const smokeAPIToken = "smoke-api-token"

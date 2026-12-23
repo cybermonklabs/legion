@@ -3,7 +3,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 # keep
 exports_files(
     ["skill/LICENSE"],
-    visibility = ["//packages/envoy:__pkg__"],
+    visibility = [
+        "//packages/envoy:__pkg__",
+        "//packages/envoy/internal/smoke:__pkg__",
+    ],
 )
 
 go_library(
