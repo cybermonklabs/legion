@@ -12,8 +12,6 @@ import (
 )
 
 const (
-	// gapStatement is the smallest rank of any project above $2, and below $3 where $3 is not
-	// empty, leaving the moved issue ($1) out.
 	gapStatement = `select rank from issues
 		where key <> $1 and rank > $2::text and ($3::text = '' or rank < $3::text)
 		order by rank
@@ -55,8 +53,6 @@ func Allocate(ctx context.Context, tx pgx.Tx, visibility []byte, plan Plan) (Pla
 		lower = now.After.Rank
 		upper, err = readRank(tx.QueryRow(ctx, gapStatement, self, lower, now.Before.Rank), now.Before.Rank)
 	default:
-		// The issue on a lone named neighbour's other side is locked as plan read it (Plan.Owners):
-		// where another issue stands there now, the writer plans again and locks that one.
 		if positionKey(now.After) != positionKey(plan.After) || positionKey(now.Before) != positionKey(plan.Before) {
 			return Placed{}, ErrPlanChanged
 		}
@@ -73,8 +69,6 @@ func Allocate(ctx context.Context, tx pgx.Tx, visibility []byte, plan Plan) (Pla
 	return Placed{Rank: rank.Between(lower, upper)}, nil
 }
 
-// placeRun allocates the run of an equal move (Allocate): it reads the rank above the run and
-// answers each run issue's new rank, and the moved issue's, without writing them.
 func placeRun(ctx context.Context, tx pgx.Tx, self string, plan Plan) (Placed, error) {
 	value := plan.Before.Rank
 	limit, err := readRank(tx.QueryRow(ctx, gapStatement, self, value, ""), "")
@@ -109,12 +103,10 @@ func WriteRun(ctx context.Context, tx pgx.Tx, rewritten []Position) error {
 	return nil
 }
 
-// sameIssues reports whether two runs hold the same issues of the same projects in one order.
 func sameIssues(a, b []Position) bool {
 	return slices.EqualFunc(a, b, func(x, y Position) bool { return x.Key == y.Key && x.Project == y.Project })
 }
 
-// positionKey is p's key, and "" for no issue: an end of the one order.
 func positionKey(p *Position) string {
 	if p == nil {
 		return ""

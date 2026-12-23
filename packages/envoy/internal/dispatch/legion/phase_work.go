@@ -1,16 +1,5 @@
 package legion
 
-// phase_work.go holds the one read of the phase-work half of tree.go's rule: which issues carry
-// Legion phase work. Its readers ask it two ways. The metrics' whole read of a project reads it
-// over the whole log, with the rest of that population (PhaseWorkKeys, metrics.ReadProject), and
-// their narrow read of some issues, which each pass of the Legion facts consumer makes, reads it
-// only for the issues its computation can place (PhaseWorkOf, metrics.ReadIssues). The Legion
-// board reads it only for the issues its tree walk can climb onto that the daemon reports nothing
-// of, and only on a board read that meets one (PhaseWorkOf, api/legion_board.go's readPhaseWork).
-// All come through one read (readPhaseWork), under one title rule, and a read of named issues is
-// that read over the issues it names rather than a second rule, so an issue carries the same phase
-// work whichever asks, and every reader places it in the same tree.
-
 import (
 	"context"
 	"fmt"
@@ -51,8 +40,6 @@ func PhaseWorkOf(ctx context.Context, pool *store.Pool, issues []string) (map[st
 	return readPhaseWork(ctx, pool, issues)
 }
 
-// readPhaseWork is the one read both answer from: every issue it read that carries Legion phase
-// work, of the issues issues names, or of every issue where it is nil.
 func readPhaseWork(ctx context.Context, pool *store.Pool, issues []string) (map[string]struct{}, error) {
 	keys := map[string]struct{}{}
 	if err := readHandoffIssues(ctx, pool, issues, keys); err != nil {
@@ -74,9 +61,6 @@ func readPhaseWork(ctx context.Context, pool *store.Pool, issues []string) (map[
 	return keys, nil
 }
 
-// readHandoffIssues takes every issue a handoff was recorded for into keys: of issues alone where
-// it names any, by handoffs' unique (issue_key, phase, version), and of the whole table where it
-// is nil.
 func readHandoffIssues(ctx context.Context, pool *store.Pool, issues []string, keys map[string]struct{}) error {
 	query, args := `select distinct issue_key from handoffs`, []any(nil)
 	if issues != nil {
@@ -100,26 +84,10 @@ func readHandoffIssues(ctx context.Context, pool *store.Pool, issues []string, k
 	return nil
 }
 
-// sessionIssue is one session that wrote an event on one issue, a candidate for phase work until
-// the session's title is resolved.
 type sessionIssue struct{ issue, session string }
 
-// sessionWrote is the condition an event a session wrote on an issue meets, which the whole-log
-// shape of readSessionIssues (PhaseWorkKeys) reads directly from events and which migration
-// 20261204124951's triggers keep issue_sessions to.
 const sessionWrote = `issue_key is not null and actor->>'kind' = 'session' and actor->>'id' is not null`
 
-// readSessionIssues is every (issue, session) pair an event names, once each, except the Legion
-// daemon's session, whose title can never make it a Legion role. It returns those sessions as a
-// sorted list for the title read: of issues alone where it names any, and of the whole log where
-// it is nil. One row per pair is all the rule needs: whether a session the title rule makes a
-// Legion role wrote on the issue at all.
-//
-// The narrow shape (issues non-nil, PhaseWorkOf) reads issue_sessions through its primary key
-// issue_sessions_pkey and reads no row of events. Its bound in rows read is the sum over issues of
-// their (issue, session) pairs — the answer's rows alone, independent of how many events any issue
-// holds. The whole-log shape (issues nil, PhaseWorkKeys) reads events: the distinct pairs of the
-// events that meet sessionWrote.
 func readSessionIssues(ctx context.Context, pool *store.Pool, issues []string) ([]sessionIssue, []string, error) {
 	query, args := `select distinct issue_key, actor->>'id' from events where `+sessionWrote, []any(nil)
 	if issues != nil {
@@ -137,7 +105,6 @@ func readSessionIssues(ctx context.Context, pool *store.Pool, issues []string) (
 		if err := rows.Scan(&one.issue, &one.session); err != nil {
 			return nil, nil, fmt.Errorf("scan a session that wrote on an issue: %w", err)
 		}
-		// The daemon's own session has no title and cannot be a Legion role (DaemonSession).
 		if DaemonSession(one.session) {
 			continue
 		}

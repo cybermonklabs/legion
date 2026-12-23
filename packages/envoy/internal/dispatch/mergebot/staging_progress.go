@@ -22,8 +22,6 @@ func (s *Staging) Progress() StagingProgress {
 	return progress
 }
 
-// A lost conditional write is evidence that this snapshot is no longer current.
-// Ask the bounded loop to re-read, rather than authorize a stall from it.
 func stagingCAS(changed bool, err error) (bool, error) {
 	if err != nil {
 		return changed, err

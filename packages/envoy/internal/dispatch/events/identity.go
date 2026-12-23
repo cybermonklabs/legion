@@ -45,7 +45,6 @@ func QueueOpenedEventIDs(ctx context.Context, b *pgx.Batch, askIDs []string, int
 	})
 }
 
-// Keep the type list aligned with the partial index events_ask_payload_id (migration 0030).
 const openedEventTypes = `('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')`
 
 // AskOpenedEventIDSQL selects the identity of the ask aliased a at the cut ctx
@@ -73,7 +72,6 @@ const AskOpenedEventExistsSQL = `exists (select 1
 		where e.type in ` + openedEventTypes + `
 		  and e.payload->>'id' = a.id::text)`
 
-// openedEventIDsStatement is the query both halves run at the present, $1 the ask ids.
 const openedEventIDsStatement = `
 		select e.payload->>'id', min(e.id)
 		from events e
@@ -82,10 +80,6 @@ const openedEventIDsStatement = `
 		group by e.payload->>'id'
 	`
 
-// openedEventIDsQuery is the query both halves run under ctx, $1 the ask ids:
-// openedEventIDsStatement at the present. At the cut that ctx carries, it reads the asks' events
-// from asof.AskEventsAtCut and tests the types and groups outside it; the present keeps its own
-// statement, since only a read at a cut may take events_ask_state (migration 20261120004316).
 func openedEventIDsQuery(ctx context.Context) string {
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut {
@@ -99,8 +93,6 @@ func openedEventIDsQuery(ctx context.Context) string {
 	`
 }
 
-// scanOpenedEventIDs reads the rows openedEventIDsQuery's statement returns into result, keyed by
-// ask id.
 func scanOpenedEventIDs(rows pgx.Rows, result map[string]int64) error {
 	for rows.Next() {
 		var askID string

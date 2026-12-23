@@ -28,15 +28,12 @@ const Application = "hubtest listener hub"
 // connection, named Application, comes from the store's pool, and a test can end it and hold its
 // redial (Drop, HoldDial).
 type Hub struct {
-	t   testing.TB
-	hub *pglisten.Hub
-	// pool is the store's pool, which dials the hub's connection and ends it (Drop).
+	t    testing.TB
+	hub  *pglisten.Hub
 	pool *store.Pool
 
-	mu sync.Mutex
-	// held is closed by the release of a hold; nil while nothing holds the dial.
-	held chan struct{}
-	// waiting is signalled each time a dial waits on held.
+	mu      sync.Mutex
+	held    chan struct{}
 	waiting chan struct{}
 }
 
@@ -123,8 +120,6 @@ func (h *Hub) HoldDial() (release func()) {
 	return release
 }
 
-// hold holds the hub's next dial, and answers its release and the channel the hub signals once it
-// waits on the hold. caller names the method in a refusal.
 func (h *Hub) hold(caller string) (release func(), waiting <-chan struct{}) {
 	t := h.t
 	t.Helper()
@@ -149,8 +144,6 @@ func (h *Hub) hold(caller string) (release func(), waiting <-chan struct{}) {
 	return release, signal
 }
 
-// pass returns at once while nothing holds the dial, and otherwise once the hold is released or
-// ctx ends, having signalled waiting.
 func (h *Hub) pass(ctx context.Context) error {
 	h.mu.Lock()
 	held, waiting := h.held, h.waiting

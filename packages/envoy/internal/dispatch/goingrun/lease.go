@@ -21,7 +21,6 @@ const (
 	historyByteLimit = 2 << 20
 	historyTooLarge  = "HISTORY_TOO_LARGE: the saved history is more than 2 MiB"
 
-	// Claim and Recover use the same deadline: the expired lease plus the work time the run had left.
 	workingBudgetMS = `(case r.level when 'fast' then 90000 when 'deep' then 1200000 else 300000 end)`
 	abandonedUntil  = `r.lease_ends_at + make_interval(secs =>
 		greatest(` + workingBudgetMS + ` - coalesce((r.budget_used->>'working_ms')::bigint, 0), 0) / 1000.0)`
@@ -94,7 +93,6 @@ func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) 
 		if unavailable[c.login] {
 			continue
 		}
-		// The sweep takes the person before the run rows. Don't wait with rows already held.
 		var locked bool
 		if err := tx.QueryRow(ctx, tryPersonLock, c.login).Scan(&locked); err != nil {
 			return nil, fmt.Errorf("lock the person's runs: %w", err)
@@ -124,7 +122,7 @@ func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) 
 			returning `+runColumns+`, coalesce(r.kind, ''), r.shape, r.lease_token::text, r.lease_ends_at
 		`, c.id, instance, leaseTerm.Seconds()), &claimed.Kind, &claimed.Shape, &claimed.LeaseToken, &claimed.LeaseEndsAt)
 		if errors.Is(err, pgx.ErrNoRows) {
-			continue // The work budget ran out since the candidate read.
+			continue
 		}
 		if err != nil {
 			return nil, fmt.Errorf("lease run %s: %w", c.id, err)
@@ -148,7 +146,6 @@ func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) 
 	return nil, nil
 }
 
-// Older steps retain their notes, not the bodies or complete tool responses.
 func savedHistory(ctx context.Context, tx pgx.Tx, id string) ([]SavedStep, bool, error) {
 	rows, err := tx.Query(ctx, `
 		with tail as (
@@ -201,8 +198,6 @@ func Renew(ctx context.Context, pool *store.Pool, id, instance, token string) (t
 	if err := tx.QueryRow(ctx, `select author_login from going_runs where id = $1::uuid`, id).Scan(&login); err != nil {
 		return time.Time{}, err
 	}
-	// Serialize renewals with both claimant counts: at the old deadline neither count should
-	// miss a renewal that has extended the lease but not yet committed.
 	if _, err := tx.Exec(ctx, personLock, login); err != nil {
 		return time.Time{}, err
 	}
@@ -220,7 +215,6 @@ func Renew(ctx context.Context, pool *store.Pool, id, instance, token string) (t
 	return until, tx.Commit(ctx)
 }
 
-// Acquire the row before checking the deadline so lock waits do not let an expired worker write.
 func lockLease(ctx context.Context, tx pgx.Tx, id, token string) error {
 	var held int
 	return tx.QueryRow(ctx, `

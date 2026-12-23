@@ -29,8 +29,6 @@ func CheckModes(raw string) error {
 	return err
 }
 
-// parseModes holds names to the configured list only when listed; otherwise it checks that
-// each name could belong to a valid list, as mergewindow.CheckQueueCaps does.
 func parseModes(raw string, repos []string, listed bool) (Modes, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, nil

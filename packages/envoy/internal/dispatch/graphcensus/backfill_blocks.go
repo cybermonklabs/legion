@@ -13,40 +13,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// blockRow is one document_blocks row the backfill reads: its node's address, the document's
-// own address, when the row was written, and the event that recorded the version it was
-// written at, or the sentinel where none can be found.
 type blockRow struct {
 	artifactID, blockID string
 	address, refKey     string
 	createdAt           time.Time
 	event               int64
-	// project is the document's project, and session its conversation's, which the block's node
-	// carries as its project or its party (refs' blockNode).
-	project, session string
+	project, session    string
 }
 
-// backfillBlocks writes a node and an in_document tuple for every block row that names none,
-// and marks each document it touched owed this release's index pass with a mark of the marking
-// rule rule (writeBlockBatch). It then marks each document another release indexed after the
-// store last stated it (markStaleDocuments), whose rows no longer name every block and link the
-// store holds. A block whose address is past refs.MaxBlockNodeBytes is no node of the store by
-// design, so it is neither written nor counted as skipped: the writers leave it unprojected too.
-// A row a version write deleted after its batch was read is not written either
-// (writeBlockBatch), and is counted nowhere: it is no row of the database any more. A row whose
-// document is between a party graphstore.PartiesValue refuses is skipped (partiesRefused).
-//
-// A row of a document retired before the walk selects it (refs.DocumentRetired) is neither
-// written nor counted, as skipped or as remaining: a retired document takes no new version (docs'
-// retiredWriteRefusal) and keeps its rows as they stood when it was retired, so a run that leaves
-// them naming no node reads complete. The walk's selection leaves them out (BlockRowsStatement),
-// and the batch's read again under the owner locks decides what is written
-// (HeldBlockRowsStatement), so the batch writes nothing of a document retired while the run walks
-// either; a row of such a document the selection read may still be counted skipped, where a party
-// refuses it (partiesRefused).
 func backfillBlocks(ctx context.Context, database *store.Store, rule int) (KindBackfill, error) {
 	done := KindBackfill{Kind: refs.BlockNodeKind}
-	// The documents the run marked, each once however many of its batches marked it.
 	documents := map[string]struct{}{}
 	after := ""
 	for {
@@ -98,10 +74,6 @@ func backfillBlocks(ctx context.Context, database *store.Store, rule int) (KindB
 	return done, nil
 }
 
-// readBlockRows reads one batch of the blocks naming no node (BlockRowsStatement), by their node
-// address so the walk is a keyset over a column every row of the batch carries. Each row's event
-// is the one that recorded the version it was last written at (docs' versionEventID), and the
-// store's sentinel where that is not found.
 func readBlockRows(ctx context.Context, database *store.Store, after string) ([]blockRow, error) {
 	rows, err := database.Pool.Query(ctx, BlockRowsStatement, after, backfillBatch, graphstore.NoEvent)
 	if err != nil {
@@ -192,47 +164,6 @@ var BlockRowsStatement = `
 		order by batch.node_id
 	`
 
-// writeBlockBatch writes the nodes and in_document tuples of the rows of one batch that are
-// still there, still name no node and are rows of a document that is not retired, and names
-// those nodes on the rows, in one transaction. It answers the rows it wrote and how many tuples
-// that wrote. The nodes go in before the projection columns: the foreign key on (node_kind,
-// node_address) is checked inside the statement that writes them.
-//
-// The batch was read outside this transaction, so a version write may have changed or deleted
-// one of its blocks since, and a version write that deletes a block states its node gone
-// (refs.IndexBlocks). The backfill is one of the three writers R23 holds to the revision
-// fence's locks, so before it writes anything it takes the locks a version write holds while it
-// writes a document's blocks (lockBlockDocuments), and then reads the batch's rows again under
-// them (heldBlockRows). A row a version write reached in between is either gone or names its
-// node already, and only the rows left are written: a node written for a deleted row would bring
-// the block back as a live node with an in_document tuple and no projection row.
-//
-// The same read again leaves out every row of a document that is retired by then
-// (HeldBlockRowsStatement), and that read is the one that decides: a retired document keeps its
-// rows as they stood, and the batch writes no node, tuple, projection column or mark of it.
-// docs' RetireDocument takes the document's owner lock too (lockArtifactOwner), the lock
-// lockBlockDocuments holds by then, so a retirement that committed while the batch waited for that
-// lock is read there, and none commits until this transaction ends. The batch's own read, before
-// the locks, decides nothing (BlockRowsStatement).
-//
-// The same transaction marks each document it wrote a block of, which is how the block's parent
-// is reached (Backfill): store_owed_at, the column migration 20261116221539 adds, which only this
-// release reads and which its index pass clears once it has stated every block of the document
-// (refs' queueStand), with the marking rule rule in store_owed_rule (BlockBatchMarkStatement). The
-// null version the release before this one reads too is left alone, since that release would
-// drain it, write the rows and state nothing. The mark is an update of a row the document already
-// holds: every pass that writes a document's block rows writes that row first, in either release,
-// and it goes only with the artifact, whose delete takes the block rows with it. The mark commits
-// with the rows that name their nodes: marked after the whole pass instead, a run stopped by an
-// error in a later batch, or killed, would leave the documents of its committed batches unmarked,
-// and a second run reads no row a committed batch named, so nothing would mark them again. Their
-// document_block_versions rows are the ones lockBlockDocuments already holds, so the mark takes no
-// lock out of the store's order.
-//
-// The count is this batch's own tuples and the base attributes graphstore.Write states for each
-// node its insert makes, which this batch does not state itself - its visibility and its state,
-// and its project or its parties where its document has one (statedOf): every node here is new,
-// since a row that already names one is never written.
 func writeBlockBatch(ctx context.Context, database *store.Store, batch []blockRow, rule int) ([]blockRow, int64, error) {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -263,8 +194,6 @@ func writeBlockBatch(ctx context.Context, database *store.Store, batch []blockRo
 		record := refs.IndexedVersion{RefKey: row.refKey, Writer: backfillActor, Project: project, Parties: parties}
 		node, member, fits := refs.BlockInDocument(record, row.blockID, row.createdAt, row.event)
 		if !fits {
-			// BlockRowsStatement reads no row whose address is past the store's bound, so a row
-			// refs holds past it is one the two disagree on, and the batch writes nothing.
 			return nil, 0, fmt.Errorf("block %s of %s is past the address bound the batch's read holds its rows to", row.blockID, row.refKey)
 		}
 		nodes = append(nodes, node)
@@ -284,7 +213,6 @@ func writeBlockBatch(ctx context.Context, database *store.Store, batch []blockRo
 	`, artifacts, blockIDs, addresses, refs.BlockNodeKind); err != nil {
 		return nil, 0, fmt.Errorf("name the nodes of a block batch on their rows: %w", err)
 	}
-	// In id order and each once, the order lockBlockDocuments took these rows in.
 	owed := slices.Clone(artifacts)
 	slices.Sort(owed)
 	if _, err := tx.Exec(ctx, BlockBatchMarkStatement, slices.Compact(owed), rule); err != nil {
@@ -308,12 +236,6 @@ var BlockBatchMarkStatement = `
 	where artifact_id = any($1::uuid[])
 `
 
-// heldBlockRows reads again, under the locks lockBlockDocuments took, which rows of the batch
-// are still there, still name no node and are rows of a document that is not retired, locks each
-// of them `for update` in key order, and answers them in the batch's own order
-// (HeldBlockRowsStatement). The rest of a row is what the batch read: a row that still names no
-// node has been written by no version since, because a version names the node of every block it
-// indexes (refs.IndexBlocks).
 func heldBlockRows(ctx context.Context, tx pgx.Tx, batch []blockRow) ([]blockRow, error) {
 	artifacts := make([]string, 0, len(batch))
 	blockIDs := make([]string, 0, len(batch))

@@ -53,111 +53,10 @@ var ErrEmbeddingProjectKeyProgressGone = errors.New("the embeddings project_key 
 // more `for update` of the cursor and one more descent of embeddings_pkey each.
 const EmbeddingProjectKeyBatch = 200
 
-// embeddingProjectKeyProgressEvery is how often a running fill says where it has got to. The pass
-// is one to two hours on a deployment of a million vectors, at 156 to 228 rows a second
-// (EmbeddingProjectKeyBatch's measurements), so a line every half minute is 120 to 240 lines for
-// the whole of it: enough for a reader of a rolling deploy to see the row count climbing within
-// one scroll of the log, and far short of the one line per batch - 5,500 of them - that logging
-// each second of work would be.
-//
-// It is a variable only so a test can see a progress line without labelling a deployment's worth
-// of rows, as duty's jitterN is a variable only so a test can fix the draw
-// (internal/dispatch/duty/ticker.go:22).
 var embeddingProjectKeyProgressEvery = 30 * time.Second
 
-// fillEmbeddingProjectKeysCursorQuery reads the cursor the next batch starts from. It is a
-// statement of its own so that the batch below can be planned against the values it answers,
-// bound as parameters, which is what lets the planner read them as the constants they are.
-//
-// The cursor is read `for update`, which is what makes two processes filling at once take
-// different batches rather than the same one: the lock is held to the batch's commit, so the
-// second waits for the first and then reads the cursor it moved. The pass also runs under the
-// lease embeddings-project-key-fill (api.RunEmbeddingProjectKeyFill), which keeps a second
-// process out of the fill altogether; this lock is what still holds where a lease has expired
-// under a process that stalled rather than stopped, and it costs one read of a one-row table
-// per batch.
-//
-// Why the cursor is not a CTE of the batch any longer. It was `with progress as (select kind,
-// id from embeddings_project_key_backfill for update)`, joined to embeddings in the batch's
-// own CTE, and the planner made that join a nested loop whose inner side is the cursor:
-// measured on the load-test deployment's own database, 1,104,667 embedded rows,
-// `EXPLAIN (ANALYZE, BUFFERS)` of the batch as the fill issues it read
-//
-//	->  CTE Scan on progress p (actual time=316.918..316.918 rows=1.00 loops=400)
-//	->  Index Scan using embeddings_pkey on embeddings e (actual time=0.028..1.794 rows=400.00 loops=1)
-//	Rows Removed by Join Filter: 200
-//	Execution Time: 126769.773 ms
-//
-// - 127 s for one batch of 200 rows, which is about eight days for the table, and the whole of
-// it is the cursor re-read once per candidate row. A cursor the planner cannot see is also a
-// cursor it cannot push into the index: the scan answered 400 rows for a batch of 200 and a
-// join filter threw half of them away, where a bound pair is an index condition and the scan
-// answers exactly the batch. The shape passed its tests and a warm reading of it because on a
-// small warm database the same statement is fast - the fill labelled 2,200 rows in 30 s there -
-// so the test that holds this shape in place is a plan test, not a timing one
-// (TestTheEmbeddingProjectKeyBatchReadsOneBoundedIndexScan).
 const fillEmbeddingProjectKeysCursorQuery = `select kind, id from embeddings_project_key_backfill for update`
 
-// fillEmbeddingProjectKeysBatchQuery is one batch: it takes the next EmbeddingProjectKeyBatch
-// rows by keyset from the cursor, labels each one whose project_key is still null from the
-// owner the row belongs to, moves the cursor to the last row it took, and answers the rows it
-// labelled and whether the pass is finished. $1 and $2 are the cursor
-// fillEmbeddingProjectKeysCursorQuery answered, $3 the batch size.
-//
-// `batch` is the keyset: the next rows above the cursor in (kind, id) order, which is
-// embeddings' own primary key, so the scan starts where the last batch stopped instead of
-// counting past it as an `offset` would. It takes the rows of every kind, the issue's whole-text
-// rows among the four window kinds, because every arm of meaning search now reads the column
-// (api/search.go).
-//
-// No index is added for this read, and in particular no partial
-// `embeddings (kind, id) where project_key is null`. The keyset is the table's own primary
-// key, so a batch is one descent of embeddings_pkey and exactly $3 entries of it wherever the
-// cursor stands - the plan test reads 200 entries at the start of the table and 200 from the
-// middle of it. What a partial index buys a backfill is the labelled rows a late batch walks
-// past, and a keyset leaves none to walk past: every row the pass reads it leaves behind it.
-// The rows it reads and does not write are the ones stored since 20261109120000, which the
-// write functions labelled themselves, and those are spread over the whole key range rather
-// than banked above the cursor. Against nothing it would cost a second index built over
-// 1,104,667 rows under the ACCESS EXCLUSIVE lock of a migration (20261109120000's header), an
-// entry to maintain on every row written for as long as it existed, and an index that shrinks
-// to empty as the pass it serves finishes.
-//
-// `labelled` writes only where project_key is still null, so a row written since 20261109120000
-// - which the write functions label themselves - is read and left alone rather than rewritten,
-// and a second run of the pass over the same keys writes nothing. The value is
-// embeddings_owner_project_key's, the one definition of the project a row belongs to
-// (20261109120000), and `batch` computes it: once per row of the batch, in the target list of
-// the scan that reads the row anyway, rather than once in the update's own filter and again in
-// its `set`, which is what naming a plpgsql function twice would cost.
-//
-// It also writes only where that value is a project. A row whose owner is gone resolves to
-// null and would be written null over null: a new heap tuple of about 253 bytes and an entry
-// in every index the row is in, the vector index among them, which only grows
-// (EmbeddingProjectKeyBatch holds what that costs). It gains nothing, since the row comes out
-// as unlabelled as it went in: measured over the sixteen unlabellable rows this round read,
-// eleven of them moved tuple for a null written over null (INFRA-988). Such a row stays null
-// for ever: nothing can label it, no join would have returned it to a scoped search either,
-// and the block index deletes such a window when it next sees its owner. The cursor still
-// walks past it like any other row, because the cursor comes from `batch`, which takes every
-// row whatever its owner.
-//
-// So the count is of the rows that gained a project, `count(project_key)` over what the write
-// returned: the nine owner shapes that resolve to no project - an item whose row is gone, an id
-// in no shape a uuid cast takes, a retired whole-text row, each kind of orphan - are walked
-// past and not written, and counting them told a reader of the finish line that 16 rows had
-// been labelled where 5 had (INFRA-988).
-//
-// The cursor comes from `batch` and never from `labelled`'s `returning`: a row already labelled
-// returns nothing, so a cursor taken from the write would stall on the first such row. `done`
-// is set when the batch took no further row, which is the pass finished; the cursor then stays
-// where it is.
-//
-// `batch` is read once and kept. Two references to a CTE already mean `as materialized`, which
-// is written out here because the defect this statement replaced was a side the planner read
-// again for every candidate row, and an edit that left this CTE with one reference would
-// quietly inline it into the two statements that read it - and inlined, the owner lookup in its
-// target list would be made once per reference rather than once.
 const fillEmbeddingProjectKeysBatchQuery = `
 	with batch as materialized (
 		select e.kind, e.id,
@@ -237,9 +136,6 @@ func (s *Store) FillEmbeddingProjectKeys(ctx context.Context) (int64, error) {
 		slog.Info("dispatch: the embeddings project_key fill has nothing to do: every row stored before this release carries its project")
 		return 0, nil
 	}
-	// The cursor the pass starts from, which is the empty pair on a database no pass has reached
-	// yet and the last row of the last committed batch on one a killed process left part-labelled:
-	// the reader of the second boot's log sees it resume rather than start again.
 	started := time.Now()
 	slog.Info("dispatch: the embeddings project_key fill began",
 		"from_kind", fromKind, "from_id", fromID, "batch", EmbeddingProjectKeyBatch)
@@ -257,9 +153,6 @@ func (s *Store) FillEmbeddingProjectKeys(ctx context.Context) (int64, error) {
 				"rows", labelled, "batches", batches, "duration", time.Since(started))
 			return labelled, nil
 		}
-		// Timed from the last line rather than counted in batches, so the rate of the lines holds
-		// whatever the database's own rate of rows is: a batch is about a second on the deployment
-		// the measurements come from, and a tenth of that on an empty test database.
 		if now := time.Now(); now.Sub(said) >= embeddingProjectKeyProgressEvery {
 			said = now
 			slog.Info("dispatch: the embeddings project_key fill is labelling",
@@ -268,18 +161,7 @@ func (s *Store) FillEmbeddingProjectKeys(ctx context.Context) (int64, error) {
 	}
 }
 
-// fillEmbeddingProjectKeysBatch runs one batch in a transaction of its own and commits it,
-// answering the rows it labelled and whether the batch took no further row, which is the pass
-// finished.
-//
-// Two statements, one transaction: the cursor is read and locked first and the batch is then
-// planned against its values. Both properties the one statement had are the transaction's and
-// not the statement's - the row lock is held to the commit, and the batch and the cursor it
-// moves commit together or not at all - so splitting it costs a round trip to a one-row table
-// and buys the plan fillEmbeddingProjectKeysCursorQuery's comment measures.
 func (s *Store) fillEmbeddingProjectKeysBatch(ctx context.Context) (int64, bool, error) {
-	// A batch is a transaction like any other, so it is marked like any other: nothing it runs
-	// may take a second pooled connection while it is open.
 	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {

@@ -12,21 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// jtiRetentionMargin is how long past a DPoP proof's acceptance window its record is kept. The
-// window's end is dated on the clock of whoever checked the proof, and a deployment compares it
-// with this database's clock (a test of this package may name the instant each statement judges
-// at instead, judgeAt), so the margin covers the skew between the two; it is the broker's own
-// margin for the same record (internal/cipher/oauthstore).
 const jtiRetentionMargin = time.Minute
 
-// proofSpendTimeout bounds the spend's one statement (CheckAndSetDPoPProofUsed). A primary that
-// does not answer, or a row lock the statement queues on, then refuses the request within it
-// rather than holding it for as long as the request's own context lives, and the caller is told
-// 503 PROOF_STORE_UNAVAILABLE (the api package's brokerTokenActor), which asks it to come back.
-// A spend is one single-row insert on the primary, so two seconds is far above its round trip.
-// The dispatch command's CI result call reserves this bound beside the broker's wait
-// (DISPATCH_PROOF_SPEND_WAIT_MS in packages/envoy-client's job-result.ts), and a test there holds
-// its copy to this line.
 const proofSpendTimeout = 2 * time.Second
 
 // DPoPProofs is Dispatch's rfc9449.DPoPReplayStorage: the record of every RFC 9449 proof a
@@ -34,11 +21,7 @@ const proofSpendTimeout = 2 * time.Second
 // (migration 0150). internal/ciphertoken hands it to the library's resource check, and nothing
 // else writes the table.
 type DPoPProofs struct {
-	pool *store.Pool
-	// judgeAt is the instant CheckAndSetDPoPProofUsed and Sweep judge a record's end at. Nil, as
-	// NewDPoPProofs leaves it and every deployment runs, is the database's clock (now()); a test
-	// of this package names one to judge a record 1 s before and 1 s after its end, on no clock
-	// that moves while the test runs.
+	pool    *store.Pool
 	judgeAt *time.Time
 }
 

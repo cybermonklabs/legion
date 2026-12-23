@@ -18,12 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// personWordsEvent is the SQL predicate, on the event aliased e, that holds for a person's event
-// of the five types that the answers read reads (sessionanswers.query, reached_by_destination;
-// model.PersonWordsEventTypesSQL): an answer, a comment, a new message, a reply to a message, and
-// every ask.resolved. It tests the type alone, so it holds for every resolution of an ask, where
-// the read lists only the declines among them (an ask.resolved whose resolution is of kind
-// declined). The seed writes declines alone, so on a seeded database the two agree.
 const personWordsEvent = `e.actor->>'kind' = 'user' and e.type in ` + model.PersonWordsEventTypesSQL
 
 // DeliveredPersonEvent is the SQL predicate, on the event aliased e, that holds for a person's
@@ -125,8 +119,6 @@ func Read(ctx context.Context, q store.Queryer) (Subjects, error) {
 	if err != nil {
 		return Subjects{}, fmt.Errorf("count the deliveries of each session: %w", err)
 	}
-	// The rows come in session id order and each choice takes a later row only on a strictly
-	// better count, so a tie goes to the lower id.
 	for _, session := range sessions {
 		if session.BeforeWindow > subjects.Old.BeforeWindow {
 			subjects.Old = session

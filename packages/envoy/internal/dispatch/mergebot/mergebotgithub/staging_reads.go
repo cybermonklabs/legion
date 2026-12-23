@@ -86,20 +86,15 @@ func (r Reads) ExecutedTargets(ctx context.Context, repo string, run int64) ([]m
 			if errors.Is(err, delivery.ErrArtifactNotFound) || errors.Is(err, delivery.ErrArtifactTooLarge) ||
 				errors.Is(err, delivery.ErrArtifactDigestMismatch) || errors.Is(err, delivery.ErrArtifactShape) ||
 				errors.Is(err, delivery.ErrRunRefused) {
-				// Permanent refusal is missing execution proof, not a reason to
-				// retain this staging forever. Transient reads still retry.
 				continue
 			}
 			return nil, err
 		}
-		// Unusable execution evidence denies pairs; it cannot clear on another read.
 		out = append(out, executedTargetsOf(data)...)
 	}
 	return out, nil
 }
 
-// executedTargetsOf decodes one complete version-1 executed-targets.json, keeping only spawns
-// with a complete key and a stated cache outcome. Any other file is no evidence.
 func executedTargetsOf(data []byte) []mergebot.ExecutedTarget {
 	var payload struct {
 		Version  int  `json:"version"`

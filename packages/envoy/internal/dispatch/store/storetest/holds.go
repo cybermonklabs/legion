@@ -34,7 +34,6 @@ func (h AdvisoryHold) String() string {
 	return fmt.Sprintf("backend %d held it %s over %d samples, running %q", h.PID, h.Held().Round(time.Microsecond), h.Samples, h.Query)
 }
 
-// sampleEvery is how often SampleAdvisoryHolds reads pg_locks.
 const sampleEvery = time.Millisecond
 
 // SampleAdvisoryHolds starts reading, every millisecond on a connection of its own opened from
@@ -55,10 +54,6 @@ func SampleAdvisoryHolds(t testing.TB, pool *store.Pool, key1, key2 int32) (stop
 		cancel()
 		t.Fatalf("connect the lock sampler: %v", err)
 	}
-	// pg_locks and pg_stat_activity are two views read at slightly different moments, so a sample
-	// can find the lock still granted to a backend whose activity already shows no transaction
-	// once its commit has let the lock go. That row's xact_start is null, which pgx cannot scan
-	// into a time.Time, and it is no hold: the hold it ended was read by the samples before it.
 	query := fmt.Sprintf(`
 		select l.pid, a.xact_start, coalesce(a.query, '')
 		from pg_locks l join pg_stat_activity a on a.pid = l.pid
@@ -108,9 +103,6 @@ func SampleAdvisoryHolds(t testing.TB, pool *store.Pool, key1, key2 int32) (stop
 			}
 		}
 	}()
-	// The sampler's goroutine and connection end once, whichever of stop and the test's cleanup
-	// comes first: a test that fails before it calls stop leaves neither running past its end,
-	// and a stop called again ends nothing more.
 	var once sync.Once
 	end := func() {
 		cancel()

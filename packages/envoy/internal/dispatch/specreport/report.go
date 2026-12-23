@@ -23,13 +23,11 @@ type Planned struct {
 	Check, Test, Outcome, Observed, Why string
 }
 
-// The outcomes of a check that are no outcome of its test.
 const (
 	outcomeAbsent   = "absent"
 	outcomeTwoTests = "two_tests"
 )
 
-// notRun is the reason of a check whose test the report holds no run of.
 const notRun = "the test did not run at this commit"
 
 // Recorded reports whether a check with outcome gets a result: a pass, a failure, or a test that

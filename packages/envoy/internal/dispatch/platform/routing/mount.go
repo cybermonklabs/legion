@@ -75,7 +75,7 @@ func (p Path) HandleFunc(mux Mux, handler func(http.ResponseWriter, *http.Reques
 type table struct {
 	mu      sync.Mutex
 	pending map[[3]string]Row
-	sorted  []Row // non-nil after the first read, even if there are no rows
+	sorted  []Row
 }
 
 var registry table
@@ -135,7 +135,6 @@ func callerPackage(skip int) string {
 		panic("routing: cannot identify the calling package")
 	}
 	name := runtime.FuncForPC(pc).Name()
-	// The first dot after the last slash separates the package from the function.
 	start := strings.LastIndexByte(name, '/') + 1
 	dot := strings.IndexByte(name[start:], '.')
 	if dot < 0 {
@@ -146,8 +145,6 @@ func callerPackage(skip int) string {
 		panic("routing: invalid calling package in " + name)
 	}
 	if pkg == "main" {
-		// Go uses main as the symbol prefix for commands, including in their test binaries.
-		// The caller's file retains cmd/<name> with and without -trimpath.
 		dir := path.Dir(file)
 		if command, ok := strings.CutPrefix(dir, modulePrefix); ok {
 			return command

@@ -29,11 +29,6 @@ import "sync/atomic"
 // it.
 const DisplayTreeVersion = 10
 
-// displayTreeVersionNow is the version this process keys a stored tree by. It is a variable
-// seeded from the constant rather than the constant itself because a test has to stand the
-// server at a version of its own to watch the background pass store the trees again, which a
-// compile-time constant cannot be made to do; no server writes it, so one runs its whole life at
-// DisplayTreeVersion.
 var displayTreeVersionNow = func() *atomic.Int64 {
 	version := &atomic.Int64{}
 	version.Store(DisplayTreeVersion)

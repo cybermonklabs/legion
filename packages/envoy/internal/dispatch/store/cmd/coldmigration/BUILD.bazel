@@ -27,12 +27,8 @@ go_test(
         "cold_migration_time_test.go",
         "main_test.go",
     ],
-    # The server's start, a migration and the drop.
     deadline = 60,  # keep
     embed = [":coldmigration_lib"],
-    # The test counts the migration's shared-buffer blocks (main.go), which other tests running
-    # beside it leave about as they are, so it needs neither the runner to itself nor a fresh reading
-    # on each run: its result is reused until the migrations or the store change.
     services = ["postgres"],  # keep
     deps = ["//packages/envoy/internal/testpg/testdb"],
 )

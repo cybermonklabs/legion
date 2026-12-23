@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// stepKeyForm is the key of a plan's step after its role (`acceptance:owner`): a lowercase letter,
-// then lowercase letters, digits and hyphens. The role before it is a step record's role
-// (roleForm), since every run of the step is a record of that role.
 var stepKeyForm = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
 // StepJoin is what a plan's step word writes between the words of two steps of one task that run
@@ -37,8 +34,6 @@ func JoinedSteps(word string) []string {
 
 var planSources = []string{PlanSourceDefault, PlanSourceOwner}
 
-// planFact is the one fact of a plan that a later version replaces whole: its source, its
-// document, its version and its tasks.
 var planFact = []string{AttributeSource, AttributeArtifactID, AttributeVersion, AttributeTasks}
 
 // PlansChannel is the Postgres notification channel a write of a plan signals its issue on, with
@@ -83,7 +78,6 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 	if err != nil {
 		return Plan{}, nil, err
 	}
-	// A default plan states no document, so its version reads 0 (PlanWrite.Document).
 	version := write.Document.Version
 	written, set, err := putNode(ctx, tx, nodeWrite{
 		kind: KindPlan, id: id, issue: write.Issue, stated: stated, makes: true, actor: actor, at: at,
@@ -130,8 +124,6 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 	return plan, set, nil
 }
 
-// attributes checks every field the plan write states against its form and answers the write's
-// id in its canonical spelling with the fields it states, in one order.
 func (write PlanWrite) attributes() (string, []attribute, error) {
 	parsed, err := uuid.Parse(write.ID)
 	if err != nil {
@@ -257,13 +249,10 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 	return id, stated, nil
 }
 
-// carriesAttesters reports whether a task of tasks names its attesters, [] included: a plan whose
-// every task's attesters are nil was recorded without them.
 func carriesAttesters(tasks []PlanTask) bool {
 	return slices.ContainsFunc(tasks, func(task PlanTask) bool { return task.Attesters != nil })
 }
 
-// planAttributes is the node row's attributes as a plan reads them.
 type planAttributes struct {
 	Issue      string     `json:"issue"`
 	Project    string     `json:"project"`
@@ -274,9 +263,6 @@ type planAttributes struct {
 	Tasks      []PlanTask `json:"tasks"`
 }
 
-// planFrom reads one node row's attributes as the plan they hold. An artifact id of "" is a plan
-// that holds no document, the source default's, since a write sets the document and its version
-// together or neither.
 func planFrom(id string, attributes []byte) (Plan, error) {
 	var held planAttributes
 	if err := json.Unmarshal(attributes, &held); err != nil {

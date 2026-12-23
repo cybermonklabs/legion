@@ -36,11 +36,6 @@ var ErrBlockHTML = fmt.Errorf("%w: block HTML is not accepted by Proof", ErrSche
 // broken shape, which is ErrSchema alone.
 var ErrUnknownElement = errors.New("element this build does not know")
 
-// unknownElementError is a refusal of an element this build does not know: err, which names it,
-// is also ErrUnknownElement, and keeps its own message. elements names those elements as data, so
-// a caller reads them without parsing the message (UnknownElements). It is used by pointer: a
-// struct holding a slice cannot be compared, and a caller that compares two errors with == (as
-// docs.askRefusalInstead's caller does) would panic on two values of it.
 type unknownElementError struct {
 	err      error
 	elements []string
@@ -72,13 +67,6 @@ func UnknownElements(err error) []string {
 	return nil
 }
 
-// sortMarks puts marks in one order whatever order they arrive in: by type, then, for two marks of
-// one type (the record marks, which may overlap: anchorMarkTypes), by id, and by their attributes
-// only when the ids tie. Every positional comparison of two mark sets (marksEqual, run joining)
-// relies on it, and so does every reading of marks in writing order (visibleMarks). The sort is
-// unstable, which no output can see: two marks markLess orders neither way are equal in type, in
-// id and in the JSON of their canonical attributes, so each stands for the other wherever a mark
-// is read.
 func sortMarks(marks []Mark) {
 	slices.SortFunc(marks, func(left, right Mark) int {
 		switch {
@@ -123,11 +111,6 @@ func sortNodeMarks(n *Node) {
 	}
 }
 
-// yattrToMarkName is the mark type stored under the Y.Text attribute key name: a record mark's key
-// carries a `--` and an 8-character digest after its type (markAttributeKey), which it drops, and
-// any other key is the type itself. It runs for every attribute key of every Y.Text run read, so
-// it checks the key's bytes rather than matching the pattern it stands for, `^(.*)--[a-zA-Z0-9+/=]{8}$`,
-// whose `.` matches no newline.
 func yattrToMarkName(name string) string {
 	const suffix = len("--") + 8
 	if len(name) < suffix || name[len(name)-suffix:len(name)-8] != "--" {
@@ -152,12 +135,6 @@ func (n *Node) Validate() error {
 	return validateNode(n, 0)
 }
 
-// validateWithin is the validation of doc, the tree markdown parsed to, as the children a block of
-// type parent holds after its own: each is held to the schema as Validate holds it, and each is a
-// block or of a type parent admits after its content (AdmitsAfterContent), which stands nowhere
-// at a document's level. parent "" is the document itself (Validate). Where among the block's
-// children such a block may stand is the block's content rule, which only the whole block can be
-// held to (InsertInto).
 func validateWithin(doc *Node, parent string) error {
 	if parent == "" {
 		return doc.Validate()
@@ -339,21 +316,9 @@ func validateTypedBlock(n *Node, typ BlockTypeSchema) error {
 			return fmt.Errorf("%w: typed block %q attribute %q: %w", ErrSchema, n.Type, name, err)
 		}
 	}
-	// A block an earlier build wrote may lack an attribute added since: it reads with the
-	// attribute's default (writtenDefault), so the attribute is not required here.
 	return nil
 }
 
-// keepsAnyOrder reports whether the browser editor keeps a block of type name holding its
-// children in any order (proof-editor's relaxAskContentCheck): an ask, and a block of a type that
-// admits blocks after its own content (TypedContent: a decision, which readings close).
-// Concurrent browser edits can leave one off its content rule - an ask with two bullet lists or a
-// paragraph after its list, a decision or an ask with a paragraph landing after a reading another
-// writer added at the same place - and a tree the browser cannot build is deleted from the shared
-// document, its text with it, so the browser builds it and the server keeps it: settlement marks
-// such an ask `invalid`. Markdown written in whole is held to the rule all the same, an ask by its
-// own written rule (AskWrittenContentError) and every other such block by its content rule
-// (writtenContentError).
 func keepsAnyOrder(name string) bool {
 	return TypeWaitsOnPerson(name) || admitsBlocksAfterContent(name)
 }
@@ -362,10 +327,6 @@ func admitsBlocksAfterContent(name string) bool {
 	return len(active.Load().admitted[name]) > 0
 }
 
-// typedContentError is the refusal of n, a block of typ, whose children break typ's content rule,
-// or nil. The blocks of the types it admits after its content (TypedContent) are no part of the
-// rule, which reads the rest as it reads a block that holds none; a block of such a type standing
-// anywhere else is refused by name (misplacedBlock).
 func typedContentError(n *Node, typ BlockTypeSchema) error {
 	var requires string
 	switch typ.Content {
@@ -388,12 +349,6 @@ func typedContentError(n *Node, typ BlockTypeSchema) error {
 	return fmt.Errorf("%w: typed block %q content %q requires %s", ErrSchema, n.Type, typ.Content, requires)
 }
 
-// writtenContentError holds each block of doc, a tree of markdown a caller wrote in whole, whose
-// type the browser editor keeps in any order (keepsAnyOrder) to its content rule
-// (typedContentError), naming the first that breaks it in document order, or is nil: such
-// markdown is written in one piece, so no concurrent edit left it off its rule. An ask is held to
-// its own written rule instead (AskWrittenContentError), which every write of the document
-// service runs and answers INVALID_ASK_BLOCK.
 func writtenContentError(doc *Node) error {
 	var found error
 	walk(doc, func(node *Node, _ []int, _, _ int) bool {
@@ -460,9 +415,6 @@ func askContentError(node *Node, written bool) error {
 	return found
 }
 
-// askQuestionOpening is `, asking "<its question's opening words>"`, or "" for an ask that opens
-// with no question. A refusal names an ask by its block id, which the parser makes up when the
-// markdown gives none, so the question is how its author knows which ask is meant.
 func askQuestionOpening(ask *Node) string {
 	if len(ask.Children) == 0 || ask.Children[0] == nil || ask.Children[0].Type != "paragraph" {
 		return ""
@@ -474,8 +426,6 @@ func askQuestionOpening(ask *Node) string {
 	return fmt.Sprintf(", asking %q,", question)
 }
 
-// openingWords is text's first 40 characters, cut short with an ellipsis where it runs on: how a
-// refusal names a block whose author has only its text to find it by.
 func openingWords(text string) string {
 	const opening = 40
 	runes := []rune(text)
@@ -485,13 +435,6 @@ func openingWords(text string) string {
 	return strings.TrimRight(string(runes[:opening]), " ") + "…"
 }
 
-// askWritesNoQuestion reports whether these children are an ask's whose markdown wrote its
-// options and no question: one or more paragraphs that hold nothing - the one the Proof schema
-// fills in ahead of a list (emptyParagraphFirst), and any the author wrote out of inlines that
-// write no bytes, a link with no text among them - and then that list. A question emptied by a
-// person's edit leaves the same shape, which the document service keeps and repairs through its
-// question (refuseEmptyQuestionEdit, docs/ask_block_text.go), so only markdown written in whole
-// is held to this (AskWrittenContentError).
 func askWritesNoQuestion(children []*Node) bool {
 	last := len(children) - 1
 	if last < 1 || children[last] == nil || children[last].Type != "bullet_list" {
@@ -526,8 +469,6 @@ func askContentBreak(children []*Node) string {
 	return ""
 }
 
-// listItemContentRule is a list item's content rule, as the Proof schema writes it: a paragraph,
-// the item's text, then any blocks.
 const listItemContentRule BlockContentRule = "paragraph block*"
 
 // ContentBreak is the content rule of block, a block an insert lands inside (Boundary.Holder) - a
@@ -578,15 +519,9 @@ func IntroducedContentBreak(parent *Node, children func() []*Node) (rule BlockCo
 // (BreakOf): what of the write breaks it, or, where ReadingType is set, the reading the write
 // stands after ("a reading"), which is no part of the write.
 type RuleBreak struct {
-	HolderType, HolderID string
-	Rule                 BlockContentRule
-	Broken               string
-	// ReadingType and ReadingID are the first of the blocks the holder closes with (TypedContent),
-	// a decision's first reading, where the write lands after it and the rule holds the write at the
-	// end of the holder's content, ahead of those blocks: the write breaks the rule only by standing
-	// after blocks that stand last, and an anchor before this one writes it where the rule holds it.
-	// Both are empty where the write lands ahead of those blocks, and where the rule cannot hold it
-	// ahead of them either.
+	HolderType, HolderID   string
+	Rule                   BlockContentRule
+	Broken                 string
 	ReadingType, ReadingID string
 }
 
@@ -640,13 +575,6 @@ func (b RuleBreak) Clause() string {
 	return fmt.Sprintf("whose content rule, %s, cannot hold %s there", b.Rule, b.Broken)
 }
 
-// contentBreak names the first of children that breaks rule, or is "" where children keep it:
-// nothing at all where the rule asks for one block or more; the first that is no paragraph where
-// it is paragraph+ ("a heading"); the first that is no block where it is block+ or a list item's;
-// a first block that is no paragraph where it is a list item's ("a heading before its text"); and
-// what askContentBreak names where it is an ask's ("a paragraph after its options"). It is the one
-// statement of those rules, which Validate holds every tree to and an insert is weighed by
-// (ContentBreak).
 func contentBreak(rule BlockContentRule, children []*Node) string {
 	if rule == BlockContentParagraphsOptionalBulletList {
 		return askContentBreak(children)
@@ -667,8 +595,6 @@ func contentBreak(rule BlockContentRule, children []*Node) string {
 	return ""
 }
 
-// blockName is a block type as a reader names it, with its article: "a code block", "an
-// ordered list", "a horizontal rule".
 func blockName(nodeType string) string {
 	name := BlockNoun(nodeType)
 	if strings.ContainsRune("aeiou", rune(name[0])) {
@@ -731,9 +657,6 @@ func childrenAreInline(children []*Node) bool {
 	return true
 }
 
-// blockNodeTypesJSON lists the block node types besides the typed blocks. The proof editor's
-// schema drift test reads the same file, so the editor's `block` group and this set stay equal.
-//
 //go:embed schema/block-node-types.json
 var blockNodeTypesJSON []byte
 
@@ -752,9 +675,6 @@ var blockNodeTypes = func() map[string]struct{} {
 	return set
 }()
 
-// isBlockNodeType reports whether typeName is in the block group: a block node of the Proof
-// schema, or a typed block that names no parents (BlockTypeSchema.Parents), since one that does
-// stands only where a parent admits it (TypedContent).
 func isBlockNodeType(typeName string) bool {
 	if _, ok := blockNodeTypes[typeName]; ok {
 		return true
@@ -773,7 +693,6 @@ func TypedContent(node *Node) (content, admitted []*Node) {
 	return splitAdmitted(node.Type, node.Children)
 }
 
-// splitAdmitted is TypedContent of children were they the children of a block of type typeName.
 func splitAdmitted(typeName string, children []*Node) (content, admitted []*Node) {
 	admits := active.Load().admitted[typeName]
 	end := len(children)
@@ -789,10 +708,6 @@ func AdmitsAfterContent(parent, child string) bool {
 	return active.Load().admitted[parent][child]
 }
 
-// misplacedBlock is the refusal of the first of children whose type names parents, which stands
-// where none of them admits it (TypedContent leaves such a block in a parent's content), or nil.
-// The browser editor holds such a type in no node group, so its parser would drop the block
-// there, text and all.
 func misplacedBlock(children []*Node) error {
 	manifest := active.Load()
 	for _, child := range children {
@@ -853,7 +768,6 @@ func attrsEqualButServerState(a, b Attrs, fields BlockAttributes, ignoreID bool)
 	})
 }
 
-// equalNode compares n and o, applying attrs to the attributes of each corresponding pair.
 func equalNode(n, o *Node, attrs func(a, b *Node) bool) bool {
 	if n == nil || o == nil {
 		return n == o

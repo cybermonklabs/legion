@@ -65,8 +65,6 @@ func ReadOwnedInView(view *crdt.ApplyView, frag *crdt.YXmlFragment) (*Node, erro
 	return readDocumentTree(frag, viewTextReader(view), true)
 }
 
-// viewTextReader reads a text through view's delta of it (crdt.ApplyView.TextDelta), which is the
-// delta readLiveText reads through ToDelta, taken without the document's lock.
 func viewTextReader(view *crdt.ApplyView) textReader {
 	return func(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
 		return textNodesOfDelta(view.TextDelta(&text.YText), copyAttrs)
@@ -93,19 +91,12 @@ func ReadInTransaction(txn *crdt.Transaction, frag *crdt.YXmlFragment) (*Node, e
 	return readDocument(frag, readTextInTransaction, true)
 }
 
-// textReader expands one Y.XmlText into ProseMirror text nodes: one per run of identical marks,
-// exactly as y-prosemirror's createTypeFromTextNodes stores them. copyAttrs copies each mark's
-// attributes (ownedValue).
 type textReader func(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error)
 
-// readLiveText reads text through its delta outside any transaction, as Read and ReadForRendering
-// walk it.
 func readLiveText(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
 	return textNodesOfDelta(text.ToDelta(), copyAttrs)
 }
 
-// readTextInTransaction reads text through the lock-free delta walk Update makes inside the
-// transaction holding the document's lock.
 func readTextInTransaction(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
 	delta, err := yTextDeltaInTransaction(text)
 	if err != nil {
@@ -114,8 +105,6 @@ func readTextInTransaction(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error)
 	return textNodesOfDelta(delta, copyAttrs)
 }
 
-// readDocument reads and validates a whole fragment for Read, ReadForRendering,
-// ReadInTransaction, ReadInView, and heldInFragment.
 func readDocument(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) (*Node, error) {
 	doc, err := readValidatedDocument(frag, readText, copyAttrs)
 	return doc.Node(), err
@@ -176,10 +165,7 @@ func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs 
 	if err := treeDepthError(depth); err != nil {
 		return nil, err
 	}
-	// GetAttributeValues owns its map; its values still belong to the document.
 	n := &Node{Type: e.NodeName, Attrs: decodeNodeAttrs(e.NodeName, e.GetAttributeValues(), true, copyAttrs)}
-	// A typed block an earlier build wrote may lack an attribute added since; it reads with the
-	// attribute's default, as the browser editor reads it.
 	if typ, typed := typedBlock(e.NodeName); typed {
 		n.Attrs.Block = withWrittenDefaults(typ, n.Attrs.Block)
 	}
@@ -224,37 +210,11 @@ func deltaTextNode(insert any, attributes crdt.Attributes, copyAttrs bool) (*Nod
 	return n, nil
 }
 
-// readUnsharedText is text's nodes as readLiveText reads them, without ygo's ToDelta: it is
-// ToDelta's loop (crdt/ytext.go, YText.ToDelta, sjawhar/ygo v1.55.1-sami.2) with its state, the
-// buffered run's text and attribute snapshot, attrsDirty and the live attribute set, emitting each
-// delta ToDelta would emit as its node (deltaTextNode) instead, in the same order, so the first
-// node refused is the one readLiveText refuses. It takes no lock, which is what ReadUnshared
-// asks of its caller: no other goroutine reads or writes the document while the call runs. The
-// rules it keeps from ToDelta:
-//
-//   - A deleted item is skipped. A format sets its key in the live set, and an untyped nil value
-//     deletes the key (crdt's updateAttr); a typed nil sets it.
-//
-//   - A string starts a run when none is buffered, the run taking a snapshot of the live set (nil
-//     when it is empty). It ends the run and starts another only when a format arrived since the
-//     last string and the live set differs from the run's snapshot, comparing each value with
-//     reflect.DeepEqual, so distinct mark objects holding NaN do not match. Every string, an
-//     empty one too, clears that a format arrived. A run with no text makes no node, so an empty
-//     string never makes one.
-//
-//   - An embed ends the run. A string embed is its own node, never joined to a neighbour, carrying
-//     the live set rather than a run's snapshot, and an empty node when the string is empty; any
-//     other embed is refused, as deltaTextNode refuses it.
-//
-//   - Any other content in a text (a type, Any, JSON, binary, deleted content) is ignored.
-//
-// A run's text is a string of its own, never a string item's Str, which can be a slice of a longer
-// string an item split left behind.
 func readUnsharedText(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
 	var out []*Node
 	current := make(crdt.Attributes)
 	var run strings.Builder
-	var runAttrs crdt.Attributes // the buffered run's attributes; nil when it is unformatted
+	var runAttrs crdt.Attributes
 	attrsDirty := false
 
 	flush := func() error {
@@ -312,8 +272,6 @@ func readUnsharedText(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
 	return out, nil
 }
 
-// sameYTextRunAttrs matches ygo's ToDelta: format values keep their exact Go types here,
-// unlike attributes compared for equality between trees. A nil snapshot equals an empty set.
 func sameYTextRunAttrs(a, b crdt.Attributes) bool {
 	return maps.EqualFunc(a, b, reflect.DeepEqual)
 }
@@ -339,10 +297,6 @@ func rawMarkAttrs(raw any) (map[string]any, bool) {
 	}
 }
 
-// ownedValue is value, an attribute value a Yjs document holds, with every map and slice in it
-// copied. ygo hands a reader the document's own values - a mark's attribute map, an element's
-// list - and a tree read from a document others read after it, such as a live room, would
-// otherwise carry its holder's edits to them into every later read.
 func ownedValue(value any) any {
 	switch value := value.(type) {
 	case map[string]any:

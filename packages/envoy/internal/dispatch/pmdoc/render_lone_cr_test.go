@@ -7,9 +7,6 @@ import (
 	"testing"
 )
 
-// storedTreeReaders are the readers of stored text that answer a tree (loneCRReaders). Each mints
-// its block ids without setting the process's generator, so a test reading through them runs
-// beside the others.
 var storedTreeReaders = []struct {
 	name string
 	read func(markdown string) (*Node, error)
@@ -25,11 +22,6 @@ var storedTreeReaders = []struct {
 	}},
 }
 
-// A code block's language ends at its first line ending, as its fence's info string does, whether
-// that ending is a lone CR, a line feed or a CR LF. The writer moves the lines after it into the
-// code, behind the prefix of the list item the block stands in, and as the whole code where the
-// block holds none, so the rendering holds no lone CR, keeps its blocks, and reads back as the
-// language's first line with the rest as the code's first lines.
 func TestRenderMovesACodeLanguagesLaterLinesIntoTheCode(t *testing.T) {
 	t.Parallel()
 	containers := []struct {
@@ -96,9 +88,6 @@ func TestRenderMovesACodeLanguagesLaterLinesIntoTheCode(t *testing.T) {
 	}
 }
 
-// A link's or an image's title is written quoted, with each lone CR it holds as its character
-// reference, which every reader of stored text decodes to the CR the title holds: written raw, the
-// CR would end the title's line, and the title would read back with a line feed in its place.
 func TestRenderWritesATitlesLoneCRAsItsReference(t *testing.T) {
 	t.Parallel()
 	paragraph := func(children ...*Node) *Node {
@@ -113,7 +102,6 @@ func TestRenderWritesATitlesLoneCRAsItsReference(t *testing.T) {
 		return paragraph(&Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("https://x.test/i.png"), Alt: Some("alt"), Title: Some(title)}}},
 			&Node{Type: "text", Text: " after"})
 	}
-	// titles is each title held in back: a link's from its mark, an image's from its attributes.
 	titles := func(back *Node) (links, images []string) {
 		Walk(back, func(node *Node) bool {
 			if node.Type == "image" {

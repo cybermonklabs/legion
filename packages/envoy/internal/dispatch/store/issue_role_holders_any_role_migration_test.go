@@ -8,15 +8,8 @@ import (
 	"github.com/jackc/pgerrcode"
 )
 
-// anyRoleHoldersVersion is the migration that widens issue_role_holders.role from the six Legion
-// roles to the role grammar (20261124122030_issue_role_holders_any_role).
 const anyRoleHoldersVersion = 20261124122030
 
-// The migration keeps every row the table holds and takes a role the deployment defines from then
-// on: a database migrated through the version before it holds a tester's row, which the migration
-// leaves as it is; after it the table stores a checker and a name of 32 characters, and its check
-// still refuses the controller, a name with a capital and a name of 33 characters. The check is
-// added not valid, so the migration reads no stored row: the catalog records it unvalidated.
 func TestTheAnyRoleMigrationKeepsTheStoredHoldersAndTakesTheRoleGrammar(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -34,7 +27,6 @@ func TestTheAnyRoleMigrationKeepsTheStoredHoldersAndTakesTheRoleGrammar(t *testi
 		_, err := store.Pool.Exec(ctx, `insert into issue_role_holders (issue_key, role, session) values ('INFRA-1', $1, $2)`, role, session)
 		return err
 	}
-	// The control: before the migration the table refuses a role the deployment defines.
 	if err := insert("checker", "ses-c"); !ReadSQLState(err).Is(pgerrcode.CheckViolation) {
 		t.Fatalf("before the migration the table answered the role checker with %v, want its check refusing it (%s)", err, pgerrcode.CheckViolation)
 	}

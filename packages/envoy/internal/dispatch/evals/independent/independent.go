@@ -81,8 +81,6 @@ func Read(ctx context.Context, db Querier, project string, window Window) (Readi
 	m := measuring{window: window, firstClaim: held.firstClaim, firstSlot: held.firstSlot}
 	for _, key := range held.keys {
 		one := held.issues[key]
-		// "An issue finished when its last move to `done` (its close) falls in the window, it is
-		// still `done`, and it has Legion phase work": a reopen clears the close.
 		if one.closed == nil || one.status != "done" || !one.worked() {
 			continue
 		}

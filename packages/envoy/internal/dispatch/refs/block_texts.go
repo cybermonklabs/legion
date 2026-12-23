@@ -9,15 +9,10 @@ import (
 )
 
 type BlockVersion struct {
-	Exists bool
-	// Indexed is whether a block-aware build indexed the version, so its blocks' texts are on
-	// record; Earliest is the document's earliest indexed version, or 0 when none is.
-	Indexed  bool
-	Earliest int
-	// Text is the block's whole text at the version: the latest text recorded at or before it.
-	// It is nil when the version does not hold the block.
-	Text *string
-	// RemovedVersion is the latest version that recorded the block deleted, or 0.
+	Exists         bool
+	Indexed        bool
+	Earliest       int
+	Text           *string
 	RemovedVersion int
 }
 
@@ -54,10 +49,6 @@ func BlockTextAt(ctx context.Context, q store.Queryer, artifactID, blockID strin
 	return read, nil
 }
 
-// removedAtSQL is the latest version of document artifact that recorded block block deleted, as
-// a scalar expression over the SQL artifact and block, null where none did: BlockVersion's
-// RemovedVersion, and the version below which a lens on a block no current version holds names
-// it (pinnedParentSQL).
 func removedAtSQL(artifact, block string) string {
 	return `(select max(removal.version) from document_block_texts removal
 		where removal.artifact_id = ` + artifact + ` and removal.block_id = ` + block + ` and removal.text is null)`

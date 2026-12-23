@@ -44,7 +44,6 @@ func PartyPerson(login string) string { return party(KindPerson, model.Canonical
 
 func PartySession(id string) string { return party(KindSession, id) }
 
-// party is the party the node kind/id is: `<kind>:<id>`.
 func party(kind, id string) string { return kind + ":" + id }
 
 // IssueNode is an issue's node as its create writes it: project-visible, live, in its project, and
@@ -86,13 +85,6 @@ func MessageNode(id, project string, parties []string, who model.Actor, at time.
 	return objectNode(KindMessage, id, SupertagMessage, project, parties, who, at)
 }
 
-// objectNode is the node of an issue, a document, an ask or a message as the write that stores it
-// states it. Each of those writers - a create, an upload, the seed, the backfill of the nodes an
-// older build wrote without a project (internal/dispatch/graphcensus) - writes the node for its
-// address, its project and its parties, and owns neither its state nor its visibility, which a
-// later write may mark (a proposed issue, say). So the node restates the object (Node.Restates):
-// one written again keeps what the store holds of both, unless it was gone, when it comes back
-// live.
 func objectNode(kind, id, supertag, project string, parties []string, who model.Actor, at time.Time) Node {
 	return Node{
 		Kind: kind, ID: id, Supertag: supertag,
@@ -176,9 +168,6 @@ func PartiesValue(parties []string) (string, error) {
 // names one is refused before it binds anything, and the caller's transaction ends.
 var ErrBadParty = errors.New("a party is empty or holds white space")
 
-// scopeColumns is a project and parties as graph_nodes' nullable project_key and parties columns
-// bind them: nil for no project and for no parties, else the project and the parties' value
-// (PartiesValue), whose refusal it answers.
 func scopeColumns(project *string, parties []string) (*string, *string, error) {
 	var projectColumn, partiesColumn *string
 	if *project != "" {
@@ -214,7 +203,6 @@ func QueueScopeOf(b *pgx.Batch, issueKey, artifactID *string, project *string, p
 	})
 }
 
-// scanScope is the scope ScopeOf answers for the row its read returns.
 func scanScope(row pgx.Row) (project string, parties []string, err error) {
 	var projectKey, session *string
 	if err := row.Scan(&projectKey, &session); err != nil {
@@ -239,14 +227,10 @@ func CommentScopeOf(ctx context.Context, q store.Queryer, commentID string, issu
 	return stored, project, parties, nil
 }
 
-// scopeRead is the select list and the source of ScopeOf's read, the issue's key bound at $1 and
-// the document's id at $2: the issue's project, else the document's, and the document's session.
 const scopeRead = `coalesce((select project_key from issues where key = $1), a.project_key), a.session_id
 		from (select 1) as one
 		left join artifacts a on a.id = $2::uuid`
 
-// rowScope is the scope ScopeOf answers for the project and the session its read found, either
-// nil where the row holds none.
 func rowScope(projectKey, session *string) (project string, parties []string) {
 	var owner, conversation string
 	if projectKey != nil {

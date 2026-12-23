@@ -10,12 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// word_questions.go stores each Define use as a record of the words a person asked about, and
-// reads a reader's words from those records. Migration 20261119050003 says what each column holds.
-// A word question is a record whose verdict is one of the three about words (about_words): the
-// person asked what a word means, said they could not understand the text, or complained about its
-// words.
-
 // WordQuestionFromDefine is the source of a person's Define use (RecordDefineUse).
 const WordQuestionFromDefine = "define"
 
@@ -82,12 +76,8 @@ type ReaderWord struct {
 	Last  time.Time `json:"last"`
 }
 
-// readerWordsLimit is the most words ReaderWords answers, the ones asked about last.
 const readerWordsLimit = 200
 
-// readerWordsAsked is each word of login's ($1) word questions, Define uses included, written
-// before $2 where it is not null: the record that names it, when it was written, and where in the
-// record's words it stands, so a record that names a word twice is still one record.
 const readerWordsAsked = `
 	with asked as (
 		select q.id, btrim(word) as word, q.written_at, place
@@ -111,10 +101,6 @@ func (s *Store) ReaderWordsPage(ctx context.Context, login string, before time.T
 	if !before.IsZero() {
 		until = &before
 	}
-	// The count over every word rides on each word of the page, so the page and its total are one
-	// reading. A page past the last word holds no word to carry it, and is counted on its own. A
-	// word's times counts the records that name it, once each however often or in whatever case a
-	// record names it, and its last writing is the latest record's last naming of it.
 	rows, err := s.Pool.Query(ctx, readerWordsAsked+`
 		select (array_agg(word order by written_at desc, id desc, place desc))[1], count(distinct id)::int,
 			max(written_at), count(*) over ()::int

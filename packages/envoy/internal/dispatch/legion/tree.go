@@ -1,16 +1,5 @@
 package legion
 
-// tree.go holds the one step every tree walk takes (TreeAbove) and the one rule that places an
-// issue in a tree (TreeChain and TreeRoot, dispatch://INFRA-1077). The Legion board and the four
-// metrics both place an issue in a tree — the board to tell a root from a child and to count a
-// root's unstarted children, the metrics to scope a filing and a root's wait on its children —
-// and one rule stated twice is two rules: a board that puts an issue in one tree while the
-// metrics put it in another is a board and a metric that disagree about the same issue.
-//
-// A walk that states which rows a computation must read takes the same step under a stopping
-// rule of its own, written in that walk's own doc. That is a second rule with a name and a
-// reason of its own, and not a copy of this one.
-
 // TreeNode is what the walk reads of one issue: the tree root the daemon named for it, the parent
 // Dispatch records, and whether the walk may climb through it from a child below.
 //
@@ -143,7 +132,6 @@ func TreeChain(key string, lookup func(key string) (TreeNode, bool)) []string {
 			return chain
 		}
 		if fromParent {
-			// The step took the parent link, so the placement stop reads the parent it named.
 			if up, known := lookup(above); !known || !up.Legion {
 				return chain
 			}

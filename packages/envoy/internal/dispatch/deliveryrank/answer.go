@@ -65,8 +65,6 @@ func BuildAnswer(project string, returned, starting, holding, waiting []string, 
 	return answer
 }
 
-// firstWaiting is the first key of waiting in the line: band by band, each band's returned keys
-// and then its starting keys.
 func firstWaiting(bands []BandEntries, waiting []string) string {
 	if len(waiting) == 0 {
 		return ""
@@ -87,7 +85,6 @@ func firstWaiting(bands []BandEntries, waiting []string) string {
 	return ""
 }
 
-// inRankOrder is keys, each a key the load ranked, highest first by CompareRanked.
 func (data Loaded) inRankOrder(keys []string) []string {
 	ordered := slices.Clone(keys)
 	if ordered == nil {
@@ -105,22 +102,12 @@ type RankLink struct {
 
 // OrderEntry is one issue of an order across projects.
 type OrderEntry struct {
-	Issue string `json:"issue"`
-	// Inherits is true when the issue's effective rank is another issue's own rank.
-	Inherits bool `json:"inherits"`
-	// RankSource names the issue whose own rank is the effective rank, where the issue inherits
-	// it; it is left out otherwise. LoadAcross reads no issue the caller cannot read, so the
-	// caller can read it.
-	RankSource string `json:"rank_source,omitempty"`
-	// RankChain is a deterministic path of blocked_by links from RankSource to Issue.
-	// An issue that keeps its own rank has an empty chain.
-	RankChain []RankLink `json:"rank_chain" nullable:"false"`
-	// RankInputs names every distinct readable unfinished dependent, including those that
-	// do not supply the winning rank, in key byte order. It excludes Issue itself.
-	RankInputs []string `json:"rank_inputs" nullable:"false"`
-	// DoneBoundary names the distinct readable done issues blocked_by Issue or a RankInput,
-	// in key byte order. The dependency walk stops at them until they reopen.
-	DoneBoundary []string `json:"done_boundary" nullable:"false"`
+	Issue        string     `json:"issue"`
+	Inherits     bool       `json:"inherits"`
+	RankSource   string     `json:"rank_source,omitempty"`
+	RankChain    []RankLink `json:"rank_chain" nullable:"false"`
+	RankInputs   []string   `json:"rank_inputs" nullable:"false"`
+	DoneBoundary []string   `json:"done_boundary" nullable:"false"`
 }
 
 // Across holds the order of exact keys of any projects or an unread result, never both. Beside an

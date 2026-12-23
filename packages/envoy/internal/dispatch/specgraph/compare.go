@@ -70,7 +70,7 @@ type Comparison struct {
 // them that holds an approved text; Validate refuses the doubled id.
 func Compare(files Tree, a Approved) Comparison {
 	c := Comparison{Holds: map[string]Holding{}}
-	texts := make(map[string]map[string]int, len(a.Nodes)) // id -> digest -> its newest version
+	texts := make(map[string]map[string]int, len(a.Nodes))
 	for id, n := range a.Nodes {
 		if !n.Removed {
 			c.Holds[id] = Holding{}

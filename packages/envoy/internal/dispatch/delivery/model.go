@@ -95,8 +95,6 @@ func (p Production) Conclusion(job DeliveryRunJob) *DeliveryJobConclusion {
 	return &skipped
 }
 
-// passed reports whether conclusion, a stored conclusion or none, is a pass by the one table of
-// conclusion classes (cievidence.Conclusion.Class); none, a job or run not concluded, is no pass.
 func passed[C ~string](conclusion *C) bool {
 	return conclusion != nil && cievidence.Conclusion(*conclusion).Class() == cievidence.ClassPass
 }
@@ -132,9 +130,7 @@ type DeliveryPullRequest struct {
 	UnfetchableReason *string            `json:"unfetchable_reason"`
 	UpdatedAt         time.Time          `json:"updated_at"`
 	Attribution       *AttributionInputs `json:"-"`
-	// Deploy is the deploy that shipped it (pull_request_deploys), nil while none is attributed:
-	// filled by the reads of pull requests a reader of a deploy reads (pullRequestShipJoin).
-	Deploy *PullRequestDeploy `json:"-"`
+	Deploy            *PullRequestDeploy `json:"-"`
 }
 
 // DeliveryRunKind distinguishes a deploy-workflow run (on pushes to the configured repository's
@@ -217,9 +213,8 @@ func ProofOfCheckRun(conclusion string) CheckRunProof {
 // start; CreatedAt is GitHub's created_at, which a re-run keeps, nil on a row stored before it was
 // (Created says what stands in for it).
 type DeliveryRun struct {
-	Repo  string `json:"repo"`
-	RunID int64  `json:"run_id"`
-	// RunAttempt is nil for an old row or a GitHub answer that supplies no attempt.
+	Repo         string                 `json:"repo"`
+	RunID        int64                  `json:"run_id"`
 	RunAttempt   *int                   `json:"run_attempt"`
 	Kind         DeliveryRunKind        `json:"kind"`
 	PRNumber     *int                   `json:"pr_number"`
@@ -292,26 +287,21 @@ type DeliveryRunJobView struct {
 // the first of Sessions: its session group's `group:<id>`, else that session's title or id
 // (ParentAgents, parent_agent.go).
 type DeliveryPRView struct {
-	ID            string     `json:"id"`
-	Repo          string     `json:"repo"`
-	Number        int        `json:"number"`
-	Title         string     `json:"title"`
-	URL           string     `json:"url"`
-	Author        string     `json:"author"`
-	CreatedAt     *time.Time `json:"created_at"`
-	MergedAt      *time.Time `json:"merged_at"`
-	FirstCommitAt *time.Time `json:"first_commit_at"`
-	Additions     *int       `json:"additions"`
-	Deletions     *int       `json:"deletions"`
-	Partial       bool       `json:"partial"`
-	Rework        bool       `json:"rework"`
-	Issue         *string    `json:"issue"`
-	IssueTitle    *string    `json:"issue_title"`
-	// Priority is the label ("P0" to "P3") of the priority the linked issue resolves to: its own,
-	// else that of the nearest issue above it that has one (model.Issue's ResolvedPriority), which
-	// is what the priority facet selects and counts by. PriorityFrom is the key of the issue it
-	// comes from (model.Issue's PriorityFrom), null where it is the issue's own, or there is no
-	// issue or no priority.
+	ID                string         `json:"id"`
+	Repo              string         `json:"repo"`
+	Number            int            `json:"number"`
+	Title             string         `json:"title"`
+	URL               string         `json:"url"`
+	Author            string         `json:"author"`
+	CreatedAt         *time.Time     `json:"created_at"`
+	MergedAt          *time.Time     `json:"merged_at"`
+	FirstCommitAt     *time.Time     `json:"first_commit_at"`
+	Additions         *int           `json:"additions"`
+	Deletions         *int           `json:"deletions"`
+	Partial           bool           `json:"partial"`
+	Rework            bool           `json:"rework"`
+	Issue             *string        `json:"issue"`
+	IssueTitle        *string        `json:"issue_title"`
 	Priority          *string        `json:"priority"`
 	PriorityFrom      *string        `json:"priority_from"`
 	Components        []string       `json:"components"`
@@ -321,13 +311,7 @@ type DeliveryPRView struct {
 	DeployedAt        *time.Time     `json:"deployed_at"`
 	DeployedStatus    DeployedStatus `json:"deployed_status"`
 	UnfetchableReason *string        `json:"unfetchable_reason"`
-	// LeadTimed is whether the measures count the pull request's lead times to production
-	// (PullRequestDeploy.LeadTimed): false for one merged before its repository's first recorded
-	// deploy, which reads deployed all the same, and for one with no deploy. The server always
-	// sends it; the documents mark it optional (`,omitempty` on a pointer, so false is still
-	// sent) because a Dispatch of the release before sends none, and a reader takes an absent
-	// member as lead-timed.
-	LeadTimed *bool `json:"lead_timed,omitempty"`
+	LeadTimed         *bool          `json:"lead_timed,omitempty"`
 }
 
 // DeliveryRunProductionView is a run's production job (DeliverySettings.Production().Job): its

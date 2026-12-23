@@ -17,12 +17,6 @@ const (
 
 const StagingRunEvent = "push"
 
-// judgeRun reads a staging run's verdict as main's ruleset reads a merge group's: ci-ok, once, at
-// the staging head, once every job of the run completed. It skips the run's own private-names job:
-// ci-ok needs it and, on the staging push, fails unless it ran and succeeded, so ci-ok carries it;
-// its failure also ends the run failed, and a run GitHub ended failed is red (the staging step's run
-// conclusion), as the queue's merge group run would be. A missing verdict and unknown conclusions
-// are never a green result.
 func judgeRun(jobs []RunJob, head string) RunState {
 	ci, red := false, false
 	for _, job := range jobs {
@@ -39,7 +33,6 @@ func judgeRun(jobs []RunJob, head string) RunState {
 			red = true
 		}
 		if job.Name == CIOKCheck {
-			// ci-ok judges the run it ran in, so it must have run at the tree staged.
 			if class == cievidence.ClassNoResult || job.Conclusion == "" || ci || head == "" || job.HeadSHA != head {
 				return RunIncomplete
 			}
@@ -112,8 +105,6 @@ type causeCache struct {
 	change   func(context.Context, QueueEntry) (MemberChange, error)
 }
 
-// causeOf reads exact run/attempt evidence for known members, without queue
-// inference or the pod clock. A partial file set retains the targets it does know.
 func causeOf(ctx context.Context, reads CauseReads, repo string, run GroupRun, members []QueueEntry, cache *causeCache) (Cause, error) {
 	failures, err := readRunFailures(ctx, reads, repo, run, cache)
 	if err != nil {
@@ -128,10 +119,7 @@ func stagingCauseOf(ctx context.Context, reads CauseReads, repo string, run Grou
 		return Cause{}, err
 	}
 	if slices.ContainsFunc(failures.Jobs, func(job FailedJob) bool { return job.SetupOnly }) {
-		// The cached listing stays whole: drop setup-only jobs from a copy.
 		failures.Jobs = slices.DeleteFunc(slices.Clone(failures.Jobs), func(job FailedJob) bool { return job.SetupOnly && job.TargetsFile == nil })
-		// Like cancelled work, setup that never ran its tests forbids landing,
-		// but cannot erase a test target's independently known attribution.
 		failures.Cancelled = true
 	}
 	return causeFromFailures(ctx, reads, repo, failures, members, cache)

@@ -15,11 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// The bot's view keeps each WouldTake answer that read every fact (mergebot.TakeCache), so a pass
-// that judges the repository again with nothing of #1 changed reads none of #1's results, and a
-// change of #1's issue reads them again. An event of the issue's conversation (a comment) moves
-// no input, so the window judges nothing. A view that keeps no answer reads #1's results at every
-// judging pass; a revision that counts every event judges the repository at the comment.
 func TestMergeBotViewReadsAPullRequestsResultsOnlyWhenTheirInputsMove(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -115,7 +110,6 @@ func TestMergeBotViewRereadsWhenADaemonStepFirstNamesThePullRequest(t *testing.T
 	check("the daemon finishes the same linked step", 0, 2)
 }
 
-// appendEvent appends an event of kind to issue's events, as a write of it does.
 func appendEvent(t *testing.T, w *botWindow, issue, kind string) {
 	t.Helper()
 	if _, err := w.h.Store.Pool.Exec(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify)

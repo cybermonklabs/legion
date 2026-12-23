@@ -10,8 +10,6 @@ func retryTargetPassed(pair RetryPair, executed []ExecutedTarget, allowCache boo
 	})
 }
 
-// retryPasses records only an executed pass observed in this run. The next push
-// persists the copy, so a process stop cannot turn later cache evidence into blame.
 func retryPasses(pairs []RetryPair, run int64, executed []ExecutedTarget) []RetryPair {
 	out := pairs
 	copied := false
@@ -41,8 +39,6 @@ func earlierRetryPass(staging Staging, push StagingPush, pair RetryPair) bool {
 	})
 }
 
-// Only a carried cache hit has the ambiguity this verdict names. Missing
-// execution, another key, and a first retry's cache hit keep the original rule.
 func unprovenRetryCache(staging Staging, push StagingPush, executed []ExecutedTarget) bool {
 	if !carriedRetry(push) {
 		return false

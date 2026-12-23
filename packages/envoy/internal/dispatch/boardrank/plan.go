@@ -45,7 +45,6 @@ type Position struct {
 	CreatedAt          time.Time
 }
 
-// before reports whether p comes before o in the one order.
 func (p Position) before(o Position) bool {
 	if p.Rank != o.Rank {
 		return p.Rank < o.Rank
@@ -80,16 +79,11 @@ type Placed struct {
 	Rewritten []Position
 }
 
-// The neighbour a move names is read through the writer's view: one of the moved issue's own
-// project counts as seen, since the write gate has admitted the writer to that project, and the
-// view decides one of another project ($3).
 var neighbourStatement = `select n.key, n.project_key, n.rank, n.created_at from issues n
 	where n.key = $1 and (n.project_key = $2 or ` + access.IssueProjectClause("n.key", "$3") + `)`
 
 const (
 	selfStatement = `select key, project_key, rank, created_at from issues where key = $1`
-	// The issue directly after ($2, $3, $4) in the one order, and directly before it, of any
-	// project and whoever may see it, leaving the moved issue ($1) out.
 	nextStatement = `select key, project_key, rank, created_at from issues
 		where key <> $1 and (rank, created_at, key collate "C") > ($2::text, $3::timestamptz, $4::text collate "C")
 		order by rank, created_at, key collate "C"
@@ -98,16 +92,11 @@ const (
 		where key <> $1 and (rank, created_at, key collate "C") < ($2::text, $3::timestamptz, $4::text collate "C")
 		order by rank desc, created_at desc, key collate "C" desc
 		limit 1`
-	// The run of an equal move: every issue of rank $2 from ($2, $3, $4) on in the one order, of
-	// any project, leaving the moved issue ($1) out.
 	runStatement = `select key, project_key, rank, created_at from issues
 		where key <> $1 and rank = $2::text and (rank, created_at, key collate "C") >= ($2::text, $3::timestamptz, $4::text collate "C")
 		order by rank, created_at, key collate "C"`
 )
 
-// neighbour reads the issue key that a move of self names as a neighbour, through the writer's
-// view (neighbourStatement): visibility is access.VisibilityArgument of the writer's viewer. A key
-// no issue holds and one the writer may not see are ErrMissingNeighbour.
 func neighbour(ctx context.Context, q Queryer, visibility []byte, self Position, key string) (Position, error) {
 	if key == "" || key == self.Key {
 		return Position{}, ErrSelfNeighbour
@@ -160,9 +149,6 @@ func PlanMove(ctx context.Context, q Queryer, visibility []byte, self string, af
 		return plan, nil
 	}
 	if plan.After == nil || plan.Before == nil || plan.After.Rank != plan.Before.Rank {
-		// A move that names one neighbour lands next to the issue on that neighbour's other side,
-		// which it did not name: its owner lock keeps that issue where this plan read it until the
-		// move commits, so a move that is rewriting it at once finishes first.
 		switch {
 		case after == nil && plan.After != nil:
 			plan.Owners = append(plan.Owners, plan.After.Key)
@@ -190,8 +176,6 @@ func PlanMove(ctx context.Context, q Queryer, visibility []byte, self string, af
 	return plan, nil
 }
 
-// adjacent reads the issue next to from in the one order by statement (nextStatement or
-// previousStatement), nil at an end of the order.
 func adjacent(ctx context.Context, q Queryer, statement, self string, from Position) (*Position, error) {
 	p, err := scanPosition(q.QueryRow(ctx, statement, self, from.Rank, from.CreatedAt, from.Key))
 	if errors.Is(err, pgx.ErrNoRows) {

@@ -136,11 +136,8 @@ func FindingIDSQL(idExpr string) string {
 	return `(` + idExpr + ` like '` + KindLens + `/%')`
 }
 
-// pointerEnd is one type of node an end of a pointer tuple may be: a kind of node, or a block of
-// one block type.
 type pointerEnd struct{ kind, blockType string }
 
-// word is the end as a refusal names it: "lens_kind", "requirement block".
 func (e pointerEnd) word() string {
 	if e.blockType != "" {
 		return e.blockType + " block"
@@ -148,55 +145,17 @@ func (e pointerEnd) word() string {
 	return e.kind
 }
 
-// pointerRule is the type rule of one tuple kind: the types of node it may point from and at.
 type pointerRule struct {
-	kind     string
-	from, to []pointerEnd
-	// placement holds a tuple of the kind to the rule only where it starts at one of from, and
-	// lets one out of any other node through: part_of places every node there is, and only a
-	// risk's place is ruled.
-	placement bool
-	// earlier holds the far end, a lens, to one invoked before the near end, in the order the
-	// lens read answers (InvokedSeqSQL): never the near end itself, nor a lens invoked at the same
-	// moment or later, so no tuple of the kind closes a cycle.
-	earlier bool
-	// single holds a node to one asserted tuple of the kind at a time: a second assertion is
-	// refused, and a retraction is taken only beside the assertion that replaces it.
-	single bool
-	// underKind is the lens_kind the far end, a lens, holds through its has_kind tuple.
-	underKind string
-	// ownProject holds the far end to the project of the near end: a risk is prevented by a check
-	// of any issue of its own project, and of no other. The near end's project is the one its
-	// node holds and a block's the one its document holds; a node no project holds - none a route
-	// writes, since every reasoning node is written in its issue's project - is held to the types
-	// alone.
+	kind       string
+	from, to   []pointerEnd
+	placement  bool
+	earlier    bool
+	single     bool
+	underKind  string
 	ownProject bool
-	// unretired holds the far end, a block, to a document that is not retired: nobody runs a
-	// retired document's checks.
-	unretired bool
+	unretired  bool
 }
 
-// pointerRules are the type rules of the four pointer tuples and of a risk's place, the one table
-// of them (spec requirement r-constraint-risk). Every write of this store holds each
-// relation it appends whose kind is here to its rule, in the write's own transaction, before it
-// appends anything (pointerCheck, from QueueWrite and QueueCaused), so no route keeps a type rule
-// of its own and a move through cybermonklabs/legion#4180's `/parent` meets the same one; the
-// pointer route reads the kinds it writes from here too (PointerKinds). A route keeps only what no
-// type rule says: api's pointerEnd answers a constraint of another issue as no far end of this
-// one, a 404, and a write that asserts a prevented_by takes the owner lock (store.LockOwner) of its
-// check's document before it reads a node (api's lockReasoningOwners). A kind that is not here is
-// let through to any node.
-//
-// The table rules the types, the place of a triggered_by's far end in the order lenses were
-// invoked, and the project and the document of a risk's prevented_by: a check of any issue of the
-// risk's own project, as the pre-mortem conversion writes one
-// (spec requirement r-premortem-nodes), in a document that is not retired, so the
-// pointer route, the risk route and the conversion are held to one rule. That the far end exists,
-// is not gone and may be seen by the caller is its route's to check, through the read registry's
-// loader for the far end's kind (an issue or a document is read off its own row), so that a far
-// end the caller may not see answers as one that does not exist and no refusal here tells that it
-// is there: a check of another project or of a retired document, and a lens invoked later, reach
-// this rule only once its route has read them for the caller.
 var pointerRules = [...]pointerRule{
 	{kind: TupleHasKind, from: []pointerEnd{{kind: KindLens}}, to: []pointerEnd{{kind: KindLensKind}}, single: true},
 	{kind: TupleTriggeredBy, from: []pointerEnd{{kind: KindLens}}, to: []pointerEnd{{kind: KindLens}}, earlier: true},
@@ -251,8 +210,6 @@ func InvokedSeqSQL(idExpr string) string {
 			and invoked.kind = '` + TuplePartOf + `' and invoked.to_kind <> '` + KindValue + `')`
 }
 
-// pointerRuleOf is the rule a relation of kind out of a node of fromKind is held to, or nil for
-// one the table holds to none.
 func pointerRuleOf(kind, fromKind string) *pointerRule {
 	for index := range pointerRules {
 		rule := &pointerRules[index]
@@ -266,7 +223,6 @@ func pointerRuleOf(kind, fromKind string) *pointerRule {
 	return nil
 }
 
-// allowed is what the rule lets through, in words: "has_kind points from a lens at a lens_kind".
 func (r *pointerRule) allowed() string {
 	if r.underKind != "" {
 		return fmt.Sprintf("%s belongs under %s of kind %s", namedEnds(r.from), namedEnds(r.to), r.underKind)
@@ -316,17 +272,12 @@ type InvalidPointerError struct {
 	keyed                []keyedEnd
 }
 
-// keyedEnd is one end of a refused tuple that its refusal names by the id the store keys the end's
-// node by - a block by its document's ref_key and its block id, a lens by its uuid: its kind and
-// id, whether To names it (the far end) or From (the near end), and the words its name stands
-// between there, "the check block " and " of project FAR".
 type keyedEnd struct {
 	kind, id      string
 	far           bool
 	before, after string
 }
 
-// named is the end as its refusal names it, by name.
 func (end keyedEnd) named(name string) string { return end.before + name + end.after }
 
 func (e *InvalidPointerError) Error() string {
@@ -394,18 +345,10 @@ var (
 // it from (Retarget).
 var ErrPointerNotHeld = errors.New("the node holds no such pointer to retarget")
 
-// errPointerInArms refuses a relation pointerRules rules handed to WriteArms, a part_of at a node
-// of a kind that takes a node reserved for its author (pointerCheck), and a part_of out of a lens,
-// whose write records the row of the document it places the lens on (queueLensArtifactIDs): an arm
-// spliced into a caller's statement runs with no read of the nodes its rule names, so such a
-// tuple is appended only through QueueWrite or QueueCaused, which check and record it in their
-// write phase.
 var errPointerInArms = errors.New("a pointer tuple, a part_of at a kind that takes a node reserved for its author, " +
 	"and a lens's part_of are checked against their rule in the write's own transaction, by the store's Write or Caused, " +
 	"and never in the arms of a caller's statement")
 
-// refusePointersInArms is errPointerInArms for the first ruled relation or claim a WriteArms call
-// holds.
 func refusePointersInArms(tuples []Tuple, claims []Claim) error {
 	for index := range tuples {
 		if tuple := &tuples[index]; readInWritePhase(tuple.Kind, tuple.FromKind, tuple.ToKind, tuple.ToID) {
@@ -454,13 +397,6 @@ func (e *VisibilityWiderThanParentError) Named(child, parent string) string {
 		", which is reserved for its author: write it with visibility author, or with none, which takes its parent's"
 }
 
-// placesUnderAuthorOnly is whether a relation of kind at the node toKind and toID name places a
-// node under one whose kind takes a node reserved for its author (AdmitAuthorOnly): a part_of,
-// which places a lens on the node it was invoked on and a finding or a risk under its lens, at a
-// lens, a finding, a risk, a constraint or an interaction. A pointerCheck holds each such tuple
-// to the visibility of both its ends; a part_of at a node of any other kind - a block under
-// its document, a comment's block under its comment - is at a node no write reserves for its
-// author, and is read for nothing.
 func placesUnderAuthorOnly(kind, toKind, toID string) bool {
 	if kind != TuplePartOf {
 		return false
@@ -488,14 +424,6 @@ func Retarget(ctx context.Context, tx pgx.Tx, pointer Tuple, toKind, toID string
 	return Write(ctx, tx, nil, moved)
 }
 
-// planRetarget is the read phase of Retarget, which writes nothing: it first takes the node's
-// graph_nodes row `for no key update`, the one node row a retarget takes, so two retargets of one
-// node's pointers queue there and the second reads what the first moved, and then reads the
-// pointers the node holds. A node that does not hold pointer is ErrPointerNotHeld, and a move to
-// the far end it holds already answers no tuple. Otherwise it answers the retraction of the old
-// far end and the assertion of the new one, in that order, for the write that moves it. That both
-// far ends exist, are not gone and may be seen by the caller is the route's to check before it
-// calls this (pointerRules).
 func planRetarget(ctx context.Context, tx pgx.Tx, pointer Tuple, toKind, toID string) ([]Tuple, error) {
 	if pointer.Kind == TuplePartOf {
 		return nil, errors.New("a part_of tuple is the node's place, which its parent route moves: it is never retargeted")

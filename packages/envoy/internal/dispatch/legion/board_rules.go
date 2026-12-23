@@ -1,24 +1,5 @@
 package legion
 
-// board_rules.go holds the column table a Legion card stands in, and the two rules a Legion card
-// carries beside the facts the daemon reports — what the slot an issue holds is used for, and why
-// the issue waits — which read that table. Three readers place an issue by phase: the board
-// route, which draws its cards in the columns and writes the reason on a card
-// (internal/dispatch/api/legion_board.go), the metrics, which key each issue's hours by the same
-// columns (internal/dispatch/legion/metrics), and the per-issue facts, which compute the reason
-// for an issue with no card at all (internal/dispatch/legionfacts/facts.go). Each reads the table
-// here (Columns, and PhaseColumns, which is read off it) and the rules beside it: a table or a
-// rule stated in the route alone is one the metrics or the facts state a second time, and one
-// rule stated twice is a card and a metric or a fact that disagree about the same issue. The slot
-// rule (SlotUse) has one reader today, the board route, and it stands here beside the other for
-// the same reason: a second reader of it would state nothing of its own.
-//
-// Every rule here takes plain values — a phase, a column, the roles in a turn, a slot — so a
-// reader that builds no card can call it. The two observations a card rule reads are decoded
-// here as well (ParseWait, ParseSlot), for the same reason: a second decode of one field is how
-// two readers come to read one daemon's word two ways. The labels the view draws are not here:
-// they belong to the view, and the route holds them beside the column each one names.
-
 import (
 	"encoding/json"
 	"fmt"
@@ -102,10 +83,6 @@ var Columns = []Column{
 // entry for a phase no column holds.
 var PhaseColumns = phaseColumns(Columns)
 
-// phaseColumns indexes columns by phase: each phase a column holds, against that column's id. A
-// phase is in one column: it panics on a phase it has already placed, naming the phase and both
-// columns, since the metrics give a phase's hours to the first column that lists it (partsOf,
-// issueParts) and the board puts its card in the column this index names.
 func phaseColumns(columns []Column) map[string]string {
 	byPhase := map[string]string{}
 	for _, column := range columns {
@@ -125,9 +102,6 @@ func phaseColumns(columns []Column) map[string]string {
 // waits for a slot to come back.
 var WorkingColumns = columnSpan(Columns, ColumnPlanning, ColumnMerging)
 
-// columnSpan is the ids of the columns from first to last in the table's order, both included. It
-// panics where the table holds either nowhere, or last before first, naming both, since a span
-// read off another table than the one the board draws is a working phase the Queue holds.
 func columnSpan(columns []Column, first, last string) map[string]bool {
 	span := map[string]bool{}
 	in := false
@@ -199,10 +173,6 @@ func ColumnOf(phase string, slot *int, queued Queued) string {
 	return column
 }
 
-// waitingForASlot is whether the issue is waiting for an admission slot: the daemon reports it
-// `admitted` and it holds no slot of its own. Such an issue has not started its work, which both
-// the Queue's fallback above and the waiting line's count of an unstarted child read
-// (WaitingLine's unstarted), so the two cannot answer one issue differently.
 func waitingForASlot(phase string, slot *int) bool {
 	return phase == PhaseAdmitted && slot == nil
 }
@@ -218,8 +188,6 @@ const (
 	SlotUseHeldIdle     = "held_idle"
 )
 
-// heldForChildren are the phases in which a slot holder holds its slot for its children alone:
-// its own work is done until they answer.
 var heldForChildren = map[string]bool{
 	PhaseAccepting:     true,
 	PhaseAwaitingMerge: true,
@@ -361,9 +329,6 @@ func CardWaiting(in WaitingInput) *Waiting {
 	if !placed && in.Column != ColumnAwaiting {
 		return nil
 	}
-	// An issue out of the line that is on the awaiting-a-person column waits for the person
-	// whatever the daemon recorded of the wait; an issue in the line waits for one while its own
-	// wait stands unanswered.
 	onPerson := !placed || (in.WaitingOn != nil && in.WaitingOn.AnsweredAt == nil)
 	waiting := Waiting{Reason: WaitingReady, BlockedBy: in.BlockedBy}
 	switch {

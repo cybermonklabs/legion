@@ -44,17 +44,8 @@ type Identity interface {
 type CookieIdentity struct {
 	SigningKey auth.SigningKeys
 	Sessions   auth.SessionStore
-	// Membership confirms, at least hourly, that the person a cookie names may still use Dispatch,
-	// and ends their session when the sign-in issuer no longer says so. It is nil only on the local
-	// dev sign-in server, whose people never signed in through an issuer: a cookie server with no
-	// sign-in configured gets NoBrowserIdentity instead, never a CookieIdentity of its own.
 	Membership *Membership
-	// Cache is the process's identity cache, which keeps the generation a cookie resolved under
-	// and how long its confirmation stands; nil keeps nothing.
-	Cache *Cache
-	// Principals reads the durable browser principals of the people a cookie names (Principal);
-	// nil names no principal for any cookie, as on a server whose people store keeps none.
-	// Login reads nothing of it.
+	Cache      *Cache
 	Principals auth.PrincipalStore
 }
 
@@ -95,9 +86,6 @@ func (i CookieIdentity) Login(r *http.Request) (string, error) {
 	return session.Login, nil
 }
 
-// fromEntry judges session by the entry the cache holds for its login, as Login says. held is
-// false where no entry stands or the cookie is of a newer generation than the entry's, which reads
-// through.
 func (i CookieIdentity) fromEntry(session auth.Session) (held bool, err error) {
 	kept, held := i.Cache.Session(session.Login)
 	switch {
@@ -109,9 +97,6 @@ func (i CookieIdentity) fromEntry(session auth.Session) (held bool, err error) {
 	return true, nil
 }
 
-// readSession reads the session generation of session's login and confirms its person, and keeps
-// the answer from read when the cookie resolves: ErrNoIdentity where the database holds no session
-// of the cookie's generation, Membership.Confirm's error, or the store's own.
 func (i CookieIdentity) readSession(ctx context.Context, session auth.Session, read Read) error {
 	generation, found, err := i.Sessions.CurrentSessionGeneration(ctx, session.Login)
 	if err != nil {
@@ -154,9 +139,6 @@ func (i HeaderIdentity) Login(r *http.Request) (string, error) {
 	return recordPerson(r.Context(), i.People, i.Cache, email)
 }
 
-// recordPerson records email in people as having signed in, skipping the write while cache holds a
-// live record entry for them, and answers email on success. Concurrent misses on one person share
-// one write (Cache.join).
 func recordPerson(ctx context.Context, people auth.PeopleStore, cache *Cache, email string) (string, error) {
 	if !cache.Recorded(email) {
 		key := cacheKey{kind: personEntry, login: email}
@@ -187,8 +169,6 @@ func (NoBrowserIdentity) Login(*http.Request) (string, error) {
 	return "", ErrNoIdentity
 }
 
-// signInUnavailableMessage is what Refusal answers, with the code SIGNIN_UNAVAILABLE, a request
-// that needs the sign-in issuer while the issuer cannot be reached.
 const signInUnavailableMessage = "the sign-in issuer cannot be reached; try again in a minute"
 
 // Refusal is the code and message an Identity error, or a sign-in's, is refused with: 401

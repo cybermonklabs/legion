@@ -22,12 +22,9 @@ import (
 // write (Begin) and each statement whose arguments held more than the bound while the bytes the
 // release counts in them did not. Traced installs it on a pool.
 type LargeArguments struct {
-	mu sync.Mutex
-	// write is the write running now, which the statements read are put down to.
-	write string
-	// largest is the most bytes one statement's arguments held, by write.
-	largest map[string]int
-	// uncounted is each statement whose large arguments the release cannot count.
+	mu        sync.Mutex
+	write     string
+	largest   map[string]int
 	uncounted []string
 }
 
@@ -117,8 +114,6 @@ func (r *LargeArguments) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBa
 // TraceBatchEnd implements pgx.BatchTracer.
 func (r *LargeArguments) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// statementStart is the first 120 bytes of sql with its runs of white space made one space,
-// enough to find the statement by.
 func statementStart(sql string) string {
 	start := strings.Join(strings.Fields(sql), " ")
 	if len(start) > 120 {
@@ -127,9 +122,6 @@ func statementStart(sql string) string {
 	return start
 }
 
-// heldBytes is the bytes of text and binary data value holds, whatever its kind: every string and
-// byte slice or array it reaches through pointers, interfaces, slices, arrays, maps and struct
-// fields, each pointer read once.
 func heldBytes(value reflect.Value, seen map[uintptr]struct{}) int {
 	switch value.Kind() {
 	case reflect.String:

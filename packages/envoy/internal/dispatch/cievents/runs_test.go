@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// apply applies msg with the check_run handler in a transaction of its own, and commits it.
 func apply(t *testing.T, pool *store.Pool, msg Message) Applied {
 	t.Helper()
 	applied, err := applyErr(t.Context(), pool, msg)
@@ -37,7 +36,6 @@ func applyErr(ctx context.Context, pool *store.Pool, msg Message) (Applied, erro
 	return applied, tx.Commit(ctx)
 }
 
-// readHead is Read of repo at sha on pool.
 func readHead(t *testing.T, pool *store.Pool, repo, sha string) Head {
 	t.Helper()
 	head, err := Read(t.Context(), pool, repo, sha)
@@ -47,8 +45,6 @@ func readHead(t *testing.T, pool *store.Pool, repo, sha string) Head {
 	return head
 }
 
-// withStatus sets the delivery's run to status and conclusion (nil for GitHub's null), and its
-// completion to completedAt (nil for null).
 func withStatus(status string, conclusion any, completedAt any) func(body, checkRun map[string]any) {
 	return func(_, checkRun map[string]any) {
 		checkRun["status"], checkRun["conclusion"], checkRun["completed_at"] = status, conclusion, completedAt
@@ -57,11 +53,6 @@ func withStatus(status string, conclusion any, completedAt any) func(body, check
 
 const completedAt = "2019-05-15T15:29:41Z"
 
-// The check_run handler stores a delivery whole: GitHub's id, repository, head, name, App id and
-// slug, suite id, status, conclusion, start and completion times, URL, and the output's title and
-// summary cut together to 2,000 characters (cievidence.CutOutput); with the message's publish time
-// as first stored, first and last delivered and last message, and its stream position and claim.
-// A reader reads it back as the head's one run, whole.
 func TestACheckRunDeliveryIsStoredWhole(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -145,7 +136,6 @@ func TestACheckRunDeliveryIsStoredWhole(t *testing.T) {
 	}
 }
 
-// permutations is every order of n items, as index lists.
 func permutations(n int) [][]int {
 	if n == 1 {
 		return [][]int{{0}}
@@ -160,9 +150,6 @@ func permutations(n int) [][]int {
 	return out
 }
 
-// The queued, in-progress and completed deliveries of one run, in each of their 6 arrival orders,
-// leave the one row the completed delivery alone leaves: the source's order (cievidence.CompareRun),
-// never the order of arrival, decides.
 func TestCheckRunOrderIsTheSourcesInEveryArrivalOrder(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -192,9 +179,6 @@ func TestCheckRunOrderIsTheSourcesInEveryArrivalOrder(t *testing.T) {
 	}
 }
 
-// Two completed deliveries of one run that differ, in either order, leave it unresolved from the
-// second message's publish time, and the head's reader names it among the gaps, touching its name
-// alone.
 func TestTwoDifferentCompletedDeliveriesOfOneRunLeaveItUnresolved(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -221,18 +205,6 @@ func TestTwoDifferentCompletedDeliveriesOfOneRunLeaveItUnresolved(t *testing.T) 
 	}
 }
 
-// A repair answer is ordered as a read answer with its boundary, the stream's last sequence when
-// the read began (plan D19), whichever reaches the intake first:
-//
-//	(a) a completed answer (boundary 10), then an in-progress delivery (sequence 12): completed stays;
-//	(b) the in-progress delivery (sequence 9), then the completed answer: completed;
-//	(c) a held completed failure (sequence 8), or an unresolved run, then a completed success
-//	    answer (boundary 10): the answer settles it, success and not unresolved;
-//	(d) a success answer (boundary 10), then a completed failure delivery (sequence 14): unresolved;
-//	(e) an answer and a delivery of the same state, in either order: one row, unchanged by the
-//	    second;
-//	(f) a delivery published before the read (sequence 9) and applied after the answer, as a replay
-//	    keeps its parked position: settled by the read.
 func TestARepairAnswerAndADeliveryOfOneRunEndAsTheSourcesOrderSaysInEitherOrder(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -303,9 +275,6 @@ func TestARepairAnswerAndADeliveryOfOneRunEndAsTheSourcesOrderSaysInEitherOrder(
 		if got.state() != before {
 			t.Errorf("row e (answer first %t): the second message changed the run from %s to %s", answerFirst, before, got.state())
 		}
-		// An equal delivery after the answer takes its position and claim, not its state (a later
-		// read settles the run only past it); an equal answer after the delivery records its read and
-		// its read point, and leaves the position and claim the delivery's.
 		wantSeq, wantClaim := held.StreamSeq, held.Delivery
 		if answerFirst {
 			wantSeq, wantClaim = 14, "delivery-14"
@@ -327,10 +296,6 @@ func TestARepairAnswerAndADeliveryOfOneRunEndAsTheSourcesOrderSaysInEitherOrder(
 	want("f", f, "completed", "success", false)
 }
 
-// A payload's explicit null clears the value the record holds, and a member the payload does not
-// carry leaves it (plan D4): an in-progress delivery with no output and no URL keeps the queued
-// one's; a completed delivery whose output title is null clears the title and stores its summary;
-// and an output of null clears both.
 func TestANullOutputClearsAndAnAbsentMemberKeeps(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -373,10 +338,6 @@ func TestANullOutputClearsAndAnAbsentMemberKeeps(t *testing.T) {
 	}
 }
 
-// One head is one head however its repository is spelled: runs stored under Octo-Org/Octo-Repo and
-// octo-org/octo-repo (the second from a repair answer, which names no repository id) read back
-// together under either spelling, and so does a run stored under the repository's earlier name,
-// matched by its repository id (plan D4).
 func TestOneHeadSpelledTwoWaysIsOneHead(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -407,8 +368,6 @@ func TestOneHeadSpelledTwoWaysIsOneHead(t *testing.T) {
 	}
 }
 
-// A NUL byte, which Postgres text refuses (SQLSTATE 22021), is stripped from every string the
-// handler stores, so the run is stored and its message is never parked as poison.
 func TestANulByteIsStrippedNotParked(t *testing.T) {
 	t.Parallel()
 	pool, ctx := testPool(t)
@@ -425,8 +384,6 @@ func TestANulByteIsStrippedNotParked(t *testing.T) {
 	}
 }
 
-// clean cuts a string with a byte that is no UTF-8 to its valid prefix and removes U+0000; a valid
-// string, U+FFFD among it, is kept.
 func TestTextIsCutToItsValidPrefixAndLosesItsNulBytes(t *testing.T) {
 	t.Parallel()
 	for in, want := range map[string]string{
@@ -443,11 +400,6 @@ func TestTextIsCutToItsValidPrefixAndLosesItsNulBytes(t *testing.T) {
 	}
 }
 
-// A marker envelope (contracts.GithubCIMarker), which stands for a delivery whose body the lane left
-// out, stores the run it names as body_omitted: a run the record lacks as a row of its id and head
-// alone, which the reader leaves out of the runs and names as a gap touching every name; a run the
-// record holds keeps its state and is a gap of its own name. A read answer of the run clears it, and
-// only one whose read began after the marker was in the stream.
 func TestAMarkerEnvelopeStoresTheRunBodyOmitted(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -515,10 +467,6 @@ func TestAMarkerWithCheckRunSummaryRemainsBodyOmitted(t *testing.T) {
 	}
 }
 
-// A repair answer's boundary epoch, carried through the payload's JSON as an integer of
-// microseconds (contracts.RepairInput.BoundaryEpoch), compares equal to the epoch the rows keep, the
-// same integer: an answer of boundary 60 in the epoch a run was stored at sequence 50 settles it,
-// one of boundary 40 does not, and the state's read boundary is stored in that epoch.
 func TestARepairAnswersEpochThroughJSONComparesEqualToTheRows(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -545,10 +493,6 @@ func TestARepairAnswersEpochThroughJSONComparesEqualToTheRows(t *testing.T) {
 	}
 }
 
-// GitHub's 404 or 410 to a read of the run itself marks the run gone: its state stays, the read is
-// recorded, and the head's reader names a gap touching every name of the run's suite. A 404 while
-// minting the installation's token is a failed read, never gone. A delivery of the run, or a 200
-// answer to a read of it, clears gone (plan D7).
 func TestA404ReadMarksTheRunGoneUntilADeliveryOrA200Answer(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -602,8 +546,6 @@ func TestA404ReadMarksTheRunGoneUntilADeliveryOrA200Answer(t *testing.T) {
 	}
 }
 
-// The build registers the check_run handler (effect ci_check_run, version 1) and the workflow_job
-// acknowledgement (effect ci_job_ack), whose apply writes nothing: it takes no transaction at all.
 func TestTheBuildRegistersTheCheckRunAndWorkflowJobHandlers(t *testing.T) {
 	t.Parallel()
 	for _, want := range []Handler{CheckRunHandler(), WorkflowJobAckHandler()} {

@@ -36,16 +36,11 @@ import (
 // on naming a table a restore dropped. The comment lists (api's commentListStorageSQL) and the
 // kept backlink counts (refs' keptCountStorage) are each one.
 type StorageIdentity struct {
-	Tables    []string
-	Triggers  []StorageTrigger
-	Functions []string
-	// Definitions are functions the reader's own statement calls, hashed by their definition
-	// (pg_get_functiondef), which a setting or a new body changes, and by their row's xmin.
+	Tables      []string
+	Triggers    []StorageTrigger
+	Functions   []string
 	Definitions []string
-	// Parts are selects of one text column named part, each answering one row, hashed beside
-	// the catalog's rows: a value of the storage's own, such as an epoch a worker raises. A part
-	// that answers no row, or a null, empties the identity, as a missing object does.
-	Parts []string
+	Parts       []string
 }
 
 // StorageTrigger is one trigger of a StorageIdentity: the table it is on and its name.
@@ -57,9 +52,6 @@ type StorageTrigger struct {
 func (s StorageIdentity) SQL() string {
 	arms := make([]string, 0, 4+len(s.Parts))
 	if len(s.Tables) > 0 {
-		// The file node is compared in the select list, not the join: a condition on pg_class
-		// alone is pushed into its scan, which would run pg_relation_filenode on every row of the
-		// catalog instead of the tables named here.
 		arms = append(arms, `select case when c.relfilenode = pg_relation_filenode(c.oid) and c.relpersistence = 'p'
 			then concat_ws(' ', 'table', c.relname, c.oid, c.relfilenode) end as part
 		from unnest(array[`+QuoteLiterals(s.Tables)+`]) as kept(name)

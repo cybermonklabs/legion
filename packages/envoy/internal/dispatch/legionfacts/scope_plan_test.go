@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// legionProjectsMainQuery is main's legionProjects statement at 6fe28d84be, frozen verbatim as
-// the oracle for legionProjectsQuery's answers and the control the plan check must reject.
 const legionProjectsMainQuery = `
 		select project.key,
 		       mark.project_key is null,
@@ -32,8 +30,6 @@ const legionProjectsMainQuery = `
 		   or exists (select 1 from issue_facts where project_key = project.key)
 	`
 
-// legionProjectRow holds all eight columns legionProjectsQuery and legionProjectsMainQuery return
-// for one project.
 type legionProjectRow struct {
 	key        string
 	unrecorded bool
@@ -75,12 +71,6 @@ func rowKeys(rows []legionProjectRow) []string {
 	return keys
 }
 
-// TestLegionProjectsQueryMatchesMain holds legionProjectsQuery to returning the exact same rows
-// and all eight column values as main's statement at 6fe28d84be across empty tables and every
-// combination of membership in legion_settings, legion_observations and issue_facts (none, each
-// one, each pair, all three), and across issue_facts_computed marks (absent, emptied with
-// computed_rows > 0 and no stored rows, stored rows present, computed_rows = 0), computed_build
-// values (matching $1, other, NULL) and computed_at timestamps on both sides of $2, $3 and $4.
 func TestLegionProjectsQueryMatchesMain(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -90,9 +80,9 @@ func TestLegionProjectsQueryMatchesMain(t *testing.T) {
 		build      = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 		otherBuild = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	)
-	agedCutoff := time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC) // $3
-	started := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)    // $2
-	rollAt := time.Date(2026, 11, 13, 14, 0, 0, 0, time.UTC)     // $4
+	agedCutoff := time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC)
+	started := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
+	rollAt := time.Date(2026, 11, 13, 14, 0, 0, 0, time.UTC)
 
 	emptyGot := readLegionProjectsRows(t, ctx, pool, legionProjectsQuery, build, started, agedCutoff, rollAt)
 	emptyWant := readLegionProjectsRows(t, ctx, pool, legionProjectsMainQuery, build, started, agedCutoff, rollAt)
@@ -130,7 +120,6 @@ func TestLegionProjectsQueryMatchesMain(t *testing.T) {
 		t.Fatalf("seed legion_settings: %v", err)
 	}
 
-	// legion_observations rows (several per project so limit 1 is exercised).
 	if _, err := pool.Exec(ctx, `
 		insert into legion_observations (project, issue_key, field, value, observed_at)
 		select project, project || '-' || n, 'status', '"working"'::jsonb,
@@ -141,7 +130,6 @@ func TestLegionProjectsQueryMatchesMain(t *testing.T) {
 		t.Fatalf("seed legion_observations: %v", err)
 	}
 
-	// issue_facts rows (several per project so limit 1 is exercised).
 	if _, err := pool.Exec(ctx, `
 		insert into issue_facts (project_key, issue_key, opened_at)
 		select project, project || '-' || n, $1::timestamptz - make_interval(hours => n)
@@ -151,9 +139,6 @@ func TestLegionProjectsQueryMatchesMain(t *testing.T) {
 		t.Fatalf("seed issue_facts: %v", err)
 	}
 
-	// issue_facts_computed marks on both sides of $2 (12:00), $3 (10:00) and $4 (14:00), with
-	// computed_rows > 0 (both emptied and non-emptied), computed_rows = 0, and computed_build
-	// equal to $1, another build and NULL.
 	type markSeed struct {
 		project string
 		at      time.Time
@@ -161,25 +146,15 @@ func TestLegionProjectsQueryMatchesMain(t *testing.T) {
 		build   *string
 	}
 	marks := []markSeed{
-		// In none of the three tables, even with a mark: must remain absent.
 		{project: "NONEMARK", at: agedCutoff.Add(-time.Hour), rows: 5, build: new(build)},
-		// Settings-only, emptied (computed_rows > 0, no issue_facts), before $3/$2/$4, our build.
 		{project: "SETEMPTIED", at: agedCutoff.Add(-time.Hour), rows: 10, build: new(build)},
-		// Settings-only, computed_rows = 0 (not emptied), between $3 and $2, other build.
 		{project: "SETZERO", at: agedCutoff.Add(time.Hour), rows: 0, build: new(otherBuild)},
-		// Observations-only, emptied, equal to $2 (not < $2, > $3, <= $4), our build.
 		{project: "OBSEMPTIED", at: started, rows: 3, build: new(build)},
-		// Facts-only, stored rows present (not emptied), after $4, our build.
 		{project: "FACTSONLY", at: rollAt.Add(time.Hour), rows: 7, build: new(build)},
-		// Facts-only, NULL computed_build, equal to $3 (<= $3, < $2, <= $4).
 		{project: "FACTSNULL", at: agedCutoff, rows: 1, build: nil},
-		// All three tables, stored rows present (not emptied), equal to $4, other build.
 		{project: "ALLTHREE", at: rollAt, rows: 4, build: new(otherBuild)},
-		// Settings + observations without facts (emptied), between $2 and $4, our build.
 		{project: "SETOBS", at: started.Add(time.Hour), rows: 2, build: new(build)},
-		// Settings + facts, stored rows present (not emptied), before $3/$2/$4, our build.
 		{project: "SETFACTS", at: agedCutoff.Add(-2 * time.Hour), rows: 6, build: new(build)},
-		// Observations + facts, stored rows present (not emptied), between $2 and $4, other build.
 		{project: "OBSFACTS", at: rollAt.Add(-30 * time.Minute), rows: 8, build: new(otherBuild)},
 	}
 	for _, m := range marks {
@@ -214,7 +189,6 @@ func TestLegionProjectsQueryMatchesMain(t *testing.T) {
 		t.Fatalf("legionProjectsQuery differs from main's statement:\ngot:  %+v\nwant: %+v", got, want)
 	}
 
-	// Confirm the emptied column actually exercised both true and false branches.
 	byKey := map[string]legionProjectRow{}
 	for _, row := range got {
 		byKey[row.key] = row
@@ -231,13 +205,6 @@ func TestLegionProjectsQueryMatchesMain(t *testing.T) {
 	}
 }
 
-// TestLegionProjectsQueryReadsEveryGrowingTableThroughAnIndex pins legionProjectsQuery's plan on
-// an analyzed fixture where most projects hold no Legion rows (60 projects, 200,000 observations
-// over 3 of them, 20,000 issue_facts over 2 of them, and 3 legion_settings rows), under both the
-// custom plan with its values and the generic plan pgx's cached statement settles on, each with
-// the planner's own settings. Every scan of legion_observations and issue_facts must read through
-// an index keyed on its project column, each of the three probed tables must be scanned at most
-// once per project, and main's statement at 6fe28d84be must fail the same check.
 func TestLegionProjectsQueryReadsEveryGrowingTableThroughAnIndex(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -266,8 +233,6 @@ func TestLegionProjectsQueryReadsEveryGrowingTableThroughAnIndex(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed legion_settings: %v", err)
 	}
-	// 200,000 observations spread over 3 of the 60 projects (100 distinct issues per project so the
-	// legion_observations_current trigger maintains 300 current rows while history holds 200,000).
 	if _, err := pool.Exec(ctx, `
 		insert into legion_observations (project, issue_key, field, value, observed_at)
 		select project, project || '-' || (1 + (n % 100)), 'status', '"working"'::jsonb,
@@ -347,7 +312,6 @@ func TestLegionProjectsQueryReadsEveryGrowingTableThroughAnIndex(t *testing.T) {
 		})
 }
 
-// indexTables is every index of the database's public schema, with the table it is on.
 func indexTables(t *testing.T, ctx context.Context, pool *store.Pool) map[string]string {
 	t.Helper()
 	rows, err := pool.Query(ctx, `select indexname, tablename from pg_indexes where schemaname = 'public'`)
@@ -369,12 +333,6 @@ func indexTables(t *testing.T, ctx context.Context, pool *store.Pool) map[string
 	return tables
 }
 
-// requireLegionProjectsPlanBounded holds plan to reading every growing table through an index
-// keyed on its project column and scanning each probed table at most once per project. tables is
-// each index of the database with the table it is on (indexTables), which names the relation a
-// Bitmap Index Scan reads, since that scan names its index alone. Every failure is reported
-// through t.Errorf so explaintest.RequireControlFails can run this same check against main's
-// statement.
 func requireLegionProjectsPlanBounded(t testing.TB, keys *explaintest.IndexKeys, tables map[string]string, plan json.RawMessage, subject string, projectCount int) {
 	t.Helper()
 
@@ -384,11 +342,6 @@ func requireLegionProjectsPlanBounded(t testing.TB, keys *explaintest.IndexKeys,
 		}
 	}
 
-	// projects and issue_facts_computed hold at most one row per project and the statement answers
-	// every project, so whole-table sequential scans of those two are expected. legion_settings
-	// holds at most one row per project with a daemon (growing with projects, not with Dispatch's
-	// data), so under the planner's own settings a sequential scan of its single page is also
-	// allowed; every other scan must carry an index condition.
 	allowedUnkeyed := map[string]bool{
 		"Seq Scan on projects":             true,
 		"Seq Scan on issue_facts_computed": true,
@@ -429,8 +382,6 @@ func requireLegionProjectsPlanBounded(t testing.TB, keys *explaintest.IndexKeys,
 		}
 	}
 
-	// Each of the three probed tables must be scanned at most once per project, and answer at most
-	// one row per project (keeping the lateral from being pulled up and probing issue_facts twice).
 	loopsByRelation := map[string]float64{}
 	rowsByRelation := map[string]float64{}
 	for _, scan := range explaintest.Scans(t, plan) {

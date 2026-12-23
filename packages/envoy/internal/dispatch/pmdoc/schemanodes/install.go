@@ -29,26 +29,10 @@ const RetryInterval = 30 * time.Second
 //
 // RegisterWake registers a wake, not a handler: the store read must not block the hub.
 type Installer struct {
-	Store Beginner
-	// Wake is signalled when a supertag write announces itself. An installer with no wake
-	// reads the store once.
-	Wake <-chan struct{}
-	// Retry is how soon a failed read, or a value the install refused, is read again; zero is
-	// RetryInterval.
-	Retry time.Duration
-	// Clock is what the retry timer runs on: clock.Real() when nil, as in the server, and a
-	// test's clocktest.Fake, which fires the retry only when the test moves it.
-	Clock clock.Clock
-	// OnSwitch runs after a read that moved the schema this process serves: the installed
-	// value changed, its version or any element of it. The server refreshes its row of the
-	// server process registry there and closes its document sockets
-	// (docs.Service.CloseDocumentSockets), because a socket's admission was decided against the
-	// schema the process served as it connected, and the browser connects again on that close,
-	// where admission decides against the schema installed now. It runs on this loop's
-	// goroutine, so a hook that blocks delays the next read; a reload that installed the same
-	// schema runs it not at all, which is what leaves an ordinary reinstall's editors connected,
-	// and so does a store a newer build moved on that this build installs the same as before
-	// (pmdoc.Install). A nil hook is nothing.
+	Store    Beginner
+	Wake     <-chan struct{}
+	Retry    time.Duration
+	Clock    clock.Clock
 	OnSwitch func()
 }
 
@@ -89,13 +73,6 @@ func (i *Installer) Run(ctx context.Context) {
 	}})
 }
 
-// reload reads the store and installs what it read. It reports false for a read that failed and
-// for a value the install refused, each of which Run reads again after the retry interval: the
-// process keeps serving the schema it has meanwhile.
-//
-// What the process serves is read before the install and again after it, and OnSwitch runs when
-// the two differ. Both are read here and not inside pmdoc, so the hook runs once per reload and
-// the install stays what it is - one pointer stored.
 func (i *Installer) reload(ctx context.Context) bool {
 	value, err := Read(ctx, i.Store)
 	if err != nil {

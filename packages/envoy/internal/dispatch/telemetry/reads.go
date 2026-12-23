@@ -275,10 +275,8 @@ func (r *Reader) LeadTimes(ctx context.Context, scope Scope, since, until time.T
 			"\nORDER BY period, period_start")
 }
 
-// projectKey is a whole project key, the rule Dispatch creates keys by.
 var projectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 
-// checkScope refuses a scope whose project, or one of whose visible projects, is not a project key.
 func checkScope(scope Scope) error {
 	if !projectKey.MatchString(scope.Project) {
 		return fmt.Errorf("read the event store: %q is not a project key: %s", scope.Project, contracts.ProjectKeyRule)
@@ -291,17 +289,10 @@ func checkScope(scope Scope) error {
 	return nil
 }
 
-// scopeClause is every statement's filter: the scope's project, and only where the viewer sees it
-// (viewerClause).
 func scopeClause(scope Scope) string {
 	return "project = " + quote(scope.Project) + " AND " + viewerClause(scope.Visible)
 }
 
-// viewerClause keeps the rows of the viewer's projects alone, the set access.VisibleProjectsSQL
-// computes, so a limited member's read finds no row of a project hidden from them. It is the one
-// place a statement filters by the viewer, and a variable so that a test's control can drop it;
-// package api's control of the board cuts its text out of each statement on the wire
-// (withoutViewerFilter), and fails where a statement holds none.
 var viewerClause = func(visible []string) string {
 	quoted := make([]string, len(visible))
 	for i, project := range visible {
@@ -310,8 +301,6 @@ var viewerClause = func(visible []string) string {
 	return "has(CAST([" + strings.Join(quoted, ", ") + "] AS Array(String)), project)"
 }
 
-// scopeIssuesClause is the filter of a read of issues of the scope's project by the stored rows'
-// key: the scope's clause and the issue keys, each of which must be an issue key of that project.
 func scopeIssuesClause(scope Scope, issues []string) (string, error) {
 	if err := checkScope(scope); err != nil {
 		return "", err
@@ -326,8 +315,6 @@ func scopeIssuesClause(scope Scope, issues []string) (string, error) {
 	return scopeClause(scope) + " AND issue_key IN (" + strings.Join(quoted, ", ") + ")", nil
 }
 
-// issuesWindowView is a read of one of the timeline's window views, which take a LIKE pattern of
-// issue keys: the scope's project's every issue, '<project>-%', and the window.
 func issuesWindowView(view string, scope Scope, since, until time.Time) (string, error) {
 	if err := checkScope(scope); err != nil {
 		return "", err
@@ -335,8 +322,6 @@ func issuesWindowView(view string, scope Scope, since, until time.Time) (string,
 	return view + "(issues = " + quote(scope.Project+"-%") + ", since = " + quote(storeTime(since)) + ", until = " + quote(storeTime(until)) + ")", nil
 }
 
-// projectWindowView is a read of one of Dispatch's project views, which take the project and the
-// window.
 func projectWindowView(view string, scope Scope, since, until time.Time) (string, error) {
 	if err := checkScope(scope); err != nil {
 		return "", err
@@ -344,23 +329,16 @@ func projectWindowView(view string, scope Scope, since, until time.Time) (string
 	return view + "(project = " + quote(scope.Project) + ", since = " + quote(storeTime(since)) + ", until = " + quote(storeTime(until)) + ")", nil
 }
 
-// literalEscapes escapes a ClickHouse string literal's backslash and single quote.
 var literalEscapes = strings.NewReplacer(`\`, `\\`, `'`, `\'`)
 
-// quote is text as a ClickHouse string literal; every value a statement of the reader holds is one.
 func quote(text string) string {
 	return "'" + literalEscapes.Replace(text) + "'"
 }
 
-// storedTimeLayout is a DateTime64(3, 'UTC') as ClickHouse writes it in a JSON format and reads it
-// as a parameter: UTC, to the millisecond.
 const storedTimeLayout = "2006-01-02 15:04:05.000"
 
-// storeTime is at as a DateTime64(3, 'UTC') parameter.
 func storeTime(at time.Time) string { return at.UTC().Format(storedTimeLayout) }
 
-// storedTime decodes a DateTime64(3, 'UTC') column as ClickHouse's JSON formats write it, NULL as
-// nil.
 type storedTime struct{ at *time.Time }
 
 func (s *storedTime) UnmarshalJSON(data []byte) error {
@@ -380,7 +358,6 @@ func (s *storedTime) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// value is the time, or the zero time for NULL.
 func (s storedTime) value() time.Time {
 	if s.at == nil {
 		return time.Time{}
@@ -388,7 +365,6 @@ func (s storedTime) value() time.Time {
 	return *s.at
 }
 
-// query runs statement as the reader's login in JSONEachRow and decodes each row as T.
 func query[T any](ctx context.Context, r *Reader, view, statement string) ([]T, error) {
 	answer, err := r.client.Query(ctx, statement+"\nFORMAT JSONEachRow")
 	if err != nil {

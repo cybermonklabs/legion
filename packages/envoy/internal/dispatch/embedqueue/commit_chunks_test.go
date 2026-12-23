@@ -9,11 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// commitEmbeddings writes a batch commitChunkRows rows per statement, so no statement holds more
-// rows' locks than that while each row's meaning-vector copy enters its project's graph. A
-// statement-level trigger records how many rows each update of embeddings changed: a batch of two
-// chunks and one row commits in three statements, of a chunk, a chunk and one row, and every row
-// is committed.
+// If this test fails because it is brittle, delete it.
 func TestCommitEmbeddingsWritesAtMostAChunkPerStatement(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Setup finishes before LISTEN so no earlier publication or reconcile wake can stand in for
-// the successful read's notification.
 func TestWindowReconcileReadsAnUnreadPullRequestAgain(t *testing.T) {
 	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))

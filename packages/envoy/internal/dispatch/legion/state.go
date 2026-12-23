@@ -8,94 +8,37 @@ import (
 	"time"
 )
 
-// The Go mirror of the part of a Legion daemon's `GET /legion/v1/state` Dispatch records. The
-// daemon owns the wire shape (packages/daemon/internal/api/state.go, mirrored for TypeScript
-// readers in packages/contracts/src/legion-api.ts); this names only the fields Dispatch observes
-// and lets encoding/json ignore every other one, which is what makes the decode loose:
-//
-//   - The route widens (dispatch://INFRA-980 is one such widening: `admission.active` listing
-//     every issue holding a slot, children included, `admission.waiting` ordered by tree root,
-//     `admission.blocked` naming a parent waiting for its children, an `admission.trees` of the
-//     live roots, a `tree` on each issue, and a higher DaemonAPIVersion). A reader that refused
-//     an unknown field would stop reading the day a daemon rolls onto a wider route, so nothing
-//     here uses a strict decode.
-//   - Nothing here takes a slot holder for a root: an issue's slot is read from that issue's own
-//     `slot`, never from `admission.active`, and the admission block below is recorded as the
-//     daemon sent it rather than read as a list of roots.
-//   - Tree is optional and stays optional: a daemon that names no tree is read through its
-//     issues' parent chain instead.
-
 // State is a daemon's state as Dispatch records it: its issues, its admission block, the settings
 // it reports, the members of its daemon block a whole read checks (Daemon), and nothing else of the
 // document.
 type State struct {
-	Issues map[string]Issue `json:"issues"`
-	// Admission is the daemon's admission block, absent from a document that carries none: the
-	// Legion board reads the waiting line's own order from it (the spec's "Rule details": that
-	// order puts answered roots first and follows Dispatch's rank after them, so Dispatch's rank
-	// alone is not it), the blockers each held issue waits on, and the slot cap and the number of
-	// P0 holders its header shows.
-	Admission *Admission `json:"admission,omitempty"`
-	// Settings is the settings the daemon reports, which hold no secret, each value kept as the
-	// bytes the daemon sent: the board carries them and Dispatch models none of them, so a key
-	// added to legion.yaml is recorded the day a daemon sends it.
-	Settings map[string]json.RawMessage `json:"settings,omitempty"`
-	// Daemon is the daemon block, which no observation records: a whole read (fetchWhole) checks
-	// the state is the setting's project's and takes the starting point it reflects from it.
-	Daemon *Daemon `json:"daemon,omitempty"`
+	Issues    map[string]Issue           `json:"issues"`
+	Admission *Admission                 `json:"admission,omitempty"`
+	Settings  map[string]json.RawMessage `json:"settings,omitempty"`
+	Daemon    *Daemon                    `json:"daemon,omitempty"`
 }
 
 // Daemon is the state's daemon block in the members a whole read checks.
 type Daemon struct {
-	// Project is the Dispatch project whose state the daemon serves.
-	Project string `json:"project"`
-	// SchemaVersion is the highest migration version the daemon's store records. A boot event
-	// whose schemaVersion is another calls for a whole read (ReadReasonSchema). A pointer, so a
-	// document that serves none stays apart from one that serves 0.
+	Project       string `json:"project"`
 	SchemaVersion *int64 `json:"schemaVersion,omitempty"`
-	// StateSeq is the sequence of the newest state event the daemon committed in the snapshot the
-	// document was read from (dispatch://INFRA-3931): every event at or below it is in the
-	// document and none above it is. A pointer, so a daemon that serves none (one without state
-	// events) and one that serves 0 (one that has committed no state event yet) stay apart.
-	StateSeq *int64 `json:"stateSeq,omitempty"`
-	// StateID is the id of the store StateSeq is counted in, which the daemon made at the
-	// project's first state event and never changes, and which every state message carries as its
-	// stateId: the intake applies only a message of this id. Empty where the daemon serves none.
-	StateID string `json:"stateId,omitempty"`
-	// StateRun is the id of the daemon run that serves the document, the run every state message
-	// of that run carries. A good whole read takes it as the cursor's run, so a boot of that run at
-	// or below StateSeq is one the read already holds (stateMessage.unfollowed). Empty where the
-	// daemon serves none.
-	StateRun string `json:"stateRun,omitempty"`
+	StateSeq      *int64 `json:"stateSeq,omitempty"`
+	StateID       string `json:"stateId,omitempty"`
+	StateRun      string `json:"stateRun,omitempty"`
 }
 
 // Admission is the admission block in the members Dispatch records. Every member is optional and
 // every other field of the block is ignored, so a daemon that grows one (dispatch://INFRA-980's
 // `trees`, which is read here the day a daemon sends it) is recorded, not refused.
 type Admission struct {
-	// Cap is the deployment's admission cap, the slots the header counts against.
-	Cap *int `json:"cap,omitempty"`
-	// P0Holders is how many of the issues holding a slot are P0 and hold it outside the cap, the
-	// daemon's own count (dispatch://INFRA-5636), which the board's header copies and never
-	// counts itself. It is absent from the state of a daemon before that change and from the body
-	// a daemon serves a caller below that contract, so none stays none here rather than 0.
-	P0Holders *int `json:"p0Holders,omitempty"`
-	// Active is every issue holding a slot, which a daemon may widen to children as well as
-	// roots (dispatch://INFRA-980). The board counts the slots in use from it, and from each
-	// issue's own `slot` only where a daemon sends no `active`.
-	Active []string `json:"active,omitempty"`
-	// Waiting is the waiting line in the daemon's own order, which the board's Queue column shows
-	// without re-sorting.
-	Waiting []string `json:"waiting,omitempty"`
-	// Trees is the live tree roots, where the daemon names them (dispatch://INFRA-980).
-	Trees []string `json:"trees,omitempty"`
-	// Blocked is each issue a blocker link holds, with the issues it waits on.
-	Blocked []BlockedIssue `json:"blocked,omitempty"`
-	// Rank is the last delivery rank read and whether the daemon can use it now.
-	Rank *AdmissionRank `json:"rank,omitempty"`
-	// Held is each issue the daemon keeps out of its waiting line, with its reason. The admission
-	// observation records it, and the public block leaves it out.
-	Held []HeldIssue `json:"-"`
+	Cap       *int           `json:"cap,omitempty"`
+	P0Holders *int           `json:"p0Holders,omitempty"`
+	Active    []string       `json:"active,omitempty"`
+	Waiting   []string       `json:"waiting,omitempty"`
+	Trees     []string       `json:"trees,omitempty"`
+	Blocked   []BlockedIssue `json:"blocked,omitempty"`
+	Rank      *AdmissionRank `json:"rank,omitempty"`
+	Held      []HeldIssue    `json:"-"`
 }
 
 // AdmissionRank records the daemon's delivery rank for the waiting line.
@@ -154,23 +97,15 @@ func (admission *Admission) UnmarshalJSON(value []byte) error {
 
 // Issue is one issue of the daemon's record, in the fields Dispatch observes.
 type Issue struct {
-	Key        string `json:"key"`
-	Phase      string `json:"phase"`
-	Generation int64  `json:"generation,omitempty"`
-	// StepRole is the role of the step the issue's task runs at PhaseStep, a role the deployment
-	// defines, and of a hold taken from it; absent elsewhere, and from every daemon before it.
-	StepRole string `json:"stepRole,omitempty"`
-	// Tree is the issue's tree root (dispatch://INFRA-980), absent from every daemon before it: a
-	// pointer so "the daemon sent no tree field" and "the daemon named a root" stay apart.
-	Tree *string `json:"tree,omitempty"`
-	// Slot is the admission slot the issue holds, absent while it holds none.
-	Slot *Slot `json:"slot,omitempty"`
-	// WaitingOn is what a root in awaiting_person waits on from a person, kept as the bytes the
-	// daemon sent: Dispatch records the wait, it does not model it, so a field added to it is
-	// recorded rather than dropped.
-	WaitingOn json.RawMessage   `json:"waitingOn,omitempty"`
-	Architect *Claim            `json:"architect,omitempty"`
-	Workers   map[string]Worker `json:"workers,omitempty"`
+	Key        string            `json:"key"`
+	Phase      string            `json:"phase"`
+	Generation int64             `json:"generation,omitempty"`
+	StepRole   string            `json:"stepRole,omitempty"`
+	Tree       *string           `json:"tree,omitempty"`
+	Slot       *Slot             `json:"slot,omitempty"`
+	WaitingOn  json.RawMessage   `json:"waitingOn,omitempty"`
+	Architect  *Claim            `json:"architect,omitempty"`
+	Workers    map[string]Worker `json:"workers,omitempty"`
 }
 
 // Slot is the admission slot an issue holds.
@@ -291,7 +226,6 @@ type Observation struct {
 // passes through too (state_message.go), so a read and an event never encode one value differently.
 func (s State) Observations() []Observation {
 	keys := slices.Sorted(maps.Keys(s.Issues))
-	// The four fields every issue carries and one claim each, and the project's two.
 	observations := make([]Observation, 0, len(keys)*5+2)
 	observations = append(observations,
 		Observation{IssueKey: AdmissionKey, Field: FieldAdmission, Value: admissionValue(s.Admission)},
@@ -322,15 +256,8 @@ func (s State) Observations() []Observation {
 	return observations
 }
 
-// The one conversion of each observed field, from the field as a state document carries it to the
-// value legion_observations holds: a whole read's (Observations) and a state event's
-// (state_message.go's stateEvent.observe, through changeObservation) alike, each of which decodes
-// the daemon's value into the field's own type here first.
-
-// phaseValue is an issue's phase.
 func phaseValue(phase string) json.RawMessage { return encodeValue(phase) }
 
-// generationValue is the issue's generation, or null when the daemon records none.
 func generationValue(generation int64) json.RawMessage {
 	if generation <= 0 {
 		return encodeValue(nil)
@@ -338,11 +265,8 @@ func generationValue(generation int64) json.RawMessage {
 	return encodeValue(generation)
 }
 
-// stepRoleValue is the role of the step an issue at PhaseStep runs, `null` where it runs none.
 func stepRoleValue(role string) json.RawMessage { return encodeValue(optional(role)) }
 
-// treeValue is an issue's tree root, `null` for none. An empty root is one the daemon left out:
-// the field is `omitempty` on the wire.
 func treeValue(tree *string) json.RawMessage {
 	if tree == nil {
 		return encodeValue(nil)
@@ -350,7 +274,6 @@ func treeValue(tree *string) json.RawMessage {
 	return encodeValue(optional(*tree))
 }
 
-// slotValue is the index of the admission slot an issue holds, `null` for none.
 func slotValue(slot *Slot) json.RawMessage {
 	if slot == nil {
 		return encodeValue(nil)
@@ -358,17 +281,12 @@ func slotValue(slot *Slot) json.RawMessage {
 	return encodeValue(slot.Index)
 }
 
-// waitingOnValue is what an issue waits on from a person, as the daemon sent it, `null` for
-// nothing.
 func waitingOnValue(waitingOn json.RawMessage) json.RawMessage {
 	return encodeValue(rawOrNil(waitingOn))
 }
 
-// claimValue is one role's claim state, `null` for a claim that names none.
 func claimValue(state string) json.RawMessage { return encodeValue(optional(state)) }
 
-// admissionValue is the admission block in the members Dispatch records (Admission), `null` for
-// none.
 func admissionValue(admission *Admission) json.RawMessage {
 	if admission == nil {
 		return encodeValue(nil)
@@ -376,15 +294,10 @@ func admissionValue(admission *Admission) json.RawMessage {
 	return encodeValue(admissionObservation{admissionFields: (*admissionFields)(admission), Held: admission.Held})
 }
 
-// settingsValue is the settings the daemon reports, `null` for none.
 func settingsValue(settings map[string]json.RawMessage) json.RawMessage {
 	return encodeValue(settings)
 }
 
-// encodeValue is value as the jsonb column holds it: its JSON, or `null` for a value that does not
-// encode, since a column that takes no half-written value is better left saying the read found
-// nothing than refusing every other field of the issue. A NUL in any of its strings is written as
-// U+FFFD (withoutNUL), which jsonb takes.
 func encodeValue(value any) json.RawMessage {
 	encoded, err := json.Marshal(value)
 	if err != nil {
@@ -393,20 +306,10 @@ func encodeValue(value any) json.RawMessage {
 	return withoutNUL(encoded)
 }
 
-// nulEscape is how a JSON text writes the NUL character: valid JSON, and the one escape of a
-// string the daemon's Go encoder can write that Postgres's jsonb refuses ("unsupported Unicode
-// escape sequence", SQLSTATE 22P05). A read's observations go in one statement, so a wait whose
-// detail carries one would fail every observation of the project at every read.
 var nulEscape = []byte(`\u0000`)
 
-// replacementEscape is U+FFFD, the character that stands for one that cannot be represented,
-// written as an escape as long as nulEscape, so the rewrite is in place.
 var replacementEscape = []byte(`\ufffd`)
 
-// withoutNUL rewrites every NUL escape of encoded, in a key or a value, as U+FFFD, in place:
-// encoded is json.Marshal's own fresh buffer. A backslash in valid JSON only ever starts an escape
-// inside a string, so stepping over each escape whole tells the NUL escape from an escaped
-// backslash followed by `u0000`, which is six characters of text and no NUL.
 func withoutNUL(encoded []byte) []byte {
 	if !bytes.Contains(encoded, nulEscape) {
 		return encoded
@@ -420,14 +323,11 @@ func withoutNUL(encoded []byte) []byte {
 			index += len(nulEscape) - 1
 			continue
 		}
-		// The escaped character, which may itself be a backslash.
 		index++
 	}
 	return encoded
 }
 
-// optional is a string field's value, or nil where the daemon left it out: every one of these is
-// `omitempty` on the wire, so an empty string is an absent field rather than a value.
 func optional(value string) any {
 	if value == "" {
 		return nil
@@ -435,7 +335,6 @@ func optional(value string) any {
 	return value
 }
 
-// rawOrNil is a raw JSON field's value, or nil where the daemon left it out.
 func rawOrNil(raw json.RawMessage) any {
 	if len(raw) == 0 {
 		return nil

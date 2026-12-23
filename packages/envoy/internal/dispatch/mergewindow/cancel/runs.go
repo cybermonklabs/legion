@@ -12,16 +12,12 @@ import (
 // RunRecord is one run of an entry's workflow on a merge queue branch as a workflow_run envelope
 // names it, which the intake hands to RecordRun.
 type RunRecord struct {
-	// Repo and Workflow are the entry's.
-	Repo, Workflow string
-	ID             int64
-	Attempt        int
-	// Event is the run's trigger event, HeadBranch its gh-readonly-queue branch with no
-	// refs/heads/, and HeadSHA its head commit.
+	Repo, Workflow             string
+	ID                         int64
+	Attempt                    int
 	Event, HeadBranch, HeadSHA string
 	Status                     string
-	// UpdatedAt is GitHub's updated_at of the run as the envelope names it.
-	UpdatedAt time.Time
+	UpdatedAt                  time.Time
 }
 
 const recordRun = `
@@ -98,10 +94,6 @@ func storedIDs(runs []storedRun) []int64 {
 	return out
 }
 
-// groupSegment is the segment `/pr-<number>-` of the queue branches of the pull request whose
-// group branch is branch, read from its last such segment, and false where branch holds none. A
-// branch mergegroupcancel takes as one of that pull request's groups holds the segment, so the
-// rows that hold it are every run its decision may cancel, and perhaps a few more.
 func groupSegment(branch string) (string, bool) {
 	i := strings.LastIndex(branch, "/pr-")
 	if i < 0 {

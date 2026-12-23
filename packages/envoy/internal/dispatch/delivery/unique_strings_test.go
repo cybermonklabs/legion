@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
 )
 
-// appendUniqueByScan is how delivery kept each value once before distinct.Strings: a scan of the
-// kept list for each value. The differential row holds distinct.Strings to its answers; the
-// distinct package's own rows count its steps.
 func appendUniqueByScan(list []string, values ...string) []string {
 	for _, value := range values {
 		if !slices.Contains(list, value) {
@@ -24,13 +21,6 @@ func appendUniqueByScan(list []string, values ...string) []string {
 	return list
 }
 
-// TestUniqueStringsAnswersAsTheScanDid is the differential row: over 2,000 sequences drawn with a
-// fixed seed (pools of 1 to 5,000 values, so from all repeats to all distinct; values that differ
-// only in case, in a trailing space or in a two-byte letter; the empty string), and over the
-// values delivery's finders read from generated text (issue keys, body and commit Dispatch
-// trailers, session trailers and cited URLs), distinct.Strings keeps what the scan
-// kept, in the same order. Subjects beginning with dispatch: remain mentions, not trailers;
-// repeats and mixed case keep their old answers. Every finder answers a non-nil empty list.
 func TestUniqueStringsAnswersAsTheScanDid(t *testing.T) {
 	t.Parallel()
 	draw := rand.New(rand.NewPCG(5041, 2026))

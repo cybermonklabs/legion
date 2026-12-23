@@ -124,7 +124,6 @@ func TestReadinessReadsTheDecisionsRecordNotTheOwedRows(t *testing.T) {
 	requireMissing(t, database, build, "pass decisions-phase-1")
 }
 
-// readyBuild starts with all the records and links the checker needs.
 func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 	t.Helper()
 	database := storetest.Open(t)

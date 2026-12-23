@@ -67,23 +67,15 @@ func StoreName(typeName, name string) string {
 // SupertagAttributes is what a supertag node carries. The block schema uses only nodes
 // that declare BlockType; other types, such as person and issue, are not typed blocks.
 type SupertagAttributes struct {
-	BlockType     bool                   `json:"block_type"`
-	Content       pmdoc.BlockContentRule `json:"content"`
-	Render        string                 `json:"render"`
-	Version       int                    `json:"version"`
-	WaitsOnPerson bool                   `json:"waits_on_person"`
-	// Position is the type's place in the schema, which is the order the server serves the
-	// types in and the order the seed read them from the file.
-	Position int `json:"position"`
-	// Since and CreatableSince are the type's element versions as the manifest gives them: from
-	// which schema version a build reads the type and from which it may create it. A node that
-	// carries neither is a type the manifest gives none, which reads as 1 and 1 (pmdoc's
-	// normalizeVersions), as blocks.json leaves them out.
-	Since          int `json:"since"`
-	CreatableSince int `json:"creatable_since"`
-	// Parents is the typed blocks the type stands in after their own content, and nowhere else
-	// (pmdoc.BlockTypeSchema.Parents); a node that carries none is a type in the block group.
-	Parents []string `json:"parents"`
+	BlockType      bool                   `json:"block_type"`
+	Content        pmdoc.BlockContentRule `json:"content"`
+	Render         string                 `json:"render"`
+	Version        int                    `json:"version"`
+	WaitsOnPerson  bool                   `json:"waits_on_person"`
+	Position       int                    `json:"position"`
+	Since          int                    `json:"since"`
+	CreatableSince int                    `json:"creatable_since"`
+	Parents        []string               `json:"parents"`
 }
 
 func (SupertagAttributes) HasSupertag(name string) bool { return name == KindSupertag }
@@ -119,7 +111,6 @@ func Read(ctx context.Context, db Beginner) (pmdoc.BlockSchema, error) {
 	if err != nil {
 		return pmdoc.BlockSchema{}, fmt.Errorf("begin the block schema read: %w", err)
 	}
-	// The transaction reads only, so its end is a rollback whatever happened.
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	var version int
 	batch := &pgx.Batch{}
@@ -130,10 +121,6 @@ func Read(ctx context.Context, db Beginner) (pmdoc.BlockSchema, error) {
 	return read(ctx, tx, version, schemaReadOptions(version))
 }
 
-// queueSchemaVersion queues on batch the read of the block schema's version - the highest version
-// a block type the store holds at any state but gone carries, 0 where it holds none - and sets
-// version to it once the batch's results are read, before the result of any read queued after it
-// on batch is read.
 func queueSchemaVersion(batch *pgx.Batch, version *int) {
 	batch.Queue(`
 		select max((attributes->>'version')::int)
@@ -151,11 +138,6 @@ func queueSchemaVersion(batch *pgx.Batch, version *int) {
 	})
 }
 
-// schemaReadOptions is the options the supertag and attribute nodes of a store whose block schema
-// is at version are read under, by Read and StoreTypesIn alike. A version above the one this build
-// was built at is a store a newer build migrated, whose type nodes may carry a key this build does
-// not declare, so their read skips such a key (graphstore.AllowUnknownAttributes); at any other
-// version it is strict.
 func schemaReadOptions(version int) []graphstore.AttributeReadOption {
 	if version > pmdoc.BuiltSchemaVersion() {
 		return []graphstore.AttributeReadOption{graphstore.AllowUnknownAttributes}
@@ -167,8 +149,6 @@ type Beginner interface {
 	BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
 }
 
-// afterAttributeNodesRead lets a test commit a migration between the attribute and supertag
-// reads to check that Read uses one snapshot.
 var afterAttributeNodesRead func()
 
 func read(ctx context.Context, q store.Queryer, version int, options []graphstore.AttributeReadOption) (pmdoc.BlockSchema, error) {
@@ -228,8 +208,6 @@ func read(ctx context.Context, q store.Queryer, version int, options []graphstor
 	return value, nil
 }
 
-// readAttributeNodes answers every attribute node the store holds (any state but gone) by its
-// address, so the tuples out of one supertag are resolved without a read per attribute.
 func readAttributeNodes(ctx context.Context, q store.Queryer, options []graphstore.AttributeReadOption) (map[string]AttributeAttributes, error) {
 	nodes, err := graphstore.NodesOfKind[AttributeAttributes](ctx, q, KindAttribute, options...)
 	if err != nil {
@@ -238,8 +216,6 @@ func readAttributeNodes(ctx context.Context, q store.Queryer, options []graphsto
 	return heldAttributes(nodes), nil
 }
 
-// heldAttributes is what each of nodes, the attribute nodes of the store read as
-// AttributeAttributes, carries, by its address, leaving out a node the store holds gone.
 func heldAttributes(nodes []graphstore.Node) map[string]AttributeAttributes {
 	held := make(map[string]AttributeAttributes, len(nodes))
 	for _, node := range nodes {
@@ -251,10 +227,6 @@ func heldAttributes(nodes []graphstore.Node) map[string]AttributeAttributes {
 	return held
 }
 
-// typeAttributes is one type's attributes, in the order the nodes record, read through the
-// `attribute_of` tuples pointing at its supertag. An attribute node the tuple names and the
-// store holds gone, or no longer holds, is left out, as the current set of a retracted tuple
-// would be.
 func typeAttributes(ctx context.Context, q store.Queryer, name string, held map[string]AttributeAttributes) (pmdoc.BlockAttributes, error) {
 	tuples, err := graphstore.CurrentIn(ctx, q, KindSupertag, name, []string{TupleAttributeOf})
 	if err != nil {
@@ -274,10 +246,6 @@ func typeAttributes(ctx context.Context, q store.Queryer, name string, held map[
 	return declared, nil
 }
 
-// orderedAttributes is the attribute nodes of one type, the ids its `attribute_of` tuples come
-// from, in the order the nodes record - by position, then by name - leaving out an id held does
-// not hold: the order of a type's attributes in the block schema (typeAttributes) and among the
-// store's own types (StoreTypesIn) alike.
 func orderedAttributes(ids []string, held map[string]AttributeAttributes) []AttributeAttributes {
 	ordered := make([]AttributeAttributes, 0, len(ids))
 	for _, id := range ids {

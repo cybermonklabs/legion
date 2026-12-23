@@ -63,60 +63,27 @@ type HoldOptions struct {
 	Clock              clock.Clock
 }
 
-// The statements a hold sends. Every duration crosses as float seconds into make_interval, which
-// keeps a Go duration to the microsecond the database stores, and every expiry is now() plus it,
-// so each is on the database's clock.
 const (
-	// takeHold inserts the row, or takes it over when it has lapsed or is already this holder's,
-	// in one statement, and records the take's write id ($6, Hold.write). A live row of another
-	// holder leaves the statement affecting no row, and so does a row whose token is not the take's
-	// when $5 (HoldOptions.CompareToken) is true. Two processes taking one name at once queue on the
-	// row: the second re-reads the first's row once it commits and finds it live. A take of the
-	// same holder that TryHold gave up on can reach the database after a later take and record its
-	// own write id over the later one's; with CompareToken, as a delivery intake takes, it takes
-	// only a row that still records the token it read, so the token stays, and the live hold then
-	// loses its next SetToken, and so its hold, and no start it recorded.
 	takeHold = `insert into duty_holds (name, holder, token, expires_at, token_write)
 		values ($1, $2, $3, now() + make_interval(secs => $4), $6)
 		on conflict (name) do update
 			set holder = excluded.holder, token = excluded.token, expires_at = excluded.expires_at, token_write = excluded.token_write
 			where (duty_holds.expires_at <= now() or duty_holds.holder = excluded.holder)
 				and (not $5::boolean or duty_holds.token = excluded.token)`
-	// renewHold extends the row only while it is this holder's and still live at the moment the
-	// statement reads it (clock_timestamp(), not now(), its transaction's start, which can come
-	// before a lapse the statement then finds committed): a renewal the hold gave up on that the
-	// database runs after the row lapsed, by Lapse or at its TTL, affects no row and leaves the
-	// name free.
 	renewHold = `update duty_holds set expires_at = now() + make_interval(secs => $3)
 		where name = $1 and holder = $2 and expires_at > clock_timestamp()`
-	// setHoldToken writes the token and its write id ($5) only while the row is this holder's and
-	// records the id of a write $4 names (SetToken): a statement the hold gave up on that the
-	// database runs after a later write of the same hold, or after a later take, finds an id it did
-	// not expect, and changes nothing. A row of this holder's that has lapsed and that nobody has
-	// taken since is written all the same: its token is what the next holder reads.
 	setHoldToken = `update duty_holds set token = $3, token_write = $5
 		where name = $1 and holder = $2 and token_write = any($4::uuid[])`
-	// releaseHold deletes the row only while it is this holder's, and notifies only when it
-	// deleted one, in one statement and so in one transaction: a standby is woken exactly when
-	// the name is free, and never by a holder that had already lost it.
 	releaseHold = `with released as (
 			delete from duty_holds where name = $1 and holder = $2 returning name)
 		select pg_notify('` + HoldReleasedChannel + `', name) from released`
-	// lapseHold ends the row's hold now, keeping the row and its token, only while it is this
-	// holder's, and notifies as releaseHold does. now() is this statement's transaction's start,
-	// so every later statement finds the row lapsed (expires_at <= now()).
 	lapseHold = `with lapsed as (
 			update duty_holds set expires_at = now() where name = $1 and holder = $2 returning name)
 		select pg_notify('` + HoldReleasedChannel + `', name) from lapsed`
-	// holdLeft is how long name's hold has left, in microseconds on the database's clock, read
-	// from its row: what holdExpiry and holdToken select.
 	holdLeft = `(extract(epoch from expires_at - now()) * 1000000)::bigint
 		from duty_holds where name = $1`
-	// holdExpiry is how long name's hold has left, in microseconds on the database's clock.
 	holdExpiry = `select ` + holdLeft
-	// holdToken is the token name's row records, and how long it has left, in microseconds on the
-	// database's clock.
-	holdToken = `select token, ` + holdLeft
+	holdToken  = `select token, ` + holdLeft
 )
 
 // Hold is one process's hold on a name: a row of duty_holds naming this holder, which the hold
@@ -149,21 +116,15 @@ type Hold struct {
 	holder uuid.UUID
 	opts   HoldOptions
 
-	// stop ends the renewal goroutine, which closes done when it returns.
 	stop context.CancelFunc
 	done chan struct{}
 
-	// mu guards deadline, expired and the timer that closes lost at the deadline.
 	mu       sync.Mutex
 	deadline time.Time
 	timer    clock.Timer
 	expired  bool
 	lost     chan struct{}
 
-	// tokenMu serializes SetToken and guards write and unanswered: write is the id of the write of
-	// this hold's token it last saw land, the take's and then each SetToken's that answered, and
-	// unanswered the ids of the SetTokens since then that ended with an error, whose statements may
-	// still land: an error can be an answer that was lost.
 	tokenMu    sync.Mutex
 	write      uuid.UUID
 	unanswered []uuid.UUID
@@ -252,9 +213,6 @@ func (h *Hold) SetToken(ctx context.Context, token string) error {
 	return nil
 }
 
-// end is the shared part of Release and Lapse: it stops the renewal, waits for it to return,
-// closes Lost, and sends statement for this hold's name and holder, so a row another holder has
-// taken is left alone and wakes nobody. doing names the call in the error it wraps.
 func (h *Hold) end(ctx context.Context, doing, statement string) error {
 	h.stop()
 	<-h.done
@@ -316,11 +274,6 @@ func HoldToken(ctx context.Context, db Holds, name string) (token string, remain
 	return token, time.Duration(micros) * time.Microsecond, nil
 }
 
-// renew renews the hold every Renew until ctx ends or the hold is lost. Each renewal waits at most
-// Renew for its answer, and the renewals tick on a clock.Ticker on the hold's clock, whose next
-// tick is armed once this renewal is done. The send time is read before the statement leaves,
-// because the database stamps the new expiry no earlier than the statement arrives, and only that
-// order keeps the loss deadline Margin ahead of the row's lapse.
 func (h *Hold) renew(ctx context.Context) {
 	defer close(h.done)
 	renewals := clock.NewTicker(h.opts.Clock, h.opts.Renew, false)
@@ -353,9 +306,6 @@ func (h *Hold) renew(ctx context.Context) {
 	}
 }
 
-// confirm moves the loss deadline to sent + TTL - Margin for a renewal that was sent at sent and
-// affected the row. A deadline that has already passed is final, so a renewal confirmed after it
-// loses the hold rather than reviving it.
 func (h *Hold) confirm(sent time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -370,9 +320,6 @@ func (h *Hold) confirm(sent time.Time) {
 	h.timer.Reset(h.deadline.Sub(h.opts.Clock.Now()))
 }
 
-// expire is the deadline timer's callback. A renewal confirmed while the timer was firing has
-// already moved the deadline and reset the timer, so only a deadline that has truly passed loses
-// the hold.
 func (h *Hold) expire() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -382,8 +329,6 @@ func (h *Hold) expire() {
 	h.loseLocked()
 }
 
-// lose closes Lost, once, and pulls a deadline still ahead back to now, so Deadline agrees with
-// Lost.
 func (h *Hold) lose() {
 	h.mu.Lock()
 	defer h.mu.Unlock()

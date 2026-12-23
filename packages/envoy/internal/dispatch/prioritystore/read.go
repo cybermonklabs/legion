@@ -13,10 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// tupleColumns is what every tuple read answers, in the order scanTuples takes them.
 const tupleColumns = `seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted`
 
-// nodeColumns is what every node read answers, in the order scanNode takes them.
 const nodeColumns = `kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event`
 
 // AdvancesTupleRead is the one reading of the tuple log the `advances` relation is answered by:
@@ -258,7 +256,6 @@ func Timeline(ctx context.Context, q store.Queryer, id string) ([]Tuple, error) 
 	return scanTuples(rows)
 }
 
-// scanNode reads one node row, as Read and List both take it.
 func scanNode(row pgx.Row) (Node, error) {
 	var node Node
 	var attributes, madeBy []byte

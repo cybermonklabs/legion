@@ -44,9 +44,6 @@ func main() {
 	}
 }
 
-// report is what the command prints: the project and the moment of the reading, the number of
-// issues it read facts for and how many of them it read by a plan whose steps are not the default
-// steps (independent.Reading's OtherSteps), and one entry for each of those issues, in key order.
 type report struct {
 	Project          string    `json:"project"`
 	Moment           time.Time `json:"moment"`
@@ -55,9 +52,6 @@ type report struct {
 	Facts            []entry   `json:"facts"`
 }
 
-// entry is one issue's facts, each under the name of the issue_facts column it is compared with:
-// the hours by phase, the work time, the review rounds and the tree root, beside whether the issue
-// is that root.
 type entry struct {
 	IssueKey     string             `json:"issue_key"`
 	HoursByPhase map[string]float64 `json:"hours_by_phase"`
@@ -67,8 +61,6 @@ type entry struct {
 	RootKey      string             `json:"root_key"`
 }
 
-// run reads the project at the moment to names, this moment where it names none, and writes the
-// report to out.
 func run(ctx context.Context, out io.Writer, project, database, to string) error {
 	if project == "" {
 		return fmt.Errorf("name the project to read with -project")

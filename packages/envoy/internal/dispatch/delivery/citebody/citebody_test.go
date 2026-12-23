@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// TestABodyCountsEveryReadAndANilCountNone: a pass counts once, each span counts its bytes and
-// the longest is kept, and a Body made with nil reads answers the same and counts nothing.
 func TestABodyCountsEveryReadAndANilCountNone(t *testing.T) {
 	const text = "ab #12 cd #345"
 	re := regexp.MustCompile(`#([0-9]+)`)

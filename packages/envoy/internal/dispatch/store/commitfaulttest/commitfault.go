@@ -35,16 +35,13 @@ const (
 // Fault is the fault a pool's connections meet. Wrap its dial into the pool's configuration
 // (pgx.ConnConfig.DialFunc) before the pool opens.
 type Fault struct {
-	mu     sync.Mutex
-	mode   Mode
-	marker string
-	armed  bool
-	cut    bool
-	// AfterCommit runs once Postgres answered a forwarded commit, before the client is told of the
-	// lost answer: a write another connection makes after the commit.
+	mu          sync.Mutex
+	mode        Mode
+	marker      string
+	armed       bool
+	cut         bool
 	AfterCommit func()
-	// Held receives the connection whose commit a Held fault keeps.
-	Held chan *Conn
+	Held        chan *Conn
 }
 
 // New is a Fault no commit meets until Arm.
@@ -61,7 +58,6 @@ func (f *Fault) Arm(mode Mode, marker string) {
 	f.mode, f.marker, f.armed = mode, marker, true
 }
 
-// take is the mode a commit of a transaction that sent marked meets, which disarms the fault.
 func (f *Fault) take(marked bool) Mode {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -124,9 +120,6 @@ type Conn struct {
 	keep     atomic.Bool
 }
 
-// scan reads p, whole frontend messages: commit is whether it holds the simple query COMMIT, opens
-// and ends whether it holds a simple query that opens or ends a transaction block, and executes
-// whether a Sync in it ends a statement it runs, a simple query or an Execute.
 func scan(p []byte) (commit, opens, ends, executes bool) {
 	var execute bool
 	for len(p) >= 5 {
@@ -157,7 +150,6 @@ func scan(p []byte) (commit, opens, ends, executes bool) {
 	return commit, opens, ends, executes
 }
 
-// hasReady is whether p, Postgres's answers from a message's start, holds a whole ReadyForQuery.
 func hasReady(p []byte) bool {
 	for len(p) >= 5 {
 		size := int(binary.BigEndian.Uint32(p[1:5]))
@@ -172,7 +164,6 @@ func hasReady(p []byte) bool {
 	return false
 }
 
-// readUntilReady reads Postgres's answers on conn up to its ReadyForQuery.
 func readUntilReady(conn net.Conn) error {
 	header := make([]byte, 5)
 	for {
@@ -201,7 +192,6 @@ func (c *Conn) Write(p []byte) (int, error) {
 		c.marked = true
 	}
 	commit, opens, ends, executes := scan(p)
-	// A marked statement outside a transaction block commits at its Sync, with no COMMIT.
 	autocommit := c.marked && !c.inBlock && !opens && executes
 	c.inBlock = (c.inBlock || opens) && !ends
 	if !commit && !autocommit {
@@ -237,7 +227,6 @@ func (c *Conn) Read(p []byte) (int, error) {
 		if c.broken.Load() {
 			return 0, io.ErrUnexpectedEOF
 		}
-		// A read begun before the commit went can be the one its answer arrives on.
 		if n == 0 || !c.dropping.Load() {
 			return n, err
 		}
@@ -249,8 +238,6 @@ func (c *Conn) Read(p []byte) (int, error) {
 	return 0, io.ErrUnexpectedEOF
 }
 
-// drop takes in the rest of the commit's answer, up to its ReadyForQuery, then loses it: the cut,
-// the write AfterCommit makes, and the end of the connection all come after Postgres committed.
 func (c *Conn) drop() {
 	buffer := make([]byte, 4096)
 	for !hasReady(c.answer) {

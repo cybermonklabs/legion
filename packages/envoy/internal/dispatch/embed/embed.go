@@ -57,7 +57,7 @@ func EstimateTokens(texts []string) int {
 // not.
 func BoundedBytes(t string) int {
 	if len(t) <= MaxInputRunes {
-		return len(t) // no more runes than bytes, so nothing is cut
+		return len(t)
 	}
 	runes := 0
 	for i := range t {
@@ -69,10 +69,6 @@ func BoundedBytes(t string) int {
 	return len(t)
 }
 
-// boundBatch checks one Embed call's texts against a place's batch limit and returns them each
-// truncated to MaxInputRunes runes (text.HeadRunes), the form both clients send. No texts comes
-// back as nil, nil: a caller answers that call with no vectors and no error, before any other
-// check.
 func boundBatch(texts []string, limit int) ([]string, error) {
 	if len(texts) == 0 {
 		return nil, nil
@@ -100,16 +96,8 @@ const (
 // Limits are one place's numbers: its batch limit, the bytes one background call carries and its
 // quota's background share.
 type Limits struct {
-	// MaxBatchTexts is the most texts one Embed call accepts.
-	MaxBatchTexts int
-	// MaxBatchBytes is the most UTF-8 bytes of text (BoundedBytes, summed over the call's texts)
-	// one background Embed call carries, so the call finishes inside the time the embedding queue
-	// gives it (embedqueue's callBound); 0 means no budget, and only MaxBatchTexts and the queue's
-	// token ceiling bound a call. The client does not enforce it: embedqueue's chunkForBudget sizes
-	// every call it makes to fit.
-	MaxBatchBytes int
-	// BackgroundTokensPerMinute is the most estimated tokens (EstimateTokens) a minute
-	// background work may spend, leaving the rest of the place's quota to live search queries.
+	MaxBatchTexts             int
+	MaxBatchBytes             int
 	BackgroundTokensPerMinute int
 }
 
@@ -117,15 +105,8 @@ type Limits struct {
 // one could not be built at boot) means meaning search is off everywhere: search.go answers
 // keyword-only and says so, and embedqueue.Run never starts.
 type Embedder interface {
-	// Embed returns one vector per text, in the same order, embedded as inputType. It returns one
-	// error for the whole batch: the model service either embeds every text in a call or answers
-	// an error, so there is no partial result to salvage from a failed call.
 	Embed(ctx context.Context, texts []string, inputType InputType) ([][]float32, error)
-	// Identity names the model and the place that embedded a vector: the value embeddings.model
-	// records, and the one search compares a stored vector against, so a vector from another
-	// model or place is never ranked against this embedder's query vector.
 	Identity() string
-	// Limits reports this embedder's own batch limits and background token budget.
 	Limits() Limits
 }
 
@@ -139,10 +120,8 @@ const (
 	PlaceDev     = "dev"
 )
 
-// azureIdentityPrefix begins every AzureClient identity, "azure:<endpoint host>/<deployment>".
 const azureIdentityPrefix = PlaceAzure + ":"
 
-// devIdentityPrefix begins DevClient's identity, "dev:<recipe>".
 const devIdentityPrefix = PlaceDev + ":"
 
 // IdentityPlace names the place and the model an embedder identity records: AzureClient's is
@@ -191,28 +170,18 @@ func IsOutage(err error) bool {
 	return errors.As(err, &marked) && marked.Outage()
 }
 
-// throttleError marks a client's own throttle for IsThrottled, keeping the cause's text and
-// letting errors.Is/As reach the cause.
 type throttleError struct{ err error }
 
 func (e *throttleError) Error() string   { return e.err.Error() }
 func (e *throttleError) Unwrap() error   { return e.err }
 func (e *throttleError) Throttled() bool { return true }
 
-// outageError marks a client's own outage for IsOutage, as throttleError marks a throttle.
 type outageError struct{ err error }
 
 func (e *outageError) Error() string { return e.err.Error() }
 func (e *outageError) Unwrap() error { return e.err }
 func (e *outageError) Outage() bool  { return true }
 
-// timedOut reports whether err ended a call that ran out of time - any error in err's chain whose
-// Timeout method answers true (nettimeout.InChain: a deadline such as AzureClient's
-// azureRequestTimeout, or a network timeout in either shape net/http gives a read that timed out) -
-// while ctx, the caller's own context, is still live. A call whose caller's context ended says
-// nothing about the service, so it is no outage. Each client marks such a failure for IsOutage, so
-// a call that ran out of time does not speed RateLimitedEmbedder up as an untroubled call does, and
-// a canary that ran out of time backs it off.
 func timedOut(ctx context.Context, err error) bool {
 	if err == nil || ctx.Err() != nil {
 		return false

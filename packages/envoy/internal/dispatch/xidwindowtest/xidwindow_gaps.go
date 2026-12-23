@@ -34,8 +34,6 @@ type XidGap struct {
 	Counted    bool
 }
 
-// xidGoStates is the time a goroutine spent over a stretch of the trace in each state the rig
-// reads (xidTraceReading.goStates).
 type xidGoStates struct {
 	Runnable, Waiting, Syscall time.Duration
 }
@@ -69,9 +67,6 @@ func (g XidGap) Made() time.Duration {
 	return min(g.Clock-g.GoRunnable, g.Ran+g.Asleep()+g.GoWaiting)
 }
 
-// xidStretch reads the stretch from to to off thread's clocks, from's reading and to's, where both
-// were read on it, and off the execution trace of the goroutine running on that thread, where the
-// rig took one (reading).
 func xidStretch(from, to time.Time, fromClock, toClock xidThreadClock, thread int, reading *xidTraceReading) XidGap {
 	span := XidGap{Clock: max(to.Sub(from), 0)}
 	if thread != 0 && fromClock.thread == thread && toClock.thread == thread {
@@ -87,9 +82,6 @@ func xidStretch(from, to time.Time, fromClock, toClock xidThreadClock, thread in
 	return span
 }
 
-// xidGapBetween is the gap from before's end to after's start, read where both were sent from the
-// thread their transaction's goroutine was locked to (xidStretch), with the softirqs its CPU ran
-// meanwhile (countGap).
 func xidGapBetween(before, after XidStatement, reading *xidTraceReading) XidGap {
 	thread := before.locked
 	if after.locked != thread {
@@ -100,7 +92,6 @@ func xidGapBetween(before, after XidStatement, reading *xidTraceReading) XidGap 
 	return gap
 }
 
-// span is the statement's own stretch, from its Start to its End, read as a gap is (xidStretch).
 func (s XidStatement) span(reading *xidTraceReading) XidGap {
 	return xidStretch(s.Start, s.End, s.started, s.ended, s.locked, reading)
 }

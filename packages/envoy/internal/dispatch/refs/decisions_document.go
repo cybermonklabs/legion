@@ -44,8 +44,6 @@ const RetiredOwedAgain = `(
 	or exists (select 1 from doc_checkpoints c where c.artifact_id = r.artifact_id and c.ceiling > r.updates_through)
 )`
 
-// retiredVersionAboveMark is RetiredOwedAgain's version term, which DecisionsDocumentOf's past-cut
-// form reads alone.
 // kept for one release: decisions-documents-fn
 const retiredVersionAboveMark = `(select v.number from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1) > r.versions_through`
 

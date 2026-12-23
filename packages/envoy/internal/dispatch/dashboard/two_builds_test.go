@@ -24,23 +24,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// twoBuildsSigningKey is what the routers below sign cookies with. No test here holds a cookie: a
-// caller that signs in names itself in identity.UserHeader, and the key is there because
-// BuildAppContext requires one.
 var twoBuildsSigningKey = auth.SingleSigningKey("two-builds-asset-test-key")
 
-// newAssetRouter is a Dispatch process serving the build at distDir, with assets behind it for a
-// file that build does not hold: routes.AppContext's WebDistDir and AssetStore, as cmd/dispatch
-// wires them (startup_services.go) after it publishes its own build (startup_database.go). A
-// caller signs in by naming itself in identity.UserHeader (identity.HeaderIdentity), which
-// records the person.
 func newAssetRouter(t *testing.T, pool *store.Pool, distDir string, assets routes.AssetStore) http.Handler {
 	t.Helper()
 	people := peoplestore.NewPgPeopleStore(pool, twoBuildsSigningKey, nil)
 	caller := identity.HeaderIdentity{People: people}
 	broker := events.NewBroker()
-	// BuildAppContext requires a document service, which the test shuts down once the router's
-	// background work has ended; nothing here reads a document.
 	documents := docs.New(docs.Deps{Events: broker, Identity: caller})
 	t.Cleanup(func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
@@ -65,22 +55,9 @@ func newAssetRouter(t *testing.T, pool *store.Pool, distDir string, assets route
 	return handler
 }
 
-// A file of either build answers 200 with its own bytes from either process, whichever build that
-// process serves: the one that holds the file on disk reads it there, and the one that does not
-// reads it from the store both published into. That is what a rolling update or a rollback leaves
-// a reader with - a page one process served, asking another for the chunks of its own build - and
-// it is the claim the browser suite's two-process row used to make over two live servers
-// (two-builds.multiprocess.e2e.ts), made here at the seam that answers it: routes.staticHandler
-// (routes/router.go) over WebDistDir, falling back to the AssetStore (routes/assets.go) that
-// dashboard.Publish fills at boot (INFRA-1404).
 func TestEveryAssetOfBothBuildsAnswersFromEitherProcess(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	ctx := context.Background()
-	// Vite hashes every asset name, so two builds share a name only where the bytes are the same.
-	// Of the names below, every asset carries its build's marker but two: the shared runtime
-	// chunk, the one path both builds publish, and the font, which the first build holds alone.
-	// index.html and the favicon stand outside assets/ and source-maps/, which Publish stores
-	// (listAssets), and the rows below read only assets/.
 	shared := []byte("export const shared = true")
 	firstFiles := map[string][]byte{
 		"index.html":               page("/assets/index-a1.js", "a1"),
@@ -141,12 +118,6 @@ func TestEveryAssetOfBothBuildsAnswersFromEitherProcess(t *testing.T) {
 			}
 			for _, process := range processes {
 				t.Run(build.name+"'s "+path+" from "+process.name, func(t *testing.T) {
-					// What the row is for: where the file is not the serving build's own, that
-					// process's dist must not hold it, so the 200 below can only have come from
-					// the asset store - routes.staticHandler (routes/router.go) reads WebDistDir
-					// first and falls back to the AssetStore (routes/assets.go) for what it
-					// lacks. The shared runtime chunk is in both dists, and both processes read
-					// it from their own.
 					if _, own := process.files[path]; !own {
 						local := filepath.Join(process.dist, filepath.FromSlash(path))
 						if _, err := os.Stat(local); !errors.Is(err, fs.ErrNotExist) {
@@ -175,13 +146,6 @@ func TestEveryAssetOfBothBuildsAnswersFromEitherProcess(t *testing.T) {
 	}
 }
 
-// Each build's source map answers 200 with its own bytes from either process, whichever build that
-// process serves, to a signed-in caller: GET /api/v2/source-maps/{file} reads it from the store both
-// builds published into (Publish, NewStore), through the router's adapter of that store (apiAssets
-// in routes.BuildAppContext), and never from the process's own dist, which holds its own build's
-// map alone. A well-formed name no build stored is 404 SOURCE_MAP_NOT_FOUND, the store's miss
-// (routes.ErrAssetNotFound) as that adapter answers it to the API, and a request with no credential
-// is 401 NO_IDENTITY.
 func TestEverySourceMapOfBothBuildsAnswersFromEitherProcess(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	ctx := context.Background()
@@ -206,7 +170,6 @@ func TestEverySourceMapOfBothBuildsAnswersFromEitherProcess(t *testing.T) {
 	}
 
 	assets := NewStore(pool)
-	// serve is a process serving the build at dist, behind a server the test closes as it ends.
 	serve := func(dist string) *httptest.Server {
 		server := httptest.NewServer(newAssetRouter(t, pool, dist, assets))
 		t.Cleanup(server.Close)
@@ -219,8 +182,6 @@ func TestEverySourceMapOfBothBuildsAnswersFromEitherProcess(t *testing.T) {
 		{name: "the process serving the first build", server: serve(firstDist)},
 		{name: "the process serving the second build", server: serve(secondDist)},
 	}
-	// get reads GET /api/v2/source-maps/<file> from server, signed in as a person where signedIn
-	// says so and with no credential otherwise.
 	get := func(t *testing.T, server *httptest.Server, file string, signedIn bool) (*http.Response, []byte) {
 		t.Helper()
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/api/v2/source-maps/"+file, nil)
@@ -241,7 +202,6 @@ func TestEverySourceMapOfBothBuildsAnswersFromEitherProcess(t *testing.T) {
 		}
 		return response, body
 	}
-	// requireRefusal fails unless response is status with the refusal code.
 	requireRefusal := func(t *testing.T, what string, response *http.Response, body []byte, status int, code string) {
 		t.Helper()
 		var refusal struct {

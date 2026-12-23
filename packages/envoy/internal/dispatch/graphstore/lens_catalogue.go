@@ -38,9 +38,6 @@ type LensKind struct {
 	ID, Words, Source, Reference string
 }
 
-// lensKindWriter is who a lens kind added after the seed is made by: the command that adds one
-// (`envoy-dispatch lens-kind-add`), which runs with the database credential alone and acts for no
-// person. The seed's own nodes are made by the migration's writer, `lens-catalogue`.
 var lensKindWriter = model.Actor{Kind: "system", ID: "lens-kind-add"}
 
 // ErrLensKindHeld refuses a lens kind whose id the catalogue already holds, at any state: a kind
@@ -90,7 +87,6 @@ func AddLensKind(ctx context.Context, tx pgx.Tx, kind LensKind, at time.Time) (s
 		return "", &LensKindHeldError{ID: kind.ID}
 	}
 	source := uuid.NewString()
-	// Ascending (kind, id), the order a write takes its node rows in: constraint before lens_kind.
 	constraint := Node{
 		Kind: KindConstraint, ID: source, Supertag: KindConstraint,
 		Visibility: VisibilityProject, State: StateLive,
@@ -121,8 +117,6 @@ func AddLensKind(ctx context.Context, tx pgx.Tx, kind LensKind, at time.Time) (s
 	return source, nil
 }
 
-// checkLensKind refuses a kind the catalogue cannot hold (ErrLensKindMalformed), naming each
-// part that is wrong.
 func checkLensKind(kind LensKind) error {
 	var problems []string
 	if ref, ok := text.ParseRef("dispatch://"+KindLensKind+"/"+kind.ID, text.Origins{}); !ok || ref.Kind != KindLensKind || ref.ID != kind.ID {

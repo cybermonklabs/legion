@@ -6,10 +6,6 @@ import (
 	"time"
 )
 
-// TestATakeOverStepsRetryKeepsItsSchedule: a take-over step that keeps failing (retryHeld) waits
-// 250 ms after its first failed try, twice as long after each try after it, and 2 s after every
-// try once the doubling reaches it, read as retryHeld reads it: takeOverBackoff's Next of nothing,
-// then Next of the wait it last used.
 func TestATakeOverStepsRetryKeepsItsSchedule(t *testing.T) {
 	t.Parallel()
 	want := []time.Duration{250 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second, 2 * time.Second}

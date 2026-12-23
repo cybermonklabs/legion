@@ -32,7 +32,7 @@ type Input struct {
 	Evaluation   mergewindow.Evaluation
 	Results      map[int]IssueResults
 	Size         int
-	Excluded     map[int][]string // number -> excluded heads
+	Excluded     map[int][]string
 	StacksProven bool
 }
 
@@ -98,8 +98,6 @@ func Build(in Input) Group {
 		group.LeftOut = append(group.LeftOut, out)
 		decided[number] = true
 	}
-	// own judges the facts of admission's pull request alone, once: whether the bot may take it
-	// into a unit. One it may not take has its row, unless it is not the bot's.
 	own := func(admission mergewindow.Admission) bool {
 		number := admission.Number
 		if r, judged := ready[number]; judged {
@@ -203,9 +201,6 @@ func memberOf(pr mergewindow.PullRequest, run []int) Member {
 	return m
 }
 
-// upperLayers is, by layer, the pull requests of the admission list whose run stands on it: the
-// layer right below each one in its run. A layer two of them stand on is a fork no GitHub stack
-// makes, so neither is a layer of its unit.
 func upperLayers(trunks map[int]mergewindow.Trunk, admitted map[int]mergewindow.Admission) map[int][]int {
 	uppers := map[int][]int{}
 	for number, t := range trunks {

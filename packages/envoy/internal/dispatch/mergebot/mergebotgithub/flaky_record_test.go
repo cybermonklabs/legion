@@ -93,8 +93,6 @@ func TestFlakyRecordACompleteRecordWithoutTheRowIsFalseWithNoError(t *testing.T)
 	confirms(t, selectedRecord(t, recordFixture(t)), "//pkg:x_test", strings.Repeat("b", 64), 99, recordTime("2026-12-09T01:00:00Z"), false)
 }
 
-// A main record of a repository whose objects GitHub names in SHA-256 names its main commit by 64
-// hex digits, and its rows admit as a SHA-1 repository's 40 do (the test above them).
 func TestFlakyRecordOfASHA256RepositoryAdmitsItsRow(t *testing.T) {
 	data := changedRecord(t, func(m map[string]any) {
 		rows := m["confirmed_flaky"].([]any)

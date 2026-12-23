@@ -50,8 +50,6 @@ func TestAnIssueAttributeNamesExactlyOneIssue(t *testing.T) {
 	}
 }
 
-// Each row observes a different scalar path. In particular, losing the encoder arm must not
-// erase the other attributes of a block, and an issue is not a same-issue block pointer.
 func TestEveryIssueAttributeReaderPreservesItsReference(t *testing.T) {
 	t.Parallel()
 	doc, err := Parse(issueTask)
@@ -110,9 +108,6 @@ func TestEveryIssueAttributeReaderPreservesItsReference(t *testing.T) {
 	}
 }
 
-// plan_task's issue is read from version 17, N, and created from version 19, the version that
-// writes it. Builds of 17 and 18 read it and refuse to create it, and a build of 19 creates it
-// (TestThisBuildCreatesTheDecisionGroupAndTheFiveElementsOf19 holds this build to that).
 func TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion(t *testing.T) {
 	const creates = 19
 	requireReadFromAndWrittenFrom(t, Element{Kind: AttributeElement, Block: "plan_task", Name: "issue"}, 17, creates,

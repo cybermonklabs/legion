@@ -37,12 +37,8 @@ func DocumentRolePredicate(alias, role string) string {
 // it that way.
 var AliasedVerificationRole = DocumentRolePredicate("a", model.ArtifactRoleVerification)
 
-// gateRoot uses the same project prefix as legionProjectOf. A parent in another project
-// does not put the issue under that project's gate or remove it from its own.
 const gateRoot = `(i.parent_key is null or split_part(i.parent_key, '-', 1) <> i.project_key)`
 
-// gateStoredSteps is the project's stored list without the retired `decisions` step, as every
-// read of a stored list reads it (gatedStepsWithout): a list of that step alone is [spec].
 // kept for one release: check-narrowings
 const gateStoredSteps = `case when p.gated_steps = array['` + RetiredDecisionsStep + `']::text[] then array['` + model.GatedStepSpec + `']::text[] ` +
 	`else array_remove(p.gated_steps, '` + RetiredDecisionsStep + `') end`
@@ -101,8 +97,6 @@ var GateVersions = GateArtifactsTerms + `
 	from gate_issues i left join gate_artifacts d on d.key = i.key
 `
 
-// openApprovalAsksSelect is the select list shared by the present and historical request reads,
-// in scanOpenApprovalRequests order.
 const openApprovalAsksSelect = `
 		select a.id::text, a.author, document ->> 'artifact_id', a.approval -> 'documents', ` + WaitingOnExpression
 

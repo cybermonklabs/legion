@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Most rows below run inside a synctest bubble, so the loop's timers run on a fake clock: an hour
-// of idleness costs nothing, and a pass's start time is exact. The lease in those rows is a fake
-// of Exclusive's shape (fakeLease); the last row takes a real one from Postgres.
-
-// signal wakes the loop the way a pglisten.Hub does: a non-blocking send into a buffer of one.
 func signal(wake chan struct{}) {
 	select {
 	case wake <- struct{}{}:
@@ -29,8 +24,6 @@ func signal(wake chan struct{}) {
 	}
 }
 
-// runLoop runs loop with exclusive in place of Exclusive until the returned cancel is called, and
-// done closes once it has returned.
 func runLoop(loop duty.WokenLoop, exclusive duty.ExclusiveFunc) (cancel context.CancelFunc, done <-chan struct{}) {
 	ctx, cancel := context.WithCancel(context.Background())
 	finished := make(chan struct{})
@@ -41,8 +34,6 @@ func runLoop(loop duty.WokenLoop, exclusive duty.ExclusiveFunc) (cancel context.
 	return cancel, finished
 }
 
-// stop checks that the loop returns after cancellation without another wake or tick.
-// A blocking receive would let a loop that ignored its cancel keep ticking until go test's alarm.
 func stop(t *testing.T, loop string, cancel context.CancelFunc, done <-chan struct{}) {
 	t.Helper()
 	cancel()
@@ -54,7 +45,6 @@ func stop(t *testing.T, loop string, cancel context.CancelFunc, done <-chan stru
 	}
 }
 
-// wantPassesAt fails unless the passes started exactly offsets after start, and no other pass did.
 func wantPassesAt(t *testing.T, passes *passClock, start time.Time, offsets ...time.Duration) {
 	t.Helper()
 	at := passes.times()
@@ -72,7 +62,6 @@ func wantPassesAt(t *testing.T, passes *passClock, start time.Time, offsets ...t
 	}
 }
 
-// noLease is an exclusive the rows without a lease never call.
 func noLease(t *testing.T) duty.ExclusiveFunc {
 	return func(context.Context, *slog.Logger, duty.Leases, string, time.Time, time.Duration, func(context.Context)) bool {
 		t.Error("a loop with no lease asked for one")
@@ -80,8 +69,6 @@ func noLease(t *testing.T) duty.ExclusiveFunc {
 	}
 }
 
-// After its boot pass a loop with no wake and no due time does nothing at all - no pass in an hour,
-// so no timer is armed either, since an armed timer would have fired one.
 func TestAWokenLoopRunsOnceAtStartAndThenNothingWhileIdle(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -98,9 +85,6 @@ func TestAWokenLoopRunsOnceAtStartAndThenNothingWhileIdle(t *testing.T) {
 	})
 }
 
-// Idle is called each time the loop is about to wait with nothing owed and nothing due, and not
-// while a pass's due time is armed: here the boot pass asks to run again 10 s on, so the loop is
-// first idle after that pass, and again after the pass a later wake earns.
 func TestAWokenLoopReportsIdleOnlyWithNothingOwedOrDue(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -136,9 +120,6 @@ func TestAWokenLoopReportsIdleOnlyWithNothingOwedOrDue(t *testing.T) {
 	})
 }
 
-// Wakes that arrive inside MinGap of a pass's start collapse into one pass at the end of the gap,
-// so a loop under load runs no more often than the timer it replaced; a wake after the gap runs at
-// once.
 func TestWakesInsideTheMinimumGapCollapseIntoOnePass(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -164,8 +145,6 @@ func TestWakesInsideTheMinimumGapCollapseIntoOnePass(t *testing.T) {
 	})
 }
 
-// A change that lands while a pass runs may have been read too early by it, so its wake earns one
-// more pass after the gap.
 func TestAWakeDuringAPassEarnsAPassAfterIt(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -202,16 +181,12 @@ func TestAWakeDuringAPassEarnsAPassAfterIt(t *testing.T) {
 	})
 }
 
-// A wake already in the channel when the loop starts (a pglisten.Hub signals its wake after its
-// LISTEN, so one usually is) earns a pass after the boot pass: the boot pass takes no wake, so it
-// never serves one in place of the pass the wake is owed. The loop then rests, with no timer.
 func TestAWakeWaitingAtBootEarnsAPassAfterTheBootPass(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var passes passClock
 		wake := make(chan struct{}, 1)
 		signal(wake)
-		// rests holds, for each time the loop reported a rest, how many passes it had run.
 		var rests []int
 		booted := time.Now()
 		cancel, done := runLoop(duty.WokenLoop{
@@ -232,7 +207,6 @@ func TestAWakeWaitingAtBootEarnsAPassAfterTheBootPass(t *testing.T) {
 	})
 }
 
-// A due time a pass returns fires one pass, and only one: the next pass returns none.
 func TestADueTimeAPassReturnsFiresOnce(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -256,8 +230,6 @@ func TestADueTimeAPassReturnsFiresOnce(t *testing.T) {
 	})
 }
 
-// Each pass's due time replaces the one before: a pass woken before the first due time that
-// returns a later one moves the timer there, and nothing fires at the first.
 func TestALaterPassesDueTimeReplacesTheEarlierOne(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -288,8 +260,6 @@ func TestALaterPassesDueTimeReplacesTheEarlierOne(t *testing.T) {
 	})
 }
 
-// A due time sooner than MinGap after the pass that returned it waits out the gap: a pass asking
-// to run again at once cannot make the loop poll faster than its gap.
 func TestADueTimeWaitsOutTheMinimumGap(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -313,10 +283,6 @@ func TestADueTimeWaitsOutTheMinimumGap(t *testing.T) {
 	})
 }
 
-// With no MinGap a leased loop runs at most one pass at a time and owes at most one: five wakes
-// during a pass of one second earn one pass, which starts as that pass ends, and a wake after both
-// passes runs a pass at once. A lease no other process holds makes no retry, so Retry, ten seconds
-// here, holds nothing, and a leased loop with no MinGap runs.
 func TestWakesDuringAPassMakeOneOwedPassAtItsEnd(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -330,7 +296,6 @@ func TestWakesDuringAPassMakeOneOwedPassAtItsEnd(t *testing.T) {
 			Retry: 10 * time.Second,
 			Pass: func(ctx context.Context) time.Time {
 				passes.record()
-				// The pass's own time on the bubble's clock, the row's subject, not a wait.
 				_ = clock.Real().Sleep(ctx, time.Second)
 				return time.Time{}
 			},
@@ -347,8 +312,6 @@ func TestWakesDuringAPassMakeOneOwedPassAtItsEnd(t *testing.T) {
 	})
 }
 
-// A Backoff's waits begin at First and double up to Max, and Reset begins them again at First:
-// 250 ms doubling to the 10 s the Legion facts consumer retries a held-back event by at most.
 func TestABackoffDoublesFromItsFirstWaitToItsMaxUntilReset(t *testing.T) {
 	t.Parallel()
 	b := duty.Backoff{First: 250 * time.Millisecond, Max: 10 * time.Second}
@@ -367,9 +330,6 @@ func TestABackoffDoublesFromItsFirstWaitToItsMaxUntilReset(t *testing.T) {
 	}
 }
 
-// fakeLease is Exclusive's shape over a lease the test controls: it refuses the first refusals
-// attempts, as a lease held by another process (or one that could not be taken) does, and runs the
-// pass on every attempt after. It records each attempt's time, name, due time and period.
 type fakeLease struct {
 	mu       sync.Mutex
 	refusals int
@@ -394,11 +354,6 @@ func (f *fakeLease) exclusive(ctx context.Context, _ *slog.Logger, _ duty.Leases
 	return true
 }
 
-// A pass refused its lease is retried every Retry, plus up to a tenth again, until a pass of its
-// own runs, with no wake: the process holding the lease may have read before the change that woke
-// this loop. Once it has run, the loop is idle again. Every attempt goes through the lease named
-// for the loop, with no period and no due time.
-//
 //nolint:paralleltest // it fixes duty.JitterN (fixJitter), the package variable every jittered wait reads.
 func TestARefusedLeaseIsRetriedUntilAPassOfItsOwnRuns(t *testing.T) {
 	const retry = 2 * time.Second
@@ -435,9 +390,6 @@ func TestARefusedLeaseIsRetriedUntilAPassOfItsOwnRuns(t *testing.T) {
 	})
 }
 
-// Cancelling the context returns the loop at once from every wait: idle, a retry's wait, a gap's
-// wait. A pass shutdown cut short reports it did not run, and the loop returns rather than
-// retrying it.
 func TestAWokenLoopReturnsAtOnceWhenItsContextEnds(t *testing.T) {
 	t.Parallel()
 	returnsAtOnce := func(t *testing.T, cancel context.CancelFunc, done <-chan struct{}) {
@@ -491,8 +443,6 @@ func TestAWokenLoopReturnsAtOnceWhenItsContextEnds(t *testing.T) {
 	})
 }
 
-// A lease another session holds keeps both the boot attempt and a retry from running the pass.
-// After that session gives the lease back, the next retry runs the pass without a wake.
 func TestRunWokenRetriesALeaseHeldElsewhereUntilThePassRuns(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -551,10 +501,6 @@ func TestRunWokenRetriesALeaseHeldElsewhereUntilThePassRuns(t *testing.T) {
 	testwait.Receive(t, "the woken pass after the lease was released", ran)
 }
 
-// A signal of the wake reaches the flagged wake only once every flag is set, so a pass that takes
-// the flagged signal reads each flag set.
-//
-// Control: a forwarder that sets only the first flag fails it.
 func TestFlagOnWakeSetsEveryFlagBeforeItSignals(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -569,12 +515,6 @@ func TestFlagOnWakeSetsEveryFlagBeforeItSignals(t *testing.T) {
 	}
 }
 
-// Signals that arrive while nothing reads the flagged wake fold into one, as a pglisten.Hub wake's
-// do: the flagged wake keeps a buffer of one and a send that never blocks. Once the one signal is
-// read, the bubble waits for every goroutine to block (synctest.Wait), so a forwarder whose send
-// blocked has delivered the signal it held, and the second read finds it.
-//
-// Control: a forwarder whose send blocks leaves a second signal, and the test fails there.
 func TestFlagOnWakeFoldsSignalsIntoOne(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -600,8 +540,6 @@ func TestFlagOnWakeFoldsSignalsIntoOne(t *testing.T) {
 	})
 }
 
-// A nil wake, which a loop that is not to be woken is given, answers nil: a WokenLoop on it runs at
-// its start and at its due times alone, and no goroutine is started.
 func TestFlagOnWakeOfANilWakeIsNil(t *testing.T) {
 	t.Parallel()
 	var flag atomic.Bool

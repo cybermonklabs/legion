@@ -124,7 +124,7 @@ type AttributesPatch struct {
 // is the value itself; any other ToKind makes it a relation, whose ToKind and ToID address the
 // far end.
 type Tuple struct {
-	Seq              int64 // read-only: the log position a read answers
+	Seq              int64
 	FromKind, FromID string
 	Kind             string
 	ToKind, ToID     string

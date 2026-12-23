@@ -58,7 +58,6 @@ func BearerToken(r *http.Request) (token string, present bool) {
 type SharedAgentTokens struct {
 	values [][]byte
 
-	// callers limits the previous-token line to one per caller every callerLogWindow.
 	callers CallerLog
 }
 
@@ -76,11 +75,6 @@ func ParseSharedAgentTokens(setting string) (*SharedAgentTokens, error) {
 	return tokens, nil
 }
 
-// parseSettingEntries parses a setting that holds one secret value or several separated by
-// whitespace (DISPATCH_AGENT_TOKEN, DISPATCH_SIGNING_KEY), and returns them in order. Whitespace at
-// either end is not a value. It refuses an empty entry (two whitespace characters in a row, a
-// CR LF among them) and an entry that repeats an earlier one, naming each by its position, never
-// its value, since the error reaches the boot log.
 func parseSettingEntries(setting string) ([]string, error) {
 	entries := splitAtEachSpace(strings.TrimSpace(setting))
 	positions := make(map[string]int, len(entries))
@@ -96,8 +90,6 @@ func parseSettingEntries(setting string) ([]string, error) {
 	return entries, nil
 }
 
-// splitAtEachSpace splits s at every whitespace character, so two in a row enclose an empty
-// entry, and an empty s is one empty entry.
 func splitAtEachSpace(s string) []string {
 	var entries []string
 	start := 0
@@ -131,7 +123,6 @@ func MatchesSharedAgentToken(r *http.Request, token string, tokens *SharedAgentT
 		return false
 	}
 	bearer := []byte(token)
-	// entry is the 1-based position of the value the bearer matched, and 0 for none.
 	entry := 0
 	for index, value := range tokens.values {
 		entry = subtle.ConstantTimeSelect(subtle.ConstantTimeCompare(bearer, value), index+1, entry)
@@ -142,9 +133,6 @@ func MatchesSharedAgentToken(r *http.Request, token string, tokens *SharedAgentT
 	return entry != 0
 }
 
-// notePreviousToken logs a request that authenticated with entry, a value after the first, unless
-// its caller was logged within the window (CallerLog). A caller the log has no room to remember is
-// logged on each request.
 func (t *SharedAgentTokens) notePreviousToken(r *http.Request, entry int) {
 	address, userAgent, due, _ := t.callers.Due(r, time.Now())
 	if !due {
@@ -170,7 +158,6 @@ func ForwardedAddress(r *http.Request) string {
 	if address, resolved := r.Context().Value(forwardedAddressKey{}).(string); resolved {
 		return address
 	}
-	// With no range configured no peer is a trusted proxy's, so the reading refuses nothing.
 	address, _ := ResolveForwardedAddress(r, nil)
 	return address
 }
@@ -211,8 +198,6 @@ func ResolveForwardedAddress(r *http.Request, configured []netip.Prefix) (string
 	return peer, nil
 }
 
-// forwardedAddressKey is the context key the address the middleware around the router resolved
-// for a request's caller is carried under (WithForwardedAddress).
 type forwardedAddressKey struct{}
 
 // WithForwardedAddress is ctx carrying address, the caller's address ResolveForwardedAddress
@@ -224,8 +209,6 @@ func WithForwardedAddress(ctx context.Context, address string) context.Context {
 	return context.WithValue(ctx, forwardedAddressKey{}, address)
 }
 
-// peerAddress is the connection's own address without its port, or RemoteAddr as it stands when
-// it holds no port.
 func peerAddress(r *http.Request) string {
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		return host
@@ -233,10 +216,6 @@ func peerAddress(r *http.Request) string {
 	return r.RemoteAddr
 }
 
-// inRanges reports whether address, an IP address written as text, is in one of ranges, read as
-// netaddr.Canonical reads it: an IPv4 address written as IPv6 is the IPv4 address it holds, and a
-// zone is dropped, either of which netip.Prefix.Contains would otherwise find in no IPv4 range.
-// Text that is no IP address is in none.
 func inRanges(address string, ranges []netip.Prefix) bool {
 	if len(ranges) == 0 {
 		return false

@@ -299,17 +299,9 @@ type StepRead struct {
 // the fields of model.PlanTask and of the plan write's body, which the route converts between, so
 // a field added to one alone fails the build.
 type PlanTask struct {
-	ID    string   `json:"id"`
-	Steps []string `json:"steps"`
-	// Needs are the tasks of the plan this task needs, each by its id, as the daemon resolved
-	// them when it took the plan; [] for a task that needs none, and nil where the write carried
-	// no needs (a daemon of the release before), which stores no member and reads as not recorded.
-	// A Dispatch of the release before ignores the member, so a node it stored reads the same.
-	Needs *[]string `json:"needs,omitempty"`
-	// Attesters are the steps of the plan whose attested inputs hold this task, each its task and
-	// its place in that task, as the daemon's engine computes them when it takes the plan; [] for a
-	// task the plan requires no attestation of, and nil where the daemon does not record
-	// attesters. A reader that needs attesters must not treat an omitted list as none required.
+	ID        string          `json:"id"`
+	Steps     []string        `json:"steps"`
+	Needs     *[]string       `json:"needs,omitempty"`
 	Attesters *[]PlanAttester `json:"attesters,omitempty"`
 }
 

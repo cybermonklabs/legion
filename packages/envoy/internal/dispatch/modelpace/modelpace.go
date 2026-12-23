@@ -68,14 +68,9 @@ type Deployment struct {
 
 // Config configures a Pacer.
 type Config struct {
-	// Quotas is each deployment's tokens-per-minute quota, by the deployment's name
-	// (DISPATCH_MODEL_DEPLOYMENT_QUOTAS).
 	Quotas map[string]int
-	// Now replaces time.Now.
-	Now func() time.Time
-	// Sleep waits d, or until ctx is done, which it answers with ctx's error; nil uses the
-	// real clock's Sleep. A test replaces it, with Now, to drive the pacer on a clock of its own.
-	Sleep func(ctx context.Context, d time.Duration) error
+	Now    func() time.Time
+	Sleep  func(ctx context.Context, d time.Duration) error
 }
 
 // Pacer holds the process's limiter of each deployment its callers joined. Build one at boot
@@ -85,22 +80,16 @@ type Pacer struct {
 	now    func() time.Time
 	sleep  func(context.Context, time.Duration) error
 
-	// mu guards every limiter of the pacer, the deployments' and the callers' ceilings, and the
-	// line of calls waiting on each.
 	mu          sync.Mutex
 	deployments map[Deployment]*deployment
 }
 
-// deployment is one deployment's limiter and the settings its rate is chosen from.
 type deployment struct {
-	bucket *bucket
-	// quota is Config.Quotas' value for the deployment, 0 where it names none.
-	quota int
-	// ceiling is the largest ceiling any caller of it sets.
+	bucket  *bucket
+	quota   int
 	ceiling int
 }
 
-// tokensPerMinute is the deployment's rate, 0 where nothing sets one.
 func (d *deployment) tokensPerMinute() int {
 	return cmp.Or(d.quota, d.ceiling)
 }
@@ -119,18 +108,14 @@ func New(cfg Config) *Pacer {
 
 // Share is what one caller asks of a deployment.
 type Share struct {
-	Deployment Deployment
-	// TokensPerMinute is the caller's own setting, the ceiling on its share of the deployment's
-	// limiter; zero or less sets no ceiling of its own, and the deployment's limiter alone paces
-	// it.
+	Deployment      Deployment
 	TokensPerMinute int
 }
 
 // Caller is one caller's share of a deployment: the deployment's limiter, which it shares, and
 // its own ceiling's.
 type Caller struct {
-	pacer *Pacer
-	// buckets are the deployment's limiter, then the caller's own ceiling's where it sets one.
+	pacer   *Pacer
 	buckets []*bucket
 }
 
@@ -202,8 +187,6 @@ func (c *Caller) ReserveBy(ctx context.Context, deadline time.Time, promptRunes,
 	}
 	for {
 		now := p.now()
-		// The call wakes when the next limiter serves it, to take that one's tokens, and its
-		// deadline is weighed against when the last one does.
 		var longest, soonest time.Duration
 		var owed []*bucket
 		for _, b := range w.owed {
@@ -272,9 +255,6 @@ func (c *Caller) leave(w *waiter) {
 	}
 }
 
-// sleepLocked lets p's lock go while w sleeps d, and holds it again. A change to a limiter w
-// waits on wakes it early (bucket.wake), and it answers nil then, as after the whole wait; it
-// answers the sleep's error where ctx ended the sleep or the sleep failed.
 func (p *Pacer) sleepLocked(ctx context.Context, w *waiter, d time.Duration) error {
 	sleepCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -293,7 +273,6 @@ func (p *Pacer) sleepLocked(ctx context.Context, w *waiter, d time.Duration) err
 // has ended (Settle).
 type Reservation struct {
 	caller *Caller
-	// tokens is what the call is charged: Charge's estimate until a settlement replaces it.
 	tokens int
 	waited time.Duration
 }
@@ -322,21 +301,15 @@ func (r *Reservation) Settle(tokens int) {
 
 type waiter struct {
 	tokens int
-	// owed are the limiters that have not served the call yet, in whose lines it waits.
-	owed []*bucket
-	// wake ends the waiter's sleep, nil while it is not asleep.
-	wake context.CancelFunc
+	owed   []*bucket
+	wake   context.CancelFunc
 }
 
 type bucket struct {
-	// perMinute is the limiter's rate and its burst; zero or less paces nothing.
 	perMinute int
-	// tokens is what the limiter held at at: below zero after a settlement that took more than
-	// it held.
-	tokens float64
-	at     time.Time
-	// line is the calls that wait on the limiter, in the order they came.
-	line []*waiter
+	tokens    float64
+	at        time.Time
+	line      []*waiter
 }
 
 func newBucket(now time.Time, perMinute int) *bucket {
@@ -345,8 +318,6 @@ func newBucket(now time.Time, perMinute int) *bucket {
 
 func (b *bucket) paced() bool { return b.perMinute > 0 }
 
-// setRate makes perMinute the limiter's rate and burst from now on, keeping the tokens it holds up
-// to the new burst; a limiter that paced nothing starts full.
 func (b *bucket) setRate(now time.Time, perMinute int) {
 	if perMinute == b.perMinute {
 		return
@@ -372,8 +343,6 @@ func (b *bucket) refill(now time.Time) {
 	b.at = now
 }
 
-// wait is how long w must wait at now for the limiter to hold its tokens and those of every call
-// before it in the line, whose tokens w must not take.
 func (b *bucket) wait(now time.Time, w *waiter) time.Duration {
 	if !b.paced() {
 		return 0
@@ -403,8 +372,6 @@ func (b *bucket) remove(w *waiter) {
 	b.line = slices.DeleteFunc(b.line, func(waiting *waiter) bool { return waiting == w })
 }
 
-// give adds tokens to the limiter, up to a minute's worth; a negative count takes them, below
-// zero where it must, as a settlement's debt does.
 func (b *bucket) give(tokens int) {
 	if b.paced() {
 		b.tokens = min(float64(b.perMinute), b.tokens+float64(tokens))

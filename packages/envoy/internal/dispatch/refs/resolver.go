@@ -32,39 +32,21 @@ import (
 // more carry are no failures at all: the mention stays as the text wrote it, which is what
 // mentions.Mentions does with an answer that leaves it out.
 type Reader struct {
-	// ctx is the write's context, held because mentions.Resolver's methods take none: the reader
-	// lives for one write and is never stored.
 	ctx      context.Context
 	q        store.Queryer
 	kind, id string
 	origins  text.Origins
-	// writer is the author of the source's text, whom its short ids resolve for (Items).
-	writer model.Actor
+	writer   model.Actor
 
-	// source is what the reader reads of its source and not of its writer, which every reader of
-	// one write of that source shares (writtenBy), so the write asks the database once per kind
-	// for it whichever writer's text asks.
 	source *sourceReads
-	// items is the whole id each (kind, scope, prefix) this reader resolved names, "" for one
-	// that names nothing or two items or more, so a body writing the same short id twice is one
-	// query.
-	items map[prefixKey]string
+	items  map[prefixKey]string
 }
 
 type sourceReads struct {
-	// issues is every key a reader was asked about, to whether it names an issue, so the
-	// parts of one ask ask about a repeated key once.
-	issues map[string]bool
-	// questions is the question map of the source's document, loaded at most once (asked), and
-	// nil for a source that belongs to no document or whose map could not be read.
+	issues    map[string]bool
 	questions map[string]text.Ref
 	asked     bool
-	// pending is the document the source's text belongs to for a source whose row this
-	// transaction has queued, which the caller hands over because no read of that row answers
-	// it (NewReaderInScope); nil for a source whose row is stored, whose document the reader
-	// reads with ScopeOf. Either way the read is made at most once, by Questions, and not at
-	// all for a text that names no question block.
-	pending *PendingDocument
+	pending   *PendingDocument
 }
 
 type prefixKey struct {
@@ -110,19 +92,10 @@ func (r *Reader) Origins() text.Origins {
 	return r.origins
 }
 
-// writtenBy is the Reader of the same write for a text of r's source that writer wrote rather
-// than r's own writer - an ask's answer, which its answerer wrote beside the asker's question
-// (askPartPairs). Its short ids resolve for writer, and what does not depend on the writer - the
-// issues a bare key names and the source's question map - it shares with r (sourceReads), so the
-// write still asks the database once per kind for those.
 func (r *Reader) writtenBy(writer model.Actor) *Reader {
 	return &Reader{ctx: r.ctx, q: r.q, writer: writer, kind: r.kind, id: r.id, origins: r.origins, source: r.source}
 }
 
-// writerOf decodes the author a source's row records, a single-actor column, as the writer a
-// Reader of that source resolves for (NewReader). SQL NULL and JSON null - a document version
-// whose row records no author - are nobody recorded, the zero actor; any other value that does
-// not decode as a model.Actor fails the read.
 func writerOf(raw []byte) (model.Actor, error) {
 	var writer model.Actor
 	if raw == nil {
@@ -152,9 +125,6 @@ func writerOf(raw []byte) (model.Actor, error) {
 func (r *Reader) Mentions(body string) []text.Located {
 	located, err := mentions.Mentions(body, r.origins, r)
 	if err != nil {
-		// Unreachable: r answers every failure as nothing resolved and returns none. A build
-		// that gives it a reason to fail must still not fail the write, so the text is indexed
-		// as the grammar alone reads it.
 		r.failed("resolve the references of a text", err)
 		return text.ExtractAt(body, r.origins)
 	}
@@ -230,9 +200,6 @@ func (r *Reader) Questions() (map[string]text.Ref, error) {
 	return source.questions, nil
 }
 
-// scope is the document the source's text belongs to: the one the writer handed over for a row
-// this transaction has only queued (NewReaderInScope), which no read of that row can answer
-// yet, else the one the source's stored row answers for no person (scopeOf).
 func (r *Reader) scope() (string, error) {
 	if pending := r.source.pending; pending != nil {
 		return pending.Scope(r.ctx, r.q)
@@ -277,11 +244,6 @@ func (r *Reader) Items(prefixes []mentions.Prefix) (map[int]string, error) {
 	return resolved, nil
 }
 
-// resolveItem is the whole id key names for the reader's writer, "" where it names nothing or two
-// items or more. It is ResolvePrefix's two halves read apart: the candidates as that function
-// reads them (readPrefixCandidates) and the item among them by value (pickPrefixCandidate), so its
-// one error is a candidate reader's failure reaching the database, and no refusal that quotes the
-// prefix a body wrote is built on the way to the log (Reader.failed).
 func (r *Reader) resolveItem(key prefixKey) (string, error) {
 	found, err := readPrefixCandidates(r.ctx, r.q, r.writer, key.kind, key.scope, key.prefix, Viewer{Projects: *model.ServerViewer})
 	if err != nil {

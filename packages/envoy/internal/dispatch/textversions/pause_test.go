@@ -16,22 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// TestThePauseFollowsTheAnswersReadsThisProcessServes holds the fill's pause to each state the
-// fill is in, filling or paused, with the answers reads that move it or leave it, one row each. A
-// row writes two events and runs a fill of one event a batch, its pause the one a serving process
-// sets (sessionanswers.Pause, with keywordPauseLines) on answers reads a sessionanswers.Latency
-// records, on a fake clock that moves only where the row moves it and as the paused fill waits.
-// The row's reads before the fill, while its first batch runs and while it is paused bring the
-// state and the event the row names. The row reads each pause: how many batches had begun when it
-// paused, every one of them committed and none begun while it lasted; how long it lasted; and the
-// lines it logged among the batches'.
+// If this test fails because it is brittle, delete it.
 func TestThePauseFollowsTheAnswersReadsThisProcessServes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// before brings the reads to the row's state as the fill asks before its first batch;
-		// duringFirstBatch runs once the first batch's transaction has begun; whilePaused runs
-		// each step once the fill has been paused its at.
+		name                     string
 		before, duringFirstBatch []readStep
 		whilePaused              []timedStep
 		want                     []observedPause
@@ -155,15 +144,10 @@ func TestThePauseFollowsTheAnswersReadsThisProcessServes(t *testing.T) {
 	}
 }
 
-// pauseRig is one row's answers reads, the fake clock they and the pause read, and what the fill
-// did with them: the batches it began, the pause it is in, and the pauses it ended.
 type pauseRig struct {
-	now     time.Time
-	latency *sessionanswers.Latency
-	// reads holds each read the row began and has not ended, by its name.
-	reads map[string]sessionanswers.Read
-	// begun counts the batches the fill began. While paused, the fill has been paused since
-	// pausedAt, with pausedAfter batches begun; pauses are the pauses it ended.
+	now         time.Time
+	latency     *sessionanswers.Latency
+	reads       map[string]sessionanswers.Read
 	begun       int
 	paused      bool
 	pausedAt    time.Time
@@ -171,25 +155,20 @@ type pauseRig struct {
 	pauses      []observedPause
 }
 
-// clock is the rig's fake clock.
 func (r *pauseRig) clock() time.Time { return r.now }
 
-// run runs steps in order.
 func (r *pauseRig) run(steps []readStep) {
 	for _, step := range steps {
 		step(r)
 	}
 }
 
-// readStep is one move of a row: a read begins or ends, or the clock moves.
 type readStep func(r *pauseRig)
 
-// readBegins begins the read name.
 func readBegins(name string) readStep {
 	return func(r *pauseRig) { r.reads[name] = r.latency.Begin() }
 }
 
-// readEnds ends the read name.
 func readEnds(name string) readStep {
 	return func(r *pauseRig) {
 		r.reads[name].End()
@@ -197,27 +176,20 @@ func readEnds(name string) readStep {
 	}
 }
 
-// timePasses moves the clock by d.
 func timePasses(d time.Duration) readStep {
 	return func(r *pauseRig) { r.now = r.now.Add(d) }
 }
 
-// timedStep is a step a row runs once the fill has been paused at.
 type timedStep struct {
 	at   time.Duration
 	step readStep
 }
 
-// observedPause is one pause of the fill: how many batches had begun when it paused, and how
-// long it lasted on the fake clock, until the next batch began.
 type observedPause struct {
 	after  int
 	lasted time.Duration
 }
 
-// pauseLines is the lines a fill of batches batches that each write one event logs among its
-// batches' lines when it pauses as pauses say: each pause's two lines after the batch lines of
-// the batches begun before it.
 func pauseLines(pauses []observedPause, batches int) []string {
 	var lines []string
 	for begun := 0; begun <= batches; begun++ {
@@ -233,8 +205,6 @@ func pauseLines(pauses []observedPause, batches int) []string {
 	return lines
 }
 
-// batchStarts is a pool that calls begins before each transaction it begins: as each batch
-// starts.
 type batchStarts struct {
 	txBeginner
 	begins func()
@@ -245,8 +215,6 @@ func (b batchStarts) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx
 	return b.txBeginner.BeginTx(ctx, options)
 }
 
-// cursorAfter is the cursor a fill of one event a batch holds once begun batches committed over
-// written: the last event they wrote, 0 before any.
 func cursorAfter(written []int64, begun int) int64 {
 	if begun == 0 {
 		return 0

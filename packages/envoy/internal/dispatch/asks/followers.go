@@ -28,13 +28,7 @@ import (
 // sentinel, where the node row stands: dropping it would leave a node row and a marked follower
 // row no appended fact describes.
 type Followed struct {
-	// Added is whether the session did not follow the ask before; following twice changes
-	// nothing.
-	Added bool
-	// Uncaused holds the session's node, which this follow makes at the sentinel where the store
-	// does not hold it, and whose base attributes the follow's own statement does not state, and
-	// the followed_by the follow stated. It is the zero write for a follow given its cause, whose
-	// statements state them, and for one that found the node there and the row marked already.
+	Added    bool
 	Uncaused graphstore.Uncaused
 }
 
@@ -89,44 +83,11 @@ func Follow(ctx context.Context, tx pgx.Tx, askID, sessionID string, who model.A
 	return followed, nil
 }
 
-// followResult is what the follow's statement answers once it has run: whether the follower row
-// is new, whether the statement marked it, and the row's since where it did.
 type followResult struct {
 	added, marked bool
 	since         time.Time
 }
 
-// queueFollow queues the follow's statement on b and answers the node it holds for the follow's
-// cause; read is handed what the statement answers (followResult) once it has run, and its error
-// stops the batch there. since is the since the statement writes on a new follower row, where
-// its caller dates the row itself (PlanFollowNewAsk), and nil where the column's default, the
-// transaction's now(), gives it; a row that stands keeps its own either way.
-//
-// The follower row and the node are one statement: the store's node arm (graphstore.WriteArms)
-// spliced into the follower insert, so a follow costs the statement it cost before the store
-// existed. The node arm upserts `do nothing`, which locks no row that is already there, and
-// which of the two arms Postgres runs first moves no lock of the store's order. A session id past
-// the store's address bound is no node the store can key, and the follow then writes the follower
-// row alone, as graphstore.QueueSessionRecorded writes nothing for such a session.
-//
-// The same statement stamps the follower row's marker (ask_followers.node_kind and node_address),
-// which says the ask node's followed_by to the session is the record of this row: on a new row,
-// and on a row a process of the release before wrote with none, which this follow makes the
-// store's. graph_edges' tuple arm answers a marked row from that relation, and its old arm answers
-// an unmarked one (20261125163553). A row is marked only where the ask's node is there to name -
-// an ask a process of the release before created has none until the boot step's backfill writes it
-// - and the session is a node the store can key. A follow that marks the row states followed_by,
-// dated by the row's own `since`, as the old arm dates the edge; one that finds the row marked
-// already states nothing, so a session replying on an ask it follows appends no relation at all.
-// That relation is stated after the row: its time is the row's, which the insert gives it.
-// That followed_by changes the ask's node it goes out of (graphstore.Tuple's Changes), as a
-// pointer a request appends does, so a follow made for a run of the command bar names the ask
-// as changed by that run (store.WithRun); the following session's node is never marked.
-//
-// A follow whose cause comes later states no base attribute in that statement and holds the
-// node for the caller to cause under its event (graphstore.WriteArmsUncaused): no tuple may be
-// updated to learn its cause, and graphstore.QueueCaused moves the node row onto that event, so
-// stating them here would leave the row naming one event and its own base tuples naming another.
 func queueFollow(b *store.WriteBatch, askID, sessionID string, who model.Actor, at time.Time, since *time.Time, event int64, read func(followResult) error) (graphstore.Uncaused, error) {
 	var nodes []graphstore.Node
 	fits := sessionID != "" && graphstore.AddressFits(sessionID)
@@ -191,10 +152,6 @@ func FollowedBy(askID, sessionID string, asserted bool, who model.Actor, at time
 	}
 }
 
-// followChange is FollowedBy marked as changing the ask's node (graphstore.Tuple's Changes): the
-// relation a follow or an unfollow states, which a write made for a run names the ask's node
-// changed by. CatchUpFollower states what another build's follow or unfollow did, which no run
-// made, through FollowedBy alone.
 func followChange(askID, sessionID string, asserted bool, who model.Actor, at time.Time, event int64) graphstore.Tuple {
 	relation := FollowedBy(askID, sessionID, asserted, who, at, event)
 	relation.Changes = true
@@ -209,17 +166,10 @@ type PlannedFollow struct {
 	askID, sessionID string
 	who              model.Actor
 	at               time.Time
-	// Added is whether the session did not follow the ask before.
-	Added bool
-	// marks says the follow's statement marks the follower row, and since is the row's since
-	// then: the row's own for a row the release before wrote with no marker, the transaction's
-	// now() for a new row of an ask that stood before, which its column's default gives it, and
-	// for an ask this transaction creates the time its caller passed, which the statement writes.
-	marks bool
-	since time.Time
-	// dated says the follow's statement writes since on the new row itself rather than leave it
-	// to the column's default: the follow of an ask this transaction creates (PlanFollowNewAsk).
-	dated bool
+	Added            bool
+	marks            bool
+	since            time.Time
+	dated            bool
 }
 
 // PlanFollowNewAsk plans the follow of askID, an ask this transaction creates, by a session
@@ -427,15 +377,12 @@ func QueueFollowers(b *pgx.Batch, askID string, followers *[]model.AskFollower) 
 	})
 }
 
-// followersStatement is Followers' read, $1 the ask's id.
 const followersStatement = `
 		select session_id, since from ask_followers
 		where ask_id = $1
 		order by since, session_id
 	`
 
-// scanFollowers reads the followers of askID that followersStatement's rows hold, and closes
-// rows.
 func scanFollowers(rows pgx.Rows, askID string) ([]model.AskFollower, error) {
 	defer rows.Close()
 	followers := []model.AskFollower{}

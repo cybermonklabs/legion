@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// A GitHub tree entry is a note only when it is a blob of mode 100644 or
-// 100755 named *.md directly inside the directory.
 func TestGitKindAndIsNote(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -37,8 +35,6 @@ func TestGitKindAndIsNote(t *testing.T) {
 	}
 }
 
-// A checkout entry is a note only when it is a regular file, whatever its
-// permission bits, named *.md.
 func TestFileKindAndIsNote(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -64,6 +60,7 @@ func TestFileKindAndIsNote(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestCheckSize(t *testing.T) {
 	t.Parallel()
 	const path = ".dispatch/architecture/note.md"
@@ -84,6 +81,7 @@ func TestCheckSize(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestCheckSet(t *testing.T) {
 	t.Parallel()
 	const dir = ".dispatch/spec"

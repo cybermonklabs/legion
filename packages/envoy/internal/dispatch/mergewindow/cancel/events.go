@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// eventColumnNames are the columns scanEvent reads, in its order.
 var eventColumnNames = []string{
 	"id", "delivery_key", "source_guid", "repo", "workflow", "action",
 	"head_ref", "head_sha", "base_ref", "base_sha", "reason",
@@ -21,10 +20,8 @@ var eventColumnNames = []string{
 	"owner_token", "claim_expires_at", "request_deadline", "waiting_worker", "decided_at", "outcome",
 }
 
-// claimedColumns is eventColumnNames as the select list of the row Claim's update names e.
 var claimedColumns = "e." + strings.Join(eventColumnNames, ", e.")
 
-// scanEvent reads one row of eventColumnNames, then extra.
 func scanEvent(row pgx.Row, extra ...any) (Event, error) {
 	var (
 		e                                 Event
@@ -49,14 +46,11 @@ func scanEvent(row pgx.Row, extra ...any) (Event, error) {
 	return e, nil
 }
 
-// nullableSnapshot is a RefSnapshot's three columns as scanned, each null until it is persisted.
 type nullableSnapshot struct {
 	at           *time.Time
 	branch, base *string
 }
 
-// snapshot is the read the columns hold, nil where they hold none (the table holds the three
-// null together).
 func (s nullableSnapshot) snapshot() *RefSnapshot {
 	if s.at == nil {
 		return nil
@@ -64,7 +58,6 @@ func (s nullableSnapshot) snapshot() *RefSnapshot {
 	return &RefSnapshot{At: *s.at, Branch: deref(s.branch), Base: deref(s.base)}
 }
 
-// snapshotColumns are a read's three column values, each nil for no read.
 func snapshotColumns(s *RefSnapshot) (at *time.Time, branch, base *string) {
 	if s == nil {
 		return nil, nil, nil
@@ -86,9 +79,6 @@ const (
 			head_ref, head_sha, base_ref, base_sha, reason, issued_at, received_at, next_due_at)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, nullif($10, ''), $11, $12, $12)
 		on conflict (delivery_key, workflow) do nothing`
-	// reopenEvent opens again an event a pass decided failed or handed off, due at the repeated
-	// delivery's receipt, with no reads and no decision. The table holds a decided event with no
-	// owner, so the event it opens is held by no pass.
 	reopenEvent = `
 		update merge_group_cancel_events
 		set issued_at = $3, received_at = $4, next_due_at = $4,
@@ -148,11 +138,6 @@ func NextDue(ctx context.Context, db DB, worker string) (at time.Time, ok bool, 
 	return deref(next), next != nil, nil
 }
 
-// claimEvent takes, for worker $5, the open event that fell due first at $1 among those no pass
-// holds, those $5 left waiting under its hold, and those whose holder's claim and request deadline
-// have both passed, skipping a row another transaction has locked. It holds the event until $3,
-// its requests ending by $4: under the token $5 left it waiting under, or else under token $2,
-// answering the token whose hold it took over. The event no longer waits.
 var claimEvent = `
 	update merge_group_cancel_events e
 	set owner_token = case when due.waiting_worker = $5 then due.owner_token else $2 end,
@@ -203,10 +188,6 @@ func Renew(ctx context.Context, db DB, id int64, token string, now, claimUntil, 
 	return ownedWrite("renew the claim on merge group event", id, tag.RowsAffected(), err)
 }
 
-// persistEvent records, for owner token $2 of event $1, its next due time $3 and each read of its
-// branch and base ($4-$9) the event does not hold yet; with $10 and $11 it leaves the event
-// waiting for worker $11, its claim and request deadline lasting until $10 at least (Wait), and
-// with both null it leaves the claim as it stands, waiting for no worker (Persist).
 const persistEvent = `
 	update merge_group_cancel_events
 	set next_due_at = $3,
@@ -234,8 +215,6 @@ func Wait(ctx context.Context, db DB, id int64, token, worker string, p Progress
 	return persistProgress(ctx, db, "leave waiting merge group event", id, token, p, &holdUntil, &worker)
 }
 
-// persistProgress is Persist's and Wait's one statement (persistEvent), for what, the write's
-// name in its error.
 func persistProgress(ctx context.Context, db DB, what string, id int64, token string, p Progress, holdUntil *time.Time, worker *string) error {
 	firstAt, firstBranch, firstBase := snapshotColumns(p.First)
 	secondAt, secondBranch, secondBase := snapshotColumns(p.Second)
@@ -258,9 +237,6 @@ func Decide(ctx context.Context, db DB, id int64, token string, decidedAt time.T
 	return ownedWrite("decide merge group event", id, tag.RowsAffected(), err)
 }
 
-// release ends $2's hold on event $1 and notifies channel $3 with the event's repository, in one
-// statement, so the notification goes out at the release's commit, and only where a row was
-// released.
 const release = `
 	with released as (
 		update merge_group_cancel_events
@@ -281,8 +257,6 @@ func Release(ctx context.Context, db DB, id int64, token string) error {
 	return ownedWrite("release merge group event", id, tag.RowsAffected(), err)
 }
 
-// releaseWaiting ends the hold on each event worker $1 left waiting, and notifies channel $2 with
-// each one's repository, in one statement.
 const releaseWaiting = `
 	with released as (
 		update merge_group_cancel_events
@@ -305,8 +279,6 @@ func ReleaseWaiting(ctx context.Context, db DB, worker string) (int64, error) {
 	return tag.RowsAffected(), nil
 }
 
-// ownedWrite is the answer of a write by an owner token: err, or ErrNotOwner where the write
-// changed no row.
 func ownedWrite(what string, id int64, rows int64, err error) error {
 	switch {
 	case err != nil:
@@ -317,13 +289,6 @@ func ownedWrite(what string, id int64, rows int64, err error) error {
 	return nil
 }
 
-// purge deletes, at $1 with $2 the retention's cutoff, every event last received before the
-// cutoff that has no active attempt, every call row whose last attempt and answer are before the
-// cutoff, that is not attempting, and that no event left standing names, and every recorded run
-// last received before the cutoff. An event has an active attempt while a pass holds it whose
-// claim or request deadline has not passed, or while a call row it names is attempting. The calls'
-// delete reads the events as the statement found them, so it leaves out the events the first
-// delete takes.
 const purge = `
 	with purged as (
 		delete from merge_group_cancel_events e

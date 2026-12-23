@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// textVersionsTimeLayout is how a time is written into the relation's SQL and into
-// TextVersionsNotReachedError: in UTC, to the microsecond Postgres stores a timestamptz at.
 const textVersionsTimeLayout = "2006-01-02T15:04:05.000000Z"
 
 func textVersionsTime(t time.Time) string {
@@ -237,24 +235,6 @@ func (s *Store) TextVersionsReach(ctx context.Context) (reach time.Time, reached
 	}
 }
 
-// textVersionsOpenWritersQuery reads, over the other backends of this database that can write an
-// event, the oldest start of a transaction whose start it can read, and whether one is in a
-// transaction whose start it cannot read.
-//
-// A backend can write an event when its login is a superuser, or is a member of a role with
-// INSERT on public.events (its login included: SET ROLE works for a member whatever INHERIT
-// says, which has_table_privilege on the login alone misses for a NOINHERIT member), or when its
-// usesysid names a role this query cannot resolve. Only client backends are read: those
-// Postgres shows as such, and, to a role without pg_read_all_stats, another role's backend, which
-// Postgres shows with backend_type, state and xact_start null and usesysid shown. A row with
-// usesysid null too is no client (only client backends, WAL senders and background workers record
-// a user, and a client of another role shows its role), so it counts in neither answer.
-//
-// The second answer reads a hidden transaction start: a backend in a
-// transaction locks its virtual transaction id, so one that shows no xact_start yet holds that lock
-// and is not idle is in a transaction whose start this role cannot read; an idle one that holds it
-// began its transaction after pg_stat_activity was read, which is later than the T0 read before.
-// state is compared with `is distinct from`, since a hidden row's state is null.
 const textVersionsOpenWritersQuery = `
 with inserters as materialized (
        select r.oid from pg_roles r where has_table_privilege(r.oid, 'public.events', 'INSERT')),
@@ -272,29 +252,11 @@ select min(a.xact_start) filter (where a.backend_type = 'client backend'),
             else exists (select from inserters r where pg_has_role(a.usesysid, r.oid, 'MEMBER'))
        end`
 
-// textVersionsFillWindow is how far behind the newest event the cursor may be for the reach to be
-// computed at all: further behind, the fill is catching up and every cut is refused at the stored
-// reach, and the oldest event above the cursor is not worth a read.
 const textVersionsFillWindow = 5000
 
 const textVersionsStartQuery = `select clock_timestamp(), current_setting('transaction_isolation'),
        coalesce((select max(id) from public.events), 0) between $1 and $1 + $2`
 
-// textVersionsUnwrittenQuery answers whether the cursor is at most textVersionsFillWindow ids
-// behind the newest event and at or below it, and then the oldest created_at of the events
-// above it, which the fill has not written. Both are read in one statement and so one snapshot,
-// where every id above the cursor is at most the newest one, so the bound on the ids, which keeps
-// the read to the window's rows whatever the plan, leaves no event out.
-//
-// The events above the cursor are read in a subquery the planner does not flatten, `offset 0`
-// (the fence dispatch/access uses too), so the aggregate reads the primary key's range
-// ($1, $1 + $2] alone, at most textVersionsFillWindow rows. Without the fence, Postgres plans
-// min(created_at) as `order by created_at limit 1` over events_created_at (planagg.c). Either plan
-// can take that read, the plan made for the values and the generic one pgx's cached statement
-// settles on, and the generic one most of all: knowing no value of the range, the planner prices
-// that read as a hit within a few entries of the index, and for a cursor near the newest event it
-// reads the index from its start.
-// TestTextVersionsUnwrittenQueryReadsEventsThroughItsPrimaryKey holds the plan.
 const textVersionsUnwrittenQuery = `
 select n.near,
        case when n.near then (select min(w.created_at)
@@ -302,9 +264,6 @@ select n.near,
                                        where e.id > $1 and e.id <= $1 + $2 offset 0) w) end
   from (select coalesce(max(id), 0) between $1 and $1 + $2 as near from public.events) n`
 
-// textVersionsReachMargin is the margin the keyword table's reach stays before T0
-// (ComputeTextVersionsReach): 1 s, which covers the moment between a transaction's start and its
-// report of xact_start. A margin of zero, which every serving process passes, is this one.
 const textVersionsReachMargin = time.Second
 
 // ComputeTextVersionsReach computes the keyword table's reach for a fill whose cursor is cursor,
@@ -346,8 +305,6 @@ func ComputeTextVersionsReach(ctx context.Context, tx pgx.Tx, cursor int64, marg
 	if err := tx.QueryRow(ctx, textVersionsStartQuery, cursor, textVersionsFillWindow).Scan(&t0, &isolation, &near); err != nil {
 		return time.Time{}, false, fmt.Errorf("compute the keyword table's reach: read the time and the newest event: %w", err)
 	}
-	// Under a snapshot taken once per transaction, step 3 would read the events as they stood
-	// before step 2, and miss one committed between the two.
 	if isolation != "read committed" {
 		return time.Time{}, false, fmt.Errorf("compute the keyword table's reach: the transaction's isolation is %s, not read committed", isolation)
 	}

@@ -6,26 +6,6 @@ import (
 	"unicode/utf8"
 )
 
-// The server stores a text as UTF-8 and counts it as a JavaScript string and Yjs count it, in
-// UTF-16 code units. This file is the one rule between the two counts, which every Dispatch
-// package calls rather than counting again:
-//
-//   - a character above U+FFFF takes two units, the surrogate pair its UTF-16 form is, and any
-//     other character one (RuneUnits16);
-//   - a byte that is not valid UTF-8 reads as U+FFFD, one unit, as ranging over a string and
-//     []rune decode it and as the JSON encoder writes it, so a decoded rune is never a surrogate
-//     and never above U+10FFFF.
-//
-// A position counted in units has two meanings, and each has its own function:
-//
-//   - a display position, where a reader is shown text (DisplayByte16), clamps: a position at or
-//     below 0 is the text's start, one at or past its last unit is its end, and one between the two
-//     units of a surrogate pair answers that character's start and says it fell inside;
-//   - a write range, where a caller's offsets say what to change (WriteByte16 and WriteOffset16),
-//     refuses: a negative offset, one past the end and one inside a character are errors, since
-//     the blocks routes and the dashboard editor count a block's offsets in units and must name
-//     the same characters on both sides.
-
 // RuneUnits16 is how many UTF-16 units r takes: two above U+FFFF, one for any other rune, U+FFFD
 // that stands for each invalid byte included. It counts as ygo counts a text's length.
 func RuneUnits16(r rune) int {
@@ -74,8 +54,6 @@ func Encode16(value string) []uint16 {
 // combining sequence can still be cut in two. The cut is the display position limit
 // (DisplayByte16), which falls before a character it would split, so one rule decides both.
 func HeadUnits16(value string, limit int) (string, bool) {
-	// A character never takes more UTF-16 units than UTF-8 bytes, so a value within limit in
-	// bytes is within it in units.
 	if len(value) <= limit {
 		return value, false
 	}

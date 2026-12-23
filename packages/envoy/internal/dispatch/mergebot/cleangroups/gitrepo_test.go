@@ -14,8 +14,6 @@ import (
 	"testing"
 )
 
-// repo is a bare repository a test builds commits in with git's plumbing, under an environment of
-// its own, so no variable or configuration of the process reaches git.
 type repo struct {
 	t   *testing.T
 	dir string
@@ -46,9 +44,6 @@ func (r *repo) git(env []string, stdin string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// commit writes a commit on parents (none for a root) whose tree is the first parent's with files
-// written (a nil content removes the file). A bare repository has no work tree, so each entry goes
-// into the index through --index-info, where mode 0 removes one.
 func (r *repo) commit(files map[string]*string, parents ...string) string {
 	r.t.Helper()
 	env := []string{"GIT_INDEX_FILE=" + filepath.Join(r.t.TempDir(), "index")}
@@ -126,10 +121,6 @@ func roundMembers(g Grouping) [][]int {
 	return out
 }
 
-// On a real repository: #1 conflicts with the base; #2 and #3 edit one line apart; #4 and #5
-// change two files of one directory and are not merged with each other; #6 renames f.txt, #7
-// edits it, which follows the rename, and #8 renames it elsewhere, which conflicts with #6.
-// Round 1's chain holds #6's rename with #7's edit, one commit for each member on the one before.
 func TestPlanOnARealRepository(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
@@ -192,10 +183,6 @@ func TestPlanOnARealRepository(t *testing.T) {
 	}
 }
 
-// Three candidates move a directory's two files out of it and add a file to it: each pair merges
-// cleanly, and the three together conflict, since git then takes the directory as renamed and asks
-// where the added file goes. Each also edits one shared file apart from the others, so every pair
-// is merged for real. The chain check moves the one that lands last, naming the other two.
 func TestTheChainCheckMovesAConflictOfThreeThatMergeCleanlyInPairs(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
@@ -227,12 +214,6 @@ func TestTheChainCheckMovesAConflictOfThreeThatMergeCleanlyInPairs(t *testing.T)
 	}
 }
 
-// #21 edits a line and #22, stacked on it, edits that line again: as trees over the base the two
-// conflict, but #22 lands after #21 and merges over #21's head cleanly. #23 is stacked on #24,
-// which is open and no candidate. #25 adds a migration older than the base's newest. #32 is based
-// on #31's branch and branched from it before #31's last commit, so its head does not hold #31's:
-// it lands after #31, measured from its fork point from #31's head, where measured from the
-// default branch it would conflict with #31 in the line both edit.
 func TestStacksAndMigrationsOnARealRepository(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
@@ -272,11 +253,6 @@ func TestStacksAndMigrationsOnARealRepository(t *testing.T) {
 	}
 }
 
-// #41 forked from an older default branch, and #42, stacked on it, merged the newer one and then
-// edits #41's line; #43 edits a file the newer default branch changed. Measured from #41's head,
-// #42 would conflict with #43 in that file, which #42 never touched; measured from its fork point
-// from the default branch, it would conflict with #41 in the line both add. Measured from #41
-// with the default branch #42 merged, it merges cleanly after both.
 func TestALayerThatMergedANewerDefaultBranchIsMeasuredFromItsOwnChange(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
@@ -303,7 +279,6 @@ func TestALayerThatMergedANewerDefaultBranchIsMeasuredFromItsOwnChange(t *testin
 	}
 }
 
-// Missing names each id the clone holds no commit of, and Resolve names a commit in full.
 func TestMissingAndResolveReadTheClone(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
@@ -324,8 +299,6 @@ func TestMissingAndResolveReadTheClone(t *testing.T) {
 	}
 }
 
-// parseMergeTree refuses an answer whose message names more paths than follow it, however large
-// the count, rather than read past the end.
 func TestParseMergeTreeRefusesAMessageLongerThanTheAnswer(t *testing.T) {
 	t.Parallel()
 	tree := strings.Repeat("a", 40)

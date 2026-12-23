@@ -101,8 +101,6 @@ func (want AuthoredText) Missing(have AuthoredText) map[string]struct{} {
 	return missing
 }
 
-// normalizeRuns sorts runs by clock and merges the ones that touch or overlap, so two run sets
-// describing the same characters compare the same however their items were split.
 func normalizeRuns(runs []ClockRun) []ClockRun {
 	if len(runs) < 2 {
 		return runs
@@ -189,12 +187,6 @@ func BlockText(tree *Node) map[string]string {
 	return text
 }
 
-// forEachBlockText visits every block of tree with the text of its own inline content: the
-// concatenation of its direct text children, which is the string pmdoc.Update diffs.
-//
-// It walks the tree itself rather than through Walk, which computes each node's ProseMirror
-// position and so recomputes nodeSize over every subtree: on a thousand-block document that costs
-// milliseconds, and this runs once per operation on the uncontended path.
 func forEachBlockText(tree *Node, visit func(id, text string)) {
 	if tree == nil {
 		return
@@ -210,8 +202,6 @@ func forEachBlockText(tree *Node, visit func(id, text string)) {
 	}
 }
 
-// ownInlineText is a block's own inline content as one string, without allocating for the usual
-// single-run block.
 func ownInlineText(node *Node) string {
 	own := ""
 	for _, child := range node.Children {

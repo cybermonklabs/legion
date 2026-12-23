@@ -13,23 +13,10 @@ import (
 // SourceBlock is one block of a stored document version as VersionSource lists it, read from the
 // version's own bytes rather than from a rendering of them.
 type SourceBlock struct {
-	// Path is where the block stands in the version's whole parse: the zero-based index of each
-	// block on the way down from the document, in decimal, joined by dots, so "2.0" is the first
-	// block of the document's third. Inline nodes have no path, and every other block has one: a
-	// typed block, a paragraph, a list and its items, a quote, a table, its rows and its cells, a
-	// footnote definition, and the empty paragraph the parse reads where the browser editor's
-	// schema needs one (an empty container, a list item opening with another block).
-	Path string
-	// Type is the block's node type.
-	Type string
-	// SavedID is the block id the version's markdown names for the block, as its opening line
-	// writes it. Only a typed block's opening line names one, so it is "" for every other block
-	// and for a typed block whose line names none. Two blocks naming one id both keep it here: no
-	// id is repaired or minted.
+	Path    string
+	Type    string
 	SavedID string
-	// Typed is where a typed block stands in the version's bytes and what its opening line holds;
-	// nil for every other block.
-	Typed *TypedSource
+	Typed   *TypedSource
 }
 
 // TypedSource is a typed block of a stored version as its bytes stand: From and To are byte
@@ -78,22 +65,14 @@ func VersionSource(markdown string) ([]SourceBlock, error) {
 	return blocks, nil
 }
 
-// storedVersionReader is blockReader marked as the reader of a stored version's own bytes
-// (markdownReader.stored, parseStoredDirectiveOpen). VersionSource alone reads with it.
 var storedVersionReader = markdownReader{md: blockReader.md, stored: true}
 
-// typedSpan is one typed block of a parse's goldmark tree: its name, the attributes its opening
-// line holds, and its range in the source parsed (TypedSource).
 type typedSpan struct {
 	name     string
 	attrs    BlockValues
 	from, to int
 }
 
-// typedSpans is every typed block of root, a parse's goldmark tree, in document order, a block
-// ahead of the blocks it holds, which is the order the conversion writes them into the tree
-// (parseBlock). enclosing, in the walk, is the end of the typed block whose children are walked,
-// or -1 where their parent is no typed block.
 func typedSpans(root ast.Node) []typedSpan {
 	var spans []typedSpan
 	var walk func(parent ast.Node, enclosing int)
@@ -118,13 +97,6 @@ func typedSpans(root ast.Node) []typedSpan {
 	return spans
 }
 
-// storedOffsets maps an offset into source, the bytes a parse of normalized read past rest bytes
-// of front matter (parseMarkdown), to the offset of the same byte in markdown, the bytes stored:
-// past the front matter, back to normalized's own bytes (markdownOffsets: back over each U+FFFD
-// the parse read in place of a U+0000, then on past the byte order mark it dropped), and back
-// over each CR LF that normalized holds as one line feed (LineFeeds), whose places count
-// normalized's bytes, the mark included, since LineFeeds rewrites carriage returns alone. A lone
-// carriage return took one byte and gave one, and moves nothing.
 func storedOffsets(markdown, normalized string, rest int, offsets markdownOffsets) func(int) int {
 	var joined []int
 	if len(markdown) != len(normalized) {
@@ -138,10 +110,6 @@ func storedOffsets(markdown, normalized string, rest int, offsets markdownOffset
 	}
 }
 
-// joinedLineEndings is where LineFeeds(markdown) holds each line feed it wrote for a CR LF of
-// markdown, in order, each an offset into the text LineFeeds writes: the CR LF at markdown's i,
-// after k CR LFs, is the line feed at i-k. joins is how many there are: the bytes LineFeeds took
-// out, one carriage return for each.
 func joinedLineEndings(markdown string, joins int) []int {
 	joined := make([]int, 0, joins)
 	for index := 0; index+1 < len(markdown); index++ {
@@ -153,12 +121,6 @@ func joinedLineEndings(markdown string, joins int) []int {
 	return joined
 }
 
-// sourceBlocks is the listing of doc, the tree converted from the goldmark tree spans were read
-// from: each block that is no inline node, in document order, with its path, and each typed one
-// with the next of spans, its range mapped to the stored bytes by stored. The conversion makes one
-// typed node of each typed block, in the goldmark tree's order, and adds no typed node of its own,
-// so the two orders agree; a listing that finds otherwise is a fault of the parser's, which
-// parseMarkdown answers as ErrPanic.
 func sourceBlocks(doc *Node, spans []typedSpan, stored func(int) int) []SourceBlock {
 	var blocks []SourceBlock
 	next := 0
@@ -189,11 +151,6 @@ func sourceBlocks(doc *Node, spans []typedSpan, stored func(int) int) []SourceBl
 	return blocks
 }
 
-// heldAttributes is each attribute of span's type that its opening line holds, in the schema's
-// order (TypedSource.Attributes). The parse refused the line before this where it holds one the
-// schema does not declare (typedDirectiveRefusal). A `minutes` value carries the count the parse
-// read onto node, span's typed node, as digits too (minutesDigits), which the JSON gives as a
-// number.
 func heldAttributes(span typedSpan, node *Node) []model.BlockAttributeValue {
 	typ, _ := typedBlock(span.name)
 	var held []model.BlockAttributeValue

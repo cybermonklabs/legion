@@ -128,23 +128,11 @@ func relate(ctx context.Context, tx pgx.Tx, issueKey, id string, asserted bool, 
 	}})
 }
 
-// The rows a node write lands on, beside the id it names. liveRow is every write but one: a
-// priority whose state is gone is no priority, so a write of one matches no row and is refused
-// ErrNoPriority, the refusal an id no row carries takes — which is the 404 its own page, the
-// listing and an issue's `advances` relation already answer for it. The guard stands here, in
-// the one place a row is updated, so a rename, a rank move and a second delete are each refused
-// by it; and it stands ahead of every append, so a refused write states nothing.
-//
-// anyRow is the restore's: SetState writing StateLive again reaches a gone row, since a guard
-// that caught that one too would make a delete final to this store and not just to a caller.
 const (
 	liveRow = ` and state = '` + StateLive + `'`
 	anyRow  = ``
 )
 
-// moveNode writes one column of one node row and answers ErrNoPriority where the store holds no
-// such priority, or none that rows names. It is the one place a row is updated: a tuple never
-// is.
 func moveNode(ctx context.Context, tx pgx.Tx, assignment, rows, id string, value any) error {
 	var written string
 	err := tx.QueryRow(ctx, `
@@ -161,7 +149,6 @@ func moveNode(ctx context.Context, tx pgx.Tx, assignment, rows, id string, value
 	return nil
 }
 
-// Preserve name order so existing history reads see multi-attribute writes in the same order.
 func appendAttributeTuples(tuples []Tuple, id string, patch AttributesPatch, actor model.Actor, at time.Time) []Tuple {
 	for _, field := range [...]struct {
 		name  string
@@ -179,8 +166,6 @@ func appendAttributeTuples(tuples []Tuple, id string, patch AttributesPatch, act
 	return tuples
 }
 
-// valueTuple is one attribute of one priority stated at one moment: the attribute is the tuple's
-// kind, and the value itself is its far end.
 func valueTuple(id, attribute, value string, actor model.Actor, at time.Time) Tuple {
 	return Tuple{
 		FromKind: KindPriority, FromID: id, Kind: attribute,
@@ -189,10 +174,6 @@ func valueTuple(id, attribute, value string, actor model.Actor, at time.Time) Tu
 	}
 }
 
-// writeNodes is one statement, whose rows arrive in ascending (kind, id): a write touching
-// several nodes takes its row locks in that order, so two such writes cannot each hold the row
-// the other waits for. The upsert moves supertag, visibility, state, attributes and source_event,
-// and leaves made_at and made_by as the row's own first write left them.
 func writeNodes(ctx context.Context, tx pgx.Tx, nodes []Node) error {
 	if len(nodes) == 0 {
 		return nil
@@ -218,8 +199,6 @@ func writeNodes(ctx context.Context, tx pgx.Tx, nodes []Node) error {
 	return nil
 }
 
-// appendTuples appends every tuple of a write in one statement, in the order the caller handed
-// them over, which is the order their seq is drawn in and so the order a history reads them back.
 func appendTuples(ctx context.Context, tx pgx.Tx, tuples []Tuple) error {
 	if len(tuples) == 0 {
 		return nil
@@ -238,7 +217,6 @@ func appendTuples(ctx context.Context, tx pgx.Tx, tuples []Tuple) error {
 	return nil
 }
 
-// nodeParams is the node write's nine arrays, one per column, in nodeColumns' order.
 func nodeParams(nodes []Node) ([]any, error) {
 	kinds := make([]string, len(nodes))
 	ids := make([]string, len(nodes))
@@ -271,7 +249,6 @@ func nodeParams(nodes []Node) ([]any, error) {
 	return []any{kinds, ids, supertags, visibilities, states, attributes, madeAt, madeBy, events}, nil
 }
 
-// tupleParams is the tuple append's nine arrays, one per column.
 func tupleParams(tuples []Tuple) ([]any, error) {
 	fromKinds := make([]string, len(tuples))
 	fromIDs := make([]string, len(tuples))

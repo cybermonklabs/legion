@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
-// A required check counts only from the App that the rules name for it (spec, "Producers"). The
-// rules here pin ci-ok and lint to GitHub Actions, so the Actions run of each alone decides it: a
-// commit status of that name, and a run of it by another App, count for nothing, whatever they
-// say. A required check that no rule pins to an App counts from every producer of its name, as
-// GitHub counts it: a commit status alone passes it, and each producer must succeed. The window
-// admits every head here, so the bot's own rule decides.
 func TestMergeBotReadyRequiresEveryProducerOfAName(t *testing.T) {
 	t.Parallel()
 	actions := strconv.FormatInt(actionsApp, 10)
@@ -27,16 +21,15 @@ func TestMergeBotReadyRequiresEveryProducerOfAName(t *testing.T) {
 	run := func(name, app, conclusion string) cistore.Check {
 		return cistore.Check{Name: name, AppID: app, Status: "completed", Conclusion: conclusion}
 	}
-	// ok is the Actions run of ci-ok that passed, which each row has but those of ci-ok's own.
 	ok := run(mergebot.CIOKCheck, actions, "success")
 	lint := func(app, conclusion string) []cistore.Check { return []cistore.Check{ok, run("lint", app, conclusion)} }
 	for _, tc := range []struct {
 		name           string
-		runs           []cistore.Check // the head's check runs beside pr-title and private-names
-		context, state string          // the head's one commit status
-		unpinned       string          // a required check beside ci-ok and lint that no rule pins, "" for none
-		lacksCIOK      bool            // the head's first record holds no run of ci-ok
-		check          string          // the check that keeps #1 out, "" where #1 is ready
+		runs           []cistore.Check
+		context, state string
+		unpinned       string
+		lacksCIOK      bool
+		check          string
 	}{
 		{name: "lint success beside pending lint status", runs: lint(actions, "success"), context: "lint", state: "pending"},
 		{name: "lint success beside failed lint status", runs: lint(actions, "success"), context: "lint", state: "failure"},
@@ -65,7 +58,6 @@ func TestMergeBotReadyRequiresEveryProducerOfAName(t *testing.T) {
 				lacks = []string{mergebot.CIOKCheck}
 			}
 			w := newBotWindow(t, mergebot.ModePrint, lacks...)
-			// The ruleset's checks, which the bot requires at the head, ci-ok and lint from Actions alone.
 			required := []string{mergebot.CIOKCheck, "lint"}
 			if tc.unpinned != "" {
 				required = append(required, tc.unpinned)
@@ -79,7 +71,6 @@ func TestMergeBotReadyRequiresEveryProducerOfAName(t *testing.T) {
 			state.Number = "1"
 			state.Checks["pr-title"] = cistore.Check{Name: "pr-title", CheckRunID: 3, Status: "completed", Conclusion: "success", AppID: actions}
 			state.Checks["private-names"] = cistore.Check{Name: "private-names", CheckRunID: 4, Status: "completed", Conclusion: "success", AppID: actions}
-			// Each of the row's runs gets an id above every run the record held.
 			ids := cistore.Check{CheckRunID: 10}
 			for _, check := range tc.runs {
 				ids.CheckRunID++
@@ -137,14 +128,6 @@ func TestMergeBotReadyRequiresEveryProducerOfAName(t *testing.T) {
 	}
 }
 
-// The App the rules name for a check decides it beside a newer run of the same name by another App
-// (spec, "Producers"): the CI record keeps the newest run of each check name per App
-// (cistore.State.ChecksByApp), its settlement names them in check_runs_by_app, and the window's
-// view of the head carries each App's run (delivery.applyWindowChecks). The rules take lint from
-// Actions alone. Another App's run of lint, 12, passed; Actions' run 11 of lint, older, still runs
-// beside it, so #1 stays out of a group: the other App's pass does not pass lint. Once Actions' run
-// 11 completes success, #1 is ready, as GitHub's ruleset, which takes lint from Actions alone,
-// accepts it, though the other App's run of lint is still the newest.
 func TestMergeBotReadyTakesThePinnedRunBesideANewerRunOfAnotherApp(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -164,13 +147,6 @@ func TestMergeBotReadyTakesThePinnedRunBesideANewerRunOfAnotherApp(t *testing.T)
 		snapshot = s
 		onEvaluation(ctx, repo, s, e)
 	}
-	// judge delivers the record as the listener writes it, in the bucket's JSON: lint's run is the
-	// other App's run 12, and actionsRun is kept beside it as the newest run of lint by Actions
-	// (checks_by_app). It then runs a pass and a step of the bot, and answers the bot's latest group.
-	// The bot records a group only where it differs from the one before, and a pass over facts that
-	// did not change may give the bot no new judgement, so an unchanged outcome leaves the group
-	// before latest: a group that holds #1 after one that left it out is the bot's judgement of this
-	// pass.
 	judge := func(actionsRun map[string]any) mergebot.Group {
 		t.Helper()
 		state.Checks["lint"] = cistore.Check{Name: "lint", CheckRunID: 12, AppID: other, Status: "completed", Conclusion: "success"}

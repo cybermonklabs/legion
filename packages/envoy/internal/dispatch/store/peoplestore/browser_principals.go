@@ -33,18 +33,8 @@ func (s *PgPeopleStore) SignInSubjectPrincipal(ctx context.Context, email, subje
 	return s.signIn(ctx, email, &subject, refreshToken, name, &principal)
 }
 
-// errNoPrincipal refuses a principal sign-in whose principal names no account: an empty issuer or
-// subject, which no verified sign-in has.
 var errNoPrincipal = errors.New("the verified sign-in names no issuer and subject")
 
-// bindPrincipalRun takes email's browser_principals row `for update`, in the sign-in's transaction
-// tx and after people's row (signIn), and answers the run the sign-in binds: the row's own when
-// the row's signin_epoch is epoch, the epoch people held before this sign-in, and it names
-// principal, so the same account signing in on another browser keeps every browser it already
-// holds; and a new one otherwise. So a row no verified sign-in has bound since a sign-in of the
-// release before moved people's epoch, one of another account (an address given to another
-// subject, or another issuer naming the same subject), and no row at all, each draw a new run, and
-// a principal cookie of an earlier run never binds again.
 func bindPrincipalRun(ctx context.Context, tx pgx.Tx, email string, epoch int64, principal auth.Principal) (string, error) {
 	var bound auth.Principal
 	var run string
@@ -61,8 +51,6 @@ func bindPrincipalRun(ctx context.Context, tx pgx.Tx, email string, epoch int64,
 	return uuid.NewString(), nil
 }
 
-// writePrincipal writes email's browser_principals row in the sign-in's transaction tx: principal
-// bound at run, at epoch, the sign-in epoch the sign-in's own write of people left.
 func writePrincipal(ctx context.Context, tx pgx.Tx, email, run string, epoch int64, principal auth.Principal) error {
 	if _, err := tx.Exec(ctx, `
 		insert into browser_principals (email, issuer, subject, run, signin_epoch) values ($1, $2, $3, $4::text::uuid, $5)

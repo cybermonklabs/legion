@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestPolicyStaleProxyReplaysOnlyUnforwardedRequests(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -89,7 +90,6 @@ func TestPolicyStaleProxyReplaysOnlyUnforwardedRequests(t *testing.T) {
 	}
 }
 
-// testConnectProxy opens a tunnel to the fixture that presents the airlock's certificate.
 func testConnectProxy(t *testing.T, address string) *url.URL {
 	t.Helper()
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

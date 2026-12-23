@@ -94,7 +94,6 @@ func commitEnd(ctx context.Context, tx pgx.Tx, id string, end End) error {
 	return nil
 }
 
-// endRun requires the run row lock. The caller logs the returned record only after commit.
 func endRun(ctx context.Context, tx pgx.Tx, id string, end End) (modelrun.Record, error) {
 	record := modelrun.Record{Aid: "bar-run", Outcome: end.State}
 	var firstText *time.Time

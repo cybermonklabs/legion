@@ -28,7 +28,7 @@ type Set struct {
 
 	repo      fs.FS
 	claims    []claim
-	notePaths map[string][]string // Every note's paths, as it lists them, by note id.
+	notePaths map[string][]string
 }
 
 // Module is a note directly under dispatch-server. Paths includes its descendants' claims;
@@ -41,11 +41,6 @@ type Module struct {
 
 type claimKind uint8
 
-// A claim whose last element ends in .go is a file claim: literal where the file exists, a glob of *
-// and ? where it does not, and a literal claim of an absent file where it does not and holds {, }, [,
-// ] or \. A claim of an existing file of another kind (SQL, a web file) is a file claim of the
-// architecture note only: no Go rule and no lint pattern reads it. Every other claim is a directory
-// claim, with or without its directory.
 const (
 	directoryClaim claimKind = iota
 	fileClaim
@@ -59,7 +54,7 @@ type claim struct {
 	module string
 	kind   claimKind
 	depth  int
-	exists bool // A directory claim's directory exists.
+	exists bool
 }
 
 func readArchitectureNotes(repo fs.FS) (notes.Model, error) {
@@ -78,9 +73,6 @@ func readArchitectureNotes(repo fs.FS) (notes.Model, error) {
 	return model, nil
 }
 
-// setModules reads the modules and their claims. It returns every claim conflict and unreadable
-// claim, each named with its notes, and keeps every other claim, so a reader of the set can name
-// every other problem too.
 func (s *Set) setModules(repo fs.FS, model notes.Model) error {
 	s.repo = repo
 	var problems []error
@@ -212,10 +204,10 @@ func (c claim) matches(name string) bool {
 	case fileClaim:
 		return name == c.path
 	case globClaim:
-		matched, _ := path.Match(c.path, name) // A glob claim holds no [ or \, so it is well formed.
+		matched, _ := path.Match(c.path, name)
 		return matched
 	default:
-		return false // A literal claim of an absent file matches no file.
+		return false
 	}
 }
 
@@ -223,7 +215,7 @@ func (c claim) rank() int {
 	if c.kind == directoryClaim {
 		return c.depth
 	}
-	return math.MaxInt // Any file or file glob beats any directory.
+	return math.MaxInt
 }
 
 func claimConflict(name, first, second string) error {

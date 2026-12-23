@@ -56,18 +56,12 @@ var (
 	repoNamePattern  = regexp.MustCompile(`^` + GitHubNamePattern + `$`)
 )
 
-// repoNameMax is the most characters GitHub allows in a repository's own name.
 const repoNameMax = 100
 
-// gitHubOwner answers whether owner is a login GitHub serves, by the grammar above.
 func gitHubOwner(owner string) bool {
 	return repoOwnerPattern.MatchString(owner)
 }
 
-// gitHubName answers whether name is a repository name GitHub allows, by the grammar above:
-// 1 to 100 letters, digits, `.`, `-` and `_`, and neither `.` nor `..`. It reads one name as it
-// is; SplitGitHubRepo puts a name to it as a GitHub path carries it and once one trailing `.git`
-// is trimmed.
 func gitHubName(name string) bool {
 	return name != "." && name != ".." && len(name) <= repoNameMax && repoNamePattern.MatchString(name)
 }

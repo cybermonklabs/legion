@@ -44,21 +44,7 @@ func Split(body string) []Block {
 	return blocks
 }
 
-// split is Split's blocks together with the document the parser read body as, which is nil where
-// the parser refused body and where body holds only whitespace. It is the package's one parse of
-// a body the parser reads: Check reads the ask blocks of this document rather than parsing
-// the body a second time, since it runs on every body write. A body the parser refused is read
-// once more, by the reader that answers no refusal (pmdoc.FindDecisionCard), which is the only
-// way to see what the browser reader draws for it. The parse keeps the U+FEFF the body may start
-// with as text (Split), where the browser reader drops it, so Check reads a body that starts with
-// the mark again as that reader does (readerCopy).
-//
-// Where the parse stands but bySourceStarts cannot place its block starts, the blocks are the
-// blank-line fallback's while the document is still the parser's, so the two count their
-// top-level blocks differently; a caller that reads both says which count it means.
 func split(body string) ([]Block, *pmdoc.Node) {
-	// The parser answers one empty paragraph for a body of only whitespace, which holds none of
-	// the body.
 	if strings.TrimSpace(body) == "" {
 		return nil, nil
 	}
@@ -79,12 +65,6 @@ func split(body string) ([]Block, *pmdoc.Node) {
 	return blocks, doc
 }
 
-// bySourceStarts cuts body at the parser's block starts. Each start is taken back to the start of
-// its line: every top-level block begins a line, and the parser counts a tab before a block as the
-// columns it spans, so its start can land inside the line. It reports false unless every start is
-// known, the starts strictly increase, and every block holds text.
-// Both a lone CR and an LF end a line; a CR LF stays two bytes. The cuts still index body itself,
-// not the parser's copy with lone CRs read as LFs.
 func bySourceStarts(body string, doc *pmdoc.Node, starts []int) ([]Block, bool) {
 	if len(starts) != len(doc.Children) {
 		return nil, false
@@ -117,8 +97,8 @@ func bySourceStarts(body string, doc *pmdoc.Node, starts []int) ([]Block, bool) 
 
 func byBlankLines(body string) []Block {
 	var blocks []Block
-	from := -1 // the start of the block being read, -1 between blocks
-	to := 0    // the end of its last line that is not blank
+	from := -1
+	to := 0
 	for start := 0; start < len(body); {
 		end := strings.IndexAny(body[start:], "\r\n")
 		if end < 0 {

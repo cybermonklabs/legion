@@ -29,12 +29,7 @@ import (
 // are this database's: a deployment judges and stamps every claim on this database's clock, and a
 // test of this package may name the instant Claim and Sendable judge at instead (judgeAt).
 type MachineLoginRevocations struct {
-	pool *Pool
-	// judgeAt is the instant Claim and Sendable judge a claim's age at, and the one Claim stamps
-	// tried_at with. Nil, as NewMachineLoginRevocations leaves it and every deployment runs, is the
-	// database's clock (Claim's now(), Sendable's clock_timestamp()); a test of this package names
-	// one to judge a claim 1 s inside and 1 s past its window, on no clock that moves while the
-	// test runs.
+	pool    *Pool
 	judgeAt *time.Time
 }
 

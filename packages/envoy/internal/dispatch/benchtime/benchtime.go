@@ -135,16 +135,9 @@ func TimedRow(t *testing.T, value string, row func(*testing.T, Lane)) {
 }
 
 const (
-	// runs is how many times each side of a pair is explained, and discarded how many of those
-	// the median leaves out: runs 2 to 12, eleven readings, the first paying whatever of the
-	// statement's pages the cache did not hold.
 	runs      = 12
 	discarded = 1
 
-	// withinSpread is PairWithin's absolute term (withinBound): the spread of one loader
-	// statement against itself at the list sizes its pairs bind, the largest below 25 ms read at
-	// --scale 1 with jit off, the block loader at 256 ids reading 3.871 against 3.366 ms. The
-	// tenth withinBound adds besides covers the larger statements, whose spread grows with them.
 	withinSpread = 505 * time.Microsecond
 )
 
@@ -153,15 +146,8 @@ const (
 // parameter list: the listing's paged text takes a limit and an offset the text it replaced did
 // not.
 type Statement struct {
-	SQL  string
-	Args []any
-	// Setup are the statements the caller runs in the measuring transaction before the EXPLAIN,
-	// which explain rolls back at the end of the run, so nothing a setup changes outlasts it:
-	// `set local` settings, or a change of an index for the one read. The related-item check's
-	// meaning query raises hnsw.ef_search to 400 for its own transaction, and a measurement under
-	// pgvector's default 40 would be of a statement production never runs; the before side of a
-	// read whose gain needs an index of this release drops that index, or puts back the one the
-	// release before read through.
+	SQL   string
+	Args  []any
 	Setup []string
 }
 
@@ -186,21 +172,11 @@ func Open(t *testing.T, databaseURL string) *Runner {
 	if databaseURL == "" {
 		t.Skip(DatabaseURLEnv + " must name the seeded measurement database (cmd/dispatch-seed); CI leaves it unset")
 	}
-	// With the session settings every Dispatch connection carries (store.ConnConfig), so a
-	// statement is measured as Dispatch runs it.
 	config, err := store.ConnConfig(databaseURL)
 	if err != nil {
 		t.Fatalf("read %s: %v", DatabaseURLEnv, err)
 	}
-	// Every run re-plans. pgx's default mode names a prepared statement and caches it, and
-	// Postgres switches such a statement to a generic plan from its sixth execution, whose
-	// planning time is near zero and whose plan is not the one the measured call gets; the
-	// median of runs 2 to 12 would then be eleven readings of two different things.
 	config.DefaultQueryExecMode = pgx.QueryExecModeDescribeExec
-	// JIT off, as production runs: Cloud SQL does not support PostgreSQL's LLVM JIT, and under
-	// the default jit = on a measurement times compilation production never pays, which added 53
-	// to 64 ms to each run of main's closure statement at --scale 1. logSettings reads jit from
-	// pg_settings, which gives this session's value, so the settings line shows it.
 	config.RuntimeParams["jit"] = "off"
 	ctx := context.Background()
 	conn, err := pgx.ConnectConfig(ctx, config)
@@ -238,9 +214,6 @@ func (r *Runner) Subjects() Subjects { return r.subjects }
 // would outlast the run and change the plan of every statement measured after it.
 func (r *Runner) Conn() *pgx.Conn { return r.conn }
 
-// beforeSide and afterSide name the two sides of a pair in every line this package logs and in
-// the error a pair fails with, which points a reader back at those lines by name. They are
-// written once here so the two always read the same.
 const (
 	beforeSide = "the before text"
 	afterSide  = "the after text"
@@ -273,11 +246,8 @@ func (r *Runner) PairWithin(t *testing.T, name string, before, after []Statement
 	r.pair(t, name, before, after, requireWithin)
 }
 
-// rule is what a pair holds its after median to, against its before median, failing t naming
-// the pair when the after median breaks it.
 type rule func(t *testing.T, name string, before, after time.Duration)
 
-// pair measures the two sides as one subtest named name and holds their medians to holds.
 func (r *Runner) pair(t *testing.T, name string, before, after []Statement, holds rule) {
 	t.Helper()
 	t.Run(name, func(t *testing.T) {
@@ -286,7 +256,6 @@ func (r *Runner) pair(t *testing.T, name string, before, after []Statement, hold
 	})
 }
 
-// requireBelow is the rule of Pair and PairSeries: the after median below the before median.
 func requireBelow(t *testing.T, name string, before, after time.Duration) {
 	t.Helper()
 	if after >= before {
@@ -295,8 +264,6 @@ func requireBelow(t *testing.T, name string, before, after time.Duration) {
 	}
 }
 
-// requireWithin is the rule of PairWithin: the after median at most withinBound of the before
-// median.
 func requireWithin(t *testing.T, name string, before, after time.Duration) {
 	t.Helper()
 	if bound := withinBound(before); after > bound {
@@ -305,14 +272,10 @@ func requireWithin(t *testing.T, name string, before, after time.Duration) {
 	}
 }
 
-// withinBound is the most PairWithin lets an after median read against before, the before
-// median: before times 1.10, plus withinSpread.
 func withinBound(before time.Duration) time.Duration {
 	return before + before/10 + withinSpread
 }
 
-// plansLogged points the reader of a failed pair at the two lines its plans were logged in, by
-// the name each carries.
 func plansLogged(name string) string {
 	return fmt.Sprintf("both plans are logged above this line, under %q and %q",
 		name+": "+beforeSide, name+": "+afterSide)
@@ -329,8 +292,6 @@ func (r *Runner) Report(t *testing.T, name string, before, after Statement) {
 	})
 }
 
-// bothSides runs the two sides alternately and answers their medians, each logged beside the name
-// of the side it was read from.
 func (r *Runner) bothSides(t *testing.T, name string, before, after []Statement) (reading, reading) {
 	t.Helper()
 	requireStatements(t, name, beforeSide, before)
@@ -395,8 +356,6 @@ func (r *Runner) oneSide(t *testing.T, name, side string, series []Statement) {
 	})
 }
 
-// requireStatements fails the measurement name when its side is a series of no statement: a
-// run of it would explain nothing and take no time, the fastest reading there is.
 func requireStatements(t *testing.T, name, side string, series []Statement) {
 	t.Helper()
 	if len(series) == 0 {
@@ -404,11 +363,6 @@ func requireStatements(t *testing.T, name, side string, series []Statement) {
 	}
 }
 
-// logSide is the one line every measurement is reported in, so that a reading can never reach a
-// log without the side it was read from, nor without the runs it was read over. made is how many
-// runs the measurement made: a reading of one run is that run's, and its line says one run and its
-// plan; a reading of more is their median with the first discarded of them left out (median), and
-// its line names the runs that median was taken over and its median run's plan.
 func logSide(t *testing.T, name, side string, taken reading, made int) {
 	t.Helper()
 	runsRead, plan := fmt.Sprintf("median of runs %d to %d", discarded+1, made), "its median run's plan"
@@ -418,19 +372,11 @@ func logSide(t *testing.T, name, side string, taken reading, made int) {
 	t.Logf("%s: %s, planning plus execution %v (%s), %s:\n%s", name, side, taken.took, runsRead, plan, taken.plan)
 }
 
-// reading is one run of a side under EXPLAIN (ANALYZE, BUFFERS): planning plus execution as that
-// run's own output reports them, summed over its statements, and the plan text it reported them
-// in.
 type reading struct {
 	took time.Duration
 	plan string
 }
 
-// explain runs one run of a side: each statement of series in turn under EXPLAIN (ANALYZE,
-// BUFFERS), after its own Setup, inside one transaction it rolls back, as a read that sends
-// several statements sends them in one transaction. The rollback is what lets the anchor reads
-// be measured at all: two of them end in `for share`, and the row locks an analysed run takes
-// are held until the transaction ends.
 func (r *Runner) explain(t *testing.T, side string, series []Statement) reading {
 	t.Helper()
 	ctx := context.Background()
@@ -470,11 +416,6 @@ func (r *Runner) explain(t *testing.T, side string, series []Statement) reading 
 	return taken
 }
 
-// runReading is the reading of one run from the plans of its statements, in the order it sent
-// them: its time the sum of each plan's planning plus execution, and its plan text every plan
-// in turn. A run of several statements writes each plan under a line naming the statement's
-// place in the run and its own time, so the median run's line says which statement cost what; a
-// run of one writes its plan alone.
 func runReading(plans []string) (reading, error) {
 	var taken reading
 	texts := make([]string, len(plans))
@@ -496,22 +437,15 @@ func runReading(plans []string) (reading, error) {
 	return taken, nil
 }
 
-// statementPlace names the statement at index of a run of count statements.
 func statementPlace(index, count int) string {
 	return fmt.Sprintf("statement %d of %d", index+1, count)
 }
 
-// planningLine and executionLine read the two times EXPLAIN (ANALYZE) reports in its own output.
-// The time of record is their sum: a statement whose plan costs more than it saves is no faster,
-// and the issue list's paged text is planned on every call.
 var (
 	planningLine  = regexp.MustCompile(`(?m)^\s*Planning Time: ([0-9.]+) ms\s*$`)
 	executionLine = regexp.MustCompile(`(?m)^\s*Execution Time: ([0-9.]+) ms\s*$`)
 )
 
-// planTime is a plan's planning plus execution time. A plan missing either line is an error
-// rather than a zero: a missing time would read as the fastest run there is and would win every
-// median it is in.
 func planTime(plan string) (time.Duration, error) {
 	var total time.Duration
 	for _, line := range []struct {
@@ -531,17 +465,12 @@ func planTime(plan string) (time.Duration, error) {
 	return total, nil
 }
 
-// median is the middle reading of an odd number of them, the whole reading and not its time
-// alone, so the plan printed beside a number is the run that gave that number.
 func median(readings []reading) reading {
 	sorted := slices.Clone(readings)
 	slices.SortFunc(sorted, func(a, b reading) int { return cmp.Compare(a.took, b.took) })
 	return sorted[len(sorted)/2]
 }
 
-// settingsRecorded are the server settings every measurement is recorded beside: the plan asks
-// for the measurement cluster's durability and memory with each number, and a plan read under
-// another shared_buffers or another effective_cache_size is a different measurement.
 var settingsRecorded = []string{
 	"server_version", "shared_buffers", "work_mem", "maintenance_work_mem", "effective_cache_size",
 	"fsync", "synchronous_commit", "full_page_writes", "random_page_cost", "jit",

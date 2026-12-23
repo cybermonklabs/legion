@@ -35,8 +35,6 @@ func NestedLinkUpdate(doc *crdt.Doc, nested any) ([]byte, error) {
 		text.Format(txn, 0, text.Len(), crdt.Attributes{"link": link("placeholder")})
 	})
 	update := crdt.EncodeStateAsUpdateV1(doc, before)
-	// ygo writes the JSON with sorted keys and, depending on its release, with or without escaping
-	// <, > and &, none of which the link holds, so json.Marshal spells it as ygo wrote it.
 	written := func(v any) ([]byte, error) {
 		text, err := json.Marshal(v)
 		if err != nil {

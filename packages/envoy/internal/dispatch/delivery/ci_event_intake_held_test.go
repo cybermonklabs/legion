@@ -17,18 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Held messages (D6, "A held message"): a handler that holds a message writes its claim in the
-// batch, registers its work with AfterCommit and answers Held; the loop starts the work once the
-// batch commits, neither acknowledges nor hands the message back, skips a redelivered copy while it
-// is held, and caps the held messages at MaxHeld.
-
-// heldCalls counts, of one delivery, the handler's calls and the starts of the work it registered.
 type heldCalls struct {
 	calls, started, acked atomic.Int64
 }
 
-// holdingRegistry is a registry whose handler of ciTestKind holds the delivery named held with work,
-// counting on counts, and stores every other message in ci_rig_rows.
 func holdingRegistry(held string, counts *heldCalls, work func(cievents.HeldMessage)) *cievents.Registry {
 	return cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_held", &recordingCI{}, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
 		if msg.ID != held {
@@ -44,14 +36,6 @@ func holdingRegistry(held string, counts *heldCalls, work func(cievents.HeldMess
 	}))
 }
 
-// A held message, held for 5 s against an ack wait of 2 s, is neither acknowledged nor handed back
-// by the loop: (a) with in-progress acknowledgements every 0.5 s its handler runs once, the
-// acknowledgement floor passes it only after its holder's acknowledgement, and 50 other messages
-// apply meanwhile; (b) without them, the copy the server delivers again after 2 s is skipped while
-// held, so the handler runs once; (c) a batch rolled back by an injected commit error never starts
-// the work, and the message is applied and held once on its redelivery. Mutants: the loop
-// acknowledges a held message (the floor passes it before 5 s; fails); the loop hands a held copy to
-// the handler (two calls; fails).
 func TestAHeldMessageIsNeitherAckedNorNakedAndItsCopyIsSkipped(t *testing.T) {
 	t.Parallel()
 	holdFor := func(progress bool) func(cievents.HeldMessage) {
@@ -105,8 +89,6 @@ func TestAHeldMessageIsNeitherAckedNorNakedAndItsCopyIsSkipped(t *testing.T) {
 				}
 			}
 			if !row.progress {
-				// The control: the server does deliver a copy while the message is held, which the loop
-				// must skip; NumRedelivered counts only messages still pending, so it is read now.
 				testwait.Until(t, "a copy of the held message delivered again while it is held", func() (int, bool) {
 					info := r.consumer()
 					return info.NumRedelivered, info.NumRedelivered >= 1 && counts.acked.Load() == 0
@@ -116,8 +98,6 @@ func TestAHeldMessageIsNeitherAckedNorNakedAndItsCopyIsSkipped(t *testing.T) {
 			if took := time.Since(began); took < 5*time.Second {
 				t.Errorf("the floor passed the held message after %s, before its holder's 5 s", took)
 			}
-			// A batch rolled back calls the handler in it, and again on the redelivery; the work starts
-			// only for the batch that committed.
 			wantCalls := int64(1)
 			if row.failCommit {
 				wantCalls = 2
@@ -130,10 +110,6 @@ func TestAHeldMessageIsNeitherAckedNorNakedAndItsCopyIsSkipped(t *testing.T) {
 	}
 }
 
-// With MaxAckPending 20 and MaxHeld 10, eleven hold requests in one batch take ten holds: the holds
-// granted in the batch in flight count, so the eleventh finds CanHold false, is handed back with the
-// delay, and is held once one held message finishes; 30 messages of other kinds apply while ten are
-// held. Mutant: only committed holds counted (all eleven held from the one batch; fails).
 func TestHeldMessagesNeverStopTheDurable(t *testing.T) {
 	t.Parallel()
 	releases := map[string]chan struct{}{}
@@ -209,11 +185,6 @@ func TestHeldMessagesNeverStopTheDurable(t *testing.T) {
 	}
 }
 
-// The intake's stop waits for the held work it started, up to its stop budget, so work a stop finds
-// running finishes before the process closes the pool it writes through: (a) work that ends within
-// the budget has written by the time the stop returns; (b) work that outlives the budget leaves the
-// stop to return at the budget, said at WARN. Mutant: no wait (the stop returns before the work's
-// write; fails on a).
 func TestTheStopWaitsForHeldWorkWithinItsBudget(t *testing.T) {
 	t.Parallel()
 	t.Run("work that ends within the budget", func(t *testing.T) {
@@ -261,11 +232,6 @@ func TestTheStopWaitsForHeldWorkWithinItsBudget(t *testing.T) {
 	})
 }
 
-// A held message its holder hands back with NakWithDelay is worked again: the hand-back first drops
-// the claim of the holding handler's effect, so the copy the server delivers again reaches the
-// handler, which holds it again, and the second work runs to completion and acknowledges it; the
-// claim is written again. Mutant: the hand-back keeps the claim (the copy is found claimed and
-// acknowledged unread, and the work runs once; fails).
 func TestAHeldMessageHandedBackIsWorkedAgain(t *testing.T) {
 	t.Parallel()
 	var applies, works atomic.Int64
@@ -305,13 +271,6 @@ func TestAHeldMessageHandedBackIsWorkedAgain(t *testing.T) {
 	}
 }
 
-// A held claim stays pending until its Ack (plan v11.9; W2-E1's code review): held work cut off by a
-// stop past the stop budget, as by a crash, is not lost, since the claim is pending (ci_event_held)
-// until the work acknowledges the message, so the copy the server delivers again after the ack wait
-// is live work, not a duplicate; the next intake's handler holds it again and that work runs once to
-// completion. After that Ack the claim is final: a copy of the delivery the stream stores again is
-// refused as a duplicate and no work starts. Mutant: the claim final at the batch's commit (the
-// redelivery is refused as applied and the work never runs to completion; fails).
 func TestAHeldClaimStaysPendingUntilItsAck(t *testing.T) {
 	t.Parallel()
 	release := make(chan struct{})
@@ -322,7 +281,6 @@ func TestAHeldClaimStaysPendingUntilItsAck(t *testing.T) {
 		func(_ context.Context, _ pgx.Tx, msg cievents.Message) error {
 			msg.AfterCommit(func(h cievents.HeldMessage) {
 				if starts.Add(1) == 1 {
-					// The first work outlives its intake's stop and never acknowledges.
 					<-release
 					return
 				}
@@ -367,8 +325,6 @@ func TestAHeldClaimStaysPendingUntilItsAck(t *testing.T) {
 	}
 }
 
-// refusedDuplicates sums envoy_dispatch_ci_intake_refused_total{reason="duplicate"} over every intake
-// the rig started on its registry, each of which registers a counter of its own.
 func (r *ciRig) refusedDuplicates() int {
 	total := 0
 	for _, line := range strings.Split(r.metric("envoy_dispatch_ci_intake_refused_total"), "\n") {

@@ -34,7 +34,6 @@ func Serve(w http.ResponseWriter, r *http.Request, o Options, read Source) {
 	flusher, _ := w.(http.Flusher)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
-	// A proxy that buffers the response holds the words back until the run ends.
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 	send := func(event string, data []byte) bool {

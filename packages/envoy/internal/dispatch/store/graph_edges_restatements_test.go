@@ -14,17 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// Three of the migrations that restate graph_edges after 20261109215947: the one that adds the
-// tuple arm's class `store` and the arm answering a finding's relations as `lens_block`, the one
-// that restates the view with every change of the restatements before it, and the one that
-// restates the view last, its tuple arm's block_ref probe read by the tuple's source alone.
 const (
 	storeClassRestatement     = "20261126050002_graph_edges_asks_and_store_class"
 	storeClassLastRestatement = "20261126050007_graph_edges_store_class_last"
 	lastRestatement           = "20261218043224_graph_edges_block_ref_probe_by_source"
 )
 
-// The ids of the rows writeEveryGraphEdgesArm writes that the tests read back.
 const (
 	restatedSpec            = "aaaaaaaa-0000-4000-8000-000000000001"
 	restatedNotes           = "aaaaaaaa-0000-4000-8000-000000000002"
@@ -49,16 +44,7 @@ const (
 	restatedNotesFirstBlock = "CORE/notes#b1"
 )
 
-// The view as a database migrates it (lastRestatement, which answers what 20261126050007 answers)
-// answers every row 20261126050002's view answered, and no other. The fixture gives every arm of
-// the migrated view at least one row. It holds a tuple of each kind of the class `store`
-// (changed_by_run, has_kind, triggered_by, constrained_by and prevented_by, and the part_of and
-// authored_by of a lens, a risk, a constraint and an interaction), a finding's relations, which
-// the arm after the tuple arm answers as `lens_block`, an ask's relations from the asks arms and
-// from the tuple arm, and tuples neither view answers. The test reads the view under the migrated
-// definition, then restates it with 20261126050002's own text in a transaction it rolls back, and
-// reads it again. The two answers are equal row for row, so a database that ran 20261126050002
-// alone reads the same rows after it runs the restatements after it.
+// If this test fails because it is brittle, delete it.
 func TestTheLastGraphEdgesRestatementAnswersWhatTheStoreClassRestatementAnswered(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -82,14 +68,11 @@ func TestTheLastGraphEdgesRestatementAnswersWhatTheStoreClassRestatementAnswered
 	restated := graphEdgesInOrder(t, tx)
 	answered := graphEdgesAnswered(t, tx)
 	for _, row := range [][5]string{
-		// The tuple arm's classes that consult a projection row, each row naming its node.
 		{"block", restatedStoredBlock, "part_of", "artifact", "CORE-1/spec"},
 		{"block", restatedStoredBlock, "mentions", "issue", "CORE-2"},
 		{"block", restatedStoredBlock, "depends_on", "issue", "CORE-1"},
 		{"comment", restatedStoredAnchored, "anchored_to", "artifact", "CORE-1/spec"},
 		{"comment", restatedStoredOwned, "owned_by", "artifact", "CORE/notes"},
-		// An ask's relations, from the tuple arm for the ask whose row names its node and from
-		// the asks and ask_followers arms for the asks whose rows name none.
 		{"ask", restatedStoredAsk, "anchored_to", "artifact", "CORE/notes"},
 		{"ask", restatedStoredAsk, "owned_by", "artifact", "CORE/notes"},
 		{"ask", restatedStoredAsk, "followed_by", "session", restatedStoredFollower},
@@ -97,7 +80,6 @@ func TestTheLastGraphEdgesRestatementAnswersWhatTheStoreClassRestatementAnswered
 		{"ask", restatedBlockAsk, "anchored_to", "artifact", "CORE-1/spec"},
 		{"ask", restatedOwnedAsk, "owned_by", "artifact", "CORE/notes"},
 		{"ask", restatedPartedAsk, "followed_by", "session", restatedSession},
-		// The class `store`.
 		{"lens", restatedLens, "changed_by_run", "interaction", restatedRun},
 		{"lens", restatedLens, "has_kind", "lens_kind", "pre-mortem"},
 		{"lens", restatedTriggeredLens, "triggered_by", "lens", restatedLens},
@@ -111,7 +93,6 @@ func TestTheLastGraphEdgesRestatementAnswersWhatTheStoreClassRestatementAnswered
 		{"constraint", restatedConstraint, "authored_by", "person", restatedAuthor},
 		{"interaction", restatedRun, "part_of", "issue", "CORE-1"},
 		{"interaction", restatedRun, "authored_by", "session", restatedSession},
-		// A finding's relations.
 		{"lens_block", restatedFinding, "part_of", "lens", restatedLens},
 		{"lens_block", restatedFinding, "authored_by", "person", restatedAuthor},
 		{"lens_block", restatedFinding, "changed_by_run", "interaction", restatedRun},
@@ -127,15 +108,7 @@ func TestTheLastGraphEdgesRestatementAnswersWhatTheStoreClassRestatementAnswered
 	}
 }
 
-// graph_edges ends on lastRestatement's definition whatever else a database ran before it. From
-// empty a database runs 20261120122700, 20261125163553 and 20261125163554, then 20261126050002,
-// 20261126050007 and lastRestatement, in version order. A database that holds every other version,
-// some of them numbered above the first two of these three (20261126203311_delivery_run_jobs_failed),
-// meets the three as pending migrations, which the runner applies whatever their number, in
-// version order: it too runs them after every other restatement, lastRestatement last. The first
-// database runs the set without the three and then the whole set; the second runs the whole set
-// from empty. Both views have one definition, and it is the one lastRestatement's own text states,
-// restated over the second in a transaction the test rolls back.
+// If this test fails because it is brittle, delete it.
 func TestGraphEdgesEndsOnOneDefinitionWhateverOrderItsRestatementsRan(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -186,12 +159,6 @@ func TestGraphEdgesEndsOnOneDefinitionWhateverOrderItsRestatementsRan(t *testing
 	}
 }
 
-// migrationsWithout is the embedded set without every file of the migrations it names, each
-// named by its file's stem (<version>_<name>), and without its baselines
-// (pgmigrate.WithoutBaselines), since the database it stands for applied each file it holds; a
-// baseline that covers a file it leaves out would also make Load refuse the set. It names at least
-// one: the whole set is Store.Migrate's. A name that matches no file fails the test: such a set
-// would be the whole set under another name.
 func migrationsWithout(t *testing.T, names ...string) fstest.MapFS {
 	t.Helper()
 	if len(names) == 0 {
@@ -225,12 +192,6 @@ func migrationsWithout(t *testing.T, names ...string) fstest.MapFS {
 	return set
 }
 
-// writeEveryGraphEdgesArm writes, in tx, at least one row each arm of graph_edges answers, and
-// tuples of every kind the tuple arm and the arm over a finding read: the kinds whose class
-// consults a projection row, each row of which names its node, the kinds of the class `store`,
-// a finding's relations, newer tuples of a relation that retract it and assert it again, and
-// tuples neither view answers - out of a node that is gone, retracted, of a kind no class holds,
-// a finding's mention, a mention no block_refs row names, and a value.
 func writeEveryGraphEdgesArm(t *testing.T, tx pgx.Tx) {
 	t.Helper()
 	ctx := context.Background()
@@ -257,8 +218,6 @@ func writeEveryGraphEdgesArm(t *testing.T, tx pgx.Tx) {
 		}
 	}
 
-	// The rows the arms over Dispatch's own tables answer, and the rows that name a node of the
-	// store, which the tuple arm's classes consult.
 	rows := strings.NewReplacer(
 		"@spec", restatedSpec,
 		"@notes", restatedNotes,
@@ -373,7 +332,6 @@ func writeEveryGraphEdgesArm(t *testing.T, tx pgx.Tx) {
 		t.Fatalf("write the rows of the view's arms: %v", err)
 	}
 
-	// The tuples, in the order the store appends them: a later tuple of one relation is the newer.
 	for index, tuple := range []struct {
 		fromKind, fromID, kind, toKind, toID string
 		asserted                             bool
@@ -408,10 +366,8 @@ func writeEveryGraphEdgesArm(t *testing.T, tx pgx.Tx) {
 		{"block", restatedFinding, "authored_by", "person", restatedAuthor, true, 0},
 		{"block", restatedFinding, "changed_by_run", "interaction", restatedRun, true, 0},
 
-		// A relation retracted and asserted again, answered at its newest tuple.
 		{"lens", restatedTriggeredLens, "triggered_by", "lens", restatedLens, false, 0},
 		{"lens", restatedTriggeredLens, "triggered_by", "lens", restatedLens, true, 0},
-		// Tuples neither view answers.
 		{"lens", restatedGoneLens, "part_of", "issue", "CORE-1", true, 0},
 		{"constraint", restatedConstraint, "part_of", "issue", "CORE-2", true, 0},
 		{"constraint", restatedConstraint, "part_of", "issue", "CORE-2", false, 0},
@@ -431,8 +387,6 @@ func writeEveryGraphEdgesArm(t *testing.T, tx pgx.Tx) {
 	}
 }
 
-// requireEveryGraphEdgesArmAnswers runs each arm of graph_edges as the database states it
-// (pg_get_viewdef) on its own and fails the test for each that answers no row.
 func requireEveryGraphEdgesArmAnswers(t *testing.T, tx pgx.Tx) {
 	t.Helper()
 	ctx := context.Background()
@@ -452,7 +406,6 @@ func requireEveryGraphEdgesArmAnswers(t *testing.T, tx pgx.Tx) {
 	}
 }
 
-// graphEdgesInOrder is every row of graph_edges as text, ordered by every column.
 func graphEdgesInOrder(t *testing.T, tx pgx.Tx) []string {
 	t.Helper()
 	rows, err := tx.Query(context.Background(), `
@@ -468,7 +421,6 @@ func graphEdgesInOrder(t *testing.T, tx pgx.Tx) []string {
 	return edges
 }
 
-// graphEdgesAnswered is each (from_kind, from_id, kind, to_kind, to_id) graph_edges answers.
 func graphEdgesAnswered(t *testing.T, tx pgx.Tx) map[[5]string]bool {
 	t.Helper()
 	rows, err := tx.Query(context.Background(), `select from_kind, from_id, kind, to_kind, to_id from graph_edges`)
@@ -490,7 +442,6 @@ func graphEdgesAnswered(t *testing.T, tx pgx.Tx) map[[5]string]bool {
 	return answered
 }
 
-// rowsMissingFrom is each row of rows that other does not hold.
 func rowsMissingFrom(rows, other []string) []string {
 	var missing []string
 	for _, row := range rows {

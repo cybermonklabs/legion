@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestAPublishAtOwnerLockProtocolZeroIsRefused(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	const entry = "/assets/index-a1.js"

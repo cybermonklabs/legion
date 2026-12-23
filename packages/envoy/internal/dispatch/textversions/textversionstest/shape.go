@@ -71,56 +71,34 @@ const (
 
 // ProductionShape is what WriteProductionShape wrote that a test needs to know.
 type ProductionShape struct {
-	// Events is how many events it appended.
 	Events int
 }
 
 // ShapeIssue is an issue WriteProductionShape or WriteVersionKinds wrote.
 type ShapeIssue struct {
 	WrittenIssue
-	// LatestTitle is the issue's title as its latest issue version holds it, which a retitle
-	// changes; WrittenIssue.Title is the title it was created with.
-	LatestTitle string
-	// SpecVersions is how many versions of its primary document it wrote, the latest one's
-	// number, and Markdown the markdown of the latest one with markdown.
+	LatestTitle  string
 	SpecVersions int
 	Markdown     string
 }
 
 // SpecVersion is a version of an issue's primary document.
 type SpecVersion struct {
-	Issue    string // the issue's key
-	Artifact string // its primary document's id
+	Issue    string
+	Artifact string
 	Number   int
 }
 
-// The fixture's own bounds and special issues.
 const (
-	// shapeSeed seeds every choice WriteProductionShape makes, with its scale.
-	shapeSeed = 7359
-	// specMinBytes and specMaxBytes bound the markdown of the specs' first versions, and
-	// specLargeBytes splits them in two for the choice of each issue's.
+	shapeSeed      = 7359
 	specMinBytes   = 8 << 10
 	specMaxBytes   = 200 << 10
 	specLargeBytes = 20 << 10
-	// halvedRepeats and halvedWords make the halved spec: one word said halvedRepeats times, whose
-	// lexeme keeps 256 positions, then halvedWords distinct words, w000001 onwards. Its vector's
-	// lexemes and positions come to 1,048,564 bytes, 11 under the 1,048,575 one tsvector holds
-	// (migration 0087), so the document vector holds every word; with the issue's key and title
-	// they pass it, so issue_search_vector halves the text, and its first half is the repeated
-	// word alone. Its issue row stays small, and its document vector, 1.4 MB in memory, fails the
-	// pass's size guard.
-	halvedRepeats = 77_700
-	halvedWords   = 87_337
-	// titleRepeats is how many times a spec of repeatsTitleIssue says its title, past the 256
-	// positions a lexeme keeps.
-	titleRepeats = 300
+	halvedRepeats  = 77_700
+	halvedWords    = 87_337
+	titleRepeats   = 300
 )
 
-// The issues that hold each special version, of the six every fixture has: the halved spec (its
-// version 2), the spec version with no markdown (its version 2), a title change between two spec
-// versions (after its version 2), specs that repeat the title's words, a title whose words stand
-// next to each other only in the spec, and an ask block in the spec.
 const (
 	halvedIssue = iota + 1
 	noMarkdownIssue
@@ -131,19 +109,13 @@ const (
 	shapeSpecials = askBlockIssue
 )
 
-// adjacentTitle is adjacentIssue's title, and adjacentParagraph the paragraph of its specs in which
-// two of its words, apart in the title, stand next to each other.
 const (
 	adjacentTitle     = "Keys rotate before the signing audit"
 	adjacentParagraph = "Each region's audit confirms that the signing keys rotate on time."
 )
 
-// askBlock is the ask block askBlockIssue's specs hold, which a document vector and an issue
-// vector both leave out (search_document_text).
 const askBlock = ":::ask{#rotation urgency=\"med\" multiple=\"false\"}\nShould the signing keys rotate before the audit?\n:::"
 
-// shapeAnswered is the time of each answer the fixture's asks carry, fixed so the fixture is the
-// same at each run.
 var shapeAnswered = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
 // WriteProductionShape writes, in project ACME, which must be there (SeedProject), scale issues
@@ -197,35 +169,25 @@ func WriteProductionShape(t Failer, database *store.Store, broker *events.Broker
 	return w.shape
 }
 
-// shapePlan is the fixture's issues' steps, each one transaction: steps[n] is issue n's, in order.
 type shapePlan struct {
 	steps [][]shapeStep
 }
 
-// shapeStep is one step of an issue: its issue event (issue.created, artifact.version or
-// issue.updated) and the posts written after it in the same transaction.
 type shapeStep struct {
 	event string
 	posts []shapePost
 }
 
-// shapePost is a post a step writes: its kind and how many versions it has after its first, each
-// an edit of a comment or a message, or an ask's edit or answer.
 type shapePost struct {
 	kind  string
 	edits int
 }
 
-// planShape lays out scale issues' steps from rng, in production's ratios (Production): how many
-// spec versions each issue has, where the retitles fall, and which step of which issue writes
-// each post.
 func planShape(rng *rand.Rand, scale int) shapePlan {
 	perIssue := func(rows int) int {
 		return int(math.Round(float64(scale) * float64(rows) / float64(Production[0].Items)))
 	}
 	issue, comment, ask, message := Production[0], Production[1], Production[2], Production[3]
-	// Each issue has at least two spec versions after its first, so a special one at version 2 is
-	// replaced by version 3.
 	specs := make([]int, scale+1)
 	total := 0
 	for n := 1; n <= scale; n++ {
@@ -250,9 +212,6 @@ func planShape(rng *rand.Rand, scale int) shapePlan {
 			steps[n] = append(steps[n], shapeStep{event: "artifact.version"})
 		}
 	}
-	// The retitled issue changes its title between its versions 2 and 3, the steps at 1 and 2;
-	// each other retitle falls after a step of an issue that holds no special version, where there
-	// is one.
 	retitle := func(n, at int) {
 		steps[n] = slices.Insert(steps[n], at, shapeStep{event: "issue.updated"})
 	}
@@ -283,34 +242,23 @@ func planShape(rng *rand.Rand, scale int) shapePlan {
 	return shapePlan{steps: steps}
 }
 
-// shapeWriter writes a planned fixture, one step at a time, and keeps what it wrote.
 type shapeWriter struct {
-	t        Failer
-	database *store.Store
-	broker   *events.Broker
-	rng      *rand.Rand
-	corpus   specCorpus
-	plan     shapePlan
-	// large and small are the corpus's specs of each size, in the order the issues take them,
-	// and taken how many of each the issues took.
+	t                      Failer
+	database               *store.Store
+	broker                 *events.Broker
+	rng                    *rand.Rand
+	corpus                 specCorpus
+	plan                   shapePlan
 	large, small           []corpusSpec
 	takenLarge, takenSmall int
-	// rowBytes and rows are the bytes and the rows of the issue versions the issues' first spec
-	// versions stand for, each issue's first version's bytes once for each of its versions.
-	rowBytes, rows float64
-	issues         []ShapeIssue
-	// prior is each issue's markdown that its next spec version edits: its latest version's but
-	// for a special one, which the next version does not edit. retitles is how many times each
-	// issue's title changed, and posts how many posts the fixture wrote, whose ids it derives
-	// from that count.
-	prior    []string
-	retitles []int
-	posts    int
-	shape    ProductionShape
+	rowBytes, rows         float64
+	issues                 []ShapeIssue
+	prior                  []string
+	retitles               []int
+	posts                  int
+	shape                  ProductionShape
 }
 
-// writeStep writes step of issue n in one transaction: its issue event, with the version of the
-// primary document an artifact.version names, and its posts.
 func (w *shapeWriter) writeStep(n int, step shapeStep) {
 	t := w.t
 	t.Helper()
@@ -342,9 +290,6 @@ func (w *shapeWriter) writeStep(n int, step shapeStep) {
 	}
 }
 
-// firstSpec is issue n's title and its spec's version 1: the next spec of the large or the small
-// ones, as the bytes a row of the issues written so far stand against production's, with what a
-// special issue's specs hold besides.
 func (w *shapeWriter) firstSpec(n int) (title, markdown string) {
 	var spec corpusSpec
 	if (w.rows == 0 || w.rowBytes/w.rows < Production[0].BytesARow()) && len(w.large) > 0 || len(w.small) == 0 {
@@ -366,9 +311,6 @@ func (w *shapeWriter) firstSpec(n int) (title, markdown string) {
 	return title, markdown
 }
 
-// measureFirstSpec counts issue n's first version into the bytes a row of the issues written so
-// far, once for each issue version n has: the bytes of its title and of the vector
-// issue_search_vector makes of its key, its title and its spec's version 1.
 func (w *shapeWriter) measureFirstSpec(n int) {
 	t := w.t
 	t.Helper()
@@ -385,9 +327,6 @@ func (w *shapeWriter) measureFirstSpec(n int) {
 	w.rows += float64(issueVersions)
 }
 
-// specVersion writes issue's next spec version in tx and answers its artifact.version event: the
-// halved spec or the version with no markdown where issue holds that special version, and
-// otherwise an edit of the issue's prior markdown.
 func (w *shapeWriter) specVersion(tx pgx.Tx, issue *ShapeIssue) model.Event {
 	t := w.t
 	t.Helper()
@@ -403,9 +342,6 @@ func (w *shapeWriter) specVersion(tx pgx.Tx, issue *ShapeIssue) model.Event {
 	return issue.InsertVersion(t, tx, number, markdown)
 }
 
-// postEvents is the events of post on issue: its first, a comment.created, a message.created or
-// an ask.opened, and an edit for each of its edits, or of an ask an ask.edited for each but the
-// last of two or more, which is an ask.answered. Each body is paragraphs of the corpus.
 func (w *shapeWriter) postEvents(issue WrittenIssue, post shapePost) []model.Event {
 	w.posts++
 	id := uuid.NewSHA1(uuid.NameSpaceOID, fmt.Appendf(nil, "production shape %d, post %d", len(w.issues)-1, w.posts)).String()
@@ -438,12 +374,6 @@ func (w *shapeWriter) postEvents(issue WrittenIssue, post shapePost) []model.Eve
 	return out
 }
 
-// writeDiffering writes, after the rest, the document vectors of the differing spec versions: as
-// many as bring the issue rows that do not recompose, with the halved one, to production's share
-// (ProductionRecomposed of ProductionRecomposeSample) of the rows that name a spec version with a
-// vector, chosen by the seed among the spec versions one issue row names. None is of the issues
-// of the halved spec and of the version with no markdown, and none is a special issue's version 1,
-// which holds what makes it special.
 func (w *shapeWriter) writeDiffering() {
 	t := w.t
 	t.Helper()
@@ -469,7 +399,7 @@ func (w *shapeWriter) writeDiffering() {
 			}
 		}
 	}
-	rows-- // the row of the spec version with no markdown, which names no vector
+	rows--
 	share := 1 - float64(ProductionRecomposed)/float64(ProductionRecomposeSample)
 	differing := max(1, int(math.Round(float64(rows)*share))-1)
 	if differing > len(candidates) {
@@ -520,29 +450,16 @@ func HalvedSpec() string {
 	return strings.TrimSpace(b.String())
 }
 
-// specCorpus is the fixture's own text, which generateSpecCorpus makes: specs, the specs' first
-// versions, and paragraphs, which the specs' later versions and the posts take.
 type specCorpus struct {
 	specs      []corpusSpec
 	paragraphs []string
 }
 
-// corpusSpec is a spec's first version: its title, which its markdown's first heading holds, and
-// its markdown.
 type corpusSpec struct {
 	title, markdown string
 }
 
-// The corpus's sizes and the shape of its text (generateSpecCorpus). Its words are
-// corpusVocabulary made-up ones, which a Zipf law of exponent corpusZipf and value
-// corpusZipfValue draws, the shortest the most often, with a stop word (corpusStopWords) in place
-// of corpusStopShare of a sentence's words. So its vectors hold about as many positions for each
-// lexeme as production's: the size test's narrowed spec vectors hold about the share of their
-// whole bytes that production's do (ProductionNarrowed), and a post's body and vector come near
-// production's bytes a row.
 const (
-	// corpusSpecs is how many first versions of each size it makes: as many as the issues of the
-	// largest fixture a test writes (24) can take of either.
 	corpusSpecs      = 24
 	corpusParagraphs = 400
 	corpusVocabulary = 5_000
@@ -551,23 +468,14 @@ const (
 	corpusStopShare  = 0.55
 )
 
-// corpusStopWords are words of PostgreSQL's english stop list: each takes a position in a vector
-// and gives it no lexeme, as in English prose.
 var corpusStopWords = strings.Fields("the of and to a in is that for it as with be on not this by are or an at from which when each its was but if so has they then no all can only")
 
-// corpusOnsets, corpusNuclei and corpusCodas are the parts of each syllable of the corpus's
-// made-up words, the codas often none.
 var (
 	corpusOnsets = strings.Fields("b c d f g h k l m n p r s t v w z br cl cr dr fl gr pl pr sk sl sp st tr sh ch th")
 	corpusNuclei = strings.Fields("a e i o u a e i o ai ea ou io")
 	corpusCodas  = []string{"", "", "", "n", "r", "s", "l", "t", "m", "x", "nd", "ck", "rt", "st"}
 )
 
-// generateSpecCorpus makes the corpus from shapeSeed alone (the PCG's second word 0, which no
-// scale is), so each run and each scale reads the same text and no other file changes it:
-// corpusSpecs specs of specMinBytes to just under specLargeBytes and as many of specLargeBytes to
-// specMaxBytes, each size drawn on a log scale, and corpusParagraphs paragraphs of 200 bytes or
-// more.
 func generateSpecCorpus() specCorpus {
 	rng := rand.New(rand.NewPCG(shapeSeed, 0))
 	text := corpusText{rng: rng, words: corpusWords(rng)}
@@ -585,8 +493,6 @@ func generateSpecCorpus() specCorpus {
 	return corpus
 }
 
-// corpusWords is corpusVocabulary made-up words of one to four syllables, none of them one of
-// corpusStopWords, rng choosing each part, the shortest first.
 func corpusWords(rng *rand.Rand) []string {
 	seen := map[string]bool{}
 	for _, word := range corpusStopWords {
@@ -609,15 +515,12 @@ func corpusWords(rng *rand.Rand) []string {
 	return words
 }
 
-// corpusText writes the corpus's text from rng: its words, zipf drawing each by its rank.
 type corpusText struct {
 	rng   *rand.Rand
 	words []string
 	zipf  *rand.Zipf
 }
 
-// phrase is n words zipf draws, the first capitalized; with stops, a stop word stands in for each
-// with a chance of corpusStopShare.
 func (c corpusText) phrase(n int, stops bool) string {
 	words := make([]string, n)
 	for i := range words {
@@ -631,12 +534,10 @@ func (c corpusText) phrase(n int, stops bool) string {
 	return strings.Join(words, " ")
 }
 
-// sentence is 6 to 25 words, stop words among them, and a full stop.
 func (c corpusText) sentence() string {
 	return c.phrase(6+c.rng.IntN(20), true) + "."
 }
 
-// paragraph is sentences of at least size bytes in all, the last one passing it.
 func (c corpusText) paragraph(size int) string {
 	var b strings.Builder
 	for b.Len() < size {
@@ -648,10 +549,6 @@ func (c corpusText) paragraph(size int) string {
 	return b.String()
 }
 
-// spec is a spec's first version of least to most bytes: its title, words with no stop word, as
-// its first heading, then blocks, each a paragraph or, one time in ten each, a heading or a list
-// of two to six sentences, until they reach a size drawn on a log scale from least to most, or
-// until the next one would pass most.
 func (c corpusText) spec(least, most int) corpusSpec {
 	size := int(float64(least) * math.Exp(c.rng.Float64()*math.Log(float64(most)/float64(least))))
 	title := c.phrase(3+c.rng.IntN(5), false)
@@ -679,8 +576,6 @@ func (c corpusText) spec(least, most int) corpusSpec {
 	return corpusSpec{title: title, markdown: b.String()}
 }
 
-// split is the corpus's large specs (specLargeBytes or more) and its small ones, each in an order
-// rng shuffles.
 func (c specCorpus) split(rng *rand.Rand) (large, small []corpusSpec) {
 	for _, spec := range c.specs {
 		if len(spec.markdown) >= specLargeBytes {
@@ -694,8 +589,6 @@ func (c specCorpus) split(rng *rand.Rand) (large, small []corpusSpec) {
 	return large, small
 }
 
-// edit is markdown with one edit rng chooses: a paragraph of it replaced by one of the corpus, or
-// one of the corpus added between two of its paragraphs.
 func (c specCorpus) edit(rng *rand.Rand, markdown string) string {
 	paragraphs := strings.Split(markdown, "\n\n")
 	paragraph := c.paragraphs[rng.IntN(len(c.paragraphs))]
@@ -707,8 +600,6 @@ func (c specCorpus) edit(rng *rand.Rand, markdown string) string {
 	return strings.Join(paragraphs, "\n\n")
 }
 
-// body is a post's body of at least size bytes: paragraphs of the corpus in order, from one rng
-// chooses.
 func (c specCorpus) body(rng *rand.Rand, size int) string {
 	var b strings.Builder
 	for index := rng.IntN(len(c.paragraphs)); b.Len() < size; index = (index + 1) % len(c.paragraphs) {
@@ -722,61 +613,30 @@ func (c specCorpus) body(rng *rand.Rand, size int) string {
 
 // VersionKinds is what WriteVersionKinds wrote that a test needs to know.
 type VersionKinds struct {
-	// Issues is each issue it wrote, in number order.
-	Issues []ShapeIssue
-	// Differing is the spec version whose stored document vector (artifact_versions.search) it
-	// wrote apart from what the trigger makes (WriteDifferingSpecVector), so the issue row that
-	// names it does not recompose from it; NoMarkdown is the spec version with no markdown, whose
-	// document vector is null; and Long is the spec version of about kindsLongBytes of distinct
-	// words, whose issue row, once narrowed, holds the most bytes of vectors of the fixture's issue
-	// rows. A later version of its issue replaces each.
+	Issues                      []ShapeIssue
 	Differing, NoMarkdown, Long SpecVersion
 }
 
-// The issues of WriteVersionKinds, each holding the posts or one special version.
 const (
-	// kindsPostsIssue holds the fixture's posts (kindsPosts).
 	kindsPostsIssue = iota + 1
-	// kindsNoMarkdownIssue's version kindsReplaced has no markdown.
 	kindsNoMarkdownIssue
-	// kindsRetitledIssue changes its title after its version kindsRetitledAfter, so two of its
-	// issue rows name that spec version.
 	kindsRetitledIssue
-	// kindsRepeatsTitleIssue's version 1 says its title titleRepeats times, past the 256 positions
-	// a lexeme keeps.
 	kindsRepeatsTitleIssue
-	// kindsAdjacentIssue's title is adjacentTitle, and each of its versions holds
-	// adjacentParagraph, in which two of the title's words, apart in it, stand next to each other.
 	kindsAdjacentIssue
-	// kindsAskBlockIssue's version 1 holds askBlock, which a document vector and an issue vector
-	// both leave out.
 	kindsAskBlockIssue
-	// kindsLongIssue's version kindsReplaced is the long version (kindsLong).
 	kindsLongIssue
-	// kindsDifferingIssue's version kindsReplaced has the differing stored document vector.
 	kindsDifferingIssue
-	// kindsIssues is how many issues the fixture has, one for each of the above.
 	kindsIssues = kindsDifferingIssue
 )
 
-// The fixture's versions and text.
 const (
-	// kindsSpecVersions is the versions of each issue's primary document: its issue.created's and
-	// four later ones.
-	kindsSpecVersions = 5
-	// kindsReplaced is the number of the version with no markdown, of the long version and of the
-	// differing one, each of which its issue's next version replaces.
-	kindsReplaced = 2
-	// kindsRetitledAfter is the spec version after which kindsRetitledIssue changes its title.
+	kindsSpecVersions  = 5
+	kindsReplaced      = 2
 	kindsRetitledAfter = 3
-	// kindsTitleWords and kindsSpecWords are the words of an issue's title and of the paragraph of
-	// each of its short spec versions, so each issue's text takes kindsIssueWords of the
-	// vocabulary (kindsPhrase).
-	kindsTitleWords = 3
-	kindsSpecWords  = 12
-	kindsIssueWords = kindsTitleWords + kindsSpecVersions*kindsSpecWords
-	// kindsLongBytes is the bytes of the long version's distinct words (kindsLong).
-	kindsLongBytes = 16 << 10
+	kindsTitleWords    = 3
+	kindsSpecWords     = 12
+	kindsIssueWords    = kindsTitleWords + kindsSpecVersions*kindsSpecWords
+	kindsLongBytes     = 16 << 10
 )
 
 // WriteVersionKinds writes, in project ACME, which must be there (SeedProject), kindsIssues issues
@@ -844,9 +704,6 @@ func WriteHalvedVersion(t Failer, database *store.Store, broker *events.Broker, 
 	return SpecVersion{Issue: issue.Key, Artifact: issue.Artifact, Number: 2}
 }
 
-// kindsSteps is the issue event of each step of issue n, in order: its issue.created, an
-// artifact.version of each later spec version, and for kindsRetitledIssue an issue.updated after
-// its version kindsRetitledAfter.
 func kindsSteps(n int) []string {
 	steps := []string{"issue.created"}
 	for number := 2; number <= kindsSpecVersions; number++ {
@@ -858,20 +715,15 @@ func kindsSteps(n int) []string {
 	return steps
 }
 
-// kindsWriter writes WriteVersionKinds' issues, one step at a time, and keeps what it wrote.
 type kindsWriter struct {
 	t          Failer
 	database   *store.Store
 	broker     *events.Broker
 	vocabulary []string
-	// issues is each issue as written so far, issues[n] issue n's.
-	issues []ShapeIssue
-	kinds  VersionKinds
+	issues     []ShapeIssue
+	kinds      VersionKinds
 }
 
-// writeStep writes the step at round of issue n, whose issue event is event, in one transaction:
-// that event, with the version of the primary document an artifact.version names, and the posts
-// kindsPostsIssue writes at round.
 func (w *kindsWriter) writeStep(n, round int, event string) {
 	t := w.t
 	t.Helper()
@@ -902,9 +754,6 @@ func (w *kindsWriter) writeStep(n, round int, event string) {
 	})
 }
 
-// specVersion writes issue's next spec version in tx and answers its artifact.version event: the
-// version with no markdown where issue holds it, and otherwise the version's markdown (spec). It
-// keeps each special version it writes in w.kinds.
 func (w *kindsWriter) specVersion(tx pgx.Tx, issue *ShapeIssue) model.Event {
 	t := w.t
 	t.Helper()
@@ -924,8 +773,6 @@ func (w *kindsWriter) specVersion(tx pgx.Tx, issue *ShapeIssue) model.Event {
 	return issue.InsertVersion(t, tx, version.Number, issue.Markdown)
 }
 
-// spec is the markdown of version number of issue n, whose title is title: its short spec
-// (kindsShortSpec), with what a special issue's version holds besides.
 func (w *kindsWriter) spec(n int, title string, number int) string {
 	markdown := kindsShortSpec(w.vocabulary, n, title, number)
 	switch {
@@ -941,10 +788,6 @@ func (w *kindsWriter) spec(n int, title string, number int) string {
 	return markdown
 }
 
-// kindsPosts is the posts the step at round of issue writes after its issue event, the events
-// postEvents writes for each kind: a comment and its edit at round 1, a message at round 2, and an
-// ask, its edit and its answer at round 3. Their ids and bodies are fixed, so the fixture is the
-// same at each run.
 func kindsPosts(issue WrittenIssue, round int) []model.Event {
 	id := func(post string) string {
 		return uuid.NewSHA1(uuid.NameSpaceOID, []byte("version kinds, "+post)).String()
@@ -970,29 +813,19 @@ func kindsPosts(issue WrittenIssue, round int) []model.Event {
 	return nil
 }
 
-// kindsVocabulary is the words of the fixture's titles and specs: the corpus's made-up words
-// (corpusWords), drawn from the seed generateSpecCorpus draws them from, so each run writes the
-// same text. They are distinct, the shortest first.
 func kindsVocabulary() []string {
 	return corpusWords(rand.New(rand.NewPCG(shapeSeed, 0)))
 }
 
-// kindsTitle is issue n's title: the first kindsTitleWords of its words (kindsPhrase).
 func kindsTitle(vocabulary []string, n int) string {
 	return kindsPhrase(vocabulary, (n-1)*kindsIssueWords, kindsTitleWords)
 }
 
-// kindsShortSpec is version number of issue n's short spec: title as its first heading, then a
-// sentence of kindsSpecWords of the issue's words, the version's own (kindsPhrase).
 func kindsShortSpec(vocabulary []string, n int, title string, number int) string {
 	at := (n-1)*kindsIssueWords + kindsTitleWords + (number-1)*kindsSpecWords
 	return "# " + title + "\n\n" + kindsPhrase(vocabulary, at, kindsSpecWords) + "."
 }
 
-// kindsPhrase is count words of the vocabulary's first half from its word at on, wrapping past the
-// half's end, the first capitalized. Each issue takes kindsIssueWords of them in number order, so
-// the half's 2,500 words give each of the first 39 issues words of its own; the long version takes
-// the second half (kindsLong), so it shares no word with them.
 func kindsPhrase(vocabulary []string, at, count int) string {
 	half := vocabulary[:len(vocabulary)/2]
 	words := make([]string, count)
@@ -1003,13 +836,6 @@ func kindsPhrase(vocabulary []string, at, count int) string {
 	return strings.Join(words, " ")
 }
 
-// kindsLong is the long version's paragraph: the words of the vocabulary's second half in order,
-// each once, until they hold kindsLongBytes. Its issue row, narrowed, keeps a lexeme of each
-// without positions, and its document vector each with its position: on PostgreSQL 18 the two
-// come to 46,203 bytes as the restore reads them (pg_column_size), and those of any other narrowed
-// issue row of the fixture's, whose specs hold a few dozen distinct words, to at most 1,862. So a
-// batch of the restore that holds this row alone can pass a byte bound that each other row keeps
-// within.
 func kindsLong(vocabulary []string) string {
 	var b strings.Builder
 	for _, word := range vocabulary[len(vocabulary)/2:] {

@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// main1c54deaeBacklinkCount holds the four statements emitted by the count builder at
-// main 1c54deae78106efeaf7d9c8c061ff60b872ace9e, before the issue-only changes.
-//
 //go:embed main-1c54deae-backlink-count/*.sql
 var main1c54deaeBacklinkCount embed.FS
 

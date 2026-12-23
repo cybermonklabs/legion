@@ -43,23 +43,13 @@ func HeldDisplayExact(sum [32]byte) (exact, held bool) {
 	return held && verdict[0] == displayExactYes[0], held
 }
 
-// displayExactYes and displayExactNo are the two verdicts the cache keeps, each one shared byte:
-// a cache value is never written to.
 var (
 	displayExactYes = []byte{1}
 	displayExactNo  = []byte{0}
 )
 
-// displayExactEntryBytes is what one verdict is charged: its sum, its byte, and the map entry and
-// list element that hold it, rounded up.
 const displayExactEntryBytes = 128
 
-// displayExactCacheBytes bounds the verdicts DisplayExact keeps: 8,192 texts at
-// displayExactEntryBytes each, far more than the texts a dashboard asks it about - a priority's
-// description - and nothing beside the display trees themselves (DisplayCacheBytes).
 const displayExactCacheBytes = 1 << 20
 
-// displayExactCache is the verdicts of DisplayExact by the sum of the text judged. A verdict is
-// a property of the text its key hashes, so none goes stale, and one leaves only to make room
-// for another.
 var displayExactCache = bytelru.New[[32]byte, []byte](displayExactCacheBytes)

@@ -10,32 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// markStaleDocuments marks, a batch at a time, every document another release indexed after this
-// release's store last stated its blocks and that holds no mark of the marking rule rule or a
-// higher one yet, and answers the documents it marked (StaleDocumentsStatement, markStaleBatch).
-// The release before this one, indexing a version of a document the store has stated, deletes
-// the rows of the blocks and the links that version drops and states no node gone and retracts
-// no tuple; it leaves store_version, which only this release's index pass writes, below
-// the version it wrote (migration 20261116221539). That, and whether the document is retired, is
-// the whole of what this reads: the two versions the document's row records, and no row of either
-// side of a projection, so no document is chosen by reading its blocks against its tuples. The
-// reconciliation's index pass over the marked document's latest version then states each such
-// block gone and retracts each such link, as its render decides (refs.IndexBlocks).
-//
-// A document the store has never stated (store_version null) is no document of this pass: the
-// store holds nothing of it for a deletion to strand, and its rows name no node, which the block
-// pass reaches. A document whose version is null is owed an index already, and the pass that
-// indexes it finds the store stale by the same two versions. A second run finds nothing a first
-// one marked, and nothing once the reconciliation has indexed the documents it marked, since that
-// pass sets store_version to the version it indexed.
-//
-// A retired document (refs.DocumentRetired) is no document of this pass either: it takes no new
-// version (docs' retiredWriteRefusal) and keeps its rows as they stood when it was retired, so a
-// mark would owe it an index that the block index's owed pass is to leave undone for it. The
-// selection leaves it out (StaleDocumentsStatement). The mark itself does
-// not read it again (StaleBatchMarkStatement): a mark writes no row of the document's blocks or
-// links, so a document retired between the selection and the mark may take one, as any writer
-// that only marks may mark a retired document.
 func markStaleDocuments(ctx context.Context, database *store.Store, rule int) ([]string, error) {
 	var marked []string
 	after := "00000000-0000-0000-0000-000000000000"
@@ -81,11 +55,6 @@ var StaleDocumentsStatement = `
 	limit $2
 `
 
-// markStaleBatch marks the documents of one batch in one transaction, under the locks a version
-// write holds while it writes a document's blocks (lockBlockDocuments), and only those whose two
-// versions still say so under them (StaleBatchMarkStatement): an index pass of this release that
-// reached a document in between has stated its blocks at the version it indexed, and owes it
-// nothing. It answers the documents it marked.
 func markStaleBatch(ctx context.Context, database *store.Store, batch []string, rule int) ([]string, error) {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {

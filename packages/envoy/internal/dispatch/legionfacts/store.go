@@ -110,8 +110,6 @@ func WriteFilings(ctx context.Context, q store.Queryer, write FilingsWrite) erro
 	return deleteStaleFilings(ctx, q, write)
 }
 
-// computedKeys is the issue of each row: the keys the computation answered a row for, which the
-// deletion keeps.
 func computedKeys(rows []Row) []string {
 	keys := make([]string, len(rows))
 	for index, row := range rows {
@@ -120,48 +118,6 @@ func computedKeys(rows []Row) []string {
 	return keys
 }
 
-// upsert writes the rows of the project and answers which issues it changed, by key, in the
-// order Postgres wrote them. It deletes nothing, so its caller takes the stale rows away
-// (WriteProject). A row whose stored values already match is left alone: a pass whose inputs
-// did not move rewrites nothing, and a check can count what moved.
-//
-// The project is the caller's and not the first row's: a write of no row still belongs to a
-// project, and the loop below refuses a row of any other project, so the rows and the project
-// this writes into cannot disagree.
-//
-// One statement, so a whole read of hundreds of issues is one round trip. The rows go in as
-// arrays unnested into a row each, as the Legion state intake's own writes do (legion/store.go's
-// recordObservations), and the conflict's `do update` carries the whole row's comparison in its
-// where clause, so Postgres decides what changed and `returning` answers exactly the rows it
-// touched. updated_at moves only with a row that changed, because an unchanged row is never
-// updated at all. The comparison holds every column but updated_at, so a row whose stored values
-// differ from the computed ones in any column is rewritten by the first pass that computes it.
-// The hours, the bars, the idle hours and the growth are compared as jsonb, so a Go encoding that
-// ordered an object's keys differently from jsonb cannot read as a change.
-//
-// A row's values are closed at as_of, the newest input its facts read, and carry no clock of
-// their own (metrics.ProjectFactsClosed), so a pass that computes an issue whose inputs did not
-// move answers the values the table holds, whatever moment it ran at, and writes nothing. The
-// build is compared with the rest: a row another build wrote is rewritten by the build a
-// project's record names when it computes it, even where the two rules answer the same values,
-// so the stamp says which rule the stored values were last computed by (otherBuildsRows). So are
-// plan_tuples and run_tuples: a plan or run write that moves no fact still raises its count, and a
-// row that kept its old count would differ from the count now at every start of the consumer
-// (workflowMoved), so the pass writes the counts also where no other value of the row moved.
-//
-// updated_at is the row's own UpdatedAt, the moment it was written; a row that carries none takes
-// the moment this write started. A rewrite stores it or a microsecond past the stored updated_at,
-// whichever is later, so every rewrite moves updated_at. Each page of a pass computes its rows at
-// a moment of its own (readPages), so a pass that writes an issue on two of its pages writes it at
-// two readings of the clock. A clock that stood still or ran back between the two pages gives the
-// second write an UpdatedAt no later than the first's, and a second write that moved only values
-// the board's revision of the issue leaves out, the values that grow (api's legionBoardView),
-// would otherwise leave that revision where the first write put it, and a page holding the first
-// write's values would keep them. A row that carries no AsOf stores none, which a reader closes at
-// the row's updated_at, so writing such a row again with another UpdatedAt moves nothing a
-// comparison reads. A waiting reason of "" is stored as null, the column's "waits on nothing": the
-// rule never answers an empty reason, so the two cannot be confused. A repository of "" is stored
-// as null the same way, the column's "none resolves".
 func upsert(ctx context.Context, q store.Queryer, project, build string, rows []Row) ([]string, error) {
 	if len(rows) == 0 {
 		return nil, nil
@@ -348,31 +304,6 @@ func upsert(ctx context.Context, q store.Queryer, project, build string, rows []
 	return changed, nil
 }
 
-// The rule both deletions below keep, and the one that matters more than the deletion itself: a
-// pass deletes only inside the set of keys it computed over, and never the row of an issue it
-// did not compute. A pass states that set before it writes - the keys its feeds named, the
-// issues above and below them and the trees a moved parent link touched (rowsToCompute), or
-// every issue of the project where it read the project whole - and a key of that set its
-// computation answered no row for is a row to delete. A stored row outside the stated set is a
-// row this pass knows nothing of: the pass that states it computes it, and until then it
-// stands.
-
-// Each deletion below finds its stale rows as the stored keys except the computed ones (`gone`),
-// materialized, so the set operation runs once whatever plan the statement is given and reads
-// each side once, and deletes or stamps each by its primary key (staleFactsStatement,
-// staleFilingsStatement). Written as `not (issue_key = any($n))`, the filter compared each stored
-// row with the whole computed list: a plan with the values hashes the list, and the generic plan a
-// statement pgx caches can settle on after its fifth run cannot, so a whole pass of a project of
-// INFRA's 13,000 issues compared each of its rows with up to 13,000 keys.
-// TestEachDeletionOfStaleFactsReadsItsListOnce holds each to its plan. Each statement spells its
-// table in its own text: the census of item-row writers reads a write's table there, and refuses
-// one whose table a value fills (the code-rule analyzer itemwriters, internal/lint/itemwriters).
-
-// deleteStaleRows deletes the stored rows of the stated keys that computed holds no row for, and
-// answers the keys it deleted. It is the deletion of a pass that computed a set of keys: the
-// write's Stated is the set the pass considered, computed is the keys its computation answered
-// rows for, and no row outside Stated is read at all. A Yielded write stamps those rows with its
-// build instead, and answers the keys it stamped (ProjectWrite.Yielded).
 func deleteStaleRows(ctx context.Context, q store.Queryer, write ProjectWrite, computed []string) ([]string, error) {
 	if len(write.Stated) == 0 {
 		return nil, nil
@@ -384,8 +315,6 @@ func deleteStaleRows(ctx context.Context, q store.Queryer, write ProjectWrite, c
 	return deleteRows(ctx, q, write.Project, staleRowsStatement(write.Yielded), args...)
 }
 
-// staleRowsStatement is deleteStaleRows' statement, the stamp where yielded: the rows of project
-// $1 among the stated keys $2 that the computed keys $3 hold no row for, stamped with the build $4.
 func staleRowsStatement(yielded bool) string {
 	return staleFactsStatement(`with gone as materialized (
 		select issue_key from issue_facts where project_key = $1 and issue_key = any($2)
@@ -394,13 +323,6 @@ func staleRowsStatement(yielded bool) string {
 	)`, yielded, "$4") + ` returning f.issue_key`
 }
 
-// deleteStaleProjectRows deletes the stored rows of the project that computed holds no row for,
-// and answers the keys it deleted. It is the deletion of a pass that computed the project whole
-// (ComputeProject), whose stated set is every issue the project has, because that is the
-// population such a computation reads (metrics.ReadProject). A stored row whose key names no
-// issue of the project was therefore computed by nothing, and this deletion leaves it where it
-// stands. A Yielded write stamps those rows with its build instead, and answers the keys it
-// stamped (ProjectWrite.Yielded).
 func deleteStaleProjectRows(ctx context.Context, q store.Queryer, write ProjectWrite, computed []string) ([]string, error) {
 	args := []any{write.Project, computed}
 	if write.Yielded {
@@ -409,9 +331,6 @@ func deleteStaleProjectRows(ctx context.Context, q store.Queryer, write ProjectW
 	return deleteRows(ctx, q, write.Project, staleProjectRowsStatement(write.Yielded), args...)
 }
 
-// staleProjectRowsStatement is deleteStaleProjectRows' statement, the stamp where yielded: the
-// rows of project $1 whose key names an issue of the project and that the computed keys $2 hold
-// no row for, stamped with the build $3.
 func staleProjectRowsStatement(yielded bool) string {
 	return staleFactsStatement(`with gone as materialized (
 		select f.issue_key from issue_facts f
@@ -422,9 +341,6 @@ func staleProjectRowsStatement(yielded bool) string {
 	)`, yielded, "$3") + ` returning f.issue_key`
 }
 
-// staleFactsStatement is the statement, headed by gone, the CTE of the stale keys, that deletes
-// each issue_facts row of project $1 that gone names, or where yielded stamps each that holds
-// another build with the build the parameter build names.
 func staleFactsStatement(gone string, yielded bool, build string) string {
 	if yielded {
 		return gone + `
@@ -436,12 +352,6 @@ func staleFactsStatement(gone string, yielded bool, build string) string {
 	where f.project_key = $1 and f.issue_key = gone.issue_key`
 }
 
-// deleteRows runs one of the two deletions, or the stamp a Yielded write makes in its place, and
-// answers the keys it deleted or stamped, in the order Postgres took them. Each row it deletes or
-// stamps logs a delivery change of kind issue_facts carrying that row's close day, which the
-// table's own trigger writes on a delete as it does on a write (migration 20261117100002), so
-// every reader of the facts is told the row went, and the build a stamp hands the row to is woken
-// to compute it again.
 func deleteRows(ctx context.Context, q store.Queryer, project, statement string, args ...any) ([]string, error) {
 	result, err := q.Query(ctx, statement, args...)
 	if err != nil {
@@ -454,9 +364,6 @@ func deleteRows(ctx context.Context, q store.Queryer, project, statement string,
 	return deleted, nil
 }
 
-// storedMap is a map as its jsonb column stores it: a nil map is written as the empty object,
-// which is what an issue whose work took no measured time holds in hours_by_phase, and never as
-// the JSON null.
 func storedMap[V any](values map[string]V) map[string]V {
 	if values == nil {
 		return map[string]V{}
@@ -503,8 +410,6 @@ func ReadOpen(ctx context.Context, pool *store.Pool, project string, at time.Tim
 // and the rows of the cards outside those trees by key (shownClosedWhere), and what ReadOpen's doc
 // says of its transaction and of the rows it answers holds of this read as well.
 func ReadShownClosed(ctx context.Context, pool *store.Pool, project string, keys, roots []string, at time.Time) (map[string]Row, time.Duration, error) {
-	// A nil list goes to Postgres as null, which `= any` answers null for, and `not (null)` would
-	// leave out every closed row of a card; an empty array answers false.
 	if keys == nil {
 		keys = []string{}
 	}
@@ -532,10 +437,6 @@ func Join(open, closed map[string]Row) map[string]Row {
 	return open
 }
 
-// readBoardRows is one of the board's reads of the stored rows (ReadOpen, ReadShownClosed): the
-// rows where (a where clause completing boardSelect) selects with its arguments args, read by
-// index (readByIndex), each closed at at and narrowed to the board's columns, by issue key, and how
-// long that close took.
 func readBoardRows(ctx context.Context, pool *store.Pool, project string, at time.Time, where string, args ...any) (map[string]Row, time.Duration, error) {
 	var read []Row
 	if err := readByIndex(ctx, pool, func(tx pgx.Tx) (err error) {
@@ -552,13 +453,6 @@ func readBoardRows(ctx context.Context, pool *store.Pool, project string, at tim
 	return rows, time.Since(closing), nil
 }
 
-// readByIndex runs read in a read-only transaction of its own on pool whose first statement is
-// BoardReadSettings, which holds for that transaction alone (`set local`), so nothing of it is
-// left on the pooled connection once the transaction ends. It is the transaction of each of the
-// board's reads (readBoardRows), and the one their plan test takes the board's plans in, so the
-// plans the test judges are the ones the reads run. It takes one connection and holds no lock
-// another read waits on, so it is one of the reads the board runs side by side
-// (poolguard.ReadSideBySide), as the board's snapshot read is.
 func readByIndex(ctx context.Context, pool *store.Pool, read func(tx pgx.Tx) error) error {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -594,28 +488,6 @@ func readByIndex(ctx context.Context, pool *store.Pool, read func(tx pgx.Tx) err
 // TestFarmBoardFactsRead at root R14's size, explain the statements the board ran under them.
 const BoardReadSettings = `set local enable_seqscan = off; set local plan_cache_mode = force_generic_plan`
 
-// openWhere and shownClosedWhere are the clauses of the board's two reads, ReadOpen's and
-// ReadShownClosed's, each completing boardSelect: three reads of the project's rows that share no
-// row, keyed on closed_at. The open rows are the range of issue_facts_closed (project_key,
-// closed_at desc) where closed_at is null, which a btree answers as an index condition, so the
-// range holds the project's open rows alone and tests nothing of them. The closed rows are those of
-// the trees given, each root a range of issue_facts_root (project_key, root_key), and those of the
-// keys given whose root is none of those trees, each a probe of the primary key (project_key,
-// issue_key). Both indexes are migration 20261117100000's. The three answer the open rows, the
-// trees' rows and the cards' rows, each once, and only the last tests a list on the rows it reads,
-// the roots on each closed card's, which the cards bound. No arm tests a list on every open row,
-// which is what lets the reads run the generic plan (BoardReadSettings): under it `<> all($n)`
-// scans the list for each row rather than hashing it, and over 15,803 rows of one project, 4,300
-// of them open, a read that tested the cards and the trees on every open row took 119 to 168 ms
-// with 200 cards in 60 trees and 417 to 482 ms with 1,000 cards in 300 trees, where the three arms
-// in one statement took 7 to 9 ms and 11 to 16 ms under either plan.
-// TestTheBoardsFactsReadUnderAGenericPlanStaysWithinItsBudget holds the two reads to that shape
-// under the generic plan, and k14 measures their time at root R14's size.
-//
-// The planner keeps the open arm on the index only because ReadOpen runs it with sequential scans
-// off (readByIndex): priced by itself, a scan of the whole table ties with the range once the open
-// rows are a large share of the table, and at INFRA's size the plan with the values of a board of
-// no card was that scan.
 const (
 	openWhere        = `where project_key = $1 and closed_at is null`
 	shownClosedWhere = `where project_key = $1 and root_key = any($3) and closed_at is not null
@@ -639,20 +511,10 @@ func ReadClosedIn(ctx context.Context, q store.Queryer, project string, from, to
 	return rows, nil
 }
 
-// closedInWhere is ReadClosedIn's clause: a range of issue_facts_closed, (project_key, closed_at
-// desc), read in its order.
 const closedInWhere = `
 	where project_key = $1 and closed_at >= $2 and closed_at < $3
 	order by closed_at desc, issue_key`
 
-// boardColumns is the columns of issue_facts the board shows (ReadOpen, ReadShownClosed), with the
-// moment its values are closed at and their growth, which every read of the rows reads first, in
-// scanRow's order: every reader closes a row at its own clock (Row.At). A row no build of this
-// release wrote holds no as_of, and is closed at the moment it was written. wideColumns is every
-// other column scanRow reads, which a reader of closed rows reads (ReadClosedIn) and the board
-// shows none of: two of them are JSON (bars and idle_by_role, beside hours_by_phase and growth)
-// that a read decodes for every row. boardSelect and wideSelect are the reads of the two, which a
-// where clause completes.
 const (
 	boardColumns = `issue_key, opened_at, closed_at, hours_by_phase, work_hours, review_rounds,
 	       root_key, tree_depth, slot_hours, coalesce(waiting_reason, ''),
@@ -664,8 +526,6 @@ const (
 	wideSelect  = `select ` + boardColumns + `, ` + wideColumns + ` from issue_facts `
 )
 
-// readRows is the stored rows of project that where (a where clause, with its order) selects,
-// whose arguments args are: the board's columns of each, and every column where wide.
 func readRows(ctx context.Context, q store.Queryer, project string, wide bool, where string, args ...any) ([]Row, error) {
 	selected := boardSelect
 	if wide {
@@ -690,15 +550,8 @@ func readRows(ctx context.Context, q store.Queryer, project string, wide bool, w
 	return rows, nil
 }
 
-// scanRow reads one row of readRows' columns: the board's, and the rest where wide. Root is no
-// column: it is whether the issue is its own tree's root (root_key), which is how the computation
-// answers it (metrics.IssueFacts.Root). The hours by column and the growth, the two JSON columns
-// every read decodes and the board's reads decode for each of thousands of rows, are flat objects
-// of numbers, decoded without reflection (decodeNumbers); the bars, which are nested, and the idle
-// hours, which only a wide read of a window's closed rows reads, are encoding/json's to decode.
 func scanRow(result pgx.Rows, project string, wide bool) (Row, error) {
 	row := Row{Project: project}
-	// opened_at is a nullable column, which a row this package wrote always fills.
 	var opened *time.Time
 	var hours, growth, bars, idle []byte
 	into := []any{&row.Issue, &opened, &row.ClosedAt, &hours, &row.WorkHours,
@@ -737,12 +590,6 @@ func scanRow(result pgx.Rows, project string, wide bool) (Row, error) {
 	return row, nil
 }
 
-// narrow is row with every field of wideColumns at its zero value, which is the row each of the
-// board's reads answers (ReadOpen, ReadShownClosed) once At has closed it at the read's clock. At
-// grows every fact the row's growth names, and the board's reads loaded none of these, so one of
-// them that grows - an open issue's hours in backlog or icebox, its queued or slot-wait hours, its
-// hours after the first review - would otherwise hold its rate times the hours elapsed, grown from
-// a zero the read never loaded.
 func (row Row) narrow() Row {
 	row.ParkedHours, row.QueuedHours, row.StartedAt, row.MergedAt = 0, 0, nil, nil
 	row.Bars, row.IdleByRole, row.SlotWaitHours, row.SentBack = nil, nil, 0, false
@@ -751,13 +598,6 @@ func (row Row) narrow() Row {
 	return row
 }
 
-// upsertFilings writes the filings of the project under build, in one statement as upsert writes
-// the rows. A filing whose stored values already match is left alone, and a filing a session of
-// another project made of the same issue before is moved to this one, since issue_key is the
-// table's identity and the newest title of the filing session is what says whose filing it is.
-// The build is compared with the rest, as upsert compares a row's: a filing another build wrote
-// is rewritten by the build that computes it, so its stamp says which rule it was last computed
-// by (otherBuildsFilings).
 func upsertFilings(ctx context.Context, q store.Queryer, project, build string, filings []Filing) error {
 	if len(filings) == 0 {
 		return nil
@@ -811,7 +651,6 @@ func upsertFilings(ctx context.Context, q store.Queryer, project, build string, 
 	return nil
 }
 
-// exec closes the rows Query opens so the next statement can use the connection or transaction.
 func exec(ctx context.Context, q store.Queryer, statement string, args ...any) error {
 	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
@@ -821,12 +660,6 @@ func exec(ctx context.Context, q store.Queryer, statement string, args ...any) e
 	return rows.Err()
 }
 
-// deleteStaleFilings deletes the project's stored filings inside the set the pass stated that
-// its computation answered none for, by the rule the two deletions of the rows keep: a pass
-// deletes only inside what it computed over. A pass that read every filing of the project
-// stated all of them; any other stated the filed issues it was given (filingsToCompute). A
-// filing another project's session made is that project's row, which this never reads. A
-// Yielded write stamps those filings with its build instead (FilingsWrite.Yielded).
 func deleteStaleFilings(ctx context.Context, q store.Queryer, write FilingsWrite) error {
 	if !write.Whole && len(write.Stated) == 0 {
 		return nil
@@ -848,10 +681,6 @@ func deleteStaleFilings(ctx context.Context, q store.Queryer, write FilingsWrite
 	return nil
 }
 
-// staleFilingsStatement is deleteStaleFilings' statement, the stamp where yielded: the filings of
-// project $1 that the computed filings $2 do not hold, of the stated filed issues $3 where stated
-// and of every filed issue otherwise, stamped with the build that follows them, each deleted or
-// stamped by its primary key as staleFactsStatement writes an issue_facts row.
 func staleFilingsStatement(stated, yielded bool) string {
 	filter, build := "", "$3"
 	if stated {
@@ -881,8 +710,6 @@ func ReadFilingsIn(ctx context.Context, q store.Queryer, project string, from, t
 		order by filed_at, issue_key`, project, from, to)
 }
 
-// readFilings is the stored filings of project that where (a where clause, with its order)
-// selects, whose arguments args are.
 func readFilings(ctx context.Context, q store.Queryer, project, where string, args ...any) ([]Filing, error) {
 	result, err := q.Query(ctx, `
 		select issue_key, filed_at, filer_role, filer_issue, filer_phase, class, root_key

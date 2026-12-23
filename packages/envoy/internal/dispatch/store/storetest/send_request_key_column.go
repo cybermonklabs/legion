@@ -11,14 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// sendRequestKeyColumnKey is the key of the template OpenAtSendRequestKeyColumn clones.
 const sendRequestKeyColumnKey = "this tree's runner with the first text of 20261204090404 (storetest.OpenAtSendRequestKeyColumn)"
 
-// sendRequestKeyColumnFile is the file of migration 20261204090404, and sendRequestKeyColumnText
-// its first text, which added messages.send_request_key. The runner accepts the row a database
-// records of that text only while this tree's file of the version names the text's sha256 in its
-// replaces line, so the Migrate a test calls over the clone proves these bytes: one changed here
-// fails it.
 const (
 	sendRequestKeyColumnFile = "20261204090404_message_send_request_key.up.sql"
 	sendRequestKeyColumnText = "-- A browser Send stores its request key with the message for the author's transcript.\n" +
@@ -34,9 +28,6 @@ const SendRequestKeyColumnInsert = `
 	insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at, send_request_key)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`
 
-// sendRequestKeysCarryPrefix begins the name of the one file of migration 20261206082611, its
-// .up.sql, which carries the keys of that column into message_send_request_keys, and which no
-// release that ran the first text of 20261204090404 had.
 const sendRequestKeysCarryPrefix = "20261206082611_message_send_request_keys_carry."
 
 // OpenAtSendRequestKeyColumn returns a store on a new database as a release that ran the first
@@ -58,11 +49,6 @@ func OpenAtSendRequestKeyColumn(t testing.TB) *store.Store {
 	})
 }
 
-// sendRequestKeyColumnSet is the migration set of OpenAtSendRequestKeyColumn's template, laid out
-// as the embedded one (store.Migrations), without its baselines (pgmigrate.WithoutBaselines), since
-// the release the set stands for applied each file. It refuses an embedded set in which it finds no
-// file of 20261204090404 to replace or not the one file of 20261206082611 (its .up.sql) to leave
-// out, since a set made from it would not be the one that release ran.
 func sendRequestKeyColumnSet() (fs.FS, error) {
 	embedded := pgmigrate.WithoutBaselines(store.Migrations(), "migrations")
 	entries, err := fs.ReadDir(embedded, "migrations")

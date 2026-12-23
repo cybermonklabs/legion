@@ -9,8 +9,6 @@ import (
 	"time"
 )
 
-// maxKeptPasses is how many finished maintenance passes, and how many base moves, a repository
-// keeps for Stats: the latest.
 const maxKeptPasses = 256
 
 // GitCommandStats is how often a repository ran one git subcommand and the wall time it took.
@@ -96,8 +94,6 @@ func WaitMaintenance(h http.Handler) {
 	}
 }
 
-// heldRepository answers the repository repo of h, a handler NewHandler or NewUnchangedHandler
-// made, without making one.
 func heldRepository(h http.Handler, repo string) (*repository, error) {
 	wh, ok := h.(*handler)
 	if !ok {
@@ -112,7 +108,6 @@ func heldRepository(h http.Handler, repo string) (*repository, error) {
 	return r, nil
 }
 
-// recordGit counts one run of git subcommand that took took.
 func (r *repository) recordGit(subcommand string, took time.Duration) {
 	r.statsMu.Lock()
 	defer r.statsMu.Unlock()
@@ -122,21 +117,18 @@ func (r *repository) recordGit(subcommand string, took time.Duration) {
 	r.gitStats[subcommand] = s
 }
 
-// recordPass keeps a finished maintenance pass, dropping the oldest beyond maxKeptPasses.
 func (r *repository) recordPass(pass MaintenancePass) {
 	r.statsMu.Lock()
 	defer r.statsMu.Unlock()
 	r.passes = keepLatest(r.passes, pass)
 }
 
-// recordBaseMove keeps a base move, dropping the oldest beyond maxKeptPasses.
 func (r *repository) recordBaseMove(move BaseMove) {
 	r.statsMu.Lock()
 	defer r.statsMu.Unlock()
 	r.baseMoves = keepLatest(r.baseMoves, move)
 }
 
-// keepLatest appends item to kept, dropping the oldest once kept holds maxKeptPasses.
 func keepLatest[T any](kept []T, item T) []T {
 	if len(kept) == maxKeptPasses {
 		copy(kept, kept[1:])
@@ -146,7 +138,6 @@ func keepLatest[T any](kept []T, item T) []T {
 	return append(kept, item)
 }
 
-// gitSubcommand answers the subcommand git's args name: their first element that is no option.
 func gitSubcommand(args []string) string {
 	for _, arg := range args {
 		if !strings.HasPrefix(arg, "-") {

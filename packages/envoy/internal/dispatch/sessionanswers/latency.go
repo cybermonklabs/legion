@@ -22,12 +22,9 @@ const (
 type Latency struct {
 	now func() time.Time
 
-	mu sync.Mutex
-	// running holds the begin of each read that has not ended, by the number Begin gave it;
-	// last is the number Begin gave last.
+	mu      sync.Mutex
 	running map[uint64]time.Time
 	last    uint64
-	// slowEnd is the end of the latest read that took longer than SlowRead, zero before any did.
 	slowEnd time.Time
 }
 

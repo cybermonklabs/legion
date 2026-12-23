@@ -32,10 +32,6 @@ type StackLending struct {
 	PassAt            time.Time      `json:"pass_at" nullable:"false"`
 }
 
-// readStackLending reads eligible candidates only where readable covers both issues, then
-// chooses one lender per lower pull request by the caller's effective rank in this snapshot.
-// A separate rank load preserves the requested issues' explanation graph. Any unread candidate
-// rank refuses the whole answer rather than choosing from a partial order.
 func readStackLending(ctx context.Context, tx pgx.Tx, keys []string, readable Readable, closureLimit int) ([]StackLending, *Unread, error) {
 	rows, err := tx.Query(ctx, `
 		with `+readableProjects+`

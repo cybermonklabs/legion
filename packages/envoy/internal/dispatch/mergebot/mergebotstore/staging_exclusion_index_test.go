@@ -10,14 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Each departure reason that keeps a head out of later groups is found through its own partial
-// index, and the lookup finds a head of each: dropping one index makes the plan lose it, the
-// failing control.
 func TestCandidateExclusionLookupUsesItsHeadIndex(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
-	// Each departure is a staging of its own, ended, as a group of one member that left is: a
-	// failed_alone departure excludes its head only while its whole staging's departures match.
 	if _, err := pool.Exec(t.Context(), `insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits,verdict,ended_at)
 		select 'acme/widgets',md5('staging-'||n)::uuid,md5('staging-'||n)::uuid,'base','[]','[]','leaves',now() from generate_series(1,3000)n`); err != nil {
 		t.Fatal(err)

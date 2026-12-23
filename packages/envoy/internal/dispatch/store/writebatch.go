@@ -29,18 +29,12 @@ import (
 // batch rather than off a context of its own: every statement of one write phase is made for one
 // run, or for none. The zero WriteBatch is made for no run.
 type WriteBatch struct {
-	batch pgx.Batch
-	// builds holds, beside each statement queued, the function that builds its arguments when
-	// Send reaches it (QueueBuilt), and nil for a statement queued with its arguments.
+	batch  pgx.Batch
 	builds []func() ([]any, error)
-	// last holds the statements Send sends after every other statement (QueueLast), in the order
-	// their keys were first queued.
-	last []*lastStatement
-	run  string
+	last   []*lastStatement
+	run    string
 }
 
-// lastStatement is one statement QueueLast names: its key, every value the batch's writers queued
-// under it, in the order they queued them, and the build that makes the statement of them.
 type lastStatement struct {
 	key    string
 	values []any
@@ -66,7 +60,6 @@ func (b *WriteBatch) QueueLast(key string, value any, build func(values []any) (
 	b.last = append(b.last, &lastStatement{key: key, values: []any{value}, build: build})
 }
 
-// runContextKey is the context key WithRun carries a run under.
 type runContextKey struct{}
 
 // WithRun is ctx carrying run, the uuid of a run of the command bar - its interaction node's id,
@@ -147,7 +140,6 @@ func (b *WriteBatch) QueueBuilt(what, sql string, build func() ([]any, error)) Q
 	return queued
 }
 
-// failed is err, the statement's own failure, wrapped as what failed.
 func (q Queued) failed(err error) error {
 	if err == nil || q.what == "" {
 		return err
@@ -246,8 +238,6 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 	}
 	queued, builds := b.batch.QueuedQueries, b.builds
 	b.batch, b.builds = pgx.Batch{}, nil
-	// measured is each statement's argument bytes once its arguments are built, -1 before: partEnd
-	// asks the size of the statement that starts the next part as well.
 	measured := make([]int, len(queued))
 	for index := range measured {
 		measured[index] = -1
@@ -289,16 +279,8 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// sendBound is the most argument bytes (argumentBytes) one batch of a write phase carries, past
-// which Send sends the rest as another batch. A statement whose own arguments pass it is a batch
-// of its own.
 const sendBound = 16 << 20
 
-// partEnd is the end of the batch Send sends from statement start of count: as many statements
-// as fit in bound together, and a statement past bound on its own. size gives a statement's
-// argument bytes, and is asked once for each statement in order, the one past the batch included,
-// which is the next batch's first. Where size fails, the end is that statement, so the batch is
-// the statements before it, and the failure comes back beside it.
 func partEnd(start, count, bound int, size func(index int) (int, error)) (int, error) {
 	total := 0
 	for index := start; index < count; index++ {
@@ -314,11 +296,6 @@ func partEnd(start, count, bound int, size func(index int) (int, error)) (int, e
 	return count, nil
 }
 
-// argumentBytes is about how many bytes pgx sends for argument: a string's or a byte slice's
-// length, an array's elements with the four bytes of length the wire puts before each, and eight
-// for any other value. It reads the arrays of text and bytes the store's large writes bind, which
-// is where a write phase's size is; a value pgx encodes as JSON from a map or a struct counts as
-// one scalar, so a phase of many of those can pass sendBound before Send cuts it.
 func argumentBytes(argument any) int {
 	if bytes, known := knownArgumentBytes(argument, elementLengthBytes); known {
 		return bytes
@@ -326,7 +303,6 @@ func argumentBytes(argument any) int {
 	return valueBytes(reflect.ValueOf(argument))
 }
 
-// elementLengthBytes is the length the wire carries before each element of an array.
 const elementLengthBytes = 4
 
 func valueBytes(value reflect.Value) int {

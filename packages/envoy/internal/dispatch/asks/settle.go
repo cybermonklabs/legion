@@ -44,21 +44,11 @@ type Change struct {
 	KeepAnswer     bool
 	Resolution     *model.AskResolution
 	KeepResolution bool
-	// From, when set, is the answer state the row must hold for the change to be written; a row
-	// in another fails the change with ErrStateMoved and writes nothing.
-	From string
-	// Who made the change and At when, which every tuple it appends carries.
-	Who model.Actor
-	At  time.Time
-	// Event is the event that caused the change, which each tuple carries as its source_event:
-	// an event's id, graphstore.LatestEvent for an event the write phase appends right before
-	// the change's statements, or graphstore.NoEvent. A caller whose event is appended after the
-	// change - every request whose event payload or thread logins read the row this writes -
-	// sets Held instead: the change's planned facts are put there (Settled.Held), and the caller
-	// hands them to graphstore.QueueCaused once it has queued the event, or to graphstore.Caused
-	// once the event exists where nothing queues, in the same transaction.
-	Event int64
-	Held  *graphstore.Uncaused
+	From           string
+	Who            model.Actor
+	At             time.Time
+	Event          int64
+	Held           *graphstore.Uncaused
 }
 
 // Answered is the change an answer makes: the ask is answered with answer, and keeps the
@@ -141,23 +131,13 @@ func Settle(ctx context.Context, tx pgx.Tx, askID string, change Change) (model.
 // Settled is one change of an ask's answer state as PlanSettle planned it, decided before anything
 // is written, which Queue writes.
 type Settled struct {
-	// Ask is the ask's id and its answer state - State, Answer and Resolution - as the row stands
-	// once Queue's update has run; the rest of the row is the caller's.
-	Ask model.Ask
-	// Held is what the change states on the ask's node, planned for its cause
-	// (graphstore.PlanUncaused), the zero write for a row that names no node. Queue writes its
-	// nodes at the sentinel; its facts are appended under the change's cause by Queue itself where
-	// the change names that cause (Change.Event), and where the change holds them for an event the
-	// caller appends later (Change.Held), by the caller's graphstore.QueueCaused once that event is
-	// queued, in the same write phase.
+	Ask        model.Ask
 	Held       graphstore.Uncaused
 	askID      string
 	change     Change
 	answer     any
 	resolution any
-	// leaves is the row and the node as the change leaves them once written, which a later change
-	// of the same ask in the same transaction is planned from (PlanSettleAfter).
-	leaves heldAnswer
+	leaves     heldAnswer
 }
 
 // PlanSettle plans change on the ask askID, as Settle writes it, for a transaction that queues
@@ -214,8 +194,6 @@ func (r *HeldAnswerRead) PlanSettle(change Change) (Settled, error) {
 	return planSettle(r.askID, change, r.held)
 }
 
-// planSettle is PlanSettle over held, the row and the node as they were read, or as an earlier
-// change of this transaction leaves them.
 func planSettle(askID string, change Change, held heldAnswer) (Settled, error) {
 	settled := Settled{
 		Ask:    model.Ask{ID: askID, State: change.State, Answer: change.Answer, Resolution: change.Resolution},
@@ -258,11 +236,6 @@ func planSettle(askID string, change Change, held heldAnswer) (Settled, error) {
 	return settled, nil
 }
 
-// leftBy is held, the row and the node before a change, as the change leaves them: the row's
-// state, answer and resolution as ask, the row the change writes, holds them, and the node's
-// values and relations with each of tuples, the facts the change states, applied in order - an
-// asserted value replacing the one its kind held and a retracted one taking it away, an asserted
-// far end joining its relation and a retracted one leaving it.
 func leftBy(held heldAnswer, ask model.Ask, tuples []graphstore.Tuple) heldAnswer {
 	left := heldAnswer{
 		marked: held.marked, state: ask.State, answer: ask.Answer, resolution: ask.Resolution,
@@ -320,8 +293,6 @@ func (s Settled) Queue(b *store.WriteBatch) error {
 	return nil
 }
 
-// encodeAnswer is the asks.answer value of answer, nil for none. An answer that selects nothing
-// stores an empty list, never null, as every answer has since that rule.
 func encodeAnswer(answer *model.AskAnswer) (any, error) {
 	if answer == nil {
 		return nil, nil
@@ -337,9 +308,6 @@ func encodeAnswer(answer *model.AskAnswer) (any, error) {
 	return encoded, nil
 }
 
-// heldAnswer is what Settle reads before it writes: whether the asks row names its node, the
-// state, the answer and the resolution the row holds, and what the node holds now of the answer -
-// each value by its kind, and each far end of answered_by and decided_by.
 type heldAnswer struct {
 	marked     bool
 	state      string
@@ -349,15 +317,10 @@ type heldAnswer struct {
 	relations  map[string][]string
 }
 
-// readHeldAnswer reads, in one statement, the ask's row - locked as an update of its answer
-// state would lock it, where lock says so (Settle, which runs at once) - and what its node holds
-// of the answer: the newest value of each value kind while it asserts, and every current far end
-// of the two relations.
 func readHeldAnswer(ctx context.Context, q store.Queryer, askID string, lock bool) (heldAnswer, error) {
 	return scanHeldAnswer(q.QueryRow(ctx, heldAnswerStatement(lock), heldAnswerArguments(askID)...), askID)
 }
 
-// heldAnswerStatement is readHeldAnswer's statement, its arguments heldAnswerArguments.
 func heldAnswerStatement(lock bool) string {
 	locking := ""
 	if lock {
@@ -381,12 +344,10 @@ func heldAnswerStatement(lock bool) string {
 	`
 }
 
-// heldAnswerArguments is heldAnswerStatement's arguments for the ask askID.
 func heldAnswerArguments(askID string) []any {
 	return []any{askID, graphstore.KindAsk, graphstore.KindValue, answerValueKinds[:], answerRelationKinds[:]}
 }
 
-// scanHeldAnswer is what readHeldAnswer answers for the row heldAnswerStatement returns.
 func scanHeldAnswer(row pgx.Row, askID string) (heldAnswer, error) {
 	held := heldAnswer{values: map[string]string{}, relations: map[string][]string{}}
 	var values, relations, storedAnswer, storedResolution []byte
@@ -422,8 +383,6 @@ func scanHeldAnswer(row pgx.Row, askID string) (heldAnswer, error) {
 	return held, nil
 }
 
-// answerValueKinds and answerRelationKinds are the kinds Settle states: the answer state, the
-// answer's three values and the resolution, and the two relations to the person who answered.
 var (
 	answerValueKinds = [...]string{
 		graphstore.TupleAnswerState, graphstore.TupleAnswer, graphstore.TupleSelected,
@@ -443,10 +402,6 @@ func AnswerFacts(askID, state string, answer *model.AskAnswer, resolution *model
 	return answerFacts(askID, change, heldAnswer{})
 }
 
-// answerFacts is the nodes and tuples change states on the node of askID, which holds held: the
-// answer state; the answer's values and its person, asserted where the change leaves an answer and
-// retracted where it takes one away; and the resolution likewise. A part the change keeps states
-// nothing. The person who answered is a node of the store from this write on, as an author is.
 func answerFacts(askID string, change Change, held heldAnswer) ([]graphstore.Node, []graphstore.Tuple, error) {
 	var nodes []graphstore.Node
 	var tuples []graphstore.Tuple
@@ -582,8 +537,6 @@ func NodeAnswerTuplesIn(table, id string) string {
 		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+id+` and t.kind in (`+answerKindsList+`)`)
 }
 
-// answerKindsList is AnswerKinds as the SQL list NodeAnswerTuplesIn reads, each quoted, built once:
-// every ask read that selects NodeAnswerColumn splices it in.
 var answerKindsList = `'` + strings.Join(AnswerKinds(), `', '`) + `'`
 
 // NodeAnswer is what an ask's node holds of its answer state, read off the facts of AnswerKinds

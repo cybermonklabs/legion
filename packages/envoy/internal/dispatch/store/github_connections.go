@@ -55,8 +55,6 @@ const (
 // GitHubConnectionStates are the states a connection is in, each one github_connections stores.
 var GitHubConnectionStates = []string{GitHubConnected, GitHubReconnectRequired, GitHubUnlinked}
 
-// githubConnectionColumns are the columns of a connection row scanGitHubConnection reads, in its
-// order, with the database's clock last.
 const githubConnectionColumns = `state, coalesce(github_user_id, 0), coalesce(github_login, ''),
 	connection_generation, token_generation, access_expires_at, refresh_expires_at, clock_timestamp()`
 
@@ -66,9 +64,6 @@ func (s *GitHubConnections) Get(ctx context.Context, principal auth.Principal) (
 		from github_connections where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject), principal)
 }
 
-// scanGitHubConnection is principal's connection as row holds it, githubConnectionColumns and then
-// the values extra scans into; a row that does not exist is the unlinked connection of generation
-// zero, and extra is left as it is.
 func scanGitHubConnection(row pgx.Row, principal auth.Principal, extra ...any) (GitHubConnection, error) {
 	c := GitHubConnection{ReaderKey: githubauthority.ReaderKey{Issuer: principal.Issuer, Subject: principal.Subject}, State: GitHubUnlinked}
 	var access, refresh *time.Time
@@ -105,9 +100,6 @@ func (s *GitHubConnections) Unlink(ctx context.Context, principal auth.Principal
 		return GitHubConnection{}, fmt.Errorf("begin GitHub disconnect: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	// The link flows go before the connection row, in the order CompleteLink takes the two (its
-	// pending row, then the connection row): two transactions that lock them in opposite orders
-	// could each hold the row the other waits for, and deadlock.
 	if _, err := tx.Exec(ctx, `delete from github_pending_links where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject); err != nil {
 		return GitHubConnection{}, fmt.Errorf("end the principal's pending GitHub link flows: %w", err)
 	}
@@ -125,7 +117,6 @@ func (s *GitHubConnections) Unlink(ctx context.Context, principal auth.Principal
 		where issuer = $1 and subject = $2 and state <> 'unlinked'`, principal.Issuer, principal.Subject); err != nil {
 		return GitHubConnection{}, fmt.Errorf("end the GitHub connection of the principal: %w", err)
 	}
-	// A separate statement sees proofs a publisher committed before the update obtained its lock.
 	if _, err := tx.Exec(ctx, `delete from github_reader_proofs where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject); err != nil {
 		return GitHubConnection{}, fmt.Errorf("delete the principal's GitHub reader proofs: %w", err)
 	}
@@ -136,11 +127,6 @@ func (s *GitHubConnections) Unlink(ctx context.Context, principal auth.Principal
 	return s.Get(ctx, principal)
 }
 
-// revoke revokes at GitHub the access token sealed holds for principal and the GitHub account
-// githubUserID, what names the token in its log lines: on ctx's values with no cancellation of its
-// own, so the request that asked for it ending cannot leave the token live. It logs a token that
-// does not open, and a revocation that fails, never the token. It does nothing where provider,
-// sealed or githubUserID is nil: no provider was given, or no row held a token to revoke.
 func (s *GitHubConnections) revoke(ctx context.Context, provider GitHubProvider, principal auth.Principal, githubUserID *int64, sealed *string, what string) {
 	if provider == nil || sealed == nil || githubUserID == nil {
 		return
@@ -154,21 +140,16 @@ func (s *GitHubConnections) revoke(ctx context.Context, provider GitHubProvider,
 	s.revokeToken(ctx, provider, key.GitHubUserID, token, what)
 }
 
-// revokeToken revokes token at GitHub as revoke does, for an opened token.
 func (s *GitHubConnections) revokeToken(ctx context.Context, provider GitHubProvider, githubUserID int64, token, what string) {
 	if err := provider.Revoke(context.WithoutCancel(ctx), token); err != nil {
 		slog.Warn("dispatch: GitHub did not revoke "+what, "github_user_id", githubUserID, "error", err)
 	}
 }
 
-// githubConnectionOwner binds a seal to both the principal and GitHub identity. Length prefixes
-// prevent a delimiter inside an issuer or subject from making another pair's binding.
 func githubConnectionOwner(key githubauthority.ReaderKey) string {
 	return strconv.Itoa(len(key.Issuer)) + ":" + key.Issuer + strconv.Itoa(len(key.Subject)) + ":" + key.Subject + ":" + strconv.FormatInt(key.GitHubUserID, 10)
 }
 
-// sealTokens is tokens sealed for owner: the access token, and the refresh token where GitHub
-// issued one, else nil, which the database keeps as no refresh token.
 func (s *GitHubConnections) sealTokens(owner string, tokens githuboauth.Tokens) (string, *string) {
 	access := s.seal.seal(owner, githubAccessToken, tokens.AccessToken)
 	if tokens.RefreshToken == "" {

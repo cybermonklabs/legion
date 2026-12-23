@@ -51,10 +51,6 @@ func PutTree(t *testing.T, dir string, files map[string]string) {
 	}
 }
 
-// subjectRead is, for a check of production and for one of the graph, the member of a result that
-// names the subject that the check reads, the value that As writes there (the deploy d1 and the
-// transaction tx1 of production-and-graph's subject), and the member of the other of the two
-// subjects, which As takes out.
 var subjectRead = map[string]struct{ member, value, other string }{
 	"production": {"deploy", "d1", "graph_tx"},
 	"graph":      {"graph_tx", "tx1", "deploy"},
@@ -149,9 +145,6 @@ func As(fsys fs.FS, id, procedure, subject string) (fstest.MapFS, error) {
 	return out, nil
 }
 
-// writtenAs is the printed YAML document of a check, written as a check of procedure and subject:
-// for no program, without the line "test:" and the lines indented under it, and with each other
-// line as it was, such as time_limit, which the printer writes after the test part.
 func writtenAs(document, procedure, subject string) (string, error) {
 	write := func(key, value string) error {
 		prefix := key + ": "
@@ -190,8 +183,6 @@ func writtenAs(document, procedure, subject string) (string, error) {
 	return document, nil
 }
 
-// editVersions changes the document of each version of the node id of the approved spec v by
-// write.
 func editVersions(v any, id string, write func(string) (string, error)) error {
 	file, _ := v.(map[string]any)
 	nodes, _ := file["nodes"].([]any)
@@ -219,8 +210,6 @@ func editVersions(v any, id string, write func(string) (string, error)) error {
 	return nil
 }
 
-// editJSON changes the JSON file name of fsys by change, which takes its tree and changes it in
-// place. Numbers keep their text.
 func editJSON(fsys fstest.MapFS, name string, change func(any) error) error {
 	file, held := fsys[name]
 	if !held {

@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// An index before the fill completes makes the fill pay HNSW maintenance row by row.
+// If this test fails because it is brittle, delete it.
 func TestMeaningVectorIndexesWaitForFillAndRepairLeftovers(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)

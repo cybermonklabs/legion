@@ -31,9 +31,6 @@ type htmlSourceSpan struct {
 	form bool
 }
 
-// htmlSourceRead is an optional side collector on the existing display driver. It observes
-// goldmark's original parent relations before drawing, then only the atoms the driver actually
-// converts. It changes neither the parse nor a Node. Ordinary display reads do not construct it.
 type htmlSourceRead struct {
 	body       int
 	qualify    bool
@@ -88,7 +85,6 @@ func (read *htmlSourceRead) drawn(root ast.Node, source []byte, offset int) {
 		default:
 			return ast.WalkContinue, nil
 		}
-		// A segmented atom can be untraceable; never join its source gaps into a comment.
 		if span.start < 0 || span.stop > len(source) || span.stop-span.start != len(TaskFormComment) || string(source[span.start:span.stop]) != TaskFormComment {
 			span.start, span.stop, span.form = -1, -1, false
 		} else {
@@ -102,9 +98,6 @@ func (read *htmlSourceRead) drawn(root ast.Node, source []byte, offset int) {
 
 func (read *htmlSourceRead) literal() { read.comments = nil }
 
-// htmlNodeSpans associates the collector with converted nodes before highlighting. The converted
-// paragraph, not a second inline parse, decides sole-content status. A highlight-created HTML
-// run has no entry and is therefore untraceable, but still counts in the final ordinal walk.
 func htmlNodeSpans(tree *Node, spans []htmlSourceSpan) (map[*Node]htmlSourceSpan, error) {
 	var placed map[*Node]htmlSourceSpan
 	index := 0
@@ -246,8 +239,6 @@ func newSearchOrigins(window string, source SearchSource) (*searchOrigins, error
 	end, _ := runeByteAt(source.Text[start:], SearchWindowChars)
 	raw := source.Text[start : start+end]
 	origins := &searchOrigins{source: source, windowStart: start}
-	// search_text inserts spaces only. Match the original bytes in order and record runs
-	// of bytes that really came from raw; unmatched normalized spaces map nowhere.
 	rawAt, run, rawRun := 0, 0, 0
 	for at := range len(window) {
 		if rawAt < len(raw) && window[at] == raw[rawAt] {
@@ -323,6 +314,5 @@ func (origins *searchOrigins) form(at int) (bool, error) {
 		}
 		return piece.forms[fullAt-piece.from], nil
 	}
-	// The comment crosses authored fields. Joining them cannot create an occurrence.
 	return false, nil
 }

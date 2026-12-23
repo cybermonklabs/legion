@@ -132,7 +132,6 @@ func AskClaims(id string, places AskPlaces, who model.Actor, at time.Time, event
 	return claims
 }
 
-// askRelations is the three relations of places in the order every writer states them.
 func askRelations(places AskPlaces) [3]struct{ kind, address string } {
 	return [3]struct{ kind, address string }{
 		{TupleAnchoredTo, places.Anchor}, {TupleOwnedBy, places.Owner}, {TuplePartOf, places.Document},

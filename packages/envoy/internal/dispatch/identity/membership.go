@@ -19,8 +19,7 @@ const (
 	// request after it lapses refreshes the person's sign-in with the issuer, so someone the rule
 	// no longer admits loses Dispatch within the hour.
 	MembershipMaxAge = time.Hour
-	// refreshTimeout bounds a refresh, which runs on a context of its own.
-	refreshTimeout = 15 * time.Second
+	refreshTimeout   = 15 * time.Second
 )
 
 // Refresher renews a sign-in with its refresh token; *oidc.CodeFlow is the one Dispatch uses. Its
@@ -52,17 +51,9 @@ type Membership struct {
 	SignIn   Refresher
 	Rule     SignInRule
 
-	// Clock bounds the refresh, not the confirmation's age. A nil Clock uses clock.Real().
 	Clock clock.Timeouts
-	// Cache is the process's identity cache, the one the CookieIdentity holding this Membership
-	// keeps its entries in: every end of a sign-in drops the person's entries from it once the
-	// end has committed (end). Nil drops nothing.
 	Cache *Cache
 
-	// refreshes holds one refresh per person in flight in this process: a page load's many
-	// requests share it. Another server process refreshes on its own, so two processes that find
-	// one confirmation lapsed at once may each refresh it; each records the refresh token its
-	// issuer answered, and the later write stands.
 	refreshes singleflight.Group
 }
 
@@ -81,8 +72,6 @@ func (m *Membership) Confirm(ctx context.Context, email string) (time.Duration, 
 	if found && m.fresh(membership) {
 		return MembershipMaxAge - membership.ConfirmedAge, nil
 	}
-	// The refresh belongs to the person, not to the request that found it due: a browser
-	// hanging up must neither cancel it nor have its cancellation read as the issuer's refusal.
 	stands, err, _ := m.refreshes.Do(email, func() (any, error) {
 		c := m.Clock
 		if c == nil {
@@ -98,12 +87,7 @@ func (m *Membership) Confirm(ctx context.Context, email string) (time.Duration, 
 	return stands.(time.Duration), nil
 }
 
-// refresh renews email's lapsed confirmation with the issuer, and answers how long the
-// confirmation stands once it has: MembershipMaxAge after its own write, or what is left of one
-// a refresh just before it wrote.
 func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, error) {
-	// Read again under the flight: a refresh that finished just before this one began has
-	// already confirmed the person.
 	membership, found, err := m.People.Membership(ctx, email)
 	if err != nil {
 		return 0, err
@@ -142,18 +126,12 @@ func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, 
 	return MembershipMaxAge, nil
 }
 
-// end ends email's sign-in under m.Rule's end policy (SignInRule.End), then drops email's entries
-// from m.Cache, so this process's next request on any of their cookies reads the end. It drops
-// them whatever the end answered: a drop costs one read, and an end that failed may have
-// committed part of its writes.
 func (m *Membership) end(ctx context.Context, email, subject, reason string) error {
 	err := m.Rule.End(ctx, m.People, m.Sessions, email, subject, reason)
 	m.Cache.ForgetLogin(email)
 	return err
 }
 
-// fresh reports whether membership's confirmation stands: it exists and the store measures it
-// younger than MembershipMaxAge.
 func (m *Membership) fresh(membership auth.PersonMembership) bool {
 	return membership.Confirmed && membership.ConfirmedAge < MembershipMaxAge
 }

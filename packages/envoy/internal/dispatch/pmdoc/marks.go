@@ -13,21 +13,6 @@ import (
 	"github.com/yuin/goldmark/util"
 )
 
-// The mark vocabulary the reader and the writer share: which marks a text is written under, in
-// what order, with what delimiters, and how two mark sets compare.
-
-// markAttributeKey is the Y.Text attribute key a mark is stored under. A mark whose type excludes
-// itself is stored under its type name, as y-prosemirror stores it. A record mark (anchorMarkTypes)
-// does not exclude itself, so two of one type may share a character, and y-prosemirror stores such
-// a mark under `<type>--<8 characters>` (sync-plugin.js marksToAttributes), one key per mark; the
-// writer does the same, or a second record mark of the type would overwrite the first.
-//
-// The 8 characters are this package's own digest (the first 6 bytes of a SHA-256 over the type and
-// the canonical attributes, in standard base64), not y-prosemirror's (lib0's encodeAny over
-// mark.toJSON(), which carries every schema default). That is enough: both readers strip the suffix
-// by its shape (yattrToMarkName here, hashedMarkNameRegex there) and compare marks by name and
-// attributes, never by key, so a mark one side wrote and the other rewrote under a different key on
-// an adjacent run reads as one mark across both.
 func markAttributeKey(mark Mark) string {
 	if !anchorMarkTypes[mark.Type] {
 		return mark.Type
@@ -65,18 +50,10 @@ func HasMark(node *Node, markType string) bool {
 	return false
 }
 
-// renderedMarkTypes are the marks canonical Markdown writes. Every other mark the schema allows
-// (active.marks) is an anchor, invisible to the rendering, and renderedMarks, the one filter the
-// rendering and StripAnchorMarks pass marks through, removes exactly the marks that are not here:
-// what renders is one list, not two of opposite polarity that a new invisible mark could fall
-// between.
 var renderedMarkTypes = map[string]bool{
 	"link": true, "strong": true, "emphasis": true, "strike_through": true, "inlineCode": true,
 }
 
-// sameWrittenMarks compares mark sets in the same order without a bold or italic
-// marker: every renderer writes those as asterisks and every parser reads them so.
-// Other attributes, including a link's address and title, remain significant.
 func sameWrittenMarks(left, right []Mark) bool {
 	if len(left) != len(right) {
 		return false
@@ -100,11 +77,6 @@ func sameWrittenMarks(left, right []Mark) bool {
 	return true
 }
 
-// anchorMarkTypes are the marks an ask or comment row anchors to: its quote is the text they
-// cover (FindMark). They are exactly the marks whose schema declares an empty excludes (the fork's
-// proofComment and proofSuggestion, packages/proof-editor's dispatchAsk), so two of one type may
-// cover one character and each is stored under its own Y attribute key (markAttributeKey). The
-// set moves with those schemas.
 var anchorMarkTypes = map[string]bool{"proofComment": true, "proofSuggestion": true, "dispatchAsk": true}
 
 // MarksCovering returns the marks text written over r takes from the text r held, from one walk
@@ -175,9 +147,6 @@ func AddSpanMarks(node *Node, spans []Mark) {
 	addMarks(node, spans, true)
 }
 
-// addMarks adds a copy of each of marks to every text node under node, in place, and keeps each
-// node's marks in their order (sortMarks). skip passes over a mark of a type the node carries
-// already, AddSpanMarks' rule.
 func addMarks(node *Node, marks []Mark, skip bool) {
 	if len(marks) == 0 {
 		return
@@ -205,10 +174,8 @@ func addMarks(node *Node, marks []Mark, skip bool) {
 // link or code mark (renderedMarkTypes) covers, which canonical Markdown writes inside one pair of
 // delimiters.
 type Span struct {
-	Mark Mark
-	// Text is the span's whole text, as a read serves it (TextContent).
-	Text string
-	// Range is where the span's text stands in the document.
+	Mark  Mark
+	Text  string
 	Range Range
 }
 
@@ -292,31 +259,16 @@ func (at TextblockAt) WrittenBy(inline []*Node) Written {
 	return Written{First: at.writtenMarks(inline[0]), Last: at.writtenMarks(inline[len(inline)-1])}
 }
 
-// writtenMarks is the marks the renderer writes node under in the textblock (writtenMarks), in the
-// order it writes them: with the pipes of a table cell escaped as the renderer escapes them there,
-// and a www link written bare, as its first spelling writes one after a space.
 func (at TextblockAt) writtenMarks(node *Node) []Mark {
 	cell := len(at.Ancestors) > 0 && (at.Ancestors[0].Type == "table_cell" || at.Ancestors[0].Type == "table_header")
 	return writtenMarks(node, cell, true)
 }
 
-// joinsSpan reports whether a written character the renderer writes under written joins a part of
-// mark's span beside it whose edge run the renderer writes under kept (TextblockAt.writtenMarks),
-// so the renderer writes the two inside one run of mark's delimiters: written carries mark, and the
-// marks the renderer writes outside mark (renderMarkRank) are the same over both. A mark outside
-// mark that one of them carries and the other does not is opened or closed between them, and the
-// renderer closes mark first, at the part's space, as it does beside a character without mark. It
-// writes a link outside bold and italic, and bold outside italic, so `[**X**](…)` over `said` in
-// `**Sami said bold**` is written `**Sami&#32;**[**X**](…)`, `***that***` over `this` in
-// `*keep this text*` is written `*keep&#32;****that****&#32;text*`, and `**X**` over `said` in
-// `[**Sami said bold**](…)` is written `[**Sami&#32;**](…)**X**`.
 func joinsSpan(mark Mark, written, kept []Mark) bool {
 	rank := renderMarkRank(mark.Type)
 	return containsSameMark(written, mark) && carriesOutside(kept, written, rank) && carriesOutside(written, kept, rank)
 }
 
-// carriesOutside reports whether to carries each mark of from that the renderer writes outside a
-// mark of rank (renderMarkRank).
 func carriesOutside(to, from []Mark, rank int) bool {
 	for _, mark := range from {
 		if renderMarkRank(mark.Type) < rank && !containsSameMark(to, mark) {
@@ -392,12 +344,9 @@ func carriesOutside(to, from []Mark, rank int) bool {
 func (at TextblockAt) CrossedSpan(r, removed Range, spelled Spelling, written *Written) (span Span, crossing Crossing) {
 	overwrites := written != nil
 	type open struct {
-		mark Mark
-		// first is the index of the span's first child, and from its position.
+		mark        Mark
 		first, from int
 	}
-	// At most one span of each rendered mark type is open at a child, since none of those marks
-	// overlaps another of its type.
 	var openSpans [5]open
 	opened := openSpans[:0]
 	children := at.Node.Children
@@ -413,7 +362,6 @@ func (at TextblockAt) CrossedSpan(r, removed Range, spelled Spelling, written *W
 				kept = append(kept, o)
 				continue
 			}
-			// The span ends at pos.
 			if o.from >= r.To || pos <= r.From {
 				continue
 			}
@@ -425,18 +373,8 @@ func (at TextblockAt) CrossedSpan(r, removed Range, spelled Spelling, written *W
 			if !removesWhole && writtenAsItsText(o.mark, runs) {
 				return newSpan(o.mark, runs, spanRange), CutsLinkWrittenAsItsText
 			}
-			// own says the quote writes no unit of the span as a link with another URL or title
-			// than the span, a link, has (Spelling.writes). anotherLink says it does, over a link
-			// the edit removes whole, which it crosses whatever else holds; a link the edit removes
-			// only part of keeps the document's URL and title over the rest, so the quote changes
-			// only the text it names, as a quote spelling the link's own does.
 			markup, own := spelled.writes(o.mark, o.from, pos)
 			anotherLink := !own && removesWhole
-			// A quote that spells no other link the edit removes crosses a span only where text is
-			// written over r, and then no span r lies inside whose markup it does not spell over
-			// all of the text it covers, since that text lands inside the span, nor one whose own
-			// markup it spells so, unless a part of that span it leaves would meet the written text
-			// where markdown cannot write the span's delimiters.
 			leavesSpace := false
 			if !anotherLink && (!overwrites || inside || markup) {
 				if !overwrites || (inside && !markup) || at.KeptOnSpace(o.mark, spanRange, r, *written) == nil {
@@ -466,7 +404,6 @@ func (at TextblockAt) CrossedSpan(r, removed Range, spelled Spelling, written *W
 		if child == nil || (pos >= r.To && len(opened) == 0) {
 			break
 		}
-		// A span opening at or past r's end lies outside it.
 		if pos < r.To {
 			for _, mark := range child.Marks {
 				if renderedMarkTypes[mark.Type] && !slices.ContainsFunc(opened, func(o open) bool { return sameMark(o.mark, mark) }) {
@@ -479,7 +416,6 @@ func (at TextblockAt) CrossedSpan(r, removed Range, spelled Spelling, written *W
 	return Span{}, CrossesNoSpan
 }
 
-// newSpan is the span mark covers over runs, which stand at r.
 func newSpan(mark Mark, runs []*Node, r Range) Span {
 	return Span{Mark: mark, Text: TextContent(&Node{Type: "paragraph", Children: runs}), Range: r}
 }
@@ -551,8 +487,6 @@ func WithoutWholeLinkWrittenAsItsText(doc *Node, spans []Mark, r Range) []Mark {
 		return spans
 	}
 	link := spans[index]
-	// whole says every run of the link r reaches so far is written as its own text and lies
-	// inside r, and reached that r reaches one.
 	whole, reached := true, false
 	walk(doc, func(node *Node, _ []int, pos, end int) bool {
 		if pos >= r.To {
@@ -577,9 +511,6 @@ func WithoutWholeLinkWrittenAsItsText(doc *Node, spans []Mark, r Range) []Mark {
 	return slices.Delete(spans, index, index+1)
 }
 
-// eachLink calls visit with each link of the textblock that r reaches - its mark, the run of the
-// textblock's children it covers and where that run stands - in document order, until visit
-// returns false. A link mark covers one run of children, since no link overlaps another.
 func (at TextblockAt) eachLink(r Range, visit func(link Mark, runs []*Node, span Range) bool) {
 	children := at.Node.Children
 	pos := at.Content.From
@@ -637,7 +568,6 @@ func (at TextblockAt) FindOver(mark Mark, r, quoted Range, spelled Spelling) (st
 		if slices.ContainsFunc(runs, func(run *Node) bool { return run.Type == "text" && !containsMark(run.Marks, markType) }) {
 			continue
 		}
-		// inlineRange copies each run's marks, so the document keeps its own.
 		for _, run := range runs {
 			run.Marks = withoutMark(run.Marks, markType)
 		}
@@ -748,11 +678,6 @@ func (at TextblockAt) SpaceBeside(r Range, space string) (Range, error) {
 	return beside, nil
 }
 
-// writtenAsItsText reports whether a link mark over runs is written as its own text: the runs'
-// text is an address, and the link goes there under no title, as the readers link that text on its
-// own (autolinkText) - a bare URL or an autolink, a scheme and what follows it, which goes to its
-// text; a www link, which goes to `http://` and its text; and an email address, which goes to its
-// mailto: URL. Such a link has no markup but that text, which shows where it goes.
 func writtenAsItsText(mark Mark, runs []*Node) bool {
 	if mark.Type != "link" {
 		return false
@@ -779,7 +704,6 @@ func writtenAsItsText(mark Mark, runs []*Node) bool {
 		return len(text) > len("www.") && strings.EqualFold(text[:len("www.")], "www.")
 	}
 	if address, ok := strings.CutPrefix(href, "mailto:"); ok && address == text {
-		// An email autolink's address, `<ada@example.com>`, or one the text links on its own.
 		if util.FindEmailIndex([]byte(text)) == len(text) {
 			return true
 		}
@@ -789,8 +713,6 @@ func writtenAsItsText(mark Mark, runs []*Node) bool {
 	return false
 }
 
-// lineMarkdown is paragraph written at a line's start, where the finder reads a find, and "" where
-// the renderer refuses it.
 func lineMarkdown(paragraph *Node) string {
 	markdown, err := Render(&Node{Type: "doc", Children: []*Node{paragraph}})
 	if err != nil {
@@ -799,10 +721,6 @@ func lineMarkdown(paragraph *Node) string {
 	return strings.TrimSuffix(markdown, "\n")
 }
 
-// writtenMarks is the marks a node's text is written under: its visible marks, less a bare URL's
-// link, which the parser links again on its own, or an autolink's, which its angle brackets write
-// (isAngleURLLink), and less a www link's where the spelling writes it bare (wwwBare,
-// isBareWWWLink). A node that is not text is written under none.
 func writtenMarks(node *Node, escapePipes, wwwBare bool) []Mark {
 	if node.Type != "text" {
 		return nil
@@ -831,8 +749,6 @@ func markDelimiter(mark Mark) byte {
 	return 0
 }
 
-// visibleMarks is the rendered marks of marks in writing order: nil when there are none, else a
-// fresh slice the caller may filter in place (withoutMark) without touching marks.
 func visibleMarks(marks []Mark) []Mark {
 	out, kept := renderedMarks(marks)
 	if len(out) == 0 {

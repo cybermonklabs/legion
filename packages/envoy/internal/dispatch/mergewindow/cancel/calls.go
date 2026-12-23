@@ -8,11 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// callColumns are the columns scanCall reads, in its order.
 const callColumns = `repo, run_id, delivery_guid, state, attempt_owner, attempted_at, http_status, answered_at`
 
-// scanCall reads prefix, then one row of callColumns, each of which may be null: a row a left join
-// found none for reads as the zero Call.
 func scanCall(row pgx.Row, prefix ...any) (Call, error) {
 	var (
 		repo, guid, state, owner *string
@@ -29,18 +26,6 @@ func scanCall(row pgx.Row, prefix ...any) (Call, error) {
 	}, nil
 }
 
-// recordAttempt writes, at $4, run $3 of event $1's repository as attempting under owner token $2
-// and the event's delivery GUID, while $2 holds the event with a claim and a request deadline that
-// have not passed at $4, only where the run's row stands as the caller observed it: no row where
-// $5 is null, and otherwise a row whose state, delivery GUID, attempt owner, attempt time, status
-// and answer time are $5-$10, and which is neither attempting nor a 202 or 409 GitHub answered. It
-// answers the event's repository (null where $2 does not hold it), whether it wrote, and the row
-// it wrote, or else the run's row as the statement found it (nulls where there was none): every
-// CTE but the writes reads the table as it stood before them. held locks the event's row until the
-// statement ends (for update), waiting for a write in flight on it and reading it as that write
-// left it. Each write joins held, so that lock is taken before a write can wait on the run's row,
-// and a claim, which skips a locked row (claimEvent), cannot take the event over while this
-// statement may still commit.
 const recordAttempt = `
 	with held as (
 		select repo, source_guid from merge_group_cancel_events
@@ -137,11 +122,6 @@ func RecordAnswer(ctx context.Context, db DB, repo string, runID int64, token st
 	return tag.RowsAffected() > 0, nil
 }
 
-// markUnknown marks unknown each row of event $1's delivery GUID that is attempting under an owner
-// token no event holds any longer, while $2 holds event $1, and answers the rows it marked by run;
-// where $2 does not hold the event it answers one row whose first column is false. A takeover
-// replaced the token of the pass that was attempting, so its rows are those; a pass that still
-// holds an event, $2 among them, keeps its own.
 const markUnknown = `
 	with held as (
 		select source_guid from merge_group_cancel_events where id = $1 and owner_token = $2

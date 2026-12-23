@@ -13,8 +13,6 @@ import (
 	"strings"
 )
 
-// skillFile is the skill's SKILL.md whole, its frontmatter included.
-//
 //go:embed skill/SKILL.md
 var skillFile string
 
@@ -33,8 +31,6 @@ var Terminology string
 // phrases it tells agents to stop.
 var Skill = withoutFrontmatter(skillFile)
 
-// withoutFrontmatter is text after its leading `---` frontmatter block and the blank lines that
-// follow it; text with no such block is answered whole.
 func withoutFrontmatter(text string) string {
 	rest, found := strings.CutPrefix(text, "---\n")
 	if !found {

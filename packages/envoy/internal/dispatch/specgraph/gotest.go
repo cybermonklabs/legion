@@ -9,8 +9,6 @@ import (
 	"unicode/utf8"
 )
 
-// An entry keeps an output of maxOutput bytes whole. Of a longer output it keeps the first
-// outputStart bytes, which name the test, and the last outputEnd, which say how it ended.
 const (
 	maxOutput   = 64 << 10
 	outputStart = 4 << 10
@@ -70,30 +68,24 @@ type event struct {
 type run struct {
 	outcome TestOutcome
 	ends    int
-	lines   endKinds // the end lines of the test seen so far
-	counted bool     // its last end event came after an end line of its kind
-	overlap bool     // it overlaps another run of its name
-	size    int      // how many bytes of output the test wrote
-	start   []byte   // the first outputStart bytes of them
-	end     []byte   // the bytes after start, the last outputEnd of them at least
-	pkg     *pkgRun  // the run of go test over its package that it is part of
+	lines   endKinds
+	counted bool
+	overlap bool
+	size    int
+	start   []byte
+	end     []byte
+	pkg     *pkgRun
 }
 
 type pkgRun struct {
 	ended bool
-	line  []byte // the first bytes of the open line, as many as keep
-	open  bool   // a line has started and not ended
-	frame bool   // the open line is go test's own, of frame events
-	keep  int    // how many bytes of the open line the rules read
-	owner *run   // the run whose own frame the open line is, or nil
+	line  []byte
+	open  bool
+	frame bool
+	keep  int
+	owner *run
 }
 
-// output reads out, the Output of one output event of the package, frame or not, of the run owner
-// (nil for an event that is no frame of a top-level test). A line ends at its line feed, never at
-// the end of an event: go test's converter writes a line of more than 1,024 bytes in two or more
-// events. The converter also ends a line with no line feed where a frame starts after a test's
-// output, so an open line ends unread at an event of the other kind: the one line that a rule
-// reads, the end line of a test, ends with its line feed.
 func (p *pkgRun) output(out string, frame bool, owner *run) {
 	if out == "" {
 		return
@@ -130,9 +122,6 @@ func (p *pkgRun) read(line string, owner *run) {
 	}
 }
 
-// lineKeep is how many bytes of a frame of the run owner the rules read, from the line's start:
-// an end line up to the " (" after the name, its kind PASS, FAIL or SKIP being four bytes. A line
-// of the package that is no frame of a top-level test has no rule, so none of it is kept.
 func (p *pkgRun) lineKeep(owner *run) int {
 	if owner == nil {
 		return 0
@@ -195,9 +184,6 @@ func (r *run) write(out string) {
 	}
 }
 
-// output is what TestOutcome.Output keeps of what the run's test wrote. Each event's Output is
-// valid UTF-8, since encoding/json decodes a string so, and so is what the test wrote: the first
-// part ends before a character that its last bytes cut, and the last part starts after one.
 func (r *run) output() string {
 	if r.size <= maxOutput {
 		return string(r.start) + string(r.end)
@@ -270,9 +256,9 @@ func (r *run) output() string {
 // feed at its end, and so does the reader: what comes before a frame is no part of its line.
 func ReadGoTestJSON(r io.Reader) ([]TestOutcome, error) {
 	var runs []*run
-	names := map[[2]string]*nameRuns{} // package and top-level name
-	packages := map[string]*pkgRun{}   // the run of go test over each package that has not ended
-	framed := false                    // the report holds a frame
+	names := map[[2]string]*nameRuns{}
+	packages := map[string]*pkgRun{}
+	framed := false
 	decoder := json.NewDecoder(r)
 	for {
 		var e event
@@ -296,7 +282,6 @@ func ReadGoTestJSON(r io.Reader) ([]TestOutcome, error) {
 			case "output":
 				p.output(e.Output, frame, nil)
 			case "pass", "fail", "skip":
-				// The package's own end: a later event of the package is of another run of go test over it.
 				p.ended = true
 				delete(packages, e.Package)
 			}
@@ -312,8 +297,6 @@ func ReadGoTestJSON(r io.Reader) ([]TestOutcome, error) {
 			}
 			this := &run{outcome: TestOutcome{Package: e.Package, Test: top}, pkg: p}
 			if name.open > 0 {
-				// A run of the name is open, so the two runs overlap. Each earlier run of this group was
-				// marked when the group's second run started, so only the latest and this one need it.
 				name.latest.overlap = true
 				this.overlap = true
 			}
@@ -323,7 +306,7 @@ func ReadGoTestJSON(r io.Reader) ([]TestOutcome, error) {
 			continue
 		}
 		if e.Action == "output" {
-			var owner *run // the run whose end line this event can hold
+			var owner *run
 			if frame && !sub && name != nil {
 				owner = name.latest
 			}

@@ -15,13 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A call that starts with its claim 59 s old and runs to the queue's bound (callBound, 60 s) has
-// the claim renewed before it starts, so it ends with the claim callBound old. Unrenewed, it ended
-// with the claim 119 s old, 1 s inside claimWindow, past which another process's scan may take the
-// rows and embed them again; and a place with no bound of its own (Bedrock) ran on past it. The
-// call's own error is the context's deadline marked an outage, so it moves the pace as no answered
-// call does. Both the paced call cmd/dispatch makes and an unpaced one are bounded. The rows run on
-// a synctest fake clock, where the call's minute takes no real time.
 func TestACallThatCouldOutliveItsClaimRenewsItFirst(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -61,14 +54,6 @@ func TestACallThatCouldOutliveItsClaimRenewsItFirst(t *testing.T) {
 	}
 }
 
-// A Bedrock call that gets no answer ends at the queue's bound (callBound) with the context's
-// deadline, marked an outage, while its caller still waits: Bedrock's SDK sets no bound of its
-// own, and unbounded the call ran as long as the service held it, past claimWindow. The stand-in
-// Bedrock answers nothing until the row ends. The bound runs on the queue's clock (Deps.Clock), a
-// fake the test moves to callBound once the stand-in has the call and the bound is armed. The
-// caller gives the call twice callBound on the same fake, the input the bound is checked against,
-// which the fake never reaches: unbounded, the call never returns, and the wait for it fails
-// naming it.
 func TestABedrockCallPastTheBoundEndsWithTheDeadline(t *testing.T) {
 	t.Parallel()
 	release := make(chan struct{})
@@ -103,7 +88,6 @@ func TestABedrockCallPastTheBoundEndsWithTheDeadline(t *testing.T) {
 	}
 }
 
-// silentEmbedder never answers: its call ends only when its context does, or after 10 minutes.
 type silentEmbedder struct{ bedrockShaped }
 
 func (silentEmbedder) Embed(ctx context.Context, texts []string, _ embed.InputType) ([][]float32, error) {

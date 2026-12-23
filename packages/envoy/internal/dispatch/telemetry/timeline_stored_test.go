@@ -15,18 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The timeline migration's refreshable views: the refresh that stores each stale issue's visits
-// and segments in events.issue_timeline_rows, and the reconcile that marks again each issue changed
-// 10 to 25 minutes before.
 const (
 	timelineRefresh   = "issue_timeline_rows_refresh"
 	timelineReconcile = "timeline_changes_reconcile"
 )
 
-// holdTimelineRefreshes moves the refresh's and the reconcile's schedules to once a year, as the
-// admin login, so that only the test's own runs (refreshTimeline, reconcileTimeline) happen and
-// none lands between a test's write and its read. A stopped view (SYSTEM STOP VIEW) would refuse
-// those runs too.
 func holdTimelineRefreshes(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	for _, view := range []string{timelineRefresh, timelineReconcile} {
@@ -36,8 +29,6 @@ func holdTimelineRefreshes(t *testing.T, store *telemetrytest.Store) {
 	}
 }
 
-// runRefreshable runs the refreshable view now, as its schedule would, and waits until it has
-// finished, as the admin login; a run that failed fails the test.
 func runRefreshable(t *testing.T, store *telemetrytest.Store, view string) {
 	t.Helper()
 	admin := store.Client(telemetrytest.Admin)
@@ -51,20 +42,16 @@ func runRefreshable(t *testing.T, store *telemetrytest.Store, view string) {
 	}
 }
 
-// refreshTimeline runs the refresh now (runRefreshable).
 func refreshTimeline(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	runRefreshable(t, store, timelineRefresh)
 }
 
-// reconcileTimeline runs the reconcile now (runRefreshable).
 func reconcileTimeline(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	runRefreshable(t, store, timelineReconcile)
 }
 
-// restoreAll marks every issue of the store changed and refreshes until every one is stored again,
-// as the admin login, so the stored rows follow a view a control changed.
 func restoreAll(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "INSERT INTO events.timeline_changes (project, issue_key) SELECT DISTINCT project, issue_key FROM events.issue_facts"); err != nil {
@@ -73,7 +60,6 @@ func restoreAll(t *testing.T, store *telemetrytest.Store) {
 	refreshUntilStored(t, store)
 }
 
-// refreshUntilStored refreshes (refreshTimeline) until no issue is stale, at most 50 times.
 func refreshUntilStored(t *testing.T, store *telemetrytest.Store) int {
 	t.Helper()
 	for refreshes := 1; refreshes <= 50; refreshes++ {
@@ -86,10 +72,6 @@ func refreshUntilStored(t *testing.T, store *telemetrytest.Store) int {
 	return 0
 }
 
-// settleTimeline waits until the newest change is more than 10 seconds old by the server's clock,
-// the refresh's margin, and refreshes until no issue is stale (refreshUntilStored): each issue a
-// change reached within the margin of its stored row is computed again (as the next scheduled
-// refreshes would), so a refresh after it finds no issue stale but those a new change makes stale.
 func settleTimeline(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	testwait.Until(t, "the newest change past the refresh's 10-second margin", func() (string, bool) {
@@ -99,12 +81,6 @@ func settleTimeline(t *testing.T, store *telemetrytest.Store) {
 	refreshUntilStored(t, store)
 }
 
-// staleIssues counts the issues the refresh would compute again: those with a change from the
-// refresh's mark on later than 10 seconds before their stored row was computed (the refresh's
-// margin), or with no stored row. An issue whose change landed less than 10 seconds before the
-// refresh that stored it stays stale, as it does for the refresh: on CI's arm64 leg the volume
-// test's first refreshes ran within 10 seconds of the fill's last insert, and a count without the
-// margin called the store settled while 283,660 rows of the log were still to read.
 func staleIssues(t *testing.T, store *telemetrytest.Store) int {
 	t.Helper()
 	return count(t, store, "SELECT uniqExact(c.project, c.issue_key) FROM events.timeline_changes AS c LEFT JOIN (SELECT project, issue_key, max(computed_at) AS computed_at "+
@@ -113,8 +89,6 @@ func staleIssues(t *testing.T, store *telemetrytest.Store) int {
 		"AND c.changed_at > s.computed_at - INTERVAL 10 SECOND SETTINGS join_use_nulls = 0")
 }
 
-// scheduleTimelineRefresh gives the refresh the schedule the timeline migration writes, as the
-// admin login: the opposite of holdTimelineRefreshes.
 func scheduleTimelineRefresh(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	schedule := regexp.MustCompile(`REFRESH EVERY [0-9]+ [A-Z]+ APPEND`).FindString(timelineStatement(t, "CREATE MATERIALIZED VIEW IF NOT EXISTS events."+timelineRefresh+"\n"))
@@ -126,17 +100,12 @@ func scheduleTimelineRefresh(t *testing.T, store *telemetrytest.Store) {
 	}
 }
 
-// storedAndLive answers project TL's stored visits and segments and the live views' (stage_visits,
-// issue_intervals), each as a row per issue: its count and a hash of the columns that do not run
-// to now (a visit's minutes and ages, an open segment's end) as the admin login. The stored
-// segments are read through events.issue_timeline.
 func storedAndLive(t *testing.T, store *telemetrytest.Store) (stored, live string) {
 	t.Helper()
 	const visits = "SELECT issue_key, count(), sum(cityHash64(stage, visit, vid, started_at, start_record, ended_at, end_record, session, return_row, " +
 		"returned_to_stage, working_source, attempt)) FROM %s WHERE project = 'TL' GROUP BY issue_key ORDER BY issue_key"
 	const segments = "SELECT issue_key, count(), sum(cityHash64(position, from_at, if(open, NULL, to_at), kind, segment, state, person, detail, ref)) " +
 		"FROM %s WHERE project = 'TL' GROUP BY issue_key ORDER BY issue_key"
-	// The stored visits, each tuple's columns as named columns of one row per visit.
 	const storedVisits = "(SELECT project, issue_key, v.stage AS stage, v.visit AS visit, v.vid AS vid, v.started_at AS started_at, " +
 		"v.start_record AS start_record, v.ended_at AS ended_at, v.end_record AS end_record, v.session AS session, v.return_row AS return_row, " +
 		"v.returned_to_stage AS returned_to_stage, v.working_source AS working_source, v.attempt AS attempt FROM events.issue_timeline_rows FINAL ARRAY JOIN visits AS v)"
@@ -147,32 +116,11 @@ func storedAndLive(t *testing.T, store *telemetrytest.Store) (stored, live strin
 	return stored, live
 }
 
-// The stored timeline follows each kind of change the live view does, after the refresh: each step
-// below ends with TL's stored visits and segments equal to the live views' (storedAndLive), with
-// what the step changes seen in the live view. In order: GitHub's late deliveries of a pull request
-// credited to TL-6, which put a stay in the merge queue in TL-6's open time (the control: the same
-// with the GitHub feed of events.timeline_changes dropped, which leaves TL-6 stale); the move of
-// that pull request to TL-5, which Dispatch writes on both issues, so TL-6 loses the stay and TL-5
-// gains its own (the control: a move back with the Dispatch feed missing credits); a stage visit of
-// TL-5 whose comment is deleted (the control: a deletion with the Dispatch feed missing
-// comment.deleted, which keeps the deleted visit); a change of the project's default assignee,
-// which moves TL-2's ask to another person (the control: a change with the defaults feed dropped);
-// and two asks of TL-4 opened in one instant to two people, whose wait names the ask of the least
-// ref and its person (the control: the claims ordered by person before ref name the other). Then
-// the clock: the open segment of TL-5 runs to the time of the read, its minutes with it (the
-// control: the view made again to give the stored end). Then a change whose row reached the log
-// late, dated 11 minutes before, after the refresh's mark passed it: the refresh leaves it unread
-// (the control), and the reconcile marks the issue again, so the next refresh stores it. Last, the
-// migration's schedule: a new visit of TL-5 is in the stored timeline within 60 seconds of its
-// write (the control: the stored timeline differs before any refresh).
 func TestTheStoredTimelineFollowsEachChange(t *testing.T) {
 	store := fixtureStore(t)
 	d := func(day, hm string) string { return "2026-12-" + day + "T" + hm + ":00Z" }
 	f := newTimelineFixture(t)
 	f.event = 96000
-	// Each step first settles the stored rows (settleTimeline), so that no earlier change makes an
-	// issue stale again: an issue the step changes is then stale only through the feed of
-	// events.timeline_changes that the step's input reaches, which the controls drop.
 	step := func(what string, control bool, publish func()) {
 		t.Helper()
 		settleTimeline(t, store)
@@ -264,7 +212,6 @@ func TestTheStoredTimelineFollowsEachChange(t *testing.T) {
 	restore()
 	restoreAll(t, store)
 
-	// Two asks of TL-4 opened in one instant, the one of the lesser ref to the later person.
 	step("two asks of TL-4 opened in one instant", false, func() {
 		f.ask("TL-4", "ask.opened", d("12", "09:30"), session("ses_tl4"), "ask-a", "open", "zed@example.com")
 		f.ask("TL-4", "ask.opened", d("12", "09:30"), session("ses_tl4"), "ask-b", "open", "amy@example.com")
@@ -281,8 +228,6 @@ func TestTheStoredTimelineFollowsEachChange(t *testing.T) {
 	}
 	restore()
 
-	// The clock: the stored open segment runs to the read, once the server's clock is a second past
-	// the refresh.
 	const openEnd = "SELECT to_at > computed_at + INTERVAL 1 SECOND, abs(dateDiff('millisecond', to_at, now64(3, 'UTC'))) < 1000, " +
 		"abs(minutes - dateDiff('millisecond', from_at, to_at) / 60000) < 0.0001 FROM events.issue_timeline WHERE project = 'TL' AND issue_key = 'TL-5' AND open"
 	testwait.Until(t, "the server's clock a second past TL-5's refresh", func() (string, bool) {
@@ -298,8 +243,6 @@ func TestTheStoredTimelineFollowsEachChange(t *testing.T) {
 	}
 	restore()
 
-	// A change whose row reached the log late: a merger's visit of TL-5 published with the Dispatch
-	// feed dropped, the refresh's mark moved past it, then its row written, dated 11 minutes before.
 	settleTimeline(t, store)
 	restore = changedFeed(t, store, "timeline_changes_facts_mv")
 	f.publish = nil
@@ -321,7 +264,6 @@ func TestTheStoredTimelineFollowsEachChange(t *testing.T) {
 		t.Errorf("TL's stored visits and segments differ from the live views' after the reconcile:\nstored %s\n  live %s", stored, live)
 	}
 
-	// The migration's schedule: within 60 seconds of a write.
 	f.publish = nil
 	f.comment("TL-5", d("12", "21:30"), farm, "Stage started: reviewer tl-5-reviewer\nSession: ses_r5\nModel: model-c")
 	written := time.Now()
@@ -341,13 +283,6 @@ func TestTheStoredTimelineFollowsEachChange(t *testing.T) {
 	}
 }
 
-// An insert of a GitHub delivery reads the credits of the pull request it names alone, so its
-// reads stay the same as the stored credits grow (the copier writes about 3,000 deliveries a
-// minute, and a read that grew with history would become the bus's lag). With 20,000 credit
-// events stored, then 200,000 (ten times as many), one delivery of a credited pull request reads at
-// most twice its first count plus a granule (8,192 rows), and marks the pull request's issue
-// changed. The control is events.timeline_changes_github_mv made again without its filter on the
-// inserted pull requests, which reads every credit event at the insert: at least the 200,000.
 func TestAGithubDeliveryInsertReadsOnlyItsPullRequestsCredits(t *testing.T) {
 	store := migratedStore(t)
 	admin := store.Client(telemetrytest.Admin)
@@ -357,8 +292,6 @@ func TestAGithubDeliveryInsertReadsOnlyItsPullRequestsCredits(t *testing.T) {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	// credit stores the credit events of count pull requests from the first'th, each to an issue
-	// of project TL, as Dispatch writes them.
 	credit := func(first, count int) {
 		t.Helper()
 		exec(fmt.Sprintf(`INSERT INTO events.dispatch_events (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
@@ -368,8 +301,6 @@ SELECT 8000000 + number, 'issue.pull_request_attribution_changed', 'TL', concat(
     '', 'TL', '', [], now64(3)
 FROM numbers(%d, %d)`, first, count))
 	}
-	// deliver inserts one delivery of the pull request credited to TL-<number> and answers the rows
-	// the insert read, its materialized views' reads among them (system.query_log).
 	deliver := func(number int) int {
 		t.Helper()
 		comment := "delivery-" + uuid.NewString()
@@ -407,9 +338,6 @@ SELECT '%s', '%s', '', 'acme/history-%d', 'pr', 'synchronize', %d, now64(3, 'UTC
 	restore()
 }
 
-// dispatchRow inserts one Dispatch event into table, events.dispatch_events (the live table) or
-// events.dispatch_events_history (the history load's), as the admin login. An event of no issue is
-// a project's event; project_key is its project either way.
 func dispatchRow(t *testing.T, store *telemetrytest.Store, table string, id int, kind, project, issue, at, payload string) {
 	t.Helper()
 	statement := fmt.Sprintf("INSERT INTO events.%s (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at) "+
@@ -424,17 +352,12 @@ const (
 	historyEvents = "dispatch_events_history"
 )
 
-// wholeIssue is the payload of an issue event that carries the whole issue, filed at 09:00 on
-// 2026-12-15, with no assignee.
 func wholeIssue(key, title string) string {
 	return `{"key":"` + key + `","title":"` + title + `","status":"todo","labels":["type:docs"],"blocked_by":[],"assignee":"","created_at":"2026-12-15T09:00:00Z"}`
 }
 
-// historyCopy is one copy of an event: the project, issue and payload it names.
 type historyCopy struct{ project, issue, payload string }
 
-// historyPair inserts one event into the history table and the live table, in the order given,
-// each copy with its own project, issue and payload.
 func historyPair(t *testing.T, store *telemetrytest.Store, historyFirst bool, id int, kind, at string, history, live historyCopy) {
 	t.Helper()
 	if historyFirst {
@@ -446,25 +369,6 @@ func historyPair(t *testing.T, store *telemetrytest.Store, historyFirst bool, id
 	dispatchRow(t, store, historyEvents, id, kind, history.project, history.issue, at, history.payload)
 }
 
-// An event is one event by its id: where the live table and the history load both hold it, the
-// narrow tables give its live row alone, whichever arrived first and whatever project or issue the
-// two copies name, and an event only the history holds gives its own row. Each target is read
-// through the view that reads it: events.issue_facts through events.issue_lives (and
-// events.issue_lives_public as legion_reader), events.pull_request_credit_events through
-// events.pull_request_credits, and events.project_default_assignees through events.person_waits,
-// whose ask waits on the project's default. The copies carry other values (a title, a credited
-// issue, a default assignee), so a read tells which won. The moved copies are the private-to-public
-// case: the live copy names private project PRIV, the history copy public project PUB, so a history
-// row that survived would show PRIV's event to legion_reader under PUB.
-//
-// The live copy can name no issue at all (PRIV, no issue; its history copy under PUB): the issue
-// facts then hold no live row of the event, so the twins find its live copy in events.dispatch_events.
-//
-// Four controls, each with the views changed and fresh events: the history twins rank their rows
-// above the live ones (source_rank 2), so a history-first pair of one key gives the history row; the
-// superseding views are dropped, so a history-first moved pair keeps the history row; the twins find
-// no live row (they look for source_rank 9), so a live-first moved pair keeps it; the twins do not
-// look in events.dispatch_events, so a live-first pair whose live copy names no issue keeps it.
 func TestALiveDispatchEventOutranksItsHistoryCopy(t *testing.T) {
 	store := migratedStore(t)
 	const filed, asked, defaulted = "2026-12-15 09:00:00", "2026-12-15 10:00:00", "2026-12-15 08:00:00"
@@ -478,8 +382,6 @@ func TestALiveDispatchEventOutranksItsHistoryCopy(t *testing.T) {
 	assignee := func(project, login string) historyCopy {
 		return historyCopy{project, "", `{"assignee":"` + login + `"}`}
 	}
-	// waitingIssue gives project an issue with no assignee and an open ask that names nobody, so
-	// the ask waits on the project's default assignee.
 	waitingIssue := func(project string, id int) {
 		t.Helper()
 		key := project + "-1"
@@ -490,7 +392,6 @@ func TestALiveDispatchEventOutranksItsHistoryCopy(t *testing.T) {
 		waitingIssue(project, 9101000+10*i)
 	}
 
-	// One key: history then live, live then history, history alone.
 	historyPair(t, store, true, 9100001, "issue.created", filed, issue("HX", "HX-1", "HX-1 history"), issue("HX", "HX-1", "HX-1 live"))
 	historyPair(t, store, false, 9100002, "issue.created", filed, issue("HX", "HX-2", "HX-2 history"), issue("HX", "HX-2", "HX-2 live"))
 	dispatchRow(t, store, historyEvents, 9100003, "issue.created", "HX", "HX-3", filed, wholeIssue("HX-3", "HX-3 history"))
@@ -500,8 +401,6 @@ func TestALiveDispatchEventOutranksItsHistoryCopy(t *testing.T) {
 	historyPair(t, store, true, 9100021, defaultChange, defaulted, assignee("HA", "history@example.com"), assignee("HA", "live@example.com"))
 	historyPair(t, store, false, 9100022, defaultChange, defaulted, assignee("HB", "history@example.com"), assignee("HB", "live@example.com"))
 	dispatchRow(t, store, historyEvents, 9100023, defaultChange, "HC", "", defaulted, assignee("HC", "history@example.com").payload)
-	// Moved: the live copy names PRIV (or one project), the history copy PUB (or another), in both
-	// orders.
 	historyPair(t, store, true, 9100007, "issue.created", filed, issue("PUB", "PUB-7", "PUB-7 history"), issue("PRIV", "PRIV-7", "PRIV-7 live"))
 	historyPair(t, store, false, 9100008, "issue.created", filed, issue("PUB", "PUB-8", "PUB-8 history"), issue("PRIV", "PRIV-8", "PRIV-8 live"))
 	historyPair(t, store, true, 9100017, credited, asked, credit("PUB", "PUB-7", 7), credit("PRIV", "PRIV-7", 7))
@@ -514,8 +413,6 @@ func TestALiveDispatchEventOutranksItsHistoryCopy(t *testing.T) {
 	historyPair(t, store, true, 9100033, credited, asked, credit("PUB", "PUB-33", 33), noIssue(credit("PRIV", "PRIV-33", 33)))
 	historyPair(t, store, false, 9100034, credited, asked, credit("PUB", "PUB-34", 34), noIssue(credit("PRIV", "PRIV-34", 34)))
 
-	// Each check runs as the parts stand and again after OPTIMIZE ... FINAL merges them, since a merge
-	// is where a ReplacingMergeTree keeps one row of a key.
 	check := func(when string) {
 		t.Helper()
 		const titles = "SELECT issue_key, title FROM events.issue_lives WHERE project IN ('HX', 'PUB', 'PRIV') ORDER BY issue_key"
@@ -556,7 +453,6 @@ func TestALiveDispatchEventOutranksItsHistoryCopy(t *testing.T) {
 		}
 	}
 
-	// Control 1: the twins rank history above live; a history-first pair of one key.
 	var restores []func()
 	for _, twin := range twins {
 		restores = append(restores, changedFeed(t, store, twin, "0 AS source_rank", "2 AS source_rank"))
@@ -570,7 +466,6 @@ func TestALiveDispatchEventOutranksItsHistoryCopy(t *testing.T) {
 	control("with history ranked above live, events.person_waits of HD", "SELECT person FROM events.person_waits WHERE project = 'HD'", "live@example.com")
 	restoreAll(restores)
 
-	// Control 2: no superseding views; a history-first moved pair.
 	restores = nil
 	for _, superseding := range []string{"issue_facts_superseded_mv", "pull_request_credit_events_superseded_mv", "project_default_assignees_superseded_mv"} {
 		restores = append(restores, changedFeed(t, store, superseding))
@@ -584,7 +479,6 @@ func TestALiveDispatchEventOutranksItsHistoryCopy(t *testing.T) {
 	control("with no superseding views, events.person_waits of HI", "SELECT person FROM events.person_waits WHERE project = 'HI'", "unknown")
 	restoreAll(restores)
 
-	// Control 3: the twins find no live row; a live-first moved pair.
 	restores = nil
 	for _, twin := range twins {
 		restores = append(restores, changedFeed(t, store, twin, "source_rank = 1 AND is_deleted = 0", "source_rank = 9 AND is_deleted = 0"))
@@ -598,8 +492,6 @@ func TestALiveDispatchEventOutranksItsHistoryCopy(t *testing.T) {
 	control("with twins that find no live row, events.person_waits of HK", "SELECT person FROM events.person_waits WHERE project = 'HK'", "unknown")
 	restoreAll(restores)
 
-	// Control 4: the twins do not look in events.dispatch_events; a live-first pair whose live copy
-	// names no issue.
 	const liveNoIssue = "\n    AND event_id NOT IN (SELECT event_id FROM events.dispatch_events\n" +
 		"        WHERE issue_key = '' AND event_id IN (SELECT event_id FROM events.dispatch_events_history))"
 	restores = nil
@@ -613,21 +505,6 @@ func TestALiveDispatchEventOutranksItsHistoryCopy(t *testing.T) {
 	restoreAll(restores)
 }
 
-// A project's visibility for every view legion_reader reads counts each visibility event once, its
-// live copy before its history copy (source_rank), never by the later insert. History alone: HP,
-// public by a live event and private by a later event only in the history, is hidden, and HQ, public
-// by an event only in the history, is shown. One event in both tables, of one project: live private
-// and history public stays hidden (VP1 live first, VP3 history first), live public and history
-// private stays shown (VP2 live first, VP4 history first). One event of two projects: its live copy
-// makes VX (and VZ) private, its history copy VY (and VW) public, where each was made private by its
-// own live event; VY and VW stay hidden, live first and history first. A race of one key: with the
-// twin made to find no live row, VP5's live private copy and its later history public copy both
-// reach events.project_visibility, whose merge (no version) then keeps the history row; the ranked
-// copy keeps the live one, and VP5 stays hidden. A cross-key race: VY6 gets a history copy of VX6's
-// event past the twin, and stays hidden. Three controls: events.public_projects reading
-// events.project_visibility instead of the ranked copy shows VP5 after that merge; keeping history
-// rows beside the live rows of their event shows VY6; and with no history twin of
-// events.project_visibility_mv, HR, private only in the history, stays shown.
 func TestAVisibilityChangeOnlyInHistoryGuardsTheReaders(t *testing.T) {
 	store := migratedStore(t)
 	const at = "2026-12-15 09:00:00"
@@ -685,8 +562,6 @@ func TestAVisibilityChangeOnlyInHistoryGuardsTheReaders(t *testing.T) {
 		want("VW", "0", when+", private by its own live event, and public by the history copy of VZ's event")
 	}
 	check("before a merge")
-	// A merge keeps one row of a key: events.project_visibility the later insert, the ranked copy the
-	// greater source_rank.
 	admin := store.Client(telemetrytest.Admin)
 	merge := func() {
 		t.Helper()
@@ -699,9 +574,6 @@ func TestAVisibilityChangeOnlyInHistoryGuardsTheReaders(t *testing.T) {
 	merge()
 	check("after OPTIMIZE ... FINAL")
 
-	// A race of one key: the twin looks for a live row of source_rank 9, finds none and keeps its
-	// row, as two overlapping inserts would. The merge then keeps the history row in
-	// events.project_visibility, which no read can undo there.
 	restoreTwin := changedFeed(t, store, "project_visibility_history_mv", "source_rank = 1 AND is_snapshot = 0", "source_rank = 9 AND is_snapshot = 0")
 	historyPair(t, store, false, 9200309, changed, at, visibility("VP5", "public"), visibility("VP5", "private"))
 	restoreTwin()
@@ -715,10 +587,6 @@ func TestAVisibilityChangeOnlyInHistoryGuardsTheReaders(t *testing.T) {
 		t.Errorf("control: with events.public_projects reading events.project_visibility, legion_reader reads %s issues of VP5 after the merge, want 1", got)
 	}
 	restore()
-	// A cross-key race: VY6, public at its creation and then private by its own live event, gets a
-	// history copy (public) of VX6's live private event, past a twin that finds no live row, so both
-	// rows stand in the ranked copy under their two keys. The read-time filter leaves VY6's history
-	// row out, and VY6 stays hidden; without the filter, that later public row shows VY6.
 	for i, project := range []string{"VX6", "VY6"} {
 		dispatchRow(t, store, liveEvents, 9200120+i, "project.created", project, "", at, `{"visibility":"public"}`)
 		withIssue(project, 9200220+i)
@@ -744,8 +612,6 @@ func TestAVisibilityChangeOnlyInHistoryGuardsTheReaders(t *testing.T) {
 	restore()
 }
 
-// referenceSQL answers the statements of REFERENCE.md's SQL block that starts with the line first,
-// as an agent copies them from the page.
 func referenceSQL(t *testing.T, first string) []string {
 	t.Helper()
 	page, err := os.ReadFile("REFERENCE.md")
@@ -766,16 +632,6 @@ func referenceSQL(t *testing.T, first string) []string {
 	return statements
 }
 
-// The contract's third step, as REFERENCE.md gives it: after a history load, the repair, then the
-// check, which must read 0. The test plants the race the contract leaves: with the history twins and
-// the superseding views dropped, one event of each narrow table is inserted live (under PRIV, a
-// private project) and then in the history (under PUB, public), so both rows stand under different
-// keys, and PUB shows an issue built from PRIV's event to legion_reader; and one issue event whose
-// live copy names no issue, which events.issue_facts does not take, has its history copy under PUB.
-// The check (the page's own statement) then counts each such history row: it can fail. With the
-// views back, as a store holds them, the page's repair statements bring each count to 0, the live
-// rows stand, and legion_reader reads no issue of PUB. A pair of one key (HX-1) and an event only in
-// the history (HX-2) count for nothing.
 func TestTheHistoryCheckFindsACrossKeyPairUntilTheRepair(t *testing.T) {
 	store := migratedStore(t)
 	repair := referenceSQL(t, "-- (a)")
@@ -804,8 +660,6 @@ func TestTheHistoryCheckFindsACrossKeyPairUntilTheRepair(t *testing.T) {
 		"issue_facts_superseded_mv", "pull_request_credit_events_superseded_mv", "project_default_assignees_superseded_mv"} {
 		restores = append(restores, changedFeed(t, store, view))
 	}
-	// The live copies first, then their history copies under other keys: each insert-time check
-	// missed the other, as two overlapping inserts would.
 	historyPair(t, store, false, 9300011, "issue.created", filed,
 		historyCopy{"PUB", "PUB-11", wholeIssue("PUB-11", "PUB-11 history")}, historyCopy{"PRIV", "PRIV-11", wholeIssue("PRIV-11", "PRIV-11 live")})
 	historyPair(t, store, false, 9300012, credited, filed,
@@ -815,7 +669,6 @@ func TestTheHistoryCheckFindsACrossKeyPairUntilTheRepair(t *testing.T) {
 		historyCopy{"PUB", "", `{"assignee":"history@example.com"}`}, historyCopy{"PRIV", "", `{"assignee":"live@example.com"}`})
 	historyPair(t, store, false, 9300014, "issue.created", filed,
 		historyCopy{"PUB", "PUB-14", wholeIssue("PUB-14", "PUB-14 history")}, historyCopy{"PRIV", "", wholeIssue("PRIV-14", "PRIV-14 live")})
-	// The history copies arrived through no twin, so they are written as a twin would write them.
 	admin := store.Client(telemetrytest.Admin)
 	for _, statement := range []string{
 		"INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at, source_rank) " +
@@ -861,19 +714,8 @@ func TestTheHistoryCheckFindsACrossKeyPairUntilTheRepair(t *testing.T) {
 	}
 }
 
-// timelineVersion is the timeline migration's version: the store of the release before it holds
-// every older migration.
 const timelineVersion = 20261222030000
 
-// The timeline migration keeps each project's stored visibility until Dispatch's next boot snapshot,
-// which may be late, or never come while a later statement of the migration fails: events.public_projects
-// reads the ranked copy, which the migration fills from events.project_visibility as it stands. A store
-// at the release before the migration holds two projects' boot snapshot rows and no stream row of
-// them: VP, made public by event 10 before the store existed and private since by a write that
-// appends no event, and PB, public at event 20. After the migration, with no new snapshot, the
-// history load's copy of VP's event 10 says public; VP stays hidden from legion_reader, and PB stays
-// shown. The control drops the copied snapshot rows from the ranked copy, the state a migration that
-// copies none would leave: VP then shows, from the history row alone, and PB drops out.
 func TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot(t *testing.T) {
 	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
 	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), timelineVersion); err != nil {

@@ -34,8 +34,6 @@ func StagingHalfObsolete(members []Member, facts []StagingPullFact) bool {
 	return true
 }
 
-// The retirement and beyond-size paths share fresh answers within this step,
-// without treating a cached recorded row as the mandatory beyond-size read.
 func (b *Bot) stagingHalfPullReaders(repo string, budget *outcomeState) (StagingPullReader, StagingPullReader) {
 	type answer struct {
 		fact  StagingPullFact

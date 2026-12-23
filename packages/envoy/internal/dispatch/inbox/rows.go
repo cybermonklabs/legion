@@ -39,32 +39,16 @@ const (
 
 // Request is one read of a person's Inbox.
 type Request struct {
-	// Reader is the person's canonical login (model.CanonicalLogin), and Who the credential that
-	// acts for them, which the visibility of a reply's block and an ask's reference count are
-	// judged for.
-	Reader string
-	Who    model.Actor
-	// Credential is required: the authenticated actor facts encoded by access.CredentialArgument.
-	// Each statement resolves project access from these facts in its own database snapshot.
-	Credential []byte
-	// State is StateInbox or StateUnread. It narrows the thread and agent entries; every ask
-	// entry is kept.
-	State string
-	// WaitingOn decides whose asks: WaitingOnMe, a canonical login, or WaitingOnAnyone.
-	WaitingOn string
-	// Types keeps the entries of these types, every type where it is empty.
-	Types []string
-	// Issue or Artifact keeps the entries of one owner, at most one of them; an agent
-	// conversation has no owner.
-	Issue    string
-	Artifact string
-	// CountsOnly answers the counts alone, by two statements that build no entry and answer no
-	// total; otherwise the read answers every entry the request keeps and their total.
-	CountsOnly bool
-	// Trees reads the stored display trees of the page's texts.
-	Trees bool
-	// RewriteBound is how long an ask's rewrite reads as running (package api's
-	// askRewriteBound), which an ask's rewrite is read under.
+	Reader       string
+	Who          model.Actor
+	Credential   []byte
+	State        string
+	WaitingOn    string
+	Types        []string
+	Issue        string
+	Artifact     string
+	CountsOnly   bool
+	Trees        bool
 	RewriteBound time.Duration
 }
 
@@ -80,24 +64,11 @@ type Entry struct {
 // AskRow is one ask entry: the records its item is shaped from, each read by the statement the
 // older read sends for it and scanned by that read's scanner.
 type AskRow struct {
-	ID string
-	// Row is listInbox's row of the ask (inboxsql.AskReadColumns, then its issue's key, title,
-	// assignee and priority, refs.IssuePriorityColumns, its document's project, slug and name, the
-	// reader's snooze, its identity event (events.AskOpenedEventIDSQL) and its priority rank's id,
-	// name and rank).
-	Row Record
-	// Replies are its thread's replies (inboxsql.AskReplyChains), ReplySides their mentions and
-	// attempts (inboxsql.CommentSideTables), AskBlocks and CommentBlocks the blocks of an ask and
-	// of a comment they reply to (refs.ReplyBlocksStatement).
+	ID                                            string
+	Row                                           Record
 	Replies, ReplySides, AskBlocks, CommentBlocks []Record
-	// Edits are its rewordings (inboxsql.AskEdits) and Followers its followers
-	// (inboxsql.AskFollowers).
-	Edits, Followers []Record
-	// Reach is its claimant and route (inboxsql.AskReaches), Parts its part ids
-	// (refs.AskPartRowsStatement), Rewrite its rewrite (inboxsql.AskRewrites) and Backlinks its
-	// reference count (refs.BacklinkCountRead); each is absent (Held false) where the read holds
-	// none, and Parts, Rewrite and Backlinks are never read at a cut.
-	Reach, Parts, Rewrite, Backlinks Record
+	Edits, Followers                              []Record
+	Reach, Parts, Rewrite, Backlinks              Record
 }
 
 // ThreadRow is one thread entry: its row (inboxsql.MyRepliesPageRest), the answer of its ask
@@ -133,28 +104,17 @@ type Counts struct {
 
 // Page is what Read answers.
 type Page struct {
-	Entries []Entry
-	Asks    []AskRow
-	Threads []ThreadRow
-	Agents  []AgentRow
-	// Gates are the approval gates of the issues of the page's asks, and under StateInbox of its
-	// threads; Titles the stored names of its agent rows' sessions
-	// (delivery.ResolveSessionTitlesQuery); Trees the stored display trees of its texts
-	// (texttrees.ReadStatement), where the request asks for them.
-	Gates  Gates
-	Titles []Record
-	Trees  []Record
-	Counts Counts
-	// Total is how many entries the request's narrowing keeps.
-	Total int
-	// AsOf is the statement's own time, or the cut.
-	AsOf time.Time
-	// Absent names, at a cut, the members of the answer the records at the cut do not give
-	// (AbsentAtACut); nil at the present.
-	Absent []string
-	// snapshot is the database snapshot the page was read under (pg_current_snapshot), which both
-	// halves must share (Read); ids the id of each entry, beside Entries, which the halves' merge
-	// breaks ties by.
+	Entries  []Entry
+	Asks     []AskRow
+	Threads  []ThreadRow
+	Agents   []AgentRow
+	Gates    Gates
+	Titles   []Record
+	Trees    []Record
+	Counts   Counts
+	Total    int
+	AsOf     time.Time
+	Absent   []string
 	snapshot string
 	ids      []string
 }
@@ -200,11 +160,6 @@ func (record Record) Scan(dest ...any) error {
 	return scanner.Err()
 }
 
-// plans is the scan plan of each field of the records one column holds, made for its first
-// record and kept for every later one: pgx plans each field of a record afresh on every record
-// (pgtype.Map.PlanScan memoizes nothing), and a column's records are of one row type, read into
-// targets of one type. A field whose type or target type differs from its plan's is planned again,
-// as pgx's own rows replan a column whose target changed.
 type plans struct {
 	fields []fieldPlan
 }
@@ -229,7 +184,6 @@ func (p *plans) plan(types *pgtype.Map, index int, oid uint32, target any) pgtyp
 	return field.plan
 }
 
-// records is each of raw as a record of one column, sharing one set of plans.
 func records(types *pgtype.Map, raw []pgtype.UndecodedBytes) []Record {
 	shared := &plans{}
 	read := make([]Record, len(raw))
@@ -253,7 +207,6 @@ func ThreadRowsApart(rows []ThreadRow) []ThreadRow {
 	return apart
 }
 
-// under is the record read with types and shared in place of its column's map and plans.
 func (record Record) under(types *pgtype.Map, shared *plans) Record {
 	if record.raw == nil {
 		return record

@@ -25,29 +25,10 @@ func ThreadLogins(ctx context.Context, q store.Queryer, threadID string) ([]stri
 	return logins, nil
 }
 
-// threadLoginsQuery is ThreadLogins' query, its thread id the parameter param.
 func threadLoginsQuery(param string) string {
 	return `select coalesce(array_agg(login order by login), '{}') from user_threads where thread_id = ` + param + `::uuid`
 }
 
-// issueLoginsQuery is the status half of an issue event's thread_logins, for an event that
-// closed or reopened the issue (IssueLoginsOf), its issue key the parameter param: every login
-// with a Replies row on one of that issue's asks whose row reads open, sorted and never nil.
-// The Replies list leaves out an open ask on an open issue that waits on that login
-// (api/replies.go, myRepliesOwner), so a close or a reopen moves those rows and no other. That
-// list also requires the ask's node to hold it open (api's askOpenOf), which the row's state
-// agrees with outside a roll, so this reads those logins, or more of them inside a roll's
-// window, and never fewer: a login it names whose row does not move reads its list again for
-// nothing. It reads the asks through asks_open and their rows through user_threads_thread, so it
-// never scans user_threads.
-//
-// An issue event carries logins on an assignee move too, the old and the new assignee, a side
-// where the issue holds nobody being the project's default assignee, since the same rule moves
-// the row of an open ask without an explicit recipient out of one Inbox and into the other; the two sets
-// are joined by the `also` logins IssueLoginsOf unions into this query, which is the whole of
-// what an issue event names. An ask with an explicit recipient waits on that person wherever
-// its issue goes, so no assignee move touches its row; a hand-on itself names the two
-// people instead (api/ask_asked_of.go, over api/thread_logins.go's movedLogins).
 func issueLoginsQuery(param string) string {
 	return `
 		select coalesce(array_agg(distinct u.login order by u.login), '{}')
@@ -97,7 +78,6 @@ func IssueLoginsOf(issueKey string, also ...string) *Logins {
 	return &Logins{query: issueLoginsQuery, key: issueKey, also: also}
 }
 
-// withThreadLogins is payload, the payload of an event that names thread_logins, carrying logins.
 func withThreadLogins(payload any, logins []string) (any, error) {
 	switch typed := payload.(type) {
 	case model.AskEventPayload:

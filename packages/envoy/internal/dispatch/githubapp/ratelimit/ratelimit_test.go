@@ -10,13 +10,8 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
-// scope is the one scope these tests strike. It is the webhook redelivery sweep's own name,
-// since that is the only caller Strike has.
 const scope = "redelivery"
 
-// quiet moves a scope's last strike back by age, which is how these tests reach an hour ago
-// without waiting an hour. It writes struck_at and updated_at, exactly as a strike of that age
-// and nothing since would have left them, and leaves until where it is.
 func quiet(t *testing.T, store *Store, age time.Duration) {
 	t.Helper()
 	tag, err := store.pool.Exec(t.Context(), `
@@ -32,8 +27,6 @@ func quiet(t *testing.T, store *Store, age time.Duration) {
 	}
 }
 
-// strikeNow is one strike with no wait of GitHub's own, so the wait the row carries is the
-// doubling alone.
 func strikeNow(t *testing.T, store *Store) Limit {
 	t.Helper()
 	limit, err := store.Strike(t.Context(), scope, 0)
@@ -43,11 +36,8 @@ func strikeNow(t *testing.T, store *Store) Limit {
 	return limit
 }
 
-// The backoff doubles while the strikes keep coming: a minute, two, four. This is the behaviour
-// the reset below must leave alone, and it is written out here because nothing else held it.
 func TestStrikesDoubleTheWaitWhileTheyKeepComing(t *testing.T) {
 	store := New(storetest.Open(t).Pool)
-	// The wait each strike leaves: a minute, doubled by every strike before it.
 	waits := []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute}
 	for i, want := range waits {
 		limit := strikeNow(t, store)
@@ -72,11 +62,6 @@ func TestTheLedgerDoesNotWrapTheLargestWait(t *testing.T) {
 	}
 }
 
-// A strike after an hour of quiet starts the run again: one strike, one minute. Without the
-// reset the count only ever rose -- Clear is reached only by a sweep that found GitHub willing
-// again within the pass that was already backing off -- so a scope struck seven times over a
-// month met its next limit, unrelated to any of them, with a 64-minute wait: an hour of webhook
-// redeliveries not made because of a limit weeks old.
 func TestAStrikeAfterAnHourOfQuietStartsTheCountAgain(t *testing.T) {
 	store := New(storetest.Open(t).Pool)
 	for range 7 {
@@ -87,7 +72,6 @@ func TestAStrikeAfterAnHourOfQuietStartsTheCountAgain(t *testing.T) {
 		t.Fatalf("eight strikes recorded %d strikes waiting %s, want 8 at the 64-minute ceiling", at64.Strikes, at64.Wait)
 	}
 
-	// An hour and a minute with no strike, and the limit this run left ended a minute ago.
 	quiet(t, store, StrikeReset+time.Minute)
 	if _, err := store.pool.Exec(t.Context(), `update github_rate_limits set until = now() - interval '1 minute' where scope = $1`, scope); err != nil {
 		t.Fatalf("let the last limit pass: %v", err)
@@ -102,8 +86,6 @@ func TestAStrikeAfterAnHourOfQuietStartsTheCountAgain(t *testing.T) {
 	}
 }
 
-// A strike just inside the hour keeps the run going: the reset is a quiet hour, not a timer that
-// forgives a scope being struck every few minutes.
 func TestAStrikeInsideTheHourKeepsTheCountGoing(t *testing.T) {
 	store := New(storetest.Open(t).Pool)
 	strikeNow(t, store)
@@ -119,19 +101,10 @@ func TestAStrikeInsideTheHourKeepsTheCountGoing(t *testing.T) {
 	}
 }
 
-// The reset is an hour with no strike, not an hour with no write of any kind: a limit Record
-// wrote on the scope meanwhile does not keep the run of strikes going. One scope takes both
-// writes -- an installation's, where a secondary limit its queries meet is struck because
-// GitHub shares that limit with its REST calls, and where every ordinary REST limit of that
-// installation is recorded -- so a busy installation's REST limits would have held its run open
-// for ever, and a secondary limit days later would have waited the full 64 minutes for limits
-// unrelated to it.
 func TestARecordedLimitDoesNotKeepTheStrikeCountGoing(t *testing.T) {
 	store := New(storetest.Open(t).Pool)
 	strikeNow(t, store)
 	quiet(t, store, StrikeReset+time.Minute)
-	// An ordinary REST limit of that scope, recorded an hour after the strike and a moment
-	// before the next one.
 	if err := store.Record(t.Context(), scope, time.Minute); err != nil {
 		t.Fatalf("record a limit of %s: %v", scope, err)
 	}
@@ -146,11 +119,8 @@ func TestARecordedLimitDoesNotKeepTheStrikeCountGoing(t *testing.T) {
 	}
 }
 
-// A limit still in force outlives the reset: a strike after a quiet hour never shortens a limit
-// GitHub has already given, because the wait the row carries is the later of the two.
 func TestTheResetNeverShortensALimitStillInForce(t *testing.T) {
 	store := New(storetest.Open(t).Pool)
-	// A limit of two hours, which is longer than the quiet hour that follows it.
 	if _, err := store.Strike(t.Context(), scope, 2*time.Hour); err != nil {
 		t.Fatalf("strike %s: %v", scope, err)
 	}
@@ -165,8 +135,6 @@ func TestTheResetNeverShortensALimitStillInForce(t *testing.T) {
 	}
 }
 
-// PreviewStrike answers what Strike would write and writes nothing, the reset included: the
-// sweep reads it to log the wait it would take without taking it.
 func TestPreviewStrikeReadsTheResetAndWritesNothing(t *testing.T) {
 	store := New(storetest.Open(t).Pool)
 	strikeNow(t, store)

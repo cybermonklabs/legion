@@ -18,7 +18,6 @@ go_test(
     deps = ["//packages/envoy/internal/dispatch/specgraph"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -30,7 +29,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_testdata_spec_any",

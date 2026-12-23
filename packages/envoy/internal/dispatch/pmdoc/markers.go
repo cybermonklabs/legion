@@ -86,13 +86,9 @@ func textblockMarker(doc, node *Node, path []int) BlockMarker {
 	if node.Type == "heading" {
 		return BlockMarker{Kind: MarkerHeading, Level: HeadingLevel(node)}
 	}
-	// Only a paragraph can be carrying a list item's marker: a code block's first line follows a
-	// fence, and its content is literal.
 	if node.Type != "paragraph" {
 		return BlockMarker{}
 	}
-	// A list item renders its marker before its first child only; every later child of the same
-	// item is indented under it.
 	if len(path) < 2 || path[len(path)-1] != 0 {
 		return BlockMarker{}
 	}
@@ -113,11 +109,9 @@ func textblockMarker(doc, node *Node, path []int) BlockMarker {
 }
 
 type TextblockAt struct {
-	Node *Node
-	// Ancestors are the nodes around it, the nearest first and the document last.
+	Node      *Node
 	Ancestors []*Node
-	// Content is the range its content covers.
-	Content Range
+	Content   Range
 }
 
 func ContainingTextblock(doc *Node, position int) (TextblockAt, bool) {

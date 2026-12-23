@@ -78,9 +78,6 @@ func NamesInOrder(text string, names ...string) bool {
 	return true
 }
 
-// spacedWords is the words of text as NamesAsAWord reads them, joined by one space, with a space
-// before the first and after the last, so a name is a word of text, or a run of its words, where
-// the name with a space at each side stands in it.
 func spacedWords(text string) string {
 	var words []string
 	for word := range strings.FieldsFuncSeq(text, func(r rune) bool { return unicode.IsSpace(r) || r == ',' }) {

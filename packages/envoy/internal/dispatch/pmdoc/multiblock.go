@@ -1,7 +1,5 @@
 package pmdoc
 
-// maxMultiblockUnits is the most text, in UTF-16 units, over which the browser editor's accept
-// takes block content across textblocks (proof-sdk marks.ts MAX_STRUCTURAL_MULTIBLOCK_CHARS).
 const maxMultiblockUnits = 240
 
 // MultiblockRange is the content of the textblocks the browser editor's accept replaces when it

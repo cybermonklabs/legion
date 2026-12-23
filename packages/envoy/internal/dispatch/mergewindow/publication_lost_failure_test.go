@@ -7,13 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
-// A create of a failure whose answer is lost and the next pass make one run, as a lost create of a
-// success does: the pass reads the head, finds the run by the external_id the create sent, takes it
-// as the head's posted run, confirmed, retires the create's attempt and writes nothing to GitHub. A
-// failure's create holds back no later create at its head, so this read alone keeps the pass from
-// making a second failure run. Here Q holds P, then P is free, then Q holds P again, and GitHub
-// takes P's failure create but its answer cannot be read. Negative control: a read that records no
-// lost create's run makes P's failure a second time.
 func TestALostFailureCreateAndTheNextPassMakeOneRun(t *testing.T) {
 	requireDatabaseInCI(t)
 	x := newPair(t)

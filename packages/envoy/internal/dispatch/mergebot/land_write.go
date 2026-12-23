@@ -21,19 +21,9 @@ var ErrCheckWriteBudget = errors.New("merge bot check-write budget exhausted")
 // write.
 type LandWrites interface {
 	PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error)
-	// PrepareMerge answers ctx carrying the credential of repo's next merge call, SquashMerge or
-	// MergeStack on that context with the same workflows, taken now: the landing takes it before
-	// its success post, so no credential request stands between the post and the merge.
 	PrepareMerge(ctx context.Context, repo string, workflows bool) (context.Context, error)
-	// SquashMerge squash-merges pull request number at head (PUT /pulls/{n}/merge, merge_method
-	// squash, sha head) and answers the commit GitHub made on the base branch.
 	SquashMerge(ctx context.Context, repo string, number int, head string, workflows bool) (string, error)
-	// MergeStack asks GitHub to squash-merge the GitHub stack whose top layer is top at head
-	// (PUT /pulls/{top}/merge-async, merge_method squash, sha head, no merge_action), each layer
-	// one squash commit in stack order, and answers the request's id. Its 202 merges nothing yet.
-	// A call that never reached GitHub answers a *MergeNotSent.
 	MergeStack(ctx context.Context, repo string, top int, head string, workflows bool) (string, error)
-	// StackMerge reads the request MergeStack answered.
 	StackMerge(ctx context.Context, repo string, top int, request string) (StackMerge, error)
 }
 
@@ -65,14 +55,9 @@ const (
 // points at, a commit's tree and parents, and the merge-bot check of the bot's own App at a head.
 type LandReads interface {
 	PullRequest(ctx context.Context, repo string, number int) (PullRequestState, error)
-	// OpenPullRequests is every open pull request of repo at its head now, with the merge-bot
-	// check of the bot's App there as the same read found it. A list it cannot read whole is an
-	// error.
 	OpenPullRequests(ctx context.Context, repo string) ([]HeadCheck, error)
 	BranchHead(ctx context.Context, repo, branch string) (string, error)
 	Commit(ctx context.Context, repo, sha string) (Commit, error)
-	// MergeBotCheck is the conclusion of the latest merge-bot check run that the bot's App posted
-	// at head, "" where it posted none.
 	MergeBotCheck(ctx context.Context, repo, head string) (string, error)
 }
 
@@ -160,51 +145,28 @@ type MergeAction struct {
 	Layers                            []MergeLayer
 }
 
-// settled is whether the row records confirmation, a failure post, or drain.
 func (a MergeAction) settled() bool {
 	return !a.ConfirmedAt.IsZero() || a.Action == MergeFailurePosted || a.Action == MergeDrained
 }
 
-// top is the row's top layer.
 func (a MergeAction) top() MergeLayer { return a.Layers[len(a.Layers)-1] }
 
-// of is whether the row journals unit: the same pull requests at the same heads, in stack order.
 func (a MergeAction) of(unit []Member) bool {
 	return slices.EqualFunc(a.Layers, unit, func(l MergeLayer, m Member) bool { return l.Number == m.Number && l.Head == m.Head })
 }
 
 // LandStore is the landing's records: its merge journal and its end.
 type LandStore interface {
-	// Merges is every row of staging's journal, oldest first.
 	Merges(ctx context.Context, repo string, staging uuid.UUID) ([]MergeAction, error)
-	// UnsettledMerges is every unit row of repo's journal, of any staging, that is not settled.
 	UnsettledMerges(ctx context.Context, repo string) ([]MergeAction, error)
-	// JournalHeads is each pull request and head a unit row of repo's journal written after its
-	// latest drained row names, of any staging and any state, with Commit the squash commit such a
-	// row confirms there, "" where none does: a head with no confirmed merge may hold a success the
-	// bot posted.
 	JournalHeads(ctx context.Context, repo string) ([]MergeLayer, error)
-	// IntendMerge journals the merge of unit, members of a passed staging in flight bottom first,
-	// on main at main, before merge-bot is posted on any of its heads, and answers its row: the
-	// unit's open row where one is open.
 	IntendMerge(ctx context.Context, repo string, staging uuid.UUID, unit []Member, main string) (int64, error)
-	// PostedSuccess records that merge-bot success went out on every head of row id.
 	PostedSuccess(ctx context.Context, id int64) error
 	RecordStackMerge(ctx context.Context, id int64, request string) error
-	// ConfirmMerge confirms row id's merge with layers, the row's layers bottom first, each with its
-	// squash commit and when it landed, found where the bot found it merged rather than read its
-	// own call's answer.
 	ConfirmMerge(ctx context.Context, id int64, layers []MergeLayer, found bool) error
-	// RefuseMerge records the refusal of row id's merge, of kind, one of RefusalKinds, and with
-	// reason, its words, once: a row already refused so takes it again and keeps its first time.
 	RefuseMerge(ctx context.Context, id int64, kind, reason string) error
-	// PostedFailure records that merge-bot failure went out on each head of row id that did not
-	// merge, with layers, the row's layers bottom first, each with its squash commit and when it
-	// landed where it merged, neither where it did not.
 	PostedFailure(ctx context.Context, id int64, layers []MergeLayer) error
-	// Drained is whether the latest row of repo's journal is drained.
 	Drained(ctx context.Context, repo string) (bool, error)
-	// JournalDrained writes repo's drained row, unless the journal's latest row is one.
 	JournalDrained(ctx context.Context, repo string) error
 	LandingFailure(context.Context, string, uuid.UUID) (string, error)
 	FailLanding(context.Context, string, uuid.UUID, string) error

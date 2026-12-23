@@ -44,24 +44,10 @@ const MaxNesting = 100
 
 // Shape is one heavy body, at whatever length a caller asks of it.
 type Shape struct {
-	// ID is the key testdata/shared-bodies.json pins this shape's bytes to, and the key
-	// e2e/heavy-bodies.ts spells the same body under in its own record. The two sides are matched
-	// by it rather than by Name, which only this one has.
-	ID string
-	// Name says what the shape is and names its subtest.
-	Name string
-	// Body is the shape carrying size characters of whatever it repeats, after its own fixed
-	// opening (a quote's first line, a nesting of items, a typed fence) where it has one.
-	Body func(size int) string
-	// Grown is how many repeated characters the shape carries at full size: the body cap, less
-	// the characters the shape spells around them, for all but the two runs of brackets, which
-	// stand at 30,000. It is also the size a growth measurement scales, so a shape whose opening
-	// is a fixed cost - the items the nested shape indents before its blank lines - is measured
-	// over the part of it that grows, not over a body two thirds of which is the same prefix at
-	// both sizes.
-	Grown int
-	// Refusal is what a write of the shape is refused with, under pmdoc.ErrSchema, or "" where
-	// the body is stored.
+	ID      string
+	Name    string
+	Body    func(size int) string
+	Grown   int
 	Refusal string
 }
 
@@ -107,16 +93,8 @@ func nestedRefusal(line int) string {
 // e2e/__tests__/heavy-bodies-digests.test.ts.
 func Shapes() []Shape {
 	nest49, nest100 := nestedItems(49), nestedItems(100)
-	// markers49 is the same 98 blocks written on one line.
 	markers49 := strings.Repeat("- ", 49) + "x\n"
-	// The typed fence keeps the label unclosed at both sizes. At full size it writes
-	// 15,000 openers after the fence, as the browser fixture does.
 	const typedFence = ":::callout["
-	// A footnote pair is a reference on the body's first line and a definition below, both under a
-	// label of five characters, so each pair costs footnotePair characters wherever it is. Each
-	// definition's label is `a` and four digits; the references take, in turn, its label, the label
-	// with an `A` (equal up to case) and the label with a `q` (equal to none), so each of the
-	// parser's three ways of reading a reference is taken a third of the time.
 	const footnotePair = len("[^a0000] ") + len("[^a0000]: x\n")
 	const bangDefinition = "\n\n[^a]: d\n"
 	return []Shape{
@@ -153,17 +131,6 @@ func Shapes() []Shape {
 			Grown: BlockCap - len(nest49),
 		},
 		{
-			// 49 markers on ONE line, not one item per line as the shape above writes them. The
-			// two nest the same 98 blocks and are stored alike, but they are not the same bytes
-			// and they cost the parser different things - one line holding those 98 blocks open
-			// over 31,900 blank lines, against 49 lines of 4 to 100 characters and then 29,452
-			// blank lines - so both are here rather than one standing in for the other
-			// (INFRA-1404). e2e/heavy-bodies.ts spelled this body too, as nested49ThenBlankLines,
-			// for the document writes the deleted
-			// heavy-document-writes.e2e.ts made through the API; no browser row draws it now, so
-			// testdata/shared-bodies.json lists this shape and the one above alike, as bodies only
-			// Go has. The 49-marker row heavy-bodies.e2e.ts still draws is a third body again: 49
-			// markers padded to one character under the parse worker's threshold, not to the cap.
 			ID:    "markers-49-then-blank-lines",
 			Name:  "49 list markers on one line then blank lines",
 			Body:  func(size int) string { return markers49 + strings.Repeat("\n", size) },
@@ -190,8 +157,7 @@ func Shapes() []Shape {
 				openers := (size + len(typedFence)) / 2
 				return typedFence + strings.Repeat("[", openers) + strings.Repeat("]", size-openers)
 			},
-			Grown: 30_000 - len(typedFence),
-			// The label swallows the line, so what stands there is a fence naming no typed block.
+			Grown:   30_000 - len(typedFence),
 			Refusal: "typed block directives use :::name{...}",
 		},
 		{
@@ -222,16 +188,10 @@ func Shapes() []Shape {
 // (INFRA-581): a bare `:::a`, which Go reads as a malformed directive whatever it is nested in, so
 // a document write of either is refused.
 type NestedDirective struct {
-	// ID is the key testdata/shared-bodies.json pins this body's bytes to, and the key
-	// e2e/heavy-bodies.ts spells the same body under in its own record. The two sides are matched
-	// by it rather than by Name, which only this one has.
-	ID string
-	// Name says what the body is and names its subtest.
-	Name string
-	// Markdown is the shared body, built with Openers.
+	ID       string
+	Name     string
 	Markdown string
-	// Body scales the rest of the input with the number of openers.
-	Body func(openers int) string
+	Body     func(openers int) string
 
 	Openers int
 }

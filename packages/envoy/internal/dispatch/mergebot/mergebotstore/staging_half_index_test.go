@@ -32,7 +32,6 @@ func TestPendingHalfReaderDoesNotReadConsumedHistory(t *testing.T) {
 	if got := count(); got != 2 {
 		t.Fatalf("pending reader enumerated consumed history: %d halves", got)
 	}
-	// Make one old half pending: the same query must see exactly that extra work.
 	var old uuid.UUID
 	if err := pool.QueryRow(t.Context(), `select id from merge_bot_stagings where id<>$1 limit 1`, pending).Scan(&old); err != nil {
 		t.Fatal(err)

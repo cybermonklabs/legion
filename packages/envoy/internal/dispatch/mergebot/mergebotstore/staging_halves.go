@@ -181,8 +181,6 @@ func (s *Store) SettleStageEraHalves(ctx context.Context, repo string) error {
 	return err
 }
 
-// Starting a child and consuming its source commit together, so another pod
-// cannot start the same half after this child's result ends.
 func consumeStartedHalfTx(ctx context.Context, tx pgx.Tx, staging mergebot.Staging) (bool, error) {
 	var halves [][]int
 	var consumed []int

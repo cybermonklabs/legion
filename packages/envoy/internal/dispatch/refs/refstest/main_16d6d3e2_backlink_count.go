@@ -8,17 +8,9 @@ import (
 	"testing"
 )
 
-// main16d6d3e2BacklinkCount is the count's statement as refs.backlinkCountSQL wrote it at main
-// 16d6d3e2ae80 of cybermonklabs/legion, for the shapes the issue read sends: one file for each, an
-// issue's own count and its open asks' counts, each over one address and over an array of them.
-// The package comment says what a change that means a count to answer otherwise does with these
-// files.
-//
 //go:embed main-16d6d3e2-backlink-count/*.sql
 var main16d6d3e2BacklinkCount embed.FS
 
-// askExclusions is refs.AskBacklinkExclusions, the kinds every ask count leaves out, as the ask
-// files were written with them. A copy, since this package imports nothing of refs.
 var askExclusions = []string{"replies_to", "part_of"}
 
 // Main16d6d3e2BacklinkCountSQL is the statement api's TestBacklinkCountEqualsTodaysStatement and
@@ -36,7 +28,6 @@ func Main16d6d3e2BacklinkCountSQL(toKind string, excludeKinds []string, one bool
 	return statement, err == nil
 }
 
-// frozenBacklinkCountSQL loads one issue-read shape from a snapshot, removing its final newline.
 func frozenBacklinkCountSQL(snapshot embed.FS, dir, toKind string, excludeKinds []string, one bool) (string, error) {
 	switch {
 	case toKind == "issue" && len(excludeKinds) == 0:
@@ -56,8 +47,6 @@ func frozenBacklinkCountSQL(snapshot embed.FS, dir, toKind string, excludeKinds 
 	return strings.TrimSuffix(string(text), "\n"), nil
 }
 
-// countHead and countTail are what every count's statement is written between: the union of its
-// arms, grouped by the address each counts (refs.backlinkCountSQL).
 const (
 	countHead = `select to_id, count(*)::int from (`
 	countTail = `) edge (to_id) group by to_id`
@@ -88,11 +77,6 @@ func WithBlockTupleArmTwice(statement string) (string, bool) {
 	return countHead + strings.Join(arms, " union all ") + countTail, true
 }
 
-// mainCredential is the acting credential, bound as $3, as main's statements at 16d6d3e2 read it:
-// main bound the author the credential proved, its kind and id, as the whole argument. This build
-// binds the credential with that author beside it, under "author" (graphstore.ActingCredential),
-// and compares that author (graphstore.AuthorIsSQL), so provedAuthor is the same author read off
-// this build's argument.
 const (
 	mainCredential = `($3::jsonb)`
 	provedAuthor   = `($3::jsonb -> 'author')`

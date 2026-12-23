@@ -13,15 +13,8 @@ import (
 	"time"
 )
 
-// requestTimeout bounds one statement. A migration's DDL on a Replicated database waits for every
-// replica to apply it, at most distributed_ddl_task_timeout (180 s by default) before ClickHouse
-// answers, so a statement still unanswered past twice that is one to a server that stopped
-// answering.
 const requestTimeout = 6 * time.Minute
 
-// errorBodyLimit is how much of a refused statement's answer an error carries: ClickHouse's
-// exception text, which names the statement's fault in its first line, and no more than a log line
-// can hold.
 const errorBodyLimit = 2 << 10
 
 // Login is a ClickHouse user and its password.

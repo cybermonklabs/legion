@@ -62,8 +62,6 @@ func AdmitsChild(parent, child string) bool {
 // That refusal's message quotes the value, so a log names it by its refusal class instead.
 var ErrAttributeValue = errors.New("typed block attribute value outside Proof schema")
 
-// attributeValueError is CheckAttribute's refusal of a typed-block attribute's value: err, whose
-// message and chain it keeps, and also ErrAttributeValue.
 type attributeValueError struct {
 	err error
 }
@@ -148,7 +146,6 @@ func CheckMark(place, mark string, payload any) error {
 	if !AdmitsChild(place, "text") {
 		return fmt.Errorf("%w: node %q cannot contain text bearing mark %q", ErrSchema, place, typ)
 	}
-	// markAllowedInTextblock's code_block alphabet is validateNode's code_block branch's.
 	if place == "code_block" && !markAllowedInTextblock(typ, place) {
 		return fmt.Errorf("%w: node %q cannot contain mark %q", ErrSchema, place, typ)
 	}

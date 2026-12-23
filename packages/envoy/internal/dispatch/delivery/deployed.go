@@ -35,8 +35,6 @@ type IssueDeployedEventPayload struct {
 	CompletedAt time.Time `json:"completed_at"`
 }
 
-// shippedPullRequest is one row listUnrecordedShipped answers: a merged pull request of the deploy
-// repository attributed to an issue, with the run that shipped it, whose event is not written yet.
 type shippedPullRequest struct {
 	Repo        string
 	Number      int
@@ -73,10 +71,6 @@ func RecordDeployedEvents(ctx context.Context, pool *store.Pool, settings Delive
 	return written, nil
 }
 
-// listUnrecordedShipped lists the deploy repository's merged pull requests that name an issue, carry
-// no deployed_event_at, and whose deploy (pull_request_deploys) is a production run's, oldest merge
-// first and those merged in one instant by id, as ListPullRequestsWaitingAt orders them. A pull
-// request a route's deploy shipped has no run for the event to name.
 func listUnrecordedShipped(ctx context.Context, pool *store.Pool, deployRepo string) ([]shippedPullRequest, error) {
 	rows, err := pool.Query(ctx, `
 		select pr.repo, pr.number, pr.issue_key, ship.ship_run, ship.ship_at
@@ -101,31 +95,6 @@ func listUnrecordedShipped(ctx context.Context, pool *store.Pool, deployRepo str
 	return shipped, rows.Err()
 }
 
-// recordDeployedEvent marks pr and appends its event in one transaction, and reports whether it did:
-// false when another writer marked the row first, or the row no longer names pr's issue.
-//
-// It runs in the two phases every writer runs in (INFRA-636): a read phase holding no
-// transaction id, which takes the issue's owner lock, and a write phase of the event's append and
-// the marking update, back to back. The issue is known before the write - the pass read it off
-// the row (listUnrecordedShipped) - and it is the event's owner, so its lock is the one the
-// append would otherwise be the first to take (events' lockEventOwner), by which time a write
-// before it had already given this transaction a transaction id to wait on it with, holding back
-// every reader's snapshot while this pass queued behind the issue's own writers.
-//
-// Nothing is read under that lock: what the write is decided on is the row's own state, and the
-// marking update's predicate is what reads it. No lock of this transaction holds that row still -
-// the intake's upsert writes it in a statement of its own, and the attribution pass and a head
-// write's copy of the head row's issue (AttributePullRequests, followHeadIssue) write its issue
-// in a statement of their own, after any owner lock their own events take, which is the order this
-// transaction takes its owner and then the row in; a write of theirs that appends no event takes
-// no owner lock and still takes the row alone - so a read before the update could only be read
-// again by the update itself. The update
-// is the transaction's last statement, after the append, because its change trigger takes the change
-// log's lock (lockChangesStatement): after every row lock the transaction takes, the issue's
-// included, and held for that statement and the commit alone. Intake takes a pull request's row
-// before the change log in one statement. If intake and reconcile cross, the second finds
-// deployed_event_at set or another issue on the row. Its update marks nothing, and it rolls back
-// the event it appended.
 func recordDeployedEvent(ctx context.Context, pool *store.Pool, broker *events.Broker, pr shippedPullRequest) (bool, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -135,7 +104,6 @@ func recordDeployedEvent(ctx context.Context, pool *store.Pool, broker *events.B
 	if err := store.LockOwner(ctx, tx, store.IssueOwner(pr.IssueKey)); err != nil {
 		return false, err
 	}
-	// The claim is the write phase's first write: a delivery seen again appends no second event.
 	if claimed, err := claimEffect(ctx, tx, fmt.Sprintf("%s %s#%d", effectDeployedEvent, strings.ToLower(pr.Repo), pr.Number)); err != nil || !claimed {
 		return false, err
 	}

@@ -1,44 +1,6 @@
 package inboxsql
 
-// The Agent half of every Inbox state, read one root at a time.
-//
-// An Agent row is one of the person's direct messages to an agent session holding a reply from
-// that session. Those rows come from the messages themselves, since an Agent thread has no row
-// of its own, so every read starts from the roots its state names and asks each root's thread
-// what the row shows:
-//
-//   - state=unread reads the roots holding a reply the person has not read;
-//   - state=inbox reads the roots they have not dismissed;
-//   - state=dismissed reads the dismissal marks themselves, in the order the view answers in, cut
-//     to the page before any thread is walked, so a page costs the page.
-//
-// Each read is one pass over its own roots with index probes per root: the walk of one root's
-// thread (messages_in_reply_to), the dismissal mark (user_agent_thread_dismissed's primary key, or
-// its login/dismissed_at index when the marks are what is read), the session's marks and the
-// replies read by id. The shape this replaces built one recursive CTE over every one-off message
-// the person had ever sent and then scanned that whole CTE once per root, which cost the Dismissed
-// view's page read 433 ms and its count 7.4 s at 10,000 dismissed Agent threads (INFRA-450's a14).
-//
-// The definition of "a reply this login has not read in this session" is unread_replies.go's
-// (unreadDirectRepliesCTE), which the Agents page's New replies badge and the conversation window
-// read: a session's own reply under a root this person targeted at that session, newer than the
-// later of their read mark (user_agent_read, keyed on the canonical login $1) and their Clear
-// (user_agent_state, keyed on the raw actor id $2 - the asymmetry that file records), and not one
-// they have read by its id (user_agent_reply_read). The reads here ask that question of one root
-// at a time rather than of every root at once, and myAgentUnreadReplyTest is the one place this
-// file spells it, so the two can differ in what they cost and not in what they mean.
-//
-// Parameters are unreadDirectRepliesCTE's own (unreadDirectRepliesArgs), so the first free one is
-// $4, the number of rows a page read takes (null for every row), and a Dismissed page resumes from
-// $5 and $6; a count read binds neither.
-
-// agentThreadCTE walks one root's thread: every message under it, at any depth, through
-// messages_in_reply_to. root is the expression naming that root, so the walk is per root and a
-// read pays for the roots it answers.
 func agentThreadCTE(root string) string {
-	// The walk's own alias is `written`, never `m`: root is an expression of the read above this
-	// one, and an alias this CTE shared with that read would shadow it - `m.in_reply_to = m.id`,
-	// which answers no row at all.
 	return `
 		with recursive thread as (
 			select written.id, written.author, written.created_at, written.body
@@ -49,8 +11,6 @@ func agentThreadCTE(root string) string {
 		)`
 }
 
-// agentSessionOf reads the session a root was targeted at out of its target, as
-// unreadDirectRepliesCTE reads it.
 func agentSessionOf(target string) string {
 	return `substr(` + target + `, length('session:') + 1)`
 }
@@ -69,18 +29,11 @@ const MyAgentMarks = `
 		  on cleared.session_id = marked.session_id
 	),`
 
-// agentMarkOf is the later of the person's read mark and their Clear for one session, which a
-// reply is unread after. A session they have neither for reads as -infinity, so every reply in it
-// is unread, exactly as the full join above leaves it.
 func agentMarkOf(session string) string {
 	return `coalesce((select at from marks where marks.session_id = ` + session + `),
 			  '-infinity'::timestamptz)`
 }
 
-// myAgentUnreadReplyTest is this file's one spelling of "a reply the person has not read": newer
-// than the mark for its session, and not read by its id. reply names the reply and mark the mark,
-// both as expressions, since each read asks it of a row of its own walk - and each read takes the
-// mark once per root rather than once per reply, which is two index reads a reply saved.
 func myAgentUnreadReplyTest(reply, mark string) string {
 	return `created_at > ` + mark + `
 			  and not exists (
@@ -103,19 +56,6 @@ func MyAgentRootFilter(row string) string {
 		  ))`
 }
 
-// myAgentDismissedRootSet is the person's own dismissal marks, read once per statement as the set
-// the Inbox's own two states test their roots against, and MyAgentDismissedRoot is that test. What
-// "dismissed" means on the Agent half is a mark existing, with no comparison of two times: the
-// trigger of migration 20261105093507 clears the mark in the transaction the session's reply is
-// written in, as user_threads_record clears a Reply thread's (20261105093501), so a thread that
-// came back carries no mark to find.
-//
-// The set is read once and hashed rather than probed per root, which is the difference between
-// reading the person's marks and reading one index entry for every thread they have ever
-// dismissed: the probe was 66 ms of the Inbox read's 69 at 10,000 of them (INFRA-450's a14), and
-// the set is one index-only scan of the same marks. `not in` over a materialized set is what asks
-// the planner for the hash; a correlated `not exists` leaves it free to loop, and with the roots
-// estimated at one row it does.
 const myAgentDismissedRootSet = `
 	dismissed_roots as materialized (
 		select message_id from user_agent_thread_dismissed where login = $1

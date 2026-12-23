@@ -27,21 +27,9 @@ const (
 	BedrockModel = "us.cohere.embed-v4:0"
 	// BedrockMaxBatchTexts is the most texts one Bedrock call sends: Cohere Embed v4's texts
 	// input accepts up to 96, on Bedrock as through Cohere's own API.
-	BedrockMaxBatchTexts = 96
-	// bedrockBackgroundTokensPerMinute is two thirds of the account's Cohere Embed v4 quota of
-	// 300,000 tokens a minute, left to background work; the other third is live search's.
+	BedrockMaxBatchTexts             = 96
 	bedrockBackgroundTokensPerMinute = 200_000
-	// bedrockMaxBatchBytes is Limits().MaxBatchBytes: Azure's byte budget for the same model
-	// (azureMaxBatchBytes), because Bedrock's own rate is not measured. It keeps a group inside
-	// embedqueue's callBound, the only bound a Bedrock call has, only while Bedrock embeds at least
-	// bedrockMaxBatchBytes ÷ callBound tokens a second: at one token a byte, the most a group can
-	// cost, 320,000 in 60 s, about 5,300, a third of Azure's slowest measured rate (16,152). If
-	// Bedrock is slower, the largest group runs out at the bound, which is an outage (Bounded),
-	// and is bisected until each half fits (embedqueue's bisectSplit): a budget set too large
-	// costs wasted calls and their token reservations, not rows. What embedqueue's rows prove is the
-	// grouping: a text that would cross the edge starts the next group whole, never cut to fit, and
-	// no group past the budget reaches the call.
-	bedrockMaxBatchBytes = azureMaxBatchBytes
+	bedrockMaxBatchBytes             = azureMaxBatchBytes
 )
 
 // BedrockClient calls Cohere Embed v4 on AWS Bedrock (InvokeModel).
@@ -128,10 +116,6 @@ type bedrockEmbedRequest struct {
 	OutputDimension int       `json:"output_dimension"`
 }
 
-// bedrockEmbedResponse is Bedrock's actual response shape, confirmed by a live call (2026-10-05):
-// the vectors nest under embeddings.float regardless of how many embedding_types were requested -
-// the AWS documentation's claim of a flat array for a single requested type does not match what
-// Bedrock answers.
 type bedrockEmbedResponse struct {
 	Embeddings struct {
 		Float [][]float32 `json:"float"`
@@ -185,14 +169,6 @@ func (c *BedrockClient) Embed(ctx context.Context, texts []string, inputType Inp
 	return decoded.Embeddings.Float, nil
 }
 
-// bedrockThrottleErrorCodes extends the AWS SDK's own retry.DefaultThrottleErrorCodes with two
-// Bedrock-specific codes the SDK's generic set does not classify as throttles (confirmed against
-// the pinned aws-sdk-go-v2's retry/standard.go: neither is in DefaultThrottleErrorCodes):
-// ServiceUnavailableException (Bedrock's own capacity temporarily unavailable, nothing to do
-// with the text being embedded) and ModelNotReadyException (an on-demand model still scaling up
-// - the AWS SDK's own retry-behavior guide recommends backing off on it) are both transient
-// conditions about Bedrock's capacity, never evidence about a specific row's content, exactly
-// like ThrottlingException already is.
 var bedrockThrottleErrorCodes = func() map[string]struct{} {
 	codes := make(map[string]struct{}, len(retry.DefaultThrottleErrorCodes)+2)
 	for code := range retry.DefaultThrottleErrorCodes {
@@ -205,27 +181,12 @@ var bedrockThrottleErrorCodes = func() map[string]struct{} {
 
 var bedrockThrottles = retry.IsErrorThrottles{retry.ThrottleErrorCode{Codes: bedrockThrottleErrorCodes}}
 
-// bedrockThrottled reports whether err is Bedrock signaling "too many requests, back off" or one
-// of the two closely related capacity conditions bedrockThrottleErrorCodes adds. It uses the AWS
-// SDK's own throttle-classification machinery (retry.IsErrorThrottles/ThrottleErrorCode - the
-// same checker retry.DefaultThrottles uses, over an extended code set) instead of matching one
-// named exception type by hand, so a related condition this package has not written a case for
-// is still recognized correctly. Embed marks what it finds for IsThrottled.
 func bedrockThrottled(err error) bool {
 	return bedrockThrottles.IsErrorThrottle(err) == aws.TrueTernary
 }
 
-// bedrockOutageErrorCodes are Bedrock's codes for an answer it could not give now that is no
-// throttle, as Azure's 408 and 5xx are (azureStatusError): ModelTimeoutException (408, the model
-// did not answer in time) and InternalServerException (500, the service failed). Like those, one
-// may be a text Bedrock fails on every time, so embedqueue bisects the batch and confirms the row
-// with its canary, and only a failing canary backs the pace off (IsOutage).
 var bedrockOutageErrorCodes = map[string]struct{}{"ModelTimeoutException": {}, "InternalServerException": {}}
 
-// bedrockOutage reports whether err carries one of bedrockOutageErrorCodes as its error code (the
-// smithy API error the SDK answers a coded failure with). Embed marks what it finds for IsOutage.
-// The code is read here rather than through the SDK's throttle classifier bedrockThrottled uses:
-// an outage is no throttle.
 func bedrockOutage(err error) bool {
 	var coded interface{ ErrorCode() string }
 	if !errors.As(err, &coded) {

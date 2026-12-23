@@ -153,14 +153,6 @@ func StateOrphanedGone(ctx context.Context, database *store.Store, ref string) e
 	})
 }
 
-// staleLenses reads the row of each stale lens that is not gone (refs.StaleSQL), as
-// graphstore.ScanNode reads a node row: each lens that records a document's row
-// (graphstore.AttributeArtifactID) whose row no longer stands at the address of the document it
-// stands on, with the key of the issue that address names, `<issue key>/<slug>`, whose owner lock
-// every writer under the lens takes (api's lockIssueOwner). Only a lens that records a row can be
-// stale itself, so the read keeps those before it walks; every node under one is stale with it and
-// is taken with it as graphstore.WriteState takes what stands beneath a node it takes gone. It
-// reads the lenses of the store, through the primary key of graph_nodes.
 var staleLenses = `
 	select ` + graphstore.NodeColumnsOf(`stale`) + `, split_part(split_part(placed.to_id, '#', 1), '/', 1)
 	from graph_nodes stale
@@ -172,8 +164,6 @@ var staleLenses = `
 	  and ` + refs.StaleSQL(`'`+graphstore.KindLens+`'`, `stale.id`) + `
 	order by stale.id`
 
-// readStaleLenses answers the row of each stale lens staleLenses reads, each with the issue its
-// document's address names.
 func readStaleLenses(ctx context.Context, tx pgx.Tx) (lenses []graphstore.Node, issues []string, err error) {
 	rows, err := tx.Query(ctx, staleLenses)
 	if err != nil {
@@ -259,8 +249,6 @@ func StateStaleLensesGone(ctx context.Context, database *store.Store) (int, erro
 	return stated, nil
 }
 
-// sessionParty is the session a document node's parties name, the empty string for a node of a
-// project: graphstore.ArtifactNode takes the session and writes its party.
 func sessionParty(parties []string) string {
 	for _, party := range parties {
 		if session, ok := strings.CutPrefix(party, "session:"); ok {

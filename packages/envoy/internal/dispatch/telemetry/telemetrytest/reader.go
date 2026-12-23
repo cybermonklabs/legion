@@ -23,28 +23,15 @@ import (
 // reader's user. StartReader makes it.
 var Connect = telemetry.Login{User: "legion_connect", Password: "connect"}
 
-// The NATS user and password the reader is given. The test's NATS server asks for no credential
-// and takes any; the reader's configuration refuses to start with both empty.
 const (
 	readerNATSUser     = "clickhouse"
 	readerNATSPassword = "unchecked"
 )
 
-// readerStartDeadline bounds the reader's start until its HTTP server answers /ping: Redpanda
-// Connect answers within a few seconds of its start, its image's pull aside, so a minute is a
-// reader that will not start.
 const readerStartDeadline = time.Minute
 
-// readerStopDeadline bounds a stopped reader's end: the configuration's shutdown_timeout is 30 s,
-// after which Redpanda Connect ends on its own, so a reader still running 45 s after SIGTERM is
-// killed.
 const readerStopDeadline = 45 * time.Second
 
-// readerSetup is how a store runs its reader: the binary it runs as a subprocess, or else the image
-// it runs in a container ("" for the store image helper's), on the network of the store whose id
-// store is where the store runs its own servers and on the host's network where it was given
-// running servers (store ""); the NATS servers and ClickHouse's native interface as the reader
-// reaches them; and the file every reader of the store logs to.
 type readerSetup struct {
 	binary, image             string
 	store                     string
@@ -52,8 +39,6 @@ type readerSetup struct {
 	log                       string
 }
 
-// runningReader is a reader that runs: stop ends it and waits until it has, and kill ends it with
-// SIGKILL, no shutdown at all, and waits until it has.
 type runningReader struct {
 	stop, kill func(t testing.TB)
 }
@@ -90,8 +75,6 @@ func (s *Store) StartReaderAt(t testing.TB, name string) {
 	s.startReader(t, telemetry.ReaderConfig, address)
 }
 
-// startReader starts the store's reader on config, inserting through the ClickHouse native
-// address clickHouse as the reader reaches it.
 func (s *Store) startReader(t testing.TB, config []byte, clickHouse string) {
 	t.Helper()
 	if s.running != nil {
@@ -163,8 +146,6 @@ func (s *Store) ReaderLog(t testing.TB) string {
 	return string(text)
 }
 
-// readerEnv is the reader's environment, its HTTP server at address and ClickHouse's native
-// interface at clickHouse.
 func (s *Store) readerEnv(t testing.TB, address, clickHouse string) map[string]string {
 	t.Helper()
 	if s.reader.natsURL == "" || clickHouse == "" {
@@ -181,8 +162,6 @@ func (s *Store) readerEnv(t testing.TB, address, clickHouse string) map[string]s
 	}
 }
 
-// startReaderProcess runs the reader binary on config, inserting through clickHouse, its output
-// appended to log.
 func (s *Store) startReaderProcess(t testing.TB, config, clickHouse string, log *os.File) *runningReader {
 	t.Helper()
 	address := freeAddress(t)
@@ -226,10 +205,6 @@ func (s *Store) startReaderProcess(t testing.TB, config, clickHouse string, log 
 	return &runningReader{stop: stop, kill: kill}
 }
 
-// startReaderContainer has the store image helper run the reader image on config, inserting
-// through clickHouse, its output appended to the store's reader log: on the store's network,
-// where it reaches the servers by their aliases and serves at 0.0.0.0:4195, or, for a store given
-// running servers, on the host's, at an address of its own.
 func (s *Store) startReaderContainer(t testing.TB, config, clickHouse string) *runningReader {
 	t.Helper()
 	address := "0.0.0.0:4195"
@@ -243,8 +218,6 @@ func (s *Store) startReaderContainer(t testing.TB, config, clickHouse string) *r
 		t.Helper()
 		stopContainers(t, started.ID, "the reader's container")
 	}
-	// A killed container is removed, as a pod's killed container is replaced: StartReader starts
-	// another.
 	kill := func(t testing.TB) {
 		t.Helper()
 		actContainers(t, helper.StartArgs{Kind: helper.KindReader, Store: started.ID, Action: helper.ActionKill})
@@ -260,9 +233,6 @@ func (s *Store) startReaderContainer(t testing.TB, config, clickHouse string) *r
 	return &runningReader{stop: stop, kill: kill}
 }
 
-// awaitReader waits until the reader's HTTP server at address answers /ping, for at most
-// readerStartDeadline, and fails early where ended, closed at a subprocess's end with its wait's
-// error in waited, comes first.
 func awaitReader(t testing.TB, address string, ended <-chan struct{}, waited *error) error {
 	t.Helper()
 	client := &http.Client{Timeout: time.Second}
@@ -292,7 +262,6 @@ func awaitReader(t testing.TB, address string, ended <-chan struct{}, waited *er
 	return failed
 }
 
-// freeAddress is an address on 127.0.0.1 no listener holds now, for a reader's HTTP server.
 func freeAddress(t testing.TB) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

@@ -102,9 +102,6 @@ func ReadSet(fsys fs.FS, dir string, keep func(name string, kind Kind) bool) (Se
 	return set, nil
 }
 
-// cannotRead is ReadSet's answer for a directory or a note it could not read: err wrapped as
-// "cannot be read". os.DirFS names a path in its error relative to the directory, so cannotRead
-// first joins it to dir, as every path ReadSet names is.
 func cannotRead(dir string, err error) error {
 	var pathErr *fs.PathError
 	if errors.As(err, &pathErr) && !filepath.IsAbs(pathErr.Path) {

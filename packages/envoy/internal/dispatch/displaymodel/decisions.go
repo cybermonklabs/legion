@@ -22,9 +22,6 @@ type Decision struct {
 	Heading string `json:"heading"`
 	Ref     string `json:"ref"`
 	Text    string `json:"text"`
-	// TextTree is the ProseMirror tree Text is shown as, present only for a caller that sent
-	// `Dispatch-Trees: 1`. A view that lays the decision out paragraph by paragraph takes those
-	// paragraphs from this tree's own top-level blocks, so no reader splits the markdown again.
 	// kept for one release: compat-objects
 	TextTree   DisplayTree `json:"text_tree,omitempty"`
 	TextSHA256 string      `json:"text_sha256"`
@@ -38,9 +35,6 @@ type Decision struct {
 	ChangedAt      *time.Time           `json:"changed_at"`
 	Kept           *model.DecisionKeep  `json:"kept"`
 	WaitingReview  bool                 `json:"waiting_review"`
-	// NodeKind and NodeID name the node a decision node's read answered this for
-	// (decisionread.Decisions): an ask's own node, or a decision's block node. No wire shape
-	// carries them; a caller that asked for several decisions finds each one by them.
-	NodeKind string `json:"-"`
-	NodeID   string `json:"-"`
+	NodeKind       string               `json:"-"`
+	NodeID         string               `json:"-"`
 }

@@ -64,11 +64,6 @@ func TestKeptCountsDoesNotLetOneTimedOutAskHoldBackTheOthers(t *testing.T) {
 	}
 }
 
-// A worker that stores nothing, because the triggers are not the ones it trusts, while a mark
-// stands and its next read of what is left to fill is already due, waits keptCountRetry after each
-// such unit, and runs the next unit only when that wait ends: the units never reach the read of
-// what is left to fill, which alone moves that read's moment. Once it trusts the storage again
-// and has counted what was left, its idle wait is that read's moment again.
 func TestTheWorkerWaitsAfterAUnitThatStoresNothing(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)

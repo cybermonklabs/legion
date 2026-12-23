@@ -40,8 +40,6 @@ func ResolveSessionTitles(ctx context.Context, q store.Queryer, sessionIDs []str
 	if len(sessionIDs) == 0 {
 		return titles, nil
 	}
-	// One statement for every id of the read, over the primary key, rather than one query per id:
-	// a Delivery timeline page can name hundreds of distinct sessions across its window.
 	rows, err := q.Query(ctx, ResolveSessionTitlesQuery, sessionIDs)
 	if err != nil {
 		return nil, err

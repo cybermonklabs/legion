@@ -7,11 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// TestAKeptHeadIsTheCutOfItsOwnText holds each head HeadRefs keeps to the cut it stands for: a
-// text cut twice answers the second time what headOf cuts afresh, and one text cut under two sets
-// of origins - a dashboard URL across the cut, which one set reads as a reference and the other as
-// text - answers each its own head, before and after both are kept, so no entry answers for a
-// read it was not cut for.
 func TestAKeptHeadIsTheCutOfItsOwnText(t *testing.T) {
 	served := text.NewOrigins("https://dispatch.example")
 	address := "https://dispatch.example/issues/CORE-1234"

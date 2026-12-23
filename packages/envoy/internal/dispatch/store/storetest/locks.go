@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// The waits below end on the fact each waits for, and their one bound is the test binary's
-// deadline less testwait's margin (testwait.Until): a call that a loaded machine starts or
-// queues late still ends the wait, and one that never queues fails the test by name, with what was
-// last read, before go test's alarm. Each must run on the test's own goroutine, since it can fail
-// the test.
-
 // CountLockWaits counts the sessions of database waiting on a lock whose statement matches the LIKE
 // pattern like, read from pg_locks (lockwaittest.Waiting, whose package comment says why not from
 // the wait event). It reads through the pool, never through a transaction: a transaction's first
@@ -79,8 +73,6 @@ func AwaitOwnerLockWaiter[T any](t testing.TB, database *store.Store, what strin
 	return got.answer, got.early, got.holdingXid
 }
 
-// waitingBehindHolder is the recursive CTE naming, as waiting(pid), every backend queued behind a
-// lock the current transaction owns, directly or behind an earlier waiter.
 const waitingBehindHolder = `
 	with recursive waiting(pid) as (
 		select pid from pg_locks

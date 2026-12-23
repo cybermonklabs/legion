@@ -24,8 +24,6 @@ const Interval = 5 * time.Second
 // events, each of which wakes the Writer, costs one pass a second.
 const MinGap = time.Second
 
-// passTimeout bounds one pass: the open, the list and the writes, which a NATS server that answers
-// nothing would otherwise hold for the bus's hang guard.
 const passTimeout = 30 * time.Second
 
 // Writer keeps the private-projects bucket matching the projects the database holds private:
@@ -35,24 +33,15 @@ const passTimeout = 30 * time.Second
 // does not yet grant it, and not a failure: the Writer logs it once and runs on. A Dispatch that
 // connects as a static user runs no Writer (cmd/dispatch, startPrivateProjects).
 type Writer struct {
-	// Bucket is the writer of the bucket, on a connection of its own.
-	Bucket *envoybus.PrivateProjects
-	// DB is where the projects' visibility is read (Private).
-	DB store.Queryer
-	// Wake is signalled when a project's visibility may have changed: a pglisten.Hub wake on
-	// every event commit, whose project.access_changed events include each switch the API makes.
-	Wake <-chan struct{}
-	// Logger is where the Writer's lines go; nil is slog.Default().
-	Logger *slog.Logger
-	// Interval is Interval, or a shorter wait a test sets: no test could otherwise tell a timed
-	// pass from a pass a wake started without waiting Interval for each.
+	Bucket   *envoybus.PrivateProjects
+	DB       store.Queryer
+	Wake     <-chan struct{}
+	Logger   *slog.Logger
 	Interval time.Duration
 
-	// state is the last pass's outcome, whose changes the Writer logs.
 	state outcome
 }
 
-// outcome is what a pass came to, as the Writer logs it.
 type outcome int
 
 const (
@@ -78,8 +67,6 @@ func (w *Writer) Run(ctx context.Context) {
 	})
 }
 
-// pass makes one Sync of the bucket, under passTimeout, and logs what changed: each key it put or
-// deleted, and its outcome where that differs from the last pass's.
 func (w *Writer) pass(ctx context.Context) {
 	passCtx, cancel := context.WithTimeout(ctx, passTimeout)
 	defer cancel()

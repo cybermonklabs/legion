@@ -65,14 +65,10 @@ func (b Backoff) Wait(attempt int) time.Duration {
 	return b.Jitter.apply(b.Ceiling(attempt))
 }
 
-// limit is the highest wait the schedule gives: Cap, or Base when Cap is below it.
 func (b Backoff) limit() time.Duration {
 	return max(b.Cap, b.Base)
 }
 
-// doubled is d doubled n times, never above limit: the package's one doubling, which Ceiling and
-// Next both call. It compares d with limit halved n times before it shifts, so no product passes
-// limit and none overflows, whatever n is. A d of zero or less has nothing to double.
 func doubled(d, limit time.Duration, n int) time.Duration {
 	switch {
 	case d <= 0:
@@ -88,11 +84,9 @@ func doubled(d, limit time.Duration, n int) time.Duration {
 // Each form holds the random source it was handed, so a test hands in a stub of its own and no
 // package variable holds a draw; production hands in math/rand/v2's functions.
 type Jitter struct {
-	// divisor and draw are AddUpToCeilingOver's: draw is handed int64(ceiling)/divisor+1.
 	divisor int64
 	draw    func(n int64) int64
-	// random is DrawBelowCeiling's: the fraction of the ceiling the wait is.
-	random func() float64
+	random  func() float64
 }
 
 // AddUpToCeilingOver is the jitter that adds to each ceiling a draw from 0 up to and including
@@ -117,7 +111,6 @@ func DrawBelowCeiling(random func() float64) Jitter {
 	return Jitter{random: random}
 }
 
-// apply is the wait j makes of ceiling. A ceiling of zero or less has nothing to draw from.
 func (j Jitter) apply(ceiling time.Duration) time.Duration {
 	switch {
 	case ceiling <= 0:

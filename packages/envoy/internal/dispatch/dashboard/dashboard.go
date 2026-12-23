@@ -36,8 +36,6 @@ import (
 // an earlier build again.
 const KeepNewest = 20
 
-// lockName names the advisory lock every publish takes shared and every prune exclusive, so a prune
-// never deletes an asset between a publish's check that it is stored and the link that keeps it.
 const lockName = "dispatch-dashboard-assets"
 
 // ErrNoBuild is the answer for a web dist with no index.html: there is no build to publish. The Go
@@ -79,15 +77,10 @@ func BuildID(distDir string) (build, entry string, err error) {
 // Published is what a Publish stored.
 type Published struct {
 	Build, Entry string
-	// Assets is how many files the build's assets and source-maps directories hold.
-	Assets int
-	// Written is how many of them this publish wrote the bytes of: none for a build already
-	// stored, and none for a file another build already stored under its path.
-	Written int
+	Assets       int
+	Written      int
 }
 
-// asset is one file of a build's assets or source-maps directory: its key (`assets/<relative path>`
-// or `source-maps/<relative path>`, the path under which it is stored) and where it is on disk.
 type asset struct {
 	key, file string
 }
@@ -136,8 +129,6 @@ func Publish(ctx context.Context, pool *store.Pool, distDir string) (Published, 
 	}); err != nil {
 		return Published{}, fmt.Errorf("read build %s's assets: %w", build, err)
 	}
-	// The protocol is the only server fact written here: a publish must name a supported owner lock
-	// protocol, and the column's default 0 is refused.
 	if _, err := tx.Exec(ctx, `
 		insert into dashboard_builds (build, entry, owner_lock_protocol) values ($1, $2, $3)
 		on conflict (build) do update set last_started_at = now()`, build, entry, store.OwnerLockProtocol); err != nil {
@@ -174,9 +165,6 @@ func ListAssets(distDir string) ([]string, error) {
 	return keys, nil
 }
 
-// listAssets lists every file below distDir's assets and source-maps directories in key order, and
-// refuses one over routes.MaxRetainedAssetSize by its size on disk, before anything is read or
-// stored. A dist missing either directory has no files from it.
 func listAssets(distDir string) ([]asset, error) {
 	var assets []asset
 	for _, dir := range []string{"assets", "source-maps"} {
@@ -209,18 +197,10 @@ func listAssets(distDir string) ([]asset, error) {
 			return nil, fmt.Errorf("list the dashboard's assets: %w", err)
 		}
 	}
-	// Every publish inserts its paths in this one order, so two publishes of builds sharing paths
-	// wait on each other's inserts in turn and never each hold a path the other waits for.
-	// Path order also puts each chunk (`assets/<name>`) before its compressed copies
-	// (`assets/<name>.br`/`.gz`) and its source map (`source-maps/<name>.map`), which storeAssets
-	// relies on.
 	slices.SortFunc(assets, func(a, b asset) int { return strings.Compare(a.key, b.key) })
 	return assets, nil
 }
 
-// sourceMapOf reports whether key names a hidden source map (`source-maps/<chunk>.map`) and
-// returns the key of the asset it maps (`assets/<chunk>`). A map is named for its chunk, not for
-// its own bytes, so two builds sharing an unchanged chunk can hold different maps under one key.
 func sourceMapOf(key string) (asset string, ok bool) {
 	name, ok := strings.CutPrefix(key, "source-maps/")
 	if !ok {
@@ -233,14 +213,6 @@ func sourceMapOf(key string) (asset string, ok bool) {
 	return "assets/" + chunk, true
 }
 
-// storeAssets stores each file of missing whose path no build has stored yet, checks the hash of
-// each one stored before, and links them all to build. It returns how many files it wrote. A file
-// stored with other bytes is logged as a collision, except for two kinds of companion whose asset
-// this call found stored with this build's bytes: a compressed copy (routes.CompressedCopyOf),
-// made from the same asset by another compressor, and a source map (sourceMapOf), whose mappings
-// can change (for instance, from a comment changing line numbers) while the chunk's emitted code
-// and content hash do not. Because missing is in key order, every `assets/<name>` entry is
-// checked before its compressed copies and before `source-maps/<name>.map`.
 func storeAssets(ctx context.Context, tx pgx.Tx, build string, missing []asset) (int, error) {
 	keys := make([]string, len(missing))
 	for i, file := range missing {
@@ -261,7 +233,6 @@ func storeAssets(ctx context.Context, tx pgx.Tx, build string, missing []asset) 
 	}
 
 	written := 0
-	// The keys of missing that were stored before with this build's bytes.
 	sameAsStored := map[string]bool{}
 	for _, file := range missing {
 		content, err := os.ReadFile(file.file)
@@ -284,7 +255,6 @@ func storeAssets(ctx context.Context, tx pgx.Tx, build string, missing []asset) 
 				written++
 				continue
 			}
-			// A publish of another build stored it between the read above and this insert.
 			if err := tx.QueryRow(ctx, `select sha256 from dashboard_assets where path = $1`, file.key).Scan(&storedHash); err != nil {
 				return 0, fmt.Errorf("read stored dashboard asset %s: %w", file.key, err)
 			}

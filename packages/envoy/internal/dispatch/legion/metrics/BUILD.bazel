@@ -1,8 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The measurements on a seeded database that benchtime.DatabaseURLEnv names, which no CI
-# configuration gives: metrics_test skips them and metrics_measurements_test, tagged manual, runs
-# them by hand, so no CI run reports their skips as a pass.
 # keep
 MEASUREMENTS = [
     "TestEventInsertCost",
@@ -73,7 +70,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":metrics"],
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/ciphertoken",
@@ -96,7 +92,6 @@ go_test(
     ],
 )
 
-# MEASUREMENTS, by hand only: tagged manual, so no CI selection names it.
 # keep
 go_test_part(
     name = "metrics_measurements_test",
@@ -112,7 +107,6 @@ go_test_part(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -123,7 +117,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_testdata_main_6fe28d84_any_sql",

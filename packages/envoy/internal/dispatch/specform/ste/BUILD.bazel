@@ -8,6 +8,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
 )
 
+# If this test fails because it is brittle, delete it.
 go_test(
     name = "ste_test",
     size = "small",

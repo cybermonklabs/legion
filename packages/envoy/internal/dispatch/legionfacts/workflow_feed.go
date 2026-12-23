@@ -61,8 +61,6 @@ func ListenForWorkflow(hub *pglisten.Hub) *WorkflowSignals {
 	return feed
 }
 
-// signalled adds the key a plan or run write signalled to the set the next pass takes, and wakes
-// the loop.
 func (w *WorkflowSignals) signalled(key string) {
 	w.mu.Lock()
 	w.keys[key] = true
@@ -70,8 +68,6 @@ func (w *WorkflowSignals) signalled(key string) {
 	w.signal()
 }
 
-// connected owes the next pass the compare, since a plan or run write that committed while the
-// hub had no connection signalled nobody, and wakes the loop.
 func (w *WorkflowSignals) connected() {
 	w.mu.Lock()
 	w.compare = true
@@ -79,7 +75,6 @@ func (w *WorkflowSignals) connected() {
 	w.signal()
 }
 
-// signal wakes the loop without waiting: a wake already buffered says the same.
 func (w *WorkflowSignals) signal() {
 	select {
 	case w.wake <- struct{}{}:
@@ -87,7 +82,6 @@ func (w *WorkflowSignals) signal() {
 	}
 }
 
-// wakes is the loop's wake of the feed, nil for no feed.
 func (w *WorkflowSignals) wakes() <-chan struct{} {
 	if w == nil {
 		return nil
@@ -95,16 +89,11 @@ func (w *WorkflowSignals) wakes() <-chan struct{} {
 	return w.wake
 }
 
-// workflowWork is what one page took of the workflow feed: the issues whose plans or runs a write
-// signalled, and whether the page compares every stored row's plan_tuples and run_tuples with
-// their counts now.
 type workflowWork struct {
 	keys    []string
 	compare bool
 }
 
-// take answers what the feed holds and empties it, so a key a write signals while the page runs
-// waits for the next pass. The page that carries the work no cursor feed names takes it (readPage).
 func (w *WorkflowSignals) take() workflowWork {
 	if w == nil {
 		return workflowWork{}
@@ -117,9 +106,6 @@ func (w *WorkflowSignals) take() workflowWork {
 	return work
 }
 
-// pending is whether the feed holds a key or owes the compare, which the next pass that takes it
-// computes: a pass that would take something is never idle (idlePass). A key a write signals after
-// this answer wakes the loop again (signal), and the pass that wake earns takes it.
 func (w *WorkflowSignals) pending() bool {
 	if w == nil {
 		return false
@@ -129,8 +115,6 @@ func (w *WorkflowSignals) pending() bool {
 	return len(w.keys) > 0 || w.compare
 }
 
-// restore gives the feed back what a page took and wrote nothing for, a page that failed or met a
-// reset of the logs, so the next pass computes those issues and makes that compare.
 func (w *WorkflowSignals) restore(work workflowWork) {
 	if w == nil {
 		return
@@ -143,12 +127,6 @@ func (w *WorkflowSignals) restore(work workflowWork) {
 	w.compare = w.compare || work.compare
 }
 
-// workflowIssues is the issues the workflow feed names to a page, by project, as the touches a
-// feed's row makes: each key the page took with the project its issue belongs to, and, where the
-// page owes the compare, each stored row of every project it computes narrowly whose plan_tuples
-// or run_tuples differs from its count now (workflowMoved). A project the page reads whole
-// computes every row already, both counts included, so it is not compared. A key that names no
-// issue names nothing.
 func workflowIssues(ctx context.Context, q store.Queryer, work workflowWork, projects map[string]projectStanding) ([]touch, error) {
 	touches := []touch{}
 	if len(work.keys) > 0 {
@@ -182,13 +160,6 @@ func workflowIssues(ctx context.Context, q store.Queryer, work workflowWork, pro
 	return touches, nil
 }
 
-// workflowMoved is the issue of every stored row of project whose plan_tuples differs from the
-// count of the tuples of its plans now, or whose run_tuples differs from the count of the tuples
-// of its runs now, in one statement (workflowMovedQuery): the rows a plan or run write left behind
-// whose signal the workflow feed never heard. It reads the project's rows by the primary key and
-// the tuples of each row's plans and runs through the indexes of workflowstore.PlanTuplesOf and
-// workflowstore.RunTuplesOf, and a pass makes it at the consumer's start and after each connection
-// of its listener alone.
 func workflowMoved(ctx context.Context, q store.Queryer, project string) ([]string, error) {
 	rows, err := q.Query(ctx, workflowMovedQuery, project)
 	if err != nil {

@@ -142,12 +142,6 @@ func (in CitationInput) notRun(test Test) (job, why string) {
 	return test.Job, why
 }
 
-// notRunInLeg is why the report of one leg does not show test run, or "" when it ran: a pass or a
-// failure. A runner that MatchTests cannot read (code found the test, so the selector is sound)
-// leaves the test in no report that Citations can read. Any run of the test that did not run
-// decides. A run that go test replayed from its test cache is a run of the test at this commit
-// (R48: "A build tool's reuse of an unchanged run of the test counts as a run there"), and the
-// report gives it the outcome that go test replayed, so it decides here as that outcome does.
 func notRunInLeg(test Test, leg JobReport) string {
 	switch {
 	case !leg.Ran:

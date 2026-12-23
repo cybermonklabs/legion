@@ -24,12 +24,9 @@ import (
 // carry where the token would be, and the proxy password that admits a call to the proxy that
 // swaps the token in.
 type Grant struct {
-	Profile string
-	// Placeholder stands for the profile's token in the Authorization of each GitHub call, and as
-	// the password of a git push's Basic credential.
+	Profile     string
 	Placeholder string
-	// ExpiresAt is when the grant ends; zero for a grant that lasts as long as its session.
-	ExpiresAt time.Time
+	ExpiresAt   time.Time
 
 	proxy      *url.URL
 	caPEM      []byte
@@ -68,7 +65,6 @@ func WithGrant(ctx context.Context, g Grant) context.Context {
 	return context.WithValue(ctx, grantKey{}, g)
 }
 
-// errNoGrant refuses a call made under no grant (WithGrant), before it is sent anywhere.
 var errNoGrant = errors.New("brokertokens: a GitHub call through the airlock proxy carries no grant")
 
 // HTTPClient is the client whose every call goes through the airlock proxy with the password of
@@ -117,7 +113,6 @@ type policyProxyTransport struct {
 }
 
 func (t *policyProxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	// The proxy does not rewrite the response markers of a plain HTTP upstream.
 	if req.URL.Scheme != "https" {
 		return t.Transport.RoundTrip(req)
 	}
@@ -134,8 +129,6 @@ func (t *policyProxyTransport) RoundTrip(req *http.Request) (*http.Response, err
 
 	ctx, cancel := retry.Context(req.Context())
 	t.retryOnce.Do(func() {
-		// A retry needs a new tunnel even if Go drained the stale response into its pool.
-		// Leave other grants' connections in the ordinary pool alone.
 		t.fresh = t.Transport.Clone()
 		t.fresh.DisableKeepAlives = true
 	})
@@ -181,8 +174,6 @@ func (t *policyProxyTransport) RoundTrip(req *http.Request) (*http.Response, err
 	}
 }
 
-// A refused CONNECT carries no request. Inside a tunnel, require the proxy's explicit
-// confirmation that the request did not reach GitHub.
 func proxyPolicyStale(resp *http.Response, err error) (time.Duration, bool) {
 	if err != nil {
 		var refused *TunnelRefused

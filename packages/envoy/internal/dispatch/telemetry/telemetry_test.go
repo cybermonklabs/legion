@@ -29,10 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The embedded set passes every check pgmigrate.Load makes, the libpg_query parse LoadBuilt
-// leaves out included, so the set the runner reads at boot is one the loader takes whole. The
-// runner sends each file's text as it is, so no file holds a {{...}} token for a deployment to
-// fill.
+// If this test fails because it is brittle, delete it.
 func TestTheEmbeddedSchemaPassesEveryCheckLoadMakes(t *testing.T) {
 	t.Parallel()
 	migrations, err := pgmigrate.Load(schemaFiles, schemaDir)
@@ -53,8 +50,6 @@ func TestTheEmbeddedSchemaPassesEveryCheckLoadMakes(t *testing.T) {
 	}
 }
 
-// Statements splits at each semicolon outside a string, a quoted name and a comment, drops what
-// holds only comments, and refuses a string or a block comment left open.
 func TestStatementsSplitsAtTheSemicolonsBetweenStatements(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -90,8 +85,6 @@ func TestStatementsSplitsAtTheSemicolonsBetweenStatements(t *testing.T) {
 	}
 }
 
-// fakeClickHouse answers the runner's statements as a ClickHouse whose version table holds
-// recorded, and records each statement and whether the runner's lock was held when it came.
 type fakeClickHouse struct {
 	mu         sync.Mutex
 	recorded   string
@@ -121,7 +114,6 @@ func (f *fakeClickHouse) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// lock is a Lock that marks the fake's lock held around fn.
 func (f *fakeClickHouse) lock(ctx context.Context, fn func(context.Context) error) error {
 	f.mu.Lock()
 	f.held = true
@@ -141,10 +133,7 @@ func startFake(t *testing.T, fake *fakeClickHouse) *Client {
 	return NewClient(server.URL, Login{User: "legion_schema", Password: "secret"})
 }
 
-// Every statement of a run, the version table's own and the read of the recorded versions
-// included, goes while the lock is held, and each migration's statements go in order before its
-// version is recorded, migration by migration in version order. Control: a runner that read the
-// versions before it took the lock would send that read unlocked, which the first check fails on.
+// If this test fails because it is brittle, delete it.
 func TestMigrateSendsEveryStatementWhileTheLockIsHeld(t *testing.T) {
 	t.Parallel()
 	fake := &fakeClickHouse{}
@@ -184,8 +173,6 @@ func TestMigrateSendsEveryStatementWhileTheLockIsHeld(t *testing.T) {
 	}
 }
 
-// recordedRows is the version table's answer for migrations, each recorded as the runner records
-// it, with checksum's text for the checksum it applied.
 func recordedRows(migrations []pgmigrate.Migration, checksum func(pgmigrate.Migration) string) string {
 	var rows strings.Builder
 	for _, migration := range migrations {
@@ -195,10 +182,7 @@ func recordedRows(migrations []pgmigrate.Migration, checksum func(pgmigrate.Migr
 	return rows.String()
 }
 
-// A store that records every embedded version under its own file applies nothing; one that
-// records a version's applied text as other text refuses the run before it applies anything, with
-// a message that names the version and offers no drop of the store. Control: pgmigrate's own
-// message for the same refusal, which the error wraps, offers the drop, so the last check can fail.
+// If this test fails because it is brittle, delete it.
 func TestMigrateAppliesNothingRecordedAndRefusesAnotherFilesVersion(t *testing.T) {
 	t.Parallel()
 	migrations, _ := embeddedSchema()
@@ -232,9 +216,6 @@ func TestMigrateAppliesNothingRecordedAndRefusesAnotherFilesVersion(t *testing.T
 	}
 }
 
-// Run tries again after each failed run, pausing retry between them, and returns once a run
-// applies every migration. Control: a Run that gave up after its first failure would return with
-// the store unmigrated, which the record check fails on.
 func TestRunTriesAgainUntilARunAppliesEveryMigration(t *testing.T) {
 	t.Parallel()
 	fake := &fakeClickHouse{failAt: "CREATE TABLE IF NOT EXISTS events.bus", failures: 2}
@@ -262,7 +243,6 @@ func TestRunTriesAgainUntilARunAppliesEveryMigration(t *testing.T) {
 	}
 }
 
-// Run returns once its context ends, while it pauses between two failed runs.
 func TestRunReturnsWhenItsContextEnds(t *testing.T) {
 	t.Parallel()
 	fake := &fakeClickHouse{failAt: "CREATE TABLE IF NOT EXISTS events.bus", failures: 1 << 30}
@@ -286,17 +266,8 @@ func TestRunReturnsWhenItsContextEnds(t *testing.T) {
 	}
 }
 
-// noProjects is a boot snapshot of a Dispatch that holds no project.
 func noProjects(context.Context) ([]Visibility, error) { return nil, nil }
 
-// Once a run applies every migration, Run reads the boot snapshot and inserts each project's
-// visibility into events.project_visibility as a snapshot row (is_snapshot 1), in one insert after
-// the migrations, and logs SnapshotLine with the count. A snapshot read that fails, and an insert
-// ClickHouse refuses, are each a failed run of the snapshot alone: SnapshotFailedLine, never
-// FailedLine, which says the migrations did not all apply, and the run again after retry, the
-// migrations and the read with it. Controls: the first read fails and the first insert is refused,
-// so a Run that stopped at either would log no SnapshotLine and insert no row.
-//
 //nolint:paralleltest // it reads Run's lines through the process's default logger.
 func TestRunStoresTheBootSnapshotAfterTheMigrations(t *testing.T) {
 	var logged logtest.Recorder
@@ -375,7 +346,6 @@ func TestRunStoresTheBootSnapshotAfterTheMigrations(t *testing.T) {
 	}
 }
 
-// A refused statement's error carries ClickHouse's exception code.
 func TestAClickHouseRefusalCarriesItsExceptionCode(t *testing.T) {
 	t.Parallel()
 	fake := &fakeClickHouse{failAt: "SELECT 1", failures: 1}
@@ -386,9 +356,6 @@ func TestAClickHouseRefusalCarriesItsExceptionCode(t *testing.T) {
 	}
 }
 
-// A client made for one address sends every statement there, whatever its URL's host resolves
-// to: here a reserved name that resolves to nothing. The control: the plain client of the same URL
-// reaches no server.
 func TestAClientAtAnAddressSendsEveryStatementThere(t *testing.T) {
 	t.Parallel()
 	var asked atomic.Int32
@@ -416,8 +383,6 @@ func TestAClientAtAnAddressSendsEveryStatementThere(t *testing.T) {
 	}
 }
 
-// readerVariables are the environment variables each form of the reader's configuration reads, as
-// its header, REFERENCE.md and the deployment name them.
 var readerVariables = map[string][]string{
 	"ReaderConfig": {
 		"LEGION_READER_CLICKHOUSE_ADDRESS",
@@ -438,11 +403,6 @@ var readerVariables = map[string][]string{
 	},
 }
 
-// ReaderNkeyConfig is ReaderConfig but for each input's auth block: ReaderConfig's names the NATS
-// user and password, ReaderNkeyConfig's the nkey seed's file alone, since Redpanda Connect refuses
-// a block that sets both forms or whose user and password are both empty. Every other value of
-// the two is the same, and no line of ReaderNkeyConfig, its header's included, names the user or
-// the password variable.
 func TestTheNkeyConfigDiffersFromTheReaderConfigOnlyInEachInputsAuth(t *testing.T) {
 	t.Parallel()
 	wantAuth := map[string]map[string]any{
@@ -478,12 +438,6 @@ func TestTheNkeyConfigDiffersFromTheReaderConfigOnlyInEachInputsAuth(t *testing.
 	}
 }
 
-// The schema's roles are the ones RoleReader, RoleDispatchReader and RoleBusWriter name, all made
-// by the first migration, and RoleBusWriter holds exactly BusWriterGrants: a deployment grants its
-// users these names and, for the reader's, may grant it BusWriterGrants directly, so a migration
-// that makes, renames or drops a role, or grants or revokes RoleBusWriter anything, fails here
-// until the exported values follow it. A migration may change the settings of a role SchemaGrants
-// holds ALTER ROLE on, and of no other, since the schema login can alter no other.
 func TestTheMigrationsMakeTheThreeRolesAndGrantTheBusWriterExactlyBusWriterGrants(t *testing.T) {
 	t.Parallel()
 	migrations, err := embeddedSchema()
@@ -547,7 +501,6 @@ func TestTheMigrationsMakeTheThreeRolesAndGrantTheBusWriterExactlyBusWriterGrant
 	}
 }
 
-// statementCode is statement without its comment lines, its words separated by one space each.
 func statementCode(statement string) string {
 	var code []string
 	for line := range strings.Lines(statement) {

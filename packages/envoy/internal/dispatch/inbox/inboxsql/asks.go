@@ -142,9 +142,6 @@ func askedOfPersonLookup() string {
 		"(select p.default_assignee from projects p where p.key = "+projectKey+")")
 }
 
-// replacedOnce is text with its one old replaced by replacement. A fragment it is built from that no
-// longer holds old exactly once is a change this package must answer, so it panics as the package
-// loads, naming both, rather than build a read that names an alias nobody joined.
 func replacedOnce(text, old, replacement string) string {
 	if count := strings.Count(text, old); count != 1 {
 		panic(fmt.Sprintf("inboxsql: %q holds %q %d times, want once", text, old, count))
@@ -240,7 +237,6 @@ func InboxAskVisibleByLookup(viewer string) string {
 	)
 }
 
-// A stored conversation-file ask keeps its visibility without a session ownership record.
 func askProjectVisible(project, session, viewer string) string {
 	return `(case when ` + project + ` is null then ` + session + ` is not null
 		else ` + access.ProjectClause(project, viewer) + ` end)`

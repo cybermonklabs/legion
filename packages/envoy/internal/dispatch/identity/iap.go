@@ -65,9 +65,6 @@ func (i IAPIdentity) Login(r *http.Request) (string, error) {
 	return recordPerson(r.Context(), i.People, i.Cache, email)
 }
 
-// verify is Login's verdict on the request's assertion without Login's record of its person: the
-// person Rule admits and the claims the verification answered, which Principal reads the
-// request's principal from, or Login's refusal.
 func (i IAPIdentity) verify(r *http.Request) (string, oidc.Claims, error) {
 	raw := r.Header.Get(IAPAssertionHeader)
 	if raw == "" {

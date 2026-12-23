@@ -14,14 +14,6 @@ import (
 // request on a server nobody signs in to have no principal.
 type PrincipalIdentity interface {
 	Identity
-	// Principal is the verified principal that r's own browser credential names for email, the
-	// person Login admitted for r; found is false for a credential that names none, or names it
-	// for another person. It runs none of Login's checks and none of its bookkeeping (a session's
-	// generation, a membership's confirmation, a person's record) and writes nothing, so a request
-	// signs its person in once, through Login, and reads the principal after it: a keyed write's
-	// caller is signed in before its Idempotency-Key is claimed (api's keyedWrites), and its
-	// handler reads the principal under the key. email only says whose durable state the
-	// credential is held to; the principal is what the credential verifies, never the email.
 	Principal(r *http.Request, email string) (principal auth.Principal, found bool, err error)
 }
 

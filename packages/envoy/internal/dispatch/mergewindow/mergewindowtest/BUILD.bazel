@@ -7,8 +7,6 @@ go_library(
         "origin.go",
         "template.go",
     ],
-    # Run and NewOrigin run the script beside this package, testdata/origin.sh, for every test that
-    # imports it: the script alone, so an edit to another file of mergewindow reruns none of them.
     data = ["//packages/envoy/internal/dispatch/mergewindow:testdata/origin.sh"],  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest",
     visibility = ["//packages/envoy:__subpackages__"],

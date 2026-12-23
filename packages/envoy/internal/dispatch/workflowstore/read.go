@@ -134,16 +134,9 @@ func StepWrittenSince(issueKey, since string) string {
 				and t.from_kind = '` + KindStep + `' and t.asserted)`
 }
 
-// readSteps reads the runs of each issue of keys as IssuesSteps answers them and, where counted,
-// the count of the tuples of each run in the same statement, so the count sees the snapshot the
-// runs are read in: a run write that commits while the statement runs is in both or in neither.
-// Each row counts its own run's tuples (nodeTuples) and the read adds them up by issue, which is
-// RunTuplesOf's count: a term that counted the issue's every run on each row would read the
-// issue's run tuples once for each of its runs.
 func readSteps(ctx context.Context, q store.Queryer, keys []string, counted bool) (map[string]IssueRuns, error) {
 	lastColumn := `n.made_at`
 	if counted {
-		// legionfacts' TestAPassKeepsMainsOtherStatements compares this query with its recorded SQL.
 		lastColumn = `(select count(*) from (` + nodeTuples("n.kind", "n.id") + `) own)`
 	}
 	rows, err := q.Query(ctx, `
@@ -230,8 +223,6 @@ func NewestPlan(ctx context.Context, q store.Queryer, issue string) (*Plan, erro
 	return &newest.Plan, nil
 }
 
-// compareRuns is the order the runs of an issue happened in: by generation, then by start, a run
-// whose start never arrived first, then by id.
 func compareRuns(left, right Step) int {
 	if order := cmp.Compare(left.Generation, right.Generation); order != 0 {
 		return order
@@ -322,7 +313,6 @@ func IssueRunsRevision(ctx context.Context, q store.Queryer, issue string) (int6
 // to_kind implies) to the node rows of its runs and plans. Its one row of counts stands alone when
 // it lists no issue.
 func ProjectPlans(ctx context.Context, q store.Queryer, project string, window Window, filter PlansFilter) (PlansRead, error) {
-	// A null limit, which a Limit of 0 sends, keeps every issue.
 	var limit *int
 	if filter.Limit > 0 {
 		limit = &filter.Limit
@@ -365,9 +355,6 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 	}
 	defer rows.Close()
 
-	// gathering is one finished issue as its rows build it: its answer, its runs and its newest
-	// plan with the moment that plan's node was made, the two folded into the answer once every row
-	// is read.
 	type gathering struct {
 		issue IssuePlan
 		runs  []Step
@@ -418,8 +405,6 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 			issue.Plan = &gathered.plan.Plan
 		}
 		slices.SortFunc(gathered.runs, compareRuns)
-		// The runs come in the order of their generation, so a run of a newer generation than the
-		// one read so far drops the variant an older generation named.
 		var newest int64
 		for _, step := range gathered.runs {
 			if step.Generation > newest {
@@ -437,8 +422,6 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 			if step.Kind == StepKindStep && step.Result == ResultFailed {
 				issue.FailedSteps++
 			}
-			// A run that names an agent falls in one count (SetModelSteps). A node that holds no
-			// answers does not know them, so its run is unknown, never on.
 			switch {
 			case step.Agent == "":
 			case step.SetModel == "" || step.Answers == nil:
@@ -467,14 +450,10 @@ type MadePlan struct {
 	Made time.Time
 }
 
-// newerThan answers whether candidate is newer than held (nil for none), in compare's order.
 func (candidate MadePlan) newerThan(held *MadePlan) bool {
 	return held == nil || candidate.compare(*held) > 0
 }
 
-// compare orders candidate before other when it is older: of a lower generation, or of the same
-// generation and made earlier, or made at the same moment with the smaller id, so a read picks
-// one plan whatever order the rows came in.
 func (candidate MadePlan) compare(other MadePlan) int {
 	return cmp.Or(cmp.Compare(candidate.Plan.Generation, other.Plan.Generation), candidate.Made.Compare(other.Made),
 		cmp.Compare(candidate.Plan.ID, other.Plan.ID))
@@ -552,8 +531,6 @@ func IssuesPlans(ctx context.Context, q store.Queryer, keys []string) (map[strin
 			if err != nil {
 				return nil, err
 			}
-			// The row's own tasks and document version are its newest write's; a version takes
-			// them from its tuples alone (pairedVersions).
 			plan.Tasks = nil
 			if plan.Document != nil {
 				plan.Document.Version = 0
@@ -589,9 +566,6 @@ func IssuesPlans(ctx context.Context, q store.Queryer, keys []string) (map[strin
 	return plans, nil
 }
 
-// planNode is one plan node of an issue as IssuesPlans' rows build it, under one `part_of` tuple
-// into the issue: its plan as its row holds it, less its tasks and its document version, the
-// moment its row was made, and its asserted `tasks` and `version` tuples.
 type planNode struct {
 	issue    string
 	plan     Plan
@@ -600,27 +574,16 @@ type planNode struct {
 	versions []versionTuple
 }
 
-// tasksTuple is one `tasks` value tuple of a plan node: the tasks one write gave it, and the
-// moment of that write.
 type tasksTuple struct {
 	tasks []PlanTask
 	at    time.Time
 }
 
-// versionTuple is one `version` value tuple of a plan node: the document version one write gave
-// it, and the moment of that write.
 type versionTuple struct {
 	version int
 	at      time.Time
 }
 
-// pairedVersions appends to versions each version of node's plan: one for each `tasks` tuple and
-// `version` tuple of one moment, one for a `tasks` tuple with no `version` tuple at its moment,
-// none for a `version` tuple with no `tasks` tuple at its moment, and, for a node with no `tasks`
-// tuple, one from the node's row at its made_at. A version holds the node's row with the tasks of
-// its `tasks` tuple and the document version of its `version` tuple, and none of either where it
-// has no such tuple: the row's own are its newest write's, and would give an older version the
-// newest's. A plan with no document holds no document version (planFrom).
 func (node *planNode) pairedVersions(versions []MadePlan) []MadePlan {
 	if len(node.tasks) == 0 {
 		return append(versions, MadePlan{Plan: node.plan, Made: node.made.UTC()})
@@ -667,11 +630,6 @@ func RunTuplesOf(issue string) string {
 	return issueTuplesOf(KindStep, issue)
 }
 
-// issueTuplesOf is the SQL term that counts the tuples of the nodes of kind nodeKind of one issue,
-// the issue whose key the SQL expression issue gives: every value tuple and every relation of each
-// node of that kind that an asserted `part_of` tuple ties to that issue (nodeTuples). It reads the
-// `part_of` tuples into the issue through workflow_tuples_inbound, whose predicate the literal
-// to_kind implies, so it costs the issue's own nodes' tuples and nothing else.
 func issueTuplesOf(nodeKind, issue string) string {
 	return `(select count(*)
 		from workflow_tuples part, lateral (` + nodeTuples("part.from_kind", "part.from_id") + `) tuples
@@ -679,11 +637,6 @@ func issueTuplesOf(nodeKind, issue string) string {
 			and part.from_kind = '` + nodeKind + `' and part.asserted)`
 }
 
-// nodeTuples is the SQL query of one row for each tuple of one node, the node whose kind and id
-// the SQL expressions kind and id give: its value tuples through workflow_tuples_values and its
-// relations through workflow_tuples_current, the two partial indexes that key a node's tuples by
-// the node, the literal to_kind of each half implying its index's predicate. A query that named no
-// to_kind would imply neither predicate and read the whole table.
 func nodeTuples(kind, id string) string {
 	return `select 1 from workflow_tuples v
 			where v.from_kind = ` + kind + ` and v.from_id = ` + id + ` and v.to_kind = '` + KindValue + `'

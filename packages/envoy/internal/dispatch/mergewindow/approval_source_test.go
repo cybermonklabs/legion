@@ -7,15 +7,6 @@ import (
 	"github.com/sjawhar/envoy/checknames"
 )
 
-// R6, the approval source by repository: until the repository's rules require the deployment's
-// approval check, approval is a standing approving review; from the step at which they require
-// it, approval is only a passing run of that check by the configured App at the current head. In
-// that mode an approving review alone, a run of the same name by another App and a run at an
-// older head supply none, and no approval stands across a merge of the base: the check's writer
-// posts the check at the resulting head. A queued pull request stays ready by its queue place in
-// both modes. One row lists the approval check as passed in the CI view, by another App, and it
-// still supplies no approval: the CI record keys runs by name with no App, so check mode reads the
-// check only from PullRequest.ApprovalCheck.
 func TestReadinessApprovalSource(t *testing.T) {
 	t.Parallel()
 	const head, older = "abcdef0123456789", "fedcba9876543210"
@@ -23,11 +14,9 @@ func TestReadinessApprovalSource(t *testing.T) {
 	beforeCutover := []string{"ci-ok", checknames.MergeWindowCheck}
 	afterCutover := []string{"ci-ok", checknames.MergeWindowCheck, approval.Name}
 	reviewedAt, completedAt := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC), time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
-	// reviewed is a standing approving review of commit.
 	reviewed := func(commit string) []Approval {
 		return []Approval{{Reviewer: "alice", Commit: commit, At: reviewedAt}}
 	}
-	// passed is a run of the approval check by app at commit that concluded success.
 	passed := func(commit string, app int64) *ApprovalCheckRun {
 		return &ApprovalCheckRun{Head: commit, AppID: app, ID: 41, Conclusion: "success", CompletedAt: completedAt}
 	}
@@ -44,7 +33,6 @@ func TestReadinessApprovalSource(t *testing.T) {
 			Readiness{Ready: true, Basis: "approved at fedcba9", Since: reviewedAt}},
 		{"check mode current head check", afterCutover, func(p *PullRequest) { p.ApprovalCheck = passed(head, 7) },
 			Readiness{Ready: true, Basis: "approval check dispatch-approval passed at abcdef0", Since: completedAt}},
-		// The other App's run is in the CI view, which keys it by its name alone.
 		{"check mode check of another app", afterCutover, func(p *PullRequest) {
 			p.ApprovalCheck, p.PassedChecks = passed(head, 99), append(p.PassedChecks, approval.Name)
 		}, noRun},
@@ -54,8 +42,6 @@ func TestReadinessApprovalSource(t *testing.T) {
 			p.Queued, p.QueueHead = true, head
 			p.PassedChecks, p.FailedChecks = nil, []string{"ci-ok"}
 		}, Readiness{Ready: true, Basis: "queued"}},
-		// Head merged the base and resolved a conflict: the review of the earlier head would count
-		// at Head in review mode, and the approval check passed there, but no check ran at Head.
 		{"check mode conflict resolution", afterCutover, func(p *PullRequest) {
 			p.Approvals, p.ApprovalCheck = reviewed(older), passed(older, 7)
 		}, noRun},
@@ -71,9 +57,6 @@ func TestReadinessApprovalSource(t *testing.T) {
 	}
 }
 
-// In check mode an approval check that was not read answers Unread, naming it, whatever else the
-// pull request holds; a run still in progress and one that concluded otherwise than success are
-// settled refusals that name the check and how it stands at the head.
 func TestReadinessApprovalCheckRun(t *testing.T) {
 	t.Parallel()
 	const head = "abcdef0123456789"

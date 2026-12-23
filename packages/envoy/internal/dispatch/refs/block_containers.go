@@ -200,11 +200,6 @@ func OutermostContainerAt(ctx context.Context, q store.Queryer, block DocumentBl
 	return *outermost, true, true, nil
 }
 
-// partOfAsOf is the lateral OutermostContainerAt reads one step of its walk by: the far end of the
-// newest part_of out of the block node at address, an expression of the statement, at or before
-// pinned.at that still asserts, with $4 the block node kind and $5 part_of. It is
-// graphstore.AsOfOut's reading, the newest tuple of each far end kept where it asserts, narrowed
-// to the one far end asserted last, so a store that asserts two at once still gives the walk one.
 func partOfAsOf(address string) string {
 	return `
 				select newest.to_kind, newest.to_id from (

@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// issueOwnerPrefix and artifactOwnerPrefix start the owner keys of an issue's row and of the
-// artifacts row of a document no issue owns. eventOwnerKey keys an event's owner by them and
-// OwnerRows a writer's owner rows, so the two sort a shared owner at one place: the order is one
-// string order over one spelling, held here and nowhere else.
 const (
 	issueOwnerPrefix    = "issue:"
 	artifactOwnerPrefix = "artifact:"

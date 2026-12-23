@@ -20,10 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// factsStartBound reads only complete rows using the proof's text-log convention.
-// The first pass is after the private start. TextHandler floors KindTime to milliseconds,
-// so adding a millisecond rounds outward rather than pretending the logged value is exact.
-// No matching complete line means the first pass has not been observed yet, not quietness.
 func factsStartBound(raw string) (string, time.Time, error) {
 	passes := lines(raw, "dispatch: Legion facts pass started", "")
 	if len(passes) == 0 {
@@ -75,8 +71,6 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) (legionfacts
 			build = *health.Commit
 		}
 		if identity.ID == "" {
-			// Proof servers run serially in each database. Never guess which of zero or
-			// multiple matching processes answered health, or substitute the observation time.
 			live, err := processes.Live(ctx, h.DB.Pool)
 			if err != nil {
 				return identity, err
@@ -96,7 +90,6 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) (legionfacts
 		}
 		probes["health_commit"], probes["decisions_step_owed"] = health.Commit, health.Decisions
 		if identity.FactsLoopStartUpperBound.IsZero() && p.Logs != nil {
-			// Stop copying and scanning this process's growing log once its first pass is found.
 			raw, bound, err := factsStartBound(p.Logs())
 			identity.FactsPassStartedRaw, identity.FactsLoopStartUpperBound = raw, bound
 			if err != nil {
@@ -106,8 +99,6 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) (legionfacts
 			}
 		}
 		if identity.FactsLoopStartUpperBound.IsZero() {
-			// There is no facts snapshot until standing has a real bound. Still observe every
-			// other completion predicate and wait in the existing Warm polling loop.
 			probes["legion_facts_process"], probes["legion_facts"] = identity, nil
 			probes["legion_facts_owed"], probes["legion_facts_quiet"] = []string{"facts_loop_start_missing"}, false
 			ready = false
@@ -248,7 +239,6 @@ func HoldOrdinaryAutovacuum(ctx context.Context, db *store.Store) ([]string, err
 		return nil, err
 	}
 	for _, heap := range heaps {
-		// hnswHeaps quotes each part with format's %I, so the name is safe to splice.
 		if _, err := db.Pool.Exec(ctx, `alter table `+heap+` set (autovacuum_enabled=false)`); err != nil {
 			return heaps, fmt.Errorf("hold autovacuum off %s: %w", heap, err)
 		}
@@ -277,8 +267,6 @@ func (h Harness) Seed(ctx context.Context, main func() (Process, error)) (err er
 	if err = warm.Stop(); err != nil {
 		return err
 	}
-	// The warm server built each project's meaning-vector graph, so heaps the seed created have
-	// joined the HNSW population since prepare held autovacuum off the ones migration made.
 	held, err := HoldOrdinaryAutovacuum(ctx, h.DB)
 	if err != nil {
 		return err
@@ -346,9 +334,6 @@ func (h Harness) Seed(ctx context.Context, main func() (Process, error)) (err er
 	if err = h.record("seed-high-control", map[string]any{"before": before, "after": after, "freeze_lines": 0}); err != nil {
 		return err
 	}
-	// The last high-threshold process rechecked all persisted fills and has stopped. Retain its
-	// registry identity, raw pass field and loop-start upper bound after its registry row is gone.
-	// The fresh snapshot must be quiet before the same stamped low binary can start and freeze.
 	at := time.Now().UTC()
 	facts, err := legionfacts.Owed(ctx, h.DB.Pool, headIdentity, at)
 	if err != nil {

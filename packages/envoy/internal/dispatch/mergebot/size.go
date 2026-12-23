@@ -35,8 +35,6 @@ func CheckGroupSizes(raw string) error {
 	return err
 }
 
-// parseGroupSizes holds names to the configured list only when listed, and otherwise checks
-// their GitHub owner/name shape. Only accepted modes can require a missing print-mode size.
 func parseGroupSizes(raw string, repos []string, modes Modes, listed bool) (GroupSizes, error) {
 	var sizes GroupSizes
 	if strings.TrimSpace(raw) != "" {

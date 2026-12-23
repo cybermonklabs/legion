@@ -19,7 +19,6 @@ import (
 // KEY=URL entries (Parse, Format).
 const URLsVariable = "DISPATCH_LEGION_STATE_TOKEN_URLS"
 
-// projectKey is a whole Dispatch project key (contracts.ProjectKeyPattern).
 var projectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 
 // StateURL is raw as a Legion setting's state_url is stored, trimmed and its trailing slash

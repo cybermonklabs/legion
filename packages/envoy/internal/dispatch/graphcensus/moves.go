@@ -33,44 +33,20 @@ const (
 // RestoreWork is one ask the restore owes its issue's spec, as the store holds it before the
 // restore writes anything. The store census reads it too, through ReadRestoreWork.
 type RestoreWork struct {
-	// Shape is RestoreReturns or RestoreMoves.
-	Shape string
-	// Issue is the issue whose spec the ask returns to, and Ask the ask's id.
-	Issue, Ask string
-	// Address is the block address the ask's citations name: for RestoreReturns the spec's old
-	// address of its block, `<spec ref_key>#<block id>`, which no ask block of the spec holds; for
-	// RestoreMoves the address of its block in the decisions document, which that document holds.
-	Address string
-	// BlockID is the ask's block id, and Spec the spec's ref_key.
+	Shape         string
+	Issue, Ask    string
+	Address       string
 	BlockID, Spec string
-	// Collides is whether a block of the spec holds BlockID now, so the restore cannot write the
-	// ask's block under it and must give it a fresh id (R8's collision census).
-	Collides bool
+	Collides      bool
 }
 
-// decisionsDocuments is each issue's decisions document that stands, as a FROM item of (id,
-// issue_key, ref_key): the catalog function decisions_documents()
-// (20261117093337_decisions_documents.up.sql), which spells a decisions document by its role or,
-// for one stored before the role existed, by its slug. It leaves out a retired document unless a
-// version follows its latest retirement or a content-changing update or checkpoint is above its
-// retirement mark. refs.DecisionsDocumentOf spells the same present predicate over bare table
-// names, leaving out the update and checkpoint tests at a past cut (asof).
 // kept for one release: decisions-documents-fn
 const decisionsDocuments = `decisions_documents()`
 
-// owesBlockIndex is true of the document whose uuid is the SQL expression artifact while it still
-// owes its block index (document_block_versions.version null, as typedNodeOwed reads it): its
-// document_blocks rows are not current, so what it holds is not known until the index catches up.
 func owesBlockIndex(artifact string) string {
 	return `exists (select 1 from document_block_versions owed where owed.artifact_id = ` + artifact + ` and owed.version is null)`
 }
 
-// answeredAsk is true of the asks row k whose node states it answered now: the newest answer_state
-// value of the ask's node holds answered and asserts, read as every read of an answer reads it
-// (asks.NodeValueOf). The node holds the answer and the row is its projection (graphstore's
-// TupleAnswerState, asks.Settle), so a row a writer of the release before answered counts once the
-// step's backfill has stated its node, as docs' countDecisionStepOwed reads the same answer. The
-// restore's finder reads it (restoreWorkRead), and so does the store census through that finder.
 var answeredAsk = asks.NodeValueOf("k", graphstore.TupleAnswerState) + ` = '` + asks.StateAnswered + `'`
 
 // RemovedByAPerson is true of the asks row k whose node's newest removed_by tuple asserts
@@ -88,8 +64,6 @@ var RemovedByAPerson = `exists (
 		) newest
 		where newest.asserted)`
 
-// restoreWorkRead is the restore's work in one statement, as ReadRestoreWork answers it; $1 is the
-// block types that wait on a person (censusWaitingTypes).
 var restoreWorkRead = `
 	select work.shape, work.issue_key, work.ask_id, work.address, work.block_id, spec.ref_key,
 	       exists (select 1 from document_blocks held where held.artifact_id = spec.id and held.block_id = work.block_id)
@@ -153,9 +127,6 @@ func ReadRestoreWork(ctx context.Context, q store.Queryer) ([]RestoreWork, error
 	})
 }
 
-// censusWaitingTypes is the block types that wait on a person, as the installed manifest declares
-// them, or as the embedded manifest does where the installed one declares none: the pre-deploy
-// census runs before the migration that flags the waiting type.
 func censusWaitingTypes() []string {
 	if waiting := pmdoc.WaitingTypes(); len(waiting) > 0 {
 		return waiting
@@ -242,30 +213,6 @@ func (r DanglingReport) Count(set string) int64 {
 	return count
 }
 
-// danglingRead counts the citations of the two sets in one statement. $1 is the old spec
-// addresses of the returns the restore writes back, and $2 the addresses of the moves of the
-// second shape it owes (ReadRestoreWork).
-//
-// A target is a block address: every address a moved_to was ever stated from, asserted now or
-// retracted since, read out of every block node the log holds through graph_tuples_current, one
-// probe per node (statedOutOfNodes); the ask blocks the restore's dry run lists as moves of the
-// second shape; and the addresses the returns name. One that resolves, through moved_to_reach, to
-// a block a document_blocks row holds is no dangling target, and neither is one whose moves end at
-// an ask whose row stands - the heading of a section that cites an answered ask a person removed,
-// which answers that ask - nor one in a document that still owes its block index, whose rows are
-// not current. A retired document (refs.DocumentRetired) is never left out so, as storeOnlyRead
-// reads it: a target in it that resolves to no block is dangling, whatever its marks say.
-// The counter reads no other target: a `#b-` citation in prose is free text nothing validates,
-// a block of a document past the deferral bound resolves to no block until the index catches up,
-// and a block an edit deleted, before this release or since, resolves to none for good, so a count
-// of every unresolved citation of the instance is non-zero on a healthy one.
-//
-// A citation is the node whose text cites a target, read off the five tables a citation of a block
-// is stored in, each through its index on (to_kind, to_id): refs, by its source, and block_refs,
-// ask_block_refs, comment_block_refs and message_block_refs, by the document, ask, comment or
-// message that holds the citing block. A source that cites one target from its own text and from
-// one of its blocks, or from two blocks, is one citation, so each set counts the nodes that cite
-// each target.
 var danglingRead = `
 	with recursive ` + statedOutOfNodes("moved", []string{refs.BlockNodeKind}, []string{graphstore.TupleMovedTo}) + `,
 	targets (address, counted) as (
@@ -303,13 +250,6 @@ var danglingRead = `
 	) cited
 	order by d.counted, d.address, cited.kind, cited.id`
 
-// danglingCitations is the dangling-citation counter: the citations of the moved set and of the
-// returning set (DanglingMoved, DanglingReturning), read in q over work, the restore's work as the
-// caller read it (ReadRestoreWork), so the census reads that work once for the counter and the
-// collision lines. Both sets answer before the restore moves anything. A return the restore
-// declines (declined, a ReturnDeclined) is no return it makes, and its old address no target: a
-// person took the block out, and the address stays empty after the restore as before it. A return
-// it cannot judge, since declined is nil, is ErrNoReturnDeclined, naming the ask.
 func danglingCitations(ctx context.Context, q store.Queryer, work []RestoreWork, declined ReturnDeclined) (DanglingReport, error) {
 	returning, moving := []string{}, []string{}
 	for _, ask := range work {
@@ -344,9 +284,6 @@ func danglingCitations(ctx context.Context, q store.Queryer, work []RestoreWork,
 	return DanglingReport{Citations: citations}, nil
 }
 
-// writeMoves prints the counter's line, a line for each citation it counted when verbose, and the
-// collision census, one line for each colliding block id of each issue. Each line prints counts,
-// node addresses and block ids alone.
 func writeMoves(w io.Writer, dangling DanglingReport, collisions []Collision, verbose bool) {
 	fmt.Fprintf(w, "census: dangling_citations moved=%s returning=%s\n",
 		pgmigrate.Thousands(dangling.Count(DanglingMoved)), pgmigrate.Thousands(dangling.Count(DanglingReturning)))
@@ -399,9 +336,6 @@ func SpecsWithMovedAnswersOf(work []RestoreWork) []SpecWithMovedAnswers {
 	return specs
 }
 
-// writeDecisions prints the decisions line, and one line for each spec whose answered asks left
-// it, naming the asks by id.
-//
 // kept for one release: decisions-documents-fn
 func writeDecisions(w io.Writer, decisions DecisionsCensus) {
 	fmt.Fprintf(w, "census: decisions documents=%s unconverted_sections=%s specs_with_moved_answers=%s\n",

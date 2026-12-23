@@ -6,12 +6,6 @@ import (
 	"time"
 )
 
-// TestTheVerifyAndUnrecordedRetriesKeepTheirSchedules: a head the verify loop fails to read is
-// left 1 minute after the first failed answer of an episode, twice as long after each failed
-// answer after it, and 8 minutes after every one once the doubling reaches it; a head whose reads
-// leave no record that carries it is read again 10 minutes after the first such read, doubling to
-// 6 hours. Each is read as the loop reads it: verifyBackoff's and unrecordedBackoff's Ceiling of
-// the failures, or the reads, in a row, from the first.
 func TestTheVerifyAndUnrecordedRetriesKeepTheirSchedules(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

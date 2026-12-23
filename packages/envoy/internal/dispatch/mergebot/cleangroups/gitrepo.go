@@ -36,10 +36,6 @@ var gitConfig = []string{
 	"-c", "merge.directoryRenames=conflict",
 }
 
-// gitEnvironment is git's whole environment: none of the process's own variables reaches git, so
-// an inherited GIT_DIR or a person's configuration cannot change what it reads, and the commits
-// it writes have one author, committer and date, so the chain of one input is the same commits
-// every time. git finds its own helpers through its exec path.
 var gitEnvironment = []string{
 	"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ATTR_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C",
 	"GIT_AUTHOR_NAME=merge groups", "GIT_AUTHOR_EMAIL=merge-groups@example.com",
@@ -47,9 +43,6 @@ var gitEnvironment = []string{
 	"GIT_AUTHOR_DATE=2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2000-01-01T00:00:00Z",
 }
 
-// gitWaitDelay bounds how long a git command takes to return once its context has ended or git
-// has exited, even where a process git started, such as a lazy fetch of a partial clone, still
-// holds its output open.
 const gitWaitDelay = 10 * time.Second
 
 // OpenRepository shares the clone's objects with a private bare repository, so a local
@@ -85,8 +78,6 @@ func (r *Repository) Close() error {
 	return os.RemoveAll(r.probeDir)
 }
 
-// Git reads promisor remotes from repository config, not the object store. Do not copy
-// unrelated remotes or any clone setting that can change a merge.
 func (r *Repository) copyPromisors(ctx context.Context) error {
 	out, err := runGit(ctx, r.dir, gitEnvironment, nil, "config", "--local", "--includes", "--null", "--get-regexp",
 		`^(extensions\.partialclone|core\.repositoryformatversion|remote\..*\.(url|promisor|partialclonefilter))$`)
@@ -190,12 +181,6 @@ func (r *Repository) mergeTree(ctx context.Context, base, ours, theirs string) (
 	return parseMergeTree(out, conflicted)
 }
 
-// parseMergeTree reads the answer of git merge-tree --write-tree -z --name-only: the tree, and
-// for a conflicted merge the files whose index entries conflict, an empty field, then each
-// message as its path count, its paths, its kind and its text. A conflicted merge's files are
-// those of its conflicting entries and the paths of each message whose kind is a CONFLICT, since
-// a conflict such as a file moved into a directory another side renamed names its old path only
-// in its message.
 func parseMergeTree(out []byte, conflicted bool) (Merge, error) {
 	fields := strings.Split(string(out), "\x00")
 	if !objectID(fields[0]) {
@@ -287,7 +272,6 @@ func (r *Repository) Contains(ctx context.Context, commit, ancestor string) (boo
 	return false, err
 }
 
-// splitNull splits git's -z output into its fields.
 func splitNull(out []byte) []string {
 	var fields []string
 	for _, field := range strings.Split(string(out), "\x00") {
@@ -360,7 +344,6 @@ func exitOne(err error) bool {
 	return errors.As(err, &exit) && exit.ExitCode() == 1
 }
 
-// objectID reports whether s is a whole object id: 40 lowercase hex digits, or 64.
 func objectID(s string) bool {
 	if len(s) != 40 && len(s) != 64 {
 		return false

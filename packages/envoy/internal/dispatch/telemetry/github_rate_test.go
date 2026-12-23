@@ -19,22 +19,8 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// githubRateCase is the one-record case of the github_rate messages.
 var githubRateCase = filepath.Join("testdata", "one-record", "github-rate")
 
-// A github_rate message the store takes twice is one row of events.github_rate, keyed by its
-// message id, and one on the retired CI subject is no row. The message is the github-rate case's
-// first, sent as the lane's publish sends it, on the notification stream with its message id as
-// Nats-Msg-Id: a publish of the same id at once is a duplicate the stream drops, since its
-// duplicate window covers every message it keeps. The copy the store takes again is built anew,
-// with a new event_id, and published with no message id once the store has written the first, as
-// a copy the stream delivers again reaches the store in a later insert, so the two copies differ
-// in every byte but their id and payload. The case's second message goes on its scope's retired
-// subject alone, notifications.ci.<scope>.<id>.github_rate on the CI stream: events.bus holds it,
-// and events.github_rate does not. Controls: with the table's merges stopped, it holds a row of
-// each copy, so a key that kept copies apart would read two rows where FINAL reads one; and the
-// table's view with its stream and subject set to the retired lane makes a row of the retired
-// message, so its absence is the view's rule.
 func TestAGithubRateMessageTakenTwiceIsOneRowAndOneOnTheRetiredSubjectIsNone(t *testing.T) {
 	store := migratedStore(t)
 	loaded, err := telemetrytest.LoadCase(githubRateCase)
@@ -154,23 +140,8 @@ func TestAGithubRateMessageTakenTwiceIsOneRowAndOneOnTheRetiredSubjectIsNone(t *
 	}
 }
 
-// githubRateTimeRule is the view's rule for a time field: RFC 3339 in UTC with Z, 0 to 9 fraction
-// digits, as events.github_rate_mv's query holds it.
 const githubRateTimeRule = `'^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?Z$'`
 
-// Each field out of the contract of INFRA-3663's intake plan (section W1-I) makes its row
-// malformed and is counted in events.github_rate_malformed, which legion_reader reads: a time that
-// is not RFC 3339 in UTC with Z and 0 to 9 fraction digits (ten digits, the offset +00:00 or
-// another, a unix time as a string or as a number, a space for the T, an empty string, a month
-// that does not exist) holds null and names its field; so do previous_read_at set on seq 1 or null
-// on a later seq, leaving absent, a window's reset and a hold's until out of the form, a status
-// class the intake plan does not name, a source that is not the program, and a message id that is
-// not the one built from the payload. A time in the form reads to the nanosecond and names
-// nothing, and so does the status class refused, a call the program refused locally under a hold.
-// Each message is the case's first under a seq of its own, built by the github-rate route and
-// inserted as the reader inserts.
-// Control: the view with its time rule read best effort, as a table that took two encodings would
-// read it, stores the unix-seconds string as a time and names nothing, so the check can fail.
 func TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed(t *testing.T) {
 	store := migratedStore(t)
 	loaded, err := telemetrytest.LoadCase(githubRateCase)
@@ -258,9 +229,6 @@ func TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed(t *testing.T) {
 	if got := store.Query(t, telemetrytest.Reader, "SELECT field, sum(messages) FROM events.github_rate_malformed GROUP BY field ORDER BY field"); got != strings.TrimSuffix(counted.String(), "\n") {
 		t.Errorf("legion_reader reads in events.github_rate_malformed (field, messages):\n%s\nwant:\n%s", got, counted.String())
 	}
-	// legion_reader reads events.github_rate_malformed, so its columns name no project and no
-	// subject, which could name a private project. Control: the view with a project column added
-	// gives legion_reader another column list.
 	const columns = "SELECT arrayStringConcat(groupArray(name), ',') FROM (SELECT name FROM system.columns WHERE database = 'events' AND table = 'github_rate_malformed' ORDER BY position)"
 	const malformedColumns = "hour,program,deployment,field,messages"
 	if got := store.Query(t, telemetrytest.Reader, columns); got != malformedColumns {
@@ -306,12 +274,6 @@ func TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed(t *testing.T) {
 	}
 }
 
-// legion_reader counts no malformed github_rate message of a project not marked public. Two
-// daemons' malformed messages, built from the github-rate case's daemon message with read_at a
-// unix time: one of project PB, marked public, on box-pb, and one of PV, marked private, on box-pv.
-// legion_reader reads box-pb's in events.github_rate_malformed and not box-pv's, and
-// legion_dispatch_reader reads both rows of events.github_rate. Control: the view as the migration
-// holds it with its project rule taken out shows legion_reader box-pv's message too.
 func TestLegionReaderCountsNoMalformedGithubRateMessageOfAPrivateProject(t *testing.T) {
 	store := migratedStore(t)
 	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{

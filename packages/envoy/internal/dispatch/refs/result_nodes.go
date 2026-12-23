@@ -30,11 +30,6 @@ func allowsResultNodes(ctx context.Context) bool {
 	return allowed
 }
 
-// loadResultNodes resolves recorded check results from check_results by id, for a read whose ctx
-// opted in (WithResultNodes), and none for any other. Each result stands under its check's issue
-// (check_issue_key) and is visible only to a reader whom the visibility predicates of both result
-// and its check's issue admit. The id is matched as text, through the expression index
-// check_results_id_text (migration 20261210232943).
 func loadResultNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	if !allowsResultNodes(ctx) {
 		return nil

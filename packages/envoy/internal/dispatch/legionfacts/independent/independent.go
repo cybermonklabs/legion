@@ -67,20 +67,12 @@ func (w Window) String() string {
 // a bar of its own" (dispatch://INFRA-5577's spec, R2), which no column of the hours by phase
 // tells apart, since they share the one `step` column.
 type Facts struct {
-	// PhaseHours is the hours by phase, by the board's column id, with a column the issue spent
-	// no time in left out. An issue whose work took no measured time holds none at all, and
-	// keeps its entry: a result means Legion worked the issue.
-	PhaseHours map[string]float64
-	// WorkHours is the work time those hours are shared out of, in hours.
-	WorkHours float64
-	// ReviewRounds is how many times the issue entered reviewing.
+	PhaseHours   map[string]float64
+	WorkHours    float64
 	ReviewRounds int
-	// Root is whether the issue is the root of its own tree, and Tree is the tree it is in.
-	Root bool
-	Tree string
-	// StepBars is the hours on the bar of each role the deployment defines that the issue stood
-	// at a step of, by role, with a role whose bar holds no measured time left out.
-	StepBars map[string]float64
+	Root         bool
+	Tree         string
+	StepBars     map[string]float64
 }
 
 // ZeroHours is whether the issue's hours are all zero: no work time and no phase holding any of

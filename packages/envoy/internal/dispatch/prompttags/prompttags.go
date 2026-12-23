@@ -21,19 +21,12 @@ import (
 
 // Tags escapes the openings and closings of one message's tags.
 type Tags struct {
-	// opening is a tag's "<" and its tail; escaped is one whose "<" is escaped once or more, its
-	// "amp;"s in the first group; once is one escaped once, and twice one escaped twice or more,
-	// its "amp;"s after the first in the first group.
 	opening, escaped, once, twice *regexp.Regexp
 }
 
 // New is the escape of the tags names, the tag names of one message, each of ASCII letters,
 // digits and "_".
 func New(names ...string) *Tags {
-	// tail is a tag's name after its "<": a "/" first for a closing, and the name in any case,
-	// which ends where a character that is no name character follows it, or the text ends (\b,
-	// which reads no character, so the next tag's "<" is matched too). The escape's own "&",
-	// "amp;" and "lt;" are matched as Escape writes them, so a text's "&LT;" stays its own.
 	tail := `(/?(?i:` + strings.Join(names, "|") + `))\b`
 	return &Tags{
 		opening: regexp.MustCompile(`<` + tail),

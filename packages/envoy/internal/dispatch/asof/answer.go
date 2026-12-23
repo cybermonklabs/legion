@@ -12,13 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// A past-time answer of a route says which cut it answers, and which members it leaves out
-// (decisions 4 and 5 of the plan). The route names each member that it leaves out by its place
-// in the answer: an RFC 6901 JSON Pointer whose array members are numbers (/open_asks/1/revision)
-// or *, which stands for every member of the array. WriteHeaders names the cut and, for each
-// such member, the pointer of AbsentFields that holds it. OmitAbsent takes the members out of
-// the encoded answer, so that each one is omitted and never written null.
-
 // AbsentPointer is the pointer of AbsentFields[route] that names member, and false when the
 // table holds no pointer for it. A segment * of the table's pointer names any member of an
 // array: a number, or * itself. Every other segment names only itself.
@@ -32,8 +25,6 @@ func AbsentPointer(route, member string) (string, bool) {
 	return "", false
 }
 
-// pointerNames reports whether the segments of a pointer of AbsentFields name the segments of a
-// member.
 func pointerNames(pointer, member []string) bool {
 	if len(pointer) != len(member) {
 		return false
@@ -49,8 +40,6 @@ func pointerNames(pointer, member []string) bool {
 	return true
 }
 
-// isArrayIndex reports whether segment is an RFC 6901 array index: 0, or digits that do not begin
-// with 0.
 func isArrayIndex(segment string) bool {
 	if segment == "" || (len(segment) > 1 && segment[0] == '0') {
 		return false
@@ -123,8 +112,6 @@ func OmitAbsent(body []byte, members []string) ([]byte, error) {
 	return append(omitted, body[len(value):]...), nil
 }
 
-// omitMembers is value, one JSON value, with the members that paths name taken out. Each path is
-// the unescaped segments of a pointer below value.
 func omitMembers(value []byte, paths [][]string) ([]byte, error) {
 	trimmed := bytes.TrimLeft(value, " \t\r\n")
 	if len(trimmed) == 0 {
@@ -136,12 +123,9 @@ func omitMembers(value []byte, paths [][]string) ([]byte, error) {
 	case '[':
 		return omitArrayMembers(trimmed, paths)
 	}
-	// A pointer that goes on below a string, a number, a boolean or null reaches nothing.
 	return value, nil
 }
 
-// omitObjectMembers is the object value with the members that paths name taken out, and each
-// path that goes on below a member applied to that member.
 func omitObjectMembers(value []byte, paths [][]string) ([]byte, error) {
 	decoder := json.NewDecoder(bytes.NewReader(value))
 	if _, err := decoder.Token(); err != nil {
@@ -198,10 +182,6 @@ func omitObjectMembers(value []byte, paths [][]string) ([]byte, error) {
 	return append(out, '}'), nil
 }
 
-// omitArrayMembers is the array value with each path applied to the elements it names: the
-// element its number names, or every element for *. The paths are grouped once, before the
-// elements are read: the paths of * apply to each element, and the paths of a number only to
-// the element of that number.
 func omitArrayMembers(value []byte, paths [][]string) ([]byte, error) {
 	var every [][]string
 	numbered := map[string][][]string{}

@@ -54,17 +54,9 @@ const CallTimeout = 5 * time.Second
 // feature is off; the api's pending list answers null then, and every other api handler 404
 // FEATURE_OFF.
 type Client struct {
-	URL string
-	// Account reads Dispatch's own projected Kubernetes ServiceAccount token
-	// (DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE), the credential the broker resolves its caller
-	// from. The reader is internal/ciphertoken's, the same one the token introspection there
-	// presents its bearer from, so a projected token's path, its cache and the error for a file
-	// Dispatch cannot read are one reading rather than two.
-	Account *ciphertoken.AccountToken
-	HTTP    *http.Client
-	// metadata is the last read of the broker's RFC 8414 metadata, which Capabilities answers
-	// from. A Client is built once per process and shared, never copied, which is what lets it
-	// hold a mutex.
+	URL      string
+	Account  *ciphertoken.AccountToken
+	HTTP     *http.Client
 	metadata brokerMetadata
 }
 
@@ -105,15 +97,9 @@ const TokenFileSetting = "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"
 // not read its own token, and a plain wrapped error for a transport failure (connection refused,
 // timeout, context canceled), which the routes answer 503 AGENT_SECRETS_UNAVAILABLE.
 type Error struct {
-	Status int
-	Code   string
-	Body   json.RawMessage
-	// RetryAfter is the answer's Retry-After header as the broker wrote it, "" where it wrote
-	// none: its 429 RATE_LIMITED carries one, and so does its 503 ISSUER_UNAVAILABLE, the answer
-	// when it could not check Dispatch's own account token because the key set of that token's
-	// issuer could not be read. It is kept as it came: a route relays a 503's to the page it serves
-	// (relayBrokerResponse, relayBrokerRefusalV2), which must be asked to wait no shorter than the
-	// broker asked, and the page's own client bounds the relayed wait by its own rule.
+	Status     int
+	Code       string
+	Body       json.RawMessage
 	RetryAfter string
 }
 
@@ -128,14 +114,10 @@ func (e *Error) Error() string {
 // send the operator to a broker that was never asked.
 type AccountTokenError = ciphertoken.AccountTokenError
 
-// do sends a request relaying body (nil for a bodyless GET) and returns the broker's response
-// body verbatim, or *Error for a non-2xx response, an *AccountTokenError for a token it could not
-// read, which stops the call before it is built, or a plain wrapped error for a transport failure.
 func (c *Client) do(ctx context.Context, method, path string, body json.RawMessage) (json.RawMessage, error) {
 	return c.send(ctx, method, path, body, false)
 }
 
-// send sets the browser header only for a lookup or decision made by Dispatch's human caller.
 func (c *Client) send(ctx context.Context, method, path string, body json.RawMessage, browser bool) (json.RawMessage, error) {
 	token, err := c.Account.Read()
 	if err != nil {
@@ -306,8 +288,6 @@ func (c *Client) RevokeSignIn(ctx context.Context, signInID, person string) (jso
 	return c.do(ctx, http.MethodPost, "/v1/person-signins/"+url.PathEscape(signInID)+"/revoke", body)
 }
 
-// signInRevoke is the body the broker's sign-in revoke takes. It is not a Decision because a
-// sign-in has no approver: it is the person's own, and what they do to it is end it.
 type signInRevoke struct {
 	Person string `json:"person"`
 }
@@ -320,22 +300,10 @@ func (s signInRevoke) body() (json.RawMessage, error) {
 	return body, nil
 }
 
-// metadataPath is the broker's RFC 8414 authorization server metadata, the one route it serves
-// with no credential at all. The call below presents Dispatch's token anyway, so every call this
-// package makes is built, timed and reported one way.
 const metadataPath = "/.well-known/oauth-authorization-server"
 
-// deviceCodeGrant is RFC 8628's grant type as grant_types_supported spells it. The broker names
-// it only while it serves the device grant, which is only while BROKER_MACHINE_LOGIN_URL is set.
 const deviceCodeGrant = "urn:ietf:params:oauth:grant-type:device_code"
 
-// metadataTTL is how long one read of that document answers for every later ask of it. The
-// facts it carries change only when the broker is deployed again, so a long window would cost
-// nothing in correctness; it is seconds all the same, for the two reasons the token check's own
-// window is (ciphertoken.AffirmativeCacheTTL, the same five seconds against the same broker): it
-// collapses the burst of asks a wave of page loads makes into one read, and it leaves an
-// operator who has just redeployed the broker watching Dispatch follow rather than wondering how
-// long it will take.
 const metadataTTL = 5 * time.Second
 
 // Capabilities is what the broker's RFC 8414 metadata says it serves of what Dispatch's pages
@@ -348,29 +316,13 @@ type Capabilities struct {
 	DispatchSignIn bool
 }
 
-// unreadCapabilities is what Capabilities answers for a broker it could not read and has never
-// read. Of the two ways to be wrong about the device grant, hiding a page that works costs a
-// person their machine login while showing one that does not costs them a clear refusal from the
-// broker when they use it, so it is served. A Dispatch sign-in is not: a broker that serves one
-// is a deployment's choice, off by default, and guidance toward one the broker refuses sends
-// people and agents into that refusal.
 var unreadCapabilities = Capabilities{DeviceGrant: true}
 
-// brokerMetadata remembers the last answer read out of the broker's metadata. Only a read that
-// succeeded is remembered, and it is remembered with no expiry of its own beyond `until`: a read
-// that fails falls back to it however old it is, since a page that vanishes because one read
-// timed out is worse than one that lingers past a change.
 type brokerMetadata struct {
-	// mu guards the remembered answer and nothing else. It is never held across the read: a
-	// lock held there would queue the Nth caller of a hung broker behind N of the call's own
-	// five seconds, and this is read on every load of the credentials page.
 	mu     sync.Mutex
 	read   bool
 	served Capabilities
 	until  time.Time
-	// flight is the one metadata read in progress, which every caller that finds nothing fresh
-	// enough joins rather than opening a second one, as ciphertoken.GoogleAccount's own reader
-	// does. So a hung broker costs every caller waiting on it one window, not one each.
 	flight singleflight.Group
 }
 
@@ -388,8 +340,6 @@ func (c *Client) Capabilities(ctx context.Context) Capabilities {
 		return served
 	}
 	answer, err, _ := c.metadata.flight.Do(metadataPath, func() (any, error) {
-		// The flight's own look at what is remembered: a caller that waited out this flight's
-		// predecessor would otherwise read the broker again for an answer just read.
 		if served, fresh := c.metadata.fresh(); fresh {
 			return served, nil
 		}
@@ -410,32 +360,24 @@ func (c *Client) Capabilities(ctx context.Context) Capabilities {
 	return answer.(Capabilities)
 }
 
-// fresh is the remembered answer while it is younger than metadataTTL, and false once it is
-// not or where there is none.
 func (d *brokerMetadata) fresh() (served Capabilities, fresh bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.served, d.read && time.Now().Before(d.until)
 }
 
-// last is the remembered answer however old it is, and read reports whether there is one.
 func (d *brokerMetadata) last() (served Capabilities, read bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.served, d.read
 }
 
-// keep remembers what a read that succeeded said, for metadataTTL.
 func (d *brokerMetadata) keep(served Capabilities) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.read, d.served, d.until = true, served, time.Now().Add(metadataTTL)
 }
 
-// readMetadata reads the broker's metadata and answers whether grant_types_supported names the
-// device code and whether scopes_supported names the scope dispatch. A document the broker
-// answered but this cannot read is an error like any other, so the caller falls back the same way
-// for a broker that is unreachable and for one that is not the broker.
 func (c *Client) readMetadata(ctx context.Context) (Capabilities, error) {
 	body, err := c.do(ctx, http.MethodGet, metadataPath, nil)
 	if err != nil {

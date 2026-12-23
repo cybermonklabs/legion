@@ -36,8 +36,6 @@ func PartsHeadline(headline, split, source, start, stop string) (string, bool) {
 	}
 	from := strings.Index(headlineView(split, tags), plain)
 	if from < 0 && len(tags) > 0 {
-		// PostgreSQL 18.6 leaves out a tag of headlineTagMaxBytes where 18.7 writes a space
-		// (placeTaggedHeadline reads both).
 		dropped := viewTags(slices.Clone(tags), headlineTagMaxBytes-1)
 		if from = strings.Index(headlineView(split, dropped), plain); from < 0 {
 			return "", false

@@ -31,9 +31,6 @@ func TestCommitTreeRefusesMissingOrWrongCommitAndTree(t *testing.T) {
 	}
 }
 
-// A committer date GitHub answers in a form the read cannot parse leaves the commit with no date,
-// and the read of its tree and parents still answers: before the date was read, no date could fail
-// it.
 func TestGitCommitReadsACommitterDateItCannotParseAsNone(t *testing.T) {
 	tree := "abcdef0123456789abcdef0123456789abcdef01"
 	client, _ := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {

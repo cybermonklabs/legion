@@ -24,34 +24,16 @@ const TaskFormComment = "<!-- -->"
 // display parse whose value is exactly TaskFormComment, and whether the parse left a tree to read
 // them in at all.
 type TaskFormReading struct {
-	// Comments is each such atom, in the order of the text.
 	Comments []TaskFormPlace
-	// Stopped says the element guard stopped the parse part-way (parseCount.stopped), so the tree
-	// reaches only part of the text. Such a reading holds no comment: what the part read holds says
-	// nothing of how the whole text reads.
-	Stopped bool
-	// Unread says the parse left no tree at all: the reader refused the text, or panicked.
-	Unread bool
+	Stopped  bool
+	Unread   bool
 }
 
 // TaskFormPlace is one inline HTML atom whose value is exactly TaskFormComment.
 type TaskFormPlace struct {
-	// Start and Stop are the atom's bytes [Start, Stop) in the text as the display read reads it,
-	// without the one U+FEFF it may start with, with line feeds alone and U+FFFD for each U+0000
-	// (ReadForDisplay). A text and a prefix of it read so give each atom inside the prefix the same
-	// Start.
 	Start, Stop int
-	// Form says the atom is all that a task's first paragraph holds: the paragraph is the first
-	// child of a list item whose box is read (`[ ]`, `[x]` or `[X]`), and the paragraph's content
-	// converts to the one html node the atom is, as the tree the read draws would hold it. It is
-	// the predicate the browser draws such a paragraph by (isTaskFormCommentParagraph in
-	// proof-editor's task-form-comment.ts), read on goldmark's tree before its conversion.
-	Form bool
-	// Closed says, of a Form atom, that a line after the last line of its paragraph stands whole in
-	// the text, its own line feed included. Goldmark ended the paragraph before that line, so the
-	// line is blank or opens a block that interrupts the paragraph, and no text after the line can
-	// add to the paragraph.
-	Closed bool
+	Form        bool
+	Closed      bool
 }
 
 // ReadTaskFormComments reads markdown as the display read parses it and answers each inline HTML
@@ -90,8 +72,6 @@ func ReadTaskFormComments(markdown string) (reading TaskFormReading) {
 	case count != nil && count.stopped:
 		return TaskFormReading{Stopped: true}
 	}
-	// The atoms are found first and read after the walk: reading one converts its paragraph's
-	// inline content (taskFormParagraph), which trims the segments of that paragraph's text.
 	var atoms []*ast.RawHTML
 	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		if html, ok := node.(*ast.RawHTML); ok && entering && segmentsText(html.Segments, body) == TaskFormComment {
@@ -109,14 +89,6 @@ func ReadTaskFormComments(markdown string) (reading TaskFormReading) {
 	return reading
 }
 
-// taskFormParagraph is the paragraph html stands in, and whether that paragraph is a task's first
-// paragraph whose whole content is html: the first child of a list item with a box
-// (taskCheckbox), whose inline content converts (parseInline) to exactly one html node, of value
-// TaskFormComment. The conversion is the one the drawing makes of the paragraph, so a mark around
-// the atom, which the converted node does not carry, and an anchor's span, which converts to a
-// mark and no node, leave it the paragraph's one node, as the tree the read draws holds it; any
-// other content, text, a break, a second atom or a footnote's call among them, makes another node
-// or refuses, and the paragraph is no task's empty one.
 func taskFormParagraph(html *ast.RawHTML, source []byte) (ast.Node, bool) {
 	paragraph := taskFormFirstParagraph(html)
 	if paragraph == nil {
@@ -129,8 +101,6 @@ func taskFormParagraph(html *ast.RawHTML, source []byte) (ast.Node, bool) {
 	return paragraph, attrsOf[HTMLAttrs](content[0].Attrs.Core).Value.Value() == TaskFormComment
 }
 
-// taskFormFirstParagraph is the original AST ownership half of taskFormParagraph. The search
-// side collector uses it without converting or modifying a paragraph before the display read.
 func taskFormFirstParagraph(html *ast.RawHTML) ast.Node {
 	paragraph := ast.Node(html)
 	for paragraph != nil && paragraph.Type() == ast.TypeInline {
@@ -146,8 +116,6 @@ func taskFormFirstParagraph(html *ast.RawHTML) ast.Node {
 	return paragraph
 }
 
-// closedWithin says whether a whole line, its line feed included, stands in source after the last
-// line of paragraph: the line goldmark ended the paragraph before.
 func closedWithin(paragraph ast.Node, source []byte) bool {
 	lines := paragraph.Lines()
 	if lines.Len() == 0 {
@@ -189,13 +157,9 @@ func DisplayJSONWithout(markdown string, mode DisplayMode, hidden []int) json.Ra
 	return tree
 }
 
-// hidingRead is DisplayJSONWithout's visitor of the display read (displayVisitor): it takes each
-// inline HTML atom of value TaskFormComment that starts at one of hidden out of every tree the read
-// parses, before the drawing converts that tree.
 type hidingRead struct {
 	hidden []int
-	// body is where the body starts in the text, past the front matter.
-	body int
+	body   int
 }
 
 func (read *hidingRead) spans(body int, _ []textRange) {

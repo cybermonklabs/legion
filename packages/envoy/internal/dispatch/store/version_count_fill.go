@@ -82,9 +82,6 @@ func FillVersionCounts(ctx context.Context, pool *Pool) (int64, error) {
 	}
 }
 
-// fillVersionCountsBatch stores the count of up to VersionCountFillBatch artifacts with no row
-// whose id comes after after (every id where after is nil), returning the number of rows it
-// stored and the last id the batch read, "" when no artifact with no row follows after.
 func fillVersionCountsBatch(ctx context.Context, pool *Pool, after *string) (int64, string, error) {
 	var (
 		listed pgx.Rows
@@ -125,9 +122,6 @@ func fillVersionCountsBatch(ctx context.Context, pool *Pool, after *string) (int
 	return tag.RowsAffected(), ids[len(ids)-1], nil
 }
 
-// versionCountFillStatement stores, in artifact id order, the count of versions of each artifact
-// of $1 that exists when it starts, and does nothing for one that has a row by then, which a
-// version write stored while the statement waited for it.
 const versionCountFillStatement = `
 		insert into artifact_version_counts (artifact_id, version_count)
 		select a.id, (
@@ -141,14 +135,10 @@ const versionCountFillStatement = `
 		on conflict (artifact_id) do nothing
 	`
 
-// isForeignKeyViolation reports whether err is Postgres's refusal of a row whose foreign key names
-// a row that does not exist (SQLSTATE 23503).
 func isForeignKeyViolation(err error) bool {
 	return ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation)
 }
 
-// isDeadlock reports whether err is Postgres's end of a transaction it chose to break a cycle of
-// lock waits (SQLSTATE 40P01).
 func isDeadlock(err error) bool {
 	return ReadSQLState(err).Is(pgerrcode.DeadlockDetected)
 }

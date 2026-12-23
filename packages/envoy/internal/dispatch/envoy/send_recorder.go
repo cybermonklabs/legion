@@ -57,8 +57,6 @@ func (r *SendRecorder) Sends() []RecordedSend {
 	return sends
 }
 
-// recordSend lists a send under key in the recorder ctx carries and returns what the send calls as
-// it returns. A ctx that carries none records nothing.
 func recordSend(ctx context.Context, key string) (returned func()) {
 	recorder, _ := ctx.Value(sendRecorderKey{}).(*SendRecorder)
 	if recorder == nil {

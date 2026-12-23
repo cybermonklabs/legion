@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// branchServer serves handler as the GitHub API and answers a client pointed at it.
 func branchServer(t *testing.T, handler http.HandlerFunc) *Client {
 	t.Helper()
 	base := githubtest.Server(t, githubtest.Spec{Handle: handler})
@@ -26,9 +25,6 @@ func branchServer(t *testing.T, handler http.HandlerFunc) *Client {
 	return client
 }
 
-// Branch reads the exact ref of the branch under the installation token, its name path-escaped
-// so a `/` in it reaches GitHub as %2F (GitHub answers `infra-391%2Farchitecture` with
-// refs/heads/infra-391/architecture), and answers the head commit.
 func TestBranchReadsTheExactRefOfTheBranch(t *testing.T) {
 	var seen []string
 	client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -46,9 +42,6 @@ func TestBranchReadsTheExactRefOfTheBranch(t *testing.T) {
 	}
 }
 
-// GitHub's exact read answers 404 for a name that is no branch's (a SHA, `main~1`, `HEAD`,
-// `refs/heads/main`, a prefix of a branch's name), 409 for an empty repository, and 422 for a
-// name it refuses; each is ErrNoBranch naming the branch and the repository, and no SHA.
 func TestBranchMissingIsErrNoBranch(t *testing.T) {
 	for _, status := range []int{http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
@@ -67,8 +60,6 @@ func TestBranchMissingIsErrNoBranch(t *testing.T) {
 	}
 }
 
-// A 200 that names another ref than the branch's, or carries no 40-hex SHA, proves no branch:
-// GitHub's exact read never answers one, and the check does not trust that it cannot.
 func TestBranchRefusesAnAnswerForAnotherRef(t *testing.T) {
 	for _, tc := range []struct{ name, branch, body string }{
 		{"another branch", "infra-391", `{"ref":"refs/heads/infra-391/architecture","object":{"sha":"` + mainCommit + `","type":"commit"}}`},
@@ -91,8 +82,6 @@ func TestBranchRefusesAnAnswerForAnotherRef(t *testing.T) {
 	}
 }
 
-// Any other status is a failed read naming the status and the target, never ErrNoBranch; with no
-// App key there is no client, and Branch answers ErrNoAppKey.
 func TestBranchOtherFailures(t *testing.T) {
 	client := branchServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)

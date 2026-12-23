@@ -31,7 +31,6 @@ func StagingModeTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (s
 	return mode, err
 }
 
-// Both arms start at partial indexes of unacknowledged work, not tell history.
 const untoldLeftQuery = `with departures as materialized(
  select * from merge_bot_staging_left where repo=$1 and told_at is null order by staging,number limit $2
 ), units as materialized(

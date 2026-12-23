@@ -48,8 +48,6 @@ func CountTasksMarkdown(markdown string) (progress TaskProgress, err error) {
 		if checkbox == nil {
 			return ast.WalkContinue, nil
 		}
-		// The checkbox is the paragraph's first inline; an item whose paragraph holds nothing
-		// else is the empty item CountTasks skips, which the renderer writes as a plain `- `.
 		if checkbox.NextSibling() == nil && item.FirstChild().NextSibling() == nil {
 			return ast.WalkContinue, nil
 		}

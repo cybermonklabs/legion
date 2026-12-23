@@ -36,10 +36,6 @@ func Between(prev, next string) string {
 	return prev[:common+1] + after(prev[common+1:])
 }
 
-// after returns a key that sorts strictly after prev: it increments the first
-// digit below the alphabet's largest, so a key grows by a digit only once
-// every 32 appends — the span a fresh digit ("U", index 30) takes to reach
-// the alphabet's largest ("z", index 61) and roll over into a new digit.
 func after(prev string) string {
 	for i := range len(prev) {
 		if d := digit(prev[i]); d < len(alphabet)-1 {

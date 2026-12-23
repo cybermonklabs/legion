@@ -9,12 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// pullRequestTextsRepositoryIDsVersion is the migration that adds GitHub's repository ids to
-// pull_request_texts.
 const pullRequestTextsRepositoryIDsVersion = 20261130131134
 
-// pullRequestReadMigrations are the migrations of the pull request heads' reads of GitHub, from
-// the mark of a row a read wrote to the repository ids of the texts, in version order.
 var pullRequestReadMigrations = []int{
 	pullRequestHeadsGitHubReadVersion, 20261130131123, pullRequestHeadsOlderReadVersion,
 	pullRequestTextsVersion, pullRequestHeadsReadStartVersion, attributionReadingVersion,
@@ -22,8 +18,6 @@ var pullRequestReadMigrations = []int{
 	20261130131132, 20261130131133, pullRequestTextsRepositoryIDsVersion,
 }
 
-// catalogOfTheSchema is one line for each column, constraint, index, function and trigger of the
-// store's schema, in one order, so two stores' schemas compare as two strings.
 const catalogOfTheSchema = `
 	select string_agg(line, E'\n' order by line collate "C") from (
 		select 'column ' || c.table_name || '.' || c.column_name || ' ' || c.data_type || ' ' ||
@@ -43,17 +37,6 @@ const catalogOfTheSchema = `
 		where not g.tgisinternal and k.relnamespace = current_schema()::regnamespace
 	) catalog`
 
-// TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem: the runner applies
-// every version its version table does not record, whatever its number, so a migration numbered
-// below one a store already applied runs there after it, out of version order. No migration of
-// another set is numbered among pullRequestReadMigrations, so a store migrated through the newest
-// migration below them applies them in the order a store migrated from empty does. Such a store,
-// holding an issue, its link to a pull request, the pull request's head row and its timeline row,
-// applies them all, keeps every row, writes no owed read and ends with the schema of a store
-// migrated from empty file by file. That store leaves out the set's baselines
-// (pgmigrate.WithoutBaselines), since the subject is the order the files run in: a store built
-// from a baseline holds some triggers' conditions as pg_dump writes them back, the same meaning in
-// another text.
 func TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -132,7 +115,6 @@ func TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem(t *
 	}
 }
 
-// lineDiff is each line only one of two texts holds, marked with the side that holds it.
 func lineDiff(upgraded, fresh string) string {
 	a, b := strings.Split(upgraded, "\n"), strings.Split(fresh, "\n")
 	var out []string

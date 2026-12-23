@@ -17,10 +17,6 @@ func (windowInputOnly) StagingWindowInput(context.Context, string) (string, erro
 	return "input", nil
 }
 
-// A member the window holds at its tested head leaves at its staging's end, not ready for the hold,
-// and its landing refuses it, in stage and land mode alike: nothing lifts the window's hold. The
-// window lists no admission for a held head, so the hold is read from that head's verdict; a member
-// with neither has no admission at all.
 func TestAMemberTheWindowHoldsLeavesItsStagingAndItsLanding(t *testing.T) {
 	t.Parallel()
 	const repo = "cybermonklabs/legion"

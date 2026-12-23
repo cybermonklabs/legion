@@ -8,11 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// GitHub names a bot reviewer two ways: the pull_request_review webhook's review.user.login is
-// "legion-reviewer[bot]" (REST spelling), and GraphQL's author.login is "legion-reviewer" (the
-// reconcile's list; testdata/window_open.json holds such reviews of cybermonklabs/legion).
-// The bot is one row whichever path wrote it, so its later request for changes replaces its
-// approval, and the pull request is not ready.
 func TestABotReviewerIsOneRowWhicheverPathWroteIt(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -27,8 +22,6 @@ func TestABotReviewerIsOneRowWhicheverPathWroteIt(t *testing.T) {
 	if err := r.Pass(t.Context()); err != nil {
 		t.Fatalf("Pass: %v", err)
 	}
-	// The same bot then asks for changes at the same head, and GitHub's webhook names it as it
-	// always does.
 	if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"},
 		`{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","head_sha":"head-7","author":"legion-reviewer[bot]","review_id":"101","state":"changes_requested","commit_id":"head-7","submitted_at":"2026-01-01T00:05:00Z"}`); err != nil {
 		t.Fatal(err)
@@ -58,10 +51,6 @@ func TestABotReviewerIsOneRowWhicheverPathWroteIt(t *testing.T) {
 	}
 }
 
-// A review GitHub answers with no author is no opinion: GraphQL's PullRequestReview.author is
-// nullable, and an account deleted since it reviewed is answered null, holds no write access and
-// so cannot approve. The list records no facts or reviews for #8, which has no other approval,
-// and #8 is no subject of ReadWindow; #7, beside it, is read as ever.
 func TestAReviewWithNoAuthorIsNoOpinion(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -97,8 +86,6 @@ func TestAReviewWithNoAuthorIsNoOpinion(t *testing.T) {
 	}
 }
 
-// A settlement's running and queued checks are no failed checks, nor passed ones: they still run,
-// so a pull request that requires one is not ready until it passes.
 func TestASettlementsRunningChecksAreNoFailedChecks(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -125,10 +112,6 @@ func TestASettlementsRunningChecksAreNoFailedChecks(t *testing.T) {
 	}
 }
 
-// GitHub does not deliver webhooks in order, and Dispatch's redelivery sweep sends a failed one
-// again minutes later. A push whose before is not the base the row holds is not the next move of
-// that base, so a push of b1 delivered after the push of b2 leaves the base at b2; the reconcile,
-// not the event, settles a base no push extends.
 func TestALatePushDoesNotMoveTheBaseBack(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -139,7 +122,7 @@ func TestALatePushDoesNotMoveTheBaseBack(t *testing.T) {
 	}
 	for _, push := range []string{
 		`{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","before":"b1","after":"b2"}`,
-		`{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","before":"b0","after":"b1"}`, // the push of b1, delivered late
+		`{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","before":"b0","after":"b1"}`,
 	} {
 		if _, err := RecordWindowEnvelope(ctx, pool, []string{"acme/widgets"}, push); err != nil {
 			t.Fatal(err)

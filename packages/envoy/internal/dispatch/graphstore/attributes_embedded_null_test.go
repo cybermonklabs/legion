@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// embeddedNullLabel is unexported on purpose: encoding/json/v2 promotes the exported fields of an
-// embedded struct whose type is unexported, so "label" below is a field of embeddedNullWrapper.
 type embeddedNullLabel struct {
 	Label string `json:"label"`
 }
@@ -24,8 +22,6 @@ type embeddedNullAttributes struct {
 
 func (embeddedNullAttributes) HasSupertag(name string) bool { return name == KindSession }
 
-// A null in a string field promoted from an embedded struct of an unexported type cannot be held
-// by the field, so the read refuses it and names its JSON pointer, as it does for every other field.
 func TestAReadRefusesANullInAFieldOfAnUnexportedEmbeddedStruct(t *testing.T) {
 	t.Run("the field is a field", func(t *testing.T) {
 		database := storetest.Open(t)

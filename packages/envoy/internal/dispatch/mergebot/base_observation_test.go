@@ -32,7 +32,6 @@ func TestMergeBotReadySurvivesMainMovingAfterThePullRequestPush(t *testing.T) {
 		t.Fatalf("after main moved, groups = %+v; want ready #1 on current main, %s", groups, nextBase)
 	}
 
-	// The pushed head is judged independently after main moved.
 	nextHead := w.h.Commit(w.head, "push another change to the pull request", map[string]string{"p.txt": "p2\n"})
 	w.h.Push(1, nextHead)
 	w.h.Approve(1, nextHead)
@@ -61,8 +60,6 @@ func TestMergeBotRequiresAMergeableReadSinceProcessStart(t *testing.T) {
 	if pairHead != w.head || pairBase != "main" || initialRead.IsZero() {
 		t.Fatalf("new-binary control did not record H/R and its read time: %s/%s at %v", pairHead, pairBase, initialRead)
 	}
-	// The old statement knows only the conflicting pair. UNKNOWN preserves it and does not
-	// mention either the affirmative pair or the new read-time column.
 	w.h.Exec(`
 		with stamp as materialized (select clock_timestamp() as at)
 		update pull_request_window_facts
@@ -79,8 +76,6 @@ func TestMergeBotRequiresAMergeableReadSinceProcessStart(t *testing.T) {
 	w.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 		return attributor.LoadWindowSnapshot(ctx, w.h.Store.Pool, repo, now)
 	}
-	// This unrelated current-binary write carries existing approval evidence but reads no
-	// mergeability. Its row-wide updated_at must not promote the stale affirmative pair.
 	w.h.Exec(`
 		with stamp as materialized (select clock_timestamp() as at)
 		update pull_request_window_facts
@@ -151,8 +146,6 @@ func TestOlderReconcilerRefreshesForTheNewestLiveEvaluator(t *testing.T) {
 	reconcileA := delivery.NewWindowReconcile(w.h.Store.Pool, w.h.GitHubClient(), w.h.CI, []string{mergewindowtest.Repo}, nil).
 		WithMergeableReadSince(startedA, processes.LiveWindow)
 	leases := storetest.Leases(t, w.h.Store.Pool)
-	// A keeps the actual reconcile lease while B later evaluates under the independent window
-	// lease. A's successful read between their starts must be refreshed for B, not just for A.
 	ran := duty.Exclusive(t.Context(), slog.Default(), leases, "merge-window-reconcile", time.Time{}, 0, func(ctx context.Context) {
 		if err := reconcileA.Refresh(ctx); err != nil {
 			t.Fatal(err)

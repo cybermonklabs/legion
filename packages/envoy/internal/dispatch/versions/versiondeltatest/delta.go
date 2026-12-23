@@ -65,7 +65,6 @@ func Encode(base, text string) []byte {
 				pendingInsert.WriteString(line)
 			}
 		case 'd':
-			// Deleted lines emit nothing.
 		}
 	}
 	flushInsert()
@@ -80,7 +79,6 @@ func marshalDelta(ops []any) []byte {
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(ops); err != nil {
-		// ops holds only [2]int and string values, which never fail JSON encoding.
 		panic(fmt.Sprintf("encode version delta: %v", err))
 	}
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n"))

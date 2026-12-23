@@ -2,12 +2,6 @@ package access
 
 import "fmt"
 
-// The read rules of what a thread is made of - an ask, a comment and a message - over the row a
-// statement reads, for the viewer that statement binds at viewerParam. A row a project owns is
-// read through ProjectClause, and a row of a conversation no project owns through PartyClause
-// over that conversation's parties, the ones the node writers are to state, which a later slice
-// adds. Each answers true or false, never NULL, as every clause here does (clause).
-
 // IssueProjectClause passes the issue keyExpr names when the viewer sees the issue's project. An
 // issue no row holds passes nobody.
 func IssueProjectClause(keyExpr, viewerParam string) string {
@@ -36,8 +30,6 @@ func ItemOwnerClause(issueExpr, artifactExpr, viewerParam string) string {
 // that names none. A statement that joins the owner - each arm of search's, the present's and at a
 // past time over the tables the cut gives - binds it with no read of its own.
 func OwnedRowClause(projectExpr, sessionExpr, viewerParam string) string {
-	// The parties expression is cast to text[], so PartyClause's `= any(...)` reads it as an
-	// array, and is null, not an array of a null, for a row on no file.
 	file := `(case when (` + sessionExpr + `) is not null then array['session:' || (` + sessionExpr + `)] end)::text[]`
 	return clause("OwnedRowClause", `(case when (`+projectExpr+`) is not null then `+ProjectClause(projectExpr, viewerParam)+`
 		else `+PartyClause(file, viewerParam)+` end)`)
@@ -102,7 +94,6 @@ func BroadcastClause(idExpr, viewerParam string) string {
 		SessionClause("substr(clause_broadcast_copy.target, 9)", viewerParam)))
 }
 
-// issueProjectSQL is the project of the issue keyExpr names, null where no issue holds the key.
 func issueProjectSQL(keyExpr string) string {
 	return `(select clause_issue.project_key from issues clause_issue where clause_issue.key = ` + keyExpr + `)`
 }

@@ -69,6 +69,7 @@ func TestDifferentPathsHaveIndependentEntries(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestScratchPathAdditionsMergeAndTheMonolithControlConflicts(t *testing.T) {
 	for _, monolith := range []bool{true, false} {
 		name := "entries merge"

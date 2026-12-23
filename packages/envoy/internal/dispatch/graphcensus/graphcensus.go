@@ -24,9 +24,4 @@
 // through graphstore, the one package in the tree that writes graph_nodes and graph_tuples.
 package graphcensus
 
-// applicationName is how this package's own connection appears in pg_stat_activity: an operator
-// reading the activity of a database the census is being taken of sees which pass holds it. The
-// census opens that one connection (store.Connect) and uses no pool and migrates nothing: it is
-// taken independently of deployment. The backfill writes and holds the server's own pool instead
-// (cmd/dispatch's openMigrated).
 const applicationName = "envoy-dispatch census --store"

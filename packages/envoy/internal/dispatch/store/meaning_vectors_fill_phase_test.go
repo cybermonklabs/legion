@@ -6,6 +6,7 @@ import (
 	"testing"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestMeaningVectorFillAdvancesOneKindAtATime(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)

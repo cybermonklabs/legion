@@ -10,14 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
 
-// This file names only what the router held before DISPATCH_SERVED_ORIGINS and
-// DISPATCH_FORMER_ORIGINS existed, so TestAServerWithNoListsAnswersAsTheBaseDoes also builds and
-// runs against the base commit's router, beside host_origins_test.go's constants alone.
-
-// signedInWrite is POST /auth/logout to host from a browser signed in afresh on rig, carrying
-// origin as its Origin ("" for none) and header: the browser write the cookie origin check judges.
-// A write the check lets by signs the person out, 200; one it refuses is 403 invalid request
-// origin.
 func signedInWrite(t *testing.T, rig *signInRig, host, origin string, header http.Header) *httptest.ResponseRecorder {
 	t.Helper()
 	cookie := sessionCookie(rig.signIn(t, googleClaims("google-subject")))
@@ -37,8 +29,6 @@ func signedInWrite(t *testing.T, rig *signInRig, host, origin string, header htt
 	return response
 }
 
-// requireWrite requires response, a write of signedInWrite's described by what, to be served
-// (admitted) or refused 403 invalid request origin.
 func requireWrite(t *testing.T, what string, response *httptest.ResponseRecorder, admitted bool) {
 	t.Helper()
 	refused := response.Code == http.StatusForbidden && strings.Contains(response.Body.String(), "invalid request origin")
@@ -50,9 +40,6 @@ func requireWrite(t *testing.T, what string, response *httptest.ResponseRecorder
 	}
 }
 
-// signInAt runs the Google sign-in a browser starts at host on rig: GET /auth/start there, the
-// issuer's sign-in, and the callback at the redirect_uri the start sent the issuer, where the
-// browser follows it. It answers that redirect_uri and the session cookie the callback set.
 func signInAt(t *testing.T, rig *signInRig, host string) (string, *http.Cookie) {
 	t.Helper()
 	rig.issuer.SignInAs(googleClaims("google-subject"))
@@ -73,13 +60,6 @@ func signInAt(t *testing.T, rig *signInRig, host string) (string, *http.Cookie) 
 	return redirectURI, cookie
 }
 
-// TestAServerWithNoListsAnswersAsTheBaseDoes (c-l-served 6): a server with neither
-// DISPATCH_SERVED_ORIGINS nor DISPATCH_FORMER_ORIGINS answers the requests of c-l-served's (1) to
-// (3) as the base commit's server answers them, which knows no address but DISPATCH_SERVER_URL's:
-// a browser write at another Host is judged as the canonical origin's, whatever its Host and
-// X-Forwarded-Host say, and a sign-in started at another Host comes back to the canonical
-// callback, where its session cookie is the canonical one's, host-only. It names nothing the base
-// lacks, so it runs against the base commit's router unchanged.
 func TestAServerWithNoListsAnswersAsTheBaseDoes(t *testing.T) {
 	t.Parallel()
 	rig := newSignInRigFor(t, tableCanonical, identity.DomainRule{Domain: rigDomain}, rigDomain)
@@ -106,7 +86,6 @@ func TestAServerWithNoListsAnswersAsTheBaseDoes(t *testing.T) {
 	}
 }
 
-// headerNames says which headers beside the cookie a row's write carries.
 func headerNames(header http.Header) string {
 	if len(header) == 0 {
 		return "and no other header"

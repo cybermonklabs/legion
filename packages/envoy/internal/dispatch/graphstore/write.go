@@ -17,33 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Every writer of this store puts its statements on a write phase's batch (store.WriteBatch) and
-// runs nothing itself: a route queues them on its ledger beside the rows they are the facts of,
-// so they run in its write phase, back to back, in the order it made its writes, and a writer
-// with no write phase of its own runs them at once through store.RunWrite. No statement's result
-// is read in Go before a later statement is sent, so each value a later statement needs from an
-// earlier one is derived in the later statement's SQL: an event's id (LatestEvent), which nodes
-// a node write made or moved, which the node rows themselves carry until the statement that
-// states those facts reads them (nodeMarks), and whether a node already stands changed by the
-// run the batch is made for (queueChangedByRun).
-//
-// A rule a write is held to is decided in Go as the write is queued wherever the write itself
-// holds all it needs - a state or a visibility outside the values the attribute takes, a node
-// reserved for its author of a kind that takes none - and such a refusal queues nothing of the
-// write but itself (queueRefusal), so Send answers it before it sends any statement of the write,
-// as it answers a node or a writer that cannot be encoded (store.WriteBatch's QueueBuilt). A rule
-// that reads the store - the types the store holds (queueSupertagCheck), the project a node
-// already stands in (queueNodes), the type rules of the pointer tuples and the visibility of the
-// nodes a part_of places (pointerCheck) - is a statement of the write phase, queued where it
-// reads what the rule needs, whose callback answers the typed refusal as Send reads its result.
-// The statements queued after it have run by then, and the refusal ends the caller's
-// transaction, which rolls them back: a caller abandons the transaction of a write that failed,
-// whatever the failure.
-
-// queueRefusal queues on b the refusal of a write a rule refused as it was queued, in place of
-// every statement of that write: one statement Send never sends, whose arguments' build answers
-// err, so Send sends the statements queued before it and then answers err as it stands, and
-// nothing of the refused write reaches the store (store.WriteBatch's QueueBuilt).
 func queueRefusal(b *store.WriteBatch, err error) {
 	b.QueueBuilt("", `select 1`, func() ([]any, error) { return nil, err })
 }
@@ -55,8 +28,6 @@ func queueRefusal(b *store.WriteBatch, err error) {
 // SourceEvent, or as its LegacySourceSeq, is written with that id.
 const LatestEvent int64 = -1
 
-// causeOf is the SQL a source_event or legacy_source_seq column is written through: the column's
-// own value, or the latest event's id for LatestEvent.
 func causeOf(column string) string {
 	return `(case when ` + column + ` = ` + strconv.FormatInt(LatestEvent, 10) + ` then ` + store.LatestEventID + ` else ` + column + ` end)`
 }
@@ -189,26 +160,12 @@ func QueueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple) {
 // (asks.Followed) and the node a write made for a run names changed (PlanChangedForRun). A writer
 // with nothing to state holds the zero Uncaused, for which Caused writes nothing.
 type Uncaused struct {
-	// Nodes are the nodes the write wrote. QueueCaused moves each its node write made or moved
-	// onto the event, and, for a write of PlanUncaused, each still at the sentinel, so a node an
-	// earlier write caused keeps its cause.
-	Nodes []Node
-	// Tuples are the facts the write states, each appended under the event by Caused, the base
-	// attributes its node write stated among them, which stand after the first baseAt of these.
-	Tuples []UncausedTuple
-	// changes are the nodes PlanChangedForRun names changed by the run, each dated and signed as
-	// its change was made, for which QueueCaused appends a changed_by_run under the event.
-	changes []runChange
-	// mark is what the node write left on the rows it made or moved (nodeMarks), 0 for a write
-	// that marked none.
-	mark int64
-	// baseAt is how many of Tuples the base attributes the node write states follow.
-	baseAt int
-	// sentinel says QueueCaused also moves onto the event every node of Nodes still at the
-	// sentinel, as PlanUncaused's writer holds all of them for its cause; a follow's node (the
-	// arms) is caused only where that write made it.
+	Nodes    []Node
+	Tuples   []UncausedTuple
+	changes  []runChange
+	mark     int64
+	baseAt   int
 	sentinel bool
-	// appended, where Counting set it, counts the tuples the append appends (queueAppend).
 	appended *int64
 }
 
@@ -286,9 +243,6 @@ func QueueNodes(b *store.WriteBatch, write Uncaused) {
 	})
 }
 
-// heldTuplesRead is whether the check of a write held for its cause, or the run its batch is made
-// for, reads any tuple the write holds (QueueCaused): a relation its write phase reads
-// (readInWritePhase), or a fact marked as changing its node.
 func heldTuplesRead(held []UncausedTuple) bool {
 	for index := range held {
 		tuple := &held[index].Tuple
@@ -405,13 +359,6 @@ const (
 	AttributeParties    = "parties"
 )
 
-// baseAttributes is the set IsBaseAttribute reads, held once. No other attribute's values may be
-// stored under one of these kinds: a value tuple of one of them out of a node reads as that node's
-// own visibility, state, project or parties, whoever wrote it, so an attribute a type declares
-// under one of these names is stored under another name (the store name the supertag seed writes,
-// migration 20261109051232_graph_supertags). Tests outside this package read a copy
-// (graphstoretest.BaseAttributes), which TestGraphstoretestBaseAttributesAreTheStoresOwn holds
-// equal to this.
 var baseAttributes = [...]string{AttributeVisibility, AttributeState, AttributeProject, AttributeParties}
 
 // ErrProjectMoved is a write that names a project for a node the store already holds in another:
@@ -423,13 +370,6 @@ var ErrProjectMoved = errors.New("a node's project never moves")
 // IsBaseAttribute is whether kind is the tuple kind of a base attribute (baseAttributes).
 func IsBaseAttribute(kind string) bool { return slices.Contains(baseAttributes[:], kind) }
 
-// The base attributes a node write states for one node, as its mark carries them (nodeMarks).
-// Their bits follow baseAttributes' order, visibility, state, project, parties:
-// ownedAttributes and BaseAttributeValues give the attribute at index i of baseAttributes the bit
-// 1 << i, and the append's based (queueAppendStatement) reads a mark's bits through those. A
-// reorder of either alone would have the append read the bit of one attribute as another's, so a
-// write could state an attribute its mark does not carry and leave out one it carries;
-// TestBaseAttributesStandInMarkOrder holds the two in step.
 const (
 	markVisibility = 1 << iota
 	markState
@@ -437,57 +377,26 @@ const (
 	markParties
 )
 
-// markMade is the attributes a node write states for a node it makes, in the SQL of a select over
-// the arrays it binds (nodeArrays): visibility and state always, and project and parties where the
-// node carries each.
 var markMade = strconv.Itoa(markVisibility|markState) +
 	` + case when project_key is not null then ` + strconv.Itoa(markProject) + ` else 0 end` +
 	` + case when parties is not null then ` + strconv.Itoa(markParties) + ` else 0 end`
 
-// nodeMarks draws the mark a node write leaves on each row it made or moved, until the statement
-// that states that write's facts reads it and moves the row onto its cause (queueAppend): a
-// negative source_event, -(mark*markSpan + attributes), where mark names the write and
-// attributes are the base attributes it states for the node (markVisibility, markState,
-// markProject, markParties: visibility and state for a node it made, with project and parties
-// where it carries them, and for a node already there each one the write moved). No event has a
-// negative id, and a row carries the mark only between two statements of one transaction, the
-// node write and the append, which run in one write phase or one after the other in a transaction
-// that holds the node's row from the first: no other transaction sees it, and the transaction's
-// commit follows the append. That is how the append knows which nodes the write made and which it
-// moved, and which attribute of each moved, without reading the node write's result back in Go
-// between the two. A node already there whose cause the write keeps (Node.KeepsCause) is the one
-// row a move does not mark: the mark would take the place of the source_event it keeps. Its move
-// states what it moved of it in the move's own statement instead (queueNodes).
-//
-// The mark is drawn from a counter of the process, so two writes of one transaction never share
-// one. A node two writes of one transaction write before the first states its facts carries the
-// second's mark, so a writer states the facts of each node write before it writes the same node
-// again: every writer here queues its append right after its event.
 var nodeMarks atomic.Int64
 
-// nextNodeMark is a mark no earlier write of this process drew, kept far below the bound a
-// negative source_event spelling it must stay above.
 func nextNodeMark() int64 {
 	return nodeMarks.Add(1)%(1<<40) + 1
 }
 
-// markSpan is how many values the four attributes a mark carries can take, so neither the mark nor
-// its attributes reaches the other.
 const markSpan = (markVisibility | markState | markProject | markParties) + 1
 
-// markSQL is the source_event a node write leaves on a row: -(mark*markSpan + attributes), mark
-// bound as the parameter at markParam.
 func markSQL(markParam, attributes string) string {
 	return `-(` + markParam + `::bigint * ` + strconv.Itoa(markSpan) + ` + ` + attributes + `)`
 }
 
-// markedBy is the condition that row's source_event is the mark the write at markParam left.
 func markedBy(row, markParam string) string {
 	return `(` + row + `.source_event < 0 and (-` + row + `.source_event) / ` + strconv.Itoa(markSpan) + ` = ` + markParam + `::bigint)`
 }
 
-// markAttributes is the base attributes the mark on row's source_event says its write states
-// (markVisibility, markState, markProject, markParties), read where markedBy holds.
 func markAttributes(row string) string {
 	return `((-` + row + `.source_event) % ` + strconv.Itoa(markSpan) + `)::integer`
 }
@@ -513,86 +422,12 @@ func BaseAttributeValues(columns ...[len(baseAttributes)]string) string {
 			`)
 }
 
-// queueNodes queues the write of nodes, in statements each of whose rows arrive in ascending
-// (kind, id): a write touching several nodes takes its row locks in that order, so two such
-// writes cannot each hold the row the other waits for. The first refuses a node of a type the
-// store does not hold (queueSupertagCheck); the next inserts every node the store does not hold
-// and locks every node it does, at the level an update of that row takes, changing nothing in
-// it; the last moves supertag, visibility, state, attributes and parties on each row whose
-// columns differ, fills a project the row does not hold yet, and leaves made_at and made_by as
-// the row's own first write left them - the row is the projection of its tuples and may be
-// written again, and a later write that learns the event id has to be able to move source_event.
-// A node written with no project or no parties keeps what its row holds of each: that writer
-// knows neither, and is no word that the node has none. A node the write restates
-// (Node.Restates) keeps its row's visibility and attributes, and its row's state unless that
-// state or the node's is gone: its writer says only whether the node is there, so the row moves
-// to gone when the writer says gone, and to the writer's state only from gone. The insert and the
-// move leave mark, which the write's caller drew (nextNodeMark), on the rows they made or moved
-// (nodeMarks), but on a node already there whose cause the write keeps (Node.KeepsCause): its row
-// keeps its source_event whatever else of it moves, and the move states each base attribute it
-// moved of that row itself, in the same statement, at the node's own time, writer and
-// SourceEvent. Each statement builds its arguments only as the write phase sends it
-// (store.WriteBatch's QueueBuilt), so a large version holds encoded arguments one statement at a
-// time; stated and tuple are the writer's own tuples, read for a base attribute it states itself.
-//
-// A write naming a project for a node the row holds in another is refused with ErrProjectMoved,
-// whether or not anything else of the node moved, and the row keeps its project either way: a
-// statement between the two reads, under the locks the first took, each node named in another
-// project than its row's, and its result fails the batch as Send reads it, which ends the
-// caller's transaction.
-//
-// The rows carry the base attributes the write states, one attribute at a time, for the append
-// to state. A node the insert made states `visibility` and `state`, and `project` and `parties`
-// where it carries them, which is the node carrying each from its first write. A node that was
-// already there states each attribute this write moved on its row, each on its own: a write that
-// moves one states that one, a write that gives a node an earlier build stored without a project
-// its project states `project` alone, and a node written again with nothing moved states
-// nothing, so a re-index of a document nothing moved appends nothing. An attribute a restating
-// write kept did not move, so nothing is stated of it, and one it moved moved to the value the
-// node carries, which is what its tuple states: the log never says a restated node went live
-// while its row stayed at the state another write gave it. They are compared separately because
-// they move separately - a node hidden from a project keeps its state, and a deleted block keeps
-// its visibility - and a row whose column moved while the log said nothing would be a row no
-// appended fact explains, which nothing may mend later, since no tuple is ever updated. Each
-// tuple carries the time, the writer and the cause of the node write that states it.
-//
-// The stored values are compared on the row the last statement updates. Under READ COMMITTED
-// that statement reads a snapshot of its own, taken once the insert holds every row the write
-// touches: what it compares against is the newest committed version of each row, and no other
-// writer can move one until this transaction ends. Read in the snapshot of a statement that then
-// waited on a row, they would be the row as it stood before the writer it waited on, while the
-// write goes over the version that writer committed: one writer states a node gone, a second
-// waits on its row and moves it back to live, compares live with live and states nothing, and the
-// row says live while its newest state tuple says gone. What a restating write keeps is read off
-// that same row, so one that waited on a write marking the node otherwise keeps the state that
-// write committed, rather than writing live over it and stating nothing. Locking the rows already
-// there in a statement of their own before inserting the new ones would read fresh values too,
-// but it takes the rows out of ascending (kind, id) wherever a new node sorts before one already
-// there. Two writes racing over a node the store does not hold yet are one case of the same: the
-// second's insert waits on the first's, then finds the row there and locks it, and its later
-// statements compare against what the first committed. The pass that writes a block's node holds
-// its document's owner lock before it reaches this.
-//
-// No statement joins the nodes it was handed against another list it was handed: each reads
-// them once, and the later ones meet graph_nodes through its primary key. Planned without the
-// arrays' sizes, as a cached statement is planned from its sixth run on, a join of two such lists
-// is a nested loop that rescans one per row of the other, which measured 3,009 ms against 193 ms
-// over a 1,999-block version, so what the write did to each node rides on the node's own row
-// instead (nodeMarks). The move of a write that keeps a node's cause reads the rows it keeps
-// beside the ones it moves, and such a write - a request's write of a node's state - writes a
-// node and the few that stand under it.
 func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple func(index int) Tuple) {
 	if len(nodes) == 0 {
 		return
 	}
 	queueSupertagCheck(b, nodes)
-	// A write that keeps a node's cause binds, beside the arrays every move binds, the time, the
-	// writer and the cause of each node, which the insert binds too (keptCauseNodeMove).
 	keepsCause := slices.ContainsFunc(nodes, func(node Node) bool { return node.KeepsCause })
-	// Each statement builds its arguments when the write phase sends it (store.WriteBatch's
-	// QueueBuilt). The project check and the move read arrays of the insert's, which the insert's
-	// build hands them (projectArgs, and shared, scopeArgs and provenance): Send builds statements
-	// in the order they were queued, and the insert's is queued before both.
 	var shared, projectArgs, scopeArgs, provenance []any
 	markParam := "$" + strconv.Itoa(len(nodeArrayTypes)+1)
 	b.QueueBuilt("write graph nodes", `
@@ -617,15 +452,6 @@ func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple
 		return append(args, mark), nil
 	})
 	if slices.ContainsFunc(nodes, func(node Node) bool { return node.Project != "" }) {
-		// Each incoming node probes its own row through graph_nodes' primary key, behind an offset
-		// 0 the planner cannot flatten, and binds nothing of graph_nodes_project's predicate
-		// (project_key is not null), so that partial index, keyed on the project and the kind, is
-		// no probe of one node; a node holding no project fails the comparison all the same.
-		// Joined plainly, the nodes this batch's insert has just written are rows the table's
-		// statistics do not count yet, and over a table analyzed near empty the planner walks
-		// graph_nodes and rescans the whole array for each row it holds: a 150,000-block version's
-		// settlement waited 56 minutes on it under the race detector, and over ten minutes without
-		// it. Probed through graph_nodes_project instead, each node reads every node of its kind.
 		b.QueueBuilt("write graph nodes", `
 			select incoming.kind, incoming.id, incoming.project_key, held.project_key
 			from unnest($1::text[], $2::text[], $3::text[]) as incoming(kind, id, project_key)
@@ -660,20 +486,6 @@ func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple
 				kind, id, named, held, ErrProjectMoved)
 		})
 	}
-	// The move reads, beside the columns it compares, whether the write restates each node
-	// (Node.Restates): a node the insert made has no stored state, visibility or attributes to keep.
-	//
-	// A node already there whose base attribute the caller states itself - a document made where
-	// an orphaned node stands states that node gone and then live in tuples of its own - is marked
-	// even where its row moves nothing, so the append moves it onto the cause the caller's
-	// statements carry (states), and neither statement states an attribute the caller states. A
-	// node the insert above just made carries the insert's mark (markMade) already, which names
-	// every base attribute it carries, so it takes no second mark: an empty one over it would leave
-	// its visibility, its project and its parties stated by nothing.
-	//
-	// A write that keeps a node's cause binds two arrays more: whether it keeps each node's cause,
-	// and the base attributes of each node the writer states itself, which its move states nothing
-	// of (keptCauseNodeMove).
 	move := nodeMove
 	if keepsCause {
 		move = keptCauseNodeMove
@@ -716,19 +528,10 @@ func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple
 		if !keepsCause {
 			return args, nil
 		}
-		// The time, the writer and the cause the move states a kept node's attributes at are the
-		// node's own, the arrays the insert binds (nodeParams).
 		return append(args, keeps, made[0], made[1], made[2], skips), nil
 	})
 }
 
-// nodeMove and keptCauseNodeMove are queueNodes' move, each built once: the move of a write that
-// keeps no node's cause, and the move of one that keeps a node's cause (Node.KeepsCause), which
-// states each base attribute it moved of such a node itself, in the same statement. Both bind the
-// insert's arrays as queueNodes hands them and the mark at $8; the second binds five arrays more,
-// from $12: whether it keeps each node's cause, the time, the writer and the cause each node's
-// attributes are stated at, and the base attributes the writer states itself (ownedAttributes),
-// which the move leaves out, as the append does.
 var nodeMove, keptCauseNodeMove = func() (string, string) {
 	movedMark := markSQL("$8", `case when graph_nodes.visibility is distinct from `+writtenVisibility+` then `+strconv.Itoa(markVisibility)+` else 0 end
 				+ case when graph_nodes.state is distinct from `+writtenState+` then `+strconv.Itoa(markState)+` else 0 end
@@ -797,25 +600,11 @@ var nodeMove, keptCauseNodeMove = func() (string, string) {
 	`
 }()
 
-// fillsProject and movesParties are whether the move gives a row the project it does not hold
-// yet, and the parties it holds otherwise or not at all, read as writtenVisibility is.
 const (
 	fillsProject = `(graph_nodes.project_key is null and incoming.project_key is not null)`
 	movesParties = `(incoming.parties is not null and graph_nodes.parties is distinct from incoming.parties)`
 )
 
-// writtenVisibility, writtenState and writtenAttributes are the visibility, the state and the
-// attributes the move writes a row at, read off the row its update holds (graph_nodes, before the
-// update) and the node it was handed (incoming): the node's own, but for a node the write restates
-// (Node.Restates), which keeps the row's visibility and attributes, and the row's state unless the
-// row's or the node's is gone. A state that moves therefore moves to the node's own, the value the
-// append states of it. A restating writer owns only the facts it writes the node again for - a
-// block's text and place, a comment's anchor - and none of the node's attributes, which another
-// write gives the node as it may give it a state: no writer that restates a node states any, so
-// the empty object such a node carries would otherwise erase what that other write stored. The
-// visibility and the state are each spelled once and read three times, by the update's set, by its
-// mark and by its condition, and the attributes twice, by the set and the condition, since no base
-// attribute states them: a row a restating write keeps as it is takes no update.
 const (
 	writtenVisibility = `case when incoming.restates then graph_nodes.visibility else incoming.visibility end`
 	writtenState      = `case when incoming.restates and incoming.state <> '` + StateGone + `'
@@ -824,8 +613,6 @@ const (
 	writtenAttributes = `case when incoming.restates then graph_nodes.attributes else incoming.attributes end`
 )
 
-// valueTupleOf is one value tuple of a node as the write that made the node states it, carrying
-// that write's time, writer and cause: an attribute its row carries (AttributeTuples).
 func valueTupleOf(node Node, attribute, value string) Tuple {
 	return Tuple{
 		FromKind: node.Kind, FromID: node.ID, Kind: attribute,
@@ -857,17 +644,11 @@ func AttributeTuples(node Node) ([]Tuple, error) {
 	return tuples, nil
 }
 
-// tupleArrays is the parameter list of the tupleArrayCount arrays a tuple append binds, numbered
-// from first, in tupleWriteColumns' order (tupleParams).
 func tupleArrays(first int) string {
 	return arrayList(first, "text", "text", "text", "text", "text", "timestamptz", "jsonb", "bigint", "bigint", "boolean")
 }
 
-// tupleArrayCount is how many arrays tupleArrays lists and tupleParams binds.
 const tupleArrayCount = 10
 
-// tupleSelect is the select list of an unnest of tuples as tupleWriteColumns names them, each
-// cause column read through causeOf, so a tuple whose cause is the latest event is written with
-// that event's id.
 var tupleSelect = `from_kind, from_id, kind, to_kind, to_id, at, who, ` +
 	causeOf("source_event") + ` as source_event, ` + causeOf("legacy_source_seq") + ` as legacy_source_seq, asserted`

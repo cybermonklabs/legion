@@ -35,8 +35,6 @@ func (s SQLState) PgError() *pgconn.PgError { return s.err }
 // Is reports whether the state has one of the given pgerrcode codes.
 func (s SQLState) Is(codes ...string) bool { return s.code != "" && slices.Contains(codes, s.code) }
 
-// Each class also accepts codes with its prefix that pgerrcode does not list.
-
 // DataException reports whether the code belongs to the data exception class.
 func (s SQLState) DataException() bool {
 	return pgerrcode.IsDataException(s.code) || strings.HasPrefix(s.code, pgerrcode.DataException[:2])
@@ -81,9 +79,9 @@ func (s SQLState) SystemError() bool {
 type Cancellation int
 
 const (
-	NotCanceled Cancellation = iota // No Postgres query_canceled error.
-	TimedOut                        // Caller is still waiting: statement_timeout or pg_cancel_backend.
-	CallerLeft                      // Caller's context ended: the caller's CancelRequest.
+	NotCanceled Cancellation = iota
+	TimedOut
+	CallerLeft
 )
 
 // ReadCancellation distinguishes a statement timeout from a caller that left.

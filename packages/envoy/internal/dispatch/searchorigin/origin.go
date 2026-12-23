@@ -67,7 +67,6 @@ type Origin struct {
 	client     string
 }
 
-// answererKey carries the answerer origin of a run's in-process call (WithAnswerer).
 type answererKey struct{}
 
 // FromRoute is the origin of a search that route serves on r. Where r's context carries an
@@ -91,8 +90,6 @@ func ForAnswerRun(asking *http.Request) Origin {
 	return of(asking, AnswererSource)
 }
 
-// of is the origin of a search from source for the caller the authentication layer noted on r
-// (Caller) and r's User-Agent, each kept as an origin keeps text a caller wrote (keep).
 func of(r *http.Request, source string) Origin {
 	kind, id := Caller(r.Context())
 	return Origin{source: source, callerKind: kind, callerID: id, client: keep(r.UserAgent())}
@@ -108,12 +105,6 @@ func Caller(ctx context.Context) (kind, id string) {
 	return kind, keep(id)
 }
 
-// keep is text a caller wrote as an origin stores it: each run of bytes that are not UTF-8, and
-// each U+0000, which a text column refuses, replaced by U+FFFD (text.StorableReplacement), then
-// cut to the line's bound as the line cuts it (accesslog.Clip), which drops a rune the cut splits,
-// so it is storable UTF-8 of at most 256 bytes. For text a column already stores it is Clip's cut
-// alone, byte for byte what the line names. accesslog itself keeps such bytes as they came, since
-// its line escapes them when it writes the field.
 func keep(written string) string {
 	return accesslog.Clip(text.StorableReplacement(written))
 }
@@ -126,7 +117,6 @@ func WithAnswerer(ctx context.Context, origin Origin) context.Context {
 	return context.WithValue(ctx, answererKey{}, origin)
 }
 
-// answererOn is the origin ctx carries (WithAnswerer), and whether it carries one.
 func answererOn(ctx context.Context) (Origin, bool) {
 	origin, ok := ctx.Value(answererKey{}).(Origin)
 	return origin, ok

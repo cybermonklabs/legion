@@ -9,19 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A write made for a run of the command bar names each node it created or changed as changed by
-// that run (spec requirement r-interaction): one TupleChangedByRun out of the node to the run's
-// interaction, appended by the append QueueWrite and QueueCaused queue, in the write's own
-// transaction and under the write's own cause, beside the write's own tuples. A request names its
-// run in a header, which api reads once, holds to the caller's whole credential and to the run's
-// window, and hands every writer below it through store.WithRun on its context; the write phase
-// built for that context carries the run (store.NewWriteBatch), and every writer here reads it off
-// the batch it queues on, so no writer takes the run as an argument. A write phase built for a
-// context holding no run - a background pass, the block-index reconciliation tick, the backfill, a
-// seed - appends none, so no write a request did not make is attributed to a run. Which nodes a
-// write changed is its writer's to say (Node.Changed, Tuple.Changes), never the store's to infer:
-// a block holds no text, so an edit of its words moves nothing a node write compares.
-
 // PlanChangedForRun is the write of a writer whose own write reaches no node of the store, and
 // that writes a node for no other reason than to name it changed by the run ctx carries (spec
 // requirement r-interaction): an issue's own field write (api's writeIssue, the write core the
@@ -58,24 +45,12 @@ func PlanChangedForRun(ctx context.Context, at time.Time, by model.Actor, node f
 	return write, nil
 }
 
-// runChange is a node PlanChangedForRun names changed by the run, dated and signed as the change
-// was made rather than as the node was.
 type runChange struct {
 	kind, id string
 	at       time.Time
 	by       model.Actor
 }
 
-// changedByRunMarks is the TupleChangedByRun each node a write marks changed owes run, one for
-// each node: out of each node handed with Node.Changed, caused as that node's write is and dated
-// and signed as it is, out of each node of changes, dated and signed as the change says
-// (PlanChangedForRun), and out of the node each fact marked Tuple.Changes goes out of, as that
-// fact is. It answers nil, and allocates nothing, for no run. The append states each of them only
-// where the node does not stand changed by run already (queueAppend).
-//
-// A write holds each node once (QueueWrite), so the nodes need no comparison among themselves; a
-// marked fact is compared with what is already marked, since a retarget states two facts out of
-// one node and the node may be written beside them.
 func changedByRunMarks(run string, nodes []Node, changes []runChange, tuples []Tuple) []Tuple {
 	if run == "" {
 		return nil

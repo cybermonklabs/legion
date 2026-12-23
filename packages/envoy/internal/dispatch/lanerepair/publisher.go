@@ -25,8 +25,6 @@ type Publisher struct {
 	Readers map[string]Reader
 }
 
-// publishWaits are the waits before each publish of PublishRead after its first: the answers not
-// yet acknowledged go again, under their own ids, up to three more times, 1, 2 and 4 s apart.
 var publishWaits = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
 
 // Read reads o once, its calls to GitHub counted under callerKind (githubrate.WithCaller): it
@@ -68,9 +66,6 @@ func (p *Publisher) Read(ctx context.Context, o Object, callerKind string) (Read
 	return r, nil
 }
 
-// withoutCheckRunText removes output.text from each check run of answers that carries a body
-// (withoutOutputText), in place: no reader of the record keeps it (plan D8), and without it an
-// answer fits the hub's payload. An answer that is no JSON object is an error, which names repo.
 func withoutCheckRunText(answers []Answer, repo string) error {
 	for i := range answers {
 		if answers[i].Kind != contracts.GithubCheckRun || len(answers[i].Body) == 0 {
@@ -85,9 +80,6 @@ func withoutCheckRunText(answers []Answer, repo string) error {
 	return nil
 }
 
-// mintStatus is the HTTP status GitHub answered a token mint it refused with, and false where the
-// mint got no answer from GitHub (a transport failure, or a rate limit the client holds), which
-// is no read to record.
 func mintStatus(err error) (int, bool) {
 	var status *githubapp.StatusError
 	if errors.As(err, &status) {
@@ -162,9 +154,6 @@ func (p *Publisher) Publish(ctx context.Context, subject string, r Read, f Field
 	}
 }
 
-// publishOne publishes in on subject once, and where its envelope is past the hub's payload
-// (bus.ErrTooLarge), logs it at ERROR, marks in too large with no body, so a publish again sends
-// that, and publishes it so.
 func (p *Publisher) publishOne(ctx context.Context, subject string, in *contracts.RepairInput) (bus.StoredAck, error) {
 	item := contracts.GithubCIRepairEnvelope(*in)
 	item.Topic = subject

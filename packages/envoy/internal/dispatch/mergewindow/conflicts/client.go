@@ -28,14 +28,10 @@ func NewClient(baseURL string, client *http.Client) *Client {
 	return &Client{baseURL: strings.TrimRight(baseURL, "/"), http: client}
 }
 
-// workerRequest is a request to the worker, with every credential it carries: its fetch token, and
-// its proxy's password where it names a proxy. No error of the call prints either.
 type workerRequest interface {
 	secrets() []string
 }
 
-// workerRequestError keeps the scrubbed diagnostic and only a standard context sentinel.
-// It retains neither the source error nor a caller-supplied context cause.
 type workerRequestError struct {
 	message    string
 	contextErr error
@@ -70,8 +66,6 @@ func (c *Client) post(ctx context.Context, path string, request workerRequest, r
 	failure := func(prefix string, err error) error {
 		end := ctx.Err()
 		if end != nil {
-			// A custom cause may contain secrets unrelated to the fetch token. Compare it only;
-			// never retain or print it. Standard context ends keep the scrubbed diagnostic.
 			if context.Cause(ctx) != end {
 				err = end
 			}
@@ -89,9 +83,6 @@ func (c *Client) post(ctx context.Context, path string, request workerRequest, r
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		const reasonBytes = 512
-		// Read past reasonBytes, so that a longer body reaches clip as one to cut and loses the
-		// character the cut splits, and far enough to finish any secret that starts in the first
-		// reasonBytes raw bytes.
 		reason, readErr := io.ReadAll(io.LimitReader(res.Body, reasonBytes+int64(longest)))
 		status := scrub(res.Status)
 		if readErr != nil {
@@ -106,9 +97,6 @@ func (c *Client) post(ctx context.Context, path string, request workerRequest, r
 		text := string(reason)
 		end := min(len(text), reasonBytes)
 		if len(text) > reasonBytes {
-			// Keep the raw prefix, extending it only to finish a secret it contains. Redacting
-			// earlier echoes must not pull a partial secret from the read boundary into view; one
-			// secret's extension can reach into another's, so it extends until neither does.
 			for extended := true; extended; {
 				extended = false
 				for _, secret := range secrets {

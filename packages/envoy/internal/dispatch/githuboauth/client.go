@@ -32,10 +32,8 @@ import (
 // Timeout bounds each request to GitHub, the whole of its answer's body included.
 const Timeout = 30 * time.Second
 
-// maxAnswer bounds the bytes read of an answer: GitHub's token and /user answers are a few KiB.
 const maxAnswer = 1 << 20
 
-// defaultAPIBase is GitHub's own API origin, which an empty API base names.
 const defaultAPIBase = "https://api.github.com"
 
 var (
@@ -128,7 +126,6 @@ func (c *Client) Refresh(ctx context.Context, refreshToken string) (Tokens, erro
 	})
 }
 
-// token posts form to the token endpoint and reads its answer (parseTokens).
 func (c *Client) token(ctx context.Context, form url.Values) (Tokens, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.webOrigin+"/login/oauth/access_token", strings.NewReader(form.Encode()))
 	if err != nil {
@@ -143,7 +140,6 @@ func (c *Client) token(ctx context.Context, form url.Values) (Tokens, error) {
 	return parseTokens(status, body)
 }
 
-// tokenAnswer is the token endpoint's JSON answer: a token pair, or an OAuth error.
 type tokenAnswer struct {
 	AccessToken           string `json:"access_token"`
 	ExpiresIn             int64  `json:"expires_in"`
@@ -153,13 +149,6 @@ type tokenAnswer struct {
 	Error                 string `json:"error"`
 }
 
-// parseTokens reads the token endpoint's answer, status and body. GitHub answers a refusal of the
-// App's own client 200 with a JSON error (oauth/README.md, "What they show"): the error
-// incorrect_client_credentials is ErrClient, and a 404, GitHub's answer to a client id it does not
-// know (with the body {"error":"Not Found"}), is ErrClient too. Every other OAuth error is
-// ErrRefused, named by its error code alone. A 200 with an access token is the pair, with its
-// lifetimes where the answer names them. Any other answer is an error of neither kind: GitHub may
-// or may not have spent the grant.
 func parseTokens(status int, body []byte) (Tokens, error) {
 	var answer tokenAnswer
 	decoded := json.Unmarshal(body, &answer) == nil
@@ -189,9 +178,6 @@ func parseTokens(status int, body []byte) (Tokens, error) {
 	}, nil
 }
 
-// errorCode is code as an error message may quote it: its ASCII letters, digits and underscores
-// alone, cut to the first 40 of them, so an answer cannot put arbitrary text into a log line.
-// GitHub's OAuth error codes, short words of lowercase letters and underscores, pass whole.
 func errorCode(code string) string {
 	kept := strings.Map(func(r rune) rune {
 		if r == '_' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
@@ -223,7 +209,6 @@ func (c *Client) User(ctx context.Context, accessToken string) (User, error) {
 	return parseUser(status, body)
 }
 
-// parseUser reads /user's answer, status and body.
 func parseUser(status int, body []byte) (User, error) {
 	switch status {
 	case http.StatusOK:
@@ -268,10 +253,6 @@ func (c *Client) Revoke(ctx context.Context, accessToken string) error {
 	return nil
 }
 
-// do sends request and reads its whole answer, up to maxAnswer. A request whose connection could
-// not be made is ErrUnsent; an answer whose body is cut off, or that passes maxAnswer, is an error
-// of its own, since GitHub may have acted on the request. No error quotes the request's address or
-// body.
 func (c *Client) do(request *http.Request) (int, []byte, error) {
 	response, err := c.http.Do(request)
 	if err != nil {

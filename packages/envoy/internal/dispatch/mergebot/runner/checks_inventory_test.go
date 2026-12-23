@@ -10,14 +10,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// ciYAML works from the package directory under go test and in Bazel's runfiles, where the test's
-// data holds //:.github/workflows/ci.yaml.
 const ciYAML = "../../../../../../.github/workflows/ci.yaml"
 
-// inventoryProblems names each group-route step of the workflow with no RequiredChecks entry, each
-// entry that names no step of a group-route job, each entry that is not one of a runner equivalent
-// or a reason, and each entry that says a step fails the group although the step continues on
-// error on the group route.
 func inventoryProblems(t *testing.T, workflowText []byte) []string {
 	t.Helper()
 	workflow, err := ParseWorkflow(workflowText)
@@ -63,8 +57,6 @@ func inventoryProblems(t *testing.T, workflowText []byte) []string {
 	return problems
 }
 
-// Every step of each job ci.yaml's group route can run has an entry, and every entry names such a
-// step.
 func TestRequiredChecksCoverEveryGroupRouteStep(t *testing.T) {
 	text, err := os.ReadFile(ciYAML)
 	if err != nil {
@@ -81,15 +73,11 @@ func TestRequiredChecksCoverEveryGroupRouteStep(t *testing.T) {
 	for _, job := range workflow.GroupJobs() {
 		keys = append(keys, job.Key)
 	}
-	// gate is pull-request only and daily-report runs on the schedule alone, so the group route
-	// admits neither; every other job is in the table.
 	if want := []string{"targets", "pr-title", "private-names", "test-arm64", "test-x86_64", "test-browser", "ci-ok"}; !slices.Equal(keys, want) {
 		t.Fatalf("group-route jobs %v, want %v", keys, want)
 	}
 }
 
-// The whole-repository private-names job is held NotNeeded with R8's reason until its deletion
-// lands on main.
 func TestPrivateNamesIsNotNeededUntilItsDeletionLands(t *testing.T) {
 	found := 0
 	for _, check := range RequiredChecks {
@@ -106,8 +94,6 @@ func TestPrivateNamesIsNotNeededUntilItsDeletionLands(t *testing.T) {
 	}
 }
 
-// Control: a copy of ci.yaml with a new step "Check something new" in test-arm64 fails the
-// inventory, naming the job and the step.
 func TestInventoryNamesAnAddedStep(t *testing.T) {
 	text, err := os.ReadFile(ciYAML)
 	if err != nil {
@@ -139,7 +125,6 @@ func TestInventoryNamesAnAddedStep(t *testing.T) {
 	}
 }
 
-// Control: an entry whose step ci.yaml no longer has fails the inventory, naming it.
 func TestInventoryNamesAStaleEntry(t *testing.T) {
 	text, err := os.ReadFile(ciYAML)
 	if err != nil {
@@ -160,9 +145,6 @@ func TestInventoryNamesAStaleEntry(t *testing.T) {
 	}
 }
 
-// Control: a step that continues on error on the group route cannot fail the group, so a copy of
-// ci.yaml where one test-arm64 step gains continue-on-error: true fails the inventory, naming the
-// entry that still says the step fails the group: a setup entry (NotNeeded) and an owed one.
 func TestInventoryNamesAnEntryThatFailsTheGroupOnAStepThatContinues(t *testing.T) {
 	text, err := os.ReadFile(ciYAML)
 	if err != nil {
@@ -207,7 +189,6 @@ func TestInventoryNamesAnEntryThatFailsTheGroupOnAStepThatContinues(t *testing.T
 	}
 }
 
-// The if: reading leaves a job out only where its if: is false on both group events.
 func TestAdmitsEvent(t *testing.T) {
 	for _, row := range []struct {
 		expr  string
@@ -224,13 +205,10 @@ func TestAdmitsEvent(t *testing.T) {
 		{"github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/')", "merge_group", false},
 		{"", "push", true},
 		{"a expression this reader cannot read <", "push", true},
-		// GitHub's || yields an operand, not a boolean: each of these holds on a push.
 		{"(inputs.job || 'all') == 'all'", "push", true},
 		{"(github.event_name == 'push' && 'group' || 'other') == 'group'", "push", true},
 		{"(github.event_name || 'none') == 'push'", "push", true},
-		// And && yields its left operand when that is falsy.
 		{"(github.event_name == 'merge_group' && 'group' || 'other') == 'group'", "push", false},
-		// A string with no closing quote cannot be read, so it admits the job.
 		{"github.event_name == 'pull_request", "push", true},
 		{"'", "push", true},
 		{"false && 'unclosed", "push", true},

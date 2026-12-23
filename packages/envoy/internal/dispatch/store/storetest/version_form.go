@@ -17,7 +17,6 @@ import (
 // and 20261222010750_server_processes_version_forms.
 var VersionFormMigrations = []int{20261222010748, 20261222010749, 20261222010750}
 
-// beforeVersionFormKey is the key of the template OpenBeforeVersionForm clones.
 const beforeVersionFormKey = "this tree's runner without the version form's migrations (storetest.OpenBeforeVersionForm)"
 
 // OpenBeforeVersionForm returns a store on a new database carrying every embedded migration but
@@ -38,10 +37,6 @@ func OpenBeforeVersionForm(t testing.TB) *store.Store {
 	})
 }
 
-// beforeVersionFormSet is the migration set of OpenBeforeVersionForm's template, laid out as the
-// embedded one (store.Migrations): every embedded file but those of VersionFormMigrations. It
-// refuses an embedded set that holds no file of one of them, since a set made from it would not be
-// the schema before the version form.
 func beforeVersionFormSet() (fs.FS, error) {
 	embedded := store.Migrations()
 	entries, err := fs.ReadDir(embedded, "migrations")

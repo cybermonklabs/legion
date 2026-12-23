@@ -25,16 +25,9 @@ type Wait struct {
 
 // Loop is a woken loop a test runs (RunWoken), and the parts of the run that differ between tests.
 type Loop struct {
-	// Name is the loop as the run's failures name it, such as "the loop".
-	Name string
-	// Build makes the loop, of the run's own context.
-	Build func(ctx context.Context) duty.WokenLoop
-	// Within is the context duty.RunWoken runs the loop under, made of the run's own; nil runs it
-	// under the run's own.
-	Within func(ctx context.Context) context.Context
-	// Register registers the end of the run, which stops the loop and waits for it to return, to
-	// run when the test ends: testcleanup.Add in a package whose tests register every cleanup
-	// through it (testcleanup's guard), so the harness itself names no Cleanup method.
+	Name     string
+	Build    func(ctx context.Context) duty.WokenLoop
+	Within   func(ctx context.Context) context.Context
 	Register func(end func())
 }
 

@@ -76,11 +76,8 @@ func (g *GoCode) Find(t Test) (int, error) {
 }
 
 func (g *GoCode) tests(path string) pkgTests {
-	// "--" ends go's flags, so a path that starts with "-" is a path that go refuses, never a flag.
 	cmd := exec.Command("go", "list", "-json=Dir,TestGoFiles,XTestGoFiles,IgnoredGoFiles", "--", path)
 	cmd.Dir = g.Dir
-	// The environment that exec gives a command with no Env, as every other command of this
-	// package runs, then g.Env: Find reads no variable of its own.
 	cmd.Env = append(cmd.Environ(), g.Env...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -102,7 +99,6 @@ func (g *GoCode) tests(path string) pkgTests {
 		}
 		pkgs = append(pkgs, p)
 	}
-	// A path with "..." is a pattern of several packages, and a selector picks one test.
 	if len(pkgs) != 1 {
 		return pkgTests{err: fmt.Errorf("specgraph: go list %s in %s listed %d packages, not one", path, g.Dir, len(pkgs))}
 	}
@@ -130,9 +126,6 @@ func (g *GoCode) tests(path string) pkgTests {
 			p.count[name]++
 		}
 	}
-	// go list lists IgnoredGoFiles in the order of their names, so the first file of a name is the
-	// same on each run. Such a file is no file of the build, so one that does not parse names no
-	// test and is passed over, where a test file of the build that does not parse is an error.
 	for _, file := range pkgs[0].IgnoredGoFiles {
 		if !strings.HasSuffix(file, "_test.go") {
 			continue
@@ -150,9 +143,6 @@ func (g *GoCode) tests(path string) pkgTests {
 	return p
 }
 
-// goTestSignature is whether fn has the signature of a test that go test runs: one parameter, of
-// type *T or *<package>.T, and no result. Like go test (isTestFunc in cmd/go/internal/load), it
-// cannot see how package testing was imported, so it takes the T of any package.
 func goTestSignature(fn *ast.FuncDecl) bool {
 	params := fn.Type.Params.List
 	if (fn.Type.Results != nil && len(fn.Type.Results.List) > 0) || len(params) != 1 || len(params[0].Names) > 1 {

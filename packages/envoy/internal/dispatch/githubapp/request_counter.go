@@ -36,11 +36,8 @@ type RateHeaders struct {
 	HasResource, HasLimit, HasRemaining, HasUsed, HasReset bool
 }
 
-// rateResourceName is the shape of a budget's name GitHub's X-RateLimit-Resource carries (core,
-// graphql, search, integration_manifest): the one header text a RequestAnswer keeps.
 var rateResourceName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
-// rateHeadersOf reads the X-RateLimit-* headers of header.
 func rateHeadersOf(header http.Header) RateHeaders {
 	var rate RateHeaders
 	if resource := header.Get("X-RateLimit-Resource"); rateResourceName.MatchString(resource) {
@@ -53,7 +50,6 @@ func rateHeadersOf(header http.Header) RateHeaders {
 	return rate
 }
 
-// rateCount is the non-negative whole number header's name carries, and whether it carries one.
 func rateCount(header http.Header, name string) (int64, bool) {
 	value, err := strconv.ParseInt(strings.TrimSpace(header.Get(name)), 10, 64)
 	if err != nil || value < 0 {
@@ -85,7 +81,6 @@ func (t requestObserverTransport) RoundTrip(req *http.Request) (*http.Response, 
 	route := strings.TrimPrefix(req.URL.EscapedPath(), t.prefix)
 	template, installation := requestEndpoint(route)
 	if installation == 0 {
-		// Resolve before sending: a later mint can prune the token while this request runs.
 		token := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
 		minted, _ := t.client.mintedToken(token)
 		installation = minted.installation
@@ -100,10 +95,6 @@ func (t requestObserverTransport) RoundTrip(req *http.Request) (*http.Response, 
 	return response, err
 }
 
-// requestEndpoint recognizes the merge window's and the merge-group cancel's routes by their fixed
-// segments. No object names or query strings enter the template. A new or redirected route still
-// counts, without logging arbitrary path text. For an App-authenticated route by installation ID,
-// the path supplies it.
 func requestEndpoint(route string) (template string, installation int64) {
 	switch route {
 	case "/app", "/graphql", "/app/installations", "/installation/repositories":
@@ -181,9 +172,6 @@ type RequestCounter struct {
 	requests map[requestKey]int
 }
 
-// requestKey is what one count is kept under: the fields RequestCount names, and no other field of
-// the RequestAnswer counted, so that the rate-limit headers, which change from one answer to the
-// next, never split one endpoint's count.
 type requestKey struct {
 	repository, method, pathTemplate string
 	installation                     int64

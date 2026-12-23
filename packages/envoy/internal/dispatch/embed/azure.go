@@ -18,38 +18,16 @@ import (
 	"github.com/sjawhar/envoy/internal/redirects"
 )
 
-// The route and api-version AzureClient posts to, held here alone because INFRA-399's live probe
-// may move them: Microsoft's Get Embeddings reference documents this route as the one that
-// carries input_type and dimensions, appended to the configured endpoint (for an AI Foundry
-// resource, https://<resource>.services.ai.azure.com/models).
 const (
 	azureEmbeddingsRoute = "/embeddings"
 	azureAPIVersion      = "2024-05-01-preview"
 )
 
 const (
-	// azureMaxBatchTexts is Cohere Embed v4's own batch limit, the same 96 texts Bedrock
-	// accepts; INFRA-399's probe confirms or corrects it for the Azure deployment.
-	azureMaxBatchTexts = 96
-	// azureMaxBatchBytes is Limits().MaxBatchBytes: the most bytes of text (BoundedBytes) one
-	// background call carries, so it finishes well inside azureRequestTimeout. A Cohere token is
-	// at least one byte, so 320,000 bytes is at most 320,000 tokens; at the slowest rate the
-	// deployment was measured embedding (40 dense CJK bodies, 1,049,910 tokens in 65 s, about
-	// 16,000 tokens/s) that is about 20 s, a third of the timeout. Measured: 320,000 bytes of hex
-	// (281,740 tokens, the densest text measured) took 8.6 s, and 288,000 of random CJK 5.8 s.
-	azureMaxBatchBytes = 320_000
-	// azureRequestTimeout bounds one Embed call, sign-in included, for every caller: a live
-	// search's query embedding and the embedding queue's background calls alike. The queue also
-	// ends each of its own calls at the same 60 s through the call's context (embedqueue's
-	// callBound), whatever the place, and renews its claim on the rows a call carries first when
-	// the call could otherwise outlive it, so a hung background call never outlives that claim.
-	azureRequestTimeout = 60 * time.Second
-	// azureErrorBodyLimit bounds how much of a failed response is read for its error code.
-	azureErrorBodyLimit = 64 << 10
-	// azureResponseBodyLimit bounds how much of a successful response Embed decodes. The largest
-	// answer is azureMaxBatchTexts vectors of Dimension floats: 96 x 1536 floats at up to about 25
-	// JSON bytes each is under 4 MB, so 16 MiB is generous for any answer Azure means, and a body
-	// past it is a fault the call refuses rather than reads without end.
+	azureMaxBatchTexts     = 96
+	azureMaxBatchBytes     = 320_000
+	azureRequestTimeout    = 60 * time.Second
+	azureErrorBodyLimit    = 64 << 10
 	azureResponseBodyLimit = 16 << 20
 )
 
@@ -61,26 +39,17 @@ type TokenSource interface {
 
 // AzureConfig configures an AzureClient. Exactly one of APIKey and Tokens is set.
 type AzureConfig struct {
-	// Endpoint is the absolute base URL the route is appended to.
-	Endpoint string
-	// Deployment is the Azure deployment's name, sent as the request's model.
-	Deployment string
-	// TokensPerMinute is the deployment's quota; background work gets two thirds of it.
+	Endpoint        string
+	Deployment      string
 	TokensPerMinute int
-	// APIKey is the key form of credential, sent as the api-key header.
-	APIKey string
-	// Tokens is the keyless form of credential, each token sent as a bearer.
-	Tokens TokenSource
-	// HTTPClient replaces http.DefaultClient; a test injects one. It is never mutated: the
-	// client this one calls on is a copy of it that refuses redirects (redirects.Refused).
-	HTTPClient *http.Client
+	APIKey          string
+	Tokens          TokenSource
+	HTTPClient      *http.Client
 }
 
 // AzureClient calls Cohere Embed v4 deployed on Azure AI Foundry, over plain net/http: one POST
 // per batch does not need the Azure SDK.
 type AzureClient struct {
-	// endpoint is the configured endpoint, and url the route the client posts to; a transport
-	// failure is printed through redact.CauseAt over both.
 	endpoint   string
 	url        string
 	identity   string
@@ -125,13 +94,8 @@ func NewAzure(cfg AzureConfig) (*AzureClient, error) {
 		identity:   azureIdentityPrefix + strings.ToLower(endpoint.Host) + "/" + cfg.Deployment,
 		deployment: cfg.Deployment,
 		limits: Limits{
-			MaxBatchTexts: azureMaxBatchTexts,
-			MaxBatchBytes: azureMaxBatchBytes,
-			// Two thirds of the quota, the ratio Bedrock's budget keeps, floored at one token so
-			// a tiny quota still paces background work instead of stopping it. The queue paces in
-			// EstimateTokens' tokens, which under-count dense text (hex, CJK) about 3.5x and more,
-			// so background work on such text can pass the deployment's quota; Azure then answers
-			// 429, which the queue treats as a throttle and retries. That is accepted.
+			MaxBatchTexts:             azureMaxBatchTexts,
+			MaxBatchBytes:             azureMaxBatchBytes,
 			BackgroundTokensPerMinute: max(cfg.TokensPerMinute*2/3, 1),
 		},
 		apiKey: cfg.APIKey,
@@ -157,7 +121,6 @@ type azureEmbedRequest struct {
 
 type azureEmbedResponse struct {
 	Data []struct {
-		// Index is a pointer so a response that leaves it out is told apart from index 0.
 		Index     *int      `json:"index"`
 		Embedding []float32 `json:"embedding"`
 	} `json:"data"`
@@ -169,7 +132,6 @@ type azureErrorResponse struct {
 	} `json:"error"`
 }
 
-// azureInputType maps this package's InputType (Bedrock's names) to Azure's.
 func azureInputType(inputType InputType) (string, error) {
 	switch inputType {
 	case InputDocument:
@@ -196,7 +158,6 @@ func (c *AzureClient) Embed(ctx context.Context, texts []string, inputType Input
 	return vectors, err
 }
 
-// embed is Embed but for marking a call that ran out of time.
 func (c *AzureClient) embed(ctx context.Context, texts []string, inputType InputType) ([][]float32, error) {
 	bounded, err := boundBatch(texts, azureMaxBatchTexts)
 	if err != nil || bounded == nil {
@@ -235,19 +196,12 @@ func (c *AzureClient) embed(ctx context.Context, texts []string, inputType Input
 	}
 	response, err := c.http.Do(request)
 	if err != nil {
-		// net/http's error quotes the request URL with only a password masked. CauseAt prints the
-		// failure without that quote: its own text when the endpoint is a clean http(s) URL and the
-		// URL net/http names is this client's own (a refused dial's address, a TLS failure's x509
-		// cause), and its class alone otherwise, a redirect's target or an endpoint holding a
-		// credential among them (boot refuses one).
 		return nil, fmt.Errorf("embed: azure embeddings: %w", redact.CauseAt(err, c.endpoint, c.url))
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		return nil, azureStatusError(response)
 	}
-	// One byte past the cap is read, so a body that fills the cap exactly is told apart from one
-	// that runs past it, which is refused rather than decoded as far as the cap allows.
 	limited := &io.LimitedReader{R: response.Body, N: azureResponseBodyLimit + 1}
 	var decoded azureEmbedResponse
 	decodeErr := json.NewDecoder(limited).Decode(&decoded)
@@ -260,11 +214,6 @@ func (c *AzureClient) embed(ctx context.Context, texts []string, inputType Input
 	return placeAzureVectors(decoded, len(texts))
 }
 
-// azureStatusError describes a non-2xx answer by its status and Azure's error code, and marks a
-// throttle (azureThrottled) for IsThrottled and any other outage status (httpoutage.Is: a 408, or a
-// 5xx but the 503) for IsOutage: Azure failing to answer now, which unlike a throttle may be one
-// text Azure fails on every time, so it stays a failure embedqueue bisects and confirms with its
-// canary.
 func azureStatusError(response *http.Response) error {
 	var decoded azureErrorResponse
 	body, _ := io.ReadAll(io.LimitReader(response.Body, azureErrorBodyLimit))
@@ -282,15 +231,10 @@ func azureStatusError(response *http.Response) error {
 	return err
 }
 
-// azureThrottled reports whether an HTTP status is Azure telling the caller to back off: 429 (the
-// deployment's rate limit) and 503 (the service's capacity). Neither says anything about the
-// texts, so embedqueue retries the batch whole on either and never counts it against a row.
 func azureThrottled(status int) bool {
 	return status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable
 }
 
-// placeAzureVectors puts each vector at the index Azure gave it, refusing an answer that does not
-// carry exactly one vector of Dimension floats for each of the n texts.
 func placeAzureVectors(decoded azureEmbedResponse, n int) ([][]float32, error) {
 	if len(decoded.Data) != n {
 		return nil, fmt.Errorf("embed: azure returned %d embeddings for %d texts", len(decoded.Data), n)

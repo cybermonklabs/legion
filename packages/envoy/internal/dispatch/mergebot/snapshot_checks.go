@@ -7,9 +7,9 @@ import "github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 // proves from (api.GateReader.ResultsAt). The bot reads results only after Ready judged these
 // same lists at the pull request's head, so the gate judges the view Ready judged.
 type SnapshotChecks struct {
-	Head                        string   // ChecksHead
-	Failed, Running, Successful []string // FailedChecks, RunningChecks, SuccessfulChecks
-	Statuses                    []string // StatusContexts
+	Head                        string
+	Failed, Running, Successful []string
+	Statuses                    []string
 }
 
 // SnapshotChecksOf names ChecksHead as the evidence's head, not Head: the window can hold checks of

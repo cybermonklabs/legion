@@ -55,33 +55,18 @@ const (
 	StepEvent      = "the project of the event"
 )
 
-// fencedSteps are the steps whose rows the revision fence guards: a writer under it takes the
-// document's document_block_versions row before it reads a projection row again under it, or
-// writes a node, a tuple or a projection row.
 var fencedSteps = []string{StepHeld, StepNode, StepTuple, StepProjection}
 
 // Hold is one row of a step of the store's lock order, held in a transaction of its own while a
 // writer runs, and what the test expects of the writer while it waits behind it.
 type Hold struct {
-	// Name is the row as a failure names it, and Step the step of the lock order it stands for.
 	Name, Step string
-	// Taken is whether the writer takes the row. A row it does not take is held for the whole
-	// run, and the writer must never queue behind it.
-	Taken bool
-	// Kind and ID order the row among the writer's other rows of its step: a node's kind and id,
-	// an owner row's owner key split at its colon ("issue", "CORE-1"), a fence row's document id.
-	Kind, ID string
-	// Names is, for a projection row the writer writes, the hold of the node row its foreign key
-	// names, when the writer writes that node, and nil otherwise.
-	Names *Hold
-	// Statement is how the statement the writer waits at behind this hold starts, lower-cased
-	// with its whitespace collapsed: the statement that takes the step.
-	Statement string
-	// Unlocked are the tables the writer's transaction may not hold a lock on while it waits
-	// behind this hold: those of its later steps, and those of a step it does not take.
-	Unlocked []string
-	// Tx is the transaction the row is held in.
-	Tx pgx.Tx
+	Taken      bool
+	Kind, ID   string
+	Names      *Hold
+	Statement  string
+	Unlocked   []string
+	Tx         pgx.Tx
 
 	released bool
 }
@@ -146,8 +131,6 @@ func RequireStoppedAt(t testing.TB, ctx context.Context, database *store.Store, 
 	t.Helper()
 	running := strings.ToLower(WaitingStatement(t, database, pid))
 	locked := TablesLockedBy(t, ctx, database, pid)
-	// The statement is shown by its head, which names it; pg_stat_activity keeps at most its first
-	// track_activity_query_size bytes anyway.
 	shown := running
 	if len(shown) > 120 {
 		shown = shown[:120] + "..."
@@ -205,10 +188,6 @@ func RequireTheStoreLockOrder(t testing.TB, run string, holds, queued []*Hold) {
 				run, hold.Name, hold.Step, order)
 		}
 	}
-	// before fails the run when it queued behind later, a row it takes, without having queued
-	// behind earlier, another row it takes, first: the invariant rule puts earlier first. A row of
-	// a step the run takes and never queued behind at all did not come first either, so it counts
-	// as taken after.
 	before := func(earlier, later *Hold, rule string) {
 		t.Helper()
 		first, second := at(earlier), at(later)

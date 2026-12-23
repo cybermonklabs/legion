@@ -22,7 +22,7 @@ import (
 // nil exactly when the scenario has no units.json.
 type Scenario struct {
 	Approved Approved
-	Files    map[string]Tree // by commit
+	Files    map[string]Tree
 	History  FixtureHistory
 	Ties     CommitTies
 	Results  []Result
@@ -52,11 +52,6 @@ func (e *ScenarioError) Error() string {
 
 func (e *ScenarioError) Unwrap() error { return e.Err }
 
-// The files of a scenario, each with its mark: each that it must hold, in the order that
-// ReadScenario names a missing one, and each that it may leave out, with what its absence reads as.
-// A file that says nothing would read as a real value, as a member left out does, so a scenario
-// holds each file that a rule reads: uncited.json, {} when CI refused no check, as jobs.json is []
-// when no job ran (TestNoInputThatSaysNothingMovesAStateTowardTrue takes out each file).
 var (
 	scenarioRequired = []string{"approved.json", "files", "history.json", "jobs.json", "results.json", "subjects.json", "ties.json", "uncited.json"}
 	scenarioOptional = map[string]string{
@@ -232,10 +227,6 @@ func readSubjects(fsys fs.FS) ([]ScenarioSubject, error) {
 	return subjects, nil
 }
 
-// readScenarioFiles reads the spec files at the commit of each subject, files/<commit>/*.yaml, each
-// at most notes.MaxFileSize bytes, the bound of `spec-check tree` and of Dispatch's importer, parses
-// them and judges the tree by Validate, and refuses the first problem of Parse, or else of
-// Validate, with its file and line.
 func readScenarioFiles(fsys fs.FS, subjects []ScenarioSubject) (map[string]Tree, error) {
 	trees := map[string]Tree{}
 	for i, sub := range subjects {
@@ -251,9 +242,6 @@ func readScenarioFiles(fsys fs.FS, subjects []ScenarioSubject) (map[string]Tree,
 			return nil, scenarioFault(dir, "does not exist, and subject %d reads the spec files of its commit there", i+1)
 		}
 		if err != nil {
-			// The error of the file system names the directory, whose name is the commit, the writer's
-			// own text: one too long for a name gives an error that holds it two times. So the line
-			// names the subject, and the commit as quoted prints it, and the cause alone.
 			var pathErr *fs.PathError
 			if errors.As(err, &pathErr) {
 				err = pathErr.Err
@@ -367,9 +355,6 @@ func readJobRuns(fsys fs.FS) ([]JobRun, error) {
 	return runs, nil
 }
 
-// readUnits reads units.json, and refuses units that unitsFault refuses, among them a unit that
-// does not set serves, needs or waits_on, since one that does not would read as one with none,
-// which hides a cycle of waits (R29), [] being none; and one id on two units.
 func readUnits(fsys fs.FS, approved Approved) ([]Unit, error) {
 	units, err := readEach[Unit](fsys, "units.json", "unit", unitForm)
 	if err != nil {

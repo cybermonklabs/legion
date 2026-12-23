@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 )
 
-// PassSnapshot is the snapshot the evaluator's pass judges for repo at now (snapshot), for the
-// tests of package mergewindow_test.
 func (e *Evaluator) PassSnapshot(ctx context.Context, repo string, now time.Time) (Snapshot, error) {
 	return e.snapshot(ctx, repo, now)
 }
@@ -19,8 +17,6 @@ var (
 	AdmissionLog  = admissionLog
 )
 
-// StackLendingOf is the lending a pass of s computes (window.stackLending), before completion
-// supplies its pass time, for those tests.
 func StackLendingOf(s Snapshot) []deliveryrank.StackLending {
 	return newWindow(s).stackLending()
 }

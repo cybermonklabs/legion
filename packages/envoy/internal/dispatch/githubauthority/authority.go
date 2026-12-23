@@ -248,8 +248,6 @@ func Judge(state State) (Verdict, Grant) {
 	}
 	grant.ProofMadeAt, grant.TokenExpiresAt = proof.MadeAt, reader.TokenExpiresAt
 	if !grant.Stands(state.Now) {
-		// The decision stands (above) and the token has not expired (above), so the proof's own
-		// hour is what ended.
 		return AskProof, Grant{}
 	}
 	return Serve, grant

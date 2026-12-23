@@ -22,23 +22,14 @@ type Querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-	// Acquire takes one connection the caller holds until it releases it: where a pass keeps
-	// its advisory lock, which Postgres scopes to the session that took it.
 	Acquire(ctx context.Context) (*pgxpool.Conn, error)
 }
 
-// backfillLock is the advisory lock one pass of BackfillRows or RestoreRows holds for its run, so
-// two passes started together (a one-off task run twice) do not both move or restore the same
-// rows in lockstep. Session-scoped, so a pass that dies releases it with its connection.
-const backfillLock = 0x4c45_4749_4f4e_3532 // "LEGION52"
+const backfillLock = 0x4c45_4749_4f4e_3532
 
 // ErrAnotherPassRunning is the refusal when the advisory lock is held by another run.
 var ErrAnotherPassRunning = errors.New("another backfill-files pass holds the lock; wait for it to finish")
 
-// acquire takes backfillLock on a connection of pool it holds for the pass, or answers
-// ErrAnotherPassRunning. The lock is the session's, so it lives on that one connection, which the
-// returned release unlocks and gives back (duty.FreeSessionLock). The pass's own statements run
-// through pool, not that connection, so the unlock is bounded by that call alone.
 func acquire(ctx context.Context, pool Querier) (func(), error) {
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
@@ -60,23 +51,13 @@ func acquire(ctx context.Context, pool Querier) (func(), error) {
 	}, nil
 }
 
-// fileVersion is one row of artifact_versions the passes walk: a version that stores a file's
-// bytes and no markdown, never a document's text. That is a version of a file or an image, and
-// a version a document holds from before an upload made a file or an image that document (the api
-// package's storeArtifact): the passes select a version by what it stores, not by its artifact's
-// kind, so they move, restore and verify those bytes as any file's.
 type fileVersion struct {
 	id        string
 	createdAt time.Time
-	// sha is nil where the row records no hash, which no upload has ever written but the schema
-	// allows; a pass names such a row rather than scanning it into a string and naming nothing.
-	sha  *string
-	mime string
+	sha       *string
+	mime      string
 }
 
-// nextVersion is the oldest file version (versions.IsFile) after (createdAt, id) matching where,
-// with its bytes when withBytes. Keyset paging, so a row a pass fails on is passed over on the
-// next step rather than returned again by `limit 1` for the rest of the run.
 func nextVersion(ctx context.Context, pool Querier, after *fileVersion, where string, withBytes bool) (*fileVersion, []byte, error) {
 	content := "null::bytea"
 	if withBytes {
@@ -107,11 +88,8 @@ func nextVersion(ctx context.Context, pool Querier, after *fileVersion, where st
 }
 
 type PassReport struct {
-	// Done is the rows the pass moved, restored or verified.
-	Done int
-	// Bytes is the size of those rows' files, summed; VerifyRows reads none and leaves it zero.
-	Bytes int64
-	// Failed names each row the pass could not finish, with its error. The pass goes on past it.
+	Done   int
+	Bytes  int64
 	Failed []string
 }
 
@@ -160,8 +138,6 @@ func BackfillRows(ctx context.Context, pool Querier, store Store, out io.Writer)
 			continue
 		}
 		if !cleared {
-			// Cleared between the read and the update; the object is in the store either way, and
-			// nothing here counts it twice.
 			continue
 		}
 		report.Done++
@@ -231,8 +207,6 @@ func RestoreRows(ctx context.Context, pool Querier, store Store, out io.Writer) 
 	}
 }
 
-// verifiableVersions lists every file version (versions.IsFile) whose bytes have left Postgres
-// and whose row records a hash, oldest first.
 var verifiableVersions = `
 		select v.id::text, v.sha256
 		from artifact_versions v
@@ -248,7 +222,6 @@ func VerifyRows(ctx context.Context, pool Querier, store Store, out io.Writer) (
 	if err != nil {
 		return PassReport{}, fmt.Errorf("list the versions to verify: %w", err)
 	}
-	// Collected before any object is read, so no connection is held while the store answers.
 	type version struct{ id, sha string }
 	pending, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (version, error) {
 		var v version

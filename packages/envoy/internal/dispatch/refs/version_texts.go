@@ -15,33 +15,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// versionTextsHeld is the most stored versions a VersionTexts holds the block texts of. A server
-// process holds one VersionTexts, which every request shares (server_questions_state.go). An
-// entry keeps its version's whole rendering alive, about the size of its stored text, since
-// each of its texts is a slice of that one rendering (versionTextsOf). A version is read here
-// only while its document's block index is owed, so few versions are asked for at once. 32
-// entries of the 848 kB document whose pmdoc.ParseRendering took 224 ms (pmdoc.QuestionBlocks)
-// hold about 27 MB. When another version would exceed the bound, the least recently read entry
-// leaves.
 const versionTextsHeld = 32
 
-// versionKey names what one entry of a VersionTexts holds: the stored version, by the artifacts
-// row of its document and its number, and schema, the schema version of the block manifest
-// installed when the version was read (pmdoc.SchemaVersion). What an entry holds follows that
-// schema, a version held as holding no block included: the version's admission compares the
-// schema version it declares with the installed one (versions.Stored.Tree, pmdoc.AdmitDeclared),
-// and the parse that cuts its blocks reads the elements that manifest declares. The server can
-// install its schema again while it runs (pmdoc/schemanodes/install.go), so an entry read under
-// one schema version is not answered under another.
 type versionKey struct {
 	artifactID string
 	version    int
 	schema     int
 }
 
-// versionEntry is one version a VersionTexts holds: its key, so an eviction drops the map's entry
-// from the list's own element, and the text of each block of its stored text by block id
-// (versionTextsOf). The stored text itself is not held.
 type versionEntry struct {
 	key   versionKey
 	texts map[string]string
@@ -59,12 +40,9 @@ type versionEntry struct {
 // concurrent requests. A server holds one for its process, every request shares it, and each
 // test's server holds its own.
 type VersionTexts struct {
-	mu sync.Mutex
-	// entries finds each held version's element of order, which lists the held versions most
-	// recently read first.
+	mu      sync.Mutex
 	entries map[versionKey]*list.Element
 	order   list.List
-	// parsing parses each key's version once however many reads miss it at the same moment.
 	parsing singleflight.Group
 	parses  atomic.Uint64
 }
@@ -98,11 +76,6 @@ func (c *VersionTexts) Parses() uint64 {
 	return c.parses.Load()
 }
 
-// parse is the texts of stored, key's stored version (versionTextsOf), held from then on under
-// key. Reads that miss one key at the same moment share one parse, whose singleflight key names
-// the schema version too, so no read takes a parse made under another schema version; a read
-// whose miss came before another read's parse of the key ended finds it held and parses nothing.
-// Each read has read the version on its own context, so no read's end fails another's parse.
 func (c *VersionTexts) parse(key versionKey, stored versions.Stored) map[string]string {
 	parsed, _, _ := c.parsing.Do(key.artifactID+"@"+strconv.Itoa(key.version)+"/"+strconv.Itoa(key.schema), func() (any, error) {
 		if texts, found := c.get(key); found {
@@ -116,8 +89,6 @@ func (c *VersionTexts) parse(key versionKey, stored versions.Stored) map[string]
 	return parsed.(map[string]string)
 }
 
-// get is the texts c holds of key, which it marks the most recently read, and found false where
-// it holds none.
 func (c *VersionTexts) get(key versionKey) (map[string]string, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -129,11 +100,6 @@ func (c *VersionTexts) get(key versionKey) (map[string]string, bool) {
 	return element.Value.(*versionEntry).texts, true
 }
 
-// put holds texts as key's, the most recently read, and drops the least recently read version
-// once c holds more than versionTextsHeld. key must not be held: parse, the one caller, reads get
-// inside that version's singleflight call first. A second put of a held key would overwrite
-// entries[key] and leave the old element in order, and evicting that element later would delete
-// the live entry's slot.
 func (c *VersionTexts) put(key versionKey, texts map[string]string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -147,11 +113,6 @@ func (c *VersionTexts) put(key versionKey, texts map[string]string) {
 	}
 }
 
-// versionTextsOf is the text of each block of a version's stored text by its block id, as the
-// renderer cuts it for the block index (versionBlockOffsets), the first block of each id: the
-// texts a pass indexing that version from its stored text records. Each text is a slice of the
-// one rendering. A file version, a version that declares a schema version this build does not
-// read, and a version that does not read back hold no block.
 func versionTextsOf(stored versions.Stored) map[string]string {
 	rendered, offsets, read := versionBlockOffsets(stored)
 	if !read {

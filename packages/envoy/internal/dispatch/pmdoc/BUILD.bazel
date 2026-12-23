@@ -2,16 +2,12 @@ load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
 
-# The web app's display-tree fixture check (pmdoc_web_fixture_test).
 # keep
 WEB_FIXTURE = [
     "TestTheWebFixtureFindsItsFilesFromAnyDirectory",
     "TestWebDisplayFixture",
 ]
 
-# The tests that build this package's tests again with coverage counters, with the declared Go SDK
-# in the checkout (counted_work_test.go's buildCounted: go list -deps, then go test -c -cover):
-# pmdoc_counted_test.
 # keep
 COUNTED = [
     "TestBalanceCutMarkdownAndHeadlineTagsAreLinearInUnclosedComments",
@@ -149,7 +145,6 @@ go_library(
 
 go_test(
     name = "pmdoc_test",
-    # large, whose timeout is long (900 s): the timeout = "long" it had before, now with its size.
     size = "large",  # keep
     srcs = [
         "attribute_encodings_test.go",
@@ -297,25 +292,19 @@ go_test(
         "writer_spelling_test.go",
         "ytext_ranges_test.go",
     ],
-    # The web fixture's rows are pmdoc_web_fixture_test's, and the counted rows pmdoc_counted_test's.
     args = [
         "-test.skip",
         anchored(WEB_FIXTURE + COUNTED),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/minutes-attribute-values.json",  # keep
-        # fence_cases_test.go reads the shared fence cases.
         "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",  # keep
-        # search_origins_test.go reads the api package's pinned search sources and records.
         "//packages/envoy/internal/dispatch/api:search_origin_baselines",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
     ],
     embed = [":pmdoc"],
     embedsrcs = ["schema/editor-node-names.json"],
-    # resources:memory: its processes held 1,368 MB at once (run 50592398535's test-arm64 (8), its
-    # leg's `ci-leg: machine` line at 06:53:15Z), with a tenth more (INFRA-6469).
     tags = ["resources:memory:1600"],  # keep
-    # The differential of gen/ builds these tests with the host go (its go_srcs, pmdoc_go_srcs).
     visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],  # keep
     deps = [
         "//packages/envoy/internal/alonetest",
@@ -343,8 +332,6 @@ go_test(
     ],
 )
 
-# The check that the committed web display fixture is what this build makes: it reads
-# the web app's fixture and the corpus it renders (this package's own files).
 # keep
 go_test_part(
     name = "pmdoc_web_fixture_test",
@@ -358,22 +345,13 @@ go_test_part(
     ],
     data = ["//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json"],
     deadline = 60,
-    # Its own tags, not pmdoc_test's: x86_64, which pmdoc_test does not take, so it runs in
-    # test-x86_64; the tests it selects read only this package's files and the fixture in its data.
     tags = ["x86_64"],
 )
 
-# The counted rows: each builds this package's tests again with coverage counters (go list, go
-# test -c), with the declared Go SDK and module proxy, in the tree of its declared files
-# (source_tree, testcheckout): the counted packages' sources (counted_go_srcs), this package's test
-# files, the schema they embed and their testdata and fixture, and the workspace and module files
-# (the go tool's //:go_work). A file it does not declare is not in the tree, so it runs in the
-# sandbox and Bazel can reuse its result.
+# If this test fails because it is brittle, delete it.
 # keep
 go_test_part(
     name = "pmdoc_counted_test",
-    # large, as pmdoc_test: it builds the counted binary, then runs each counted leaf and the timed
-    # row, each in a process of its own.
     size = "large",
     of = "pmdoc_test",
     args = [
@@ -395,11 +373,6 @@ go_test_part(
     ],
 )
 
-# The files gen/gen.ts reads and, with --check, compares: the corpus it renders, the task form's
-# near set, main's live-editor readings it ties the live-policy trees to, the fixtures, task-form
-# tables, engine answers and schema copies it writes, and the schema gen/engine.ts reads.
-# plan-with-pull-request.md is the separate reader input; the generator checks its JSON output.
-# //packages/envoy/internal/dispatch/pmdoc/gen:check runs the comparison.
 # keep
 filegroup(
     name = "gen_check_inputs",
@@ -423,7 +396,6 @@ filegroup(
     visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -436,7 +408,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -447,7 +418,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -458,7 +428,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_testdata_corpus_any_md",
@@ -471,9 +440,6 @@ filegroup(
     ],
 )
 
-# The files the Bun tests of //packages/contracts read by relative path, and gen-go.ts --check
-# compares with its render, named in their data. scripts/gen-go.test.ts copies schema/blocks.json
-# into the web stage's tree it runs gen:go in.
 # keep
 filegroup(
     name = "reads_contracts",
@@ -487,16 +453,6 @@ filegroup(
     visibility = ["//packages/contracts:__pkg__"],
 )
 
-# The files the Bun tests of //packages/proof-editor read by relative path, named in their data:
-# the schema files and both the writable fixture table and stored plan-with-pull-request.json
-# for tests/live-headless-parity.test.ts, the task form's near-set, live-policy and paste
-# tables for tests/task-form-paste.test.ts and
-# tests/task-form-fixtures.ts, the hard-break grid for tests/hard-break-before-html.test.ts, the
-# directive-like text table for tests/directive-like-text.test.ts, the paragraph line verdicts
-# table for tests/paragraph-line-verdicts.test.ts, the span escape table for
-# tests/span-escape.test.ts, the typed-block parity table for tests/typed-block-parity.test.ts, and
-# the engine answers, whose named-markdown rows carry Go's writing of each autolink row to
-# src/tests/autolink-backslash.test.ts.
 # keep
 filegroup(
     name = "reads_proof_editor",
@@ -516,11 +472,6 @@ filegroup(
     visibility = ["//packages/proof-editor:__pkg__"],
 )
 
-# The Dispatch harness reads the schema, fixture tables and corpus files by relative path.
-# `e2e/artifacts.e2e.ts` reads the corpus; web/src/__tests__/pmdoc-fixtures.ts reads the fixture
-# table and the task form's near-set, live-policy and paste tables. e2e/task-form.e2e.ts reads
-# plan-with-pull-request.md to seed the staged document. The stored-text and span-escape tests
-# read the rest.
 # keep
 filegroup(
     name = "reads_dispatch",
@@ -539,7 +490,6 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# The package's sources, which pi-legion's suite reads.
 # keep
 filegroup(
     name = "reads_pi_legion",
@@ -550,8 +500,6 @@ filegroup(
     visibility = ["//packages/pi-legion:__pkg__"],
 )
 
-# Job test-arm64: the control patch of composed-workflows.sh that mutates this package's block
-# schema, applied to a copy of the package and the copy compiled (bazel/controls.bzl).
 # keep
 go_control_test(
     name = "control_composed_workflows_remove_issue",

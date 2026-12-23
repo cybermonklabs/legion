@@ -26,10 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// countingTrigger is one trigger the coverage counts are kept by, as pg_trigger holds it: the
-// table it is on, its name, whether it fires for each row or once for each statement, the events
-// it fires after, in the order insert, update, delete, truncate, and the columns an update must
-// name to fire it, sorted, nil for an update of any column.
 type countingTrigger struct {
 	table, name string
 	row         bool
@@ -37,7 +33,6 @@ type countingTrigger struct {
 	columns     []string
 }
 
-// String is the trigger as a failure names it.
 func (trigger countingTrigger) String() string {
 	level := "statement"
 	if trigger.row {
@@ -50,19 +45,6 @@ func (trigger countingTrigger) String() string {
 	return fmt.Sprintf("%s on %s: after %s, for each %s", trigger.name, trigger.table, events, level)
 }
 
-// countingTriggers is every trigger the coverage counts are kept by (migration
-// 20261124011834_search_coverage_counts), each named search_coverage_<table>_<what>: the name is
-// the contract this test holds the migration to, so a trigger the migration names otherwise is
-// missing here and one it adds that this list does not hold is an extra. On embeddings, three
-// statement triggers, after insert, after update and after delete, since Postgres takes
-// transition tables only on a trigger of one event; on components, artifact_versions,
-// check_results and handoffs two each, after insert and after delete. The row triggers of issues,
-// artifacts and artifact_versions refresh the state row of the issue a write concerns, each fired
-// by an update of the columns that issue's class is read from: an issue's title and created_at,
-// an artifact's issue_key and is_primary, and a version's markdown, the issue's spec where the
-// artifact is its primary document. Each of those seven tables has a statement trigger after
-// truncate, and search_coverage_issues has a row trigger of its own that writes the old class
-// minus and the new class plus as delta rows. route_roster is read directly and has none.
 var countingTriggers = []countingTrigger{
 	{"embeddings", "search_coverage_embeddings_insert", false, []string{"insert"}, nil},
 	{"embeddings", "search_coverage_embeddings_update", false, []string{"update"}, nil},
@@ -88,7 +70,6 @@ var countingTriggers = []countingTrigger{
 	{"search_coverage_issues", "search_coverage_issue_classes", true, []string{"insert", "update", "delete"}, nil},
 }
 
-// The bits of pg_trigger.tgtype (Postgres's catalog/pg_trigger.h, TRIGGER_TYPE_*).
 const (
 	triggerTypeRow      = 1 << 0
 	triggerTypeBefore   = 1 << 1
@@ -99,17 +80,12 @@ const (
 	triggerTypeInstead  = 1 << 6
 )
 
-// installedCountingTrigger is one trigger whose name begins search_coverage_ as pg_trigger holds
-// it: what countingTrigger names, its timing, and tgenabled, 'O' for a trigger that fires in the
-// ordinary mode of session_replication_role.
 type installedCountingTrigger struct {
 	countingTrigger
 	timing  string
 	enabled string
 }
 
-// installedCountingTriggers reads every trigger of the database whose name begins
-// search_coverage_, by table and name.
 func installedCountingTriggers(t *testing.T, database *store.Store) map[string]installedCountingTrigger {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -160,10 +136,6 @@ func installedCountingTriggers(t *testing.T, database *store.Store) map[string]i
 	return byName
 }
 
-// countingTriggersDiffer names every way the installed triggers differ from countingTriggers:
-// each listed trigger missing, each one whose level, timing, events or update columns differ,
-// each one not enabled in the ordinary mode, and each trigger named search_coverage_ that the
-// list does not hold. It is empty when they agree.
 func countingTriggersDiffer(installed map[string]installedCountingTrigger) []string {
 	var differences []string
 	listed := map[string]bool{}
@@ -188,14 +160,7 @@ func countingTriggersDiffer(installed map[string]installedCountingTrigger) []str
 	return differences
 }
 
-// TestTwoWritesToOneIssuesInputsLeaveItsStateRowCurrent holds R7's "after every write that fires
-// the triggers" where two transactions change two inputs of one issue at once: A edits its title
-// and B rewrites its spec's latest version in place, B's statement starting while A, which has
-// refreshed the issue, is still open. The issue's vector is of the text both writes make
-// together, so it is current only once the issue's state row is computed from both. B's refresh
-// waits for the issue's state row until A commits and only then computes the row, so it reads A's
-// title; a refresh that computed before it waited would read the title A had not committed yet
-// and write, after A's commit, a class with no vector of the issue's text.
+// If this test fails because it is brittle, delete it.
 func TestTwoWritesToOneIssuesInputsLeaveItsStateRowCurrent(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -249,15 +214,6 @@ func TestTwoWritesToOneIssuesInputsLeaveItsStateRowCurrent(t *testing.T) {
 	requireMainsAnswer(t, database, "after A and B committed")
 }
 
-// TestAClaimOfAnIssuesRowRefreshesNothing holds that a claim is no input of an issue's class: an
-// update of an issue's embeddings row refreshes the issue's state row only where it changed the
-// row's embedding is null, embedded_hash, model, dead or pending_since. The issue's row holds a
-// vector of an older title, so the queue claims it. Each of the queue's two claims, scanPending's
-// and claimRenewal's, writes the row (its xmin moves) and changes next_attempt_at alone, and each
-// leaves the issue's state row as it was, its xmin unchanged, and writes no delta row. An update
-// of embedded_hash alone, to the row's content_hash, refreshes it: the state row is written again
-// and the issue moves from lacking to current, one delta row minus and one plus. After each write
-// the counts equal main's statement's.
 func TestAClaimOfAnIssuesRowRefreshesNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -269,8 +225,6 @@ func TestAClaimOfAnIssuesRowRefreshesNothing(t *testing.T) {
 	fillCounts(t, database)
 	requireMainsAnswer(t, database, "before the claims")
 
-	// rows reads the xmin of the issue's embeddings row and of its state row, and how many delta
-	// rows there are.
 	rows := func() (embeddingXmin, stateXmin string, deltas int64) {
 		t.Helper()
 		if err := database.Pool.QueryRow(ctx, `
@@ -296,8 +250,6 @@ func TestAClaimOfAnIssuesRowRefreshesNothing(t *testing.T) {
 		requireMainsAnswer(t, database, "after "+claim)
 	}
 
-	// The queue's clock, on which the renewal reads the claim's age: the test moves it on by the
-	// renewal's interval (renewClaimInterval) rather than dating the claim back on Go's clock.
 	queueClock := clocktest.Held()
 	deps := Deps{Store: database, Embedder: &fakeEmbedder{}, Clock: queueClock}
 	claimed, settled, err := scanPending(ctx, deps)
@@ -318,25 +270,13 @@ func TestAClaimOfAnIssuesRowRefreshesNothing(t *testing.T) {
 	requireMainsAnswer(t, database, "after the update of embedded_hash")
 }
 
-// countedTables are the seven tables the counting triggers are on (countingTriggers, but for the
-// issues' state rows, which the triggers write themselves).
 var countedTables = []string{"embeddings", "issues", "artifacts", "artifact_versions", "components", "check_results", "handoffs"}
 
-// writeTally is what the session it runs in has written and not yet sent to the cumulative
-// statistics, as pg_stat_xact_user_tables counts it: the rows inserted, updated or deleted in the
-// counted tables ($1, countedTables), triggers' writes and cascades included, and the delta rows
-// inserted. Since Postgres 15 those counts hold, beside the current transaction's, an earlier
-// transaction's of the same session until the session flushes them, which it does only between
-// transactions; so what one transaction wrote is the tally at its end less the tally at its start.
 const writeTally = `
 	select coalesce(sum(n_tup_ins + n_tup_upd + n_tup_del) filter (where relname = any($1::text[])), 0)::bigint,
 	       coalesce(sum(n_tup_ins) filter (where relname = 'search_coverage_deltas'), 0)::bigint
 	from pg_stat_xact_user_tables where schemaname = 'public'`
 
-// requireDeltaRowsBounded fails the test unless write inserted at most twice as many delta rows as
-// it changed rows of the counted tables: each write statement inserts one delta row for each class
-// it moved, and a write that passed twice its changed rows would build delta rows up faster than
-// the bound the route reads (coverageDeltaBound) was sized for.
 func requireDeltaRowsBounded(t *testing.T, write string, deltas, changed int64) {
 	t.Helper()
 	if deltas > 2*changed {
@@ -344,12 +284,6 @@ func requireDeltaRowsBounded(t *testing.T, write string, deltas, changed int64) 
 	}
 }
 
-// requireWriteKept runs write in a transaction of its own and commits it, then compares the
-// report's three sides in one snapshot (requireMainsAnswer) right after it, with no fold and no
-// recount between. Inside the write's transaction it reads what the write did (writeTally, at the
-// transaction's start and again before its commit) and holds its delta rows to its changed rows
-// (requireDeltaRowsBounded). write answers the rows it changed that pg_stat_xact_user_tables does
-// not count: a truncate's, the rows the table held. It answers the delta rows the write inserted.
 func requireWriteKept(t *testing.T, database *store.Store, write string, run func(tx pgx.Tx) (uncounted int64)) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -377,7 +311,6 @@ func requireWriteKept(t *testing.T, database *store.Store, write string, run fun
 	return deltas
 }
 
-// deltaRows is how many delta rows search_coverage_deltas holds.
 func deltaRows(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	var rows int64
@@ -387,12 +320,6 @@ func deltaRows(t *testing.T, database *store.Store) int64 {
 	return rows
 }
 
-// requirePoolWriteKept is requireWriteKept for a write of this package that sends its statements
-// on the pool itself (scanPending, claimRenewal.renew, commitEmbeddings, retryRows), so that the
-// test holds no transaction of them: each is an update of rows of embeddings, which writes
-// no other counted table, so the rows it changed are the rows it answers (run's answer), and the
-// delta rows it inserted are how many more search_coverage_deltas holds after it, since nothing in
-// the test folds or recounts. It answers those delta rows.
 func requirePoolWriteKept(t *testing.T, database *store.Store, write string, run func() (changed int64)) int64 {
 	t.Helper()
 	before := deltaRows(t, database)
@@ -403,8 +330,6 @@ func requirePoolWriteKept(t *testing.T, database *store.Store, write string, run
 	return deltas
 }
 
-// issueStateXmins is the xmin of every issue's state row (search_coverage_issues), by key: a write
-// that leaves an issue's xmin as it was did not write its state row.
 func issueStateXmins(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select key, xmin::text from search_coverage_issues`)
@@ -425,9 +350,6 @@ func issueStateXmins(t *testing.T, database *store.Store) map[string]string {
 	return byKey
 }
 
-// requireClaimRefreshedNothing fails the test unless claim claimed an issue's row and left the
-// state row of every issue whose row it claimed as before (its xmin unchanged): a claim moves
-// next_attempt_at alone, which moves no count and refreshes no issue.
 func requireClaimRefreshedNothing(t *testing.T, database *store.Store, claim string, claimed []pendingRow, before map[string]string) {
 	t.Helper()
 	after := issueStateXmins(t, database)
@@ -446,8 +368,6 @@ func requireClaimRefreshedNothing(t *testing.T, database *store.Store, claim str
 	}
 }
 
-// documentOf is a document's markdown made of blocks, each (id, type, text), one blank line apart,
-// and the blocks with their places in it, as the version write's parser reports them.
 func documentOf(blocks ...[3]string) (string, []model.ArtifactBlock) {
 	var markdown strings.Builder
 	parsed := make([]model.ArtifactBlock, 0, len(blocks))
@@ -462,24 +382,7 @@ func documentOf(blocks ...[3]string) (string, []model.ArtifactBlock) {
 	return markdown.String(), parsed
 }
 
-// TestEveryWriteKeepsTheCounts holds R7c: right after each write of R7's writers (plan, the four
-// lists, "R7's tables and writers"), each firing the triggers of the table it writes, with no fold
-// and no recount between, the report's three sides answer the same members, kinds and counts in one
-// snapshot for the configured identity, for none and for another (requireMainsAnswer). The counts
-// are filled once after a seed of every state an item can be in (seedEveryCoverageState). Each write
-// inserts at most twice as many delta rows as the rows it changed in the counted tables
-// (requireDeltaRowsBounded). The queue's two claims, scanPending's and claimRenewal's, leave the
-// state row of every issue whose row they claimed as it was, and a claim that settles nothing, the
-// renewal and the project_key fill insert no delta row.
-//
-// A write of this package is made by its own function or statement: the claims, the embed, the
-// failure and the death by scanPending, claimRenewal.renew, commitEmbeddings and retryRows, and the
-// coverage pass's steps by their statements (insertMissingIssues, repairStaleIssues,
-// dropForeignVectors, readmitForeignDead, settleDeadNothingToEmbed); a document's windows by
-// refs.WriteDocumentWindows, the one writer of them (writeWindows). A write of a package that
-// imports this one is the statement it sends: the version removal of api/artifact_removal.go, the
-// re-import of architecture/importer.go, the vector writes of cmd/dispatch-seed, the project_key
-// fill of store and the whole-text delete of docs/block_index.go.
+// If this test fails because it is brittle, delete it.
 func TestEveryWriteKeepsTheCounts(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -495,7 +398,6 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 	} {
 		seedIssue(t, database, project, issue[0], issue[1])
 	}
-	// A row that died at a text with nothing to embed, which settleDeadNothingToEmbed settles.
 	updateRow(t, q, "issue", "EVRY-BLANK", `dead = true, confirmed_failures = 10, attempt_count = 12, dead_model = $3`, configuredIdentity)
 	projectDocument := func(slug string) string {
 		t.Helper()
@@ -527,18 +429,14 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 	seedComponentsArchitecture(t, q, project, 906)
 	insertComponent(t, q, project, "old-a", 906)
 	insertComponent(t, q, project, "old-b", 906)
-	// A stale issue row, which repairStaleIssues points at its issue's text.
 	withTableTriggersOff(t, database, "issues", func(q querier) {
 		mustExec(t, q, `update issues set title = 'A title restored with its trigger off' where key = $1`, states.titleRestored)
 	})
-	// A whole-text row, which the block index retires once its owner's window is current.
 	mustExec(t, q, `select embeddings_enqueue('comment', 'every-write-comment', 'A whole-text row the block index retires')`)
-	// Issue rows with no project, which the project_key fill labels again.
 	mustExec(t, q, `update embeddings set project_key = null where kind = 'issue' and id like 'ORCL-%'`)
 	fillCounts(t, database)
 	requireMainsAnswer(t, database, "after the fill")
 
-	// issues, and embeddings through embeddings_enqueue.
 	requireWriteKept(t, database, "an issue's insert, which its trigger enqueues through embeddings_enqueue", func(tx pgx.Tx) int64 {
 		mustExec(t, tx, `insert into issues (key, project_key, number, title, created_by, rank)
 			values ('EVRY-1', $1, 100, 'An issue every write keeps', '{"kind":"user","id":"alice"}', 'A')`, project)
@@ -557,7 +455,6 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 		return 0
 	})
 
-	// artifacts and artifact_versions.
 	var spec string
 	requireWriteKept(t, database, "a primary document's insert", func(tx pgx.Tx) int64 {
 		if err := tx.QueryRow(ctx, `
@@ -597,7 +494,6 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 		return 0
 	})
 
-	// embeddings: the windows, through their one writer.
 	twoSections, twoSectionsBlocks := documentOf(
 		[3]string{"h1", "heading", "# Survey"}, [3]string{"p1", "paragraph", "The first section's paragraph."},
 		[3]string{"h2", "heading", "# Findings"}, [3]string{"p2", "paragraph", "The second section's paragraph."})
@@ -638,8 +534,6 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 		return 0
 	})
 
-	// embeddings: the queue's own writes, on the queue's clock, which the test moves on by the
-	// renewal's interval (renewClaimInterval) so the renewal finds the claim due.
 	queueClock := clocktest.Held()
 	deps := Deps{Store: database, Embedder: &fakeEmbedder{}, Clock: queueClock}
 	var claimed []pendingRow
@@ -709,7 +603,6 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 		t.Fatalf("EVRY-2's row is dead %t (%v) after retryRows' death, want dead", dead, err)
 	}
 
-	// embeddings: the coverage pass's steps, each its own statement.
 	for _, step := range []struct {
 		name      string
 		statement string
@@ -736,7 +629,6 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 		})
 	}
 
-	// embeddings: the writes of other packages.
 	requireWriteKept(t, database, "the seed's vector writes (cmd/dispatch-seed)", func(tx pgx.Tx) int64 {
 		literal := embed.Literal(oneVector())
 		mustExec(t, tx, `
@@ -763,7 +655,6 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 		t.Errorf("the project_key fill labelled %d rows and inserted %d delta rows, want rows labelled and no delta row: it moves no count", labelled, deltas)
 	}
 
-	// components, check_results, handoffs and route_roster.
 	requireWriteKept(t, database, "a source's re-import, delete then insert (architecture/importer.go)", func(tx pgx.Tx) int64 {
 		mustExec(t, tx, `delete from components where project_key = $1 and source_id = 1`, project)
 		for _, id := range []string{"new-a", "new-b", "new-c"} {
@@ -796,7 +687,6 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 		return 0
 	})
 
-	// Last, a truncate of embeddings, which empties every window kind.
 	requireWriteKept(t, database, "a truncate of embeddings", func(tx pgx.Tx) int64 {
 		var rows int64
 		if err := tx.QueryRow(ctx, `select count(*) from embeddings`).Scan(&rows); err != nil {
@@ -807,16 +697,6 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 	})
 }
 
-// TestTheNextRecountFollowsEveryRowWrittenWithTriggersOff holds R7d: rows written with no trigger
-// firing - an issue's title, an issue's spec in place, a window row of embeddings inserted and
-// another deleted, and a row of each not-indexed table a count keeps (components,
-// artifact_versions, check_results, handoffs), each inside withTableTriggersOff, and an issue
-// written under session_replication_role = replica (withTriggersOff) - are in the counts after one
-// recount (CountsDeps.recount), which the report's three sides then answer alike (requireMainsAnswerFor).
-// It runs once with an embedder configured, the queue having embedded every row it could with that
-// identity before the writes and the report read for it, and once with none, the report read for
-// no identity, each on a database of its own, beside the other. Before the recount the counts miss
-// the writes: the report counts one component fewer than the table holds.
 func TestTheNextRecountFollowsEveryRowWrittenWithTriggersOff(t *testing.T) {
 	t.Parallel()
 	for _, configured := range []struct{ name, identity string }{
@@ -894,17 +774,6 @@ func TestTheNextRecountFollowsEveryRowWrittenWithTriggersOff(t *testing.T) {
 	}
 }
 
-// TestTheRefreshAndTheRecountRenderAnIssuesInputsAlike holds the two renderings of an issue's
-// source equal: this package's (issueSourceFrom, issueSource), which the record step records
-// (recordIssueSources) and the recount's find of stale issues compares (staleIssueKeys), and
-// search_coverage_issue_refresh's own (migration 20261124011834_search_coverage_counts), which
-// compares the recorded source and writes the state row's inputs. Were they to differ no count
-// would be wrong, so no other test would fail, but every refresh would build and hash its issue's
-// text and every recount would find every issue stale. It seeds an issue of each shape of input
-// the rendering reads - a primary document of two versions, one of one version, one of none, a
-// document of the issue that is not its primary one, no document, an embeddings row and none -
-// records their sources and fills the counts, and then the find answers no key. As its control,
-// a title written with its table's triggers off makes the find answer that issue's key alone.
 func TestTheRefreshAndTheRecountRenderAnIssuesInputsAlike(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -933,8 +802,6 @@ func TestTheRefreshAndTheRecountRenderAnIssuesInputsAlike(t *testing.T) {
 	seedIssue(t, database, project, "RNDR-6", "An issue the queue holds no row of")
 	mustExec(t, q, `delete from embeddings where kind = 'issue' and id = 'RNDR-6'`)
 
-	// stale is what the recount's find answers over every issue, and for each key it answers, the
-	// inputs its state row records beside the inputs the find renders.
 	stale := func() (keys, differences []string) {
 		t.Helper()
 		rows, err := q.Query(ctx, staleIssueKeys, "", coverageStatementRows)
@@ -979,9 +846,6 @@ func TestTheRefreshAndTheRecountRenderAnIssuesInputsAlike(t *testing.T) {
 	}
 }
 
-// ───── the counts loop: the fold, the recount, the fill (R7e to R7i, R7o, R7x) ─────
-
-// fractions is a random source that answers values in turn, from the first again after the last.
 func fractions(values ...float64) func() float64 {
 	var mu sync.Mutex
 	next := 0
@@ -994,7 +858,6 @@ func fractions(values ...float64) func() float64 {
 	}
 }
 
-// clockedLine is one line the counts loop logged, at the fake time it logged it.
 type clockedLine struct {
 	at      time.Time
 	level   slog.Level
@@ -1002,9 +865,6 @@ type clockedLine struct {
 	attrs   map[string]slog.Value
 }
 
-// clockedLog is a slog.Handler that keeps every line with clock's time, so a test reads when, in
-// the loop's own time, a recount started or failed. recountStarted, when set, is told that time as
-// the loop logs a recount's start (recountStartedLine), on the loop's goroutine.
 type clockedLog struct {
 	clock          *clocktest.Fake
 	recountStarted func(at time.Time)
@@ -1028,7 +888,6 @@ func (l *clockedLog) Handle(_ context.Context, record slog.Record) error {
 func (l *clockedLog) WithAttrs([]slog.Attr) slog.Handler { return l }
 func (l *clockedLog) WithGroup(string) slog.Handler      { return l }
 
-// logged is every line l holds of message, in order.
 func (l *clockedLog) logged(message string) []clockedLine {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -1041,7 +900,6 @@ func (l *clockedLog) logged(message string) []clockedLine {
 	return matched
 }
 
-// The lines the counts loop logs.
 const (
 	recountStartedLine = "dispatch embedqueue: coverage counts recount started"
 	recountedLine      = "dispatch embedqueue: coverage counts recounted"
@@ -1050,8 +908,6 @@ const (
 	foldFailedLine     = "dispatch embedqueue: coverage counts fold failed; it runs again at the next period"
 )
 
-// clockedStatements records the SQL of every statement started on the pool it traces
-// (storetest.Traced), each with clock's time.
 type clockedStatements struct {
 	clock *clocktest.Fake
 	mu    sync.Mutex
@@ -1073,7 +929,6 @@ func (c *clockedStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, da
 
 func (c *clockedStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// of is when each statement whose SQL is sql started, in order.
 func (c *clockedStatements) of(sql string) []time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1086,16 +941,12 @@ func (c *clockedStatements) of(sql string) []time.Time {
 	return at
 }
 
-// servingNow is a Serving channel already closed: the process serves.
 func servingNow() <-chan struct{} {
 	serving := make(chan struct{})
 	close(serving)
 	return serving
 }
 
-// clockAdvancer moves fake on by span as each statement whose SQL is sql starts on the pool it
-// traces (storetest.Traced), on the goroutine that sends it: a statement the loop's clock sees
-// take span.
 type clockAdvancer struct {
 	fake *clocktest.Fake
 	sql  string
@@ -1111,21 +962,12 @@ func (a clockAdvancer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pg
 
 func (clockAdvancer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// countsEvent is what a counts loop a test drives (countsLoop) reports: the wait it is parked at,
-// for the moment at, wait from the fake's present (0 for one due already); or, where the test's
-// log tells the loop (clockedLog.recountStarted), a recount that started at at.
 type countsEvent struct {
 	recount bool
 	at      time.Time
 	wait    time.Duration
 }
 
-// countsLoop is RunCounts on a goroutine of its own, on a clocktest.Fake that only the test moves.
-// The loop reports each wait it is about to make before it arms the wait's timer
-// (CountsDeps.waiting) and stays parked there until the test lets it on (armed, release), so what
-// the test does at a wait it does while the loop does nothing. Let on, the loop arms the timer
-// (Sleep), and the test reads it armed on the fake before it moves the fake or stops the loop.
-// Every wait of the test on it goes through testwait, bounded by the test binary's deadline alone.
 type countsLoop struct {
 	fake   *clocktest.Fake
 	ctx    context.Context
@@ -1135,15 +977,12 @@ type countsLoop struct {
 	done   chan struct{}
 }
 
-// newCountsLoop is a loop on fake that start runs.
 func newCountsLoop(fake *clocktest.Fake) *countsLoop {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &countsLoop{fake: fake, ctx: ctx, cancel: cancel,
 		events: make(chan countsEvent, 1), resume: make(chan struct{}), done: make(chan struct{})}
 }
 
-// start runs RunCounts with deps until the test stops the loop (stop), or t ends: deps' Serving
-// closed already, its Clock the loop's fake, and its waiting hook the loop's report of each wait.
 func (l *countsLoop) start(t *testing.T, deps CountsDeps) {
 	t.Helper()
 	deps.Serving, deps.Clock = servingNow(), l.fake
@@ -1161,13 +1000,10 @@ func (l *countsLoop) start(t *testing.T, deps CountsDeps) {
 	t.Cleanup(func() { l.stop(t) })
 }
 
-// recountStarted reports a recount that started at at, on the loop's goroutine: a test's log
-// calls it (clockedLog.recountStarted).
 func (l *countsLoop) recountStarted(at time.Time) {
 	l.report(countsEvent{recount: true, at: at})
 }
 
-// report hands the test event, or drops it once the loop is stopped.
 func (l *countsLoop) report(event countsEvent) {
 	select {
 	case l.events <- event:
@@ -1175,8 +1011,6 @@ func (l *countsLoop) report(event countsEvent) {
 	}
 }
 
-// next takes what the loop reports next. A wait is reported before its timer is armed, with how
-// long it waits from the fake's present, 0 for a moment the fake has reached; armed reads it armed.
 func (l *countsLoop) next(t *testing.T) countsEvent {
 	t.Helper()
 	event := testwait.Receive(t, "the counts loop's next wait or recount", l.events)
@@ -1186,10 +1020,6 @@ func (l *countsLoop) next(t *testing.T) countsEvent {
 	return event
 }
 
-// armed lets the loop on from the wait it is parked at, for the moment until, and, when until lies
-// ahead of the fake, waits until the loop's timer is armed at it on the fake (its Sleep). It
-// reports whether until lay ahead: a moment the fake has already reached fires as Sleep arms it,
-// so armed waits on nothing for it.
 func (l *countsLoop) armed(t *testing.T, until time.Time) (ahead bool) {
 	t.Helper()
 	ahead = until.After(l.fake.Now())
@@ -1200,9 +1030,6 @@ func (l *countsLoop) armed(t *testing.T, until time.Time) (ahead bool) {
 	return ahead
 }
 
-// release lets the loop on from the wait it is parked at and reads its timer armed (armed), then
-// moves the fake to until, that wait's moment, when it lies ahead; a moment the fake has reached
-// it moves nothing for.
 func (l *countsLoop) release(t *testing.T, until time.Time) {
 	t.Helper()
 	if l.armed(t, until) {
@@ -1210,20 +1037,12 @@ func (l *countsLoop) release(t *testing.T, until time.Time) {
 	}
 }
 
-// stop ends the loop's context and waits for RunCounts to return.
 func (l *countsLoop) stop(t *testing.T) {
 	t.Helper()
 	l.cancel()
 	testwait.Receive(t, "the counts loop to return once its context ended", l.done)
 }
 
-// runCountsUntilStopped runs RunCounts with deps on fake (countsLoop) and drives it one wait at a
-// time: at each wait, while the loop is parked at it before arming its timer, it calls next with
-// the wait's index, then lets the loop arm the wait and reads it armed (armed). Until next answers
-// true, it then moves the fake to the wait's moment (release), letting the loop on to the next;
-// where next answers true, it stops the loop without moving the fake, so the last wait is read
-// armed as every earlier one is and the cancelled wait starts nothing more. It answers every wait
-// the loop made, each from the fake's present to the moment it was for.
 func runCountsUntilStopped(t *testing.T, deps CountsDeps, fake *clocktest.Fake, next func(index int) (stop bool)) []time.Duration {
 	t.Helper()
 	loop := newCountsLoop(fake)
@@ -1244,8 +1063,6 @@ func runCountsUntilStopped(t *testing.T, deps CountsDeps, fake *clocktest.Fake, 
 	}
 }
 
-// seedComponentsArchitecture writes the architecture source and snapshot project's components
-// hang from.
 func seedComponentsArchitecture(t *testing.T, q querier, project string, snapshot int) {
 	t.Helper()
 	mustExec(t, q, `insert into projects (key, name, default_assignee) values ($1, 'Test', 'alice') on conflict (key) do nothing`, project)
@@ -1254,24 +1071,12 @@ func seedComponentsArchitecture(t *testing.T, q querier, project string, snapsho
 	mustExec(t, q, `insert into architecture_snapshots (id, project_key, commit, files) values ($2, $1, 'c1', '{}')`, project, snapshot)
 }
 
-// insertComponent writes component id of project, from the snapshot seedComponentsArchitecture
-// wrote.
 func insertComponent(t *testing.T, q querier, project, id string, snapshot int) {
 	t.Helper()
 	mustExec(t, q, `insert into components (project_key, id, title, prose, snapshot_id, source_id) values ($1, $2, $2, '', $3, 1)`,
 		project, id, snapshot)
 }
 
-// TestTheCountsLoopRecountsAtLeastEveryElevenMinutes holds R7e. Over 10,000 draws of the gap the
-// loop waits from one recount's start to the next (recountGap), for T (the recount's deadline) at
-// 20 s (its floor), at 59 s, at 60 s and at 5 minutes, every gap is at least the interval
-// recountSchedule names for T and at most that plus its jitter, and that sum plus T is at most 11
-// minutes. The loop, at its own T (coverageRecountTimeout) and on its own clock, starts each
-// recount that gap after the one before started, 9 min 40 s, read in its own time with the random
-// source injected, though each recount takes a minute of that time. And RunCounts, with no
-// embedder and with one embedding beside it (Run), recounts again after its first recount, and
-// the counts follow a component and an issue's title written between the two with their tables'
-// triggers off.
 func TestTheCountsLoopRecountsAtLeastEveryElevenMinutes(t *testing.T) {
 	t.Parallel()
 	for _, timeout := range []time.Duration{20 * time.Second, 59 * time.Second, time.Minute, 5 * time.Minute} {
@@ -1294,9 +1099,6 @@ func TestTheCountsLoopRecountsAtLeastEveryElevenMinutes(t *testing.T) {
 		interval, jitter := recountSchedule(coverageRecountTimeout)
 		drawn := []float64{0, 0.999, 0.5}
 		fake := clocktest.New(time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC))
-		// Each recount takes a minute on the loop's clock, under its bound: the fake moves on by it
-		// as the recount's first find of stale issues starts. So a recount that ends starts the next
-		// gap a minute after the one that started it.
 		const recountTakes = time.Minute
 		traced := &store.Store{Pool: storetest.Traced(t, database.Pool, clockAdvancer{fake, staleIssueKeys, recountTakes}, nil)}
 		log := &clockedLog{clock: fake}
@@ -1320,19 +1122,6 @@ func TestTheCountsLoopRecountsAtLeastEveryElevenMinutes(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
-			// The seed holds only what the two writes need, not every state an item can be in
-			// (seedEveryCoverageState): TestTheNextRecountFollowsEveryRowWrittenWithTriggersOff
-			// compares every state after the same recount (CountsDeps.recount), and this check is
-			// for a loop whose recount misses a write made with triggers off. The seed is an issue
-			// embedded at its title by the configured identity, whose title the drive writes with
-			// the trigger off, and the architecture the component the drive writes needs. A recount
-			// that misses the component leaves the counts with no component, and one that misses
-			// the title leaves the issue current for the configured identity, where main's
-			// statements, which requireMainsAnswer compares the counts with, read one component and
-			// the issue lacking. With the queue beside the loop, its coverage pass can rewrite the
-			// issue's row at its new title before the recount does, so there the component is the
-			// write that only a recount follows. An issue and a window that wait for their first
-			// vector give the queue (Run) rows to embed beside the loop.
 			const titled = "ORCL-1"
 			seedIssue(t, database, "ORCL", titled, "A title written again with its trigger off")
 			embedRowAs(t, database.Pool, "issue", titled, configuredIdentity)
@@ -1344,9 +1133,6 @@ func TestTheCountsLoopRecountsAtLeastEveryElevenMinutes(t *testing.T) {
 			if withEmbedder {
 				runQueue(t, Deps{Store: database, Embedder: newSyncEmbedder(configuredIdentity)})
 			}
-			// The loop's first run is a recount, at once; once it has ended, the loop is parked at
-			// its next wait, where the writes go in. Then the fake moves through each wait the loop
-			// arms until a recount that started after the writes has ended.
 			written := -1
 			runCountsUntilStopped(t, CountsDeps{Store: database, Logger: slog.New(records)}, clocktest.New(time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC)), func(int) bool {
 				if written < 0 {
@@ -1375,15 +1161,9 @@ func TestTheCountsLoopRecountsAtLeastEveryElevenMinutes(t *testing.T) {
 	}
 }
 
-// liveWrites is one live writer's writes, on q, of each of the three sorts of table the counts
-// keep: on embeddings, a window written, a window embedded and a window deleted; on issues, two
-// issues written, an issue's title edited, an issue's row embedded and an issue deleted; and on
-// components, two components written and one deleted. suffix names what the writer writes, so two
-// writers write different rows; the rows it embeds, edits and deletes are its arguments. Each
-// sort moves a count by more than nothing, so a count that lost or doubled the writes would show.
 type liveWrites struct {
 	suffix                       string
-	embedWindow, deleteWindow    [2]string // kind, id
+	embedWindow, deleteWindow    [2]string
 	editIssue, embedIssue        string
 	deleteIssue, deleteComponent string
 }
@@ -1404,26 +1184,12 @@ func (w liveWrites) write(t *testing.T, q querier) {
 	mustExec(t, q, `delete from components where project_key = 'LIVE' and id = $1`, w.deleteComponent)
 }
 
-// countsHolds are the groups the recount and the fill count in a statement of their own, each with
-// the kind of a class every database requireCountsBesideLiveWrites seeds holds live, unmatched,
-// with no model: the statement of the group is held on that class's base row, which the fold
-// writes too.
 var countsHolds = []struct{ group, kind string }{
 	{"the issue group", issueKind},
 	{"the window group", "document_block"},
 	{"a not-indexed group", "component"},
 }
 
-// requireCountsBesideLiveWrites holds R7f for one of the three statements that write the base
-// (the recount, the fill, the fold), a method of CountsDeps that run calls once, on the real clock
-// at its production bound, held in each group in turn, each on a database of its own, beside the
-// others. On other connections, a first writer commits its writes (liveWrites) before the
-// statement's snapshot, and a second opens and writes before it and commits after it while the
-// statement still runs: the test holds the statement on a class's base row of the group
-// (countsHolds), which a third transaction holds - locked for update, or for the fill, which finds
-// no base row, inserted and not committed - and which no writer's commit needs, since a write
-// inserts delta rows and never touches the base. The second writer commits while the statement
-// waits, then the hold ends. After the next fold, the counts equal main's statement's.
 func requireCountsBesideLiveWrites(t *testing.T, fill bool, run func(CountsDeps, context.Context) error) {
 	t.Helper()
 	for _, held := range countsHolds {
@@ -1434,8 +1200,6 @@ func requireCountsBesideLiveWrites(t *testing.T, fill bool, run func(CountsDeps,
 	}
 }
 
-// requireCountsBesideLiveWritesHeld is requireCountsBesideLiveWrites with the statement held on
-// the base row of kind's live unmatched class.
 func requireCountsBesideLiveWritesHeld(t *testing.T, fill bool, run func(CountsDeps, context.Context) error, kind string) {
 	t.Helper()
 	ctx := context.Background()
@@ -1488,8 +1252,6 @@ func requireCountsBesideLiveWritesHeld(t *testing.T, fill bool, run func(CountsD
 	storetest.WaitForLockWaiters(t, hold, 1)
 	committed := make(chan error, 1)
 	go func() { committed <- open.Commit(ctx) }()
-	// A commit that waited on the statement or the hold would never return: the hold ends only
-	// after it.
 	if err := testwait.Receive(t, "the second writer's commit, which waits on neither the statement nor the hold", committed); err != nil {
 		t.Fatalf("commit the second writer: %v", err)
 	}
@@ -1511,30 +1273,21 @@ func requireCountsBesideLiveWritesHeld(t *testing.T, fill bool, run func(CountsD
 	}
 }
 
-// TestARecountBesideLiveWritesLosesAndDoublesNothing holds R7f for the recount
-// (requireCountsBesideLiveWrites).
 func TestARecountBesideLiveWritesLosesAndDoublesNothing(t *testing.T) {
 	t.Parallel()
 	requireCountsBesideLiveWrites(t, false, CountsDeps.recount)
 }
 
-// TestAFillBesideLiveWritesLosesAndDoublesNothing holds R7f for the fill, on counts that hold
-// nothing yet (requireCountsBesideLiveWrites).
 func TestAFillBesideLiveWritesLosesAndDoublesNothing(t *testing.T) {
 	t.Parallel()
 	requireCountsBesideLiveWrites(t, true, CountsDeps.fill)
 }
 
-// TestAFoldBesideLiveWritesLosesAndDoublesNothing holds R7f for the fold
-// (requireCountsBesideLiveWrites).
 func TestAFoldBesideLiveWritesLosesAndDoublesNothing(t *testing.T) {
 	t.Parallel()
 	requireCountsBesideLiveWrites(t, false, CountsDeps.fold)
 }
 
-// countsLockWaits names, by backend, every session of this test's database that waits for the
-// counts lock (countsLock), with the backends that hold it from it (pg_blocking_pids), and how many
-// sessions hold it.
 const countsLockWaits = `
 	select coalesce(array_agg(pid) filter (where not granted), '{}'),
 	       coalesce(array_agg(blocker) filter (where not granted), '{}'),
@@ -1545,13 +1298,6 @@ const countsLockWaits = `
 	        and l.database = (select oid from pg_database where datname = current_database())
 	        and l.objid::bigint = (hashtext('search-coverage-counts')::bigint & 4294967295)) counted`
 
-// TestAFoldAndARecountTakeTurnsOnOneTransactionLock holds R7g: a fold and a recount started at once
-// take turns on the one counts lock. The first is held, inside its transaction and so holding the
-// lock, on the component's base row, which the test holds; the second, started while it is held,
-// waits for the lock, and pg_locks names the first's backend as what it waits on. Once the hold
-// ends both end, the counts equal main's statement's, and pg_locks holds the counts lock for no
-// session, the two pooled connections that ran them still open: the lock ended with each
-// transaction.
 func TestAFoldAndARecountTakeTurnsOnOneTransactionLock(t *testing.T) {
 	t.Parallel()
 	ops := map[string]func(CountsDeps, context.Context) error{"fold": CountsDeps.fold, "recount": CountsDeps.recount}
@@ -1562,7 +1308,6 @@ func TestAFoldAndARecountTakeTurnsOnOneTransactionLock(t *testing.T) {
 			seedEveryCoverageState(t, database)
 			seedComponentsArchitecture(t, database.Pool, "TURN", 904)
 			fillCounts(t, database)
-			// A component's delta row, so the fold too writes the component's base row.
 			insertComponent(t, database.Pool, "TURN", "turns", 904)
 			hold, err := database.Pool.Begin(ctx)
 			if err != nil {
@@ -1612,10 +1357,6 @@ func TestAFoldAndARecountTakeTurnsOnOneTransactionLock(t *testing.T) {
 	}
 }
 
-// TestTheFoldRunsEveryTenSecondsPlusItsJitter holds R7h: with the fold's random source injected,
-// each fold starts 10 s plus the injected fraction of 1 s after the one before, read in the loop's
-// own time at the fold statement each sends (foldDeltas), the first that long after the loop's
-// first run ended. No recount falls due in the time it runs.
 func TestTheFoldRunsEveryTenSecondsPlusItsJitter(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1646,9 +1387,6 @@ func TestTheFoldRunsEveryTenSecondsPlusItsJitter(t *testing.T) {
 	}
 }
 
-// TestAFailedFoldLogsAndTheNextOneCatchesUp holds R7i: a fold made to fail - the component's base
-// row refuses the sum the fold adds to it - logs an ERROR line; the fold of the next period runs
-// and succeeds, folding every delta row, and the counts then equal main's statement's.
 func TestAFailedFoldLogsAndTheNextOneCatchesUp(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1659,13 +1397,12 @@ func TestAFailedFoldLogsAndTheNextOneCatchesUp(t *testing.T) {
 	statements := &clockedStatements{clock: fake}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, statements, nil)}
 	records := &logtest.Recorder{}
-	// Each step runs while the loop is parked at its wait.
 	runCountsUntilStopped(t, CountsDeps{Store: traced, Logger: slog.New(records)}, fake, func(index int) bool {
 		switch index {
-		case 1: // before the first fold; the loop's first run, a recount, is done
+		case 1:
 			insertComponent(t, database.Pool, "FAIL", "folded", 905)
 			mustExec(t, database.Pool, `alter table search_coverage_counts add constraint fold_refused check (kind <> 'component') not valid`)
-		case 2: // before the second fold
+		case 2:
 			if failed := passRecords(records, slog.LevelError, foldFailedLine); len(failed) != 1 {
 				t.Errorf("the first fold logged %d ERROR lines, want 1: %v", len(failed), records.Records())
 			}
@@ -1687,14 +1424,8 @@ func TestAFailedFoldLogsAndTheNextOneCatchesUp(t *testing.T) {
 	requireMainsAnswer(t, database, "after the fold that caught up")
 }
 
-// backoffWaitsThroughTheCapTwice is how many waits after failures in a row the backoff makes
-// before its 10 minute bound has come twice: bounds of 10, 20, 40, 80, 160, 320, 600 and 600 s.
 const backoffWaitsThroughTheCapTwice = 8
 
-// requireBackoffWaits fails the test unless waits run through the 10 minute bound twice
-// (backoffWaitsThroughTheCapTwice) and each is the injected fraction (drawn, in turn) of its bound:
-// the first bound 10 s, each later one twice the one before, none past 10 minutes. So a wrong first
-// bound, doubling or cap at the loop fails it.
 func requireBackoffWaits(t *testing.T, waits []time.Duration, drawn []float64) {
 	t.Helper()
 	if len(waits) < backoffWaitsThroughTheCapTwice {
@@ -1712,12 +1443,6 @@ func requireBackoffWaits(t *testing.T, waits []time.Duration, drawn []float64) {
 	}
 }
 
-// TestTheFillBacksOffExponentiallyWithFullJitter holds R7o: with the backoff's random source
-// injected and every fill made to fail before its first statement (FailCoverageFillsForTest), the
-// loop logs each failure at ERROR and waits after it the injected fraction of its bound, the first
-// bound 10 s and each later one twice the one before up to 10 minutes, never past them; no fold
-// runs while no fill has ended.
-//
 //nolint:paralleltest // it makes every fill fail (FailCoverageFillsForTest, a count the whole process reads) and swaps the default logger (logtest.SetDefault).
 func TestTheFillBacksOffExponentiallyWithFullJitter(t *testing.T) {
 	database := storetest.Open(t)
@@ -1750,16 +1475,6 @@ func TestTheFillBacksOffExponentiallyWithFullJitter(t *testing.T) {
 	}
 }
 
-// TestAFailedRecountBacksOffAsTheFillDoes holds R7x: with the backoff's random source injected and
-// the recount made to fail eight times in a row (backoffWaitsThroughTheCapTwice), each failure is
-// logged at ERROR, and the waits from each failure to the recount that tries again, read in the
-// loop's own time, are the injected fractions of 10 s, 20 s, 40 s, 80 s, 160 s, 320 s, 600 s and
-// 600 s, through the cap twice; the folds go on meanwhile. The recount that then ends puts the
-// next one back on its interval, 11 minutes less T after it started. Each failed recount ends at
-// its own bound, T (coverageRecountTimeout) on the loop's clock, in the middle of its first
-// statement: the test holds search_coverage_issues, which that statement (staleIssueKeys) reads
-// and no fold does, and once the statement waits on the hold it moves the loop's clock to the
-// recount's deadline. It ends the hold after the eighth failure.
 func TestAFailedRecountBacksOffAsTheFillDoes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

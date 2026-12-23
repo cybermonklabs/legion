@@ -11,14 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestARoleTargetedMessageGivesItsRoleANodeAndAPage is this change's R19 for a message
-// aimed at a role. POST /api/v1/issues/{key}/messages with target "role:X" stores messages.target
-// role:X, which the store census holds role X to (graphcensus's addressedRoles). Its event is a
-// targeted message, which reaches no route (eventDestinations), so no destination of its batch
-// names the role and no resolution reads the role's claim. The batch that records the message
-// writes role X's node, its page and the page's part_of the role all the same, each caused by the
-// message's event, and no held_by, since nothing read who holds the role (deliveredGraph,
-// addressedRoles).
 func TestARoleTargetedMessageGivesItsRoleANodeAndAPage(t *testing.T) {
 	t.Parallel()
 	const role = "targeted-message-reader"
@@ -41,22 +33,6 @@ func TestARoleTargetedMessageGivesItsRoleANodeAndAPage(t *testing.T) {
 	}
 }
 
-// TestARoleAnEventNamesGetsANodeAndAPageWithoutARoute is the same rule for the two other places an
-// event names a role, and for the route a batch never resolves. Each case appends what the API
-// appends and runs one batch over it, and requires the role the event names to hold its node, its
-// page and the page's part_of, caused by that event, whether or not the batch routed anything to
-// the role.
-//
-//   - An agent's route change: patchIssue records the route in its issue.updated event, and a
-//     session's write wakes nobody (events.Broker.Notify), so no destination names the role.
-//   - Two route changes one batch reads: the batch routes both events by the route the issue
-//     holds when it reads them, the second, so only the event's own route names the first. The
-//     second is resolved and keeps its held_by; the first has none.
-//   - A comment's @role: mention on an issue routed to no role: the comment's event names the
-//     mention's target, and comment_deliveries.target holds it, which no route reaches.
-//   - A role a targeted message names that a later event of the same batch routes to: the route
-//     resolves the role's holder, and the message's naming of it, read first, does not take that
-//     resolution away, so the role keeps its held_by.
 func TestARoleAnEventNamesGetsANodeAndAPageWithoutARoute(t *testing.T) {
 	t.Parallel()
 	const first, second = "first-route-of-the-issue", "second-route-of-the-issue"
@@ -165,8 +141,6 @@ func TestARoleAnEventNamesGetsANodeAndAPageWithoutARoute(t *testing.T) {
 	})
 }
 
-// requireRoleNodeAndPage fails unless the store holds role's node and its page live, and the
-// page's one part_of the role, all three caused by the event cause.
 func requireRoleNodeAndPage(t *testing.T, database *store.Store, role string, cause int64) {
 	t.Helper()
 	if node := requireLiveNode(t, database, graphstore.KindRole, role); node.SourceEvent != cause {

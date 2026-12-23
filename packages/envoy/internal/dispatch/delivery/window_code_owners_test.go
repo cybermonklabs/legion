@@ -25,18 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// codeOwnersGitHub is a fake of what a complete pass and a refresh read of each repository of the
-// reconcile: an empty merge queue at base, the open pull requests pulls, as the list and a direct
-// read answer them, the branch's rules, each CODEOWNERS file by its path at any commit, each pull
-// request's files (its whole body listing names where it names one; paged, per_page to a page with
-// a next link, where paged names it; first a 422 with failOnce's body where failOnce names one),
-// and each pull request itself, at the head moved names where it names one. slow, when set, runs
-// as each REST read of a pull request arrives, outside the fake's lock: the place such a read takes
-// its time on the reconcile's clock. slowFiles, when set, runs the same way as each page of a pull
-// request's files arrives, with its number. filesLimited answers each pull request it names with
-// GitHub's exhausted rate limit. It counts the reads of the CODEOWNERS files and of each pull
-// request's files, by number and by repository and number, and fails a read of a team's members,
-// which the window never makes. Every repository answers the same pull requests.
 type codeOwnersGitHub struct {
 	mu                sync.Mutex
 	rules             []any
@@ -49,7 +37,7 @@ type codeOwnersGitHub struct {
 	filesRefused      map[int]bool
 	filesLimited      map[int]bool
 	fileReads         map[int]int
-	listed            map[string]int // reads of each pull request's files, by "owner/repo#number"
+	listed            map[string]int
 	listing           map[int][]byte
 	paged             map[int][]any
 	failOnce          map[int][]byte
@@ -58,25 +46,18 @@ type codeOwnersGitHub struct {
 	noCommit          bool
 	slow              func()
 	slowFiles         func(number int)
-	// slowQuery, when set, runs as each GraphQL query arrives, with its repository and its text,
-	// outside the fake's lock, as slow does.
-	slowQuery func(repo, query string)
+	slowQuery         func(repo, query string)
 }
 
-// codeOwnersRule is a pull_request rule of the branch with parameters.
 func codeOwnersRule(parameters map[string]any) map[string]any {
 	return map[string]any{"type": "pull_request", "parameters": parameters}
 }
 
-// newCodeOwnersReconcile is the reconcile of acme/widgets against g, with #7 and #8 open on main,
-// approved at their heads, their head rows written as their events would have.
 func newCodeOwnersReconcile(t *testing.T, g *codeOwnersGitHub) *WindowReconcile {
 	t.Helper()
 	return newCodeOwnersReconcileOf(t, g, "acme/widgets")
 }
 
-// newCodeOwnersReconcileOf is the reconcile of repos against g, each with #7 and #8 open on main,
-// approved at their heads, their head rows written as their events would have.
 func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string) *WindowReconcile {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
@@ -262,8 +243,6 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 		w.WriteHeader(http.StatusNotFound)
 		mustEncode(t, w, map[string]any{"message": "Not Found"})
 	})
-	// Use the test's deadline for the local HTTP fixture. A real HTTP timeout under load
-	// would start a retry on the reconcile's fake clock, which only the test can advance.
 	client := newAppClient(t, githubtest.Spec{Handle: fake.mux.ServeHTTP},
 		githubapp.WithLimits(ratelimit.New(pool)),
 		githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
@@ -272,8 +251,6 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 	return r
 }
 
-// codeOwnersPass drives the expected retry waits, runs one complete pass, and answers each
-// pull request of the resulting snapshot by number.
 func codeOwnersPass(t *testing.T, r *WindowReconcile, retries ...time.Duration) map[int]mergewindow.PullRequest {
 	t.Helper()
 	if err := callPastPageRetries(t, r, func() error { return r.Pass(t.Context()) }, retries...); err != nil {
@@ -290,7 +267,6 @@ func codeOwnersPass(t *testing.T, r *WindowReconcile, retries ...time.Duration) 
 	return pulls
 }
 
-// file is GitHub's listing of one changed file at path, renamed from previous where it is not "".
 func file(path, previous string) map[string]any {
 	f := map[string]any{"filename": path, "status": "modified"}
 	if previous != "" {
@@ -299,13 +275,10 @@ func file(path, previous string) map[string]any {
 	return f
 }
 
-// sjawhar is the owner set legion's CODEOWNERS file gives the file at path.
 func sjawharOwns(path string) []mergewindow.CodeOwnerSet {
 	return []mergewindow.CodeOwnerSet{{Path: path, Owners: []string{"@sjawhar"}, Members: []string{"sjawhar"}}}
 }
 
-// requireOwners fails t unless p's review rules are rules and its code owners are sets, read, or
-// not read where sets is nil and unread.
 func requireOwners(t *testing.T, step string, p mergewindow.PullRequest, rules mergewindow.ReviewRules, sets []mergewindow.CodeOwnerSet, unread bool) {
 	t.Helper()
 	if p.ReviewRules != rules || !reflect.DeepEqual(p.CodeOwners, sets) || slices.Contains(p.Unread, mergewindow.UnreadCodeOwners) != unread {
@@ -314,16 +287,6 @@ func requireOwners(t *testing.T, step string, p mergewindow.PullRequest, rules m
 	}
 }
 
-// A complete pass reads what the base's pull_request rules require of reviews, and, where they
-// require a code owner's review, the base's CODEOWNERS file, the first of .github/CODEOWNERS,
-// CODEOWNERS and docs/CODEOWNERS at the base's head, and the changed files of each pull request
-// the window reads at its head and base, a renamed file under both its paths, once for each head,
-// and recorded only where GitHub's pull request is at that head and base after the listing. It
-// reads no team's members: a set that names a team is flagged, for GitHub's review decision, which
-// each read of a pull request records at the head it answered. The window's snapshot then holds
-// each pull request's sets of owners; a file or file list it could not read leaves those owners
-// unread, never none, and the pass goes on, while a failed read of the file at the base a good read
-// recorded keeps that read. A pass whose rules need no code owner reads none of them.
 func TestWindowReconcileReadsTheCodeOwners(t *testing.T) {
 	t.Parallel()
 	const legion = "**/AGENTS.md @sjawhar\n**/ARCHITECTURE.md @sjawhar\n**/CLAUDE.md @sjawhar\n**/SKILL.md @sjawhar\nskills/ @sjawhar\n"
@@ -440,10 +403,6 @@ func TestWindowReconcileReadsTheCodeOwners(t *testing.T) {
 	}
 }
 
-// The review rules of a repository row an older release wrote, which holds only the columns'
-// defaults, are no read: each pull request's review rules are unread until a complete read of
-// this release records them. The row is made one an older release wrote by setting its
-// reviews_read false and its review columns to their defaults, as the migration leaves such a row.
 func TestWindowReviewRulesAnOlderReleaseWroteAreUnread(t *testing.T) {
 	t.Parallel()
 	g := &codeOwnersGitHub{rules: []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1})}}
@@ -470,11 +429,6 @@ func TestWindowReviewRulesAnOlderReleaseWroteAreUnread(t *testing.T) {
 	}
 }
 
-// A refresh that confirms a new approval reads that pull request's changed files where the rules
-// require a code owner's review, and wakes the evaluator, so its owners are read at that refresh
-// with no second complete pass. A writer's request for changes, which a review event records
-// unconfirmed, leaves the reviews unread until that refresh's writers-only read returns it; the
-// snapshot then names its writer.
 func TestWindowRefreshReadsANewApprovalsCodeOwners(t *testing.T) {
 	t.Parallel()
 	const legion = "**/SKILL.md @sjawhar\nskills/ @sjawhar\n"
@@ -533,10 +487,6 @@ func TestWindowRefreshReadsANewApprovalsCodeOwners(t *testing.T) {
 	}
 }
 
-// The refresh's read of an approved pull request's files writes only the files table, which
-// notifies nobody, so it wakes the evaluator itself: a refresh whose writers-only read recorded the
-// approval has already woken it, before the files were read. Here #9's approval is recorded by a
-// complete pass whose read of its files GitHub refused, and the files read alone must notify.
 func TestWindowRefreshFileReadWakesTheEvaluator(t *testing.T) {
 	t.Parallel()
 	g := &codeOwnersGitHub{rules: []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
@@ -557,11 +507,6 @@ func TestWindowRefreshFileReadWakesTheEvaluator(t *testing.T) {
 	requireNotifiedBeforeMarker(t, t.Context(), r.pool, conn, mergewindow.MergeWindowChannel, "the refresh's file read", true)
 }
 
-// A complete pass reads its pull requests' files after its write of merge_window_repositories
-// woke the evaluator, so the pass's file reads wake it themselves, and they do so for the lists
-// they recorded when the end of their time cuts them short. Here a first pass records the
-// repository with every list refused; then #7's list is read at once and #8's 30 pages take ten
-// seconds each, and the reads' time ends 25 s in, at #8's third page, inside #8's own bound.
 func TestAPassFileReadWakesTheEvaluatorThoughItsEndCutsTheReads(t *testing.T) {
 	t.Parallel()
 	r, g := newSlowFilesReconcile(t, []string{"acme/widgets"}, 8, 10*time.Second, 8)
@@ -586,7 +531,6 @@ func TestAPassFileReadWakesTheEvaluatorThoughItsEndCutsTheReads(t *testing.T) {
 	requireSlowFilesRead(t, r, "the file reads cut at #8", "acme/widgets", []int{7}, []int{8})
 }
 
-// manyFiles is n changed files, none of them owned.
 func manyFiles(n int) []any {
 	files := make([]any, n)
 	for i := range files {
@@ -595,7 +539,6 @@ func manyFiles(n int) []any {
 	return files
 }
 
-// readCounts is counts as "number:count" pairs in number order.
 func readCounts(counts map[int]int) string {
 	var pairs []string
 	for _, n := range slices.Sorted(maps.Keys(counts)) {
@@ -604,19 +547,12 @@ func readCounts(counts map[int]int) string {
 	return strings.Join(pairs, " ")
 }
 
-// A pull request's file list is that head's answer whatever its size, so no later pass lists it
-// again while the head and base stand. #8 reports a gateway timeout once, then returns a page
-// past the 1 MiB bound of a single GitHub read. #10's eleven files of 1.5 MiB each pass the page
-// bound (githubapp.PollResponseLimit) at 100 to a page and are read 10 to a page, the owned file on
-// the second page. #9's one file passes the bound at either page size and is recorded unread at
-// its head. An oversized refusal is no answer: #11's first listing is a 422 and the second pass
-// reads its files.
 func TestAPassAnswersEachPullRequestsFilesOnceAtItsHead(t *testing.T) {
 	t.Parallel()
 	page := func(name string, bytes int) []byte {
 		return []byte(`[{"filename":"` + name + `","status":"modified","patch":"` + strings.Repeat("a", bytes) + `"}]`)
 	}
-	patch := strings.Repeat("b", 3<<19) // 1.5 MiB
+	patch := strings.Repeat("b", 3<<19)
 	var eleven []any
 	for _, name := range []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j"} {
 		eleven = append(eleven, map[string]any{"filename": "docs/" + name + ".txt", "status": "modified", "patch": patch})
@@ -638,7 +574,6 @@ func TestAPassAnswersEachPullRequestsFilesOnceAtItsHead(t *testing.T) {
 	}
 	g.mu.Unlock()
 	codeOwnersPass(t, r, githubPageRetryWait)
-	// The oversized refusal is no answer: one listing of #11, no retry at 10 a page, no record.
 	g.mu.Lock()
 	refusedReads := g.fileReads[11]
 	g.mu.Unlock()
@@ -659,8 +594,6 @@ func TestAPassAnswersEachPullRequestsFilesOnceAtItsHead(t *testing.T) {
 	g.mu.Lock()
 	listed := readCounts(g.fileReads)
 	g.mu.Unlock()
-	// #9: a page of 100 and a page of 10, both past the bound, on the first pass alone. #10: the
-	// page of 100, then two pages of 10. #11: the refusal, then its files on the second pass.
 	if listed != "7:1 8:2 9:2 10:3 11:2" {
 		t.Fatalf("over two passes the files were listed %s; want 7:1 8:2 9:2 10:3 11:2", listed)
 	}
@@ -673,11 +606,6 @@ func TestAPassAnswersEachPullRequestsFilesOnceAtItsHead(t *testing.T) {
 	}
 }
 
-// A pull request that carries a merge group's change lists about 3,000 changed files, 30 pages of
-// GitHub's file list (on 2026-12-20, #10652 of cybermonklabs/legion listed 2,992). A pass lists
-// those pages once for each head and base: a second pass at the same head lists none of them, and
-// a push lists all 30 again. The owned file is on the last page, so the owners read show the whole
-// list was read.
 func TestAPassListsThirtyPagesOfFilesOnceForEachHead(t *testing.T) {
 	t.Parallel()
 	owned := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
@@ -710,7 +638,6 @@ func TestAPassListsThirtyPagesOfFilesOnceForEachHead(t *testing.T) {
 	}
 }
 
-// Rewriting or replacing a base can change the file list without a push to the pull request's head.
 func TestAForcedBasePushReadsTheMatchingFileListOnce(t *testing.T) {
 	t.Parallel()
 	const repo, sibling, base = "acme/widgets", "acme/other", "stack/base"
@@ -830,11 +757,9 @@ func TestBootstrapSharesARequestBudgetBetweenPassAndApprovalRefresh(t *testing.T
 	}
 	codeOwnersPass(t, r)
 	migrateSavedWindowLists(t, r.pool)
-	// A live mark must not release older rows from the shared catch-up allowance.
 	if _, err := RecordWindowEnvelope(ctx, r.pool, []string{repo}, `{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","forced":"true","after":"replacement"}`); err != nil {
 		t.Fatal(err)
 	}
-	// The 20 pull requests cost 20 pages and a confirmation each, above the catch-up budget.
 	pageFiles := make([]any, 2000)
 	for i := range pageFiles {
 		pageFiles[i] = file(fmt.Sprintf("docs/file-%d", i), "")
@@ -1070,7 +995,6 @@ func TestFlaglessPushAfterBootstrapUsesTheSharedAllowance(t *testing.T) {
 	requireOwners(t, "after allowance reopens", codeOwnersPass(t, r)[7], owned, nil, false)
 }
 
-// A delayed envelope can arrive after the first post-upgrade repair.
 func TestABasePushInTheBootstrapSecondFencesAListing(t *testing.T) {
 	t.Parallel()
 	const repo, path = "acme/widgets", "skills/new/SKILL.md"
@@ -1127,7 +1051,6 @@ func TestABasePushInTheBootstrapSecondFencesAListing(t *testing.T) {
 	requireOwners(t, "after an untimed rollback to a previously marked tip", codeOwnersPass(t, r)[7], owned, sjawharOwns(path), false)
 }
 
-// A pre-push listing that answers late cannot satisfy the new read.
 func TestAForcedBasePushFencesAListingInFlight(t *testing.T) {
 	t.Parallel()
 	const repo, base = "acme/widgets", "stack/base"
@@ -1188,7 +1111,6 @@ func TestAForcedBasePushFencesAListingInFlight(t *testing.T) {
 	}
 }
 
-// An approval refresh must read the same stale lists that the evaluator rejects.
 func TestApprovalRefreshReadsAFileListInvalidatedByAForcePush(t *testing.T) {
 	t.Parallel()
 	const repo, path = "acme/widgets", "skills/new/SKILL.md"

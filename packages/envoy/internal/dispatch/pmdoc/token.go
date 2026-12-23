@@ -63,15 +63,9 @@ func encodeTokenJSON(n *Node, blocks *[]TokenSpan) ([]byte, error) {
 	return encoded, nil
 }
 
-// tokenEncoder is the state of one EncodeTokenJSON call. Each map it encodes is canonicalised as
-// it is written, through the entries stack, rather than copied into a canonical map first, and a
-// node's marks are encoded into one scratch buffer that every node of the call reuses.
 type tokenEncoder struct {
-	blocks *[]TokenSpan
-	// entries holds the entries of every object being written, innermost last: each object pushes
-	// its own, sorts and writes them, and pops them before its enclosing object goes on.
-	entries []attrEntry
-	// marks and markRanges hold the encodings of one node's marks while they are put in order.
+	blocks     *[]TokenSpan
+	entries    []attrEntry
 	marks      []byte
 	markRanges []tokenRange
 }
@@ -125,8 +119,6 @@ func (e *tokenEncoder) node(dst []byte, n *Node) ([]byte, error) {
 	return dst, nil
 }
 
-// nodeMarks appends a node's marks field. Marks are encoded in source order, so the first mark
-// that cannot be encoded is the one reported, and then written in the order of their encodings.
 func (e *tokenEncoder) nodeMarks(dst []byte, marks []Mark) ([]byte, error) {
 	dst = append(dst, `,"marks":[`...)
 	var err error
@@ -171,12 +163,10 @@ func (e *tokenEncoder) mark(dst []byte, mark Mark) ([]byte, error) {
 func (e *tokenEncoder) pushNodeEntries(nodeType string, attrs Attrs) (start int) {
 	start = len(e.entries)
 	server := typedAttributesOf(nodeType)
-	// Block identity never enters the token stack.
 	e.entries = attrs.appendCoreEntries(e.entries, nodeType, tokenAttrsOnly, false)
 	e.filterEntries(start, func(entry attrEntry) bool {
 		return tokenAttrKept(server, entry.name, entry.kind != tokenBoxed || entry.value != nil)
 	})
-	// Discard raw values before they can grow the stack.
 	for _, values := range [...]map[string]any{attrs.Block, attrs.carried} {
 		for name, value := range values {
 			if tokenAttrKept(server, name, value != nil) {
@@ -211,13 +201,9 @@ func (e *tokenEncoder) pushEntries(attrs map[string]any) (start int) {
 	return start
 }
 
-// object appends the object of the entries from start to the top of the stack, in the order of
-// their names as encoding/json sorts a map's keys (by the bytes of the Go string), and pops them.
 func (e *tokenEncoder) object(dst []byte, start int) ([]byte, error) {
 	slices.SortFunc(e.entries[start:], compareAttrEntries)
 	dst = append(dst, '{')
-	// A value's own objects push above end and pop before it returns, and may move the stack, so
-	// the entries are read by index.
 	end := len(e.entries)
 	for index := start; index < end; index++ {
 		if index > start {
@@ -306,11 +292,6 @@ func (e *tokenEncoder) value(dst []byte, value any) ([]byte, error) {
 	}
 }
 
-// appendTokenString appends s as encoding/json quotes a string (jsonwire.AppendQuote with
-// EscapeForHTML, EscapeForJS and AllowInvalidUTF8): '"' and '\\' escaped by a backslash, \b, \f,
-// \n, \r and \t in their short forms, every other control character and '<', '>' and '&' as \u00xx
-// in lowercase hex, U+2028 and U+2029 as \u2028 and \u2029, and each byte of invalid UTF-8 replaced
-// by U+FFFD, written as itself.
 func appendTokenString(dst []byte, s string) []byte {
 	const hex = "0123456789abcdef"
 	dst = append(dst, '"')
@@ -362,9 +343,6 @@ func appendTokenString(dst []byte, s string) []byte {
 	return append(dst, '"')
 }
 
-// appendTokenFloat appends f as encoding/json writes a float64 (jsonwire.AppendFloat with 64 bits):
-// the shortest decimal that reads back as f, in exponent form below 1e-6 and from 1e21 up with a
-// one-digit negative exponent unpadded, and -0 as "-0". NaN and ±Inf become JSON null.
 func appendTokenFloat(dst []byte, f float64) []byte {
 	if nonfiniteAttrNumber(f) {
 		return append(dst, "null"...)
@@ -388,10 +366,6 @@ func typedAttributesOf(nodeType string) BlockAttributes {
 	return typ.Attributes
 }
 
-// tokenAttrKept reports whether a token keeps a node's attribute name holding value: the block id,
-// the attributes the server owns (server is typedAttributesOf the node's type) and nil values are
-// left out. The encoder and tokenAttrs share it, so the representation the readback compares is the
-// one tokens hash.
 func tokenAttrKept(server BlockAttributes, name string, held bool) bool {
 	return held && name != BlockIDAttr && !server.Get(name).Server
 }
@@ -413,7 +387,6 @@ func tokenAttrs(nodeType string, attrs Attrs) map[string]any {
 	return out
 }
 
-// canonicalAttrs canonicalises a freshly built attribute map in place.
 func canonicalAttrs(attrs map[string]any) map[string]any {
 	for name, value := range attrs {
 		if value == nil {

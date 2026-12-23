@@ -56,12 +56,7 @@ const (
 	// bound on each GitHub call (githubapp.RequestTimeout), as the GitHub proxy's shared reads end
 	// (githubapi's proxySharedReadTimeout).
 	GitHubSnippetReadTimeout = 30 * time.Second
-	// gitHubSnippetClaimLease is how long a read claim holds its key (github_read_claims'
-	// lease_until): GitHubSnippetReadTimeout and five seconds more. A claim is taken inside the
-	// shared read it is for, so its Publish checks the lease before that read's timeout ends; the
-	// five seconds are a margin for the trips to the database. So a live read's claim never lapses,
-	// and no other process starts the same read beside it.
-	gitHubSnippetClaimLease = GitHubSnippetReadTimeout + 5*time.Second
+	gitHubSnippetClaimLease  = GitHubSnippetReadTimeout + 5*time.Second
 )
 
 // GitHubAuthority contains current durable evidence. Now is the database's clock.
@@ -219,9 +214,6 @@ func (s GitHubSnippets) Publish(ctx context.Context, c GitHubReadClaim, result G
 			if err != nil {
 				return false, err
 			}
-			// An answer that named no repository id (an App's definitive absence) leaves the id
-			// unknown, so an event that names repositories by id alone moves this generation too
-			// (EndGitHubAuthority).
 			_, err = tx.Exec(ctx, `update github_repository_generations set repository_id = nullif($2::bigint, 0) where repository = $1`, c.Repository, result.RepositoryID)
 			if err != nil {
 				return false, err
@@ -237,12 +229,6 @@ func (s GitHubSnippets) Publish(ctx context.Context, c GitHubReadClaim, result G
 				return false, err
 			}
 			if current {
-				// A proof at older generations of this reader and repository decides no read any
-				// more, nor does any proof past its lifetime, so each is deleted before the new
-				// proof is written. The lifetime's delete skips a row another transaction holds
-				// rather than wait for it, so it joins no deadlock with another publication, an
-				// unlink or a revocation that takes the same rows in another order: the holder
-				// deletes or rewrites the row, and a later publication deletes one a rollback leaves.
 				_, err = tx.Exec(ctx, `delete from github_reader_proofs where issuer = $1 and subject = $2 and repository = $3
 					and (connection_generation, token_generation, repository_generation) < ($4, $5, $6)`,
 					k.Issuer, k.Subject, c.Repository, k.ConnectionGeneration, k.TokenGeneration, generation)
@@ -267,7 +253,6 @@ func (s GitHubSnippets) Publish(ctx context.Context, c GitHubReadClaim, result G
 		}
 	}
 	if len(result.Files) > 0 {
-		// Serialize only cache publication and pruning, never an HTTP read or a cache hit.
 		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('dispatch-github-snippet-cache'), 0)`); err != nil {
 			return false, err
 		}

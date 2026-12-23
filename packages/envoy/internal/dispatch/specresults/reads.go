@@ -1,11 +1,5 @@
 package specresults
 
-// reads.go is the record of Dispatch's own reads of CI-results runs (spec_check_run_reads): one
-// row for each attempt of a run that Dispatch read with its GitHub App, recorded with the results
-// it wrote or refused with its reason. The row is written first in the transaction that writes the
-// read's results, under the key of the run and attempt with `on conflict do nothing`, so a second
-// read of the same run and attempt writes nothing, and of two readers at once only one writes.
-
 import (
 	"context"
 	"errors"
@@ -71,7 +65,6 @@ type StoredRead struct {
 	ReadAt               time.Time
 }
 
-// storedReadColumns is the column list of spec_check_run_reads scanned by scanStoredRead.
 const storedReadColumns = `repository, run_id, attempt, project_key, workflow_path, event, head_sha, outcome, coalesce(reason_code, ''), coalesce(reason, ''), results, read_at`
 
 func scanStoredRead(row pgx.Row) (StoredRead, error) {
@@ -195,9 +188,6 @@ func RefuseRead(ctx context.Context, q store.Queryer, read RunRead, code, words 
 	return !claimed, nil
 }
 
-// claimRead inserts read's row of spec_check_run_reads with its outcome, and answers false where
-// the key holds a row already. The table's checks refuse a refusal with no code or no words, and a
-// recorded read with either.
 func claimRead(ctx context.Context, q store.Queryer, read RunRead, outcome, code, words string, results int) (bool, error) {
 	var claimed bool
 	err := q.QueryRow(ctx, `
@@ -218,9 +208,6 @@ func claimRead(ctx context.Context, q store.Queryer, read RunRead, outcome, code
 	return claimed, nil
 }
 
-// readRecorder is the recorder of a result Dispatch's read of the run and attempt key wrote:
-// ReadSession, the principal of run's workflow in the broker's spelling (oauthwire.ResultPrincipal),
-// the one a results token of that workflow proves, and the read itself.
 func readRecorder(key RunKey, run oauthwire.Run) model.SpecCheckRecorder {
 	return model.SpecCheckRecorder{
 		Session:   ReadSession,

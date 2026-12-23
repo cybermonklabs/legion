@@ -16,10 +16,10 @@ type planner struct {
 	git          Git
 	in           Input
 	opts         Options
-	cands        []Candidate // in tie order: rank, then number
+	cands        []Candidate
 	n            int
-	index        map[int]int // by number
-	after        [][]int     // after[i]: the candidates i's After names, and the one whose branch it is based on
+	index        map[int]int
+	after        [][]int
 	baseOf       []int
 	depth        []int
 	landed       map[int]Landed
@@ -27,27 +27,27 @@ type planner struct {
 	landedBelow  [][]Landed
 	stackRefusal []*Status
 
-	forks     [][]string // forks[i]: i's merge bases with what it is based on: Main, or baseOf's head
-	merged    []Merge    // each candidate merged onto the base with its active lower layers
-	paths     [][]string // the paths each candidate merged onto the base changes
-	adds      [][]string // the paths it adds
-	stacked   [][]int    // stacked[i]: the candidates whose heads i's head holds
-	unlanded  [][]int    // unlanded[i]: the open pull requests, no candidates, whose heads i's head holds
-	stackBase []string   // merge base including the lower layers
+	forks     [][]string
+	merged    []Merge
+	paths     [][]string
+	adds      [][]string
+	stacked   [][]int
+	unlanded  [][]int
+	stackBase []string
 
 	anc      []bitset
 	desc     []bitset
 	stackAnc []bitset
-	below    []int // the active stack layer immediately below, -1 for none
+	below    []int
 
-	migrations []map[string][]string // migrations[i]: the stamps i adds, sorted, by directory
-	newest     map[string]string     // the newest stamp of each migrations directory in the base
+	migrations []map[string][]string
+	newest     map[string]string
 
 	adj   []bitset
-	edges map[[2]int][]string // by index pair, the lower number first
+	edges map[[2]int][]string
 
 	mu      sync.Mutex
-	merges  map[[3]string]Merge // chain merges by onto, head and merge base
+	merges  map[[3]string]Merge
 	commits map[chainCommit]string
 }
 
@@ -135,7 +135,6 @@ func newPlanner(git Git, in Input, opts Options) (*planner, error) {
 	return p, nil
 }
 
-// each runs fn for 0..n-1 on at most Workers goroutines, and answers the first error.
 func (p *planner) each(ctx context.Context, n int, fn func(ctx context.Context, i int) error) error {
 	g, ctx := errgroup.WithContext(ctx)
 	g.SetLimit(p.opts.Workers)
@@ -182,8 +181,6 @@ func (p *planner) plan(ctx context.Context) (Grouping, error) {
 		return Grouping{}, err
 	}
 
-	// A candidate not tried is a layer on one whose merge failed or that rides no round; the
-	// waits below take it.
 	for _, i := range tried.members() {
 		c := p.cands[i]
 		lower := p.lower(i)
@@ -212,7 +209,7 @@ func (p *planner) plan(ctx context.Context) (Grouping, error) {
 		}
 		riding.clear(i)
 	}
-	out := newBitset(p.n) // held, on another base, or with a fault of its own
+	out := newBitset(p.n)
 	for i := range p.n {
 		if !riding.has(i) {
 			out.set(i)
@@ -258,7 +255,6 @@ func (p *planner) plan(ctx context.Context) (Grouping, error) {
 	from := map[string]int{}
 	round := make([]int, p.n)
 	if len(first.members) > 0 || len(unmet) > 0 {
-		// An empty first round still has to report its unavailable reservations.
 		grouping.Rounds = append(grouping.Rounds, Round{Round: 1, Members: p.numbers(first.members), Parts: first.parts,
 			Renumbers: p.renumbers(first.members, newest, from), Approximate: first.approximate, UnmetRequired: unmet})
 	}
@@ -283,7 +279,6 @@ func (p *planner) plan(ctx context.Context) (Grouping, error) {
 		rest.andNot(chosen)
 	}
 
-	// The chain head is a useful test of the upper layer only after it includes all active lowers.
 	var probe []int
 	for _, i := range later {
 		if p.stackAnc[i].subsetOf(first.set) {
@@ -306,8 +301,6 @@ func (p *planner) plan(ctx context.Context) (Grouping, error) {
 	return grouping, nil
 }
 
-// Each layer can use the measured bases from the preceding depths. A failed lower's
-// dependents are not probed, so no fold can read a base that was refused.
 func (p *planner) probeHeads(ctx context.Context, riding []int) (bitset, error) {
 	layers := make([][]int, 1)
 	tried, clean := newBitset(p.n), newBitset(p.n)
@@ -503,8 +496,6 @@ func (p *planner) forkPointStatus(i, count int, lower Landed) Status {
 	return status
 }
 
-// Fold the lower fork points rather than crediting the upper with their changes. If that
-// cannot be done cleanly, a different base could silently discard an approved edit.
 func (p *planner) stackMergeBase(ctx context.Context, i int, lower Landed, fork string) (Merge, error) {
 	c := p.cands[i]
 	mainForks, err := p.git.ForkPoints(ctx, p.in.Main, c.Head)
@@ -597,7 +588,6 @@ func (p *planner) stackMergeBase(ctx context.Context, i int, lower Landed, fork 
 			} else if holds, err := p.git.Contains(ctx, foldBase, base); err != nil {
 				return Merge{}, fmt.Errorf("order #%d's lower fork points: %w", c.Number, err)
 			} else if !holds {
-				// The upper's main fork contains both sides of the default branch.
 				foldBase = mainFork
 			}
 		}
@@ -676,8 +666,6 @@ nextHead:
 	return tips, nil
 }
 
-// A landed lower must be present at the measured fork. Folding its original head could
-// restore changes reverted by a later squash or hide an edit approved in the upper.
 func (p *planner) landedStackStart(ctx context.Context, i int, mainFork, chainFork string) (string, error) {
 	start := chainFork
 	if start == "" {
@@ -741,12 +729,10 @@ func (p *planner) olderActiveBase(ctx context.Context, i, j int, older Landed) (
 		p.refuseOlderActive(i, older, "its current head is stacked")
 		return "", nil
 	}
-	// An old revision can contain earlier squashes absent from Main.
 	if p.in.Base != p.in.Main {
 		p.refuseOlderActive(i, older, "the base is a synthetic chain")
 		return "", nil
 	}
-	// The current head's base can include upstream changes the old revision never merged.
 	points, err := p.git.ForkPoints(ctx, p.in.Main, older.Head)
 	if err != nil {
 		return "", fmt.Errorf("find the historical fork of lower layer #%d for #%d: %w", older.Number, p.cands[i].Number, err)
