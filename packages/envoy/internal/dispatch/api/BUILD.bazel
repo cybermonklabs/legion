@@ -228,6 +228,7 @@ go_test(
     tools = [
         "bun",
         "bun_checkout",
+        "git",
         "postgresql",
         "source_tree",
     ],  # keep
