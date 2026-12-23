@@ -1,4 +1,5 @@
 import Engine.Proofs.R12b.RetryHistory
+import Engine.Proofs.R12b.RetryCut
 
 namespace Engine.V7.Proofs.R12b.RetryTrace
 
@@ -11,53 +12,25 @@ def NoAutomaticRequest (rules : Rules) (s : RuleRunner.State) : Prop :=
   (∀ id t, ¬ RuleRunner.Step rules s .daemon (.request (.receive id)) t) ∧
   (∀ id t, ¬ RuleRunner.Step rules s .daemon (.request (.retry id)) t)
 
-private theorem excludesOffers {rules : Rules} {s : RuleRunner.State} {cursor : RequestTransport.Cursor}
-    (tracked : s.request = some cursor) (offWire : cursor.wire = none)
-    (noPublish : cursor.receipt ≠ none ∨ cursor.timedOut = true)
-    (noRetry : rules.request = .dropsTimedOutRetry ∨ (rules.request = .original ∧ cursor.receipt ≠ none)) :
-    NoAutomaticRequest rules s := by
-  constructor
-  · intro id t edge
-    cases edge with
-    | request _ found move =>
-      have same := Option.some.inj (tracked.symm.trans found)
-      cases same
-      cases move
-      rcases noPublish with received | expired
-      · exact received (by assumption)
-      · have openWire : cursor.timedOut = false := by assumption
-        cases expired.symm.trans openWire
-  · constructor
-    · intro id t edge
-      cases edge with
-      | request _ found move =>
-        have same := Option.some.inj (tracked.symm.trans found)
-        cases same
-        cases move
-        have sent : ∃ reply, cursor.wire = some reply := ⟨_, by assumption⟩
-        obtain ⟨_, sent⟩ := sent
-        cases offWire.symm.trans sent
-    · intro id t edge
-      cases edge with
-      | request _ found move =>
-        have same := Option.some.inj (tracked.symm.trans found)
-        cases same
-        cases move with
-        | retry _ _ _ allowed =>
-          rcases noRetry with dropped | ⟨original, received⟩
-          · rw [dropped] at allowed
-            exact allowed.elim (fun h => h.2 rfl) (fun h => by cases h.1)
-          · rw [original] at allowed
-            exact allowed.elim (fun h => received h.1.1) (fun h => by cases h.1)
+private theorem onlyReplayAtLost {merge : OpaqueMerge.State} {p event t}
+    (edge : RuleRunner.Step { request := .dropsTimedOutRetry } (lost merge) p (.request event) t) :
+    ∃ reply, event = .replay 5 reply := by
+  cases edge
+  expose_names
+  have exactCursor : ({ id := 5, timedOut := true, retained := some .committed } :
+      RequestTransport.Cursor) = cursor := Option.some.inj tracked
+  subst cursor
+  obtain ⟨reply, selected, _⟩ := noRetryPermitsOnlyRetainedReplay rfl rfl move
+  exact ⟨reply, selected⟩
 
 theorem recoveredRequestOffersExcluded (merge : OpaqueMerge.State) :
-    NoAutomaticRequest Original (recovered merge) :=
-  excludesOffers rfl rfl (.inl (fun impossible => by cases impossible))
-    (.inr ⟨rfl, fun impossible => by cases impossible⟩)
+    NoAutomaticRequest Original (recovered merge) := by
+  refine ⟨?_, ?_, ?_⟩ <;> intro _ _ edge <;> exact originalReceiptClosesTransport rfl rfl edge
 
 theorem lostRequestOffersExcluded (merge : OpaqueMerge.State) :
-    NoAutomaticRequest { request := .dropsTimedOutRetry } (lost merge) :=
-  excludesOffers rfl rfl (.inr rfl) (.inl rfl)
+    NoAutomaticRequest { request := .dropsTimedOutRetry } (lost merge) := by
+  refine ⟨?_, ?_, ?_⟩ <;> intro _ _ edge <;>
+    obtain ⟨_, impossible⟩ := onlyReplayAtLost edge <;> cases impossible
 
 #print axioms NoAutomaticRequest
 #print axioms recoveredRequestOffersExcluded
