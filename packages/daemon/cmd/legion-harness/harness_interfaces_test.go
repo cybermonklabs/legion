@@ -41,7 +41,7 @@ func TestNoTodoTool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tree := range []string{treeOf(newRoot(io.Discard, io.Discard, processWorkspace())), string(golden)} {
+	for _, tree := range []string{treeOf(newHarnessRoot(io.Discard, io.Discard).Commands()[0]), string(golden)} {
 		found := false
 		for line := range strings.SplitSeq(tree, "\n") {
 			path, _, _ := strings.Cut(line, "\t")

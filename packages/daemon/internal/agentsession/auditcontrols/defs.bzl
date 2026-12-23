@@ -2,15 +2,16 @@
 
 load("//bazel:controls.bzl", "control_inventory_test", "data_control_test", "go_control_run_test", "go_control_test")
 load("//bazel/tools:defs.bzl", "image_attributes")
-load("//packages/daemon/cmd/legion:cli-test-env.bzl", "LEGION_TEST_ENV")
 load("//packages/daemon/internal/agentsession/credentialtest:defs.bzl", "CREDENTIAL_ENV", "CREDENTIAL_IMAGES")
 
 _HARNESS = "//packages/daemon/internal/agentsession/"
 _LEGION = "//packages/daemon/cmd/legion"
+_LEGION_HARNESS = "//packages/daemon/cmd/legion-harness"
 _LEGION_TOOLWRAP = "//packages/daemon/cmd/legion-toolwrap"
 _TOOLWRAP_ENV = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath %s)" % _LEGION_TOOLWRAP}
-_HARNESS_CLI_ATTRS = {"services": ["postgres"], "tags": ["cpu:2", "no-sandbox", "requires-network", "resources:memory:3000", "x86_64"], "env": LEGION_TEST_ENV}
+_HARNESS_CLI_ATTRS = {"services": ["postgres"], "tags": ["cpu:2", "x86_64"], "env": _TOOLWRAP_ENV}
 _E2E_ENV = {
+    "LEGION_HARNESS_E2E_HARNESS": "$(rlocationpath %s)" % _LEGION_HARNESS,
     "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath %se2e/historyfixture)" % _HARNESS,
     "LEGION_HARNESS_E2E_LEGION": "$(rlocationpath %s)" % _LEGION,
     "LEGION_HARNESS_E2E_MOCKMODEL": "$(rlocationpath %se2e/mockmodel)" % _HARNESS,
@@ -44,8 +45,8 @@ _TESTS = {
     "filetool": struct(label = _HARNESS + "filetool:filetool_test", attrs = {}),
     "gateway": struct(label = _HARNESS + "gateway:gateway_test", attrs = {"services": ["postgres"]}),
     "leancopy": struct(label = "//packages/daemon/internal/core/agentsession/leancopy:leancopy_test", attrs = {}),
-    "legion_harness_config": struct(label = _LEGION + ":harness_cli_config_test", attrs = _HARNESS_CLI_ATTRS),
-    "legion_harness_runtime": struct(label = _LEGION + ":harness_cli_runtime_test", attrs = _HARNESS_CLI_ATTRS),
+    "legion_harness_config": struct(label = _LEGION_HARNESS + ":harness_cli_config_test", attrs = _HARNESS_CLI_ATTRS),
+    "legion_harness_runtime": struct(label = _LEGION_HARNESS + ":harness_cli_runtime_test", attrs = _HARNESS_CLI_ATTRS),
     "sessionlog": struct(label = _HARNESS + "sessionlog:sessionlog_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["x86_64"]}),
     "sim": struct(label = _HARNESS + "sim:sim_test", attrs = {"tags": ["block-network", "x86_64"]}),
 }

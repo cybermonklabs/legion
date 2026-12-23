@@ -5,7 +5,7 @@ all_files()
 
 _HARNESS = "//packages/daemon/internal/agentsession/"
 
-_LEGION = "//packages/daemon/cmd/legion:legion_lib"
+_LEGION = "//packages/daemon/cmd/legion-harness:legion-harness_lib"
 
 _CORE = "//packages/daemon/internal/core/agentsession"
 

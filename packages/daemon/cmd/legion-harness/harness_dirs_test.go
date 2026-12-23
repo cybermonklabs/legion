@@ -214,7 +214,7 @@ func (r *harnessDirsRig) start(t *testing.T, work, command, listener string, ext
 	}
 	defer file.Close()
 	args := []string{"harness", command, listener, addr, "--postgres-dsn-file", r.dsnFile, "--toolwrap", r.toolwrap}
-	cmd := exec.Command(legionCopy(t), append(args, extra...)...)
+	cmd := exec.Command(harnessExecutable(t), append(args, extra...)...)
 	cmd.Dir = work
 	cmd.Env = append(os.Environ(), testMainEnv+"=1", "XDG_CACHE_HOME="+r.cache)
 	cmd.Stderr = file

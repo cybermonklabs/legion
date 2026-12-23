@@ -444,7 +444,11 @@ go_srcs(
         "//.github/scripts:__pkg__",
         "//packages/daemon/internal/textcheck:__pkg__",
     ],
-    deps = ["//packages/daemon/cmd/legion"],
+    deps = [
+        "//packages/daemon/cmd/legion",
+        "//packages/daemon/cmd/legion-harness",
+        "//packages/daemon/cmd/legion-toolwrap",
+    ],
 )
 
 # The module's changelog configuration and the fragments it has not released, for the check that

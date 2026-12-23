@@ -42,11 +42,7 @@ go_library(
         "git_reader.go",
         "gitcredential.go",
         "gitcredential_fork.go",
-        "harness.go",
-        "harness_client.go",
-        "harness_config.go",
-        "harness_driver.go",
-        "harness_tracing.go",
+        "harness_exec.go",
         "intake.go",
         "jj.go",
         "jj_dryrun.go",
@@ -82,22 +78,12 @@ go_library(
         "wrapper.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/cmd/legion",
-    # Release and test fixtures embed this library; the audit controls rebuild it.
+    # Release and test fixtures embed this library.
     visibility = [
         "//.github/scripts:__pkg__",
-        "//packages/daemon/internal/agentsession/auditcontrols:__pkg__",
         "//packages/daemon/internal/api:__pkg__",
     ],  # keep
     deps = [
-        "//packages/daemon/internal/agentsession/access",
-        "//packages/daemon/internal/agentsession/agentdef",
-        "//packages/daemon/internal/agentsession/driver",
-        "//packages/daemon/internal/agentsession/event",
-        "//packages/daemon/internal/agentsession/executor",
-        "//packages/daemon/internal/agentsession/gateway",
-        "//packages/daemon/internal/agentsession/sessionlog",
-        "//packages/daemon/internal/agentsession/tools",
-        "//packages/daemon/internal/agentsession/toolwrap",
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
@@ -158,22 +144,15 @@ go_library(
         "//packages/envoy/cipherclient",
         "//packages/envoy/consumernames",
         "//packages/envoy/githubrate",
-        "//packages/envoy/legionacp",
         "//packages/envoy/listenfd",
         "//packages/envoy/programfile",
         "//packages/envoy/tlstimeout",
-        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_google_shlex//:shlex",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_spf13_cobra//:cobra",
         "@com_github_spf13_pflag//:pflag",
         "@in_gopkg_yaml_v3//:yaml_v3",
-        "@io_opentelemetry_go_otel//:otel",
-        "@io_opentelemetry_go_otel//attribute",
-        "@io_opentelemetry_go_otel_exporters_otlp_otlptrace_otlptracehttp//:otlptracehttp",
-        "@io_opentelemetry_go_otel_sdk//resource",
-        "@io_opentelemetry_go_otel_sdk//trace",
         "@org_golang_x_net//http/httpproxy",
         "@org_golang_x_sys//unix",
         "@org_golang_x_term//:term",
@@ -237,29 +216,6 @@ go_binary(
 # is //packages/daemon:tree; legion_test skips it, so a change to the daemon outside legion_test's
 # data reaches that part alone.
 LEGION_BUILDS_CENSUS = ["TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuardRead"]
-
-# keep
-HARNESS_CLI_CONFIG_TESTS = [
-    "TestAHarnessFlagWinsOverTheConfigFile",
-    "TestAModelCallsSpanReachesTheCollector",
-    "TestHarnessConfigActors",
-    "TestHarnessConfigReadsTheRecordAndOutputDirs",
-    "TestHarnessExecutorCallTimeoutConfig",
-    "TestHarnessServesOnStdioOrALoopbackListenerWithCallers",
-    "TestHarnessToolUserRefusesRoot",
-    "TestReservedActorRefused",
-]
-
-# keep
-HARNESS_CLI_RUNTIME_TESTS = [
-    "TestAnExecutorThatLosesItsRecordDirExits",
-    "TestHarnessClient",
-    "TestHarnessClientStopsAnAgentThatOutlivesItsInput",
-    "TestHarnessToolUserChecksAtStart",
-    "TestNoTodoTool",
-    "TestTheDefaultDirectoriesNameTheExecutor",
-    "TestTwoHarnessRunsStartOnOneHost",
-]
 
 go_test(
     name = "legion_test",
@@ -330,12 +286,7 @@ go_test(
         "git_isolated_values_test.go",
         "git_test.go",
         "gitcredential_test.go",
-        "harness_client_test.go",
-        "harness_config_test.go",
-        "harness_dirs_test.go",
-        "harness_interfaces_test.go",
-        "harness_test.go",
-        "harness_tracing_test.go",
+        "harness_exec_test.go",
         "hooks_test.go",
         "intake_test.go",
         "intakelimit_test.go",
@@ -411,7 +362,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(LEGION_BUILDS_CENSUS + HARNESS_CLI_CONFIG_TESTS + HARNESS_CLI_RUNTIME_TESTS),
+        anchored(LEGION_BUILDS_CENSUS + ["TestHarnessExecsItsSibling"]),
         "-test.parallel=4",
     ],  # keep
     data = glob(["testdata/**"]) + [
@@ -424,7 +375,7 @@ go_test(
         # TestThePushStepsStopBoundIsTheStepsOwnBound reads the step's bound from it.
         "//packages/daemon:docker/githooks/prepush-check",  # keep
         "//packages/daemon:docker/jj",  # keep
-        "//packages/daemon/cmd/legion-toolwrap",  # keep
+        "//packages/daemon/cmd/legion-harness",  # keep
         # The stand-in curl of the credential helper's and gh's tests serves
         # leakguard/testdata/fork-read/*.http (forkReadFixture).
         "//packages/daemon/internal/leakguard:all_files",  # keep
@@ -451,14 +402,6 @@ go_test(
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/admit",
-        "//packages/daemon/internal/agentsession/access",
-        "//packages/daemon/internal/agentsession/agentdef",
-        "//packages/daemon/internal/agentsession/event",
-        "//packages/daemon/internal/agentsession/executor",
-        "//packages/daemon/internal/agentsession/gateway",
-        "//packages/daemon/internal/agentsession/modelcall",
-        "//packages/daemon/internal/agentsession/sessionlog",
-        "//packages/daemon/internal/agentsession/tools",
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
         "//packages/daemon/internal/blockers",
@@ -532,12 +475,10 @@ go_test(
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
         "//packages/daemon/internal/workspace",
-        "//packages/envoy/agentloop",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/clitest",
         "//packages/envoy/githubrate",
-        "//packages/envoy/legionacp",
         "//packages/envoy/programfile",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
@@ -551,10 +492,6 @@ go_test(
         "@com_github_spf13_cobra//:cobra",
         "@com_github_spf13_pflag//:pflag",
         "@in_gopkg_yaml_v3//:yaml_v3",
-        "@io_opentelemetry_go_otel//:otel",
-        "@io_opentelemetry_go_otel_trace//noop",
-        "@io_opentelemetry_go_proto_otlp//collector/trace/v1:trace",
-        "@org_golang_google_protobuf//proto",
         "@org_golang_x_net//http2",
         "@org_golang_x_net//http2/hpack",
         "@org_golang_x_sys//unix",
@@ -562,22 +499,21 @@ go_test(
 )
 
 # keep
-[
-    go_test_part(
-        name = name,
-        size = "small",
-        timeout = "short",
-        of = "legion_test",
-        args = ["-test.run", anchored(tests)],
-        deadline = 55,
-        shared = True,
-        visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
-    )
-    for name, tests in [
-        ("harness_cli_config_test", HARNESS_CLI_CONFIG_TESTS),
-        ("harness_cli_runtime_test", HARNESS_CLI_RUNTIME_TESTS),
-    ]
-]
+go_test_part(
+    name = "legion_harness_exec_test",
+    size = "small",
+    timeout = "short",
+    of = "legion_test",
+    args = [
+        "-test.run",
+        anchored(["TestHarnessExecsItsSibling"]),
+    ],
+    data = [":legion_cli_fixture"],
+    deadline = 55,
+    env = {"LEGION_TEST_FIXTURE_CLI": "$(rlocationpath :legion_cli_fixture)"},
+    services = [],
+    tags = [],
+)
 
 # The census walks every *_test.go of the daemon module in the tree of the files declared here
 # (source_tree, testcheckout): //packages/daemon:tree, every file under packages/daemon. It parses

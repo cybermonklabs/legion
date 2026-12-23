@@ -69,7 +69,7 @@ func TestHarnessToolUserChecksAtStart(t *testing.T) {
 					defer cancel()
 					args := []string{"harness", command.name, command.listen, "127.0.0.1:0", "--postgres-dsn-file", r.dsnFile,
 						"--toolwrap", r.toolwrap, "--tool-user", tc.user}
-					cmd := exec.CommandContext(ctx, legionCopy(t), append(args, command.flags...)...)
+					cmd := exec.CommandContext(ctx, harnessExecutable(t), append(args, command.flags...)...)
 					cmd.Env = append(os.Environ(), testMainEnv+"=1", "XDG_CACHE_HOME="+r.cache)
 					out, err := cmd.CombinedOutput()
 					text := string(out)

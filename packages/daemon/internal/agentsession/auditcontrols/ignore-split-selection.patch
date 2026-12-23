@@ -1,6 +1,6 @@
-diff --git a/packages/daemon/cmd/legion/harness.go b/packages/daemon/cmd/legion/harness.go
---- a/packages/daemon/cmd/legion/harness.go
-+++ b/packages/daemon/cmd/legion/harness.go
+diff --git a/packages/daemon/cmd/legion-harness/harness.go b/packages/daemon/cmd/legion-harness/harness.go
+--- a/packages/daemon/cmd/legion-harness/harness.go
++++ b/packages/daemon/cmd/legion-harness/harness.go
 @@ -162,21 +162,5 @@
  func newHarnessGatewayCommand(stdout, stderr io.Writer) *cobra.Command {
 -	cmd := &cobra.Command{
@@ -25,9 +25,9 @@ diff --git a/packages/daemon/cmd/legion/harness.go b/packages/daemon/cmd/legion/
 +	cmd.Use = "gateway"
  	return cmd
  }
-diff --git a/packages/daemon/cmd/legion/harness_driver.go b/packages/daemon/cmd/legion/harness_driver.go
---- a/packages/daemon/cmd/legion/harness_driver.go
-+++ b/packages/daemon/cmd/legion/harness_driver.go
+diff --git a/packages/daemon/cmd/legion-harness/harness_driver.go b/packages/daemon/cmd/legion-harness/harness_driver.go
+--- a/packages/daemon/cmd/legion-harness/harness_driver.go
++++ b/packages/daemon/cmd/legion-harness/harness_driver.go
 @@ -462,11 +462,7 @@
  	df.register(cmd)
  	registerHarnessConfig(cmd, &df.models, nil)

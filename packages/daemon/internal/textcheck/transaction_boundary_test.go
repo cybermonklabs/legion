@@ -133,16 +133,15 @@ var excludedPackages = map[string]string{
 	"internal/ompsessions": "one connection, and no second one to read an outcome on",
 }
 
-// linkedPackages lists the module's packages that the binary links: `go list -deps ./cmd/legion`,
-// run in dir, kept to the module's own import paths. go is killed when ctx ends, and Wait then
-// gives a child that still holds go's output a second before it closes the pipe.
+// linkedPackages lists the module's packages linked by the daemon and harness binaries.
+// Run go in dir; if ctx ends, Wait gives a child holding go's output one second to close the pipe.
 func linkedPackages(ctx context.Context, dir string) ([]string, error) {
-	list := exec.CommandContext(ctx, "go", "list", "-deps", "-f", "{{.ImportPath}}", "./cmd/legion")
+	list := exec.CommandContext(ctx, "go", "list", "-deps", "-f", "{{.ImportPath}}", "./cmd/legion", "./cmd/legion-harness")
 	list.Dir = dir
 	list.WaitDelay = time.Second
 	out, err := testgo.Output(list)
 	if err != nil {
-		return nil, fmt.Errorf("go list -deps ./cmd/legion: %w", err)
+		return nil, fmt.Errorf("go list -deps ./cmd/legion ./cmd/legion-harness: %w", err)
 	}
 	var own []string
 	for _, path := range strings.Fields(string(out)) {

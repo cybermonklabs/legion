@@ -139,6 +139,9 @@ var legionHidden = [][]string{
 func TestLegionConformance(t *testing.T) {
 	t.Parallel()
 	legion := buildLegion(t)
+	if err := copyFixtureExecutable(fixtureExecutable(t, "LEGION_TEST_FIXTURE_HARNESS"), filepath.Join(filepath.Dir(legion), harnessBinary)); err != nil {
+		t.Fatal(err)
+	}
 	recorder := clitest.NewRecorder(t)
 	env := []string{"LEGION_DAEMON_URL=" + recorder.URL()}
 	clitest.Conformance(t, legion, clitest.Case{

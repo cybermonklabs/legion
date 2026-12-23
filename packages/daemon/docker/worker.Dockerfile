@@ -18,7 +18,7 @@
 # Contents: pinned Bun; the Go `legion` (packages/daemon) compiled from this checkout at go.work's
 # Go version, static, at /opt/legion/bin/legion (one binary: worker-shim, launcher, workspace-init,
 # gh, git-credential, probe-image and the daemon's own commands), the first PATH entry and the
-# ENTRYPOINT name, with `legion-toolwrap` (the harness executor's tool supervisor),
+# ENTRYPOINT name, with `legion-harness`, `legion-toolwrap` (the executor's tool supervisor),
 # the `agent-secrets` client, `legion-carry` (tools/moves), pinned buildozer and
 # buildifier, and the `gh` that runs `legion gh` beside it; the pinned Bazelisk
 # launcher as `bazel` and `bazelisk` at /usr/local/bin, with its warm Bazel cache; the
@@ -901,10 +901,10 @@ COPY tools/moves/internal tools/moves/internal
 WORKDIR /src/packages/daemon
 
 # ------------------------------------------------------------------------------------------------
-# go-notices: the licenses of the Go modules linked by `legion`, `legion-toolwrap`,
+# go-notices: the licenses of the Go modules linked by `legion`, `legion-harness`, `legion-toolwrap`,
 # `agent-secrets`, `legion-carry`, buildozer and buildifier, under the build's
 # CGO_ENABLED and GOARCH. Each binary's notices are read in its build directory:
-# `legion` and `legion-toolwrap` in packages/daemon, `agent-secrets` in packages/envoy,
+# `legion`, `legion-harness` and `legion-toolwrap` in packages/daemon, `agent-secrets` in packages/envoy,
 # and the carry and buildtools in tools, all under the root go.work this image copies,
 # so each list names the module versions its binary links (github.com/gorilla/websocket among them
 # at the version that go.work's replace holds, the one the pinned ygo fork requires).
@@ -917,6 +917,7 @@ COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/
 COPY --from=go-licenses /root/.cache/legion /root/.cache/legion
 RUN mkdir -p /out \
     && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion ./cmd/legion \
+    && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion-harness ./cmd/legion-harness \
     && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion-toolwrap ./cmd/legion-toolwrap \
     && (cd /src/packages/envoy \
       && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-agent-secrets ./cmd/cipher) \
@@ -935,8 +936,8 @@ RUN mkdir -p /out \
 # the history this context leaves out; it is linked in as api.contractOrder, from which the daemon
 # numbers each entry by its rank, and the build refuses without it too: an unstamped `legion`
 # numbers its entries by id instead, and the stamp of a commit of no entry is `v1:`, never an empty
-# value. The same stage builds legion-toolwrap beside it in packages/daemon, agent-secrets in
-# packages/envoy and legion-carry in tools, all static, under the same go.work.
+# value. The same stage builds legion-harness and legion-toolwrap beside it in packages/daemon,
+# agent-secrets in packages/envoy and legion-carry in tools, all static, under the same go.work.
 FROM go-source AS go
 # Declared here, after the dependency layers, so a new commit re-runs only the compile.
 ARG LEGION_REVISION
@@ -948,6 +949,7 @@ RUN test -n "$LEGION_REVISION" \
     && ldflags="-X main.revision=${LEGION_REVISION} -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=${LEGION_CONTRACT_ORDER}" \
     && if [ -n "$PI_LEGION_VERSION" ] && [ -n "$PI_ENVOY_VERSION" ]; then ldflags="$ldflags -X main.piLegionVersion=${PI_LEGION_VERSION} -X main.piEnvoyVersion=${PI_ENVOY_VERSION}"; fi \
     && CGO_ENABLED=0 go build -ldflags "$ldflags" -o /out/legion ./cmd/legion \
+    && CGO_ENABLED=0 go build -ldflags "-X main.revision=${LEGION_REVISION}" -o /out/legion-harness ./cmd/legion-harness \
     && CGO_ENABLED=0 go build -o /out/legion-toolwrap ./cmd/legion-toolwrap \
     && CGO_ENABLED=0 go -C /src/packages/envoy build -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_REVISION}" -o /out/agent-secrets ./cmd/cipher \
     && CGO_ENABLED=0 go -C /src/tools build -o /out/legion-carry ./moves/cmd/legion-carry
@@ -1907,6 +1909,7 @@ COPY scripts/assemble-third-party-notices.sh /usr/local/bin/
 COPY --from=debian-packages /debian-packages /in/debian-packages
 COPY --from=textsearch-build /src/pg_textsearch/LICENSE /in/pg_textsearch-LICENSE
 COPY --from=go-notices /out/go-notices-legion /in/go-notices-legion
+COPY --from=go-notices /out/go-notices-legion-harness /in/go-notices-legion-harness
 COPY --from=go-notices /out/go-notices-legion-toolwrap /in/go-notices-legion-toolwrap
 COPY --from=go-notices /out/go-notices-agent-secrets /in/go-notices-agent-secrets
 COPY --from=go-notices /out/go-notices-legion-carry /in/go-notices-legion-carry
@@ -1951,6 +1954,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "musl ${musl_version%-r*}, linked statically into /usr/bin/tar (Alpine's musl-dev ${musl_version}), and the musl of /usr/local/bin/jj, the jj release's x86_64 musl build: COPYRIGHT of musl's ${musl_version%-r*} release, https://musl.libc.org/releases/musl-${musl_version%-r*}.tar.gz (the tar stage checks the archive against ARG MUSL_SHA256)" "$musl_license" \
       "pg_textsearch for PostgreSQL 18: upstream LICENSE from the source built in textsearch-build" /in/pg_textsearch-LICENSE \
       "Go modules compiled into /opt/legion/bin/legion" /in/go-notices-legion \
+      "Go modules compiled into /opt/legion/bin/legion-harness" /in/go-notices-legion-harness \
       "Go modules compiled into /opt/legion/bin/legion-toolwrap" /in/go-notices-legion-toolwrap \
       "Go modules compiled into /opt/legion/bin/agent-secrets" /in/go-notices-agent-secrets \
       "Go modules compiled into /opt/legion/bin/legion-carry, buildozer and buildifier" /in/go-notices-legion-carry \
@@ -2558,8 +2562,10 @@ COPY --from=plugin /out/claude-envoy /opt/legion/claude-envoy
 # links the commit), so a new commit rebuilds only the layers from here down, never the probe layer and
 # its natives.
 COPY --from=go /out/legion /opt/legion/bin/legion
+# `legion harness` replaces itself with this companion in the same directory.
+COPY --from=go /out/legion-harness /opt/legion/bin/legion-harness
 # legion-toolwrap (packages/daemon/cmd/legion-toolwrap): the supervisor of one harness tool call.
-# A harness executor starts it from the directory of its own executable, so it sits beside `legion`.
+# The harness executor starts it from the directory of the harness executable.
 COPY --from=go /out/legion-toolwrap /opt/legion/bin/legion-toolwrap
 # agent-secrets (packages/envoy/cmd/cipher): the pod's secrets client — the shim
 # runs `keygen` before its hello and `renew` after its enrollment, and the agent's tools call it
@@ -2875,6 +2881,8 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     echo "dispatch: $(sed -n 1p /tmp/dispatch-help)"; grep -q '^Usage: dispatch ' /tmp/dispatch-help; \
     rm /tmp/dispatch-help; \
     agent_secrets="$(command -v agent-secrets)"; test "$agent_secrets" = /opt/legion/bin/agent-secrets; \
+    harness="$(command -v legion-harness)"; test "$harness" = /opt/legion/bin/legion-harness; \
+    legion harness run --help >/dev/null; \
     toolwrap="$(command -v legion-toolwrap)"; echo "legion-toolwrap: $toolwrap"; test "$toolwrap" = /opt/legion/bin/legion-toolwrap; \
     version="$(legion version)"; echo "$version"; \
     expected="legion (devel) commit ${LEGION_REVISION}"; \

@@ -23,6 +23,7 @@ go_test(
         "credential_argument_test.go",
         "intake_sql_test.go",
         "joined_run_readers_test.go",
+        "legion_dependencies_test.go",
         "test_executables_test.go",
         "transaction_boundary_test.go",
     ],
@@ -30,7 +31,7 @@ go_test(
     # credential check that reads the whole repository is in its own part.
     args = [
         "-test.skip",
-        anchored(_GO_LIST_TESTS + _REPOSITORY_WALK),
+        anchored(_GO_LIST_TESTS + _REPOSITORY_WALK + ["TestLegionDoesNotLinkTheHarness"]),
     ],  # keep
     data = [
         "//packages/daemon:tree",  # keep
@@ -72,6 +73,24 @@ go_test_part(
     data = ["//packages/daemon:legion_go_srcs"],
     deadline = 900,
     tags = ["resources:memory:2200"],
+    tools = [
+        "go",
+        "source_tree",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "legion_dependencies_test",
+    size = "small",
+    timeout = "short",
+    of = "textcheck_test",
+    args = [
+        "-test.run",
+        anchored(["TestLegionDoesNotLinkTheHarness"]),
+    ],
+    data = ["//packages/daemon:legion_go_srcs"],
+    deadline = 55,
     tools = [
         "go",
         "source_tree",

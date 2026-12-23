@@ -35,6 +35,7 @@ TOOLUSER_TESTS = [
 
 # keep
 E2E_ENV = {
+    "LEGION_HARNESS_E2E_HARNESS": "$(rlocationpath //packages/daemon/cmd/legion-harness)",
     "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/historyfixture)",
     "LEGION_HARNESS_E2E_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
     "LEGION_HARNESS_E2E_MOCKMODEL": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/mockmodel)",
@@ -44,6 +45,7 @@ E2E_ENV = {
 # keep
 E2E_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/cmd/legion",
+    "//packages/daemon/cmd/legion-harness",
     "//packages/daemon/cmd/legion-toolwrap",
     "//packages/daemon/internal/agentsession/e2e/historyfixture",
     "//packages/daemon/internal/agentsession/e2e/mockmodel",

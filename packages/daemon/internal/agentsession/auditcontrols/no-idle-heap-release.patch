@@ -1,5 +1,5 @@
---- a/packages/daemon/cmd/legion/harness_driver.go
-+++ b/packages/daemon/cmd/legion/harness_driver.go
+--- a/packages/daemon/cmd/legion-harness/harness_driver.go
++++ b/packages/daemon/cmd/legion-harness/harness_driver.go
 @@ -414,7 +414,7 @@
  					timer.Reset(wait)
  					continue

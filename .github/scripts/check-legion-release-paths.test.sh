@@ -33,6 +33,7 @@ covering='packages/daemon/ packages/envoy/used/ packages/envoy/deep/ packages/en
 # names a linux and a darwin target for legion, as the real one does. Echoes its root.
 fixture() {
   local root="$work/$1"
+  local companion
   if [ -e "$root" ]; then
     echo "  FAIL: the fixture name '$1' is already taken by an earlier case" >&2
     return 1
@@ -58,6 +59,10 @@ import (
 
 func main() { helper.Help(); used.Use() }
 GO
+  for companion in legion-harness legion-toolwrap; do
+    mkdir -p "$root/packages/daemon/cmd/$companion"
+    printf 'package main\n\nfunc main() {}\n' > "$root/packages/daemon/cmd/$companion/main.go"
+  done
   printf 'package helper\n\nfunc Help() {}\n' > "$root/packages/daemon/internal/helper/helper.go"
   printf 'package used\n\nimport "github.com/example/envoy/deep"\n\nfunc Use() { deep.Deep() }\n' \
     > "$root/packages/envoy/used/used.go"
@@ -107,7 +112,7 @@ root=$(fixture green)
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "says what it compared" \
-  "$(contains "$out" "covers every tracked file that the 4 packages of this repository go list -deps ./cmd/legion prints for the 2 legion targets of .github/go-release-targets.json compile or embed, and the go.mod and go.sum of the 2 modules the build uses")"
+  "$(contains "$out" "covers every tracked file that the 6 packages of this repository go list -deps ./cmd/legion prints for the 2 legion targets of .github/go-release-targets.json compile or embed, and the go.mod and go.sum of the 2 modules the build uses")"
 
 echo "case: a package the binary links that the list does not name"
 root=$(fixture planted)
@@ -614,7 +619,7 @@ printf 'package main\n\nimport (\n%s)\n\nfunc main() {}\n' "$imports" > "$root/p
 release "$root" 'packages/daemon/ packages/envoy/'
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
-check "counts every package" "$(contains "$out" 'covers every tracked file that the 501 packages of this repository')"
+check "counts every package" "$(contains "$out" 'covers every tracked file that the 503 packages of this repository')"
 
 echo "case: go list fails"
 root=$(fixture broken)

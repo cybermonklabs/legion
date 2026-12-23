@@ -2139,6 +2139,10 @@ func environmentOf(environ []string) map[string]string {
 }
 
 func main() {
+	if args := os.Args[1:]; harnessInvocation(args) {
+		fmt.Fprintf(redact.Writer(os.Stderr), "legion harness: %v\n", execHarness(args))
+		os.Exit(1)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	os.Exit(run(ctx, os.Args, os.Stdout, os.Stderr))
