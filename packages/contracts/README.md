@@ -49,6 +49,11 @@ Change the source and regenerate; never edit these by hand.
   `packages/envoy/engineevent` package, which both Dispatch and the daemon import. The package
   and the daemon's intake tests round-trip the examples in `fixtures/engine-events/`.
 
+- `schemas/engine-requests.schema.json` defines the engine HTTP request bodies; its answer
+  references the `request.answered` event payload. `schemas/engine-records.schema.json` defines
+  the replay page, snapshot, work record, runtime handle and standing and finished-work reads.
+  The Bun and Go tests use the same examples in `fixtures/engine-requests/`.
+
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
 

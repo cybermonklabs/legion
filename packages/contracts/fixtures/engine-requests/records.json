@@ -1,0 +1,436 @@
+{
+  "EngineSnapshot": [
+    {
+      "project": "TEST",
+      "watermark": 4294967300,
+      "rank": { "rank_revision": 7, "ordered_keys": ["TEST-1"] },
+      "issues": [
+        {
+          "issue_key": "TEST-1",
+          "status": "in_progress",
+          "revision": 5,
+          "run_epoch": 1,
+          "mode": "a1",
+          "mode_epoch": 1,
+          "mode_state": "active",
+          "legion": true,
+          "eligible": true,
+          "eligibility_revision": 4,
+          "close_basis_holds": false,
+          "basis_revision": 3,
+          "goal_id": "56794a83-a304-4c02-bd59-9ecf90eef1f5",
+          "goal_opened_at": "2000-01-01T00:00:00Z",
+          "created_at": "2000-01-01T00:00:00Z"
+        }
+      ],
+      "obligations": [
+        {
+          "obligation_id": "174e2a06-53d4-44cf-9b3f-5e33450a1a4e",
+          "issue_key": "TEST-1",
+          "owed_since": "2000-01-01T00:00:00Z",
+          "deadline": "2000-01-01T00:00:00Z"
+        }
+      ],
+      "session_requests": [
+        {
+          "request_id": "e115361e-9b32-48bd-a1d2-15ffe72d7132",
+          "issue_key": "TEST-1",
+          "role": "implementation",
+          "runtime_handle": "rh_0149118c-5d06-43bb-8027-50f529d29856",
+          "agent_key": null,
+          "state": "open",
+          "run_epoch": 1,
+          "mode_epoch": 1
+        }
+      ],
+      "plans": [
+        {
+          "issue_key": "TEST-1",
+          "plan_revision": 1,
+          "tasks": [
+            {
+              "task_id": "build",
+              "needs": [{ "issue_key": "TEST-2", "task_id": "prepare" }],
+              "merges": true,
+              "sub_owner": null,
+              "steps": [
+                {
+                  "step_id": "write",
+                  "role": "implementation",
+                  "agent_key": null,
+                  "joined_with": [],
+                  "request_id": "e115361e-9b32-48bd-a1d2-15ffe72d7132",
+                  "runtime_handle": "rh_0149118c-5d06-43bb-8027-50f529d29856"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "architect_authority": [
+        {
+          "issue_key": "TEST-1",
+          "authority_epoch": 3,
+          "session_attempt": "37ad6c71-2672-49f4-9725-e44227e96679"
+        }
+      ]
+    }
+  ],
+  "EngineEventsPage": [
+    { "events": [], "next_after": 4294967300 },
+    {
+      "events": [
+        {
+          "event_id": "dispatch-4294967301",
+          "event_seq": 4294967301,
+          "type": "request.answered",
+          "issue_key": "TEST-1",
+          "project": "TEST",
+          "revision": 9,
+          "run_epoch": 1,
+          "mode": "a2",
+          "mode_epoch": 1,
+          "committed_at": "2000-01-01T00:00:00Z",
+          "payload": {
+            "request_id": "56794a83-a304-4c02-bd59-9ecf90eef1f5",
+            "request_kind": "admission_grant",
+            "answer": "committed",
+            "reason": null,
+            "current_revision": 9,
+            "result": { "revision": 9 }
+          }
+        }
+      ],
+      "next_after": 4294967301
+    }
+  ],
+  "EngineRuntimeHandle": [
+    {
+      "runtime_handle": "rh_0149118c-5d06-43bb-8027-50f529d29856",
+      "issue_key": "TEST-1",
+      "request_id": "e115361e-9b32-48bd-a1d2-15ffe72d7132",
+      "task_id": "build",
+      "step_id": "write",
+      "role": "implementation",
+      "role_definition": {
+        "name": "implementation",
+        "type": "implementation",
+        "model": "model-example",
+        "prompt": "Build the task."
+      },
+      "model": "model-example",
+      "brief": null,
+      "task_text": "Update the integration.",
+      "inputs": [
+        { "report_id": "56794a83-a304-4c02-bd59-9ecf90eef1f5", "evidence_link": null },
+        { "check_id": "integration", "failure_link": "https://example.com/checks/integration" },
+        { "request_id": "16ab8caf-0ead-4dc7-9d2d-dbd1f16340d4" }
+      ],
+      "checkout": {
+        "repo": "example/widgets",
+        "ref": "integration",
+        "commit": null,
+        "base": "main",
+        "copy_key": null,
+        "pod_key": null
+      },
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "state": "open"
+    },
+    {
+      "runtime_handle": "rh_858b1b7a-c391-4c14-89b1-c486562afd62",
+      "issue_key": "TEST-2",
+      "request_id": "16ab8caf-0ead-4dc7-9d2d-dbd1f16340d4",
+      "task_id": "review",
+      "step_id": null,
+      "role": "reviewer",
+      "role_definition": null,
+      "model": null,
+      "brief": "Review the result.",
+      "task_text": null,
+      "inputs": [],
+      "checkout": null,
+      "run_epoch": 2,
+      "mode_epoch": 1,
+      "state": "stale"
+    }
+  ],
+  "EngineAcceptanceStanding": [
+    {
+      "task_id": "build",
+      "work_round": 2,
+      "evidence_id": "174e2a06-53d4-44cf-9b3f-5e33450a1a4e",
+      "accepted_commit": "0000000000000000000000000000000000000009",
+      "standing": "holds",
+      "receipt_revision": 19
+    },
+    {
+      "task_id": "build",
+      "work_round": 3,
+      "evidence_id": null,
+      "accepted_commit": null,
+      "standing": "unread",
+      "receipt_revision": null
+    }
+  ],
+  "EngineReviewStanding": [
+    {
+      "round_id": "16ab8caf-0ead-4dc7-9d2d-dbd1f16340d4",
+      "evidence_id": "174e2a06-53d4-44cf-9b3f-5e33450a1a4e",
+      "round_state": "superseded",
+      "verdict": "approve",
+      "reviewed": [
+        {
+          "repo": "example/widgets",
+          "number": 18,
+          "head": "0000000000000000000000000000000000000009"
+        }
+      ],
+      "standing": "stale",
+      "receipt_revision": 18,
+      "independent": false
+    },
+    {
+      "round_id": "37ad6c71-2672-49f4-9725-e44227e96679",
+      "evidence_id": null,
+      "round_state": "pending",
+      "verdict": null,
+      "reviewed": [],
+      "standing": "unread",
+      "receipt_revision": null,
+      "independent": null
+    }
+  ],
+  "EngineWorkRecord": [
+    {
+      "issue_key": "TEST-1",
+      "record_revision": 18,
+      "run_epoch": 1,
+      "mode": "a1",
+      "mode_epoch": 1,
+      "authority_epoch": 3,
+      "custodian": "session-architect",
+      "plan": {
+        "plan_revision": 1,
+        "source": "architect",
+        "document_ref": { "artifact_id": "e1cf2922-38ae-4c50-a221-ea660a6fc9ba", "version": 7 }
+      },
+      "tasks": [
+        {
+          "task_id": "build",
+          "state": "open",
+          "disposition": null,
+          "needs": [
+            {
+              "issue_key": "TEST-2",
+              "task_id": "prepare",
+              "needed_state": "done",
+              "needed_delivery": "merged"
+            }
+          ],
+          "sub_owner": null,
+          "merges": true,
+          "steps": [
+            {
+              "step_id": "write",
+              "role": "implementation",
+              "agent_key": "builder",
+              "request_id": "e115361e-9b32-48bd-a1d2-15ffe72d7132",
+              "request_state": "open",
+              "current_attempt": "37ad6c71-2672-49f4-9725-e44227e96679",
+              "last_session_state": "running",
+              "last_report": null
+            }
+          ],
+          "last_movement_at": "2000-01-01T00:00:00Z",
+          "pull_requests": [{ "repo": "example/widgets", "number": 18 }],
+          "open_requests": [
+            {
+              "request_id": "e115361e-9b32-48bd-a1d2-15ffe72d7132",
+              "step_id": "write",
+              "role": "implementation",
+              "state": "open",
+              "current_attempt": "37ad6c71-2672-49f4-9725-e44227e96679",
+              "session_id": "session-build"
+            }
+          ]
+        }
+      ],
+      "sub_owner_of": [
+        {
+          "parent_issue": "TEST-9",
+          "task_id": "delegate",
+          "request_id": "f59cdb4e-343e-11e7-93ae-92361f002671"
+        }
+      ],
+      "decisions": [
+        {
+          "decision_id": "174e2a06-53d4-44cf-9b3f-5e33450a1a4e",
+          "record_revision": 16,
+          "obligation_ids": ["16ab8caf-0ead-4dc7-9d2d-dbd1f16340d4"],
+          "defer": [],
+          "actions": [
+            {
+              "action_id": "56794a83-a304-4c02-bd59-9ecf90eef1f5",
+              "kind": "task_terminal",
+              "task_id": "prepare",
+              "outcome": "done",
+              "reason": "Inputs are ready."
+            }
+          ]
+        }
+      ],
+      "session_requests": [
+        {
+          "request_id": "e115361e-9b32-48bd-a1d2-15ffe72d7132",
+          "task_id": "build",
+          "step_id": "write",
+          "role": "implementation",
+          "state": "open",
+          "current_attempt": "37ad6c71-2672-49f4-9725-e44227e96679",
+          "session_id": "session-build",
+          "runtime_handle": "rh_0149118c-5d06-43bb-8027-50f529d29856",
+          "agent_key": "builder",
+          "run_epoch": 1,
+          "mode_epoch": 1
+        }
+      ],
+      "reports": [
+        {
+          "report_id": "56794a83-a304-4c02-bd59-9ecf90eef1f5",
+          "task_id": "verify",
+          "request_id": "e115361e-9b32-48bd-a1d2-15ffe72d7132",
+          "session_attempt": null,
+          "obligation_id": null,
+          "outcome": "pass",
+          "work_round": 1,
+          "recorded_at": "2000-01-01T00:00:00Z",
+          "late": false,
+          "author": { "session": "session-verify", "agent_key": "verifier" },
+          "summary": "The integration passed.",
+          "evidence": {
+            "start_commit": null,
+            "end_commit": null,
+            "link": "https://example.com/reports/verify",
+            "pull_requests": []
+          },
+          "attests": ["build"],
+          "failed_tasks": [],
+          "rating": null
+        }
+      ],
+      "answers": [
+        {
+          "ask_id": "f59cdb4e-343e-11e7-93ae-92361f002671",
+          "asker_session": "session-architect",
+          "obligation_id": "16ab8caf-0ead-4dc7-9d2d-dbd1f16340d4",
+          "answered_at": "2000-01-01T00:00:00Z"
+        }
+      ],
+      "checks": [
+        {
+          "check_id": "integration",
+          "task_id": "build",
+          "work_round": 1,
+          "repo": "example/widgets",
+          "commit": "0000000000000000000000000000000000000009",
+          "evidence_id": "e1cf2922-38ae-4c50-a221-ea660a6fc9ba",
+          "state": "yes",
+          "standing": "holds",
+          "receipt_revision": 18
+        }
+      ],
+      "obligations": [
+        {
+          "obligation_id": "16ab8caf-0ead-4dc7-9d2d-dbd1f16340d4",
+          "addressed_issue": "TEST-1",
+          "kind": "ask_answer",
+          "source_kind": "ask",
+          "source_id": "answer-123",
+          "subject_issue": null,
+          "owed_since": "2000-01-01T00:00:00Z",
+          "deadline": "2000-01-01T00:00:00Z",
+          "state": "decided",
+          "cancel_reason": null,
+          "record_revision": 16
+        }
+      ],
+      "delivery_set": {
+        "record_revision": 17,
+        "verification_version": 6,
+        "delivers": "repository",
+        "pull_requests": [
+          { "repo": "example/widgets", "number": 18, "task_id": "build", "carrier_issue": "TEST-1" }
+        ]
+      },
+      "finalized": [
+        {
+          "repo": "example/widgets",
+          "number": 17,
+          "task_id": "prepare",
+          "outcome": "merged",
+          "unread_reason": null,
+          "merged_commit": "0000000000000000000000000000000000000009",
+          "base_ref": "main",
+          "protected_base": true,
+          "in_delivery_set": false,
+          "obligation_id": null
+        }
+      ],
+      "session_facts": [
+        {
+          "fact_id": "858b1b7a-c391-4c14-89b1-c486562afd62",
+          "session_attempt": "37ad6c71-2672-49f4-9725-e44227e96679",
+          "request_id": "e115361e-9b32-48bd-a1d2-15ffe72d7132",
+          "role": "implementation",
+          "state": "running",
+          "cause": "running",
+          "session_id": "session-build",
+          "recorded_at": "2000-01-01T00:00:00Z"
+        }
+      ],
+      "acceptances": [
+        {
+          "task_id": "build",
+          "work_round": 2,
+          "evidence_id": "174e2a06-53d4-44cf-9b3f-5e33450a1a4e",
+          "accepted_commit": "0000000000000000000000000000000000000009",
+          "standing": "holds",
+          "receipt_revision": 18
+        }
+      ],
+      "review_verdicts": [
+        {
+          "round_id": "16ab8caf-0ead-4dc7-9d2d-dbd1f16340d4",
+          "evidence_id": "174e2a06-53d4-44cf-9b3f-5e33450a1a4e",
+          "round_state": "ready",
+          "verdict": "approve",
+          "reviewed": [
+            {
+              "repo": "example/widgets",
+              "number": 18,
+              "head": "0000000000000000000000000000000000000009"
+            }
+          ],
+          "standing": "holds",
+          "receipt_revision": 18,
+          "independent": true
+        }
+      ]
+    }
+  ],
+  "EngineFinishedWork": [
+    [
+      {
+        "issue_key": "TEST-1",
+        "plan_revision": 1,
+        "ratings": [{ "score": 4, "reason": "Clear evidence." }],
+        "admitted_at": "2000-01-01T00:00:00Z",
+        "closed_at": "2000-01-01T00:00:00Z",
+        "failed_reports": [],
+        "session_requests": []
+      }
+    ]
+  ]
+}
