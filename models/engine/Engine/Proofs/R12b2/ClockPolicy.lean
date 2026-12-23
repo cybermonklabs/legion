@@ -63,9 +63,10 @@ theorem noSenderWithoutRequests {rules : Rules} (s : RuleRunner.State)
     (unrecorded : ∀ req, ¬ RuleRunner.RequestRecorded s req)
     {part action} : ¬ SenderOffer rules ⟨s, {}⟩ part action := by
   rintro ⟨_, move, _⟩
-  cases move <;> first
-    | exact unrecorded _ (by assumption)
-    | (have missing : (none : Option Unit) = some () := by assumption; cases missing)
+  cases move <;> try exact unrecorded _ (by assumption)
+  case arrive =>
+    expose_names
+    cases offered
 
 #print axioms noSenderWithoutRequests
 

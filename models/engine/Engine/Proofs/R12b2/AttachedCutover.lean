@@ -516,7 +516,8 @@ private theorem settledNativeNotDrained (fault : Bool) (merge : OpaqueMerge.Stat
   · subst i
     exact ⟨by decide, fun _ _ no => by cases no⟩
   · rw [put, ite_eq_right h, put, ite_eq_right h]
-    exact ⟨by decide, fun _ _ no => by cases no⟩
+    generalize (NativeDrain.world (opaqueStaleSettled fault merge n).fleet).dispatch.issues i = lookup
+    cases lookup <;> exact ⟨by decide, fun _ _ no => by cases no⟩
 
 private theorem settledNoChoice (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) (key : EscalationKey)
     (since : Nat) : ¬ (opaqueStaleSettled fault merge n).native.choice.candidate key since := by

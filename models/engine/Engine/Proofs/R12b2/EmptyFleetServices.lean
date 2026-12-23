@@ -232,7 +232,8 @@ private theorem noSelectedTimed {v s t e event p} (empty : NoQueuedNativeWork s)
     all_goals rcases handler with ⟨_, impossible⟩ | ⟨_, impossible⟩ <;> cases impossible
   cases move
   all_goals try exact raw ⟨_, rfl⟩
-  all_goals try simp only [timedEvent, RuleRunner.Event.capturedFleet, Option.none_ne_some] at label
+  all_goals try simp only [timedEvent, RuleRunner.Event.capturedFleet,
+    NativeDuties.Event.timedEvent, Option.none_ne_some] at label
   case gap => expose_names; rw [empty.noGap] at tracked; cases tracked
   case acceptReady => cases Option.some.inj label; rcases handler with ⟨_, no⟩ | ⟨_, no⟩ <;> cases no
   case recoverReady => cases Option.some.inj label; rcases handler with ⟨_, no⟩ | ⟨_, no⟩ <;> cases no
