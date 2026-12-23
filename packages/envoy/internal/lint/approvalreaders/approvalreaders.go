@@ -162,6 +162,7 @@ var Anchors = []Anchor{
 	{"G23", "envoy/internal/dispatch/api/results.go", "func indexedCheckBlock("},
 	{"G23", "envoy/internal/dispatch/api/check_states.go", "func (c *checkStatesSettler) owedIssues("},
 	{"G24", "envoy/internal/dispatch/api/parent_approval.go", "type parentApprovalResponse struct"},
+	{"G24", "envoy/internal/dispatch/api/parent_approval.go", "func unrecordedParentApproval("},
 	{"G24", "envoy/internal/dispatch/api/parent_approval.go", "type parentApprovalDocument struct"},
 	{"G24", "envoy/internal/dispatch/api/parent_approval.go", "func (s *server) takeParentApproval("},
 	{"G24", "envoy/internal/dispatch/api/parent_approval.go", "func readNewestDesignReview("},

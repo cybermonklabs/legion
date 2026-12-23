@@ -432,9 +432,10 @@
     },
     {
       "id": "G24",
-      "reads": "the parent architect's review route returns stored reviews. It reads the newest deciding verdict across versions, the standing scope, and the history of approved checks the child must keep. The write leaves open requests for a person's approval unchanged.",
+      "reads": "the parent architect's review route returns stored reviews or a notice with no reviews. It reads the newest deciding verdict across versions, the standing scope, and the history of approved checks the child must keep. The write leaves open requests for a person's approval unchanged.",
       "anchors": [
         ["envoy/internal/dispatch/api/parent_approval.go", "type parentApprovalResponse struct"],
+        ["envoy/internal/dispatch/api/parent_approval.go", "func unrecordedParentApproval("],
         ["envoy/internal/dispatch/api/parent_approval.go", "type parentApprovalDocument struct"],
         ["envoy/internal/dispatch/api/parent_approval.go", "func (s *server) takeParentApproval("],
         ["envoy/internal/dispatch/api/parent_approval.go", "func readNewestDesignReview("],
@@ -454,6 +455,10 @@
         [
           "envoy/internal/dispatch/api/parent_approval_test.go",
           "TestTheParentCannotApprovePastAPersonsRequestForChanges"
+        ],
+        [
+          "envoy/internal/dispatch/api/parent_approval_test.go",
+          "TestParentApprovalReportsAMissingDocumentAndTakesItWhenPublished"
         ]
       ],
       "later": []
