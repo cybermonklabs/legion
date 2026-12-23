@@ -9,6 +9,7 @@ import {
 } from "@legion/contracts/dispatch-mentions";
 import type {
   DOMSerializer,
+  drawDisplayTree,
   Mark,
   ProseMirrorNode,
   RenderSpecWithAttrs,
@@ -69,6 +70,10 @@ export interface MarkdownEngine {
    *  from the engine chunk so the first route does not parse prosemirror-model's classes
    *  (`markdown-serializer.ts`). */
   readonly renderSpec: RenderSpecWithAttrs;
+  /** proof-editor's read-only drawing of a whole document as the editor draws it, block hosts and
+   *  block ids among it. It comes from the engine chunk because its module names the block-id
+   *  schema, whose CommonMark and GFM presets a value import would put on the first route. */
+  readonly drawDisplayTree: typeof drawDisplayTree;
   /** The schema this engine parses with, which the parse worker is built from too: what turns
    *  the worker's answer, a document as `ProseMirrorNode.toJSON()` gives it, back into a document
    *  of this page's own schema, the one carrying its `renderBlock`. */

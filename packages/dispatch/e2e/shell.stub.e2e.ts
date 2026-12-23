@@ -379,7 +379,7 @@ const MARGIN_OR_ENGINE =
 const ENGINE = /\/assets\/block-ids-/;
 /** Every file of the engine that `markdown-engine.ts`'s two imports load. */
 const ENGINE_FILES =
-  /\/assets\/(lib-headless|block-ids|empty-list-paragraph|syntax|hard-break-before-html|task-check-outside-item|proof-schema|markdown-serializer)-/;
+  /\/assets\/(lib-headless|block-ids|empty-list-paragraph|syntax|hard-break-before-html|task-check-outside-item|proof-schema|markdown-serializer|display-decorations)-/;
 
 /** Each request the page sends from now on, in the order the browser sends them. */
 function requestsOf(page: Page): Request[] {

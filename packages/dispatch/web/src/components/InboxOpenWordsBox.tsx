@@ -1,22 +1,10 @@
-import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from "react";
-import { flushSync } from "react-dom";
+import { type ReactNode, useCallback, useRef, useState } from "react";
 
+import { useOnWordsComplete } from "../features/refs/useOnWordsComplete";
 import { InboxOpenTextBox } from "./InboxOpenTextBox";
 
-/** Whether the words in `box` stand as they will be shown: some are drawn, none is still
- *  formatting, and none is the literal text a body shows while it parses (`data-markdown-source`),
- *  whose formatting replaces it before the body says it is no longer pending. */
-function wordsComplete(box: HTMLElement): boolean {
-  return (
-    box.textContent !== "" &&
-    box.querySelector("[data-markdown-pending], [data-markdown-source]") === null
-  );
-}
-
 /** One element of the box, for the words it was built with. Once they stand complete,
- *  `onComplete` asks for a box of its own around them. It is asked in a commit of its own in the
- *  mutation's microtask, so the new box stands before the browser paints, and no frame shows the
- *  complete words in the box drawn without them. */
+ *  `onComplete` asks for a box of its own around them (`useOnWordsComplete`). */
 function WordsBox({
   attributes,
   children,
@@ -31,22 +19,7 @@ function WordsBox({
   onComplete: () => void;
 }): ReactNode {
   const box = useRef<HTMLSpanElement>(null);
-  useLayoutEffect(() => {
-    const element = box.current;
-    if (element === null || wordsComplete(element)) return;
-    const watch = new MutationObserver(() => {
-      if (!wordsComplete(element)) return;
-      watch.disconnect();
-      flushSync(onComplete);
-    });
-    watch.observe(element, {
-      attributeFilter: ["data-markdown-pending"],
-      characterData: true,
-      childList: true,
-      subtree: true,
-    });
-    return () => watch.disconnect();
-  }, [onComplete]);
+  useOnWordsComplete(box, onComplete);
   return (
     <InboxOpenTextBox
       attributes={attributes}
