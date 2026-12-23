@@ -1958,10 +1958,11 @@ function heldOnTurnRecord(
   }
 }
 
-// At startup the turn routing comes before the relay (INFRA-9094). A frame the relay took before
-// the routing was restored found none and became a card: a person's slash command to a Codex
-// session then got no accept and no refusal, and codex-real.test.ts:909 waited out its row for
-// the refusal. The row holds the start's read of the session's turn record on a named pipe it
+// At startup the turn routing comes before the relay. A frame the relay took before the routing
+// was restored found none and became a card: a person's slash command to a Codex session then got
+// no accept and no refusal, and the row of codex-real-suite.ts "real references: Codex Aside,
+// slash-command refusal and BTW side reply survive a later SessionStart list" waited out its wait
+// for the refusal. The row holds the start's read of the session's turn record on a named pipe it
 // owns, asserts that the relay has taken no subscription while the read waits, and releases the
 // read itself; it delivers the command the moment the relay subscribes.
 test("a starting Codex session restores its turn routing before its relay subscribes, so a slash command relayed at once is refused on Dispatch and is no card", async () => {
