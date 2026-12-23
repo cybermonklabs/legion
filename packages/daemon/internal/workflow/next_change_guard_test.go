@@ -99,7 +99,6 @@ func TestTheNextChangesGuardReadsEachConditionOnEveryPath(t *testing.T) {
 	}
 }
 
-// heldOrStarted names what the guard did, for a failure's words.
 func heldOrStarted(held bool) string {
 	if held {
 		return "held"
@@ -107,8 +106,6 @@ func heldOrStarted(held bool) string {
 	return "started"
 }
 
-// parkWaitRoot parks the rig's root in backlog, a status a person or the controller takes an issue
-// out of the workflow with (record.OutOfWorkflow), while it still stands in verifying.
 func parkWaitRoot(t *testing.T, rig *waitRig) {
 	t.Helper()
 	root := rig.issue(waitRoot)

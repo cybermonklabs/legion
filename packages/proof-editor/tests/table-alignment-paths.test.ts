@@ -1,24 +1,3 @@
-/**
- * Each way the live editor makes a table cell stores an alignment in the shared document, which an
- * editor built from an earlier release reads as the live editor does and keeps through its typing.
- *
- * The shared document stores no `null` attribute. An editor built before `"none"` was the table
- * cell schema's default reads a cell that stores no alignment as `"left"` and writes that reading
- * back at its next edit of the cell's text, which the other editor receives as an alignment change
- * nobody chose. So in each row Alice makes table cells by one path of the live editor, Bob reads
- * them as such an editor does (`readAsDeployed`), and the row reads the raw `alignment` each cell
- * stores: every cell stores one, and a column nobody aligned stores `"none"`. Bob then types a
- * word into the table's first header cell and into its last body cell, and no cell's stored
- * alignment changes; both editors write each column nobody aligned as `---`.
- *
- * The second group pastes onto the header cells and a body cell of a table whose columns align
- * left, centre and right: a pasted cell with no alignment of its own keeps the alignment of the
- * cell it replaces, and a column a paste adds aligns nowhere.
- *
- * The last group is the table whose shared cells store no alignment at all, as an editor of an
- * earlier release writes one it loaded from Markdown (tests/table-alignment-room.ts).
- */
-
 import { expect, test } from "bun:test";
 import { Fragment, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
@@ -68,8 +47,6 @@ import {
 } from "./table-alignment-room";
 import { type Room, withTwoEditors } from "./two-editors";
 
-/** The headless engine every row parses with, built once: a parse that throws drops only the
- *  parser state it opened (`parseMarkdown`, src/lib-headless.ts), so the rows share it. */
 let engine: Promise<HeadlessProofEditor> | undefined;
 
 function headlessProof(): Promise<HeadlessProofEditor> {
@@ -77,12 +54,10 @@ function headlessProof(): Promise<HeadlessProofEditor> {
   return engine;
 }
 
-/** A `rows` by `columns` table of cells that each store `"none"`. */
 function unaligned(rows: number, columns: number): string[][] {
   return Array.from({ length: rows }, () => Array.from({ length: columns }, () => "none"));
 }
 
-/** The one table among `doc`'s blocks, and its position. */
 function theTable(doc: ProseMirrorNode): { node: ProseMirrorNode; pos: number } {
   const tables: { node: ProseMirrorNode; pos: number }[] = [];
   doc.forEach((node, pos) => {
@@ -95,9 +70,6 @@ function theTable(doc: ProseMirrorNode): { node: ProseMirrorNode; pos: number } 
   return table;
 }
 
-/** The position at the end of the text of the table's cell at `row` and `column`: where the
- *  caret stands after a click past the cell's last character, or in an empty cell. A cell holds
- *  one paragraph, whose text ends right before the paragraph and the cell close. */
 function endOfCell(doc: ProseMirrorNode, row: number, column: number): number {
   const table = theTable(doc);
   let pos = table.pos + 1;
@@ -108,42 +80,30 @@ function endOfCell(doc: ProseMirrorNode, row: number, column: number): number {
   return pos + cells.child(column).nodeSize - 2;
 }
 
-/** Has `view` type `WORD` at the end of the text of the table's cell at `row` and `column`,
- *  relays it, and checks that the other editor holds it and that the cell's text ends with it. */
 function typeIntoCell(room: Room, view: EditorView, row: number, column: number): void {
   const pos = endOfCell(view.state.doc, row, column);
   typeAndRelay(room, view, pos, `the word typed in row ${row}, column ${column}`);
   expect(theTable(view.state.doc).node.child(row).child(column).textContent).toEndWith(WORD);
 }
 
-/** The columns of each table of `stored` as a Markdown writer spells them: a header cell's
- *  `"none"` is `---`, which `delimiterAlignments` reads as `null`. */
 function writtenColumns(stored: string[][][]): ColumnAlignment[][] {
   return stored.map(([headers = []]) => headers.map(columnAlignmentOf));
 }
 
-/** Checks that `view` holds the one empty paragraph of a room opened with `""`. */
 function expectTheEmptyParagraph(view: EditorView): void {
   expect(blocks(view.state.doc), "the document the path starts from").toEqual([["paragraph", ""]]);
 }
 
-/** Puts the caret in the one empty paragraph of a room opened with `""`. */
 function caretInTheEmptyParagraph(view: EditorView): void {
   expectTheEmptyParagraph(view);
   placeCaret(view, 1);
 }
 
-/** Selects the cells from the one holding `from` to the one holding `to`. */
 function selectBetween(view: EditorView, from: string, to: string): void {
   const { doc } = view.state;
   selectCells(view, cellHolding(doc, from), cellHolding(doc, to));
 }
 
-/**
- * Drops `html` onto document position `pos` through prosemirror-view's own drop handler, as a
- * reader's drag of a table from another page does (`drag`), and gives the view back its own
- * `posAtCoords` after the drop.
- */
 function dropHtml(view: EditorView, pos: number, html: string): void {
   const dataTransfer = new window.DataTransfer();
   dataTransfer.setData("text/html", html);
@@ -157,15 +117,11 @@ function dropHtml(view: EditorView, pos: number, html: string): void {
   expect(event.defaultPrevented, "the drop was not taken").toBe(true);
 }
 
-/** Runs the table command `item` with the caret at the end of the text `text`. */
 function runTableItem(view: EditorView, text: string, item: TableItem): void {
   placeCaret(view, endOfText(view.state.doc, text));
   expect(runTableAction(view, tableContext(view), item), `the ${item} command`).toBe(true);
 }
 
-/** Writes the first table of `markdown` into the shared document with only its rows at `rows`,
- *  as a writer with no live editor can send one: each block keeps the id the parse gave it, and
- *  each cell stores the document service's `"none"`. */
 function storeTableRows(
   server: Y.Doc,
   { parseMarkdown }: HeadlessProofEditor,
@@ -179,23 +135,14 @@ function storeTableRows(
   storeNone(server);
 }
 
-/** A table whose two body rows, without its header row, are a table with no header row. */
 const BODY_ROWS_TABLE = "| h1 | h2 |\n| --- | --- |\n| a | b |\n| c | d |\n";
 
-/** One path by which the live editor makes table cells. */
 interface CellPath {
   name: string;
-  /** The Markdown the room opens with, `""` when it is not given. */
   seed?: string;
-  /** What the server's document holds further when the editors open it, written against the
-   *  headless engine's schema. */
   store?: (server: Y.Doc, headless: HeadlessProofEditor) => void;
-  /** Makes the table, or its new cells, in Alice, or in Bob where `madeByBob` is set. */
   make(room: Room, headless: HeadlessProofEditor): void | Promise<void>;
-  /** Bob makes the cells and Alice reads them as an earlier release does: the path parses
-   *  through the parser of the editor the room opened last. */
   madeByBob?: boolean;
-  /** The `alignment` each cell of each table of the shared document stores after `make`. */
   stored: string[][][];
 }
 
@@ -206,9 +153,6 @@ const PATHS: CellPath[] = [
     stored: [unaligned(2, 2)],
   },
   {
-    // Both editors read the cells as they open. Bob reads as an earlier release only from his
-    // first edit on, but a cell that stores an alignment reads as that alignment in every
-    // release; the release's default reads only a cell that stores none.
     make: ({ alice }) => {
       expect(cellAlignments(alice.state.doc)).toEqual([unaligned(2, 2)]);
     },
@@ -415,8 +359,6 @@ const PATHS: CellPath[] = [
     stored: [unaligned(3, 2)],
   },
   {
-    // A table of a header row alone, which the load keeps; Alice's first edit of it repairs it
-    // (src/table-repair.ts), which adds a body row.
     make: ({ alice }) => {
       placeCaret(alice, endOfText(alice.state.doc, "a"));
       typeText(alice, "!");
@@ -430,8 +372,6 @@ const PATHS: CellPath[] = [
     stored: [unaligned(2, 2)],
   },
   {
-    // A table with no header row, which the load keeps; Alice's first edit of it repairs it
-    // (src/table-repair.ts), which makes its first row the header (`promotedHeader`).
     make: ({ alice }) => {
       placeCaret(alice, endOfText(alice.state.doc, "c"));
       typeText(alice, "!");
@@ -511,9 +451,6 @@ const PATHS: CellPath[] = [
     stored: [unaligned(2, 2)],
   },
   {
-    // A suggestion's accept parses its text through the module-wide parser of proof-sdk's marks
-    // plugin, which each editor sets to its own `parserCtx` as it opens (`setDefaultMarkdownParser`
-    // in src/lib.ts), so it holds the parser of the editor the room opened last, Bob's.
     madeByBob: true,
     make: ({ bob }) => {
       const suggestion = suggestReplace(bob, "old", "human:alice", TABLE, { from: 1, to: 4 });
@@ -605,15 +542,10 @@ test(`the simulation: a table whose cells store no alignment, as prosemirrorToYX
   );
 });
 
-/** A table whose columns align left, centre and right, each header cell named for its column. */
 const ALIGNED_TABLE = "| L | C | R |\n| :--- | :---: | ---: |\n| l | c | r |\n";
 
-/** The alignment of each column of `ALIGNED_TABLE`, as its delimiter row spells it and as each of
- *  its cells holds it. */
 const ALIGNED: ColumnAlignment[] = ["left", "center", "right"];
 
-/** What each clipboard of the second group holds, and the text its paste leaves in the cell it
- *  lands in. */
 const PASTES: { name: string; clipboard: Clipboard; lands: string }[] = [
   { clipboard: { text: "word" }, lands: "word", name: "plain text" },
   { clipboard: { text: "w1\tw2" }, lands: "w1", name: "tab-separated values" },
@@ -624,7 +556,6 @@ const PASTES: { name: string; clipboard: Clipboard; lands: string }[] = [
   },
 ];
 
-/** The cells of `ALIGNED_TABLE` a paste lands on: each header cell, and the body cell `c`. */
 const TARGETS = [
   { column: 0, row: 0, text: "L" },
   { column: 1, row: 0, text: "C" },
@@ -632,9 +563,6 @@ const TARGETS = [
   { column: 1, row: 1, text: "c" },
 ];
 
-/** Checks that the cell at `row` and `column` of `ALIGNED_TABLE` holds `lands` after a paste,
- *  and that each column keeps its alignment: in the delimiter row of `markdown`, in each header
- *  cell's stored alignment, and in each cell's. */
 function expectAlignedColumns(
   view: EditorView,
   ydoc: Y.Doc,

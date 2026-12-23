@@ -17,9 +17,6 @@ import {
   topicForms,
 } from "./subject-project";
 
-// One table, fixtures/subject-project.json, which the Go readers run too
-// (packages/envoy/internal/contracts/subject_project_test.go): a case added for either language
-// is run by both, so the two readers of a message name cannot drift apart.
 const fixture = JSON.parse(
   readFileSync(path.join(import.meta.dir, "../fixtures/subject-project.json"), "utf8")
 ) as {

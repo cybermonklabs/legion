@@ -65,10 +65,6 @@ import {
 } from "./envoy-native-subjects";
 import { NATS_MAX_CONTROL_LINE_BYTES, SUBJECT_MAX_BYTES } from "./subject";
 
-// fixtures/envoy-native/frames.json and fixtures/envoy-native/budgets.json, which the Go twin runs
-// too (packages/envoy/listenerwire/native/frames_vectors_test.go and budgets_vectors_test.go), so
-// the two frame builders, decoders, gap digests and budgets cannot drift apart. A vector's
-// sequences are decimal strings, since a JSON number holds no 64-bit sequence exactly.
 function read<T>(name: string): T {
   return JSON.parse(
     readFileSync(path.join(import.meta.dir, `../fixtures/envoy-native/${name}`), "utf8")
@@ -95,7 +91,6 @@ type BuildVector = {
   refused?: FrameRefusal;
 };
 type GapVector = { name: string; role_mailbox_subject: string; mailbox_stream_id: string };
-/** A fan-out marker's builder input as a vector writes it, each sequence a decimal string. */
 type FanoutMarkerVector = {
   kind: string;
   mailbox_subject: string;
@@ -115,7 +110,6 @@ type FanoutMarkerVector = {
   expected_seq?: string;
   nonce?: string;
 };
-/** A frame vector to decode, with the body of its message where it has one, as UTF-8 text. */
 type DecodeVector = {
   name: string;
   headers: Pair[];
@@ -157,8 +151,6 @@ const frames = read<{
     republish: Pair[];
     frame: unknown;
   }[];
-  /** A marker's committed id. The stream_replaced marker of a restore names the restore, and its
-   *  input takes its gap from it: the restore's new stream identity and `restored_through` + 1. */
   fanout_marker_ids: {
     name: string;
     restore?: { stream_id: string; restored_through: string };
@@ -249,7 +241,6 @@ const budgets = read<{
   }[];
 }>("budgets.json");
 
-// A decoded value as a vector writes it: each bigint a decimal string.
 function asVector(value: unknown): unknown {
   return JSON.parse(
     JSON.stringify(value, (_key, item) => (typeof item === "bigint" ? item.toString() : item))
@@ -285,8 +276,6 @@ function serviceFrameInput(vector: BuildVector): ServiceFrameInput {
   };
 }
 
-/** A vector's fan-out marker input in the builder's own spelling, each sequence a bigint. A kind
- *  the builder does not take is handed to it as it stands, for it to refuse. */
 function fanoutMarkerInput(vector: FanoutMarkerVector): FanoutMarkerInput {
   const seq = (text: string | undefined) => (text === undefined ? undefined : BigInt(text));
   return {
@@ -310,30 +299,23 @@ function fanoutMarkerInput(vector: FanoutMarkerVector): FanoutMarkerInput {
   };
 }
 
-/** The `Nats-Msg-Id` fan-out stores a marker of `id` under, with `:<nonce>` on a re-store. */
 function msgIdOf(id: string, nonce: string | undefined): string {
   return `${FANOUT_MSG_ID_PREFIX}${id}${nonce === undefined ? "" : `:${nonce}`}`;
 }
 
-/** `headers` without `Envoy-Source-Stream-Id` and `Envoy-Source-Seq`. */
 function withoutSourceLines(headers: readonly Pair[]): Pair[] {
   return headers.filter(
     ([name]) => name !== "Envoy-Source-Stream-Id" && name !== "Envoy-Source-Seq"
   );
 }
 
-/** How many context ids a header block's `Envoy-Session-Contexts` names, 0 for none. */
 function contextIdsOf(headers: readonly Pair[]): number {
   const value = headers.find(([name]) => name === SESSION_CONTEXTS_HEADER)?.[1];
   return value === undefined ? 0 : value.split(",").length;
 }
 
-// The body of a frame whose vector carries none: the frame vectors' headers are the whole of what
-// decodeFrame judges, but for a withheld gap's body.
 const NO_BODY = new Uint8Array(0);
 
-/** A decode vector's frame: refused as the vector says, or decoded to its frame in its field
- *  order, a gap with nothing a reader could take for a handled message. */
 function checkDecodeVector(vector: DecodeVector): void {
   const result = decodeFrame(vector.headers, new TextEncoder().encode(vector.body ?? ""));
   if (vector.refused !== undefined) {
@@ -342,7 +324,6 @@ function checkDecodeVector(vector: DecodeVector): void {
   }
   if (!result.ok) throw new Error(`refused: ${JSON.stringify(result.refusal)}`);
   expect(asVector(result.value)).toEqual(vector.frame);
-  // In the vector's field order too: a frame gives the read's retention gap before its copy.
   expect(JSON.stringify(asVector(result.value))).toBe(JSON.stringify(vector.frame));
   if (result.value.item.type === "gap") {
     expect(result.value.item).not.toHaveProperty("copy");
@@ -367,8 +348,6 @@ function base64Bytes(text: string): Uint8Array {
   return Uint8Array.from(atob(text), (character) => character.charCodeAt(0));
 }
 
-// Each section held at least this many rows when this was written: a read that finds a handful,
-// or none, passes while covering nothing.
 const least = {
   builds: 24,
   decodes: 94,
@@ -404,11 +383,9 @@ describe("buildServiceFrame", () => {
       }
       expect(result).toEqual({ ok: true, value: vector.headers ?? [] });
       const headers = vector.headers as Pair[];
-      // A frame keeps the bound of the cap its copy's Envoy-Session-Contexts was written under.
       expect(headerBlockBytes(headers)).toBeLessThanOrEqual(
         serviceFrameHeaderMaxBytes(Math.max(contextIdsOf(headers), 1))
       );
-      // The stamp is the read stream's, never the stored copy's.
       expect(headers).toContainEqual(["Envoy-Mailbox-Stream-Id", vector.input.read_stream_id]);
       const decoded = decodeFrame(headers, NO_BODY);
       expect(decoded.ok).toBe(true);
@@ -435,10 +412,6 @@ describe("buildServiceFrame", () => {
     const built = frames.builds.flatMap((vector) =>
       vector.headers === undefined ? [] : [vector.headers]
     );
-    // The largest frame of a role copy carries no contexts; the largest of a session copy but its
-    // contexts line carries the read's retention gap and is exactly the base, which counts both of
-    // its headers; the largest of a session copy at a cap of 64 is the base and the contexts line
-    // of 64 ids, over the role frame's maximum.
     const role = built.filter((headers) => contextIdsOf(headers) === 0);
     expect(Math.max(...role.map(headerBlockBytes))).toBe(ROLE_SERVICE_FRAME_HEADER_MAX_BYTES);
     const sessionBase = built
@@ -551,8 +524,6 @@ describe("a session catch-up frame's retention gap", () => {
   });
 });
 
-// The fan-out marker vectors, which the Go twin runs in TestFanoutMarkerHeaderVectors
-// (fanout_marker_vectors_test.go).
 describe("buildFanoutMarkerHeader", () => {
   for (const vector of frames.fanout_markers) {
     test(`${vector.name} is built byte for byte and decodes as its kind's marker`, () => {
@@ -560,8 +531,6 @@ describe("buildFanoutMarkerHeader", () => {
       const headers = buildFanoutMarkerHeader(input);
       expect(headers).toEqual(vector.headers);
       expect(fanoutMarkerId(input)).toBe(vector.id);
-      // The block opens with the lines buildFanoutCopyHeader opens a copy with, a term marker's
-      // condition on its own mailbox subject in place of the fence's.
       const condition: [string, string][] =
         input.kind === "term"
           ? [
@@ -640,9 +609,6 @@ describe("buildFanoutMarkerHeader", () => {
   }
 });
 
-/** A marker-id vector's builder input. The stream_replaced marker of a restore takes its gap from
- *  the restore: the restore's new stream identity, and `restored_through` + 1 as its first sequence,
- *  in every mailbox. */
 function markerIdInput(vector: (typeof frames.fanout_marker_ids)[number]): FanoutMarkerVector {
   if (vector.restore === undefined) return vector.input;
   return {
@@ -652,11 +618,6 @@ function markerIdInput(vector: (typeof frames.fanout_marker_ids)[number]): Fanou
   };
 }
 
-// The marker-id vectors, which the Go twin runs in TestRegistrationMarkerIDVectors
-// (fanout_marker_vectors_test.go): a registration marker resolved under two ENVOY_NOTIFICATIONS
-// identities and one at two revisions, which have ids of their own, and the refused identities, a
-// revision of 0 among them; the stream_replaced marker of one restore in two mailboxes; a
-// context_unknown marker of one loss in two mailboxes; and each other kind's id.
 describe("TestRegistrationMarkerIDVectors", () => {
   for (const vector of frames.fanout_marker_ids) {
     test(`${vector.name} has its committed id`, () => {
@@ -709,15 +670,6 @@ describe("TestRegistrationMarkerIDVectors", () => {
   }
 });
 
-// The largest legal context_unknown marker, built with the real builder: the longest session
-// mailbox subject, a fence partition and sequence at 20 digits, a re-store nonce, the longest
-// mailbox stream identity, and Envoy-Gap-Context and Envoy-Gap-Loss at their 64 characters, stored
-// with the Envoy-Mailbox-Predecessor line at its longest that fan-out writes beside the builder's
-// lines. Its header block keeps the copy header bound of the smallest context cap, so with any body
-// up to the least source limit it fits ENVOY_MAILBOXES' max_msg_size as mailboxMaxMsgSize states
-// it; republished, and in a catch-up frame that carries both of its headers, it keeps those frames'
-// bounds too. The Go twin is TestTheLargestContextUnknownMarkerFitsTheMailboxLimit
-// (fanout_marker_vectors_test.go).
 describe("TestTheLargestContextUnknownMarkerFitsTheMailboxLimit", () => {
   test("the largest context_unknown marker fits ENVOY_MAILBOXES' max_msg_size with both its headers", () => {
     const mailboxSubject = sessionMailboxSubject(
@@ -867,10 +819,6 @@ describe("GapDigest", () => {
   });
 });
 
-// The two headers a context_unknown marker alone carries, each exactly 64 lowercase hexadecimal
-// characters: their values, and frames of a context_unknown marker with both, without either,
-// with one of another length or alphabet, and of every other marker or item kind carrying either.
-// The Go twin is TestGapMarkerHeaderVectors (frames_vectors_test.go).
 describe("TestGapMarkerHeaderVectors", () => {
   for (const vector of frames.gap_marker_headers) {
     test(`${vector.header}: ${vector.name} is ${vector.ok ? "taken" : "refused"}`, () => {
@@ -893,9 +841,6 @@ describe("TestGapMarkerHeaderVectors", () => {
   }
 });
 
-// The loss form of a gap report's record key, which the Go twin runs in TestGapLossRecordKeyVectors
-// (frames_vectors_test.go): every mailbox's marker of one loss gives one key, and a later loss of
-// the same context another.
 describe("TestGapLossRecordKeyVectors", () => {
   for (const vector of frames.gap_loss_record_keys) {
     test(`${vector.name} ${vector.refused ? "is refused" : "has its committed key"}`, () => {
@@ -931,12 +876,6 @@ describe("TestGapLossRecordKeyVectors", () => {
   });
 });
 
-// The withheld gap a session catch-up frame stands as, in the place of a copy that catch-up
-// withholds, which the Go twin runs in TestWithheldGapItemVectors (frames_vectors_test.go): it is
-// built byte for byte with none of the copy's own Envoy- headers, decodes as a gap at the withheld
-// copy's sequence with nothing a reader could take for a handled message, and keeps the
-// service-frame header bound; a body, each of the copy's own Envoy- headers, another first
-// sequence, and withheld on every frame but a session catch-up frame are refused.
 describe("TestWithheldGapItemVectors", () => {
   for (const vector of frames.withheld_gap_builds) {
     test(`${vector.name}: ${vector.refused ? "refused" : "built byte for byte"}`, () => {
@@ -1078,7 +1017,6 @@ describe("the stage budgets", () => {
         copyHeaderMaxBytes(bound.context_cap) + REPUBLISH_HEADER_GROWTH_BYTES
       ).toBeLessThanOrEqual(JETSTREAM_HEADER_MAX_BYTES);
     }
-    // One id more than the largest cap would carry the republished copy past the limit.
     expect(() => fanoutCopyHeaderMaxBytes(SESSION_CONTEXTS_MAX_IDS + 1)).toThrow(RangeError);
     expect(() => fanoutCopyHeaderMaxBytes(0)).toThrow(RangeError);
     expect(
@@ -1130,10 +1068,6 @@ describe("the stage budgets", () => {
     });
   }
 
-  // A JavaScript number holds every whole number only up to JSON_SEQUENCE_MAX, so each budget
-  // refuses a source limit whose budget passes it, as Go's does, rather than round where Go is
-  // exact. Each budget has a vector at the largest limit it takes at caps of 1 and 64, or one
-  // vector, which names no cap, where it reads none; that limit plus one is refused.
   const budgetFunctions: Record<
     string,
     {
@@ -1200,9 +1134,6 @@ describe("the stage budgets", () => {
     });
   }
 
-  // The item bound is the codec's own: an envelope at the source limit and a subject at the
-  // subject bound whose every byte takes JSON's longest escape encode to exactly the bound, and a
-  // page of the longest metadata and that item fills the page budget exactly.
   test("a page holding one source of the largest admitted size is exactly the page budget", () => {
     const sourceLimit = 65537;
     const item = {

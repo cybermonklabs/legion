@@ -77,11 +77,6 @@ import { refusalOf, type VectorSplice, vectorBody } from "./envoy-native-vectors
 import { NO_PROJECT, SUBJECT_MAX_BYTES } from "./subject";
 import { subjectProject, subjectProjectFamilies } from "./subject-project";
 
-// The context-record vectors, fixtures/envoy-native/context-records.json, which the Go twins run
-// too (packages/envoy/listenerwire/native's context_records_vectors_test.go): the keys of a
-// context's records, the topic digest, the head, sync and retirement-request subjects, the change
-// codecs of the context operation and the source limit's case.
-
 function vectors<T>(name: string): T {
   return JSON.parse(
     readFileSync(path.join(import.meta.dir, `../fixtures/envoy-native/${name}.json`), "utf8")
@@ -204,15 +199,12 @@ const budgets = vectors<{
 
 const hexBytes = (hex: string) => new Uint8Array(Buffer.from(hex, "hex"));
 const hexOf = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
-/** Whether a row's value is exactly `bytes` UTF-8 bytes. */
 const holdsBytes = (rows: readonly { value: string }[], bytes: number) =>
   rows.some(({ value }) => utf8Bytes(value) === bytes);
 const DECIMAL = /^(0|[1-9][0-9]*)$/;
 const CHANGE = "5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5";
 const CTX = "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace";
 
-// Each section held at least this many rows when this was written: a read that finds a handful,
-// or none, passes while covering nothing.
 test("the shared context-record vectors hold every section", () => {
   expect({
     keys: records.keys.length >= 6,
@@ -287,12 +279,6 @@ test("the shared context-record vectors hold every section", () => {
   });
 });
 
-// Every key of a context's records is its vector at a one-byte, a 254-byte and a bound-length
-// session id: the ckey is the length-prefixed digest of envoy-context-key-v1, the session id and
-// the context id, distinct for every (sid, ctx) pair, two contexts of one session among them; the
-// head key names both in full and is exactly as long as the head subject; a topic-text key is 161
-// bytes as a subject whatever the session id's length; and a part index is decimal with no
-// leading zero.
 test("each context-record key is its vector, a topic-text key 161 bytes as a subject", () => {
   for (const row of records.keys) {
     const built: KeyRow = {
@@ -357,9 +343,6 @@ test("each context-record key is its vector, a topic-text key 161 bytes as a sub
   });
 });
 
-// A session id past the native bound or of another form, a context id that is no digest, a topic
-// that is no digest, a part index that is no whole number from 0 to JSON_SEQUENCE_MAX and a change
-// id that is not 32 lowercase hexadecimal characters are refused by every builder that takes one.
 test("each context-record key builder refuses each refused argument", () => {
   const topic = envoyTopicDigest("notifications.dispatch.issue.INFRA.>");
   for (const { name, sid, ctx } of records.key_refused) {
@@ -396,8 +379,6 @@ test("each context-record key builder refuses each refused argument", () => {
   }
 });
 
-/** Whether the NATS filter `pattern`, whose `*` stands for one token and `>` for one or more,
- *  takes `subject`. */
 function filterTakes(pattern: string, subject: string): boolean {
   const want = pattern.split(".");
   const got = subject.split(".");
@@ -408,11 +389,6 @@ function filterTakes(pattern: string, subject: string): boolean {
   return want.length === got.length;
 }
 
-// A session's slot key s.<sid> and read-fence key r.<sid> are their vectors at a one-byte, a
-// 254-byte and a bound-length session id. Neither is taken by a filter of the head source, which
-// takes every head key and the sync key, so the source of the bucket into ENVOY_NOTIFICATIONS
-// stores neither; each is shorter than the session's head key, so neither moves the native
-// session-id bound; and each builder refuses a session id a byte past the bound.
 describe("TestContextSlotAndFenceKeyVectors", () => {
   const headSourceTakes = (subject: string) =>
     records.head_source_filters.some((filter) => filterTakes(filter, subject));
@@ -470,8 +446,6 @@ describe("TestContextSlotAndFenceKeyVectors", () => {
   });
 });
 
-// The topic digest of an empty topic, a multi-byte topic and a topic of SUBJECT_MAX_BYTES bytes,
-// each under the tag envoy-topic-v1.
 test("each topic digest is its vector", () => {
   for (const { name, topic, digest } of records.topic_digests) {
     expect({ name, digest: envoyTopicDigest(topic) }).toEqual({ name, digest });
@@ -488,9 +462,6 @@ const subjectBuilders: Record<string, (args: (string | number)[]) => string> = {
   retirementRequestSubject: (args) => retirementRequestSubject(args[0] as number),
 };
 
-// The head subject, the sync subject and a retirement-request subject are their vectors, each
-// refused argument is refused, and subjectProject answers no project for each, a head subject at
-// every session id of the key vectors among them, through rows it holds.
 test("each head, sync and retirement-request subject is its vector and names no project", () => {
   const subjects = records.subjects.map(({ fn, args, want }) => {
     const build = subjectBuilders[fn];
@@ -516,13 +487,6 @@ test("each head, sync and retirement-request subject is its vector and names no 
   }
 });
 
-// Each change codec writes its vector's bytes from its record and reads its record back from them,
-// as text and as bytes: a commit answer naming registration_seq and registration_stream, a part
-// request whose items give back their bytes unchanged (one of them no UTF-8 text), a manifest of
-// each kind and a refusal answer of each word; a manifest padded with white space to exactly
-// ENVOY_CONTEXT_MANIFEST_MAX_BYTES, or its acknowledges to the binding's maximum, decodes to the
-// record its canonical text encodes; and each refused vector is refused, for its reason where it
-// names one, a JSON form that is not UTF-8 and a manifest a byte past its maximum among them.
 test("each change codec encodes to its vector and decodes to its record", () => {
   for (const { name, value, record } of records.commit_answers) {
     const decoded = decodeEnvoyContextCommitAnswer(value);
@@ -634,13 +598,6 @@ test("each change codec encodes to its vector and decodes to its record", () => 
   }).toEqual({ atMaximum: true, pastIt: true });
 });
 
-// A challenge's binding and the challenge answer encode to their vectors and decode back to their
-// records, a retired binding with its retirement's pair and an unknown one with none, and an
-// answer with and without generation_seen; each decodes from its members in any order, or padded
-// with white space to exactly its maximum (a binding in a challenge answer to the binding's), to
-// the record its canonical text encodes; and each refused vector is refused, for its reason where
-// it names one, each form a byte past its maximum among them. The Go twin is
-// TestContextChallengeVectors (context_records_vectors_test.go).
 describe("TestContextChallengeVectors", () => {
   test("each binding and challenge answer encodes to its vector, whatever order its members came in", () => {
     const forms = [
@@ -734,10 +691,6 @@ test("each watermark and retirement pair encodes on its own to its vector", () =
   }
 });
 
-// A binding's history is the length-prefixed digest of envoy-context-history-v1 over the current
-// identity and each restore's identity and restored_through in chain order, so another order or
-// another current identity is another history; and an identity that is no stream identity or a
-// restored_through past JSON_SEQUENCE_MAX is refused.
 describe("TestContextHistoryVectors", () => {
   test("each history is its vector, and each refused history is refused", () => {
     for (const { name, current, restores, history } of records.histories) {
@@ -752,9 +705,6 @@ describe("TestContextHistoryVectors", () => {
   });
 });
 
-// A challenge's report is keyed by its binding's canonical text, `at` included: a binding decoded
-// from its members in any order gives the canonical text's key, and a binding read a nanosecond
-// later or against another history another key.
 describe("TestGapChallengeRecordKeyVectors", () => {
   test("a challenge's record key hashes the decoded binding's canonical text", () => {
     const keyOf = new Map<string, string>();
@@ -772,8 +722,6 @@ describe("TestGapChallengeRecordKeyVectors", () => {
 
 const LONGEST_TIME = "2026-12-12T15:04:05.123456789Z";
 
-/** The largest binding: every digest and stream identity at its 64 characters, both numbers at
- *  JSON_SEQUENCE_MAX and a retirement, which an unknown binding does not carry. */
 const LARGEST_BINDING: EnvoyContextBinding = {
   context: "f".repeat(64),
   generation: "s".repeat(64),
@@ -785,8 +733,6 @@ const LARGEST_BINDING: EnvoyContextBinding = {
   at: LONGEST_TIME,
 };
 
-/** The topics of the largest manifest: ENVOY_CONTEXT_MANIFEST_MAX_TOPICS distinct digests, each
- *  `f: false`, the longer boolean. */
 function manifestTopics(count: number): EnvoyContextManifestTopic[] {
   return Array.from({ length: count }, (_, at) => ({
     t: envoyTopicDigest(`topic.${at}`),
@@ -794,7 +740,6 @@ function manifestTopics(count: number): EnvoyContextManifestTopic[] {
   }));
 }
 
-/** Staged authority parts filling a part request body to exactly `bodyBytes` bytes. */
 function filledItems(bodyBytes: number): EnvoyContextPartItem[] {
   const head = 1 + 32;
   const itemHead = 17;
@@ -809,13 +754,6 @@ function filledItems(bodyBytes: number): EnvoyContextPartItem[] {
   ];
 }
 
-// The largest legal case of each form, built with the real encoders, fits its stated maximum, and
-// each encoder refuses a value past it: a number past JSON_SEQUENCE_MAX, a body a byte past
-// ENVOY_CONTEXT_PART_REQUEST_MAX_BYTES and a manifest of one topic more than
-// ENVOY_CONTEXT_MANIFEST_MAX_TOPICS. The binding at 509 bytes, the challenge answer at 624 and the
-// manifest that acknowledges it at 43,130 are the largest with 16-digit numbers, within the
-// declared 517, 632 and 43,144, which count 20-digit numbers. The binding_orders,
-// challenge_orders and manifest_orders vectors reach each maximum exactly with white space.
 test("the largest case of each change codec fits its maximum, and one past it is refused", () => {
   const commit = encodeEnvoyContextCommitAnswer({
     change: CHANGE,
@@ -971,9 +909,6 @@ test("the largest case of each change codec fits its maximum, and one past it is
   ).toThrow();
 });
 
-// ENVOY_NOTIFICATIONS's source limit admits a sourced head of 83,154 bytes under its 4,608-byte
-// header block; its subject, a 4,032-byte subject at most, counts toward no size. Every budget that
-// takes a source limit takes it, to its committed budgets.
 test("the exported source limit admits the largest sourced head, and every budget takes it", () => {
   const { sourced_head_bytes, header_block_bytes, subject_bytes, source_limit_min_bytes } =
     records.source_limit;

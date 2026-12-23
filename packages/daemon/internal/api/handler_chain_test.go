@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// hookProbe is a handler that records each hook intake.ApplyFact gives a handler as it runs on
-// it: the read before the fact's transaction (intake.Reader), the open and the settle around it
-// (intake.Settler), and the apply.
 type hookProbe struct {
 	read, opened, applied, settled bool
 }

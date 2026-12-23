@@ -123,12 +123,6 @@ import {
 } from "../src/subject";
 import { goRegexp, goWord } from "./gen-go-words";
 
-// gen-go's output for the native delivery's digests, copy and frame headers, budgets, receipt
-// answers, context records and catch-up forms: packages/envoy/listenerwire/native/frames_generated.go,
-// every word and number the Go twins of src/envoy-native-digest.ts, src/envoy-native-frames.ts,
-// src/envoy-native-receipts.ts, src/envoy-native-context-records.ts and src/envoy-native-catchup.ts
-// read, so the hand-written Go never writes one of them again.
-
 function constBlock(comment: string, entries: readonly (readonly [string, string | number])[]) {
   const lines = entries.map(
     ([name, value]) => `\t${name} = ${typeof value === "string" ? JSON.stringify(value) : value}`
