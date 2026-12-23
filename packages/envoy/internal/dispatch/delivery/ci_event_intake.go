@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -395,7 +396,7 @@ func (c *CIIntake) checkParked(ctx context.Context, starts bool) {
 
 // replayBatch replays one parked batch and keeps the replay going while rows remain due.
 func (c *CIIntake) replayBatch(ctx context.Context) {
-	outcome, err := c.replayer.Batch(ctx, c.pool, c.tuning.now())
+	outcome, err := c.replayer.Batch(ctx, c.pool, c.durable, c.tuning.now())
 	if err != nil {
 		if ctx.Err() == nil {
 			c.tuning.log.Error("dispatch ci intake: replay parked rows", "error", err)
@@ -520,9 +521,11 @@ func (c *CIIntake) apply(ctx context.Context, epoch int64, messages []bus.CIMess
 	}
 }
 
-// commit applies raws in one transaction, writes the position by greatest, and commits.
+// commit applies raws in one transaction, writes the position by greatest, and commits. The
+// transaction holds the durable's key (cievents.DurableKey) from before it begins, so the rows it
+// locks are never another holder's.
 func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw, alone bool, newestSeq uint64, newest time.Time) ([]cievents.Result, error) {
-	tx, err := c.pool.Begin(ctx)
+	tx, err := c.pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(cievents.DurableKey(c.durable)))
 	if err != nil {
 		return nil, err
 	}
