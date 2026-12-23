@@ -164,8 +164,8 @@ The output directory holds the Job manifest, `config.json` (the configuration th
 The same run data, except the manifest, is copied to the bucket.
 The client prints `RESULT <name> pass|fail|skip|missing packages=<packages> skipped_subtests=<count>` for each name and a final `VERDICT pass|fail|skip`.
 `run.json` records nonzero subtest skip counts by step and test.
-For an Envoy step, the Job runs the shared `database-skips.sh` checker on its JSON log.
-It reads the `EXPECTED_SKIPS` allowance from the tested tree, even when that tree predates the checker's machine result.
+For an Envoy step, the Job runs the shared `database-skips.sh` checker on its JSON log if the tested tree contains `packages/envoy/scripts/database-skips.sh`.
+The checker reads the `EXPECTED_SKIPS` allowance from the tested tree, even when that tree predates the checker's machine result.
 The Job applies the table to every Envoy package, even where its Bazel targets do not run a skip checker.
 For a whole package, the selections from the two database servers together are the inventory of that build.
 A whole-package step checks for stale allowance rows in both plain and race builds.
@@ -183,6 +183,10 @@ The Job records one disposition per skip in `run.json` under `database_skip_chec
 The Envoy subtest skip counts come from those same skip records.
 A failing or missing named test, a nonzero Go exit, or a checker error makes the verdict fail.
 Otherwise a skip verdict names the tests and subtests that caused it: `VERDICT skip tests=<comma-separated names>`.
+
+When the tested tree has no `packages/envoy/scripts/database-skips.sh`, the client names the missing file once and says the Envoy database skip rule is not applied.
+The Job still reports skipped tests and counts skipped subtests, but a skipped subtest does not change its passing parent's verdict.
+
 The runner reads the top-level test events from `go test -json`.
 For a named step, the runner reports the worst result among packages that emitted an event: fail, then skip, then pass.
 A name that emitted no result is missing.
