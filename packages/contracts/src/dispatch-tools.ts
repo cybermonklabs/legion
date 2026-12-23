@@ -3914,14 +3914,16 @@ export const dispatchToolSpecs = [
   {
     name: "dispatch_work_read",
     example: { issue: "CORE-1" },
-    description: "Read the issue's work record as JSON, including requests, obligations and delivery.",
+    description:
+      "Read the issue's work record as JSON, including requests, obligations and delivery.",
     arguments: (z) => ({ issue: z.string().describe("Issue key.") }),
     strict: true,
   },
   {
     name: "dispatch_work_decide",
     example: { issue: "CORE-1", file: "decision.json" },
-    description: "Apply one architect decision from a JSON file. Read the current work record first.",
+    description:
+      "Apply one architect decision from a JSON file. Read the current work record first.",
     arguments: (z) => ({
       issue: z.string().describe("Issue key."),
       file: z.string().describe("Path to the decision JSON, or - for stdin."),
@@ -3931,7 +3933,8 @@ export const dispatchToolSpecs = [
   {
     name: "dispatch_work_delivery_set",
     example: { issue: "CORE-1", file: "delivery.json" },
-    description: "Bind the pull requests that deliver the work to their tasks and the approved verification revision.",
+    description:
+      "Bind the pull requests that deliver the work to their tasks and the approved verification revision.",
     arguments: (z) => ({
       issue: z.string().describe("Issue key."),
       file: z.string().describe("Path to the delivery set JSON, or - for stdin."),
@@ -3951,11 +3954,15 @@ export const dispatchToolSpecs = [
   {
     name: "dispatch_work_close",
     example: { issue: "CORE-1", result: "verified" },
-    description: "Request a verified close after the delivery and checks hold. A managing parent can cancel a child with a reason.",
+    description:
+      "Request a verified close after the delivery and checks hold. A managing parent can cancel a child with a reason.",
     arguments: (z) => ({
       issue: z.string().describe("Issue whose architect is making the request."),
       result: z.enum(["verified", "cancelled"]).describe("The close result."),
-      child: z.string().describe("Child issue to close, if different from the architect's issue.").optional(),
+      child: z
+        .string()
+        .describe("Child issue to close, if different from the architect's issue.")
+        .optional(),
       reason: z.string().describe("Reason for cancellation.").optional(),
     }),
     strict: true,

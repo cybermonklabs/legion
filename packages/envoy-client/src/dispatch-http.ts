@@ -219,13 +219,21 @@ export type RouteAnswer =
   | { readonly body: Uint8Array; readonly type: string | undefined };
 
 function isEngineRefusal(value: unknown): value is { answer: "refused" } {
-  return typeof value === "object" && value !== null &&
-    "answer" in value && value.answer === "refused" &&
-    "request_id" in value && typeof value.request_id === "string" &&
-    "request_kind" in value && typeof value.request_kind === "string" &&
-    "reason" in value && typeof value.reason === "string" &&
-    "current_revision" in value && typeof value.current_revision === "number" &&
-    "result" in value;
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "answer" in value &&
+    value.answer === "refused" &&
+    "request_id" in value &&
+    typeof value.request_id === "string" &&
+    "request_kind" in value &&
+    typeof value.request_kind === "string" &&
+    "reason" in value &&
+    typeof value.reason === "string" &&
+    "current_revision" in value &&
+    typeof value.current_revision === "number" &&
+    "result" in value
+  );
 }
 
 /** The members of Dispatch's refusal beside its code and its message that `DispatchServiceError`
@@ -4694,9 +4702,19 @@ export class DispatchClient {
         return { payload: this.#payloadOf(method, url, { response, text, json }, writes) };
       }
     }
-    if (!response.ok) return { payload: await this.#response(method, url, new Response(bytes, {
-      headers: response.headers, status: response.status, statusText: response.statusText,
-    }), writes) };
+    if (!response.ok)
+      return {
+        payload: await this.#response(
+          method,
+          url,
+          new Response(bytes, {
+            headers: response.headers,
+            status: response.status,
+            statusText: response.statusText,
+          }),
+          writes
+        ),
+      };
     return { body: bytes, type: response.headers.get("Content-Type") ?? undefined };
   }
 

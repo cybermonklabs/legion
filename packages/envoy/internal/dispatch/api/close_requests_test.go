@@ -9,6 +9,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/engineevent"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestVerifiedCloseRefusesAnEmptyDeliverySet(t *testing.T) {
@@ -195,4 +197,54 @@ func TestManagingParentCannotCancelAChildInAnUnlistedPrivateProject(t *testing.T
 		t.Fatal(err)
 	}
 	run(http.StatusOK)
+}
+
+func TestEngineCloseTakesCrossProjectCursorsInKeyOrder(t *testing.T) {
+	t.Parallel()
+	rig, caller, parent, revision := newWorkLedgerRig(t)
+	createTestProject(t, rig.handler, "OTHER")
+	higher := createdIssue(t, "create the local child",
+		createIssueUnder(t, rig.handler, "WORK", "Local child", parent, nil)).Key
+	lower := createdIssue(t, "create the other child",
+		createIssueUnder(t, rig.handler, "OTHER", "Other child", parent, nil)).Key
+	ctx := t.Context()
+	if _, err := rig.database.Pool.Exec(ctx, `insert into project_event_seq (project,last) values ('WORK',0),('OTHER',0) on conflict do nothing`); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	var cursor int64
+	if err := holder.QueryRow(ctx, `select last from project_event_seq where project='OTHER' for update`).Scan(&cursor); err != nil {
+		t.Fatal(err)
+	}
+	body := workLedgerBody(revision)
+	actions := make([]engineevent.EngineCloseAction, 0, 2)
+	for _, target := range []string{higher, lower} {
+		actions = append(actions, engineevent.EngineCloseAction{ActionID: uuid.NewString(), Kind: "close",
+			Result: "cancelled", TargetIssue: target, Reason: new("The parent takes the work.")})
+	}
+	body["actions"] = actions
+	request := caller.presenting(t, http.MethodPost, "/api/v2/issues/"+parent+"/work-record/decisions", "architect", body)
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- rig.serve(request) }()
+	joined := false
+	defer func() {
+		_ = holder.Rollback(ctx)
+		if !joined {
+			testwait.Receive(t, "close finishes after cursor release", done)
+		}
+	}()
+	storetest.WaitForLockWaiters(t, holder, 1)
+	if err := holder.QueryRow(ctx, `select last from project_event_seq where project='WORK' for update nowait`).Scan(&cursor); err != nil {
+		t.Fatalf("close took WORK before it could take OTHER: %v", err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	received := testwait.Receive(t, "close both children", done)
+	joined = true
+	requireTaken(t, "cancel both children", received, http.StatusOK)
 }

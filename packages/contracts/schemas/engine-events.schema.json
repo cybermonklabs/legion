@@ -102,7 +102,7 @@
       "required": ["condition", "ref"],
       "properties": {
         "condition": {
-          "enum": ["check", "after_merge", "delivery_set", "delivery", "defect", "request"]
+          "enum": ["check", "after_merge", "delivery_set", "delivery", "defect", "request", "open_child"]
         },
         "ref": { "$ref": "#/$defs/RecordKey" }
       }

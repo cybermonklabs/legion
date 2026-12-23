@@ -1311,15 +1311,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 		for _, move := range above.moves {
 			projects = append(projects, move.before.Project)
 		}
-		slices.Sort(projects)
-		projects = slices.Compact(projects)
-		if len(projects) > 1 {
-			// The engine trigger otherwise takes these project counters in traversal order.
-			if _, err := tx.Exec(ctx, `insert into project_event_seq (project,last)
-				select project, 0 from unnest($1::text[]) project order by project
-				on conflict (project) do update set last=project_event_seq.last`, projects); err != nil {
-				return issueWriteResult{}, err
-			}
+		if err := events.LockEngineProjects(ctx, tx, projects); err != nil {
+			return issueWriteResult{}, err
 		}
 	}
 	var closeFact *issueCloseCoreFact

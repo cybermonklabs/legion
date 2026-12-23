@@ -23,7 +23,7 @@ func (s *server) postWorkDecision(w http.ResponseWriter, r *http.Request) {
 	kinds := make([]string, len(body.Actions))
 	ids := make([]string, len(body.Actions))
 	var targets []string
-	var verifiedTargets []string
+	verify := make(map[string]bool)
 	for i, action := range body.Actions {
 		var head struct {
 			ActionID    string `json:"action_id"`
@@ -38,12 +38,10 @@ func (s *server) postWorkDecision(w http.ResponseWriter, r *http.Request) {
 		kinds[i], ids[i] = head.Kind, head.ActionID
 		if head.Kind == "close" {
 			targets = append(targets, head.TargetIssue)
-			if head.Result == "verified" {
-				verifiedTargets = append(verifiedTargets, head.TargetIssue)
-			}
+			verify[head.TargetIssue] = verify[head.TargetIssue] || head.Result == "verified"
 		}
 	}
-	placements, err := s.preloadWorkDecisionCloses(r, body.RequestID, verifiedTargets)
+	placements, err := s.preloadWorkDecisionCloses(r, body, targets, verify)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

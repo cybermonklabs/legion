@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -22,6 +24,11 @@ func TestProtectedBasesRequiresPersonAndConfiguredRepository(t *testing.T) {
 	const prefix = "/api/v2/repositories/acme/"
 	body := map[string]any{"base_refs": []string{"main", "release"}}
 	person := personalTokenHolding(t, database, model.ScopePerson)
+	invalid := newDispatchRequest(t, http.MethodPut, prefix+"widgets/protected-bases", body, "")
+	invalid.Header.Set("Authorization", "Bearer "+person)
+	rejected := httptest.NewRecorder()
+	handler.ServeHTTP(rejected, invalid)
+	requireTaken(t, "reject a body missing the shared request fields", rejected, http.StatusBadRequest)
 	for _, row := range []struct {
 		path, token   string
 		status, count int
@@ -31,7 +38,9 @@ func TestProtectedBasesRequiresPersonAndConfiguredRepository(t *testing.T) {
 		{prefix + "unconfigured/protected-bases", person, http.StatusForbidden, 0},
 		{prefix + "widgets/protected-bases", person, http.StatusOK, 2},
 	} {
-		request := newDispatchRequest(t, http.MethodPut, row.path, body, "")
+		request := newDispatchRequest(t, http.MethodPut, row.path, engineevent.EngineProtectedBasesRequest{
+			RequestID: uuid.NewString(), AuthorityEpoch: []byte("null"), BaseRefs: []string{"main", "release"},
+		}, "")
 		if row.token != "" {
 			request.Header.Set("Authorization", "Bearer "+row.token)
 		}

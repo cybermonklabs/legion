@@ -360,6 +360,7 @@
         "record_revision": 17,
         "verification_version": 6,
         "delivers": "repository",
+        "obsolete": false,
         "pull_requests": [
           { "repo": "example/widgets", "number": 18, "task_id": "build", "carrier_issue": "TEST-1" }
         ]

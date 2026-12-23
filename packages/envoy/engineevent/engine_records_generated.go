@@ -238,6 +238,7 @@ type EngineWorkDeliverySet struct {
 	RecordRevision      int64                       `json:"record_revision"`
 	VerificationVersion int64                       `json:"verification_version"`
 	Delivers            string                      `json:"delivers"`
+	Obsolete            bool                        `json:"obsolete"`
 	PullRequests        []EngineDeliveryPullRequest `json:"pull_requests"`
 }
 

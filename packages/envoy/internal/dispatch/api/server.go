@@ -1306,6 +1306,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		liveEventsView: {resumes: true, start: s.startEventsView},
 		liveAgentView:  {start: s.startAgentView},
 	}
+	s.registerCloseBasisHooks()
 	s.eventRelay = newEventStreamRelay(s, lifetime)
 	s.takeBootMark()
 	s.mentions = s.startMentionSender()

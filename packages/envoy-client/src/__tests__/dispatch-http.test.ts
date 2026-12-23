@@ -3472,7 +3472,12 @@ test("engine write returns both close refusals without treating ordinary refusal
     answer: "refused",
     reason: "close_basis_unmet",
     current_revision: 15,
-    result: { unmet: [{ condition: "after_merge", ref: "files" }, { condition: "request", ref: "open" }] },
+    result: {
+      unmet: [
+        { condition: "after_merge", ref: "files" },
+        { condition: "request", ref: "open" },
+      ],
+    },
   };
   const { fetchImpl } = fakeFetch([
     jsonResponse(result, 409),
@@ -3480,6 +3485,10 @@ test("engine write returns both close refusals without treating ordinary refusal
   ]);
   const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
   const path = "/api/v2/issues/DSP-1/work-record/decisions";
-  await expect(client.sendRoute("POST", path, "{}", { engineAnswer: true })).resolves.toEqual({ payload: result });
-  await expect(client.sendRoute("POST", path, "{}", { engineAnswer: true })).rejects.toMatchObject({ code: "PROJECT_SCOPE" });
+  await expect(client.sendRoute("POST", path, "{}", { engineAnswer: true })).resolves.toEqual({
+    payload: result,
+  });
+  await expect(client.sendRoute("POST", path, "{}", { engineAnswer: true })).rejects.toMatchObject({
+    code: "PROJECT_SCOPE",
+  });
 });

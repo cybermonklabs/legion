@@ -30,7 +30,7 @@
       "answer": "refused",
       "reason": "close_basis_unmet",
       "current_revision": 12,
-      "result": { "unmet": [{ "condition": "delivery", "ref": "TEST-1" }] }
+      "result": { "unmet": [{ "condition": "delivery", "ref": "TEST-1" }, { "condition": "open_child", "ref": "TEST-2" }] }
     }
   ]
 }
