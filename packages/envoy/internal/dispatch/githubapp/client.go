@@ -700,6 +700,22 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 	return c, nil
 }
 
+// NewCancelClient builds the merge-group cancel's client for app with New's base and options, which
+// in a deployment are the limits every process shares and the process's rate counter. It needs
+// the App's client ID, which names the App in its JWT, its private key, and its numeric ID, which
+// names the scope its JWT calls are held and recorded under (AppIDScope); an App without any of
+// them is an error, as is a key New cannot parse.
+func NewCancelClient(app *auth.AppConfig, base string, options ...Option) (*CancelClient, error) {
+	if app == nil || app.ClientID == "" || app.PEM == "" || app.ID <= 0 {
+		return nil, errors.New("the merge-group cancel App needs its client ID, its private key and its numeric App ID")
+	}
+	client, err := New(app, base, append(options, WithAppIDScope(app.ID))...)
+	if err != nil {
+		return nil, err
+	}
+	return &CancelClient{client: client, tokens: map[cancelTokenKey]cancelToken{}}, nil
+}
+
 // ownTransport is the transport of the HTTP client New builds where no WithHTTPClient gives one: a
 // clone of Go's default, whose idle connections nothing else in the process closes.
 // httptest.Server.Close closes those of http.DefaultTransport, and an answer with no body, such as
