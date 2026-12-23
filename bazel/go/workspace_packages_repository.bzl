@@ -34,29 +34,37 @@ def _workspace_packages_repository_impl(ctx):
     ignored, ignored_basenames = _ignored_directories(ctx)
     deleted = _deleted_packages(ctx)
     packages = {}
-    level = [(ctx.workspace_root.realpath, "", "")]
+    gazelle_paths = []
+    level = [(ctx.workspace_root.realpath, "", "", False)]
     for _ in range(128):
         if not level:
             break
         below = []
-        for path, relative, module in level:
+        for path, relative, module, embed_scope in level:
             entries = path.readdir(watch = "yes")
             names = {entry.basename: True for entry in entries}
             if "go.mod" in names:
                 module = relative
-            if relative not in deleted and ("BUILD.bazel" in names or "BUILD" in names):
+            has_build = "BUILD.bazel" in names or "BUILD" in names
+            if relative not in deleted and has_build:
                 packages[relative] = module
+            # A Go directory can embed any filename below it, up to another
+            # BUILD file. Gazelle also checks whether its testdata is empty.
+            embed_scope = (embed_scope and not has_build) or any([name.endswith(".go") for name in names])
             for entry in entries:
                 name = entry.basename
                 child = relative + "/" + name if relative else name
                 if child in ignored or name in ignored_basenames:
                     continue
                 if entry.is_dir and entry == entry.realpath:
-                    below.append((entry, child, module))
+                    below.append((entry, child, module, embed_scope))
+                elif embed_scope:
+                    gazelle_paths.append(child)
         level = below
     if level or "" not in packages:
         fail("could not enumerate the main repository's Bazel packages")
     ctx.file("BUILD.bazel", "")
     ctx.file("packages.bzl", "PACKAGES = " + repr(sorted(packages.items())) + "\n")
+    ctx.file("gazelle_paths.bzl", "GAZELLE_PATHS = " + repr(sorted(gazelle_paths)) + "\n")
 
 workspace_packages_repository = repository_rule(implementation = _workspace_packages_repository_impl)
