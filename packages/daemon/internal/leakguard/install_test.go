@@ -65,7 +65,7 @@ func wholeCheck(t *testing.T, launcher string) []byte {
 
 func served(t *testing.T, raw []byte) []byte {
 	t.Helper()
-	body, _, err := PackTarballManifest(bytes.NewReader(raw))
+	body, _, err := PackTarballManifest(theTag, bytes.NewReader(raw))
 	if err != nil {
 		t.Fatalf("pack: %v", err)
 	}
@@ -168,7 +168,7 @@ func membersOf(t *testing.T, body []byte) map[string]packedMember {
 func TestThePackHoldsTheDirectoryAlone(t *testing.T) {
 	t.Parallel()
 	files := theCheck(answersItsHelp)
-	body, _, err := PackTarballManifest(bytes.NewReader(leakguardtest.GitHubTarball(t, files)))
+	body, _, err := PackTarballManifest(theTag, bytes.NewReader(leakguardtest.GitHubTarball(t, files)))
 	if err != nil {
 		t.Fatalf("pack: %v", err)
 	}
@@ -285,7 +285,7 @@ func TestThePackRefusesWhatIsNotTheCheck(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			body, manifest, err := PackTarballManifest(bytes.NewReader(tc.raw(t)))
+			body, manifest, err := PackTarballManifest(theTag, bytes.NewReader(tc.raw(t)))
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("pack = %v, want %q", err, tc.want)
 			}
@@ -694,7 +694,7 @@ func TestInstalledAnswersTheCheckOfThePinAlone(t *testing.T) {
 			name: "a launcher linked out beside copies",
 			spoil: func(t *testing.T, dir string) {
 				copies := t.TempDir()
-				for _, name := range ManifestFiles {
+				for _, name := range ManifestFiles(theTag) {
 					body, err := os.ReadFile(filepath.Join(dir, name))
 					if err != nil {
 						t.Fatal(err)

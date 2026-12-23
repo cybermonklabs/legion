@@ -8,6 +8,7 @@ import (
 )
 
 func TestARecordedClaimTakesNewsByTheEntryOfTheHoldersRole(t *testing.T) {
+	t.Parallel()
 	held := &RoleClaim{Role: claim.RoleTester, State: supervise.StateIdle, GivenEntry: 4}
 	if !RecordedClaimTakesNews(held, claim.RoleTester, 4) {
 		t.Fatal("the tester's claim given the tester's entry 4 takes no news of the tester's step at entry 4, want it to")

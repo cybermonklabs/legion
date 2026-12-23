@@ -13,7 +13,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -26,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/roleholder"
 )
 
@@ -1600,7 +1600,7 @@ func dispatchPostRef(payload string) (kind, postID, ref string) {
 }
 
 func deadLetterRefusal(sender string, letter contracts.Envelope) error {
-	if sender == "" || strings.ContainsAny(sender, ".*>") || strings.ContainsFunc(sender, unicode.IsSpace) {
+	if !native.ValidSubjectToken(sender) {
 		return fmt.Errorf("source_session %q is not one subject token", sender)
 	}
 	return letter.Validate()

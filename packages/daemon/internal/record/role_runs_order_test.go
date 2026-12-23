@@ -44,6 +44,7 @@ func (r *startMidRead) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.Tra
 }
 
 func TestRoleRunsNeverReportsARetiredClaimBesideAStartItsOwnRunHasTakenAway(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dsn := testpg.Clone(t, "legion_record_test")
 	st, err := testpg.OpenStore(ctx, dsn)

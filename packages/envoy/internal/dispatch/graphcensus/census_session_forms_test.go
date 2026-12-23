@@ -44,17 +44,20 @@ func TestTheSessionCensusReadsEachPublishedCopyAsTheOutboxNodesIt(t *testing.T) 
 		return subject
 	}
 	subagent := contracts.TaskSubagentPrefix + "czE~task1"
-	copies := []struct{ destination, session, node string }{
-		{contracts.LegacyAgentSubject("ses_census_own"), "ses_census_own", "ses_census_own"},
-		{form(contracts.NoProject, "ses_census_form"), "ses_census_form", "ses_census_form"},
-		{form("CENS", "ses_census_form_in_a_project"), "ses_census_form_in_a_project", "ses_census_form_in_a_project"},
-		{contracts.AgentSubject("CENS", "ses_census_project"), "ses_census_project", "CENS.ses_census_project"},
-		{contracts.AgentSubject(contracts.NoProject, "ses_census_no_project"), "ses_census_no_project", "_.ses_census_no_project"},
-		{contracts.LegacyAgentSubject(subagent), subagent, subagent},
-		{"notifications.dispatch.agent.cens.ses_bad_project", "ses_bad_project", ""},
-		{"notifications.dispatch.agent.C.ses_short_project", "ses_short_project", ""},
-		{"notifications.dispatch.agent.CENS.bad~session", "ses_bad_session", ""},
-		{"notifications.dispatch.agent.CENS." + strings.Repeat("s", native.NativeSessionIDMaxBytes+1), "ses_long_session", ""},
+	copies := []struct {
+		destination, session, node string
+		refused                    bool
+	}{
+		{destination: contracts.LegacyAgentSubject("ses_census_own"), session: "ses_census_own", node: "ses_census_own"},
+		{destination: form(contracts.NoProject, "ses_census_form"), session: "ses_census_form", node: "ses_census_form"},
+		{destination: form("CENS", "ses_census_form_in_a_project"), session: "ses_census_form_in_a_project", node: "ses_census_form_in_a_project"},
+		{destination: contracts.AgentSubject("CENS", "ses_census_project"), session: "ses_census_project", refused: true},
+		{destination: contracts.AgentSubject(contracts.NoProject, "ses_census_no_project"), session: "ses_census_no_project", refused: true},
+		{destination: contracts.LegacyAgentSubject(subagent), session: subagent, node: subagent},
+		{destination: "notifications.dispatch.agent.cens.ses_bad_project", session: "ses_bad_project"},
+		{destination: "notifications.dispatch.agent.C.ses_short_project", session: "ses_short_project"},
+		{destination: "notifications.dispatch.agent.CENS.bad~session", session: "ses_bad_session"},
+		{destination: "notifications.dispatch.agent.CENS." + strings.Repeat("s", native.NativeSessionIDMaxBytes+1), session: "ses_long_session"},
 	}
 	var want []string
 	for _, held := range copies {
@@ -66,6 +69,9 @@ func TestTheSessionCensusReadsEachPublishedCopyAsTheOutboxNodesIt(t *testing.T) 
 		if held.node != "" {
 			want = append(want, held.node)
 		}
+		if held.refused {
+			continue
+		}
 		var parsed *string
 		var reaches bool
 		if err := writes.database.Pool.QueryRow(ctx,
@@ -76,8 +82,18 @@ func TestTheSessionCensusReadsEachPublishedCopyAsTheOutboxNodesIt(t *testing.T) 
 			t.Errorf("malformed destination %q names session %v and reaches a node %t, want neither", held.destination, parsed, reaches)
 		}
 	}
-	runTheOutbox(t, writes.database, "publish the held copies",
-		`select bool_and(published and settled_at is not null) from comment_fallback_copies`)
+	runTheOutbox(t, writes.database, "settle the held copies",
+		`select bool_and(settled_at is not null) from comment_fallback_copies`)
+	for _, held := range copies {
+		var published bool
+		if err := writes.database.Pool.QueryRow(ctx,
+			`select published from comment_fallback_copies where destination = $1`, held.destination).Scan(&published); err != nil {
+			t.Fatalf("read the settled copy on %q: %v", held.destination, err)
+		}
+		if published == held.refused {
+			t.Errorf("the copy on %q settled published %t, want %t", held.destination, published, !held.refused)
+		}
+	}
 
 	rows, err := writes.database.Pool.Query(ctx, `select id from graph_nodes where kind = $1 order by id`, graphstore.KindSession)
 	if err != nil {
