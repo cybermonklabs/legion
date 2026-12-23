@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -154,16 +155,24 @@ func TestAGitHubFailureRetriesUnreadOwnershipAndUsesTheIssueAnswer(t *testing.T)
 	if !found || open.GivenUp() || open.FailureClass != "owner_unread" || len(readFailureRecipientNotices(t, pool)) != 0 {
 		t.Fatalf("first failure = %+v (found %t); want one unread record with no notice", open, found)
 	}
+	if got := d.apply(t, 2, fail); got != failureDeliveryNak {
+		t.Fatalf("unread settlement at the retry bound = %s; want %s", got, failureDeliveryNak)
+	}
+	retried, found := intakeRecordOf(t, pool, d.consumerName, d.sent.Sequence)
+	if !found || retried.ID != open.ID || retried.GivenUp() || retried.FailureClass != record.IntakeOwnerUnread ||
+		len(readFailureRecipientNotices(t, pool)) != 0 {
+		t.Fatalf("unread failure at the retry bound = %+v (found %t); want the same open unread row with no notice", retried, found)
+	}
 	readable = true
-	if got := d.apply(t, 2, fail); got != failureDeliveryTerm {
-		t.Fatalf("second settlement = %s; want %s", got, failureDeliveryTerm)
+	if got := d.apply(t, 3, fail); got != failureDeliveryTerm {
+		t.Fatalf("settlement once ownership is proved = %s; want %s", got, failureDeliveryTerm)
 	}
 	given, found := intakeRecordOf(t, pool, d.consumerName, d.sent.Sequence)
 	if !found || given.ID != open.ID || !given.GivenUp() || given.FailureClass != "" {
-		t.Fatalf("second failure = %+v (found %t); want the same record superseded by known ownership", given, found)
+		t.Fatalf("failure once ownership is proved = %+v (found %t); want the same record superseded by known ownership", given, found)
 	}
-	if len(reads) != 2 || reads[0] != d.sent.Sequence || reads[1] != d.sent.Sequence {
-		t.Fatalf("ownership reads = %v; want exactly two reads of %d", reads, d.sent.Sequence)
+	if len(reads) != 3 || reads[0] != d.sent.Sequence || reads[1] != d.sent.Sequence || reads[2] != d.sent.Sequence {
+		t.Fatalf("ownership reads = %v; want exactly three reads of %d", reads, d.sent.Sequence)
 	}
 	assertFailureRecipientNotice(t, pool, d, "architect", "", given.EventID)
 }
@@ -375,6 +384,64 @@ func TestAnUnownedCrashRedeliveryClearsItsOpenFailureBeforeTermination(t *testin
 	}))
 	if acks, terms, naks := last.asked(); acks != 0 || terms != 1 || len(naks) != 0 || failuresAtTerm != 0 {
 		t.Fatalf("settlement = %d acknowledgements, %d terminations, naks %v, %d failures at Term; want one Term and no failure", acks, terms, naks, failuresAtTerm)
+	}
+}
+
+func TestACrashAtTheRetryBoundDoesNotSettleUnreadGitHubOwnership(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedFailureRecipientIssue(t, pool)
+	registerCaptureController(t, pool)
+	const subject = "notifications.github.sjawhar.legion.pr.42"
+	const event = "github-inventory-unread-crash"
+	payload := githubEventEnvelope(t, "unread-crash", map[string]any{
+		"kind": "pr", "action": "opened", "number": "42", "head_ref": "legion/CAPTURE-999",
+		"head_repo": "sjawhar/legion", "head_sha": "head-42", "base_ref": "main",
+	})
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	consumer := githubConsumerName("CAPTURE")
+	stored := now.Add(-2 * time.Hour)
+	first := newDelivery(t, consumer, subject, payload, 42, stored)
+	seedFailure(t, pool, record.IntakeMessage{Project: "CAPTURE", Consumer: consumer, Subject: subject,
+		StreamSeq: 42, StoredAt: stored, Payload: payload, EventSource: "github", EventID: event}, 1, 22, stored)
+	run := productionRun(t, pool, &lockedBuffer{}, clocktest.New(now))
+	run.spec.GiveUpAfter = time.Nanosecond
+	var reads int
+	readable := false
+	run.spec.ReadGitHubFailureOwner = func(_ context.Context, sequence uint64, id string) (dispatchwire.IntakeOwner, error) {
+		if sequence != 42 || id != event {
+			t.Fatalf("owner read = (%d, %q); want (42, %q)", sequence, id, event)
+		}
+		reads++
+		if readable {
+			return dispatchwire.IntakeOwner{Kind: dispatchwire.IntakeOwnerIssue, Issue: failureRecipientIssue}, nil
+		}
+		return dispatchwire.IntakeOwner{Kind: dispatchwire.IntakeOwnerUnread}, nil
+	}
+	handler := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
+		t.Error("the crash-bound redelivery reached the handler")
+		return Result{}, errAlwaysFails
+	})
+	unread := first.deliveredAgain(23)
+	consumeDelivery(testwait.Context(t), unread, run, handler)
+	acks, terms, naks := unread.asked()
+	open, found := intakeRecordOf(t, pool, consumer, 42)
+	if reads != 1 || acks != 0 || terms != 0 || len(naks) != 1 || !found || open.GivenUp() ||
+		open.FailureClass != record.IntakeOwnerUnread || len(readFailureRecipientNotices(t, pool)) != 0 {
+		t.Fatalf("unread crash: %d owner reads, %d acks, %d terms, naks %v, record %+v (found %t); want an open unread row, one NAK and no notice", reads, acks, terms, naks, open, found)
+	}
+	readable = true
+	known := first.deliveredAgain(24)
+	consumeDelivery(testwait.Context(t), known, run, handler)
+	acks, terms, naks = known.asked()
+	given, found := intakeRecordOf(t, pool, consumer, 42)
+	if reads != 2 || acks != 0 || terms != 1 || len(naks) != 0 || !found || given.ID != open.ID ||
+		given.GiveUpReason != record.GiveUpDidNotEnd || given.FailureClass != "" {
+		t.Fatalf("known crash: %d owner reads, %d acks, %d terms, naks %v, record %+v (found %t); want the same row given up with proved ownership", reads, acks, terms, naks, given, found)
+	}
+	notices := readFailureRecipientNotices(t, pool)
+	if len(notices) != 1 || notices[0].role != "architect" || notices[0].issue != failureRecipientIssue {
+		t.Fatalf("known crash notices = %+v; want one architect notice", notices)
 	}
 }
 
