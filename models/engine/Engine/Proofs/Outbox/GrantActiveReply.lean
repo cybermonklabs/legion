@@ -53,16 +53,17 @@ private theorem conclusionOpensGrantWindow (r : Runner Original) (boot : Boots r
 
 /-- A canonically successful pending grant at an active cut uses the stamp
 from its reserve edge or the most recent same-issue generation handover. -/
-theorem successfulGrantWindowAtActiveCut (r : Runner Original) (boot : Boots r) (limits : Limits)
-    (config : (r.state 0).native.limits = some limits) (n id : Nat) (res : Admission.Reservation) (grant : V3.Grant)
-    (sent : (fleet (r.state n)).grants id = some res) (route : res.route = .needsGrant)
-    (unanswered : (fleet (r.state n)).grantReplies id = none)
-    (success : ((fleet (r.state n)).admission.answer res).1 = .committed grant)
+theorem grantWindowFromHeldHistory (r : Runner Original) (boot : Boots r) (limits : Limits)
+    (config : (r.state 0).native.limits = some limits) (n id : Nat) (res : Admission.Reservation)
+    (source : Nat) (earlier : source < n) (first : Issue)
+    (label : (r.event source).capturedFleet = some (.base (.admission (.reserve id))))
+    (fresh : (fleet (r.state source)).grants id = none)
+    (allocated : (fleet (r.state (source+1))).grants id = some res)
+    (found : (world (r.state source)).dispatch.issues res.key.issue = some first)
+    (held : ∀ j, source+1 ≤ j → j ≤ n → NativeDrain.HeldPendingGrant (timed (r.state j)) res.key.issue id)
     (active : ∃ mode, ((r.state n).native.drain.ledger (timed (r.state n)) res.key.issue).phase = .active mode) :
     ∃ row effect, (world (r.state n)).dispatch.issues res.key.issue = some row ∧
       WorkWindowAt (r.state n) res.key.issue (.admissionGrant row.modeEpoch, id) row effect := by
-  obtain ⟨source, earlier, first, label, fresh, allocated, found, held, _⟩ :=
-    successfulPendingGrantHistory r boot n id res grant sent route unanswered success
   rcases lastBefore (fun j => DrainExitLabel (r.state j) (r.event j) res.key.issue) (source+1) n with
   | inl noExit =>
     obtain ⟨opened, stored, initial⟩ := reserveOpensGrantWindow r boot limits config source res.key.issue id
@@ -83,6 +84,18 @@ theorem successfulGrantWindowAtActiveCut (r : Runner Original) (boot : Boots r) 
     refine ⟨row, _, current, ?_⟩
     rw [window.rowEpoch]
     exact window
+
+theorem successfulGrantWindowAtActiveCut (r : Runner Original) (boot : Boots r) (limits : Limits)
+    (config : (r.state 0).native.limits = some limits) (n id : Nat) (res : Admission.Reservation) (grant : V3.Grant)
+    (sent : (fleet (r.state n)).grants id = some res) (route : res.route = .needsGrant)
+    (unanswered : (fleet (r.state n)).grantReplies id = none)
+    (success : ((fleet (r.state n)).admission.answer res).1 = .committed grant)
+    (active : ∃ mode, ((r.state n).native.drain.ledger (timed (r.state n)) res.key.issue).phase = .active mode) :
+    ∃ row effect, (world (r.state n)).dispatch.issues res.key.issue = some row ∧
+      WorkWindowAt (r.state n) res.key.issue (.admissionGrant row.modeEpoch, id) row effect := by
+  obtain ⟨source, earlier, first, label, fresh, allocated, found, held, _⟩ :=
+    successfulPendingGrantHistory r boot n id res grant sent route unanswered success
+  exact grantWindowFromHeldHistory r boot limits config n id res source earlier first label fresh allocated found held active
 
 theorem successfulGrantEnabledAtActiveCut (r : Runner Original) (boot : Boots r) (limits : Limits)
     (config : (r.state 0).native.limits = some limits) (m id : Nat) (res : Admission.Reservation) (grant : V3.Grant)
@@ -105,6 +118,7 @@ theorem successfulGrantEnabledAtActiveCut (r : Runner Original) (boot : Boots r)
   exact ⟨event, next, selected, policy.symm ▸ step, policy.symm ▸ urgency⟩
 
 #print axioms exitHasInstalledEpoch
+#print axioms grantWindowFromHeldHistory
 #print axioms successfulGrantWindowAtActiveCut
 #print axioms successfulGrantEnabledAtActiveCut
 
