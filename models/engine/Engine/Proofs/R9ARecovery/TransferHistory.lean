@@ -10,25 +10,26 @@ namespace Engine.V7.Contracts.Proofs.R9ARecovery
 open Engine.V6 TimedFleet
 
 private def KeepsTransfer (s t : NativeDrain.State) : Prop :=
-  ∀ issue addr result, (s.rows issue).dispositions addr = some result →
+  ∀ issue addr, (t.rows issue).dispositions addr = (s.rows issue).dispositions addr →
     (t.rows issue).transfers addr = (s.rows issue).transfers addr
 
 private theorem handoverKeepsTransfer (s : NativeDrain.State) (f : TimedFleet.State)
     (issue : Nat) (target : OpaqueModeDrain.Mode) (epoch : Nat) :
     KeepsTransfer s (s.handoverGrants f issue target epoch) := by
-  intro i addr _ _
-  by_cases same : i = issue <;> simp [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, same, put]
+  intro i addr _
+  simp only [NativeDrain.State.handoverGrants, NativeDrain.State.setRows]
+  split <;> rfl
 
 private theorem afterFleetKeepsTransfer (s : RuleRunner.NativeState) (f g : TimedFleet.State) (e : TimedFleet.Event) :
     KeepsTransfer s.drain (s.captureFleet f e g).drain := by
   unfold RuleRunner.NativeState.captureFleet
-  split <;> exact fun _ _ _ _ => rfl
+  split <;> exact fun _ _ _ => rfl
 
 private theorem afterGapKeepsTransfer (s : RuleRunner.NativeState) (f g : TimedFleet.State) (e : GapControls.Event) :
     KeepsTransfer s.drain (s.captureGap f e g).drain := by
   cases limits : s.limits <;> cases e <;>
     simp only [RuleRunner.NativeState.captureGap, limits] <;>
-    first | exact (fun _ _ _ _ => rfl) | exact afterFleetKeepsTransfer _ _ _ _
+    first | exact (fun _ _ _ => rfl) | exact afterFleetKeepsTransfer _ _ _ _
 
 private theorem afterAttachedKeepsTransfer (s : RuleRunner.NativeState) (f : TimedFleet.State)
     (issue : Nat) (mode : OpaqueModeDrain.State) (e : OpaqueModeDrain.Event) :
@@ -37,53 +38,72 @@ private theorem afterAttachedKeepsTransfer (s : RuleRunner.NativeState) (f : Tim
   split
   · unfold NativeDrain.State.followAttached
     have frame : KeepsTransfer s.drain (s.drain.switchAttachedGrants f issue mode e) := by
-      cases e <;> try exact fun _ _ _ _ => rfl
+      cases e <;> try exact fun _ _ _ => rfl
       case finishSwitch => exact handoverKeepsTransfer _ _ _ _ _
       case abortSwitch =>
         unfold NativeDrain.State.switchAttachedGrants
-        cases mode.phase <;> first | exact (fun _ _ _ _ => rfl) | exact handoverKeepsTransfer _ _ _ _ _
+        cases mode.phase <;> first | exact (fun _ _ _ => rfl) | exact handoverKeepsTransfer _ _ _ _ _
     split <;> exact frame
-  · exact fun _ _ _ _ => rfl
+  · exact fun _ _ _ => rfl
 
 private theorem drainKeepsTransfer {s t : NativeDrain.State} {f g p e}
     (move : NativeDrain.Step s f p e t g) : KeepsTransfer s t := by
-  cases move <;> try exact fun _ _ _ _ => rfl
-  case authorizeStartCancellation =>
-    intro i addr _ _
-    simp [NativeDrain.State.setRows, put]
-  case cancelStart =>
-    intro i addr _ _
-    simp [NativeDrain.State.setRows, NativeDrain.Rows.dispose, put]
-  case cancel =>
-    intro i addr _ _
-    simp [NativeDrain.State.setRows, NativeDrain.Rows.dispose, put]
-  case complete =>
-    intro i addr _ _
-    simp [NativeDrain.State.setRows, NativeDrain.Rows.dispose, put]
+  cases move <;> try exact fun _ _ _ => rfl
+  case authorizeStartCancellation | cancelStart | cancel | complete =>
+    intro i addr _
+    simp only [NativeDrain.State.setRows]
+    split <;> rfl
   case transfer =>
     expose_names
-    intro issue addr result saved
+    intro issue addr unchanged
     by_cases sameIssue : issue = i
     · subst issue
       have different : addr ≠ a := by
         intro same
         subst addr
-        rw [openRow.1.2.2.1] at saved
-        cases saved
+        rw [openRow.1.2.2.1] at unchanged
+        simp [NativeDrain.State.setRows, NativeDrain.Rows.dispose, put] at unchanged
       simp [NativeDrain.State.setRows, put, different]
-    · simp [NativeDrain.State.setRows, put, sameIssue]
+    · simp [NativeDrain.State.setRows, sameIssue]
   all_goals exact handoverKeepsTransfer _ _ _ _ _
 
 private theorem stepKeepsTransfer {rules s t p e} (move : RuleRunner.Step rules s p e t) :
     KeepsTransfer s.native.drain t.native.drain := by
   cases move <;> first
-  | exact (fun _ _ _ _ => rfl)
+  | exact (fun _ _ _ => rfl)
   | exact afterFleetKeepsTransfer _ _ _ _
   | exact afterGapKeepsTransfer _ _ _ _
   | exact afterAttachedKeepsTransfer _ _ _ _ _
   | exact drainKeepsTransfer (by assumption)
-  | cases ‹RuleRunner.Ingress› <;> exact (fun _ _ _ _ => rfl)
-  | unfold RuleRunner.NativeState.recordReleaseEnd; split <;> exact (fun _ _ _ _ => rfl)
+  | cases ‹RuleRunner.Ingress› <;> exact (fun _ _ _ => rfl)
+  | unfold RuleRunner.NativeState.recordReleaseEnd; split <;> exact (fun _ _ _ => rfl)
+
+/-- A successor pointer cannot predate the disposition that allocated it. -/
+theorem undisposedHasNoTransferPointer {rules : Rules} (r : Runner rules) (boot : Boots r)
+    (n issue : Nat) (address : NativeDrain.Addr)
+    (fresh : ((r.state n).native.drain.rows issue).dispositions address = none) :
+    ((r.state n).native.drain.rows issue).transfers address = none := by
+  induction n with
+  | zero =>
+    exact congrArg (fun s : RuleRunner.NativeState => (s.drain.rows issue).transfers address) boot.2.2.2.2.2
+  | succ n previous =>
+    have before : ((r.state n).native.drain.rows issue).dispositions address = none := by
+      cases saved : ((r.state n).native.drain.rows issue).dispositions address with
+      | none => rfl
+      | some result =>
+        have retained := Outbox.nativeDispositionPersists r n issue address result saved (n+1) (by omega)
+        rw [fresh] at retained
+        cases retained
+    cases sender : r.senderEvent n with
+    | some action =>
+      rw [((r.senderMoveAt n action).mp sender).2.1]
+      exact previous before
+    | none =>
+      have edge := r.valid n
+      rw [sender] at edge
+      exact (stepKeepsTransfer edge.1 issue address (fresh.trans before.symm)).trans (previous before)
+
+#print axioms undisposedHasNoTransferPointer
 
 /-- A disposition seals the pointer at the same typed address, including the
 absence of a successor when that exact effect was cancelled or completed. -/
@@ -97,6 +117,7 @@ theorem disposedTransferPointerPersists {rules : Rules} (r : Runner rules) (n m 
   | zero => rfl
   | succ k previous =>
     have stored := Outbox.nativeDispositionPersists r n issue addr result done (n+k) (by omega)
+    have still := Outbox.nativeDispositionPersists r n issue addr result done (n+(k+1)) (by omega)
     cases sender : r.senderEvent (n+k) with
     | some action =>
       rw [((r.senderMoveAt (n+k) action).mp sender).2.1]
@@ -104,7 +125,7 @@ theorem disposedTransferPointerPersists {rules : Rules} (r : Runner rules) (n m 
     | none =>
       have step := r.valid (n+k)
       rw [sender] at step
-      exact (stepKeepsTransfer step.1 issue addr result stored).trans previous
+      exact (stepKeepsTransfer step.1 issue addr (still.trans stored.symm)).trans previous
 
 /-- Start a new recovery query after the exact recorded disposition if
 necessary. Its selected write and, for transfer, its installing CAS remain
@@ -162,6 +183,28 @@ theorem transferSettlesAtExactConclusion (r : Runner Original) (write install : 
     afterPointer.trans pointer, saved, savedLater, inherited.trans born, installed⟩
 
 #print axioms transferSettlesAtExactConclusion
+
+/-- The selected exact native effect handler really writes its typed
+disposition. No stale pointer predates a first transfer. -/
+theorem nativeDispositionSelectionWrites {rules : Rules} (r : Runner rules) (boot : Boots r)
+    (n fence : Nat) (key : EscalationKey) (stamp : OpaqueModeDrain.Effect) (row : Issue)
+    (selected : NativeDispositionSelects key.issue fence (NativeDrain.address stamp) stamp
+      (r.state n) (r.event n))
+    (known : (world (r.state n)).dispatch.issues key.issue = some row)
+    (scope : row.key key.issue = key) (epoch : row.modeEpoch = fence) (old : stamp.epoch < fence) :
+    ∃ result, NativeRecoveryDrainAt r n key stamp result := by
+  obtain ⟨_, liveFence, effect, fresh, label⟩ := selected
+  have sameEpoch := epoch.trans liveFence.symm
+  have older := liveFence.symm ▸ old
+  rcases label with cancel | complete | ⟨id, transfer⟩
+  · exact ⟨.cancelled, cancellationWritesExactDrainRecord r n key stamp row cancel known scope
+      sameEpoch effect older⟩
+  · exact ⟨.completed, completionWritesExactDrainRecord r n key stamp row complete known scope
+      sameEpoch effect older⟩
+  · exact ⟨_, transferWritesExactDrainRecord r n id key stamp row transfer known scope sameEpoch effect older
+      (undisposedHasNoTransferPointer r boot n key.issue (NativeDrain.address stamp) fresh)⟩
+
+#print axioms nativeDispositionSelectionWrites
 
 #print axioms disposedTransferPointerPersists
 #print axioms durableDecisionDispositionAtLaterCut

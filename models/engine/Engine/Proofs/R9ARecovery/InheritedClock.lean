@@ -40,7 +40,7 @@ private theorem afterNativeDutyDrainKeepsExistingInheritance {rules : Rules} {s 
     (present : (NativeDuties.world f).dispatch.obligations id ≠ none) :
     (rules.afterNativeDutyDrain s i g e).inherited (issue, epoch, .work id) =
       s.native.dutyDrain.inherited (issue, epoch, .work id) := by
-  cases move <;> first | rfl | exact congrFun (afterDutyDrainKeepsInheritance _ _ _ _ _ _) _
+  cases move <;> try rfl <;> try exact congrFun (afterDutyDrainKeepsInheritance _ _ _ _ _ _) _
   case transfer =>
     expose_names
     have different : id ≠ id_1 := fun equal => present (by simpa only [equal] using fresh)
@@ -98,7 +98,7 @@ theorem inheritedWorkClockPersists (r : Runner Original) (n m issue epoch id : N
       have valid := r.valid (n+k)
       rw [sender] at valid
       have move : RuleRunner.Step Original (r.state (n+k)) (r.owner (n+k)) (r.event (n+k))
-          (r.state ((n+k)+1)) := by simpa only [Runner.policy] using valid.1
+          (r.state ((n+k)+1)) := by simpa [Runner.policy] using valid.1
       exact (stepKeepsExistingInheritance move issue epoch id (by simp [previous.1])).trans previous.2
 
 #print axioms inheritedWorkClockPersists
