@@ -936,10 +936,10 @@ html[data-issue-page-drawn] {
     min-width: calc(var(--bar-control-target) + 2px);
   }
 
-  /* The first Inbox row's checkbox label reaches one pixel into the phone bar. */
+  /* Put the phone bar above the compact row's z-10 checkbox touch target. */
   [data-inbox-phone-bar] {
     position: relative;
-    z-index: 1;
+    z-index: 20;
   }
 }
 
