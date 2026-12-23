@@ -3714,11 +3714,8 @@ export function legionHandoffReportRules(
  * neither commit nor report (nothing was pushed), so both are optional here, and the daemon
  * requires each where it applies. A named check report with either of these phase fields is
  * refused (`CHECK_PHASE_FIELDS_UNEXPECTED`).
- * The daemon refuses the implementer's completion of implementing, and records nothing, when the
- * open pull request on its task's branch is against another branch than the task's base, for a
- * task whose base is a need's branch or its join branch (`HANDOFF_PULL_REQUEST_BASE`, entry
- * 20261204144550 (task-pull-request-base)); the one task of a plan, and a task that needs none,
- * are held to no base.
+ * When the implementer reports completion, the daemon checks the reported head against the
+ * task's pull request. The pull request does not need to target a particular branch.
  * `verdict` is `pass`
  * or `fail` for the completion of the tester and of a role of the issue's
  * plan (`STEP_VERDICT_REQUIRED` for the latter), `pass`, `pending` or `fail` for a check report

@@ -21,7 +21,8 @@ const (
 		"Then call `legion` with `op: handoff_complete`. " +
 		"This lets the daemon check ancestry for the current entry, attempt and submitted head."
 	rejoinReason = "Check that the recorded pull request's head contains every pinned input commit. " +
-		"If the pull request or any input commit is missing, ask the architect to add an implementation step to prepare the pull request. " +
+		"If the pull request or any input commit is missing, ask the architect to have the built-in `implementer` prepare the pull request. " +
+		"Ask the architect to add that step if the plan lacks it. " +
 		"Do not change the branch."
 )
 

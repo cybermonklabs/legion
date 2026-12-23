@@ -889,7 +889,8 @@ func attestSequences() []sequence {
 				{ID: 7, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "a", Position: 1, Entry: 3}},
 				{ID: 8, Kind: EffectStartCarriedTask, CarriedTask: "c", RestartFrom: Testing,
 					RestartReason: "Check that the recorded pull request's head contains every pinned input commit. " +
-						"If the pull request or any input commit is missing, ask the architect to add an implementation step to prepare the pull request. " +
+						"If the pull request or any input commit is missing, ask the architect to have the built-in `implementer` prepare the pull request. " +
+						"Ask the architect to add that step if the plan lacks it. " +
 						"Do not change the branch."},
 			}}},
 		},

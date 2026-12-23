@@ -102,6 +102,7 @@ func taskWorkingCopy(issue record.Issue, at phase.Phase, branch string, dir Work
 func workingCopyOffer(issue record.Issue, branch, name, revision, startRef string) string {
 	from := shellprefix.Word(revision)
 	var resolve string
+	resolveInput := revision == "" && startRef != ""
 	if from == "" {
 		if startRef == "" {
 			startRef = "HEAD"
@@ -117,6 +118,9 @@ func workingCopyOffer(issue record.Issue, branch, name, revision, startRef strin
 	offer := "Run " + workingCopyCommand(branch) + " --from " + from + branchPrepareDescription + resolve
 	if name != issue.Key {
 		offer += " If your `legion` does not support `working-copy --from`, run `" + taskCopyFallback(branch, name, revision, startRef, true) + "`."
+		if resolveInput {
+			offer += " If that command creates the branch, use the `object.sha` in the creation response as its starting commit. Do not look up the first input ref again."
+		}
 	}
 	return offer + workingCopyEnd
 }

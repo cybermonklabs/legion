@@ -1200,15 +1200,10 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	return s.recordOtherPullRequests(ctx, w, r, issue, branch, pulls, pull.Number, at), false
 }
 
-// taskPullRequest is the task's own pull request among pulls, the open pull requests GitHub lists
-// on the task's branch, which holds at least one: of them the first opened, the lowest number,
-// whose base is base, the task's base (completionPosition.base where it has one, else the issue's
-// default branch, record.Issue.DefaultBranch), as the record's own rule reads a task's pull request
-// among its rows; where none is against it, or base is "", the first opened of them on any base.
-// The numbers of one repository order its pull requests as GitHub opened them, and GitHub lists
-// them newest first, so the first it lists is no part of the rule: a pull request opened later from
-// the branch onto another base, such as a draft onto a scratch base, never takes the task's own's
-// place.
+// taskPullRequest selects the oldest open pull request from the task's branch to the issue's
+// default branch. If none targets the default branch, it selects the oldest one on any base.
+// The caller supplies at least one pull request. The lowest number identifies the oldest one,
+// regardless of the order GitHub listed them.
 func taskPullRequest(pulls []githubrest.PullRequest, base string) githubrest.PullRequest {
 	first, onBase := 0, -1
 	for at, pull := range pulls {

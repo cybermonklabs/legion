@@ -25,6 +25,9 @@ func TestBranchOfferUsesTheRecordedStartingRef(t *testing.T) {
 			if !strings.Contains(text, "legion working-copy --branch legion/"+joinTextKey+".b --from ") || !strings.Contains(text, tc.from) {
 				t.Fatalf("branch offer omitted command or starting ref %q: %q", tc.from, text)
 			}
+			if got := strings.Contains(text, "`object.sha` in the creation response"); got != (len(tc.needs) != 0) {
+				t.Fatalf("the offer's fallback use of the exact created input = %t, want %t: %q", got, len(tc.needs) != 0, text)
+			}
 		})
 	}
 }
