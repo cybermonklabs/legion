@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 var updateGolden = flag.Bool("update", false, "rewrite the manifest goldens this package pins")
@@ -573,7 +574,11 @@ const workerContainer = "roles"
 // appended: the launcher passes its own on, then the start command's.
 func workerOf(t *testing.T, r *Runtime, spec runtime.SpawnSpec) corev1.Container {
 	t.Helper()
-	l := launchOf(t, r, spec)
+	return workerOfLaunch(t, r, launchOf(t, r, spec))
+}
+
+func workerOfLaunch(t *testing.T, r *Runtime, l launch) corev1.Container {
+	t.Helper()
 	c := containerNamed(t, r.podTemplate(l).Spec, l.kind.container())
 	start := launcherCommand(l, r)
 	c.Command = start.Argv
@@ -582,6 +587,23 @@ func workerOf(t *testing.T, r *Runtime, spec runtime.SpawnSpec) corev1.Container
 		c.Env = append(c.Env, corev1.EnvVar{Name: name, Value: value})
 	}
 	return c
+}
+
+func a2ReviewLaunch(t *testing.T, r *Runtime) launch {
+	t.Helper()
+	spec := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+	spec.Env, spec.Secrets = nil, nil
+	spec.Session = runtime.SessionStart{
+		Mode: "a2", Role: "reviewer", RequestID: "e115361e-9b32-48bd-a1d2-15ffe72d7132", AttemptID: "3e78d629-a960-485a-850d-cd35b4b86162",
+		RunEpoch: 1, ModeEpoch: 1, ReviewRoundID: "f2475550-bfd9-4c92-a8e6-de899967c20a",
+	}
+	l, err := r.prepareCheckout(spec, workspace.Checkout{
+		Ref: "refs/heads/work", Commit: "1111111111111111111111111111111111111111", Base: "main", RequestID: spec.Session.RequestID,
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
 }
 
 func envOf(container corev1.Container) map[string]string {
@@ -1476,7 +1498,6 @@ func expectStaticEnvironmentReservations(t testing.TB, what string, carried, res
 		"GIT_CONFIG_KEY_9", "GIT_CONFIG_VALUE_9", "GIT_CONFIG_KEY_10", "GIT_CONFIG_VALUE_10",
 		"GIT_CONFIG_KEY_11", "GIT_CONFIG_VALUE_11", "GIT_CONFIG_KEY_12", "GIT_CONFIG_VALUE_12",
 		"DISPATCH_TOKEN_FILE",
-		"LEGION_REVIEW_ROUND_ID",
 		runtime.SystemPromptArmsVariable,
 	}
 	reservedOnly = append(reservedOnly, unset...)
@@ -1547,6 +1568,9 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 				for name := range env {
 					told[name] = true
 				}
+			}
+			for name := range envOf(workerOfLaunch(t, r, a2ReviewLaunch(t, r))) {
+				told[name] = true
 			}
 			// Dispatch needs the broker, which needs the exchange audience: the case that names none
 			// configures no Dispatch, so no role is told DISPATCH_URL.
@@ -2198,6 +2222,8 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 				reviewer.Env, reviewer.Secrets = nil, nil
 				reviewer.ReviewHead = "0123456789abcdef0123456789abcdef01234567"
 				carry(podOf(t, r, reviewer), workerOf(t, r, reviewer))
+				a2 := a2ReviewLaunch(t, r)
+				carry(r.podTemplate(a2).Spec, workerOfLaunch(t, r, a2))
 				probe := r.probeManifest("legion-probe", ImageProbe{Contract: 5}, time.Time{}).Spec.PodTemplate.Spec
 				carry(probe, containerNamed(t, probe, probeContainer))
 			}
