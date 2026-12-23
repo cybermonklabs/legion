@@ -173,7 +173,7 @@ func TestALateMentionOfASessionThatClaimedARoleGivesItNoPageOfItsOwn(t *testing.
 }
 
 // settleMention settles the pending attempt of commentID's mention of session as the API's sender
-// settles it once its send is answered (api's completeCommentDelivery and settleDeliveryAttempt):
+// settles it once its send is answered (api's settleRelayIntent and settleDeliveryAttempt):
 // in one transaction, under the comment's owner lock, the row is set sent, or failed with
 // failure when that is not empty; the attempt's comment.delivery receipt is appended; and the
 // session a sent attempt reached is made a node under that receipt (graphstore.QueueReached). It

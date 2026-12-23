@@ -5048,49 +5048,59 @@ describe("executeDispatchTool", () => {
     ]);
   });
 
-  test("limits prints the server's bounds", async () => {
-    const requests: string[] = [];
-    const bounds = {
-      block_units: DISPATCH_BLOCK_UNITS,
-      item_blocks: DISPATCH_ITEM_BLOCKS,
-      ask_options: 8,
-      ask_units: DISPATCH_EVENT_BODY_MAX,
-      event_body_units: DISPATCH_EVENT_BODY_MAX,
-      request_bytes: 1_048_576,
-      document_bytes: 1_048_576,
-      handoff_bytes: 32_768,
-    };
-    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-      requests.push(new URL(String(url)).pathname);
-      return response(bounds);
-    };
+  test.each([true, false])(
+    "limits prints the server's bounds (ask-specific limits: %s)",
+    async (hasAskLimits) => {
+      const requests: string[] = [];
+      const bounds = {
+        block_units: DISPATCH_BLOCK_UNITS,
+        item_blocks: DISPATCH_ITEM_BLOCKS,
+        ask_options: 8,
+        ask_units: DISPATCH_EVENT_BODY_MAX,
+        ...(hasAskLimits ? { ask_question_units: 1_000, approval_summary_units: 1_000 } : {}),
+        event_body_units: DISPATCH_EVENT_BODY_MAX,
+        request_bytes: 1_048_576,
+        document_bytes: 1_048_576,
+        handoff_bytes: 32_768,
+      };
+      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+        requests.push(new URL(String(url)).pathname);
+        return response(bounds);
+      };
 
-    const result = await executeDispatchTool({
-      tool: "dispatch_limits",
-      args: {},
-      cwd: "/workspace",
-      host: "omp",
-      sessionId: "session-1",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as typeof fetch,
-    });
+      const result = await executeDispatchTool({
+        tool: "dispatch_limits",
+        args: {},
+        cwd: "/workspace",
+        host: "omp",
+        sessionId: "session-1",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      });
 
-    expect(requests).toEqual(["/api/v1/limits"]);
-    expect(result.details).toEqual(bounds);
-    expect(result.text.split("\n")).toEqual([
-      "One block of a body - a paragraph, list, quote, table or code block: 32,000 characters (UTF-16 units).",
-      "Blocks in one body: 32,768.",
-      "An ask's question and its options together: 32,000 characters (UTF-16 units).",
-      "Options on one ask: 8.",
-      "The body an event carries whole: 32,000 characters (UTF-16 units); a longer body reaches a reader cut, and the item itself holds the rest.",
-      "One request: 1,048,576 bytes.",
-      "One markdown document: 1,048,576 bytes.",
-      "One handoff body: 32,768 bytes.",
-      "Dispatch holds every write to these bounds and refuses a longer text, naming the block or the field that passed one.",
-    ]);
-  });
+      expect(requests).toEqual(["/api/v1/limits"]);
+      expect(result.details).toEqual(bounds);
+      expect(result.text.split("\n")).toEqual([
+        "One block of a body - a paragraph, list, quote, table or code block: 32,000 characters (UTF-16 units).",
+        "Blocks in one body: 32,768.",
+        "An ask's question and its options together: 32,000 characters (UTF-16 units).",
+        ...(hasAskLimits
+          ? [
+              "An ask question when opened through the API: 1,000 characters (UTF-16 units).",
+              "An approval request's summary: 1,000 characters (UTF-16 units).",
+            ]
+          : []),
+        "Options on one ask: 8.",
+        "The body an event carries whole: 32,000 characters (UTF-16 units); a longer body reaches a reader cut, and the item itself holds the rest.",
+        "One request: 1,048,576 bytes.",
+        "One markdown document: 1,048,576 bytes.",
+        "One handoff body: 32,768 bytes.",
+        "Dispatch holds every write to these bounds and refuses a longer text, naming the block or the field that passed one.",
+      ]);
+    }
+  );
 
   test("dispatch_whoami returns the session and the personal token's owner", async () => {
     const requests: string[] = [];
@@ -17517,9 +17527,8 @@ describe("executeDispatchTool", () => {
     }
   );
 
-  // Dispatch takes a mention's target only as role:<name> or session:<id>
-  // (validateCommentMentions, model.ParseRoute), so the command refuses any other in the
-  // server's own words before it sends anything.
+  // The command refuses a target that does not match any of Dispatch's three mention forms
+  // before sending a request.
   test.each([
     ["no route prefix", ["legion-infra-infra-1-architect"]],
     ["an uppercase role", ["role:Architect"]],
@@ -17527,6 +17536,7 @@ describe("executeDispatchTool", () => {
     ["a space in a session id", ["session:ses 1"]],
     ["a trailing newline", ["role:architect\n"]],
     ["one bad target among good ones", ["role:architect", "user:alice"]],
+    ["a person without a dotted domain", ["person:bob@example"]],
   ])("refuses a mention target with %s before calling the server", async (_case, mentions) => {
     const requests: string[] = [];
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
@@ -17545,12 +17555,11 @@ describe("executeDispatchTool", () => {
         exec: repoExec("owner/repo"),
         fetchImpl: fetchImpl as typeof fetch,
       })
-    ).rejects.toThrow("- mention target must be role:<name> or session:<id>\n");
+    ).rejects.toThrow("- mention target must be role:<name>, session:<id>, or person:<login>\n");
     expect(requests).toEqual([]);
   });
 
-  // Dispatch takes at most ten mentions on one comment: ten are sent, and an eleventh is refused
-  // in the server's own words before anything is sent.
+  // Ten agent delivery targets are sent. An eleventh is refused before any request.
   test("sends ten mentions and refuses an eleventh before calling the server", async () => {
     const requests: string[] = [];
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {

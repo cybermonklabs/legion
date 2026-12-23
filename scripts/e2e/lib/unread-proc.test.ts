@@ -385,6 +385,165 @@ echo "after the sweep: member $(state "$member")"`
   }
 });
 
+const python = hostGate({ programs: ["python3"] });
+
+function runWithUnreadableFixture(body: string) {
+  const pythonPath = Bun.spawnSync(["python3", "-I", "-c", "import sys; print(sys.executable)"])
+    .stdout.toString()
+    .trim();
+  expect(pythonPath).toStartWith("/");
+  return run(`
+py=${JSON.stringify(pythonPath)}
+e2e=${JSON.stringify(e2e)}
+cat >"$work/nondump.py" <<'PY'
+import ctypes, sys, time
+from pathlib import Path
+
+libc = ctypes.CDLL(None, use_errno=True)
+if libc.prctl(15, sys.argv[2].encode(), 0, 0, 0) or libc.prctl(4, 0, 0, 0, 0):
+    raise OSError(ctypes.get_errno(), "prctl")
+stamp = Path(sys.argv[1])
+stamp.with_suffix(".tmp").write_text("ready")
+stamp.with_suffix(".tmp").rename(stamp)
+time.sleep(300)
+PY
+${body}`);
+}
+
+python.test(
+  "the EXIT sweep rejects an unreadable marked child, not an unrelated login",
+  () => {
+    const r = runWithUnreadableFixture(`
+cat >"$work/proof.sh" <<'BASH'
+set -eu
+work=$1 e2e=$2 py=$3
+export LEGION_E2E_RUN=$work
+. "$e2e/lib/process-tree.sh"
+cleanup() {
+  local status=0
+  proc_root=$work/proc procs_naming_report_other_users=1 stop_marked_processes "$work" || status=$?
+  printf 'with leak: %s\\n' "$status"
+  # The unreadable process must be left alone by the sweep. End only that fixture, then sweep again.
+  kill -0 "$unreadable"
+  kill "$unreadable"
+  wait "$unreadable" || :
+  status=0
+  proc_root=$work/proc procs_naming_report_other_users=1 stop_marked_processes "$work" || status=$?
+  printf 'without leak: %s\\n' "$status"
+  wait "$marked" || :
+}
+trap cleanup EXIT
+"$py" -I "$work/nondump.py" "$work/own.ready" own-leak </dev/null >/dev/null 2>&1 &
+unreadable=$!
+sleep 300 </dev/null >/dev/null 2>&1 &
+marked=$!
+printf 'fixture pids: %s %s\\n' "$unreadable" "$marked"
+while [ ! -s "$work/ambient.pid" ] || [ ! -s "$work/own.ready" ] ||
+      ! names_dir "$work" LEGION_E2E_RUN "$marked"; do sleep 0.05; done
+ambient=$(<"$work/ambient.pid")
+[ ! -r "/proc/$unreadable/environ" ] && [ ! -r "/proc/$ambient/environ" ] || exit 3
+mkdir "$work/proc"
+for pid in "$$" "$unreadable" "$marked" "$ambient"; do
+  ln -s "/proc/$pid" "$work/proc/$pid"
+done
+if [ ! -O /proc/1 ]; then
+  ln -s /proc/1 "$work/proc/1"
+  echo "other UID present"
+fi
+true
+BASH
+# The ancestor that launches the SSH-shaped process is older than the proof.
+# The SSH-shaped process itself is younger, lives outside the proof's process group, and is unreadable.
+set -m
+"$py" -I "$e2e/lib/subreaper.py" bash "$work/proof.sh" "$work" "$e2e" "$py" >"$work/proof.out" 2>"$work/proof.err" &
+proof=$!
+"$py" -I "$work/nondump.py" "$work/ambient.ready" sshd </dev/null >/dev/null 2>&1 &
+ambient=$!
+set +m
+trap 'kill "$ambient" 2>/dev/null || :; wait "$ambient" 2>/dev/null || :' EXIT
+until_true 30 "the unreadable login fixture" test -s "$work/ambient.ready"
+printf '%s\\n' "$ambient" >"$work/ambient.tmp"
+mv "$work/ambient.tmp" "$work/ambient.pid"
+echo "ambient pid: $ambient"
+status=0
+wait "$proof" || status=$?
+cat "$work/proof.out"
+cat "$work/proof.err" >&2
+exit "$status"
+`);
+    const pids = pidsIn(/^fixture pids: (.*)$/m.exec(r.out)?.[1] ?? "");
+    expect(r.code, `proof stdout:\n${r.out}\nproof stderr:\n${r.err}`).toBe(0);
+    expect(pids).toHaveLength(2);
+    expect(r.out).toContain("with leak: 2");
+    expect(r.out).toContain("without leak: 0");
+    expect(r.err).toContain(`process ${pids[0]} (own-leak)`);
+    const sshd = /^ambient pid: (\d+)$/m.exec(r.out)?.[1];
+    expect(sshd).toBeDefined();
+    expect(r.err).not.toContain(`process ${sshd} (sshd)`);
+    if (r.out.includes("other UID present")) {
+      expect(r.err).toContain("not this run's (other user): 1");
+    }
+  },
+  libRowBoundMs
+);
+
+python.test(
+  "after a failing command, the EXIT sweep still rejects an unreadable marked process, not an unrelated login",
+  () => {
+    const r = runWithUnreadableFixture(`
+set -eu
+cat >"$work/failed-proof.sh" <<'BASH'
+set -eu
+work=$1 root=$2 evidence=$1 timeout_hook=
+until_true_deadline=$((SECONDS + $3))
+note() { :; }
+fail() { echo "fail: $*" >&2; exit 3; }
+. "$root/scripts/e2e/lib/rig.sh"
+until_true 30 "the isolated proc fixture" test -f "$work/proc.ready"
+export LEGION_E2E_RUN=$work
+cleanup() {
+  local entered=$? status=0
+  printf 'cleanup entered with: %s\\n' "$entered"
+  proc_root=$work/proc stop_marked_processes "$work" || status=$?
+  printf 'sweep: %s\\n' "$status"
+}
+trap cleanup EXIT
+false
+BASH
+"$py" -I "$work/nondump.py" "$work/ambient.ready" sshd </dev/null >/dev/null 2>&1 &
+ambient=$!
+trap 'kill "$ambient" \${own:+"$own"} 2>/dev/null || :; wait "$ambient" \${own:+"$own"} 2>/dev/null || :' EXIT
+until_true 30 "the unreadable login fixture" test -s "$work/ambient.ready"
+ambient_start=$(proc_start "$ambient")
+later_tick() { [ "$(proc_start "$BASHPID")" -gt "$ambient_start" ]; }
+until_true 30 "a start tick after the login fixture" later_tick
+# The marked sibling models a child the proof's older parent adopted. Its lineage must reach
+# that older ancestor, not the proof itself (which returns 0 without running the older-parent check).
+bash "$work/failed-proof.sh" "$work" "$root" "$((until_true_deadline - SECONDS))" &
+proof=$!
+LEGION_E2E_RUN=$work "$py" -I "$work/nondump.py" "$work/own.ready" own-leak </dev/null >/dev/null 2>&1 &
+own=$!
+until_true 30 "the unreadable marked fixture" test -s "$work/own.ready"
+[ ! -r "/proc/$own/environ" ] && [ ! -r "/proc/$ambient/environ" ] || exit 3
+mkdir "$work/proc"
+for pid in "$proof" "$own" "$ambient"; do
+  ln -s "/proc/$pid" "$work/proc/$pid"
+done
+printf 'fixture pids: %s %s\\n' "$own" "$ambient"
+: >"$work/proc.ready"
+wait "$proof"
+`);
+    const pids = pidsIn(/^fixture pids: (.*)$/m.exec(r.out)?.[1] ?? "");
+    expect(r.code).toBe(1);
+    expect(pids).toHaveLength(2);
+    expect(r.out).toContain("cleanup entered with: 1");
+    expect(r.out).toContain("sweep: 2");
+    expect(r.err).toContain(`process ${pids[0]} (own-leak)`);
+    expect(r.err).not.toContain(`process ${pids[1]} (sshd)`);
+  },
+  libRowBoundMs
+);
+
 // A process of the run that runs nothing any more is passed by the walk, though the kernel gives its
 // environment to root: a zombie, here a child its parent never reaps (a bash that execs sleep after
 // it started the child), and one that is exiting. The walk's proc root holds the zombie and its

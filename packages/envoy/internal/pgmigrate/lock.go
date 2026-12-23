@@ -1026,11 +1026,10 @@ func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signI
 }
 
 // takeFirstLocks takes SHARE UPDATE EXCLUSIVE (l's firstLockMode where a test sets one) on each
-// table FirstLockTables answers for the migration, read on tx, in their order, in one LOCK TABLE,
-// which Postgres takes table by table in the order given, each wait bounded by lock_timeout on its
-// own. It waits under l's firstLockTimeout (FirstLockTimeout says why), watched and diagnosed by
-// watchExec as the migration's own statements are, and sets tx's lock_timeout back to l's Timeout
-// before returning.
+// table FirstLockTables answers, in the order it returns them, using one LOCK TABLE statement.
+// It names ONLY for a table whose first lock need not reach descendants. PostgreSQL bounds each
+// wait separately under l's firstLockTimeout. watchExec watches and diagnoses the wait, and
+// takeFirstLocks sets tx's lock_timeout back to l's Timeout before returning.
 func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
 	tables, err := FirstLockTables(ctx, tx, migration.SQL)
 	if err != nil {
@@ -1050,6 +1049,9 @@ func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migrat
 	qualified := make([]string, len(tables))
 	for i, table := range tables {
 		qualified[i] = table.Qualified
+		if table.Only {
+			qualified[i] = "only " + qualified[i]
+		}
 	}
 	lock := "lock table " + strings.Join(qualified, ", ") + " in " + cmp.Or(l.firstLockMode, "share update exclusive") + " mode"
 	err = l.watchExec(ctx, tx.Conn(), LockTimeoutError{Migration: migration.Name, FirstLock: true, Timeout: firstTimeout}, signIn, false, func(ctx context.Context) error {

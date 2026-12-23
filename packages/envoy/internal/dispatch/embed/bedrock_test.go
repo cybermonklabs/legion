@@ -92,19 +92,6 @@ func TestBedrockEmbedRefusesMoreThanTheBatchLimit(t *testing.T) {
 	}
 }
 
-func TestBedrockEmbedReturnsBedrockErrorBody(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusTooManyRequests)
-		_, _ = w.Write([]byte(`{"message":"rate limited"}`))
-	}))
-	defer server.Close()
-	client := testBedrockClient(server)
-	_, err := client.Embed(context.Background(), []string{"x"}, InputDocument)
-	if err == nil || !strings.Contains(err.Error(), "bedrock invoke model") {
-		t.Fatalf("Embed error = %v, want it to mention the Bedrock call failing", err)
-	}
-}
-
 // TestBedrockEmbedMarksItsOwnThrottles drives a coded Bedrock error through the real SDK path:
 // Embed classifies it with Bedrock's code sets and marks a throttle for IsThrottled and an outage
 // (ModelTimeoutException, InternalServerException) for IsOutage, while a bad request comes back
