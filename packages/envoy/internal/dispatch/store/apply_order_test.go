@@ -675,6 +675,9 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "events_one_owner, an issue's event and an event of no owner",
 		rows:  []map[string]string{{"artifact_id": "null", "project_key": "null"}, {}},
 	},
+	"events.engine_payload": {meets: "only engine producers supply engine_payload and take a project cursor", literal: "null"},
+	"events.engine_project": {meets: "only the engine append trigger supplies its project", literal: "null"},
+	"events.event_seq":      {meets: "only the engine append trigger assigns the project cursor", literal: "null"},
 	"github_connections": {
 		meets: "github_connections_state_check, github_connections_access_token_check, github_connections_refresh_token_check and " +
 			"the check that a connected row holds its user, its login and its access token: a connected row with its tokens and an unlinked one with none",

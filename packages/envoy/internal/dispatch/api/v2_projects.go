@@ -99,6 +99,7 @@ type projectV2 struct {
 	ProvenSessions  bool      `json:"proven_sessions"`
 	CreatedAt       time.Time `json:"created_at"`
 	DefaultAssignee *string   `json:"default_assignee,omitempty"`
+	DefaultMode     string    `json:"default_mode" enum:"a1,a2"`
 }
 
 // projectV2Query reads the projects GET /api/v2/projects pages through, by key, each with its open
@@ -106,7 +107,7 @@ type projectV2 struct {
 // its proven-sessions setting and its default assignee: every project, or the one $1 names, $2 of
 // them from $3.
 const projectV2Query = `
-		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions, p.created_at, p.default_assignee
+		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions, p.created_at, p.default_assignee, p.default_mode
 		from projects p` + projectOpenAsksJoin + `
 		where $1::text is null or p.key = $1
 		order by p.key
@@ -122,7 +123,7 @@ func (s *server) readProjectsV2(r *http.Request, key *string, limit, offset int,
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (projectV2, error) {
 		var project projectV2
 		var assignee string
-		if err := row.Scan(&project.Key, &project.Name, &project.OpenAsks, &project.GatedSteps, &project.DefaultRepository, &project.ProvenSessions, &project.CreatedAt, &assignee); err != nil {
+		if err := row.Scan(&project.Key, &project.Name, &project.OpenAsks, &project.GatedSteps, &project.DefaultRepository, &project.ProvenSessions, &project.CreatedAt, &assignee, &project.DefaultMode); err != nil {
 			return projectV2{}, err
 		}
 		// A stored list may hold the retired `decisions` step until the decisions step rewrites
@@ -169,7 +170,7 @@ func (s *server) createProjectV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusCreated, projectV2{
 		Key: created.Key, Name: created.Name, OpenAsks: created.OpenAsks, GatedSteps: created.GatedSteps,
 		DefaultRepository: created.DefaultRepo, ProvenSessions: created.ProvenSessions, CreatedAt: created.CreatedAt,
-		DefaultAssignee: &created.DefaultAssignee,
+		DefaultAssignee: &created.DefaultAssignee, DefaultMode: "a1",
 	})
 }
 
@@ -194,6 +195,7 @@ type patchProjectV2Input struct {
 	// the person scope (the row's authority rule).
 	ProvenSessions *bool        `json:"proven_sessions"`
 	Actor          *model.Actor `json:"actor"`
+	DefaultMode    *string      `json:"default_mode" enum:"a1,a2"`
 }
 
 // patchProjectV2 answers PATCH /api/v2/projects/{key}: the writes PUT
@@ -231,13 +233,13 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if body.DefaultAssignee == nil && body.GatedSteps == nil && !repoNamed && body.ProvenSessions == nil {
-		writeError(w, r, apicode.InvalidProject, "a patch of a project names default_assignee, gated_steps, default_repository, proven_sessions or more than one of them")
+	if body.DefaultAssignee == nil && body.GatedSteps == nil && !repoNamed && body.ProvenSessions == nil && body.DefaultMode == nil {
+		writeError(w, r, apicode.InvalidProject, "name at least one project field: default_assignee, gated_steps, default_repository, proven_sessions or default_mode")
 		return
 	}
 	var actor model.Actor
 	var ok bool
-	if body.DefaultAssignee != nil || (body.ProvenSessions != nil && !*body.ProvenSessions) {
+	if body.DefaultMode != nil || body.DefaultAssignee != nil || (body.ProvenSessions != nil && !*body.ProvenSessions) {
 		actor, ok = s.actingPerson(w, r)
 	} else {
 		actor, ok = s.requireActor(w, r, body.Actor)
@@ -300,6 +302,17 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 	// carries the row as every field of this patch left it.
 	if repoNamed {
 		_, event, err := s.writeProjectDefaultRepository(r.Context(), tx, actor, key, repo)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if event != nil {
+			events = append(events, *event)
+		}
+	}
+	if body.DefaultMode != nil {
+		scope, _ := s.callerProject(r)
+		event, err := s.writeProjectDefaultMode(r.Context(), tx, actor, scope, key, *body.DefaultMode)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

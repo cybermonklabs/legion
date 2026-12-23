@@ -1,0 +1,44 @@
+{
+  "properties": {
+    "authority_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "delivers": {
+      "type": "string"
+    },
+    "expected_record_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "expected_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "mode_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "pull_requests": {
+      "items": {
+        "$ref": "#/components/schemas/EngineDeliveryPullRequest"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "run_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "verification_version": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "type": "object"
+}

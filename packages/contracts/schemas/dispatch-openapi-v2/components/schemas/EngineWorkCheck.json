@@ -1,0 +1,46 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "check_id": {
+      "type": "string"
+    },
+    "commit": {
+      "type": "string"
+    },
+    "evidence_id": {
+      "type": "string"
+    },
+    "receipt_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "repo": {
+      "type": "string"
+    },
+    "standing": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    },
+    "task_id": {
+      "type": "string"
+    },
+    "work_round": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "check_id",
+    "task_id",
+    "work_round",
+    "repo",
+    "commit",
+    "evidence_id",
+    "state",
+    "standing",
+    "receipt_revision"
+  ],
+  "type": "object"
+}

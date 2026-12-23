@@ -1,0 +1,27 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "archive_ref": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "disposition": {
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "task_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "task_id",
+    "disposition",
+    "reason",
+    "archive_ref"
+  ],
+  "type": "object"
+}

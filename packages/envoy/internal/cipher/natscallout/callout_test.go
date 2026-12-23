@@ -209,6 +209,52 @@ func TestTheHubAdmitsASessionThroughTheService(t *testing.T) {
 	}
 }
 
+func TestTheHubAdmitsADaemonToTheEngineFeed(t *testing.T) {
+	t.Parallel()
+	const filter = "notifications.dispatch.engine.INFRA.>"
+	keys := testnats.NewCalloutKeys(t)
+	static, seed := publisher(t)
+	url := testnats.StartWithCallout(t, keys, static)
+	s := newSession(t, "ses_engine_watch", 15*time.Minute)
+	now := time.Now()
+	startService(t, url, keys, Deps{
+		Introspect: introspector(s),
+		ServiceToken: serviceTokens(map[string]platformToken{
+			"engine-daemon-token": {account: daemonAccount, issued: now, expiry: now.Add(30 * time.Minute)},
+		}),
+	}, Decide)
+
+	errs := make(chan error, 16)
+	session, err := connectSession(t, url, s, errs)
+	require.NoError(t, err)
+	_, err = session.SubscribeSync(filter)
+	require.NoError(t, err)
+	awaitViolation(t, errs, filter)
+
+	ctx := testwait.Context(t)
+	daemon, err := connectWithServiceToken(t, url, "engine-daemon-token")
+	require.NoError(t, err)
+	events, err := daemon.SubscribeSync(filter)
+	require.NoError(t, err)
+	require.NoError(t, daemon.FlushWithContext(ctx))
+	require.NoError(t, daemon.LastError())
+
+	writer, err := testnats.AwaitConnectSeed(t, url, seed)
+	require.NoError(t, err)
+	t.Cleanup(writer.Close)
+	for _, subject := range []string{
+		"notifications.dispatch.engine.INFRA.project.rank.committed",
+		"notifications.dispatch.engine.INFRA.INFRA-12.issue.status_changed",
+	} {
+		require.NoError(t, writer.Publish(subject, []byte(subject)))
+		require.NoError(t, writer.FlushWithContext(ctx))
+		msg, err := events.NextMsgWithContext(ctx)
+		require.NoError(t, err)
+		require.Equal(t, subject, msg.Subject)
+		require.Equal(t, subject, string(msg.Data))
+	}
+}
+
 // Through the service, the hub refuses the connection of a session whose person Dispatch holds,
 // whose token the broker's introspection answers live and held, and admits a session whose person
 // it does not hold, on the same hub at the same time: a held person's broker token opens no NATS

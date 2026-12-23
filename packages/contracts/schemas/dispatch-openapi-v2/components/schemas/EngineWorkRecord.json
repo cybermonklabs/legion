@@ -1,0 +1,185 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "acceptances": {
+      "items": {
+        "$ref": "#/components/schemas/EngineAcceptanceStanding"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "answers": {
+      "items": {
+        "$ref": "#/components/schemas/EngineWorkAskAnswer"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "authority_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "checks": {
+      "items": {
+        "$ref": "#/components/schemas/EngineWorkCheck"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "custodian": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "decisions": {
+      "items": {
+        "$ref": "#/components/schemas/EngineWorkDecision"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "delivery_set": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/EngineWorkDeliverySet"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "finalized": {
+      "items": {
+        "$ref": "#/components/schemas/EngineWorkFinalized"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "issue_key": {
+      "type": "string"
+    },
+    "mode": {
+      "type": "string"
+    },
+    "mode_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "obligations": {
+      "items": {
+        "$ref": "#/components/schemas/EngineWorkObligation"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "plan": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/EngineWorkPlan"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "record_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "reports": {
+      "items": {
+        "$ref": "#/components/schemas/EngineWorkReport"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "review_verdicts": {
+      "items": {
+        "$ref": "#/components/schemas/EngineReviewStanding"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "run_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "session_facts": {
+      "items": {
+        "$ref": "#/components/schemas/EngineWorkSessionFact"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "session_requests": {
+      "items": {
+        "$ref": "#/components/schemas/EngineWorkSessionRequest"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "sub_owner_of": {
+      "items": {
+        "$ref": "#/components/schemas/EngineWorkSubOwnerOf"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "tasks": {
+      "items": {
+        "$ref": "#/components/schemas/EngineWorkTask"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "issue_key",
+    "record_revision",
+    "run_epoch",
+    "mode",
+    "mode_epoch",
+    "authority_epoch",
+    "custodian",
+    "plan",
+    "tasks",
+    "sub_owner_of",
+    "decisions",
+    "session_requests",
+    "reports",
+    "answers",
+    "checks",
+    "obligations",
+    "delivery_set",
+    "finalized",
+    "session_facts",
+    "acceptances",
+    "review_verdicts"
+  ],
+  "type": "object"
+}

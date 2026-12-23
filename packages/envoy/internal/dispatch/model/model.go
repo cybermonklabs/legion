@@ -1007,12 +1007,16 @@ type IssueAdvance struct {
 
 // Issue is the complete native issue record.
 type Issue struct {
-	Key      string `json:"key"`
-	Project  string `json:"project"`
-	Number   int    `json:"number"`
-	Title    string `json:"title"`
-	Status   string `json:"status"`
-	Priority *int   `json:"priority"`
+	Key       string `json:"key"`
+	Project   string `json:"project"`
+	Number    int    `json:"number"`
+	Title     string `json:"title"`
+	Status    string `json:"status"`
+	RunEpoch  int64  `json:"run_epoch,omitempty"`
+	Mode      string `json:"mode,omitempty" enum:"a1,a2"`
+	ModeEpoch int64  `json:"mode_epoch,omitempty"`
+	ModeState string `json:"mode_state,omitempty"`
+	Priority  *int   `json:"priority"`
 	// ResolvedPriority is the priority the issue works at, resolved on read: its own Priority,
 	// else the priority of the nearest issue above it on its parent chain that has one, in any
 	// project, within 32 links (refs.IssueDepthCap), else nil. PriorityFrom is the key of the
@@ -2900,10 +2904,11 @@ type AskAnsweredEventPayload struct {
 type IssueEventPayload struct {
 	Issue
 	ReferenceChangesPayload
-	Changed      []string      `json:"changed,omitzero"`
-	Ancestors    []string      `json:"ancestors,omitzero"`
-	ThreadLogins []string      `json:"thread_logins,omitzero"`
-	Forced       *ForcedCreate `json:"forced,omitempty"`
+	PreviousRunEpoch int64         `json:"previous_run_epoch,omitempty"`
+	Changed          []string      `json:"changed,omitzero"`
+	Ancestors        []string      `json:"ancestors,omitzero"`
+	ThreadLogins     []string      `json:"thread_logins,omitzero"`
+	Forced           *ForcedCreate `json:"forced,omitempty"`
 	// P0Role is present only on the main event of a write that needed the controller's authority.
 	P0Role string `json:"p0_role,omitempty"`
 	// StatusRights marks a protected status move Dispatch authorized: a Legion child's, or a Legion root's move to backlog.
@@ -2966,6 +2971,7 @@ func NewIssueEventPayload(issue Issue, changes ReferenceChanges) IssueEventPaylo
 	return IssueEventPayload{
 		Issue:                   issue,
 		ReferenceChangesPayload: NewReferenceChangesPayload(changes),
+		PreviousRunEpoch:        issue.RunEpoch,
 	}
 }
 
@@ -5117,17 +5123,19 @@ type DocumentRead struct {
 
 // Event is the immutable event-log record for a Dispatch mutation.
 type Event struct {
-	ID         int64     `json:"id"`
-	IssueKey   *string   `json:"issue_key"`
-	ArtifactID *string   `json:"artifact_id"`
-	ProjectKey *string   `json:"-"`
-	Project    string    `json:"project"`
-	Seq        int       `json:"seq"`
-	Type       string    `json:"type"`
-	Actor      Actor     `json:"actor"`
-	Notify     bool      `json:"notify"`
-	CreatedAt  time.Time `json:"created_at"`
-	Payload    any       `json:"payload"`
+	ID            int64     `json:"id"`
+	IssueKey      *string   `json:"issue_key"`
+	ArtifactID    *string   `json:"artifact_id"`
+	ProjectKey    *string   `json:"-"`
+	Project       string    `json:"project"`
+	Seq           int       `json:"seq"`
+	Type          string    `json:"type"`
+	Actor         Actor     `json:"actor"`
+	Notify        bool      `json:"notify"`
+	CreatedAt     time.Time `json:"created_at"`
+	Payload       any       `json:"payload"`
+	Engine        any       `json:"-"`
+	EngineProject string    `json:"-"`
 	// Trees is the ProseMirror tree of every stored text the payload carries, keyed by that
 	// text's path in the envelope ("payload.body", "payload.options.0.label"). It rides beside
 	// the payload rather than in it so each payload keeps the type its readers know, and it is

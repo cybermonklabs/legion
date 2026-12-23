@@ -153,6 +153,10 @@ func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects
 	if err != nil {
 		return frameKeyWithheld(err)
 	}
+	// A project's session token does not carry its daemon's grant.
+	if contracts.IsDispatchEngineTopic(subject) || contracts.IsDispatchEngineTopic(topic) {
+		return frameDrops(withheldProjectNotHeld)
+	}
 	if bus.IsTaskSubagentAgentTopic(subject) || bus.IsTaskSubagentAgentTopic(topic) {
 		// A task subagent is not a role holder and cannot receive forwards of other topics.
 		if topic != subject || !ownTaskSubagentTopic(sessionID, projects, subject) || !frameIsJSON(data) {
