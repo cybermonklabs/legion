@@ -36,8 +36,6 @@ import (
 // MetadataAddress is where a pod's endpoint listens (MetadataConfig.listenAddress): on the
 // container's loopback, which every role of an issue pod shares, since a role has no network
 // namespace of its own (role-init), and at a port above 1024, since the pod runs as no root.
-// Google's clients use different overrides for the same endpoint: the Cloud SDK uses
-// GCE_METADATA_ROOT for residency detection, while Google auth libraries use HOST or IP.
 // WorkloadIdentityDirName is the directory in which the daemon mounts the projected token the
 // endpoint exchanges, and WorkloadIdentityTokenFile the token's file in it (Config.servedMetadata).
 // An issue pod mounts it under the roles directory, which every role's namespace covers
