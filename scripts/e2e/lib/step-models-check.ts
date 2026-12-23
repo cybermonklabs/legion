@@ -291,6 +291,7 @@ interface Agent {
   harness: Harness;
   transcript: string;
   setModel: string;
+  responseWindows?: Array<[bigint, bigint]>;
 }
 
 function agentsOf(path: string): Map<string, Agent> {
@@ -312,12 +313,29 @@ function agentsOf(path: string): Map<string, Agent> {
         `the agents file ${path} does not give ${claim} a harness of omp or claude, a transcript and a setModel`,
       ]);
     }
+    let responseWindows: Agent["responseWindows"];
+    if (agent.responseWindows !== undefined) {
+      if (!Array.isArray(agent.responseWindows) || agent.responseWindows.length === 0) {
+        throw new Unknown([`the agents file ${path} has no response windows for ${claim}`]);
+      }
+      responseWindows = agent.responseWindows.map((range) => {
+        if (!Array.isArray(range) || range.length !== 2) {
+          throw new Unknown([`the agents file ${path} has an invalid response window for ${claim}`]);
+        }
+        const [start, end] = range.map(instant);
+        if (start === null || end === null || start > end) {
+          throw new Unknown([`the agents file ${path} has an invalid response window for ${claim}`]);
+        }
+        return [start, end];
+      });
+    }
     agents.set(claim, {
       harness: agent.harness,
       transcript: isAbsolute(agent.transcript)
         ? agent.transcript
         : resolve(dirname(path), agent.transcript),
       setModel: agent.setModel,
+      responseWindows,
     });
   }
   if (agents.size === 0) throw new Unknown([`the agents file ${path} names no claim`]);
@@ -414,6 +432,7 @@ function joinedReads(step: StepLine, reads: ReadLine[]): { starts: ReadLine[]; e
 }
 
 const NEAR = 2_000_000_000n;
+const TRANSCRIPT_RESOLUTION = 1_000_000n;
 
 function gapsOf(
   at: bigint,
@@ -494,7 +513,8 @@ function whyNot(
   starts: ReadLine[],
   ends: ReadLine[],
   responses: Response[],
-  reads: ReadLine[]
+  reads: ReadLine[],
+  responseWindows: Agent["responseWindows"]
 ): { why: string; completion?: Response | null } {
   if (starts.length !== 1) return { why: `it has ${starts.length} start reads, not one` };
   if (ends.length !== 1) return { why: `it has ${ends.length} end reads, not one` };
@@ -513,7 +533,15 @@ function whyNot(
     [end, leftOut],
   ] as const) {
     const { before, after } = gapsOf(read.readAt, responses, without);
-    if ((before !== null && before < NEAR) || (after !== null && after < NEAR)) {
+    if (responseWindows !== undefined) {
+      if (
+        responseWindows.some(([start, end]) => start <= read.readAt && read.readAt <= end) ||
+        (before !== null && before < TRANSCRIPT_RESOLUTION) ||
+        (after !== null && after < TRANSCRIPT_RESOLUTION)
+      ) {
+        return { why: `a model response overlapped its ${read.side} read`, completion };
+      }
+    } else if ((before !== null && before < NEAR) || (after !== null && after < NEAR)) {
       return { why: `a response ended within 2 s of its ${read.side} read`, completion };
     }
   }
@@ -698,7 +726,7 @@ function stepModelsCheck(argv: string[]): { lines: string[]; code: number } {
     }
     const { starts, ends } = joinedReads(step, reads);
     const { responses } = transcript;
-    const { why, completion } = whyNot(starts, ends, responses, reads);
+    const { why, completion } = whyNot(starts, ends, responses, reads, agent.responseWindows);
     const leftOut = completion ?? null;
     const startGaps = readGaps("start", starts, responses, null);
     const endGaps = readGaps("end", ends, responses, leftOut);
