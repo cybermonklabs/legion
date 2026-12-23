@@ -627,7 +627,7 @@ func (r *eventLinesRun) checkNotFoundLocked(lines []keptLine, marks map[string]i
 		byCaller[caller] = append(byCaller[caller], line)
 	}
 	for _, caller := range callers {
-		var requests []heldRequest
+		var requests []consumerInfoRequest
 		for _, request := range r.held {
 			if request.caller == caller {
 				requests = append(requests, request)
@@ -663,7 +663,7 @@ func notFoundOf(lines []keptLine) []keptLine {
 }
 
 // noHeldLine is checkNotFoundLocked's failure for a held durable's request that no line answers.
-func noHeldLine(request heldRequest) string {
+func noHeldLine(request consumerInfoRequest) string {
 	return fmt.Sprintf("the 10014 answer to %s's CONSUMER.INFO request %d has no line of %s in its window", request.durable, request.index+1, request.caller)
 }
 
@@ -672,7 +672,7 @@ func noHeldLine(request heldRequest) string {
 // requests by the end of their windows and giving each the earliest line left in its window
 // matches as many requests as any matching can, so a request left with none has no line that a
 // one-by-one matching could give it.
-func matchHeldLines(requests []heldRequest, lines []keptLine) []int {
+func matchHeldLines(requests []consumerInfoRequest, lines []keptLine) []int {
 	stamps := make([]time.Time, len(lines))
 	for i, line := range lines {
 		stamps[i], _ = time.Parse(time.RFC3339Nano, fmt.Sprint(line.fields["time"]))
@@ -725,8 +725,8 @@ func TestEachHeldLineAnswersOneRequestInItsWindow(t *testing.T) {
 	line := func(seconds int) keptLine {
 		return keptLine{fields: map[string]any{"time": at(seconds).Format(time.RFC3339Nano)}}
 	}
-	lookup := heldRequest{durable: "delivery-events", index: 0, caller: heldLookupCaller, before: at(10)}
-	read := heldRequest{durable: "delivery-events", index: 1, caller: heldLookupCaller, after: at(0), before: at(20)}
+	lookup := consumerInfoRequest{durable: "delivery-events", index: 0, caller: heldLookupCaller, before: at(10)}
+	read := consumerInfoRequest{durable: "delivery-events", index: 1, caller: heldLookupCaller, after: at(0), before: at(20)}
 	for _, row := range []struct {
 		name  string
 		lines []keptLine
@@ -739,7 +739,7 @@ func TestEachHeldLineAnswersOneRequestInItsWindow(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			if got := matchHeldLines([]heldRequest{lookup, read}, row.lines); !slices.Equal(got, row.want) {
+			if got := matchHeldLines([]consumerInfoRequest{lookup, read}, row.lines); !slices.Equal(got, row.want) {
 				t.Fatalf("matchHeldLines = %v, want %v", got, row.want)
 			}
 		})

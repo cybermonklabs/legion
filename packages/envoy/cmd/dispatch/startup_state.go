@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -56,8 +57,13 @@ type startupState struct {
 	stopSignals context.CancelFunc
 	// signalled is when the signal came (signalledAt), nil before it.
 	signalled atomic.Pointer[time.Time]
-	ctx       context.Context
-	cancel    context.CancelFunc
+	// marks are the options of the process's Log, which main starts (startLines), and linesGrace
+	// the budget its drain keeps within after a signal (stopLines): zero, stopGrace, unless a test
+	// build sets stopGraceBuild (buildSettings).
+	marks      []eventline.Option
+	linesGrace time.Duration
+	ctx        context.Context
+	cancel     context.CancelFunc
 
 	// In step-on mode (DISPATCH_MIGRATE_STEP=on) listenWhileStarting makes the listener, the
 	// server, its request observer and the readiness gate after the publisher's stream check, and

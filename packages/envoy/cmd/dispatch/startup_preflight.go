@@ -17,7 +17,15 @@ import (
 )
 
 func prepareStartup() *startupState {
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	marks, limits, linesGrace, err := buildSettings()
+	if err != nil {
+		slog.Error("dispatch: read the build's settings", "error", err)
+		os.Exit(1)
+	}
+	if len(os.Args) > 1 {
+		os.Exit(subcommandMain(os.Args[1:], marks))
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(serverLogs(), nil)))
 	env := processSettings()
 	boot, err := resolveBootConfig(env)
 	if err != nil {
@@ -91,16 +99,19 @@ func prepareStartup() *startupState {
 	signals, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	ctx, cancel := context.WithCancel(signals)
 	state := &startupState{
-		env:         env,
-		boot:        boot,
-		envoyConfig: envoyConfig,
-		serverURL:   serverURL,
-		dataDir:     dataDir,
-		appCfg:      appCfg,
-		signals:     signals,
-		stopSignals: stopSignals,
-		ctx:         ctx,
-		cancel:      cancel,
+		env:          env,
+		boot:         boot,
+		envoyConfig:  envoyConfig,
+		serverURL:    serverURL,
+		dataDir:      dataDir,
+		appCfg:       appCfg,
+		signals:      signals,
+		stopSignals:  stopSignals,
+		marks:        marks,
+		linesGrace:   linesGrace,
+		ctx:          ctx,
+		cancel:       cancel,
+		intakeLimits: limits,
 		// One registry from the start: a step-on process's starting handler serves /metrics from
 		// it (listenWhileStarting) before the parts that count on it are built.
 		met: metrics.New(),

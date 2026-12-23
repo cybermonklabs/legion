@@ -108,7 +108,7 @@ type eventLinesRun struct {
 	routes  map[string]routeFact
 	marks   map[string]int
 	acks    []ackFact
-	held    []heldRequest
+	held    []consumerInfoRequest
 }
 
 func (r *eventLinesRun) route(fact routeFact) {
@@ -641,14 +641,14 @@ func watchConsumerInfoAnswers(t *testing.T, url string) *consumerInfoAnswers {
 	return watch
 }
 
-// heldRequest is one of a held durable's first heldLookups+1 CONSUMER.INFO requests that the wire
-// carried a 10014 answer to: its durable, its place among that durable's requests, the caller whose
-// line answers it, and the window its line falls in. Dispatch writes the line once the answer came
-// and before it sends the durable's next request, so the line is stamped before that next request
-// reached the test's connection, and after the durable's request before it did: not after the
-// request itself, which the test's connection can see after Dispatch has its answer. A zero bound
-// is none.
-type heldRequest struct {
+// consumerInfoRequest is one of a held durable's first heldLookups+1 CONSUMER.INFO requests that
+// the wire carried a 10014 answer to: its durable, its place among that durable's requests, the
+// caller whose line answers it, and the window its line falls in. Dispatch writes the line once the
+// answer came and before it sends the durable's next request, so the line is stamped before that
+// next request reached the test's connection, and after the durable's request before it did: not
+// after the request itself, which the test's connection can see after Dispatch has its answer. A
+// zero bound is none.
+type consumerInfoRequest struct {
 	durable       string
 	index         int
 	caller        string
@@ -656,24 +656,24 @@ type heldRequest struct {
 }
 
 // holds reports whether a line stamped at stamp falls in the request's window.
-func (h heldRequest) holds(stamp time.Time) bool {
+func (h consumerInfoRequest) holds(stamp time.Time) bool {
 	return (h.after.IsZero() || stamp.After(h.after)) && (h.before.IsZero() || stamp.Before(h.before))
 }
 
 // answered is each held durable's first heldLookups+1 CONSUMER.INFO requests, and the CI durable's,
 // that got an answer carrying 10014, in the order of the durables' names and then of their
 // requests.
-func (w *consumerInfoAnswers) answered() []heldRequest {
+func (w *consumerInfoAnswers) answered() []consumerInfoRequest {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	var held []heldRequest
+	var held []consumerInfoRequest
 	for _, durable := range slices.Sorted(maps.Keys(w.requests)) {
 		replies := w.requests[durable]
 		for i, reply := range replies[:min(heldLookups+1, len(replies))] {
 			if w.answers[reply] == 0 {
 				continue
 			}
-			request := heldRequest{durable: durable, index: i, caller: heldLookupCaller}
+			request := consumerInfoRequest{durable: durable, index: i, caller: heldLookupCaller}
 			switch {
 			case durable == bus.DispatchCIDurable:
 				request.caller = ciReadCaller

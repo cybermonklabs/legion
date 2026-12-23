@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"os"
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
@@ -158,9 +157,9 @@ func (startup *startupState) configureRuntime() {
 	// calls to an installation, since its /user read spends the person's own limit and its token
 	// requests and revocation the App's OAuth client's. The access line counts them
 	// (accesslog.GitHubTransport).
-	gitHubCalls := newDispatchGitHubCounter(os.Stderr)
+	gitHubCalls := newDispatchGitHubCounter(serverLogs())
 	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
-		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
+		slog.New(slog.NewJSONHandler(serverLogs(), nil)), time.Now)
 	gitHubCalls.SetReceiptStream(receipts)
 	// Per-process worker.
 	go receipts.Run(ctx)
