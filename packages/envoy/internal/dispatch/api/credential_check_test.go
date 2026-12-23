@@ -299,13 +299,13 @@ func (p *checkPair) endSignInAsMembershipDoes(t *testing.T) {
 // socketChecksResolve moves fake, the server's clock, through each check of the one socket open on
 // served from first up to next, not including next, one at a time, and then waits for the check at
 // next to be armed. At each check it waits for the socket to arm it, moves fake there, and waits
-// until the check has returned, by the server's count of finished checks (server.heartbeatChecks),
-// with every project read started by then answered, and, where reads is not nil, until the check
-// has read reads, the clock it reads first while the entry it resolves from stands: a check that
-// skipped a beat, or one on a clock of its own, never makes the read. Each check has returned
-// before the row moves on, so none reads a later moment than its own: a personal token's check
-// reads the clock again once it has found its entry (identity.Cache.Reached), and that read made at
-// next would be held there (socketClosesAtNext) and keep the check at next from starting.
+// until the check, and every project read started by then, has returned (checksReturn), and, where
+// reads is not nil, until the check has read reads, the clock it reads first while the entry it
+// resolves from stands: a check that skipped a beat, or one on a clock of its own, never makes the
+// read. Each check has returned before the row moves on, so none reads a later moment than its
+// own: a personal token's check reads the clock again once it has found its entry
+// (identity.Cache.Reached), and that read made at next would be held there (socketClosesAtNext)
+// and keep the check at next from starting.
 //
 // open says whether the socket is still open, nil where the row holds no socket, and the row fails
 // as soon as it is not, naming the check not yet taken. The socket takes a check only once the one
@@ -334,9 +334,7 @@ func socketChecksResolve(t *testing.T, served *server, fake *clocktest.Fake, rea
 			before = reads.reads.Load()
 		}
 		fake.Set(at)
-		waitUntil(t, fmt.Sprintf("%s: its check at %s, and the project reads it started, to return, or its end", what, at.Format(time.RFC3339Nano)), func() bool {
-			return closed() || served.heartbeatChecks.Load() > checked && served.roomReadsAnswered.Load() >= served.roomReadsStarted.Load()
-		})
+		checksReturn(t, served, fmt.Sprintf("%s: its check at %s, and the project reads it started, to return, or its end", what, at.Format(time.RFC3339Nano)), checked, 1, closed)
 		if served.heartbeatChecks.Load() == checked {
 			t.Fatalf("%s ended with its check at %s not yet taken, want it open: an earlier check refused its caller", what, at.Format(time.RFC3339Nano))
 		}
@@ -1864,19 +1862,25 @@ func TestABrokerSocketWhoseKeptAnswerEndsDuringACheckIsCheckedAtOnceOnce(t *test
 }
 
 // A broker token's live socket whose kept end U no check refreshes is checked once at U and then
-// on its interval, never in a spin: a check that began at or after an end can only take it again.
-// The row stands in a check that counts its calls and leaves the kept end as the upgrade's
-// verification left it, set before the socket opens, and moves the server's clock to U and to
-// U + 1 s, each once that check has been armed (checkedThrough).
+// on its interval, never in a spin: a check that began at or after an end can only take it again,
+// so the check after the one at U is armed a whole check after it. The row stands in a check that
+// counts its calls and leaves the kept end as the upgrade's verification left it, set before the
+// socket opens, and moves the server's clock to U and to U + 1 s, each once that check has been
+// armed. The server reads its clock a quarter check past the fake its timers run on
+// (serverReadsAhead), as a real clock is read after the timer that woke it fell due, so a check
+// re-armed for the moment the server reads is armed past the fake's moment rather than fired at
+// once. The server counts a check that admits its caller once it has armed the check after it
+// (whileCallerResolves), so the row reads what is armed once each check has returned.
 //
 // Control: a wake at once at every kept end that has passed, whenever the check that found it
-// began, checks again at U each time a check there returns, and the calls climb at U.
+// began, arms the check after the one at U a quarter check past U, and the row fails at its read
+// of what is armed.
 func TestABrokerSocketWhoseKeptEndNoCheckRefreshesIsCheckedOnceNotInASpin(t *testing.T) {
 	t.Parallel()
 	const check = time.Second
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
-	rig := newDocumentSocketTokenRig(t, check, fake)
+	rig := newDocumentSocketTokenRig(t, check, fake, serverReadsAhead(check/4))
 	var asked atomic.Int64
 	rig.served.brokerTokenCheck = func(*http.Request) error {
 		asked.Add(1)
@@ -1893,12 +1897,24 @@ func TestABrokerSocketWhoseKeptEndNoCheckRefreshesIsCheckedOnceNotInASpin(t *tes
 	if at := checkedThrough(t, rig.served, fake, opened.Add(check), 4, check, 1); !at.Equal(kept) {
 		t.Fatalf("the check after the open's first four is armed for %s, want the kept end %s", at.Format(time.RFC3339Nano), kept.Format(time.RFC3339Nano))
 	}
+	checkAt := func(at time.Time) {
+		t.Helper()
+		checked := rig.served.heartbeatChecks.Load()
+		fake.Set(at)
+		waitUntil(t, "the socket's check at "+at.Format(time.RFC3339Nano)+" to return", func() bool {
+			return rig.served.heartbeatChecks.Load() > checked
+		})
+		if armed, after := fake.Armed(), at.Add(check); !slices.ContainsFunc(armed, after.Equal) {
+			t.Fatalf("once the socket's check at %s returned the server's clock has timers armed for %v, want one at %s: the check after it a whole check later, not at once",
+				at.Format(time.RFC3339Nano), armed, after.Format(time.RFC3339Nano))
+		}
+	}
 	before := asked.Load()
-	checkedThrough(t, rig.served, fake, kept, 1, check, 1)
+	checkAt(kept)
 	if got := asked.Load() - before; got != 1 {
 		t.Fatalf("the socket's check was asked %d times with the clock at its kept end, want once", got)
 	}
-	checkedThrough(t, rig.served, fake, kept.Add(check), 1, check, 1)
+	checkAt(kept.Add(check))
 	if got := asked.Load() - before; got != 2 {
 		t.Fatalf("the socket's check was asked %d times from its kept end to one check after, want twice: once at each", got)
 	}

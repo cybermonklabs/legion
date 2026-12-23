@@ -32,7 +32,7 @@ type serverLiveState struct {
 	// reach the parallel tests beside it.
 	brokerTokenCheck func(*http.Request) error
 	// socketCheckBound is how long a socket's check, and a document socket's project read, may go
-	// unanswered before the socket closes for a reopen (boundedCheck); zero is
+	// unanswered before the socket closes for a reopen (startBoundedCheck); zero is
 	// defaultSocketCheckBound, and a test sets its own, as it sets brokerTokenCheck.
 	socketCheckBound time.Duration
 	// heartbeatChecks counts the checks of a socket's caller that have finished
