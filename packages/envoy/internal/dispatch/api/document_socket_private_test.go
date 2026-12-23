@@ -435,7 +435,7 @@ func TestABrokerTokensDocumentSocketClosesAtItsKeptEndWhileItsProjectReadIsHeld(
 }
 
 // A document socket's project read that has not answered within the server's bound closes the
-// socket for a reopen, as a check past the bound does (boundedCheck): a broker-issued token's
+// socket for a reopen, as a check past the bound does (startBoundedCheck): a broker-issued token's
 // socket has the table its project read reads locked (lockArtifacts) from the check before the
 // first that reads the project again, a roomReadInterval after the upgrade (the read's timer), under
 // the server's own bound (defaultSocketCheckBound). That check starts the read, which waits on the
@@ -523,14 +523,17 @@ func newHeldCheckRig(t *testing.T, fake *clocktest.Fake) (*privateDocumentRig, *
 // the socket's, ends with the close. The listed person's token's socket checks each second; at the
 // check before the read is due, a roomReadInterval after the upgrade, the person is taken off the
 // private project's list and the artifacts table, which the read reads, is locked, and the server's
-// clock moves to the read, which waits on the lock (lockWaiters). The check is then held, the clock
-// moves to the next check, which enters it, and one check more, where none starts while one is
-// held. The lock goes, the read refuses the person, and the socket drops with no close frame; the
-// held check then returns.
+// clock moves to the read, which waits on the lock (lockWaiters). The check there asks the broker
+// at its kept answer's end, by a deadline a check later (brokerTokenStillLive), so the clock moves
+// on only once that check has returned: a move past its deadline before the broker's answer closes
+// the socket for a reopen. The check is then held, the clock moves to the next check, which enters
+// it, and one check more, where none starts while one is held. The lock goes, the read refuses the
+// person, and the socket drops with no close frame; the held check then returns.
 //
-// Controls: a check that holds the loop until it answers (boundedCheck called on the loop) leaves
-// the read's refusal untaken, and the row gives up waiting for the drop; a check tick taken while a
-// check is held starts a second check, and the row counts two.
+// Controls: a check that holds the loop until it answers (the loop waiting on startBoundedCheck's
+// answer before it takes any other) leaves the read's refusal untaken, and the row gives up waiting
+// for the drop; a check tick taken while a check is held starts a second check, and the row counts
+// two.
 func TestADocumentSocketsProjectRefusalClosesItWhileItsCheckIsHeld(t *testing.T) {
 	t.Parallel()
 	const check = time.Second
@@ -547,11 +550,11 @@ func TestADocumentSocketsProjectRefusalClosesItWhileItsCheckIsHeld(t *testing.T)
 		return err
 	})
 	release := lockArtifacts(t, rig.database)
-	started := rig.served.roomReadsStarted.Load()
+	started, checked := rig.served.roomReadsStarted.Load(), rig.served.heartbeatChecks.Load()
 	awaitArmedAt(t, fake, "the project read and the check at its time", read)
 	fake.Set(read)
-	waitUntil(t, "the project read to wait on the lock of the artifacts", func() bool {
-		return rig.served.roomReadsStarted.Load() > started && lockWaiters(t, rig.database) > 0
+	waitUntil(t, "the check at the project read's time to return, and the project read to wait on the lock of the artifacts", func() bool {
+		return rig.served.heartbeatChecks.Load() > checked && rig.served.roomReadsStarted.Load() > started && lockWaiters(t, rig.database) > 0
 	})
 	held.armed.Store(true)
 	awaitArmedAt(t, fake, "the check after the project read's", read.Add(check))

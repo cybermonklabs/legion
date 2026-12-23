@@ -88,11 +88,13 @@ const documentSocketPerson = "alice@d.example"
 
 // documentSocketRigConfig is what newDocumentSocketTokenRig's options set: the options its
 // broker-token verifier takes after the rig's own, whether its server verifies service-account
-// tokens, and whether newBrokerTokenRig's server stands beside it.
+// tokens, whether newBrokerTokenRig's server stands beside it, and how far past its fake the
+// server reads its clock.
 type documentSocketRigConfig struct {
 	verifier          []func(*ciphertoken.Options)
 	serviceAccounts   bool
 	brokerTokenServer bool
+	ahead             time.Duration
 }
 
 // brokerTokenOptions applies options to the rig's broker-token verifier's options after the rig's
@@ -110,6 +112,14 @@ func verifyingServiceAccounts(config *documentSocketRigConfig) { config.serviceA
 // database, with the same stub broker and verifier (tokens), for a row that mints a person's agent
 // token. A rig made without it builds its own server alone.
 func withBrokerTokenServer(config *documentSocketRigConfig) { config.brokerTokenServer = true }
+
+// serverReadsAhead makes the rig's server read its clock ahead past the fake its timers run on
+// (clocktest.WithNow), as code reads a real clock some time after a timer on it fell due, so a
+// timer the server arms for the moment it reads is armed past the fake's moment rather than fired
+// at once. The verifier still reads the fake.
+func serverReadsAhead(ahead time.Duration) func(*documentSocketRigConfig) {
+	return func(config *documentSocketRigConfig) { config.ahead = ahead }
+}
 
 // newDocumentSocketTokenRig signs documentSocketPerson in with a session cookie on a server whose
 // sockets resolve their caller every check (Deps.CredentialCheck). The verifier is built as
@@ -137,6 +147,9 @@ func newDocumentSocketTokenRig(t *testing.T, check time.Duration, fake *clocktes
 	var verifierOptions []func(*ciphertoken.Options)
 	if fake != nil {
 		beats = fake
+		if config.ahead != 0 {
+			beats = clocktest.WithNow(fake, func() time.Time { return fake.Now().Add(config.ahead) })
+		}
 		verifierOptions = append(verifierOptions, func(options *ciphertoken.Options) { options.Now = rig.verifierClock.now })
 	}
 	verifierOptions = append(verifierOptions, config.verifier...)
@@ -412,10 +425,8 @@ func driveHeartbeats(t *testing.T, fake *clocktest.Fake, first time.Time, n int,
 
 // checkedThrough moves fake through n checks of the sockets open from first, every apart, one at a
 // time as driveHeartbeats moves them, and answers the check after them. After each move it waits
-// until every one of those sockets' checks there has returned, by the server's count of finished
-// checks (server.heartbeatChecks), and every project read started by then, whose timer fires before
-// a check at its moment is counted, has answered (server.roomReadsAnswered against
-// server.roomReadsStarted). driveHeartbeats returns once one socket has armed the check after, and
+// until every one of those sockets' checks there, and every project read started by then, has
+// returned (checksReturn). driveHeartbeats returns once one socket has armed the check after, and
 // a socket arms it before it checks the one before, so that check may still be running; a project
 // read runs beside the checks and answers later still (whileCallerResolves). A row that moves on
 // before they return has a check or a read read its next change a check early, has a
@@ -430,12 +441,25 @@ func checkedThrough(t *testing.T, served *server, fake *clocktest.Fake, first ti
 		checked := served.heartbeatChecks.Load()
 		moved := at
 		at = driveHeartbeats(t, fake, at, 1, every, sockets)
-		waitUntil(t, fmt.Sprintf("the %d sockets' checks at %s, and the project reads they started, to return", sockets, moved.Format(time.RFC3339Nano)), func() bool {
-			answered := served.roomReadsAnswered.Load()
-			return served.heartbeatChecks.Load() >= checked+int64(sockets) && answered >= served.roomReadsStarted.Load()
-		})
+		checksReturn(t, served, fmt.Sprintf("the %d sockets' checks at %s, and the project reads they started, to return", sockets, moved.Format(time.RFC3339Nano)), checked, sockets, nil)
 	}
 	return at
+}
+
+// checksReturn waits until the server's count of finished checks (server.heartbeatChecks) has
+// passed checked by sockets, and every project read started by then, whose timer fires before a
+// check at its moment is counted, has answered (server.roomReadsAnswered against
+// server.roomReadsStarted), or until ended, where not nil, says the row's socket has ended. what
+// names the wait.
+func checksReturn(t *testing.T, served *server, what string, checked int64, sockets int, ended func() bool) {
+	t.Helper()
+	waitUntil(t, what, func() bool {
+		if ended != nil && ended() {
+			return true
+		}
+		answered := served.roomReadsAnswered.Load()
+		return served.heartbeatChecks.Load() >= checked+int64(sockets) && answered >= served.roomReadsStarted.Load()
+	})
 }
 
 // A document socket the sign-in cookie admitted re-checks that cookie at each check, and nothing

@@ -14,11 +14,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -38,18 +34,19 @@ import (
 )
 
 // The first project read after access changes drops the two sockets that lost access without
-// a close frame and leaves the owner's open. Holding the credential lookups after the checks
-// and reads from the previous tick have returned keeps the new reads behind the access writes.
+// a close frame and leaves the owner's open. Each socket checks and reads its project at the same
+// moments, a roomReadInterval apart, and the access writes come between two of them. The reads at
+// the first moment after the writes are held (lockArtifacts) until every socket's check there has
+// returned, since a socket whose read refuses before its check answers closes without taking that
+// answer, which heartbeatChecks then never counts; the server's bound on a check and a read
+// (socketCheckBound) is an hour, so a held read ends only with its answer.
 func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testing.T) {
 	t.Parallel()
 	const check = roomReadInterval
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
 	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true, clock: fake, credentialCheck: check})
-	// The access writes, not the real-clock check timeout, release the held lookups.
-	rig.served.socketCheckBound = time.Minute
-	lookups := &heldLookups{Identity: rig.served.deps.Identity}
-	rig.served.deps.Identity = lookups
+	rig.served.socketCheckBound = time.Hour
 	server := httptest.NewServer(rig.handler)
 	testcleanup.Add(t, server.Close)
 	version := strconv.Itoa(pmdoc.SchemaVersion())
@@ -67,23 +64,6 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 	owner := open(brokerTestPerson, rig.private.document)
 	next := checkedThrough(t, rig.served, fake, opened.Add(check), 2, check, 3)
 	awaitArmedCountAt(t, fake, "all three sockets' next check", next, 3)
-	checked := rig.served.heartbeatChecks.Load()
-	reads := rig.served.roomReadsStarted.Load()
-	release := lookups.hold(t)
-	fake.Set(next)
-	peers := []*docstest.Peer{listed, public, owner}
-	ended := func(peer *docstest.Peer) bool {
-		select {
-		case <-peer.Ended:
-			return true
-		default:
-			return false
-		}
-	}
-	// A socket that closed never looks its caller up again.
-	waitUntil(t, "each socket's credential lookup to wait on the hold", func() bool {
-		return lookups.waiting.Load() >= int64(len(peers)) || slices.ContainsFunc(peers, ended)
-	})
 	by := model.Actor{Kind: "user", ID: brokerTestPerson}
 	accessWrite(t, rig.database, "take the listed person off the private project's list", func(tx pgx.Tx) error {
 		_, _, err := access.RemovePrincipal(context.Background(), tx, rig.deps.Events, privateTestProject, access.PrincipalPerson, listedPerson, by)
@@ -93,8 +73,17 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 		_, _, err := access.SetVisibility(context.Background(), tx, rig.deps.Events, brokerTestProject, model.ProjectPrivate, by)
 		return err
 	})
-	if slices.ContainsFunc(peers, ended) {
-		t.Fatal("a socket closed before a check read its person's changed access")
+	for _, peer := range []*docstest.Peer{listed, public, owner} {
+		requireRoomOpen(t, "each socket, before a check read its person's changed access", peer)
+	}
+	release := lockArtifacts(t, rig.database)
+	checked, started, answered := rig.served.heartbeatChecks.Load(), rig.served.roomReadsStarted.Load(), rig.served.roomReadsAnswered.Load()
+	fake.Set(next)
+	waitUntil(t, "the three sockets' checks after the access writes to return, their project reads held", func() bool {
+		return rig.served.heartbeatChecks.Load() >= checked+3
+	})
+	if reads := rig.served.roomReadsStarted.Load() - started; reads != 3 {
+		t.Fatalf("the check after the access writes started %d project reads, want one for each of the three sockets", reads)
 	}
 	release()
 	for _, closing := range []struct {
@@ -111,8 +100,8 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 		}
 	}
 	// Only the owner runs at the next tick. Its project read at this tick must finish first.
-	waitUntil(t, "all three checks and project reads after the access writes to return", func() bool {
-		return rig.served.heartbeatChecks.Load() == checked+3 && rig.served.roomReadsAnswered.Load() == reads+3
+	waitUntil(t, "the three project reads after the access writes to answer", func() bool {
+		return rig.served.roomReadsAnswered.Load() >= answered+3
 	})
 	checkedThrough(t, rig.served, fake, next.Add(check), 2, check, 1)
 	select {
@@ -120,46 +109,6 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 		t.Fatal("the owner's socket closed, though the owner reads the project")
 	default:
 	}
-}
-
-// heldLookups holds each look-up of a socket's sign-in, its credential check's and its project
-// read's alike, from a hold until its release.
-type heldLookups struct {
-	identity.Identity
-	waiting atomic.Int64
-
-	mu sync.Mutex
-	// held is closed by the release; nil while nothing holds the lookups.
-	held chan struct{}
-}
-
-func (l *heldLookups) Login(r *http.Request) (string, error) {
-	l.mu.Lock()
-	held := l.held
-	l.mu.Unlock()
-	if held != nil {
-		l.waiting.Add(1)
-		<-held
-	}
-	return l.Identity.Login(r)
-}
-
-// hold makes every lookup that starts from now on wait until the release it answers runs. The
-// test's cleanup runs it too, so no lookup outlives a test that failed first.
-func (l *heldLookups) hold(t *testing.T) (release func()) {
-	t.Helper()
-	held := make(chan struct{})
-	release = sync.OnceFunc(func() {
-		l.mu.Lock()
-		l.held = nil
-		l.mu.Unlock()
-		close(held)
-	})
-	testcleanup.Add(t, release)
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.held = held
-	return release
 }
 
 // The credential checks before roomReadInterval start no project read. At that interval the

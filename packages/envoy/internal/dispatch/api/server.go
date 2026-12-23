@@ -481,7 +481,7 @@ const defaultCredentialCheck = time.Second
 
 // defaultSocketCheckBound is how long one check of a socket's credential, and one read of a
 // document socket's project, may take before the socket closes for a reopen (whileCallerResolves,
-// boundedCheck). It bounds how long a sign-in's or a personal token's sockets outlive its
+// startBoundedCheck). It bounds how long a sign-in's or a personal token's sockets outlive its
 // revocation on another process. No answer read after the revocation admits the credential, and
 // an answer read before it serves no check once identity.IdentityCacheTTL, five seconds, has
 // passed since its read began, kept or joined: identity.Cache.join reads again for a caller whose
@@ -2010,12 +2010,15 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 					checked = s.startBoundedCheck(check, stillResolves)
 				case err := <-checked:
 					checked = nil
-					s.heartbeatChecks.Add(1)
 					if err != nil {
+						s.heartbeatChecks.Add(1)
 						closeFor(err)
 						return
 					}
 					wakeAtKeptEnd()
+					// Counted once the check after it is armed, so a test that waits on the
+					// count reads where that check falls.
+					s.heartbeatChecks.Add(1)
 				}
 			}
 		}()
@@ -2055,36 +2058,33 @@ func socketCheckEndOf(r *http.Request) error {
 	return end.err
 }
 
-// errCheckPastBound is boundedCheck's answer for a check that did not answer within
+// errCheckPastBound is startBoundedCheck's answer for a check that did not answer within
 // socketCheckBound, on which whileCallerResolves closes the socket for a reopen.
 var errCheckPastBound = errors.New("the socket's check did not answer within its bound")
 
-// boundedCheck answers what check answers of r, run on a goroutine of its own, or
+// startBoundedCheck runs check of r on a goroutine of its own and answers the channel its answer
+// comes on, so the socket's loop takes other answers while it waits. The answer is check's, or
 // errCheckPastBound once socketCheckBound (zero: defaultSocketCheckBound) has passed on the real
 // clock with no answer, or with an answer the bound's end caused. The context check runs on ends at
 // the bound, so a read it waits on stops then; a check that does not read it still leaves its
 // socket's loop at the bound.
-func (s *server) boundedCheck(r *http.Request, check func(*http.Request) error) error {
-	ctx, cancel := context.WithTimeoutCause(r.Context(), cmp.Or(s.socketCheckBound, defaultSocketCheckBound), errCheckPastBound)
-	defer cancel()
-	answer := make(chan error, 1)
-	go func() { answer <- check(r.WithContext(ctx)) }()
-	select {
-	case err := <-answer:
-		if err != nil && errors.Is(context.Cause(ctx), errCheckPastBound) {
-			return errCheckPastBound
-		}
-		return err
-	case <-ctx.Done():
-		return context.Cause(ctx)
-	}
-}
-
-// startBoundedCheck runs boundedCheck of r and check on a goroutine of its own and answers the
-// channel its answer comes on, so the socket's loop takes other answers while it waits.
 func (s *server) startBoundedCheck(r *http.Request, check func(*http.Request) error) <-chan error {
 	answered := make(chan error, 1)
-	go func() { answered <- s.boundedCheck(r, check) }()
+	go func() {
+		ctx, cancel := context.WithTimeoutCause(r.Context(), cmp.Or(s.socketCheckBound, defaultSocketCheckBound), errCheckPastBound)
+		defer cancel()
+		answer := make(chan error, 1)
+		go func() { answer <- check(r.WithContext(ctx)) }()
+		select {
+		case err := <-answer:
+			if err != nil && errors.Is(context.Cause(ctx), errCheckPastBound) {
+				err = errCheckPastBound
+			}
+			answered <- err
+		case <-ctx.Done():
+			answered <- context.Cause(ctx)
+		}
+	}()
 	return answered
 }
 
