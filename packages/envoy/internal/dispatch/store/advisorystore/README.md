@@ -124,7 +124,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 
 ## Access reads before a write's locks
 
-An access fact decides whether a caller may see a write's target or make the write: a project's visibility and the credential's coverage of it, the caller's scopes, roles and bindings, the ownership of a run that the write names, and the open state of the owner that the write lands on.
+An access fact decides whether a caller may see a write's target or make the write: a project's visibility and owner, the credential's coverage of the project, the caller's member kind, scopes, roles and bindings, the ownership of a run that the write names, and the open state of the owner that the write lands on.
 Some writes read an access fact before their locks, and read it again under them, where the second read decides.
 Each write that the list below names has a race test in `internal/dispatch/api/access_reads_under_locks_test.go`.
 The test changes the fact while the write waits for its lock, and sees the write refused.
@@ -164,6 +164,10 @@ The test changes the fact while the write waits for its lock, and sees the write
 - A status change reads the project of the issue that its address names at admission (`withinProjectScope`).
   It reads that project again under the issue's owner lock (`issueProject` in `planStatusChangeUnderLocks`).
 
+- A write of a project's access, `PUT /api/v2/projects/{key}/access` and the `PUT` and `DELETE` of `/api/v2/projects/{key}/access/persons/{email}`, reads the project's owner on the pool and decides on it whether the caller may change the project's access (`access.ReadOwner` in `projectAccessWriter`, `mayChangeAccess`).
+  It reads the owner again in its transaction once it holds the project's owner lock (`access.LockForAccessWrite` in `writeProjectAccess`), and decides again on that read; a change of owner takes the same lock (`access.SetOwner`).
+  That second decision also reads the caller's member kind again on the pool, after the lock is held: a change of a member to restricted takes the owner lock of each project the member sees as a full member (`lockProjectsSeenAsFull` in `access.SetMemberKind`), so it commits before the write holds the lock, or waits for the write.
+
 The approve-only ask-answer gate reads its fact twice and has no race test, because no write can change that fact between the two reads.
 It reads the ask's kind on the pool (`askKind` in `gateApproveOnlyAskAnswer`), and checks it again under the ask's owner lock (`approveOnlyAnswerRefusal`).
 `PUT /api/v2/asks/{id}/state` reads the same kind on the pool, and checks it again under that lock (`recordAnswer`).
@@ -187,13 +191,14 @@ These writes read an access fact before their locks and stand on that read, each
 
 - The agent-token mint and its PATCH (`createAgentToken`, `updateAgentTokenScopes`) read the caller token's scopes at authentication, which is the request's admission.
 
+- A change of a member's kind, `PUT /api/v2/members/{email}` (`putMember`), reads on the pool whether its caller is an administrator who is a full member (`requireAdmin`), before `access.SetMemberKind` takes its locks, and never reads it again.
+  The route refuses the kind restricted (409 `RESTRICTED_MEMBER_UNAVAILABLE`), and it is the one server write of a member's kind, so no write makes the caller restricted while the change waits: the fact can only widen.
+  That holds only while the route refuses restricted: a route that makes a member restricted needs a second read of the caller's kind under those locks, and its race test.
+
 - A reasoning node reserved for its author is seen by its author alone.
   The write that makes a lens, a finding or a risk mints its id and sets its visibility and its author, and no later write changes either: a change of its state writes the node as the store holds it.
 
 A write that takes no advisory lock, such as the near-copy refusal and the CI result on a project, is outside the order this file publishes.
-
-The access package's writes read a project's owner only under the project's owner lock (`access.LockForAccessWrite`, `access.ReadOwner`).
-No route calls them yet.
 
 `access.LockForAccessWrite` reads one access fact before its locks and stands on it.
 It reads `access.RemovalOwes` once, with no lock, only to choose whether the write takes the removed person's approval lock before the project's owner lock.
