@@ -7,10 +7,14 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // ciHeadOf is the head of pull in the harness's repository as a verify request names it: the
@@ -173,5 +177,69 @@ func TestAnOpenHeadAskedWhileTheVerifyPassAnswersTheOthersIsAnsweredBeforeTheRes
 	}
 	if verified != asked[0] {
 		t.Fatalf("the open head's record has VerifiedRev %d, want its request's revision %d", verified, asked[0])
+	}
+}
+
+func TestVerifyPassLeavesReplenishedRequestsForItsSuccessor(t *testing.T) {
+	t.Parallel()
+	h := newVerifyHarness(t, verdictAppID)
+	first, second, open, later := head(81), head(82), head(83), head(84)
+	for _, pull := range []fakePull{first, second} {
+		h.seedHead(gitHubRepository, pull.number, pull.sha, "merged", longAgo)
+	}
+	for _, pull := range []fakePull{open, later} {
+		h.seedHead(gitHubRepository, pull.number, pull.sha, "open", longAgo)
+	}
+	kv := h.ciBucket()
+	initial := h.askVerify(kv, first, second)
+	deadline := clocktest.New(time.Now())
+	h.reconciler.passClock = deadline
+	h.reconciler.VerifyLeases = storetest.Leases(t, h.pool)
+	opened := h.reconciler.Open
+	var newOpen, newer, reached uint64
+	h.reconciler.Open = func() (Writer, error) {
+		w, err := opened()
+		if err != nil {
+			return nil, err
+		}
+		w = answerHook{Writer: w, head: ciHeadOf(first), during: func() { newOpen = h.askVerify(kv, open)[0] }}
+		return answerHook{Writer: w, head: ciHeadOf(open), during: func() {
+			newer = h.askVerify(kv, later)[0]
+			if armed := deadline.Armed(); len(armed) == 1 && armed[0].Sub(deadline.Now()) <= time.Minute {
+				reached = newOpen
+				deadline.Set(armed[0])
+			}
+		}}, nil
+	}
+	pulls := []fakePull{first, second, open, later}
+	before := h.github.count()
+	h.verifyPass()
+	next := h.github.count()
+	if got := h.readOrder(before, pulls...); !slices.Equal(got, []int64{first.number, open.number}) {
+		t.Fatalf("first pass read %v; want first old head, then the newly queued open head, then stop", got)
+	}
+	if reached == 0 {
+		t.Fatal("the verify pass did not arm a deadline within one minute")
+	}
+	if held, err := duty.LeaseHeld(h.ctx, h.pool, VerifyLease); err != nil || held {
+		t.Fatalf("verify lease held after the deadline = %t, %v; want false", held, err)
+	}
+	remaining := []struct {
+		pull fakePull
+		rev  uint64
+	}{{open, newOpen}, {later, newer}, {second, initial[1]}}
+	for _, request := range remaining {
+		h.waitListed(ciHeadOf(request.pull), request.rev)
+	}
+	h.reconciler.Open = opened
+	h.verifyPass()
+	if got := h.readOrder(next, pulls...); !slices.Equal(got, []int64{open.number, later.number, second.number}) {
+		t.Fatalf("next pass read %v; want both pending open heads before the remaining old head", got)
+	}
+	for _, request := range remaining {
+		state := h.stateAt(gitHubRepository, request.pull.number, request.pull.sha)
+		if state == nil || state.VerifiedRev != request.rev {
+			t.Errorf("head #%d not answered at its queued revision %d: %+v", request.pull.number, request.rev, state)
+		}
 	}
 }

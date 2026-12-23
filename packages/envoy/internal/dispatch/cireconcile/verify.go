@@ -27,6 +27,10 @@ const (
 	// before its settlement is published.
 	VerifyInterval = 5 * time.Second
 
+	// verifyPassTimeout leaves room for a slow GitHub call without holding the
+	// lease for the time it takes an entire backlog to drain.
+	verifyPassTimeout = 30 * time.Second
+
 	// ReadRequestInterval is how often at most the verify loop lists the listener's read requests
 	// (cistore.Writer.ReadRequests). A listing makes a watch of the read keys of its own, and the
 	// server serves a new watch by walking the CI stream from its oldest read message, which an
@@ -156,6 +160,9 @@ var errWriteNotLanded = errors.New("the CI store did not take a write of what Gi
 // Every request of either group is still answered with a whole GitHub read, as below:
 // a listener holds a settlement on each. A request written while the pass answers the second
 // group is listed before the next read of that group, and answered first where its head is open.
+// The pass stops at verifyPassTimeout even when these listings keep finding new requests.
+// An unfinished request stays queued without failure backoff. The holder waits one
+// VerifyInterval after it gives up the lease, so another process can take the next pass.
 //
 // A verify request: the answer reads the head from GitHub whole -- every page of its check runs
 // and its check suites, and of its commit statuses where the token holds Commit statuses,
@@ -261,12 +268,22 @@ func (r *Reconciler) Verify(ctx context.Context) time.Time {
 	if len(requests) == 0 && len(reads) == 0 {
 		return next
 	}
-	answer := func(ctx context.Context) { r.answer(ctx, writer, requests, reads) }
+	var timedOut bool
+	answer := func(ctx context.Context) {
+		pass, cancel := r.deadlineClock().WithTimeout(ctx, verifyPassTimeout)
+		defer cancel()
+		r.answer(pass, writer, requests, reads)
+		timedOut = errors.Is(pass.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+	}
 	if r.VerifyLeases == nil {
 		answer(ctx)
-		return next
+	} else {
+		duty.Exclusive(ctx, nil, r.VerifyLeases, VerifyLease, time.Time{}, 0, answer)
 	}
-	duty.Exclusive(ctx, nil, r.VerifyLeases, VerifyLease, time.Time{}, 0, answer)
+	if timedOut {
+		r.Logger.Warn("ci verify reached its pass deadline; unfinished requests stay queued", "timeout", verifyPassTimeout)
+		return time.Now().Add(VerifyInterval)
+	}
 	return next
 }
 
@@ -328,10 +345,9 @@ type verifyTaken struct {
 // it, or the pass ended (verify).
 //
 // It reads once which heads count as open (verifyGroups) and answers the requests of open heads
-// first, then the rest, each group oldest first. A pass with a backlog of the rest can run for
-// many minutes, so before each request of the rest, where the pass has read GitHub since it last
-// listed, it lists the requests again, an in-memory read of the process's watch of them, and
-// answers first the requests of open heads it has not taken up (openWritten): a head asked for
+// first, then the rest, each group oldest first. Before each request of the rest, if the
+// pass has read GitHub since it last listed, it lists the requests again from its watch and
+// answers any new open-head requests first (openWritten): a head asked for
 // during the pass waits for the read under way, not for the backlog. Listing only after a GitHub
 // read keeps the listings to one for each request read, and none for a run of requests that wait
 // out their backoff. taken holds every request the pass has taken up, those it skipped for their
@@ -351,7 +367,7 @@ func (r *Reconciler) answerVerify(ctx context.Context, writer Writer, requests [
 		if len(open) > 0 {
 			request, open = open[0], open[1:]
 		} else {
-			if listAgain && readSinceListed {
+			if listAgain && readSinceListed && ctx.Err() == nil {
 				readSinceListed = false
 				written, err := r.openWritten(ctx, writer, taken)
 				if err != nil {
@@ -696,6 +712,9 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		}
 		_, unanswered = writer.MarkVerified(ctx, head, request.Revision, request.Stream)
 	})
+	if ctx.Err() != nil {
+		return false, true
+	}
 	if requested.stopped {
 		return requested.goOn, true
 	}
@@ -1012,6 +1031,9 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 	var c counts
 	read := r.readRequested(ctx, writer, head, request.Created, &standing, &c, nil)
 	r.readRequestCalls.Add(int64(c.restRequests))
+	if ctx.Err() != nil {
+		return false
+	}
 	if read.stopped {
 		return read.goOn
 	}
