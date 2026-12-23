@@ -36,3 +36,23 @@ var callerCodes = []apicode.Code{apicode.NoRoute} // allowed: a slice of codes, 
 
 // fallback is a body outside any function.
 var fallback = errorBody{Code: "INTERNAL"} // want `^errorbody: an errorBody literal outside writeVersionedError`
+
+type routeAnswer struct{ Body any }
+type routeShape struct{ Refusals []routeAnswer }
+
+func declareRow(makeShape func() routeShape) bool { return true }
+
+var _ = declareRow(func() routeShape {
+	return routeShape{Refusals: []routeAnswer{
+		{Body: errorBody{}},
+		{Body: errorBody{Code: "INTERNAL"}}, // want `^errorbody: an errorBody literal outside writeVersionedError`
+	}}
+})
+
+func runtimeAnswer() routeAnswer {
+	return routeAnswer{Body: errorBody{}} // want `^errorbody: an errorBody literal outside writeVersionedError`
+}
+
+func writeEmptyBody(w http.ResponseWriter) {
+	WriteJSON(w, 400, errorBody{}) // want `^errorbody: an errorBody literal outside writeVersionedError`
+}
