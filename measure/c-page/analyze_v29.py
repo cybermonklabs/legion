@@ -23,6 +23,7 @@ pid_of = {}                                   # (label, side, run) -> the backen
 paid = collections.defaultdict(set)           # (pair label, backend pid) -> mark functions the tenth control slowed on it
 groups, rows, failed_req, meta = [], [], collections.Counter(), collections.defaultdict(list)
 pair_status = {}
+pool_idle = {}                                # log -> harness|production
 for path in sys.argv[1:]:
     job = path
     for line in open(path, encoding="utf-8", errors="replace"):
@@ -42,6 +43,8 @@ for path in sys.argv[1:]:
             if m:
                 first[(m.group(1), m.group(2), int(m.group(3)))] = m.group(5)
                 pid_of[(m.group(1), m.group(2), int(m.group(3)))] = m.group(4)
+        elif line.startswith("CPF-POOL-IDLE "):
+            pool_idle[job] = line.split()[1]
         elif line.startswith("CPF-CTL10-PAID "):
             m = re.match(r"CPF-CTL10-PAID (\S+) .*?\[(\d+)\].*zz_ctl10 first call of (\S+)", line)
             if m:
@@ -98,6 +101,8 @@ for job, lines in sorted(meta.items()):
     for l in lines:
         if l.startswith(("CPF-TREE", "CPF-BUILT", "CPF-CPUS", "CPF-POSTGRES", "CPF-FAILED ", "CPF-DONE")):
             say(f"META {job.rsplit('/', 1)[-1]} | {l[:400]}")
+for path in sys.argv[1:]:
+    say(f"pool idle: {pool_idle.get(path, 'not logged')}" + (f" | {path.rsplit('/', 1)[-1]}" if len(sys.argv) > 2 else ""))
 
 # Main's timed runs of each act at each width, over every Job (the request gate's pool).
 def width_act(label):
@@ -415,6 +420,20 @@ for label in sorted(runs):
         lines.append(f"  R43 (200 ms each, every run, warm-ups included): head runs over: {ho or 'none'} of {len(head)}; main runs over: {mo or 'none'} of {len(main)}"
                      f" | head click p50={p([x['elapsed_ms'] for x in hp], 50)} p90={p([x['elapsed_ms'] for x in hp], 90)} max={max(x['elapsed_ms'] for x in head)} verdict={lv}")
         verdicts[(label, "r43")] = lv
+    # How many saves opened a new connection, per side and run set, so the record shows each Job's connection churn.
+    for side in ("head", "main"):
+        parts = []
+        for set_name in ("paired", "spread-1", "spread-2", "warm"):
+            ns = [r.get("run") for s, r, _ in rs if s == side and r.get("set") == set_name]
+            if not ns:
+                continue
+            keys = [(label, side, n) for n in ns if (label, side, n) in pid_of]
+            part = (f"{set_name}: saves {len(ns)}, first saves {sum(first[k] == 'yes' for k in keys)},"
+                    f" distinct backends {len({pid_of[k] for k in keys})}")
+            if len(keys) < len(ns):
+                part += f" (backend logged for {len(keys)})"
+            parts.append(part)
+        lines.append(f"  churn {side}: " + "; ".join(parts))
     for l in lines:
         say(l)
 
