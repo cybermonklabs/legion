@@ -1,0 +1,5 @@
+kind: Fixed
+body: Hide private project rows from event logs, the live event stream, Inbox, answer history, and Legion boards when the caller cannot read the project.
+time: 2026-12-21T18:32:38Z
+custom:
+    Issue: INFRA-7181

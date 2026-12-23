@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -49,6 +50,8 @@ type liveStreamer interface {
 	// that credential at the upgrade: the gate a view only a person's credential may watch uses,
 	// since gateRouteScopes gates a route and no frame carries a credential.
 	Holds(scope string) bool
+	// Actor is the authenticated caller whose current project access the events view resolves.
+	Actor() model.Actor
 }
 
 // runningSubscription is an events or agent subscription whose whole life runs on a goroutine of
@@ -178,6 +181,8 @@ func (stream *liveSubscriptionStream) ended(ctx context.Context) error {
 
 func (stream *liveSubscriptionStream) Holds(scope string) bool { return stream.socket.holds(scope) }
 
+func (stream *liveSubscriptionStream) Actor() model.Actor { return stream.socket.actor }
+
 // subscribeLive answers one subscribe frame: it starts the subscription the frame's view's kind
 // names in place of any the socket holds under the frame's sub, or answers the error frame refusing
 // it. A frame the socket refuses itself (no sub, a kind it does not serve, a resume of another
@@ -228,7 +233,7 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 		if held != nil && held.streamed != nil {
 			s.endLive(socket, sub, held)
 		}
-		if s.deliveryHub.Subscribe(socket, deliverySubscription{Sub: sub, View: frame.View.DeliveryLiveView, Resume: deliveryResume}) {
+		if s.deliveryHub.Subscribe(socket, deliverySubscription{Sub: sub, View: frame.View.DeliveryLiveView, Resume: deliveryResume, caller: socket.actor}) {
 			socket.subs[sub] = &liveSub{}
 		}
 		return

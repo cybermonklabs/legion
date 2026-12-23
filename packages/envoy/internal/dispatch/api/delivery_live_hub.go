@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/url"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/poolguard"
@@ -38,6 +40,7 @@ type deliverySubscription struct {
 	Sub    string
 	View   DeliveryLiveView
 	Resume *DeliveryLiveResume
+	caller model.Actor
 }
 
 // Subscribe answers one subscribe frame on conn, and reports whether conn's sub now follows the
@@ -85,6 +88,21 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 		}
 	}
 
+	if spec.kind == legionBoardView {
+		ctx := poolguard.WithTransactionTracking(h.lifetime)
+		if err := h.server.checkLegionBoardAccess(ctx, frame.caller, spec.project); err != nil {
+			code, message, refused := spec.classes().reads.refusal(err)
+			if !refused {
+				slog.Warn("dispatch: could not check Legion board access", "error", err)
+				code, message = "INTERNAL", "could not read the project"
+			}
+			conn.Send(liveRefusal(frame.Sub, code, message))
+			return false
+		}
+		spec.caller = frame.caller
+		spec.scopedKey = legionIssueViewKey(spec.key, frame.caller)
+	}
+
 	now := h.clock.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -106,10 +124,10 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 		// conn keeps a sub, so the generation runs on.
 		g.leaveLocked(replaced)
 	}
-	view := g.views[spec.key]
+	view := g.views[spec.sharedKey()]
 	if view == nil {
 		view = &deliveryView{spec: spec, subs: map[*deliverySub]struct{}{}}
-		g.views[spec.key] = view
+		g.views[spec.sharedKey()] = view
 	}
 	sub := &deliverySub{id: frame.Sub, conn: conn, view: view, needsSnapshot: held == nil, needsVerdict: true}
 	if held != nil {
@@ -175,8 +193,8 @@ func (h *deliveryHub) dropLocked(conn deliveryLiveConn, id string) {
 // leaveLocked takes sub out of its view, and drops the view it leaves without a sub.
 func (g *hubGeneration) leaveLocked(sub *deliverySub) {
 	delete(sub.view.subs, sub)
-	if len(sub.view.subs) == 0 && g.views[sub.view.spec.key] == sub.view {
-		delete(g.views, sub.view.spec.key)
+	if key := sub.view.spec.sharedKey(); len(sub.view.subs) == 0 && g.views[key] == sub.view {
+		delete(g.views, key)
 	}
 }
 
@@ -397,8 +415,28 @@ type deliveryLiveSpec struct {
 	project string
 	// issue is the issue a legion_issue view shows (DeliveryLiveView.Issue), which a write of one
 	// of its runs marks (dirtyLegionIssue); every other kind names none.
-	issue string
-	key   string
+	issue     string
+	key       string
+	caller    model.Actor
+	scopedKey string
+}
+
+func (s deliveryLiveSpec) sharedKey() string {
+	if s.scopedKey != "" {
+		return s.scopedKey
+	}
+	return s.key
+}
+
+// An issue's retained view is shared only by callers with the same access inputs. The
+// recompute checks current access again, so removing access stops later updates.
+func legionIssueViewKey(key string, actor model.Actor) string {
+	var owner string
+	if actor.Owner != nil {
+		owner = *actor.Owner
+	}
+	return fmt.Sprintf("%s\x00%q:%q:%q:%t:%t:%q", key, actor.Kind, actor.ID, owner,
+		actor.Act != nil, actor.Credential.Session != "", actor.Credential.Projects)
 }
 
 // deliveryFreshnessHeard is the freshness row as the hub last heard it, and the population's

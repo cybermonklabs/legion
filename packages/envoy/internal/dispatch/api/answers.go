@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -63,7 +64,12 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	response, err := s.readMyAnswers(r, caller, limit, offset, filters)
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	response, err := s.readMyAnswers(r, caller, viewer, limit, offset, filters)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -80,9 +86,9 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 // names the answer by, and, where that event's act names a personal token, the token it was made
 // through (through_token, myAnswerTokens). Every row carries the person its ask waits on now
 // (waiting_on_person), by the rule every read of that person shares (askedOfPersonExpression).
-// History filters apply before the total and page are computed.
-func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offset int, filters historyFilters) (displaymodel.MyAnswersResponse, error) {
-	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
+// Project sight and history filters apply before the total and page are computed.
+func (s *server) readMyAnswers(r *http.Request, caller model.Actor, viewer model.Viewer, limit, offset int, filters historyFilters) (displaymodel.MyAnswersResponse, error) {
+	args := []any{model.CanonicalLogin(caller.ID), limit, offset, access.VisibilityArgument(viewer)}
 	where := filters.where(&args, "coalesce(i.project_key, ar.project_key)", "coalesce(a.issue_key, ar.issue_key)", "m.act", "m.at")
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
 		with answered as (
@@ -107,7 +113,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 		       count(*) over () as total, i.project_key, `+historyRoot("coalesce(a.issue_key, ar.issue_key)")+`
 		from mine m
 		join asks a on a.id = m.ask_id::uuid`+askedOfPersonJoins+`
-		where true `+where+`
+		where `+access.ProjectClause("coalesce(i.project_key, ar.project_key)", "$4")+where+`
 		order by m.at desc, m.event_id desc nulls last, m.reply_id desc nulls last
 		limit $2 offset $3
 	`, args...)

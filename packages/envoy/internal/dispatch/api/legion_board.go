@@ -445,14 +445,19 @@ type legionBoardWaiting struct {
 // /api/v2/projects/{key}/legion/board, the project its path names (R2, R26: everything of one
 // project under a path). A project that names no daemon is 404 LEGION_NOT_CONFIGURED; a project
 // whose daemon has never answered is answered the board with empty columns and the read's failure
-// in its header; a project that does not exist is 404 PROJECT_NOT_FOUND, and a malformed key 400
+// in its header; a hidden or missing project is 404 PROJECT_NOT_FOUND, and a malformed key 400
 // INVALID_PROJECT (legionProject).
 func (s *server) getLegionBoard(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	project, ok := s.legionProject(w, r)
 	if !ok {
+		return
+	}
+	if !viewerReads(viewer, project) {
+		s.writeHandlerError(w, r, errProjectNotFound())
 		return
 	}
 	now := s.clock().Now().UTC()
@@ -466,6 +471,17 @@ func (s *server) getLegionBoard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, legionBoardCompute(population, now))
+}
+
+func (s *server) checkLegionBoardAccess(ctx context.Context, caller model.Actor, project string) error {
+	viewer, err := s.viewerOf(ctx, caller)
+	if err != nil {
+		return err
+	}
+	if !viewerReads(viewer, project) {
+		return errProjectNotFound()
+	}
+	return nil
 }
 
 // legionBoardPopulation is every read one board answer makes: the project's Legion setting, the

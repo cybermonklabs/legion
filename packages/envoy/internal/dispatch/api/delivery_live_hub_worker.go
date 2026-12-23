@@ -179,7 +179,7 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	g.p0Heard = nil
 	sent := 0
 	switch {
-	case g.views[spec.key] != view:
+	case g.views[spec.sharedKey()] != view:
 		// Every sub left while it read, and the generation stopped if they were the last.
 	case refused:
 		view.body, view.expiry, view.seq = nil, time.Time{}, read.seq
@@ -321,10 +321,10 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 // readLegionBoardView is a Legion board's read: the project's own daemon state as the Legion
 // intake recorded it, and its stored facts closed at now, the moment the body is answered as of.
 // It reads no delivery settings — its own are the project's Legion setting, and a deployment that
-// configured one and not the other still shows the board. A project that does not exist is
-// loadProject's refusal, as GET /api/v1/projects/{key}/legion/board answers it.
+// configured one and not the other still shows the board. Each recompute checks project sight
+// again. A hidden or missing project answers PROJECT_NOT_FOUND as on the HTTP route.
 func (h *deliveryHub) readLegionBoardView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
-	if _, err := h.server.loadProject(ctx, h.server.deps.Store.Pool, spec.project); err != nil {
+	if err := h.server.checkLegionBoardAccess(ctx, spec.caller, spec.project); err != nil {
 		return nil, err
 	}
 	board, err := h.server.readLegionBoard(ctx, spec.project, now)
@@ -483,7 +483,7 @@ func (h *deliveryHub) expire(g *hubGeneration, view *deliveryView) {
 	view.computing = false
 	sent := 0
 	switch {
-	case g.views[spec.key] != view:
+	case g.views[spec.sharedKey()] != view:
 	case err != nil:
 		slog.Error("dispatch: delivery live expiry could not encode its body", "view", spec.kind, "error", err)
 		view.expiry = time.Time{}

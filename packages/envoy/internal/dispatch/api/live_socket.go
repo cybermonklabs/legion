@@ -101,6 +101,7 @@ type liveSocket struct {
 	// socket's authorization is decided: a frame carries no credential of its own, so a view the
 	// socket serves reads what the caller proved when it opened (holds).
 	credential *model.Credential
+	actor      model.Actor
 	// queue holds the hub's frames and the socket's own refusals (Send).
 	queue chan any
 	// stream holds the frames of the events and agent subscriptions (SendWait).
@@ -509,6 +510,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	aged := s.clock().NewTimer(s.liveSocketAge())
 	defer aged.Stop()
 	socket := newLiveSocket(r.Context(), conn, actor.Credential, s.deps.LiveSocketClock)
+	socket.actor = actor
 	socket.beforePick = s.liveWriterBeforePick
 	socket.relayClock, socket.relayLatency = s.clock(), s.agentFrameRelayLatency
 	if retired {

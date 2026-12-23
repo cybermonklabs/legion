@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -110,9 +111,20 @@ var inboxListedAsks = askOpenOf("a") + `
 		  and (i.key is null or i.closed_at is null)
 		  and ($1 = '' or coalesce(i.project_key, ar.project_key) = $1)`
 
+// inboxVisibleAsks is the shared filter of the Inbox and its counts. Once a caller loses sight
+// of an ask's project, even a delivery to that caller is absent from the Inbox.
+func inboxVisibleAsks(viewer string) string {
+	return inboxListedAsks + ` and ` + access.ProjectClause("coalesce(i.project_key, ar.project_key)", viewer)
+}
+
 func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
+		return
+	}
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	project := strings.TrimSpace(r.URL.Query().Get("project"))
@@ -156,7 +168,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	// The caller's login is bound only where the snooze join that reads it is added, and the join
 	// names it by the place it is appended at, so no other argument moves it.
 	_, atCut := asof.CutFrom(r.Context())
-	args := []any{project, assigneeMode, assigneeLogin}
+	args := []any{project, assigneeMode, assigneeLogin, access.VisibilityArgument(viewer)}
 	snoozeColumn, snoozeJoin := `null::timestamptz`, ``
 	if !atCut {
 		args = append(args, model.CanonicalLogin(caller.ID))
@@ -169,14 +181,14 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 			from asks a
 			join issues i on i.key = a.issue_key
 			left join artifacts ar on ar.id = a.artifact_id
-			where `+inboxListedAsks+`
+			where `+inboxVisibleAsks("$4")+`
 		), `+refs.IssuePriorityTerms+`
 		select `+askReadColumns+`,
 		       i.key, i.title, i.assignee, i.priority, `+refs.IssuePriorityColumns+`,
 		       ar.project_key, ar.slug, ar.name, `+snoozeColumn+`
 		`+askReadFrom+`
 		`+refs.IssuePriorityJoin+snoozeJoin+`
-		where `+inboxListedAsks+`
+		where `+inboxVisibleAsks("$4")+`
 		  and ($2 = ''
 		       or ($2 = 'unassigned' and `+askedOfPersonExpression+` is null)
 		       or ($2 = 'login' and `+askedOfPersonExpression+` = $3))

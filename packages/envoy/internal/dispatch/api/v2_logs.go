@@ -29,6 +29,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -236,7 +237,8 @@ func sqlDirection(sort querySort) string {
 // listEventLogV2 answers GET /api/v2/events: one page of the global event log by id, capped at the
 // safe horizon as GET /api/v1/events/log is (listEventLog), with a null total.
 func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	who, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	query := v2Query[eventLogV2Query](r)
@@ -255,15 +257,15 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	if positions.after != nil {
 		after = *positions.after
 	}
-	arguments := []any{after, through}
-	statement := eventSelect + ` where e.id > $1 and e.id <= $2`
+	arguments := []any{after, through, access.VisibilityArgument(viewer)}
+	statement := eventSelect + ` where e.id > $1 and e.id <= $2 and ` + eventSightClause("$3")
 	if positions.before != nil {
 		arguments = append(arguments, *positions.before)
-		statement += ` and e.id < $3`
+		statement += ` and e.id < $4`
 	}
 	arguments = append(arguments, query.Limit, query.Offset)
 	statement += fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, sqlDirection(order), len(arguments)-1, len(arguments))
-	events, err := s.readEventRows(r.Context(), s.requestReader(r), statement, arguments...)
+	events, err := s.readEventRows(r.Context(), who, statement, arguments...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

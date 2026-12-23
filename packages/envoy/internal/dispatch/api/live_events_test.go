@@ -386,7 +386,7 @@ func TestTheEventFeedReplaysExactlyItsByteBoundAndNotOneByteMore(t *testing.T) {
 			head := seedEvents(t, rig.database, issue, 1, 0)
 			encoded := func() int {
 				t.Helper()
-				backlog, err := rig.served.readEventsAfterID(t.Context(), model.Actor{}, since, head, maxLiveReplay)
+				backlog, err := rig.served.readEventsAfterID(t.Context(), model.Actor{}, *model.ServerViewer, since, head, maxLiveReplay)
 				if err != nil {
 					t.Fatalf("read the backlog: %v", err)
 				}
@@ -704,6 +704,8 @@ func (stream *gatedStream) SendWait(ctx context.Context, frame any) error {
 }
 
 func (stream *gatedStream) Holds(string) bool { return false }
+
+func (stream *gatedStream) Actor() model.Actor { return model.BrowserActor("alice") }
 
 // next is the next frame the subscription sent. Its one bound is the test binary's deadline less
 // testwait's margin.

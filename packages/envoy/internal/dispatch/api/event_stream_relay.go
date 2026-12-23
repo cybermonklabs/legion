@@ -177,6 +177,9 @@ func (g *eventGapReread) due() <-chan time.Time {
 type relayedEvent struct {
 	Event   model.Event
 	Encoded []byte
+	// through is the last id in the page the relay published. A live subscriber resolves its
+	// own viewer once per page instead of once per event.
+	through int64
 }
 
 // eventStreamRelay is the live source of every events subscription on this process (the event
@@ -640,10 +643,11 @@ func (r *eventStreamRelay) publish(g *relayGeneration, page []relayedEvent) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	last := page[len(page)-1].Event
 	for _, event := range page {
+		event.through = last.ID
 		g.stream.Publish(event)
 	}
-	last := page[len(page)-1].Event
 	g.cursor, g.cursorAt = last.ID, last.CreatedAt
 }
 

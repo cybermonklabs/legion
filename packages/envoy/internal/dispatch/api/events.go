@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -37,10 +38,18 @@ const (
 	maxEventReplay = 1000
 )
 
-const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload
+const eventProject = `coalesce(e.project_key, i.project_key, ar.project_key)`
+
+const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(` + eventProject + `, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload
 	from events e
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id`
+
+// eventSightClause filters project events before paging. Only open viewers read events with no
+// project.
+func eventSightClause(viewer string) string {
+	return `(` + access.ProjectClause(eventProject, viewer) + ` or (` + eventProject + ` is null and ` + access.OpenClause(viewer) + `))`
+}
 
 // listIssueEvents answers an issue's activity feed under an ETag of metadata alone: every append
 // to this feed advances the issue's last_seq in the append's own transaction (events.Broker), so
@@ -203,10 +212,8 @@ func (s *server) issueEventSequence(ctx context.Context, key string) (int, time.
 	return lastSeq, createdAt, true, nil
 }
 
-// listEventLog pages the whole event log by id, whatever owns each event: an issue, a document,
-// a project or nothing. It answers the events after ?after= (default 0) in ascending id order,
-// at most ?limit= of them. Any authenticated caller may read it, as the events view on a page's
-// live socket carries every event to them.
+// listEventLog pages the events visible to the reader, by id. It answers the events after
+// ?after= (default 0) in ascending id order, at most ?limit= of them.
 //
 // Ids are not commit order (events.Broker.Append), so a caller that pages by the id of the last
 // row it was answered would step over a lower id still open and never see it. The page is
@@ -218,7 +225,7 @@ func (s *server) issueEventSequence(ctx context.Context, key string) (int, time.
 // horizon observes through the shared pool, which binds each statement under a cut, the begin of
 // its observation would be refused.
 func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
+	who, viewer, ok := s.actingViewer(w, r)
 	if !ok {
 		return
 	}
@@ -246,7 +253,7 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 		}
 		through = min(through, newest)
 	}
-	events, err := s.readEventsAfterID(r.Context(), who, after, through, limit)
+	events, err := s.readEventsAfterID(r.Context(), who, viewer, after, through, limit)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -375,11 +382,11 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 // events whose ids are in (after, through]. Ids are not commit order, so a reader that moves its
 // cursor to a page's last row passes a through at or below the safe horizon (events.Horizon),
 // where every event is final: no lower id the page skipped can commit later.
-func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, through int64, limit int) ([]model.Event, error) {
+func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, viewer model.Viewer, after, through int64, limit int) ([]model.Event, error) {
 	return s.readEventRows(ctx, who, eventSelect+`
-		where e.id > $1 and e.id <= $2
+		where e.id > $1 and e.id <= $2 and `+eventSightClause("$4")+`
 		order by e.id asc limit $3
-	`, after, through, limit)
+	`, after, through, limit, access.VisibilityArgument(viewer))
 }
 
 // readEventsAfterIDOnLog is readEventsAfterID for a reader whose cursor after is the id of an event
