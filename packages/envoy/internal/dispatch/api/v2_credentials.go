@@ -32,14 +32,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"slices"
-	"strconv"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -411,97 +408,6 @@ func keptBrokerMembers(body []byte) brokerKeptMembers {
 // keeps.
 func (kept brokerKeptMembers) refusal(name, message string) brokerRefusalV2 {
 	return brokerRefusalV2{Code: name, Error: message, AnswerID: kept.AnswerID, ApproveURL: kept.ApproveURL}
-}
-
-// brokerUndeclaredAnswer reads the status and the code a stored AGENT_SECRETS_REFUSAL_UNDECLARED
-// message names (brokerUndeclaredMessage) before any text that follows them.
-var brokerUndeclaredAnswer = regexp.MustCompile(`^the secrets broker answered ([0-9]{3}) ([A-Z][A-Z0-9_]*)`)
-
-// brokerUndeclaredAnswerNoCode is the same message of an answer that named no code.
-var brokerUndeclaredAnswerNoCode = regexp.MustCompile(`^the secrets broker answered ([0-9]{3}) naming no code`)
-
-// replayedUndeclaredMessage is the message of a kept AGENT_SECRETS_REFUSAL_UNDECLARED whose stored
-// message is text: the status and the code it names, said again as brokerUndeclaredMessage says
-// them without the broker's words that an earlier build appended, and a message of no words of the
-// broker's where text names none.
-func replayedUndeclaredMessage(text string) string {
-	if found := brokerUndeclaredAnswer.FindStringSubmatch(text); found != nil && apicode.IsValidCodeShape(found[2]) {
-		status, _ := strconv.Atoi(found[1])
-		return brokerUndeclaredMessage(status, found[2])
-	}
-	if found := brokerUndeclaredAnswerNoCode.FindStringSubmatch(text); found != nil {
-		status, _ := strconv.Atoi(found[1])
-		return brokerUndeclaredMessage(status, "")
-	}
-	return "the secrets broker answered a refusal that no call of Dispatch declares"
-}
-
-// replayedBrokerRefusal is stored, a refusal with no mark (storedOwnRefusal) kept at status on a
-// route that relays the secrets broker (apiRoute.BrokerRelay) and answered again to a repeat of
-// its key, as a route of form answers such a refusal now, where the broker wrote it: its stored
-// status and, where it names a code of a code's shape, its stored code, with the fixed message of
-// that code (brokerFixedMessages) or the status and code alone (brokerUndeclaredMessage),
-// answer_id and approve_url where the stored body holds them, and no other member. A body that is
-// no JSON object, or whose code is no string of a code's shape, is AGENT_SECRETS_UNAVAILABLE at
-// the stored status, as relayBrokerResponse answers a page the broker did not write. /api/v2
-// answers a code its routes declare under that code, and a refusal the first answer made of an
-// undeclared code (AGENT_SECRETS_REFUSAL_UNDECLARED) with the status and code its message named,
-// without the broker's words. The refusal is written by the writers of a live answer into a held
-// answer, and none of its bytes is the stored body's.
-//
-// fromBroker is false for a refusal the broker did not write, which is no body to answer: a
-// refusal the route wrote itself, such as 404 FEATURE_OFF for a Dispatch with no broker, would
-// otherwise be answered as "the secrets broker answered 404 FEATURE_OFF". On /api/v2 that is any
-// code that is neither a code a call declares nor AGENT_SECRETS_REFUSAL_UNDECLARED; on /api/v1,
-// where the broker may answer any code, it is a code Dispatch answers itself at the stored status
-// that the broker does not answer there too (brokerMessageOnWire). A refusal the route wrote
-// itself under a code the broker answers too is told by its words (unmarkedOwnWords), before
-// this rule is read.
-func replayedBrokerRefusal(form apirefusal.Form, status int, stored []byte) (body []byte, fromBroker bool) {
-	var parsed apirefusal.ErrorBody
-	// A body that is no JSON object, or one whose code is no string, leaves the code empty.
-	_ = json.Unmarshal(stored, &parsed)
-	answer := &errorAnswer{header: http.Header{}}
-	if form.Names() == apirefusal.V2 {
-		code, message, declared := replayedDeclaredBrokerRefusal(status, parsed.Code, parsed.Error)
-		if !declared {
-			return nil, false
-		}
-		kept := keptBrokerMembers(stored)
-		apirefusal.WriteBody(answer, nil, form, code, 0, func(name string) any {
-			return kept.refusal(name, message)
-		})
-		return answer.body.Bytes(), true
-	}
-	if _, brokers := brokerMessageOnWire(status, parsed.Code); !brokers && answersItself(form, status, parsed.Code) {
-		return nil, false
-	}
-	relayBrokerResponse(answer, nil, nil, &cipher.Error{Status: status, Code: parsed.Code, Body: stored})
-	return answer.body.Bytes(), true
-}
-
-// answersItself reports whether Dispatch itself answers status under name in form, a code of its
-// own (apicode.All) at the status it gives it there.
-func answersItself(form apirefusal.Form, status int, name string) bool {
-	for _, code := range apicode.All() {
-		if codeName, codeStatus, answers := apirefusal.VersionPair(form, code); answers && codeName == name && codeStatus == status {
-			return true
-		}
-	}
-	return false
-}
-
-// replayedDeclaredBrokerRefusal is the code and the message /api/v2 answers a kept refusal at
-// status under name with, where it is one a call declares (brokerFixedMessages) or the 502 of an
-// undeclared refusal, whose stored message is text.
-func replayedDeclaredBrokerRefusal(status int, name, text string) (apicode.Code, string, bool) {
-	code, message, declared := brokerFixedCode(status, name)
-	if !declared {
-		if undeclared := apicode.AgentSecretsRefusalUndeclared; name == undeclared.Name() && status == undeclared.Status() {
-			return undeclared, replayedUndeclaredMessage(text), true
-		}
-	}
-	return code, message, declared
 }
 
 // brokerRefusals are the refusals of a credential route, which relays to the secrets broker

@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
-	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
 // Analyzer reports writes that bypass Dispatch's shared refusal writer.
@@ -25,12 +24,7 @@ var Analyzer = &analysis.Analyzer{
 	Run:  run,
 }
 
-const (
-	apiPackage        = routes.APIPackage
-	apicodePackage    = apiPackage + "/apicode"
-	apirefusalPackage = report.DispatchPrefix + "apirefusal"
-	githubapiPackage  = report.DispatchPrefix + "githubapi"
-)
+const githubapiPackage = report.DispatchPrefix + "githubapi"
 
 func run(pass *analysis.Pass) (any, error) {
 	pkg := pass.Pkg.Path()
@@ -47,7 +41,7 @@ func run(pass *analysis.Pass) (any, error) {
 		files = append(files, file)
 		ast.Inspect(file, func(node ast.Node) bool {
 			call, ok := node.(*ast.CallExpr)
-			if !ok || !calls(pass, call, apirefusalPackage, "WriteBody") && !calls(pass, call, apiPackage, "writeBody") || len(call.Args) == 0 {
+			if !ok || !calls(pass, call, report.APIRefusalPackage, "WriteBody") && !calls(pass, call, report.APIPackage, "writeBody") || len(call.Args) == 0 {
 				return true
 			}
 			switch build := ast.Unparen(call.Args[len(call.Args)-1]).(type) {
@@ -62,6 +56,7 @@ func run(pass *analysis.Pass) (any, error) {
 		})
 	}
 	var bodyLiterals int
+	proof := newStatuses(pass)
 	for _, file := range files {
 		for _, decl := range file.Decls {
 			f, _ := decl.(*ast.FuncDecl)
@@ -74,10 +69,10 @@ func run(pass *analysis.Pass) (any, error) {
 						switch {
 						// No Code literal is judged: outside apicode the only one that compiles is the
 						// zero code, which names no code.
-						case path == apicodePackage && pkg != path && name == "Condition":
+						case path == report.APICodePackage && pkg != path && name == "Condition":
 							report.Reportf(pass, lit.Pos(), "an apicode.Condition literal outside apicode: use a declared condition")
-						case path == apirefusalPackage && name == "ErrorBody", name == "errorBody":
-							if pkg == apirefusalPackage {
+						case path == report.APIRefusalPackage && name == "ErrorBody", name == "errorBody":
+							if pkg == report.APIRefusalPackage {
 								bodyLiterals++
 							} else {
 								report.Reportf(pass, lit.Pos(), "an ErrorBody literal outside apirefusal: use the shared refusal writer")
@@ -88,13 +83,13 @@ func run(pass *analysis.Pass) (any, error) {
 				return true
 			})
 			if f != nil && f.Body != nil {
-				checkWrites(pass, f.Body, f, builders[pass.TypesInfo.Defs[f.Name]], inline)
+				checkWrites(pass, proof, f.Body, f, builders[pass.TypesInfo.Defs[f.Name]], inline)
 			} else {
-				checkWrites(pass, decl, nil, false, inline)
+				checkWrites(pass, proof, decl, nil, false, inline)
 			}
 		}
 	}
-	if pkg == apirefusalPackage && bodyLiterals != 1 && len(files) != 0 {
+	if pkg == report.APIRefusalPackage && bodyLiterals != 1 && len(files) != 0 {
 		report.Absence(pass, token.NoPos, "apirefusal holds %d ErrorBody literals, want exactly one", bodyLiterals)
 	}
 	return nil, nil
@@ -153,35 +148,74 @@ func isRefusalMap(pass *analysis.Pass, lit *ast.CompositeLit) bool {
 	return code && message
 }
 
-// refusalStatus reports whether expr, a status, can be a refusal's: a constant 4xx or 5xx, or a
-// value read at run time that is not always a 2xx (successOnly).
-func refusalStatus(pass *analysis.Pass, expr ast.Expr) bool {
-	v := pass.TypesInfo.Types[expr].Value
+// statuses judges the statuses of a pass's writes. A write's status is a success's where it is a
+// constant 2xx whatever the run, as a write that answers 201 or 200 chooses its status:
+//   - a constant 2xx;
+//   - a local variable of a basic type, so no method takes its address, declared with a success's
+//     status, assigned nothing but such statuses, and whose address is never taken, so nothing
+//     else can write it;
+//   - a parameter, held as such a local is, of an unexported function of the package that is
+//     called at least once, each call passing a success's status there, and never used as a
+//     value, through which a call the rule cannot see could pass any status: another package can
+//     call an exported function, and an interface a method;
+//   - a call of a function of the package whose one result is unnamed, so no deferred call can
+//     rewrite it, and each of whose return statements gives a success's status.
+type statuses struct {
+	pass *analysis.Pass
+	// decls is each function of the pass's files by its object, and calls each call of one by its
+	// name, both read once a proof needs them.
+	decls map[*types.Func]*ast.FuncDecl
+	calls map[*ast.Ident]*ast.CallExpr
+	// uses is each identifier that names a function of the package, by that function.
+	uses map[*types.Func][]*ast.Ident
+	// open is each variable and function a proof is under way for, so a proof that comes back to
+	// one proves nothing.
+	open map[types.Object]bool
+}
+
+func newStatuses(pass *analysis.Pass) *statuses {
+	return &statuses{pass: pass, open: make(map[types.Object]bool)}
+}
+
+// refusal reports whether expr, a status, can be a refusal's: a constant 4xx or 5xx, or a value
+// read at run time that the rule cannot prove a success's (successOnly).
+func (s *statuses) refusal(expr ast.Expr) bool {
+	v := s.pass.TypesInfo.Types[expr].Value
 	if v == nil {
-		return !successOnly(pass, expr)
+		return !s.successOnly(expr)
 	}
 	status, ok := constant.Int64Val(constant.ToInt(v))
 	return ok && status >= 400 && status < 600
 }
 
-// successOnly reports whether expr is a local variable each value of which is a constant 2xx, as
-// a write that answers 201 or 200 chooses its status: one declared with such a value, of a basic
-// type, so no method takes its address, assigned nothing but such values, and whose address is
-// never taken, so nothing else can write it.
-func successOnly(pass *analysis.Pass, expr ast.Expr) bool {
-	id, ok := ast.Unparen(expr).(*ast.Ident)
-	if !ok {
-		return false
+// successOnly reports whether expr is a success's status (statuses).
+func (s *statuses) successOnly(expr ast.Expr) bool {
+	expr = ast.Unparen(expr)
+	if c := s.pass.TypesInfo.Types[expr].Value; c != nil {
+		status, ok := constant.Int64Val(constant.ToInt(c))
+		return ok && status >= 200 && status < 300
 	}
-	v, ok := pass.TypesInfo.Uses[id].(*types.Var)
-	if !ok || v.IsField() || v.Pkg() == nil || v.Parent() == nil || v.Parent() == v.Pkg().Scope() {
+	switch expr := expr.(type) {
+	case *ast.Ident:
+		v, ok := s.pass.TypesInfo.Uses[expr].(*types.Var)
+		return ok && s.variable(v)
+	case *ast.CallExpr:
+		return s.returned(expr)
+	}
+	return false
+}
+
+// variable reports whether each value v holds is a success's status: v is a local variable or a
+// parameter that statuses accepts.
+func (s *statuses) variable(v *types.Var) bool {
+	if v.IsField() || v.Pkg() == nil || v.Parent() == nil || v.Parent() == v.Pkg().Scope() || s.open[v] {
 		return false
 	}
 	if _, basic := types.Unalias(v.Type()).(*types.Basic); !basic {
 		return false
 	}
-	var scope ast.Node
-	for _, file := range pass.Files {
+	var scope ast.Decl
+	for _, file := range s.pass.Files {
 		for _, decl := range file.Decls {
 			if decl.Pos() <= v.Pos() && v.Pos() < decl.End() {
 				scope = decl
@@ -191,26 +225,25 @@ func successOnly(pass *analysis.Pass, expr ast.Expr) bool {
 	if scope == nil {
 		return false
 	}
-	success := func(value ast.Expr) bool {
-		c := pass.TypesInfo.Types[value].Value
-		if c == nil {
-			return false
+	s.open[v] = true
+	defer delete(s.open, v)
+	declared, only := false, true
+	if f, ok := scope.(*ast.FuncDecl); ok {
+		if at, ok := parameterIndex(s.pass, f, v); ok {
+			declared, only = true, s.passed(f, at)
 		}
-		status, ok := constant.Int64Val(constant.ToInt(c))
-		return ok && status >= 200 && status < 300
 	}
 	names := func(e ast.Expr) bool {
 		id, ok := ast.Unparen(e).(*ast.Ident)
-		return ok && pass.TypesInfo.ObjectOf(id) == v
+		return ok && s.pass.TypesInfo.ObjectOf(id) == v
 	}
-	declared, only := false, true
 	ast.Inspect(scope, func(node ast.Node) bool {
 		switch node := node.(type) {
 		case *ast.ValueSpec:
 			for i, name := range node.Names {
-				if pass.TypesInfo.Defs[name] == v {
+				if s.pass.TypesInfo.Defs[name] == v {
 					declared = true
-					only = only && len(node.Values) == len(node.Names) && success(node.Values[i])
+					only = only && len(node.Values) == len(node.Names) && s.successOnly(node.Values[i])
 				}
 			}
 		case *ast.AssignStmt:
@@ -218,10 +251,10 @@ func successOnly(pass *analysis.Pass, expr ast.Expr) bool {
 				if !names(lhs) {
 					continue
 				}
-				if id, ok := lhs.(*ast.Ident); ok && node.Tok == token.DEFINE && pass.TypesInfo.Defs[id] == v {
+				if id, ok := lhs.(*ast.Ident); ok && node.Tok == token.DEFINE && s.pass.TypesInfo.Defs[id] == v {
 					declared = true
 				}
-				only = only && (node.Tok == token.ASSIGN || node.Tok == token.DEFINE) && len(node.Lhs) == len(node.Rhs) && success(node.Rhs[i])
+				only = only && (node.Tok == token.ASSIGN || node.Tok == token.DEFINE) && len(node.Lhs) == len(node.Rhs) && s.successOnly(node.Rhs[i])
 			}
 		case *ast.IncDecStmt:
 			only = only && !names(node.X)
@@ -233,4 +266,106 @@ func successOnly(pass *analysis.Pass, expr ast.Expr) bool {
 		return only
 	})
 	return declared && only
+}
+
+// parameterIndex is the index of v among the parameters of f, and false where v is none of them
+// or is a variadic one, whose calls pass a slice.
+func parameterIndex(pass *analysis.Pass, f *ast.FuncDecl, v *types.Var) (int, bool) {
+	at := 0
+	for _, field := range f.Type.Params.List {
+		for _, name := range field.Names {
+			if pass.TypesInfo.Defs[name] == v {
+				_, variadic := field.Type.(*ast.Ellipsis)
+				return at, !variadic
+			}
+			at++
+		}
+		if len(field.Names) == 0 {
+			at++
+		}
+	}
+	return 0, false
+}
+
+// passed reports whether f is an unexported function, not a method, that the package calls at
+// least once and never uses as a value, each call passing a success's status as its parameter at.
+func (s *statuses) passed(f *ast.FuncDecl, at int) bool {
+	fn, ok := s.pass.TypesInfo.Defs[f.Name].(*types.Func)
+	if !ok || f.Recv != nil || fn.Exported() {
+		return false
+	}
+	s.index()
+	uses := s.uses[fn]
+	if len(uses) == 0 {
+		return false
+	}
+	for _, use := range uses {
+		call := s.calls[use]
+		if call == nil || len(call.Args) != fn.Signature().Params().Len() || !s.successOnly(call.Args[at]) {
+			return false
+		}
+	}
+	return true
+}
+
+// returned reports whether call is a call of a function of the package whose one result is
+// unnamed and each of whose return statements gives a success's status.
+func (s *statuses) returned(call *ast.CallExpr) bool {
+	fn := typeutil.StaticCallee(s.pass.TypesInfo, call)
+	if fn == nil || fn.Pkg() != s.pass.Pkg {
+		return false
+	}
+	fn = fn.Origin()
+	results := fn.Signature().Results()
+	if results.Len() != 1 || results.At(0).Name() != "" || s.open[fn] {
+		return false
+	}
+	s.index()
+	f := s.decls[fn]
+	if f == nil || f.Body == nil {
+		return false
+	}
+	s.open[fn] = true
+	defer delete(s.open, fn)
+	only := true
+	ast.Inspect(f.Body, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			only = only && len(node.Results) == 1 && s.successOnly(node.Results[0])
+		}
+		return only
+	})
+	return only
+}
+
+// index reads, once, each function the pass's files declare, each use of one, and each call that
+// names its function by an identifier.
+func (s *statuses) index() {
+	if s.decls != nil {
+		return
+	}
+	s.decls = make(map[*types.Func]*ast.FuncDecl)
+	s.calls = make(map[*ast.Ident]*ast.CallExpr)
+	s.uses = make(map[*types.Func][]*ast.Ident)
+	for _, file := range s.pass.Files {
+		ast.Inspect(file, func(node ast.Node) bool {
+			switch node := node.(type) {
+			case *ast.FuncDecl:
+				if fn, ok := s.pass.TypesInfo.Defs[node.Name].(*types.Func); ok {
+					s.decls[fn] = node
+				}
+			case *ast.CallExpr:
+				if id, ok := ast.Unparen(node.Fun).(*ast.Ident); ok {
+					s.calls[id] = node
+				}
+			case *ast.Ident:
+				if fn, ok := s.pass.TypesInfo.Uses[node].(*types.Func); ok && fn.Pkg() == s.pass.Pkg {
+					s.uses[fn] = append(s.uses[fn], node)
+				}
+			}
+			return true
+		})
+	}
 }

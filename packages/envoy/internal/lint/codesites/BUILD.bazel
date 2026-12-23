@@ -7,7 +7,6 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/lint/internal/report",
-        "//packages/envoy/internal/lint/internal/routes",
         "@org_golang_x_tools//go/analysis",
     ],
 )
@@ -25,6 +24,7 @@ go_analysis_test(
     embed = [":codesites"],
     deps = [
         "//packages/envoy/internal/lint/internal/linttest",
+        "//packages/envoy/internal/lint/internal/report",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
 )

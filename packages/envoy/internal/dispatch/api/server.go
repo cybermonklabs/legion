@@ -3392,16 +3392,15 @@ func WriteJSON(w http.ResponseWriter, status int, body any) {
 	}
 }
 
-// writeJSONCreatedOrOK writes body as the JSON response of a write that made what it answers
-// (created: 201) or answered what already stood (200). Its callers decide from a flag or from a
-// status another function returns, which the errorbody analyzer cannot prove a success, so each
-// status is a constant here.
-func writeJSONCreatedOrOK(w http.ResponseWriter, created bool, body any) {
+// createdOrOK is the status of a write's success: 201 where the write made what it answers, 200
+// where that already stood. The errorbody analyzer proves its result a success's status, which it
+// cannot prove of a status another function returns beside a flag that says whether to write it,
+// as requestApproval returns 0 on each path that refuses.
+func createdOrOK(created bool) int {
 	if created {
-		WriteJSON(w, http.StatusCreated, body)
-		return
+		return http.StatusCreated
 	}
-	WriteJSON(w, http.StatusOK, body)
+	return http.StatusOK
 }
 
 // errorBody is the body of every refusal writeError answers, on every route. It is

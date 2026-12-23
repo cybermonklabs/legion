@@ -72,6 +72,88 @@ func packageLevel(w http.ResponseWriter) {
 	WriteJSON(w, packageStatus, successBody{}) // want `^errorbody: WriteJSON with an error status`
 }
 
+// A call's status is a success's where the callee is a function of the package each return
+// statement of which gives one, through a result no deferred call can rewrite.
+func createdStatus(created bool) int {
+	if created {
+		return http.StatusCreated
+	}
+	return http.StatusOK
+}
+
+func foundOrMissing(found bool) int {
+	if found {
+		return http.StatusOK
+	}
+	return http.StatusNotFound
+}
+
+func rewritten() (status int) {
+	defer func() { status = http.StatusTeapot }()
+	return http.StatusOK
+}
+
+func calledStatuses(w http.ResponseWriter, created, found bool) {
+	WriteJSON(w, createdStatus(created), successBody{}) // allowed: each return of createdStatus is a constant 2xx
+	WriteJSON(w, foundOrMissing(found), successBody{})  // want `^errorbody: WriteJSON with an error status`
+	WriteJSON(w, rewritten(), successBody{})            // want `^errorbody: WriteJSON with an error status`
+}
+
+func assignedCall(w http.ResponseWriter, created bool) {
+	status := createdStatus(created)
+	w.WriteHeader(status) // allowed: status holds only what createdStatus returns
+	_ = json.NewEncoder(w).Encode(successBody{})
+}
+
+// A parameter's status is a success's where its function is an unexported function of the
+// package, called at least once, every call passing a success's status there, and never used as
+// a value, through which a call the rule cannot see could pass any status. Another package can
+// call an exported function, and an interface a method.
+func writeSummaries(w http.ResponseWriter, status int) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status) // allowed: every call of writeSummaries passes a 2xx
+	_, _ = w.Write([]byte("[]"))
+}
+
+func summaries(w http.ResponseWriter, created bool) {
+	writeSummaries(w, http.StatusOK)
+	writeSummaries(w, createdStatus(created))
+}
+
+func writeAnswered(w http.ResponseWriter, status int) {
+	WriteJSON(w, status, successBody{}) // want `^errorbody: WriteJSON with an error status`
+}
+
+func writeRead(w http.ResponseWriter, status int) {
+	WriteJSON(w, status, successBody{}) // want `^errorbody: WriteJSON with an error status`
+}
+
+func writeHeld(w http.ResponseWriter, status int) {
+	WriteJSON(w, status, successBody{}) // want `^errorbody: WriteJSON with an error status`
+}
+
+var heldWriter = writeHeld
+
+func WriteExported(w http.ResponseWriter, status int) {
+	WriteJSON(w, status, successBody{}) // want `^errorbody: WriteJSON with an error status`
+}
+
+type answerer struct{}
+
+func (answerer) write(w http.ResponseWriter, status int) {
+	WriteJSON(w, status, successBody{}) // want `^errorbody: WriteJSON with an error status`
+}
+
+func answers(w http.ResponseWriter, read int) {
+	writeAnswered(w, http.StatusOK)
+	writeAnswered(w, http.StatusConflict)
+	writeRead(w, http.StatusOK)
+	writeRead(w, read)
+	writeHeld(w, http.StatusOK)
+	WriteExported(w, http.StatusOK)
+	answerer{}.write(w, http.StatusOK)
+}
+
 // A Content-Type a refusal form names is JSON, whichever form, so a raw write after it is judged as
 // one after application/json is.
 func relayForm(w http.ResponseWriter, form refusal.Form, status int, body []byte) {

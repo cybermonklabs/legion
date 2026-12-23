@@ -485,7 +485,7 @@ func (s *server) listPriorityPage(w http.ResponseWriter, r *http.Request, source
 		return
 	}
 	if page == nil {
-		writeIssueSummariesJSON(w, issues)
+		writeIssueSummariesJSON(w, http.StatusOK, issues)
 		return
 	}
 	answer := page.holding(issues, total)

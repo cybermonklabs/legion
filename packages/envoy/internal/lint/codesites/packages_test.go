@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
+	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
 // The package the rule reads, apicode, is a package of the module, packages/envoy, with a non-test
@@ -11,5 +12,5 @@ import (
 // package, and would pass by reading nothing.
 func TestEveryPackageItReadsIsAPackageOfTheModule(t *testing.T) {
 	t.Parallel()
-	linttest.RequirePackages(t, apicodePackage)
+	linttest.RequirePackages(t, report.APICodePackage)
 }

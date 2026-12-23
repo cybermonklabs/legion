@@ -1011,7 +1011,7 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidPointer, refusedMap.Error())
 		return
 	case errors.As(err, &refusedMap) && errors.As(err, &owed) && owed.code == apicode.BlockIndexOwed:
-		s.writeHandlerError(w, r, &apiError{code: owed.code, retryAfter: owed.retryAfter, message: refusedMap.Error()})
+		s.writeHandlerError(w, r, &apiError{code: apicode.BlockIndexOwed, retryAfter: owed.retryAfter, message: refusedMap.Error()})
 		return
 	case errors.As(err, &refusedMap):
 		writeError(w, r, apicode.ArtifactInput, refusedMap.Error())

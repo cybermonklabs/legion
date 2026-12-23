@@ -205,7 +205,8 @@ type keyedRoute struct {
 	replay  keyedReplay
 	resumes bool
 	// brokerRelay is the route's BrokerRelay: its handler relays a refusal of the secrets broker,
-	// so a kept refusal of the broker's is replayed under the broker's rule (replayedBody).
+	// so a refusal of the broker's an earlier build kept is replayed under the broker's rule
+	// (replayedBody).
 	brokerRelay bool
 	// refuse answers err, a refusal the keyed layer decides itself, in the route's own shape, with
 	// recovery the point the key held when the layer decided it. A KEY_IN_FLIGHT answered before
@@ -316,8 +317,7 @@ var replayKeptMembers = []string{"advice", "ask_waiting_on", "lost", "duplicate"
 // writeRefreshed answers a keyed replay with fresh, the resource as it stands now, in the first
 // answer's shape: the replayKeptMembers stored holds and fresh does not kept, and nothing else of
 // stored, so a member the fresh read leaves out is never answered stale. With no stored answer it
-// answers fresh alone. Its status is the write's own, status: 201 or 200, the two statuses the
-// rows that reread a kept post answer a success with. Its audience is stored's, read again
+// answers fresh alone. Its status is the write's own, status. Its audience is stored's, read again
 // (replayedWriteRecipients), or, where stored names none, the one the recovered post's event names
 // (recoveredPostRecipients).
 func (s *server) writeRefreshed(w http.ResponseWriter, r *http.Request, status int, stored []byte, fresh any) {
@@ -355,7 +355,7 @@ func (s *server) writeRefreshed(w http.ResponseWriter, r *http.Request, status i
 			current["write_recipients"], _ = json.Marshal(recipients)
 		}
 	}
-	writeJSONCreatedOrOK(w, status == http.StatusCreated, current)
+	WriteJSON(w, status, current)
 }
 
 // keyedMethod reports whether register keys route. A route declared with NoRequestKey is never
@@ -989,10 +989,11 @@ func takeFilePickerUpload(headers http.Header) filePickerUpload {
 	return filePickerUpload{artifactID: values[0], version: version}
 }
 
-// storedOwnRefusal marks a kept refusal this build's writer wrote (keyedAnswer.HoldRefusal) and
-// holds its name: its repeat is answered with the bytes it was kept with (replayStoredAnswer).
-// The private prefix makes it an invalid HTTP header name and lets older readers strip it.
-// The suffix is not a successor path value.
+// storedOwnRefusal marks an answer of any status but a 2xx that this build kept, whatever wrote
+// it: this build's answer is already in the form this build answers, so its repeat is answered
+// with the bytes it was kept with (replayStoredAnswer). A row without it is one an earlier build
+// kept (replayedBody). It holds no value. The private prefix makes it an invalid HTTP header name
+// and lets older readers strip it. The suffix is not a successor path value.
 const storedOwnRefusal = storedSuccessorValue + "own refusal"
 
 // takeOwnRefusal takes the mark storedOwnRefusal out of headers and reports whether they held it.
@@ -1004,10 +1005,10 @@ func takeOwnRefusal(headers http.Header) bool {
 
 // heldRequestKey is the row a repeat found under its key. Its headers column holds the first
 // answer's headers, the values its handler recorded for a /api/v1 answer's Link, the facts of a
-// marked file-picker upload if it kept that answer, and the mark of a refusal this build's writer
-// wrote (ownRefusal, storedOwnRefusal). readHeldRequestKey separates those values from the
-// headers. It holds no time of the key's claim: whether a delete ended the key's answer is not
-// timed against it (answerEndedByDelete says why).
+// marked file-picker upload if it kept that answer, and the mark of an answer of any status but a
+// 2xx that this build kept (ownRefusal, storedOwnRefusal). readHeldRequestKey separates those
+// values from the headers. It holds no time of the key's claim: whether a delete ended the key's
+// answer is not timed against it (answerEndedByDelete says why).
 // finished is the recovery point's mark that every step ran (keyedRoute.resumes).
 type heldRequestKey struct {
 	digest           string
@@ -1543,11 +1544,11 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 // order and no stored value reaches the client. held has a stored status (keyAnswered, or a kept
 // success passed by replayKeptOrRecovered). A kept 2xx answer is replayed as it was kept, its
 // write_recipients read again (refreshWriteRecipients). A kept refusal (any other status) this
-// build's writer wrote carries its mark (ownRefusal) and is replayed byte for byte. A kept refusal
-// with no mark, which an earlier build kept, is replayed byte for byte too, but where the code it
-// carries is one whose message that build wrote from another system's words and the message is
-// not one that build wrote itself (replayedBody): on a route that relays the secrets broker
-// (keyedRoute.brokerRelay), a refusal the broker wrote, under the broker's rule
+// build kept carries its mark (ownRefusal), whatever wrote it, and is replayed byte for byte. A
+// kept refusal with no mark, which an earlier build kept, is replayed byte for byte too, but where
+// the code it carries is one whose message that build wrote from another system's words and the
+// message is not one that build wrote itself (replayedBody): on a route that relays the secrets
+// broker (keyedRoute.brokerRelay), a refusal the broker wrote, under the broker's rule
 // (replayedBrokerRefusal), and on any other route, or for a refusal of a broker route that
 // Dispatch wrote itself (404 FEATURE_OFF for a Dispatch with no broker), a refusal whose code is
 // one of upstreamRefusalMessages as that code with its fixed message and no other member
@@ -1610,167 +1611,6 @@ func noteStoredRefusal(w http.ResponseWriter, status int, body []byte) {
 		return
 	}
 	apirefusal.NoteBodyCode(w, body)
-}
-
-// replayedBody is the body a repeat is answered with, in form, for an answer of status an earlier
-// build kept, stored its bytes: a row with no mark (storedOwnRefusal). A kept 2xx is its own bytes.
-// A kept refusal is its own bytes too, but where its message can hold the words of a system
-// Dispatch calls: an earlier build wrote the words of GitHub, of the Envoy listener or of the
-// secrets broker into some of them, and a key lives a day, so such a refusal is written again here
-// as this build writes one. A refusal in words that build wrote itself under its code
-// (unmarkedOwnWords) keeps them. Otherwise, on a route that relays the secrets broker the broker's
-// rule decides a refusal the broker wrote, whatever code the body carries (replayedBrokerRefusal),
-// since the body is the broker's answer relayed; a refusal of that route that Dispatch wrote
-// itself, and every refusal of any other route, is written again only where its code is one of
-// upstreamRefusalMessages (replayedUpstreamRefusal), and every other local refusal
-// (PRECONDITION_FAILED, EXTERNAL_LINK_TAKEN, NUL_CHARACTER, FEATURE_OFF, CHECK_NOT_THIS_JOBS and
-// the rest) keeps its words, which are Dispatch's own. On a route the rules of /api/v2 bind, a
-// refusal that keeps its words and was kept as {code, error} is answered as this build answers it,
-// an RFC 9457 problem (keptProblem).
-func replayedBody(form apirefusal.Form, route keyedRoute, status int, stored []byte) []byte {
-	if status/100 == 2 {
-		return stored
-	}
-	var kept apirefusal.ErrorBody
-	named := json.Unmarshal(stored, &kept) == nil && kept.Code != ""
-	if !named || !unmarkedOwnMessage(form, kept) {
-		if route.brokerRelay {
-			if body, fromBroker := replayedBrokerRefusal(form, status, stored); fromBroker {
-				return body
-			}
-		}
-		if named {
-			if body, rewritten := replayedUpstreamRefusal(form, kept); rewritten {
-				return body
-			}
-		}
-	}
-	if form != apirefusal.V2Problem {
-		return stored
-	}
-	return keptProblem(status, stored)
-}
-
-// keptProblem is stored, a refusal kept at status on a route the rules of /api/v2 bind, as this
-// build answers it: the problem of its code's name and status (apirefusal.ProblemOf), titled as
-// the code /api/v2 answers under that name is (apicode.ByName), with every member stored holds.
-// A problem this build kept already holds the members of its header, which ProblemOf refuses, so
-// it is stored itself, as is a body that names no code or is no refusal object.
-func keptProblem(status int, stored []byte) []byte {
-	var parsed apirefusal.ErrorBody
-	if json.Unmarshal(stored, &parsed) != nil || parsed.Code == "" {
-		return stored
-	}
-	code, _ := apicode.ByName(parsed.Code)
-	problem, err := apirefusal.ProblemOf(parsed.Code, apirefusal.Title(code, status), status, stored)
-	if err != nil {
-		return stored
-	}
-	return problem
-}
-
-// upstreamRefusalMessages is the message a kept refusal of each code whose live message names what
-// a system Dispatch calls answered is replayed with: Dispatch's own words for what failed, naming
-// nothing of the request, since the stored body holds only the code and the first answer's message
-// (the live message of SOURCE_ACCESS names the repository and branch the request asked for, which
-// the replay does not read). The broker's two codes are here for a refusal of any route that the
-// broker's token check wrote, and a route that relays the broker answers them under this rule when
-// the broker did not write them.
-var upstreamRefusalMessages = map[apicode.Code]string{
-	apicode.GitHubUnreadable:              "GitHub could not be read for this request",
-	apicode.SourceAccess:                  "Dispatch cannot read the repository and branch this request named",
-	apicode.DeliverySettingsAccess:        "Dispatch cannot read the deploy repository this request named",
-	apicode.CheckRunNotShown:              "GitHub refuses Dispatch the read of the check run this result needs",
-	apicode.EnvoyUnavailable:              listenerUnansweredMessage,
-	apicode.EnvoyUnsubscribeFailed:        listenerUnsubscribeFailedMessage,
-	apicode.AgentSecretsRefusalUndeclared: "",
-	apicode.AgentSecretsUnavailable:       brokerUnreachableMessage,
-}
-
-// unmarkedOwnWords is, by code, each message a build that keeps no mark (storedOwnRefusal) wrote
-// itself under a code whose kept refusal can carry upstream text where that build wrote it: a code
-// of upstreamRefusalMessages on any route, and on a route that relays the secrets broker a code
-// the broker answers too (brokerMessageOnWire). Each is a literal, or a format whose verbs stood
-// for Dispatch's own values (a session, a claim's holder, an attempt, the body limit), never an
-// error's text. A row with no mark in one of them keeps its words (replayedBody). They are that
-// build's words, so a change of this build's messages leaves them as they are.
-var unmarkedOwnWords = ownWordsPatterns(map[apicode.Code][]string{
-	apicode.AgentSecretsUnavailable: {"the secrets broker is unreachable"},
-	apicode.BrowserSignInRequired: {
-		"this request presents a box sign-in token with approve; sign in to Dispatch in a browser to use this credential route",
-	},
-	apicode.EnvoyUnavailable: {
-		"ENVOY_URL is not configured",
-		"envoy listener: ENVOY_URL is not configured",
-		"ENVOY_URL is not configured, so Dispatch cannot tell whether %s is still working",
-		"the Envoy listener did not answer, so Dispatch cannot tell which routes reach a live session; route_status=unknown lists the routed issues",
-		"the Envoy listener cannot yet read which sessions replaced %s, so Dispatch cannot tell whether this session may answer this delivery",
-		"Dispatch is still recording delivery attempt %d",
-		"the listener does not name this session as the current role holder",
-		"the listener could not yet confirm the role delivery handover",
-		"the listener has not confirmed the role delivery handover",
-	},
-	apicode.InternalError:   {"internal server error"},
-	apicode.InvalidDecision: {"request body must be a JSON object"},
-	apicode.NotFound:        {"not found"},
-	apicode.RequestTooLarge: {"request body exceeds the size limit", "request body exceeds %d bytes"},
-})
-
-// ownWordsPatterns is each code's messages as one pattern that matches a whole message: each
-// literal as it stands, %s any text of one line and %d a number.
-func ownWordsPatterns(messages map[apicode.Code][]string) map[apicode.Code]*regexp.Regexp {
-	verbs := strings.NewReplacer("%s", ".+", "%d", "[0-9]+")
-	patterns := make(map[apicode.Code]*regexp.Regexp, len(messages))
-	for code, formats := range messages {
-		alternatives := make([]string, len(formats))
-		for i, format := range formats {
-			alternatives[i] = verbs.Replace(regexp.QuoteMeta(format))
-		}
-		patterns[code] = regexp.MustCompile(`^(?:` + strings.Join(alternatives, "|") + `)$`)
-	}
-	return patterns
-}
-
-// unmarkedOwnMessage reports whether kept, a refusal with no mark of a route whose refusals take
-// form, is in the words its build wrote itself: a message of unmarkedOwnWords under a code that
-// form answers under kept's name.
-func unmarkedOwnMessage(form apirefusal.Form, kept apirefusal.ErrorBody) bool {
-	for code, words := range unmarkedOwnWords {
-		if name, _, answers := apirefusal.VersionPair(form, code); answers && name == kept.Code && words.MatchString(kept.Error) {
-			return true
-		}
-	}
-	return false
-}
-
-// replayedUpstreamRefusal is kept, a refusal with no mark of any route but a refusal the secrets
-// broker wrote on a route that relays it (replayedBrokerRefusal), written again in form under its
-// own code with that code's fixed message (upstreamRefusalMessages), and false where its code is
-// not one of them. The refusal is written by the writer of a live answer into a held answer, so
-// its bytes are the bytes that code is answered with now.
-func replayedUpstreamRefusal(form apirefusal.Form, kept apirefusal.ErrorBody) ([]byte, bool) {
-	code, named := upstreamRefusalCode(form, kept.Code)
-	if !named {
-		return nil, false
-	}
-	message := upstreamRefusalMessages[code]
-	if code == apicode.AgentSecretsRefusalUndeclared {
-		message = replayedUndeclaredMessage(kept.Error)
-	}
-	answer := &errorAnswer{header: http.Header{}}
-	apirefusal.Write(answer, nil, form, code, message)
-	return answer.body.Bytes(), true
-}
-
-// upstreamRefusalCode is the code of upstreamRefusalMessages that form answers under name, and
-// false where none does: a code the form does not answer is no code it kept under that name.
-func upstreamRefusalCode(form apirefusal.Form, name string) (apicode.Code, bool) {
-	for code := range upstreamRefusalMessages {
-		if codeName, _, answers := apirefusal.VersionPair(form, code); answers && codeName == name {
-			return code, true
-		}
-	}
-	return apicode.Code{}, false
 }
 
 // refuseAnswerNotKept keeps the original status, even for a successful write.
@@ -1965,8 +1805,9 @@ func storedAnswer(status int, body []byte, keepsFailure bool) bool {
 // has run: its row stays in flight, and a repeat past the lease is answered KEY_COMMITTED (or from
 // its recovery point) when the request committed a write, and runs it again when it did not. The
 // answer is kept with the values the handler recorded on r for a /api/v1 answer's Link, with the
-// facts of a marked file-picker upload, and, for a refusal this build's writer wrote, with its mark
-// (storedOwnRefusal). None is part of the stored answer's public headers.
+// facts of a marked file-picker upload, and, for an answer of any status but a 2xx, with the mark
+// that this build kept it (storedOwnRefusal), whatever wrote it. None is part of the stored
+// answer's public headers.
 func (s *server) settleRequestKey(
 	ctx context.Context, r *http.Request, claim requestKeyClaim, answer *keyedAnswer, keepsAnswer, keepsFailure bool,
 ) {
@@ -1997,9 +1838,9 @@ func (s *server) settleRequestKey(
 			headers = maps.Clone(headers)
 			headers[storedFilePickerUpload] = []string{artifactID, strconv.Itoa(version)}
 		}
-		if answer.refusal != "" && status/100 != 2 {
+		if status/100 != 2 {
 			headers = maps.Clone(headers)
-			headers[storedOwnRefusal] = []string{answer.refusal}
+			headers[storedOwnRefusal] = []string{}
 		}
 	}
 	if _, err := s.deps.Store.Pool.Exec(bookkeeping, `
@@ -2243,8 +2084,7 @@ func replayKeptOrRecovered[T recoveryPoint](
 // It has no Flush, Hijack or Unwrap on purpose: a handler that streamed or took the connection
 // would hand its client an answer the key had not kept, so http.ResponseController refuses it
 // (ErrNotSupported) and every byte waits for the key. So the name of a refusal written to it
-// reaches the request's access-log line as the answer goes out, and marks the answer its key
-// keeps as this build's writer's (HoldRefusal).
+// reaches the request's access-log line as the answer goes out (HoldRefusal).
 type keyedAnswer struct {
 	w          http.ResponseWriter
 	request    *http.Request
@@ -2254,13 +2094,12 @@ type keyedAnswer struct {
 	passed     bool
 	recipients *model.WriteRecipients
 	// refusal is the wire name of the refusal the handler wrote (HoldRefusal), "" for any other
-	// answer.
+	// answer: the request's line names it, and nothing else reads it.
 	refusal string
 }
 
 // HoldRefusal keeps the name of the refusal the handler wrote, so that it implements
-// accesslog.RefusalHolder: noteRefusal names it on the request's line once the answer goes out,
-// and settleRequestKey keeps it with the answer as the mark storedOwnRefusal.
+// accesslog.RefusalHolder: noteRefusal names it on the request's line once the answer goes out.
 func (a *keyedAnswer) HoldRefusal(name string) { a.refusal = name }
 
 // noteRefusal names the refusal the handler wrote, where it wrote one, on the line of the request

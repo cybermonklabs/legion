@@ -217,23 +217,20 @@ func (s *server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 }
 
 func (s *server) writeAccessError(w http.ResponseWriter, r *http.Request, err error) {
-	for _, refusal := range []struct {
-		match error
-		code  apicode.Code
-	}{
-		{access.ErrProjectNotFound, apicode.ProjectNotFound},
-		{access.ErrOwnerNotAllowed, apicode.OwnerNotAllowed},
-		{access.ErrPrincipalInput, apicode.ProjectAccessInput},
-		{access.ErrVisibilityInput, apicode.ProjectAccessInput},
-		{access.ErrListFull, apicode.AccessListFull},
-		{store.ErrMachineLoginApprovalInFlight, apicode.MachineLoginApprovalInFlight},
-	} {
-		if errors.Is(err, refusal.match) {
-			writeError(w, r, refusal.code, err.Error())
-			return
-		}
+	switch {
+	case errors.Is(err, access.ErrProjectNotFound):
+		writeError(w, r, apicode.ProjectNotFound, err.Error())
+	case errors.Is(err, access.ErrOwnerNotAllowed):
+		writeError(w, r, apicode.OwnerNotAllowed, err.Error())
+	case errors.Is(err, access.ErrPrincipalInput), errors.Is(err, access.ErrVisibilityInput):
+		writeError(w, r, apicode.ProjectAccessInput, err.Error())
+	case errors.Is(err, access.ErrListFull):
+		writeError(w, r, apicode.AccessListFull, err.Error())
+	case errors.Is(err, store.ErrMachineLoginApprovalInFlight):
+		writeError(w, r, apicode.MachineLoginApprovalInFlight, err.Error())
+	default:
+		s.writeHandlerError(w, r, err)
 	}
-	s.writeHandlerError(w, r, err)
 }
 
 // adminReaches reports whether r's caller acts as an administrator (DISPATCH_ADMINS) over project

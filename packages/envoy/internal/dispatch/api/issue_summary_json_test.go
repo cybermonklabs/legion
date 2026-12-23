@@ -58,7 +58,7 @@ func TestIssueSummariesAreWrittenAsEncodingJSONWritesEveryField(t *testing.T) {
 			}
 			want = append(want, '\n')
 			response := httptest.NewRecorder()
-			writeIssueSummariesJSON(response, row.issues)
+			writeIssueSummariesJSON(response, http.StatusOK, row.issues)
 			if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "application/json" {
 				t.Errorf("response status %d and Content-Type %q, want 200 and application/json", response.Code, response.Header().Get("Content-Type"))
 			}

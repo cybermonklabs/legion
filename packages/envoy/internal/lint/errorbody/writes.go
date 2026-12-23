@@ -20,6 +20,7 @@ var byteTransports = map[string]map[string]string{
 	"request_keys.go": {
 		"replayStoredAnswer": "replays bytes already written for this request key",
 		"replayAnswer":       "replays the answer held by the request-key layer",
+		"writeRefreshed":     "answers a kept success's post read again, at the status the key kept",
 	},
 	"body_drain.go":             {"drainingWriter": "passes on an answer held while draining the request"},
 	"status_change_refusals.go": {"changedRefusalWriter": "passes on a refusal held by the status-change layer"},
@@ -41,7 +42,7 @@ type write struct {
 	raw    bool
 }
 
-func checkWrites(pass *analysis.Pass, node ast.Node, function *ast.FuncDecl, builder bool, inline map[*ast.FuncLit]bool) {
+func checkWrites(pass *analysis.Pass, proof *statuses, node ast.Node, function *ast.FuncDecl, builder bool, inline map[*ast.FuncLit]bool) {
 	pkg := pass.Pkg.Path()
 	name := ""
 	if function != nil {
@@ -71,7 +72,7 @@ func checkWrites(pass *analysis.Pass, node ast.Node, function *ast.FuncDecl, bui
 	ast.Inspect(node, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.FuncLit:
-			checkWrites(pass, n.Body, function, builder || inline[n], inline)
+			checkWrites(pass, proof, n.Body, function, builder || inline[n], inline)
 			return false
 		case *ast.AssignStmt:
 			assign(n.Lhs, n.Rhs)
@@ -84,7 +85,7 @@ func checkWrites(pass *analysis.Pass, node ast.Node, function *ast.FuncDecl, bui
 				assign(lhs, n.Values)
 			}
 		case *ast.CompositeLit:
-			if pkg != apirefusalPackage && !builder && isRefusalMap(pass, n) {
+			if pkg != report.APIRefusalPackage && !builder && isRefusalMap(pass, n) {
 				report.Reportf(pass, n.Pos(), "a map with code and error keys outside apirefusal: build the refusal with WriteBody")
 			}
 		case *ast.CallExpr:
@@ -116,20 +117,20 @@ func checkWrites(pass *analysis.Pass, node ast.Node, function *ast.FuncDecl, bui
 	var writes []write
 	for _, call := range callsInBody {
 		switch {
-		case calls(pass, call, apirefusalPackage, "Relay"):
-			if !(pkg == apiPackage && name == "runTestHookEverywhere" && receiverName(function) == "server") {
+		case calls(pass, call, report.APIRefusalPackage, "Relay"):
+			if !(pkg == report.APIPackage && name == "runTestHookEverywhere" && receiverName(function) == "server") {
 				report.Reportf(pass, call.Pos(), "apirefusal.Relay is only for api.runTestHookEverywhere")
 			}
-		case calls(pass, call, apicodePackage, "Relayed"):
-			if !inFunction(apiPackage, "relayBrokerResponse") {
+		case calls(pass, call, report.APICodePackage, "Relayed"):
+			if !inFunction(report.APIPackage, "relayBrokerResponse") {
 				report.Reportf(pass, call.Pos(), "apicode.Relayed is only for api.relayBrokerResponse")
 			}
 		}
-		if pkg == apirefusalPackage {
+		if pkg == report.APIRefusalPackage {
 			continue
 		}
-		if calls(pass, call, apiPackage, "WriteJSON") && len(call.Args) == 3 {
-			if refusalStatus(pass, call.Args[1]) && transportOf(pass, function) == "" {
+		if calls(pass, call, report.APIPackage, "WriteJSON") && len(call.Args) == 3 {
+			if proof.refusal(call.Args[1]) && transportOf(pass, function) == "" {
 				report.Reportf(pass, call.Pos(), "WriteJSON with an error status, or one read at run time that is not always a 2xx: use the shared refusal writer")
 			}
 			if !builder && (hasRefusalFields(pass.TypesInfo.TypeOf(call.Args[2])) || hasRefusalFields(pass.TypesInfo.TypeOf(origin(call.Args[2])))) {
@@ -143,7 +144,7 @@ func checkWrites(pass *analysis.Pass, node ast.Node, function *ast.FuncDecl, bui
 		}
 		switch method.Sel.Name {
 		case "WriteHeader":
-			if len(call.Args) == 1 && responseWriter(pass.TypesInfo.TypeOf(method.X)) && refusalStatus(pass, call.Args[0]) {
+			if len(call.Args) == 1 && responseWriter(pass.TypesInfo.TypeOf(method.X)) && proof.refusal(call.Args[0]) {
 				headers = append(headers, write{call: call, writer: origin(method.X)})
 			}
 		case "Encode":
@@ -185,7 +186,7 @@ func checkWrites(pass *analysis.Pass, node ast.Node, function *ast.FuncDecl, bui
 		}
 	}
 	// This generic encoder is checked at calls to api.WriteJSON instead.
-	if inFunction(apiPackage, "WriteJSON") {
+	if inFunction(report.APIPackage, "WriteJSON") {
 		return
 	}
 	for _, header := range headers {
@@ -230,7 +231,7 @@ func jsonMediaType(mediaType string) bool {
 // (apirefusal.Form.ContentType), which is JSON whichever the form.
 func formContentType(pass *analysis.Pass, expr ast.Expr) bool {
 	call, ok := ast.Unparen(expr).(*ast.CallExpr)
-	return ok && calls(pass, call, apirefusalPackage, "ContentType")
+	return ok && calls(pass, call, report.APIRefusalPackage, "ContentType")
 }
 
 func responseWriter(t types.Type) bool {
@@ -282,7 +283,7 @@ func transportReason(pass *analysis.Pass, f *ast.FuncDecl, header, body write) s
 		return ""
 	}
 	switch pass.Pkg.Path() {
-	case apiPackage:
+	case report.APIPackage:
 		return transportOf(pass, f)
 	case githubapiPackage:
 		// Exempt only answer.status with answer.body, never a refusal
@@ -298,7 +299,7 @@ func transportReason(pass *analysis.Pass, f *ast.FuncDecl, header, body write) s
 // transportOf is the reason byteTransports gives f of package api, by its receiver's type or its
 // own name, and "" for any other function.
 func transportOf(pass *analysis.Pass, f *ast.FuncDecl) string {
-	if f == nil || pass.Pkg.Path() != apiPackage {
+	if f == nil || pass.Pkg.Path() != report.APIPackage {
 		return ""
 	}
 	owners := byteTransports[filepath.Base(pass.Fset.File(f.Pos()).Name())]

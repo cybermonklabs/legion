@@ -3,9 +3,8 @@
 // <message>", names the file, the line and the rule broken. A site in a file of another package,
 // which a rule judged in the program's root package finds through facts, is reported at that
 // file's own line (At), and something a rule needs and the package lacks is reported at the
-// declaration that should hold it (Absence). It also names the packages the rules read: the
-// module's (ModulePath, InModule) and the Dispatch server's production packages (DispatchPrefix,
-// DispatchProduction).
+// declaration that should hold it (Absence). It also declares the import path of each Dispatch
+// package the refusal rules judge, so those rules spell no such path of their own.
 package report
 
 import (
@@ -30,6 +29,18 @@ func InModule(path string) bool {
 // DispatchPrefix is the import path of the Dispatch server's directory, internal/dispatch, and the
 // slash that starts the rest of the path of each package under it.
 const DispatchPrefix = ModulePath + "/internal/dispatch/"
+
+// APIPackage is the import path of the Dispatch server's package api, whose route files declare
+// its routes and whose handlers write its answers.
+const APIPackage = DispatchPrefix + "api"
+
+// APICodePackage is the import path of package apicode, which declares each code a refusal
+// carries.
+const APICodePackage = APIPackage + "/apicode"
+
+// APIRefusalPackage is the import path of package apirefusal, the one writer of the server's JSON
+// refusals.
+const APIRefusalPackage = DispatchPrefix + "apirefusal"
 
 // DispatchProduction is whether path is a production package of the Dispatch server: a package
 // under internal/dispatch none of whose path elements ends in "test", the suffix its test helpers

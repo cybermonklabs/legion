@@ -19,7 +19,6 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
-	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
 // Analyzer reports each call or other naming of declare or of a constructor of package apicode
@@ -31,7 +30,6 @@ var Analyzer = &analysis.Analyzer{
 }
 
 const (
-	apicodePackage = routes.APIPackage + "/apicode"
 	// declareName is the function that records each code and the line its constructor was
 	// called from.
 	declareName = "declare"
@@ -41,7 +39,7 @@ const (
 )
 
 func run(pass *analysis.Pass) (any, error) {
-	if pass.Pkg.Path() != apicodePackage {
+	if pass.Pkg.Path() != report.APICodePackage {
 		return nil, nil
 	}
 	declare, _ := pass.Pkg.Scope().Lookup(declareName).(*types.Func)

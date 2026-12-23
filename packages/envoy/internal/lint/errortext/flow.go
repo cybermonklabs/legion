@@ -266,7 +266,7 @@ func (q *trace) field(base ssa.Value, index int) flow {
 	}
 	field := t.(*types.Struct).Field(index).Name()
 	switch {
-	case pkg == apiPackage && name == "brokerRefusalV2" && field == "Error":
+	case pkg == report.APIPackage && name == "brokerRefusalV2" && field == "Error":
 		return flow{Source: true} // decoded secrets broker text
 	case pkg == report.DispatchPrefix+"cipher" && name == "Error" && field == "Body":
 		return flow{Source: true} // raw secrets broker answer

@@ -1,22 +1,24 @@
 package api
 
 // kept_refusal_replay_test.go drives the replay of a refusal kept under an idempotency key
-// (replayStoredAnswer). A refusal this build's writer answered is kept with the writer's mark and
-// replayed byte for byte. A row with no mark was kept by an earlier build: a kept 2xx is replayed
-// byte for byte, a kept refusal the secrets broker wrote on a route that relays it under
-// relayBrokerResponse's rule on /api/v1 and /api/v2's fixed broker messages on /api/v2, a kept
-// refusal of any other route, or one the broker route wrote itself, with the fixed message of its
-// code where the code is one whose live message named what a system Dispatch calls answered and
-// the message is not one that build wrote itself, and every other refusal byte for byte. A key
-// lives a day, so a body an earlier build stored with GitHub's, the listener's or the broker's
-// words in it is replayed by this build, and is held as a live answer is.
+// (replayStoredAnswer). A non-2xx answer this build kept, whatever wrote it, is kept with the mark
+// that this build kept it and replayed byte for byte. A row with no mark was kept by an earlier
+// build: a kept 2xx is replayed byte for byte, a kept refusal the secrets broker wrote on a route
+// that relays it under relayBrokerResponse's rule on /api/v1 and /api/v2's fixed broker messages
+// on /api/v2, a kept refusal of any other route, or one the broker route wrote itself, with the
+// fixed message of its code where the code is one whose live message named what a system Dispatch
+// calls answered and the message is not one that build wrote itself, and every other refusal byte
+// for byte. A key lives a day, so a body an earlier build stored with GitHub's, the listener's or
+// the broker's words in it is replayed by this build, and is held as a live answer is.
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -454,13 +456,14 @@ func upstreamTextCodes(route keptRefusalRoute) []keptRefusalCode {
 	return codes
 }
 
-// A refusal this build's writer answered under a key is kept with the writer's mark, and the
-// key's repeat is answered the first answer's status, Content-Type and bytes on both versions,
-// under each code whose kept refusal can carry upstream text, in words of this build's own that
-// the rule for an unmarked row rewrites. The mark never reaches the client. An unmarked row, which
-// an earlier build kept, under such a code replays as stored where its message is one that build
-// wrote itself (on /api/v2 as the problem of its code, status and message), and is rewritten in
-// any other words under the same code, with none of them.
+// A non-2xx answer this build answered under a key is kept with the mark that this build kept it,
+// whatever wrote it: the refusal's writer, or the refusal's bytes written past the writer, which no
+// note of a refusal reaches. The key's repeat is answered the first answer's status, Content-Type
+// and bytes on both versions, under each code whose kept refusal can carry upstream text, in words
+// of this build's own that the rule for an unmarked row rewrites. The mark never reaches the
+// client. An unmarked row, which an earlier build kept, under such a code replays as stored where
+// its message is one that build wrote itself (on /api/v2 as the problem of its code, status and
+// message), and is rewritten in any other words under the same code, with none of them.
 func TestAKeptRefusalThisBuildWroteReplaysAsAnswered(t *testing.T) {
 	t.Parallel()
 	everywhere := []string{"v1", "v2", "v1-broker", "v2-broker"}
@@ -496,30 +499,44 @@ func TestAKeptRefusalThisBuildWroteReplaysAsAnswered(t *testing.T) {
 			rig := newKeptReplayRig(t, route.version, route.method, route.pattern, route.target)
 			for _, written := range upstreamTextCodes(route) {
 				// A 401, a 408 and a 429 are never a key's answer; a 5xx is where the run kept its
-				// failure, as the handler below does.
+				// failure, as each handler below does.
 				if !storedStatus(written.status, true) {
 					continue
 				}
-				key := fmt.Sprintf("marked-%s-%d", written.name, written.status)
 				words := "this build's own words under " + written.name + ", naming acme/widgets and its branch main"
-				first, repeat := rig.answerTwice(t, key, func(w http.ResponseWriter, r *http.Request) {
-					keepKeyedFailure(r.Context())
-					apirefusal.Write(w, r, requestRefusalForm(r), written.code, words)
-				})
-				if code, _ := refusalOf(t, first); first.Code != written.status || code != written.name {
-					t.Fatalf("%s: this build answered %d %s, want %d %s", key, first.Code, first.Body, written.status, written.name)
-				}
-				if repeat.Code != first.Code || repeat.Header().Get("Content-Type") != first.Header().Get("Content-Type") ||
-					repeat.Body.String() != first.Body.String() {
-					t.Errorf("%s: the repeat = %d %s %q, want the first answer %d %s %q", key,
-						repeat.Code, repeat.Header().Get("Content-Type"), repeat.Body, first.Code, first.Header().Get("Content-Type"), first.Body)
-				}
-				if !replayed(repeat) {
-					t.Errorf("%s: the repeat carries no %s: ?1", key, contracts.IdempotencyReplayedHeader)
-				}
-				for header := range repeat.Header() {
-					if strings.Contains(header, " ") {
-						t.Errorf("%s: the repeat carries the stored value %q", key, header)
+				passed := keptRefusalBody(t, written.name, words)
+				for _, answer := range []struct {
+					key   string
+					write http.HandlerFunc
+				}{
+					{fmt.Sprintf("marked-%s-%d", written.name, written.status), func(w http.ResponseWriter, r *http.Request) {
+						keepKeyedFailure(r.Context())
+						apirefusal.Write(w, r, requestRefusalForm(r), written.code, words)
+					}},
+					{fmt.Sprintf("bytes-%s-%d", written.name, written.status), func(w http.ResponseWriter, r *http.Request) {
+						keepKeyedFailure(r.Context())
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(written.status)
+						_, _ = io.WriteString(w, passed)
+					}},
+				} {
+					key := answer.key
+					first, repeat := rig.answerTwice(t, key, answer.write)
+					if code, _ := refusalOf(t, first); first.Code != written.status || code != written.name {
+						t.Fatalf("%s: this build answered %d %s, want %d %s", key, first.Code, first.Body, written.status, written.name)
+					}
+					if repeat.Code != first.Code || repeat.Header().Get("Content-Type") != first.Header().Get("Content-Type") ||
+						repeat.Body.String() != first.Body.String() {
+						t.Errorf("%s: the repeat = %d %s %q, want the first answer %d %s %q", key,
+							repeat.Code, repeat.Header().Get("Content-Type"), repeat.Body, first.Code, first.Header().Get("Content-Type"), first.Body)
+					}
+					if !replayed(repeat) {
+						t.Errorf("%s: the repeat carries no %s: ?1", key, contracts.IdempotencyReplayedHeader)
+					}
+					for header := range repeat.Header() {
+						if strings.Contains(header, " ") {
+							t.Errorf("%s: the repeat carries the stored value %q", key, header)
+						}
 					}
 				}
 			}
@@ -575,4 +592,39 @@ func keptRefusalBody(t *testing.T, name, message string) string {
 		t.Fatal(err)
 	}
 	return string(body) + "\n"
+}
+
+// An entry of unmarkedOwnWords stands for its messages with a value in place of each %s and %d.
+// Any other verb, or a lone %, would stand in its pattern as its own characters and match no
+// message the entry was written for, so ownWordsPatterns refuses the entry.
+func TestAnOwnWordsEntryWithAnotherVerbIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, entry := range []struct {
+		format, message string
+		refused         bool
+	}{
+		{"Dispatch is still recording delivery attempt %d of %s", "Dispatch is still recording delivery attempt 2 of ses_a", false},
+		{"the listener cannot read %q", "", true},
+		{"%v is not configured", "", true},
+		{"request body exceeds %5d bytes", "", true},
+		{"100%% of the body", "", true},
+		{"cut off at 100%", "", true},
+	} {
+		pattern, refusal := ownWordsPatternOf(apicode.EnvoyUnavailable, entry.format)
+		switch {
+		case entry.refused && refusal == nil:
+			t.Errorf("ownWordsPatterns took %q as the pattern %s, which matches no message the entry stands for", entry.format, pattern)
+		case !entry.refused && refusal != nil:
+			t.Errorf("ownWordsPatterns refused %q: %v", entry.format, refusal)
+		case !entry.refused && !pattern.MatchString(entry.message):
+			t.Errorf("the pattern %s of %q does not match %q", pattern, entry.format, entry.message)
+		}
+	}
+}
+
+// ownWordsPatternOf is the pattern ownWordsPatterns makes of an entry of code holding format
+// alone, or what it panicked with where it refused the entry.
+func ownWordsPatternOf(code apicode.Code, format string) (pattern *regexp.Regexp, refusal any) {
+	defer func() { refusal = recover() }()
+	return ownWordsPatterns(map[apicode.Code][]string{code: {format}})[code], nil
 }

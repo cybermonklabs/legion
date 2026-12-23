@@ -56,6 +56,16 @@ func literals(w http.ResponseWriter, r *http.Request, err error) {
 	writeHandlerError(w, r, missingScope("write", "the write needs scope write")) // allowed: a fixed message
 }
 
+// A message stored into an apiError after its literal is judged as the literal's message field is.
+func laterMessages(w http.ResponseWriter, r *http.Request, err error) {
+	refused := &apiError{code: code, message: "fixed"}
+	refused.message = err.Error() // want `error text in a refusal message`
+	writeHandlerError(w, r, refused)
+	hinted := errorf(code, "the query is too long")
+	hinted.message += "; shorten it" // allowed: a constant hint
+	writeHandlerError(w, r, hinted)
+}
+
 func writes(w http.ResponseWriter, r *http.Request, err error, b bool) {
 	writeError(w, r, code, err.Error())                 // want `error text in a refusal message`
 	writeHandlerError(w, r, errorf(code, "x: %v", err)) // want `error text in a refusal message`

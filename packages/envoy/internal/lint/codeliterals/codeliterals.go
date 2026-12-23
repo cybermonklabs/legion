@@ -25,7 +25,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
-	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
 // Analyzer reports each string literal of a production file of internal/dispatch outside apicode
@@ -35,8 +34,6 @@ var Analyzer = &analysis.Analyzer{
 	Doc:  "reports a string literal of a non-test file of internal/dispatch outside apicode that equals a wire name apicode declares and stands as the value of a const or var, an operand of == or !=, or a case of a switch, and an entry of the rule's allow list whose file holds no such literal",
 	Run:  run,
 }
-
-const apicodePackage = routes.APIPackage + "/apicode"
 
 // allowed lists the string literals of internal/dispatch's production code that equal a wire
 // name apicode declares and are no refusal of Dispatch's, by file (its slash-separated path under
@@ -111,7 +108,7 @@ func run(pass *analysis.Pass) (any, error) {
 // and whether the rule judges it: every package of internal/dispatch but apicode, which declares
 // the codes.
 func judgedDir(pkgPath string) (string, bool) {
-	if pkgPath == apicodePackage || strings.HasPrefix(pkgPath, apicodePackage+"/") {
+	if pkgPath == report.APICodePackage || strings.HasPrefix(pkgPath, report.APICodePackage+"/") {
 		return "", false
 	}
 	dir, ok := strings.CutPrefix(pkgPath+"/", report.DispatchPrefix)

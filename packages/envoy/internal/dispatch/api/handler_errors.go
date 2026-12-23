@@ -458,8 +458,8 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 // An error's message can quote document text even when its unwrap chain no longer identifies it.
 func (s *server) logHandlerError(r *http.Request, level slog.Level, message string, err error, args ...any) {
 	args = append(args, "error", docs.LoggedFault(err))
-	if site := handlerSite(); site != "" {
-		args = append(args, "site", site)
+	if frame, ok := apirefusal.CallerFrame(); ok {
+		args = append(args, "site", handlerSite(frame))
 	}
 	if r != nil {
 		if route := accesslog.RouteOf(r.Context()); route != "" {
@@ -470,11 +470,12 @@ func (s *server) logHandlerError(r *http.Request, level slog.Level, message stri
 }
 
 func init() {
-	// The writers that answer a refusal or a handler's error for their caller, so the site each
-	// log line names is that caller: a refusal's (apirefusal.CallerSite) and a handler error's
-	// (handlerSite).
+	// The functions that answer a refusal or a handler's error, or log one, for their caller, so
+	// the site each log line names is that caller: a refusal's (apirefusal.CallerSite) and a
+	// handler error's (handlerSite).
 	apirefusal.Forwards(
 		(*server).writeHandlerError,
+		(*server).logHandlerError,
 		(*server).writeAuthenticationError,
 		(*server).writeClaimError,
 		(*server).writeEnvoyError,
@@ -496,25 +497,11 @@ func init() {
 	)
 }
 
-// handlerSite returns the function and line that handed an error to the forwarding helpers.
-// It names this build's code, never anything a request carried.
-func handlerSite() string {
-	var callers [32]uintptr
-	frames := runtime.CallersFrames(callers[:runtime.Callers(1, callers[:])])
-	writing := false
-	for {
-		frame, more := frames.Next()
-		switch {
-		case apirefusal.IsForwarder(frame.Function):
-			writing = true
-		case writing:
-			function := frame.Function[strings.LastIndexByte(frame.Function, '/')+1:]
-			return function + ":" + strconv.Itoa(frame.Line)
-		}
-		if !more {
-			return ""
-		}
-	}
+// handlerSite names frame, the call that handed an error to the writers (apirefusal.CallerFrame),
+// by its function, whose import path is cut to its package's name, and its line. It names this
+// build's code, never anything a request carried.
+func handlerSite(frame runtime.Frame) string {
+	return frame.Function[strings.LastIndexByte(frame.Function, '/')+1:] + ":" + strconv.Itoa(frame.Line)
 }
 
 // refusalWords is whether err is the store's refusal sentinel and, where it is, the words a
