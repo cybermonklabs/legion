@@ -374,7 +374,6 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 	moved := classify.MovesBy(*pr, fact.HeadSHA)
 	if moved {
 		*pr = classify.AdvancePullRequestHead(*pr, arrival, fact.HeadSHA)
-		takeBackPushedDecision(pr)
 	} else {
 		*pr = classify.NameMove(*pr, named)
 	}
@@ -402,6 +401,11 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 		}
 		if err := e.readForwardMerge(ctx, tx, s, pr); err != nil {
 			return intake.Result{}, err
+		}
+		if takeBackPushedDecision(pr) {
+			if err := e.putPullRequest(ctx, tx, *pr); err != nil {
+				return intake.Result{}, err
+			}
 		}
 	}
 	switch {

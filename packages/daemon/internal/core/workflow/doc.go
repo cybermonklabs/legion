@@ -926,17 +926,17 @@
 // approved. One pull request's round, with decision d:
 //
 //   - d changes_requested: rejected. No pull request: open.
-//   - d approved and the approval stands (d's Head is the pull request's head and no push it holds
-//     leaves that head or names none it replaced, a deletion aside): a person's approval is open
+//   - d approved and the approval stands (d's Head is the pull request's head or CleanReviewFrom,
+//     and no push is on its way): a person's approval is open
 //     until the row is completed, and on the own pull request stuck on other code where the row's
 //     Commit is not d's Head; closed is open; merged is approved; an open one is approved unless the
 //     approval waits on GitHub's merge state (read at StateReadAt, not ending the round and no
 //     confirmed conflict), and then, by the merge state at t, open where it waits quietly and stuck
 //     on the merge state, naming its hold, where it is told.
 //   - The row not completed: open. d none: stuck undecided. d's Head set aside (it does not stand
-//     and no push is on its way): stuck on other code. Else open.
+//     and neither a push nor a one-shot forward read of it is pending): stuck on other code. Else open.
 //
-// The merge state at time t: clean, unstable or has_hooks end the round; unread, a first
+// The merge state at time t: clean, unstable, has_hooks or behind end the round; unread, a first
 // conflicting read of the head, or no Checks wait quietly; other than blocked or unknown is told.
 // Blocked or unknown read their evidence as unread unless EvidenceReadAt is StateReadAt: checks
 // running wait quietly; UNKNOWN with a run of null reads two or more of which span 90 seconds, or

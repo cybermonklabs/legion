@@ -381,7 +381,7 @@ func runStatements(where, phases string) []string {
 		// agent of its task's implementation step, or in merging the merger - merge the base
 		// forward, and the new generation decides afresh, on its own confirmed conflict, whether to
 		// ask again. forward_read goes too (PullRequest.ForwardRead): the observation and its answer
-		// belong to the old generation's work in merging. What the pull request remembers of its
+		// belong to the old generation. What the pull request remembers of its
 		// settled heads stays (PullRequest.SettledHeads, pull_request_settled_heads). Its head run's
 		// rows stay too, until the next write of the pull request deletes them: a record with no run
 		// open reads none of them (loadSettledHeads).

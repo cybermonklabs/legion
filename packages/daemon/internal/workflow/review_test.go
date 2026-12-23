@@ -148,57 +148,6 @@ func TestAnApprovalWaitsWhileGitHubHasNotAnsweredForTheHead(t *testing.T) {
 	}
 }
 
-// GitHub answers `mergeable: true` for a head whose base requires it be up to date and that is
-// behind it just as it does for one it would merge now, so the merge state is the only answer that
-// tells the two apart. An approval standing on a head GitHub answers for with a state it would not
-// merge from and the round does not end on, every check reported on that head having concluded,
-// moves nothing. So the architect that owns the issue is told, in the round's review-stuck notice
-// naming the pull request, the head and the state GitHub gave - once for that head, however many
-// facts ask the round again: the reviewer's completion after it, and every further read of the
-// same head that answers the same, tell nothing more. The notice names no role topic: the decision
-// is not the reviewer's to give.
-func TestAnApprovalOnAHeadGitHubWillNotMergeTellsTheArchitectOnce(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedMergeStateRound(t, pool, record.MergeStateBehind)
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	apply := applyFacts(t, pool, engine)
-
-	apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
-		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
-	if got := issuePhase(t, pool); got != phase.Reviewing {
-		t.Fatalf("after the approval of a behind head the issue is in %s, want reviewing: GitHub would not merge the head", got)
-	}
-	told := reviewStuckNotices(t, pool)
-	if len(told) != 1 || !strings.Contains(told[0].Reason, headOne) || !strings.Contains(told[0].Reason, "sjawhar/legion#42") ||
-		!strings.Contains(told[0].Reason, string(record.MergeStateBehind)) || told[0].Topic != "" {
-		t.Fatalf("review-stuck notices %+v, want one naming the head, the pull request and behind, with no role topic", told)
-	}
-
-	if result := complete(t, pool, engine, "complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
-		Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1}); result.Refusal != nil {
-		t.Fatalf("the reviewer's completion = %+v, want it recorded", result.Refusal)
-	}
-	apply("second-read", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
-		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateBehind})
-	if got := issuePhase(t, pool); got != phase.Reviewing {
-		t.Fatalf("after the second read the issue is in %s, want reviewing: the head is still behind", got)
-	}
-	if again := reviewStuckNotices(t, pool); len(again) != 1 {
-		t.Fatalf("the architect was told %d times (%+v), want once for the head", len(again), again)
-	}
-
-	apply("merge-state", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
-		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
-	if got := issuePhase(t, pool); got != phase.Accepting {
-		t.Fatalf("after GitHub reported the head clean the issue is in %s, want accepting", got)
-	}
-	if again := reviewStuckNotices(t, pool); len(again) != 1 {
-		t.Fatalf("the architect was told %d times (%+v), want the one notice of the behind head", len(again), again)
-	}
-}
-
-// If this test fails because it is brittle, delete it.
 // The notice of a head GitHub will not merge from is read by a person deciding what to push next,
 // so it names GitHub's state and every check GitHub reported on that head with its conclusion, and
 // what ends the round at that head: a state GitHub would merge from, or `blocked` with the head
@@ -206,27 +155,27 @@ func TestAnApprovalOnAHeadGitHubWillNotMergeTellsTheArchitectOnce(t *testing.T) 
 // open (classify.MergeOutcomeOf). The reviewer is told as well as the architect, since it
 // approved that head and is the role that reads the head's checks on GitHub; both are told once
 // for the head and the state.
-func TestAnApprovalOnABehindHeadNamesTheStateAndEveryCheckGitHubReported(t *testing.T) {
+func TestAnApprovalOnADraftHeadNamesTheStateAndEveryCheckGitHubReported(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedMergeStateRound(t, pool, record.MergeStateBehind)
-	behind := record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
+	seedMergeStateRound(t, pool, record.MergeStateDraft)
+	draft := record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 		Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, Failing: []string{}, Cancelled: []string{},
-		Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateBehind,
+		Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateDraft,
 		CheckedHead: headOne, CheckRuns: []record.AttemptRun{{Name: "unit tests", ID: 1, Head: headOne, Conclusion: record.RunSucceeded}}}
-	seedPR(t, pool, behind)
+	seedPR(t, pool, draft)
 	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 
 	apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
 		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
 
-	want := stuckMergeStateReason(behind, classify.MergeWaitsTold)
+	want := stuckMergeStateReason(draft, classify.MergeWaitsTold)
 	told := reviewStuckNotices(t, pool)
 	if len(told) != 1 || told[0].Reason != want {
 		t.Fatalf("review-stuck notices %+v, want one reading %q", told, want)
 	}
-	for _, phrase := range []string{"GitHub reports that head behind", `"unit tests" succeeded`,
-		"until GitHub reports that head clean, unstable or has_hooks, or blocked with the head MERGEABLE, no check or status of it running, every check run it reported there concluded and no review request open"} {
+	for _, phrase := range []string{"GitHub reports that head draft", `"unit tests" succeeded`,
+		"until GitHub reports that head clean, unstable, has_hooks or behind, or blocked with the head MERGEABLE, no check or status of it running, every check run it reported there concluded and no review request open"} {
 		if !strings.Contains(told[0].Reason, phrase) {
 			t.Fatalf("the notice reads %q, want it to name %q", told[0].Reason, phrase)
 		}
@@ -236,39 +185,31 @@ func TestAnApprovalOnABehindHeadNamesTheStateAndEveryCheckGitHubReported(t *test
 	})
 
 	apply("second-read", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
-		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateBehind})
+		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateDraft})
 	if again := reviewStuckNotices(t, pool); len(again) != 1 {
 		t.Fatalf("the architect was told %d times (%+v), want once for the head and state", len(again), again)
 	}
 	assertRoleMessages(t, pool, "LEGION-208", []record.RoleMessage{
 		{Role: treeRoleToken(t, "LEGION-208", claim.RoleReviewer), Body: "The round you approved is stuck: " + want + "."},
 	})
-
-	apply("draft", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
-		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateDraft})
-	draft := behind
-	draft.MergeState = record.MergeStateDraft
-	if again := reviewStuckNotices(t, pool); len(again) != 2 || again[1].Reason != stuckMergeStateReason(draft, classify.MergeWaitsTold) {
-		t.Fatalf("review-stuck notices %+v, want a second naming draft", again)
-	}
 }
 
 // The reviewer's own push runs CI, so the head an approval stands on has checks running for as long
 // as they take, and whatever GitHub answers for it meanwhile - `blocked` for a required check still
-// running, or `behind` - is no finding about the round: nothing is told, and nothing moves. What
+// running, or `draft` - is no finding about the round: nothing is told, and nothing moves. What
 // says the head's own checks are over is GitHub having reported a check run on that head itself,
 // every one of them concluded (classify.ChecksConcludedOnHead). Once such a run is recorded and the
 // read it asks for finds the head still one GitHub would not merge and the round does not end on,
 // the architect and the reviewer are told, once. The telling is marked on the round's decision
 // rather than recomputed from the record, so GitHub answering `unknown` while it recomputes and
-// then `behind` again for the same head is one finding, told once.
+// then `draft` again for the same head is one finding, told once.
 func TestAnApprovalWhoseHeadHasACheckRunningTellsNobodyUntilItConcludes(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedMergeStateRound(t, pool, record.MergeStateBehind)
+	seedMergeStateRound(t, pool, record.MergeStateDraft)
 	running := record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 		Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, Failing: []string{}, Cancelled: []string{},
-		Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateBehind}
+		Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateDraft}
 	seedPR(t, pool, running)
 	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 
@@ -294,15 +235,15 @@ func TestAnApprovalWhoseHeadHasACheckRunningTellsNobodyUntilItConcludes(t *testi
 	if told := reviewStuckNotices(t, pool); len(told) != 0 {
 		t.Fatalf("the settlement told the architect %+v, want nothing: a CI result decides no round", told)
 	}
-	apply("behind", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
-		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateBehind})
+	apply("draft", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
+		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateDraft})
 	told := reviewStuckNotices(t, pool)
-	if len(told) != 1 || !strings.Contains(told[0].Reason, "GitHub reports that head behind") ||
+	if len(told) != 1 || !strings.Contains(told[0].Reason, "GitHub reports that head draft") ||
 		!strings.Contains(told[0].Reason, `"unit tests" succeeded`) {
-		t.Fatalf("review-stuck notices %+v, want one naming behind and the check that concluded", told)
+		t.Fatalf("review-stuck notices %+v, want one naming draft and the check that concluded", told)
 	}
 	if got := issuePhase(t, pool); got != phase.Reviewing {
-		t.Fatalf("after the behind read the issue is in %s, want reviewing", got)
+		t.Fatalf("after the draft read the issue is in %s, want reviewing", got)
 	}
 	if stuck := stuckRoleMessages(t, pool); len(stuck) != 1 {
 		t.Fatalf("the reviewer was told %d times %+v, want once", len(stuck), stuck)
@@ -310,8 +251,8 @@ func TestAnApprovalWhoseHeadHasACheckRunningTellsNobodyUntilItConcludes(t *testi
 
 	apply("unknown", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
 		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateUnknown})
-	apply("behind-again", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
-		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateBehind})
+	apply("draft-again", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
+		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateDraft})
 	if again := reviewStuckNotices(t, pool); len(again) != 1 {
 		t.Fatalf("the architect was told %d times (%+v), want once for the head and state", len(again), again)
 	}

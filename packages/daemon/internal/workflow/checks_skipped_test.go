@@ -478,11 +478,11 @@ func TestASettlementThatOnlyAddsSkippedChecksTellsNobody(t *testing.T) {
 // the word GitHub gave it, a skipped one skipped, and says once, after the commit statuses, that a
 // skipped check ran nothing on this head: a required check GitHub skipped there never ran, and
 // the architect reading the notice must not take it for a pass (dispatch://INFRA-4135 R1). The
-// head is `behind`, a state the round does not end on.
+// head is a draft.
 func TestTheStuckNoticeNamesASkippedCheckSkipped(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedMergeStateRound(t, pool, record.MergeStateBehind)
+	seedMergeStateRound(t, pool, record.MergeStateDraft)
 	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 	apply("settled", naming(settledRunsAt(headOne, 1, []record.AttemptRun{wordedRun("unit tests", 2, "success"), skippedRun("envoy-go", 3)}),
 		status("deploy", "success", 1)))

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -184,6 +185,58 @@ func decisionOf(t *testing.T, pool *pgxpool.Pool, repo string, number int, state
 	}
 }
 
+func TestLinkedReviewApprovalCarriesIntoTheMergerTask(t *testing.T) {
+	t.Parallel()
+	for _, clean := range []bool{true, false} {
+		name := "author commit"
+		if clean {
+			name = "clean base merge"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool, engine, apply, root := reviewingWithLink(t)
+			repo, number := deployLink.Repo, deployLink.Number
+			mustSpend(t, "approve linked", apply("approve-linked", reviewerReview(repo, number, reviewLinkedHead, "approved", 1)))
+			mustSpend(t, "push linked", apply("push-linked", intake.Push{
+				Repo: repo, Branch: "fix/deploy", Before: reviewLinkedHead, After: reviewLinkedHeadNext,
+			}))
+			mustSpend(t, "synchronize linked", apply("sync-linked", intake.PullRequestSynchronized{
+				Repo: repo, Number: number, Branch: "fix/deploy", Base: "main",
+				Before: reviewLinkedHead, HeadSHA: reviewLinkedHeadNext, UpdatedAt: linkedAt.Add(time.Hour),
+			}))
+			mustSpend(t, "approve own", apply("approve-own", reviewerReview("sjawhar/legion", 42, headOne, "approved", 2)))
+			mustSpend(t, "read linked head", apply("read-linked-head", intake.PullRequestMergeability{
+				Repo: repo, Number: number, HeadSHA: reviewLinkedHeadNext, Base: "main",
+				Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean,
+			}))
+			stillOpen(t, pool, root.Key, phase.Reviewing, "the pending forward read of the linked pull request")
+			pr := storedPullRequest(t, pool, repo, number)
+			if pr.ForwardRead == nil || pr.ForwardRead.From != reviewLinkedHead || !forwardReadOwed(t, pool, pr.ForwardRead.ForwardMergeRead) {
+				t.Fatalf("linked forward read = %+v; want an owed observation from the linked approval", pr.ForwardRead)
+			}
+			mustSpend(t, "record the linked forward read", apply("forward-read", intake.ForwardMergeComputed{
+				Issue: root.Key, Read: pr.ForwardRead.ForwardMergeRead,
+				Answer: dispatch.ForwardMergeAnswer{Read: true, Base: headEarlier, From: reviewLinkedHead, To: reviewLinkedHeadNext,
+					ForwardMergeOnly: clean, ConflictMerges: []string{}, BaseMergesOnly: &clean},
+			}))
+			if !clean {
+				stillOpen(t, pool, root.Key, phase.Reviewing, "the linked author commit")
+				decisionOf(t, pool, repo, number, "", "", "the linked author commit")
+				return
+			}
+			stillOpen(t, pool, root.Key, phase.Accepting, "the clean linked base merge")
+			decisionOf(t, pool, repo, number, "approved", reviewLinkedHead, "the clean linked base merge")
+			mustSpend(t, "sign-off", apply("sign-off", rootsSignOff(t, pool, engine, root.Key)))
+			mustSpend(t, "retro completes", complete(t, pool, engine, "retro-done", intake.HandoffComplete{Generation: 1, Issue: root.Key,
+				Role: claim.RoleImplementer, Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleImplementer)), Summary: "retro done", Commit: headOne}))
+			merger := lastStart(t, pool, root.Key, claim.RoleMerger)
+			if !strings.Contains(merger, linkedPR+" (linked on the issue; an approval stands at its head, so merge it too)") {
+				t.Fatalf("the merger's task after a clean linked base merge = %q; want the linked pull request included", merger)
+			}
+		})
+	}
+}
+
 // Each open pull request of a review round is reviewed at its own head, and the merger is asked to
 // merge each whose review allows it (dispatch://INFRA-5910 D6, Verification v16 c-roles).
 func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
@@ -233,12 +286,11 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 		{"a push to its branch", intake.Push{Repo: deployLink.Repo, Branch: "fix/deploy", Before: reviewLinkedHead, After: reviewLinkedHeadNext,
 			Pusher: "a-writer", Sender: "a-writer"}},
 	} {
-		t.Run("a push to the linked head takes back its decision, by "+moved.name, func(t *testing.T) {
+		t.Run("a changed linked head cannot use its old approval before the read, by "+moved.name, func(t *testing.T) {
 			t.Parallel()
 			pool, _, apply, root := reviewingWithLink(t)
 			mustSpend(t, "the approval of "+linkedPR, apply("approve-linked", approveLinked))
 			mustSpend(t, moved.name, apply("moved", moved.fact))
-			decisionOf(t, pool, deployLink.Repo, deployLink.Number, "", "", moved.name+" of "+linkedPR)
 			mustSpend(t, "the approval of "+ownPR, apply("approve-own", approveOwn))
 			stillOpen(t, pool, root.Key, phase.Reviewing, "approval of own after push to linked")
 		})

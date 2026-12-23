@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+    A clean merge of the base branch does not invalidate an approval. In an open review, any other head change still sets aside the approval.
+    An approved pull request reaches the merger even if GitHub reports it is behind. The repository still decides whether the merger must update it.
+time: 2026-12-23T17:21:06Z
+custom:
+    Issue: INFRA-9597

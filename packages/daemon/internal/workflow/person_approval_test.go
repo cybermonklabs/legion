@@ -128,13 +128,13 @@ func TestAPersonsApprovalAfterTheCompletionEndsTheRoundAndOneOfABehindHeadWaits(
 		apply := applyFacts(t, pool, engine)
 		apply("a person's approval", personApprovalAt(headOne, submitted))
 		apply("GitHub's read of the head", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
-			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateBehind})
+			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateDraft})
 		if told := reviewStuckNotices(t, pool); len(told) != 0 {
 			t.Fatalf("review-stuck notices %+v before the completion, want none: the approval waits for the reviewer", told)
 		}
 		complete(t, pool, engine, "the reviewer's completion", reviewerCompletesAt(headOne))
 		if got := issuePhase(t, pool); got != phase.Reviewing {
-			t.Fatalf("after the completion the issue is in %s, want reviewing: GitHub answers the head behind", got)
+			t.Fatalf("after the completion the issue is in %s, want reviewing: GitHub reports a draft", got)
 		}
 		if told := reviewStuckNotices(t, pool); len(told) != 0 {
 			t.Fatalf("review-stuck notices %+v after the completion, want none: the head's own checks have not concluded, so the round waits quietly", told)

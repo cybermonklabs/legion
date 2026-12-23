@@ -349,24 +349,17 @@ type PullRequest struct {
 	// merge-forward ask: making, replacing, withdrawing or landing an ask never changes it,
 	// and recording a read or its answer never changes the ask.
 	//
-	// Who writes it: Engine.readForwardMerge, after a synchronize or changed-head reopen in
-	// merging, which replaces the observation with a new identity even at a previously observed
-	// head; Engine.ReadForward, the read a pass of the task waits for (ForwardMergeRead.Carry, the
-	// workflow core's read_forward), in any phase, unless the pull request already holds an
-	// observation of the same pair that Dispatch decided, or one still pending whose outbox row has
-	// not finished; and Engine.forwardMergeComputed, which records its answer and
-	// frozen Clean verdict once, only while its generation, task, repository, number, base, head
-	// and identity still match, the tree does not linger, and the issue still stands in merging
-	// or the read is a Carry read.
+	// A head move in merging, or one after approval in an open review round, starts an observation
+	// with a new identity, even at a previously observed head. A pass of a task may also ask for one
+	// to carry its attestation. The answer sets Clean once, while the issue generation, pull request,
+	// base, head and observation still match. A one-shot observation ceases to be owed when the task
+	// leaves reviewing or merging.
 	// What clears it: any transition into implementing (dropMergeForward), a move into
 	// awaiting_children, the issue leaving the workflow (clearMergeForward), and a new generation
 	// (Store.ClearGeneration), which end the stretch of work. A close and same-head reopen keep it.
 	//
-	// Who reads it: workflow's ForwardMergeReadAt, the outbox executor's fence before a read;
-	// Engine.forwardMergeComputed, which applies the same fence before recording the answer; and
-	// the workflow core's loader, which gives a read answer to the core as the task's Forward
-	// (a pass stands across merges of main). No observation moves a phase, starts a role
-	// or sends a message by itself; the core's settle reads the answer.
+	// A clean observation can carry a review approval. The core also reads whether a task's
+	// attestation carries across base merges, including merges with conflict resolutions.
 	ForwardRead *ForwardRead
 	// ConflictNotice is the delivery state of the notice of a confirmed conflict that no merge
 	// forward covers (workflow's tellConfirmedConflict), nil while no notice was assigned. It
@@ -534,19 +527,10 @@ const (
 	MergeStateUnknown  MergeState = "unknown"
 )
 
-// Mergeable says whether this is a merge state the issue may advance on. The spec's R1 reads:
-// "Mergeable means GitHub's merge state for the head is CLEAN, UNSTABLE (only checks the
-// repository does not require failed) or HAS_HOOKS" (dispatch://INFRA-714/spec). unstable counts
-// because the only thing it says failed is a check the repository does not require, which is no
-// reason to hold the work; has_hooks counts because it is clean on a repository whose pre-receive
-// hooks run on the merge. blocked does not count: GitHub holds the head on a check or a review
-// the repository itself requires, and GitHub weighs those rules, so this judgement reads no
-// rulesets of the daemon's own. The daemon reads the base's rules for its required checks only on
-// a read that finds the head conflicting with its base (BaseRules), which R0 decides a confirmed
-// conflict on (dispatch://INFRA-4374 R0), not whether a head may advance. dirty, behind, draft and
-// unknown are not states GitHub would merge from either.
+// Mergeable reports whether this state lets an approved round advance. A behind head is for the
+// merger to handle under the repository's rules. GitHub may still refuse the merge itself.
 func (m MergeState) Mergeable() bool {
-	return m == MergeStateClean || m == MergeStateUnstable || m == MergeStateHasHooks
+	return m == MergeStateClean || m == MergeStateUnstable || m == MergeStateHasHooks || m == MergeStateBehind
 }
 
 // HeadChecks reports whether the merge-state read found any running contexts on the exact head.

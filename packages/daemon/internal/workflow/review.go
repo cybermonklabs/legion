@@ -948,10 +948,20 @@ func (e *Engine) dropDismissedDecisions(ctx context.Context, tx pgx.Tx, s TaskSc
 	return nil
 }
 
-func takeBackPushedDecision(pr *record.PullRequest) {
-	if d := pr.ReviewDecision; d != nil && !classify.ApprovalStands(*pr, d.Head) {
-		pr.ReviewDecision = nil
+func takeBackPushedDecision(pr *record.PullRequest) bool {
+	d := pr.ReviewDecision
+	if d == nil {
+		return false
 	}
+	if d.State == "approved" {
+		if classify.ApprovalStands(*pr, d.Head) || d.Head != "" && pr.Base != "" && !classify.ApprovalSetAside(*pr, d.Head) {
+			return false
+		}
+	} else if d.Head != "" && d.Head == pr.HeadSHA && !classify.CodeOnItsWay(*pr) {
+		return false
+	}
+	pr.ReviewDecision = nil
+	return true
 }
 
 func (e *Engine) applyDirectReview(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) (bool, error) {
@@ -1145,7 +1155,7 @@ func stuckMergeStateReason(pr record.PullRequest, outcome classify.MergeOutcome)
 	case classify.MergeWaitsToldReviewRequested:
 		held = fmt.Sprintf(" GitHub holds %d review request(s) open on the pull request: a review it asked a person, a team or a code owner for and that is not given yet.", *pr.ReviewsRequested)
 	}
-	return fmt.Sprintf("the reviewer approved head %s on pull request %s, and GitHub reports that head %s rather than one it would merge.%s %s. The issue waits in reviewing until GitHub reports that head clean, unstable or has_hooks, or blocked with the head MERGEABLE, no check or status of it running, every check run it reported there concluded and no review request open",
+	return fmt.Sprintf("the reviewer's approval stands on head %s of pull request %s, and GitHub reports that head %s.%s %s. The issue waits in reviewing until GitHub reports that head clean, unstable, has_hooks or behind, or blocked with the head MERGEABLE, no check or status of it running, every check run it reported there concluded and no review request open",
 		pr.HeadSHA, prName(pr.Repo, pr.Number), pr.MergeState, held, headChecks(pr))
 }
 
@@ -1207,6 +1217,7 @@ func (e *Engine) pullRound(at phase.Phase, row record.PhaseRow, pr *record.PullR
 	if pr == nil {
 		return round{}
 	}
+	_, pendingFrom := pr.ReviewForward()
 	switch {
 	case decided == "approved" && classify.ApprovalStands(*pr, row.Decision.Head):
 		if row.Decision.Person {
@@ -1232,7 +1243,7 @@ func (e *Engine) pullRound(at phase.Phase, row record.PhaseRow, pr *record.PullR
 		}
 		return round{outcome: roundStuck, cause: stuckMergeState, head: pr.HeadSHA, state: pr.MergeState, hold: outcome.Hold(),
 			waitsOnMergeState: true, reason: stuckMergeStateReason(*pr, outcome)}
-	case decided == "approved" && classify.CodeOnItsWay(*pr):
+	case decided == "approved" && (row.Decision.Head != "" && row.Decision.Head == pendingFrom || classify.CodeOnItsWay(*pr)):
 		return round{codeOnItsWay: true}
 	case !completed:
 		return round{}

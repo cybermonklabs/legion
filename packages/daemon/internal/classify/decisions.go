@@ -1186,22 +1186,18 @@ func onPathFrom(pushes []record.ClassifiedPush, head string) map[[2]string]bool 
 	return onPath
 }
 
-// ApprovalStands says whether an approval of reviewed approves the pull request's current head: it
-// is an approval of the head itself, since any push may change code. Nothing stands while a push is
-// on its way from the head (CodeOnItsWay): the push event can come first, and the approval is then
-// of a head already on its way out.
+// ApprovalStands allows a different head only when the forward read proved the merge added no
+// author changes. A pending push may still replace the head, even after that proof.
 func ApprovalStands(pr record.PullRequest, reviewed string) bool {
-	return reviewed != "" && reviewed == pr.HeadSHA && !CodeOnItsWay(pr)
+	cleanFrom, _ := pr.ReviewForward()
+	return reviewed != "" && (reviewed == pr.HeadSHA || reviewed == cleanFrom) && !CodeOnItsWay(pr)
 }
 
-// ApprovalSetAside is the one spelling of the state an approval of reviewed is in when it neither
-// stands at the pull request's head nor waits on anything the record already holds: it is no
-// approval of the head itself (ApprovalStands), and no push is on its way to replace that head
-// (CodeOnItsWay), whose arrival would decide it. The branch has moved past the code the reviewer
-// read and nothing more is coming, so only a review of the head itself ends the round (workflow's
-// stuckApprovedOtherCode).
+// ApprovalSetAside distinguishes an obsolete approval from one that may still stand once its
+// pushed head or forward-read answer arrives.
 func ApprovalSetAside(pr record.PullRequest, reviewed string) bool {
-	return reviewed != "" && !ApprovalStands(pr, reviewed) && !CodeOnItsWay(pr)
+	cleanFrom, pendingFrom := pr.ReviewForward()
+	return reviewed != "" && reviewed != pr.HeadSHA && reviewed != cleanFrom && reviewed != pendingFrom && !CodeOnItsWay(pr)
 }
 
 // CodeOnItsWay says whether a push lies on the path forward from the pull request's current head,
@@ -1246,10 +1242,8 @@ func withoutDeletions(pushes []record.ClassifiedPush) []record.ClassifiedPush {
 }
 
 // RoundWaitsOnMergeState says whether a review round waits on GitHub's answer about merging the
-// pull request's head: the issue is in reviewing, its pull request is open, its reviewer's review
-// approved the head the pull request now stands at (ApprovalStands, which is the whole of that
-// test: a review of another head approves nothing, and a push on its way takes an approval of this
-// head back), the merge state the record holds for that head does not end the round
+// pull request's head: the issue is in reviewing, its pull request is open, the approval stands
+// on the head (ApprovalStands), and the merge state the record holds for that head does not end the round
 // (MergeOutcomeOf), the unread state among them, and the record does not hold that head in a
 // confirmed conflict with its base (ConflictRound).
 //
@@ -1263,10 +1257,9 @@ func withoutDeletions(pushes []record.ClassifiedPush) []record.ClassifiedPush {
 //
 // It holds for the round that waits quietly and for the stuck round alike (MergeOutcomeOf's two
 // outcomes other than MergeEndsRound), because each of them is waiting on GitHub's next answer
-// about the same head: the state a head is in changes under it, a base push clearing `behind` and
-// the last check of the head concluding making `blocked` a state the round ends on, and a read is
-// the only thing that would ever say so. What tells the waiting round from the stuck one is
-// MergeOutcomeOf too, which workflow's reviewRound reads.
+// about the same head: the last check of the head concluding can make `blocked` a state the round
+// ends on, and a read is the only thing that would say so. MergeOutcomeOf distinguishes a quiet wait
+// from a stuck round that needs a notice.
 //
 // It does not hold for a head the record holds in a confirmed conflict: that approval ends the
 // round whatever the merge state (workflow's reviewRound), since nothing GitHub answers about the
@@ -1315,8 +1308,7 @@ const (
 	MergeWaitsQuietly
 	// MergeWaitsTold: the round waits on GitHub's next answer about the head, and the architect
 	// and the reviewer are told once for the head and state (workflow's stuckMergeState): the
-	// head's own checks are over and GitHub answers a state it will not merge from - `behind`,
-	// `draft`, a `dirty` no second read confirmed - that only a push or a person will clear.
+	// head's own checks are over and GitHub reports a draft or a dirty head whose conflict is not yet confirmed.
 	MergeWaitsTold
 	// MergeWaitsToldNullMergeable: told as MergeWaitsTold, of a `blocked` or `unknown` head whose
 	// `mergeable` GitHub has answered null on a read at least NullMergeableFloor after the first
@@ -1390,7 +1382,7 @@ const NullMergeableTellAfter = 30 * time.Minute
 // nothing but the clock's null-mergeable bound below; the floor is measured between the record's
 // own reads.
 //
-//   - A state GitHub would merge from (record.MergeState.Mergeable) ends the round.
+//   - A state the merger can handle (record.MergeState.Mergeable) ends the round.
 //   - No state read, a first conflicting read waiting for its second (FirstConflictReadWaits),
 //     and a head with no concluded check run of its own (ChecksConcludedOnHead) wait quietly.
 //   - `blocked` and `unknown` are decided on the evidence the read that recorded the state wrote
@@ -1410,8 +1402,7 @@ const NullMergeableTellAfter = 30 * time.Minute
 //     a concluded settlement and no review requested - ends the round. The readers read
 //     each answer that waits quietly again (MergeAnswerIncomplete): a climb of reads, then the
 //     base's follow reads, up to ten minutes apart, for as long as the head stands.
-//   - Every other state GitHub would not merge from - `behind`, `draft`, a `dirty` no second read
-//     confirmed - waits and is told (MergeWaitsTold).
+//   - `draft` or a `dirty` no second read confirmed waits and is told (MergeWaitsTold).
 //
 // `blocked` ends the round because it is GitHub's answer to the reader, not its verdict on the
 // merge: a rule about the reader holds a head `blocked` for one token and `clean` for another at

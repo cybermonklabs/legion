@@ -73,6 +73,7 @@ const (
 	MergeStateUnstable = "unstable"
 	MergeStateHasHooks = "has_hooks"
 	MergeStateBlocked  = "blocked"
+	MergeStateBehind   = "behind"
 	MergeStateUnknown  = "unknown"
 
 	MergeabilityUnknown   = "UNKNOWN"
@@ -252,11 +253,11 @@ func pullRound(at core.Time, row Row, d ReviewDecision, pr *PullRequest, own boo
 }
 
 func approvalStands(pr PullRequest, reviewed string) bool {
-	return reviewed != "" && reviewed == pr.Head && !codeOnItsWay(pr)
+	return reviewed != "" && (reviewed == pr.Head || reviewed == pr.CleanReviewFrom) && !codeOnItsWay(pr)
 }
 
 func approvalSetAside(pr PullRequest, reviewed string) bool {
-	return reviewed != "" && !approvalStands(pr, reviewed) && !codeOnItsWay(pr)
+	return reviewed != "" && reviewed != pr.Head && reviewed != pr.CleanReviewFrom && reviewed != pr.PendingReviewFrom && !codeOnItsWay(pr)
 }
 
 // codeOnItsWay says whether a push the record holds leaves the head pr stands at, or names no head
@@ -283,7 +284,7 @@ func roundWaitsOnMergeState(d ReviewDecision, pr PullRequest) bool {
 // that recorded the state wrote it.
 func mergeOutcomeOf(pr PullRequest, at core.Time) mergeOutcome {
 	switch {
-	case pr.MergeState == MergeStateClean || pr.MergeState == MergeStateUnstable || pr.MergeState == MergeStateHasHooks:
+	case pr.MergeState == MergeStateClean || pr.MergeState == MergeStateUnstable || pr.MergeState == MergeStateHasHooks || pr.MergeState == MergeStateBehind:
 		return mergeEndsRound
 	case pr.MergeState == "", pr.ConflictRead != "" && pr.ConflictRead == pr.Head, pr.Checks == "":
 		return mergeWaitsQuietly

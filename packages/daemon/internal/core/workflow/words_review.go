@@ -24,7 +24,7 @@ func stuckMergeStateWords(pr PullRequest, outcome mergeOutcome) string {
 	case mergeWaitsToldReviewRequested:
 		held = fmt.Sprintf(" GitHub holds %d review request(s) open on the pull request: a review it asked a person, a team or a code owner for and that is not given yet.", pr.ReviewRequests)
 	}
-	return fmt.Sprintf("the reviewer approved head %s on pull request %s, and GitHub reports that head %s rather than one it would merge.%s %s. The issue waits in reviewing until GitHub reports that head clean, unstable or has_hooks, or blocked with the head MERGEABLE, no check or status of it running, every check run it reported there concluded and no review request open",
+	return fmt.Sprintf("the reviewer's approval stands on head %s of pull request %s, and GitHub reports that head %s.%s %s. The issue waits in reviewing until GitHub reports that head clean, unstable, has_hooks or behind, or blocked with the head MERGEABLE, no check or status of it running, every check run it reported there concluded and no review request open",
 		pr.Head, prName(pr.Repo, pr.Number), pr.MergeState, held, pr.Checks)
 }
 

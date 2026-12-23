@@ -1801,8 +1801,8 @@ type MergeSnapshotRead struct {
 func (f MergeSnapshotRead) namedIssue() (string, bool) { return f.Issue, true }
 
 // ForwardMergeComputed is one outbox delivery's answer from Dispatch's conflict worker.
-// Read identifies the pending observation, including its generation and task. Applying this
-// fact records Answer alone; it sends no message and changes no approval or workflow position.
+// Read identifies the pending observation, including its generation and task. Its answer can end
+// the wait of an open review round whose approved head moved.
 type ForwardMergeComputed struct {
 	Issue  string
 	Read   record.ForwardMergeRead

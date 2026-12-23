@@ -1402,7 +1402,7 @@
         "number": 642,
         "head": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
         "state": "open",
-        "mergeState": "behind",
+        "mergeState": "draft",
         "reviewDecision": "approved"
       },
       "pullRequests": [
@@ -1411,7 +1411,7 @@
           "number": 642,
           "head": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
           "state": "open",
-          "mergeState": "behind",
+          "mergeState": "draft",
           "reviewDecision": "approved",
           "task": "default",
           "linked": false
@@ -1443,12 +1443,12 @@
       },
       "mergeWait": {
         "waitsOn": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
-        "mergeState": "behind",
+        "mergeState": "draft",
         "stateReadAt": "2126-09-22T09:16:12Z",
         "headUpdatedAt": "2126-09-20T14:05:33Z",
         "checkRuns": 2,
         "toldHead": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
-        "toldState": "behind"
+        "toldState": "draft"
       },
       "phaseEntry": 2,
       "givenEntry": 2,
@@ -1480,17 +1480,17 @@
             "number": 642,
             "head": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
             "state": "open",
-            "mergeState": "behind",
+            "mergeState": "draft",
             "reviewDecision": "approved"
           },
           "mergeWait": {
             "waitsOn": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
-            "mergeState": "behind",
+            "mergeState": "draft",
             "stateReadAt": "2126-09-22T09:16:12Z",
             "headUpdatedAt": "2126-09-20T14:05:33Z",
             "checkRuns": 2,
             "toldHead": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
-            "toldState": "behind"
+            "toldState": "draft"
           },
           "counts": {
             "pass": 2

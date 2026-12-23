@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -19,8 +20,7 @@ import (
 // The fixture is an answer that ends a round: MERGEABLE, every check run of the head concluded, no
 // check running, no review requested. Each row that waits changes one thing of it, so no row can
 // pass on a part the fixture leaves out; each row that is false for a reason of the round, not of
-// the answer, is built on a `behind` head, which would wait, so the reason it names is the one
-// that holds.
+// of the answer, uses a draft head, which would otherwise wait.
 func TestARoundWaitsOnTheMergeStateOnlyWhereAnApprovalStandsOnAHeadGitHubWillNotMergeFrom(t *testing.T) {
 	const issue, head = "LEGION-208", "h2"
 	reviewing := record.Issue{Key: issue, Tree: issue, Phase: phase.Reviewing}
@@ -42,6 +42,16 @@ func TestARoundWaitsOnTheMergeStateOnlyWhereAnApprovalStandsOnAHeadGitHubWillNot
 		change(pr)
 		return pr
 	}
+	withRead := func(clean bool, from, base string) *record.PullRequest {
+		return with(record.MergeStateDraft, func(pr *record.PullRequest) {
+			pr.Base = "main"
+			pr.ForwardRead = &record.ForwardRead{
+				ForwardMergeRead: record.ForwardMergeRead{From: from, Head: head, BaseBranch: base, Number: pr.Number},
+				Answer:           &dispatch.ForwardMergeAnswer{Read: true, From: from, To: head, ForwardMergeOnly: clean, Base: "b", ConflictMerges: []string{}},
+				Clean:            clean,
+			}
+		})
+	}
 	one := 1
 	for _, tc := range []struct {
 		name     string
@@ -50,22 +60,26 @@ func TestARoundWaitsOnTheMergeStateOnlyWhereAnApprovalStandsOnAHeadGitHubWillNot
 		pr       *record.PullRequest
 		want     bool
 	}{
-		{"an issue that is not reviewing", implementing, approved(head), pullRequest(record.MergeStateBehind), false},
+		{"an issue that is not reviewing", implementing, approved(head), pullRequest(record.MergeStateDraft), false},
 		{"an issue with no pull request recorded", reviewing, approved(head), nil, false},
-		{"a round no review has decided", reviewing, reviewer(nil), pullRequest(record.MergeStateBehind), false},
-		{"a round a request for changes decided", reviewing, reviewer(&record.ReviewDecision{State: "changes_requested", Head: head}), pullRequest(record.MergeStateBehind), false},
-		{"an approval of a head the branch has left", reviewing, approved("h1"), pullRequest(record.MergeStateBehind), false},
+		{"a round no review has decided", reviewing, reviewer(nil), pullRequest(record.MergeStateDraft), false},
+		{"a round a request for changes decided", reviewing, reviewer(&record.ReviewDecision{State: "changes_requested", Head: head}), pullRequest(record.MergeStateDraft), false},
+		{"an approval without a forward read", reviewing, approved("h1"), pullRequest(record.MergeStateDraft), false},
+		{"a clean base merge carries an approval into the merge-state wait", reviewing, approved("h1"), withRead(true, "h1", "main"), true},
+		{"a read found author changes", reviewing, approved("h1"), withRead(false, "h1", "main"), false},
+		{"a clean read from a different head", reviewing, approved("h1"), withRead(true, "h0", "main"), false},
+		{"a clean read for a different base", reviewing, approved("h1"), withRead(true, "h1", "other"), false},
 		// The push event reached the daemon before the synchronize that moves the head, so the
 		// approval is of code on its way out (CodeOnItsWay).
 		{"an approval of a head a push is on its way from", reviewing, approved(head),
-			with(record.MergeStateBehind, func(pr *record.PullRequest) { pr.Pushes = []record.ClassifiedPush{{SHA: "h3", Before: head}} }), false},
+			with(record.MergeStateDraft, func(pr *record.PullRequest) { pr.Pushes = []record.ClassifiedPush{{SHA: "h3", Before: head}} }), false},
 		{"an approval of a head GitHub reports clean", reviewing, approved(head), pullRequest(record.MergeStateClean), false},
 		{"an approval of a head GitHub reports unstable", reviewing, approved(head), pullRequest(record.MergeStateUnstable), false},
 		{"an approval of a head GitHub reports has_hooks", reviewing, approved(head), pullRequest(record.MergeStateHasHooks), false},
 		{"an approval of the head of a merged pull request", reviewing, approved(head),
 			with(record.MergeStateUnknown, func(pr *record.PullRequest) { pr.State = record.PullRequestMerged }), false},
 		{"an approval of the head of a closed pull request", reviewing, approved(head),
-			with(record.MergeStateBehind, func(pr *record.PullRequest) { pr.State = record.PullRequestClosed }), false},
+			with(record.MergeStateDraft, func(pr *record.PullRequest) { pr.State = record.PullRequestClosed }), false},
 		// GitHub answered `dirty` twice, a minute apart: the record holds the head conflicting.
 		{"an approval of a head held in a confirmed conflict", reviewing, approved(head),
 			with(record.MergeStateDirty, func(pr *record.PullRequest) { pr.ConflictingHead = head }), false},
@@ -89,7 +103,7 @@ func TestARoundWaitsOnTheMergeStateOnlyWhereAnApprovalStandsOnAHeadGitHubWillNot
 			with(record.MergeStateBlocked, func(pr *record.PullRequest) { pr.CheckRuns[0].Head = "h1" }), true},
 		{"an approval of a blocked head GitHub reported no check run on", reviewing, approved(head),
 			with(record.MergeStateBlocked, func(pr *record.PullRequest) { pr.CheckRuns = nil }), true},
-		{"an approval of a head GitHub reports behind", reviewing, approved(head), pullRequest(record.MergeStateBehind), true},
+		{"an approval of a head GitHub reports behind", reviewing, approved(head), pullRequest(record.MergeStateBehind), false},
 		{"an approval of a head GitHub reports draft", reviewing, approved(head), pullRequest(record.MergeStateDraft), true},
 		{"an approval of a head GitHub has not been read for", reviewing, approved(head), pullRequest(record.MergeStateUnread), true},
 	} {
@@ -172,7 +186,7 @@ func TestAMergeOutcomeTellsOnlyWhatNothingOnItsWayWillClear(t *testing.T) {
 			pr.HeadChecks = record.HeadChecksRunning
 		}), read.Add(floor), MergeWaitsQuietly},
 		{"blocked with a review request open", base(func(pr *record.PullRequest) { pr.ReviewsRequested = &one }), read, MergeWaitsToldReviewRequested},
-		{"behind", base(func(pr *record.PullRequest) { pr.MergeState = record.MergeStateBehind }), read, MergeWaitsTold},
+		{"behind", base(func(pr *record.PullRequest) { pr.MergeState = record.MergeStateBehind }), read, MergeEndsRound},
 		{"draft", base(func(pr *record.PullRequest) { pr.MergeState = record.MergeStateDraft }), read, MergeWaitsTold},
 	} {
 		if got := MergeOutcomeOf(tc.pr, tc.at); got != tc.want {

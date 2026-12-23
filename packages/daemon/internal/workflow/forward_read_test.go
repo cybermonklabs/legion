@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,12 +13,138 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/classify"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
+
+func TestAReviewApprovalSurvivesOnlyACleanMergeOfItsBase(t *testing.T) {
+	t.Parallel()
+	clean := dispatch.ForwardMergeAnswer{Read: true, ForwardMergeOnly: true, ConflictMerges: []string{}}
+	for _, tc := range []struct {
+		name     string
+		state    record.MergeState
+		answer   *dispatch.ForwardMergeAnswer
+		advances bool
+	}{
+		{name: "behind", state: record.MergeStateBehind, advances: true},
+		{name: "no update required", state: record.MergeStateClean, advances: true},
+		{name: "clean base merge", answer: &clean, advances: true},
+		{name: "author commit", answer: &dispatch.ForwardMergeAnswer{Read: true, ConflictMerges: []string{}, BaseMergesOnly: new(false)}},
+		{name: "unavailable read", answer: &dispatch.ForwardMergeAnswer{Reason: "the conflict worker could not read the new head"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const issue, repo, number = "LEGION-208", "sjawhar/legion", 42
+			pool := migratedPool(t)
+			seedMergeStateRound(t, pool, record.MergeStateUnknown)
+			engine := testEngine(config.DesignGateOff, nil)
+			apply := applyFacts(t, pool, engine)
+			mustSpend(t, "approve original head", apply("approve", intake.PullRequestReview{
+				Repo: repo, Number: number, HeadSHA: headOne, State: "approved", CommitID: headOne,
+				Author: testReviewApp, Body: "ship it", Submitted: roundSubmitted(t, pool, reviewClaim, headOne),
+			}))
+			mustSpend(t, "review completion", complete(t, pool, engine, "complete", intake.HandoffComplete{
+				Generation: 1, Issue: issue, Role: claim.RoleReviewer, Claim: reviewClaim,
+				Summary: "reviewed", Commit: headOne, HandoffRecord: "review-1", HandoffVersion: 1,
+			}))
+			assertPhase(t, pool, phase.Reviewing)
+
+			head := headOne
+			state := tc.state
+			moveHead := func() {
+				head = headTwo
+				mustSpend(t, "move the branch", apply("sync", intake.PullRequestSynchronized{
+					Repo: repo, Number: number, HeadSHA: head, Before: headOne, Base: "main",
+				}))
+			}
+			observe := func(answer dispatch.ForwardMergeAnswer) {
+				t.Helper()
+				read := recordedPR(t, pool, issue).ForwardRead
+				if read == nil || read.From != headOne || read.Head != head || !forwardReadOwed(t, pool, read.ForwardMergeRead) {
+					t.Fatalf("forward read = %+v; want an owed read of %s..%s", read, headOne, head)
+				}
+				answer.From, answer.To, answer.Base = headOne, head, headEarlier
+				mustSpend(t, "record the forward read", apply("forward-read", intake.ForwardMergeComputed{
+					Issue: issue, Read: read.ForwardMergeRead, Answer: answer,
+				}))
+			}
+			if tc.answer != nil {
+				state = record.MergeStateClean
+				moveHead()
+			}
+			mustSpend(t, "read the head's merge state", apply("mergeability", intake.PullRequestMergeability{
+				Repo: repo, Number: number, HeadSHA: head, Base: "main", Mergeable: record.MergeabilityMergeable, MergeState: state,
+			}))
+			if tc.answer != nil {
+				assertPhase(t, pool, phase.Reviewing)
+				if notices := reviewStuckNotices(t, pool); len(notices) != 0 {
+					t.Errorf("pending read requested another review: %+v", notices)
+				}
+				observe(*tc.answer)
+			}
+			if !tc.advances {
+				assertPhase(t, pool, phase.Reviewing)
+				if notices := reviewStuckNotices(t, pool); len(notices) != 1 {
+					t.Fatalf("review-stuck notices = %+v; want the stale approval reported once", notices)
+				}
+				return
+			}
+			assertPhase(t, pool, phase.Accepting)
+			decidedAtHeadOne(t, pool, engine, "approved")
+			reviewStarts := len(roleStartsOf(t, pool, issue, claim.RoleReviewer))
+			if notices := reviewStuckNotices(t, pool); len(notices) != 0 {
+				t.Fatalf("review-stuck notices = %+v; want none", notices)
+			}
+			mustSpend(t, "sign-off", apply("sign-off", rootsSignOff(t, pool, engine, issue)))
+			mustSpend(t, "retro completes", complete(t, pool, engine, "retro-done", intake.HandoffComplete{
+				Issue: issue, Generation: 1, Role: claim.RoleImplementer,
+				Claim: claim.Token(treeRoleToken(t, issue, claim.RoleImplementer)), Summary: "retro done", Commit: head,
+			}))
+			assertPhase(t, pool, phase.Merging)
+			if tc.state == record.MergeStateBehind {
+				if task := lastStart(t, pool, issue, claim.RoleMerger); !strings.Contains(task, "sjawhar/legion#42") {
+					t.Fatalf("the merger's task = %q; want it to name the behind pull request", task)
+				}
+				pr := recordedPR(t, pool, issue)
+				if pr.HeadSHA != headOne || pr.MergeState != record.MergeStateBehind || pr.ForwardRead != nil {
+					t.Fatalf("before the merger updates the branch: head = %s, state = %s, read = %+v", pr.HeadSHA, pr.MergeState, pr.ForwardRead)
+				}
+				moveHead()
+				mustSpend(t, "read the merge of main", apply("after-base-merge", intake.PullRequestMergeability{
+					Repo: repo, Number: number, HeadSHA: head, Base: "main", Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean,
+				}))
+				observe(clean)
+				assertPhase(t, pool, phase.Merging)
+			}
+			pr := recordedPR(t, pool, issue)
+			d := reviewerDecision(t, pool)
+			if d == nil || d.State != "approved" || d.Head != headOne || !classify.ApprovalStands(pr, d.Head) {
+				t.Fatalf("approval = %+v, head = %s, read = %+v; want the original approval to stand", d, pr.HeadSHA, pr.ForwardRead)
+			}
+			if tc.state == record.MergeStateClean && (pr.HeadSHA != headOne || pr.ForwardRead != nil) {
+				t.Fatalf("an up-to-date request needed an update: head = %s, read = %+v", pr.HeadSHA, pr.ForwardRead)
+			}
+			mustSpend(t, "GitHub merges the pull request", apply("merged", intake.PullRequestMerged{
+				Repo: repo, Number: number, HeadSHA: head, MergeSHA: headThree, Base: "main",
+			}))
+			pr = recordedPR(t, pool, issue)
+			if pr.State != record.PullRequestMerged || pr.HeadSHA != head || pr.MergeSHA != headThree {
+				t.Fatalf("recorded pull request = %s at %s, merge %s; want merged at %s", pr.State, pr.HeadSHA, pr.MergeSHA, head)
+			}
+			if notices := reviewStuckNotices(t, pool); len(notices) != 0 {
+				t.Fatalf("another review was requested: %+v", notices)
+			}
+			if got := len(roleStartsOf(t, pool, issue, claim.RoleReviewer)); got != reviewStarts {
+				t.Fatalf("reviewer starts = %d; want the original %d", got, reviewStarts)
+			}
+		})
+	}
+}
 
 func TestAForwardMergeReadRecordsTheWorkersAnswerAndMovesNothing(t *testing.T) {
 	t.Parallel()

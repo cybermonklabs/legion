@@ -51,6 +51,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -62,6 +63,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -144,12 +146,35 @@ func newMergeWaitReadableLive(t *testing.T) *mergeWaitReadableLive {
 	r.github.open(r.stuckNumber, claim.IssueBranch(r.stuck), mergeWaitFirstHead, true, "draft", r.openedAt)
 	r.github.open(r.movingNumber, claim.IssueBranch(r.moving), mergeWaitMovingHead, true, "blocked", r.openedAt)
 	r.seed()
+	board := httptest.NewServer(http.HandlerFunc(r.serveDispatch))
+	t.Cleanup(board.Close)
+	r.cfg.DispatchURL = board.URL
 	r.rt.InPod = true
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
 	r.d = startDaemonLogging(t, r.cfg, o, r.log())
 	return r
+}
+
+func (r *mergeWaitReadableLive) serveDispatch(w http.ResponseWriter, req *http.Request) {
+	if req.Method != http.MethodGet || req.URL.Path != "/api/v2/repositories/"+liveRepo+"/forward-merge" {
+		r.board.ServeHTTP(w, req)
+		return
+	}
+	query := req.URL.Query()
+	if query.Get("base") != mergeWaitBase || query.Get("from") != mergeWaitFirstHead || query.Get("to") != mergeWaitSecondHead {
+		r.t.Errorf("forward-merge read has unexpected query %s", req.URL.RawQuery)
+		http.Error(w, "wrong commit pair", http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(dispatch.ForwardMergeAnswer{
+		Read: true, Base: mergeWaitBaseTip, From: mergeWaitFirstHead, To: mergeWaitSecondHead,
+		BaseMergesOnly: new(false), ConflictMerges: []string{},
+	}); err != nil {
+		r.t.Errorf("write forward-merge answer: %v", err)
+	}
 }
 
 func (r *mergeWaitReadableLive) seed() {
@@ -318,23 +343,23 @@ func (r *mergeWaitReadableLive) aConfirmingReadMovesTheStamp() {
 func (r *mergeWaitReadableLive) aChangingRead() {
 	t := r.t
 	before := r.mergeWaitOf(r.stuck)
-	r.github.answers(r.stuckNumber, true, "behind")
+	r.github.answers(r.stuckNumber, true, "unknown")
 	r.publishBasePush()
-	r.note("drove the proof's first push onto %s, GitHub now answering the head %q: its base moved under it, which GitHub sends no event for", mergeWaitBase, "behind")
+	r.note("drove a push onto %s while GitHub is recomputing the merge state", mergeWaitBase)
 
-	wait := r.waitForWait(r.stuck, "the merge wait of "+r.stuck+" reading behind",
-		func(got *api.MergeWaitView) bool { return got != nil && got.MergeState == "behind" })
+	wait := r.waitForWait(r.stuck, "the merge wait of "+r.stuck+" reading unknown",
+		func(got *api.MergeWaitView) bool { return got != nil && got.MergeState == "unknown" })
 	if wait.StateReadAt == nil || !wait.StateReadAt.After(*before.StateReadAt) {
 		t.Fatalf("the changing read left %s stamped %v, want a moment after %v", r.stuck, wait.StateReadAt, before.StateReadAt)
 	}
 	if wait.WaitsOn != mergeWaitFirstHead {
 		t.Fatalf("%s waits on %s after the changing read, want the same head %s: only GitHub's answer about it changed", r.stuck, wait.WaitsOn, mergeWaitFirstHead)
 	}
-	if wait.ToldState != "behind" || wait.ToldHead != mergeWaitFirstHead {
-		t.Fatalf("%s was told stuck at %s/%s after the changing read, want %s behind: a new state at the same head is a new finding",
+	if wait.ToldState != "draft" || wait.ToldHead != mergeWaitFirstHead {
+		t.Fatalf("%s was told stuck at %s/%s after the changing read, want the earlier draft finding at %s kept",
 			r.stuck, wait.ToldHead, wait.ToldState, mergeWaitFirstHead)
 	}
-	r.note("read back: mergeState moved %q → %q and stateReadAt %s → %s, on the same head %s, and the architect was told of the new state (toldState %q)",
+	r.note("read back: mergeState moved %q → %q and stateReadAt %s → %s, on the same head %s, with the previous notice mark unchanged (toldState %q)",
 		before.MergeState, wait.MergeState, before.StateReadAt.Format(time.RFC3339Nano), wait.StateReadAt.Format(time.RFC3339Nano),
 		mergeWaitShort(wait.WaitsOn), wait.ToldState)
 }
@@ -359,6 +384,11 @@ func (r *mergeWaitReadableLive) aPushMovesTheHead() {
 	}
 	r.note("read back: the head is %s and %s carries no mergeWait key at all — the approval of %s no longer stands",
 		mergeWaitShort(moved.PullRequest.Head), r.stuck, mergeWaitShort(mergeWaitFirstHead))
+
+	testwait.Eventually(t, "the daemon to record that the author commit does not carry the approval", func() bool {
+		read := recordedPull(t, r.st.Pool(), r.stuck).ForwardRead
+		return read != nil && read.Head == mergeWaitSecondHead && read.Answer != nil && read.Answer.Read && !read.Clean
+	})
 
 	r.publishChecks(r.stuckNumber, mergeWaitSecondHead, "unit")
 	r.submitReview(r.stuck, record.ReviewApprove, mergeWaitSecondHead)
@@ -390,12 +420,12 @@ func (r *mergeWaitReadableLive) aPushMovesTheHead() {
 		r.github.refusals(r.stuckNumber), r.stuck, mergeWaitShort(wait.WaitsOn), wait.HeadUpdatedAt.Format(time.RFC3339), wait.CheckRuns)
 
 	r.github.withhold(r.stuckNumber, false)
-	r.github.answers(r.stuckNumber, true, "behind")
+	r.github.answers(r.stuckNumber, true, "draft")
 	r.publishBasePush()
 	answered := r.waitForWait(r.stuck, "the first answering read of "+mergeWaitSecondHead,
 		func(got *api.MergeWaitView) bool { return got != nil && got.StateReadAt != nil })
-	if answered.WaitsOn != mergeWaitSecondHead || answered.MergeState != "behind" {
-		t.Fatalf("the first read of the new head left %s waiting on %s/%s, want %s behind", r.stuck, answered.WaitsOn, answered.MergeState, mergeWaitSecondHead)
+	if answered.WaitsOn != mergeWaitSecondHead || answered.MergeState != "draft" {
+		t.Fatalf("the first read of the new head left %s waiting on %s/%s, want %s draft", r.stuck, answered.WaitsOn, answered.MergeState, mergeWaitSecondHead)
 	}
 	r.note("read back: GitHub answered again and the stamp appeared — %s", mergeWaitLine(answered))
 }
@@ -425,10 +455,10 @@ func (r *mergeWaitReadableLive) theNegativeControl() {
 func (r *mergeWaitReadableLive) theWaitEnds() {
 	t := r.t
 	before := r.mergeWaitOf(r.stuck)
-	r.github.answers(r.stuckNumber, true, "clean")
+	r.github.answers(r.stuckNumber, true, "behind")
 	r.publishBasePush()
 	r.note("drove one more push onto %s, GitHub now answering %s %q, a state record.MergeState.Mergeable holds true of",
-		mergeWaitBase, mergeWaitShort(before.WaitsOn), "clean")
+		mergeWaitBase, mergeWaitShort(before.WaitsOn), "behind")
 
 	advanced := r.waitForIssue(r.stuck, "the issue "+r.stuck+" out of reviewing",
 		func(got api.Issue) bool { return got.Phase != phase.Reviewing })

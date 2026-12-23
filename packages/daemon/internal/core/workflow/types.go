@@ -142,6 +142,8 @@ type PullRequest struct {
 	MergedIntoIssueBase bool
 	WorkingCopy         string
 	MergeForward        MergeForward
+	CleanReviewFrom     string
+	PendingReviewFrom   string
 
 	Pushes             []Push
 	MergeState         string

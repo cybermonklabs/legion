@@ -243,12 +243,9 @@ func TestThePerIssueReadCatchesAHeadThatStartsConflictingWithItsBase(t *testing.
 	}
 }
 
-// The same one read carries GitHub's merge state for the head, which is the answer the spec's
-// mergeable is written in: clean, unstable or has_hooks, and never blocked. The daemon records
-// GitHub's own spelling, since the tri-state mergeability it decodes from the same response
-// cannot tell the two apart - a head GitHub holds on a check or a review the repository requires
-// answers `mergeable: true` exactly as a clean one does - and recording it moves no issue: what
-// the merge state decides is a later change's.
+// GitHub returns its merge state beside the tri-state mergeability. A blocked or behind head can
+// be MERGEABLE just like a clean one. Recording these answers does not move an issue that is
+// already in merging.
 //
 // It records when that answer was in hand with it (record.PullRequest.StateReadAt), from the
 // reader's own clock, and the next read moves the stamp although it answers the very same state:
@@ -263,6 +260,7 @@ func TestThePerIssueReadRecordsGitHubsMergeStateForTheHead(t *testing.T) {
 		mergeable bool
 	}{
 		{"blocked on what the repository requires", "blocked", record.MergeStateBlocked, false},
+		{"behind", "behind", record.MergeStateBehind, true},
 		{"clean", "clean", record.MergeStateClean, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
