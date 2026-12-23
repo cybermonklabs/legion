@@ -80,9 +80,6 @@ func askAndWait(ctx context.Context, c *client, signer Signer, names, locations 
 			}
 			reportPending(stderr, c.baseURL, got.shownID, result.Approver, result.ApproveURL, result.JudgeDeciding, wait, src())
 			keepPending(signer, got.requestID, stderr)
-			// A renewer killed while the command waits is started again within a second: the
-			// request waits on the enrollment, which nothing else renews while no other command
-			// runs.
 			stopWatch := watchRenewer(signer)
 			status, failed, err := awaitDecision(ctx, c, signer, got.requestID, got.shownID, result.JudgeDeciding, w.deadline(), src, stderr)
 			stopWatch()
@@ -105,9 +102,6 @@ func askAndWait(ctx context.Context, c *client, signer Signer, names, locations 
 // decision, the broker refuses the ask REQUEST_PENDING naming it; the command then asks nothing
 // more until that request is decided (waitBehind), and asks again.
 func askOrWait(ctx context.Context, c *client, signer Signer, names, locations []string, reason string, ttl *int, w *waitClock, src func() source, stderr io.Writer) (RequestResult, askEnd) {
-	// waitedOut is each request the command has waited out: a refusal that names one of them
-	// again is refused as it came, so a broker that answers otherwise than the requests it reads
-	// never keeps the command asking.
 	var waitedOut []string
 	for {
 		asked, _, err := c.CreateRequest(ctx, signer, names, reason, ttl, requestSessionID(), locations)

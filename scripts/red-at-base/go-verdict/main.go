@@ -22,9 +22,6 @@ type event struct {
 	FailedBuild string
 }
 
-// splitRegexp is testing/match.go's: the regex split at each / and | outside [] and (), into its
-// alternatives, each one pattern for each level of a test's name. Each pattern is then rewritten,
-// as the testing package's verify does (rewrite, below), before it is compiled.
 func splitRegexp(s string) [][]string {
 	var alternatives [][]string
 	var levels []string
@@ -64,8 +61,6 @@ func splitRegexp(s string) [][]string {
 	return append(alternatives, append(levels, s))
 }
 
-// rewrite is testing/match.go's: each blank becomes _, and an unprintable character its Go escape,
-// as the testing package rewrites both a subtest's name and each pattern of -run.
 func rewrite(s string) string {
 	b := []byte{}
 	for _, r := range s {
@@ -82,7 +77,6 @@ func rewrite(s string) string {
 	return string(b)
 }
 
-// isSpace is testing/match.go's: not the same as Unicode's Z class.
 func isSpace(r rune) bool {
 	if r < 0x2000 {
 		switch r {
@@ -103,7 +97,6 @@ func isSpace(r rune) bool {
 
 type selector [][]*regexp.Regexp
 
-// selects: the name, split at each /, matches each pattern of one alternative.
 func (sel selector) selects(name string) bool {
 	levels := strings.Split(name, "/")
 	for _, alternative := range sel {
@@ -153,7 +146,6 @@ func verdict(regex string, status int, stream io.Reader, text io.Writer) string 
 		line := scanner.Text()
 		var e event
 		if !strings.HasPrefix(line, "{") || json.Unmarshal([]byte(line), &e) != nil {
-			// What go printed outside the stream, such as a refusal of its arguments.
 			fmt.Fprintln(text, line)
 			if first == "" && strings.TrimSpace(line) != "" {
 				first = line
@@ -218,11 +210,6 @@ func verdict(regex string, status int, stream io.Reader, text io.Writer) string 
 		return "NO-TEST\tthe build needs what the module cache does not hold, and the tool reads no network: " + offline
 	}
 	if !built {
-		// A name declared twice is no failure of the line's files: the base's own copy of a test
-		// file the change renames away declares it as well, and no list of files can leave that
-		// copy out. red-at-base.sh removes such a copy where the change's commits remove the file,
-		// and this guard reads what that leaves: a rename not committed, or a directory the line
-		// writes another way.
 		for _, out := range build {
 			if strings.Contains(out, "redeclared") || strings.Contains(out, "other declaration of") {
 				return "NO-TEST\tthe build declares one name twice, which no list of files can avoid: " + out

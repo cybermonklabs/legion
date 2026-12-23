@@ -1,0 +1,131 @@
+load("@rules_itest//:itest.bzl", "itest_service", "itest_service_group", "named_port")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+
+alias(
+    name = "clickhouse",
+    actual = select({
+        "@platforms//cpu:aarch64": "@clickhouse_linux_arm64//:usr/bin/clickhouse",
+        "@platforms//cpu:x86_64": "@clickhouse_linux_amd64//:usr/bin/clickhouse",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "wget",
+    actual = select({
+        "@platforms//cpu:aarch64": "@wget_linux_arm64//:wget",
+        "@platforms//cpu:x86_64": "@wget_linux_amd64//:wget",
+    }),
+    visibility = ["//packages/envoy/infra/eventstore:__pkg__"],
+)
+
+_FIXTURE = "//packages/envoy/internal/dispatch/telemetry/telemetrytest:clickhouse/"
+
+_SERVER_DATA = [
+    "config.xml",
+    "users.xml",
+    ":clickhouse",
+    _FIXTURE + "legion.xml",
+    _FIXTURE + "replica.xml",
+    _FIXTURE + "users.xml",
+]
+
+sh_binary(
+    name = "run_clickhouse",
+    srcs = ["run-clickhouse.sh"],
+)
+
+sh_binary(
+    name = "run_keeper",
+    srcs = ["run-keeper.sh"],
+)
+
+sh_binary(
+    name = "keeper_ready",
+    srcs = ["keeper-ready.sh"],
+)
+
+# The replicas listen on separate loopback addresses at the same native port. The
+# reader dials localhost, which resolves to both, just as it dials the headless
+# Service in a deployment. Keeper keeps running while the test stops either replica.
+itest_service(
+    name = "keeper",
+    data = [
+        ":clickhouse",
+        _FIXTURE + "keeper.xml",
+    ],
+    env = {
+        "CLICKHOUSE": "$(rlocationpath :clickhouse)",
+        "CLICKHOUSE_KEEPER_PORT": named_port(":keeper", "client"),
+        "CLICKHOUSE_RAFT_PORT": named_port(":keeper", "raft"),
+        "KEEPER_CONFIG": "$(rlocationpath %skeeper.xml)" % _FIXTURE,
+    },
+    exe = ":run_keeper",
+    health_check = ":keeper_ready",
+    health_check_args = [named_port(":keeper", "client")],
+    health_check_timeout = "60s",
+    hygienic = False,
+    named_ports = [
+        "client",
+        "raft",
+        "replicas_native",
+    ],
+    so_reuseport_aware = False,
+)
+
+# The event volume fixture raises only the server memory cap: 80% of 2 GiB instead of 1 GiB.
+[
+    itest_service(
+        name = name,
+        data = _SERVER_DATA,
+        deps = [":keeper"] if replica else [],
+        env = {
+            "CLICKHOUSE": "$(rlocationpath :clickhouse)",
+            "CLICKHOUSE_CONFIG": "$(rlocationpath :config.xml)",
+            "CLICKHOUSE_BASE_USERS": "$(rlocationpath :users.xml)",
+            "CLICKHOUSE_FIXTURE_CONFIG": "$(rlocationpath %slegion.xml)" % _FIXTURE,
+            "CLICKHOUSE_FIXTURE_REPLICA": "$(rlocationpath %sreplica.xml)" % _FIXTURE,
+            "CLICKHOUSE_FIXTURE_USERS": "$(rlocationpath %susers.xml)" % _FIXTURE,
+            "CLICKHOUSE_HOST": host,
+            "CLICKHOUSE_HTTP_PORT": named_port(":" + name, "http"),
+            "CLICKHOUSE_INTERSERVER_PORT": named_port(":" + name, "interserver"),
+            "CLICKHOUSE_KEEPER_PORT": named_port(":keeper", "client") if replica else named_port(":" + name, "keeper"),
+            "CLICKHOUSE_MEMORY": memory,
+            "CLICKHOUSE_NATIVE_PORT": named_port(":keeper", "replicas_native") if replica else named_port(":" + name, "native"),
+            # Replicated DDL serializes a peer as host:port, so give IPv6 a name.
+            "CLICKHOUSE_PEER_HOST": "ip6-localhost" if host == "::1" else host,
+            "CLICKHOUSE_RAFT_PORT": "" if replica else named_port(":" + name, "raft"),
+            "LEGION_REPLICA": replica,
+            # The container's small memory limit made ClickHouse disable dirty-page retention.
+            # Apply that setting here, where it sees the whole worker's memory, and keep
+            # two allocator arenas rather than one per worker CPU.
+            "MALLOC_CONF": "dirty_decay_ms:0,percpu_arena:disabled,narenas:2",
+        },
+        exe = ":run_clickhouse",
+        health_check_timeout = "90s",
+        http_health_check_address = "http://%s:%s/ping" % ("[::1]" if host == "::1" else host, named_port(":" + name, "http")),
+        hygienic = False,
+        named_ports = ["http", "interserver"] + ([] if replica else ["keeper", "native", "raft"]),
+        # A replica can still have a reader insert in flight when the test sends SIGTERM.
+        shutdown_timeout = "90s" if replica else "30s",
+        so_reuseport_aware = False,
+        visibility = ["//visibility:public"],
+    )
+    for name, host, memory, replica in [
+        ("server", "127.0.0.1", "858993459", ""),
+        ("server_volume", "127.0.0.1", "1717986918", ""),
+        ("server_claims", "127.0.0.1", "3435973836", ""),
+        ("replica_1", "127.0.0.1", "858993459", "clickhouse-1"),
+        ("replica_2", "::1", "858993459", "clickhouse-2"),
+    ]
+]
+
+itest_service_group(
+    name = "replicas",
+    hygienic = False,
+    services = [
+        ":replica_1",
+        ":replica_2",
+    ],
+    visibility = ["//visibility:public"],
+)

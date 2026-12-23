@@ -163,9 +163,6 @@ func TestTheBootServesTheApproveCapabilityOfItsDPoPBlock(t *testing.T) {
 		Proxy: http.ProxyURL(proxyURL), TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
 	}}
 
-	// The comment, before the grant's first allowed call: the mint of its token, had it run, logs
-	// its line before the refusal's, through the one logger, so once the refusal's line is there
-	// the log holds every mint line the request made.
 	db := connectToBroker(t, databaseURL)
 	ctx := testwait.Context(t)
 	accessTokens := func() int {

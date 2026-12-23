@@ -298,6 +298,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/going-requests/{id}/stream", class: noVersion, handler: "(*server).streamGoingAnswer"},
 	{route: "GET /api/v2/going-runs/{id}", class: noVersion, handler: "(*server).getGoingRun"},
 	{route: "GET /api/v2/going-runs/{id}/events", class: noVersion, handler: "(*server).streamGoingRunEvents"},
+	{route: "GET /api/v2/going-runs/{id}/plan", class: noVersion, handler: "(*server).getGoingPlan"},
 	{route: "GET /api/v2/handoffs/{id}", class: noVersion, handler: "(*server).getHandoffV2"},
 	// Shares readIssueListing, but Read.AsOf is asOfNoHistory (v2AsOf), so tasksAtTheCut is unreachable.
 	{route: "GET /api/v2/issues", class: noVersion, handler: "(*server).listIssuesV2"},

@@ -17,30 +17,20 @@ import {
   sessionDispatchUrl,
 } from "../session-settings";
 
-// The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
-// is a hang guard, not a verdict, for every row of this file that states none of its own.
 setDefaultTimeout(HANG_GUARD_MS);
 
 const tempDir = temporaryDirectories("dispatch-config");
 
-/** The Dispatch bearer DISPATCH_TOKEN hands a session. */
 const ENVIRONMENT_TOKEN = fixtureSecret("dsp");
-/** The Dispatch bearer an envoy.json's `dispatch.token` names. */
 const FILE_TOKEN = fixtureSecret("file");
-/** The Dispatch bearer a DISPATCH_TOKEN_FILE holds. */
 const POINTER_TOKEN = fixtureSecret("pointer");
-/** The Dispatch bearer a profile's envoy.json names. */
 const PROFILE_TOKEN = fixtureSecret("profile");
-/** The Dispatch bearer the user's envoy.json names, beside a checkout's. */
 const USER_TOKEN = fixtureSecret("user");
-/** The Dispatch bearer a checkout's `.envoy/envoy.json` names. */
 const REPO_TOKEN = fixtureSecret("repo");
 function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-/** Writes the neutral file, `$HOME/.config/legion/envoy.json`, which a command reads when it is
- * handed no file and runs under no harness. Returns its path. */
 function writeUserConfig(home: string, config: unknown): string {
   const dir = path.join(home, ".config", "legion");
   mkdirSync(dir, { recursive: true });
@@ -51,7 +41,6 @@ function writeUserConfig(home: string, config: unknown): string {
 
 const command = { harness: "command" } as const;
 
-/** Dispatch as the resolver answers it, for a caller running in `harness`. */
 async function resolutionFor(
   env: DispatchEnvironment,
   options: { readonly harness: EnvoyHarness; readonly cwd: string }
@@ -63,8 +52,6 @@ async function resolutionFor(
   ).dispatch;
 }
 
-/** The same, with an enabled resolution's credential flattened to the bearer it presents, so
- * these tests compare the token a request would carry rather than the object that carries it. */
 async function dispatchFor(
   env: DispatchEnvironment,
   options: { readonly harness: EnvoyHarness; readonly cwd: string }
@@ -167,7 +154,6 @@ describe("Dispatch from a harness's envoy.json", () => {
       notice: null,
       error: `DISPATCH_URL names https://other.internal.example, but ${file}'s dispatch.token is for https://dispatch.example; set DISPATCH_TOKEN or DISPATCH_TOKEN_FILE for it`,
     });
-    // An origin is scheme, host and port: each differs from the file's server on its own.
     for (const url of ["http://dispatch.example", "https://dispatch.example:8443"]) {
       expect(
         await dispatchFor({ HOME: home, DISPATCH_URL: url }, { ...command, cwd: tempDir() })
@@ -249,7 +235,6 @@ describe("Dispatch from a harness's envoy.json", () => {
       notice: null,
       error: `dispatch.token in ${file} must be a non-empty bearer token`,
     });
-    // DISPATCH_URL with no token anywhere names every place one goes.
     const bare = tempDir();
     const bareFile = path.join(bare, ".config", "legion", "envoy.json");
     expect(
@@ -300,7 +285,7 @@ describe("Dispatch from a harness's envoy.json", () => {
         {
           HOME: tempDir(),
           DISPATCH_URL: "http://dispatch.test",
-          DISPATCH_TOKEN: "S3CRET\nnotes", // fixture-secret: bearerSource refuses its newline (sendable) before any holdSecret
+          DISPATCH_TOKEN: "S3CRET\nnotes",
         },
         { ...command, cwd: tempDir() }
       )
@@ -311,9 +296,6 @@ describe("Dispatch from a harness's envoy.json", () => {
     });
   });
 
-  // DISPATCH_PUBLIC_URL is Dispatch's dashboard as people open it, which a pod's in-cluster
-  // DISPATCH_URL is not: the settings carry it, less a trailing slash, only when it is set, and one
-  // that is not an http or https URL turns Dispatch off naming it rather than printing bad links.
   test("carries DISPATCH_PUBLIC_URL beside the server it links people to, and refuses one that is not a URL", async () => {
     const env = {
       HOME: tempDir(),
@@ -332,9 +314,6 @@ describe("Dispatch from a harness's envoy.json", () => {
       publicUrl: "https://dispatch.example.org",
     });
     expect(await dispatchFor(env, { ...command, cwd: tempDir() })).not.toHaveProperty("publicUrl");
-    // The shared fixture (fixtures/dispatch-public-url.json): every value the daemon's CheckPod
-    // accepts at load (`valid`) is accepted here too, so no value boot lets through turns Dispatch
-    // off in an agent. Boot holds to a narrower rule, so `agentsOnly` is accepted here alone.
     for (const url of publicUrlFixture.invalid) {
       expect(
         await dispatchFor({ ...env, DISPATCH_PUBLIC_URL: url }, { ...command, cwd: tempDir() })
@@ -351,10 +330,6 @@ describe("Dispatch from a harness's envoy.json", () => {
     }
   });
 
-  // Every link the dispatch command prints is built on DISPATCH_PUBLIC_URL, else the Dispatch URL;
-  // where that base is not a plain http(s) URL, links print as dispatch:// references, and the
-  // resolution carries the notice a session's start prints, naming the setting and never a part
-  // of its value.
   test("names the setting that makes links print as references, and only where one does", async () => {
     const secret = "pw-4c7e19";
     const env = { HOME: tempDir(), DISPATCH_TOKEN: "token" };
@@ -367,7 +342,6 @@ describe("Dispatch from a harness's envoy.json", () => {
     expect(await at({ DISPATCH_URL: `https://user:${secret}@dispatch.example` })).toMatchObject({
       linkNotice: notice("DISPATCH_URL"),
     });
-    // A plain public URL is the base links are built on, whatever the Dispatch URL holds.
     expect(
       await at({
         DISPATCH_URL: `https://user:${secret}@dispatch.example`,
@@ -389,8 +363,6 @@ describe("Dispatch from a harness's envoy.json", () => {
     expect(String((fromFile as { linkNotice?: string }).linkNotice)).not.toContain(secret);
   });
 
-  // A plugin passes its whole environment, the dispatch command drops empty variables: both read
-  // an empty one as unset, so the command reads what its plugin read.
   test("an empty DISPATCH_URL, DISPATCH_TOKEN or DISPATCH_TOKEN_FILE reads as unset", async () => {
     const home = tempDir();
     writeUserConfig(home, {
@@ -407,7 +379,6 @@ describe("Dispatch from a harness's envoy.json", () => {
         { ...command, cwd: tempDir() }
       )
     ).toEqual(fromFile);
-    // A checkout's dispatch.enabled: false holds against an empty DISPATCH_URL.
     const cwd = tempDir();
     mkdirSync(path.join(cwd, ".envoy"));
     const checkout = path.join(cwd, ".envoy", "envoy.json");
@@ -419,9 +390,6 @@ describe("Dispatch from a harness's envoy.json", () => {
     });
   });
 
-  // Legion sets DISPATCH_TOKEN_FILE only beside DISPATCH_URL, and a pod has no envoy.json: the
-  // token file left without DISPATCH_URL is a shell that lost it, so the notice names the variable
-  // to export again, whether the chosen file is missing or names no server, not the file.
   const lostUrl =
     "DISPATCH_TOKEN_FILE is set and DISPATCH_URL is not, so Dispatch is off: this shell lost the DISPATCH_URL it started with. Export DISPATCH_URL again, set to the Dispatch server that token is for";
 
@@ -433,14 +401,12 @@ describe("Dispatch from a harness's envoy.json", () => {
     writeUserConfig(home, { dispatch: { token: FILE_TOKEN } });
     for (const env of [
       { HOME: missingHome, DISPATCH_TOKEN_FILE: tokenFile },
-      // `export DISPATCH_URL=` empties it, which reads as unset.
       {
         HOME: missingHome,
         DISPATCH_URL: "",
         DISPATCH_TOKEN: ENVIRONMENT_TOKEN,
         DISPATCH_TOKEN_FILE: tokenFile,
       },
-      // A chosen file that names no server says the same.
       { HOME: home, DISPATCH_TOKEN_FILE: tokenFile },
     ]) {
       expect(await dispatchFor(env, { ...command, cwd: tempDir() })).toEqual({
@@ -449,7 +415,6 @@ describe("Dispatch from a harness's envoy.json", () => {
         error: null,
       });
     }
-    // DISPATCH_TOKEN alone also goes with a server an envoy.json names, so it keeps the file's notice.
     expect(
       await dispatchFor(
         { HOME: missingHome, DISPATCH_TOKEN: ENVIRONMENT_TOKEN, DISPATCH_TOKEN_FILE: "" },
@@ -462,8 +427,6 @@ describe("Dispatch from a harness's envoy.json", () => {
     });
   });
 
-  // Setting DISPATCH_URL would not turn Dispatch on past a file that turns it off or cannot be
-  // read, so those reasons are said, not the lost DISPATCH_URL.
   test("a file that turns Dispatch off or cannot be read is said before the lost DISPATCH_URL", async () => {
     const tokenFile = path.join(tempDir(), "DISPATCH_TOKEN");
     writeFileSync(tokenFile, `${POINTER_TOKEN}\n`);
@@ -508,9 +471,6 @@ describe("Dispatch from a harness's envoy.json", () => {
     ).toMatchObject({ enabled: false, notice: null, error: expect.stringContaining(checkout) });
   });
 
-  // Off a pod, a missing chosen file can be a dangling link, or sit beside the OpenCode-era user
-  // file, either of which may be where the server was named: both are still said, the old file
-  // last, where claude-envoy's session hook looks for it.
   test("DISPATCH_TOKEN_FILE with no DISPATCH_URL still names a dangling link and the unread old user file", async () => {
     const home = tempDir();
     const tokenFile = path.join(home, "DISPATCH_TOKEN");
@@ -645,7 +605,6 @@ describe("Dispatch from a harness's envoy.json", () => {
     } as const;
     expect(await dispatchFor(env, { ...command, cwd })).toEqual(refusal);
 
-    // A checkout's own token goes nowhere DISPATCH_URL names, its own server included.
     writeFileSync(
       checkout,
       JSON.stringify({
@@ -684,9 +643,6 @@ describe("Dispatch from a harness's envoy.json", () => {
   });
 });
 
-// The one "is Dispatch configured" check every host shares: a configuration that resolves is
-// returned with its URL and credential, none is null, and a broken file throws rather than
-// reading as unconfigured.
 describe("activeDispatchSettings", () => {
   test("returns the resolved URL and credential, null when nothing is configured, and throws on a broken file", async () => {
     const resolved = activeDispatchSettings(
@@ -730,7 +686,6 @@ describe("sessionDispatchUrl", () => {
     });
     expect(await sessionDispatchUrl(file, env, { cwd })).toBe("http://dispatch.test");
     expect(existsSync(marker)).toBe(false);
-    // DISPATCH_URL names the server, as it does for the resolution itself.
     expect(
       await sessionDispatchUrl(
         file,

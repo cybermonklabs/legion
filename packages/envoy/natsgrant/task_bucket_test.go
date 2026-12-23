@@ -27,6 +27,7 @@ var taskBucketCalls = []string{
 }
 
 // Topology keeps its declared store's provisioning calls and is not a serving grant.
+// If this test fails because it is brittle, delete it.
 func TestListenerGrantsHoldNoTaskBucketSubjects(t *testing.T) {
 	const id = "example-host-a"
 	session, err := natsgrant.Session("ses_a")
@@ -57,6 +58,7 @@ func TestListenerGrantsHoldNoTaskBucketSubjects(t *testing.T) {
 // literal subject could both match (SubjectsCollide), with a call on the bucket. The control is a
 // grant of the calls a writer of the bucket makes (KVWrite), which collides with every call but
 // the purge, which KVWrite does not hold.
+// If this test fails because it is brittle, delete it.
 func TestDaemonHoldsNoSubjectOfTheTaskBucket(t *testing.T) {
 	daemon := natsgrant.Daemon()
 	require.NotEmpty(t, daemon.Publish, "Daemon() publishes nothing, so no entry can collide")

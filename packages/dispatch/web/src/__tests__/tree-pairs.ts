@@ -6,7 +6,7 @@
  * beside which no schema declares a tree, is none.
  *
  * Two tests read this one list, and each holds it to the contract as it reads the contract: the
- * recordings' test (`e2e/__tests__/stub-recordings.test.ts`) to the pairs the OpenAPI document
+ * recordings' test (`e2e/stub/recordings-contract.test.ts`) to the pairs the OpenAPI document
  * declares, and the dashboard's (`features/refs/surface-lists.test.ts`) to the pairs the
  * generated contract declares. A commit that adds a tree adds its pair here, and one that takes
  * a tree away takes its pair out.

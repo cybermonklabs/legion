@@ -56,11 +56,9 @@ two_tree_seed_prepare() {
     5f38fc74b966fd82f7a4f125c4661574a24e112e) native=318 ;;
     fca92741bccbcdcfc2028e90bc0b89a4b1fe72bf) native=322 ;;
     *)
-      # From contract 358 the record store has no PutIssue, and adapter 358 seeds through recordtest.SeedAt.
       native=324
       [ "$contract" -lt 358 ] || native=358 ;;
   esac
-  # From contract 371 workflow.New takes the workflow core, which takes the fact lock as the seed's fact settles.
   engine=279
   [ "$contract" -lt 371 ] || engine=371
   base=scripts/e2e/lib/two-tree-seed.go.txt

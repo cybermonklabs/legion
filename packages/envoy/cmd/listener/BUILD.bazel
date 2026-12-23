@@ -1,6 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load("//bazel/images:tags.bzl", "IMAGE_TAGS")  # keep
 load(":test_groups.bzl", "GROUPS")  # keep
 
 # gazelle:build_tags natslive
@@ -12,8 +11,7 @@ load(":test_groups.bzl", "GROUPS")  # keep
 # gazelle:exclude inbox_prefix_test.go
 
 # The listener's test of the event store (event_store_route_test.go): the listener on the NATS
-# server of an event store whose ClickHouse, NATS server and reader each run in a container of the
-# test's own. It needs Docker, so event_store_containers_test runs it.
+# server of the event store. It runs in event_store_containers_test.
 # keep
 EVENT_STORE = [
     "TestOneRecordThroughTheListener",
@@ -178,6 +176,7 @@ go_binary(
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/daemon/internal/testbuild:__pkg__",
         "//packages/daemon/internal/testenvoy:__pkg__",
+        "//scripts:__pkg__",
     ],
 )
 
@@ -341,8 +340,7 @@ _ENVOY_TEST_BINARIES = json.encode({
     "binaries": _LISTENER_BINARIES,
 })
 
-# listener_test's data, which event_store_containers_test takes too, beside the store image
-# helper: a part given data takes none of its base's (go_test_part).
+# The data shared by listener_test and event_store_containers_test.
 _LISTENER_TEST_DATA = glob(["testdata/**"]) + [
     ":listener_test_default",
     ":listener_test_alone",
@@ -423,6 +421,7 @@ go_test(
         "daemon_caller_test.go",
         "daemon_keep_for_test.go",
         "daemon_notice_handoff_test.go",
+        "daemon_outbox_key_test.go",
         "delegation_rig_test.go",
         "delegation_test.go",
         "delivery_role_forward_test.go",
@@ -1071,11 +1070,7 @@ go_test_part(
     tags = [],
 )
 
-# EVENT_STORE, which starts the event store's ClickHouse, NATS server and reader from the images of
-# .github/ci-images.yaml loaded under the tags bazel/images/tags.bzl gives them, through
-# telemetrytest's image helper (internal/eventstoreimage, which TELEMETRY_STORE_IMAGE_HELPER
-# names), and the listener from ENVOY_TEST_BINARIES on that NATS server: so it takes no service of
-# listener_test's, and listener_test's declared binaries and data, with the helper.
+# EVENT_STORE starts the listener on the event store's sandbox NATS server.
 # keep
 go_test_part(
     name = "event_store_containers_test",
@@ -1084,22 +1079,17 @@ go_test_part(
         "-test.run",
         anchored(EVENT_STORE),
     ],
-    data = _LISTENER_TEST_DATA + ["//packages/envoy/internal/eventstoreimage"],
-    deadline = 1800,
+    data = _LISTENER_TEST_DATA,
+    deadline = 180,
     env = {
         "ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES,
-        "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
-        "TELEMETRY_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
-        "TELEMETRY_READER_IMAGE": IMAGE_TAGS["//bazel/images:ci_redpanda_connect"],
-        "TELEMETRY_STORE_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/eventstoreimage)",
     },
-    images = [
-        "//bazel/images:ci_clickhouse_server",
-        "//bazel/images:ci_nats_2_15_4_alpine",
-        "//bazel/images:ci_redpanda_connect",
+    services = [
+        "clickhouse",
+        "nats_event_store",
     ],
-    services = [],
-    tags = ["requires-docker"],
+    size = "medium",
+    timeout = "moderate",
 )
 
 # These guards read the listener's dependency graph with go list -deps, which they run with the

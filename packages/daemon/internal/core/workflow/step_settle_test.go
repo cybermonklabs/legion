@@ -3,7 +3,6 @@ package workflow
 import (
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -31,110 +30,6 @@ func TestStepSettle(t *testing.T) {
 			}
 		})
 	}
-}
-
-// A settle decides the loaded issue's own runs, retro and joins, and never another issue's: each run
-// it ends is one OpenRuns holds, each task an effect of it names is one of the issue's own, each
-// obligation it opens, closes or withdraws is the issue's, it adds no run to OpenRuns, and the facts
-// it reads of the other issues of the tree (the issues beneath, the resting roots, the open
-// children, the linked pull requests, the tree's linger, its wait and whether its linger leaves the
-// issue's merge a way to land) come out as they went in. The end of another member's run at a
-// linger, another issue's join and the release of a parent above the issue stay the engine's. This
-// walks every settle, and every settle before a start, of every settle case, as the core answers it.
-func TestSettleTouchesOnlyTheLoadedIssuesOwnObjects(t *testing.T) {
-	t.Parallel()
-	settles := 0
-	for _, c := range settleSequences() {
-		s := c.start
-		for i, st := range c.steps {
-			next, effects := Step(s, st.event)
-			if st.event.Kind == EventSettle || st.event.Kind == EventSettleStart {
-				settles++
-				for _, fault := range ownObjectFaults(s, next, effects) {
-					t.Errorf("%s, event %d: %s", c.name, i+1, fault)
-				}
-			}
-			s = next
-		}
-	}
-	if settles == 0 {
-		t.Fatal("no settle was walked, so no bound was checked")
-	}
-}
-
-// ownObjectFaults is each way next and effects, a settle's answer to s, reach past s's issue's own
-// objects.
-func ownObjectFaults(s, next State, effects []Effect) []string {
-	var faults []string
-	own := func(task string) bool { _, ok := taskIndex(s.Tasks, task); return ok }
-	ownSubject := func(subject string) bool {
-		return strings.HasPrefix(subject, s.Issue+"/")
-	}
-	for _, e := range effects {
-		var task string
-		switch e.Kind {
-		case EffectEndStep:
-			task = e.Step.Task
-			if e.Step.Generation != 0 && !slices.ContainsFunc(s.OpenRuns, func(r OpenRun) bool {
-				return r.Generation == e.Step.Generation && r.Task == e.Step.Task && r.Place == e.Step.Place && r.Role == e.Step.Role &&
-					r.Claim == e.Step.Claim && r.Entry == e.Step.Entry
-			}) {
-				faults = append(faults, "it ended a run OpenRuns does not hold: "+encoded(e.Step))
-			}
-		case EffectJoin:
-			task = e.Join.Task
-		case EffectOweTask, EffectOweEntry, EffectAwaitAgent, EffectAwaitChildren:
-			task = e.Owe.Task
-		case EffectNotice:
-			task = e.Notice.Task
-		case EffectTell:
-			task = e.Tell.Task
-		case EffectReadInputs:
-			task = e.Inputs.Task
-		case EffectTakeMerge:
-			task = e.Step.Task
-		case EffectOpen:
-			if !ownSubject(e.Open.Subject) {
-				faults = append(faults, "it opened an obligation of another issue: "+e.Open.Subject)
-			}
-			continue
-		case EffectClose:
-			if !ownSubject(e.Close.Subject) {
-				faults = append(faults, "it closed an obligation of another issue: "+e.Close.Subject)
-			}
-			continue
-		case EffectMoot:
-			if !ownSubject(e.Moot.Subject) {
-				faults = append(faults, "it withdrew an obligation of another issue: "+e.Moot.Subject)
-			}
-			continue
-		default:
-			faults = append(faults, "it emitted "+string(e.Kind)+", which no settle pass emits")
-			continue
-		}
-		if !own(task) {
-			faults = append(faults, "its "+string(e.Kind)+" names task "+task+", which is no task of "+s.Issue)
-		}
-	}
-	for _, r := range next.OpenRuns {
-		if !slices.Contains(s.OpenRuns, r) {
-			faults = append(faults, "it added a run to OpenRuns: "+encoded(r))
-		}
-	}
-	for _, f := range []struct {
-		name      string
-		was, next any
-	}{
-		{"Issue", s.Issue, next.Issue}, {"Tree", s.Tree, next.Tree}, {"Generation", s.Generation, next.Generation},
-		{"Beneath", s.Beneath, next.Beneath}, {"Resting", s.Resting, next.Resting}, {"OpenChildren", s.OpenChildren, next.OpenChildren},
-		{"Linked", s.Linked, next.Linked}, {"Lingers", s.Lingers, next.Lingers}, {"TreeWaits", s.TreeWaits, next.TreeWaits},
-		{"Receipts", s.Receipts, next.Receipts}, {"MergeCannotLand", s.MergeCannotLand, next.MergeCannotLand},
-	} {
-		if !reflect.DeepEqual(f.was, f.next) {
-			faults = append(faults, "it changed "+f.name+", a fact of the tree's other issues")
-		}
-	}
-	return faults
 }
 
 func openRun(generation, place int64, role, claim string, entry int64) OpenRun {

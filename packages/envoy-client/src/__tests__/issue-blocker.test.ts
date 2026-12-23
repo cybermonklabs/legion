@@ -12,13 +12,6 @@ import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { DISPATCH_ANSWER_LOST } from "../dispatch-http";
 
-// `dispatch issue blocker add|remove` and `dispatch issue-update`'s refusal of the blocked-by
-// flags it took, from the surface: the real CLI, through `runDispatchCli`, against one stand-in
-// Dispatch that records every request before it answers it, so a request the command should not
-// have sent is still on the record. The stand-in answers each PATCH with the members `answer`
-// holds, laid over the route's least answer and held to the route's schema (routeAnswer), or with
-// the whole answer `reply` makes where a row sets one, and an unexpected request with a 500.
-
 interface Recorded {
   readonly method: string;
   readonly path: string;
@@ -27,23 +20,17 @@ interface Recorded {
 
 const requests: Recorded[] = [];
 const makeDirectory = temporaryDirectories("issue-blocker");
-/** The Dispatch bearer each command is handed. */
 const TOKEN = fixtureSecret("dsp");
 
 const ISSUE_ROUTE = "PATCH /api/v1/issues/{key}";
 
-/** ACME-1's own members, laid over the route's least answer. */
 const ISSUE = { key: "ACME-1", project: "ACME", number: 1, title: "Widget", status: "todo" };
 
 let answer: Record<string, unknown> = {};
 
-/** The whole answer to the next PATCH, in place of `answer`'s, for a row whose answer is no issue:
- *  a refusal, or a landing whose answer is gone. It passes the keyed layer as `answer`'s does. */
 let reply: (() => Response) | undefined;
 let older = false;
 
-// Behind Dispatch's keyed layer: each answer a handler gives a keyed write names the write's key
-// back, as Dispatch's do; this stand-in's 500 for a request it does not expect names none.
 const server = Bun.serve({
   port: 0,
   fetch: keyedLayer(
@@ -55,7 +42,6 @@ const server = Bun.serve({
       if (pathname === "/api/v1/issues/ACME-1" && request.method === "PATCH") {
         if (reply !== undefined) return reply();
         const issue = routeAnswer(ISSUE_ROUTE, { ...ISSUE, ...answer });
-        // Omit needs after the current route's defaults have been filled.
         if (older) delete issue.needs;
         return Response.json(issue);
       }
@@ -101,12 +87,10 @@ async function run(argv: readonly string[]): Promise<{ code: number; stdout: str
   return { code, stdout };
 }
 
-/** Every request the run made, as `METHOD path`, in the order it made them. */
 function made(): string[] {
   return requests.map((request) => `${request.method} ${request.path}`);
 }
 
-/** The body of the run's one request, which the row requires to be the PATCH of ACME-1. */
 function patchBody(): Record<string, unknown> {
   expect(made()).toEqual(["PATCH /api/v1/issues/ACME-1"]);
   return (requests[0] as Recorded).body as Record<string, unknown>;
@@ -190,8 +174,6 @@ describe("issue blocker add and remove", () => {
     );
   });
 
-  // A Dispatch that names the list `needs` answers it there, and its `blocked_by` is no list the
-  // command prints.
   test("the list is the answer's needs where it holds one", async () => {
     answer = {
       blocked_by: [],
@@ -206,9 +188,6 @@ describe("issue blocker add and remove", () => {
   });
 });
 
-// A Dispatch from before needs_add and needs_remove ignores them and answers the issue as it
-// stands, with no needs_change. Here the issue already shows the asked change (ACME-2 linked for
-// the add, ACME-3 not linked for the remove), so a check of the list alone would pass.
 describe("against a Dispatch older than the blocker commands", () => {
   test.each([
     ["add", [...ADD, "--blocked-by", "ACME-2"], "needs_add"],
@@ -230,8 +209,6 @@ describe("against a Dispatch older than the blocker commands", () => {
   );
 });
 
-// --blocked-by must name at least one key, so no clear flag could send a list the command takes:
-// neither command has one, and a call that gives it is refused before any request.
 describe("issue blocker add and remove take no clear flag", () => {
   test.each([
     ["add", ADD],
@@ -253,8 +230,6 @@ describe("issue blocker add and remove take no clear flag", () => {
   );
 });
 
-// A refusal Dispatch made says nothing was written, so it is told with its own code, as any
-// write's refusal is.
 describe("a PATCH Dispatch refuses", () => {
   test.each([
     ["add", ADD],
@@ -271,13 +246,6 @@ describe("a PATCH Dispatch refuses", () => {
   });
 });
 
-// A PATCH that landed without its answer has no needs_change, and a Dispatch older than the
-// members takes the PATCH and ignores them, so only needs_change tells a change from none. Each
-// command exits 1, saying that whether the links changed is unknown and to read the issue, rather
-// than read as done (the exit 0 of most writes whose answer is lost) or print a change. The rows
-// cover each landing the client reads: Dispatch's 409 KEY_COMMITTED, a 2xx that names the key back
-// and gives no issue (the client's ANSWER_LOST), and a replay of an answer Dispatch kept no copy of
-// (ANSWER_NOT_KEPT).
 describe("a PATCH whose answer is lost", () => {
   const lost = [
     [

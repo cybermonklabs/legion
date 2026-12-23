@@ -117,6 +117,13 @@ func init() {
 	// the run, and of its frames, whose stream sends the stopped run's ending and closes.
 	read("/going-runs/{id}", "/going-runs/$goingRun", `\bfrom\s+going_runs\s+r\s+where\b`)
 	read("/going-runs/{id}/events", "/going-runs/$goingRun/events", `\bfrom\s+going_run_events\b`)
+	// The stopped run never proposed a plan. Require its plan-table query and
+	// the same not-found answer for both credentials.
+	readRowDrives["GET /api/v2/going-runs/{id}/plan"] = rowDrive{
+		target:    "/api/v2/going-runs/$goingRun/plan",
+		statement: statementOf(`\bfrom\s+going_plans\s+p\b`),
+		status:    http.StatusNotFound,
+	}
 	copyRead("/repositories/{owner}/{repo}/app-installation", "/github/app-installation/{owner}/{repo}", "/repositories/acme/widgets/app-installation")
 	readRowDrives["GET /api/v2/repositories/{owner}/{repo}/forward-merge"] = rowDrive{
 		target:     "/api/v2/repositories/acme/widgets/forward-merge?base=main&from=1111111111111111111111111111111111111111&to=2222222222222222222222222222222222222222",

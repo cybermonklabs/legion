@@ -7,6 +7,8 @@ package agentwire
 import (
 	"encoding/json"
 	"time"
+
+	"github.com/sjawhar/envoy/agentloop"
 )
 
 // Version names this contract in every request; the server refuses a request of any other.
@@ -24,6 +26,13 @@ const (
 	CallFrames = "frames"
 	CallCall   = "call"
 	CallEnd    = "end"
+)
+
+// Read tools on the leased worker protocol.
+const (
+	ReadRoster       = "read_roster"
+	ReadProgress     = "read_progress"
+	ReadArchitecture = "read_architecture"
 )
 
 const (
@@ -53,7 +62,8 @@ const (
 	// the run's words starts, beside the turn's first model call, for a run whose line is Ask or
 	// none (ClaimedRun.Line): a turn of such a run that Jev reads as Ask needs no check of its
 	// reply in prose for a plan it left out.
-	KindLine = "line"
+	KindLine     = "line"
+	KindDecision = "decision"
 )
 
 // The lines on top of the command bar a run may be started from (ClaimedRun.Line), as
@@ -293,6 +303,8 @@ const (
 	// CodeCallPanicked is a call whose route panicked; the server recovered it and serves on.
 	CodeCallPanicked = "CALL_PANICKED"
 	CodeCallFailed   = "CALL_FAILED"
+	CodeCallBudget   = "CALL_BUDGET"
+	CodeTimeBudget   = "TIME_BUDGET"
 	// CodeBlockRefused is a block call whose block the server does not draw: a spec that holds a
 	// number or does not fit going.RunBlock, or saved results that are not whole or hold no rows
 	// its chain reads. The message says why, and what to read or write instead.
@@ -368,11 +380,12 @@ type Budget struct {
 }
 
 type ClaimedRun struct {
-	ID           string          `json:"id"`
-	Conversation string          `json:"conversation"`
-	Continues    string          `json:"continues,omitempty"`
-	Words        string          `json:"words"`
-	Context      json.RawMessage `json:"context,omitempty"`
+	ID           string `json:"id"`
+	Conversation string `json:"conversation"`
+	Continues    string `json:"continues,omitempty"`
+	Words        string `json:"words"`
+	// Context may carry only page data resolved under the run's current grant.
+	Context json.RawMessage `json:"context,omitempty"`
 	// Kind is RunNewIssue for a run of the line File as a new issue, and "" for a run of the
 	// person's words.
 	Kind string `json:"kind,omitempty"`
@@ -384,11 +397,13 @@ type ClaimedRun struct {
 	Line string `json:"line,omitempty"`
 	// Decider is whether the server names a decision model, so a line call can draw Jev's
 	// answer: with none, the agent makes no line call, and Jev answers nothing.
-	Decider     bool      `json:"decider,omitempty"`
-	Level       string    `json:"level"`
-	Mode        string    `json:"mode"`
-	Shape       int       `json:"shape"`
-	BudgetUsed  Budget    `json:"budget_used"`
+	Decider    bool   `json:"decider,omitempty"`
+	Level      string `json:"level"`
+	Mode       string `json:"mode"`
+	Shape      int    `json:"shape"`
+	BudgetUsed Budget `json:"budget_used"`
+	// CallLimit and BudgetUsed.Calls are the server's limit and spent-call count for the run.
+	CallLimit   int       `json:"call_limit,omitempty"`
 	LeaseToken  string    `json:"lease_token"`
 	LeaseEndsAt time.Time `json:"lease_ends_at"`
 	// History is the run's saved steps in order: the steps of its last WholeTurns model turns
@@ -558,7 +573,22 @@ type CallRequest struct {
 	// URL is a web read's address.
 	URL string `json:"url,omitempty"`
 	// Block is a block call's spec, as the run's model wrote it (going.RunBlock).
-	Block json.RawMessage `json:"block,omitempty"`
+	Block    json.RawMessage  `json:"block,omitempty"`
+	Decision *DecisionRequest `json:"decision,omitempty"`
+}
+
+// DecisionRequest carries state and typed questions, but cannot name an endpoint, model or key.
+type DecisionRequest struct {
+	State     json.RawMessage               `json:"state"`
+	Questions map[string]agentloop.Question `json:"questions"`
+}
+
+// DecisionAnswer omits provider diagnostics and connection settings.
+type DecisionAnswer struct {
+	Answers map[string]agentloop.Decision `json:"answers,omitempty"`
+	Fault   agentloop.Fault               `json:"fault,omitempty"`
+	// CallsUsed includes this batch and the call usage already stored before it.
+	CallsUsed int `json:"calls_used"`
 }
 
 // CallAnswer is what a call answered: the status, at most CallBodyLimit bytes of the body and
@@ -567,24 +597,27 @@ type CallRequest struct {
 // answer whose route recorded none carries status 0 and no body: the request landed, and what its
 // route answered was not kept.
 type CallAnswer struct {
-	Status      int    `json:"status"`
-	Body        []byte `json:"body"`
-	Cut         bool   `json:"cut"`
-	ContentType string `json:"content_type,omitempty"`
-	ETag        string `json:"etag,omitempty"`
-	Replayed    bool   `json:"replayed"`
+	Status      int             `json:"status"`
+	Body        []byte          `json:"body"`
+	Cut         bool            `json:"cut"`
+	ContentType string          `json:"content_type,omitempty"`
+	ETag        string          `json:"etag,omitempty"`
+	Replayed    bool            `json:"replayed"`
+	Decision    *DecisionAnswer `json:"decision,omitempty"`
 }
 
 // EndRequest ends the run's turn in State, done, waiting for its person, stopped or failed, with
 // Reason, adds what the turn spent to the run's budget, and names what the run's record offers
 // its person next (Offers): OfferContinue for a run a bound of its level stopped.
 type EndRequest struct {
-	Run        string   `json:"run"`
-	LeaseToken string   `json:"lease_token"`
-	State      string   `json:"state"`
-	Reason     string   `json:"reason,omitempty"`
-	Used       Budget   `json:"used"`
-	Offers     []string `json:"offers,omitempty"`
+	Run        string `json:"run"`
+	LeaseToken string `json:"lease_token"`
+	State      string `json:"state"`
+	Reason     string `json:"reason,omitempty"`
+	// Used.Calls counts only calls the worker made itself this turn. The server
+	// already reserved decision calls in the stored run budget.
+	Used   Budget   `json:"used"`
+	Offers []string `json:"offers,omitempty"`
 }
 
 // OfferContinue is the offer of a run a bound of its level stopped: a follow-up run of its
