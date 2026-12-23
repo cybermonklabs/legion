@@ -746,6 +746,7 @@ func resolvedCandidatesQuery() string {
 type Attributor struct {
 	mergeWindow        []string
 	mergeBotClaims     []string
+	verificationApps   []string
 	approvalCheck      mergewindow.ApprovalCheck
 	mergeableReadSince time.Time
 	candidatesQuery    string
@@ -779,6 +780,12 @@ func NewAttributor() *Attributor {
 // same list (cmd/dispatch's main, api.NewDeps). It answers a.
 func (a *Attributor) WithMergeWindow(repos []string) *Attributor {
 	a.mergeWindow = slices.Clone(repos)
+	return a
+}
+
+// WithVerificationApps excludes historical runs from Apps outside the active reader list.
+func (a *Attributor) WithVerificationApps(ids []string) *Attributor {
+	a.verificationApps = slices.Clone(ids)
 	return a
 }
 

@@ -61,7 +61,7 @@ func (startup *startupState) buildAppContext() (func(), bool) {
 	}
 	// Without NATS, the API cannot read CI verification stamps or determine the state of
 	// checks that use CI jobs as evidence.
-	windowRecords, settlerRecords := ciRecordReaders(natsClient)
+	windowRecords, settlerRecords := ciRecordReaders(natsClient, boot.VerificationAppIDs)
 	if natsClient != nil {
 		built.CIRecords = settlerRecords
 		built.CIStamps = ciRecordStamps{records: windowRecords}

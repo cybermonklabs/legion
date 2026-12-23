@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -192,7 +193,7 @@ func TestCompleteCheckRunPatchesStatusConclusionAndOutput(t *testing.T) {
 		}
 		_, _ = fmt.Fprint(w, `{"id":501}`)
 	})
-	if err := client.CompleteCheckRun(t.Context(), "token", "acme", "web", 501, "failure", "CI failed", "see the run"); err != nil {
+	if err := client.CompleteCheckRun(t.Context(), "token", "acme", "web", 501, "failure", "CI failed", "see the run", time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	sent := fake.last(t)

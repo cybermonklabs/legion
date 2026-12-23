@@ -63,7 +63,7 @@ func mergeGateReads(t *testing.T, pr record.PullRequest, skippedID int64) {
 	if i < 0 || pr.CheckRuns[i].ID != skippedID || pr.CheckRuns[i].Conclusion != record.RunSkipped {
 		t.Fatalf("the fence holds %+v; want daemon-go's skipped run %d as its newest run", pr.CheckRuns, skippedID)
 	}
-	if green := GreenContexts(pr); !slices.Contains(green, "daemon-go") {
+	if green := GreenContexts(pr, nil); !slices.Contains(green, "daemon-go") {
 		t.Fatalf("GreenContexts = %q; want daemon-go green, its newest run skipped", green)
 	}
 }

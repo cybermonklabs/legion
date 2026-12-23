@@ -145,8 +145,9 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 // check states settler's (api.Deps.CIRecords): it reads every key of the head under any case of the
 // repository's name (cistore.WithSettlerLookup), since the listener keys a record by the name as
 // each webhook spells it.
-func ciRecordReaders(client *bus.Client) (window, settler *cistore.ClientReader) {
-	return cistore.NewClientReader(client), cistore.NewClientReader(client, cistore.WithSettlerLookup())
+func ciRecordReaders(client *bus.Client, verificationApps []string) (window, settler *cistore.ClientReader) {
+	apps := cistore.WithReaderVerificationApps(verificationApps)
+	return cistore.NewClientReader(client, apps), cistore.NewClientReader(client, apps, cistore.WithSettlerLookup())
 }
 
 // ciRecordStamps is the CI verification read's view of a reader of the listener's CI record bucket

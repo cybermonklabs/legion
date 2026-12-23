@@ -301,9 +301,9 @@ type State struct {
 	// branch's rules name for the check; together the two hold the newest run of each check name
 	// per App, which the settlement names in check_runs_by_app (SummaryOf). It holds no run
 	// without an App and no run by the merge window or merge bot that matches that producer's
-	// own check. A same-name run from another App is still kept. Marked Dispatch verification
-	// runs stay readable by App without moving the snapshot; other App runs move it and re-arm
-	// the record (applyCheckRun). This map is left out where no
+	// own check. Marked Dispatch verification runs stay readable by their allowed App without
+	// moving the snapshot. Configured readers ignore older verification runs from other Apps
+	// without deleting them. This map is left out where no
 	// name has runs of two Apps, so such a record is written, hashed and settled in the bytes of
 	// the release before it. A listener or a Dispatch of an earlier release ignores it on read and
 	// drops it at its next write of the record, as it drops Check.Concluded, and its settlement
@@ -422,6 +422,78 @@ type State struct {
 	ExpiresAt     time.Time `json:"-"`
 	LastExpiresAt time.Time `json:"-"`
 	MultiKey      bool      `json:"-"`
+
+	// verificationApps belongs to the reader, not the durable record.
+	verificationApps []string
+}
+
+// WithVerificationApps returns a view whose CI readers ignore Dispatch verification runs from
+// other Apps, including runs stored before the list was set. It leaves the stored runs intact.
+// The caller must not modify ids while the view is in use.
+func (s State) WithVerificationApps(ids []string) State {
+	s.verificationApps = ids
+	return s
+}
+
+func foreignVerificationRun(ids []string, name, app string) bool {
+	return name == checknames.DispatchVerificationCheck && len(ids) != 0 && !slices.Contains(ids, app)
+}
+
+func (s State) ignoresVerificationRun(name, app string) bool {
+	return foreignVerificationRun(s.verificationApps, name, app)
+}
+
+// readsConcludedRun requires publisher attribution for configured verification readers:
+// the older-run fallback does not itself store an App.
+func (s State) readsConcludedRun(name string, run ConcludedRun) bool {
+	if run == (ConcludedRun{}) {
+		return false
+	}
+	if name != checknames.DispatchVerificationCheck || len(s.verificationApps) == 0 {
+		return true
+	}
+	for app, held := range s.ChecksByApp[name] {
+		if held.CheckRunID == run.CheckRunID && !s.ignoresVerificationRun(name, app) {
+			return true
+		}
+	}
+	return false
+}
+
+// VerificationMarked reports whether the admitted primary Dispatch verification run is marked.
+func (s State) VerificationMarked() bool {
+	const name = checknames.DispatchVerificationCheck
+	check, _ := s.readPrimaryCheck(name, s.Checks[name])
+	return check.Verification
+}
+
+func (s State) readPrimaryCheck(name string, check Check) (Check, bool) {
+	if !s.ignoresVerificationRun(name, check.AppID) {
+		return check, true
+	}
+	return s.allowedSecondaryVerificationCheck()
+}
+
+// allowedSecondaryVerificationCheck supplies the named result if the stored primary is foreign.
+// Keep the primary and those other App copies on disk unchanged for readers with the list unset.
+func (s State) allowedSecondaryVerificationCheck() (Check, bool) {
+	const name = checknames.DispatchVerificationCheck
+	var best AppRun
+	var publisher string
+	for app, run := range s.ChecksByApp[name] {
+		if s.ignoresVerificationRun(name, app) {
+			continue
+		}
+		if run.CheckRunID > best.CheckRunID || (run.CheckRunID == best.CheckRunID && app < publisher) {
+			best, publisher = run, app
+		}
+	}
+	if best.CheckRunID == 0 {
+		return Check{}, false
+	}
+	return Check{Name: name, CheckRunID: best.CheckRunID, AppID: publisher, Status: best.Status,
+		Conclusion: best.Conclusion, ObservedAt: best.ObservedAt, Verification: best.Verification,
+		VerificationUpdatedAt: best.VerificationUpdatedAt}, true
 }
 
 // recordSchema stamps every record this listener writes.
@@ -526,13 +598,13 @@ func (s State) Hash() string {
 }
 
 // snapshot is the fingerprint Hash writes, as its bytes: what the store's copy keeps of the
-// record's runs, suites and statuses (cachedRecord). The listener and Dispatch both compute
-// it, so this uses the stored marks, never the settings of the process now reading them.
+// record's runs, suites and statuses (cachedRecord). The listener and Dispatch compute it with
+// the same App list. Stored marks always exclude their runs, even when the list is unset.
 func (s State) snapshot() [sha256.Size]byte {
 	h := sha256.New()
 	checkNames := make([]string, 0, len(s.Checks))
 	for name, check := range s.Checks {
-		if !check.MergeWindow && !check.MergeBot && !check.Verification {
+		if !check.MergeWindow && !check.MergeBot && !check.Verification && !s.ignoresVerificationRun(name, check.AppID) {
 			checkNames = append(checkNames, name)
 		}
 	}
@@ -540,7 +612,7 @@ func (s State) snapshot() [sha256.Size]byte {
 	for _, name := range checkNames {
 		check := s.Checks[name]
 		h.Write([]byte("check\x00" + name + "\x00" + strconv.FormatUint(uint64(check.CheckRunID), 10) + "\x00" + check.Status + "\x00" + check.Conclusion + "\x01"))
-		if check.Concluded != (ConcludedRun{}) {
+		if s.readsConcludedRun(name, check.Concluded) {
 			h.Write([]byte("concluded\x00" + name + "\x00" + strconv.FormatUint(uint64(check.Concluded.CheckRunID), 10) + "\x00" + check.Concluded.Conclusion + "\x01"))
 		}
 	}
@@ -548,7 +620,7 @@ func (s State) snapshot() [sha256.Size]byte {
 		runs := s.ChecksByApp[name]
 		for _, app := range slices.Sorted(maps.Keys(runs)) {
 			run := runs[app]
-			if run.Verification {
+			if run.Verification || s.ignoresVerificationRun(name, app) {
 				continue
 			}
 			h.Write([]byte("app run\x00" + name + "\x00" + app + "\x00" + strconv.FormatUint(uint64(run.CheckRunID), 10) + "\x00" + run.Status + "\x00" + run.Conclusion + "\x01"))
@@ -1092,6 +1164,7 @@ func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) 
 		if err != nil {
 			return Carriage{}, err
 		}
+		st = st.WithVerificationApps(w.store.verificationApps)
 		stopped := held && stoppedAt(st, now)
 		if stopped && found.Key() == asked {
 			carriage.Stopped, carriage.Stop, carriage.Stream = true, stopOf(st, revision), stream
@@ -1223,6 +1296,7 @@ func (w *Writer) readHead(key string, entry nats.KeyValueEntry, err error) (Head
 	if err := json.Unmarshal(entry.Value(), &st); err != nil {
 		return HeadRecord{}, fmt.Errorf("cistore: the record of %s does not decode: %w", key, err)
 	}
+	st = st.WithVerificationApps(w.store.verificationApps)
 	if !stoppedAt(st, w.store.clock.Now().UnixMilli()) {
 		return unstoppedRecord(st, entry.Created()), nil
 	}
@@ -1243,6 +1317,7 @@ func (w *Writer) readHead(key string, entry nats.KeyValueEntry, err error) (Head
 	if err := json.Unmarshal(entry.Value(), &current); err != nil {
 		return HeadRecord{}, fmt.Errorf("cistore: the record of %s does not decode: %w", key, err)
 	}
+	current = current.WithVerificationApps(w.store.verificationApps)
 	if !stoppedAt(current, w.store.clock.Now().UnixMilli()) {
 		return unstoppedRecord(current, entry.Created()), nil
 	}
@@ -1305,8 +1380,8 @@ func carries(st State) bool {
 	if !st.Webhook {
 		return false
 	}
-	for _, check := range st.Checks {
-		if !check.Verification {
+	for name, check := range st.Checks {
+		if check, ok := st.readPrimaryCheck(name, check); ok && !check.Verification {
 			return true
 		}
 	}
@@ -1400,7 +1475,7 @@ func (c ciCache) CompleteRead(kvwatch.Read) {
 // loop hears of each once, and the commit index drops the key with it. Every row it stores comes
 // through Stored, which indexes the key under its commit.
 func newCICopy(s *Store) kvwatch.Copy[cachedRecord] {
-	return kvwatch.NewCopy(kvwatch.Rows[cachedRecord]{Decode: decodeRecord, Stored: s.storedLocked, Removed: s.removedLocked})
+	return kvwatch.NewCopy(kvwatch.Rows[cachedRecord]{Decode: s.decodeRecord, Stored: s.storedLocked, Removed: s.removedLocked})
 }
 
 // DecodeState is the state a put record of the bucket leaves, whose row the cache keeps
@@ -1654,7 +1729,7 @@ func (s *Store) storedAt(key string, revision uint64) (State, error) {
 	if err := json.Unmarshal(entry.Value(), &st); err != nil {
 		return State{}, err
 	}
-	return st, nil
+	return st.WithVerificationApps(s.verificationApps), nil
 }
 
 // WatchErr is the cache watcher's terminal error, or nil while it runs.
@@ -1691,8 +1766,8 @@ func (s *Store) WaitForCacheReady(ctx context.Context) error {
 	return s.watcher.WaitReady(ctx)
 }
 
-// RearmMarkReads gives a settled head a new publication when startup changes how
-// the listener reads its stored verification mark. The snapshot and verify answer stay valid.
+// RearmMarkReads gives a settled head a new publication when startup changes whether
+// the listener reads a verification App list. An unchanged CI snapshot stays verified.
 func (s *Store) RearmMarkReads(ctx context.Context) error {
 	if err := s.WaitForCacheReady(ctx); err != nil {
 		return err
@@ -1714,7 +1789,7 @@ func (s *Store) RearmMarkReads(ctx context.Context) error {
 			break
 		}
 		state, changed, err := s.casStateContext(ctx, key, func(st *State) (bool, error) {
-			if !st.SettledEmitted || st.Overflowed || st.SettledReadMarks == readMarks || st.markedVerificationRunID() == 0 {
+			if !st.SettledEmitted || st.Overflowed || st.SettledReadMarks == readMarks || st.storedVerificationRunID() == 0 {
 				return false, nil
 			}
 			rearm(st)
@@ -1731,7 +1806,7 @@ func (s *Store) RearmMarkReads(ctx context.Context) error {
 			s.logger.Info("dispatch verification marks read again: head re-armed",
 				slog.String("owner", state.Owner), slog.String("repo", state.Repo),
 				slog.String("number", state.Number), slog.String("sha", state.SHA),
-				slog.Uint64("check_run_id", uint64(state.markedVerificationRunID())))
+				slog.Uint64("check_run_id", uint64(state.storedVerificationRunID())))
 		}
 	}
 	s.logger.Info("dispatch verification marks read again", slog.Int("count", count))
@@ -1742,12 +1817,16 @@ func (s *Store) readsVerificationMarks() bool {
 	return len(s.verificationApps) != 0
 }
 
-func (st State) markedVerificationRunID() checkRunID {
-	check := st.Checks[checknames.DispatchVerificationCheck]
-	if check.Verification {
+func (st State) storedVerificationRunID() checkRunID {
+	const name = checknames.DispatchVerificationCheck
+	if check := st.Checks[name]; check.CheckRunID != 0 {
 		return check.CheckRunID
 	}
-	return 0
+	var id checkRunID
+	for _, run := range st.ChecksByApp[name] {
+		id = max(id, run.CheckRunID)
+	}
+	return id
 }
 
 // Record folds one check observation of a webhook into the per-commit state via CAS, waiting for
@@ -2243,7 +2322,7 @@ func (s *Store) applyNamedRun(st *State, observation contracts.CIObservation, ve
 		}
 	}
 	st.Checks[key] = next
-	if next.Verification && (!held || current.Verification) {
+	if next.Verification && (!held || current.Verification || foreignVerificationRun(s.verificationApps, key, current.AppID)) {
 		s.wakeForVerificationRun(st, next.appRun(), current.appRun())
 		return true
 	}
@@ -2315,6 +2394,17 @@ func appRunMayReplace(run, held AppRun) bool {
 }
 
 func verificationRunMayReplace(run, held AppRun) bool {
+	// Dispatch advances the completion time when it corrects a result. At the same instant a
+	// passing observation may be a stale replay, not evidence that a recorded failure cleared.
+	if run.CheckRunID != 0 && run.CheckRunID == held.CheckRunID &&
+		run.Status == "completed" && held.Status == "completed" &&
+		verificationMayPass(run.Conclusion) && !verificationMayPass(held.Conclusion) &&
+		cievidence.Conclusion(held.Conclusion).Class() != cievidence.ClassNotCompleted {
+		at := verificationResultTime(run.ObservedAt)
+		if !at.IsZero() && at.Equal(verificationResultTime(held.ObservedAt)) {
+			return false
+		}
+	}
 	return appRunMayReplace(run, held) || undatedVerificationBlocksPass(run, held)
 }
 
@@ -2459,7 +2549,7 @@ func (s *Store) verificationRun(observation contracts.CIObservation) bool {
 }
 
 func (s *Store) dropForeignVerificationRun(observation contracts.CIObservation) bool {
-	if len(s.verificationApps) == 0 || observation.CheckName != checknames.DispatchVerificationCheck || s.verificationRun(observation) {
+	if !foreignVerificationRun(s.verificationApps, observation.CheckName, observation.AppID) {
 		return false
 	}
 	if s.rememberForeignVerification(observation.CheckRunID) {
@@ -2749,7 +2839,7 @@ func MergeStates(states ...State) State {
 		}
 	}
 	merged := State{Owner: first.Owner, Repo: first.Repo, Number: first.Number, SHA: first.SHA,
-		Checks: map[string]Check{}, Suites: map[string]Suite{}}
+		Checks: map[string]Check{}, Suites: map[string]Suite{}, verificationApps: first.verificationApps}
 	byApp := map[string]map[string]AppRun{}
 	const verification = checknames.DispatchVerificationCheck
 	// Compare versions of the same run in each physical record before comparing records.
@@ -2786,9 +2876,13 @@ func MergeStates(states ...State) State {
 					current[ref] = recordResult{next, run.Conclusion}
 				}
 			}
-			keep(st.Checks[verification].appRun())
-			for _, run := range st.ChecksByApp[verification] {
-				keep(run)
+			if check := st.Checks[verification]; !st.ignoresVerificationRun(verification, check.AppID) {
+				keep(check.appRun())
+			}
+			for app, run := range st.ChecksByApp[verification] {
+				if !st.ignoresVerificationRun(verification, app) {
+					keep(run)
+				}
 			}
 		}
 	}
@@ -2815,11 +2909,19 @@ func MergeStates(states ...State) State {
 		}
 		for name, check := range st.Checks {
 			if name == verification {
+				var admitted bool
+				check, admitted = st.readPrimaryCheck(name, check)
+				if !admitted {
+					continue
+				}
 				check = st.verificationCheckRead(check)
 				if olderVerification(check.appRun()) {
 					continue
 				}
 				noteDated(check.appRun())
+				if !st.readsConcludedRun(name, check.Concluded) {
+					check.Concluded = ConcludedRun{}
+				}
 			}
 			held, ok := merged.Checks[name]
 			if !ok || checkOrder(name, check, held) > 0 {
@@ -2839,6 +2941,9 @@ func MergeStates(states ...State) State {
 			ranksAbove := appRunRanksAbove(name)
 			for app, run := range appRuns {
 				if name == verification {
+					if st.ignoresVerificationRun(name, app) {
+						continue
+					}
 					run = st.verificationRead(run)
 					if olderVerification(run) {
 						continue
@@ -3192,6 +3297,7 @@ func (s *Store) casRecord(ctx context.Context, kv bus.KeyValue, key string, upda
 		if err := json.Unmarshal(entry.Value(), &state); err != nil {
 			return State{}, 0, false, err
 		}
+		state = state.WithVerificationApps(s.verificationApps)
 		ok, err := apply(&state)
 		if err != nil {
 			return State{}, 0, false, err
@@ -3332,6 +3438,7 @@ func (s *Store) ClaimStillHeld(key string, generation uint64, hash, claimID stri
 	if err := json.Unmarshal(entry.Value(), &state); err != nil {
 		return State{}, false, err
 	}
+	state = state.WithVerificationApps(s.verificationApps)
 	held := !state.SettledEmitted &&
 		state.Generation == generation &&
 		state.Claim.sameHolder(claimID, generation, claimedAt) &&
@@ -3468,7 +3575,7 @@ func (s *Store) MarkSettled(key string, published State) (bool, error) {
 // published, and needs a settlement of its own.
 func settlementWakeRunsChanged(current, published State) bool {
 	for name, check := range current.Checks {
-		if !check.MergeWindow && !check.Verification {
+		if (!check.MergeWindow && !check.Verification) || current.ignoresVerificationRun(name, check.AppID) {
 			continue
 		}
 		previous := published.Checks[name]
@@ -3483,6 +3590,9 @@ func settlementWakeRunsChanged(current, published State) bool {
 	}
 	const verification = checknames.DispatchVerificationCheck
 	for app, run := range current.ChecksByApp[verification] {
+		if current.ignoresVerificationRun(verification, app) {
+			continue
+		}
 		previous := published.ChecksByApp[verification][app]
 		if named := published.Checks[verification]; named.AppID == app {
 			previous = named.appRun()
@@ -3613,8 +3723,8 @@ func suiteHolds(suite Suite) bool {
 // hasCheckRunID reports whether one of st's checks has a run id; a record whose checks have none
 // does not settle (SettlementReady), and its held line names it (logHeld).
 func hasCheckRunID(st State) bool {
-	for _, check := range st.Checks {
-		if check.CheckRunID > 0 && !check.Verification {
+	for name, check := range st.Checks {
+		if check, ok := st.readPrimaryCheck(name, check); ok && check.CheckRunID > 0 && !check.Verification {
 			return true
 		}
 	}
@@ -3625,8 +3735,9 @@ func terminal(st State) bool {
 	if len(st.Checks) == 0 {
 		return false
 	}
-	for _, check := range st.Checks {
-		if check.Verification {
+	for name, check := range st.Checks {
+		check, admitted := st.readPrimaryCheck(name, check)
+		if !admitted || check.Verification {
 			continue
 		}
 		switch classify(check) {

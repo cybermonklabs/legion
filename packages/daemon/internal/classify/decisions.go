@@ -1108,6 +1108,7 @@ func ApplySettlement(pr record.PullRequest, candidate SettlementCandidate) (reco
 	if classified != SettlementNewer {
 		return pr, false
 	}
+	pr = withoutForeignVerification(pr, candidate)
 	fence := mergeAttemptSets(pr.CheckRuns, stampedRuns(candidate))
 	outcome := concludedBy(fence, EffectiveOutcome(pr, candidate))
 	pr.CheckRuns = fence
@@ -1576,7 +1577,7 @@ func MergeStateReadOnce(issue record.Issue) bool {
 //   - Every other phase (conflictDecidedByBaseRules) needs a head that merges:
 //     record.ConflictRulesUnread when the base's rules are unread, record.ConflictRequiresCurrent
 //     when a rule requires the head to be current with the base, whatever the head's checks;
-//     then, where a required context is not in green (notGreen; RequiredWithNoPass names each),
+//     then, where a required check is not green (RequiredWithNoPass names each),
 //     empty while the read showed a check of the head still running (record.HeadChecksRunning)
 //     and record.ConflictCheckNotGreen otherwise; and empty when every required context is in
 //     green.
@@ -1660,13 +1661,8 @@ func ConflictReadsHeadChecks(current phase.Phase, hold *record.Hold, reviewerRun
 	return reviewOpen(current, hold, reviewerRuns) && ReviewedConflictingHead(reviewer, &pr)
 }
 
-// RequiredWithNoPass is each context the base's rules require (record.BaseRules.Required) that
-// is not in green, the contexts green on the head, sorted (GreenContexts): the required checks
-// with no pass on the head, in the order of rules.Required, which holds each once and sorted, and
-// nil when rules is nil or every required context is in green. Where ConflictNeedsMerge decides a
-// confirmed conflict by the base's rules (conflictDecidedByBaseRules), it answers
-// record.ConflictCheckNotGreen on these unless the read showed a check of the head still running,
-// and the ask names them (record.MergeForwardMessage.Checks).
+// RequiredWithNoPass names the required contexts absent from green (GreenContexts), in the
+// order of rules.Required. The returned names are included in a merge-forward request.
 func RequiredWithNoPass(rules *record.BaseRules, green []string) []string {
 	if rules == nil {
 		return nil
@@ -1680,12 +1676,33 @@ func RequiredWithNoPass(rules *record.BaseRules, green []string) []string {
 	return missing
 }
 
-// notGreen says whether context is not in green, the contexts green on the head, sorted
-// (GreenContexts): the one test of a required context with no pass on the head, which
-// ConflictNeedsMerge and RequiredWithNoPass read.
 func notGreen(green []string, context string) bool {
 	at := sort.SearchStrings(green, context)
 	return at == len(green) || green[at] != context
+}
+
+// verificationConclusionAtHead reads a physical run from the requested App, never a status or
+// a conclusion inferred from the CI groups. The named run carries the other Apps' results for
+// the same head.
+func verificationConclusionAtHead(pr *record.PullRequest, appID int64) (string, bool) {
+	if pr == nil || pr.HeadSHA == "" {
+		return "", false
+	}
+	for i := range pr.CheckRuns {
+		run := &pr.CheckRuns[i]
+		if run.Name != "Dispatch verification" || run.Head != pr.HeadSHA {
+			continue
+		}
+		if run.AppID == appID && run.ID > 0 {
+			return run.GitHubConclusion, true
+		}
+		for result := range record.SecondaryVerificationResults(run.SecondaryVerificationAppResults) {
+			if result.AppID == appID {
+				return result.Conclusion, true
+			}
+		}
+	}
+	return "", false
 }
 
 // technicalReviewNeedsMerge is ConflictNeedsMerge's answer in an open review after a technical handoff
@@ -1694,8 +1711,8 @@ func notGreen(green []string, context string) bool {
 //
 //   - The read does not show concluded checks (record.HeadChecksConcluded): empty, whatever the rules.
 //   - The base's rules are unread: record.ConflictRulesUnread.
-//   - A required check has no result on this head, neither a check run nor a commit status
-//     (hasCheckResultAtHead): record.ConflictCheckNotGreen.
+//   - A required check has no result on this head. A pinned verification check needs a run
+//     from its App; other checks accept either a run or a commit status (hasCheckResultAtHead).
 //   - Otherwise: empty. A strict rule, or a required check that failed on this head, does not
 //     request a merge after the handoff.
 func technicalReviewNeedsMerge(pr *record.PullRequest, rules *record.BaseRules) record.ConflictWhy {
@@ -1706,6 +1723,14 @@ func technicalReviewNeedsMerge(pr *record.PullRequest, rules *record.BaseRules) 
 		return record.ConflictRulesUnread
 	}
 	for _, required := range rules.Required {
+		if required == "Dispatch verification" && len(rules.VerificationApps) > 0 {
+			for _, appID := range rules.VerificationApps {
+				if _, found := verificationConclusionAtHead(pr, appID); !found {
+					return record.ConflictCheckNotGreen
+				}
+			}
+			continue
+		}
 		if !hasCheckResultAtHead(pr, required) {
 			return record.ConflictCheckNotGreen
 		}
@@ -1755,28 +1780,38 @@ func MergeComesNext(current phase.Phase, hold *record.Hold, line []phase.Phase) 
 	return false
 }
 
-// GreenContexts is every context green on the pull request's current head, each once and sorted:
-// the name of each check run GitHub reported on that head that concluded succeeded or skipped
-// (HeadRuns, record.RunSucceeded, record.RunSkipped), and, while a settlement stands for the head
-// (Settled), the context of each commit status the record keeps for the head
-// (record.CommitStatus.StampedWith) whose state is success. A required context is matched by its
-// name alone, as a check run's name or a status's context; GitHub's integration id is not
-// compared. A status counts only on a settled head, since the record keeps the statuses of its
-// checked head, and a status kept for another head says nothing of this one.
-//
-// A skipped run is green as a succeeded one is, since GitHub's branch protection takes a skipped
-// required check as passing: so ConflictNeedsMerge answers for a skipped run exactly as for a
-// succeeded one (dispatch://INFRA-4135 R2), and a required check whose run skipped does not by
-// itself make the daemon merge the base forward at once (record.ConflictCheckNotGreen).
-func GreenContexts(pr record.PullRequest) []string {
+// GreenContexts lists the green contexts on the current head, once each, in name order.
+// An unpinned context counts a succeeded or skipped run or, on a settled head, a successful
+// status stamped with that head. For pinned Dispatch verification, every App the rules pin
+// must have a run with GitHub's exact success conclusion at the current head.
+func GreenContexts(pr record.PullRequest, rules *record.BaseRules) []string {
 	var green []string
+	pinned := rules != nil && len(rules.VerificationApps) > 0
+	if pinned {
+		passed := true
+		for _, appID := range rules.VerificationApps {
+			if word, _ := verificationConclusionAtHead(&pr, appID); word != "success" {
+				passed = false
+				break
+			}
+		}
+		if passed {
+			green = append(green, "Dispatch verification")
+		}
+	}
 	for _, run := range HeadRuns(pr) {
+		if pinned && run.Name == "Dispatch verification" {
+			continue
+		}
 		if run.Conclusion == record.RunSucceeded || run.Conclusion == record.RunSkipped {
 			green = append(green, run.Name)
 		}
 	}
 	if Settled(pr) {
 		for _, status := range pr.Statuses {
+			if pinned && status.Context == "Dispatch verification" {
+				continue
+			}
 			if status.StampedWith(pr.HeadSHA) && status.State == record.CommitStatusSuccess {
 				green = append(green, status.Context)
 			}

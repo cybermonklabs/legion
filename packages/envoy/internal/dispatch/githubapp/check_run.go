@@ -107,9 +107,11 @@ func (c *Client) CheckRunAnnotationMessages(ctx context.Context, token, owner, r
 
 // CheckRunPost is a check run's commit, external identity, output and status. An empty status
 // means completed; in_progress omits the conclusion and completion time.
+// A zero CompletedAt uses the client's clock for completed runs.
 type CheckRunPost struct {
 	Name, HeadSHA, Conclusion, Title, Summary, ExternalID string
 	Status                                                string
+	CompletedAt                                           time.Time
 }
 
 // checkRunOutput is a check run's output as GitHub takes it.
@@ -138,7 +140,7 @@ func (c *Client) CreateCheckRun(ctx context.Context, token, owner, repo string, 
 	}
 	if status == "completed" {
 		payload["conclusion"] = run.Conclusion
-		payload["completed_at"] = c.now().UTC().Format(time.RFC3339)
+		payload["completed_at"] = c.completionTime(run.CompletedAt)
 	}
 	body, err := c.writeRepositoryJSON(ctx, token, http.MethodPost, RepoPath(owner, repo)+"/check-runs", http.StatusCreated, payload)
 	if err != nil {
@@ -165,15 +167,22 @@ func (c *Client) UpdateCheckRunOutput(ctx context.Context, token, owner, repo st
 	return err
 }
 
-// CompleteCheckRun completes a previously posted check run.
-func (c *Client) CompleteCheckRun(ctx context.Context, token, owner, repo string, id int64, conclusion, title, summary string) error {
+// CompleteCheckRun completes a previously posted check run. A zero completedAt uses the client's clock.
+func (c *Client) CompleteCheckRun(ctx context.Context, token, owner, repo string, id int64, conclusion, title, summary string, completedAt time.Time) error {
 	if c == nil {
 		return ErrNoAppKey
 	}
 	_, err := c.writeRepositoryJSON(ctx, token, http.MethodPatch, RepoPath(owner, repo)+"/check-runs/"+strconv.FormatInt(id, 10), http.StatusOK,
-		map[string]any{"status": "completed", "conclusion": conclusion, "completed_at": c.now().UTC().Format(time.RFC3339),
+		map[string]any{"status": "completed", "conclusion": conclusion, "completed_at": c.completionTime(completedAt),
 			"output": checkRunOutput{Title: title, Summary: summary}})
 	return err
+}
+
+func (c *Client) completionTime(at time.Time) string {
+	if at.IsZero() {
+		at = c.now()
+	}
+	return at.UTC().Format(time.RFC3339)
 }
 
 // CheckRunsAt lists check runs with name at the exact commit sha, every page GitHub's Link names,

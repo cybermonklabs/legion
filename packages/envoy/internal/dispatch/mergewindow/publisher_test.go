@@ -124,8 +124,69 @@ func TestThePublisherPatchesTheTitleOfAnUnchangedConclusion(t *testing.T) {
 	post.Title, post.Revision = "Different title", 18
 	out := f.publish(post)
 	writes := f.Posted()
-	if !out.Complete || out.Patched != 1 || len(writes) != 2 || writes[1].Method != http.MethodPatch || writes[1].ID != writes[0].ID || writes[1].Conclusion != "" || writes[1].Title != "Different title" {
+	if !out.Complete || out.Patched != 1 || len(writes) != 2 || writes[1].Method != http.MethodPatch || writes[1].ID != writes[0].ID ||
+		writes[1].Conclusion != "" || !writes[1].CompletedAt.IsZero() || writes[1].Title != "Different title" {
 		t.Fatalf("want an output-only patch, got %+v, %+v", out, writes)
+	}
+}
+
+func TestThePublisherAdvancesCompletionWhenFailureBecomesSuccess(t *testing.T) {
+	f := newPublisher(t)
+	// Offset the fake clock so the baseline's wall clock cannot accidentally satisfy the wire assertion.
+	now := time.Now().UTC().Truncate(time.Second).Add(-time.Minute + 250*time.Millisecond)
+	f.Clock = clocktest.New(now)
+	f.publisher.Clock = f.Clock
+	post := f.post("failure")
+	f.publish(post)
+
+	// A fresh publisher must find the previous wire value in the journal.
+	f.publisher = &mergewindow.CheckPublisher{Pool: f.Store.Pool, GitHub: f.publisher.GitHub,
+		CheckName: publisherCheck, Tables: mergewindow.CheckRunTables, Clock: f.Clock}
+	f.Clock.Advance(500 * time.Millisecond)
+	post.Conclusion, post.Revision = "success", 18
+	out := f.publish(post)
+	writes := f.Posted()
+	if !out.Complete || out.Updated != 1 || len(writes) != 2 ||
+		writes[0].Method != http.MethodPost || writes[0].Conclusion != "failure" ||
+		writes[1].Method != http.MethodPatch || writes[1].ID != writes[0].ID || writes[1].Conclusion != "success" {
+		t.Fatalf("want a failure followed by a success on the same run: %+v, writes=%+v", out, writes)
+	}
+	want := now.Truncate(time.Second).Add(time.Second)
+	if got := writes[1].CompletedAt; !got.After(writes[0].CompletedAt) || !got.Equal(want) {
+		t.Fatalf("success completed_at = %s, want %s (one second after failure at %s)", got, want, writes[0].CompletedAt)
+	}
+	if got := writes[0].CompletedAt; !got.Equal(now.Truncate(time.Second)) {
+		t.Fatalf("initial failure completed_at = %s, want %s", got, now.Truncate(time.Second))
+	}
+
+	f.Clock.Advance(5 * time.Second)
+	post.Conclusion, post.Revision = "failure", 19
+	if out := f.publish(post); !out.Complete || out.Updated != 1 {
+		t.Fatalf("later failure did not update the run: %+v", out)
+	}
+	writes = f.Posted()
+	if len(writes) != 3 || writes[2].ID != writes[0].ID || writes[2].Conclusion != "failure" ||
+		!writes[2].CompletedAt.Equal(now.Truncate(time.Second).Add(5*time.Second)) {
+		t.Fatalf("later failure did not use the current second on the same run: %+v", writes)
+	}
+}
+
+func TestThePublisherReadsCompletionForAnExistingRunWithoutAWatermark(t *testing.T) {
+	f := newPublisher(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	f.Clock = clocktest.New(now)
+	f.publisher.Clock = f.Clock
+	post := f.post("failure")
+	f.publish(post)
+	f.Exec(`update check_run_verdicts set completed_at=null, posted_at=$1 where check_name=$2`,
+		now.Add(-time.Minute), publisherCheck)
+
+	post.Conclusion, post.Revision = "success", 18
+	out := f.publish(post)
+	writes := f.Posted()
+	if !out.Complete || out.Updated != 1 || len(writes) != 2 ||
+		writes[1].ID != writes[0].ID || !writes[1].CompletedAt.Equal(now.Add(time.Second)) {
+		t.Fatalf("existing run did not advance from its GitHub completion time: %+v, writes=%+v", out, writes)
 	}
 }
 
@@ -205,6 +266,17 @@ func TestALostCreateOfTheCheckRunJournalIsFoundByItsExternalID(t *testing.T) {
 	}
 	if id, rev, _, _, confirmed := f.row(post.Head); id != writes[0].ID || rev != 17 || !confirmed {
 		t.Fatalf("wrong recovered run: id=%d revision=%d confirmed=%t", id, rev, confirmed)
+	}
+
+	// A successor with a slower clock still advances from the adopted run's wire value.
+	f.publisher = &mergewindow.CheckPublisher{Pool: f.Store.Pool, GitHub: f.publisher.GitHub,
+		CheckName: publisherCheck, Tables: mergewindow.CheckRunTables, Clock: clocktest.New(writes[0].CompletedAt)}
+	post.Conclusion, post.Revision = "success", 18
+	out = f.publish(post)
+	recovered := f.Posted()
+	if !out.Complete || out.Updated != 1 || len(recovered) != 2 || recovered[1].ID != writes[0].ID ||
+		!recovered[1].CompletedAt.Equal(writes[0].CompletedAt.Add(time.Second)) {
+		t.Fatalf("completion did not advance from the adopted run's wire time: %+v, writes=%+v", out, recovered)
 	}
 }
 
@@ -376,6 +448,34 @@ func TestThePublisherRetriesALostConclusionUpdateInPlace(t *testing.T) {
 	}
 	if id, rev, _, conclusion, confirmed := f.row(post.Head); id != writes[0].ID || rev != 18 || conclusion != "failure" || !confirmed {
 		t.Fatalf("wrong recovered publication: run=%d revision=%d conclusion=%s confirmed=%t", id, rev, conclusion, confirmed)
+	}
+}
+
+func TestThePublisherAdvancesPastACompletionWithALostAnswer(t *testing.T) {
+	f := newPublisher(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	f.Clock = clocktest.New(now)
+	f.publisher.Clock = f.Clock
+	post := f.post("failure")
+	f.publish(post)
+
+	f.FaultNextCheckPatch(http.StatusBadGateway)
+	post.Conclusion, post.Revision = "success", 18
+	if out := f.publish(post); out.Complete || out.Updated != 0 {
+		t.Fatalf("a lost completion was acknowledged: %+v", out)
+	}
+
+	f.publisher = &mergewindow.CheckPublisher{Pool: f.Store.Pool, GitHub: f.publisher.GitHub,
+		CheckName: publisherCheck, Tables: mergewindow.CheckRunTables, Clock: f.Clock}
+	post.Conclusion, post.Revision = "failure", 19
+	if out := f.publish(post); out.Updated != 1 || out.Complete {
+		t.Fatalf("failure must update the run and keep the unresolved success owed: %+v", out)
+	}
+	writes := f.Posted()
+	if len(writes) != 3 || writes[1].ID != writes[0].ID || writes[2].ID != writes[0].ID ||
+		writes[1].Conclusion != "success" || writes[2].Conclusion != "failure" ||
+		!writes[1].CompletedAt.Equal(now.Add(time.Second)) || !writes[2].CompletedAt.Equal(now.Add(2*time.Second)) {
+		t.Fatalf("want consecutive seconds on the same run despite the lost answer: %+v", writes)
 	}
 }
 

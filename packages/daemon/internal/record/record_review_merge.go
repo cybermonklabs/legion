@@ -270,7 +270,8 @@ const (
 //
 // Required is every required status-check context, each once and sorted: the contexts of each
 // `required_status_checks` rule the base's rulesets apply, then a classic protection rule's
-// `contexts` and `checks[].context`. Strict is whether a ruleset's rule sets
+// `contexts` and `checks[].context`. VerificationApps holds the positive App IDs pinned for
+// Dispatch verification, each once and sorted. Strict is whether a ruleset's rule sets
 // `strict_required_status_checks_policy`; a classic rule is read as not strict, since the answer
 // the daemon can read of it carries no such field, so its required contexts decide as a
 // ruleset's do. Unread is "" when the read answered, and otherwise why it failed (the HTTP status
@@ -279,7 +280,8 @@ const (
 // of a plan that holds neither rulesets nor classic protection, so it reads as no rules (Required
 // empty, Unread "").
 type BaseRules struct {
-	Required []string
-	Strict   bool
-	Unread   string
+	Required         []string
+	VerificationApps []int64 `json:",omitempty"`
+	Strict           bool
+	Unread           string
 }

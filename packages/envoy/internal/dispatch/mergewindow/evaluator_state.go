@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -317,8 +318,9 @@ func (l *publicationLease) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 
 // beginPublication journals attempt's write at head before it is sent. A hold that is not zero
 // becomes the attempt's success_held_until and its next read, so they hold even if the pass that
-// sends the write ends before its answer.
-func (j publicationJournal) beginPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo, head string, create, invalidate bool, hold time.Time) error {
+// sends the write ends before its answer. A completion update also journals its wire time, since
+// a successor may have to update the same run before GitHub answers this attempt.
+func (j publicationJournal) beginPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo, head string, create, invalidate bool, hold time.Time, runID int64, completedAt time.Time) error {
 	tx, err := lease.Begin(ctx)
 	if err != nil {
 		return err
@@ -332,6 +334,17 @@ func (j publicationJournal) beginPublication(ctx context.Context, lease *pgxpool
 		success_held_until=$5, observe_after=$5 where id=$1/*check*/`, attempt, repo, head, create, held); err != nil {
 		return err
 	}
+	if !create && !completedAt.IsZero() {
+		tag, err := tx.Exec(ctx, `update check_run_verdicts set confirmed=false, completed_at=$5
+			where repo=$1 and head_sha=$2 and check_name=$3 and check_run_id=$4`, repo, head, j.checkName, runID, completedAt)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return fmt.Errorf("no journal row for check run %d at %s", runID, head)
+		}
+		return tx.Commit(ctx)
+	}
 	if invalidate {
 		if _, err = j.exec(ctx, tx, `update merge_window_verdicts set confirmed=false where repo=$1 and head_sha=$2/*check*/`, repo, head); err != nil {
 			return err
@@ -340,7 +353,7 @@ func (j publicationJournal) beginPublication(ctx context.Context, lease *pgxpool
 	return tx.Commit(ctx)
 }
 
-func (j publicationJournal) refusePublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo, head string, invalidate, confirmed bool) error {
+func (j publicationJournal) refusePublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo, head string, invalidate bool, row verdictRow, restoreCompletion bool) error {
 	tx, err := lease.Begin(ctx)
 	if err != nil {
 		return err
@@ -349,8 +362,15 @@ func (j publicationJournal) refusePublication(ctx context.Context, lease *pgxpoo
 	if _, err = j.exec(ctx, tx, `update merge_window_post_attempts set unresolved=false where id=$1/*check*/`, attempt); err != nil {
 		return err
 	}
+	if invalidate && restoreCompletion {
+		if _, err = tx.Exec(ctx, `update check_run_verdicts set confirmed=$5, completed_at=$6
+			where repo=$1 and head_sha=$2 and check_name=$3 and check_run_id=$4`, repo, head, j.checkName, row.id, row.confirmed, row.completedAt); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
 	if invalidate {
-		if _, err = j.exec(ctx, tx, `update merge_window_verdicts set confirmed=$3 where repo=$1 and head_sha=$2/*check*/`, repo, head, confirmed); err != nil {
+		if _, err = j.exec(ctx, tx, `update merge_window_verdicts set confirmed=$3 where repo=$1 and head_sha=$2/*check*/`, repo, head, row.confirmed); err != nil {
 			return err
 		}
 	}
@@ -709,8 +729,9 @@ func (j publicationJournal) latestPublication(e *Evaluator, ctx context.Context,
 		Total *int `json:"total_count"`
 		Runs  []struct {
 			publicationRun
-			Conclusion string
-			Output     struct{ Title, Summary string }
+			Conclusion  string
+			Output      struct{ Title, Summary string }
+			CompletedAt *time.Time `json:"completed_at"`
 		} `json:"check_runs"`
 	}
 	if err := json.Unmarshal(body, &latest); err != nil {
@@ -725,6 +746,9 @@ func (j publicationJournal) latestPublication(e *Evaluator, ctx context.Context,
 			return observed, errors.New("GitHub's check observation did not identify the requested App, head and check")
 		}
 		observed.latest = verdictRow{id: run.ID, conclusion: run.Conclusion, title: run.Output.Title, summary: summarySHA(run.Output.Summary), confirmed: true, appID: appID}
+		if j.checkName == checknames.DispatchVerificationCheck {
+			observed.latest.completedAt = run.CompletedAt
+		}
 	}
 	seen := map[int64]bool{}
 	expected := -1

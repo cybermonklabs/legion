@@ -622,7 +622,7 @@ func TestTheWindowReconcileReadsAMarkAsAbsentWithNoApp(t *testing.T) {
 		state := cistore.State{Owner: "acme", Repo: "widgets", Number: "7", SHA: "head-7", Generation: 1,
 			Checks: map[string]cistore.Check{
 				"ci-ok":                 {Name: "ci-ok", CheckRunID: 1, Status: "completed", Conclusion: "success"},
-				"Dispatch verification": {Name: "Dispatch verification", CheckRunID: 2, Status: "completed", Conclusion: "failure", Verification: true},
+				"Dispatch verification": {Name: "Dispatch verification", AppID: "5341305", CheckRunID: 2, Status: "completed", Conclusion: "failure", Verification: true},
 			}}
 		ci.set(state, true, nil)
 		runWindowChecksRead(t, r)
@@ -633,6 +633,31 @@ func TestTheWindowReconcileReadsAMarkAsAbsentWithNoApp(t *testing.T) {
 		if !configured && (len(got.view.Failed.Checks) != 1 || got.view.Failed.Checks[0] != "Dispatch verification") {
 			t.Fatalf("recorded failing checks = %v, want the verification run", got.view.Failed.Checks)
 		}
+	}
+}
+
+func TestWindowReconcileDropsVerificationFromAnUnlistedAppAfterEnabling(t *testing.T) {
+	t.Parallel()
+	r, ci := seedWindowChecksOrder(t, "")
+	const name = "Dispatch verification"
+	state := cistore.State{Owner: "acme", Repo: "widgets", Number: "7", SHA: "head-7", Generation: 1,
+		Checks: map[string]cistore.Check{
+			"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "completed", Conclusion: "success"},
+			name:    {Name: name, AppID: "41", CheckRunID: 300, Status: "completed", Conclusion: "failure"},
+		}}
+	ci.set(state, true, nil)
+	runWindowChecksRead(t, r)
+	if got := windowStoredChecks(t, r); !slices.Contains(got.view.Failed.Checks, name) {
+		t.Fatalf("unconfigured window did not record the foreign failure: %+v", got.view)
+	}
+	r.WithVerificationApps([]string{"5341305"})
+	ci.set(state, true, nil)
+	runWindowChecksRead(t, r)
+	got := windowStoredChecks(t, r).view
+	if slices.Contains(got.Failed.Checks, name) || slices.ContainsFunc(windowAppRuns(got), func(run cistore.CheckRunRef) bool {
+		return run.Name == name && run.AppID == 41
+	}) {
+		t.Errorf("configured window kept the previously recorded foreign verification run: %+v", got)
 	}
 }
 

@@ -108,6 +108,7 @@ type GitHub struct {
 	failStatus    int
 	failCount     int
 	failBody      string
+	patchFault    int
 	writers       map[string]bool
 	scopedRepos   []string
 	attempts      int
@@ -581,6 +582,13 @@ func NewPublicationGitHub(t *testing.T) (*GitHub, *githubapp.Client) {
 	t.Helper()
 	gh := &GitHub{t: t, checks: "write", nextRun: 1000, runs: map[int64]string{}}
 	return gh, appClient(t, gh)
+}
+
+// FaultNextCheckPatch applies the patch and returns an error instead of its receipt.
+func (g *GitHub) FaultNextCheckPatch(status int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.patchFault = status
 }
 
 // NewHarness seeds the caller's migrated test database with Repo at the origin's main, read
@@ -1208,6 +1216,9 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 				if p.Conclusion != "" {
 					run.Conclusion = p.Conclusion
 				}
+				if !p.CompletedAt.IsZero() {
+					run.CompletedAt = p.CompletedAt
+				}
 				accepted[p.ID] = run
 			}
 		}
@@ -1250,7 +1261,14 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 			g.encode(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
 			return
 		}
-		g.encode(w, http.StatusOK, map[string]any{"id": id, "name": checknames.MergeWindowCheck, "head_sha": head, "app": map[string]any{"id": g.runApp(id)}})
+		name, completedAt := g.latestCheckName(id), time.Time{}
+		for _, run := range g.posted {
+			if run.ID == id && !run.CompletedAt.IsZero() {
+				completedAt = run.CompletedAt
+			}
+		}
+		g.encode(w, http.StatusOK, map[string]any{"id": id, "name": name, "head_sha": head,
+			"app": map[string]any{"id": g.runApp(id)}, "completed_at": completedAt})
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/installation"):
 		owner, _, _ := strings.Cut(strings.TrimPrefix(path, "/repos/"), "/")
 		id := g.installations[owner]
@@ -1387,13 +1405,20 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		var patch struct {
 			Conclusion, Status string
 			Output             struct{ Title, Summary string }
+			CompletedAt        time.Time `json:"completed_at"`
 		}
 		head, ok := g.runs[id]
 		if err := json.NewDecoder(r.Body).Decode(&patch); err != nil || !ok {
 			g.t.Errorf("a patch of run %d: %v (known run %v)", id, err, ok)
 		}
 		g.posted = append(g.posted, PostedCheckRun{Method: http.MethodPatch, ID: id, Name: g.latestCheckName(id), Status: patch.Status, Conclusion: patch.Conclusion, Head: head, Title: patch.Output.Title, Summary: patch.Output.Summary,
-			Token: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")})
+			Token: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), CompletedAt: patch.CompletedAt})
+		if g.patchFault != 0 {
+			status := g.patchFault
+			g.patchFault = 0
+			g.encode(w, status, map[string]any{"message": "injected answer to a patch GitHub took"})
+			return
+		}
 		g.encode(w, http.StatusOK, map[string]any{"id": id})
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/repos/"+Repo+"/pulls/"):
 		g.pullAnswer(w, path)

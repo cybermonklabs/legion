@@ -305,4 +305,14 @@ func TestWindowAndBotReadThePinnedVerificationAppAfterCutover(t *testing.T) {
 		t.Fatal(err)
 	}
 	deliver(false)
+	run.Conclusion = "success"
+	if err := records.Record(t.Context(), run); err != nil {
+		t.Fatal(err)
+	}
+	deliver(false)
+	run.ObservedAt = "2026-11-22T00:10:01Z"
+	if err := records.Record(t.Context(), run); err != nil {
+		t.Fatal(err)
+	}
+	deliver(true)
 }

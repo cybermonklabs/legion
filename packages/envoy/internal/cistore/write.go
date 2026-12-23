@@ -10,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 )
@@ -137,7 +138,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 					return State{}, err
 				}
 			}
-			return st, nil
+			return st.WithVerificationApps(s.verificationApps), nil
 		}
 		st, err := stored()
 		if err != nil {
@@ -368,8 +369,28 @@ func boundsRefusal(key string, record, settlement int) error {
 // settlementSize is the size of the settlement st would publish, encoded as the summary loop sends
 // it; its topic travels in the protocol line, which a server's max payload does not count.
 func settlementSize(st State) (int, error) {
-	// Every record must fit even if the next listener starts without the App list.
-	env, err := settlementEnvelope(st, SummaryOf(st, false), time.Now().UnixMilli())
+	// Bound the unfiltered rollback view plus the App list, which a configured settlement adds.
+	rollback := SummaryOf(st.WithVerificationApps(nil), false)
+	rollback.VerificationApps = st.verificationApps
+	now := time.Now().UnixMilli()
+	size, err := encodedSettlementSize(st, rollback, now)
+	if err != nil || len(st.verificationApps) == 0 {
+		return size, err
+	}
+	// Filtering can add one CI group entry when an unmarked copy replaces a foreign primary
+	// in the read view. In that case, also size the actual configured payload.
+	const name = checknames.DispatchVerificationCheck
+	if st.ignoresVerificationRun(name, st.Checks[name].AppID) {
+		if fallback, ok := st.allowedSecondaryVerificationCheck(); ok && !fallback.Verification {
+			configured, err := encodedSettlementSize(st, SummaryOf(st, true), now)
+			return max(configured, size), err
+		}
+	}
+	return size, nil
+}
+
+func encodedSettlementSize(st State, summary Summary, now int64) (int, error) {
+	env, err := settlementEnvelope(st, summary, now)
 	if err != nil {
 		return 0, err
 	}

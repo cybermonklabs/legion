@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -208,29 +209,82 @@ func TestASecondaryVerificationAppChangeTellsTheLiveMerger(t *testing.T) {
 		Conclusion: record.RunSucceeded, GitHubConclusion: "success",
 		SecondaryVerificationAppResults: "5341305:200:failure;",
 	}}
-	messages := func() int {
-		count := 0
-		for _, token := range roleMessageTokens(t, rig.pool) {
-			if token == merger {
-				count++
+	messages := func() []string {
+		var bodies []string
+		for _, message := range roleMessagesOf(t, rig.pool, "LEGION-208") {
+			if message.Role == merger {
+				bodies = append(bodies, message.Body)
 			}
 		}
-		return count
+		return bodies
 	}
 	rig.apply("first-verification-result", fact)
-	if got := messages(); got != 1 {
+	if got := len(messages()); got != 1 {
 		t.Fatalf("role messages to the live merger after the first settlement = %d, want 1", got)
 	}
 	fact.Generation++
 	fact.CheckRuns[0].SecondaryVerificationAppResults = "5341305:200:success;"
 	rig.apply("secondary-app-result-changed", fact)
-	afterChange := messages()
+	notices := messages()
+	afterChange := len(notices)
 	if afterChange != 2 {
 		t.Errorf("role messages to the live merger after only the secondary App changed = %d, want 2", afterChange)
+	} else if body := notices[1]; !strings.Contains(body, `"Dispatch verification" from GitHub App 5341305 is now success`) || strings.Contains(body, "Nothing moved on it") {
+		t.Errorf("secondary verification notice omitted the change: %q", body)
 	}
 	fact.Generation++
 	rig.apply("secondary-app-result-repeated", fact)
-	if got := messages(); got != afterChange {
+	if got := len(messages()); got != afterChange {
 		t.Errorf("role messages to the live merger after repeating the result = %d, want the unchanged count %d", got, afterChange)
+	}
+}
+
+func TestConfiguredSettlementReplacesAnOlderForeignVerificationView(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRigForPR(t, nil, 70)
+	js := testJetStream(t)
+	defer startConsume(t, js, rig.pool, rig.engine, nil)()
+	const subject = "notifications.github.sjawhar.legion.pr.70.checks"
+	const name = "Dispatch verification"
+	publish := func(generation int, apps string, runs, failed string) {
+		t.Helper()
+		payload := fmt.Sprintf(`{"kind":"checks","repo":"sjawhar/legion","number":"70","sha":"head1","generation":%d,"snapshot":"snapshot-%d",
+			"check_runs":[{"name":"ci-ok","id":1,"conclusion":"success"},%s],"verification_apps":%s,
+			"failed":%s,"passed":{"count":1,"checks":["ci-ok"]},"cancelled":{"count":0,"checks":[]},
+			"queued":{"count":0,"checks":[]},"running":{"count":0,"checks":[]},"skipped":{"count":0,"checks":[]}}`,
+			generation, generation, runs, apps, failed)
+		id := fmt.Sprintf("configured-app-settlement-%d", generation)
+		wire, err := json.Marshal(map[string]any{"event_id": id, "source_event_id": id, "source": "github",
+			"topic": subject, "dedupe_key": id, "issued_at": wakeAt.UnixMilli(),
+			"payload_summary": "checks settled", "payload": payload, "trace_id": id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := js.Publish(t.Context(), subject, wire); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readGeneration := func(generation int64) record.PullRequest {
+		t.Helper()
+		var pr record.PullRequest
+		testwait.Eventually(t, "settlement recorded", func() bool {
+			pr = recordedPR(t, rig.pool, "LEGION-208")
+			return pr.Generation == generation
+		})
+		return pr
+	}
+	publish(1, "null", `{"name":"Dispatch verification","id":300,"app_id":41,"conclusion":"failure"}`,
+		`{"count":1,"checks":["Dispatch verification"]}`)
+	if pr := readGeneration(1); !slices.Contains(pr.Failing, name) {
+		t.Fatalf("the unset settlement did not record the foreign failure: %v", pr.Failing)
+	}
+	publish(2, `["5341305"]`, `{"name":"Dispatch verification","id":200,"app_id":5341305,"conclusion":"success"}`, `{"count":0,"checks":[]}`)
+	// A marker with its own newer run applies even on the old fence. Wait for it so that
+	// rejecting generation 2 fails at the assertion, not at the wait's deadline.
+	publish(3, "null", `{"name":"marker","id":301,"app_id":42,"conclusion":"success"}`, `{"count":0,"checks":[]}`)
+	pr := readGeneration(3)
+	i := slices.IndexFunc(pr.CheckRuns, func(run record.AttemptRun) bool { return run.Name == name })
+	if i < 0 || pr.CheckRuns[i].AppID != 5341305 || slices.Contains(pr.Failing, name) {
+		t.Errorf("configured settlement kept the foreign verification run: runs=%+v, failing=%v", pr.CheckRuns, pr.Failing)
 	}
 }

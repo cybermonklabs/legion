@@ -123,7 +123,7 @@ func TestConflictNeedsMergeAnswersTheFirstReasonThatHolds(t *testing.T) {
 		{"implementing, a plan with no rulesets: nothing is required", issueIn(phase.Implementing), phase.Order, settled(nil), &record.BaseRules{}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			contexts := GreenContexts(tc.pr)
+			contexts := GreenContexts(tc.pr, tc.rules)
 			got := ConflictNeedsMerge(tc.issue.Phase, tc.issue.Hold, reviewerRunsAt(tc.issue), tc.line, &tc.pr, nil, tc.rules, contexts)
 			if got != tc.want {
 				t.Fatalf("ConflictNeedsMerge = %q, want %q", got, tc.want)
@@ -176,7 +176,7 @@ func TestConflictNeedsMergeAfterTechnicalReviewDependsOnMissingChecks(t *testing
 				HeadChecks: tc.checks, CheckRuns: tc.runs}
 			joined := record.Issue{Phase: phase.Testing, Running: []record.RunningStep{{Phase: phase.Testing, Role: "reviewer"}}}
 			for _, at := range []record.Issue{issue, joined} {
-				if got := ConflictNeedsMerge(at.Phase, at.Hold, reviewerRunsAt(at), phase.Order, &pr, &reviewer, tc.rules, GreenContexts(pr)); got != tc.want {
+				if got := ConflictNeedsMerge(at.Phase, at.Hold, reviewerRunsAt(at), phase.Order, &pr, &reviewer, tc.rules, GreenContexts(pr, tc.rules)); got != tc.want {
 					t.Errorf("ConflictNeedsMerge(%s, running %+v) = %q, want %q", at.Phase, at.Running, got, tc.want)
 				}
 			}
@@ -270,7 +270,7 @@ func TestConflictNeedsMergeWaitsWhileTheHeadsChecksRun(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pr := record.PullRequest{State: record.PullRequestOpen, HeadSHA: head, ConflictingHead: head, CheckedHead: head, Failing: []string{},
 				HeadChecks: tc.checks, CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1, Head: head, Conclusion: record.RunSucceeded}}}
-			green := GreenContexts(pr)
+			green := GreenContexts(pr, tc.rules)
 			got := ConflictNeedsMerge(tc.issue.Phase, tc.issue.Hold, reviewerRunsAt(tc.issue), tc.line, &pr, nil, tc.rules, green)
 			if got != tc.want {
 				t.Fatalf("ConflictNeedsMerge = %q, want %q", got, tc.want)

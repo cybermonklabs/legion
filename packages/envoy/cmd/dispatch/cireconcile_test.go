@@ -35,7 +35,7 @@ func TestWiredCIRecordReadersSeparateTheSettlersLookupFromMergeWindow(t *testing
 	listener := makeCIStateBucket(t, natsURL)
 	t.Cleanup(listener.StopWatch)
 	client := connectDispatchPublisher(t, natsURL, natsURL)
-	window, settler := ciRecordReaders(client)
+	window, settler := ciRecordReaders(client, nil)
 	for _, row := range []struct {
 		name                    string
 		storedOwner, storedRepo string

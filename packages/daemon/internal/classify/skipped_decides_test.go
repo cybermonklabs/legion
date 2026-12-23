@@ -130,8 +130,8 @@ func TestASkippedRunDecidesAsASucceededOne(t *testing.T) {
 					{Name: "pr-title", ID: 3, Head: head, Conclusion: record.RunSucceeded},
 				},
 				Statuses: []record.CommitStatus{keptStatus("deploy", record.CommitStatusSuccess, 1, head)}}
-			green := GreenContexts(pr)
 			rules := &record.BaseRules{Required: []string{"ci", "deploy", "pr-title"}}
+			green := GreenContexts(pr, rules)
 			return greenView{Green: green,
 				Why: ConflictNeedsMerge(phase.Reviewing, nil, false, phase.Order, &pr, nil, rules, green)}
 		}},

@@ -1881,6 +1881,22 @@ func decodeChecks(subject string, repository ghrepo.Repository, links *linkIndex
 	unread = append(unread, unreadConcluded...)
 	checks := PullRequestChecks{Repo: linkName(links, repository, number), Number: number, HeadSHA: headSHA, CheckRuns: runs, Generation: generation,
 		Snapshot: snapshot, Failing: failed, Cancelled: cancelled, Concluded: concluded}
+	if encoded := raw["verification_apps"]; encoded != nil {
+		var ids []string
+		if err := json.Unmarshal(encoded, &ids); err != nil {
+			unread = append(unread, "verification_apps was not an App ID list")
+		} else {
+			for _, rawID := range ids {
+				id, err := strconv.ParseInt(rawID, 10, 64)
+				if err != nil || id <= 0 {
+					unread = append(unread, "verification_apps contained an invalid App ID")
+					checks.VerificationApps = nil
+					break
+				}
+				checks.VerificationApps = append(checks.VerificationApps, id)
+			}
+		}
+	}
 	inNoGroup := []string{}
 	for _, run := range runs {
 		if run.InNoGroup {

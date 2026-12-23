@@ -1,6 +1,9 @@
 package record
 
 import (
+	"iter"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
@@ -41,11 +44,9 @@ import (
 // optional in the stored JSON, so a row written before it reads as one that knows no such run, and
 // a daemon of the release before ignores it and drops it at its next write.
 //
-// AppID is the id of the GitHub App that posted the run, as the listener's settlement carried it,
-// and 0 where the settlement named none. No decision reads it either: it is kept so the task of a
-// role a settlement wakes names each check's App beside its word, since a base branch's rules can
-// require a check from one App (workflow's wakeOnSettlement). It is optional in the stored JSON
-// as the word is, so a daemon of the release before ignores it and drops it at its next write.
+// AppID is the ID of the GitHub App that posted the run, or 0 when the settlement named none.
+// Pinned verification checks and settlement notices use it with the run's own conclusion.
+// The field is optional in the stored JSON.
 type AttemptRun struct {
 	Name             string        `json:"name"`
 	ID               int64         `json:"id"`
@@ -53,9 +54,9 @@ type AttemptRun struct {
 	Conclusion       RunConclusion `json:"conclusion,omitempty"`
 	GitHubConclusion string        `json:"githubConclusion,omitempty"`
 	AppID            int64         `json:"appId,omitempty"`
-	// SecondaryVerificationAppResults is the ordered identity of the other Apps' results
-	// for Dispatch verification. The workflow compares them when deciding whether a settlement
-	// should wake or tell an agent. They do not decide the run's ordinary CI verdict.
+	// SecondaryVerificationAppResults holds the other Apps' Dispatch verification results
+	// as app:id:conclusion; entries, ordered by App ID. These results can satisfy a pinned
+	// requirement or wake a role, but do not decide ordinary CI.
 	SecondaryVerificationAppResults string `json:"secondaryVerificationAppResults,omitempty"`
 	// InNoGroup keeps the run's own result for merge readiness, apart from ordinary CI.
 	InNoGroup bool `json:"inNoGroup,omitempty"`
@@ -63,6 +64,38 @@ type AttemptRun struct {
 	// even when an older settlement contributes a new run of a different check.
 	ConclusionGeneration int64      `json:"conclusionGeneration,omitempty"`
 	Verdict              RunVerdict `json:"verdict,omitzero"`
+}
+
+// SecondaryVerificationResult is one other App's check run and its exact GitHub conclusion.
+type SecondaryVerificationResult struct {
+	AppID      int64
+	ID         int64
+	Conclusion string
+}
+
+// SecondaryVerificationResults reads valid entries of the stored secondary verification key.
+func SecondaryVerificationResults(key string) iter.Seq[SecondaryVerificationResult] {
+	return func(yield func(SecondaryVerificationResult) bool) {
+		for key != "" {
+			var row string
+			var terminated bool
+			row, key, terminated = strings.Cut(key, ";")
+			if !terminated {
+				return
+			}
+			app, rest, hasApp := strings.Cut(row, ":")
+			id, conclusion, hasID := strings.Cut(rest, ":")
+			appID, appErr := strconv.ParseInt(app, 10, 64)
+			runID, idErr := strconv.ParseInt(id, 10, 64)
+			if !hasApp || !hasID || appErr != nil || idErr != nil || appID <= 0 || runID <= 0 || len(conclusion) > 32 ||
+				strings.IndexFunc(conclusion, func(r rune) bool { return (r < 'a' || r > 'z') && r != '_' }) >= 0 {
+				continue
+			}
+			if !yield(SecondaryVerificationResult{AppID: appID, ID: runID, Conclusion: conclusion}) {
+				return
+			}
+		}
+	}
 }
 
 // RanNothing reports whether the run says nothing of what its check came to, for the failing and

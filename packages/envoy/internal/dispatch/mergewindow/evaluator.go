@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -1007,14 +1008,15 @@ func (e *Evaluator) published(ctx context.Context, lease *pgxpool.Conn, repo str
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// verdictRow is a head's row of merge_window_verdicts, postedAt when its run was last created or
-// patched.
+// verdictRow is a head's publication journal row. postedAt tracks writes to both the verdict
+// and its output; completedAt tracks only a named verification run's completion on the wire.
 type verdictRow struct {
 	id                         int64
 	conclusion, title, summary string
 	confirmed                  bool
 	revision, appID            int64
 	postedAt                   time.Time
+	completedAt                *time.Time
 }
 
 // change is one post at a head: a new run (create), made for reason (createReason), or a patch of
@@ -1462,7 +1464,16 @@ func (e *Evaluator) post(p *publication, c change) {
 		hold = reservedAt.Add(createHeld)
 	}
 	invalidate := c.update || (c.create && !j.named())
-	if err := j.beginPublication(ctx, lease, reservation, repo, c.verdict.Head, c.create, invalidate, hold); err != nil {
+	var completedAt time.Time
+	if j.checkName == checknames.DispatchVerificationCheck && (c.create || c.update) {
+		completedAt = reservedAt.UTC().Truncate(time.Second)
+		if previous := c.row.completedAt; previous != nil {
+			if next := previous.Truncate(time.Second).Add(time.Second); next.After(completedAt) {
+				completedAt = next
+			}
+		}
+	}
+	if err := j.beginPublication(ctx, lease, reservation, repo, c.verdict.Head, c.create, invalidate, hold, c.row.id, completedAt); err != nil {
 		// No HTTP call was made. The dead lease cannot write the journal, but this
 		// exact unsent reservation may still be returned through the shared pool.
 		_, _ = j.exec(ctx, e.Pool, `delete from merge_window_post_attempts where id=$1/*check*/`, reservation)
@@ -1473,7 +1484,7 @@ func (e *Evaluator) post(p *publication, c change) {
 	if j.named() && c.verdict.Conclusion == "success" {
 		current, err := c.current(ctx, lease)
 		if err != nil || !current {
-			restoreErr := j.refusePublication(ctx, lease, reservation, repo, c.verdict.Head, invalidate, c.row.confirmed)
+			restoreErr := j.refusePublication(ctx, lease, reservation, repo, c.verdict.Head, invalidate, c.row, !completedAt.IsZero())
 			if restoreErr == nil {
 				_, restoreErr = j.exec(ctx, e.Pool, `delete from merge_window_post_attempts where id=$1/*check*/`, reservation)
 			}
@@ -1492,9 +1503,10 @@ func (e *Evaluator) post(p *publication, c change) {
 		id, err = e.GitHub.CreateCheckRun(send, p.token, p.owner, p.name, githubapp.CheckRunPost{
 			Name: j.checkName, HeadSHA: c.verdict.Head, Conclusion: c.verdict.Conclusion,
 			Title: c.verdict.Title, Summary: c.verdict.Summary, ExternalID: createExternalID(c.verdict.Head, reservation),
+			CompletedAt: completedAt,
 		})
 	} else if c.update {
-		err = e.GitHub.CompleteCheckRun(send, p.token, p.owner, p.name, id, c.verdict.Conclusion, c.verdict.Title, c.verdict.Summary)
+		err = e.GitHub.CompleteCheckRun(send, p.token, p.owner, p.name, id, c.verdict.Conclusion, c.verdict.Title, c.verdict.Summary, completedAt)
 	} else {
 		err = e.GitHub.UpdateCheckRunOutput(send, p.token, p.owner, p.name, id, c.verdict.Title, c.verdict.Summary)
 	}
@@ -1513,7 +1525,8 @@ func (e *Evaluator) post(p *publication, c change) {
 	// head (observePublications); any other status is GitHub's refusal.
 	refused := isLimited || (hasStatus && status.Status < 500 && status.Status != http.StatusRequestTimeout)
 	if err != nil && refused {
-		if restoreErr := j.refusePublication(ctx, lease, reservation, repo, c.verdict.Head, invalidate, c.row.confirmed); restoreErr != nil {
+		if restoreErr := j.refusePublication(ctx, lease, reservation, repo, c.verdict.Head, invalidate, c.row,
+			isLimited && limited.Held && !completedAt.IsZero()); restoreErr != nil {
 			log.Error(j.logPrefix+" record a refused check write", "error", restoreErr)
 		}
 	} else if err != nil && holdsHead {
@@ -1570,6 +1583,10 @@ func (e *Evaluator) post(p *publication, c change) {
 	}
 	row := verdictRow{id: id, conclusion: c.verdict.Conclusion, title: c.verdict.Title, summary: c.summary,
 		postedAt: at, confirmed: c.create || c.update || c.row.confirmed, revision: c.revision, appID: p.appID}
+	row.completedAt = c.row.completedAt
+	if !completedAt.IsZero() {
+		row.completedAt = &completedAt
+	}
 	if err := j.confirmPublication(ctx, lease, reservation, repo, c.verdict.Head, row); err != nil {
 		// This may be a response from a session whose gate a successor now owns.
 		// Record only this attempt's receipt, never its old verdict or completion.

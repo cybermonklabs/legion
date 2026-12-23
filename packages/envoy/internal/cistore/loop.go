@@ -652,7 +652,8 @@ func (line owedLine) headFields() []slog.Attr {
 func logHeld(logger *logging.Logger, line owedLine, st State) {
 	running := make([]string, 0)
 	for name, check := range st.Checks {
-		if check.Verification {
+		check, admitted := st.readPrimaryCheck(name, check)
+		if !admitted || check.Verification {
 			continue
 		}
 		switch classify(check) {

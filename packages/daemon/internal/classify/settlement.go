@@ -1,6 +1,7 @@
 package classify
 
 import (
+	"slices"
 	"sort"
 	"time"
 
@@ -74,7 +75,8 @@ type SettlementCandidate struct {
 	// merged into the kept one per context wherever the settlement applies to the checked head
 	// (ApplySettlement). They are no check runs and decide nothing of the fence or what fails in
 	// it.
-	Statuses []record.CommitStatus `json:"statuses,omitempty"`
+	Statuses         []record.CommitStatus `json:"statuses,omitempty"`
+	VerificationApps []int64               `json:"verificationApps,omitempty"`
 }
 
 // CiOutcome is the effective result of a partial listener settlement combined with the stored
@@ -122,6 +124,7 @@ func ClassifySettlement(pr record.PullRequest, in SettlementCandidate) Settlemen
 		return SettlementNewer
 	}
 
+	pr = withoutForeignVerification(pr, in)
 	order := CompareAttemptSets(pr.CheckRuns, in.CheckRuns)
 	if order == AttemptSetNewer || order == AttemptSetMixed || (order == AttemptSetEqual && in.Generation > pr.Generation) {
 		return SettlementNewer
@@ -136,6 +139,28 @@ func ClassifySettlement(pr record.PullRequest, in SettlementCandidate) Settlemen
 		return SettlementDuplicate
 	}
 	return SettlementConflict
+}
+
+// A newer configured settlement can remove a foreign run with a higher ID from before App
+// filtering was enabled. Ordinary partial settlements must still retain omitted runs.
+func withoutForeignVerification(pr record.PullRequest, in SettlementCandidate) record.PullRequest {
+	if len(in.VerificationApps) == 0 || in.Generation <= pr.Generation || in.Head != pr.CheckedHead {
+		return pr
+	}
+	const name = "Dispatch verification"
+	foreign := func(run record.AttemptRun) bool {
+		return run.Name == name && !slices.Contains(in.VerificationApps, run.AppID)
+	}
+	if !slices.ContainsFunc(pr.CheckRuns, foreign) {
+		return pr
+	}
+	pr.CheckRuns = slices.DeleteFunc(slices.Clone(pr.CheckRuns), foreign)
+	for _, group := range []*[]string{&pr.Failing, &pr.Cancelled} {
+		if slices.Contains(*group, name) {
+			*group = slices.DeleteFunc(slices.Clone(*group), func(check string) bool { return check == name })
+		}
+	}
+	return pr
 }
 
 // statusNews says whether in names a commit status the pull request does not hold yet for

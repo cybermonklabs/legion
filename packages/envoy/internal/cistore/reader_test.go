@@ -259,6 +259,65 @@ func TestAReaderFindsARecordUnderGitHubsCaseWithoutCallingGitHub(t *testing.T) {
 	}
 }
 
+func TestConfiguredRecordReadersKeepTheAllowedVerificationCopy(t *testing.T) {
+	const name = "Dispatch verification"
+	const allowed = "5341305"
+	const foreign = "1234567"
+	r := newReaderRig(t)
+	lower := readerHead{"acme", "widgets", "79"}
+	upper := readerHead{"Acme", "Widgets", lower.number}
+	old := lower.run(name, 2, "completed", "failure", "2026-12-01T09:00:00Z")
+	old.AppID = foreign
+	skipped := lower.run(name, 3, "completed", "skipped", "2026-12-01T09:05:00Z")
+	skipped.AppID = allowed
+	newer := upper.run(name, 4, "completed", "failure", "2026-12-01T09:10:00Z")
+	newer.AppID = foreign
+	for _, run := range []contracts.CIObservation{old, skipped, newer} {
+		r.webhook(run)
+	}
+	read := func(t *testing.T, reader *cistore.Reader) cistore.State {
+		t.Helper()
+		st, held, err := r.head(reader, lower.owner, lower.repo, lower)
+		if err != nil || !held {
+			t.Fatalf("read verification record: held=%t, err=%v", held, err)
+		}
+		return st
+	}
+	if st := read(t, r.reader()); len(cistore.SummaryOf(st, false).ConcludedRuns) != 1 {
+		t.Fatal("unset keyed reader did not retain the skipped run's failure fallback")
+	}
+	if st := read(t, r.reader(cistore.WithSettlerLookup())); st.Checks[name].CheckRunID != 4 {
+		t.Fatalf("unset folded reader did not select the highest run ID: %+v", st.Checks[name])
+	}
+
+	opt := cistore.WithReaderVerificationApps([]string{allowed})
+	foreignOnly, held, err := r.head(r.reader(opt), upper.owner, upper.repo, upper)
+	if err != nil || !held {
+		t.Fatalf("read the record with only the foreign run: held=%t, err=%v", held, err)
+	}
+	if cistore.SettlementReady(foreignOnly) {
+		t.Fatal("an ignored run supplied the check-run ID needed to settle")
+	}
+	for _, tc := range []struct {
+		name string
+		opts []cistore.ReaderOption
+	}{
+		{"keyed", []cistore.ReaderOption{opt}},
+		{"folded", []cistore.ReaderOption{opt, cistore.WithSettlerLookup()}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := cistore.SummaryOf(read(t, r.reader(tc.opts...)), true)
+			want := cistore.CheckRunRef{Name: name, ID: 3, AppID: 5341305, Conclusion: "skipped"}
+			if len(got.CheckRuns) != 1 || got.CheckRuns[0] != want || got.Skipped.Count != 1 {
+				t.Fatalf("configured reader did not select the allowed skipped run: %+v", got)
+			}
+			if got.Failed.Count != 0 || len(got.ConcludedRuns) != 0 || len(got.CheckRunsByApp) != 0 {
+				t.Fatalf("configured reader exposed a foreign fallback: %+v", got)
+			}
+		})
+	}
+}
+
 // A settler's reader tells a record that overflowed from a read that failed: an overflowed record
 // answers an *cistore.OverflowError, which wraps cistore.ErrRecordOverflowed, while a record put
 // under the head's key that names another head, and one that does not decode, answer an error

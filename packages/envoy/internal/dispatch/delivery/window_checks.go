@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -157,6 +158,30 @@ func withWindowCheck(group cistore.StatusGroup, name string, include bool) cisto
 	}
 	checks = append(checks, group.Checks[i:]...)
 	return cistore.StatusGroup{Count: count, Checks: checks}
+}
+
+// The run-id fence cannot restore a foreign run retained from before the App list was set.
+func windowWithoutForeignVerification(view cistore.Summary, apps []string) cistore.Summary {
+	if len(apps) == 0 {
+		return view
+	}
+	const name = checknames.DispatchVerificationCheck
+	foreign := func(run cistore.CheckRunRef) bool {
+		return run.Name == name && !slices.Contains(apps, strconv.FormatUint(run.AppID, 10))
+	}
+	if slices.ContainsFunc(view.CheckRuns, foreign) {
+		view.CheckRuns = slices.DeleteFunc(slices.Clone(view.CheckRuns), foreign)
+		view.Failed = withWindowCheck(view.Failed, name, false)
+		view.Cancelled = withWindowCheck(view.Cancelled, name, false)
+	}
+	if slices.ContainsFunc(view.CheckRunsByApp, foreign) {
+		view.CheckRunsByApp = slices.DeleteFunc(slices.Clone(view.CheckRunsByApp), foreign)
+	}
+	foreignRecord := func(record cistore.VerificationResult) bool { return foreign(record.Run) }
+	if slices.ContainsFunc(view.VerificationRecords, foreignRecord) {
+		view.VerificationRecords = slices.DeleteFunc(slices.Clone(view.VerificationRecords), foreignRecord)
+	}
+	return view
 }
 
 // windowCheckResults is what the reduced view s says of each check name, as the merge window's
@@ -597,7 +622,8 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 	if err := json.Unmarshal(raw, &held); err != nil {
 		return false, fmt.Errorf("decode the window checks of %s#%d at %s: %w", repo, number, head, err)
 	}
-	view := reduceWindowChecks(&held, in)
+	kept := windowWithoutForeignVerification(held, in.VerificationApps)
+	view := reduceWindowChecks(&kept, in)
 	if regroupVerification && held.Generation == in.Generation && held.Snapshot == in.Snapshot {
 		refreshWindowVerificationGroup(&view, in)
 	}

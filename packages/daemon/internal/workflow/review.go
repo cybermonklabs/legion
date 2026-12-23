@@ -116,7 +116,7 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 // whatever the wake's task names in its place.
 func settlementCandidate(fact intake.PullRequestChecks) classify.SettlementCandidate {
 	return classify.SettlementCandidate{Head: fact.HeadSHA, CheckRuns: fact.CheckRuns, Generation: fact.Generation, Snapshot: fact.Snapshot,
-		Failing: fact.Failing, Cancelled: fact.Cancelled, Concluded: fact.Concluded, Statuses: fact.Statuses}
+		Failing: fact.Failing, Cancelled: fact.Cancelled, Concluded: fact.Concluded, Statuses: fact.Statuses, VerificationApps: fact.VerificationApps}
 }
 
 // logUnappliedSettlement names a settlement checks does not apply to pr, the record as it stood
@@ -389,7 +389,7 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 		}
 	}
 	if decide {
-		green := classify.GreenContexts(*pr)
+		green := classify.GreenContexts(*pr, fact.Rules)
 		why := classify.ConflictNeedsMerge(at, hold, s.reviewerRunsAt(at), w.Line, pr, &reviewer, fact.Rules, green)
 		if why != "" {
 			var checks []string
@@ -919,7 +919,8 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 		return err
 	}
 	checks, statuses := ciListed(*pr, statusesUnread)
-	body := "Pull request " + prName(pr.Repo, pr.Number) + ": CI settled at " + now.head + checks + skippedClause(now.shown) + statuses + ciMessageEnd
+	body := "Pull request " + prName(pr.Repo, pr.Number) + ": CI settled at " + now.head + checks + skippedClause(now.shown) + statuses
+	body += verificationNoticeEnd(told, now)
 	for _, to := range addressed {
 		if slices.Contains(woken, to.token) {
 			continue
@@ -929,6 +930,38 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 		}
 	}
 	return nil
+}
+
+// The CI summary names only the primary run; a secondary update needs its own words.
+func verificationNoticeEnd(told, now settledView) string {
+	if told.head != now.head || told.secondaryVerificationAppResults == now.secondaryVerificationAppResults {
+		return ciMessageEnd
+	}
+	prior := make(map[int64]record.SecondaryVerificationResult)
+	for run := range record.SecondaryVerificationResults(told.secondaryVerificationAppResults) {
+		prior[run.AppID] = run
+	}
+	var changes strings.Builder
+	for run := range record.SecondaryVerificationResults(now.secondaryVerificationAppResults) {
+		if prior[run.AppID] != run {
+			word := run.Conclusion
+			if word == "" {
+				word = "not completed"
+			}
+			fmt.Fprintf(&changes, `. "Dispatch verification" from GitHub App %d is now %s`, run.AppID, word)
+		}
+		delete(prior, run.AppID)
+	}
+	for run := range record.SecondaryVerificationResults(told.secondaryVerificationAppResults) {
+		if _, removed := prior[run.AppID]; removed {
+			fmt.Fprintf(&changes, `. "Dispatch verification" from GitHub App %d is no longer reported`, run.AppID)
+		}
+	}
+	if changes.Len() == 0 {
+		return ciMessageEnd
+	}
+	changes.WriteString(". Read the check again before deciding whether to merge.")
+	return changes.String()
 }
 
 // owningArchitect is the key of the issue whose architect owns issue now: the end of the owner

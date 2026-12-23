@@ -27,13 +27,13 @@ An undated pass cannot replace a dated result.
 
 With the list set, the listener marks `Dispatch verification` runs from those Apps as Dispatch's own check.
 Dispatch applies the same rule when it recovers a run from GitHub.
-Both ignore runs of that name from other Apps.
+Both ignore runs of that name from unlisted Apps, including runs stored while the list was unset.
 When the list is unset or blank, both include every finished run of that name in the ordinary continuous integration (CI) groups, including runs already marked in the record.
 Every write of the same `CheckRunID` preserves its stored mark, including an absent mark.
-At startup, the listener republishes a settled head with a stored mark when its last settlement used the other setting.
+At startup, the listener republishes settled heads whose verification runs the App list now groups or excludes differently.
 On its next read of that CI record, the merge window updates the marked run's group even if the head's snapshot and generation did not change.
 A later unmarked completion recorded under another spelling of the repository can also replace the marked result for the pinned App.
-The setting does not change the CI snapshot or invalidate its verification.
+Replacing an excluded run with a marked one does not invalidate an already verified snapshot.
 An unfinished run with a stored mark stays outside the CI groups and does not hold settlement, even with the list unset.
 When a stored marked run finishes, changes its terminal conclusion, or receives a later GitHub completion time, its record can move to a newer generation without changing the snapshot.
 This lets the window use the updated result even if it already read an earlier result for that run.
@@ -50,9 +50,13 @@ The Legion daemon reads the marked run's own conclusion for merge readiness, not
 A new conclusion can wake the merger even when GitHub keeps the same run ID.
 
 The daemon stores `inNoGroup` and `conclusionGeneration` with the run in its pull request records and in `pull_request_settled_heads`.
-An older daemon ignores those fields and counts a stored failed run as a CI failure.
-Before rolling the daemon back below this release, unset `ENVOY_VERIFICATION_APP_ID` on the listener and Dispatch.
-Wait for the listener to republish the affected heads with their finished verification runs in the ordinary CI groups before rolling back the daemon.
+To roll back verification, disable the writer entries and unset `ENVOY_VERIFICATION_APP_ID` on both the listener and Dispatch.
+Let the listener republish affected heads with their finished verification runs in the ordinary CI groups.
+After the first `Dispatch verification` run is marked, keep the Legion daemon at this release or a later release that includes this change, even after you unset the App list.
+The daemon release gate rejects a deployment that would roll the daemon back below that release.
+
+A released merger eligible for the idle backstop defaults to 60 minutes.
+A merger in a declared wait instead recovers when its own timer expires, which can be up to 24 hours away.
 
 ## Verification documents
 

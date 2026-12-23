@@ -62,7 +62,7 @@ func cachedOf(st State, revision uint64) cachedRecord {
 		Generation:        st.Generation,
 		LastEventAt:       st.LastEventAt,
 		SettledEmitted:    st.SettledEmitted,
-		verificationRunID: st.markedVerificationRunID(),
+		verificationRunID: st.storedVerificationRunID(),
 		settledReadMarks:  st.SettledReadMarks,
 		Overflowed:        st.Overflowed,
 		Schema:            st.Schema,
@@ -87,12 +87,12 @@ func (r cachedRecord) Hash() string {
 // decodeRecord is the row a put record of the bucket leaves in the copy: the row of the state
 // DecodeState keeps, and nothing for a record DecodeState keeps nothing of. The decoded state is
 // garbage once its row is made, so the copy holds no record's runs, suites or statuses.
-func decodeRecord(entry kvwatch.Entry) (cachedRecord, bool, error) {
+func (s *Store) decodeRecord(entry kvwatch.Entry) (cachedRecord, bool, error) {
 	st, keep, err := DecodeState(entry)
 	if err != nil || !keep {
 		return cachedRecord{}, keep, err
 	}
-	row := cachedOf(st, entry.Revision)
+	row := cachedOf(st.WithVerificationApps(s.verificationApps), entry.Revision)
 	if !entry.Created.IsZero() {
 		row.stored = entry.Created.UnixMilli()
 	}

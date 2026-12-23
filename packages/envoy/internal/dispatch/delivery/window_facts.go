@@ -730,7 +730,7 @@ func ReadWindow(ctx context.Context, q store.Queryer, repo string) (WindowRead, 
 // mode, each pull request with that mode's approval evidence (windowSubject). With every, it
 // answers each open pull request that is not a draft for itself too, as a repository whose merge
 // bot is on judges every one (Attributor.LoadEveryWindowSnapshot).
-func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check mergewindow.ApprovalCheck, every bool) (WindowRead, error) {
+func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check mergewindow.ApprovalCheck, every bool, verificationApps ...string) (WindowRead, error) {
 	read := WindowRead{ApprovalCheck: check, claimsOnly: every}
 	var repository WindowRepository
 	var mergeQueue *bool
@@ -752,7 +752,7 @@ func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check 
 	case !errors.Is(err, pgx.ErrNoRows):
 		return read, err
 	}
-	all, err := readWindowPullRequests(ctx, q, pulls, repo)
+	all, err := readWindowPullRequests(ctx, q, pulls, repo, verificationApps...)
 	if err != nil {
 		return read, err
 	}
@@ -990,7 +990,7 @@ const unconfirmedApproval = `exists (select from pull_request_reviews r
 // counts a confirmed approval or marks UnreadReviews, also supplying UnreadState when facts
 // were missing. A missing facts row is not evidence that no approval exists. Reviews for a head
 // absent from the first statement wait until the next read.
-func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo string) ([]WindowPullRequest, error) {
+func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo string, verificationApps ...string) ([]WindowPullRequest, error) {
 	rows, err := q.Query(ctx, pulls, repo, mergewindow.UnreadQueue,
 		mergewindow.MergeableConflicting, mergewindow.MergeableYes, mergewindow.MergeableUnknown)
 	if err != nil {
@@ -1043,6 +1043,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			if err := json.Unmarshal(settlement, &view); err != nil {
 				return p, fmt.Errorf("read the checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
 			}
+			view = windowWithoutForeignVerification(view, verificationApps)
 			f.ChecksHead = *checksHead
 			f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckResults(view)
 			f.StatusContexts, f.CheckRuns = windowStatusContexts(view), windowPullRequestCheckRuns(view)

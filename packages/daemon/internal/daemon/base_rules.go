@@ -34,7 +34,8 @@ type githubBranchRule struct {
 // merges.
 type requiredStatusChecks struct {
 	RequiredStatusChecks []struct {
-		Context string `json:"context"`
+		Context       string `json:"context"`
+		IntegrationID int64  `json:"integration_id"`
 	} `json:"required_status_checks"`
 	Strict bool `json:"strict_required_status_checks_policy"`
 }
@@ -51,6 +52,7 @@ type githubBranch struct {
 			Contexts         []string `json:"contexts"`
 			Checks           []struct {
 				Context string `json:"context"`
+				AppID   int64  `json:"app_id"`
 			} `json:"checks"`
 		} `json:"required_status_checks"`
 	} `json:"protection"`
@@ -73,6 +75,8 @@ type githubBranch struct {
 //
 // base is path-escaped with its slashes kept (githubrest.RefPath), so a branch whose name holds a
 // `#`, a `?` or a `%` reads that branch and no other. Required holds each context once, sorted.
+// A positive integration_id (rulesets) or app_id (classic protection) pins Dispatch verification
+// to that GitHub App. No App ID or -1 leaves the check unpinned.
 //
 // GitHub's 403 whose message carries planRefusal, on either read, is the answer of a plan that
 // holds neither rulesets nor classic protection, so it reads as no rules: Required empty, Strict
@@ -89,7 +93,7 @@ type githubBranch struct {
 func (w *workflowRuntime) readBaseRules(ctx context.Context, github githubrest.Client, pr record.PullRequest, base string) record.BaseRules {
 	rules := baseRules(ctx, github.WithETags(w.etags), base)
 	attributes := []any{"repo", pr.Repo, "pullRequest", pr.Number, "base", base,
-		"required", rules.Required, "strict", rules.Strict, "unread", rules.Unread}
+		"required", rules.Required, "verificationApps", rules.VerificationApps, "strict", rules.Strict, "unread", rules.Unread}
 	if rules.Unread != "" {
 		w.log.Warn("github: read the base's rules for a conflicting head", attributes...)
 	} else {
@@ -108,6 +112,7 @@ func baseRules(ctx context.Context, github githubrest.Client, base string) recor
 		return unreadRules(err)
 	}
 	var required []string
+	var verificationApps []int64
 	strict := false
 	for _, rule := range rulesets {
 		if rule.Type != "required_status_checks" {
@@ -119,6 +124,9 @@ func baseRules(ctx context.Context, github githubrest.Client, base string) recor
 		}
 		for _, check := range checks.RequiredStatusChecks {
 			required = append(required, check.Context)
+			if check.Context == "Dispatch verification" && check.IntegrationID > 0 {
+				verificationApps = append(verificationApps, check.IntegrationID)
+			}
 		}
 		strict = strict || checks.Strict
 	}
@@ -133,10 +141,14 @@ func baseRules(ctx context.Context, github githubrest.Client, base string) recor
 		required = append(required, protection.RequiredStatusChecks.Contexts...)
 		for _, check := range protection.RequiredStatusChecks.Checks {
 			required = append(required, check.Context)
+			if check.Context == "Dispatch verification" && check.AppID > 0 {
+				verificationApps = append(verificationApps, check.AppID)
+			}
 		}
 	}
 	slices.Sort(required)
-	return record.BaseRules{Required: slices.Compact(required), Strict: strict}
+	slices.Sort(verificationApps)
+	return record.BaseRules{Required: slices.Compact(required), VerificationApps: slices.Compact(verificationApps), Strict: strict}
 }
 
 // unreadRules is what a failed read of the base's rules comes to: no rules for GitHub's refusal of

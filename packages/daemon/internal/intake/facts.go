@@ -1508,17 +1508,18 @@ type CheckRun = record.AttemptRun
 // (classify.SettlementCandidate.Concluded says what it decides and what it does not). A settlement
 // that names none, a listener's of an earlier release among them, carries none.
 type PullRequestChecks struct {
-	Repo           string
-	Number         int
-	HeadSHA        string
-	CheckRuns      []record.AttemptRun
-	Generation     int64
-	Snapshot       string
-	Failing        []string
-	Cancelled      []string
-	Concluded      []record.AttemptRun
-	Statuses       []record.CommitStatus
-	StatusesUnread bool
+	Repo             string
+	Number           int
+	HeadSHA          string
+	CheckRuns        []record.AttemptRun
+	Generation       int64
+	Snapshot         string
+	Failing          []string
+	Cancelled        []string
+	Concluded        []record.AttemptRun
+	Statuses         []record.CommitStatus
+	StatusesUnread   bool
+	VerificationApps []int64
 }
 
 func (PullRequestChecks) namedIssue() (string, bool) { return "", false }

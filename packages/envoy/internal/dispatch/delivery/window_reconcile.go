@@ -56,7 +56,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -99,11 +98,11 @@ type CIRecords interface {
 // WindowReconcile is the merge window's reconcile pass over the repositories of
 // DISPATCH_MERGE_WINDOW_REPOS.
 type WindowReconcile struct {
-	pool                  *store.Pool
-	github                *githubapp.Client
-	ci                    CIRecords
-	readVerificationMarks bool
-	repos                 []string
+	pool             *store.Pool
+	github           *githubapp.Client
+	ci               CIRecords
+	verificationApps []string
+	repos            []string
 	// every is the repositories whose window judges every open pull request that is not a draft
 	// (WithEveryPullRequest), each as repos names it.
 	every  []string
@@ -164,7 +163,7 @@ func (r *WindowReconcile) WithHeads(attributor *Attributor, broker *events.Broke
 
 // WithVerificationApps gives the window's settlement reader Dispatch's App setting.
 func (r *WindowReconcile) WithVerificationApps(ids []string) *WindowReconcile {
-	r.readVerificationMarks = len(ids) != 0
+	r.verificationApps = slices.Clone(ids)
 	return r
 }
 
@@ -2342,8 +2341,9 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 		return nil, 0, nil, err
 	})
 	if err == nil && present {
-		marked := state.Checks[checknames.DispatchVerificationCheck].Verification
-		_, err = recordWindowObservation(ctx, r.pool, repo.full, number, head, cistore.SummaryOf(state, r.readVerificationMarks), marked, func(tx pgx.Tx) error {
+		state = state.WithVerificationApps(r.verificationApps)
+		summary := cistore.SummaryOf(state, len(r.verificationApps) != 0)
+		_, err = recordWindowObservation(ctx, r.pool, repo.full, number, head, summary, state.VerificationMarked(), func(tx pgx.Tx) error {
 			return clearChecksReasons(ctx, tx, repo, number)
 		})
 		return err

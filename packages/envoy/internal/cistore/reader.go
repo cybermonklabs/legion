@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,7 +27,8 @@ type Reader struct {
 	bucket bus.KeyValue
 	// settler says Head reads every key of the head whose repository is the one asked, in any
 	// case (WithSettlerLookup); false, it reads the one key the head's identity builds.
-	settler bool
+	settler          bool
+	verificationApps []string
 	// maxAge is the bucket's MaxAge, which the settler's Head reads from the bucket's status once
 	// and keeps: 0 until that read has answered, and maxAgeNone where the bucket has none.
 	maxAge atomic.Int64
@@ -34,7 +36,8 @@ type Reader struct {
 
 // readerOpts is what the ReaderOptions an OpenReader is given set.
 type readerOpts struct {
-	settler bool
+	settler          bool
+	verificationApps []string
 }
 
 // ReaderOption configures OpenReader.
@@ -50,6 +53,13 @@ func WithSettlerLookup() ReaderOption {
 	}
 }
 
+// WithReaderVerificationApps limits which stored Dispatch verification runs enter a reader's
+// CI view, including before records for different spellings of a repository are folded.
+func WithReaderVerificationApps(ids []string) ReaderOption {
+	apps := slices.Clone(ids)
+	return func(o *readerOpts) { o.verificationApps = apps }
+}
+
 // OpenReader binds the CI record bucket on conn and js. A read logs nothing of its own, and
 // answers its failures instead.
 func OpenReader(conn *nats.Conn, js nats.JetStreamContext, opts ...ReaderOption) (*Reader, error) {
@@ -61,7 +71,7 @@ func OpenReader(conn *nats.Conn, js nats.JetStreamContext, opts ...ReaderOption)
 	if err != nil {
 		return nil, err
 	}
-	return &Reader{bucket: bucket, settler: o.settler}, nil
+	return &Reader{bucket: bucket, settler: o.settler, verificationApps: o.verificationApps}, nil
 }
 
 // ClientReader is a read of the CI record bucket through a bus client, bound as Dispatch's CI
@@ -163,7 +173,7 @@ func (r *Reader) Head(ctx context.Context, owner, repo, number, sha string) (Sta
 	if state.Owner != owner || state.Repo != repo || state.Number != number || state.SHA != sha || state.Overflowed {
 		return State{}, false, fmt.Errorf("the CI record of %s/%s#%s at %s names another head or overflowed", owner, repo, number, sha)
 	}
-	return state, true, nil
+	return state.WithVerificationApps(r.verificationApps), true, nil
 }
 
 // settlerHead is Head for a reader opened WithSettlerLookup. It scans the head's keys (headKeys)
@@ -212,7 +222,7 @@ func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha strin
 		if created := entry.Created(); created.After(latest) {
 			latest = created
 		}
-		states = append(states, state)
+		states = append(states, state.WithVerificationApps(r.verificationApps))
 	}
 	if len(states) == 0 {
 		return State{}, false, nil

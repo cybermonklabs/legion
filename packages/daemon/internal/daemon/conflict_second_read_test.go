@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -223,6 +224,47 @@ func TestAConflictSecondReadCarriesTheBaseRules(t *testing.T) {
 			t.Fatalf("a mergeable read carried rules %+v and asked GitHub for %q, want neither", fact.Rules, seen())
 		}
 	})
+}
+
+func TestConflictBaseRulesKeepVerificationPublisherPins(t *testing.T) {
+	t.Parallel()
+	const (
+		rules  = "/repos/acme/widgets/rules/branches/main"
+		branch = "/repos/acme/widgets/branches/main"
+		check  = "Dispatch verification"
+		head   = "code"
+	)
+	for _, tc := range []struct {
+		name, rules, branch string
+		want                record.ConflictWhy
+	}{
+		{"ruleset-integration-id",
+			`[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"Dispatch verification","integration_id":5341240}]}}]`,
+			`{"protection":{"enabled":false}}`, record.ConflictCheckNotGreen},
+		{"classic-app-id",
+			`[]`, `{"protection":{"enabled":true,"required_status_checks":{"enforcement_level":"non_admins","contexts":["Dispatch verification"],"checks":[{"context":"Dispatch verification","app_id":5341240}]}}}`,
+			record.ConflictCheckNotGreen},
+		{"classic-any-app",
+			`[]`, `{"protection":{"enabled":true,"required_status_checks":{"enforcement_level":"non_admins","contexts":["Dispatch verification"],"checks":[{"context":"Dispatch verification","app_id":-1}]}}}`,
+			""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, _ := rulesStandIn(t, map[string]rulesAnswer{rules: {body: tc.rules}, branch: {body: tc.branch}})
+			repo := ghrepo.MustParse("acme/widgets")
+			github := githubrest.Client{Token: "outbox-token", API: githubrest.RepositoryAPI(server.URL, repo), Scope: implementScope(repo)}
+			base := baseRules(context.Background(), github, "main")
+			if base.Unread != "" || !slices.Equal(base.Required, []string{check}) {
+				t.Fatalf("base rules = %+v, want one readable requirement for %q", base, check)
+			}
+			pr := record.PullRequest{HeadSHA: head, HeadChecks: record.HeadChecksConcluded, CheckRuns: []record.AttemptRun{
+				{Name: check, Head: head, ID: 300, AppID: 5341305, InNoGroup: true, Conclusion: record.RunSucceeded,
+					GitHubConclusion: "success", SecondaryVerificationAppResults: "5341240:200:failure;"},
+			}}
+			if got := classify.ConflictNeedsMerge(phase.Implementing, nil, false, phase.Order, &pr, nil, &base, classify.GreenContexts(pr, &base)); got != tc.want {
+				t.Errorf("conflict decision = %q, want %q", got, tc.want)
+			}
+		})
+	}
 }
 
 // secondReadRunner is an outbox over w's database that runs a second read of a conflicting head

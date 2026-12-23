@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"log/slog"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 // clock is the intake's own (heldDurable.holdClock), beside it. A test of this package moves a fake
 // past such a span rather than shortening it.
 type intakeTuning struct {
+	recordVerificationApps []string
 	// messageTimeout bounds one handler's own work (Intake.deliver) and one job read
 	// (JobIntake.fire) on the intake's clock (heldDurable.clock): intakeMessageTimeout.
 	messageTimeout time.Duration
@@ -183,6 +185,11 @@ type IntakeOption func(*intakeTuning)
 // own waits give up.
 func WithTakeDeadline(deadline clock.Deadline) IntakeOption {
 	return func(tuning *intakeTuning) { tuning.takeDeadline = deadline }
+}
+
+// WithRecordVerificationApps gives the CI record watch the listener's verification App list.
+func WithRecordVerificationApps(ids []string) IntakeOption {
+	return func(tuning *intakeTuning) { tuning.recordVerificationApps = slices.Clone(ids) }
 }
 
 // tunedBy is production's tuning (newIntakeTuning) with options applied.

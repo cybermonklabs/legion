@@ -23,6 +23,7 @@
     "cancelled": { "count": 0, "checks": [] },
     "skipped": { "count": 0, "checks": [] },
     "failing_checks": [],
+    "verification_apps": ["5341305"],
     "verification_updates": { "2": { "repo": "example-org/example-repo", "generation": 0, "updated_at": 1788750000000000 } }
   }
 }

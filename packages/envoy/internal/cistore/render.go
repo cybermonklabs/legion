@@ -144,6 +144,8 @@ type Summary struct {
 	// each App's newest runs. check_runs, the groups and failing_checks are as without it, each
 	// name once, so a consumer of the release before, which ignores the field, decides as it did.
 	CheckRunsByApp []CheckRunRef `json:"check_runs_by_app,omitempty"`
+	// VerificationApps is the list used to select a verification result, omitted if unset.
+	VerificationApps []string `json:"verification_apps,omitempty"`
 	// VerificationUpdates orders verification results for each run ID, independent of the
 	// primary run's App and the generation of a different record.
 	VerificationUpdates map[uint64]VerificationUpdate `json:"verification_updates,omitempty"`
@@ -281,6 +283,9 @@ func checkRunsByApp(s State, runs []CheckRunRef) []CheckRunRef {
 	}
 	for name, byApp := range s.ChecksByApp {
 		for app, run := range byApp {
+			if s.ignoresVerificationRun(name, app) {
+				continue
+			}
 			if name == checknames.DispatchVerificationCheck {
 				run = s.verificationRead(run)
 			}
@@ -325,6 +330,10 @@ func SummaryOf(s State, readVerificationMarks bool) Summary {
 	var inNoGroup []string
 	var verificationGroup string
 	for key, check := range s.Checks {
+		check, admitted := s.readPrimaryCheck(key, check)
+		if !admitted {
+			continue
+		}
 		name := check.Name
 		if name == "" {
 			name = key
@@ -350,7 +359,7 @@ func SummaryOf(s State, readVerificationMarks bool) Summary {
 		if category == catFailed {
 			failingChecks = append(failingChecks, FailingCheck{Name: name, URL: check.URL})
 		}
-		if check.Status == "completed" && cievidence.Conclusion(check.Conclusion).RanNothing() && check.Concluded != (ConcludedRun{}) {
+		if check.Status == "completed" && cievidence.Conclusion(check.Conclusion).RanNothing() && s.readsConcludedRun(key, check.Concluded) {
 			concluded := Check{Status: "completed", Conclusion: check.Concluded.Conclusion}
 			concludedRuns = append(concludedRuns, ConcludedRunRef{Name: name, ID: uint64(check.Concluded.CheckRunID), Conclusion: check.Concluded.Conclusion, Group: classify(concluded).name()})
 		}
@@ -382,6 +391,7 @@ func SummaryOf(s State, readVerificationMarks bool) Summary {
 		Cancelled:         group(groups[catCancelled]),
 		Skipped:           group(groups[catSkipped]),
 		FailingChecks:     failingChecks,
+		VerificationApps:  slices.Clone(s.verificationApps),
 		ConcludedRuns:     concludedRuns,
 	}
 	sum.CheckRunsByApp = checkRunsByApp(s, checkRuns)
@@ -399,9 +409,13 @@ func SummaryOf(s State, readVerificationMarks bool) Summary {
 			Unmarked: !run.Verification,
 		}
 	}
-	addVerificationUpdate(s.Checks[verification].appRun())
-	for _, run := range s.ChecksByApp[verification] {
-		addVerificationUpdate(run)
+	if check := s.Checks[verification]; !s.ignoresVerificationRun(verification, check.AppID) {
+		addVerificationUpdate(check.appRun())
+	}
+	for app, run := range s.ChecksByApp[verification] {
+		if !s.ignoresVerificationRun(verification, app) {
+			addVerificationUpdate(run)
+		}
 	}
 	if contexts := statusContexts(s.Statuses); contexts != nil {
 		sum.Statuses = make([]StatusRef, len(contexts))

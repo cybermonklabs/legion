@@ -2,9 +2,11 @@ package mergewindow
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -73,12 +75,12 @@ func (j publicationJournal) channel() string {
 func (j publicationJournal) storeVerdict(ctx context.Context, tx pgx.Tx, repo, head string, row verdictRow, windowSQL string) error {
 	if j.named() {
 		_, err := tx.Exec(ctx, `insert into check_run_verdicts
-			(repo,head_sha,check_name,check_run_id,conclusion,title,summary_sha256,posted_at,confirmed,decision_revision,app_id)
-			values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+			(repo,head_sha,check_name,check_run_id,conclusion,title,summary_sha256,posted_at,confirmed,decision_revision,app_id,completed_at)
+			values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
 			on conflict (repo,head_sha,check_name) do update set check_run_id=excluded.check_run_id, conclusion=excluded.conclusion,
 				title=excluded.title, summary_sha256=excluded.summary_sha256, posted_at=excluded.posted_at, confirmed=excluded.confirmed,
-				decision_revision=excluded.decision_revision, app_id=excluded.app_id`,
-			repo, head, j.checkName, row.id, row.conclusion, row.title, row.summary, row.postedAt, row.confirmed, row.revision, row.appID)
+				decision_revision=excluded.decision_revision, app_id=excluded.app_id, completed_at=excluded.completed_at`,
+			repo, head, j.checkName, row.id, row.conclusion, row.title, row.summary, row.postedAt, row.confirmed, row.revision, row.appID, row.completedAt)
 		return err
 	}
 	_, err := tx.Exec(ctx, windowSQL,
@@ -90,7 +92,7 @@ func (j publicationJournal) readNamedVerdicts(ctx context.Context, lease *pgxpoo
 	rows, err := lease.Query(ctx, `select v.head_sha, v.check_run_id, v.conclusion, v.title, v.summary_sha256,
 		v.confirmed and not exists (select 1 from check_run_post_attempts a
 			where a.repo=v.repo and a.head_sha=v.head_sha and a.check_name=v.check_name and a.unresolved and a.creates_run
-				and a.received_run_id>v.check_run_id), v.posted_at, v.decision_revision
+				and a.received_run_id>v.check_run_id), v.posted_at, v.decision_revision, v.completed_at
 		from check_run_verdicts v where v.repo=$1 and v.check_name=$2 and v.app_id=$3 and v.head_sha=any($4::text[])`, repo, j.checkName, appID, heads)
 	if err != nil {
 		return nil, err
@@ -98,7 +100,7 @@ func (j publicationJournal) readNamedVerdicts(ctx context.Context, lease *pgxpoo
 	byHead := map[string]verdictRow{}
 	var head string
 	row := verdictRow{appID: appID}
-	_, err = pgx.ForEachRow(rows, []any{&head, &row.id, &row.conclusion, &row.title, &row.summary, &row.confirmed, &row.postedAt, &row.revision}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&head, &row.id, &row.conclusion, &row.title, &row.summary, &row.confirmed, &row.postedAt, &row.revision, &row.completedAt}, func() error {
 		byHead[head] = row
 		return nil
 	})
@@ -191,6 +193,26 @@ func (p *CheckPublisher) Publish(ctx context.Context, lease *pgxpool.Conn, repo 
 		case row.id == 0:
 			pass.creates = append(pass.creates, namedChange(post, row, summary, groups[post.Head], true, false))
 		case !row.confirmed || row.conclusion != post.Conclusion:
+			if j.checkName == checknames.DispatchVerificationCheck && row.completedAt == nil {
+				if reads.remaining == 0 {
+					pass.all = false
+					continue
+				}
+				row.completedAt, err = j.readCompletion(e, m, post.Head, row.id, &reads)
+				if err != nil {
+					pass.all = false
+					var status *githubapp.StatusError
+					if errors.As(err, &status) && (status.Status == http.StatusNotFound || status.Status == http.StatusGone) {
+						// As for a PATCH returning 404 or 410, replace the missing run on the next pass.
+						_, err = lease.Exec(ctx, `delete from check_run_verdicts
+							where repo=$1 and head_sha=$2 and check_name=$3 and check_run_id=$4`, repo, post.Head, j.checkName, row.id)
+					}
+					if err != nil {
+						pass.err = errors.Join(pass.err, err)
+					}
+					continue
+				}
+			}
 			pass.patches = append(pass.patches, namedChange(post, row, summary, groups[post.Head], false, true))
 		case row.title != post.Title || row.summary != summary:
 			pass.patches = append(pass.patches, namedChange(post, row, summary, groups[post.Head], false, false))
@@ -243,6 +265,26 @@ func (p *CheckPublisher) Publish(ctx context.Context, lease *pgxpool.Conn, repo 
 		out.RetryAt, err = j.retryPublication(ctx, lease, repo, heads, m.now)
 	}
 	return out, errors.Join(pass.err, err)
+}
+
+// readCompletion supplies the timestamp for a run whose journal predates the completion column.
+func (j publicationJournal) readCompletion(e *Evaluator, m *member, head string, id int64, reads *publicationReadBudget) (*time.Time, error) {
+	path := githubapp.RepoPath(m.owner, m.name) + "/check-runs/" + strconv.FormatInt(id, 10)
+	body, err := e.readPublicationPage(m.ctx, m.token, path, reads)
+	if err != nil {
+		return nil, err
+	}
+	var run struct {
+		publicationRun
+		CompletedAt *time.Time `json:"completed_at"`
+	}
+	if err := json.Unmarshal(body, &run); err != nil {
+		return nil, err
+	}
+	if run.ID != id || !j.matches(run.publicationRun, head, reads.appID) || run.CompletedAt == nil || run.CompletedAt.IsZero() {
+		return nil, fmt.Errorf("GitHub did not identify a completion time for check run %d at %s", id, head)
+	}
+	return run.CompletedAt, nil
 }
 
 func namedChange(post HeadPost, row verdictRow, summary string, group, create, update bool) change {

@@ -293,12 +293,17 @@ A change can tell a waiting merger even when the displayed CI summary is unchang
 `fixtures/checks-settlement/runs-of-two-apps.json` holds a settlement with it.
 Older consumers ignore the field; older listeners send none and drop the extra App runs when they next write the record.
 
+When the verification App list is set, `verification_apps` lists the decimal App IDs that the listener used to render the settlement.
+A newer settlement carrying that list can remove a previously stored `Dispatch verification` run from an unlisted App, even if that run has a higher ID.
+This does not remove other checks or change the order of their results.
+
 The optional `verification_updates` object maps each verification run's ID to its CI record's repository spelling and generation, GitHub observation time when available, and the recorder's update time in Unix microseconds.
 Every completed copy joins this ordering, with `unmarked: true` for an unmarked copy, even when a legacy record has neither a GitHub observation time nor a recorder stamp.
 For a run with results from multiple CI records, the merge window keeps the highest-generation result from each record, including records whose results did not win.
 Within one record and generation, the recorder stamp orders writes to the same run.
 Each accepted change to a tracked result advances the stamp, even if the recorder clock does not advance.
 At equal stamps, a dated copy replaces an undated copy.
+Within a physical CI record, a pass cannot replace a completed non-pass for the same run at the same GitHub time.
 After choosing each record's latest copy, the window and the CI record reader rank undated non-passes first, then dated copies by GitHub time, then undated passes across records.
 Recorder time breaks ties, followed by a preference for a non-pass.
 For this ordering, `success`, `neutral` and `skipped` all count as passes because the window's review-mode rule accepts each of them.
@@ -307,7 +312,7 @@ The pinned check cannot use an undated pass, whether its copy is marked or unmar
 This does not change the ordinary CI groups.
 A later GitHub observation of a finished marked run publishes again even when its conclusion is unchanged.
 Replaying an unchanged older unmarked result without an update stamp does not add a stamp or restart settlement.
-None of these fields changes the CI snapshot or groups.
+The `verification_updates` metadata itself changes neither the CI snapshot nor its groups.
 
 The payload's `statuses` names each commit status the record holds for that commit, as `{context, state, created_at}` in context order, with `state` one of `success`, `failure` and `error` and `created_at` GitHub's RFC 3339 text of when it created the status.
 The field is left out when the record holds no status.
