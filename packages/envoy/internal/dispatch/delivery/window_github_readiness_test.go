@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -40,6 +41,55 @@ func primeReadiness(t *testing.T, r *WindowReconcile) {
 	}
 	if err := r.sweepGitHubReadiness(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestGitHubReadinessSweepsDoNotChangeTheCompletedWindowInput(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	p := readinessTestPull("MERGEABLE", "base")
+	p["isDraft"] = true
+	fake.pulls = []map[string]any{p}
+	primeReadiness(t, r)
+	now, err := r.windowClock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := windowAttributor()
+	e := &mergewindow.Evaluator{
+		Pool: r.pool, GitHub: r.github, Repos: []string{repo}, Clock: clocktest.New(now),
+		Load: func(ctx context.Context, repo string, at time.Time) (mergewindow.Snapshot, error) {
+			return a.LoadEveryWindowSnapshot(ctx, r.pool, repo, at)
+		},
+	}
+	read := func() (string, time.Time, time.Time) {
+		t.Helper()
+		s, err := e.Load(ctx, repo, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.GitHubReadinessCompleteAt == nil || len(s.PullRequests) != 1 || s.PullRequests[0].GitHubReadiness == nil {
+			t.Fatalf("the snapshot does not carry both readiness clocks: %+v", s)
+		}
+		e.Pass(ctx)
+		var fingerprint string
+		if err := r.pool.QueryRow(ctx, `select completed from merge_window_passes where repo = $1`, repo).Scan(&fingerprint); err != nil || fingerprint == "" {
+			t.Fatalf("the evaluator did not complete the input: %q (%v)", fingerprint, err)
+		}
+		return fingerprint, *s.GitHubReadinessCompleteAt, s.PullRequests[0].GitHubReadiness.ReadAt
+	}
+	before, firstSweep, firstPR := read()
+	if err := r.sweepGitHubReadiness(ctx); err != nil {
+		t.Fatal(err)
+	}
+	after, secondSweep, secondPR := read()
+	if !secondSweep.After(firstSweep) || !secondPR.After(firstPR) {
+		t.Fatalf("the second sweep did not advance both readiness clocks: %v to %v, %v to %v", firstSweep, secondSweep, firstPR, secondPR)
+	}
+	if after != before {
+		t.Fatalf("the same GitHub answers changed the completed input from %s to %s", before, after)
 	}
 }
 

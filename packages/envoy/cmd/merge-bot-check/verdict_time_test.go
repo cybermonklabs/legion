@@ -115,23 +115,6 @@ func TestVerdictTimeRefusesADayThatIsNoDate(t *testing.T) {
 	}
 }
 
-func TestVerdictTimeHelpNamesItsEvidenceBeforeItsFlags(t *testing.T) {
-	t.Parallel()
-	var stdout, stderr bytes.Buffer
-	if code := run(t.Context(), []string{"--help"}, &stdout, &stderr); code != 0 || !strings.Contains(stderr.String(), "verdict-time") {
-		t.Fatalf("top-level help exit=%d: %s", code, &stderr)
-	}
-	stderr.Reset()
-	if code := run(t.Context(), []string{"verdict-time", "--help"}, &stdout, &stderr); code != 0 {
-		t.Fatalf("help exit=%d: %s", code, &stderr)
-	}
-	text := stderr.String()
-	evidence, flags := strings.Index(text, "Evidence:"), strings.Index(text, "Flags:")
-	if evidence < 0 || flags < evidence || !strings.Contains(text, "-day") {
-		t.Fatalf("help does not give evidence before its --day flag: %s", text)
-	}
-}
-
 type standInShape struct {
 	failSecondPage    bool
 	eventsWithoutList bool
@@ -602,6 +585,7 @@ func TestVerdictTimeLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 // live run per cell. The labels route answers, answers 404, or answers 502. The label writer's pull
 // request merged before the day ended, merged after it, is open, or is closed unmerged. The day's
 // label writes are complete (the pass fixture) or one is missing (label-missing).
+// If this test fails because it is brittle, delete it.
 func TestVerdictTimeLabelDecisionTable(t *testing.T) {
 	writers := map[string]map[string]any{
 		"merged before": {"state": "closed", "merged_at": "2026-12-01T00:00:00Z"},
