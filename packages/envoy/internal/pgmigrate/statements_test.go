@@ -222,6 +222,20 @@ func TestReadStatementsReadsEachGuardFormAsLibpgQueryDoes(t *testing.T) {
 		{"alter table t add column a int, alter column b type text", []Statement{added(AddedColumn{Name: "a", Type: "int4", Catalog: true}), AlterColumnType{Table: tbl, Column: "b", Type: "text"}}},
 		{"select 'create index x on t (c)' -- alter table t set logged\n", []Statement{DML{}}},
 		{"/* reindex table t; cluster t using x */ select $$ alter table t set logged $$", []Statement{DML{}}},
+		{"set local enable_partition_pruning = off", []Statement{NoTable{}}},
+		{"reset track_counts", []Statement{NoTable{}}},
+		{`set "search_path" = s`, []Statement{NoTable{}}},
+		{"set local myext.pruning = off", []Statement{NoTable{}}},
+		{"alter user r reset track_counts", []Statement{NoTable{role: true}}},
+		{"alter database d reset all", []Statement{NoTable{}}},
+		{"alter routine ib_f() reset track_counts", []Statement{AlterFunction{Function: RelationName{Name: "ib_f"}}}},
+		{"alter procedure ib_p() reset all", []Statement{AlterFunction{Function: RelationName{Name: "ib_p"}}}},
+		{"select set_config('lock_timeout', '1s', true)", []Statement{DML{}}},
+		{"select pg_catalog.set_config('track_counts', 'off', true)", []Statement{DML{}, NoTable{Head: "set_config"}}},
+		{"select set_config(E'search_path', 's', true)", []Statement{DML{}, NoTable{Head: "set_config"}}},
+		{"select set_config($q$lock_timeout$q$, '1s', true)", []Statement{DML{}, NoTable{Head: "set_config"}}},
+		{"select set_config('lock_'\n'timeout', '1s', true)", []Statement{DML{}, NoTable{Head: "set_config"}}},
+		{"create materialized view m as select 1", []Statement{Unclassified{}}},
 	}
 	for _, row := range rows {
 		t.Run(row.sql, func(t *testing.T) {

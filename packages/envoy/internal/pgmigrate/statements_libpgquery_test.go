@@ -34,6 +34,8 @@ type libpgQueryWalk struct {
 	replaced     int
 	// datums is the PL/pgSQL function's datumTypes, while the walk reads its body.
 	datums map[string][]string
+	// parsed is the text libpg_query parsed, whose byte offsets its nodes' locations are (parsing).
+	parsed string
 }
 
 // libpgQueryRead walks sql (libpgQueryWalk).
@@ -49,6 +51,7 @@ func libpgQueryStatements(sql string) ([]Statement, error) {
 }
 
 func (w *libpgQueryWalk) sql(text string) error {
+	defer w.parsing(text)()
 	tree, err := parseTree(text)
 	if err != nil {
 		return fmt.Errorf("libpg_query refuses the text whose first line is %q: %w", firstLine(text), err)
@@ -162,8 +165,10 @@ func (w *libpgQueryWalk) funcCalls(m protoreflect.Message) []string {
 }
 
 // settingCalls adds, for each call of set_config in m whose first argument is a guarded setting's
-// name or no string constant, a NoTable whose Head is set_config, which sameReadings counts apart
-// from the statements' order.
+// name or not one plain single-quoted string constant, a NoTable whose Head is set_config, which
+// sameReadings counts apart from the statements' order. libpg_query gives an E'…', a dollar quote
+// and joined constants the same value as a plain constant, so the constant is read as the parsed
+// text writes it, at its location.
 func (w *libpgQueryWalk) settingCalls(m protoreflect.Message) {
 	visitMessages(m, func(m protoreflect.Message) {
 		call, ok := m.Interface().(*pg_query.FuncCall)
@@ -172,14 +177,25 @@ func (w *libpgQueryWalk) settingCalls(m protoreflect.Message) {
 		}
 		setting := eitherSetting
 		if len(call.Args) > 0 {
-			if value := call.Args[0].GetAConst().GetSval(); value != nil {
-				setting = strings.ToLower(value.Sval)
+			if constant := call.Args[0].GetAConst(); constant.GetSval() != nil && int(constant.Location) < len(w.parsed) {
+				if tokens, err := significantTokens(w.parsed[constant.Location:]); err == nil && len(tokens) > 0 {
+					if value, ok := plainStringValue(w.parsed[int(constant.Location)+tokens[0].start : int(constant.Location)+tokens[0].end]); ok {
+						setting = strings.ToLower(value)
+					}
+				}
 			}
 		}
 		if settingRefusal("", setting) != "" {
 			w.statements = append(w.statements, NoTable{Head: "set_config"})
 		}
 	})
+}
+
+// parsing makes text the text the walk's locations are read in until the returned func runs.
+func (w *libpgQueryWalk) parsing(text string) func() {
+	outer := w.parsed
+	w.parsed = text
+	return func() { w.parsed = outer }
 }
 
 func (w *libpgQueryWalk) name(parts ...string) RelationName {
@@ -304,7 +320,7 @@ func (w *libpgQueryWalk) statement(node *pg_query.Node, text string) error {
 	case *pg_query.Node_CreateTableAsStmt:
 		s := n.CreateTableAsStmt
 		if s.Objtype == pg_query.ObjectType_OBJECT_MATVIEW {
-			w.emit(NoTable{}, whole)
+			w.emit(Unclassified{}, whole)
 			break
 		}
 		st := CreateTable{Table: w.rangeVar(s.Into.Rel), IfNotExists: s.IfNotExists, Temporary: temporary(s.Into.Rel)}
@@ -1201,6 +1217,7 @@ func withoutAssignmentTarget(query string) string {
 
 // callsOf adds the calls of query, which adds no statement.
 func (w *libpgQueryWalk) callsOf(query string) error {
+	defer w.parsing(query)()
 	tree, err := parseTree(query)
 	if err != nil {
 		return fmt.Errorf("libpg_query refuses the PL/pgSQL expression %q: %w", query, err)
@@ -1217,6 +1234,7 @@ func (w *libpgQueryWalk) callsOf(query string) error {
 func (w *libpgQueryWalk) plQuery(v any) error {
 	e, _ := v.(map[string]any)
 	query, _ := e["query"].(string)
+	defer w.parsing(query)()
 	tree, err := parseTree(query)
 	if err != nil {
 		return fmt.Errorf("libpg_query refuses the PL/pgSQL query %q: %w", query, err)
@@ -1234,6 +1252,7 @@ func (w *libpgQueryWalk) plQuery(v any) error {
 func (w *libpgQueryWalk) plDynamic(v any) error {
 	e, _ := v.(map[string]any)
 	query, _ := e["query"].(string)
+	defer w.parsing("select " + query)()
 	tree, err := parseTree("select " + query)
 	if err != nil {
 		return fmt.Errorf("libpg_query refuses the execute expression %q: %w", query, err)

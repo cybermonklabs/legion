@@ -72,7 +72,7 @@ type NoTable struct {
 	// an alter of one, or a grant or revoke of one.
 	role bool
 	// refusal is a rule of AnySizeRefusal its text meets: a change of a guarded setting
-	// (guardedSettings), a view, materialized view or sequence outside public or temporary, a
+	// (settingRefusal), a view, materialized view or sequence outside public or temporary, a
 	// schema it creates, or an operator, an operator class or family, a cast, an aggregate or a
 	// type that names a function (functionObjectRefusal).
 	refusal string
@@ -1626,8 +1626,10 @@ func (r *statementReader) collectCalls(sql string, tokens []sqlToken, skip map[i
 
 // settingCalls adds, for each call of set_config in text, whose significant tokens are tokens, but
 // the names at the indexes skip holds, whose first argument is a guarded setting's name or other
-// than a string literal, a NoTable that changes that setting, or either: it may run in any read, a
-// default, a check or a PL/pgSQL expression, so the reader gives it a statement of its own.
+// than one plain single-quoted string constant, a NoTable that changes that setting, or any: it may
+// run in any read, a default, a check or a PL/pgSQL expression, so the reader gives it a statement
+// of its own. An E'…', a U&'…', a dollar quote or joined constants can spell a guarded name the
+// reader would not match, so they count as any setting.
 func (r *statementReader) settingCalls(sql string, tokens []sqlToken, skip map[int]bool) {
 	for i := 0; i < len(tokens); {
 		if !isNamePart(tokens[i].kind) || punctAt(sql, tokens, i-1, ".") {
@@ -1638,7 +1640,7 @@ func (r *statementReader) settingCalls(sql string, tokens []sqlToken, skip map[i
 		if n.name.Name == "set_config" && punctAt(sql, tokens, n.to, "(") && !skip[i] {
 			first, setting := n.to+1, eitherSetting
 			if first+1 < len(tokens) && (punctAt(sql, tokens, first+1, ",") || punctAt(sql, tokens, first+1, ")")) {
-				if value, ok := literalValue(sql, tokens[first]); ok {
+				if value, ok := plainStringValue(sql[tokens[first].start:tokens[first].end]); ok && tokens[first].kind == sqlString {
 					setting = strings.ToLower(value)
 				}
 			}
@@ -1648,6 +1650,20 @@ func (r *statementReader) settingCalls(sql string, tokens []sqlToken, skip map[i
 		}
 		i = n.to
 	}
+}
+
+// plainStringValue is the value of literal, a string constant's text, where it is one plain
+// single-quoted constant: no E'…', U&'…' or dollar quote, and not two constants joined across a
+// line, each doubled quote one quote.
+func plainStringValue(literal string) (string, bool) {
+	if len(literal) < 2 || literal[0] != '\'' || literal[len(literal)-1] != '\'' {
+		return "", false
+	}
+	inner := literal[1 : len(literal)-1]
+	if strings.Contains(strings.ReplaceAll(inner, "''", ""), "'") {
+		return "", false
+	}
+	return strings.ReplaceAll(inner, "''", "'"), true
 }
 
 // stmt is one SQL statement the reader classifies: its significant tokens, the index base of the
@@ -1971,9 +1987,11 @@ func (s *stmt) setting() {
 }
 
 // settingAt is the name of the setting at i, lower case as PostgreSQL reads a setting's name, or
-// eitherSetting where a template's placeholder stands for it.
+// eitherSetting where a template's placeholder stands for it or the name is not one plain unquoted
+// identifier: a quoted name or a qualified one can spell a guarded setting the reader would not
+// match.
 func (s *stmt) settingAt(i int) string {
-	if s.r.placeholderAt(s.toks, i) != "" {
+	if s.r.placeholderAt(s.toks, i) != "" || i >= len(s.toks) || s.toks[i].kind != sqlWord || s.punct(i+1, ".") {
 		return eitherSetting
 	}
 	return strings.ToLower(s.single(i))
@@ -2427,7 +2445,11 @@ func (s *stmt) create() error {
 	switch {
 	case s.is(i, "table"):
 		s.createTable(i+1, temporary)
-	case s.is(i, "materialized", "view"), s.is(i, "view"), s.is(i, "recursive", "view"):
+	case s.is(i, "materialized", "view"):
+		// PostgreSQL runs the view's query, then builds its indexes, inside the statement, so it
+		// stays a statement the reader does not classify, as refresh materialized view does.
+		s.unclassified()
+	case s.is(i, "view"), s.is(i, "recursive", "view"):
 		if i = s.find(i, "view") + 1; s.is(i, "if", "not", "exists") {
 			i += 3
 		}
@@ -3094,7 +3116,9 @@ func (s *stmt) alter() {
 		default:
 			f := AlterFunction{Function: n.name}
 			for j := next; j < len(s.toks); j++ {
-				if s.is(j, "set") {
+				// A routine's reset all removes only its own set options, and the guard admits
+				// none of a guarded setting but search_path, so it moves no setting the guard keeps.
+				if (s.is(j, "set") || s.is(j, "reset")) && !s.is(j, "reset", "all") {
 					f.refusal = cmp.Or(f.refusal, functionSettingRefusal(s.settingAt(j+1)))
 				}
 			}

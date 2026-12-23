@@ -197,21 +197,30 @@ const (
 	dynamicBackslash = "a body or an execute string in which a plain string holds a backslash right before a quote, which ends the string elsewhere once standard_conforming_strings is off"
 )
 
-// eitherSetting stands for a setting a statement's text does not name, or every setting: either
-// setting no migration changes, search_path, which decides which relation, type or function a name
-// resolves to, or standard_conforming_strings, which decides how a body or an execute string reads.
-const eitherSetting = "search_path or standard_conforming_strings"
+// eitherSetting stands for a setting a statement's text does not name, or every setting, any of
+// them one that no migration changes: search_path, which decides which relation, type or function
+// a name resolves to; standard_conforming_strings, which decides how a body or an execute string
+// reads; or one of scanSettings.
+const eitherSetting = "a guarded setting"
+
+// scanSettings are the settings Dispatch's CI pins while it applies a change's statements, so that
+// the difference of pg_stat_xact_user_tables across a statement shows each relation it reads: no
+// partition pruned, no parallel worker whose reads the leader's counts leave out, and counts kept.
+var scanSettings = wordSet(`enable_partition_pruning constraint_exclusion max_parallel_workers_per_gather
+	debug_parallel_query track_counts`)
 
 // settingRefusal is the refusal of how, a set, a reset, a set_config or an alter role's or
 // database's, of setting, or "" where setting is guarded by neither name nor eitherSetting.
 func settingRefusal(how, setting string) string {
-	switch setting {
-	case "search_path":
+	switch {
+	case setting == "search_path":
 		return how + " of search_path, which changes the relation, type or function a later name resolves to: " + fixPublic
-	case "standard_conforming_strings":
+	case setting == "standard_conforming_strings":
 		return how + " of standard_conforming_strings, which changes how a later body or execute string reads: leave it on, and " + fixBackslash
-	case eitherSetting:
-		return how + " of a setting its text does not name, or of every setting, among them search_path and standard_conforming_strings: name the setting in the text, and change neither of the two"
+	case scanSettings[setting]:
+		return how + " of " + setting + ", which CI pins to read the relations each statement scans: leave it as the server sets it"
+	case setting == eitherSetting:
+		return how + " of a setting its text does not name as one plain name, or of every setting, among them search_path, standard_conforming_strings and the settings CI pins to read a statement's scans: name the setting in the text as one plain unquoted name (a set_config's as one plain single-quoted constant), and change none of them"
 	}
 	return ""
 }
