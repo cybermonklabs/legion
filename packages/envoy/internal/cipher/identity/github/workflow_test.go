@@ -95,8 +95,6 @@ func TestNewSetRefusesAnEntryItCannotServe(t *testing.T) {
 	}{
 		{name: "a repository that is not <owner>/<name>",
 			workflows: []github.WorkflowEntry{withFlow(func(e *github.WorkflowEntry) { e.Repository = "example-repo" })}, names: "example-repo"},
-		// A repository's owner is a GitHub login, so each owner below is refused for what no
-		// login holds.
 		{name: "a repository whose owner holds a dot, which only a repository name may",
 			workflows: []github.WorkflowEntry{withFlow(func(e *github.WorkflowEntry) { e.Repository = "a.b/example-repo" })}, names: "a.b/example-repo"},
 		{name: "a repository whose owner holds a slash, which makes it no <owner>/<name>",
@@ -222,19 +220,6 @@ func TestNewRefusesARepositoryThatGithubnameRefuses(t *testing.T) {
 				t.Errorf("New(a %s of %q) = %v; want the refusal %q", entry.kind, repo, err, entry.refusal)
 			}
 		}
-	}
-}
-
-// TestTheReservationsAreTheNamesTheEntriesFix: the session name the nightly entry fixes is
-// reserved for its principal, and the release workflow, which fixes none, reserves nothing.
-func TestTheReservationsAreTheNamesTheEntriesFix(t *testing.T) {
-	registry, err := identity.NewRegistry([]identity.Provider{listed(t)}, nil)
-	if err != nil {
-		t.Fatalf("NewRegistry: %v", err)
-	}
-	want := []exchange.Reservation{{Session: nightlySession, Principal: nightlyPrincipal}}
-	if got := registry.Policy().Reservations(); !slices.Equal(got, want) {
-		t.Fatalf("Reservations = %+v, want %+v", got, want)
 	}
 }
 

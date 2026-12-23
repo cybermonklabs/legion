@@ -22,9 +22,6 @@ go_test(
         "test_executables_test.go",
         "test_support_test.go",
     ],
-    # The tests that run the host's go (go list ./... and go list -deps ./cmd/cipher from
-    # packages/envoy, and go list over fixture modules) are textcheck_go_list_test's and
-    # textcheck_cipher_deps_test's (both below).
     args = [
         "-test.skip",
         "^(TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
@@ -42,13 +39,10 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+        "//packages/envoy/testgo",
     ],
 )
 
-# The module check (test_support_test.go), which runs go list ./... from packages/envoy with the
-# declared go and module proxy, in the tree of the files declared here (source_tree, testcheckout),
-# where go:embed takes real files, and also walks the whole repository and parses every Go file:
-# its data is the whole tree (//:tree), so every change selects it.
 # keep
 go_test_part(
     name = "textcheck_go_list_test",
@@ -66,12 +60,6 @@ go_test_part(
     ],
 )
 
-# The test support rules over fixture modules in temporary directories, and the agent-secrets
-# client's environment reads, which runs go list -deps ./cmd/cipher with the declared go and
-# module proxy in packages/envoy of its runfiles (../.. from the test's directory) and reads each
-# listed package's non-test Go files and pi-legion's inventory of those reads: the command's
-# sources and those of every package of this repository it imports (cipher_go_srcs) and that
-# inventory.
 # keep
 go_test_part(
     name = "textcheck_cipher_deps_test",
@@ -89,18 +77,12 @@ go_test_part(
     tools = ["go"],
 )
 
-# What go list -deps ./cmd/cipher reads: the command's sources and those of every package of this
-# repository it imports (bazel/go/srcs.bzl).
 # keep
 go_srcs(
     name = "cipher_go_srcs",
     deps = ["//packages/envoy/cmd/cipher"],
 )
 
-# The envoy module's files that textcheck_test's walks read (bazel/tree_files.bzl): each *.go file
-# under packages/envoy, the infra module's among them, testdata's too, and each go.mod, which a
-# walk reads to find its module's path and stats to pass over a module nested below its root. The
-# walks read no other file of the tree, so an edit to one leaves textcheck_test cached.
 # keep
 tree_files(
     name = "envoy_go_files",

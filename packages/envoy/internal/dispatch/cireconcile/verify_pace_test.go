@@ -43,23 +43,24 @@ func (r *timedReads) arrivals() []time.Time {
 }
 
 // The verify loop starts its REST requests for heads at most one each 200 ms (VerifyRequestPace),
-// across every answer it runs at once and the read requests' answers after them: the answers
-// running at once bound how many requests are in flight, not how many start, and at 281 ms a
-// request, the fastest of six production check-run reads through Dispatch's proxy, eight of them
+// across every answer it runs at once, the read requests' answers beside them included: the
+// answers running at once bound how many requests are in flight, not how many start, and at 281 ms
+// a request, the fastest of six production check-run reads through Dispatch's proxy, eight of them
 // could start some 1,700 a minute, past the 900 a minute GitHub's secondary rate limit allows.
 // The App holds Commit statuses, so each head is read in three requests: its check runs, its check
-// suites and its statuses. Eight heads wait, as many as the loop answers at once
-// (verifyAnswerConcurrency), so the eight answers run at once and take the loop's starts in turn.
-// A ninth waiting head has a suite GitHub still runs, so its answer is held, and the hold reads
-// the head's own pull request by its number (retireObsolete) in a fourth request. Two more heads
-// are held on a read request, which the loop answers once the verify requests are answered. The
-// loop paces on the test's clock, which moves one VerifyPace at a time, only while a pace wait is
-// armed and once every request a move has let go has reached GitHub, so each request reaches
-// GitHub at the moment its start came: every two of the thirty-four did so 200 ms apart or more,
-// every head waiting is answered or held, and every read request is answered. A pace each answer
-// kept for its own requests alone would let the eight first requests start together, and so would
-// a pace of zero; a status listing, a named-pull read or a read answer that took none of the
-// loop's starts would send its request at the moment the request before it went.
+// suites and its statuses. Eight heads wait, more than the seven verify answers the pass runs at
+// once beside the place it keeps for the read requests (verifyAnswerConcurrency less one), so the
+// answers running at once take the loop's starts in turn. A ninth waiting head has a suite GitHub
+// still runs, so its answer is held, and the hold reads the head's own pull request by its number
+// (retireObsolete) in a fourth request. Two more heads are held on a read request, which the loop
+// answers one at a time in that kept place, beside the verify answers. The loop paces on the
+// test's clock, which moves one VerifyPace at a time, only while a pace wait is armed and once
+// every request a move has let go has reached GitHub, so each request reaches GitHub at the moment
+// its start came: every two of the thirty-four did so 200 ms apart or more, every head waiting is
+// answered or held, and every read request is answered. A pace each answer kept for its own
+// requests alone would let the first requests of the answers start together, and so would a pace
+// of zero; a status listing, a named-pull read or a read answer that took none of the loop's starts
+// would send its request at the moment the request before it went.
 func TestTheVerifyLoopStartsAtMostOneRequestEachVerifyPace(t *testing.T) {
 	t.Parallel()
 	const wantPace = 200 * time.Millisecond
@@ -125,6 +126,12 @@ func TestTheVerifyLoopStartsAtMostOneRequestEachVerifyPace(t *testing.T) {
 	// later one waits on the clock for its own start, one VerifyPace after the one before, so each
 	// move of one VerifyPace lets exactly one go: the one whose start the move reached, its wait
 	// armed before the move or after it.
+	// A pace wait is a deadline within one VerifyPace of the clock's present: the pass's bound and
+	// each answer's own deadline, armed on the same clock, lie many seconds past it.
+	paceWaitArmed := func() bool {
+		within := paced.Now().Add(VerifyRequestPace)
+		return slices.ContainsFunc(paced.Armed(), func(at time.Time) bool { return !at.After(within) })
+	}
 	for let := 1; ; let++ {
 		ended := testwait.Until(t, fmt.Sprintf("the %d requests let go at GitHub, then a pace wait or the pass's end", let), func() (bool, bool) {
 			select {
@@ -132,7 +139,7 @@ func TestTheVerifyLoopStartsAtMostOneRequestEachVerifyPace(t *testing.T) {
 				return true, true
 			default:
 			}
-			return false, len(reads.arrivals()) >= let && len(paced.Armed()) > 0
+			return false, len(reads.arrivals()) >= let && paceWaitArmed()
 		})
 		if ended {
 			break

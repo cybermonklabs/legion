@@ -36,6 +36,7 @@ import (
 // logs is read by the daemon's TestAStoredPlanNoStepAttestsIsWarnedOfAfterARestart and the
 // workflow's tests, since this harness's workflow logs nowhere.
 func TestAGiveWhoseOwnerChangesBeforeTheFactIsJudgedAsAFirstPlan(t *testing.T) {
+	t.Parallel()
 	reason := PlanReason{Task: "a", Reason: "task a has no step that attests its work: add a tester or reviewer step after its last step of the type implementation, " +
 		"implementer at step 1, or a task that needs a with a tester or reviewer step and no step of the type implementation."}
 	for _, tc := range []struct {

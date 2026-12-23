@@ -1300,10 +1300,13 @@ func (l *countingLeases) count() int {
 	return l.asked
 }
 
-// A verify pass that lists no request takes no lease, so a Dispatch whose listeners all run with
-// ENVOY_CI_VERIFY off takes no lease connection for the loop; a pass that lists one answers it
-// under the loop's lease, and a lease it cannot take answers nothing.
-func TestTheVerifyLoopTakesItsLeaseOnlyWhenARequestWaits(t *testing.T) {
+// A verify pass that lists no verify request takes no lease while its listing of the read requests
+// is not due, so a Dispatch whose listeners all run with ENVOY_CI_VERIFY off takes a lease
+// connection for the loop only to list the read requests, once a minute. A pass whose listing is
+// due asks for the lease once, and a lease it cannot take lists nothing and leaves the listing due;
+// a pass that lists a verify request answers it under the loop's lease, and a lease it cannot take
+// answers nothing.
+func TestTheVerifyLoopTakesItsLeaseOnlyWhenARequestWaitsOrItsReadListingIsDue(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, verdictAppID)
 	h.listHead()
@@ -1311,8 +1314,18 @@ func TestTheVerifyLoopTakesItsLeaseOnlyWhenARequestWaits(t *testing.T) {
 	h.reconciler.VerifyLeases = leases
 
 	h.verifyPass()
-	if asked := leases.count(); asked != 0 {
-		t.Fatalf("a verify pass with no request asked for the lease %d times", asked)
+	h.verifyPass()
+	if asked := leases.count(); asked != 2 {
+		t.Fatalf("two verify passes whose read listing was due, the lease refused to each, asked for it %d times, want twice", asked)
+	}
+	// A pass with no lease to take lists the read requests, and the listing is not due again
+	// inside the minute.
+	h.reconciler.VerifyLeases = nil
+	h.verifyPass()
+	h.reconciler.VerifyLeases = leases
+	h.verifyPass()
+	if asked := leases.count(); asked != 2 {
+		t.Fatalf("a verify pass with no request and no read listing due asked for the lease %d more times, want none", asked-2)
 	}
 
 	run := checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z")
@@ -1320,8 +1333,8 @@ func TestTheVerifyLoopTakesItsLeaseOnlyWhenARequestWaits(t *testing.T) {
 	h.post("check_run", webhookBody("check_run", run), "d1")
 	h.waitForRequest(0)
 	h.verifyPass()
-	if asked := leases.count(); asked != 1 {
-		t.Fatalf("a verify pass with a request asked for the lease %d times, want once", asked)
+	if asked := leases.count(); asked != 3 {
+		t.Fatalf("a verify pass with a request asked for the lease %d more times, want once", asked-2)
 	}
 	if state, _, _ := h.record(); state.VerifiedRev != 0 {
 		t.Fatalf("a verify pass that held no lease answered: VerifiedRev %d", state.VerifiedRev)
@@ -1410,8 +1423,24 @@ func (h *harness) writeReadRequestOf(head contracts.CIHead) {
 		h.t.Fatalf("open the CI bucket: %v", err)
 	}
 	value := fmt.Sprintf(`{"kind":"read","owner":%q,"repo":%q,"number":%q,"sha":%q}`, head.Owner, head.Repo, head.Number, head.SHA)
-	if _, err := kv.Create("read."+cistore.Key(head.Owner, head.Repo, head.Number, head.SHA), []byte(value)); err != nil {
+	if _, err := kv.Create(readRequestKey(head), []byte(value)); err != nil {
 		h.t.Fatalf("write the read request of %s/%s#%s: %v", head.Owner, head.Repo, head.Number, err)
+	}
+}
+
+// readRequestKey is the key of head's read request in the CI bucket.
+func readRequestKey(head contracts.CIHead) string {
+	return "read." + cistore.Key(head.Owner, head.Repo, head.Number, head.SHA)
+}
+
+// askRead gives each of pulls an open row, one finished check run on GitHub and a read request,
+// in that order of pulls.
+func (h *harness) askRead(pulls ...fakePull) {
+	h.t.Helper()
+	for _, pull := range pulls {
+		h.seedHead(gitHubRepository, pull.number, pull.sha, "open", longAgo)
+		h.github.setCheckRuns(gitHubRepository, pull.sha, runAt(pull, pull.number, "ci-ok", "completed", "success", "2026-12-01T00:05:00Z"))
+		h.writeReadRequest(pull)
 	}
 }
 

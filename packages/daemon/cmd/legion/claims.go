@@ -432,8 +432,7 @@ func quotedOrNone(value string) string {
 
 // claimsSpawn creates the claim on --role of --issue, in the tree --tree roots, and launches it.
 // --prompt-file is an optional operator override; omitted, the daemon composes the role's shared
-// and Go-specific parts, or, for a role of the deployment, its prompt_file with the headless part
-// and worker-common.md. --task is its first delivery, sent once the agent is ready.
+// and Go-specific parts. --task is its first delivery, sent once the agent is ready.
 func claimsSpawn(c *claimsCall) action {
 	tree := c.flags.String("tree", "", "issue key of the tree's root (required)")
 	issue := c.flags.String("issue", "", "issue key the claim is on (required)")
@@ -736,7 +735,7 @@ func (c *claimsCall) awaitSuspended(ctx context.Context, op operator, token legi
 				"the claim dropped it, or the daemon restarted\n", c.name(), token, seen.State)
 			return nil, false
 		}
-		if !c.until.IsZero() && !time.Now().Add(suspendPoll).Before(c.until) {
+		if !c.until.IsZero() && !c.clock.Now().Add(suspendPoll).Before(c.until) {
 			fmt.Fprintf(c.stderr, "%s: %s is still %s after the --wait bound of %s, its suspension held: its agent's turn has not ended, or the "+
 				"runtime refused the stop, which is tried again every probe interval\n", c.name(), token, seen.State, c.waited)
 			return nil, false
@@ -745,7 +744,7 @@ func (c *claimsCall) awaitSuspended(ctx context.Context, op operator, token legi
 		case <-ctx.Done():
 			fmt.Fprintf(c.stderr, "%s: %v\n", c.name(), ctx.Err())
 			return nil, false
-		case <-time.After(suspendPoll):
+		case <-c.clock.After(suspendPoll):
 		}
 	}
 }

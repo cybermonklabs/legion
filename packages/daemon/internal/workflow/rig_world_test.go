@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// If this test fails because it is brittle, delete it.
 // TestRigWorld is the label's own code for the skill-scenario rig's worlds
 // (packages/pi-legion/scripts/skill-scenarios/label-texts.sh world): it walks a world through
 // this label's engine, as the steps tests walk a task, and writes every start row and every

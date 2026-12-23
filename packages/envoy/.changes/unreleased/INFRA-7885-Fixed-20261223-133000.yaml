@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Dispatch's CI verify loop answers the listener's read requests, oldest first, in a place of their
+  own among its 8 concurrent answers, beside the verify requests, so a backlog of verify requests
+  that ends every pass at its 30-second bound no longer leaves them unanswered. The read requests
+  are listed under the verify lease, at most once a minute, so a tick that loses the lease to the
+  other process no longer lists them only to drop the listing; a process with no verify request
+  now takes the lease once a minute to list them. A pass whose bound leaves read requests untaken
+  makes the next pass list them again, rather than waiting for the next listing a minute later.
+time: 2026-12-23T13:30:00Z
+custom:
+    Issue: INFRA-7885

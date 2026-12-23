@@ -94,6 +94,7 @@ func servedCyclesAndHeld(t *testing.T, body []byte) (map[string]*string, map[str
 // contract, and one in no pod stating nothing, reads the state as the source holds it, and the
 // source is left as it was for the next caller.
 func TestACycleAndAMergeReadWordAreServedBelowTheirContractAsTheyWere(t *testing.T) {
+	t.Parallel()
 	state := cycleAndMergeReadState()
 	const operator = "192.0.2.1:41000"
 	below := entryNumber(blockedCycleAndMergeReadContract) - 1

@@ -26,8 +26,6 @@ const IAPKeySetURL = "https://www.gstatic.com/iap/verify/public_key-jwk"
 // exp, and from this long before its iat (or its nbf, which IAP does not write).
 const IAPClockSkew = 30 * time.Second
 
-// iapGoogleAccountSubject begins the sub of an assertion IAP signs for a Google account; an
-// external identity's sub begins otherwise.
 const iapGoogleAccountSubject = "accounts.google.com:"
 
 // IAPExpiredError is IAPVerifier.Verify's refusal of an assertion IAP signed, and that is sound
@@ -50,9 +48,7 @@ func (e *IAPExpiredError) Unwrap() error { return ErrExpired }
 // IAPVerifier verifies the assertions IAP signs for one audience, over one key cache.
 type IAPVerifier struct {
 	verifier *Verifier
-	// clock is what Verify reads the present from to judge exp, iat and nbf: nil is the real
-	// clock (clock.Real), which is every process's, and a test sets a fake (NewIAPVerifierOn).
-	clock clock.Clock
+	clock    clock.Clock
 }
 
 // NewIAPVerifier returns the verifier of IAP's assertions to audience, checking each signature
@@ -106,9 +102,6 @@ func (v *IAPVerifier) Verify(ctx context.Context, raw string) (Claims, error) {
 	if err != nil {
 		return Claims{}, err
 	}
-	// The times are read from the verified payload as the numbers it carries, not from go-oidc's
-	// reading: go-oidc converts a number past int64's range to an int64 with no check, so an iat of
-	// 1e19 would read as far in the past; and it checks nbf only beside the exp it skips here.
 	var times struct {
 		Expiry    *float64 `json:"exp"`
 		IssuedAt  *float64 `json:"iat"`
@@ -152,13 +145,8 @@ func (v *IAPVerifier) Verify(ctx context.Context, raw string) (Claims, error) {
 	return claims, nil
 }
 
-// maxNumericDate is the last second of the year 9999, the latest time an RFC 3339 timestamp can
-// write; IAP writes times within seconds of now.
 const maxNumericDate = 253402300799
 
-// numericDate reads a JWT time claim, seconds since 1970, as a time. A claim that is absent, or not
-// a number from 0 to maxNumericDate, is ErrMalformed naming the claim and never its value; the
-// comparison is written so a NaN or an infinity fails it too.
 func numericDate(name string, seconds *float64) (time.Time, error) {
 	switch {
 	case seconds == nil:

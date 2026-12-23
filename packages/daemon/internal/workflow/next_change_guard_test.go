@@ -10,9 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The guard of a next change is the engine's startChangeIfDue (next_change.go), and no rule of it is
-// the workflow core's (ChangeGuard is not in the Lean copy). Three conditions hold the change, each
-// read here on its own, through each path that still asks the guard while a reason waits:
+// The engine's startChangeIfDue (next_change.go) checks three conditions that hold a next change.
+// Each case isolates one condition on a path that checks the guard while a reason waits:
 //
 //   - an open run of the issue, of any generation (next_change.go:701-709);
 //   - an issue out of the workflow (record.InWorkflow, next_change.go:677);

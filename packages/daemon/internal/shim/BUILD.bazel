@@ -18,6 +18,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/procgroup",
@@ -37,7 +38,6 @@ go_test(
     srcs = [
         "agentpreload_test.go",
         "agentsecrets_test.go",
-        "childstarts_test.go",
         "config_test.go",
         "drain_test.go",
         "older_daemon_frame_test.go",
@@ -45,8 +45,8 @@ go_test(
         "reap_linux_test.go",
         "redial_test.go",
         "session_evidence_test.go",
+        "session_id_test.go",
         "shim_test.go",
-        "socketpath_test.go",
         "stop_test.go",
         "totals_test.go",
         "unpushed_read_test.go",
@@ -88,7 +88,6 @@ go_test(
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/shimwire",
-        "//packages/daemon/internal/startwalk",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtmp",

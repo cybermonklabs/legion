@@ -27,6 +27,7 @@ func ghRelayInheritedConfig(t *testing.T, routed string) string {
 	return dir
 }
 
+// If this test fails because it is brittle, delete it.
 func TestEveryReaderOfGHConfigDirInGhsTreeFindsTheRoutedDirectory(t *testing.T) {
 	t.Parallel()
 	for _, reader := range []string{

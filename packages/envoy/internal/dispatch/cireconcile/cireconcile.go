@@ -97,11 +97,11 @@
 // on average, within a share of the pass of its own (RollupShare states that share and when the
 // read ends). No later pass sends a GraphQL query. Once an hour a pass also compares the
 // repositories projects default to with the App's installations, and names at WARN each one the
-// App is missing from (checkApp). The verify loop's answers to verify requests are the one
-// exception to reading serially: a listener holds a settlement on each, so a verify pass answers
-// up to verifyAnswerConcurrency of them at once, each head's own read still one request after
-// another, and the loop starts its REST requests for heads VerifyRequestPace apart across all of
-// them (Verify, paceVerify).
+// App is missing from (checkApp). The verify loop's answers are the one exception to reading
+// serially: a listener holds a settlement on each verify request, so a verify pass answers up to
+// verifyAnswerConcurrency requests at once, one place of them kept for the read requests while it
+// holds any, each head's own read still one request after another, and the loop starts its REST
+// requests for heads VerifyRequestPace apart across all of them (Verify, paceVerify).
 //
 // After the heads, a pass reads each CI-results run an event missed (readCIResultsRuns): for each
 // repository a project defaults to, it lists the runs of the two CI-results workflows
@@ -294,7 +294,7 @@ type Reconciler struct {
 	// never a pass, and a head is forgotten verifyForget after its last failure. A verify pass
 	// answers up to verifyAnswerConcurrency verify requests at once, each of a head of its own, so
 	// verifyFailed is read and written under verifyMu; the read requests are answered one at a time
-	// after them.
+	// beside them, so one goroutine at a time touches readFailed.
 	verifyMu     sync.Mutex
 	verifyFailed map[string]verifyFailure
 	readFailed   map[string]verifyFailure
@@ -373,8 +373,8 @@ type Reconciler struct {
 	// ticks duty.Exclusive skipped, so that its first pass came many periods after the start, any
 	// run of the hour before it started. Only Pass touches them.
 	recentSince, recentUntil time.Time
-	// readsListedAt is when the verify loop last listed the read requests (ReadRequestInterval).
-	// Only Verify touches it.
+	// readsListedAt is when the verify loop last listed the read requests (ReadRequestInterval),
+	// zero after a pass whose bound left some of them untaken. Only Verify touches it.
 	readsListedAt time.Time
 
 	// readRequestsRead counts the read requests this process's verify loop answered with a whole
@@ -412,10 +412,21 @@ func (s *stop) endedThe(what string) error {
 // githubapp.Client's own read before every request does: the limits are the database's, and
 // GitHub still answers each process's requests with the limit.
 func (r *Reconciler) limited(ctx context.Context, under ...string) *stop {
+	return r.limitedBy(ctx, (*ratelimit.Store).InForce, under)
+}
+
+// queryLimited is limited before a GraphQL query: a limit made of REST primary limits alone, which
+// GitHub counts apart from GraphQL points, holds none (ratelimit.Store.SharedInForce), as it holds
+// none of githubapp.Client's own queries.
+func (r *Reconciler) queryLimited(ctx context.Context, under ...string) *stop {
+	return r.limitedBy(ctx, (*ratelimit.Store).SharedInForce, under)
+}
+
+func (r *Reconciler) limitedBy(ctx context.Context, read func(*ratelimit.Store, context.Context, ...string) (ratelimit.Limit, bool, error), under []string) *stop {
 	if r.Limits == nil {
 		return nil
 	}
-	limit, found, err := r.Limits.InForce(ctx, under...)
+	limit, found, err := read(r.Limits, ctx, under...)
 	if err != nil {
 		r.Logger.Warn("ci reconcile did not read the shared GitHub rate limits", "scopes", under, "error", err)
 		return nil

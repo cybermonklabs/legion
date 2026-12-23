@@ -91,8 +91,6 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 		for _, test := range model.GoTests {
 			keys = append(keys, filepath.Join(test.Module, "go.mod"), filepath.Join(test.Module, "go.sum"), filepath.Join(test.Module, test.Package))
 			if test.Postgres {
-				// The settings script reads a Postgres service's settings back, so a
-				// change to it selects the model.
 				keys = append(keys, ".github/scripts/postgres-service-settings.sh")
 			}
 		}
@@ -113,22 +111,6 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 					noteUnknown(stderr, model.ID, err)
 					return true
 				}
-				// The go.mod and go.sum of every module of the workspace, the
-				// test's own, each one the root go.work uses and each one a
-				// local replacement in the root go.work or in one of those
-				// modules' go.mod files names, at any version, are read as
-				// part of the test's build list. Go decides which of those
-				// replacements apply, so a target Go never reads selects the
-				// model too: a selection too many, never one missed. Go reads
-				// no replacement in the go.mod of a module it reached through
-				// one, so a replacement there selects nothing. No member of
-				// the workspace is under a linked directory: validation refuses
-				// one, so select and run stop before selection, and the walk
-				// refuses one where selection runs without validation. The rule
-				// covers members only; a replacement target may be reached
-				// through links. A pin may be a link too, which Go reads at its
-				// target: that target selects the model too, with each link on
-				// the way, which Resolve adds to the inputs.
 				pins, err := workspace.ModulePins()
 				if err != nil {
 					noteUnknown(stderr, model.ID, err)
@@ -137,9 +119,6 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 				if slices.ContainsFunc(workspace.Inputs, func(input string) bool { return paths[input] }) {
 					return true
 				}
-				// A target the checkout does not hold as a module is left out
-				// of the build, so a change that makes it one, at or under
-				// the path the walk found missing, selects the model.
 				if slices.ContainsFunc(workspace.Missing, func(missing string) bool {
 					return slices.ContainsFunc(changed, func(p string) bool { return manifest.Within(missing, p) })
 				}) {
@@ -150,21 +129,6 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 				}) {
 					return true
 				}
-				// A fault's patch may make the workspace reach modules this one
-				// does not, as the runner's fault tree reads it: the same walk
-				// over the patched workspace (FaultWorkspace). A change to one
-				// of those changes what the fault's test builds, so a change
-				// under one, under a target that walk found missing, or to a
-				// path it read on the way selects the model. The walk reads only
-				// the go.work, each module's go.mod where Resolve leads (the
-				// pins) and the paths on the way (Inputs), so a patch that
-				// changes none of those, and creates or deletes no go.mod or
-				// go.work, leaves the patched walk where this one is, and the
-				// listing below decides which of its modules' files the test
-				// compiles. A patch that changes one may make Go build a module
-				// this walk only copies, such as a target the root go.work
-				// stands over, which the listing does not name, so then a change
-				// under any module of the patched walk selects the model.
 				for _, fault := range model.Faults {
 					if !slices.ContainsFunc(model.Properties, func(p manifest.Property) bool { return p.Name == fault.Violates && p.GoTest == test.Name }) {
 						continue
@@ -259,7 +223,6 @@ func shardTemplateChanged(template string, shards int, changed []string) bool {
 		if !ok {
 			return false
 		}
-		// The shard number can only be in the component that holds the token.
 		component, pathTail, _ := strings.Cut(rest, sep)
 		digits, ok := strings.CutSuffix(component, ending)
 		if !ok || digits == "" || digits[0] < '0' || digits[0] > '9' || (len(digits) > 1 && digits[0] == '0') {
@@ -354,9 +317,6 @@ func (p *Packages) List(ctx context.Context, test manifest.GoTest) (map[string][
 		if !filepath.IsAbs(directory) || !manifest.Within(root, directory) {
 			continue
 		}
-		// Go names a replacement's packages under the path the replacement
-		// names, which may pass through links, so each is taken where the
-		// kernel reads it, as the walk resolves it.
 		local, err := filepath.Rel(root, directory)
 		if err == nil {
 			local, err = workspace.Resolve(local)

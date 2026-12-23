@@ -251,12 +251,12 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	// From here the run calls the model, which no commit records and a repeat must not make
 	// again, so a 5xx it answers is its key's answer (keepKeyedFailure).
 	keepKeyedFailure(ctx)
-	defined, err := reviewer.Define(ctx, chosen, rd.config.Rules, record, words, reviewer.Answer{})
+	defined, err := reviewer.Define(ctx, chosen, rd.config.Rules, record, words, reviewer.Answer{}, nil)
 	// Every way the Define ends from here logs its one run record: failed, with no words' time,
 	// unless its definition commits.
 	id := uuid.NewString()
-	run := s.modelAidRecord("define", id, defined.Calls)
-	run.Outcome, run.Started = "failed", started
+	run := s.modelAidRecord("define", id, started, defined.Calls)
+	run.Outcome = "failed"
 	defer func() { modelrun.Log(s.log(), run) }()
 	failure := ""
 	var failed *reviewer.ModelError
@@ -529,7 +529,7 @@ func (s *server) recordSideQuestionNotSent(id string) error {
 // process that stopped between the definition's commit and its send left owed (question_owed)
 // with no answer: it sends it as createDefinition does (sendSideQuestion), under the same key,
 // and logs at INFO "dispatch: sent a definition's side question a process left unsent" with the
-// definition and session when the send succeeds. The pass read what is owed (owedDeliveries)
+// definition and session when the send succeeds. The pass read what is owed (owedSideQuestions)
 // before this send's turn came behind the pass's other deliveries, so the send reads the row
 // again and sends only a side question still owed, unanswered and within its wait
 // (sideQuestionWait). A definition settled meanwhile, sent, answered or cleared, is left as it is,

@@ -105,9 +105,6 @@ func LiveKeys(t *testing.T, kv natsgo.KeyValue) map[string]natsgo.KeyValueOp {
 		t.Fatalf("watch the bucket: %v", err)
 	}
 	defer func() { _ = watcher.Stop() }()
-	// The scan runs under the shared wait: one that ends with its nil returns the keys, one whose
-	// channel closes before that nil fails, and one that never ends fails at the wait's give-up,
-	// where the deferred Stop closes the channel and ends the scan's goroutine.
 	ops := map[string]natsgo.KeyValueOp{}
 	complete := false
 	testwait.Returns(t, "the bucket's scan to deliver every key and its end", func() {
@@ -192,7 +189,6 @@ func (kv *HeadFailing) Watching(inner jetstream.KeyValue) jetstream.KeyValue {
 	return headFailingJetStream{KeyValue: inner, failing: kv}
 }
 
-// headFailingJetStream is HeadFailing's jetstream twin.
 type headFailingJetStream struct {
 	jetstream.KeyValue
 	failing *HeadFailing
@@ -241,8 +237,6 @@ func (kv *ChunkFailing) Create(key string, value []byte) (uint64, error) {
 	return kv.KeyValue.Create(key, value)
 }
 
-// chunkWritten counts a create of key, through this handle or its jetstream twin, when key is a
-// chunk's, runs Before, and answers the lost connection from the FailAt-th chunk on.
 func (kv *ChunkFailing) chunkWritten(key string) error {
 	if !kvchunk.IsChunkKey(key) {
 		return nil
@@ -264,7 +258,6 @@ func (kv *ChunkFailing) Watching(inner jetstream.KeyValue) jetstream.KeyValue {
 	return chunkFailingJetStream{KeyValue: inner, failing: kv}
 }
 
-// chunkFailingJetStream is ChunkFailing's jetstream twin.
 type chunkFailingJetStream struct {
 	jetstream.KeyValue
 	failing *ChunkFailing

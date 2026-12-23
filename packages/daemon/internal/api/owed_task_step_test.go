@@ -16,7 +16,7 @@ import (
 )
 
 // The issue stands at step, on a plan whose tasks a, `implementer checker`, and b, `implementer
-// critic`, each run at their step 2, a step of a role the deployment defines, whose agents are
+// critic`, each run at their step 2, a step of a role the issue's plan defines, whose agents are
 // named checker and critic, and whose task c, `implementer`, needs both and so merges. b's pull
 // request #45 holds the implementer's ask of the merge forward of its head, made at step and not
 // landed, and a has no pull request. The owed route reads each claim's position on the copy of the
@@ -27,6 +27,7 @@ import (
 // The fault it catches is a position read for another task: the critic's stored run names b,
 // so only b's pull request may hold that claim's completion.
 func TestTheOwedAnswerOfOneTaskAtStepReadsTheHoldOfThatTasksPullRequestAlone(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	ctx, records := context.Background(), record.NewStore()
 	st := testStore(t)

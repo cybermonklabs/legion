@@ -17,8 +17,7 @@ import (
 // pass joins B again, at its step, one pass counted, as it joins C.
 //
 // The fault it catches is an attester left passed with a stale pass because its own pull request
-// merged, so A is never attested and nothing is owed: ProgressProof's FinishedAttesterUncovered on
-// main, reached in the Lean copy by the same facts.
+// merged, so A is never attested and nothing is owed.
 func TestAnAttesterWhoseOwnPullRequestMergedIsJoinedAgainWhenItsInputPassesAgain(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,

@@ -213,6 +213,7 @@ func TestTheLauncherCommandRefusesAWriterAudienceInTheSingleRoleForm(t *testing.
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A flag that means nothing without another is refused before anything is dialled or listened
 // on, with exit 1 and a message naming what it lacks, which proves each flag reaches the
 // launcher: one it did not know would exit 2 on its usage, and one it dropped would change the
@@ -414,12 +415,13 @@ func TestTheLaunchersCommandLineForItsDeleterIsOneVolumeTrimDeleteReads(t *testi
 
 // The command line the launcher runs a generation's role-init with (launcher.RoleInitArgv, which
 // answers what roleInitLaunch builds) is read by `legion launcher role-init` back to the very
-// configuration it was written from, in a microVM pod, with --microvm, as in a gVisor pod, without
-// it: the cover, the role, the generation, the status descriptor, the shim's argv after `--` and
-// the sandbox. A flag the writer drops or the command does not register would start every role of
-// the pod in the other sandbox's namespaces, or end it with role-init's usage. The command is the
-// one `legion launcher role-init` runs, handed a stand-in for launcher.RoleInit that records what
-// it is given and sets nothing up (newRoleInitCommandRunning).
+// configuration it was written from, in a microVM pod, with --microvm and a virtual-mode pod's
+// vwsd admin directory, as in a gVisor pod, without either: the cover, the role, the generation,
+// the status descriptor, the shim's argv after `--` and the sandbox. A flag the writer drops or the
+// command does not register would start every role of the pod in the other sandbox's namespaces,
+// or end it with role-init's usage. The command is the one `legion launcher role-init` runs,
+// handed a stand-in for launcher.RoleInit that records what it is given and sets nothing up
+// (newRoleInitCommandRunning).
 func TestTheLaunchersCommandLineForRoleInitIsOneRoleInitReads(t *testing.T) {
 	t.Parallel()
 	for _, microVM := range []bool{false, true} {
@@ -431,6 +433,9 @@ func TestTheLaunchersCommandLineForRoleInitIsOneRoleInitReads(t *testing.T) {
 				},
 				Role: "tester", Generation: 7, StatusFD: 3, MicroVM: microVM,
 				Argv: []string{"legion", "worker-shim", "--connect", "tcp://127.0.0.1:1", "--", "omp"},
+			}
+			if microVM {
+				written.RoleCover.AdminDir = "/vws/run/admin"
 			}
 			argv, err := launcher.RoleInitArgv(written)
 			if err != nil {
@@ -455,6 +460,43 @@ func TestTheLaunchersCommandLineForRoleInitIsOneRoleInitReads(t *testing.T) {
 			got.Stdout, got.Stderr = nil, nil
 			if !reflect.DeepEqual(got, written) {
 				t.Errorf("legion launcher role-init %q read back as %+v, want the configuration it was written from, %+v", argv[3:], got, written)
+			}
+		})
+	}
+}
+
+// `legion launcher --workspace <dir>`, which the roles container of a pod that mounts a virtual
+// workspace runs, hands the launcher that workspace as Config.Workspace, which it reads in place of
+// its working directory, /legion. The control is the same command line without the flag, which
+// hands it none. The command is the one `legion launcher` runs, handed a stand-in for
+// launcher.Run that records what it is given (newLauncherCommandRunning).
+func TestTheLaunchersWorkspaceFlagNamesTheWorkspaceItReads(t *testing.T) {
+	t.Parallel()
+	const workspace = "/vws/workspaces/acme/widgets/legion-208"
+	base := []string{"--connect", "tcp://127.0.0.1:1", "--sandbox", "legion-legion-legion-208", "--roles-dir", "/var/run/legion/roles", "--role", "tester"}
+	for name, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"told the workspace": {append(slices.Clone(base), "--workspace", workspace), workspace},
+		"told none":          {base, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var read *launcher.Config
+			var stdout, stderr bytes.Buffer
+			cmd := newLauncherCommandRunning(&stdout, &stderr, func(_ context.Context, cfg launcher.Config) error {
+				read = &cfg
+				return nil
+			})
+			cmd.SetArgs(tc.args)
+			cmd.SetOut(&stdout)
+			cmd.SetErr(&stderr)
+			if err := cmd.ExecuteContext(context.Background()); err != nil || read == nil {
+				t.Fatalf("legion launcher %q: %v, %q; want it read and handed on", tc.args, err, stderr.String())
+			}
+			if read.Workspace != tc.want {
+				t.Errorf("legion launcher %q hands the launcher the workspace %q, want %q", tc.args, read.Workspace, tc.want)
 			}
 		})
 	}

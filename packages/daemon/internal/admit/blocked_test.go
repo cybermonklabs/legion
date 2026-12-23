@@ -853,6 +853,7 @@ func (s *countingStore) DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []
 	return s.Store.DispatchIssuesOf(ctx, tx, keys)
 }
 
+// If this test fails because it is brittle, delete it.
 // Promotion judges every candidate from one read of the project's mirror, however many candidates
 // the waiting line holds: the rows are read before the loop, not inside it. The tick the test
 // drives judges the line once and no more — promotion's own pass, whose judgement the tick's wake

@@ -79,6 +79,7 @@ func lastStepEnd(t *testing.T, pool *pgxpool.Pool, key, role string) string {
 	return result
 }
 
+// If this test fails because it is brittle, delete it.
 // Releasing the hold before a retro restores a live approval binding's slot debt. The slot rule
 // must read the released standing, not the copied children hold that kept no slot. With no binding,
 // the same release starts the retro without asking admission for a slot.
@@ -494,7 +495,7 @@ func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
 	})
 }
 
-// A parent whose last step is of a role the deployment defines, `implementer checker`, passes it
+// A parent whose last step is of a role the issue's plan defines, `implementer checker`, passes it
 // while a child is in the workflow beneath it and is held before its retro. The child's leave starts
 // the implementer's retro once, with the report of the checker's step, the role of the task's last
 // step, as the pass into the retro would have given it: its commit and its verdict, under the
@@ -600,7 +601,7 @@ func TestAReviewersReportAfterItsApprovalHeldAParentForItsChildrenIsTaken(t *tes
 func checkerParent(t *testing.T, child, todaysLine bool) (*pgxpool.Pool, *Engine) {
 	t.Helper()
 	pool := migratedPool(t)
-	engine := deploymentEngine()
+	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker")
 	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a' and position = 2", root.Key); err != nil {
@@ -619,7 +620,7 @@ func checkerParent(t *testing.T, child, todaysLine bool) (*pgxpool.Pool, *Engine
 	return pool, engine
 }
 
-// A parent whose task's last step is a role the deployment defines, `implementer checker`, passes
+// A parent whose task's last step is a role the issue's plan defines, `implementer checker`, passes
 // that step while an issue beneath it is in the workflow, so Legion holds it before its retro. The
 // child's leave starts the retro with the task the pass into the retro would have started it with,
 // which names the checker's report by its step and role: ` Step 2 (checker) reported: pass.` and

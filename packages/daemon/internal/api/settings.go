@@ -34,9 +34,7 @@ import (
 // URL form rides it too (PluginSourceOf), losing its userinfo, query and fragment; and
 // `runtime.kubernetes.agent_secrets.url` rides as written, since the loader refuses userinfo, a
 // path, a query and a fragment on it. Every other string is a name, a path, a quantity or a
-// version, never a URL. SettingsOf is an allowlist: it names each field it emits, and a
-// `config.Config` field added without a place in settings_test.go's emitted or excluded table
-// fails TestSettingsOfClassifiesEveryConfigField.
+// version, never a URL. SettingsOf is an allowlist: it names each field it emits.
 type Settings struct {
 	Project string `json:"project"`
 	Port    int    `json:"port"`
@@ -163,10 +161,9 @@ type Settings struct {
 	// It is absent while the file names none.
 	RolePromptFiles map[string]string `json:"role_prompt_files,omitempty"`
 	// Models are the models a role an owner's plan defines may name (config.Config.ListedModels):
-	// `models`, then each model a role of `roles` names that `models` lacks, in the file's order,
-	// the list the owner is told and register_plan judges a plan by, each shown as
-	// config.Config.ModelsShown shows it. It is absent while there is no such model, as
-	// `github_apps` is absent while the file configures no App.
+	// the file's `models`, in the file's order, the list the owner is told and register_plan judges
+	// a plan by, each shown as config.Config.ModelsShown shows it. It is absent while the file lists
+	// none, as `github_apps` is absent while the file configures no App.
 	Models []string `json:"models,omitempty"`
 	// WorkerStallBackstopHours is `worker_stall_backstop_hours`, how long after a role's last
 	// recorded step the daemon ends that turn itself, by role, in hours as the file names them,
@@ -183,10 +180,9 @@ type Settings struct {
 	// one default hook for a file that names no key. It carries no hook's words: see
 	// HookSettings.
 	Hooks []HookSettings `json:"hooks"`
-	// Roles is `roles`, the roles the deployment defines of its own, in the file's order, each
-	// with its name; absent while the file defines none, as RoleTypes is.
-	Roles     []RoleSettings `json:"roles,omitempty"`
-	RoleTypes []string       `json:"role_types,omitempty"`
+	// RoleTypes is `role_types`, the types of a step the deployment adds to Legion's five, in the
+	// file's order; absent while the file names none.
+	RoleTypes []string `json:"role_types,omitempty"`
 	// maxFixAttemptsShown is set on the copy the state route serves a caller below the contract
 	// that removed `max_fix_attempts` from this block (api's withMaxFixAttempts, below
 	// shaping.go's fixAttemptsContract). Such a reader types `max_fix_attempts` as a positive
@@ -379,7 +375,7 @@ type TolerationSettings struct {
 }
 
 // PodResourcesSettings is the settled reservations of the two pods the daemon builds: every issue
-// pod's, whose one container runs Legion's six workflow roles and each role of the deployment,
+// pod's, whose one container runs Legion's six workflow roles and each agent of the issue's plan beyond them,
 // and the controller's pod's.
 type PodResourcesSettings struct {
 	Issue      ReservationSettings `json:"issue"`
@@ -600,20 +596,6 @@ type HookSettings struct {
 	PromptFile string `json:"prompt_file,omitempty"`
 }
 
-// RoleSettings is one role of `roles` as the state shows it: its name, its type, its model
-// (absent where the file names none, and the key `roles.<name>.model` where it holds a token's run,
-// config.Role.ModelShown, since the reader takes a token there and refuses only what config's
-// modelArgument refuses), the GitHub App it names and
-// the path of its prompt file. The words of the prompt are never shown, as a hook's are not
-// (HookSettings).
-type RoleSettings struct {
-	Name       string `json:"name"`
-	Type       string `json:"type"`
-	Model      string `json:"model,omitempty"`
-	GitHubApp  string `json:"github_app"`
-	PromptFile string `json:"prompt_file"`
-}
-
 // SettingsOf is cfg as the state shows it: every setting of the resolved file the audience of the
 // state route may read (Settings), and no credential, credential source or credential file path.
 // Of the URLs it emits, the four address keys ride endpointOf and a plugin source in
@@ -725,11 +707,6 @@ func SettingsOf(cfg config.Config) Settings {
 			settings.WorkerStallBackstopHours = make(map[string]float64, len(cfg.WorkerStallBackstops))
 		}
 		settings.WorkerStallBackstopHours[string(role)] = bound.Hours()
-	}
-	for _, role := range cfg.Roles {
-		settings.Roles = append(settings.Roles, RoleSettings{
-			Name: string(role.Name), Type: string(role.Type), Model: role.ModelShown(), GitHubApp: role.GitHubApp, PromptFile: role.PromptFile,
-		})
 	}
 	for _, roleType := range cfg.RoleTypes {
 		settings.RoleTypes = append(settings.RoleTypes, string(roleType))

@@ -1,8 +1,8 @@
 package docs
 
 import (
+	"encoding/json"
 	"testing"
-	"time"
 )
 
 // A peer that sends frame after frame of invented awareness clients - some announced and taken
@@ -18,7 +18,7 @@ func TestRepeatedAwarenessFloodsDoNotGrowARoomsAwarenessWithoutLimit(t *testing.
 	runAwareness(t, pair.taskA)
 	runAwareness(t, pair.taskB)
 	pair.openReader(t, pair.serverA, "alice")
-	pair.openReader(t, pair.serverB, "bob")
+	bob := pair.openReader(t, pair.serverB, "bob")
 	aw, resident := pair.taskA.srv.GetAwareness(pair.artifactID)
 	if !resident {
 		t.Fatal("task A's room is not resident, so it has no awareness to flood")
@@ -52,17 +52,19 @@ func TestRepeatedAwarenessFloodsDoNotGrowARoomsAwarenessWithoutLimit(t *testing.
 		t.Errorf("after %d frames of %d invented awareness clients, task A's room tracks %d client entries, want at most %d: each frame grows the room by its clients until a purge two expiries later",
 			frames, perFrame, onA, bound)
 	}
-	// What task B takes in arrives through room sync: read its room until it passes the bound or
-	// the relay has had three seconds, sixty coalescing windows, to land.
-	var onB int
-	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
-		onB, err = pair.taskB.heldAwarenessClients(pair.artifactID)
-		if err != nil {
-			t.Fatalf("read the awareness task B's room holds: %v", err)
-		}
-		if onB > bound {
-			break
-		}
+	const sentinel = uint64(999_999)
+	if err := aw.ApplyUpdate(awarenessStates(sentinel, 1, 1, floodState), "a peer of task A"); err != nil {
+		t.Fatalf("the client announced after the frames: %v", err)
+	}
+	if err := bob.WaitForAwareness(roomWait(t), func(states map[uint64]json.RawMessage) bool {
+		_, held := states[sentinel]
+		return held
+	}); err != nil {
+		t.Fatalf("bob on task B never saw the client task A announced after the frames, so task B's room never took in what task A relayed: %v", err)
+	}
+	onB, err := pair.taskB.heldAwarenessClients(pair.artifactID)
+	if err != nil {
+		t.Fatalf("read the awareness task B's room holds: %v", err)
 	}
 	if onB > bound {
 		t.Errorf("after %d frames of %d invented awareness clients on task A, task B's room tracks %d client entries, want at most %d: every relayed removal of a client B never held is stored as a tombstone",

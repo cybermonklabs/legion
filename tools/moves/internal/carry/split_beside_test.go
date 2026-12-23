@@ -12,13 +12,10 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
-// besideGuideMap splits docs/guide.md, joined back, into entry files beside it in docs, which its
-// destination docs/entry-* selects, among docs' other files.
 func besideGuideMap() manifest.Manifest {
 	return splittest.Beside(splittest.JoinedMap(splitID, splitShared, "docs", "^entry "), "docs/entry-*")
 }
 
-// docsFiles is every file under docs at rev, with its content.
 func docsFiles(t *testing.T, s split, rev string) map[string]string {
 	t.Helper()
 	r := openRepo(t, s.dir)
@@ -88,8 +85,6 @@ func TestCarryAcrossABesideSplit(t *testing.T) {
 		}
 	})
 
-	// The later map moves a directory to docs/entry-zeta: a path the glob selects, though the
-	// files it moves there are below it, which the glob does not select.
 	t.Run("a later map that writes a path the glob selects", func(t *testing.T) {
 		later := manifest.Manifest{
 			ID: "20261201160000-zeta", Kind: manifest.FileRename,

@@ -2,10 +2,14 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -14,9 +18,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+// If this test fails because it is brittle, delete it.
 // TestRigPlanCheck is the label's own code for the skill-scenario rig's plan check
 // (packages/pi-legion/scripts/skill-scenarios/label-texts.sh plan-check): the answer of this
 // label's own register_plan route and workflow to a plan version as the run's Dispatch holds it
@@ -25,6 +31,7 @@ import (
 // request (scored-runs-contracts.ts, PlanRequest) and writes the plan answer; with neither it runs
 // its own cases.
 func TestRigPlanCheck(t *testing.T) {
+	t.Parallel()
 	request, answer := os.Getenv("RIG_TEXTS_REQUEST"), os.Getenv("RIG_TEXTS_ANSWER")
 	if (request == "") != (answer == "") {
 		t.Fatalf("RIG_TEXTS_REQUEST is %q and RIG_TEXTS_ANSWER is %q: give both or neither", request, answer)
@@ -54,25 +61,46 @@ func TestRigPlanCheck(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		blocks []rigPlanBlock
-		roles  []rigPlanRole
-		want   int
-		holds  string
+		// files are the role files of the case's repository, by name, which rolesDir holds.
+		files map[string]string
+		want  int
+		holds string
 	}{
 		{"a plan of one task is taken", []rigPlanBlock{task("rig-a", "implementer reviewer")}, nil, http.StatusOK, `"id":"rig-a"`},
 		// The rig's feature reader gives this plan to learn whether the label refuses an
 		// implementation task that no step attests (label-features.ts UNATTESTED_PLAN); the row
 		// above, whose reviewer attests the task, is its control.
 		{"a lone implementer is refused: no step attests its work", []rigPlanBlock{task("rig-a", "implementer")}, nil, http.StatusConflict, "attests its work"},
-		// A step of a role neither the deployment nor the plan defines is refused at every label
-		// this entry builds at, where a plan of two tasks is not: a label that runs several tasks
-		// of one plan takes one.
+		// A role a file of the repository defines is judged by the type the file gives it. The same
+		// task shape, the file role right after the implementer, is taken where the file gives the
+		// type review, which attests the implementer's work, and refused where it gives the type
+		// implementation, which this release does not take after the implementer. A reader that
+		// typed every file role as review, or let any file role attest, would take both.
+		{"a file role of the type review attests the implementer's work", []rigPlanBlock{task("rig-a", "implementer rig-critic")},
+			map[string]string{"rig-critic.md": "---\ntype: review\n---\n# Critic\n"}, http.StatusOK, `"id":"rig-a"`},
+		{"a file role of the type implementation after the implementer is refused", []rigPlanBlock{task("rig-a", "implementer rig-coder")},
+			map[string]string{"rig-coder.md": "---\ntype: implementation\n---\n# Coder\n"}, http.StatusConflict, "a step of the type implementation after the step implementer"},
+		// A step of a role neither Legion nor the plan defines is refused at every label this entry
+		// builds at, where a plan of two tasks is not: a label that runs several tasks of one plan
+		// takes one.
 		{"a plan whose step names a role nobody defines is refused", []rigPlanBlock{task("rig-a", "implementer rig-prober")}, nil, http.StatusConflict, "rig-prober"},
-		// The same plan with the role given as the deployment's is taken.
-		{"a deployment role given in the request is taken", []rigPlanBlock{task("rig-a", "implementer rig-prober")}, []rigPlanRole{{Name: "rig-prober", Type: plan.TypeReview, PromptFile: "/roles/prober.md"}}, http.StatusOK, `"id":"rig-a"`},
+		{"a role a file of the repository defines is taken", []rigPlanBlock{task("rig-a", "implementer rig-prober")},
+			map[string]string{"rig-prober.md": "---\ntype: testing\n---\n# Prober\n"}, http.StatusOK, `"id":"rig-a"`},
+		{"a file that defines no role is refused naming it", []rigPlanBlock{task("rig-a", "implementer rig-prober")},
+			map[string]string{"rig-prober.md": "# Prober with no type\n"}, http.StatusConflict, "rig-prober.md"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			req := rigPlanRequest{ArtifactID: "5d1e0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80", Version: 2, LatestVersion: 2, Blocks: tc.blocks}
+			if tc.files != nil {
+				req.RolesDir = t.TempDir()
+				for name, text := range tc.files {
+					if err := os.WriteFile(filepath.Join(req.RolesDir, name), []byte(text), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
 			// register_plan takes a document by its Dispatch id, a UUID.
-			got := rigPlanCheck(t, rigPlanRequest{ArtifactID: "5d1e0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80", Version: 2, LatestVersion: 2, Blocks: tc.blocks, Roles: tc.roles})
+			got := rigPlanCheck(t, req)
 			if got.Status != tc.want || !strings.Contains(got.Body, tc.holds) {
 				t.Fatalf("register_plan answered %d %s, want %d with a body holding %s", got.Status, got.Body, tc.want, tc.holds)
 			}
@@ -81,13 +109,15 @@ func TestRigPlanCheck(t *testing.T) {
 }
 
 // rigPlanRequest is the request of label-texts.sh plan-check (PlanRequest in
-// packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.ts).
+// packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.ts): RolesDir, where set, is
+// the directory of the case's repository's role files, `.legion/roles` of its checkout, which the
+// route reads a role a step names and the plan does not define from (rolesDirReader).
 type rigPlanRequest struct {
 	ArtifactID    string         `json:"artifactId"`
 	Version       int            `json:"version"`
 	LatestVersion int            `json:"latestVersion"`
+	RolesDir      string         `json:"rolesDir,omitempty"`
 	Blocks        []rigPlanBlock `json:"blocks"`
-	Roles         []rigPlanRole  `json:"roles,omitempty"`
 }
 
 type rigPlanBlock struct {
@@ -95,14 +125,6 @@ type rigPlanBlock struct {
 	Type       string            `json:"type"`
 	Attributes map[string]string `json:"attributes"`
 	Text       string            `json:"text"`
-}
-
-// rigPlanRole is the launch request's deployment-role context. Plan admission needs
-// its name and type, not the prompt's contents.
-type rigPlanRole struct {
-	Name       string    `json:"name"`
-	Type       plan.Type `json:"type"`
-	PromptFile string    `json:"promptFile"`
 }
 
 // rigPlanAnswer is the answer of label-texts.sh plan-check (PlanAnswer): the route's status and
@@ -127,23 +149,55 @@ func decodeRigPlanRequest(data []byte) (rigPlanRequest, error) {
 	if req.ArtifactID == "" || req.Version < 1 || req.LatestVersion < 1 {
 		return rigPlanRequest{}, errors.New("the request names no artifactId, version or latestVersion")
 	}
+	if req.RolesDir != "" && !filepath.IsAbs(req.RolesDir) {
+		return rigPlanRequest{}, fmt.Errorf("rolesDir is %q, want an absolute path", req.RolesDir)
+	}
 	return req, nil
+}
+
+// rolesDirReader is the route's reader of the roles a repository defines (Options.RepositoryRoles)
+// over dir, a checkout's `.legion/roles`, as the daemon reads them from GitHub
+// (internal/daemon's repositoryRoles.definitions): each name's file read as the role it defines; a
+// name with no file defines nothing, and a file that defines none is a refusal naming it, keyed by
+// its name.
+func rolesDirReader(dir string) func(context.Context, string, []string) ([]plan.PlanRole, map[string]plan.Refusal, error) {
+	return func(_ context.Context, _ string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error) {
+		var defined []plan.PlanRole
+		refused := map[string]plan.Refusal{}
+		for _, name := range names {
+			text, err := os.ReadFile(filepath.Join(dir, name+".md"))
+			switch {
+			case errors.Is(err, fs.ErrNotExist):
+				continue
+			case err != nil:
+				return nil, nil, err
+			}
+			role, err := prompts.ParseRepositoryRoleDefinition(name, string(text))
+			if err != nil {
+				refused[name] = plan.Refusal{Reason: fmt.Sprintf("the file .legion/roles/%s.md defines no role: %v.", name, err)}
+				continue
+			}
+			defined = append(defined, role)
+		}
+		return defined, refused, nil
+	}
 }
 
 // rigPlanCheck gives req's blocks to Dispatch as version req.Version of the document req.ArtifactID
 // of the tree root LEGION-208, recorded at admitted in its first run, whose latest version is
 // req.LatestVersion, and answers what register_plan answers the root's architect for that version.
-// The route answers on the daemon's own workflow (newWorkflowHarness), which judges the version
+// The route answers on the daemon's own workflow (newWorkflowHarnessWith), which judges the version
 // after the route's checks, attestation among it, so the answer is the one a label's daemon
-// gives. The route and the workflow judge against Legion's roles and the request's roles alike.
+// gives. The route and the workflow judge against Legion's roles, the plan's, and, where RolesDir
+// is set, the roles its files define (rolesDirReader).
 func rigPlanCheck(t *testing.T, req rigPlanRequest) rigPlanAnswer {
 	t.Helper()
-	roles := plan.BuiltinRoles()
-	for _, role := range req.Roles {
-		roles[role.Name] = plan.RoleDef{Name: role.Name, Type: role.Type}
+	var withRoles func(*Options)
+	if req.RolesDir != "" {
+		withRoles = func(o *Options) { o.RepositoryRoles = rolesDirReader(req.RolesDir) }
 	}
-	h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Deployment: plan.Deployment{Roles: roles}})
+	h, _, _ := newWorkflowHarnessWith(t, workflow.Config{Project: testProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps(), Deployment: plan.Deployment{Roles: plan.BuiltinRoles()}}, withRoles)
 	const root = "LEGION-208"
 	seedIssueAt(t, h, root, phase.Admitted)
 	h.handoffs.documents = map[string]string{req.ArtifactID: root}

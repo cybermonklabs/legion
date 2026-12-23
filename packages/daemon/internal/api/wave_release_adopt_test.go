@@ -267,6 +267,7 @@ func (a *adoptionHarness) assertJoinedAndPlanning(key string, generation uint64)
 // tree, planning under the open gate. Before, the release counted the record as released whatever
 // its tree, and park_child answered ISSUE_OUTSIDE_TREE (INFRA-214).
 func TestReleaseAdoptsAQueuedRootDispatchShowsTodo(t *testing.T) {
+	t.Parallel()
 	a := newAdoptionHarness(t, 1)
 	a.observe(adoptionChild, 1, "todo", "", true)
 	if got := a.record(adoptionChild); got.Tree != adoptionChild || got.Parent != nil || !reflect.DeepEqual(a.waiting(), []string{adoptionChild}) {
@@ -291,6 +292,7 @@ func TestReleaseAdoptsAQueuedRootDispatchShowsTodo(t *testing.T) {
 // is held there by its blocker, never started: the release answers it released and held, naming
 // the issue it waits on, and started names it only for a child the adoption actually started.
 func TestReleaseAdoptsAQueuedRootThatWaitsOnAnUnfinishedIssueAndAnswersItHeld(t *testing.T) {
+	t.Parallel()
 	a := newAdoptionHarness(t, 1)
 	const blocker = "LEGION-400"
 	a.observe(adoptionChild, 1, "todo", "", true)
@@ -340,6 +342,7 @@ func TestReleaseAdoptsAQueuedRootThatWaitsOnAnUnfinishedIssueAndAnswersItHeld(t 
 // own todo write, which the record takes in the request (recordOwnStatusWrite), as it takes any
 // parked child's todo; that write's event, once delivered, changes nothing.
 func TestReleaseAdoptsAQueuedRootFromBacklog(t *testing.T) {
+	t.Parallel()
 	a := newAdoptionHarness(t, 1)
 	a.observe(adoptionChild, 1, "todo", "", true)
 	a.observe(adoptionChild, 2, "backlog", "", true)
@@ -371,6 +374,7 @@ func TestReleaseAdoptsAQueuedRootFromBacklog(t *testing.T) {
 // todo at done, its linger's close and suspend still queued. One release runs it in the live tree,
 // and that old linger's expiry closes nothing of it.
 func TestReleaseAdoptsTheStateInfra214Reached(t *testing.T) {
+	t.Parallel()
 	a := newAdoptionHarness(t, 1)
 	a.observe(adoptionChild, 1, "todo", "", true)
 	a.observe(adoptionChild, 2, "backlog", "", true)
@@ -416,6 +420,7 @@ func TestReleaseAdoptsTheStateInfra214Reached(t *testing.T) {
 // above its unrecorded parent). One release of it runs it in the tree, planning under the open
 // gate, its parent recorded as the backlog child it sits under.
 func TestReleaseAdoptsAHeldRootUnderAnUnreleasedChild(t *testing.T) {
+	t.Parallel()
 	const parent = "LEGION-169"
 	a := newAdoptionHarness(t, 2)
 	a.apply("queued", intake.DispatchIssue{Key: adoptionChild, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo",
@@ -447,6 +452,7 @@ func TestReleaseAdoptsAHeldRootUnderAnUnreleasedChild(t *testing.T) {
 // an adoptable child beside it stays queued where it was, takes no slot that stands free, and no
 // Dispatch write is made.
 func TestReleaseRefusesAChildItCannotAdopt(t *testing.T) {
+	t.Parallel()
 	const other, otherChild = "LEGION-300", "LEGION-301"
 	project, err := claim.ProjectToken(testProject)
 	if err != nil {
@@ -617,6 +623,7 @@ func TestReleaseRefusesAChildItCannotAdopt(t *testing.T) {
 // the generation it had raised by one, on the repository it was recorded with, a root of none,
 // and the open gate starts it planning at the slot that stands free.
 func TestReleaseOfAClosedTreesMemberIsAcceptedWhole(t *testing.T) {
+	t.Parallel()
 	const closed, member = "LEGION-500", "LEGION-501"
 	a := newAdoptionHarness(t, 2)
 	// A tree whose root is finished with no linger left to run, holding one member that never
@@ -667,6 +674,7 @@ func TestReleaseOfAClosedTreesMemberIsAcceptedWhole(t *testing.T) {
 // until the blocker closes. This is where #2539's union of the release's read and the mirror meets
 // C4's adoption of a member (workflow's AdoptMember), so a member no read held would start.
 func TestReleaseHoldsAClosedTreesMemberOnTheBlockersItsOwnReadShowed(t *testing.T) {
+	t.Parallel()
 	const closed, member, blocker = "LEGION-500", "LEGION-501", "LEGION-402"
 	a := newAdoptionHarness(t, 2)
 	a.recordIssue(record.Issue{Key: closed, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -733,6 +741,7 @@ func TestReleaseHoldsAClosedTreesMemberOnTheBlockersItsOwnReadShowed(t *testing.
 // read is mirrored in the same request, so the passes that follow hold it too, and its blocker's
 // close starts it (dispatch://INFRA-714/spec R3).
 func TestReleaseHoldsAnAdoptedRootOnTheBlockersItsOwnReadShowed(t *testing.T) {
+	t.Parallel()
 	a := newAdoptionHarness(t, 1)
 	const blocker = "LEGION-401"
 	a.observe(adoptionChild, 1, "todo", "", true)
@@ -817,6 +826,7 @@ func (a *adoptionHarness) mirroredBlockers(key string) []string {
 // when the tree was parked stand parked at done in the live tree, still open in Dispatch, and the
 // same architect's release of each runs it again there.
 func TestReleaseAdoptsAParkedTreesMemberWithTheRecordsBeneathIt(t *testing.T) {
+	t.Parallel()
 	const parked, member, beneath, working, accepted, sibling = "LEGION-700", "LEGION-701", "LEGION-702", "LEGION-704", "LEGION-705", "LEGION-703"
 	const memberDoc = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d02"
 	a := newAdoptionHarness(t, 1)
@@ -908,6 +918,7 @@ func TestReleaseAdoptsAParkedTreesMemberWithTheRecordsBeneathIt(t *testing.T) {
 // stands in verifying again at the same generation with its merge kept, and nothing queues a new
 // branch or an implementer's start for it.
 func TestReleaseOfAMergedParkedMemberStartsANextChangeThatFollowsItsMerge(t *testing.T) {
+	t.Parallel()
 	const parked, member, sibling, open = "LEGION-700", "LEGION-701", "LEGION-703", "LEGION-704"
 	const mergedPR, openPR = 42, 43
 	merge := record.Merge{Repo: "acme/widgets", Number: mergedPR, Base: "main", Head: strings.Repeat("8", 40), SHA: strings.Repeat("6", 40),
@@ -1064,6 +1075,7 @@ func TestReleaseOfAMergedParkedMemberStartsANextChangeThatFollowsItsMerge(t *tes
 // whose release starts a next change, and one for a root handed over as a root of its own, which
 // no release takes back. Each is still refused ISSUE_OUTSIDE_TREE and writes nothing.
 func TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns(t *testing.T) {
+	t.Parallel()
 	const parked, member, mergedMember, otherTree, liveRoot, liveMember, handedRoot = "LEGION-700", "LEGION-701", "LEGION-702", "LEGION-720", "LEGION-730", "LEGION-731", "LEGION-740"
 	const memberDoc, liveMemberDoc, mergedMemberDoc, handedRootDoc = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d03", "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d04",
 		"8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d05", "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d06"
@@ -1210,6 +1222,7 @@ func TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns(t *t
 //   - A parked member in retro holding a live slot binding: a plan waiting at generation 0 changes
 //     no task of the binding's generation, so the binding stands.
 func TestAPlanGivenBeforeAReleaseWaitsWhereTheReleaseRunsAFirstStep(t *testing.T) {
+	t.Parallel()
 	const parked, member = "LEGION-800", "LEGION-801"
 	const doc, otherDoc = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d81", "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d82"
 	project, err := claim.ProjectToken(testDispatchProject)

@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -93,6 +92,7 @@ func operatorRead(target string) *http.Request {
 // daemon's own operator bearer and its read-only bearer are the controls: with the authorization
 // taken out every row reads 200, and with a check that refused everyone the controls would fail.
 func TestStateReadsRefuseACallerWithoutACredentialOfThisDaemon(t *testing.T) {
+	t.Parallel()
 	for _, path := range stateReadPaths {
 		t.Run(path, func(t *testing.T) {
 			handler, reads := stateReadServer(testStateToken, Options{})
@@ -138,6 +138,7 @@ func TestStateReadsRefuseACallerWithoutACredentialOfThisDaemon(t *testing.T) {
 // A daemon that names no read-only bearer admits no service reader, an empty one included, and the
 // read-only bearer opens no operator route.
 func TestTheReadOnlyBearerOpensNothingElse(t *testing.T) {
+	t.Parallel()
 	unset, reads := stateReadServer("", Options{})
 	for _, path := range stateReadPaths {
 		for _, header := range []http.Header{{"Authorization": {"Bearer "}}, readerHeader(testStateToken, "")} {
@@ -159,6 +160,7 @@ func TestTheReadOnlyBearerOpensNothingElse(t *testing.T) {
 // its claim, and the controller with its own. A secret a later registration replaced, and a secret
 // presented under a claim it was not issued for, are refused.
 func TestStateReadsAdmitARegisteredClaimAndTheController(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	planner, boot := h.launch("LEGION-208", claim.RolePlanner)
 	registered := h.registered(boot, "ses_planner")
@@ -213,6 +215,7 @@ func TestStateReadsAdmitARegisteredClaimAndTheController(t *testing.T) {
 // operator's bearer, the read-only bearer, a registered role's secret with its claim, and the
 // controller's.
 func TestPodReleaseRecordsAnswerOnlyAStateReader(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	planner, boot := h.launch("LEGION-208", claim.RolePlanner)
 	registered := h.registered(boot, "ses_planner")
@@ -272,6 +275,7 @@ func (m heldMint) MintControllerThen(ctx context.Context, project string, capabi
 // and a guessed bearer under the controller's token is refused at once, and the controller's own
 // secret admitted at once, both while the mint still waits.
 func TestAControllerStateReadTakesNoControllerLock(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	controller := h.registeredController(h.mintedSecret(), "ses_controller")
 	held := heldMint{ControllerStore: h.store, entered: make(chan struct{}), release: make(chan struct{})}
@@ -287,11 +291,7 @@ func TestAControllerStateReadTakesNoControllerLock(t *testing.T) {
 		handler.ServeHTTP(recorder, request)
 		minted <- recorder.Code
 	}()
-	select {
-	case <-held.entered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the controller secret's mint never started")
-	}
+	testwait.Receive(t, "the controller secret's mint to start", held.entered)
 	t.Cleanup(func() {
 		close(held.release)
 		if code := testwait.Receive(t, "the held mint's answer", minted); code != http.StatusOK {
@@ -309,13 +309,8 @@ func TestAControllerStateReadTakesNoControllerLock(t *testing.T) {
 	} {
 		answered := make(chan int, 1)
 		go func() { answered <- readState(handler, "/legion/v1/state", tc.header).Code }()
-		select {
-		case got := <-answered:
-			if got != tc.want {
-				t.Errorf("%s while a mint holds controllerMu: GET /legion/v1/state = %d, want %d", tc.name, got, tc.want)
-			}
-		case <-time.After(5 * time.Second):
-			t.Errorf("%s: GET /legion/v1/state did not answer within 5s while a mint held controllerMu", tc.name)
+		if got := testwait.Receive(t, tc.name+"'s GET /legion/v1/state to answer while a mint holds controllerMu", answered); got != tc.want {
+			t.Errorf("%s while a mint holds controllerMu: GET /legion/v1/state = %d, want %d", tc.name, got, tc.want)
 		}
 	}
 }

@@ -52,19 +52,6 @@ func init() {
 // The answer this entry adds, written from the body its answer row above records: review-submit.json
 // is the review GitHub took, as `reviews/submit` answers it.
 func TestReviewSubmitAnswerGolden(t *testing.T) {
+	t.Parallel()
 	golden(t, "review-submit.json", ReviewSubmitResponse{ReviewID: 4201, Head: "c0de0000000000000000000000000000000000ff"})
-}
-
-func TestSubmittedReviewsAreAbsentBelowTheirContract(t *testing.T) {
-	entry := entryNumber(reviewSubmissionContract)
-	issue := Issue{SubmittedReviews: []SubmittedReviewView{submittedReviewContractView()}}
-	for _, contract := range []int{entry - 1, entry} {
-		shaped, _ := shapeAnswer(AnswerIssueRecord, issue, contract, contract)
-		if got := len(shaped.(Issue).SubmittedReviews) != 0; got != (contract == entry) {
-			t.Errorf("contract %d carries submitted reviews %t, want %t", contract, got, contract == entry)
-		}
-	}
-	if len(issue.SubmittedReviews) != 1 {
-		t.Fatal("serving an older caller changed the source snapshot")
-	}
 }

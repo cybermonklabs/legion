@@ -139,13 +139,31 @@ type PullRequest struct {
 	// replayed at each step and each push (classify.ApplyPush). Nil when no head waits for a push,
 	// and once a run is cut to its bound with none left waiting.
 	Run *HeadRun
-	// ReviewSeen is the newest deciding review (changes requested or approved, from the review App
-	// or an account with write access to the repository) GitHub reported for the pull request: a
-	// deciding review not after it was submitted before one already processed, and records nothing.
-	// A comment, or anyone else's review, decides nothing and leaves it as it is. It lasts as long
-	// as the pull request's record: across rounds, a reopen, and a new generation while the pull
-	// request is open; a new generation deletes one that is not.
+	// ReviewSeen fences deciding reviews against the newest deciding submission consumed.
+	// It lasts across rounds, a reopen, and a new generation while the pull request is open;
+	// a new generation deletes a record that is not open.
 	ReviewSeen ReviewOrder
+	// DismissedReviewIDs holds the GitHub id of each review of this pull request that GitHub
+	// dismissed, whether its submission arrived before or after the dismissal. A dismissal advances
+	// ReviewSeen only where the review it names could decide the round (workflow's review), as its
+	// submission would.
+	DismissedReviewIDs []int64
+	// ReviewApplied is the latest review applied to this target, including one from a pull request
+	// sharing its head. It outlives the decision so a late submission cannot revive an older verdict.
+	ReviewApplied ReviewOrder
+	// ReviewAppliedHead is the shared head of ReviewApplied where that review was copied from
+	// another pull request at that head, and empty for a review submitted on this one: a copied
+	// review holds back no review of the head this pull request has moved to.
+	ReviewAppliedHead string
+	// ReviewFences is, for each head a copied review (ReviewAppliedHead) stood at when an older
+	// review took ReviewApplied's place, the newest such copied review: it still holds back this
+	// pull request's older reviews of that head once ReviewApplied names another review.
+	ReviewFences map[string]ReviewOrder
+	// DirectReview is the newest review submitted on this pull request itself. A copied review
+	// (ReviewAppliedHead) can hold it back while this pull request stands at another head; a push
+	// that then brings this pull request to the head the review is of applies it (workflow's
+	// applyDirectReview). A new generation clears it (Store.ClearGeneration).
+	DirectReview *DirectReview
 	// ReviewDecision is the newest deciding review of the review round for this pull request, at
 	// its head, in the shape of the reviewer's decision (PhaseRow.Decision), nil while none decided:
 	// a round over several open pull requests judges each of them by its own. The store keeps it as

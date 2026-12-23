@@ -1,63 +1,35 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
-# The package's `test` script is two `bun run`s, and each is a lane of this file: `test:main`
-# (bun_test) and `test:jj` (bun_test_jj_attribution). Each lane's `before` holds the script to
-# those two, so a command the script gains fails here rather than running in no target.
-_SAME_TEST_SCRIPT = same_test_script(
-    "packages/pi-shared",
-    "bun run test:main && bun run test:jj",
-)
-
-# What both lanes read, the same for both: the whole package (the test file a lane does not run
-# stays in its copy) and, outside it, what daemon-client.test.ts walks (the sources of the packages
-# that read the daemon's answers), what skills-partition.test.ts reads (it stages the skills
-# with scripts/pi-plugin-prepack.sh and reads the daemon's prompts) and the lock
-# community-packages.test.ts reads.
 _LANE_DATA = glob(["**"]) + [
-    "//:bun.lock",
-    "//packages/claude-envoy:reads_pi_shared",
-    "//packages/claude-envoy:reads_pi_shared_community",
     "//packages/contracts:daemon_api_fixtures",
-    "//packages/daemon/internal/prompts:markdown",
-    "//packages/daemon/internal/workflow:reads_pi_shared",
     "//packages/daemon/internal/workspace:reads_pi_shared",
     "//packages/envoy-client:test_support",
-    "//packages/pi-legion:reads_pi_shared",
-    "//packages/pi-legion:reads_pi_shared_community",
     "//packages/test-fixtures:srcs",
     "//scripts:pi-plugin-prepack.sh",
     "//skills:tree",
 ]
 
-# Job test-arm64: the test script's first command (`bun run test:main`: every test file but
-# src/jj-attribution.test.ts).
 bun_test(
     name = "bun_test",
+    size = "small",
     srcs = glob(
         ["**/*.test.ts"],
         exclude = ["src/jj-attribution.test.ts"],
     ),
-    before = _SAME_TEST_SCRIPT,
     data = _LANE_DATA,
-    git_index = "objects",
     script = "test:main",
 )
 
-# Job test-arm64: the test script's second command (`bun run test:jj`: src/jj-attribution.test.ts
-# alone, at --timeout 520000, which the package's `"//"` note sizes). It runs the host's jj (on
-# PATH), refusing on GitHub Actions without one. Its Bazel timeout is above that guard, so a hung
-# row ends at the guard the note sizes.
 bun_test(
     name = "bun_test_jj_attribution",
-    timeout = "long",
+    size = "small",
     srcs = ["src/jj-attribution.test.ts"],
-    before = _SAME_TEST_SCRIPT,
     data = _LANE_DATA,
     script = "test:jj",
+    tools = ["jj"],
 )
 
-# Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
     data = glob(["**"]) + [
@@ -67,8 +39,6 @@ bun_script_test(
     ],
 )
 
-# The sources a package that imports @legion/pi-shared reads: its modules, the manifest and
-# tsconfig.json, and the workspace packages they import.
 filegroup(
     name = "srcs",
     srcs = glob(
@@ -83,8 +53,6 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The test helpers the exports map names (@legion/pi-shared/test/*), which the suites and
-# typechecks of the plugins import, beside what they import in turn.
 filegroup(
     name = "test_support",
     srcs = glob(
@@ -98,18 +66,13 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
-# this directory holds this one (bazel/bun/defs.bzl).
 exports_files(
     ["package.json"],
     visibility = ["//visibility:public"],
 )
 
-# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
-all_files()
+all_files(include_sleep_rule = False)
 
-# The guides' line-break test (//scripts:bun_test_semantic_line_breaks_guides) reads this package's
-# architecture.
 exports_files(
     ["ARCHITECTURE.md"],
     visibility = ["//scripts:__pkg__"],

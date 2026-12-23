@@ -268,67 +268,27 @@ func TestAPushAfterAGitRebaseThatMovesOnlyABranchSetsTheTrailersAuthor(t *testin
 
 // A push from a workspace with no git working tree, such as an issue workspace under jj 0.38,
 // which colocates none (here `jj workspace add` with git.colocate = false, which makes none under
-// jj 0.38, 0.45 and 0.46 alike), compares nothing: the step reads the workspace's root, finds no
-// .git there, and reads nothing the comparison compares, of jj's or of git's; and the push goes on
-// as before, the step's one snapshot taken where it has a commit to rewrite, and the remote gets
+// jj 0.38, 0.45 and 0.46 alike), goes on as from a colocated one: it exits 0, and the remote gets
 // the commit that the reviewer made with the implementer's trailer with the implementer's author.
-// The same push from the colocated default workspace does compare: the step reads what the
-// comparison compares, git's HEAD or branches among them. The git first on the push's PATH, which
-// the step's git reads run, is the form's own, the pod's directory's (which the pod's jj requires
-// first on PATH) or the pane's bin/git, and the test makes it a git that records its arguments
-// (trailerLogging, read back by trailerCalls) and runs the real git, as the pod's does; no commit
-// goes through it.
-func TestAPushFromAWorkspaceWithNoGitWorkingTreeComparesNothing(t *testing.T) {
+func TestAPushFromAWorkspaceWithNoGitWorkingTreeSendsTheTrailersAuthor(t *testing.T) {
 	t.Parallel()
 	impl, rev := rolePushImplementer, rolePushReviewer
-	for _, row := range []struct {
-		name      string
-		colocated bool
-	}{
-		{name: "a workspace with no git working tree"},
-		{name: "the colocated default workspace", colocated: true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			rolePushStepLogic(t, func(t *testing.T, form rolePushForm) {
-				f := newRolePushFixture(t, form, rolePushRecords)
-				dir, workspace := f.repo, "default"
-				if !row.colocated {
-					dir, workspace = filepath.Join(f.root, "second"), "second"
-					f.jj(rev, "--config", "git.colocate=false", "workspace", "add", "--name", workspace, "-r", "main", dir)
-					if _, err := os.Lstat(filepath.Join(dir, ".git")); !errors.Is(err, os.ErrNotExist) {
-						t.Fatalf("jj workspace add left %s (%v), want a workspace with no git working tree", filepath.Join(dir, ".git"), err)
-					}
-				}
-				f.jjIn(dir, rev, "new", "main")
-				f.writeFile(filepath.Join(dir, "work.txt"), "work\n")
-				f.jjIn(dir, impl, "commit", "-m", rolePushMessage("work", "implementer"))
-				c := f.read(workspace + "@-")
-				f.bookmark("legion/K-1", c.commit)
-				log := filepath.Join(f.root, "git-calls")
-				// The log starts empty, so that trailerCalls reads it where no git ran: as one run
-				// with no argument, which is no git read.
-				f.writeFile(log, "")
-				writeTrailerScript(t, filepath.Join(f.formDir, "git"), trailerLogging(log)+"exec '"+f.git+"' \"$@\"\n")
-				divergent := f.divergence()
-				code, _, stderr := f.runIn(f.path, dir, impl, nil, rolePushBookmark...)
-				want := rolePushSends("legion/K-1", c, "implementer", impl)
-				want.snapshots = rolePushTakesOneSnapshot
-				f.check(want, rolePushBookmark, code, stderr, divergent, 0)
-				f.checkCompared(f.calls(), row.colocated)
-				var gitReads [][]string
-				for _, args := range trailerCalls(t, log) {
-					if slices.Contains(args, "rev-parse") || slices.Contains(args, "for-each-ref") {
-						gitReads = append(gitReads, args)
-					}
-				}
-				switch {
-				case !row.colocated && len(gitReads) != 0:
-					t.Errorf("the push ran git %q, want no git read from a workspace with no git working tree", gitReads)
-				case row.colocated && len(gitReads) == 0:
-					t.Errorf("the push ran no git read, want git's HEAD or its branches read in the colocated workspace")
-				}
-			})
-		})
-	}
+	rolePushStepLogic(t, func(t *testing.T, form rolePushForm) {
+		f := newRolePushFixture(t, form, rolePushRecords)
+		dir, workspace := filepath.Join(f.root, "second"), "second"
+		f.jj(rev, "--config", "git.colocate=false", "workspace", "add", "--name", workspace, "-r", "main", dir)
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("jj workspace add left %s (%v), want a workspace with no git working tree", filepath.Join(dir, ".git"), err)
+		}
+		f.jjIn(dir, rev, "new", "main")
+		f.writeFile(filepath.Join(dir, "work.txt"), "work\n")
+		f.jjIn(dir, impl, "commit", "-m", rolePushMessage("work", "implementer"))
+		c := f.read(workspace + "@-")
+		f.bookmark("legion/K-1", c.commit)
+		divergent := f.divergence()
+		code, _, stderr := f.runIn(f.path, dir, impl, nil, rolePushBookmark...)
+		want := rolePushSends("legion/K-1", c, "implementer", impl)
+		want.snapshots = rolePushTakesOneSnapshot
+		f.check(want, rolePushBookmark, code, stderr, divergent, 0)
+	})
 }

@@ -4907,7 +4907,7 @@ func TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {
 				linked.unminted = []string{"acme/tools"}
 				linked.mintStatus, linked.mintBody = http.StatusForbidden, `{"message":"This installation has been suspended"}`
 			},
-			says: []string{"Dispatch's GitHub App could not mint an installation token for acme/tools",
+			says: []string{"Dispatch could not obtain a GitHub installation token for acme/tools",
 				"status 403", "Nothing was recorded: record the result again"},
 		},
 	} {

@@ -81,13 +81,16 @@ func (r *fakeGitHubLatency) requests() (sent, most int) {
 // the verify requests, every head any of its listings named, the heads whose answer is running,
 // the most that ran at once, the moment each head's answer was stamped (MarkVerified), and the
 // heads whose answer ended. An answer runs from its lookup of the head's request (VerifyRequest),
-// the first thing it does, to the delete of that request (DoneVerifying), the last; every answer
-// in this test succeeds, so each makes both calls. That span lies inside the answer's goroutine,
-// which asks whether the pass goes on before it, so the most counted is no more than the answers
-// that ran at once. The test asserts none of these counts: the driver reads how many answers of
-// the pass have not ended, and the test logs the rest.
+// which the pass makes as it takes the request up, after it asked whether it goes on, to the
+// delete of that request (DoneVerifying), the last thing the answer does; every answer in this
+// test succeeds, so each makes both calls, and the most counted is no more than the answers that
+// ran at once. bound is the moment the pass's own bound falls (verifyPassTimeout): the pass arms it
+// as it begins, and nothing moves the clock before an answer of the pass runs. The test asserts
+// none of these counts: the driver reads how many answers of the pass run, and the test logs the
+// rest.
 type backlogPass struct {
 	clock         *clocktest.Fake
+	bound         time.Time
 	mu            sync.Mutex
 	listings      int
 	first         []contracts.CIVerifyRequest
@@ -101,6 +104,7 @@ type backlogPass struct {
 func newBacklogPass(clock *clocktest.Fake) *backlogPass {
 	return &backlogPass{
 		clock:     clock,
+		bound:     clock.Now().Add(verifyPassTimeout),
 		listed:    make(map[contracts.CIHead]bool),
 		answering: make(map[contracts.CIHead]bool),
 		marks:     make(map[contracts.CIHead]time.Time),
@@ -108,12 +112,21 @@ func newBacklogPass(clock *clocktest.Fake) *backlogPass {
 	}
 }
 
-// unended is how many answers of the pass have not ended: the heads its listings named, less
-// those whose answer ended. It is false before the pass's first listing.
-func (p *backlogPass) unended() (int, bool) {
+// timers is how many timers the pass has armed on the pace clock when each answer it runs waits
+// on it: the pass's bound until it falls, and for each answer its own deadline
+// (verifyRequestTimeout) and the one wait it is in. It is false while no answer runs.
+func (p *backlogPass) timers() (int, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return len(p.listed) - len(p.ended), p.listings > 0
+	running := len(p.answering)
+	if running == 0 {
+		return 0, false
+	}
+	timers := 2 * running
+	if p.clock.Now().Before(p.bound) {
+		timers++
+	}
+	return timers, true
 }
 
 // backlogWriter is the writer one verify pass binds, which keeps what the pass did in pass.
@@ -168,12 +181,11 @@ func (w *backlogWriter) DoneVerifying(ctx context.Context, head contracts.CIHead
 }
 
 // driveBacklogPass moves the pace clock until the pass returns. It moves only when every answer
-// of the pass that has not ended waits on that clock, each on one timer: the pace wait of its
-// next request, or the latency of the request GitHub holds. Up to verifyAnswerConcurrency of them
-// run at once, so that is min(verifyAnswerConcurrency, answers not ended) timers, and it then
-// moves to the earliest of them. SetWhen counts them again under the fake's lock before it moves,
-// so a timer armed after the wait still stops the move, and no moment is passed over. A pass with
-// no answer left waits for its return and moves nothing.
+// of the pass that runs waits on that clock, each on one timer beside its own deadline: the pace
+// wait of its next request, or the latency of the request GitHub holds (backlogPass.timers). It
+// then moves to the earliest timer armed. SetWhen counts them again under the fake's lock before it
+// moves, so a timer armed after the wait still stops the move, and no moment is passed over. A pass
+// with no answer running waits for its return, or for its next answer, and moves nothing.
 func driveBacklogPass(t *testing.T, paced *clocktest.Fake, pass *backlogPass, returned <-chan struct{}) {
 	t.Helper()
 	for {
@@ -183,14 +195,13 @@ func driveBacklogPass(t *testing.T, paced *clocktest.Fake, pass *backlogPass, re
 				return true, true
 			default:
 			}
-			unended, listing := pass.unended()
-			return false, listing && unended > 0 && len(paced.Armed()) == min(verifyAnswerConcurrency, unended)
+			want, running := pass.timers()
+			return false, running && len(paced.Armed()) == want
 		})
 		if ended {
 			return
 		}
-		unended, _ := pass.unended()
-		want := min(verifyAnswerConcurrency, unended)
+		want, _ := pass.timers()
 		paced.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
 			if len(armed) == 0 || len(armed) != want {
 				return now, false
@@ -224,9 +235,10 @@ func (h *harness) waitForBacklogRequest(pull fakePull) contracts.CIVerifyRequest
 // answered too. The 719 older requests are a chosen stress input, not a measured queue. Each head
 // is read in three requests (check runs, check suites and commit statuses), and the stand-in
 // answers each 688 ms after it reaches it, the same for every read. No CI read request waits, so
-// the test says nothing of uneven latency, or of the read requests a pass answers after its
-// verify requests. The new request waits behind the older ones: the listing is oldest first, and
-// after a pass longer than VerifyInterval the next pass starts at once. The test calls Verify
+// the test says nothing of uneven latency, or of the read requests a pass answers beside its
+// verify requests. The new request waits behind the older ones: the listing is oldest first. The
+// next pass starts VerifyInterval after a pass started, at once after a pass longer than that, and
+// VerifyInterval after the return of a pass that reached its 30-second bound. The test calls Verify
 // directly rather than through duty.WokenLoop, so the loop's own gap is not exercised, and every
 // span it judges or logs is simulated time on the pace clock. It judges the wait at this input
 // alone; an implementation that answers the new request sooner passes too.
@@ -358,9 +370,14 @@ func TestAVerifyRequestWrittenDuringALongPassIsAnsweredWithinTheBound(t *testing
 					number, len(answered), len(requests), request.Head, request.Revision, state, failed, h.ciClock.Now(), h.logs.String())
 			}
 		}
-		// The loop's next pass starts VerifyInterval after this one started (duty.WokenLoop's
-		// MinGap), at once after a pass longer than that.
-		if next := started.Add(VerifyInterval); paced.Now().Before(next) {
+		// The loop's next pass is due VerifyInterval after this one started (duty.WokenLoop's
+		// MinGap), at once after a pass longer than that, and VerifyInterval after this one
+		// returned where it reached its bound (Verify).
+		next := started.Add(VerifyInterval)
+		if !paced.Now().Before(pass.bound) {
+			next = paced.Now().Add(VerifyInterval)
+		}
+		if paced.Now().Before(next) {
 			paced.Set(next)
 		}
 	}

@@ -230,6 +230,7 @@ var freshCloneSteps = []string{
 
 var keptCloneSteps = []string{"jj-configuration", "github-delta", "ref-pruning", "jj-import", "jj-track"}
 
+// If this test fails because it is brittle, delete it.
 func TestWorkspaceInitLogsEachStepItRuns(t *testing.T) {
 	t.Parallel()
 	fromCache := func(t *testing.T, v *issueVolume, cache string) {

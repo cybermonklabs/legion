@@ -161,8 +161,8 @@ func TestBuiltinRolesAreLegionsFiveStepRoles(t *testing.T) {
 }
 
 // How a step runs is decided by its role alone: each of Legion's five roles of a step runs as its
-// own phase, and every other role, a role of the deployment or of the plan, runs as the phase
-// step, in the line too. No type is read, so a role of the deployment whose type is review still
+// own phase, and every other role, a role of the issue's plan or of the plan, runs as the phase
+// step, in the line too. No type is read, so a role of the issue's plan whose type is review still
 // runs as step.
 func TestHowAStepRunsIsItsRolesAndNeverItsType(t *testing.T) {
 	for role, want := range map[string]phase.Phase{
@@ -186,44 +186,9 @@ func TestHowAStepRunsIsItsRolesAndNeverItsType(t *testing.T) {
 	}
 }
 
-// A deployment defines the roles its table holds and no other: Legion's own step roles, and a
-// role its settings add beside them. A name the table does not hold is defined by none, and
-// neither is a role of Legion's that no step names.
-func TestADeploymentDefinesTheRolesOfItsTable(t *testing.T) {
-	builtin := Deployment{Roles: BuiltinRoles()}
-	checker := Deployment{Roles: BuiltinRoles()}
-	checker.Roles["checker"] = RoleDef{Name: "checker", Type: TypeTesting}
-	for _, tc := range []struct {
-		name string
-		d    Deployment
-		role string
-		want bool
-	}{
-		{"Legion's implementer", builtin, "implementer", true},
-		{"Legion's acceptance", builtin, "acceptance", true},
-		{"a checker no setting defines", builtin, "checker", false},
-		{"the architect, no step's role", builtin, "architect", false},
-		{"no name", builtin, "", false},
-		{"a checker the settings define", checker, "checker", true},
-		{"Legion's tester beside the checker", checker, "tester", true},
-		{"a linter beside the checker", checker, "linter", false},
-		{"a tester of no table", Deployment{}, "tester", false},
-	} {
-		if got := tc.d.Defines(tc.role); got != tc.want {
-			t.Errorf("%s: Defines(%q) = %t, want %t", tc.name, tc.role, got, tc.want)
-		}
-	}
-}
-
-// CommitsInPhase is false for the reviewer, for any review role the deployment defines, and for
-// the project controller; it is true for every role that commits to the issue's shared working
-// copy in its phase: planner, implementer, tester, merger, architect, and any non-review role the
-// deployment defines.
-func TestCommitsInPhaseForBuiltinAndDeploymentRoles(t *testing.T) {
-	custom := Deployment{Roles: BuiltinRoles()}
-	custom.Roles["security-reviewer"] = RoleDef{Name: "security-reviewer", Type: TypeReview}
-	custom.Roles["checker"] = RoleDef{Name: "checker", Type: TypeTesting}
-	custom.Roles["coder"] = RoleDef{Name: "coder", Type: TypeImplementation}
+// CommitsInPhase is false for the reviewer and the project controller; it is true for every
+// built-in role that commits to the issue's shared working copy in its phase.
+func TestCommitsInPhaseForBuiltinRoles(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		d    Deployment
@@ -237,9 +202,7 @@ func TestCommitsInPhaseForBuiltinAndDeploymentRoles(t *testing.T) {
 		{"merger", Deployment{Roles: BuiltinRoles()}, claim.RoleMerger, true},
 		{"architect", Deployment{Roles: BuiltinRoles()}, claim.RoleArchitect, true},
 		{"controller", Deployment{Roles: BuiltinRoles()}, claim.RoleController, false},
-		{"deployment review role", custom, "security-reviewer", false},
-		{"deployment testing role", custom, "checker", true},
-		{"deployment implementation role", custom, "coder", true},
+		{"an undefined role", Deployment{Roles: BuiltinRoles()}, "checker", true},
 		{"reviewer on zero Deployment", Deployment{}, claim.RoleReviewer, false},
 		{"tester on zero Deployment", Deployment{}, claim.RoleTester, true},
 	} {
@@ -249,16 +212,12 @@ func TestCommitsInPhaseForBuiltinAndDeploymentRoles(t *testing.T) {
 	}
 }
 
-// A role the issue's plan defines commits in its phase by the plan's type, as a role of the
-// deployment does by its own: a plan's role of type review commits nothing, is a review worker and
-// is read so on its issue alone (RoleCommits), and a plan's role of any other type commits. Where
-// the plan and the deployment define one name, the plan's type decides, both ways. A plan names no
-// role of Legion's, so a role of the plan of a Legion name is not read. A read of the plan that
-// fails is the reading's error, with no answer, and a nil RoleCommits reads the built-in roles.
+// A role the issue's plan defines commits in its phase by the plan's type: a plan's role of type
+// review commits nothing, is a review worker and is read so on its issue alone (RoleCommits), and
+// a plan's role of any other type commits. A plan names no role of Legion's, so a role of the plan
+// of a Legion name is not read. A read of the plan that fails is the reading's error, with no
+// answer, and a nil RoleCommits reads the built-in roles.
 func TestAPlanRoleCommitsInItsPhaseByThePlansType(t *testing.T) {
-	deployment := Deployment{Roles: BuiltinRoles()}
-	deployment.Roles["critic"] = RoleDef{Name: "critic", Type: TypeTesting}
-	deployment.Roles["auditor"] = RoleDef{Name: "auditor", Type: TypeReview}
 	review, testing := &PlanRole{Name: "critic", Type: TypeReview}, &PlanRole{Name: "critic", Type: TypeTesting}
 	for _, tc := range []struct {
 		name    string
@@ -269,10 +228,7 @@ func TestAPlanRoleCommitsInItsPhaseByThePlansType(t *testing.T) {
 	}{
 		{"a plan-only review role", Deployment{Roles: BuiltinRoles()}, "critic", review, false},
 		{"a plan-only testing role", Deployment{Roles: BuiltinRoles()}, "critic", testing, true},
-		{"a plan review role over a deployment testing role", deployment, "critic", review, false},
-		{"a plan testing role over a deployment review role", deployment, "auditor", &PlanRole{Name: "auditor", Type: TypeTesting}, true},
-		{"a plan implementation role over a deployment review role", deployment, "auditor", &PlanRole{Name: "auditor", Type: TypeImplementation}, true},
-		{"the deployment's review role with no plan role", deployment, "auditor", nil, false},
+		{"a plan-only implementation role", Deployment{Roles: BuiltinRoles()}, "coder", &PlanRole{Name: "coder", Type: TypeImplementation}, true},
 		{"a plan role named reviewer", Deployment{Roles: BuiltinRoles()}, claim.RoleReviewer, &PlanRole{Name: "reviewer", Type: TypeTesting}, false},
 		{"a plan role named tester", Deployment{Roles: BuiltinRoles()}, claim.RoleTester, &PlanRole{Name: "tester", Type: TypeReview}, true},
 	} {
@@ -286,6 +242,7 @@ func TestAPlanRoleCommitsInItsPhaseByThePlansType(t *testing.T) {
 
 	ctx := context.Background()
 	var asked []string
+	deployment := Deployment{Roles: BuiltinRoles()}
 	commits := deployment.CommitsOf(func(_ context.Context, issue string, role claim.Role) (PlanRole, bool, error) {
 		asked = append(asked, issue+"/"+string(role))
 		if issue == "LEGION-43" && role == "critic" {
@@ -417,14 +374,12 @@ func TestFromBlocksReadsTaskAndRoleBlocks(t *testing.T) {
 	}
 }
 
-// The roles a step can name are Legion's, then the plan's own, then the rest of the deployment's,
-// each role of the plan a role of Oh My Pi with its type and its model. A role of the plan is read
-// before a role of the deployment of its name, as a launch reads it for the plan's issue, and
-// Legion's own roles before both (Validate refuses a plan that takes either name). The answer is
-// a fresh map, so the deployment's roles stay as they were.
-func TestRolesOfIsLegionsRolesThenThePlansThenTheDeployments(t *testing.T) {
+// The roles a step can name are Legion's, then the plan's own, each role of the plan a role of Oh
+// My Pi with its type and its model, and Legion's own roles before the plan's (Validate refuses a
+// plan that takes such a name). The answer is a fresh map, so the deployment's roles stay as they
+// were.
+func TestRolesOfIsLegionsRolesThenThePlans(t *testing.T) {
 	d := Deployment{Roles: BuiltinRoles()}
-	d.Roles["checker"] = RoleDef{Name: "checker", Type: TypeImplementation, Model: "deployment-model", Backend: "claude"}
 	deployed := maps.Clone(d.Roles)
 	p := oneTask("a", "implementer prober checker")
 	p.Roles = []PlanRole{{Name: "prober", Type: TypeTesting, Model: "m"}, {Name: "reviewer", Type: TypeTesting}, {Name: "checker", Type: TypeTesting, Model: "plan-model"}}
@@ -433,7 +388,7 @@ func TestRolesOfIsLegionsRolesThenThePlansThenTheDeployments(t *testing.T) {
 		t.Errorf("RolesOf[prober] = %+v, want %+v", roles["prober"], want)
 	}
 	if want := (RoleDef{Name: "checker", Type: "testing", Model: "plan-model", Backend: "omp"}); roles["checker"] != want {
-		t.Errorf("RolesOf[checker] = %+v, want the plan's %+v, read before the deployment's", roles["checker"], want)
+		t.Errorf("RolesOf[checker] = %+v, want the plan's %+v", roles["checker"], want)
 	}
 	if got := roles["reviewer"].Type; got != TypeReview {
 		t.Errorf("RolesOf[reviewer].Type = %q, want %q: Legion's reviewer wins over the plan's", got, TypeReview)
@@ -446,33 +401,31 @@ func TestRolesOfIsLegionsRolesThenThePlansThenTheDeployments(t *testing.T) {
 	}
 }
 
-// A plan's role overrides the deployment's settings of its name exactly where SourceOf gives the
-// name to the plan with the deployment holding it too: a name the plan defines that is none of
-// Legion's. A name the plan does not define, and a name of Legion's whatever the plan says, keep
-// the deployment's settings.
-func TestAPlansRoleOverridesTheDeploymentForANameOfItsOwnAlone(t *testing.T) {
+// RoleOf takes the plan's definition of a name exactly where SourceOf gives the name to the plan: a
+// name the plan defines that is none of Legion's. A name the plan does not define, and a name of
+// Legion's whatever the plan says, keep the deployment's definition.
+func TestRoleOfTakesThePlansDefinitionForANameOfItsOwnAlone(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		planned bool
-		want    bool
+		want    Source
 	}{
-		{"prober", true, true},
-		{"prober", false, false},
-		{"implementer", true, false},
-		{"controller", true, false},
-		{"acceptance", true, false},
-		{"tester", false, false},
+		{"prober", true, SourcePlan},
+		{"prober", false, SourceNone},
+		{"implementer", true, SourceLegion},
+		{"controller", true, SourceLegion},
+		{"acceptance", true, SourceLegion},
+		{"tester", false, SourceLegion},
 	} {
-		if got := Overrides(tc.name, tc.planned); got != tc.want {
-			t.Errorf("Overrides(%s, %t) = %t, want %t", tc.name, tc.planned, got, tc.want)
+		if got := SourceOf(tc.name, tc.planned); got != tc.want {
+			t.Errorf("SourceOf(%s, %t) = %v, want %v", tc.name, tc.planned, got, tc.want)
 		}
 		var planned *PlanRole
 		if tc.planned {
 			planned = &PlanRole{Name: tc.name, Type: TypeTesting}
 		}
-		d := Deployment{Roles: map[string]RoleDef{tc.name: {Name: tc.name, Type: TypeTesting}}}
-		if _, source := RoleOf(tc.name, planned, d); (source == SourcePlan) != tc.want {
-			t.Errorf("RoleOf(%s) with the plan defining it %t and the deployment holding it answers %v, which disagrees with Overrides' %t",
+		if _, source := RoleOf(tc.name, planned, Deployment{Roles: BuiltinRoles()}); source != tc.want {
+			t.Errorf("RoleOf(%s) with the plan defining it %t answers %v, which disagrees with SourceOf's %v",
 				tc.name, tc.planned, source, tc.want)
 		}
 	}
@@ -507,7 +460,7 @@ func TestTheBlockReadsMergesByItsValue(t *testing.T) {
 // implementer's pull request come after it. Among the 41: a move back of another order than
 // today's (testing-reviewing, on implementer reviewer tester), a planner's move back to the
 // implementer (planning-implementing, on implementer tester planner), the merge's move back to the
-// retro, and the moves of a step of a role the deployment defines, which may stand before the
+// retro, and the moves of a step of a role the issue's plan defines, which may stand before the
 // implementer or after it: step-implementing (implementer checker), implementing-step (checker
 // implementer tester) and step-step (implementer checker linter).
 func TestCanMoveBackHoldsTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {

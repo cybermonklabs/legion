@@ -1735,7 +1735,7 @@ func issueSummariesRouted(issues []displaymodel.IssueSummary) bool {
 
 // writeIssueSummariesJSON encodes issues identically to WriteJSON(w, status, issues) without
 // reflect-based struct marshaling on each row, reusing entryJSON and appendJSONString from
-// legion_board_json.go so every string, timestamp, field order and omitempty matches
+// entry_json.go so every string, timestamp, field order and omitempty matches
 // encoding/json byte-for-byte.
 func writeIssueSummariesJSON(w http.ResponseWriter, status int, issues []displaymodel.IssueSummary) {
 	if issues == nil {
@@ -2757,12 +2757,24 @@ func issueRowSelect(subjects, links, where, advances, components, progress strin
 	if progress != "" {
 		progressColumns = issueProgressColumns
 	}
-	return `
-		with recursive subjects as (` + subjects + `),
+	columns := issueRowLiveColumns
+	if atCut {
+		columns = issueRowColumnsBeforeDecisions + refs.DecisionsDocumentOf("i.key", true) + issueRowColumnsAfterDecisions
+	}
+	return issueRowCTEsStart + subjects + `),
 		` + advances + `,
-		` + components + `,
+		` + components + issueRowCTEsEnd + columns + progressColumns +
+		issueRowColumnsAfterProgress + links + issueRowFrom + progress + issueRowJoins + where + "\n\t"
+}
+
+const issueRowCTEsStart = `
+		with recursive subjects as (`
+
+var issueRowCTEsEnd = `,
 		` + refs.IssueRepoTerms + `,
-		` + refs.IssuePriorityTerms + `
+		` + refs.IssuePriorityTerms
+
+var issueRowColumnsBeforeDecisions = `
 		select i.key, i.project_key, i.number, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
 		       coalesce((select array_agg(l.target_key order by l.target_key) from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by'), '{}'),
 		       ` + issueAdvancesColumns + `,
@@ -2771,20 +2783,28 @@ func issueRowSelect(subjects, links, where, advances, components, progress strin
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and a.is_primary), ''),
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and ` + inboxsql.AliasedVerificationRole + `), ''),
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and ` + aliasedPlanRole + `), ''),
-		       coalesce((select a.id::text ` + refs.DecisionsDocumentOf("i.key", atCut) + `), ''), -- kept for one release: compat-objects
+		       coalesce((select a.id::text `
+
+var issueRowColumnsAfterDecisions = `), ''), -- kept for one release: compat-objects
 		       i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, ` + issueClaimColumns + `,
-		       ` + progressColumns + `,
+		       `
+
+var issueRowLiveColumns = issueRowColumnsBeforeDecisions + refs.DecisionsDocumentOf("i.key", false) + issueRowColumnsAfterDecisions
+
+var issueRowColumnsAfterProgress = `,
 		       ` + issueComponentsColumns + `,
-		       ` + refs.IssueRepoColumns + `, to_char(i.due_date, 'YYYY-MM-DD')` + links + `
+		       ` + refs.IssueRepoColumns + `, to_char(i.due_date, 'YYYY-MM-DD')`
+
+const issueRowFrom = `
 		from issues i
-		` + progress + `
+		`
+
+var issueRowJoins = `
 		` + issueAdvancesJoin + `
 		` + issueComponentsJoin + `
 		` + refs.IssueRepoJoin + `
 		` + refs.IssuePriorityJoin + `
-		where ` + where + `
-	`
-}
+		where `
 
 // issueExternalLinksStatement reads an issue's external links, $1 its key, in the order the
 // response lists them; scanExternalLinks decodes them.

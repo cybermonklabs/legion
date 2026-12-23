@@ -15,8 +15,6 @@ import (
 	. "github.com/sjawhar/legion/tools/moves/internal/tsbridge"
 )
 
-// writeTree writes files, slash paths to their contents, as the carry writes a skeleton: only a
-// file whose content ReadsContent names keeps it. The tree is removed when the test ends.
 func writeTree(t *testing.T, b *Bridge, files map[string]string) *Tree {
 	t.Helper()
 	list := make([]TreeFile, 0, len(files))
@@ -39,8 +37,6 @@ func writeTree(t *testing.T, b *Bridge, files map[string]string) *Tree {
 	return tree
 }
 
-// sources are files that hold one relative specifier of each module form: each formats with its
-// value, quoted.
 var sources = map[Form]string{
 	FormImport:       "import x from %s;\n",
 	FormExport:       "export * from %s;\n",
@@ -51,17 +47,11 @@ var sources = map[Form]string{
 	FormMockModule:   "mock.module(%s, () => ({}));\n",
 }
 
-// resolveOne is the bridge's resolution of the module specifier specifier, of form, in the file
-// importer of tree: it parses a file at importer that holds the specifier alone, and queries that
-// specifier.
 func resolveOne(t *testing.T, b *Bridge, tree *Tree, importer, specifier string, form Form) Resolution {
 	t.Helper()
 	return resolveIn(t, b, tree, importer, fmt.Sprintf(sources[form], strconv.Quote(specifier)), specifier, form)
 }
 
-// resolveIn is the bridge's resolution of the module specifier specifier, of form, in the file
-// importer of tree, whose text is source: its one relative specifier is that one, and it resolves
-// in the mode the parse of the file at importer in tree gives it.
 func resolveIn(t *testing.T, b *Bridge, tree *Tree, importer, source, specifier string, form Form) Resolution {
 	t.Helper()
 	at := Place{Root: tree.Root(), Importer: importer}
@@ -83,7 +73,6 @@ func resolveIn(t *testing.T, b *Bridge, tree *Tree, importer, source, specifier 
 	return got[0]
 }
 
-// files lists paths of empty files, for a tree's map.
 func files(paths ...string) map[string]string {
 	m := make(map[string]string, len(paths))
 	for _, p := range paths {
@@ -92,14 +81,12 @@ func files(paths ...string) map[string]string {
 	return m
 }
 
-// with is files with more added.
 func with(files map[string]string, more map[string]string) map[string]string {
 	out := maps.Clone(files)
 	maps.Copy(out, more)
 	return out
 }
 
-// modules returns the targets of a module resolution: each path of paths, a file.
 func modules(paths ...string) []Target {
 	targets := make([]Target, len(paths))
 	for i, p := range paths {
@@ -257,8 +244,6 @@ func TestResolveModule(t *testing.T) {
 			form: "import",
 		},
 		{
-			// Git's tree holds any bytes as a path's name: a skeleton holds a path that is not
-			// UTF-8, beside the importer and under a directory, and the specifier still resolves.
 			name:       "a tree that holds paths that are not UTF-8",
 			files:      files("a.ts", "foo.ts", "caf\xe9.png", "img/caf\xe9.png"),
 			importer:   "a.ts",
@@ -312,13 +297,10 @@ func TestResolveModuleMode(t *testing.T) {
 			t.Errorf("%s ./foo: typescript %q, want %q", tc.form, got.Module.TypeScript, tc.typescript)
 		}
 	}
-	// tsc --traceResolution resolves this import in CJS mode to x.d.ts, which Bun does not resolve.
 	got := resolveIn(t, b, tree, "a.ts", "import type { X } from \"./x\" with { \"resolution-mode\": \"require\" };\n", "./x", FormImport)
 	if !slices.Equal(got.Module.TypeScript, []string{"x.d.ts"}) || len(got.Module.Bun) != 0 || !slices.Equal(got.Targets, modules("x.d.ts")) {
 		t.Errorf("a type-only import with resolution-mode require: typescript %q, bun %q, targets %+v; want x.d.ts from TypeScript alone", got.Module.TypeScript, got.Module.Bun, got.Targets)
 	}
-	// A require in a .cts resolves CommonJS, which adds no .cts ending to ./y: tsc
-	// --traceResolution resolves ./y from b.cts to nothing, and Bun resolves it to y.cts.
 	got = resolveOne(t, b, tree, "b.cts", "./y", FormRequire)
 	if len(got.Module.TypeScript) != 0 || !slices.Equal(got.Module.Bun, []string{"y.cts"}) {
 		t.Errorf("require ./y in b.cts: typescript %q and bun %q, want none and y.cts", got.Module.TypeScript, got.Module.Bun)
@@ -475,7 +457,6 @@ func TestResolveConfigErrors(t *testing.T) {
 	}
 }
 
-// requireContents fails t unless each path of want holds exactly its content in tree.
 func requireContents(t *testing.T, tree *Tree, want map[string]string) {
 	t.Helper()
 	for p, content := range want {
