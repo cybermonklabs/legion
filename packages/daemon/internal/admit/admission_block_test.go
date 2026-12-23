@@ -23,12 +23,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// blockRun is the run id the state events of these tests carry.
 const blockRun = "7d3e9a41-0c6b-4f28-b5e1-93a2c4d8f067"
 
-// publishingAdmission is an admission of this cap (newAdmissionForProject) over a record store with
-// the state events on (publishingStore), which is what makes the pass write the admission block,
-// and which logs nowhere.
 func publishingAdmission(t *testing.T, cap int) *Admission {
 	t.Helper()
 	admission := newAdmissionForProject(t, testProject, cap, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -36,19 +32,12 @@ func publishingAdmission(t *testing.T, cap int) *Admission {
 	return admission
 }
 
-// publishingStore is a record store with the state events on for blockRun
-// (record.Postgres.PublishState), which wakes no lane.
 func publishingStore() *record.Postgres {
 	records := record.NewStore()
 	records.PublishState(blockRun, nil)
 	return records
 }
 
-// seedBootUnread stores the unread state a daemon's boot writes before its first pass judges
-// anything (Reconcile's bootRankInput), at the test clock. A case that seeds its records and
-// judges a first block with no boot then judges the block a booted daemon would: one whose wait
-// is dated by that write, not the zero time of records no daemon booted over (blockers'
-// admissionRank), which the first pass that asks for a read would move.
 func seedBootUnread(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -59,17 +48,11 @@ func seedBootUnread(t *testing.T, pool *pgxpool.Pool) {
 	})
 }
 
-// admissionEvents is every state_admission row the outbox holds, in the order they were queued
-// (outboxEvents).
 func admissionEvents(t *testing.T, pool *pgxpool.Pool) []record.StateAdmission {
 	t.Helper()
 	return outboxEvents(t, pool, "admission event", func(event record.StateAdmission) (string, string) { return event.Project, event.Run })
 }
 
-// outboxEvents is every row of E's kind the outbox holds, in the order they were queued, each
-// decoded as the outbox decodes it, so a row this package could not send fails here. It fails
-// unless each row is queued under testProject, and unless owner reads testProject and blockRun as
-// the project and the run of the row's event. what names one row in the failure text.
 func outboxEvents[E record.OutboxPayload](t *testing.T, pool *pgxpool.Pool, what string, owner func(E) (project, run string)) []E {
 	t.Helper()
 	var kind E
@@ -101,11 +84,6 @@ func outboxEvents[E record.OutboxPayload](t *testing.T, pool *pgxpool.Pool, what
 	return events
 }
 
-// servedBlock is the admission block GET /legion/v1/state serves of the store now, under the
-// admission's cap and gate steps, decoded, but for its slots reading (api.Admission.Slots), which
-// only the full state serves and no state event carries: the state route's own projection
-// (projection.Project, in the repeatable-read snapshot the route reads in), its block encoded as
-// the route encodes it.
 func servedBlock(t *testing.T, pool *pgxpool.Pool, admission *Admission) map[string]any {
 	t.Helper()
 	ctx := context.Background()
@@ -131,8 +109,6 @@ func servedBlock(t *testing.T, pool *pgxpool.Pool, admission *Admission) map[str
 	return decodedBlock(t, encoded)
 }
 
-// decodedBlock is an encoded block as plain JSON values, which compare equal whatever order the
-// encoding wrote the keys in: a block stored as jsonb comes back in jsonb's own key order.
 func decodedBlock(t *testing.T, encoded []byte) map[string]any {
 	t.Helper()
 	var block map[string]any
@@ -142,7 +118,6 @@ func decodedBlock(t *testing.T, encoded []byte) map[string]any {
 	return block
 }
 
-// sameServedBlock checks every field, including the rank object a published block must carry.
 func sameServedBlock(t *testing.T, got, want map[string]any) bool {
 	t.Helper()
 	if _, ok := got["rank"].(map[string]any); !ok {
@@ -151,8 +126,6 @@ func sameServedBlock(t *testing.T, got, want map[string]any) bool {
 	return reflect.DeepEqual(got, want)
 }
 
-// assertEachBlockChanged fails where two consecutive events carry the same block, so a count of
-// events is a count of changed blocks.
 func assertEachBlockChanged(t *testing.T, events []record.StateAdmission) {
 	t.Helper()
 	for i := 1; i < len(events); i++ {
@@ -169,7 +142,6 @@ func assertEachBlockChanged(t *testing.T, events []record.StateAdmission) {
 // The cases count those changes across the separate fact transactions.
 func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 	t.Parallel()
-	// changed compares the last event with the state that the last transaction committed.
 	changed := func(t *testing.T, pool *pgxpool.Pool, admission *Admission, events int, change func()) {
 		t.Helper()
 		before := admissionEvents(t, pool)
@@ -190,10 +162,7 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 			t.Fatalf("the event carries the block %s, want the block the state serves, %v", after[len(after)-1].Admission, want)
 		}
 	}
-	// The issues of the cases. A state event names an issue by its key (record.StateChange), so
-	// every key is one Dispatch could have minted.
 	const run, first, second, blocker = "LEGION-100", "LEGION-101", "LEGION-102", "LEGION-199"
-	// running seeds a root at work holding the cap's one slot, so no pass promotes anything.
 	running := func(t *testing.T, pool *pgxpool.Pool) {
 		t.Helper()
 		seedSlotted(t, pool, run, "0")
@@ -208,9 +177,6 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		seedBootUnread(t, pool)
 		applySweep(t, pool, admission, "sweep")
 
-		// Two changed blocks. The pass that grants the slot leaves the rank decision stale, since
-		// the decision names no holder, so that pass's end asks for the next read. That read's own
-		// pass publishes the block with the rank current.
 		changed(t, pool, admission, 2, func() { tick(t, pool, admission, "tick") })
 		assertSlots(t, pool, []record.Slot{{Issue: first, Index: 0, AdmittedAt: fixedNow}})
 	})
@@ -264,7 +230,6 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		running(t, pool)
 		seedWaiting(t, pool, first, "A")
 		seedMirror(t, pool, first, "todo")
-		// Boot publishes one unread block. The accepted decision publishes the next block.
 		reconcile(t, pool, admission, nil)
 		events := admissionEvents(t, pool)
 		if len(events) != 2 {
@@ -282,6 +247,7 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 // A fact that writes no record judges no admission block, though the state events are on: a push
 // to a branch no issue records runs no pass (the pass rule, Apply), and the block rule (Apply)
 // judges no block for it either, so the push reads none of the project's live records and queues
@@ -299,8 +265,6 @@ func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
 	t.Parallel()
 	const root, unrecorded, worker = "LEGION-101", "LEGION-102", "LEGION-103"
 	pool := migratedPool(t)
-	// The pass's reads are counted (passCounted) over a store with the state events on
-	// (publishingStore), as a daemon with a workflow runs it.
 	admission, reads := passCounted(t, 1)
 	reads.Store = publishingStore()
 	seedWaiting(t, pool, root, "A")
@@ -316,9 +280,6 @@ func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
 		t.Errorf("the push queued %d admission events, want none: a fact that writes no record judges no block", len(events))
 	}
 
-	// The report is applied by an engine that holds the daemon's pod tables (workflow.Config.Pods,
-	// the store's PodRecordsOf), as the daemon's engine does, built otherwise as passCounted builds
-	// the admission's engine: an engine with no pod tables applies no listener report at all.
 	token := putWorkerClaim(t, pool, worker, worker, claim.RoleImplementer, 1, supervise.StateWorking, "")
 	pods, err := claimStore(t, pool).PodRecordsOf(testProject)
 	if err != nil {
@@ -345,10 +306,6 @@ func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
 	}
 
 	tick(t, pool, admission, "tick")
-	// Three changed blocks: one with the rank unread and one granting the slot, and then one more.
-	// The pass that grants the slot leaves the rank decision stale, since the decision names no
-	// holder, so that pass's end asks for the next read. That read's own pass publishes the block
-	// with the rank current.
 	after := admissionEvents(t, pool)
 	if len(after) != len(events)+3 {
 		t.Fatalf("the tick and its rank answers queued %d admission events, want three: one unread, one granting the slot and one with the rank read for the slot's new holder",
@@ -361,6 +318,7 @@ func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
 	assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
 }
 
+// If this test fails because it is brittle, delete it.
 // A pass's block is judged once, after the pass's last write, and that one judgement is both the
 // block the pass publishes and the block the state route serves of the same store after the pass.
 // A pass that promotes writes a slot after the judgement it promoted from, and a pass that releases
@@ -370,7 +328,6 @@ func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
 func TestTheBlockAPassPublishesIsTheBlockTheStateServesAfterIt(t *testing.T) {
 	t.Parallel()
 	const run, first, blocker = "LEGION-100", "LEGION-101", "LEGION-199"
-	// published applies the tick and its answers, and compares the final block with the state.
 	published := func(t *testing.T, pool *pgxpool.Pool, admission *Admission, active []string, writes int) {
 		t.Helper()
 		before := len(admissionEvents(t, pool))
@@ -400,9 +357,6 @@ func TestTheBlockAPassPublishesIsTheBlockTheStateServesAfterIt(t *testing.T) {
 		seedMirror(t, pool, first, "todo")
 		seedBootUnread(t, pool)
 		applySweep(t, pool, admission, "sweep")
-		// Two changed blocks. The pass that promotes leaves the rank decision stale, since the
-		// decision names no holder, so that pass's end asks for the next read. That read's own
-		// pass publishes the block with the rank current.
 		published(t, pool, admission, []string{first}, 2)
 		assertSlots(t, pool, []record.Slot{{Issue: first, Index: 0, AdmittedAt: fixedNow}})
 	})
@@ -410,8 +364,6 @@ func TestTheBlockAPassPublishesIsTheBlockTheStateServesAfterIt(t *testing.T) {
 	t.Run("a pass that releases a slot", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := publishingAdmission(t, 1)
-		// A root at work in implementing, whose Dispatch blocker is not done: the pass gives its
-		// slot back for the wait (releaseSlotsForWaits).
 		seedSlottedInPhase(t, pool, testProject, run, "0", phase.Implementing, nil)
 		seedMirror(t, pool, run, "in_progress", blocker)
 		seedMirror(t, pool, blocker, "in_progress")

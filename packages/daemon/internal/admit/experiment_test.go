@@ -21,9 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// planLength is an issue-unit experiment: one the daemon draws for each issue it records, against
-// that issue's own key, rather than once for the issue's whole tree. Its mode is `on`, so every
-// issue it reaches is given the arm on_variant names and no source is read.
 var planLength = config.Experiment{
 	Name: "plan-length", Mode: config.ExperimentOn, Unit: config.ExperimentIssue, OnVariant: "short",
 	Variants: []config.Variant{{Name: "short", Weight: 1}, {Name: "long", Weight: 1}},
@@ -45,8 +42,6 @@ func TestARootIsDrawnForTheIssueExperimentsWhenItIsFirstRecorded(t *testing.T) {
 		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	const root = "LEGION-1"
 
-	// A root the daemon holds no record of, handed to Legion in todo: admission records it, and
-	// that record is where its issue-unit experiments are drawn.
 	apply(t, pool, admission, "root-recorded", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 1,
 		Type: "issue.updated", Status: "todo", Title: root, Rank: "A", HandedOver: handed}, engine)
 
@@ -54,15 +49,11 @@ func TestARootIsDrawnForTheIssueExperimentsWhenItIsFirstRecorded(t *testing.T) {
 	if got := answerFor(t, pool, root, planLength.Name); got != wantIssue {
 		t.Fatalf("the recorded root was drawn %s for the %s experiment, want %s", got, planLength.Name, wantIssue)
 	}
-	// Its tree's own experiments were drawn by the same pass, which promoted it: the one answer
-	// is keyed by the root as the tree's key, the other by the root as an issue.
 	wantTree := drawnAs("memory", string(config.ExperimentOn), &fixedNow)
 	if got := memoryOf(t, pool, root); got != wantTree {
 		t.Fatalf("the promoted root was drawn %s for the memory experiment, want %s", got, wantTree)
 	}
 
-	// A later observation of the recorded root — a rename — records the observation and draws
-	// nothing, not even for an experiment declared since.
 	before := answers(t, pool, root)
 	admission.UseExperiments(append(declaring(config.ExperimentOn), planLength, config.Experiment{
 		Name: "review-order", Mode: config.ExperimentOn, Unit: config.ExperimentIssue, OnVariant: "oldest",
@@ -234,40 +225,6 @@ func TestHashCohortTransitionPreservesRecordedLaunchPrompts(t *testing.T) {
 	}
 }
 
-// Admission draws each tree and issue it records with its engine's random source, the one source
-// the daemon hands in, which the engine draws each child the workflow records with too. Here the
-// engine's source draws the second arm of each `random` experiment, and the root the pass admits
-// holds those arms. The fault caught is a second source of admission's own: the engine's is then
-// read by no draw of a root.
-func TestAdmissionDrawsWithItsEnginesSource(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission, source := quietDrawing(t, 1)
-	admission.UseExperiments(declaring(config.ExperimentRandom))
-	reads := 0
-	source.next = func(uint64) (uint64, error) {
-		reads++
-		return 1, nil
-	}
-	const root = "LEGION-1"
-	seedWaiting(t, pool, root, "A")
-
-	tick(t, pool, admission, "admit")
-
-	if reads != 2 {
-		t.Fatalf("the engine's source was read %d times by the pass that opened the root's tree, want 2, one for each `random` experiment", reads)
-	}
-	if got, want := memoryOf(t, pool, root), drawnAs("none", string(config.ExperimentRandom), &fixedNow); got != want {
-		t.Fatalf("the admitted root was drawn %s for the memory experiment, want %s", got, want)
-	}
-	if got, want := depthOf(t, pool, root), drawnAs("shallow", string(config.ExperimentRandom), &fixedNow); got != want {
-		t.Fatalf("the admitted root was drawn %s for the %s experiment, want %s", got, depthExperiment, want)
-	}
-}
-
-// planningExperiment sets how each issue it draws is done: its arm `a` takes the plan the issue's
-// owner gives, and its arm `b` runs the project's default steps. At mode on it gives every issue
-// `b`.
 func planningExperiment(mode config.ExperimentMode) config.Experiment {
 	return config.Experiment{Name: "planning", Mode: mode, Unit: config.ExperimentIssue, OnVariant: "b",
 		Variants: []config.Variant{

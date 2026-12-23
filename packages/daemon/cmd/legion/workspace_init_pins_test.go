@@ -56,8 +56,6 @@ func TestWorkspaceInitPinsEveryGitItStarts(t *testing.T) {
 		t.Fatalf("exit %d:\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 	}
 	calls := gitConfigCalls(t, log)
-	// The clone's git init, its history check, the GitHub delta's ls-remote and fetch, and the
-	// clone's configuration each start a git of their own.
 	const fewest = 5
 	if len(calls) < fewest {
 		t.Fatalf("provision started %d gits, want at least %d (the clone's init, its history check, the GitHub delta, its configuration):\n%+v", len(calls), fewest, calls)
@@ -66,8 +64,6 @@ func TestWorkspaceInitPinsEveryGitItStarts(t *testing.T) {
 		t.Fatalf("no git jj started reached the volume's git, so jj's gits went unchecked:\n%+v", calls)
 	}
 	pins := []string{"core.hooksPath=/dev/null", "gc.auto=0", "maintenance.auto=false"}
-	// The GitHub delta's ls-remote and fetch carry the one-shot credential helper's pairs, which
-	// the pins must follow.
 	if !slices.ContainsFunc(calls, func(call gitConfigCall) bool { return len(call.pairs) > len(pins) }) {
 		t.Fatalf("no git carried a GIT_CONFIG_* pair of its own for the pins to follow:\n%+v", calls)
 	}

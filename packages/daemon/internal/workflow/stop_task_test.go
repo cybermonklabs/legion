@@ -16,16 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// ownersStop is the stop_task of task of issue by the architect of LEGION-208, the tree's root, as
-// the route hands it to the workflow (api's stopTask): at the generation of issue, the record the
-// route read.
 func ownersStop(t *testing.T, issue record.Issue, task string) intake.TaskStopped {
 	t.Helper()
 	return intake.TaskStopped{Issue: issue.Key, Task: task, By: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect)), Generation: issue.Generation}
 }
 
-// stopsBy is the reason a task stopped by its owner keeps, and the reason its step's process is
-// stopped with.
 const stopsBy = "task a of LEGION-208 was stopped by its owner"
 
 // The owner's stop_task of a task that is not done, on an issue of no experiment's group (in the
@@ -90,8 +85,6 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 			t.Fatalf("the task-stopped notices = %+v, want the one %+v", notices, want)
 		}
 
-		// A stop of a task already stopped changes nothing, and is no refusal (on an issue of no
-		// group; in the group default every stop is refused first).
 		before := standingOf(t, pool, engine, root.Key, true)
 		if result := applyFacts(t, pool, engine)("stop-again", stop); result.Refusal != nil {
 			t.Fatalf("the owner's second stop was refused: %+v", result.Refusal)
@@ -101,9 +94,6 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 			t.Fatalf("the second stop changed %s:\n before %+v\n after  %+v", root.Key, before, after)
 		}
 
-		// The stranded report passes over the tester's claim the stop suspended: the daemon
-		// suspended it, and no rule resumes a held issue's step. The same claim an operator
-		// suspended is listed, since only the operator's resume runs it again.
 		for _, tc := range []struct {
 			by       supervise.SuspendSource
 			stranded int
@@ -147,10 +137,6 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 		}
 	})
 
-	// A stop before the task's first step, while its issue stands at admitted, which its tree's
-	// architect works: no step runs, so no process is stopped, and the architect's claim is never
-	// suspended; the notice names the architect and admitted, as a stop at accepting names the
-	// owner's own step.
 	t.Run("at admitted no step runs and no claim is stopped", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
@@ -208,7 +194,6 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskDone {
 			t.Fatalf("task a is %s after its issue's merge, want done", task.State)
 		}
-		// The stop ended the merger's run; the merge ends it no second time.
 		var ends []string
 		for _, write := range stepWrites(t, pool, root.Key) {
 			if isEnd(write) && write.Role == "merger" {
@@ -219,9 +204,6 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 			t.Fatalf("the merger's step record ends %v, want the one end of the stop, stopped", ends)
 		}
 
-		// The twin: an older issue held from merging by a failed merger receives the default
-		// plan at the upgrade. Its merge takes it into verifying too: a hold from merging awaits
-		// that merge (awaitsMerge), so the architect is told no "not merging".
 		unplanned := migratedPool(t)
 		held := stepRoot(t, unplanned, phase.Held)
 		held.Hold = &record.Hold{From: phase.Merging}
@@ -285,8 +267,6 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 		member := stepChild(t, pool, "LEGION-209", phase.Admitted, nil)
 		seedStepsPlan(t, pool, member.Key, member.Generation, "implementer", "tester")
 		firstStep(t, pool, engine, member.Key)
-		// The root's leave as done begins the tree's linger (beginLinger), which writes the root
-		// done and keeps the member's phase and its running task.
 		leaveAs(t, pool, engine, root.Key, "done")
 		before := standingOf(t, pool, engine, member.Key, true)
 		result := applyFacts(t, pool, engine)("stop", ownersStop(t, member, "a"))
@@ -325,8 +305,6 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 			t.Fatalf("task a after its issue left = %s (%q) at %+v, want left at step 1 with the reason %q", task.State, task.StoppedReason, task.Place, stopsBy)
 		}
 
-		// The twin: an older issue receives the default plan at the upgrade, and its task leaves
-		// the workflow with it.
 		unplanned := migratedPool(t)
 		bare := stepRoot(t, unplanned, phase.Implementing)
 		seedAt(t, unplanned, bare, phase.Implementing)
@@ -345,11 +323,6 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 		}
 	})
 
-	// A task that is done, or that left the workflow with its issue before it was done, has
-	// nothing left to stop: each stop is refused with its own text before the store's stop, which
-	// refuses both states itself and would fail the whole fact, and changes nothing. A child's
-	// leave lingers no tree, so its stop would reach the store's stop; a root's leave lingers its
-	// tree, and the task's own state is still what the refusal says, not the linger.
 	t.Run("a task that is done and a task that left are refused and change nothing", func(t *testing.T) {
 		leave := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, status string) {
 			t.Helper()

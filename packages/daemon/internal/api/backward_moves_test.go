@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// backwardMovesState is a state of two issues whose work has gone back: LEGION-20's implementer
-// has been sent back twice, by two kinds of move, and LEGION-30's went back by a move the daemon
-// counts under no pair — one made at a conflicting head, or one from before the counting landed —
-// so the daemon holds no count for it. Both carry a live claim, which is what a worker view is.
 func backwardMovesState() State {
 	worker := func(session string, moves map[string]int) PhaseView {
 		return PhaseView{
@@ -37,16 +33,8 @@ func backwardMovesState() State {
 	}
 }
 
-// backwardMovesField is the name `backwardMoves` carries on the wire. The tests of the strip
-// read the key by this name rather than repeating the string, as the state's own fields are
-// written out in memory_test.go's list.
 const backwardMovesField = "backwardMoves"
 
-// backwardMovesServed is, for every worker of a state body, whether it carries `backwardMoves`
-// and the counts it carries, keyed "<issue>/<role>". The key is read by name
-// (backwardMovesField) and its presence is kept apart from its value, because what the route is
-// held to here is whether the key is on the wire at all: an issue that has had no move back
-// carries no counts, and `{}` would say the daemon holds counts that are all zero.
 func backwardMovesServed(t *testing.T, body []byte) map[string]struct {
 	carried bool
 	counts  map[string]int
@@ -87,6 +75,7 @@ func backwardMovesServed(t *testing.T, body []byte) map[string]struct {
 // issue has had none: the key's absence is how a reader tells an issue that carries no counts
 // from one whose counts the daemon holds, which an empty object would not say.
 func TestTheStateRouteServesTheBackwardMoveCounts(t *testing.T) {
+	t.Parallel()
 	body := stateFrom(t, backwardMovesState(), "10.1.24.9:4100", podClaims(DaemonAPIVersion()))
 	served := backwardMovesServed(t, body)
 
@@ -104,9 +93,6 @@ func TestTheStateRouteServesTheBackwardMoveCounts(t *testing.T) {
 		}
 	}
 
-	// The two workers the daemon holds no count for: the one whose issue went back by a move no
-	// pair counts, and the one whose phase has gone back not at all. Neither is served the key,
-	// empty or otherwise, so a build that writes `{}` for them fails here.
 	for _, key := range []string{"LEGION-30/implementer", "LEGION-20/reviewer"} {
 		worker, shown := served[key]
 		if !shown {

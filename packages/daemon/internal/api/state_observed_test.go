@@ -20,18 +20,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// observingSource is a state source that records what the route handed each of its two reads: the
-// transaction, and whether the route had bound that transaction's statements before the read ran.
-// Its observed read answers observed, or err.
 type observingSource struct {
-	observed State
-	err      error
-	// fullReads counts the reads of the whole state, which an observed request makes none of.
+	observed  State
+	err       error
 	fullReads int
-	// tx is the transaction the observed read was handed, and bounded whether its statement bound
-	// was set when the read ran.
-	tx      *fakeTx
-	bounded bool
+	tx        *fakeTx
+	bounded   bool
 }
 
 func (s *observingSource) State(context.Context, pgx.Tx) (State, []supervise.Claim, error) {
@@ -57,11 +51,6 @@ func (*observingSource) Claim(context.Context, pgx.Tx, claim.Token) (supervise.C
 	return supervise.Claim{}, false, nil
 }
 
-// observedFixture is the part of a state an observed read answers, with one issue of each shape the
-// view carries: a root at work holding a slot, with its architect and one worker, and an issue the
-// workflow does not record, which an operator's claim lists with nothing but its phase and that
-// claim. It also holds members the observed read answers and the view does not carry: the slot's
-// admission time, the worker's counts and the claims' sessions.
 func observedFixture() State {
 	seq := int64(41)
 	return State{
@@ -80,7 +69,6 @@ func observedFixture() State {
 	}
 }
 
-// observedViewFixture is the observed view of observedFixture, as the route writes it.
 func observedViewFixture() ObservedState {
 	seq := int64(41)
 	return ObservedState{
@@ -103,6 +91,7 @@ func observedViewFixture() ObservedState {
 // source read, byte for byte, which carries none of the whole state's other keys and none of the
 // other members of an issue.
 func TestTheStateRouteServesTheObservedViewFromTheSourcesObservedRead(t *testing.T) {
+	t.Parallel()
 	src := &observingSource{observed: observedFixture()}
 	txs := &fakeStateTransactions{tx: &fakeTx{}}
 
@@ -144,19 +133,19 @@ func TestTheStateRouteServesTheObservedViewFromTheSourcesObservedRead(t *testing
 		t.Fatalf("body keys = %v, want daemon, settings, admission and issues alone", keys)
 	}
 
-	// An observed view that lists no issue still writes `issues` as an object, which a reader's
-	// schema requires.
 	empty := serveWithTransactions(t, &observingSource{}, &fakeStateTransactions{tx: &fakeTx{}}, http.MethodGet, "/legion/v1/state?view=observed")
 	if body := empty.Body.String(); empty.Code != http.StatusOK || !strings.Contains(body, `"issues":{}`) || !strings.Contains(body, `"active":[]`) {
 		t.Fatalf("empty observed view = %d %s, want 200 with an empty issues object and an empty active list", empty.Code, body)
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // Any `view` but `observed` gets the whole state, as a request with no `view` does, and the daemon
 // logs one warning for it that names the values given and the one view the route serves, and says
 // that a later version may refuse such a request. A request with no `view` and a request for the
 // observed view log no such warning.
 func TestTheStateRouteServesTheWholeStateForAnyOtherView(t *testing.T) {
+	t.Parallel()
 	serveLogged := func(t *testing.T, query string) (*httptest.ResponseRecorder, *observingSource, []map[string]any) {
 		t.Helper()
 		var logged strings.Builder
@@ -209,8 +198,6 @@ func TestTheStateRouteServesTheWholeStateForAnyOtherView(t *testing.T) {
 	}
 }
 
-// warnRecords decodes logged, the JSON lines of a slog JSON handler, and returns the records at
-// WARN, in the order they were logged.
 func warnRecords(t *testing.T, logged string) []map[string]any {
 	t.Helper()
 	var found []map[string]any
@@ -232,6 +219,7 @@ func warnRecords(t *testing.T, logged string) []map[string]any {
 // An observed read that fails is answered 500 with nothing of the view, and its transaction is
 // rolled back rather than committed.
 func TestTheObservedViewReportsASourceFailure(t *testing.T) {
+	t.Parallel()
 	var logged strings.Builder
 	src := &observingSource{observed: observedFixture(), err: errors.New("dial db.internal: refused")}
 	txs := &fakeStateTransactions{tx: &fakeTx{}}

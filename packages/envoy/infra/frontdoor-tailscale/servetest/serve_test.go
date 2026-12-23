@@ -7,9 +7,8 @@
 // fails: the proxy asks the backend for gzip on behalf of a client that sent no Accept-Encoding,
 // decodes the answer and keeps the gzip coding's ETag.
 //
-// The backend is a model of Dispatch's document route, or, with SERVETEST_ORIGIN set to the base
-// URL of a running Dispatch server, such as http://127.0.0.1:8766, that server. Each read through
-// the proxy must answer what the same read answers from the backend directly.
+// The backend is an in-process model of Dispatch's document route. Each read through the proxy
+// must answer what the same read answers from that backend directly.
 package servetest
 
 import (
@@ -28,9 +27,11 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/fsnotify/fsnotify"
 	"tailscale.com/client/local"
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/store/mem"
@@ -39,6 +40,7 @@ import (
 	"tailscale.com/tsnet"
 	"tailscale.com/tstest/integration"
 	"tailscale.com/tstest/integration/testcontrol"
+	"tailscale.com/types/key"
 	"tailscale.com/types/logger"
 )
 
@@ -53,9 +55,6 @@ func strongTag(b []byte) string {
 	return `"` + hex.EncodeToString(sum[:]) + `"`
 }
 
-// ifNoneMatch reports whether an If-None-Match field names tag, as Dispatch's ifNoneMatchMatches
-// reads it (packages/envoy/internal/dispatch/api/conditional_reads.go): * alone, or a
-// comma-separated list holding the tag with or without the W/ prefix.
 func ifNoneMatch(field, tag string) bool {
 	if strings.TrimSpace(field) == "*" {
 		return true
@@ -68,12 +67,6 @@ func ifNoneMatch(field, tag string) bool {
 	return false
 }
 
-// origin answers as Dispatch's document route does (api/openapi_serve.go, getOpenAPIV2): gzip to a
-// request whose Accept-Encoding names gzip and the identity bytes otherwise, each with its own
-// strong ETag, Vary, Cache-Control and the service-description link, and 304 with no body and no
-// Content-Encoding to an If-None-Match that names the chosen representation's tag. It records the
-// Accept-Encoding of the last request that reached it since forget, which tells a header the proxy
-// added from one the client sent.
 type origin struct {
 	identity, gzipped []byte
 	mu                sync.Mutex
@@ -124,7 +117,6 @@ func (o *origin) forget() {
 	o.received = nil
 }
 
-// last returns the Accept-Encoding of the last request since forget, and whether one arrived.
 func (o *origin) last() (string, bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -134,7 +126,6 @@ func (o *origin) last() (string, bool) {
 	return *o.received, true
 }
 
-// answer is what a read delivered: its status, the headers the case checks and its bytes.
 type answer struct {
 	status                                 int
 	etag, coding, cacheControl, link, vary string
@@ -171,14 +162,9 @@ func read(ctx context.Context, t *testing.T, transport *http.Transport, url, hos
 	}, nil
 }
 
-// startTailscaled runs the tailscaled binary as the front door: its own process in userspace
-// networking, with its state in a directory of the test, logged in to the test's control server.
-// It returns the client of its LocalAPI.
 func startTailscaled(ctx context.Context, t *testing.T, binary, controlURL string) *local.Client {
 	t.Helper()
 	dir := t.TempDir()
-	// The socket's directory is short, not t.TempDir(), whose path holds the test's name: Linux
-	// refuses a unix socket path over 107 bytes (docs/testing/unix-sockets-in-go-tests.md).
 	socketDir, err := os.MkdirTemp("", "ts")
 	if err != nil {
 		t.Fatal(err)
@@ -188,13 +174,20 @@ func startTailscaled(ctx context.Context, t *testing.T, binary, controlURL strin
 	if len(socket) > 107 {
 		t.Fatalf("the socket path %s passes the 107 bytes a unix socket path holds: run with a shorter TMPDIR", socket)
 	}
+	watch, err := fsnotify.NewWatcher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer watch.Close()
+	if err := watch.Add(socketDir); err != nil {
+		t.Fatal(err)
+	}
 	logPath := filepath.Join(dir, "tailscaled.log")
 	logFile, err := os.Create(logPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(binary, "--tun=userspace-networking", "--statedir="+dir, "--socket="+socket, "--port=0")
-	// No log upload, no port mapping, and no proxy between tailscaled and the local control server.
+	cmd := exec.CommandContext(ctx, binary, "--tun=userspace-networking", "--statedir="+dir, "--socket="+socket, "--port=0")
 	cmd.Env = append(os.Environ(), "TS_NO_LOGS_NO_SUPPORT=true", "TS_DISABLE_PORTMAPPER=1", "TS_ASSUME_NETWORK_UP_FOR_TEST=1",
 		"TS_NETCHECK_GENERATE_204_URL="+controlURL+"/generate_204",
 		"HTTP_PROXY=", "HTTPS_PROXY=", "http_proxy=", "https_proxy=")
@@ -214,21 +207,14 @@ func startTailscaled(ctx context.Context, t *testing.T, binary, controlURL strin
 	})
 
 	lc := &local.Client{Socket: socket, UseSocketOnly: true}
-	deadline := time.Now().Add(time.Minute)
-	wait := func(what string, err error) {
-		t.Helper()
-		if time.Now().After(deadline) {
-			t.Fatalf("tailscaled: %s: %v", what, err)
-		}
-		time.Sleep(200 * time.Millisecond)
+	if err := waitForSocket(ctx, watch, socket); err != nil {
+		t.Fatalf("tailscaled LocalAPI socket: %v", err)
 	}
-	for {
-		_, err := lc.StatusWithoutPeers(ctx)
-		if err == nil {
-			break
-		}
-		wait("its LocalAPI never answered", err)
+	state, err := lc.WatchIPNBus(ctx, ipn.NotifyInitialState)
+	if err != nil {
+		t.Fatalf("watch tailscaled state: %v", err)
 	}
+	defer state.Close()
 	prefs := ipn.NewPrefs()
 	prefs.ControlURL = controlURL
 	prefs.WantRunning = true
@@ -236,28 +222,81 @@ func startTailscaled(ctx context.Context, t *testing.T, binary, controlURL strin
 	if err := lc.Start(ctx, ipn.Options{UpdatePrefs: prefs}); err != nil {
 		t.Fatal(err)
 	}
+	loggingIn := false
 	for {
-		status, err := lc.StatusWithoutPeers(ctx)
-		if err == nil && status.BackendState == ipn.Running.String() && len(status.TailscaleIPs) > 0 {
+		notify, err := state.Next()
+		if err != nil {
+			t.Fatalf("waiting for tailscaled to run: %v", err)
+		}
+		if notify.ErrMessage != nil {
+			t.Fatalf("tailscaled: %s", *notify.ErrMessage)
+		}
+		if notify.State == nil {
+			continue
+		}
+		switch *notify.State {
+		case ipn.Running:
 			return lc
+		case ipn.NeedsLogin:
+			if !loggingIn {
+				if err := lc.StartLoginInteractive(ctx); err != nil {
+					t.Fatal(err)
+				}
+				loggingIn = true
+			}
 		}
-		if err == nil && status.BackendState == ipn.NeedsLogin.String() {
-			err = lc.StartLoginInteractive(ctx)
-		}
-		if err == nil {
-			err = errors.New("backend state " + status.BackendState)
-		}
-		wait("it never reached Running", err)
 	}
 }
 
-// TestServeProxyKeepsEachRepresentation starts the tailscaled and a tsnet client node on
-// Tailscale's own test control server and DERP, gives the tailscaled a Serve config whose web
-// handler proxies to the backend, and reads the backend through that proxy from the client, which
-// sends only the headers each case names and decodes nothing. The front door serves HTTPS for a
-// Tailscale Service; the tailscaled serves HTTP on its own name, and both reach the backend
-// through one proxy (ipn/ipnlocal/serve.go: serveWebHandler, reverseProxy), so the representation
-// each case receives is the one the front door's clients receive.
+func waitForSocket(ctx context.Context, watch *fsnotify.Watcher, socket string) error {
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case err, ok := <-watch.Errors:
+			if !ok {
+				return errors.New("socket watcher stopped")
+			}
+			return err
+		case event, ok := <-watch.Events:
+			if !ok {
+				return errors.New("socket watcher stopped")
+			}
+			if event.Name != socket || !(event.Has(fsnotify.Create) || event.Has(fsnotify.Chmod)) {
+				continue
+			}
+			conn, err := (&net.Dialer{}).DialContext(ctx, "unix", socket)
+			if err == nil {
+				return conn.Close()
+			}
+			if !errors.Is(err, syscall.ECONNREFUSED) && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+	}
+}
+
+func awaitPeer(ctx context.Context, t *testing.T, lc *local.Client, peer key.NodePublic) {
+	t.Helper()
+	watch, err := lc.WatchIPNBus(ctx, ipn.NotifyInitialStatus|ipn.NotifyPeerChanges)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer watch.Close()
+	for {
+		status, err := lc.Status(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status.Peer[peer] != nil {
+			return
+		}
+		if _, err := watch.Next(); err != nil {
+			t.Fatalf("waiting for peer %v: %v", peer, err)
+		}
+	}
+}
+
 func TestServeProxyKeepsEachRepresentation(t *testing.T) {
 	binary := os.Getenv("SERVETEST_TAILSCALED")
 	if binary == "" {
@@ -268,19 +307,13 @@ func TestServeProxyKeepsEachRepresentation(t *testing.T) {
 	netns.SetEnabled(false)
 	t.Setenv("TS_NO_LOGS_NO_SUPPORT", "true")
 
-	// DisableCompression keeps the client's own transport from adding Accept-Encoding or decoding
-	// the body, so each read sends exactly the headers it names and reads the bytes delivered.
 	direct := &http.Transport{DisableCompression: true}
 	t.Cleanup(direct.CloseIdleConnections)
 
-	backendURL := strings.TrimSuffix(os.Getenv("SERVETEST_ORIGIN"), "/")
-	var model *origin
-	if backendURL == "" {
-		model = newOrigin(t)
-		backend := httptest.NewServer(model)
-		t.Cleanup(backend.Close)
-		backendURL = backend.URL
-	}
+	model := newOrigin(t)
+	backend := httptest.NewServer(model)
+	t.Cleanup(backend.Close)
+	backendURL := backend.URL
 
 	derpMap := integration.RunDERPAndSTUN(t, logger.Discard, "127.0.0.1")
 	control := &testcontrol.Server{DERPMap: derpMap, DNSConfig: &tailcfg.DNSConfig{Proxied: true}, MagicDNSDomain: "tail-scale.ts.net", Logf: logger.Discard}
@@ -291,7 +324,8 @@ func TestServeProxyKeepsEachRepresentation(t *testing.T) {
 	lc := startTailscaled(ctx, t, binary, control.HTTPTestServer.URL)
 	client := &tsnet.Server{Dir: t.TempDir(), ControlURL: control.HTTPTestServer.URL, Hostname: "client", Store: new(mem.Store), Ephemeral: true, Logf: logger.Discard}
 	t.Cleanup(func() { client.Close() })
-	if _, err := client.Up(ctx); err != nil {
+	clientStatus, err := client.Up(ctx)
+	if err != nil {
 		t.Fatal(err)
 	}
 	status, err := lc.StatusWithoutPeers(ctx)
@@ -308,6 +342,12 @@ func TestServeProxyKeepsEachRepresentation(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	clientLocal, err := client.LocalClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitPeer(ctx, t, clientLocal, status.Self.PublicKey)
+	awaitPeer(ctx, t, lc, clientStatus.Self.PublicKey)
 
 	proxied := &http.Transport{
 		DisableCompression: true,
@@ -316,8 +356,6 @@ func TestServeProxyKeepsEachRepresentation(t *testing.T) {
 		},
 	}
 	t.Cleanup(proxied.CloseIdleConnections)
-	// The proxy passes the client's Host on (reverseProxy's Rewrite sets Out.Host to In.Host), so
-	// each direct read sends the same Host as its read through the proxy.
 	readDirect := func(t *testing.T, acceptEncoding, ifNoneMatch string) answer {
 		t.Helper()
 		a, err := read(ctx, t, direct, backendURL+documentPath, name, acceptEncoding, ifNoneMatch)
@@ -328,22 +366,13 @@ func TestServeProxyKeepsEachRepresentation(t *testing.T) {
 	}
 	readProxied := func(t *testing.T, acceptEncoding, ifNoneMatch string) answer {
 		t.Helper()
-		// The first read waits for the two nodes to reach each other over DERP.
-		deadline := time.Now().Add(time.Minute)
-		for {
-			a, err := read(ctx, t, proxied, "http://"+name+documentPath, name, acceptEncoding, ifNoneMatch)
-			if err == nil {
-				return a
-			}
-			if time.Now().After(deadline) {
-				t.Fatal(err)
-			}
-			time.Sleep(500 * time.Millisecond)
+		a, err := read(ctx, t, proxied, "http://"+name+documentPath, name, acceptEncoding, ifNoneMatch)
+		if err != nil {
+			t.Fatal(err)
 		}
+		return a
 	}
 
-	// The two representations and their tags, as the backend answers a read with no
-	// Accept-Encoding and one with gzip.
 	identity, gzipped := readDirect(t, "", ""), readDirect(t, "gzip", "")
 	if identity.status != http.StatusOK || gzipped.status != http.StatusOK || identity.coding != "" || gzipped.coding != "gzip" ||
 		!strings.HasPrefix(identity.etag, `"`) || !strings.HasPrefix(gzipped.etag, `"`) || identity.etag == gzipped.etag {
@@ -353,7 +382,7 @@ func TestServeProxyKeepsEachRepresentation(t *testing.T) {
 
 	for _, rep := range []struct {
 		name           string
-		acceptEncoding string // what the client sends, "" for no header
+		acceptEncoding string
 		own, other     answer
 	}{
 		{name: "no Accept-Encoding", own: identity, other: gzipped},
@@ -373,7 +402,6 @@ func TestServeProxyKeepsEachRepresentation(t *testing.T) {
 			{name: "the other representation's tag", ifNoneMatch: rep.other.etag},
 		} {
 			t.Run(rep.name+", "+c.name, func(t *testing.T) {
-				// The backend's own answer to the same read, which the proxy must pass on as it is.
 				want := readDirect(t, rep.acceptEncoding, c.ifNoneMatch)
 				wantStatus, wantCoding, wantBody := http.StatusOK, rep.own.coding, rep.own.body
 				if c.notModified {
@@ -384,16 +412,12 @@ func TestServeProxyKeepsEachRepresentation(t *testing.T) {
 					t.Fatalf("read directly, the backend answers %d with ETag %s, Content-Encoding %q, Cache-Control %q, Link %q and %d bytes, want %d with %s, %q, %q, %q and %d bytes",
 						want.status, want.etag, want.coding, want.cacheControl, want.link, len(want.body), wantStatus, rep.own.etag, wantCoding, cacheControl, serviceDesc, len(wantBody))
 				}
-				if model != nil {
-					model.forget()
-				}
+				model.forget()
 				got := readProxied(t, rep.acceptEncoding, c.ifNoneMatch)
-				if model != nil {
-					if received, ok := model.last(); !ok {
-						t.Errorf("the origin received no request through the proxy")
-					} else if received != rep.acceptEncoding {
-						t.Errorf("the origin received Accept-Encoding %q, the client sent %q", received, rep.acceptEncoding)
-					}
+				if received, ok := model.last(); !ok {
+					t.Errorf("the origin received no request through the proxy")
+				} else if received != rep.acceptEncoding {
+					t.Errorf("the origin received Accept-Encoding %q, the client sent %q", received, rep.acceptEncoding)
 				}
 				if got.status != want.status {
 					t.Errorf("status %d, want %d", got.status, want.status)

@@ -70,8 +70,6 @@ func TestTheBootStartsAClaimTheProjectReleaseStoppedOnTheNewestOfTwoOpenChecks(t
 	}
 }
 
-// ruleResumedLooks is each look start of requests that a rule resumes (RuleResume), as the boot's
-// start of a claim the project release stopped is marked; a look's own wake or repair is not.
 func ruleResumedLooks(requests []record.SuperviseRequest) []record.SuperviseRequest {
 	var got []record.SuperviseRequest
 	for _, request := range checkStartsOf(requests) {

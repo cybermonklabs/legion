@@ -199,7 +199,8 @@ type outbox struct {
 	// due at the point's runner time (nowFor), and a delivery told to the core is stamped with it
 	// (owedDelivered). A test that builds the outbox by hand sets it, as it sets owedDelivered and
 	// corePoint.
-	coreNow func() time.Time
+	coreNow   func() time.Time
+	coreClock supervise.Clock
 	// backstop is how long after a release its one open phase's worker is woken whatever else
 	// happens (config.IdleReleaseConfig.Backstop, `backstop_minutes`); zero where the deployment
 	// releases no pod, and then a release arms none.

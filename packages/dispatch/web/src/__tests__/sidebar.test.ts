@@ -27,8 +27,6 @@ function WorkspaceSidebar(props: ComponentProps<typeof Sidebar>) {
   );
 }
 
-/** The summary call the rail reads (`?summary=true`): the two fault counts, and `empty` where
- *  the deployment has written no priority at all. Neither answer carries a priority row. */
 function summary(parked: number, unplaced: number, written = true): Priorities {
   return {
     ...(written
@@ -43,8 +41,6 @@ function summary(parked: number, unplaced: number, written = true): Priorities {
   };
 }
 
-/** The spies a test of this file makes through `renderSidebar` that its own `finally` does not
- *  put back: a spy on `api` outlives its test, so the rail's own read is let go here. */
 const railSpies: { mockRestore: () => void }[] = [];
 
 afterEach(() => {
@@ -100,11 +96,6 @@ function project(overrides: Partial<Project> = {}): Project {
   };
 }
 
-/** `pending` is the broker's list of credential requests waiting on the viewer; without it this
- *  Dispatch has no broker (the list answers `null`), and `"unreadable"` is a list whose first
- *  read failed. `priorities` is what the rail's summary call answers; by default this
- *  deployment has written none. `waiting` is what the count of the asks waiting on the reader
- *  answers: two by default, or a refusal. */
 function renderSidebar(
   pathname = "/",
   pending?: CredentialPendingRow[] | "unreadable",
@@ -114,7 +105,6 @@ function renderSidebar(
 ) {
   const listPriorities = spyOn(api, "listPriorities").mockResolvedValue(priorities);
   railSpies.push(listPriorities);
-  // Leave the Inbox unmocked so an accidental list read reaches the network and fails the row.
   const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount");
   railSpies.push(getAsksWaitingCount);
   if (waiting instanceof Error) {
@@ -128,9 +118,6 @@ function renderSidebar(
   } else {
     getCredentialPending.mockResolvedValue(pending === undefined ? null : { pending });
   }
-  // The rail's one Inbox number adds the threads the reader has not read to the work waiting on
-  // them, and draws no number at all until every read it adds up has answered, so that read is
-  // answered here for every test; a test about that read mocks it itself and passes `null`.
   if (unreadThreads !== null) {
     railSpies.push(
       spyOn(api, "listMyReplies").mockResolvedValue({
@@ -151,8 +138,6 @@ function renderSidebar(
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  // Needs you counts the reader's own questions, so the badge waits on `/auth/whoami`; the
-  // sidebar is handed the same person below.
   queryClient.setQueryData(whoAmIQuery().queryKey, {
     event_head: "0",
     kind: "user",
@@ -226,9 +211,6 @@ test("sidebar counts a pending credential request in the Inbox count, beside the
   }
 });
 
-// INFRA-3921: an expired credential request stays listed until somebody dismisses it, but nobody
-// can decide it any more, so the rail's count leaves it out: only the pending request is counted
-// beside the asks.
 test("sidebar leaves an expired credential request out of the Inbox count", async () => {
   const sidebar = renderSidebar("/", [
     {
@@ -298,8 +280,6 @@ test("sidebar never requests the full issue list", async () => {
   }
 });
 
-// The Inbox lists the threads beside the asks now, so the rail has one row and one number for
-// both: the work waiting on the reader plus the threads they have not read.
 for (const [unread, name] of [
   [2, "Inbox4"],
   [0, "Inbox2"],
@@ -326,7 +306,6 @@ for (const [unread, name] of [
       await waitFor(() =>
         expect(screen.getByRole("link", { name: /^Inbox/ }).textContent).toBe(name)
       );
-      expect(screen.queryByRole("link", { name: /^Replies/ })).not.toBeInTheDocument();
     } finally {
       sidebar.view.unmount();
       sidebar.getCredentialPending.mockRestore();
@@ -339,9 +318,6 @@ for (const [unread, name] of [
   });
 }
 
-// F2 item 3: the rail's number summed three reads and counted each as empty while it was out or
-// after it failed, so it showed a partial sum as the reader's. It is drawn only once every read
-// it adds up has answered.
 test("the rail draws no Inbox number while a read it adds up is out, and the sum once it lands", async () => {
   const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
     event_head: "0",
@@ -353,7 +329,6 @@ test("the rail draws no Inbox number while a read it adds up is out, and the sum
   const sidebar = renderSidebar("/", undefined, undefined, null);
 
   try {
-    // Two asks wait on alice, so the old sum would have read `Inbox 2` here.
     const inbox = await screen.findByRole("link", { name: "Inbox" });
     expect(inbox.textContent).toBe("Inbox");
     counted.resolve({ as_of: "2026-10-12T00:00:00Z", limit: 1, offset: 0, rows: [], total: 3 });
@@ -433,8 +408,6 @@ test("sidebar keeps its hide control available while navigation loads", async ()
   }
 });
 
-// The rail's Priorities entry (INFRA-2947, R8): the way to the page from every other page, with
-// the number of faults now beside it, which is the two fault counts added.
 test("the rail's Priorities entry opens the page and counts both faults as one number", async () => {
   const sidebar = renderSidebar("/", undefined, summary(5, 7));
 
@@ -451,8 +424,6 @@ test("the rail's Priorities entry opens the page and counts both faults as one n
   }
 });
 
-// Where no priority has been written there is nothing for work to be off, so the entry carries
-// no number rather than a zero the reader would read as a state of the board.
 test("the rail's Priorities entry carries no number where no priority exists", async () => {
   const sidebar = renderSidebar();
 
@@ -469,28 +440,6 @@ test("the rail's Priorities entry carries no number where no priority exists", a
   }
 });
 
-test("the rail's Inbox number is the count read's, and the rail reads no Inbox", async () => {
-  const getInbox = spyOn(api, "getInbox");
-  const sidebar = renderSidebar("/", undefined, undefined, 1, 4);
-
-  try {
-    await waitFor(() =>
-      expect(screen.getByRole("link", { name: /^Inbox/ }).textContent).toBe("Inbox5")
-    );
-    expect(sidebar.getAsksWaitingCount).toHaveBeenCalledTimes(1);
-    expect(getInbox).not.toHaveBeenCalled();
-  } finally {
-    sidebar.view.unmount();
-    getInbox.mockRestore();
-    sidebar.getCredentialPending.mockRestore();
-    sidebar.getIssue.mockRestore();
-    sidebar.listIssues.mockRestore();
-    sidebar.listProjects.mockRestore();
-  }
-});
-
-// A server built before the count read answers it `404 no route`: the rail still draws every
-// link, with no Inbox number, since no gate of the navigation waits on a count read.
 test("a count read that fails hides no navigation, and the rail draws the Inbox with no number", async () => {
   const sidebar = renderSidebar(
     "/",

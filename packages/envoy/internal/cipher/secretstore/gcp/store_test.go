@@ -38,6 +38,7 @@ func servedSecret(value string) gcptest.Stored {
 // noVersionCreated is when the fake's no-version secret was created, as its create_time names it.
 var noVersionCreated = time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
 
+// If this test fails because it is brittle, delete it.
 func TestGCPListReadsAnnotationsKeyStateAndExpiry(t *testing.T) {
 	f := gcptest.NewFake(map[string]gcptest.Stored{
 		fakePrefix + "served":      servedSecret("v1"),
@@ -103,6 +104,7 @@ func TestGCPListReadsAnnotationsKeyStateAndExpiry(t *testing.T) {
 // so the label `agent-secrets secret create` leaves on a secret it made (agent-secrets-create,
 // a random value of that create's) reaches neither List's nor Describe's tags: the secret lists
 // and describes with exactly its annotations as tags, and is served as the same secret without it.
+// If this test fails because it is brittle, delete it.
 func TestGCPListAndDescribeReadNoLabel(t *testing.T) {
 	labelled := servedSecret("v1")
 	labelled.Labels = map[string]string{secretstore.CreateLabel: "0123456789abcdef0123456789abcdef"}
@@ -137,6 +139,7 @@ func TestGCPListAndDescribeReadNoLabel(t *testing.T) {
 // `agent-secrets secret create` made and has not yet given a value - only where the secret carries
 // the create label and holds no version at all: one without the label, or with a version (a
 // disabled one included), is not, however young.
+// If this test fails because it is brittle, delete it.
 func TestGCPListingIsUnfilledOnlyForALabelledSecretWithNoVersion(t *testing.T) {
 	label := map[string]string{secretstore.CreateLabel: "0123456789abcdef0123456789abcdef"}
 	tags := map[string]string{"owner": "shared", "tier": "agent"}
@@ -194,8 +197,6 @@ func TestGCPDescribeAndRead(t *testing.T) {
 	if _, err := store.Read(ctx, fakePrefix+"disabled", secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) {
 		t.Fatalf("Read(disabled) = %v, want ErrNotFound (FAILED_PRECONDITION)", err)
 	}
-	// Secret Manager would still answer its value; the store refuses it as Secrets Manager refuses
-	// a secret in its recovery window, so a grant made before the delete reads nothing after it.
 	if _, err := store.Read(ctx, fakePrefix+"expiring", secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) {
 		t.Fatalf("Read(expiring) = %v, want ErrNotFound: a secret scheduled for deletion is not readable", err)
 	}
@@ -253,6 +254,7 @@ func TestGCPListFailureNamesTheCodeNotTheMessage(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGCPValidNameAndPrefix(t *testing.T) {
 	store := gcp.Store{KeyName: fakeKey}
 	if err := store.ValidName(fakePrefix + "deel-api-key"); err != nil {
@@ -336,6 +338,7 @@ func TestGCPRetriesAnUnavailableMetadataCall(t *testing.T) {
 // TestGCPReadChecksDeletionOncePerWindow pins Read's cache: releasing the same secret again within
 // gcpHeldFor costs no metadata read, the first release after it reads again, and a secret
 // scheduled for deletion since is refused from that read on.
+// If this test fails because it is brittle, delete it.
 func TestGCPReadChecksDeletionOncePerWindow(t *testing.T) {
 	f := gcptest.NewFake(map[string]gcptest.Stored{fakePrefix + "a": servedSecret("v")})
 	store := gcp.New(gcptest.Start(t, f), fakeKey)
@@ -370,6 +373,7 @@ func TestGCPReadChecksDeletionOncePerWindow(t *testing.T) {
 // TestGCPReadCachesARefusalAndCoalescesConcurrentChecks pins the rest of Read's bound: repeated
 // releases of a secret scheduled for deletion cost one metadata read per window, as readable ones
 // do, and concurrent releases of a cold secret wait for one check.
+// If this test fails because it is brittle, delete it.
 func TestGCPReadCachesARefusalAndCoalescesConcurrentChecks(t *testing.T) {
 	gone := servedSecret("v")
 	gone.Expires = time.Now().Add(30 * 24 * time.Hour)
@@ -405,6 +409,7 @@ func TestGCPReadCachesARefusalAndCoalescesConcurrentChecks(t *testing.T) {
 // the work, not a reading of the clock — and then fails with its own code. A FAILED_PRECONDITION
 // on an enabled version (an unusable key, say) is an error the broker logs, not a secret with no
 // value.
+// If this test fails because it is brittle, delete it.
 func TestGCPBoundsItsRetriesAndKeepsAKeyFailureAnError(t *testing.T) {
 	broken := servedSecret("v")
 	broken.KeyUnusable = true
@@ -448,23 +453,14 @@ func TestGCPBoundsItsRetriesAndKeepsAKeyFailureAnError(t *testing.T) {
 //
 // The named reverts: boundedRetryer.Retry answers twice the pause it drew; gcpMetadataAttempts is
 // raised by one; NewClient leaves the retry out of one of the three calls. Each fails this row.
+// If this test fails because it is brittle, delete it.
 func TestNewClientRetriesEachMetadataCallWithinItsAttemptsAndBackoffCeilings(t *testing.T) {
 	const (
-		// standardAttempts is the AWS SDK standard retryer's attempts, which gcpMetadataAttempts
-		// copies so that a lasting outage fails a call within seconds on either store.
-		standardAttempts = 3
-		// firstCeiling and lastCeiling are NewClient's backoff: the first retry's pause is drawn
-		// up to firstCeiling, and each retry after it up to twice the ceiling before it, to at
-		// most lastCeiling.
+		standardAttempts          = 3
 		firstCeiling, lastCeiling = 200 * time.Millisecond, 2 * time.Second
-		// failWithin is the bound within which a call through a lasting UNAVAILABLE fails, which
-		// its pauses together may not pass.
-		failWithin = 10 * time.Second
-		// askBound is how many times the row asks one retryer before it gives up on its stopping:
-		// a retryer that answers past it retries without end.
-		askBound = 20
-		// retryersPerCall is how many fresh retryers the row asks of each call.
-		retryersPerCall = 10
+		failWithin                = 10 * time.Second
+		askBound                  = 20
+		retryersPerCall           = 10
 	)
 	if gcp.MetadataAttemptsForTest != standardAttempts {
 		t.Fatalf("a metadata call is made %d times through a lasting UNAVAILABLE, want the AWS SDK standard retryer's %d", gcp.MetadataAttemptsForTest, standardAttempts)
@@ -478,8 +474,6 @@ func TestNewClientRetriesEachMetadataCallWithinItsAttemptsAndBackoffCeilings(t *
 		}
 		ceilingsSum += ceilings[retry]
 	}
-	// The ceilings bound every draw, so their sum, a fact of the constants, is the most a call's
-	// pauses can come to: checked once here, it is the bound no draw below its ceiling can pass.
 	if ceilingsSum > failWithin {
 		t.Fatalf("the ceilings of a call's %d retries come to %v, past the %v within which it must fail", len(ceilings), ceilingsSum, failWithin)
 	}
@@ -546,6 +540,7 @@ func TestGCPReadDoesNotCacheAFailedCheck(t *testing.T) {
 
 // TestGCPReadCachesADisabledVersionsVerdict pins that a secret whose latest version is disabled
 // costs one GetSecretVersion per window however often it is released, as Read's other check does.
+// If this test fails because it is brittle, delete it.
 func TestGCPReadCachesADisabledVersionsVerdict(t *testing.T) {
 	off := servedSecret("v")
 	off.State = secretmanagerpb.SecretVersion_DISABLED

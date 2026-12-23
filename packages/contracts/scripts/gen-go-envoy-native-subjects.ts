@@ -50,15 +50,6 @@ import {
 import { LEGION_NOTICE_TOPIC_PREFIX, NO_PROJECT, SUBJECT_SEGMENT_REPLACED } from "../src/subject";
 import { goNamedValues, goRegexp, goWord } from "./gen-go-words";
 
-// gen-go's output packages/envoy/listenerwire/native/subjects_generated.go: the words of the
-// native subjects, the session id, the role service's chain endpoint, the agent-input family, the
-// origin refusal and the context id, from src/envoy-native-subjects.ts and
-// src/envoy-native-context.ts, which the hand-written builders of the native package use. The
-// native package imports the standard library alone, so the few words of other modules its
-// builders need (the Legion lane's prefix, the project-less token, the project key pattern and the
-// characters a subject segment writes as `_`) are written here as unexported names, from the same
-// sources. The longest subject, SubjectMaxBytes, is gen-go-envoy-native-frames.ts's.
-
 export function renderEnvoyNativeSubjectsGo(): string {
   const replaced = SUBJECT_SEGMENT_REPLACED.map((character) => JSON.stringify(character)).join(
     " + "
