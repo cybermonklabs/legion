@@ -127,7 +127,7 @@ private def run (bad : Bool) : Runner (policy bad) where
     have empty : (state bad n).native.pendingInput = none := by
       rcases n with _ | (_ | (_ | (_ | (_ | n)))) <;> cases bad <;> rfl
     simp only [Nat.not_lt_zero, ite_false]
-    exact ⟨steps bad n, rfl, Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, empty]))⟩
+    exact ⟨steps bad n, rfl, TrainTail.ordinaryUrgency (by cases bad <;> decide) empty⟩
 
 private theorem boot (bad : Bool) : Boots (run bad) := by
   refine ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩

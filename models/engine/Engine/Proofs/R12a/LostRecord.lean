@@ -305,7 +305,7 @@ private def run (bad : Bool) : Runner (recordProfile bad) where
       rcases n with _ | _ | _ | _ | _ | _ | _ | n <;> cases bad <;> try rfl
       change (if n = 0 then recordedState else (owedFrame false (n - 1)).state).native.pendingInput = none
       split <;> rfl
-    exact ⟨tapeStep bad n, rfl, Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, normal]))⟩
+    exact ⟨tapeStep bad n, rfl, TrainTail.ordinaryUrgency (by cases bad <;> decide) normal⟩
 
 private def script : Nat → Option Input
   | 0 => some (.dispatch (.base (.engine (.engine (.create 0)))))

@@ -218,7 +218,7 @@ private theorem step (c : WrongCreditCase) (bad : Bool) (n : Nat) :
     have atN : n = k + 5 := by dsimp [k]; omega
     rw [atN]
     have normal : (state c bad (k + 5)).native.pendingInput = none := by cases c <;> cases bad <;> rfl
-    refine ⟨?_, rfl, Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, normal]))⟩
+    refine ⟨?_, rfl, TrainTail.ordinaryUrgency (by cases c <;> cases bad <;> decide) normal⟩
     have next : k + 5 + 1 = (k + 1) + 5 := by omega
     rw [next, exactTailState, exactTailState]
     exact (quietFrame c bad k).tick (policy c bad)
