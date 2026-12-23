@@ -409,7 +409,32 @@ test("a settle is answered by the next layout's report, which a resize alone is 
   }
 });
 
-test("a settle no layout reports is answered in the task after, with every block read again", async () => {
+test("a queued timer does not answer a settle before the next layout", async () => {
+  const { places, reports, root } = editor();
+  const requestFrame = window.requestAnimationFrame;
+  window.requestAnimationFrame = () => 0;
+  try {
+    resized([root, 600, 400]);
+    expect(places.read().get("last")).toBe(120);
+    places.settle();
+
+    const nextTask = Promise.withResolvers<void>();
+    // The sentinel shares the browser task queue that Bun's fake clock does not drive.
+    window.setTimeout(nextTask.resolve, 0);
+    await nextTask.promise;
+    expect(reports.laidOut, "no layout has reported").toBe(0);
+
+    resized([root, 600, 400]);
+    expect(reports.laidOut).toBe(1);
+    expect(places.read().get("last")).toBe(120);
+    expect(places.reads).toBe(1);
+  } finally {
+    places.dispose();
+    window.requestAnimationFrame = requestFrame;
+  }
+});
+
+test("a settle with no layout report reads every block after the next frame", async () => {
   const { lay, places, reports } = editor();
   try {
     expect(places.read().get("last")).toBe(120);
@@ -431,7 +456,7 @@ test("dispose stops every watch and drops a settle still waiting", async () => {
   block("first").remove();
   await recorded();
   const sentinel = Promise.withResolvers<void>();
-  window.setTimeout(sentinel.resolve, 0);
+  window.requestAnimationFrame(() => window.setTimeout(sentinel.resolve, 0));
   await sentinel.promise;
   expect(reports).toEqual({ changed: 0, laidOut: 0 });
 });
