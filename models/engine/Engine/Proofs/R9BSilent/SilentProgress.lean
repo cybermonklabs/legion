@@ -185,6 +185,7 @@ theorem selectedReplacementSettlesDueWork (r : Runner Original) (boot : Boots r)
 /-- A pending inherited nudge must keep offering service on one exact
 cancelled attempt and successor, not a succession of unrelated rows. -/
 def InheritedNudgeOffers (r : Runner Original) (n id : Nat) : Prop :=
+  (∀ k ≥ n, (world (r.state k)).daemon.nudged id = none) →
   ∀ k ≥ n, (r.state k).pendingInheritedWorkerNudge id → ∃ worker,
     ∀ j ≥ k, ∃ m ≥ j, ∃ stamp, (r.state m).carriedWorkerNudgeEnabled worker id stamp ∧
       RuleRunner.NativeUrgency.permits (r.policy m) (r.state m) (.applyCarriedWorkerNudge worker id)
@@ -230,17 +231,18 @@ theorem stableReaderEventuallyReplaces (r : Runner Original) (boot : Boots r)
   have eventualNudge : ∃ k ≥ n, ∃ stamp, (world (r.state k)).daemon.nudged id = some stamp := by
     apply Classical.byContradiction
     intro absent
+    have unwritten : ∀ k ≥ n, (world (r.state k)).daemon.nudged id = none := by
+      intro k later
+      cases known : (world (r.state k)).daemon.nudged id with
+      | none => rfl
+      | some t => exact (absent ⟨k, later, t, known⟩).elim
     obtain ⟨k, later, _, selected⟩ :=
       R9.persistentDueNudgeSelected r n id owed attempt limits service.1 service.2.2.1 configured mode (by
         intro k later _
         obtain ⟨stored, pending, current, live, _, _⟩ := stays k later
-        have fresh : (world (r.state k)).daemon.nudged id = none := by
-          cases known : (world (r.state k)).daemon.nudged id with
-          | none => rfl
-          | some t => exact (absent ⟨k, later, t, known⟩).elim
-        refine ⟨stored, pending, Nat.le_trans due (clockMonotone r n k later), fresh, current, live, ?_⟩
+        refine ⟨stored, pending, Nat.le_trans due (clockMonotone r n k later), unwritten k later, current, live, ?_⟩
         intro inherited
-        obtain ⟨worker, offers⟩ := inheritedOffers k later inherited
+        obtain ⟨worker, offers⟩ := inheritedOffers unwritten k later inherited
         obtain ⟨m, after, stamp, _, _, wrote⟩ :=
           R9ARecovery.recurringCarriedWorkerNudgeIsApplied r service.1 k worker id offers
         exact absent ⟨m+1, Nat.le_trans later (Nat.le_trans after (Nat.le_succ _)), stamp, wrote⟩)

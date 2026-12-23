@@ -9,6 +9,7 @@ open OpaqueModeDrain (Mode)
 private def LegacyCutFrame (s t : RuleRunner.State) : Prop :=
   ∀ i epoch duty, t.native.dutyDrain.legacyWorkerCuts (i, epoch, duty) ≠
     s.native.dutyDrain.legacyWorkerCuts (i, epoch, duty) →
+    (∃ row, (world s).dispatch.issues i = some row ∧ row.modeEpoch = epoch) ∧
     ∃ row, (world t).dispatch.issues i = some row ∧ row.modeEpoch = epoch + 1
 
 private theorem unchangedLegacyCuts {s t : RuleRunner.State}
@@ -39,18 +40,18 @@ private theorem attachedLegacyCutFrame {s t : RuleRunner.State} {p e limits}
         s.native.dutyDrain.legacyWorkerCuts (query, era, duty) := by
       simpa [Original, RuleRunner.Rules.afterAttachedDutyDrain, RuleRunner.Rules.afterDutyDrain,
         active, configured] using changed
-    obtain ⟨rfl, rfl⟩ := legacyFenceChangesOnlyScope _ _ _ _ _ _ _ cut
-    obtain ⟨row, found, _, _⟩ := observes
-    refine ⟨{ row with modeEpoch := s.mode.epoch+1, stepless := false }, ?_, rfl⟩
+    obtain ⟨rfl, rfl⟩ := legacyFenceChangesOnlyScope _ _ _ _ _ _ _ _ cut
+    obtain ⟨row, found, stamp, _⟩ := observes
+    refine ⟨⟨row, found, stamp⟩, { row with modeEpoch := s.mode.epoch+1, stepless := false }, ?_, rfl⟩
     change put (world s).dispatch.issues issue (((world s).dispatch.issues issue).map _) issue = _
     simp [found, put, RuleRunner.modeIsA2, OpaqueModeDrain.State.fence]
   case finishSwitch =>
     expose_names
-    exact unchangedLegacyCuts (by simp [Original, RuleRunner.Rules.afterAttachedDutyDrain, RuleRunner.Rules.afterDutyDrain,
+    exact unchangedLegacyCuts (by simp [RuleRunner.Rules.afterAttachedDutyDrain, RuleRunner.Rules.afterDutyDrain,
       NativeDutyDrain.State.installWorkerNudges, NativeDutyDrain.State.conclude, configured, draining])
   case abortSwitch =>
     expose_names
-    exact unchangedLegacyCuts (by simp [Original, RuleRunner.Rules.afterAttachedDutyDrain, RuleRunner.Rules.afterDutyDrain,
+    exact unchangedLegacyCuts (by simp [RuleRunner.Rules.afterAttachedDutyDrain, RuleRunner.Rules.afterDutyDrain,
       NativeDutyDrain.State.installWorkerNudges, NativeDutyDrain.State.conclude, configured, draining])
 
 private theorem nativeLegacyCutFrame {s t : RuleRunner.State} {p e limits}
@@ -67,24 +68,24 @@ private theorem nativeLegacyCutFrame {s t : RuleRunner.State} {p e limits}
         s.native.dutyDrain.legacyWorkerCuts (query, era, duty) := by
       simpa [Original, RuleRunner.Rules.afterNativeDutyDrain, RuleRunner.Rules.afterDutyDrain,
         active, epoch, configured] using changed
-    obtain ⟨rfl, rfl⟩ := legacyFenceChangesOnlyScope _ _ _ _ _ _ _ cut
-    exact ⟨{ x with modeEpoch := x.modeEpoch+1, stepless := decide (old = .a2) },
+    obtain ⟨rfl, rfl⟩ := legacyFenceChangesOnlyScope _ _ _ _ _ _ _ _ cut
+    exact ⟨⟨x, found, rfl⟩, { x with modeEpoch := x.modeEpoch+1, stepless := decide (old = .a2) },
       by simp [NativeDrain.reflect, NativeDrain.world, put], rfl⟩
   case finishSwitch | abortSwitch =>
     expose_names
     cases identified
-    exact unchangedLegacyCuts (by simp [Original, RuleRunner.Rules.afterNativeDutyDrain, RuleRunner.Rules.afterDutyDrain,
+    exact unchangedLegacyCuts (by simp [RuleRunner.Rules.afterNativeDutyDrain, RuleRunner.Rules.afterDutyDrain,
       NativeDutyDrain.State.installWorkerNudges, NativeDutyDrain.State.conclude, configured, draining])
   case transfer =>
     expose_names
     cases identified
-    exact unchangedLegacyCuts (by simp [Original, RuleRunner.Rules.afterNativeDutyDrain,
+    exact unchangedLegacyCuts (by simp [RuleRunner.Rules.afterNativeDutyDrain,
       NativeDutyDrain.State.inherit, configured])
   case cancelWorkerReservation =>
     expose_names
     cases identified
     cases successor <;> cases saved : source.nudge <;> exact unchangedLegacyCuts (by
-      simp [Original, RuleRunner.Rules.afterNativeDutyDrain, NativeDutyDrain.State.inherit,
+      simp [RuleRunner.Rules.afterNativeDutyDrain, NativeDutyDrain.State.inherit,
         NativeDutyDrain.State.seedWorkerNudge, configured, saved])
 
 private theorem composedLegacyCutFrame {s t : RuleRunner.State} {p e limits}
@@ -132,10 +133,72 @@ theorem legacyCutHasOlderModeEpoch (r : Runner Original) (boot : Boots r) (limit
         rw [sender] at valid
         have actual : RuleRunner.Step Original (r.state n) (r.owner n) (r.event n) (r.state (n+1)) :=
           by simpa only [Runner.policy, ite_self] using valid.1
-        obtain ⟨row, found, bumped⟩ := composedLegacyCutFrame actual
+        obtain ⟨_, row, found, bumped⟩ := composedLegacyCutFrame actual
           ((r.configurationIsImmutable n).trans initial) i epoch duty changed
         exact ⟨row, found, by omega⟩
 
 #print axioms legacyCutHasOlderModeEpoch
+
+/-- Once the issue has entered a later epoch, its earlier legacy cut
+cannot be rewritten by another fence or by another issue's transition. -/
+theorem legacyCutsStayThroughLaterEpoch (r : Runner Original) (limits : Limits)
+    (configured : ∀ n, (r.state n).native.limits = some limits)
+    (start finish issue epoch : Nat) (duty : NativeDuties.Duty) (later : start ≤ finish)
+    (present : ∀ n, start ≤ n → n < finish →
+      ∃ row, (world (r.state n)).dispatch.issues issue = some row ∧ epoch < row.modeEpoch) :
+    (r.state finish).native.dutyDrain.legacyWorkerCuts (issue, epoch, duty) =
+      (r.state start).native.dutyDrain.legacyWorkerCuts (issue, epoch, duty) := by
+  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+  clear later
+  induction k with
+  | zero => rfl
+  | succ k ih =>
+    have earlier := ih (fun m lower upper => present m lower (by omega))
+    have same : (r.state (start+k+1)).native.dutyDrain.legacyWorkerCuts (issue, epoch, duty) =
+        (r.state (start+k)).native.dutyDrain.legacyWorkerCuts (issue, epoch, duty) := by
+      cases sender : r.senderEvent (start+k) with
+      | some a => rw [((r.senderMoveAt (start+k) a).mp sender).2.1]
+      | none =>
+        have valid := r.valid (start+k)
+        rw [sender] at valid
+        have actual : RuleRunner.Step Original (r.state (start+k)) (r.owner (start+k))
+            (r.event (start+k)) (r.state (start+k+1)) := by simpa only [Runner.policy, ite_self] using valid.1
+        apply Classical.byContradiction
+        intro different
+        obtain ⟨⟨before, seen, stamp⟩, _⟩ := composedLegacyCutFrame actual (configured _) issue epoch duty different
+        obtain ⟨row, found, older⟩ := present (start+k) (by omega) (by omega)
+        have equal := Option.some.inj (seen.symm.trans found)
+        subst before
+        omega
+    exact same.trans earlier
+
+/-- The exact todo row cannot have a live inherited debt. A legacy fence
+therefore creates no entry at any fresh address of this cut. -/
+theorem todoLegacyFenceCutEmpty (s : NativeDutyDrain.State) (f : TimedFleet.State)
+    (issue epoch : Nat) (duty : NativeDuties.Duty) (row : Issue)
+    (found : (NativeDuties.world f).dispatch.issues issue = some row) (todo : row.row.status = .todo)
+    (empty : s.legacyWorkerCuts (issue, epoch, duty) = none) :
+    (s.fence f issue .a1 epoch).legacyWorkerCuts (issue, epoch, duty) = none := by
+  cases duty with
+  | work id =>
+    let keep := fun entry : NativeDutyDrain.InheritedWorkerNudge =>
+      let source := entry.source.clock
+      let w := NativeDuties.world f
+      decide (entry.installed = some epoch) &&
+        (decide (source.key.issue = issue ∧ NativeDutyDrain.source f (.work id) =
+          some ⟨source.key, source.since, source.deadline, none⟩ ∧ w.dispatch.decided id = none) &&
+          (w.dispatch.issues issue).any (fun (row : Issue) =>
+            letI : Decidable row.active := by unfold Issue.active; infer_instance
+            decide (row.key issue = source.key ∧ row.active)))
+    have changeAt : (s.fence f issue .a1 epoch).legacyWorkerCuts (issue, epoch, .work id) =
+        (s.legacyWorkerCuts (issue, epoch, .work id)).orElse (fun _ => (s.workerNudges (issue, id)).filter keep) := by
+      simp [NativeDutyDrain.State.fence, keep]
+    rw [changeAt, empty]
+    cases saved : s.workerNudges (issue, id) <;>
+      simp [saved, keep, found, todo, Issue.active]
+  | refusal _ | parent _ => simp [NativeDutyDrain.State.fence, empty]
+
+#print axioms legacyCutsStayThroughLaterEpoch
+#print axioms todoLegacyFenceCutEmpty
 
 end Engine.V7.Contracts.Proofs.R9BSilent
