@@ -284,7 +284,7 @@ type Purpose struct {
 // connection that belongs to no shared-pool caller cannot close the cycle the guard prevents, nor
 // its decorators. A user that serves under them either wraps the opened pool in NewPool with
 // WithSameDecorators or serves it through a route of the shared pool (Route), whose calls have
-// passed the guard and every decorator below the route.
+// passed the guard and every decorator above the route.
 type PurposePool struct {
 	base *Pool
 	spec Purpose
