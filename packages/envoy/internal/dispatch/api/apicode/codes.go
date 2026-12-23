@@ -1,5 +1,7 @@
 // Package apicode declares the codes Dispatch's API refuses a request with through its error
-// writers; the codes it does not declare are named below.
+// writers. The test hooks' two codes it does not declare are named below, and a broker refusal
+// that /api/v1 relays as the broker wrote it (the api package's relayBrokerResponse) carries the
+// broker's own code.
 // Some codes carry a doc comment that defines their meaning. Many carry only their name and
 // status, such as ArtifactPrimary, CheckAmbiguous and PlanApprovedByReview; the doc comment of
 // each condition a v2 route pairs such a code with (Refusal, conditions.go) says when it answers.

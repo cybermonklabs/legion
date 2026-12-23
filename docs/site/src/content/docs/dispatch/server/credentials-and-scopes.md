@@ -166,7 +166,8 @@ Dispatch gives a `read-person` token that names its person the `person` scope al
 The broker grants every read-only token the OAuth scope `read`, and a `read-person` token that names its person `person` beside it; Dispatch carries `read` as the credential's read-only mark, never as a scope a route could require.
 A personal token minted with `read` is read-only too (`POST /api/v1/me/agent-tokens` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
 Dispatch serves a read-only token on the reads of its read class that do not set `RefuseReadOnly` (`readEntry.RefuseReadOnly` in `internal/dispatch/api/read_classes.go`) and on the [caller-introspection routes](#caller-introspection), and on no other route.
-Every GET route declares a read class (`routeDecl.Read` in `internal/dispatch/api/routes_table.go`, or `routeRow.Read` in `internal/dispatch/api/routes_versions.go`): a read or a GET that writes.
+Every GET route of the table declares a read class (`routeDecl.Read` in `internal/dispatch/api/routes_table.go`, or `routeRow.Read` in `internal/dispatch/api/routes_versions.go`): a read or a GET that writes.
+`GET /ws/live` and `GET /ws/doc/{room}`, mounted beside the table, declare none.
 A read can still record token use, rebuild caches from stored data, or store a [search record](/legion/dispatch/server/search/).
 `register` refuses to mount a table with a GET row that has no class.
 Every other route of the table but a caller-introspection route, a read that sets `RefuseReadOnly` among them, `GET /ws/live` and, for a broker-issued token, `GET /ws/doc/{room}`, answers a read-only token `403 READ_ONLY_TOKEN` (`contracts.DispatchReadOnlyToken`, generated from `packages/contracts`) with no `WWW-Authenticate` challenge (`refuseLimitedToken`).
@@ -194,7 +195,7 @@ A pulls read planned before an earlier application of the same read learns a hea
 It makes one compare read for each step of an `after_merge` or `default_branch` walk that no stored branch row that still stands, no merge the request learned and no unseen hold answers.
 A step at the repository's default branch makes none where the newest read of the repository failed, was refused or never named a default branch (`delivery.Branches.ApplyCommitOnBranch`).
 Where no read ever named that branch, the step answers unknown; otherwise a stored branch row that still stands or a merge the request learned answers it, and it answers unknown where neither does.
-For a check CI proves that is due, every read reads the check runs at each open pull request head in scope, or, where none is open, at the final head of the pull request in scope that merged last.
+For a check CI proves, a results read at the present time without `?at=` reads the check runs at each open pull request head in scope, or, where none is open, at the final head of the pull request in scope that merged last.
 It follows each next page GitHub names, up to 100 pages of 100 runs.
 A run of ci-ok's (`ci-ok`, or `ci-ok (<why>)`) whose `started_at` is at or after 2026-12-19T02:00:00Z, or that carries none, derives no result and reads `absent` (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`):
 ci-ok is a roll-up of every job, so from then a check names the job or target that proves it, never ci-ok.

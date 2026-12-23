@@ -245,8 +245,8 @@ What the two processes share, and what each keeps to itself:
 
 - The delivery live hub and the event-stream relay run in every process, and the events outbox in every process with NATS, each on a `LISTEN` connection of its own (`api/delivery_live_hub.go`, `api/event_stream_relay.go`, `outbox/lease.go`), and the [document rooms' room sync](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/docs/room_sync.go) shares the process's listener hub with the [woken loops](/legion/dispatch/server/background-loops/).
   Each process serves its own browser sockets - each page's `GET /ws/live` socket, every SSE stream, every live document - so each needs the notifications and the recomputed views for them, and sharing them would need a cache across the processes.
-  The [Postgres listener connection limit](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) bounds the connections one process can hold at once outside the shared pool in production (`store.listenerConnections`):
-  those three, the shared listener hub and the room sync's NOTIFY sender, the hub's and the relay's held only while something subscribes to them.
+  The [Postgres listener connection limit](/legion/dispatch/reference/limits/) bounds the connections one process can hold at once outside the shared pool in production, the shared listener hub and the room sync's NOTIFY sender among them (`store.listenerConnections` names each).
+  The delivery hub and the event-stream relay hold theirs only while something subscribes to them.
 
 - A Delivery page configuration warning is logged once across the processes.
   Every read judges each deploy run, and a successful run holding none of `production_job_names`, or whose production job lists no step named `production_apply_step_name`, is named in the log;
@@ -507,7 +507,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   `POST /api/v1/projects/{key}/results` takes `commit`, `check`, `verdict` and `observed` alone, and refuses a body that names another member with `400 RESULT_INPUT` (`validSpecCheckResultInput` in `api/spec_results.go`).
   `POST /api/v1/issues/{key}/status-change` and `PATCH /api/v2/issues/{key}` accept and ignore `include_parent` so a request from an older client still applies its other fields.
   That member does not change any ancestor's status; a reopen can still reopen closed ancestors in listed projects under the parent status rule.
-  A test hook (`/_test/…`, mounted only in a test process, never in a real deployment) refuses every member it does not declare (`decodeJSONTestHook`): no client of another build calls one.
+  A test hook (`/_test/…`, mounted only in a test process, never in a real deployment) that decodes its body with `decodeJSONTestHook`, or checks it with `refuseUndeclaredMembers`, refuses every member it does not declare, since no client of another build calls one; a hook that decodes with `decodeJSON`, such as the hold-persistence hook (`holdRoomPersistence`), ignores such a member.
 
 - **Routes.**
   A route is added freely.

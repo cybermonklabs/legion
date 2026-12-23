@@ -120,9 +120,10 @@ Its table shows each delivery's GUID, event and action as `githubapp.ShownBody` 
 It reads the same App credentials and NATS configuration as the server, and opens the database `DATABASE_URL` names for the rate limits every process shares;
 it migrates nothing, so it runs against a database the server of its release has already migrated.
 Like the server, it neither creates nor updates `ENVOY_NOTIFICATIONS`.
-It refuses a NATS server that is not the machine it runs on unless `ENVOY_ALLOW_REMOTE_NATS=1`, naming the URL by its position in `NATS_URLS`.
+It refuses a NATS server that is not the machine it runs on unless `ENVOY_ALLOW_REMOTE_NATS=1`, naming the URL by its position in the list it read: `NATS_URLS` where that is set, and otherwise `envoy.natsUrls` in `envoy.json`.
 The [`redeliverWebhooks` comment](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/redeliver.go) says how it opens the redelivery bucket, `--dry-run` included: any replica setting that open reads, the value to give it and the values it accepts, and what the command prints when the open fails.
 Run inside the Dispatch container it reaches that deployment's NATS with `ENVOY_ALLOW_REMOTE_NATS=1 envoy-dispatch redeliver-webhooks …`.
-It connects with the NATS credential its environment names, as `bus.Connect` reads it: the service token `NATS_SERVICE_TOKEN_FILE` names, a token minted for the audience `NATS_SERVICE_GOOGLE_AUDIENCE` names, or the nkey user `NATS_NKEY_SEED_FILE` (or `NATS_NKEY_SEED`) names.
+It connects with the NATS credential its environment names, as `bus.Connect` reads it (`natscred.FromEnvironment`): the service token `NATS_SERVICE_TOKEN_FILE` names, a token minted for the audience `NATS_SERVICE_GOOGLE_AUDIENCE` names, or the nkey user `NATS_NKEY_SEED_FILE` (or `NATS_NKEY_SEED`) names.
+A service variable set beside any other of these is an error before any dial.
 It never runs `envoy.natsSeed`, so a run against a NATS that requires a credential needs one of these set.
 

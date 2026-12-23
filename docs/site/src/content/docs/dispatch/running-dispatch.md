@@ -1056,7 +1056,7 @@ The other servers on the same database find each server by the name of that shar
 A separate connection sends the cursors of the server's document sessions and its questions and answers to the other servers about a document.
 It opens the first time the server has one to send.
 A document edit's own notification goes out in the transaction that writes the edit, and needs no connection of its own.
-The [connection budgets for one server and for two servers](/legion/dispatch/reference/limits/) show why two servers at their ceiling exceed the default Postgres limit of 100.
+The [connection budgets for one server and for two servers](/legion/dispatch/reference/limits/) show that one server at its ceiling already passes Postgres's default limit of 100 connections, and that two servers at their ceiling need twice what one does.
 Check the database's connection limit before you start the second server: a limit sized for one server, with whatever else uses that database counted in, is the thing that runs
 out.
 

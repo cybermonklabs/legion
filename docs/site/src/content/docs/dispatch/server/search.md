@@ -67,7 +67,7 @@ The [migration that adds the spec to it](https://github.com/cybermonklabs/legion
 A search of the present reads the same key, title and spec as one text of `search_items`, which BM25 scores as one text with no weight, and gives an issue whose key and title hold every word the question ranks by a place in its title list too (Keyword search of the present, below).
 The spec is read as the document arm reads that same document, through `search_document_text`.
 A new spec version refreshes the issue's keyword index and schedules embedding work.
-The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) defines enqueueing.
+The trigger `artifact_versions_issue_embeddings_enqueue` enqueues that work in the version's own transaction, and the [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) embeds what it leaves pending.
 An ask hit's excerpt is cut from that same indexed text (the question, then `ask_search_suffix`), never from the options' raw JSON, and the hit carries `ask`, where the ask stands when the search ran:
 `open`, `answered` with its latest answer, or `resolved` with its resolution and, when anyone answered it, the last answer it had, which for an ask that document settlement retracted while it was answered is read from its `ask.answered` events, since its row keeps none.
 Live document text reaches a search of the present once its room settles, 2 s after its last flushed edit (`docs.DefaultSettle`), and the search items worker's next pass writes its row: the settlement's commit wakes the worker, whose passes start at least a second apart (`searchItemsWorkerGap`).
@@ -250,7 +250,7 @@ A local harness embeds without a model service:
 `DISPATCH_DEV_EMBEDDER=1`, which the server reads only beside `DISPATCH_DEV_SIGNIN=1`, hashes a text's words into a vector in the process (`embed/dev.go`), so two texts rank near each other by the words they share and nothing else.
 Each vector records its embedder's identity in `embeddings.model`, `us.cohere.embed-v4:0` on Bedrock and `azure:<endpoint host>/<deployment>` on Azure, and search compares a query vector only with stored vectors of its own identity.
 An issue's embedding text joins its title with its latest primary document version, or uses its title alone while the document is blank.
-The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) defines enqueueing.
+A trigger enqueues that text in the transaction of the write that changes it: `issues_embeddings_enqueue` for a new issue or a new title, and `artifact_versions_issue_embeddings_enqueue` for a new version of its primary document; the [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) embeds what they leave pending.
 Other embedded content uses windows of its blocks.
 A document's version write and a comment's, a message's or an ask's own write record the blocks and mark their owner owed its windows in the same transaction, and the block-index tick's window arm writes the windows within a tick, in a transaction of its own.
 So a write holds its owner's lock for its own rows alone, and a comment's and a document's windows appear one reconciliation tick after the write rather than within it.

@@ -365,10 +365,11 @@
 // https://cybermonklabs.github.io/legion/dispatch/reference/limits/;
 // lock.go owns the other bounds, including [MigrationStatementTimeout].
 //
-// An exhausted retry fails the boot. [LockTimeoutError] reports the migration, the diagnostic
-// bound and, when observed, the lock, the holders and their diagnoses. Its pg_stat_activity query
-// can miss a prepared transaction whose locks carry no PID. Let the holder finish or end it,
-// then start the server again.
+// An exhausted retry fails the boot. [LockTimeoutError] reports the migration, the lock_timeout
+// the wait ran under, the run's retry budget where its cut rather than that lock_timeout ended the
+// wait, and, when observed, the lock, the holders and their diagnoses. Its pg_stat_activity query
+// can miss a prepared transaction whose locks carry no PID. Let the holder finish or end it, then
+// start the server again.
 //
 // # Text settings, name resolution and session cleanup
 //

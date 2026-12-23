@@ -46,8 +46,8 @@ Four prerequisites come before a repository is named in `DISPATCH_MERGE_WINDOW_R
   Before enabling a repository, verify that the deployed App can read `mergeQueue`, `stack` and the writers' reviews.
   Measure a complete pass with its installation token first.
   A refused read of the merge queue fails that repository's read at the queue.
-  A refused part of a listed pull request, its reviews among them, leaves that pull request's state and reviews unread, and the repository's read fails once the list is read.
-  A refused stack field leaves only that pull request's stack unread.
+  A refused part of a listed pull request other than its stack or its approval check, its reviews among them, leaves that pull request's state and reviews unread, and the repository's read fails once the list is read.
+  A refused stack field or approval check leaves only that pull request's stack or approval check unread.
 
 - Grant the App Checks write for that repository, so the evaluator can post the `merge-window` check run.
 
@@ -109,8 +109,8 @@ Do not roll the listener back below this version while the new Dispatch serves t
 Before returning to a Dispatch build that ignores invalidations, suspend merge-window decisions and restore cache freshness before resuming them.
 The migration treats saved lists as unread on every previously cached base:
 neither the default-branch name nor the current branch rules prove that a branch could not move during the lifetime of those lists.
-The scheduler and approval refresh share an allowance of 360 catch-up REST request attempts per hour across all repositories and Dispatch processes using the database, including file pages, retries and confirmation reads.
-An exhausted allowance opens again one hour after its last admitted request.
+The scheduler and approval refresh share an allowance of 360 catch-up REST request attempts across all repositories and Dispatch processes using the database, including file pages, retries and confirmation reads.
+The count starts over only once an hour passes with no admitted request, so it is no hourly rate: an exhausted allowance opens again one hour after its last admitted request.
 A partially read list stays unread and starts over when it can be read again.
 The allowance does not apply to normal file reads for new heads or retargets.
 Dispatch records a list only if GitHub still reports the expected head and base branch name after listing.

@@ -130,11 +130,11 @@ No live-pod lookup, guessed account or issuer, or session-name claim fills that 
 
 A trade of any subject but a registered session's may also ask for the OAuth scope `read`
 (`scope=read`), but for four the broker refuses: a job entry's, `invalid_request`, since a job's
-token is minted whole, with no OAuth scope; a result entry's trade for a token, `invalid_scope`;
-one of a Dispatch sign-in's token, `invalid_request`, since that token is minted whole with the
-scopes its person approved; and any trade for a proxy placeholder, the
-[approve capability](#the-airlock)'s or a result entry's run's, `invalid_request`, since a trade
-narrowed to reading writes nothing.
+token is minted whole, with no OAuth scope; a result entry's run's, `invalid_scope`, whether it
+asks for a token or for its proxy placeholder, since that run is granted `results` alone; one of a
+Dispatch sign-in's token, `invalid_request`, since that token is minted whole with the scopes its
+person approved; and a trade for the [approve capability](#the-airlock)'s proxy placeholder,
+`invalid_request`, since a trade narrowed to reading approves nothing.
 Registered-session delegation accepts no `scope` field.
 Read-only trades include a pod's token under any other entry, an account entry that names no person
 among them, whose read token names its account as the service, a workflow run's token, a

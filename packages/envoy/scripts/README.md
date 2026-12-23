@@ -1163,7 +1163,7 @@ events and replaces a skip-only package's `ok` with `FAIL`.
 An empty flag value is refused.
 Without the flag, `GO_TEST_TIMEOUT` sets the timeout, defaulting to `10m` if unset or empty.
 `forced-order.test.sh`, the refusal harness, checks how `forced-order.sh` judges a run and what its `-prepare` mode does; the script's header lists its cases.
-The refusal harness and the two server targets can run concurrently; none is exclusive.
+The refusal harness and the server targets (linked, intake and v2.10.29) can run at the same time; none is tagged exclusive.
 The linked-server target prebuilds the tests for `internal/bus`, `consumernames`, `cmd/listener` and `internal/dispatch/legion` against the version the workspace links. Each test runs in its own process.
 The Legion package's three regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting`, and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute`, wait for an acknowledged message that the durable has not counted.
 They run on the linked server alone and need `DISPATCH_TEST_DATABASE_URL`, which the target's own Postgres service gives them (`services = ["postgres"]`).
@@ -1173,7 +1173,7 @@ The `consumernames` row whose held candidate reads absent holds `vote.request` o
 candidate's group but the candidate's, so the candidate answers its info with no leader, and it
 deletes the candidate only once its votes are released and it is led: no member answers a
 delete of a consumer whose group has no leader.
-The v2.10.29 target runs hooktest and `./consumernames/` alone: the session consumers and the listener refuse 2.10.29, which also has no `dedupe.reset`, so their rows would all skip there and leave a package whose every forced-order test skipped.
+The v2.10.29 target runs hooktest and `./consumernames/` alone: the session consumers and the listener refuse 2.10.29, which also has no `dedupe.reset`, so every forced-order row of `internal/bus` would skip there, which the script fails as a skip-only package, and the listener's hand-over row, which does not skip, would fail when the session consumers refuse the server.
 `forced_order_intake_test` prebuilds the four daemon intake cases against the linked server. It runs each topology and collision order on a separate shard and clones a database from that shard's Postgres service.
 When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
 All forced-order tests keep the 10-minute Go timeout and the 900-second Bazel deadline. Compilation is outside the test deadline for the linked and intake targets.
