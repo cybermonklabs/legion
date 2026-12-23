@@ -237,9 +237,9 @@ CONTAINER_PARTS = {
 # keep
 _PART_BUDGETS = {
     "telemetry_containers_50_test": ("medium", 150),
-    "telemetry_containers_ci_wait_volume_test": ("large", 840),
+    "telemetry_containers_ci_wait_volume_test": ("medium", 120),
     "telemetry_containers_issue_prs_test": ("medium", 120),
-    "telemetry_containers_linear_views_claims_test": ("large", 840),
+    "telemetry_containers_linear_views_claims_test": ("medium", 120),
     "telemetry_containers_prerequisite_edges_test": ("medium", 120),
     "telemetry_containers_project_deploys_test": ("medium", 120),
     "telemetry_containers_timeline_volume_test": ("large", 840),
