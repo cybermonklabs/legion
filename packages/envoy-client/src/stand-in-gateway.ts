@@ -1,7 +1,6 @@
 import { STATUS_CODES } from "node:http";
 import { parseArgs } from "node:util";
 
-/** The kinds of answer a gateway in front of Dispatch gives in its place. */
 const BODIES = ["html", "empty", "text", "json"] as const;
 
 type StandInBody = (typeof BODIES)[number];
@@ -12,12 +11,6 @@ export interface StandInOptions {
   readonly port: number;
 }
 
-/**
- * `bin/stand-in-gateway.ts`'s flags, `--flag value` or `--flag=value` in any order: `--status`
- * (200-599, what `Response` accepts; 502 when omitted), `--body` (one of `BODIES`; `html` when
- * omitted) and `--port` (0 for an ephemeral port, the default). An unknown flag, a flag without
- * a value and a value out of range each throw, naming it.
- */
 export function parseStandInArguments(argv: readonly string[]): StandInOptions {
   const { values } = parseArgs({
     args: [...argv],
@@ -48,10 +41,6 @@ function integerIn(flag: string, value: string, low: number, high: number): numb
   return number;
 }
 
-/**
- * The answer a gateway of each kind gives under `status`: nginx's error page, nothing at all,
- * Envoy proxy's one-line reset, or JSON that is not Dispatch's `{code, error}`.
- */
 export function standInAnswer(status: number, body: StandInBody): Response {
   switch (body) {
     case "empty":
