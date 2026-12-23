@@ -295,6 +295,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, nil, err)
 		return
 	}
+	ctx = p.exchangeProofContext(r)
 	if err := p.reserveSessions(ctx); err != nil {
 		p.writeError(ctx, w, nil, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
 		return

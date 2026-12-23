@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Validate an ordinary token exchange's DPoP proof before waiting for its issuer's keys, so a proof that is fresh when checked is not refused because the key read is slow. Keep the existing proof lifetime, clock skew, signature checks and replay protection. A retry after a later grant refusal sends a new proof.
+time: 2026-12-23T21:38:00Z
+custom:
+  Issue: INFRA-8088
