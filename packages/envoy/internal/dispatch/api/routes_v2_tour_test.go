@@ -172,7 +172,7 @@ func TestV2RouteTour(t *testing.T) {
 				}
 				response := tour.serve(sending)
 				refusal := decodeBody[queryKeyUnknownBody](t, response)
-				if want := declaredQueryKeys(route.Query); response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" ||
+				if want := declaredQueryKeys(route); response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" ||
 					refusal.Key != "zz_undeclared" || !slices.Equal(refusal.Declared, want) {
 					t.Fatalf("answered %d %s, want 400 QUERY_KEY_UNKNOWN naming zz_undeclared and %v", response.Code, response.Body.String(), want)
 				}
@@ -601,8 +601,11 @@ func withUndeclaredMember(t *testing.T, body any) any {
 	return members
 }
 
-func declaredQueryKeys(query any) []string {
-	keys := []string{"session"}
+func declaredQueryKeys(route apiRoute) []string {
+	var keys []string
+	if !route.NoSession {
+		keys = append(keys, "session")
+	}
 	var collect func(typ reflect.Type)
 	collect = func(typ reflect.Type) {
 		for index := range typ.NumField() {
@@ -617,8 +620,8 @@ func declaredQueryKeys(query any) []string {
 			}
 		}
 	}
-	if query != nil {
-		collect(reflect.TypeOf(query))
+	if route.Query != nil {
+		collect(reflect.TypeOf(route.Query))
 	}
 	slices.Sort(keys)
 	return keys
