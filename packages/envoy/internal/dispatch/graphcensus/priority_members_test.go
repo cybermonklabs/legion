@@ -358,7 +358,7 @@ func TestPriorityMembersEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 	// with the largest priority, p-01, holding 3,617 issues, verified by census.
 	t.Run("production counts corpus", func(t *testing.T) {
 		t.Parallel()
-		corpusDB := openBefore(t, firstPriorityMembersMigration, "openBeforePriorityMembers")
+		corpusDB := openBefore(t, firstPriorityMembersMigration)
 		seedProductionCountsCorpus(t, corpusDB)
 		if _, err := corpusDB.FillPriorityMembers(ctx); err != nil {
 			t.Fatalf("fill production counts corpus: %v", err)
@@ -383,8 +383,10 @@ func TestPriorityMembersEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 func seedProductionCountsCorpus(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	// The corpus is written before the projection's migrations, so the bulk inserts below fire no
-	// trigger, and FillPriorityMembers then fills it as it fills a deployment's rows.
+	// The corpus predates the membership triggers, so FillPriorityMembers fills it as it
+	// would a deployment. Omit search indexing and coverage from the bulk insert only:
+	// neither feeds the membership projection or the census. Keep both triggers active
+	// again for the migrations and live writes.
 	seedPriorityProject(t, database, "PROD")
 	// The 14 priorities, p-01..p-14, that the 899 advances relations below are dealt to.
 	for i := 1; i <= 14; i++ {
@@ -398,6 +400,8 @@ func seedProductionCountsCorpus(t *testing.T, database *store.Store) {
 		// make PROD-1's tree of 2,977 issues, three children to a parent and 7 links deep, and
 		// PROD-4501..17646 are children of the other roots until the update below deepens them.
 		if _, err := tx.Exec(ctx, `
+			alter table issues disable trigger issues_embeddings_enqueue,
+			                   disable trigger search_coverage_issues_rows;
 			insert into issues (key, project_key, number, title, parent_key, created_by, rank)
 			select 'PROD-' || n,
 			       'PROD',
@@ -411,7 +415,9 @@ func seedProductionCountsCorpus(t *testing.T, database *store.Store) {
 			       end,
 			       '{"kind":"user","id":"alice"}',
 			       lpad(n::text, 8, '0')
-			from generate_series(1, 17646) n
+			from generate_series(1, 17646) n;
+			alter table issues enable trigger issues_embeddings_enqueue,
+			                   enable trigger search_coverage_issues_rows;
 		`); err != nil {
 			return fmt.Errorf("seed 17646 issues: %w", err)
 		}
@@ -490,11 +496,11 @@ func versionBefore(t *testing.T, first int) int {
 // openBefore is a store this tree's runner migrated through the version before first
 // (versionBefore) and no further, so a test can write rows the triggers of the migrations from
 // first on never saw, as a deployment holds them before that release, and then apply the
-// migrations with database.Migrate. label names the template the store is a copy of.
-func openBefore(t *testing.T, first int, label string) *store.Store {
+// migrations with database.Migrate. Tests at the same boundary clone the same empty template.
+func openBefore(t *testing.T, first int) *store.Store {
 	t.Helper()
 	before := versionBefore(t, first)
-	return storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (%s)", before, label), func(databaseURL string) error {
+	return storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d", before), func(databaseURL string) error {
 		ctx := context.Background()
 		database, err := store.Open(ctx, databaseURL)
 		if err != nil {
@@ -747,7 +753,7 @@ func raceMoveAgainstAncestorWrite(t *testing.T, database *store.Store, project s
 // `PriorityMembersFillDone = true while the pre-migration transaction was still open, want false`.
 func TestPriorityMembersFillBackfillsPreMigrationRowsWhileWritesContinue(t *testing.T) {
 	ctx := context.Background()
-	database := openBefore(t, firstPriorityMembersMigration, "openBeforePriorityMembers")
+	database := openBefore(t, firstPriorityMembersMigration)
 
 	seedPriorityProject(t, database, "FILL")
 	createPriorityNode(t, database, "fill-p1")
