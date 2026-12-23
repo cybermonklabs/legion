@@ -570,8 +570,8 @@ type Options struct {
 	// before the setting existed. A role is told both by its launch (internal/daemon's specs).
 	GitBaseURL string
 	GitCA      []byte
-	// OriginTips reads what origin holds of a repository now, every commit its branches and tags
-	// name (workspace.NewOriginTips): the daemon's reads origin under GitBaseURL and GitCA with the
+	// OriginTips reads origin's branch and tag tips and notes history (workspace.NewOriginTips).
+	// The daemon reads origin under GitBaseURL and GitCA with the
 	// implement App's lease of the repository, the token Tokens mints. A workspace read that lists
 	// work is weighed against it (leaveOutOriginHeld), since the pod's clone counts as work each
 	// commit its own last fetch of origin did not bring. nil weighs no read against origin, as a
