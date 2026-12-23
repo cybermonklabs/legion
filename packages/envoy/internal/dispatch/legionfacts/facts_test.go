@@ -43,6 +43,7 @@ func seed(t *testing.T, trees int) history {
 // no role worked. A row means Legion worked the issue, which is what a reader of the table takes
 // it for.
 func TestEveryIssueLegionWorkedGetsAStoredRowAndNoOtherIssueDoes(t *testing.T) {
+	t.Parallel()
 	seeded := seed(t, 0)
 	project := seeded.fixture.Project
 
@@ -90,6 +91,7 @@ func TestEveryIssueLegionWorkedGetsAStoredRowAndNoOtherIssueDoes(t *testing.T) {
 // ci_wait, is no measured segment and is 0 on every bar by design (legion/metrics/segments.go,
 // Segments), so every stored bar is held to 0 there instead.
 func TestEachStoredFactEqualsTheSourceItComesFrom(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
 	seeded := history{database: database, now: now, fixture: legiontest.Seed(t, database.Pool, legiontest.Spec{
@@ -218,6 +220,7 @@ func TestEachStoredFactEqualsTheSourceItComesFrom(t *testing.T) {
 // time, whatever moment the second write carries, and a row whose one fact moved is the only key
 // the write answers.
 func TestWriteRewritesNothingThatDidNotMove(t *testing.T) {
+	t.Parallel()
 	seeded := seed(t, 4)
 	project := seeded.fixture.Project
 
@@ -364,6 +367,7 @@ func TestTheStoredRowsReadBackFieldByField(t *testing.T) {
 // history ends, after every other input of its own, so its hours there grow past the moment its
 // row is closed at.
 func TestAStoredRowsGrowthNamesTheBacklogOrIceboxHoursByTheirOwnKey(t *testing.T) {
+	t.Parallel()
 	seeded := seed(t, 1)
 	project, issue := seeded.fixture.Project, seeded.fixture.Open[0]
 	moved := seeded.now.Add(-2 * time.Hour)

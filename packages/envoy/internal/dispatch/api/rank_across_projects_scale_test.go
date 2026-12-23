@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -189,9 +190,8 @@ func genericPlanOf(t *testing.T, ctx context.Context, r *crossRankRig, statement
 // keys (AB-11, AB-12, AB-2, AB1-1) with the order rank, on both routes, with no project and with
 // one; a move between AB-2 and AB1-1 lands between them; a read with no order lists them in the
 // database's own order, and sort=-status is exactly the reverse of sort=status; and both indexes
-// of the one order hold their key term in the C collation. The database is made with that
-// collation and migrated, as production's was: the test server's own databases take its default
-// collation, which orders these keys as bytes do and so could not tell the two apart.
+// of the one order hold their key term in the C collation. The fixture uses the production
+// collation; a database that orders these keys by byte order cannot distinguish the two orders.
 func testCrossRankKeyCollation(t *testing.T) {
 	ctx := context.Background()
 	database := deploymentCollationStore(t)
@@ -283,14 +283,16 @@ func testCrossRankKeyCollation(t *testing.T) {
 	}
 }
 
-// deploymentCollationStore is a database of the test's own, made from template0 with production's
-// encoding and collation (UTF8, libc en_US.UTF8), migrated to this tree's schema and with its
-// search indexes built, as a boot builds them, and dropped when the test ends. A server that
-// cannot make it fails the test: a collation test never skips.
+// deploymentCollationStore clones the migrated fixture when it already has production's encoding
+// and libc collation. Other local test servers need a database made from template0 and migrated
+// separately, because their default collation cannot exercise this case.
 func deploymentCollationStore(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
-	adminURL := os.Getenv("DISPATCH_TEST_DATABASE_URL")
+	adminURL := os.Getenv(storetest.DatabaseURLEnv)
+	if override := os.Getenv(os.Getenv(storetest.DatabaseURLFromEnv)); override != "" {
+		adminURL = override
+	}
 	if adminURL == "" {
 		t.Fatal("DISPATCH_TEST_DATABASE_URL must name the test server")
 	}
@@ -299,15 +301,28 @@ func deploymentCollationStore(t *testing.T) *store.Store {
 	if err != nil {
 		t.Fatal("the admin URL of the Postgres server does not parse")
 	}
-	name, err := testdb.NewDatabaseName("dispatch_en_us")
-	if err != nil {
-		t.Fatal(err)
-	}
 	admin, err := pgx.Connect(ctx, adminURL)
 	if err != nil {
 		t.Fatalf("connect to the test server on %s: %v", server.Host, err)
 	}
 	defer admin.Close(ctx)
+	// storetest's migrated template is a copy of template1. Check its locale before
+	// choosing which database to create, so the fallback does not also pay for a clone.
+	var deploymentLocale bool
+	if err := admin.QueryRow(ctx, `
+		select pg_encoding_to_char(encoding) = 'UTF8' and datlocprovider = 'c'
+		   and datcollate in ('en_US.UTF8', 'en_US.utf8', 'en_US.UTF-8')
+		   and datctype in ('en_US.UTF8', 'en_US.utf8', 'en_US.UTF-8')
+		from pg_database where datname = 'template1'`).Scan(&deploymentLocale); err != nil {
+		t.Fatalf("read the template database's locale: %v", err)
+	}
+	if deploymentLocale {
+		return storetest.Open(t)
+	}
+	name, err := testdb.NewDatabaseName("dispatch_en_us")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := admin.Exec(ctx, "create database "+pgx.Identifier{name}.Sanitize()+
 		" template template0 strategy file_copy encoding 'UTF8' lc_collate 'en_US.UTF8' lc_ctype 'en_US.UTF8'"); err != nil {
 		t.Fatalf("make a database of production's collation en_US.UTF8 on %s: %v", server.Host, err)

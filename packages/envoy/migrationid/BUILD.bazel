@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "migrationid_test",
+    size = "medium",
     srcs = ["migrationid_test.go"],
     embed = [":migrationid"],
 )

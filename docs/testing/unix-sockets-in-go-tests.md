@@ -18,8 +18,6 @@ With a long test name and a socket under it, or under a directory made from it (
   The failover drill's broker server (`cmd/dispatch/proof_failover_test.go` in the envoy module) is that site.
   `Without` and `WithoutAccepting` choose paths that omit characters their tools cannot take.
   [A test names its temporary paths as its tool reads them](a-test-names-its-temporary-paths-as-its-tool-reads-them.md) describes when to use them.
-  `packages/envoy/internal/testtmp` keeps a test that fails a new `os.TempDir()`, or a new `os.MkdirTemp` whose first argument is a string literal naming a directory, anywhere in the envoy module's tests.
-  It reads no other shape: a directory named by a variable or a constant, or an `os.CreateTemp`, is left to review.
 
 - Two kinds of site keep a directory of their own on purpose.
   `packages/daemon/internal/shim/socketpath_test.go`'s `roleTempDir` builds a deliberately long one, as long as the `TMPDIR` a Legion role is told, so that its test proves sockets still bind where a role runs;

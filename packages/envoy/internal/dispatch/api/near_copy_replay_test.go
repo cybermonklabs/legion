@@ -196,9 +196,14 @@ type nearCopyScore struct {
 	candidate      string
 	candidateTitle string
 	score          float64
-	shared         int
-	answered       bool
-	took           time.Duration
+	// refused and named are the gate's own verdicts on the closest candidate at the two bars
+	// (scoredDuplicate), which the report reads at today's bars; score, the rounded share, is
+	// what the histogram and the sweeps at other bars read.
+	refused  bool
+	named    bool
+	shared   int
+	answered bool
+	took     time.Duration
 }
 
 // nearCopyGateBound is the bound the replay runs the gate under. Production's is
@@ -374,7 +379,7 @@ func measureNearCopyGate(
 			lexemes, weights := nearCopyScoreTerms(picked, keyLexemes)
 			started = time.Now()
 			rows, err := database.Pool.Query(ctx, duplicateScoreQuery,
-				corpus.project, lexemes, weights, []string{}, duplicateNudgeScore, title)
+				corpus.project, lexemes, weights, []string{}, nearCopyDecimal(duplicateNudgeScore), title)
 			if err != nil {
 				t.Fatalf("score for %s: %v", name, err)
 			}
@@ -410,7 +415,7 @@ func measureNearCopyGate(
 	}
 	lexemes, weights := nearCopyScoreTerms(picked, keyLexemes)
 	plan, err := database.Pool.Query(ctx, "explain (analyze, buffers) "+duplicateScoreQuery,
-		corpus.project, lexemes, weights, []string{}, duplicateNudgeScore, title)
+		corpus.project, lexemes, weights, []string{}, nearCopyDecimal(duplicateNudgeScore), title)
 	if err != nil {
 		t.Fatalf("explain the scoring statement: %v", err)
 	}
@@ -448,6 +453,7 @@ func replayNearCopyGate(t *testing.T, srv *server, corpus nearCopyCorpus, key st
 	if len(candidates) > 0 {
 		closest := candidates[0]
 		score.candidate, score.score, score.shared = closest.Key, closest.Score, closest.SharedTerms
+		score.refused, score.named = closest.Refused, closest.Named
 		score.candidateTitle = closest.Title
 	}
 	return score
@@ -580,7 +586,7 @@ func reportNearCopyReplay(
 	for _, pair := range corpus.pairs {
 		score := byKey[pair.Query]
 		verdict := "not refused"
-		if score.score >= duplicateRefuseScore {
+		if score.refused {
 			verdict = "refused"
 		}
 		t.Logf("named pair: %s against %s: closest %s at %.3f (%d shared terms), %s",
@@ -603,7 +609,7 @@ func reportNearCopyReplay(
 	// ceiling.
 	named := make([]nearCopyScore, 0, len(scores))
 	for _, score := range scores {
-		if score.score >= duplicateNudgeScore {
+		if score.named {
 			named = append(named, score)
 		}
 	}
@@ -613,6 +619,8 @@ func reportNearCopyReplay(
 			score.score, score.key, corpus.firstTitle(score.key), score.candidate, score.candidateTitle, score.shared)
 	}
 
+	// The sweeps read the rounded score at bars other than today's, as a diagnostic; the gate's
+	// verdicts at today's two bars are refused and named, which the ceilings below read.
 	rateAt := func(bar float64) (int, int) {
 		refused, false_ := 0, 0
 		for _, score := range scores {
@@ -667,17 +675,25 @@ func reportNearCopyReplay(
 		relatedTermLimit, relatedMatchBudget, relatedCommonFloor, duplicateMinTerms)
 
 	for _, pair := range corpus.pairs {
-		if byKey[pair.Query].score < duplicateRefuseScore {
+		if !byKey[pair.Query].refused {
 			t.Errorf("the named pair %s against %s scores %.3f, under the refuse bar %.2f",
 				pair.Query, pair.Target, byKey[pair.Query].score, duplicateRefuseScore)
 		}
 	}
-	_, falseRefusals := rateAt(duplicateRefuseScore)
+	falseRefusals, nudged := 0, 0
+	for _, score := range scores {
+		if score.refused && !marked[score.key] {
+			falseRefusals++
+		}
+		if score.named && !score.refused {
+			nudged++
+		}
+	}
 	if share := float64(falseRefusals) / float64(notDuplicates); share > 0.05 {
 		t.Errorf("the refuse bar %.2f refuses %.2f%% of the creates not marked duplicates, over the 5%% ceiling",
 			duplicateRefuseScore, 100*share)
 	}
-	if share := float64(nudgedAt(duplicateNudgeScore, duplicateRefuseScore)) / float64(total); share > 0.15 {
+	if share := float64(nudged) / float64(total); share > 0.15 {
 		t.Errorf("the nudge bar %.2f nudges %.2f%% of the creates, over the 15%% ceiling",
 			duplicateNudgeScore, 100*share)
 	}

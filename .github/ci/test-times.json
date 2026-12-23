@@ -4192,10 +4192,6 @@
       "uncached_seconds": 2.1,
       "uncached_runs": ["50592398535"]
     },
-    "//packages/envoy/scripts:forced_order_daemon_test": {
-      "uncached_seconds": 94.9,
-      "uncached_runs": ["50592398535", "50601219288"]
-    },
     "//packages/envoy/scripts:forced_order_linked_test": {
       "uncached_seconds": 490.2,
       "uncached_runs": ["50592398535", "50601219288"]

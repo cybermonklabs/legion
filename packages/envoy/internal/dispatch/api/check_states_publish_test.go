@@ -7,6 +7,8 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"log"
 	"maps"
 	"net/http"
 	"os"
@@ -14,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -316,13 +319,37 @@ func TestTheStateEventNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason(t *
 	parseWithContractsSchema(t, events[0].Raw)
 }
 
-// parseWithContractsSchema parses each payload, as the event log stores it, with
-// @legion/contracts' CheckStateChangedEventPayloadSchema, through bun, and fails the test where
-// the schema refuses one. bun is required, with packages/contracts' dependencies installed: under
-// Bazel the test's tools give both (bun, and the install bun_checkout publishes), and a plain `go
-// test` needs bun on PATH and `bun install` run at the repository's root.
+// The two checks that invoke Bun share the declared install when they run on the same shard.
+// Shards that run neither check do not unpack it. Outside Bazel, use the checkout's install.
+var publishContractsBun = sync.OnceValue(func() error {
+	install := os.Getenv("LEGION_LAZY_BUN_CHECKOUT_INSTALL")
+	publisher := os.Getenv("LEGION_LAZY_BUN_CHECKOUT_TOOL")
+	// rules_go's launch flag is not reliable inside the test. The declared
+	// files identify the lazy install, and the runfiles metadata also lets
+	// us detect a Bazel target that forgot to declare the tool.
+	if install == "" && publisher == "" &&
+		(os.Getenv("TEST_SRCDIR") == "" || os.Getenv("TEST_WORKSPACE") == "" || os.Getenv("TEST_TARGET") == "") {
+		return nil
+	}
+	root := os.Getenv("LEGION_TEST_CHECKOUT")
+	if install == "" || publisher == "" || root == "" {
+		return fmt.Errorf("the contract parser needs the declared Bun install, publisher, and source tree")
+	}
+	output, err := exec.CommandContext(context.Background(), "bash", publisher, "publish", install, root).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("publish the declared Bun install: %w\n%s", err, output)
+	}
+	log.Printf("state-event Bun checkout: %s", strings.TrimSpace(string(output)))
+	return nil
+})
+
+// parseWithContractsSchema parses the stored event payload with the TypeScript schema.
+// Plain go test needs bun on PATH and bun install run at the repository root.
 func parseWithContractsSchema(t *testing.T, payloads ...[]byte) {
 	t.Helper()
+	if err := publishContractsBun(); err != nil {
+		t.Fatal(err)
+	}
 	bun, err := exec.LookPath("bun")
 	if err != nil {
 		t.Fatalf("bun is not on PATH, and the stored payload must be parsed with @legion/contracts' schema: %v", err)
@@ -341,8 +368,7 @@ func parseWithContractsSchema(t *testing.T, payloads ...[]byte) {
 	if err := os.WriteFile(file, encoded, 0o600); err != nil {
 		t.Fatalf("write the payloads: %v", err)
 	}
-	// packages/contracts in this package's tree (testcheckout): under Bazel the declared files the
-	// target copies into a tree of real files, with the install bun_checkout publishes there.
+	// Under Bazel the publisher installed the dependencies into this checkout.
 	contracts := testcheckout.In(t, filepath.Join("..", "..", "..", "..", "contracts"))
 	cmd := exec.CommandContext(t.Context(), bun, "-e", `import { CheckStateChangedEventPayloadSchema } from "./src/index.ts";
 const payloads = JSON.parse(await Bun.file(process.env.CHECK_STATE_PAYLOADS).text());

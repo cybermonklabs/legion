@@ -36,6 +36,14 @@ exports_files(
     ],
 )
 
+# The go.mod the clustered_hub tool's reloader is built from, which that tool's control reads to
+# find the release it pins (//bazel/tools:tool_clustered_hub_test).
+# keep
+exports_files(
+    ["pinned/nats-server-config-reloader/go.mod"],
+    visibility = ["//bazel/tools:__pkg__"],
+)
+
 # The module of each Go tool under pinned/ that a script, a test or an image builds from that
 # module's own go.mod and go.sum (each go.mod names what builds it), for the targets that do.
 # keep
@@ -83,7 +91,7 @@ filegroup(
         "pinned/nats-server-config-reloader/go.mod",
         "pinned/nats-server-config-reloader/go.sum",
     ],
-    visibility = ["//packages/envoy/infra/gcp:__pkg__"],
+    visibility = ["//bazel/tools:__pkg__"],
 )
 
 # The captured runs, shapes and GitHub answers under bazelci/testdata that the tests of

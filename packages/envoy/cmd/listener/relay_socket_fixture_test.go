@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -419,6 +420,25 @@ func startRelaySocketClient(t *testing.T, conn *websocket.Conn) *relaySocketClie
 		}
 	}()
 	return client
+}
+
+// envelopeOf is the envelope a msg frame carries.
+func envelopeOf(t *testing.T, frame relayFrameRead) contracts.Envelope {
+	t.Helper()
+	if frame.Op != "msg" {
+		t.Fatalf("the socket sent %s, want a msg", frame.raw)
+	}
+	var item contracts.Envelope
+	if err := json.Unmarshal(frame.data(t), &item); err != nil {
+		t.Fatalf("the frame %s carries no envelope: %v", frame.raw, err)
+	}
+	return item
+}
+
+// answer answers a msg frame received and then done, as a session that wrote it does.
+func answer(client *relaySocketClient, frame relayFrameRead) {
+	client.pub(frame.Reply, relayReplyReceived)
+	client.pub(frame.Reply, relayReplyDone)
 }
 
 // send writes one client frame.

@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -71,6 +72,7 @@ func TestSlackHandler(t *testing.T) {
 		publishErr    error
 		wantStatus    int
 		wantPublished int
+		wantFailureID string
 		wantBody      string // if non-empty, response body must contain this
 	}{
 		{
@@ -126,6 +128,7 @@ func TestSlackHandler(t *testing.T) {
 			publishErr:    fmt.Errorf("nats down"),
 			wantStatus:    503,
 			wantPublished: 1,
+			wantFailureID: "ev-1",
 		},
 		{
 			name:          "a publish refused as too large returns 422",
@@ -148,6 +151,7 @@ func TestSlackHandler(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			logged := captureLog(t)
 			pub := &mockPublisher{err: tc.publishErr}
 			handler := SlackHandler(tc.secret, pub, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 
@@ -177,6 +181,18 @@ func TestSlackHandler(t *testing.T) {
 			if len(pub.published) != tc.wantPublished {
 				t.Errorf("published = %d, want %d", len(pub.published), tc.wantPublished)
 			}
+			if tc.wantFailureID != "" && len(pub.published) == 1 {
+				failures := linesStarting(logged.String(), "slack publish failed: ")
+				if len(failures) != 1 {
+					t.Fatalf("Slack failure records = %q; want one", failures)
+				}
+				fields := strings.Fields(failures[0])
+				for _, want := range []string{"delivery=" + strconv.Quote(tc.wantFailureID), `event="message"`, "topic=" + pub.published[0].Topic} {
+					if !slices.Contains(fields, want) {
+						t.Errorf("Slack failure record omitted %s: %q", want, failures[0])
+					}
+				}
+			}
 			if tc.wantBody != "" {
 				var parsed map[string]any
 				if err := json.Unmarshal(rec.Body.Bytes(), &parsed); err == nil {
@@ -192,27 +208,5 @@ func TestSlackHandler(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// A Slack event whose publish failed logs `slack publish failed: <error>` and then the event's id,
-// its type and the topic whose publish failed, so the failure can be tied to its event.
-func TestASlackPublishFailureNamesItsEventAndTopic(t *testing.T) {
-	logged := captureLog(t)
-	body := []byte(`{"type":"event_callback","event_id":"ev-9","team_id":"T01234567","event":{"type":"message","channel":"C01234567","user":"U01234567","text":"hello"}}`)
-	pub := &mockPublisher{err: fmt.Errorf("nats down")}
-	handler := SlackHandler("s", pub, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
-	req := httptest.NewRequest("POST", "/webhook/slack", strings.NewReader(string(body)))
-	ts := strconv.FormatInt(time.Now().Unix(), 10)
-	req.Header.Set("X-Slack-Request-Timestamp", ts)
-	req.Header.Set("X-Slack-Signature", slackSign("s", ts, body))
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != 503 || len(pub.published) != 1 {
-		t.Fatalf("status = %d with %d publishes, want 503 after one", rec.Code, len(pub.published))
-	}
-	want := `slack publish failed: nats down delivery="ev-9" event="message" topic=` + pub.published[0].Topic
-	if got := linesStarting(logged.String(), "slack publish "); len(got) != 1 || got[0] != want {
-		t.Fatalf("failure lines = %q, want %q", got, want)
 	}
 }

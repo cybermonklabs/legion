@@ -569,6 +569,7 @@ func countSpeedPage(t *testing.T, corpus speedCorpusShape, name, query string, a
 // counted. The generic plan is the one plan_cache_mode = force_generic_plan makes a prepared
 // statement run from its first execution, the plan a connection's later runs get
 // (speedCustomPlans), as analyzeGenericListingPlan reads it.
+// Per-node clock readings are not used: TIMING OFF still measures rows, loops and buffers.
 //
 // The reads must agree on the plan's shape and its rows — the nodes, the walks, the rows the plan
 // produces and reads and throws away, and the rows it answers — which is the statement's work and
@@ -585,7 +586,8 @@ func countSpeedPage(t *testing.T, corpus speedCorpusShape, name, query string, a
 func countSpeedStatement(t *testing.T, connection *pgx.Conn, name, query string, arguments []any, generic bool) speedWork {
 	t.Helper()
 	ctx := context.Background()
-	statement, bound := "explain (analyze, buffers, format json) "+query, arguments
+	const analyze = "explain (analyze, buffers, timing off, format json) "
+	statement, bound := analyze+query, arguments
 	if generic {
 		for _, setup := range []string{"set plan_cache_mode = force_generic_plan", "prepare speed_statement as " + query} {
 			if _, err := connection.Exec(ctx, setup); err != nil {
@@ -599,7 +601,7 @@ func countSpeedStatement(t *testing.T, connection *pgx.Conn, name, query string,
 				}
 			}
 		}()
-		statement, bound = "explain (analyze, buffers, format json) execute speed_statement"+speedLiterals(t, arguments), nil
+		statement, bound = analyze+"execute speed_statement"+speedLiterals(t, arguments), nil
 	}
 	explain := func() speedWork {
 		var raw []byte
