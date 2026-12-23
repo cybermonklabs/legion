@@ -933,3 +933,13 @@ exports_files(
         "//packages/envoy/engineevent:__pkg__",
     ],
 )
+
+# keep
+filegroup(
+    name = "engine_request_fixtures",
+    srcs = glob(["fixtures/engine-requests/*.json"]),
+    visibility = [
+        "//packages/daemon/internal/intake:__pkg__",
+        "//packages/envoy/engineevent:__pkg__",
+    ],
+)

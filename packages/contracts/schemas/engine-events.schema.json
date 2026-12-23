@@ -80,6 +80,7 @@
       "pattern": "^rh_[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
     },
     "RecordKey": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$" },
+    "ObligationSourceKey": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/#-]*$" },
     "TaskKey": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$" },
     "StepKey": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$" },
     "AgentKey": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$" },
@@ -3606,7 +3607,7 @@
               ]
             },
             "source_kind": { "$ref": "#/$defs/RecordKey" },
-            "source_id": { "$ref": "#/$defs/RecordKey" },
+            "source_id": { "$ref": "#/$defs/ObligationSourceKey" },
             "subject_issue": { "anyOf": [{ "$ref": "#/$defs/IssueKey" }, { "type": "null" }] }
           }
         }

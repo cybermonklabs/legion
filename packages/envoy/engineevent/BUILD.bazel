@@ -10,7 +10,10 @@ go_library(
 go_test(
     name = "engineevent_test",
     srcs = ["engine_events_test.go"],
-    data = ["//packages/contracts:fixtures/engine-events/events.json"],  # keep
+    data = [
+        "//packages/contracts:engine_request_fixtures",
+        "//packages/contracts:fixtures/engine-events/events.json",
+    ],  # keep
     embed = [":engineevent"],
 )
 

@@ -18,6 +18,8 @@ type RuntimeHandleKey = string
 
 type RecordKey = string
 
+type ObligationSourceKey = string
+
 type TaskKey = string
 
 type StepKey = string
@@ -1317,13 +1319,13 @@ type WorkObligationOpenedArchitect struct {
 	ModeEpoch   int64           `json:"mode_epoch"`
 	CommittedAt string          `json:"committed_at"`
 	Payload     struct {
-		ObligationID UUID      `json:"obligation_id"`
-		OwedSince    string    `json:"owed_since"`
-		Deadline     string    `json:"deadline"`
-		Kind         string    `json:"kind"`
-		SourceKind   RecordKey `json:"source_kind"`
-		SourceID     RecordKey `json:"source_id"`
-		SubjectIssue *IssueKey `json:"subject_issue"`
+		ObligationID UUID                `json:"obligation_id"`
+		OwedSince    string              `json:"owed_since"`
+		Deadline     string              `json:"deadline"`
+		Kind         string              `json:"kind"`
+		SourceKind   RecordKey           `json:"source_kind"`
+		SourceID     ObligationSourceKey `json:"source_id"`
+		SubjectIssue *IssueKey           `json:"subject_issue"`
 	} `json:"payload"`
 }
 
