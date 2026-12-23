@@ -1,0 +1,65 @@
+package cistore
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
+)
+
+func TestZZRecordSizeOfTheLinux3358Fixture(t *testing.T) {
+	dir := os.Getenv("RECORD_SIZE_FIXTURES")
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openStore(t, conn)
+	ctx := testnats.Context(t)
+	const owner, repo, number, sha = "example-org", "example-repo", "1", "abcdef1234567890abcdef1234567890abcdef12"
+	runs, err := os.ReadFile(filepath.Join(dir, "check-runs-two-workflows.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for line := range bytes.Lines(runs) {
+		var run struct {
+			ID          uint64 `json:"id"`
+			Name        string `json:"name"`
+			Status      string `json:"status"`
+			Conclusion  string `json:"conclusion"`
+			URL         string `json:"html_url"`
+			StartedAt   string `json:"started_at"`
+			CompletedAt string `json:"completed_at"`
+			App         struct {
+				ID int64 `json:"id"`
+			} `json:"app"`
+			Suite struct {
+				ID int64 `json:"id"`
+			} `json:"check_suite"`
+		}
+		if err := json.Unmarshal(line, &run); err != nil {
+			t.Fatal(err)
+		}
+		observed := run.CompletedAt
+		if observed == "" {
+			observed = run.StartedAt
+		}
+		observation := contracts.CIObservation{Owner: owner, Repo: repo, Number: number, SHA: sha,
+			CheckName: contracts.CheckNameKey(run.Name), CheckRunID: run.ID, URL: run.URL, Status: run.Status,
+			Conclusion: run.Conclusion, ObservedAt: observed, StartedAt: run.StartedAt,
+			AppID: strconv.FormatInt(run.App.ID, 10), SuiteID: strconv.FormatInt(run.Suite.ID, 10)}
+		if err := s.Record(ctx, observation); err != nil {
+			t.Fatalf("record run %d: %v", run.ID, err)
+		}
+		count++
+	}
+	suites := 0
+	entry, err := s.watcher.KV().WatchHandle().Get(ctx, Key(owner, repo, number, sha))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("RECORDSIZE runs=%d suites=%d bytes=%d", count, suites, len(entry.Value()))
+}
