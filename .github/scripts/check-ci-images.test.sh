@@ -142,7 +142,9 @@ fixture() {
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/docker" \
     "$root/.github/actions/pull-test-images" \
     "$root/.github/pgvector-textsearch" "$root/.github/tar-build" "$root/.github/ci-tools" \
+    "$root/.github/runner-image" \
     "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
+    "$root/packages/envoy/infra/frontdoor-tailscale" \
     "$root/packages/daemon/docker" \
     "$root/packages/envoy/internal/testnats" "$root/packages/envoy/internal/testpg" \
     "$root/packages/envoy/internal/tests3" "$root/packages/envoy-client/test" \
@@ -222,9 +224,17 @@ YAML
 FROM $REGISTRY@$NATS
 RUN echo the tar builder packages
 YAML
+  cat > "$root/.github/runner-image/runner.Dockerfile" <<YAML
+FROM $REGISTRY@$NATS
+RUN echo the runner image
+YAML
   cat > "$root/.github/ci-tools/ci-tools.Dockerfile" <<YAML
 FROM $REGISTRY@$NATS
 RUN echo the CI tools
+YAML
+  cat > "$root/packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile" <<YAML
+FROM $REGISTRY@$NATS
+RUN echo the front-door tailscaled
 YAML
   cat > "$root/packages/envoy/docker/Dockerfile" <<YAML
 FROM $REGISTRY@$GOLANG AS build
@@ -917,7 +927,7 @@ check "and the pgvector-textsearch row" \
 check "with the branch dispatch as their remedy" \
   "$(contains "$out" 'Dispatch .github/workflows/image-publish.yaml on this branch')"
 
-echo "case: rule 12 — the worker's tar stage builds on the tar-build row alone"
+echo "case: rule 13 — the worker's tar stage builds on the tar-build row alone"
 # Rule 6 accepts a FROM on any row's digest, so the tree mode passes a tar stage on another
 # row. The package mode holds that stage to the tar-build row, whose image alone main builds.
 root=$(fixture tar-stage-other-row)
@@ -957,7 +967,7 @@ check "the package mode refuses a worker Dockerfile with no tar stage" "$(is "$s
 check "naming the tar-build row it must build on" \
   "$(contains "$out" "packages/daemon/docker/worker.Dockerfile:1: this Dockerfile names no stage tar, and .github/ci-images.yaml holds the row built from $TAR_DOCKERFILE ($TAR_BUILD)")"
 
-echo "case: rule 12 — tar-checked cannot take a different base"
+echo "case: rule 13 — tar-checked cannot take a different base"
 root=$(fixture tar-checked-good)
 tar_row "$root" "$TAR_BUILD"
 tar_stage "$root" "$TAR_BUILD"
@@ -1402,6 +1412,23 @@ check "a pull from another registry fails" "$(is "$status" 1)"
 check "names the pull and the registry it found" \
   "$(contains "$out" 'MODULE.bazel:7: the oci.pull ci_nats names docker.io/library/nats')"
 
+echo "case: rules 4 and 11 — an oci.pull of a file MODULE.bazel includes"
+root=$(fixture pull-included)
+sed -n '/^oci = /,$p' "$root/MODULE.bazel" > "$root/bazel/images/images.MODULE.bazel"
+sed -i '/^oci = /,$d' "$root/MODULE.bazel"
+printf 'include("//bazel/images:images.MODULE.bazel")\n' >> "$root/MODULE.bazel"
+run_check tree "$root"
+check "a pull in an included file passes" "$(is "$status" 0)"
+sed -i "s|digest = \"$NATS\"|digest = \"$UNKNOWN\"|" "$root/bazel/images/images.MODULE.bazel"
+run_check tree "$root"
+check "a pull in an included file on a digest no row holds fails" "$(is "$status" 1)"
+check "names the included file and the pull's line in it" \
+  "$(contains "$out" 'bazel/images/images.MODULE.bazel:3: the oci.pull ci_nats names a digest no row of .github/ci-images.yaml holds')"
+rm "$root/bazel/images/images.MODULE.bazel"
+run_check tree "$root"
+check "an included file that is gone fails" "$(is "$status" 1)"
+check "names it" "$(contains "$out" 'bazel/images/images.MODULE.bazel:1: MODULE.bazel includes this file, and it is gone')"
+
 echo "case: rule 11 — a loader whose tag is not the tag of its pull's row"
 # A requires-docker test starts the loaded image by this tag, and the tag carries the first eight
 # hex characters of the digest, so a tag left behind when the pull and its row moved names other
@@ -1496,6 +1523,38 @@ run_check tree "$root"
 check "a file with no such constant fails" "$(is "$status" 1)"
 check "naming the file and the constant" \
   "$(contains "$out" "packages/envoy/internal/testpg/testpg.go:1: the test of //bazel/images:ci_pgvector_textsearch holds its loaded tag to this file's constant Image, and the file assigns Image no string literal")"
+
+# The judge image's constant is a shell assignment in rig.sh, read at the start of its line.
+# as_judge_loader <root> <digest>: renames the fixture's loader to the one LOADED_CONSTANTS holds to
+# rig.sh's judge_image, and moves the fixture rig.sh's judge_image (its line 2) to `digest`.
+as_judge_loader() {
+  sed -i "s|\"ci_nats\"|\"ci_ubuntu_24_04\"|; s|ci_nats_linux_amd64|ci_ubuntu_24_04_linux_amd64|" \
+    "$1/MODULE.bazel"
+  sed -i "s|:ci_nats\"|:ci_ubuntu_24_04\"|" "$1/bazel/images/tags.bzl"
+  sed -i "s|^judge_image=$REGISTRY@$NATS\$|judge_image=$REGISTRY@$2|" \
+    "$1/packages/pi-legion/scripts/skill-scenarios/rig.sh"
+}
+root=$(fixture loaded-shell-constant-kept)
+as_judge_loader "$root" "$UNKNOWN"
+run_check tree "$root"
+check "a shell constant left on another digest fails" "$(is "$status" 1)"
+check "naming the script, its line and the loader's tag" \
+  "$(contains "$out" "packages/pi-legion/scripts/skill-scenarios/rig.sh:2: judge_image is $REGISTRY@$UNKNOWN, and //bazel/images:ci_ubuntu_24_04 loads its image under $REGISTRY:nats-2.10-0a1b2c3d, whose digest starts with 0a1b2c3d")"
+
+root=$(fixture loaded-shell-constant-moved)
+as_judge_loader "$root" "$NATS"
+run_check tree "$root"
+check "a shell constant at its tag's digest passes" "$(is "$status" 0)"
+check "and is counted" \
+  "$(contains "$out" "1 constant(s) a loader's test holds its tag to name that tag's digest")"
+
+root=$(fixture loaded-shell-constant-gone)
+as_judge_loader "$root" "$NATS"
+sed -i 's|^judge_image=|  judge_image=|' "$root/packages/pi-legion/scripts/skill-scenarios/rig.sh"
+run_check tree "$root"
+check "a script that assigns it only inside a block fails" "$(is "$status" 1)"
+check "naming the script and the constant" \
+  "$(contains "$out" "packages/pi-legion/scripts/skill-scenarios/rig.sh:1: the test of //bazel/images:ci_ubuntu_24_04 holds its loaded tag to this file's constant judge_image, and the file assigns judge_image no string literal")"
 
 echo "case: rule 9 — a row the package does not hold"
 root=$(fixture not-published)

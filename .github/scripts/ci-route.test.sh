@@ -550,12 +550,15 @@ class Routes(unittest.TestCase):
         return evaluated_env({"env": {"WITH_BAZEL_DIFF": setup["env"]["WITH_BAZEL_DIFF"]}},
                              Evaluator({"inputs": {**inputs, "bazel-diff": given}}))["WITH_BAZEL_DIFF"] == "true"
 
-    @staticmethod
-    def selection_calls(document, case):
+    SELECT = SCRIPTS / "ci-targets/select.sh"
+
+    @classmethod
+    def selection_calls(cls, document, case, select=None, live=False):
         """The commands targets' select step runs on this case's route, each with its arguments
-        (printf %q): the step's own script, run with stand-ins for bazel, impacted.sh and targets.py
-        that record their arguments, over a base of b's. $RUNNER_TEMP and $GITHUB_WORKSPACE stand
-        for their directories."""
+        (printf %q): the step's own run, which runs select.sh (select: a planted copy of its text),
+        with stand-ins for bazel, impacted.sh, live-times.sh and targets.py that record their
+        arguments, over a base of b's; live: the live-times.sh stand-in writes a table, as a fetch
+        that found one does. $RUNNER_TEMP and $GITHUB_WORKSPACE stand for their directories."""
         step = next(step for step in document["jobs"]["targets"]["steps"]
                     if step.get("name") == "Select each leg's tests from the graph")
         with tempfile.TemporaryDirectory(prefix="ci-route-select-") as directory:
@@ -564,13 +567,20 @@ class Routes(unittest.TestCase):
             (runner / "ci-targets").mkdir(parents=True)
             (runner / "route").write_text(f"{case.route}\n")
             (runner / "ci-targets/base.txt").write_text("b" * 40 + "\n")
-            for stand_in in ("bin/bazel", "workspace/.github/scripts/ci-targets/impacted.sh",
-                             "workspace/.github/scripts/ci-targets/targets.py"):
+            record = '#!/usr/bin/env bash\n{ printf %s "${0##*/}"; printf " %q" "$@"; echo; } >> "$CALLS"\n'
+            for stand_in, text in (("bin/bazel", record), ("workspace/.github/scripts/ci-targets/impacted.sh", record),
+                                   ("workspace/.github/scripts/ci-targets/targets.py", record),
+                                   ("workspace/.github/scripts/ci-targets/live-times.sh",
+                                    record + ('echo "{\\"targets\\": {}}" > "$2"\n' if live else "")),
+                                   ("workspace/.github/scripts/ci-targets/select.sh",
+                                    cls.SELECT.read_text() if select is None else select)):
                 path = root / stand_in
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text('#!/usr/bin/env bash\n{ printf %s "${0##*/}"; printf " %q" "$@"; echo; } >> "$CALLS"\n')
+                path.write_text(text)
                 path.chmod(0o755)
-            env = {**case.environment(), **evaluated_env(step, Evaluator(case.context(document))),
+            # The run's token (GH_TOKEN, github.token) is for live-times.sh, a stand-in here.
+            tokenless = {**step, "env": {name: value for name, value in (step.get("env") or {}).items() if name != "GH_TOKEN"}}
+            env = {**case.environment(), **evaluated_env(tokenless, Evaluator(case.context(document))),
                    "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "CALLS": str(root / "calls"),
                    "RUNNER_TEMP": str(runner), "GITHUB_WORKSPACE": str(workspace)}
             ran = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], cwd=workspace, env=env,
@@ -584,16 +594,18 @@ class Routes(unittest.TestCase):
         # On a pull request that is no draft, whatever its gate decides, targets checks the route,
         # warns about changelog fragments, sets up Bazel with its Go SDK as the host go and with
         # bazel-diff, lists the targets the change impacts against the base with impacted.sh,
-        # selects from that list (the reached fast tests and the targets build builds) and keeps the
-        # selection. A merge group's sets up Bazel without bazel-diff and selects with no impacted
-        # list.
+        # fetches the live test times, selects from that list (the reached fast tests and the
+        # targets build builds) and keeps the selection. A merge group's sets up Bazel without
+        # bazel-diff and selects with no impacted list. Where the fetch found a live table, the
+        # selection reads it (--times); where it found none, the checked-in table alone.
         document = load(CI_TEXT)
         selection = ["Set up Bazel", "Select each leg's tests from the graph", "Keep the selection for the legs and ci-ok"]
         bazel = next(step for step in document["jobs"]["targets"]["steps"] if step.get("name") == "Set up Bazel")
         self.assertEqual(bazel["with"].get("host-go"), "true")
         base, out = "b" * 40, "$RUNNER_TEMP/ci-targets"
+        fetch = f"live-times.sh fetch {out}/live-times.json"
         impacted = [f"impacted.sh {base} {out}/impacted.txt",
-                    "bazel run //tools/bazelci/cmd/ci-executed -- --workspace $GITHUB_WORKSPACE",
+                    "bazel run //tools/bazelci/cmd/ci-executed -- --workspace $GITHUB_WORKSPACE", fetch,
                     f"targets.py select --route pull_request --job '' --execution {out}/ci-executed.json "
                     f"--impacted {out}/impacted.txt --base {base} --out {out}"]
         pulls = [case for case in CASES if case.event == "pull_request" and not case.draft]
@@ -612,16 +624,24 @@ class Routes(unittest.TestCase):
         self.assertNotIn("Warn about added changelog fragments", ran)
         self.assertFalse(self.bazel_diff(document, group))
         self.assertEqual(self.selection_calls(document, group),
-                         [impacted[1], f"targets.py select --route group --job '' --execution {out}/ci-executed.json --out {out}"])
-        # The controls: Set up Bazel without bazel-diff, and a select step that lists no impacted
-        # targets on a pull request, are each named.
+                         [impacted[1], fetch, f"targets.py select --route group --job '' --execution {out}/ci-executed.json --out {out}"])
+        self.assertEqual(self.selection_calls(document, group, live=True),
+                         [impacted[1], fetch, f"targets.py select --route group --job '' --execution {out}/ci-executed.json "
+                                              f"--times {out}/live-times.json --out {out}"])
+        # The controls: Set up Bazel without bazel-diff, a select step that lists no impacted
+        # targets on a pull request, and one that passes no live table it fetched, are each named.
         pull = next(case for case in CASES if case.name == "pull request")
         self.assertFalse(self.bazel_diff(mutate(("bazel-diff: ${{ github.event_name == 'pull_request' }}",
                                                  "bazel-diff: ${{ github.event_name == 'merge_group' }}")), pull))
-        skipped = mutate(('if [ "$route" = pull_request ]; then', 'if [ "$route" = group ]; then'))
-        self.assertEqual(self.selection_calls(skipped, pull),
-                         [impacted[1], f"targets.py select --route pull_request --job '' --execution {out}/ci-executed.json "
-                                       f"--out {out}"])
+        text = self.SELECT.read_text()
+        for planted in ('if [ "$route" = pull_request ]; then', 'times=(--times "$out/live-times.json")'):
+            self.assertEqual(text.count(planted), 1, planted)
+        skipped = text.replace('if [ "$route" = pull_request ]; then', 'if [ "$route" = group ]; then')
+        self.assertEqual(self.selection_calls(document, pull, select=skipped),
+                         [impacted[1], fetch, f"targets.py select --route pull_request --job '' --execution {out}/ci-executed.json "
+                                              f"--out {out}"])
+        unread = text.replace('times=(--times "$out/live-times.json")', 'times=()')
+        self.assertNotIn("--times", " ".join(self.selection_calls(document, group, select=unread, live=True)))
 
     def test_a_manifest_or_a_condition_that_disagrees_is_caught(self):
         module = targets_module()
@@ -936,6 +956,29 @@ class Routes(unittest.TestCase):
             case = next(case for case in CASES if case.name == name)
             self.assertEqual(mismatches(document, case), [])
 
+    def test_only_main_dispatch_and_staging_use_x64_for_target_selection(self):
+        document = load(CI_TEXT)
+        for case in CASES:
+            if case.refusal or case.draft:
+                continue
+            with self.subTest(case=case.name):
+                main_dispatch = case.event == "workflow_dispatch" and case.ref == "refs/heads/main"
+                expected = "ubuntu-24.04" if main_dispatch or case.bot else "ubuntu-24.04-arm"
+                runner = interpolate(document["jobs"]["targets"]["runs-on"], Evaluator(case.context(document)))
+                self.assertEqual(runner, expected)
+
+    def test_verdict_and_release_gate_use_x64_without_moving_other_ci_verdicts(self):
+        document = load(CI_TEXT)
+        for case in CASES:
+            if case.refusal or started(document, case, False)["ci-ok"] == "skipped":
+                continue
+            with self.subTest(case=case.name):
+                expected = "ubuntu-24.04" if case.name == "bypass check's dispatch of main" else "ubuntu-24.04-arm"
+                runner = interpolate(document["jobs"]["ci-ok"]["runs-on"], Evaluator(case.context(document)))
+                self.assertEqual(runner, expected)
+        release_gate = load((CI_PATH.parent / "release-tree-tested.yaml").read_text())
+        self.assertEqual(release_gate["jobs"]["check"]["runs-on"], "ubuntu-24.04")
+
     BROWSER_ROWS = ("./.github/actions/setup-bun", "Account for every browser target's rows")
 
     def browser_rows_faults(self, document):
@@ -1102,10 +1145,7 @@ class QualityReport(unittest.TestCase):
         self.assertEqual(self.trace(document, case, failed={"title"}), ["history", "title", *self.READY])
         self.assertTrue(walked_steps(document, case, "pr-title", failed={"title"})[1])
 
-    def test_a_failed_history_fetch_fails_a_merge_group_and_spares_a_pull_request(self):
-        # On a pull request the fetch feeds the report alone, which never fails the job; on a
-        # merge group the text check reads the group's range from it, so a failed fetch fails the
-        # job before the check runs on a history it could not read.
+    def test_failed_history_fetch_stops_merge_group_but_pr_title_step_still_runs(self):
         document = load(CI_TEXT)
         pull = next(case for case in CASES if case.name == "pull request")
         active, failure = walked_steps(document, pull, "pr-title", failed={"history"})
@@ -1779,7 +1819,7 @@ class EmptyLegs(unittest.TestCase):
     CANARY = "Check the test Docker's contract"
     CANARIES = {"test-arm64": 1, "test-x86_64": 1, "test-browser": 0}
 
-    def ran(self, document, job, leg, empty, docker="false", case_name="pull request", tar_cache_match="", **tools):
+    def ran(self, document, job, leg, empty, docker="false", case_name="pull request", **tools):
         """The steps of a leg of job that run on the case (a pull request unless named), where
         restores wrote empty, docker and, for each variable tool named (uv, docker_plugin), its
         output."""
@@ -1789,8 +1829,6 @@ class EmptyLegs(unittest.TestCase):
         outputs["restores"]["outputs"] = {"empty": empty, "go-envoy-infra": "false", "dispatch-build-cache": "false",
                                           "docker": docker,
                                           **{tool.replace("_", "-"): value for tool, value in tools.items()}}
-        if "worker-tar-cache" in outputs:
-            outputs["worker-tar-cache"]["outputs"]["cache-matched-key"] = tar_cache_match
         context = case.context(document)
         pair_env = evaluated_env({"env": {"CI_DAILY_PAIR": document["env"]["CI_DAILY_PAIR"]}}, Evaluator(context))
         evaluator = Evaluator({**context, "env": pair_env, "matrix": {"leg": leg}, "steps": outputs})
@@ -1837,27 +1875,6 @@ class EmptyLegs(unittest.TestCase):
                         # set up already.
                         self.assertEqual([step["name"] for step in ran
                                           if str(step.get("name", "")).endswith("for the graph checks")], [])
-
-    def test_worker_tar_cache_is_restored_only_for_ordinary_image_builds(self):
-        document = load(CI_TEXT)
-        for route, wanted, matched, restore in (
-            ("merge group", "true", "archive-key", True),
-            ("merge group", "true", "", True),
-            ("merge group", "false", "", False),
-            ("schedule", "true", "", False),
-            ("train with daily-comparison", "true", "", False),
-            ("named test-x86_64 on a branch", "true", "", False),
-        ):
-            with self.subTest(route=route, wanted=wanted, matched=matched):
-                ran = self.ran(document, "test-x86_64", 1, "false", case_name=route,
-                               worker_tar_cache=wanted, tar_cache_match=matched)
-                self.assertEqual(any(step.get("id") == "worker-tar-cache" for step in ran), restore)
-                self.assertEqual(any(step.get("name") == "Give the worker image build its restored tar cache"
-                                     for step in ran), bool(matched))
-        step = next(step for step in document["jobs"]["test-x86_64"]["steps"] if step.get("id") == "worker-tar-cache")
-        step["if"] = step["if"].replace("env.CI_DAILY_PAIR", "env.UNMODELLED")
-        with self.assertRaisesRegex(Refused, "env.UNMODELLED is outside the modelled contexts"):
-            self.ran(document, "test-x86_64", 1, "false", case_name="merge group", worker_tar_cache="true")
 
     def graph_runs(self, document, job, variables):
         steps = document["jobs"][job]["steps"]
@@ -2436,11 +2453,32 @@ class Verdict(unittest.TestCase):
         self.assertEqual(self.verdict(every).returncode, 0)
         skipped = {**every, "test-browser": "skipped"}
         self.assertEqual(self.verdict(skipped).returncode, 0)
-        # Off a pull request build skips by its own condition, as a test job does on a route that
-        # does not start it.
-        for job in ("build", "test-browser"):
+        # Off a pull request build skips by its own condition. A test job that skips on a merge
+        # group once targets succeeded was kept from running by a cancel (the next test).
+        self.assertEqual(self.verdict({**every, "build": "skipped"}, event="merge_group").returncode, 0)
+
+    def test_a_merge_group_fails_a_test_job_a_cancel_skipped(self):
+        # ci-ok runs on a merge group cancelled by hand too, and there each test job's own `if:`
+        # starts it once targets succeeded unless the run was cancelled, so a skip after targets
+        # succeeded is the cancel's and ci-ok fails it, as does a later attempt's ci-ok whose
+        # needs keep that skip.
+        group = {name: "success" for name in EVERY_JOB - {"ci-ok"}} | {"gate": "skipped", "build": "skipped"}
+        self.assertEqual(self.verdict(group, event="merge_group").returncode, 0)
+        for job in TEST_JOBS:
             with self.subTest(skipped=job):
-                self.assertEqual(self.verdict({**every, job: "skipped"}, event="merge_group").returncode, 0)
+                ran = self.verdict({**group, job: "skipped"}, event="merge_group")
+                self.assertEqual(ran.returncode, 1, ran.stdout + ran.stderr)
+                self.assertIn(f"::error::ci-ok fails: {job} skipped on a merge group whose targets succeeded, "
+                              "so a cancel kept it from running", ran.stdout)
+        # A skip after targets failed is still named as targets' planning fault.
+        ran = self.verdict({**group, "targets": "failure", **{job: "skipped" for job in TEST_JOBS}},
+                           event="merge_group")
+        self.assertEqual(ran.returncode, 1)
+        self.assertRegex(ran.stdout, r"::error::ci-ok fails: (\S+,)*targets(,\S+)* did not succeed")
+        self.assertNotIn("so a cancel kept it from running", ran.stdout)
+        # The control: a judge without the rule passes the merge group whose test-arm64 skipped.
+        broken = self.broken('if [ "${GITHUB_EVENT_NAME:-}" = merge_group ]; then', "if false; then")
+        self.assertEqual(self.verdict({**group, "test-arm64": "skipped"}, broken, event="merge_group").returncode, 0)
 
     def checked(self, results, text=None):
         """The judge (text, or the real one) over a pull request's run whose gate decided check and
@@ -2848,13 +2886,14 @@ class StagingRunsWhatAMergeGroupRuns(unittest.TestCase):
 
 
 RECOVERY = REPO / "packages/envoy/internal/dispatch/mergebot/staging_recovery.go"
+ONE_JOB_CI = RECOVERY.parent / "runner/testdata/native/50944622511/ci.yaml"
 
 
-def setup_steps(text):
-    """staging_recovery.go's stagingSetupSteps: the steps whose failure alone runs a staging again."""
-    block = re.search(r"^var stagingSetupSteps = \[\.\.\.\]string\{\n(.*?)^\}", text, re.S | re.M)
+def setup_steps(text, inventory):
+    """Read one of staging_recovery.go's setup step inventories."""
+    block = re.search(rf"^var {inventory} = \[\.\.\.\]string\{{\n(.*?)^\}}", text, re.S | re.M)
     if block is None:
-        raise AssertionError("staging_recovery.go holds no stagingSetupSteps list")
+        raise AssertionError(f"staging_recovery.go holds no {inventory} list")
     return re.findall(r'^\t"([^"\\]*)",$', block.group(1), re.M)
 
 
@@ -2907,16 +2946,11 @@ def started_steps(document, case):
 
 
 class StagingSetupSteps(unittest.TestCase):
-    """recoveryOf runs a staging again when its jobs failed only in setup steps (staging_recovery.go's
-    stagingSetupSteps), and a job that failed in any other step is the group's own failure. Every
-    step the merge bot's staging push runs, the runner's own included, is placed in exactly one of
-    the two: in stagingSetupSteps when it prepares the runner, its tools, caches, images or service,
-    reads what the run already selected, or uploads evidence earlier steps wrote, so its failure
-    comes from outside the members' change; else in WORK. A `Post <step>` is placed where its step
-    is. A step added to ci.yaml fails here until it is placed, and a list entry that names no step
-    the push runs fails too."""
+    """Each step a staging push runs must be setup or work, but not both. The split workflow and
+    the captured one-job workflow have separate inventories. Each includes the runner's own
+    steps and places a Post step with its action. Stale entries and new, unplaced steps fail."""
 
-    WORK = {
+    SPLIT_WORK = {
         # targets: the route, the base and the selection.
         "Refuse a run no route admits", "Find the commit this run's change is measured against",
         "Select each leg's tests from the graph", "Keep the selection for the legs and ci-ok",
@@ -2931,40 +2965,68 @@ class StagingSetupSteps(unittest.TestCase):
         "Account for every browser target's rows", "Judge the failed test legs against the group's change",
         "Judge every job of this run",
     }
-    BOT = ("merge bot staging push",)
+    ONE_JOB_WORK = {"Find the comparison base", "Build and test", "Collect failed test reports"}
+    PUSH = next(case for case in CASES if case.name == "merge bot staging push")
     maxDiff = None
 
-    def placement(self, document, setup):
-        ran = set()
-        for name in self.BOT:
-            ran |= started_steps(document, next(case for case in CASES if case.name == name))
+    def placement(self, ran, setup, work):
         # A Post step is the cleanup half of its step, placed with it (StagingSetupStep).
         ran = {name.removeprefix("Post ") for name in ran}
         setup = set(setup)
-        return {"unplaced": sorted(ran - setup - self.WORK), "in both": sorted(setup & self.WORK),
-                "setup the push never runs": sorted(setup - ran), "work the push never runs": sorted(self.WORK - ran)}
+        return {"unplaced": sorted(ran - setup - work), "in both": sorted(setup & work),
+                "setup the push never runs": sorted(setup - ran), "work the push never runs": sorted(work - ran)}
 
-    def test_every_step_of_the_push_is_setup_or_work(self):
-        setup = setup_steps(RECOVERY.read_text())
-        # An instrument that read nothing proves nothing: the list parsed, and the walk reached
-        # the test legs and GitHub's service start.
-        self.assertGreater(len(setup), 20, setup)
-        self.assertEqual(len(setup), len(set(setup)), "stagingSetupSteps repeats an entry")
-        ran = started_steps(load(CI_TEXT), next(case for case in CASES if case.name == self.BOT[0]))
-        self.assertTrue({"Validate this leg's selection", "Run this leg's ordinary bazel test", "Initialize containers",
-                         "Complete job", "Post Run actions/checkout"} <= ran, ran)
-        self.assertEqual(self.placement(load(CI_TEXT), setup),
+    def assert_placement(self, ran, setup, work):
+        self.assertEqual(len(setup), len(set(setup)), "setup inventory repeats an entry")
+        self.assertEqual(self.placement(ran, setup, work),
                          {"unplaced": [], "in both": [], "setup the push never runs": [], "work the push never runs": []})
 
+    def test_every_step_of_the_split_push_is_setup_or_work(self):
+        setup = setup_steps(RECOVERY.read_text(), "stagingSetupSteps")
+        # The list parsed, and the walk reached the test legs and GitHub's service start.
+        self.assertGreater(len(setup), 20, setup)
+        ran = started_steps(load(CI_TEXT), self.PUSH)
+        self.assertTrue({"Validate this leg's selection", "Run this leg's ordinary bazel test", "Initialize containers",
+                         "Complete job", "Post Run actions/checkout"} <= ran, ran)
+        self.assert_placement(ran, setup, self.SPLIT_WORK)
+
+    def test_every_step_of_the_one_job_push_is_setup_or_work(self):
+        setup = setup_steps(RECOVERY.read_text(), "oneJobStagingSetupSteps")
+        document = load(ONE_JOB_CI.read_text())
+        ran = started_steps(document, self.PUSH)
+        self.assertTrue({"Build and test", "Complete job", "Run ./.github/actions/setup-bazel",
+                         "Run actions/upload-artifact", "Post Run actions/checkout"} <= ran, ran)
+        pr_step = "Select affected targets with bazel-diff"
+        pr = next(case for case in CASES if case.name == "pull request")
+        self.assertIn(pr_step, started_steps(document, pr))
+        self.assertNotIn(pr_step, ran)
+        self.assert_placement(ran, setup, self.ONE_JOB_WORK)
+
     def test_a_new_step_a_dead_entry_and_a_doubly_placed_step_are_named(self):
-        setup = setup_steps(RECOVERY.read_text())
+        setup = setup_steps(RECOVERY.read_text(), "stagingSetupSteps")
         planted = mutate(("      - &validate\n",
                           "      - name: Install the planted tool\n        run: \"true\"\n"
                           "      - name: Use the planted action\n        uses: acme/planted@v1\n      - &validate\n"))
-        self.assertEqual(self.placement(planted, setup)["unplaced"], ["Install the planted tool", "Use the planted action"])
-        faults = self.placement(load(CI_TEXT), [*setup, "Install Playwright Chromium", "Judge this leg"])
-        self.assertEqual(faults["setup the push never runs"], ["Install Playwright Chromium"])
+        self.assertEqual(self.placement(started_steps(planted, self.PUSH), setup, self.SPLIT_WORK)["unplaced"],
+                         ["Install the planted tool", "Use the planted action"])
+        ran = started_steps(load(CI_TEXT), self.PUSH)
+        faults = self.placement(ran, [*setup, "Install Playwright Chromium", "Run ./.github/actions/setup-bazel",
+                                      "Run actions/upload-artifact", "Judge this leg"], self.SPLIT_WORK)
+        self.assertEqual(faults["setup the push never runs"],
+                         ["Install Playwright Chromium", "Run ./.github/actions/setup-bazel", "Run actions/upload-artifact"])
         self.assertEqual(faults["in both"], ["Judge this leg"])
+
+    def test_the_one_job_inventory_rejects_steps_the_push_does_not_run(self):
+        setup = setup_steps(RECOVERY.read_text(), "oneJobStagingSetupSteps")
+        document = load(ONE_JOB_CI.read_text())
+        ran = started_steps(document, self.PUSH)
+        faults = self.placement(ran, [*setup, "Select affected targets with bazel-diff", "Set up Bazel",
+                                      "Build and test"], self.ONE_JOB_WORK)
+        self.assertEqual(faults["setup the push never runs"], ["Select affected targets with bazel-diff", "Set up Bazel"])
+        self.assertEqual(faults["in both"], ["Build and test"])
+        document["jobs"]["ci"]["steps"].append({"name": "Install the planted tool", "run": "true"})
+        self.assertEqual(self.placement(started_steps(document, self.PUSH), setup, self.ONE_JOB_WORK)["unplaced"],
+                         ["Install the planted tool"])
 
 
 def gate_verdicts(gate=GATE):
@@ -3168,7 +3230,8 @@ class Gate(unittest.TestCase):
         gate = jobs["gate"]
         self.assertEqual(list(jobs)[0], "gate")
         self.assertEqual(gate["permissions"], {"contents": "read", "pull-requests": "read", "actions": "write"})
-        self.assertEqual(jobs["targets"]["permissions"], {"contents": "read"})
+        # targets reads Actions only for the live test times (select.sh), and writes nothing.
+        self.assertEqual(jobs["targets"]["permissions"], {"contents": "read", "actions": "read"})
         self.assertNotIn("needs", jobs["targets"])
         self.assertEqual({job: jobs[job]["needs"] for job in (*TEST_JOBS, "build")},
                          {job: ["gate", "targets"] for job in (*TEST_JOBS, "build")})
@@ -3180,7 +3243,7 @@ class Gate(unittest.TestCase):
         tokened = [(name, step.get("id") or step.get("name")) for name, job in jobs.items()
                    for step in job.get("steps") or [] if "GH_TOKEN" in (step.get("env") or {})]
         self.assertIn(("gate", "gate"), tokened)
-        self.assertNotIn("targets", {name for name, _ in tokened})
+        self.assertEqual({step for name, step in tokened if name == "targets"}, {"select"})
         self.assertEqual([step for step in jobs["targets"]["steps"] if "no-tests" in str(step.get("run", ""))], [])
         # The gate starts on every pull_request run, a draft's too, and on no other route.
         for case in CASES:

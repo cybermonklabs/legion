@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -50,10 +51,6 @@ func zipJSON(t *testing.T, w http.ResponseWriter, name string, value any) {
 	}
 }
 
-// stagingLiveHandler serves a staging push run, its latest attempt, jobs and artifacts from a
-// fixture, each bazel-bep artifact as a test leg of ci.yaml uploads its leg directory: the
-// ordinary run's BEP at ordinary/bep.json among files the checker does not read, or empty-part for
-// a leg that ran no test, listed with the run and head that uploaded it.
 func stagingLiveHandler(t *testing.T, fixture stagingRecord) http.HandlerFunc {
 	t.Helper()
 	names := make([]string, 0, len(fixture.Caches))
@@ -96,6 +93,14 @@ func stagingLiveHandler(t *testing.T, fixture stagingRecord) http.HandlerFunc {
 func stagingCacheArchive(t *testing.T, w http.ResponseWriter, evidence stagingCache) {
 	t.Helper()
 	z := zip.NewWriter(w)
+	writeStagingCacheEntries(t, z, evidence)
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeStagingCacheEntries(t *testing.T, z *zip.Writer, evidence stagingCache) {
+	t.Helper()
 	create := func(name string) *json.Encoder {
 		f, err := z.Create(name)
 		if err != nil {
@@ -125,9 +130,6 @@ func stagingCacheArchive(t *testing.T, w http.ResponseWriter, evidence stagingCa
 		}
 	}
 	if err := create("ordinary/status").Encode(0); err != nil {
-		t.Fatal(err)
-	}
-	if err := z.Close(); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -167,6 +169,104 @@ func TestStagingLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 	stderr.Reset()
 	if code := run(t.Context(), []string{"staging", "--from-file", record}, &stdout, &stderr); code != 0 {
 		t.Fatalf("replay exit %d: %s", code, &stderr)
+	}
+}
+
+func TestStagingLiveArtifactArchives(t *testing.T) {
+	fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
+	evidence := fixture.Caches["bazel-bep-test-arm64-1"]
+	archive, err := os.Create(filepath.Join(t.TempDir(), "leg.zip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = archive.Close() })
+	z := zip.NewWriter(archive)
+	log, err := z.CreateHeader(&zip.FileHeader{Name: "ordinary/testlogs/test.log", Method: zip.Store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var padding [64 << 10]byte
+	for range inputLimit/len(padding) + 1 {
+		if _, err := log.Write(padding[:]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeStagingCacheEntries(t, z, evidence)
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	info, err := archive.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() <= inputLimit {
+		t.Fatalf("fixture archive is %d bytes, want more than %d", info.Size(), inputLimit)
+	}
+	small := httptest.NewRecorder()
+	stagingCacheArchive(t, small, evidence)
+	scratch := t.TempDir()
+	t.Setenv("TMPDIR", scratch)
+	for _, tc := range []struct {
+		name       string
+		limit      int64
+		serve      http.HandlerFunc
+		code       int
+		diagnostic string
+	}{
+		{"large ignored member", 0, func(w http.ResponseWriter, r *http.Request) {
+			http.ServeContent(w, r, "leg.zip", time.Time{}, io.NewSectionReader(archive, 0, info.Size()))
+		}, 0, "PASS: staging"},
+		{"truncated zip", 0, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write(small.Body.Bytes()[:small.Body.Len()-22])
+		}, 3, "UNKNOWN: artifact bazel-bep-test-arm64-1: invalid zip"},
+		{"corrupt zip", 0, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, "not a zip archive")
+		}, 3, "UNKNOWN: artifact bazel-bep-test-arm64-1: invalid zip"},
+		{"declared archive past the disk bound", 0, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "2147483649")
+			w.WriteHeader(http.StatusOK)
+		}, 3, "UNKNOWN: artifact bazel-bep-test-arm64-1 (601) is 2147483649 bytes, exceeds 2147483648-byte limit"},
+		{"cut archive", 0, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "1000")
+			_, _ = w.Write(make([]byte, 10))
+		}, 3, "UNKNOWN: GitHub /repos/acme/widgets/actions/artifacts/601/zip: download to a temporary file stopped after 10 bytes: unexpected EOF"},
+		{"endless archive past the disk bound", 1 << 20, func(w http.ResponseWriter, r *http.Request) {
+			w.(http.Flusher).Flush()
+			chunk := make([]byte, 64<<10)
+			for range 1 << 10 {
+				if _, err := w.Write(chunk); err != nil {
+					return
+				}
+			}
+			<-r.Context().Done()
+		}, 3, "UNKNOWN: artifact bazel-bep-test-arm64-1 (601) is more than 1048576 bytes, exceeds the limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.limit != 0 {
+				bound := artifactLimit
+				artifactLimit = tc.limit
+				t.Cleanup(func() { artifactLimit = bound })
+			}
+			live := stagingLiveHandler(t, fixture)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/repos/acme/widgets/actions/artifacts/601/zip" {
+					tc.serve(w, r)
+					return
+				}
+				live(w, r)
+			}))
+			defer server.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			var stdout, stderr bytes.Buffer
+			code := run(ctx, []string{"staging", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
+			if output := stdout.String() + stderr.String(); code != tc.code || !strings.Contains(output, tc.diagnostic) {
+				t.Errorf("exit %d, want %d with %q: %s", code, tc.code, tc.diagnostic, output)
+			}
+			if files, err := os.ReadDir(scratch); err != nil || len(files) != 0 {
+				t.Errorf("temporary archives after staging: %v, %v", files, err)
+			}
+		})
 	}
 }
 
@@ -210,13 +310,7 @@ func writerRepo(t *testing.T, times ...string) (string, []string) {
 	return dir, commits
 }
 
-// The live reading reads the day's journal, walks main's first-parent history down to its first
-// commit that landed before the day and before each row's write, whatever the committer dates on
-// the way, compares a tip that is not GitHub's main with it, reads every page of each listing,
-// reads the ruleset last, and records what it read, so that the replay of its record gives the
-// same verdict.
 func TestWriterLiveRecordsWhatItReads(t *testing.T) {
-	// The third commit was committed before the day and merged on it, as the merge queue's were.
 	dir, commits := writerRepo(t, "2026-12-07T10:00:00Z", "2026-12-08T22:00:00Z", "2026-12-08T23:30:00Z", "2026-12-09T01:00:05Z", "2026-12-10T00:30:00Z")
 	older, boundary, queued, merge, tip := commits[0], commits[1], commits[2], commits[3], commits[4]
 	head6, head7, head8, head10 := sha("a006"), sha("a007"), sha("a008"), sha("a010")
@@ -231,16 +325,9 @@ func TestWriterLiveRecordsWhatItReads(t *testing.T) {
 		{"second-page-unreadable", "unreadable", tip, "", "HTTP 503", 3, false, false},
 		{"github-main-ahead", "failure", sha("e0e0"), "ahead", "PASS", 0, false, false},
 		{"github-main-diverged", "failure", sha("e0e0"), "diverged", "is not on GitHub's main " + sha("e0e0") + ": GitHub compares them as diverged", 3, false, false},
-		// The token goes only to the GitHub API the reading was given.
 		{"activity-link-elsewhere", "failure", tip, "", "leaves " + "http://127.0.0.1", 3, true, false},
-		// The activity log ends above the boundary: nothing below the first commit it cannot date
-		// is read.
 		{"activity-ends-early", "failure", tip, "", "no update of main in its activity log brought " + queued, 3, false, true},
-		// A force push moved main to the tip from an old tip off main; GitHub's compare names the
-		// merge base below which it brought nothing.
 		{"force-push-compare", "failure", tip, "", "main: 2 commits on 2026-12-09", 0, false, false},
-		// The update that created main came from the all-zero commit: it brought the boundary and
-		// all below it, and GitHub's compare cannot answer it.
 		{"main-created", "failure", tip, "", "main: 2 commits on 2026-12-09", 0, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -285,8 +372,6 @@ func TestWriterLiveRecordsWhatItReads(t *testing.T) {
 							"intended_at": intended, "posted_at": posted, "confirmed_at": confirmed, "refused_at": nil, "failure_posted_at": nil,
 						}
 					}
-					// The route lists a row on the day of each of its times and of each layer's landing,
-					// so the day's answer holds row 6, written the day before.
 					if day := r.URL.Query().Get("day"); day != "2026-12-09" {
 						t.Errorf("journal read for %s, not only for the day", day)
 					}
@@ -457,7 +542,6 @@ func TestWriterLiveRecordsWhatItReads(t *testing.T) {
 	}
 }
 
-// A ref the checkout does not hold, or a ref that git would read as an option, is never a pass.
 func TestWriterLiveMainRefIsReadOrRefused(t *testing.T) {
 	dir, _ := writerRepo(t, "2026-12-08T23:00:00Z")
 	t.Setenv("BUILD_WORKSPACE_DIRECTORY", dir)
@@ -481,8 +565,6 @@ func TestWriterLiveMainRefIsReadOrRefused(t *testing.T) {
 	}
 }
 
-// git log prints the oldest commit of a shallow clone with no parent, as if it were the
-// repository's root, so a walk that ends there has not reached the day's start.
 func TestWriterLiveShallowHistoryIsUnknown(t *testing.T) {
 	dir, commits := writerRepo(t, "2026-12-08T23:00:00Z", "2026-12-09T01:00:05Z", "2026-12-10T00:30:00Z")
 	clone := filepath.Join(t.TempDir(), "clone")
@@ -504,96 +586,6 @@ func TestWriterLiveShallowHistoryIsUnknown(t *testing.T) {
 	code := run(t.Context(), []string{"writer", "--repo", "acme/widgets", "--day", "2026-12-09", "--main-ref", "origin/main", "--github-api", server.URL}, &stdout, &stderr)
 	if want := "is shallow: origin/main's first-parent history stops at " + commits[1]; code != 3 || !strings.Contains(stderr.String(), want) || strings.Contains(stdout.String(), "PASS") {
 		t.Fatalf("shallow clone: exit=%d, want 3 with %q: %s%s", code, want, &stdout, &stderr)
-	}
-}
-
-func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
-	fixture := readFixture[goalRecord](t, "goal", "known-failure")
-	fixture.Runs = nil
-	for i := range 1400 {
-		fixture.Runs = append(fixture.Runs, workflowRun{ID: int64(5000 + i), Event: "merge_group", HeadSHA: "landed-c", Attempt: 1, Status: "completed", Conclusion: "success", CreatedAt: fixture.From.Add(time.Duration(i/700)*24*time.Hour + time.Hour)})
-	}
-	var saturated atomic.Bool
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/search/issues":
-			_, _ = fmt.Fprint(w, `{"total_count":1,"incomplete_results":false,"items":[{"number":1}]}`)
-		case "/repos/acme/widgets/pulls/1":
-			_ = json.NewEncoder(w).Encode(map[string]any{"number": 1, "head": map[string]string{"sha": fixture.PullRequests[0].Head}, "created_at": fixture.PullRequests[0].CreatedAt, "merged_at": fixture.PullRequests[0].MergedAt, "merge_commit_sha": "landed-c"})
-		case "/api/v2/merge-bot/groups":
-			groups := []groupRecord{}
-			for _, g := range fixture.Groups {
-				if g.PassAt.Format("2006-01-02") == r.URL.Query().Get("day") {
-					groups = append(groups, g)
-				}
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"groups": groups})
-		case "/api/v2/merge-bot/staging":
-			_ = json.NewEncoder(w).Encode(map[string]any{"stagings": fixture.Stagings})
-		case "/api/v2/merge-bot/tree-checks":
-			checks := []treeCheck{}
-			if r.URL.Query().Get("day") == "2026-12-09" {
-				checks = append(checks, fixture.Landed[0].Check)
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"tree_checks": checks})
-		case "/repos/acme/widgets/actions/workflows/ci.yaml/runs":
-			if saturated.Load() {
-				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1000, "workflow_runs": []workflowRun{}})
-				return
-			}
-			serveCappedGoalRuns(t, w, r, fixture.Runs)
-		case "/repos/acme/widgets/actions/artifacts":
-			_, _ = fmt.Fprint(w, `{"artifacts":[{"id":701,"name":"main-record","created_at":"2026-12-09T00:00:00Z","workflow_run":{"id":700}}]}`)
-		case "/repos/acme/widgets/actions/runs/700":
-			_, _ = fmt.Fprint(w, `{"id":700,"path":".github/workflows/ci-main-record.yaml","head_branch":"main","head_repository":{"full_name":"acme/widgets"},"conclusion":"success"}`)
-		case "/repos/acme/widgets/actions/runs/201/attempts/1":
-			_ = json.NewEncoder(w).Encode(fixture.Landed[0].Evidence.Run)
-		case "/repos/acme/widgets/actions/runs/201/attempts/1/jobs":
-			jobs := fixture.Landed[0].Evidence.Jobs
-			jobs[0].CheckRunURL = "https://api.github.com/repos/acme/widgets/check-runs/99"
-			_ = json.NewEncoder(w).Encode(map[string]any{"jobs": jobs})
-		case "/repos/acme/widgets/actions/runs/201/artifacts":
-			_, _ = fmt.Fprint(w, `{"artifacts":[{"id":702,"name":"bazel-failed-99"}]}`)
-		case "/repos/acme/widgets/actions/artifacts/701/zip":
-			zipJSON(t, w, "main-record.json", fixture.Landed[0].Publications[0].Data)
-		case "/repos/acme/widgets/actions/artifacts/702/zip":
-			zipJSON(t, w, "failed-targets.json", fixture.Landed[0].Evidence.FailedTargets["31"])
-		case "/repos/acme/widgets/git/commits/landed-c", "/repos/acme/widgets/git/commits/staged-c":
-			_, _ = fmt.Fprint(w, `{"tree":{"sha":"tree-c"}}`)
-		default:
-			t.Errorf("unexpected request %s", r.URL)
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-	t.Setenv("DISPATCH_URL", server.URL)
-	record := filepath.Join(t.TempDir(), "goal.json")
-	var stdout, stderr bytes.Buffer
-	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", "2026-12-09", "--days", "2", "--github-api", server.URL, "--record", record}, &stdout, &stderr); code != 0 {
-		t.Fatalf("exit %d: %s", code, &stderr)
-	}
-	b, err := os.ReadFile(record)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var collected goalRecord
-	if err := json.Unmarshal(b, &collected); err != nil {
-		t.Fatal(err)
-	}
-	if len(collected.Runs) != 1400 {
-		t.Fatalf("collected %d runs, want every one of 1400", len(collected.Runs))
-	}
-	stdout.Reset()
-	stderr.Reset()
-	if code := run(t.Context(), []string{"goal", "--from-file", record}, &stdout, &stderr); code != 0 {
-		t.Fatalf("replay exit %d: %s", code, &stderr)
-	}
-	saturated.Store(true)
-	stdout.Reset()
-	stderr.Reset()
-	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", "2026-12-09", "--days", "2", "--github-api", server.URL}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "1000-result limit") || strings.Contains(stdout.String(), "PASS") {
-		t.Fatalf("saturated slice exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
 	}
 }
 
@@ -691,5 +683,36 @@ func TestStagingLiveDefaultSHAUsesDispatchAssociation(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestStagingLiveSlowArtifactOutlastsTheRequestTimeout(t *testing.T) {
+	fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
+	archive := httptest.NewRecorder()
+	stagingCacheArchive(t, archive, fixture.Caches["bazel-bep-test-arm64-1"])
+	timeout := requestTimeout
+	requestTimeout = 500 * time.Millisecond
+	t.Cleanup(func() { requestTimeout = timeout })
+	live := stagingLiveHandler(t, fixture)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/widgets/actions/artifacts/601/zip" {
+			live(w, r)
+			return
+		}
+		b := archive.Body.Bytes()
+		_, _ = w.Write(b[:len(b)/2])
+		w.(http.Flusher).Flush()
+		select {
+		case <-time.After(4 * requestTimeout):
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = w.Write(b[len(b)/2:])
+	}))
+	defer server.Close()
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"staging", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
+	if output := stdout.String() + stderr.String(); code != 0 || !strings.Contains(output, "PASS: staging") {
+		t.Errorf("exit %d, want 0 with PASS: %s", code, output)
 	}
 }

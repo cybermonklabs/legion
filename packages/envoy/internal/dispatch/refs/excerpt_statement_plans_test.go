@@ -18,48 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// TestExcerptStatementPlans prints the plans of the excerpt statements listed below, on the seeded
-// measurement database DISPATCH_BENCH_DATABASE_URL names (benchtime): each under EXPLAIN (ANALYZE,
-// BUFFERS), its median of runs 2 to 12 with that run's plan, and no bound, except the after side's
-// last row, which runs once. CI never sets the variable, so CI never runs it. This build's marking
-// reads reference_excerpt_freshness, a table its migration adds, so no one schema holds both
-// sides, and each row is one side alone (benchtime.Before, After): the side the database's schema
-// holds, read from to_regclass('reference_excerpt_freshness') on the runner's connection.
-// scripts/excerpt-writes.sh runs it twice on one database: at the base commit's schema, and again
-// once the head's server has migrated it and written a day of versions.
-//
-//   - Without the table, the database is at the base schema, and the rows are the before side:
-//     main's MarkStaleExcerpts, its one update over every mention holding an excerpt, as
-//     mainMarkStaleExcerpts sends it (recorded and not run here: benchtime's explain rolls back the
-//     update it measures), and main's StoredExcerpts of the most cited issue (mainStoredExcerpts).
-//   - With it, the rows are the after side: MarkStaleExcerpts' list of the documents its walk
-//     owes, from the walk's start (staleExcerptsWalkStart) and staleExcerptsBatch documents at most
-//     (staleExcerptDocumentsQuery); its mark of the document citing the most cited issue that
-//     holds the most mention rows (markStaleDocumentStatement); this build's StoredExcerptsOf of
-//     the most cited issue given every document that cites it, as the references list of that
-//     issue reads it; and main's MarkStaleExcerpts as the previous build runs it on this schema,
-//     at a rollback or at a restart of a pod of that build, over the mentions this build left
-//     stamped below their document's latest version, after a line logging how many it sets owed.
-//     That last row runs once, in a transaction it rolls back (benchtime.AfterOnce), and after
-//     every other row: each rolled-back run of an update leaves a dead row version of every row it
-//     set, and with autovacuum off, as the script runs the database, each later run would read a
-//     table grown by that many row versions.
-//
-// It plans no statement that records an excerpt, nor ClearExcerpts, nor the read of ExcerptsMoved.
-//
-// The most cited issue is the issue target with the most artifact mention rows of refs, read from
-// the database and logged with that count. Each excerpt read's statement is the one the function
-// sends for it, recorded with its arguments (statementRecorder), as somebody who proves no author
-// (model.Actor{}) reads it, the reader every other measurement of this package binds
-// VisibilityArg(model.Actor{}) for. Every row, and each subject's line, carries
-// "reference excerpts: ", so one grep reads them out of a run's log.
-//
-// DISPATCH_EXCERPT_REPAIR_PLANS=1 selects a separate, modern-schema branch before that
-// historical schema selection: the actual generic and ready INSERTs, each with bound values
-// and a forced generic plan, and controlled fixtures rolled back after every explanation.
+//nolint:paralleltest // it times statements under EXPLAIN (ANALYZE, BUFFERS), and a reading taken beside another test's work is that test's reading too.
 func TestExcerptStatementPlans(t *testing.T) {
-	// Not parallel: it times statements under EXPLAIN (ANALYZE, BUFFERS), and a reading taken
-	// beside another test's work is that test's reading too.
 	runner := benchtime.Open(t, os.Getenv(benchtime.DatabaseURLEnv))
 	ctx := context.Background()
 	var freshness bool
@@ -91,7 +51,6 @@ func TestExcerptStatementPlans(t *testing.T) {
 		from refs r
 		where r.to_kind = 'issue' and r.to_id = $1 and r.from_kind = 'artifact' and r.kind = 'mentions'
 		order by 2 desc, r.from_id limit 1`, issue)
-	// MarkStaleExcerpts starts its walk at the nil uuid, which no document has.
 	runner.After(t, "reference excerpts: MarkStaleExcerpts' list of the documents it owes, from the start of its walk",
 		benchtime.Statement{SQL: staleExcerptDocumentsQuery, Args: []any{staleExcerptsWalkStart, staleExcerptsBatch}})
 	runner.After(t, "reference excerpts: MarkStaleExcerpts' mark of the document citing the most cited issue",
@@ -104,8 +63,6 @@ func TestExcerptStatementPlans(t *testing.T) {
 		storedExcerptsRead(t, runner, "StoredExcerptsOf", func(ctx context.Context, q store.Queryer, who model.Actor, toKind, toID string) (map[string]model.GraphExcerpt, error) {
 			return StoredExcerptsOf(ctx, q, who, toKind, toID, citing)
 		}, issue))
-	// The predicate of main's MarkStaleExcerpts (mainMarkStaleExcerpts): the mentions its update
-	// sets owed.
 	var stamped int64
 	if err := runner.Conn().QueryRow(ctx, `
 		select count(*) from refs r
@@ -120,8 +77,6 @@ func TestExcerptStatementPlans(t *testing.T) {
 		mainMarkingStatement(t))
 }
 
-// mainMarkingStatement is the one statement main's MarkStaleExcerpts sends, text and arguments,
-// recorded by an execRecorder, so nothing runs it here.
 func mainMarkingStatement(t *testing.T) benchtime.Statement {
 	t.Helper()
 	marked := &execRecorder{}
@@ -134,9 +89,6 @@ func mainMarkingStatement(t *testing.T) benchtime.Statement {
 	return benchtime.Statement{SQL: marked.statements[0].sql, Args: marked.statements[0].args}
 }
 
-// storedExcerptsRead is the statement read, StoredExcerptsOf or main's, sends for the mentions of
-// the issue key as somebody who proves no author reads them, recorded as it sent it, text and
-// arguments. The read runs once on the runner's connection, which only reads.
 func storedExcerptsRead(t *testing.T, runner *benchtime.Runner, name string,
 	read func(context.Context, store.Queryer, model.Actor, string, string) (map[string]model.GraphExcerpt, error), issue string,
 ) benchtime.Statement {
@@ -151,9 +103,6 @@ func storedExcerptsRead(t *testing.T, runner *benchtime.Runner, name string,
 	return benchtime.Statement{SQL: recorder.statements[0].sql, Args: recorder.statements[0].args}
 }
 
-// execRecorder is an Execer that records each statement it is sent, text and arguments, and runs
-// none: a write a measurement explains in a transaction it rolls back is taken from the function
-// that sends it without that function writing anything.
 type execRecorder struct {
 	statements []recordedStatement
 }
@@ -163,10 +112,6 @@ func (r *execRecorder) Exec(_ context.Context, sql string, args ...any) (pgconn.
 	return pgconn.CommandTag{}, nil
 }
 
-// repairInsertionPlans measures the production INSERTs themselves, not a second copy of their
-// SQL. The arrays have a survivor, a new present-empty cut and a new absent cut. The fixture is
-// private to each rolled-back transaction; no document of the seed is rewritten. Each EXECUTE
-// literal is written from the value the bound run binds, so both plan modes insert the same rows.
 func repairInsertionPlans(t *testing.T, conn *pgx.Conn) {
 	t.Helper()
 	ctx := context.Background()
@@ -203,8 +148,6 @@ func repairInsertionPlans(t *testing.T, conn *pgx.Conn) {
 		}
 		return "array[" + strings.Join(parts, ", ") + "]::text[]"
 	}
-	// nullableArray is the EXECUTE literal of a nullable text array: SQL null where the bound
-	// array holds a nil pointer, the quoted string elsewhere.
 	nullableArray := func(values []*string) string {
 		parts := make([]string, len(values))
 		for i, value := range values {
@@ -239,9 +182,6 @@ func repairInsertionPlans(t *testing.T, conn *pgx.Conn) {
 	}
 }
 
-// repairInsertion is one explanation of repairInsertionPlans: the production INSERT, whether it is
-// the ready one, whether it runs under a forced generic plan, and its parameters as PREPARE types,
-// as EXECUTE literals and as the values the bound run binds.
 type repairInsertion struct {
 	statement      string
 	ready, generic bool
@@ -250,8 +190,6 @@ type repairInsertion struct {
 	args           []any
 }
 
-// names is the insertion's name and plan mode, which its subtest and its log lines carry and
-// scripts/excerpt-writes.sh looks for.
 func (r repairInsertion) names() (name, mode string) {
 	name, mode = "generic-insert", "bound"
 	if r.ready {
@@ -295,8 +233,6 @@ func repairInsertionPlan(t *testing.T, conn *pgx.Conn, insertion repairInsertion
 		if _, err := tx.Exec(ctx, "prepare excerpt_repair_insert ("+strings.Join(insertion.types, ", ")+") as "+insertion.statement); err != nil {
 			t.Fatalf("prepare repair insertion: %v", err)
 		}
-		// PREPARE is session state even after rollback; deallocate after the fixture rolls back,
-		// also on a failed assertion or explanation.
 		defer func() {
 			_ = tx.Rollback(ctx)
 			if _, err := conn.Exec(ctx, "deallocate excerpt_repair_insert"); err != nil {
@@ -312,7 +248,6 @@ func repairInsertionPlan(t *testing.T, conn *pgx.Conn, insertion repairInsertion
 	if err := tx.QueryRow(ctx, "explain (analyze, buffers, verbose, format json) "+explained, arguments...).Scan(&raw); err != nil {
 		t.Fatalf("explain repair %s %s: %v", name, mode, err)
 	}
-	// Keep the whole reply, including trigger work, planning/execution times and buffer totals.
 	t.Logf("reference excerpts: repair %s %s full EXPLAIN (ANALYZE, BUFFERS):\n%s", name, mode, raw)
 	plan := explaintest.OnePlan(t, raw)
 	if scans := explaintest.ScansWithoutIndexCond(t, plan); len(scans) != 0 {

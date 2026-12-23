@@ -42,7 +42,7 @@
  *  copies the four into that tree and runs one of the rows there, which must fail on what it
  *  asserts rather than on an import. */
 import type { GraphReferences } from "../web/src/api/types";
-import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import {
   blockItem,
   citesFromIssueConversation,

@@ -1,42 +1,25 @@
 # Notes for the worker image's build
 
-The derivations and the history of `.github/workflows/worker-image.yaml`, of the image target
-`//packages/daemon:worker_image` that CI builds, and of the `.github/workflows/e2e.yaml#head-worker-image`
-job, which dispatches that workflow, each of which points into this file. Each `# why:` line of
-those names the section below that holds the derivation or the record its job or step rests on.
-A value's own arithmetic stays beside the value.
+These notes cover `.github/workflows/worker-image.yaml` and the end-to-end job that dispatches it.
 
 ## Where CI builds the worker image
 
-CI builds packages/daemon/docker/worker.Dockerfile through its Bazel target,
-`//packages/daemon:worker_image`, which builds that file with `docker buildx build` for linux/amd64 with the
-four build arguments and no push, tagged `x86_64`.
-It is also tagged `requires-network` (and `no-sandbox`), which makes it `external`, so Bazel never serves its result from the cache.
-A `test-x86_64` leg builds it in every merge group, train and daily run, and on a dispatch of `main` or of `test-x86_64`, whatever the change, and never on a pull request, which leaves out every `external` test ([the pull-request selection](ci-job-targets.md#the-pull-request-selection)).
+The `Worker Image` workflow builds `packages/daemon/docker/worker.Dockerfile` for Linux x86-64.
 The Dockerfile probes the image it built and then scans the completed filesystem for browser payloads.
-ci.yaml no longer calls worker-image.yaml: that workflow is the publishing build, which
-`release.yaml` calls on a push to main and a dispatch of worker-image.yaml runs on any branch, and
-neither ci.yaml route pushes or attests an image.
+`release.yaml` calls it on a push to `main`.
+To build and probe a branch without publishing, run `gh workflow run worker-image.yaml --ref <branch> -f publish=false`.
 
 The final probe runs the image's own `legion`, both Oh My Pi plugins and the Claude lane.
-A change that breaks any of them fails the leg that built it, and with it ci-ok, before it merges.
 Before the final probe, a runtime-stage RUN invokes `packages/daemon/docker/legion-carry-check/check.sh` by bind mount.
 It runs the image's `legion-carry` from PATH on a branch that edits a Markdown section and a text file before main splits the Markdown file and renames the text file.
 It checks exit 0, the two merge parents, the edits at their new paths, the renamed source's absence, and every other path against main byte for byte, including the split source's skeleton.
 The script and its fixture do not ship, and its scratch repository and caches are removed on every exit.
-`.github/scripts/check-image-trigger-paths.sh` fails when the image target's data miss a file the build reads.
 
 Main's published image comes from `release.yaml`'s call of worker-image.yaml, which builds and probes the image or keeps the image its commit's tag already names ([its section](#why-the-build-keeps-the-image-its-commits-tag-already-names)).
 
-## Why the image target leaves out daemon test files and testdata
+## Why the build context leaves out Go tests and testdata
 
-The image target `//packages/daemon:worker_image` holds packages/daemon, packages/envoy and packages/pi-legion by their `context_tree` aggregates, and packages/contracts and the tools packages `legion-carry` builds from by their `context_files` filegroups.
-`bazel/tree-aggregates.sh` writes the aggregates, and the Go macros of `bazel/go/defs.bzl` declare each Go package's `context_files`.
-A package's `context_files` is every file of it but its Go test files and its testdata (`CONTEXT_EXCLUDED`: `**/*_test.go`, `**/testdata/**`).
-So a change to only daemon or tools Go test files, or only files under a directory named `testdata`, reaches no data of the image target, and no leg builds the image for it.
-The root `.dockerignore` drops the same kinds of file from the build's context.
-Its lines `packages/daemon/**/*_test.go` and `tools/**/*_test.go` stand beside Envoy's `packages/envoy/**/*_test.go`, and its line `**/testdata/**` drops every testdata directory.
-The image target's data then leave out what the context lacks of those two kinds.
+The root `.dockerignore` leaves out Go test files and `testdata` directories.
 The contracts context also excludes the two generated OpenAPI documents and two generated TypeScript modules.
 The worker image generates them from the committed schema entries in its plugin stage before packing.
 
@@ -49,10 +32,6 @@ That read covers the embed patterns and the imports of those closures; it is no 
 `.github/scripts/check-image-build-inputs.sh`, the Bazel test `//.github/scripts:check_image_build_inputs`, which a test leg runs in every merge group, train and daily run (a pull request leaves it out, as it is `external` and its timeout is long), fails a Bun build of an image stage that imports a file the root `.dockerignore` drops, the worker image's plugin stage and the Envoy image's web stage among them; it does not read a file a build opens by path at run time.
 The Envoy and merge-window builds share the root `.dockerignore`, so the `**/testdata/**` line narrows their context too.
 Their image targets are built in a test leg on the tree a merge group lands.
-
-`.github/scripts/check-image-trigger-paths.sh` holds the image target's data to the context.
-It refuses data that miss a file the context keeps: with the daemon test line gone from the `.dockerignore`, the data would leave out test files the build copies, and the check names one.
-It refuses too data that hold a file no build reads, outside a directory a COPY reads; nothing but `CONTEXT_EXCLUDED` keeps a test file out of the data.
 
 ## Why the worker image reads the tools module
 
@@ -69,8 +48,6 @@ The context excludes tools' `_test.go` files, every `testdata` directory, and `i
 Only tests import those two helper packages.
 The registry, README and other tools commands are not image inputs.
 The TypeScript bridge, its manifest and its lockfile remain inputs under `internal/tsbridge`.
-The image target holds `//tools:go.mod`, `//tools:go.sum` and the `context_files` of `tools/moves/cmd/legion-carry` and of each of the eight `tools/moves/internal` packages the context keeps.
-It holds no file of `internal/testrepo` or `internal/splittest`, so a change to only those two packages, or only to tools' Go test files or testdata, does not reach the image target.
 
 On 2026-12-09, `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go -C tools list -deps ./moves/cmd/legion-carry`, which reads the root `go.work`, listed 178 packages.
 Its first-party closure contained the command and `internal/{carry,check,gitx,manifest,refuse,transform,tsbridge,vcs}`.
@@ -103,7 +80,7 @@ The tag is a pointer, not a proof: the build still holds the image's label to th
 gh 2.98 refuses a certificate-identity mismatch and a self-hosted runner with only `verifying with issuer "sigstore.dev"`, which names no field, while it names a source-ref mismatch (`expected SourceRepositoryRef to be refs/heads/main, got <ref>`); so when `pin-built` refuses an attestation, it also names the signer workflow, source ref and runner of each attestation gh finds for the digest with `--repo` alone, a read that decides nothing.
 The browser and pgvector-textsearch rows accept any ref of this repository, so a pull request that changes their recipe pins its own dispatch's digest, and such a pin's provenance names the ref and commit that built it, which need not be on `main`.
 A push to `main` publishes only a changed recipe, so a dispatch of `image-publish.yaml` on `main` publishes the tar-build image whatever recipe its row's image carries: that is how a tar-build pin that `main` did not build gets a digest `main` built and attested.
-Rule 12 of the same check holds `tar` to the tar-build row's digest, requires `tar-checked` to build from `tar`, and requires the runtime stage to copy `/usr/bin/tar` from `tar-checked`.
+Rule 13 of the same check holds `tar` to the tar-build row's digest, requires `tar-checked` to build from `tar`, and requires the runtime stage to copy `/usr/bin/tar` from `tar-checked`.
 The recipe has a directory of its own: `ci_images.recipe_sha256` hashes every file of a recipe's directory, so a tar-build Dockerfile beside the browser's would move the browser image's recipe hash, and with it the browser digest every browser job pins.
 
 ## Why the workflow has build-only and attest-only calls
@@ -358,36 +335,6 @@ On 2026-10-28 main alone held 10.44 GB, 5.97 GB of it buildkit blobs, mostly thi
 That exceeded the repository's limit, so main evicted its own entries.
 The Envoy listener measured 136.8 MB a run with `mode=min` against 1.6 GB with `mode=max`.
 `ignore-error=true` keeps a failed cache export from failing the build that pushed the image a release pins, since the cache only saves time.
-
-## How CI reuses the tar compile
-
-After a push to `main`, the CI caches workflow looks up the exact archive key. On a miss
-it restores the newest archive in the same architecture's family, if one exists, and gives
-it to BuildKit when it builds the `tar` stage. The new export stops after patching,
-compiling and passing GNU tar's upstream suite, before the checks that use the running
-kernel. The fill checks that the manifest, configuration and layer blobs exist before
-saving under the exact key. It does not publish an image. The separate cleanup job keeps
-that key and prunes only the superseded entries in the same ref and architecture family,
-and only after the saved key appears in GitHub Actions' cache list.
-
-The x86-64 leg that selects the worker image restores the export, except on cold
-runs. The archive key finds a candidate; BuildKit decides which layers match the
-current build. A changed builder, source pin, compile command or bound patch file
-forces the affected steps to run again. With no archive, the same build runs from
-source. The restored cache cannot supply the tar kernel and rename checks, the
-Debian tar negative control, the installed-tar gate, or any final-image layer.
-The scheduled daily pair still reads the cold path. For a warm CI measurement, use a merge
-group's ordinary Bazel attempt after the cache has been filled on `main`; record the restore
-step's time separately.
-The publishing workflow does not read this archive.
-
-## The image target beside the build
-
-The image target `//packages/daemon:worker_image` runs the same build as the build step (the
-context, the Dockerfile, the platform, the four build arguments) with no output, and its data hold
-every file the build copies, so the change that reached it is the one a release build builds.
-worker-image.yaml runs no Bazel: its build step stays the image's published build, whose
-provenance, metadata and cache settings guard what a release pins.
 
 ## Why the image has a GitHub attestation
 

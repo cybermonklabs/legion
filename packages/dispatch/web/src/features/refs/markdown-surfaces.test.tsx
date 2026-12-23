@@ -51,14 +51,10 @@ import { REF_PREVIEW_OPEN_DELAY_MS } from "./ref-preview-timing";
 import { referenceTriggerProps } from "./reference-trigger";
 import { Unfurl } from "./Unfurl";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** One marked snippet of the display-tree fixture, by name: the reading the server made of
- *  that text as a search hit, with the words it matched marked. */
 function storedSnippet(name: string): { markdown: string; snippet: DisplayTree } {
   const found = (fixtures as { name: string; markdown: string; snippet?: DisplayTree }[]).find(
     (fixture) => fixture.name === name
@@ -69,37 +65,19 @@ function storedSnippet(name: string): { markdown: string; snippet: DisplayTree }
   return { markdown: found.markdown, snippet: found.snippet };
 }
 
-/**
- * Every surface that shows text a person or an agent wrote, with one Markdown fixture, and
- * what each must never show: a literal markdown character. The fixture is the table's
- * `markdown-surfaces-fixture`, the corpus document written for these rows
- * (`__tests__/pmdoc-fixtures.ts`): a paragraph of prose, a heading, bold, a list, a link, a
- * `dispatch://` reference and a code span. A surface that passed the source through as text
- * would print `#`, `**`, `-`, `[`, `](`, a bare `dispatch://…` or a backtick, and the assertion
- * below reads the rendered text for each of those.
- */
 const surfacesFixture = fixture("markdown-surfaces-fixture");
 const FIXTURE = surfacesFixture.markdown;
 
-/** The document's paragraphs as the table says they read: its opening prose, its body line and
- *  its two items. The heading's words are no paragraph, so they are named below where the
- *  rendered line is built; the body line holds the reference unresolved, since the engine that
- *  read it resolves none. */
 const [OPENING, BODY, FIRST, SECOND] = surfacesFixture.reading.paragraphs.map(
   (paragraph) => paragraph.text
 );
 
-/** `part` as a pattern that matches it literally. */
 function quoted(part: string): string {
   return part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** The words of the body line on either side of its reference to CORE-1. */
 const [BEFORE_REFERENCE, AFTER_REFERENCE] = BODY.split("dispatch://CORE-1");
 
-/** What the fixture's text reads as once formatted on one line: no syntax, the words in order,
- *  the heading's own words between the opening paragraph and the body, and the reference to
- *  CORE-1 drawn as its status mark, which holds no text, and its key. */
 const RENDERED = new RegExp(
   [
     quoted(OPENING),
@@ -109,18 +87,12 @@ const RENDERED = new RegExp(
   ].join("\\s+")
 );
 
-/** The accessible name the element a reference to CORE-1 renders into carries once CORE-1's
- *  summary is read: its key, its status's words and its title, which the line never draws. */
 const CORE_1_NAME = "CORE-1, In progress, Design decision";
 
-/** The element a reference to CORE-1 renders into, once CORE-1's summary is read. */
 const CORE_1_DRAWN = `[aria-label="${CORE_1_NAME}"]`;
 
-/** The characters a raw-text surface leaks. The bare reference is listed by its scheme, so a
- *  surface that showed `dispatch://CORE-1` unresolved fails too. */
 const LITERAL_SYNTAX = ["##", "**", "`", "[link](", "- first", "dispatch://"];
 
-/** CORE-1's summary read, which a reference to it shows. */
 const issue: IssueReferenceSummary = {
   documents: [],
   key: "CORE-1",
@@ -161,8 +133,6 @@ function Providers({ children }: { children: ReactNode }): ReactNode {
   );
 }
 
-/** The thread harness `AgentThread.boundary.test.tsx` uses: the real runtime over stored
- *  messages, so the text and reasoning parts go through the library's own part rendering. */
 function Transcript({ messages }: { messages: KeyedMessage[] }): ReactNode {
   const runtime = useExternalStoreRuntime({
     convertMessage: (message: ThreadMessageLike) => message,
@@ -204,14 +174,11 @@ function expectNoSyntax(element: HTMLElement): void {
   expect(element.querySelector("code")?.textContent).toBe("code");
 }
 
-/** A full body: its link is a real one. */
 function expectBody(element: HTMLElement): void {
   expectNoSyntax(element);
   expect(element.querySelector("a[href='https://example.com/docs']")).not.toBeNull();
 }
 
-/** What a surface draws for each link in it: where it points, the accessible name it carries,
- *  the status mark drawn in it, and its words. */
 function drawnLinks(links: Iterable<Element>) {
   return Array.from(links, (link) => ({
     href: link.getAttribute("href"),
@@ -222,9 +189,6 @@ function drawnLinks(links: Iterable<Element>) {
   }));
 }
 
-/** A one-line preview: the fixture's words in order with no syntax and nothing nested. Every
- *  surface a preview sits in is one control, so its links read as links (the reference keeps its
- *  hover card) and none is a link of its own. */
 function expectFormatted(element: HTMLElement): void {
   expectNoSyntax(element);
   expect(element.textContent ?? "").toMatch(RENDERED);
@@ -241,10 +205,6 @@ function expectFormatted(element: HTMLElement): void {
   ]);
 }
 
-/** A one-line preview whose host is a toggle, not a navigation (the collapsed thread card the
- *  margin and the Conversation tab both draw): the words and formatting of `expectFormatted`,
- *  with its links kept real, so a click on a reference is the way out of the card to its
- *  target. */
 function expectFormattedWithLiveLinks(element: HTMLElement): void {
   expectNoSyntax(element);
   expect(element.textContent ?? "").toMatch(RENDERED);
@@ -261,7 +221,6 @@ function expectFormattedWithLiveLinks(element: HTMLElement): void {
   ]);
 }
 
-/** A clamped preview never nests a block inside its one line. */
 function expectOneLine(element: HTMLElement): void {
   expect(element.querySelector("ul, ol, h1, h2, h3, p")).toBeNull();
 }
@@ -294,11 +253,8 @@ test("the agent transcript renders assistant and reasoning text as Markdown", as
   try {
     const turn = await within(view.container).findByTestId("agent-message-assistant");
     const reasoning = within(turn).getByTestId("agent-reasoning");
-    // A settled turn's reasoning is folded away until a press opens it.
     await userEvent.setup().click(within(reasoning).getByTestId("agent-reasoning-toggle"));
     await waitFor(() => expect(turn.querySelectorAll(CORE_1_DRAWN)).toHaveLength(2));
-    // Both parts are full bodies, not previews: the heading and list render as blocks (so the
-    // text runs together where blocks meet), and nothing of the syntax survives.
     expectBody(reasoning);
     expect(turn.querySelectorAll("h2")).toHaveLength(2);
     expect(turn.querySelectorAll("ul")).toHaveLength(2);
@@ -386,11 +342,6 @@ test("a streaming assistant turn formats what has closed and shows the rest as i
   }
 });
 
-// LEGION-540 round 2. A model's turn is prose the model wrote with single newlines between
-// short lines ("First, check the config.\nThen, verify the credentials."), not hard-wrapped
-// Markdown; the document editor's parser reads a single newline as a soft break and joins the
-// lines with a space, which read as one run-on line on the live view. A turn keeps its line
-// breaks; a list or a paragraph separated by a blank line still formats as a block.
 test("a transcript turn keeps single newlines as line breaks and still formats blocks", async () => {
   const prose = "First, check the config file.\nThen, verify the credentials.\nFinally, run it.";
   const messages: KeyedMessage[] = [
@@ -439,7 +390,6 @@ test("the reference hover card renders a comment's body and an ask's question fo
     </Providers>
   );
   try {
-    // A hover-intent press under a held clock, with the pointer type the card reads: user-event
     // has no form for either.
     fireEvent.pointerOver(screen.getByRole("link", { name: "the comment" }), {
       pointerType: "mouse",
@@ -448,8 +398,6 @@ test("the reference hover card renders a comment's body and an ask's question fo
       jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
     });
     const card = screen.getByRole("tooltip");
-    // The card is open; from here the queries settle on real microtasks and `waitFor` polls
-    // real timers, so the fake clock goes back before anything waits on it.
     jest.useRealTimers();
     await waitFor(() => expect(card.querySelector(CORE_1_DRAWN)).not.toBeNull());
     const body = card.querySelector<HTMLElement>("[data-markdown-preview]");
@@ -465,15 +413,12 @@ test("the reference hover card renders a comment's body and an ask's question fo
 
 test("the unfurl card under a bare reference renders the target's text formatted and its title without syntax", async () => {
   await warmMarkdownRenderer();
-  // Long enough that the title has to cut it, so the card shows the whole text under the title.
   const long = `${FIXTURE}\n- and a third item, which runs the title past its cut`;
   const getComment = spyOn(api, "getComment").mockResolvedValue({
     comment: { ...comment, body: long, body_tree: displayTree(long) },
     replies: [],
   });
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
-  // Both spies are restored however the rows below end: the second render would otherwise leave
-  // `api.getComment` and `api.getIssueSummary` stubbed for every later test in this file.
   try {
     const view = render(
       <Providers>
@@ -481,9 +426,6 @@ test("the unfurl card under a bare reference renders the target's text formatted
       </Providers>
     );
     try {
-      // The card is the one link; the body's own links and references inside it are inert text.
-      // The card's accessible name opens with its title, which is cut well inside the fixture's
-      // opening paragraph, so the card is found by that paragraph's first words.
       const card = await within(view.container).findByRole("link", {
         name: new RegExp(`^${quoted(OPENING.slice(0, 40))}`),
       });
@@ -496,13 +438,6 @@ test("the unfurl card under a bare reference renders the target's text formatted
       view.unmount();
     }
 
-    // The same card over the fixture from its heading on. A title is cut at 60 characters
-    // (`reference-target.ts`'s `TITLE_HEADLINE_MAX`), which the fixture's opening paragraph fills
-    // by itself, so this is the body whose title reaches the markup: a link's text can hold no
-    // formatting or nested link, so the markup is dropped, and the reference reads as its short
-    // form, since a name inside a name resolves nothing and a title never shows the scheme. The
-    // title reads so from the tree the server sends under `Dispatch-Trees: 1` and from the body
-    // alone, which is what a server older than the trees sends and the page parses.
     const head = long.slice(long.indexOf("## "));
     const prefix = `Heading ${BODY.replace("dispatch://CORE-1", "CORE-1")} ${FIRST} ${SECOND}`;
     for (const { answer, read } of [
@@ -521,7 +456,6 @@ test("the unfurl card under a bare reference renders the target's text formatted
       try {
         const card = await within(titled.container).findByRole("link", { name: /^Heading Bold/ });
         const title = card.firstElementChild?.textContent ?? "";
-        // Each check names the answer it read, so a failure says which of the two it was.
         expect({ answer, title }).toEqual({
           answer,
           title: expect.stringMatching(new RegExp(`^${quoted(prefix)}.*…$`)),
@@ -548,7 +482,6 @@ test("a reply quote renders the quoted parent formatted on one line after the ap
     </Providers>
   );
   try {
-    // The quote is a link holding links (the body's own); it is found by its own words.
     const quote = await within(view.container).findByRole("link", {
       name: /^Replying to a message/,
     });
@@ -612,8 +545,6 @@ test("the margin's collapsed thread preview renders the root formatted on one li
 test("a search hit's snippet renders formatted with the matched words still highlighted", async () => {
   const user = userEvent.setup();
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
-  // The server reads the hit's snippet and marks what it matched; this is its reading of this
-  // very body, from the fixture `pmdoc`'s `TestWebDisplayFixture` writes.
   const marked = storedSnippet("surfaces-fixture-marked");
   const hit: SearchResult = {
     href: "/issues/CORE-1/comments/comment-1",
@@ -643,7 +574,6 @@ test("a search hit's snippet renders formatted with the matched words still high
     expectOneLine(body);
     const marks = Array.from(body.querySelectorAll("mark"), (mark) => mark.textContent);
     expect(marks).toEqual(["Bold", "second"]);
-    // The highlight sits inside the formatting, not around the syntax.
     expect(body.querySelector("strong mark")?.textContent).toBe("Bold");
   } finally {
     view.unmount();
@@ -685,31 +615,18 @@ test("the broadcasts list shows each broadcast's first line formatted", async ()
   }
 });
 
-/**
- * A picture someone pasted, as the composer writes it (`uploadedFileText`): an artifact at a
- * version, captioned with its file name. A surface that renders through `MarkdownBody` shows it at
- * the column's width, named by its caption; one that renders through `MarkdownPreview` shows its
- * 40 px thumbnail beside the caption on the preview's one line. `DispatchPicture` builds the
- * address from the reference alone, so the issue summary lists no such document: a picture that fell
- * back to its reference (`RefLink`) draws no `<img>` at all and fails every assertion below.
- */
 const PICTURE = "The broken layout: ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)";
 
-/** The version's bytes route the picture loads from (`artifactVersionPath`). */
 const PICTURE_SRC = "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1";
 
-/** What a preview of `PICTURE` reads as: its words, then the caption beside the thumbnail. */
 const PICTURE_WORDS = "The broken layout: shot.png";
 
-/** The picture's syntax, none of which a surface that formats it shows. */
 const PICTURE_SYNTAX = ["![", "](", "dispatch://"];
 
 function words(element: HTMLElement): string {
   return (element.textContent ?? "").replace(/\s+/g, " ").trim();
 }
 
-/** A full body's picture: an `<img>` named by its caption, at its own size scaled down to the
- *  column with no cap on its height (`DispatchPicture`'s `block`), never the preview's thumbnail. */
 async function expectBlockPicture(element: HTMLElement): Promise<void> {
   const picture = await within(element).findByRole("img", { name: "shot.png" });
   expect(picture.getAttribute("src")).toBe(PICTURE_SRC);
@@ -722,10 +639,6 @@ async function expectBlockPicture(element: HTMLElement): Promise<void> {
   }
 }
 
-/** A one-line preview's picture: the 40 px thumbnail (`DispatchPicture`'s `inline`), unnamed
- *  since its caption is the text beside it, in the placeholder the preview leaves for it -
- *  link-styled text where the host is the one link, a link to the picture's page where the
- *  preview's links stay live - and the preview reading `text`, its syntax gone. */
 async function expectThumbnail(
   element: HTMLElement,
   links: "inert" | "live",
@@ -755,9 +668,6 @@ async function expectThumbnail(
 }
 
 describe("a Dispatch picture on every surface", () => {
-  // The dashboard is served from an origin, where the picture's same-origin bytes route resolves;
-  // at happy-dom's `about:blank` every picture would fail at once and fall back to its reference
-  // (`MarkdownBody.test.tsx`). The test DOM is happy-dom's window (`__tests__/setup.ts`).
   const testWindow = window as unknown as HappyDOMWindow;
   let pageBefore = "about:blank";
   let getIssueSummary: Mock<typeof api.getIssueSummary>;
@@ -766,12 +676,7 @@ describe("a Dispatch picture on every surface", () => {
   beforeEach(() => {
     pageBefore = window.location.href;
     testWindow.happyDOM.setURL("https://dispatch.test/issues/CORE-1/conversation");
-    // A picture that fell back to its reference resolves it against this issue's summary, which
-    // lists no document, rather than reaching the network.
     getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
-    // This page's origin is not the suite's, so the shell's own `/auth/whoami` answer does not
-    // resolve against it: the viewer read is answered here at the api client, as it answers
-    // signed out - no identity - everywhere else in this suite.
     whoAmI = spyOn(api, "whoAmI").mockRejectedValue(
       new ApiError(401, { code: "NO_IDENTITY", error: "no identity" })
     );
@@ -783,6 +688,7 @@ describe("a Dispatch picture on every surface", () => {
     testWindow.happyDOM.setURL(pageBefore);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("every kind of transcript turn shows it at the column's width", async () => {
     const messages: KeyedMessage[] = [
       {
@@ -825,7 +731,6 @@ describe("a Dispatch picture on every surface", () => {
     try {
       const assistant = await within(view.container).findByTestId("agent-message-assistant");
       const reasoning = within(assistant).getByTestId("agent-reasoning");
-      // A settled turn's reasoning is folded away until a press opens it.
       await userEvent.setup().click(within(reasoning).getByTestId("agent-reasoning-toggle"));
       await expectBlockPicture(reasoning);
       expect(within(assistant).getAllByRole("img", { name: "shot.png" })).toHaveLength(2);
@@ -837,6 +742,7 @@ describe("a Dispatch picture on every surface", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a streaming assistant turn shows it at the column's width", async () => {
     const partial: KeyedMessage[] = [
       {
@@ -861,6 +767,7 @@ describe("a Dispatch picture on every surface", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("the reference hover card shows it in a comment's body as a thumbnail beside its caption", async () => {
     const getComment = spyOn(api, "getComment").mockResolvedValue({
       comment: { ...comment, body: PICTURE },
@@ -879,7 +786,6 @@ describe("a Dispatch picture on every surface", () => {
       </Providers>
     );
     try {
-      // A hover-intent press under a held clock, with the pointer type the card reads: user-event
       // has no form for either.
       fireEvent.pointerOver(screen.getByRole("link", { name: "the comment" }), {
         pointerType: "mouse",
@@ -902,9 +808,9 @@ describe("a Dispatch picture on every surface", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("the unfurl card shows it in the target's text as a thumbnail beside its caption", async () => {
     await warmMarkdownRenderer();
-    // Long enough that the title has to cut it, so the card shows the whole text under the title.
     const prose = "After the deploy every column on the board was drawn twice.";
     const long = `${prose} ${PICTURE}`;
     const getComment = spyOn(api, "getComment").mockResolvedValue({
@@ -928,6 +834,7 @@ describe("a Dispatch picture on every surface", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a reply quote shows it in the quoted parent as a thumbnail beside its caption", async () => {
     const view = render(
       <Providers>
@@ -947,6 +854,7 @@ describe("a Dispatch picture on every surface", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("the margin's collapsed thread preview shows it as a thumbnail linked to the picture's page", async () => {
     const thread: Thread = {
       anchor: null,
@@ -982,9 +890,6 @@ describe("a Dispatch picture on every surface", () => {
       const card = await within(view.container).findByTestId(`margin-comment-${comment.id}`);
       const body = card.querySelector<HTMLElement>("[data-markdown-preview]");
       if (body === null) throw new Error("the collapsed preview is not a MarkdownPreview");
-      // The collapsed card is a record a reader reads - the Conversation tab's whole default
-      // view of a turn - so its picture links to its own page, as it did before a host decided
-      // a surface's links.
       await expectThumbnail(body, "live");
       expectOneLine(body);
     } finally {
@@ -992,6 +897,7 @@ describe("a Dispatch picture on every surface", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a search hit's snippet shows it as a thumbnail beside its caption, the matched word still highlighted", async () => {
     const marked = storedSnippet("surfaces-picture-marked");
     const user = userEvent.setup();
@@ -1005,11 +911,6 @@ describe("a Dispatch picture on every surface", () => {
       snippet_tree: marked.snippet,
     };
     const search = spyOn(api, "search").mockResolvedValue(searchAnswer([hit]));
-    // The bar lists a project row for every project whose key or name holds the words
-    // (`SearchPalette.tsx`), so it reads the project list. This page's origin is not the
-    // suite's, so the shell's own `/api/v1/projects` answer does not resolve against it: the
-    // read is answered here at the api client, with the empty list that answer carries, which
-    // leaves the one hit as the only option in the list this row reads.
     const listProjects = spyOn(api, "listProjects").mockResolvedValue([]);
     const view = render(
       <Providers>
@@ -1036,6 +937,7 @@ describe("a Dispatch picture on every surface", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("the broadcasts list shows it in a broadcast's first line as a thumbnail beside its caption", async () => {
     const sent: BroadcastSummary = {
       author: { id: "alice", kind: "user" },

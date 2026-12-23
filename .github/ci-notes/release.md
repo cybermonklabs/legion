@@ -361,6 +361,10 @@ DEPLOY_KEY and PRIVATE_NAME_TERMS are secrets of the `release` GitHub Environmen
 A push or a dispatched run of any other branch runs that branch's own workflow files, and a pull request's jobs run its own, so a repository secret could be printed by any change that edits a workflow before a person reviews it; an Environment secret reaches a job only when the run is on main, whose workflow files came through review and the merge queue.
 Each names and publish job that reads a stored secret names `environment: release` itself, with `deployment: false`.
 The names jobs call the scanner action from their own steps: an Environment secret resolves to an empty string in a reusable workflow if the caller does not pass it.
+So release.yaml's listener and infra jobs, which call release-envoy-listener.yaml and release-envoy-infra.yaml, pass each secret those workflows' jobs read by its own name (`DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}`): GitHub's reusable-workflow guide ("Using inputs and secrets in a reusable workflow") says a secret passed by name reaches a called job that names the Environment holding it, and that one the call does not pass is an empty string there, with no error.
+Each called workflow declares them under `on.workflow_call.secrets` with `required: true`, so GitHub refuses a call that drops one at startup, before any build, rather than letting the run fail at the tag push.
+The calls name the secrets rather than pass `secrets: inherit`, which would hand each workflow every secret the caller can read.
+Rule 8 of `.github/scripts/check-workflow-files.sh` refuses any call of this repository's workflows that passes less than the called workflow reads (GITHUB_TOKEN, which every job gets, and secrets the called workflow declares without `required: true` aside), and rule 4 of `.github/scripts/check-release-credentials.sh` holds these two calls to exactly these secrets.
 The Environment and its branch policy are repository settings.
 
 ## What the publish job runs, and why one job publishes all four packages
@@ -582,7 +586,7 @@ its source ref and this run's commit as its source digest, from a GitHub-hosted 
 with no such attestation fails that step, and the steps after it, which carry no `if:`, do not
 run, so no version tag and no release section names it. `attestations: read` is the scope that
 read takes. release-push.test.sh reads the job's `needs`, its `if:` and its steps out of this
-workflow and runs the verify step against a stub gh.
+workflow, runs the verify step against a stub gh, and runs the tag step against a stub docker.
 
 It runs no build and no dependency code, only the runner's own `docker buildx imagetools`,
 release-push.sh, gh and the pinned login action, so the scopes it holds never meet the
@@ -601,9 +605,24 @@ The runner's own docker buildx runs imagetools, so this job sets up no BuildKit 
 --prefer-index=false makes the tag a carbon copy of the single manifest the build pushed,
 where the default would wrap it in a new index of another digest; the read-back in this step's `run:` (`docker buildx imagetools inspect`) fails
 the job unless the tag names exactly the digest the release note and the attestation name.
+A registry can answer `not found`, or the digest a tag named before, for a moment after it writes
+the tag, so the step reads the tag up to six times, after waits of 1, 2, 4, 8 and 16 seconds, and
+fails unless one of those reads names that digest; it writes the tag once.
 
 ## What the release's worker image section holds
 
 The release's body gets one "## Worker image" section, naming the digest the version tag
 points at now. release-section replaces a section that heading already holds, which is what
 a whole-run rerun of this image needs, and says there why the write is a replace.
+release-section writes the whole body back over what it read. The publish job wrote legion's
+"## Changelog" section into that body first, and set its `legion_changelog` output to that
+content's `release-push.sh section-sha256` before the write, so the output is there even when
+the write reports a failure after GitHub took it. Where the output is set, the step passes
+`--after '## Changelog' <that digest>`: a read GitHub answers with a body whose changelog section
+is missing or not that content is read again, up to six reads with waits of 1, 2, 4, 8 and 16
+seconds between them, and the step fails rather than write a body without the changelog or with
+an older one. Where the output is empty and `legion_build`'s `notes` output is anything but
+`false` (`true` when it rendered notes), the publish job's changelog step failed or never ran, or
+the outputs did not arrive, so what the body should hold is unknown: the step fails and writes
+nothing, and a re-run of the publish job, then of this job, writes both sections. It writes with
+no `--after` only where `notes` is `false`: no changelog was rendered.

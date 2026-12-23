@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // The cases below hold GET /api/v2/reference-rows and GET /api/v2/reference-row-count
@@ -486,9 +487,12 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 		if response.Code != http.StatusNotFound {
 			t.Errorf("GET %s as bob, who may not read PRIV: status=%d body=%s, want 404", refused, response.Code, response.Body.String())
 		}
-		if walked := slices.IndexFunc(statements, pageJITOff.statement); walked >= 0 {
-			t.Errorf("GET %s as bob, who may not read PRIV, sent %s, a statement of the page over the links into the issue, before its 404",
-				refused, shownSQL(statements[walked]))
+		pageStatement := func(sql string) bool {
+			return strings.HasPrefix(sql, "select kind, from_kind, from_id, ref_key from (") || strings.HasPrefix(sql, "select "+refs.EdgesTag)
+		}
+		if walked := slices.IndexFunc(statements, pageStatement); walked >= 0 {
+			t.Errorf("GET %s as bob, who may not read PRIV, sent %.120q, a statement of the page over the links into the issue, before its 404",
+				refused, statements[walked])
 		}
 		for _, reader := range []referenceRowsReader{alice, listsPrivate} {
 			for _, route := range []string{"/api/v2/reference-rows", "/api/v2/reference-row-count"} {

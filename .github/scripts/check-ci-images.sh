@@ -136,15 +136,17 @@
 #      Bazel kept fetching the old one. This rule is numbered after the package mode's 9 and 10,
 #      because other files cite those by number.
 #  12. a constant a loader's test holds its loaded tag to, at a digest that tag does not carry.
-#      Outside Bazel, testpg starts the image its constant Image names, and the NATS helper of
-#      packages/envoy-client the image NATS_IMAGE_DIGEST names. Under Bazel each starts its
-#      loader's tag instead, and refuses a tag that does not end in the first eight hex of the
-#      constant's digest, so that a cached pass of the target speaks for the image the helper's
-#      other callers start. Rule 9 lets such a constant name any digest the package holds, so a
-#      loader that moved without it passed this check and failed its test.
+#      Outside Bazel, testpg starts the image its constant Image names, the NATS helper of
+#      packages/envoy-client the image NATS_IMAGE_DIGEST names, and pi-legion's rig.sh judges in
+#      the image judge_image names. Under Bazel each starts its loader's tag instead, and refuses
+#      a tag that does not end in the first eight hex of the constant's digest, so that a cached
+#      pass of the target speaks for the image the helper's other callers start. Rule 9 lets such
+#      a constant name any digest the package holds, so a loader that moved without it passed
+#      this check and failed its test.
 #      So each LOADED_CONSTANTS entry whose loader IMAGE_TAGS tags must be a string constant of
 #      its file, `ghcr.io/cybermonklabs/legion/ci@<digest>`, whose digest starts with the last
-#      `-`-separated part of that loader's tag.
+#      `-`-separated part of that loader's tag: `const <name> = "<reference>"` in Go and
+#      TypeScript, `<name>=<reference>` at the start of a line in a shell script.
 #
 # IN PACKAGE MODE:
 #
@@ -203,7 +205,7 @@
 #      tree's recipe like any other. The base is the commit LEGION_BASE_SHA names, which
 #      //.github/scripts:check_ci_images_package reads through @ci_images_base and names in
 #      CI_IMAGES_BASE_STATE; a run with none admits no row at a base digest.
-#  12. a `tar` stage of packages/daemon/docker/worker.Dockerfile whose FROM names any image but
+#  13. a `tar` stage of packages/daemon/docker/worker.Dockerfile whose FROM names any image but
 #      the digest of the row built from .github/tar-build/tar-build.Dockerfile. Production's
 #      worker image copies its /usr/bin/tar from that stage, and that row alone is built and
 #      attested on main alone; rule 6 accepts a FROM on any row's digest, so without this rule a
@@ -238,11 +240,12 @@
 #     one IMAGE_FROM lists with where its value comes from and why that source is already checked.
 #     A command naming neither is refused, because an image this check cannot read is an image no
 #     rule holds to the package;
-#   * an `oci.pull` of MODULE.bazel, read as `<image>@<digest>`, the reference rules_oci fetches.
-#     MODULE.bazel is Starlark, which Python's own parser reads, as check-bun-version.sh reads
-#     the same file. An oci.pull is a `pull` call on a name bound to rules_oci's `oci`
-#     extension, and its `name`, `image` and `digest` (or `tag`, which rule 5 refuses) must be
-#     string literals. A problem names the line the call starts on;
+#   * an `oci.pull` of MODULE.bazel or of a file its include() calls name (each one in CI's reach,
+#     and gone when it is not a file git tracks), read as `<image>@<digest>`, the reference
+#     rules_oci fetches. Those files are Starlark, which Python's own parser reads, as
+#     check-bun-version.sh reads them. An oci.pull is a `pull` call on a name the same file binds
+#     to rules_oci's `oci` extension, and its `name`, `image` and `digest` (or `tag`, which rule 5
+#     refuses) must be string literals. A problem names the file and the line the call starts on;
 #   * a string of a Go or a TypeScript source, or a shell assignment, whose value reads as a
 #     reference. Every string, not only a `const`: reads_as_reference says which values are read
 #     as one and which written-alike things (a Go import path, a TypeScript module specifier, a
@@ -324,9 +327,7 @@
 # check-ci-images.test.sh sets the seam to small scripts of its own, one printing the label its
 # rule 10 cases drive the comparison with and one answering a row's tries from a list, in every
 # case but its proxy case, which leaves the seam unset and reads through urllib behind a proxy
-# on 127.0.0.1 that answers for ghcr.io itself and forwards nothing; mirror-ci-images.test.sh
-# drives rule 9 with the seam over the repository's own rows. So no case of either test reaches
-# the network.
+# on 127.0.0.1 that answers for ghcr.io itself and forwards nothing. No case reaches the network.
 #
 # Run from anywhere: .github/scripts/check-ci-images.sh tree
 #                    .github/scripts/check-ci-images.sh package
@@ -468,6 +469,7 @@ LOADERS = "//bazel/images"
 LOADED_CONSTANTS = {
     "ci_pgvector_textsearch": (Path("packages/envoy/internal/testpg/testpg.go"), "Image"),
     "ci_nats_2_10": (Path("packages/envoy-client/test/nats-server.ts"), "NATS_IMAGE_DIGEST"),
+    "ci_ubuntu_24_04": (Path("packages/pi-legion/scripts/skill-scenarios/rig.sh"), "judge_image"),
 }
 # The two upstream repositories a pin of this repository names: rule 3 asks for a row at each
 # pin, and rule 7 holds a Dockerfile FROM on a GOLANG_REPOSITORY row to ARG GO_VERSION. Both are
@@ -511,6 +513,8 @@ REACH = (
     # test-x86_64 leg of ci.yaml and release-envoy-listener.yaml releases.
     "packages/envoy/docker/merge-window.Dockerfile",
     "packages/envoy/infra/host/heldportwrapper/Dockerfile",
+    # The front-door Tailscale image, which .github/workflows/frontdoor-tailscale-image.yaml builds.
+    "packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile",
     "packages/daemon/docker/worker.Dockerfile",
     "packages/envoy/internal/testnats/nats.go",
     "packages/envoy/internal/testpg/testpg.go",
@@ -577,19 +581,16 @@ FETCHES_NOTHING = "a CI job runs it, and it fetches nothing"
 
 # Every file outside the reach that may name mirror.gcr.io, and the one ground that admits it.
 # `no CI job runs it`: the devbox live proofs and their libraries, single-node Compose,
-# the walkthrough recorder, and documentation.
+# the walkthrough recorder, documentation, and the legacy-subjects gate
+# (packages/envoy/scripts/legacy-subjects-gate.sh) and its purge driver (legacy-subjects-purge.sh),
+# whose nats-box digest each writes into its Jobs (the deployment's own moveImage pin) is pulled
+# only by the cluster an operator runs the gate against.
 # `a CI job runs it, and it fetches nothing`: a script a CI job runs whose mirror.gcr.io text no
-# job ever hands to a registry — dev-postgres.test.sh, which a test-x86_64 leg runs
-# (//packages/envoy/scripts:dev_postgres_test), installs a fake `docker` on PATH; the load test's
-# cluster copy (packages/envoy/loadtest/cluster/), whose cluster.test.sh a test-x86_64 leg runs
-# (//packages/envoy/loadtest:cluster_test) with a fake `kubectl` on PATH, sources
-# cluster.sh, templates nats.yaml and runs render-nats.sh --pin-from, which takes each digest from
-# the committed nats.yaml; the images are pulled only by a cluster an operator points cluster.sh at;
-# and the legacy-subjects gate (packages/envoy/scripts/legacy-subjects-gate.sh) and its purge
-# driver (legacy-subjects-purge.sh), whose legacy-subjects-gate.test.sh and
-# legacy-subjects-purge.test.sh a test-x86_64 leg runs with a fake `kubectl` on PATH, so the
-# nats-box digest each writes into its Jobs (the deployment's own moveImage pin) is pulled only by
-# the cluster an operator runs the gate against.
+# job ever hands to a registry — the load test's cluster copy (packages/envoy/loadtest/cluster/),
+# whose cluster.test.sh a test-x86_64 leg runs (//packages/envoy/loadtest:cluster_test) with a
+# fake `kubectl` on PATH, sources cluster.sh, templates nats.yaml and runs render-nats.sh
+# --pin-from, which takes each digest from the committed nats.yaml; the images are pulled only by
+# a cluster an operator points cluster.sh at.
 EXCEPTIONS = {
     "docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md": NO_CI_JOB,
     "docs/plans/2026-10-14-dispatch-gcp-plan.md": NO_CI_JOB,
@@ -601,16 +602,14 @@ EXCEPTIONS = {
     "scripts/e2e/burstable-kind.sh": NO_CI_JOB,
     "scripts/e2e/controller-sweep-kind.sh": NO_CI_JOB,
     "scripts/e2e/share-volumes-kind.sh": NO_CI_JOB,
-    "packages/envoy/scripts/dev-postgres.test.sh": FETCHES_NOTHING,
     "packages/envoy/loadtest/cluster/cluster.sh": FETCHES_NOTHING,
     "packages/envoy/loadtest/cluster/cluster.test.sh": FETCHES_NOTHING,
     "packages/envoy/loadtest/cluster/manifests/nats.yaml": FETCHES_NOTHING,
     "packages/envoy/loadtest/cluster/render-nats.sh": FETCHES_NOTHING,
     "packages/envoy/loadtest/vm/vm.test.sh": FETCHES_NOTHING,
     "packages/envoy/loadtest/vm/deployment.example.json": FETCHES_NOTHING,
-    "packages/envoy/scripts/legacy-subjects-gate.sh": FETCHES_NOTHING,
-    "packages/envoy/scripts/legacy-subjects-gate.test.sh": FETCHES_NOTHING,
-    "packages/envoy/scripts/legacy-subjects-purge.sh": FETCHES_NOTHING,
+    "packages/envoy/scripts/legacy-subjects-gate.sh": NO_CI_JOB,
+    "packages/envoy/scripts/legacy-subjects-purge.sh": NO_CI_JOB,
 }
 
 # ---------------------------------------------------------------- reference grammar
@@ -809,7 +808,7 @@ def verdict(what: str, summary: str) -> None:
     raise SystemExit(0)
 
 
-# ---------------------------------------------------------------- rules 9 and 10: the package
+# ---------------------------------------------------------------- rules 9, 10: the package
 class PackageRead(NamedTuple):
     """What this mode read about one row's digest. `status` is the HTTP status of the manifest
     HEAD rule 9 reads, and `unread`, where no try of that HEAD got an answer from ghcr.io, says
@@ -1238,6 +1237,38 @@ for name in REACH:
         )
         continue
     reach.append(path)
+
+
+def module_includes(text: str) -> list[str]:
+    """The files MODULE.bazel's include() calls name, each `//<package>:<file>` label as the path
+    `<package>/<file>`."""
+    try:
+        module = ast.parse(text)
+    except SyntaxError:
+        return []
+    names = []
+    for node in ast.walk(module):
+        if (
+            isinstance(node, ast.Call)
+            and getattr(node.func, "id", None) == "include"
+            and len(node.args) == 1
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+        ):
+            package, _, file = node.args[0].value.lstrip("@").removeprefix("//").partition(":")
+            names.append(f"{package}/{file}" if package else file)
+    return names
+
+
+if MODULE in reach:
+    for name in module_includes(read_text(MODULE) or ""):
+        if (MODE != PACKAGE and name not in tracked_set) or not Path(name).is_file():
+            unread_reach.append(
+                f"{name}:1: {MODULE} includes this file, and it is gone. Delete its include() "
+                f"line, or restore the file."
+            )
+            continue
+        reach.append(Path(name))
 if not workflows:
     unread_reach.append(
         ".github/workflows:1: this tree holds no .github/workflows/*.yaml, so no workflow's "
@@ -1611,12 +1642,14 @@ def scan_workflow(path: Path, lines: list[str]) -> None:
 
 
 class Pull(NamedTuple):
-    """One oci.pull of MODULE.bazel: the name its repositories and its loader of LOADERS share,
-    the line the call starts on, and the digest it fetches ("" where it names none)."""
+    """One oci.pull of MODULE.bazel or a file it includes: the name its repositories and its
+    loader of LOADERS share, the line the call starts on, the digest it fetches ("" where it names
+    none), and the file the call is in."""
 
     name: str
     line: int
     digest: str
+    path: Path
 
 
 def scan_module(path: Path, text: str) -> list[Pull] | None:
@@ -1680,11 +1713,11 @@ def scan_module(path: Path, text: str) -> list[Pull] | None:
         name, image, digest, tag = (strings.get(key, "") for key in ("name", "image", "digest", "tag"))
         reference = f"{image}@{digest}" if digest else f"{image}:{tag}" if tag else image
         note(path, call.lineno, reference, f"the oci.pull {name}")
-        pulls.append(Pull(name, call.lineno, digest))
+        pulls.append(Pull(name, call.lineno, digest, path))
     return pulls
 
 
-pulls: list[Pull] | None = None
+module_pulls: dict[Path, list[Pull] | None] = {}
 for path in reach:
     text = read_text(path)
     if text is None:
@@ -1700,13 +1733,18 @@ for path in reach:
         scan_source(path, lines)
     elif path.suffix == ".sh":
         scan_shell(path, text, 1, lines)
-    elif path == MODULE:
-        pulls = scan_module(path, text)
+    elif path == MODULE or path.name.endswith(".MODULE.bazel"):
+        module_pulls[path] = scan_module(path, text)
     else:
         problems.append(
             f"{path}:1: CI's reach names this file, and this check reads no references out of a "
             f"{path.suffix or 'suffixless'} file. Teach it how, or drop the file from REACH."
         )
+pulls = (
+    None
+    if not module_pulls or None in module_pulls.values()
+    else [pull for found in module_pulls.values() for pull in found or []]
+)
 
 
 def base_digests() -> tuple[dict[str, set[str]], str]:
@@ -1913,8 +1951,8 @@ if MODE == PACKAGE:
                     f"runs, in this change's run, after the merge, on a schedule or by hand. Name a "
                     f"digest the package holds, such as a row's of {CI_IMAGES}."
                 )
-    # Hold the entire path from the main-only tar builder to the installed binary, including
-    # the intermediate stage that checks it on this runner's kernel.
+    # Rule 13: hold the entire path from the main-only tar builder to the installed binary,
+    # including the intermediate stage that checks it on this runner's kernel.
     tar_digests = {
         row.digest for row in readable
         if row.kind == BUILT and Path(row.source).as_posix() == TAR_BUILD
@@ -2065,7 +2103,7 @@ if pulls is not None:
         if row is not None and tag != row.tag:
             problems.append(
                 f"{IMAGE_TAGS_FILE}:{line}: {label} is tagged {tag}, and the oci.pull {name} on "
-                f"line {pull.line} of {MODULE} fetches {pull.digest}, whose row on line "
+                f"line {pull.line} of {pull.path} fetches {pull.digest}, whose row on line "
                 f"{row.line} of {CI_IMAGES} is tagged {row.tag}. A requires-docker test starts "
                 f"the image by this tag, so a tag that is not its row's names other bytes than "
                 f"the ones the loader loads. Write {wanted}."
@@ -2076,13 +2114,13 @@ if pulls is not None:
         # row to hold a loader's tag to.
         if pull.digest and pull.digest not in by_digest:
             problems.append(
-                f"{MODULE}:{pull.line}: the oci.pull {pull.name} names a digest no row of "
+                f"{pull.path}:{pull.line}: the oci.pull {pull.name} names a digest no row of "
                 f"{CI_IMAGES} holds, so nothing copies it into the package and no row tag holds "
                 f"its loader's tag. Add its row to that file, and {MIRROR_JOB} publishes it."
             )
         if pull.name not in loaders:
             problems.append(
-                f"{MODULE}:{pull.line}: the oci.pull {pull.name} has no entry in "
+                f"{pull.path}:{pull.line}: the oci.pull {pull.name} has no entry in "
                 f"{IMAGE_TAGS_FILE}'s IMAGE_TAGS, so no loader of {LOADERS} loads it and no test "
                 f"can start the image it fetches. A loader is added with the first test that "
                 f"starts its image: add the loader and its entry with that test, or delete this "
@@ -2099,26 +2137,32 @@ for name, (path, constant) in LOADED_CONSTANTS.items():
     tag = (split_reference(loaders[name][1]) or ("", "", "", ""))[2]
     suffix = tag.rpartition("-")[2]
     text = read_text(path) if path.is_file() else None
-    found = re.search(rf'^(?:export\s+)?const\s+{constant}\s*=\s*"([^"\n]*)"', text or "", re.M)
+    found = re.search(
+        rf'^(?:(?:export\s+)?const\s+{constant}\s*=\s*"([^"\n]*)"|{constant}=([^\s"\'#;]+)$)',
+        text or "",
+        re.M,
+    )
     if found is None:
         problems.append(
             f"{path}:1: the test of {LOADERS}:{name} holds its loaded tag to this file's constant "
             f"{constant}, and the file assigns {constant} no string literal. Write "
-            f'const {constant} = "{REGISTRY}@<the digest of the oci.pull {name}>".'
+            f'const {constant} = "{REGISTRY}@<the digest of the oci.pull {name}>" (in a shell '
+            f"script, {constant}={REGISTRY}@<that digest>)."
         )
         continue
     constants_held += 1
-    line = text.count("\n", 0, found.start(1)) + 1
-    host, repository, _, digest = split_reference(found.group(1)) or ("", "", "", "")
+    group = 1 if found.group(1) is not None else 2
+    line = text.count("\n", 0, found.start(group)) + 1
+    host, repository, _, digest = split_reference(found.group(group)) or ("", "", "", "")
     named = f"{host}/{repository}" if host else repository
     if named != REGISTRY or not suffix or not digest.startswith(f"sha256:{suffix}"):
         pull = pulled.get(name) if pulls is not None else None
         wanted = f"{REGISTRY}@{pull.digest}" if pull and pull.digest else f"{REGISTRY}@<digest>"
         problems.append(
-            f"{path}:{line}: {constant} is {one_line(found.group(1))}, and {LOADERS}:{name} loads "
-            f"its image under {one_line(loaders[name][1])}, whose digest starts with {suffix}. The "
-            f"test refuses that tag at run time, because it does not end in the start of "
-            f"{constant}'s digest. Write {wanted}, the digest of the oci.pull {name}."
+            f"{path}:{line}: {constant} is {one_line(found.group(group))}, and {LOADERS}:{name} "
+            f"loads its image under {one_line(loaders[name][1])}, whose digest starts with "
+            f"{suffix}. The test refuses that tag at run time, because it does not end in the "
+            f"start of {constant}'s digest. Write {wanted}, the digest of the oci.pull {name}."
         )
 
 # ---------------------------------------------------------------- the mirror.gcr.io sweep

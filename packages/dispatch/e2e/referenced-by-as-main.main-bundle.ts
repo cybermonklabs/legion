@@ -20,9 +20,8 @@
  *  list. */
 
 import { fileURLToPath } from "node:url";
-
-import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import { CONTROL_LABELS, NODE_REFERENCES_WORDS } from "../web/src/features/issue-page/page-words";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import {
   baseUrl,
@@ -35,7 +34,6 @@ import {
   patchIssue,
   sessionCookie,
 } from "./api";
-import { conversationThreadScope } from "./editor";
 import { viewportAt } from "./issue-page";
 import { blockNode } from "./issue-page-g";
 import { primarySpec, rowFacts } from "./issue-page-m";
@@ -842,11 +840,8 @@ function otherSurfaces(seeded: OtherLists, project: string): readonly OtherSurfa
         // The phone layout opens a comment's address in the full-screen Thread dialog, which
         // draws the turn again over the page's own copy, so the reader's link is the dialog's
         // there and the turn's above the phone breakpoint.
-        const holder = conversationThreadScope(
-          page,
-          project,
-          conversationTurn(page, "comment", seeded.comment)
-        );
+        const turn = conversationTurn(page, "comment", seeded.comment);
+        const holder = project === "iphone" ? page.getByRole("dialog", { name: "Thread" }) : turn;
         const link = holder.locator('a[data-dispatch-ref$="#b-r-cited"]').first();
         await expect(link).toBeVisible();
         await expect(link).not.toContainText("dispatch://");

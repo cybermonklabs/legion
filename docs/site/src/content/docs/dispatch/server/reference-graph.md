@@ -23,6 +23,8 @@ beside it `node`, the issue as `GET /api/v2/references` answers it, `sources`, `
 Both leave out each edge whose source belongs to a project or a conversation the caller may not read, or is a person, a session or a role the caller may not read (`access.PersonClause`, `SessionClause` and `RoleClause`; `refs.ReferencedByQuery.Viewer`), and both answer `404 NOT_FOUND` for an issue that does not exist, that the caller may not see, or whose project the caller may not read; the page route answers that 404 before it reads any link.
 A page runs its statements over `graph_edges` in one read transaction with JIT off, as the whole read does (`inJITOffRead`), and a page past the first checks the rows before its offset again.
 The count runs in a read-only transaction of its own, sent as one pipeline that sets JIT off and plans the count once for each connection (`force_generic_plan`, under pgx's cached statements), so a server whose `DATABASE_URL` sets `default_query_exec_mode` to another mode than `cache_statement` plans it again on every request.
+`GET /api/v1/reference-targets` and `GET /api/v2/reference-targets` return `gone: true`, `ref`, and `kind` for a target in a project the caller cannot read, just as they do for a missing target.
+This applies to every target kind, including issues, asks, comments, messages, documents, and their blocks.
 
 Each block of a document is a node of the graph too (migration `0121`).
 Its reference is the document's with `#b-` and the block's id, percent-encoded as `encodeBlockId` (`@legion/contracts`) writes it:
@@ -43,6 +45,12 @@ the node's `pin` carries the block's text at `N` and says whether the block is `
 `GET /api/v1/block-links?from=<document>&to=<document>` lists the links from the blocks of one document to the blocks of another.
 A typed block's `block[]` attribute holds canonical block references joined by one space, and its `targets` limit the types of the blocks it points at:
 an agent's or API write introducing a pointer to an existing block of another type is refused, a browser's write never is, and every block-aware read lists a pointer's edge only while its target has an allowed type, so retyping the target hides or shows it.
+Block schema 21 reads and keeps a plan task's `needs` that names a task of another issue, such as `dispatch://ACME-2/artifact/plan-md#b-build`.
+Structured document writes cannot introduce such a need before schema 22.
+When a writer can introduce one, its target must be a visible `plan_task` block of an issue in the same parent tree.
+An unreadable target is refused as missing.
+Within one issue, `needs` still points only at the document holding it.
+Saving a need does not select or run a plan.
 Text stored before the release, and text an earlier build writes during the roll, is indexed by the server's block-index reconciliation (lease `block-index`), with no command run.
 A late block index publishes every mention no earlier read could have listed at the `references.published` event its own transaction appends.
 Already published mentions keep their positions, including a document's mention moved onto its blocks; creation and excerpt provenance stay unchanged, and graph tuples keep the indexed version's event as their cause, or the sentinel where no event recorded it.

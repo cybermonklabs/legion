@@ -12,22 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// blockRefProbeRestatement is the migration that restates graph_edges with the block_ref probe
-// read by the tuple's source alone, and blockRefProbeKindTest the probe's test of the kind, which
-// the kind control takes out.
 const (
 	blockRefProbeRestatement = "20261218043224_graph_edges_block_ref_probe_by_source"
 	blockRefProbeKindTest    = "projected.kind = edge.stated and "
 )
 
-// edgeReaders is the reader matrix the inbound edge read and the references read are held over,
-// six readers: no credential, which proves no author, as the deployment's shared bearer; alice,
-// who owns the private project HIDE and for whom the references shapes reserve nodes
-// (seedReferencesShape); bob, a full member HIDE does not list, whom those shapes refuse alice's
-// nodes; carol, a full member HIDE's access list names; frank, a restricted (limited) member,
-// whom no project lists; and a session the broker proved. The read holds a node to its author
-// alone, so the persons differ in what they read by the reserved nodes only; their membership is
-// written so that a read that holds rows to projects is held over the same matrix.
 var edgeReaders = []model.Actor{
 	{},
 	{Kind: "user", ID: "alice"},
@@ -37,12 +26,8 @@ var edgeReaders = []model.Actor{
 	{Kind: "session", ID: "session-edges", Proven: true},
 }
 
-// edgePlantAuthor wrote the nodes the six-reader fixture (seedEdgeReaders) and the references
-// read's plants (referencesPlantsSQL) reserve, and is no reader of edgeReaders: the reserved
-// plants' control.
 var edgePlantAuthor = model.Actor{Kind: "user", ID: "other-author"}
 
-// edgeReaderName names who in a failure.
 func edgeReaderName(who model.Actor) string {
 	if who.Kind == "" {
 		return "no reader"
@@ -50,22 +35,15 @@ func edgeReaderName(who model.Actor) string {
 	return who.Kind + " " + who.ID
 }
 
-// edgeTarget is a node the six-reader test reads the inbound edges of.
 type edgeTarget struct {
 	name  string
 	query Query
 }
 
-// edgeSource is a source of links into every target of the fixture, by a text every edge from it
-// carries (its document's ref_key, or its comment's id), and what it is, for a failure.
 type edgeSource struct {
 	mark, what string
 }
 
-// The fixture's sources of links (seedEdgeReaders), each linking into every target: the public
-// block, which every reader reads; the reserved block and the reserved comment, which no reader of
-// edgeReaders reads; the private project's block and comment; and a block whose mention's
-// block_refs row holds another kind, which neither view answers.
 var (
 	edgePublicSource   = edgeSource{"EDGE-2/citing-public#b1", "a public document's block"}
 	edgeReservedSource = []edgeSource{
@@ -79,18 +57,6 @@ var (
 	edgeUnheldSource = edgeSource{"EDGE-2/citing-public#b2", "a block whose mention's block_refs row holds another kind"}
 )
 
-// seedEdgeReaders writes the six-reader fixture and answers its targets, with the comment ids of
-// the reserved and hidden sources filled into edgeReservedSource and edgeHiddenSource's marks:
-//   - projects EDGE, public, and HIDE, private, owned by alice, whose access list names carol;
-//     alice, bob and carol full members and frank a restricted one;
-//   - the targets: issue EDGE-1, its document target and a comment of it;
-//   - documents of EDGE-2 (citing-public, citing-reserved) and of HIDE-1 (citing-hidden), each
-//     with a block b1 that mentions every target, a tuple of the store carried by its block_refs
-//     row, which names the block's node; citing-reserved's b1 is reserved for other-author;
-//   - block b2 of citing-public, whose tuple mentions every target and whose block_refs row of the
-//     same targets holds the kind depends_on;
-//   - a comment of EDGE-2 reserved for other-author and a comment of HIDE-1, each mentioning every
-//     target by its refs row.
 func seedEdgeReaders(t *testing.T, ctx context.Context, pool *store.Pool) []edgeTarget {
 	t.Helper()
 	seedInOneTransaction(t, ctx, pool, "six-reader fixture", []struct{ what, statement string }{
@@ -178,8 +144,6 @@ func seedEdgeReaders(t *testing.T, ctx context.Context, pool *store.Pool) []edge
 	}
 }
 
-// edgesAnswer is the inbound edges of target as who reads them through q, as JSON, one edge a
-// line.
 func edgesAnswer(t *testing.T, ctx context.Context, q store.Queryer, who model.Actor, target edgeTarget) []string {
 	t.Helper()
 	edges, err := Edges(ctx, q, who, target.query)
@@ -197,7 +161,6 @@ func edgesAnswer(t *testing.T, ctx context.Context, q store.Queryer, who model.A
 	return lines
 }
 
-// carries says which of sources any edge of answer carries.
 func carries(answer []string, sources []edgeSource) []edgeSource {
 	var carried []edgeSource
 	for _, source := range sources {
@@ -211,7 +174,6 @@ func carries(answer []string, sources []edgeSource) []edgeSource {
 	return carried
 }
 
-// migrationText is the embedded text of migration name's up file.
 func migrationText(t *testing.T, name string) string {
 	t.Helper()
 	text, err := fs.ReadFile(store.Migrations(), "migrations/"+name+".up.sql")
@@ -221,36 +183,6 @@ func migrationText(t *testing.T, name string) string {
 	return string(text)
 }
 
-// The inbound edge read (refs.Edges, direction in, which sends readEdgeRows' statement) answers,
-// into an issue, a document and a comment, for each reader of the matrix (edgeReaders), exactly
-// what it answered through graph_edges as the migration before its restatement states it
-// (blockRefProbeBefore): the test reads every answer through the view as the database migrated
-// it, then restates the view with that migration's own text in the same transaction, which it
-// rolls back, and reads every answer again. The fixture (seedEdgeReaders) plants links into each
-// target from nodes reserved for another author and from a private project.
-//
-// Reserved: no reader of the matrix reads a link from the reserved block or the reserved comment
-// through either view; their author, other-author, the plants' control, reads both through both.
-// The read keeps a reserved node out twice, in readEdgeRows' test of the far end (gatedEnd) and in
-// the loader that names it, so either alone keeps the answer: with both taken out of the comment's
-// path this test fails for every reader, through both views.
-//
-// Private: the private project HIDE's block and comment reach every reader of the matrix through
-// both views today, HIDE's owner alice and carol, whom its list names, as well as bob, a member it
-// does not list, frank, a restricted member, the reader that proves no author and the proven
-// session. The read holds rows to no project: the api passes refs the reader as a model.Actor alone
-// (api/references_budget.go:69 and the edge read's route alike), refs' visibility is the author
-// reservation only (VisibilityArg is graphstore.ActingCredential, refs/visibility.go:388), no
-// statement or loader of the read applies access.ProjectClause, and no migration writes a
-// row-security policy. Another change hides those rows, a project-access filter on these reads or
-// row security, and not this restatement, which answers as the view before it; once that change is
-// on main beside this one, this test's expectation becomes "hidden" for every reader HIDE does not
-// admit.
-//
-// It is not vacuous: every reader reads the public block's link into each target, neither view
-// answers the block whose block_refs row holds another kind, and the view restated with its
-// probe's test of the kind taken out answers that block for every reader (the kind control), so
-// the comparison can fail.
 func TestTheInboundEdgeReadAnswersAsTheViewBeforeForSixReadersAndPlantedLinks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

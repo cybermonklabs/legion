@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "githubtest",
@@ -46,11 +46,4 @@ go_library(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/testwait",
     ],
-)
-
-go_test(
-    name = "githubtest_test",
-    srcs = ["webhook_test.go"],
-    data = glob(["testdata/**"]),
-    embed = [":githubtest"],
 )

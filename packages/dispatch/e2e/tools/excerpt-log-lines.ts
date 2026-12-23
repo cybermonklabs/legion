@@ -1,23 +1,6 @@
-/** `bun e2e/tools/excerpt-log-lines.ts --report <report.json> --log <run.log> --out <lines.json>
- *  [--require-events]`: reads the server's own log lines of each graph excerpt a drawing row drew.
- *  Each row's evidence names, under `owed_log` (`owedExcerptLog`, `task-drawing/excerpts.ts`), the
- *  events the server owes for an excerpt, the events it must not log (`absent`) and the nodes of
- *  the reads that drew it; those values are made by the row, not read. This tool reads the run's
- *  output, where the server's `log/slog` lines go, and writes, for each owed event, the lines of
- *  that event it attributes to the obligation: every agreeing line for one of the excerpt's nodes,
- *  or, for a body read marked `per_read`, the records inside that read's captured request
- *  interval. Each body read requires exactly one unambiguously attributable agreeing record.
- *  Copied request identities count once, and no physical log record can satisfy two obligations.
- *  Other owed events require at least one agreeing line. An event a read must not log fails on any
- *  line of it for the read's node that no read of the report owes it for, and, for a body read,
- *  also on any line inside its own request interval. It exits 1 for missing, ambiguous or
- *  conflicting evidence, wrong body attributes or counts, or an absent event with a line.
- *  With `--require-events`, a report whose rows owe no event fails too. */
-
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
-/** One `log/slog` text line: its message and every other field, quotes taken off. */
 export interface ServerLine {
   readonly line: string;
   readonly msg: string;
@@ -37,12 +20,8 @@ const SIMPLE_ESCAPES: Record<string, number> = {
   v: 0x0b,
 };
 
-/** The hex digits of each of Go's hex escapes: a byte, and a code point of 4 or 8 digits. */
 const HEX_ESCAPES: Record<string, number> = { U: 8, u: 4, x: 2 };
 
-/** `inner`, the text between the quotes of a value slog's text handler quoted with Go's
- *  `strconv.Quote`, read back: undefined where an escape is none Go writes. A `\x` escape is a
- *  byte, so the text is read as bytes and decoded once at the end. */
 function unquote(inner: string): string | undefined {
   if (!inner.includes("\\")) return inner;
   const encoder = new TextEncoder();
@@ -77,14 +56,10 @@ function unquote(inner: string): string | undefined {
   return new TextDecoder().decode(Uint8Array.from(bytes));
 }
 
-/** The fields of a `log/slog` text handler line (`key=value`, a value with a space quoted as Go
- *  quotes it), or undefined for a line that is no such record: one with no `time` or no `msg`, or
- *  with a quoted value the line ends inside or that holds an escape `unquote` refuses. */
 export function parseServerLine(line: string): ServerLine | undefined {
   const fields: Record<string, string> = {};
   const field = /([A-Za-z_][\w.]*)=(?:"((?:[^"\\]|\\.)*)"|(\S*))/g;
   for (const [, key, quoted, bare] of line.matchAll(field)) {
-    // A bare value that opens with a quote is a quoted one whose closing quote never came.
     const value = quoted !== undefined ? unquote(quoted) : bare.startsWith('"') ? undefined : bare;
     if (value === undefined) return undefined;
     fields[key] = value;
@@ -110,8 +85,6 @@ interface OwedRead {
   readonly requestId?: string;
 }
 
-/** An `owed_log` a row's evidence holds: the excerpt, the nodes of its reads, the events it owes
- *  and the messages it must not log. */
 interface Owed {
   readonly excerpt: string;
   readonly nodes: readonly string[];
@@ -121,7 +94,6 @@ interface Owed {
   readonly perRead: boolean;
 }
 
-/** Every `owed_log` under `value`. One whose events are a sentence ("none: ...") owes no line. */
 function owedLogs(value: unknown, found: Owed[] = []): Owed[] {
   if (Array.isArray(value)) {
     for (const item of value) owedLogs(item, found);
@@ -159,7 +131,6 @@ function owedLogs(value: unknown, found: Owed[] = []): Owed[] {
   return found;
 }
 
-/** Each row's evidence a Playwright JSON report holds: every JSON attachment's body, by row. */
 function attachedEvidence(report: unknown): { row: string; evidence: unknown }[] {
   const found: { row: string; evidence: unknown }[] = [];
   const walk = (suite: Record<string, unknown>): void => {
@@ -247,7 +218,6 @@ function timestampInterval(time: string): Interval | undefined {
   const [, seconds, fraction = "", zone] = match;
   const epoch = Date.parse(`${seconds}${zone}`);
   if (!Number.isFinite(epoch)) return undefined;
-  // slog truncates its timestamp: a millisecond label is a bucket, not an exact instant.
   const start = BigInt(epoch) * 1_000_000n + BigInt(fraction.padEnd(9, "0"));
   return { end: start + 10n ** BigInt(9 - fraction.length), start };
 }
@@ -264,7 +234,6 @@ function requestInterval(read: OwedRead): Interval | undefined {
   ) {
     return undefined;
   }
-  // Rounding inward must not turn a boundary-straddling record into a proven in-request event.
   const nanos = (ms: number, round: (value: number) => number): bigint => {
     const whole = Math.floor(ms);
     return BigInt(whole) * 1_000_000n + BigInt(round((ms - whole) * 1_000_000));
@@ -301,7 +270,6 @@ function requestProblems(read: OwedRead, conflicts: ReadonlySet<string>): string
 }
 
 function overlaps(time: Interval, request: Interval): boolean {
-  // A log bucket beginning exactly at a request's end could still be that request's event.
   return time.start <= request.end && time.end > request.start;
 }
 
@@ -427,10 +395,7 @@ export interface AbsentEvent {
   readonly row: string;
   readonly excerpt: string;
   readonly message: string;
-  /** The nodes whose lines of the event are read: for legacy evidence, those no read of the report
-   *  owes it; for a body read, the read's own node. */
   readonly nodes: readonly string[];
-  /** Each line of the event the check reads for those nodes: none, where the server kept to it. */
   readonly lines: readonly string[];
   readonly reads?: readonly OwedRead[];
   readonly problems?: readonly string[];

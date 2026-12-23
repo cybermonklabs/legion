@@ -8,18 +8,12 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// Key a's agent, `…-implementer`, works the tester's step of LEGION-209 and is ready on its session
-// when the controller asks a compaction of (LEGION-209, tester). The route reads the claim of the
-// agent on that step before any lock the compaction takes, so it asks with that reading as its
-// standing (supervise.Standing), and the compaction's take judges it again under the machine's lock.
-// A later entry of the step for another agent, `…-reviewer`, that commits after the route's read and
-// before the take moves the step from under the request: the take is refused, Oh My Pi is asked for
-// no compaction, and the claim stays ready on its session. The control is the same request with
-// nothing moving: the session is compacted once and the claim is ready on it again.
 func TestAControllersCompactionWhoseStepMovesUnderItCompactsNothing(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		moves bool
@@ -56,7 +50,7 @@ func TestAControllersCompactionWhoseStepMovesUnderItCompactsNothing(t *testing.T
 
 			recorder := h.request(http.MethodPost, "/legion/v1/claims/compact",
 				ClaimRequest{GrantID: grant.GrantID, Issue: "LEGION-209", Role: string(claim.RoleTester)}, nil)
-			m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
 			compactions, after, stored := len(conn.Compactions()), m.Claim(), h.stored(keyed)
 			if !tc.moves {
 				if answer := decodeCompaction(t, recorder); !answer.Compacted || compactions != 1 {

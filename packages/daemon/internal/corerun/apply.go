@@ -6,57 +6,48 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"sync"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// Apply applies e under key to subject's state in one transaction, joining one already open on ctx,
-// or answers the result stored for key when an earlier apply spent it.
 func (r *Runner[S, E, F]) Apply(ctx context.Context, subject, key string, e E) (Result[F], error) {
+	return r.ApplyJudged(ctx, subject, key, e, nil)
+}
+
+func (r *Runner[S, E, F]) ApplyJudged(ctx context.Context, subject, key string, e E, keeps func(effects []F) bool) (Result[F], error) {
 	if subject == "" || key == "" {
 		return Result[F]{}, fmt.Errorf("apply a %s event: it needs a subject and a key", r.core.Name())
 	}
-	release, err := r.factTurn(ctx)
-	if err != nil {
-		return Result[F]{}, err
-	}
-	defer release()
 	var result Result[F]
-	// The transaction takes the fact lock (r.lock serializes the composed fact), which needs a
-	// connection counted in facts (pg.TakeLock), so it opens in that class, as intake.ApplyFact's.
-	err = store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		pg.OnCommit(ctx, release)
+	err := store.TransactScoped(ctx, r.pool, "apply a "+r.core.Name()+" event", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		held, err := r.lock(ctx, tx, subject)
 		if err != nil {
 			return err
 		}
-		result, err = r.apply(ctx, tx, subject, key, e, held, max(held.now, r.now()))
+		result, err = r.apply(ctx, tx, subject, key, e, held, max(held.now, r.now()), keeps)
+		if err == nil && result.Judged {
+			return errJudged
+		}
 		return err
 	})
+	if errors.Is(err, errJudged) {
+		return result, nil
+	}
 	if err != nil {
 		return Result[F]{}, fmt.Errorf("apply %s event %s of %s: %w", r.core.Name(), key, subject, err)
 	}
 	return result, nil
 }
 
-// errApplyInOutsideScope refuses an ApplyIn whose ctx carries no open transaction's commit scope:
-// the commit hooks of its carriers would have no commit to wait on.
+var errJudged = errors.New("corerun: the judge kept nothing of the apply")
+
 var errApplyInOutsideScope = errors.New("corerun: ApplyIn needs ctx to carry its transaction's commit scope (store.Transact)")
 
-// ApplyIn is Apply in tx, the transaction the caller holds open on ctx, for a caller that holds a
-// transaction but not the pool it was opened on, such as a fact's handler or its settle
-// (intake.Settler): it takes the project lock and the subject lock Apply takes, in tx, so two
-// applies of one subject serialize as Apply's do, and it applies e under key as Apply does, or
-// answers the result stored for key. It settles as Apply does (Core.SettleFact), in the caller's
-// fact where ctx holds one. A carrier of subject may apply to subject again in tx: the subject's
-// minted id is recorded before the carriers run, so the inner apply mints after the outer one. ctx
-// must carry tx's commit scope (store.Transact), so the hooks its carriers register wait on that
-// transaction's commit. A failed apply leaves tx to its caller, whose transaction it fails.
 func (r *Runner[S, E, F]) ApplyIn(ctx context.Context, tx pgx.Tx, subject, key string, e E) (Result[F], error) {
 	if subject == "" || key == "" {
 		return Result[F]{}, fmt.Errorf("apply a %s event: it needs a subject and a key", r.core.Name())
@@ -68,43 +59,16 @@ func (r *Runner[S, E, F]) ApplyIn(ctx context.Context, tx pgx.Tx, subject, key s
 	if err != nil {
 		return Result[F]{}, fmt.Errorf("apply %s event %s of %s: %w", r.core.Name(), key, subject, err)
 	}
-	result, err := r.apply(ctx, tx, subject, key, e, held, max(held.now, r.now()))
+	result, err := r.apply(ctx, tx, subject, key, e, held, max(held.now, r.now()), nil)
 	if err != nil {
 		return Result[F]{}, fmt.Errorf("apply %s event %s of %s: %w", r.core.Name(), key, subject, err)
 	}
 	return result, nil
 }
 
-// factTurn mirrors intake's pool turn for a composed transaction that is not
-// already inside a fact. Releasing at commit prevents a later commit hook from
-// holding the pool's next fact; defer also releases on rollback or unknown outcome.
-func (r *Runner[S, E, F]) factTurn(ctx context.Context) (func(), error) {
-	if pg.CommitScoped(ctx) {
-		return func() {}, nil
-	}
-	release, err := r.pool.FactTurn(ctx)
-	if err != nil {
-		return func() {}, fmt.Errorf("wait for the composed fact turn: %w", err)
-	}
-	return sync.OnceFunc(release), nil
-}
-
-// DeliverPoint applies the event of point p, which the outbox's core-point lane hands it once p is
-// due (internal/daemon's outbox, record.CorePoint), under the key point:<project>:<id>, in a
-// transaction of its own, and answers whether it applied it. It answers false, and applies nothing,
-// where an earlier run of the same row spent the key before its lease lapsed, and where the core
-// answers that p's obligation has ended (Core.PointEvent): the row then finishes with nothing done.
-// It refuses a point the runner's time has not reached (ErrPointNotYetDue); the outbox runs such a
-// row again on its backoff.
 func (r *Runner[S, E, F]) DeliverPoint(ctx context.Context, p Point) (bool, error) {
-	release, err := r.factTurn(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer release()
 	delivered := false
-	err = store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		pg.OnCommit(ctx, release)
+	err := store.TransactScoped(ctx, r.pool, "deliver a "+r.core.Name()+" point", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		h, err := r.lock(ctx, tx, p.Issue)
 		if err != nil {
 			return err
@@ -117,9 +81,12 @@ func (r *Runner[S, E, F]) DeliverPoint(ctx context.Context, p Point) (bool, erro
 		if err != nil || !due {
 			return err
 		}
-		result, err := r.apply(ctx, tx, p.Issue, "point:"+p.Project+":"+strconv.FormatInt(int64(p.ID), 10), event, h, now)
+		result, err := r.apply(ctx, tx, p.Issue, "point:"+p.Project+":"+strconv.FormatInt(int64(p.ID), 10), event, h, now, nil)
 		if err != nil {
 			return err
+		}
+		if result.Held != "" {
+			return fmt.Errorf("%w: %s", ErrPointHeld, result.Held)
 		}
 		delivered = !result.Repeat
 		return nil
@@ -130,7 +97,6 @@ func (r *Runner[S, E, F]) DeliverPoint(ctx context.Context, p Point) (bool, erro
 	return delivered, nil
 }
 
-// held is what core_subjects holds of a subject, read under its row's lock.
 type held struct {
 	now    core.Time
 	minted core.EffectID
@@ -154,12 +120,7 @@ func (r *Runner[S, E, F]) lock(ctx context.Context, tx pgx.Tx, subject string) (
 	return h, nil
 }
 
-// apply applies e under key to subject in tx at now, holding h. now is the time the caller read
-// once, at or above the subject's: a point's delivery applies at the time its due check read, so
-// a clock that steps back between the two applies no point below its due time. The subject's time
-// and minted id are recorded before the effects are carried, so a carrier's apply to the same
-// subject in tx mints after this apply's ids rather than over them.
-func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key string, e E, h held, now core.Time) (Result[F], error) {
+func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key string, e E, h held, now core.Time, keeps func(effects []F) bool) (Result[F], error) {
 	name := r.core.Name()
 	var at core.Time
 	var stored []byte
@@ -184,6 +145,12 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 	event, source := r.core.At(e, at)
 	ctx = r.core.OpenFact(ctx)
 	was, err := r.core.Load(ctx, tx, subject, e, Kept[F]{Now: h.now, Minted: h.minted, Effects: kept})
+	if holding := (*HeldSubject)(nil); errors.As(err, &holding) {
+		if err := r.core.SettleFact(ctx, tx); err != nil {
+			return Result[F]{}, fmt.Errorf("settle the apply of a held subject: %w", err)
+		}
+		return Result[F]{At: at, Held: holding.Words}, nil
+	}
 	if err != nil {
 		return Result[F]{}, fmt.Errorf("load the state: %w", err)
 	}
@@ -199,6 +166,9 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 	if err := mintedInOrder(h.minted, views, minted); err != nil {
 		return Result[F]{}, err
 	}
+	if keeps != nil && !keeps(effects) {
+		return Result[F]{At: at, Effects: effects, Judged: true}, nil
+	}
 	if err := r.core.SaveAt(ctx, tx, subject, at, was, next); err != nil {
 		return Result[F]{}, fmt.Errorf("save the next state: %w", err)
 	}
@@ -209,10 +179,6 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 	if err := r.end(ctx, tx, subject, r.core.Names(e)); err != nil {
 		return Result[F]{}, err
 	}
-	// Every settled row goes and every kept effect is stored before the first carrier runs. Save
-	// has already written each obligation the step opened, and a carrier may apply to subject again
-	// in tx (ApplyIn): that apply's load must find each such obligation with its kept detail,
-	// though an effect later in this step keeps it, and a row that apply settles must stay gone.
 	for i, f := range effects {
 		view := views[i]
 		if err := r.end(ctx, tx, subject, view.Ends); err != nil {
@@ -253,8 +219,6 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 	return Result[F]{At: at, Effects: effects, Spent: spent}, nil
 }
 
-// mintedInOrder refuses effects whose ids do not rise from stored, the last id the subject's state
-// minted before the step, to minted, the next state's: a reused id would name two effects.
 func mintedInOrder(stored core.EffectID, views []Effect, minted core.EffectID) error {
 	last := stored
 	for _, v := range views {
@@ -272,7 +236,6 @@ func mintedInOrder(stored core.EffectID, views []Effect, minted core.EffectID) e
 	return nil
 }
 
-// end deletes the kept effect id of subject, which an event names or an effect settles; 0 is none.
 func (r *Runner[S, E, F]) end(ctx context.Context, tx pgx.Tx, subject string, id core.EffectID) error {
 	if id == 0 {
 		return nil

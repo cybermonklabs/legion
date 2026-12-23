@@ -9,8 +9,8 @@
  *  withholds from the reader, one page at a time, and the count of the rows its pages hold; and the
  *  clocks read the real server's answer reaching the page. */
 
-import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import { referencedByRowKey } from "../web/src/features/refs/referenced-by-keys";
 import { armActClocks, installActClocks, readActClocks, readCountTime } from "./act-clocks";
@@ -40,7 +40,7 @@ import {
   type TestInfo,
   test,
 } from "./test";
-import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
 // Serial: each row reads 200 ms on the page's own clock, and two rows of this file at once on one
@@ -267,7 +267,7 @@ async function firstPageAndNext(
       await expect(more).toHaveText(CONTROL_LABELS.show_more);
     }
     // No page is read before the press: the page goes quiet with the first page alone read.
-    await expectLoadSettled(traffic);
+    await expectQueriesSettled(page, traffic, () => expect(more).toBeVisible());
     expect(pageReads.map(readName), `${what} read a page the reader did not ask for`).toEqual([
       `GET ${PAGE_ROUTE} surface=${surface} offset=0`,
     ]);

@@ -891,14 +891,9 @@ for (const form of FORMS) {
     expect(control(form)).toBeNull();
     const again = reads.hold(0);
     await user.click(retry);
-    // Details' line stands while Retry's read is out, its Retry held and keeping its focus; the
-    // header's goes, and its loading line stands while that read is out, as on every page outside
-    // Details.
-    await waitFor(() =>
-      form.page
-        ? expect(retry).toHaveAttribute("aria-disabled", "true")
-        : expect(within(panel()).getByText("Loading references…")).toBeInTheDocument()
-    );
+    // The line stands while Retry's read is out, its Retry held and keeping its focus, on both
+    // pages.
+    await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));
     await act(async () => again.resolve(referencedByPageAt(ISSUE, LIST, 0)));
     await waitFor(() => expect(rows()).toHaveLength(20));
     expect(within(panel()).queryByRole("button", { name: "Retry" })).toBeNull();

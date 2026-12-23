@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // referencedByFootnoteDocuments is how many documents of the main seed cite its issue from a
@@ -467,7 +468,7 @@ func (s *referencedBySeed) indexedBlockLinks(document string, version int, at ti
 		from += len(paragraph) + 1
 	}
 	located := text.ExtractAt(markdown, referencedByOrigins)
-	_, won, write, err := IndexBlocks(s.ctx, s.tx, document, version, at, markdown, blocks, located, nil, referencedByOrigins, TypedFacts{})
+	_, won, write, err := IndexBlocks(s.ctx, s.tx, versions.HeadForm, document, version, at, markdown, blocks, located, nil, referencedByOrigins, TypedFacts{})
 	if err != nil || !won {
 		s.t.Fatalf("index version %d of %s (won %v): %v", version, document, won, err)
 	}

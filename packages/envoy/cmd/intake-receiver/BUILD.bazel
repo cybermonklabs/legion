@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "intake-receiver_lib",
@@ -23,26 +22,50 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+_SHORT_BOUNDS = [
+    ("main.drainLimitBuild", "1s"),
+    ("main.storeCheckBoundBuild", "2s"),
+    ("main.githubBoundBuild", "1s"),
+]
+
+# keep
+go_binary(
+    name = "intake-receiver_test_short_bounds",
+    embed = [":intake-receiver_lib"],
+    x_defs = {key: value for key, value in _SHORT_BOUNDS},
+)
+
 go_test(
     name = "intake-receiver_test",
+    size = "small",
     srcs = [
         "cli_test.go",
+        "cloudrun_test.go",
         "contract_test.go",
         "drain_test.go",
         "settings_test.go",
     ],
-    # These tests build the actual command with the host Go tool in the checkout (cmdtest.Build):
-    # its data are what that build reads, the command's sources (commands_go_srcs) and the
-    # workspace and module files (//:go_work).
     data = [
-        ":commands_go_srcs",
-        "//:go_work",
+        ":intake-receiver",
+        ":intake-receiver_test_short_bounds",
     ],  # keep
     embed = [":intake-receiver_lib"],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "envoy-intake-receiver",
+        "binaries": [
+            {
+                "flags": [],
+                "path": "$(rlocationpath :intake-receiver)",
+            },
+            {
+                "flags": [
+                    "-ldflags",
+                    " ".join(["-X %s=%s" % (key, value) for key, value in _SHORT_BOUNDS]),
+                ],
+                "path": "$(rlocationpath :intake-receiver_test_short_bounds)",
+            },
+        ],
+    })},  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
@@ -59,12 +82,4 @@ go_test(
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",
     ],
-)
-
-# The sources of the command and of every package of this repository it imports, for the tests
-# that build it with the host go (bazel/go/srcs.bzl).
-# keep
-go_srcs(
-    name = "commands_go_srcs",
-    deps = [":intake-receiver"],
 )
