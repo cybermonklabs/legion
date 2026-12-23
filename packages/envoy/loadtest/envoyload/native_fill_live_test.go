@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
+	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -475,4 +477,92 @@ func fullStoreRows(t *testing.T, setup NativeSetup, refresh time.Duration) {
 			t.Errorf("the late frame came %s after the phase's end, want it delayed past the drain's end", time.Since(ended))
 		}
 	})
+}
+
+// The drain reads its backlog at its start, before the raise: on the read-once arm, with the
+// router's checkpoint below every burst source, the raise's answer held back while the server has
+// already raised the limit, and the router committing past the whole burst in that gap, each
+// partition's backlog still counts its burst sources above the checkpoint read before the raise.
+func TestTheDrainReadsItsBacklogBeforeTheRaise(t *testing.T) {
+	ctx := testwait.Context(t)
+	const provisioned = 64 << 20
+	setup := NativeSetup{Layout: NativeLayoutRouter, Partitions: 2}
+	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: []string{router.Durable()}, Partitions: setup.Partitions})
+	operators := rig.ConnectOperators(t, 0)
+	if _, err := ApplyNativeSetup(ctx, operators.Conn, setup, NativeStreamLimits{Mailboxes: provisioned, Notifications: 32 << 20, Control: 16 << 20}); err != nil {
+		t.Fatalf("the run's native setup: %v", err)
+	}
+	proxy := testnats.StartProxy(t, rig.URLs()[0])
+	mailboxes, err := testnats.AwaitConnectSeed(t, proxy.URL(), "", rig.Operator(native.MailboxStream).Options(t)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mailboxes.Close)
+	conn := func(stream string) *nats.Conn {
+		if stream == native.MailboxStream {
+			return mailboxes
+		}
+		return operators.Conn(stream)
+	}
+	commit := func(seq uint64) error {
+		value, err := listenerwire.EncodeFanout(listenerwire.FanoutCheckpoint{SourceStreamID: "notifications-1", SourceSeq: seq, MailboxStreamID: "mailboxes-1"})
+		if err != nil {
+			return err
+		}
+		subject := "$KV." + topology.FanoutStateBucket + "." + store.CheckpointKey(store.RouterSlot)
+		if _, err := operators.JetStream(fullStoreStateStream).Publish(ctx, subject, value); err != nil {
+			return fmt.Errorf("commit the router's checkpoint at %d: %w", seq, err)
+		}
+		return nil
+	}
+	if err := commit(10); err != nil {
+		t.Fatal(err)
+	}
+	burst := map[uint64][]uint32{}
+	for seq := uint64(11); seq <= 20; seq++ {
+		burst[seq] = []uint32{uint32(seq % 2)}
+	}
+	f := &fullStore{conn: conn, partitions: setup.Partitions, router: true, batch: 1, drainBound: 10 * time.Second, burst: burst,
+		record: FullStoreRecord{MaxBytes: provisioned}}
+	_, config, _, err := readFullStoreStream(ctx, conn(native.MailboxStream), native.MailboxStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.setMailboxesLimit(ctx, config, 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	f.record.LoweredAt = new(time.Now().UTC())
+
+	// The server raises the limit at once; its answer reaches the drain 5 s later, and the router
+	// commits past the whole burst in that gap, once the server holds the provisioned limit.
+	held := proxy.SlowAnswers("$JS.API.STREAM.UPDATE."+native.MailboxStream, "", 1, 5*time.Second)
+	committed := make(chan error, 1)
+	go func() {
+		for deadline := time.Now().Add(4 * time.Second); ; testwait.Pause(20 * time.Millisecond) {
+			_, config, _, err := readFullStoreStream(ctx, operators.Conn(native.MailboxStream), native.MailboxStream)
+			if err == nil && string(config["max_bytes"]) == strconv.Itoa(provisioned) {
+				break
+			}
+			if time.Now().After(deadline) {
+				committed <- fmt.Errorf("the server did not raise the limit within 4 s (%v)", err)
+				return
+			}
+		}
+		select {
+		case <-held.Lost():
+			committed <- errors.New("the raise's answer passed on before the router's commit")
+			return
+		default:
+		}
+		committed <- commit(20)
+	}()
+	if _, err := f.drain(ctx, workloadSleep); err != nil {
+		t.Fatalf("the drain: %v", err)
+	}
+	if err := <-committed; err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]int{"0": 5, "1": 5}; !maps.Equal(f.record.Backlog, want) {
+		t.Errorf("the backlog at the drain is %v, want %v: the burst sources above the router's checkpoint before the raise", f.record.Backlog, want)
+	}
 }

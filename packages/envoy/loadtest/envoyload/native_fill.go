@@ -215,20 +215,21 @@ func fullStoreWindowMaxima(from, to time.Time, logs ...[]byte) map[string]int {
 // lowering edit and after the phase's settle; Discard and MaxBytes are ENVOY_MAILBOXES' discard
 // policy and provisioned byte limit, read before the edit, and LoweredTo the limit the edit set, its
 // stored bytes then, at LoweredAt. Burst is how many of the burst's sources reached each partition,
-// a source once for each partition it reaches, of BurstSources stored. RaisedAt is when the limit
-// went back to MaxBytes, LastSource the last source ENVOY_NOTIFICATIONS held then, and Backlog each
-// partition's burst sources above the checkpoint that gates its copies at that moment: its own on
-// the scan arm, and the router's on the read-once arm, where a source above it has no partition
-// yet. Drain is the drain as it ended; DrainFinished whether every checkpoint passed LastSource
-// within drain_bound after the raise, and SourcesAbove how many sources at or below LastSource the
-// lowest of them had not passed then. Commits is each partition's and the router's most checkpoint
-// commits in one second from the raise to the drain's end, by its key's token, and M the one the
-// drain is read by: the router's on the read-once arm, else the most of the partitions'. WindowMax
-// is each partition's largest count of decided sources above its committed checkpoint inside the
-// phase, and the router's own as router, from the replicas' window counts (fullStoreWindowMaxima),
-// nil where no window lay inside the phase. Deletes are the sequences of ENVOY_MAILBOXES the
-// replicas' traced requests deleted during the phase, Gone each stream's sequences gone during it
-// (fullStoreGuard), and Guard "passed" or the guard's refusal, nil before it ran.
+// a source once for each partition it reaches, of BurstSources stored. Backlog is each partition's
+// burst sources above the checkpoint that gates its copies just before the raise, the drain's
+// start: its own on the scan arm, and the router's on the read-once arm, where a source above it
+// has no partition yet. RaisedAt is when the limit went back to MaxBytes, and LastSource the last
+// source ENVOY_NOTIFICATIONS held then. Drain is the drain as it ended; DrainFinished whether every
+// checkpoint passed LastSource within drain_bound after the raise, and SourcesAbove how many
+// sources at or below LastSource the lowest of them had not passed then. Commits is each
+// partition's and the router's most checkpoint commits in one second from the raise to the drain's
+// end, by its key's token, and M the one the drain is read by: the router's on the read-once arm,
+// else the most of the partitions'. WindowMax is each partition's largest count of decided sources
+// above its committed checkpoint inside the phase, and the router's own as router, from the
+// replicas' window counts (fullStoreWindowMaxima), nil where no window lay inside the phase.
+// Deletes are the sequences of ENVOY_MAILBOXES the replicas' traced requests deleted during the
+// phase, Gone each stream's sequences gone during it (fullStoreGuard), and Guard "passed" or the
+// guard's refusal, nil before it ran.
 type FullStoreRecord struct {
 	Batch         int                   `json:"batch"`
 	Before        []FullStoreStreamRead `json:"streams_before"`
@@ -499,12 +500,14 @@ func (f *fullStore) countCommits(ctx context.Context) (func() map[string]int, er
 	}, nil
 }
 
-// drain waits until hold has passed since the lowering edit and the burst is stored, sends
-// ENVOY_MAILBOXES' provisioned limit back, and reads, as the raise left them, ENVOY_NOTIFICATIONS'
-// last source and each partition's burst sources above the checkpoint that gates its copies. It
-// then reads the committed checkpoints every fullStoreDrainPoll until each has passed that last
-// source, or drainBound has passed since the raise, counting their commits meanwhile. The raise
-// goes out even once ctx has ended (raise), so no run leaves the stream full.
+// drain waits until hold has passed since the lowering edit and the burst is stored, reads each
+// partition's burst sources above the checkpoint that gates its copies, then sends
+// ENVOY_MAILBOXES' provisioned limit back and reads, as the raise left it, ENVOY_NOTIFICATIONS' last
+// source. The backlog is read before the raise, at the drain's start, so a checkpoint commit the
+// raise lets through is no part of it. It then reads the committed checkpoints every
+// fullStoreDrainPoll until each has passed that last source, or drainBound has passed since the
+// raise, counting their commits meanwhile. The raise goes out even once ctx has ended (raise), or a
+// read before it has failed, so no run leaves the stream full.
 func (f *fullStore) drain(ctx context.Context, sleep func(context.Context, time.Duration) error) (FullStoreDrain, error) {
 	if err := sleep(ctx, time.Until(f.record.LoweredAt.Add(f.hold))); err != nil {
 		return FullStoreDrain{}, errors.Join(err, f.raise(ctx))
@@ -523,17 +526,9 @@ func (f *fullStore) drain(ctx context.Context, sleep func(context.Context, time.
 		}
 		f.record.M = &m
 	}()
-	if err := f.raise(ctx); err != nil {
-		return FullStoreDrain{}, err
-	}
-	last, _, _, err := readFullStoreStream(ctx, f.conn(bus.Stream), bus.Stream)
-	if err != nil {
-		return FullStoreDrain{}, err
-	}
-	f.record.LastSource = last.LastSeq
 	checkpoints, router, err := f.checkpoints(ctx)
 	if err != nil {
-		return FullStoreDrain{}, err
+		return FullStoreDrain{}, errors.Join(err, f.raise(ctx))
 	}
 	f.record.Backlog = map[string]int{}
 	for p := range f.partitions {
@@ -550,6 +545,14 @@ func (f *fullStore) drain(ctx context.Context, sleep func(context.Context, time.
 			}
 		}
 	}
+	if err := f.raise(ctx); err != nil {
+		return FullStoreDrain{}, err
+	}
+	last, _, _, err := readFullStoreStream(ctx, f.conn(bus.Stream), bus.Stream)
+	if err != nil {
+		return FullStoreDrain{}, err
+	}
+	f.record.LastSource = last.LastSeq
 	deadline := f.record.RaisedAt.Add(f.drainBound)
 	for {
 		d := FullStoreDrain{EndedAt: time.Now().UTC(), Checkpoints: checkpoints, Router: router}
