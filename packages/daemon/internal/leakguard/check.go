@@ -219,10 +219,9 @@ func (r sharedRun) remove() {
 // private-name pass. Under a deployment that names one, and wherever a check is named but cannot
 // be resolved, the answer is the setup failure WhyNoCheck, which refuses the write.
 //
-// Under a deployment's manifest digest the check found must be that check too: the manifest digest
-// of its four files (readHeldCheck: the launcher script, the program, the must-pass lines and the
-// README beside it) must be CheckerVar, or the answer is the setup failure whyOtherCheck, naming
-// both digests. The write then runs those very bytes, written into a copy only this role can reach
+// Under a deployment's manifest digest the digest of the check's home files (readHeldCheck)
+// must match CheckerVar. A mismatch is the setup failure whyOtherCheck, naming both digests.
+// The write then runs those very bytes, written into a copy only this role can reach
 // (privateCopy, under the role's private directory, /tmp where that is not there, or the caller's
 // Options.PrivateCopyBase), and never the directory they were read from: a pod's install is on
 // the issue's scratch, which every role of the pod can write, since they all run as one user, so
@@ -236,7 +235,7 @@ func (r sharedRun) remove() {
 // Where the role is told the pair its pod's install built (BytecodeCheckerVar), the check found
 // must hold that pair too, built from the program the manifest digest just held
 // (readHeldBytecode), or the answer is the setup failure whyOtherCheck. The pair's bytes, as that
-// one read took them, go into the private copy beside the four files, so the check loads its code
+// one read took them, go into the private copy beside the manifest files, so the check loads its code
 // from them and compiles no source, and a pair another role of the pod wrote or changed after the
 // read is never the one that runs.
 //
@@ -256,7 +255,7 @@ func (g *Guard) sharedCheck(what string) (sharedRun, error) {
 	if checker == "" {
 		return sharedRun{path: check}, nil
 	}
-	held, err := readHeldCheck(check)
+	held, err := readHeldCheck(check, value(base, TagVariable))
 	switch {
 	case err != nil:
 		return sharedRun{}, &SetupFailure{What: what, Why: whyOtherCheck,
@@ -326,7 +325,7 @@ func copyBase(base, fallback string) (string, error) {
 	return base, nil
 }
 
-// privateCopy writes the four files h holds into a new directory under copyBase's answer of base
+// privateCopy writes the manifest files h holds into a new directory under copyBase's answer of base
 // and fallback, and answers that directory, with the bytecode pair h holds, where it holds one,
 // under the copy's own bytecodeDir. The directory and bytecodeDir are each set to exactly 0700
 // after creation (os.Chmod). Each file is created anew (programfile.Write): the launcher, which
@@ -356,17 +355,17 @@ func (h heldCheck) privateCopy(base, fallback string) (string, error) {
 		}
 		return nil
 	}
-	for _, name := range ManifestFiles {
+	for name, body := range h.files {
 		mode := os.FileMode(0o400)
 		if name == checkName {
 			mode = 0o500
 		}
-		if err := write(name, mode, h.files[name]); err != nil {
+		if err := write(name, mode, body); err != nil {
 			return "", err
 		}
 	}
 	if h.bytecode != nil {
-		// The pair the guard read beside the four files, where the check's launcher finds it beside
+		// The pair the guard read beside the manifest files, where the check's launcher finds it beside
 		// the module (bytecodeDir), each file read-only: the check loads its code from these bytes
 		// and compiles nothing, and writes nothing under the copy.
 		bytecodePath := filepath.Join(dir, bytecodeDir)

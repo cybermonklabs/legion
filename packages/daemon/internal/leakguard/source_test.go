@@ -11,6 +11,8 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -95,6 +97,80 @@ func sourceOver(url string, mints *atomic.Int32) *Source {
 func answerCheck(t *testing.T) func(w http.ResponseWriter, r *http.Request, tag string) {
 	return func(w http.ResponseWriter, _ *http.Request, tag string) {
 		_, _ = w.Write(wholeCheck(t, marked(tag)))
+	}
+}
+
+func TestSourceUsesTagManifest(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		tag        string
+		config     bool
+		wantConfig bool
+	}{
+		{"leak-check-v68", true, false},
+		{"leak-check-v69", true, true},
+		{"leak-check-v70", true, true},
+		{"leak-check-v69", false, true},
+	} {
+		t.Run(fmt.Sprintf("%s/config=%t", tc.tag, tc.config), func(t *testing.T) {
+			files := theCheck(answersItsHelp)
+			if tc.config {
+				files["gitleaks.toml"] = leakguardtest.Member{Body: "title = 'test'\n", Mode: 0o644}
+			}
+			raw := leakguardtest.GitHubTarball(t, files)
+			fake := serveCheck(t, func(w http.ResponseWriter, _ *http.Request, _ string) { _, _ = w.Write(raw) })
+			var mints atomic.Int32
+			got, err := sourceOver(fake.url, &mints).Get(bound(t), tc.tag)
+			if tc.wantConfig && !tc.config {
+				if err == nil || !strings.Contains(err.Error(), "gitleaks.toml") {
+					t.Fatalf("Source.Get without gitleaks.toml: %v, want a missing config error", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			if _, err := unpackServed(got.Body, dir); err != nil {
+				t.Fatal(err)
+			}
+			names := []string{"public-leak-check.sh", "public_leak_check.py", "README.md", "must-pass-lines.txt"}
+			if tc.wantConfig {
+				names = append(names, "gitleaks.toml")
+			}
+			want := sha256sumLineDigest(t, dir, names)
+			if got.ManifestSHA256 != want {
+				t.Fatalf("Source.Get manifest = %s, want %s for %v", got.ManifestSHA256, want, names)
+			}
+			if err := os.WriteFile(filepath.Join(dir, tagFile), []byte(tc.tag+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			env := []string{TagVariable + "=" + tc.tag, CheckerVar + "=" + want}
+			check, err := Installed(env, dir)
+			if err != nil {
+				t.Fatalf("Installed: %v", err)
+			}
+			g := New(Options{Check: check, Env: env, PrivateCopyBase: t.TempDir()})
+			run, err := g.sharedCheck("verify the copied scanner config")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(run.remove)
+			config, err := os.ReadFile(filepath.Join(run.dir, "gitleaks.toml"))
+			if tc.wantConfig {
+				if err != nil || string(config) != files["gitleaks.toml"].Body {
+					t.Fatalf("private config = %q, %v; want the verified config", config, err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "gitleaks.toml"), []byte("changed\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := Installed(env, dir); err == nil {
+					t.Fatal("Installed accepted an altered config")
+				}
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("private config for old tag = %q, %v; want no config", config, err)
+			}
+		})
 	}
 }
 
@@ -184,7 +260,7 @@ func TestTheServedBodyIsTheDirectoryAloneWithItsDigest(t *testing.T) {
 	if got.Tag != theTag || got.Frames[0].SHA256 != hex.EncodeToString(sum[:]) {
 		t.Fatalf("served frames declaring %s at %s, want %s at the body's SHA-256 %x", got.Frames[0].SHA256, got.Tag, theTag, sum)
 	}
-	manifest, err := Manifest(func(name string) ([]byte, error) {
+	manifest, err := Manifest(theTag, func(name string) ([]byte, error) {
 		member, found := files[name]
 		if !found {
 			return nil, fs.ErrNotExist

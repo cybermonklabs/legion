@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -100,11 +101,12 @@ var errOverLimit = errors.New("over the read limit")
 // Each error is a predicate of the tarball, written to follow
 // `the tarball of <the repository> at <tag> ` in the cause sentence the daemon builds of it
 // (Cause), and comes with no body and no digest.
-func PackTarballManifest(r io.Reader) ([]byte, string, error) {
+func PackTarballManifest(tag string, r io.Reader) ([]byte, string, error) {
 	in := &io.LimitedReader{R: r, N: maxTarballBytes + 1}
 	out := &cappedBuffer{left: maxPackedBytes}
-	sums := make(map[string][sha256.Size]byte, len(ManifestFiles))
-	files, found, err := pack(in, out, sums)
+	manifest := ManifestFiles(tag)
+	sums := make(map[string][sha256.Size]byte, len(manifest))
+	files, found, err := pack(in, out, manifest, sums)
 	switch {
 	case in.N <= 0:
 		return nil, "", fmt.Errorf("is over the %d MiB this daemon reads of one", maxTarballBytes>>20)
@@ -117,7 +119,7 @@ func PackTarballManifest(r io.Reader) ([]byte, string, error) {
 	case files == 0:
 		return nil, "", fmt.Errorf("holds a %s directory with no file", checkDirectory)
 	}
-	digest, err := manifestFromSHA256(func(name string) ([sha256.Size]byte, error) {
+	digest, err := manifestFromSHA256(manifest, func(name string) ([sha256.Size]byte, error) {
 		sum, held := sums[name]
 		if !held {
 			return sum, fs.ErrNotExist
@@ -130,21 +132,12 @@ func PackTarballManifest(r io.Reader) ([]byte, string, error) {
 	return out.buf.Bytes(), digest, nil
 }
 
-func isManifestFile(name string) bool {
-	for _, manifest := range ManifestFiles {
-		if name == manifest {
-			return true
-		}
-	}
-	return false
-}
-
 // pack copies the leak-check directory of the tarball r carries into a gzipped tarball written to
 // w, and answers how many files it wrote and whether the directory was there at all. Each manifest
 // file is hashed into sums, by its name, as its bytes stream into the packed tarball. GitHub's
 // tarball of a repository holds every member under one `<owner>-<repo>-<sha>/` directory, so the
 // members this reads are `<that>/leak-check/…` (memberPath).
-func pack(r io.Reader, w io.Writer, sums map[string][sha256.Size]byte) (files int, found bool, err error) {
+func pack(r io.Reader, w io.Writer, manifest []string, sums map[string][sha256.Size]byte) (files int, found bool, err error) {
 	zipped, err := gzip.NewReader(r)
 	if err != nil {
 		return 0, false, fmt.Errorf("could not be read: %w", err)
@@ -176,8 +169,8 @@ func pack(r io.Reader, w io.Writer, sums map[string][sha256.Size]byte) (files in
 		case tar.TypeDir:
 			err = packed.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: strings.TrimSuffix(rel, "/") + "/", Mode: mode, ModTime: header.ModTime})
 		case tar.TypeReg:
-			manifest := isManifestFile(rel)
-			if manifest {
+			covered := slices.Contains(manifest, rel)
+			if covered {
 				if header.Size > manifestFileLimit {
 					return 0, false, fmt.Errorf("holds the manifest file %q, which is over the %d MiB read limit", rel, manifestFileLimit>>20)
 				}
@@ -187,7 +180,7 @@ func pack(r io.Reader, w io.Writer, sums map[string][sha256.Size]byte) (files in
 			}
 			err = packed.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: rel, Mode: mode, Size: header.Size, ModTime: header.ModTime})
 			if err == nil {
-				if !manifest {
+				if !covered {
 					_, err = io.Copy(packed, archive)
 				} else {
 					sum := sha256.New()
@@ -684,9 +677,8 @@ func firstLine(printed string) string {
 // With a pin and CheckerVar it answers a *SetupFailure, naming the pin and what the install holds,
 // each as shownText shows it, where the check is absent, where its tag file cannot be read (naming
 // why), where the install records no tag, where it records another tag, and where the install's
-// manifest digest (readHeldCheck: the launcher script, the program, the must-pass lines and the
-// README) is not the deployment's or cannot be read: a role whose check is not the pin's, or not
-// the one the deployment named by its manifest digest (Setting.ManifestSHA256), runs no agent.
+// manifest digest (readHeldCheck) is unreadable or differs from the deployment's
+// digest (Setting.ManifestSHA256). A role whose check fails either check runs no agent.
 // Where env also names the pair the pod's launcher built (BytecodeCheckerVar), the install must
 // hold that pair, built from the program the manifest digest just held (readHeldBytecode), or the
 // answer is a *SetupFailure naming why: a role whose pair is missing, or one another role wrote
@@ -718,7 +710,7 @@ func Installed(env []string, dir string) (string, error) {
 			Why: fmt.Sprintf("%s=%s, and the install at %s is of %s", TagVariable, shownText(pin), shownText(dir), shownText(tag))}
 	}
 	checker := value(env, CheckerVar)
-	held, err := readHeldCheck(check)
+	held, err := readHeldCheck(check, pin)
 	switch {
 	case err != nil:
 		return "", &SetupFailure{What: installWhat,
