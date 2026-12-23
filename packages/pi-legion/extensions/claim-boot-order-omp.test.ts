@@ -1,11 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readdir, readFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { ROLE_TOPIC_PREFIX } from "@legion/contracts";
 import { hasErrnoCode } from "@legion/envoy-client/errors";
 import {
   type Block,
+  bunOptionsPath,
   type Cleanup,
   call,
   deleteRelayCapturingStreams,
@@ -164,6 +165,7 @@ interface Worker {
   claimSteps(): Promise<z.infer<typeof ClaimStepSchema>[]>;
   /** When the host stamped the role claim's transcript entry, in `Date.now()` time. */
   roleClaimedAt(): Promise<number>;
+  readonly initialRegistrationError?: () => Promise<string>;
   readonly exited: Promise<number>;
   readonly pid: number;
   holder(): string;
@@ -193,6 +195,8 @@ async function startWorker(options: {
   readonly resetBeforeWrite?: boolean;
   readonly conditional503?: boolean;
   readonly firstRegistrationRefusedAt?: string;
+  readonly daemonURL?: string;
+  readonly onDeregister?: (session: string) => void;
 }): Promise<Worker> {
   const { binary, nats } = setup();
   const { root, home, workspace, sessions } = await ompRoot(
@@ -258,7 +262,6 @@ async function startWorker(options: {
   const turns: Turn[] = [];
   const bootOrder: string[] = [];
   let armedBeforeReady: boolean | undefined;
-  let registrationAttempts = 0;
   /** The claim boot's own record of its deferred step as it stands: only its finished lines, since
    * the pane may still be writing it, and none while the boot has written none. */
   const readClaimSteps = async (): Promise<z.infer<typeof ClaimStepSchema>[]> => {
@@ -272,7 +275,7 @@ async function startWorker(options: {
   let grants = 0;
   let claimCount = 0;
   const claimPaths: string[] = [];
-  const { base } = serveStandin(cleanup, async (url, body) => {
+  const { base } = serveStandin(cleanup, async (url, body, request) => {
     if (url.pathname === "/anthropic/v1/messages") {
       const index = turns.length;
       const answer = Promise.withResolvers<string>();
@@ -287,9 +290,6 @@ async function startWorker(options: {
     }
     if (url.pathname.startsWith("/anthropic/")) return Response.json({ data: [] });
     if (url.pathname === "/legion/v1/claims/register") {
-      if (++registrationAttempts === 1 && options.firstRegistrationRefusedAt !== undefined) {
-        return Response.redirect(options.firstRegistrationRefusedAt, 307);
-      }
       return Response.json({
         ...registered,
         claimToken: CLAIM_TOKEN,
@@ -329,6 +329,10 @@ async function startWorker(options: {
     // stand-in does not serve, and it is refused.
     if (!url.pathname.startsWith("/v1/")) {
       return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 });
+    }
+    if (request.method === "DELETE" && url.pathname.startsWith("/v1/sessions/")) {
+      options.onDeregister?.(url.pathname.slice("/v1/sessions/".length));
+      return new Response(null, { status: 204 });
     }
     const sid = typeof body.session_id === "string" ? body.session_id : "";
     if (url.pathname === "/v1/roles/set" || url.pathname === "/v1/roles/set-if-holder") {
@@ -392,6 +396,28 @@ async function startWorker(options: {
     for (const turn of turns) turn.reply("Case over.");
   });
   await writeStandinProfile(home, base);
+  const refusalFile = path.join(state, "registration-refusal");
+  let preload: string | undefined;
+  if (options.firstRegistrationRefusedAt !== undefined) {
+    preload = bunOptionsPath(path.join(root, "refuse-first-registration.js"));
+    await writeFile(
+      preload,
+      `const fetchOnWire = globalThis.fetch;
+let first = true;
+globalThis.fetch = async (input, init) => {
+  if (!first || String(input) !== ${JSON.stringify(`${base}/legion/v1/claims/register`)})
+    return fetchOnWire(input, init);
+  first = false;
+  try {
+    return await fetchOnWire(${JSON.stringify(options.firstRegistrationRefusedAt)}, init);
+  } catch (error) {
+    await Bun.write(${JSON.stringify(refusalFile)}, String(error.code));
+    throw error;
+  }
+};
+`
+    );
+  }
 
   const responses = new Map<string, PromiseWithResolvers<Record<string, unknown>>>();
   const closed: { error?: unknown } = {};
@@ -404,7 +430,8 @@ async function startWorker(options: {
       workspace,
       sessions,
       env: {
-        LEGION_DAEMON_URL: base,
+        LEGION_DAEMON_URL: options.daemonURL ?? base,
+        ...(preload === undefined ? {} : { BUN_OPTIONS: `--preload ${preload}` }),
         LEGION_ROLE: ROLE,
         LEGION_TREE: TREE,
         LEGION_ISSUE: ISSUE,
@@ -457,6 +484,9 @@ async function startWorker(options: {
   let taken = 0;
   let prompt: Record<string, unknown> | undefined;
   return {
+    ...(preload === undefined
+      ? {}
+      : { initialRegistrationError: () => readFile(refusalFile, "utf8") }),
     turns,
     exited: rpc.exited,
     pid: rpc.pid,
@@ -556,8 +586,27 @@ test.skipIf(skip)(
     );
     const tools = z.array(z.object({ name: z.string() })).parse(turn.request.body.tools);
     expect(tools.map((tool) => tool.name)).toContain("legion");
-    expect(worker.bootOrder()).toContain("ready");
+    expect(await worker.initialRegistrationError?.()).toBe("ECONNREFUSED");
     turn.reply("The worker has Legion.");
+  },
+  COLD_PANE_GUARD_MS
+);
+
+test.skipIf(skip)(
+  "a worker exits without a turn and deregisters when the daemon stays unreachable",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const deregistered: string[] = [];
+    const worker = await startWorker({
+      boundMs: 120_000,
+      daemonURL: refusingOrigin(),
+      onDeregister: (session) => deregistered.push(session),
+    });
+    worker.deliver(TASK);
+    expect(await worker.exited).not.toBe(0);
+    expect(deregistered).toHaveLength(1);
+    expect(worker.turns).toEqual([]);
+    expect(await worker.stderrAtExit()).toContain("claims/register did not answer within");
   },
   COLD_PANE_GUARD_MS
 );

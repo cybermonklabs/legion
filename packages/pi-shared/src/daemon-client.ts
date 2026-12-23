@@ -931,6 +931,12 @@ const PLUGIN_CONTRACT_HEADER = "Legion-Plugin-Contract";
 const DAEMON_CONTRACT_HEADER = "Legion-Daemon-Contract";
 const STATE_CLAIM_HEADER = "Legion-Claim";
 
+export class LegionRegistrationNotSentError extends Error {
+  constructor(cause: Error) {
+    super(cause.message, { cause });
+  }
+}
+
 /** The contract the daemon stated on an answer, or `undefined` where it stated none or stated
  * what is no positive whole number. A daemon older than the header states none. */
 function statedContract(headers: Headers): number | undefined {
@@ -971,16 +977,33 @@ export function createLegionDaemonClient(
       reader === undefined
         ? {}
         : { Authorization: `Bearer ${reader.secret}`, [STATE_CLAIM_HEADER]: reader.claimToken };
-    const response = await fetchFn(`${endpoint}${path}${query}`, {
-      method,
-      headers: {
-        [PLUGIN_CONTRACT_HEADER]: String(pluginContract),
-        ...credential,
-        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-      },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      ...(signal === undefined ? {} : { signal }),
-    });
+    const registering = path === "/legion/v1/claims/register";
+    let response: Response;
+    try {
+      response = await fetchFn(`${endpoint}${path}${query}`, {
+        method,
+        headers: {
+          [PLUGIN_CONTRACT_HEADER]: String(pluginContract),
+          ...credential,
+          ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        ...(signal === undefined ? {} : { signal }),
+        // A refusal from a redirect target would say nothing about the first recipient.
+        ...(registering ? { redirect: "manual" } : {}),
+      });
+    } catch (error) {
+      if (
+        registering &&
+        !signal?.aborted &&
+        error instanceof Error &&
+        "code" in error &&
+        (error.code === "ECONNREFUSED" || error.code === "ConnectionRefused")
+      ) {
+        throw new LegionRegistrationNotSentError(error);
+      }
+      throw error;
+    }
     const text = await response.text();
     const daemonContract = statedContract(response.headers);
     if (response.ok)

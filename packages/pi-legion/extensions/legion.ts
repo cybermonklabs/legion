@@ -98,7 +98,7 @@ import {
   rereadRecords,
 } from "../src/controller-open-records";
 import { createControllerSession } from "../src/controller-session";
-import { ompHostStop } from "../src/host-stop";
+import { ompHostStop, quitOmpHost } from "../src/host-stop";
 import { createModelFallback } from "../src/model-fallback";
 import { RepositorySkills } from "../src/repository-skills";
 import { SkillCollections, sessionSkills } from "../src/role-skills";
@@ -146,9 +146,12 @@ process.once("exit", () => repositorySkills.dispose());
 // test can substitute a throwing stand-in without killing the test runner. The stall watch's
 // last step reaches this same seam, since that exit is the one the daemon reads as a death.
 // Production callers never override it.
-let exitProcess: (code: number) => never = (code) => process.exit(code) as never;
-export function setLegionBootstrapExitForTests(hook: (code: number) => never): void {
-  exitProcess = hook;
+const nativeExit = (code: number): never => process.exit(code) as never;
+let exitProcess = nativeExit;
+let quitHost: (code: number) => Promise<void> | undefined = quitOmpHost;
+export function setLegionBootstrapExitForTests(hook?: (code: number) => never): void {
+  exitProcess = hook ?? nativeExit;
+  quitHost = hook === undefined ? quitOmpHost : () => undefined;
 }
 
 // The process table the stall watch reads its evidence from and ends a stuck call's processes
@@ -529,13 +532,13 @@ export default function legionExtension(pi: PiApi): void {
     cyberPolicyRefusal,
   });
 
-  // A root architect's or phase worker's claim, and the operator-launched controller's. Each exit
-  // a failed claim makes waits for the host's stop where that stop has begun (`ompHostStop`).
+  // A worker whose registration failed must deregister its Envoy session before it can exit.
   const claimSession = createClaimSession({
     daemon: roleDaemon,
     persistedTranscript,
     exitProcess: (code) => exitProcess(code),
     hostStop: ompHostStop,
+    startShutdown: () => quitHost(1),
   });
   const controllerSession = createControllerSession({
     daemon: roleDaemon,

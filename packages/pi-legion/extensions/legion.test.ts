@@ -496,7 +496,7 @@ afterEach(async () => {
   natsConnectGates.clear();
   scheduledTimeouts.splice(0);
   widgetCalls.splice(0);
-  setLegionBootstrapExitForTests((code) => process.exit(code) as never);
+  setLegionBootstrapExitForTests();
   // The budgets a capability test shortened; production never sets them, and no later test may
   // inherit a 20 ms check.
   setLegionCapabilityBudgetsForTests(undefined);
@@ -4898,24 +4898,25 @@ describe.skipIf(skip)("Legion OMP extension", () => {
   }
 
   for (const status of [500, 503]) {
-    test(`a ${status} at claims/register propagates and the process stays for the registration deadline`, async () => {
+    test(`a ${status} at claims/register stops the worker without replaying`, async () => {
       const pane = await claimPane({
         role: "implementer",
         sessionId: `ses_daemon_${status}`,
         register: () => Response.json({ error: "register failed" }, { status }),
       });
 
-      await expect(pane.start()).rejects.toThrow(
-        `POST /legion/v1/claims/register failed with ${status}: register failed`
-      );
-      expect(pane.exits).toEqual([]);
+      await expect(pane.start()).rejects.toThrow("process would exit");
+      expect(pane.exits).toEqual([1]);
+      expect(daemonRequests(pane.requests).map((request) => request.path)).toEqual([
+        "/legion/v1/claims/register",
+      ]);
       expect(pane.errors).toEqual([
         `[legion] claims/register registration failed (${status}): register failed`,
       ]);
     });
   }
 
-  test("a registration that never reached the daemon propagates and the process stays", async () => {
+  test("a registration with an unknown transport outcome stops the worker without replaying", async () => {
     const pane = await claimPane({
       role: "implementer",
       sessionId: "ses_unreachable",
@@ -4924,8 +4925,12 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       },
     });
 
-    await expect(pane.start()).rejects.toThrow("fetch failed");
-    expect(pane.exits).toEqual([]);
+    await expect(pane.start()).rejects.toThrow("process would exit");
+    expect(pane.exits).toEqual([1]);
+    expect(pane.errors).toEqual(["[legion] claims/register registration failed: fetch failed"]);
+    expect(daemonRequests(pane.requests).map((request) => request.path)).toEqual([
+      "/legion/v1/claims/register",
+    ]);
   });
 
   test("claims/ready is retried on a 5xx and on a transport failure, three attempts a second apart", async () => {
