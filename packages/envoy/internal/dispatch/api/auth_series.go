@@ -64,7 +64,7 @@ func registerAuthSeconds(registry *metrics.Registry) *metrics.Histogram {
 		return nil
 	}
 	return registry.NewHistogram(authSecondsMetric,
-		"Time each request, and each socket upgrade, spent resolving its credential and in the limited-token and scope gates, summed over every place it did so and never counting its handler's work between them, by the credential it presented: cookie, iap, header, personal_token, broker_token, shared_token, service_token or none.",
+		"Time each request, and each socket upgrade, spent resolving its credential and in the limited-token and scope gates, summed over every place it did so and never counting its handler's work between them, by the credential it presented: cookie, header, personal_token, broker_token, shared_token, service_token or none.",
 		authSecondsBuckets)
 }
 

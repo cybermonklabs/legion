@@ -58,6 +58,21 @@ func authCounts(t *testing.T, registry *metrics.Registry) map[authCredential]int
 	return counts
 }
 
+func TestAuthDurationHelpDoesNotAdvertiseTheRemovedCredential(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	registerAuthSeconds(registry).Observe(0.01, [2]string{"credential", "cookie"})
+	for line := range strings.Lines(scrape(t, registry)) {
+		if strings.HasPrefix(line, "# HELP "+authSecondsMetric+" ") {
+			if !strings.Contains(line, "cookie") || strings.Contains(line, ", iap,") {
+				t.Fatalf("authentication metric help = %q; want the supported cookie credential and no IAP label", line)
+			}
+			return
+		}
+	}
+	t.Fatal("the authentication metric emitted no help line")
+}
+
 // requireAuthMoved fails unless the series' counts moved from before to after by want under each
 // label, and by nothing under any other: what names the requests that moved them.
 func requireAuthMoved(t *testing.T, what string, before, after, want map[authCredential]int64) {

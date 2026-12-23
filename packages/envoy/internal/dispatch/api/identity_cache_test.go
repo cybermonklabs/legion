@@ -330,7 +330,7 @@ type cacheRow struct {
 }
 
 // cacheRows are the credentials the cache keeps: a sign-in cookie whose membership is confirmed, a
-// personal token that writes, a read-only one, header identity and Identity-Aware Proxy's.
+// personal token that writes, a read-only personal token, and header identity.
 func cacheRows() []cacheRow {
 	const cookiePerson = "cookie.person@d.example"
 	tokenRow := func(scopes []string) func(t *testing.T, off bool) (*cacheProcess, func() *http.Request) {

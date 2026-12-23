@@ -14,7 +14,7 @@ Pulumi language needs only the Pulumi CLI:
 | `envoy-infra:aws:EventStore` | Legion's event store: ClickHouse and its bus reader on one EC2 instance, with ClickHouse's data on an EBS volume that outlives the instance; it makes the network you do not name, and always its group, its logins and their secrets, its role and its log group: see [aws:EventStore](#awseventstore). |
 | `envoy-infra:gcp:NatsHub` | A NATS server with JetStream on one Google Cloud VM that joins a tailnet, where its clients reach it: see [docs/nats-hub.md](docs/nats-hub.md), which says what it deploys, its inputs and how it is updated, with an example. |
 | `envoy-infra:gcp:ClusteredNatsHub` | NATS with JetStream as three servers on a GKE cluster, one per zone, through the `nats` Helm chart, with an optional session listener, which the hub runs as a workload of its own, and an optional tailnet entry whose hosts forward the tailnet's connections to NATS and to that listener; without the tailnet entry the listener is reached inside the cluster alone: see [gcp:ClusteredNatsHub](#gcpclusterednatshub). |
-| `envoy-infra:gcp:Dispatch` | Dispatch on GKE Autopilot, with Cloud SQL, served over a tailnet and, only to the namespaces `allowedNamespaces` names, inside its cluster; at `publicOrigin`, an address an entrance of the deployment's own serves, with Google sign-in, beside the tailnet name or alone, or behind Identity-Aware Proxy with the tailnet inputs unset; at the other addresses `servedOrigins` lists, and no more at the ones `formerOrigins` lists; inside that cluster alone with the tailnet inputs and `publicOrigin` unset, or the cluster alone with `clusterOnly`. It makes its own cluster and its own Cloud SQL instance, or uses a GKE cluster (`existingCluster`), a Cloud SQL instance (`existingDatabaseInstance`), or both, that another program makes: see [gcp:Dispatch](#gcpdispatch). |
+| `envoy-infra:gcp:Dispatch` | Dispatch on GKE Autopilot, with Cloud SQL, served over a tailnet and, only to the namespaces `allowedNamespaces` names, inside its cluster; at `publicOrigin`, an address an entrance of the deployment's own serves, with Google sign-in, beside the tailnet name or alone; at the other addresses `servedOrigins` lists, and no more at the ones `formerOrigins` lists; inside that cluster alone with the tailnet inputs and `publicOrigin` unset, or the cluster alone with `clusterOnly`. It makes its own cluster and its own Cloud SQL instance, or uses a GKE cluster (`existingCluster`), a Cloud SQL instance (`existingDatabaseInstance`), or both, that another program makes: see [gcp:Dispatch](#gcpdispatch). |
 | `envoy-infra:gcp:EventStore` | Legion's event store on a GKE cluster: one ClickHouse server with ClickHouse Keeper inside it, on a retained disk, whose schema Dispatch applies at its start, and the bus reader, Redpanda Connect, which inserts every message of the event bus's two ClickHouse durables: see [gcp:EventStore](#gcpeventstore). |
 
 The shared listener creates the `ENVOY_NOTIFICATIONS` stream when it starts.
@@ -1736,7 +1736,7 @@ A link at one is a reference.
 `formerOrigins` lists the addresses Dispatch served before and serves no more.
 It renders `DISPATCH_FORMER_ORIGINS` right after `DISPATCH_SERVED_ORIGINS`, or right after `DISPATCH_SERVER_URL` where that renders none.
 A link written at one is still a reference, so it keeps its target.
-A request at one is not served: `/auth/start` and `/auth/callback` answer 404, every write that carries a session cookie or an Identity-Aware Proxy assertion answers 403 `invalid request origin`, and a proof that names it is refused.
+A request at one is not served: `/auth/start` and `/auth/callback` answer 404, every write that carries a session cookie answers 403 `invalid request origin`, and a proof that names it is refused.
 So a former address passes no cookie check, no sign-in and no proof check, and the Google client lists no callback of it.
 
 No two of the canonical address, the front door's name, `servedOrigins` and `formerOrigins` share a host, compared by name at any port, as Dispatch compares them when it starts.
@@ -1787,11 +1787,9 @@ groups. The name is a Compute Engine resource name, a lowercase letter, then up 
 letters, digits or hyphens, the last not a hyphen. With both unset, the component renders what it
 rendered before they existed.
 
-`iapAudience`, unset by default, turns on the IAP door: a browser reaches Dispatch through
-[Identity-Aware Proxy](https://cloud.google.com/iap/docs/signed-headers-howto) on the
-deployment's load balancer, and Dispatch names the person from the signed header IAP adds to
-each request it lets through, `x-goog-iap-jwt-assertion`, which Dispatch verifies itself. It is the
-audience that header's token carries for a backend service,
+`iapAudience`, unset by default, renders legacy settings for older Dispatch builds that support
+[Identity-Aware Proxy](https://cloud.google.com/iap/docs/signed-headers-howto). It is the signed
+header's audience for a backend service,
 `/projects/<project number>/global/backendServices/<backend service id>`, both numbers, and may
 come from another resource or stack, such as one built from the backend service's own id; once it
 resolves, a value of any other form is refused naming `iapAudience`, and one holding an nkey seed
@@ -1810,9 +1808,9 @@ settings. To use those builds, remove the Identity-Aware Proxy entrance and `iap
 and configure Dispatch's own Google sign-in. With `iapAudience` unset none of the three
 variables renders, and Dispatch keeps its default identity.
 
-IAP guards only the requests that come through the load balancer. The pods of `allowedNamespaces`,
-and the addresses of `loadBalancerSourceRanges`, reach the app's Service on 8766 directly, without
-passing IAP, since the app's NetworkPolicy admits them there. So behind the IAP door a person's
+With older builds, IAP guards only requests through the load balancer. Pods from `allowedNamespaces`
+and sources in `loadBalancerSourceRanges` can reach the Service on port 8766 without passing IAP.
+So behind the IAP door a person's
 identity is only as strong as Dispatch's own check of `x-goog-iap-jwt-assertion`: every request
 without a header IAP signed for `iapAudience` is refused by that check, and nothing in front of the
 app refuses it first. Keep `allowedNamespaces` to the namespaces whose pods call Dispatch, and
@@ -3439,7 +3437,7 @@ agent tokens: its app has no `DISPATCH_SIGNIN_*` setting, so nobody signs in thr
 every request that needs a person answers `401 NO_IDENTITY`, one carrying a `dsession` cookie from
 a stack that ran sign-in before included.
 
-A stack behind the IAP door sets no tailnet input and no Google client, and sets `publicOrigin`,
+For an older Dispatch build that still supports IAP, an IAP stack sets no tailnet input or Google client. It sets `publicOrigin`,
 the origin its own load balancer serves, `loadBalancerSourceRanges`, the ranges that load
 balancer's proxies and health checks reach the app's pods from, `networkEndpointGroupName`, the
 group its backend service takes as its backend, `iapAudience`, the audience of that backend
