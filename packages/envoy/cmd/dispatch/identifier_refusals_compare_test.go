@@ -9950,19 +9950,33 @@ func identifierListedKeyRow(table, leftKey string, rByKey map[string]r4TableRow,
 	return found, entry, found != ""
 }
 
+// resolveR4RightRowKey is the key of the right row the left row keyed leftKey pairs with: the row
+// the binder pairs it with (resolveR4BoundRightRowKey), else the right row of the left key's own
+// value. A pair the binder holds is evidence of which row is which, and an equal key is not: two
+// stacks draw their serial keys apart, so one side's graph_tuples seq 1209 can be another row than
+// the other side's seq 1209.
 func resolveR4RightRowKey(table, leftKey string, rightByKey map[string]r4TableRow, binder *identifierIDBinder) (string, bool) {
-	if binder != nil {
-		if paired, ok := binder.rows[table][leftKey]; ok {
-			if _, exists := rightByKey[paired]; exists {
-				return paired, true
-			}
-		}
+	if key, ok := resolveR4BoundRightRowKey(table, leftKey, rightByKey, binder); ok {
+		return key, true
 	}
 	if _, ok := rightByKey[leftKey]; ok {
 		return leftKey, true
 	}
+	return "", false
+}
+
+// resolveR4BoundRightRowKey is the key of the right row the binder pairs the left row keyed leftKey
+// with: the row pair row pairing recorded, the key a pair binds whole, or the key with each part the
+// binder pairs written as its partner (r4BoundRowKey). It answers false where none of them names a
+// right row.
+func resolveR4BoundRightRowKey(table, leftKey string, rightByKey map[string]r4TableRow, binder *identifierIDBinder) (string, bool) {
 	if binder == nil {
 		return "", false
+	}
+	if paired, ok := binder.rows[table][leftKey]; ok {
+		if _, exists := rightByKey[paired]; exists {
+			return paired, true
+		}
 	}
 	if mapped, ok := binder.leftToRight[leftKey]; ok {
 		if _, exists := rightByKey[mapped]; exists {
@@ -9975,6 +9989,22 @@ func resolveR4RightRowKey(table, leftKey string, rightByKey map[string]r4TableRo
 		}
 	}
 	return "", false
+}
+
+// identifierGeneratedKey reports whether every part of key is a decimal integer under a column whose
+// numbers its database draws for its own rows (identifierGeneratedNumberMember): graph_tuples' seq,
+// events' id. Such a key names the same row on two stacks only where a binding says so.
+func identifierGeneratedKey(key string) bool {
+	if len(identifierRowKeyColumns(key)) == 0 {
+		return false
+	}
+	for part := range strings.SplitSeq(key, ",") {
+		column, value, _ := strings.Cut(part, "=")
+		if !identifierGeneratedNumberMember(column, nil) || !identifierDecimalInteger(value) {
+			return false
+		}
+	}
+	return true
 }
 
 // r4KeyRewrite is one column=value part of a row key that r4BoundRowKey writes as the right side's
@@ -17541,7 +17571,12 @@ func (c *identifierEffectContext) pairPartialChanges(res *identifierComparisonRe
 // (pairOwnProofs): its key holds the request's URL, whose generated ids the signature sets aside, so
 // a signature would pair the proofs of two requests to different paths. A row a window deleted of a
 // table with no primary key whose unique index names it pairs only by that index
-// (pairDeletedByIndex), never by its place among rows alike.
+// (pairDeletedByIndex), never by its place among rows alike. A row keyed by numbers its database
+// draws (identifierGeneratedKey) pairs by its contents before its key is read as it stands: two
+// stacks draw those numbers apart, so the other side's row of an equal key may be another row. A
+// pair whose two keys are equal is recorded as a row pair, so resolution takes the pair the
+// contents made; a row the contents pair with none is left to its own key (resolveR4RightRowKey),
+// and the comparison names each of its columns that differs, or the row where no key names one.
 func (c *identifierEffectContext) pairRows(res *identifierComparisonResult) {
 	left, right, binder := c.left.Tables, c.right.Tables, c.binder
 	for progress := true; progress; {
@@ -17557,8 +17592,12 @@ func (c *identifierEffectContext) pairRows(res *identifierComparisonResult) {
 			matched := map[string]bool{}
 			var lFree []r4TableRow
 			for _, row := range left[table] {
-				if key, ok := resolveR4RightRowKey(table, row.Key, rByKey, binder); ok {
+				if key, ok := resolveR4BoundRightRowKey(table, row.Key, rByKey, binder); ok {
 					matched[key] = true
+					continue
+				}
+				if _, ok := rByKey[row.Key]; ok && !identifierGeneratedKey(row.Key) {
+					matched[row.Key] = true
 					continue
 				}
 				lFree = append(lFree, row)
@@ -17590,6 +17629,13 @@ func (c *identifierEffectContext) pairRows(res *identifierComparisonResult) {
 					continue
 				}
 				for i := range ls {
+					if ls[i].Key == rs[i].Key {
+						if binder.rows[table][ls[i].Key] != rs[i].Key {
+							binder.pairRow(table, ls[i].Key, rs[i].Key)
+							progress = true
+						}
+						continue
+					}
 					records, fresh := identifierBindRowIdentity(table, ls[i], rs[i], binder, c.listedKeyColumns(table))
 					if !fresh {
 						continue
@@ -22676,6 +22722,107 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 		return identifierComparisonConfig{IDBinder: binder}
 	}
+
+	t.Run("serial-keys-two-stacks-drew-apart-pair-by-their-rows", func(t *testing.T) {
+		// refusal-build r01-post-api-v2-issues-actor-id/ordinary of census 22 at 76b7a137: B accepted
+		// three lone-CR deliveries that H refused, so B's events and graph_tuples ran 3 ahead of H's,
+		// and B's issue tuples held the seqs of H's spec tuples.
+		type tuple struct{ kind, fromKind, fromID, toKind, toID string }
+		issue := []tuple{
+			{"visibility", "issue", "K-1", "value", "project"}, {"state", "issue", "K-1", "value", "live"}, {"project", "issue", "K-1", "value", "K"},
+			{"visibility", "artifact", "K-1/spec", "value", "project"}, {"state", "artifact", "K-1/spec", "value", "live"}, {"project", "artifact", "K-1/spec", "value", "K"},
+		}
+		// refusal-build r01-post-api-v2-comments-id-replies-actor-id/ordinary of the same run.
+		reply := []tuple{
+			{"visibility", "comment", "C-1", "value", "project"}, {"state", "comment", "C-1", "value", "live"}, {"project", "comment", "C-1", "value", "K"},
+			{"authored_by", "comment", "C-1", "session", "0195d1a0-3242-7000-8000-00000000a002"},
+		}
+		side := func(win identifierTimeWindow, events map[int]string, event, first int, tuples []tuple) identifierObservedAnswer {
+			rows := map[string][]r4TableRow{}
+			for _, id := range slices.Sorted(maps.Keys(events)) {
+				rows["events"] = append(rows["events"], r4TableRow{Key: fmt.Sprintf("id=%d", id), Columns: map[string]any{"operation": "added", "after": map[string]any{
+					"id": json.Number(strconv.Itoa(id)), "type": events[id],
+				}}})
+			}
+			for i, written := range tuples {
+				seq := first + i
+				rows["graph_tuples"] = append(rows["graph_tuples"], r4TableRow{Key: fmt.Sprintf("seq=%d", seq), Columns: map[string]any{"operation": "added", "after": map[string]any{
+					"seq": json.Number(strconv.Itoa(seq)), "kind": written.kind, "from_kind": written.fromKind, "from_id": written.fromID,
+					"to_kind": written.toKind, "to_id": written.toID, "source_event": json.Number(strconv.Itoa(event)),
+				}}})
+			}
+			return answerOf(delta(win, 0, nil, map[string][]map[string]any{}, rows))
+		}
+		created := func(id int) map[int]string { return map[int]string{id: "issue.created"} }
+		bToH := func(t *testing.T, l, r identifierObservedAnswer, cfg identifierComparisonConfig) identifierComparisonResult {
+			t.Helper()
+			cfg.Mode = compareBToH
+			answered := make(chan identifierComparisonResult, 1)
+			go func() { answered <- compareIdentifierAnswersUnrecorded(l, r, cfg) }()
+			select {
+			case res := <-answered:
+				return res
+			case <-time.After(10 * time.Second):
+				t.Fatal("the comparison did not return in 10 s: row pairing repeats without end")
+				return identifierComparisonResult{}
+			}
+		}
+		seqPairs := func(res identifierComparisonResult) int {
+			n := 0
+			for _, b := range res.Bindings {
+				if b.Kind == "row-identity" && b.Source == "graph_tuples.seq" {
+					n++
+				}
+			}
+			return n
+		}
+		with := func(tuples []tuple, i int, fromID string) []tuple {
+			out := slices.Clone(tuples)
+			out[i].fromID = fromID
+			return out
+		}
+
+		b := side(lWin, created(66), 66, 1209, issue)
+		if res := bToH(t, b, side(rWin, created(63), 63, 1206, issue), identifierComparisonConfig{}); !res.Equal || seqPairs(res) != 6 {
+			t.Fatalf("the same tuples in the same order, H's seqs 3 below B's, must pair by their rows and bind each seq: %v %v", res.Differences, res.Bindings)
+		}
+		if res := bToH(t, side(lWin, created(40), 40, 1079, reply), side(rWin, created(37), 37, 1076, reply), identifierComparisonConfig{}); !res.Equal || seqPairs(res) != 4 {
+			t.Fatalf("a reply's tuples, H's seqs 3 below B's, must pair by their rows and bind each seq: %v %v", res.Differences, res.Bindings)
+		}
+		for _, first := range []int{1209, 11813} {
+			if res := bToH(t, b, side(rWin, created(63), 63, first, issue), identifierComparisonConfig{}); !res.Equal {
+				t.Errorf("the same tuples at H's seq %d must pair: %v", first, res.Differences)
+			}
+		}
+
+		if res := bToH(t, b, side(rWin, created(63), 63, 1209, with(issue, 3, "K-1/plan")), identifierComparisonConfig{}); res.Equal || !located(res, "table:graph_tuples[seq=1212].after.from_id") {
+			t.Errorf("a tuple whose contents differ at the same seq must fail at its column: %v", res.Differences)
+		}
+		if res := bToH(t, b, side(rWin, created(63), 63, 1206, with(issue, 3, "K-1/plan")), identifierComparisonConfig{}); res.Equal || !rowUnpaired(res, "graph_tuples") {
+			t.Errorf("a tuple whose contents differ, H's seqs 3 below B's, must stay unpaired: %v", res.Differences)
+		}
+		if res := bToH(t, b, side(rWin, created(63), 63, 1206, issue[:5]), identifierComparisonConfig{}); res.Equal || !located(res, "table:graph_tuples[seq=1214]") {
+			t.Errorf("a tuple H lacks must fail naming B's row: %v", res.Differences)
+		}
+		extra := append(slices.Clone(issue), tuple{"part_of", "issue", "K-1", "value", "K"})
+		if res := bToH(t, b, side(rWin, created(63), 63, 1206, extra), identifierComparisonConfig{}); res.Equal || !located(res, "table:graph_tuples[seq=1212]") {
+			t.Errorf("a tuple only H wrote must fail naming H's row: %v", res.Differences)
+		}
+
+		// B's event 66 is bound to H's 63, and H's own event 66 is another event: the pair wins over
+		// the equal key.
+		events := func(win identifierTimeWindow, ids map[int]string) identifierObservedAnswer {
+			return side(win, ids, 0, 0, nil)
+		}
+		l := events(lWin, map[int]string{66: "issue.created", 69: "issue.updated"})
+		if res := bToH(t, l, events(rWin, map[int]string{63: "issue.created", 66: "issue.updated"}), bindPairs(t, [3]string{"66", "63", "events.id"})); !res.Equal {
+			t.Errorf("a bound event must pair with its partner, not with the other side's event of its own id: %v", res.Differences)
+		}
+		if res := bToH(t, l, events(rWin, map[int]string{63: "issue.updated", 66: "issue.created"}), bindPairs(t, [3]string{"66", "63", "events.id"})); res.Equal || !located(res, "table:events[id=66].after.type") {
+			t.Errorf("a bound event whose partner differs must fail at its column: %v", res.Differences)
+		}
+	})
+
 	oneRow := func(win identifierTimeWindow, table, key string, after map[string]any) identifierObservedAnswer {
 		return answerOf(delta(win, 0, nil, map[string][]map[string]any{}, map[string][]r4TableRow{table: {{Key: key, Columns: map[string]any{"operation": "added", "after": after}}}}))
 	}

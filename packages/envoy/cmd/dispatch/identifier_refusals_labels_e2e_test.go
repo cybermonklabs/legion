@@ -220,7 +220,12 @@ var identifierRouteWriteTables = map[string][][]string{
 	"POST /api/v1/issues/{key}/constraints":                {identifierDisplayTreeWrites},
 	"POST /api/v1/issues/{key}/nodes/{id}/findings":        {identifierDisplayTreeWrites},
 	"POST /api/v1/issues/{key}/risks":                      {identifierDisplayTreeWrites},
-	"POST /api/v1/artifacts/{id}/reviews":                  {identifierDisplayTreeWrites},
+	// The three review routes share recordReview, which stores the display tree of the reason it
+	// recorded after its commit (api/reviews.go:594 at W 6cece6d2, :634 at B 222d669e and H). Every
+	// review stores the tree of its own reason, so each route declares it, whichever runs first.
+	"POST /api/v1/artifacts/{id}/reviews":                   {identifierDisplayTreeWrites},
+	"POST /api/v1/artifacts/{id}/versions/{number}/reviews": {identifierDisplayTreeWrites},
+	"POST /api/v2/artifacts/{id}/reviews":                   {identifierDisplayTreeWrites},
 	// The status write records the event id it appended (its route's insert into event_write_ids,
 	// queueWriteID: api/route_api_v2_issues_{key}_status-writes+post.go:118 at W 6cece6d2, :112 at B
 	// 222d669e, :113 at H). One route row serves both versions.
