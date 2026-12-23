@@ -471,7 +471,7 @@ private theorem sameContentionFleet {s t : RuleRunner.State} {p} {e : Fleet.Acti
       Original.permitsNativeFleet s (.base e) next → twoSlots.permitsNativeFleet s (.base e) next := by
     intro allowed
     cases config : s.native.limits with
-    | none => simp [Rules.permitsNativeFleet, config]
+    | none => simp [Rules.permitsNativeFleet, config, twoSlots]
     | some limits =>
       simp only [Rules.permitsNativeFleet, config] at allowed ⊢
       refine ⟨?_, ?_⟩
@@ -484,6 +484,7 @@ private theorem sameContentionFleet {s t : RuleRunner.State} {p} {e : Fleet.Acti
           cases act <;> try exact allowed.2
           case engine event => cases event <;> exact allowed.2
         case admission act => cases act <;> exact allowed.2
+        case work act => cases act <;> exact allowed.2
   cases step with
   | fleet move mode gap permit parent native drain =>
     exact .fleet _ (.native (Audit.originalStep move)) mode gap permit parent (enabled _ native) drain
@@ -911,8 +912,9 @@ private theorem contentionNoCandidate (merge : OpaqueMerge.State) (bad : Bool) (
         cases bad <;> exact stoppedFields.2
       have same := Option.some.inj (known.symm.trans found)
       subst row
-      cases bad <;> cases route <;>
-        first | cases launch | (rcases launch with h | h | h | h <;> cases h)
+      cases route with
+      | needsGrant => cases bad <;> cases launch
+      | alreadyWorking => cases bad <;> rcases launch with h | h | h | h <;> cases h
     · rw [contentionNoOtherIssue merge bad root child] at known
       cases known
 
