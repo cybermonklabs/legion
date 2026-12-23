@@ -70,14 +70,14 @@ theorem unendingSilenceRefutesReplacement {rules : Rules} {r : Runner rules} {b 
   · exact decided (stuck (m + 1) (by omega)).2.1
   · exact (stuck m later).2.2.1 replaced
   · exact (stuck m later).2.2.2.2 waiting
-  · exact staysLive (m + 1) (by omega) departed.2.2.1
+  · exact staysLive (m + 1) (by omega) departed.2.2.2.1
   · exact noCutover m later cutover
   · rcases resolved with decided | replaced | retained | waiting | departed | cutover | ⟨_, ended, _⟩
     · exact decided (stuck (k + 1) (by omega)).2.1
     · exact (stuck k (by omega)).2.2.1 replaced
     · exact (stuck k (by omega)).2.2.2.1 retained
     · exact (stuck k (by omega)).2.2.2.2 waiting
-    · exact staysLive (k + 1) (by omega) departed.2.2.1
+    · exact staysLive (k + 1) (by omega) departed.2.2.2.1
     · exact noCutover k (by omega) cutover
     · exact staysLive (k + 1) (by omega) ended
 
