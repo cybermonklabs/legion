@@ -573,6 +573,53 @@ func TestASmallOutputReachesTheLogWithItsResultInOneAppend(t *testing.T) {
 	}
 }
 
+// A follower that starts again after its executor restarted reads on after the chunks the log
+// already holds, rather than sending each of them again.
+func TestAResumedFollowerSendsOnlyTheChunksTheLogLacks(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.run("long", "head -c 131072 /dev/zero; "+waitForGo)
+	testwait.Eventually(t, "the output's two whole chunks to reach the log", func() bool { return len(r.log.chunks(t, r.sid, "long")) == 2 })
+	_ = r.e.Close()
+	r.e = r.open()
+	if err := os.WriteFile(r.file("go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res := r.result("long")
+	if n := len(r.log.chunks(t, r.sid, "long")); n != 3 || res.OutputRef == nil || *res.OutputRef != (event.OutputRef{From: 0, To: 3}) {
+		t.Fatalf("the log holds %d chunks and the result %+v; want 3 and output chunks 0 to 3", n, res.OutputRef)
+	}
+	sent := 0
+	for _, kinds := range r.log.appendsOf(r.sid) {
+		sent += len(slices.DeleteFunc(slices.Clone(kinds), func(k event.Kind) bool { return k != event.KindOutputChunk }))
+	}
+	if sent != 3 {
+		t.Fatalf("the two executors appended %d output chunks for the call's 3", sent)
+	}
+}
+
+// A call whose output file is gone before a follower read it reaches the log with a result that
+// says its output is lost, not as a tool that printed nothing.
+func TestACallWhoseOutputFileIsGoneSaysItsOutputIsLost(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.run("gone", waitForGo)
+	rec := r.record("gone")
+	_ = r.e.Close()
+	if err := os.Remove(rec.Output); err != nil {
+		t.Fatal(err)
+	}
+	r.e = r.open()
+	if err := os.WriteFile(r.file("go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res := r.result("gone")
+	if res.OutputRef != nil || text(res) != "" || len(res.Result.Content) != 2 ||
+		!strings.Contains(res.Result.Content[1].Text, "could not read the rest of the output (its output file is gone); none of it is in the log") {
+		t.Fatalf("result %+v; want no output reference, no text, and a line that says the output is lost", res)
+	}
+}
+
 // Each tool runs under the legion-toolwrap binary, a program of its own: the supervisor the
 // record names is that executable.
 func TestToolsRunUnderTheLegionToolwrapBinary(t *testing.T) {

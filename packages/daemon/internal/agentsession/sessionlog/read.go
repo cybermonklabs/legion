@@ -200,6 +200,21 @@ func (l *PG) Chunks(ctx context.Context, sid uuid.UUID, callID string, from, to 
 	return out, nil
 }
 
+// FullChunks counts call's output chunks of size bytes that the log holds. An executor appends a
+// call's chunks in order and every one but the last is full, so they are chunks 0 to the count
+// less one: a follower that starts again after a restart reads on from there.
+func (l *PG) FullChunks(ctx context.Context, sid uuid.UUID, callID string, size int) (int, error) {
+	var n int
+	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select count(*) from output_chunks
+			where session_id = $1 and call_id = $2 and octet_length(bytes) = $3`, sid, callID, size)).Scan(&n)
+	})
+	if err != nil {
+		return 0, fmt.Errorf("sessionlog: full chunks of %s call %s: %w", sid, callID, err)
+	}
+	return n, nil
+}
+
 // Raw reads the raw bytes of session sid's event seq, nil for an event that has none.
 func (l *PG) Raw(ctx context.Context, sid uuid.UUID, seq int64) ([]byte, error) {
 	var raw []byte

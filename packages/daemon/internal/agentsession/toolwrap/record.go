@@ -80,7 +80,11 @@ func ReadRecord(path string) (*Record, error) {
 }
 
 // WriteRecord replaces the record at path whole, through a rename, so a reader in another process
-// sees the old record or the new one and never a part of either.
+// sees the old record or the new one and never a part of either. The new record's bytes reach the
+// disk before the rename, so a host that loses power keeps one of the two, never an empty or
+// partial record. The directory is not synced: a record that a power loss rolls back to an older
+// state (starting, running) or to none leads recovery to report the call as may have run or its
+// exit status as unknown, never as more than it knows.
 func WriteRecord(path string, rec *Record) error {
 	data, err := json.Marshal(rec)
 	if err != nil {
@@ -91,6 +95,9 @@ func WriteRecord(path string, rec *Record) error {
 		return fmt.Errorf("toolwrap: write record: %w", err)
 	}
 	_, err = tmp.Write(data)
+	if err == nil {
+		err = syncFile(tmp)
+	}
 	if closeErr := tmp.Close(); err == nil {
 		err = closeErr
 	}
@@ -103,6 +110,9 @@ func WriteRecord(path string, rec *Record) error {
 	}
 	return nil
 }
+
+// syncFile makes a written file's bytes durable. A test replaces it to see when a write syncs.
+var syncFile = (*os.File).Sync
 
 // RemoveFile removes path; a path already gone is no error.
 func RemoveFile(path string) error {

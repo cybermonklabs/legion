@@ -75,7 +75,7 @@ func (e *Executor) follow(sid uuid.UUID, call string, exited <-chan struct{}) {
 
 func (e *Executor) followCall(sid uuid.UUID, call string, exited <-chan struct{}) error {
 	path := recordPath(e.cfg.Dir, sid, call)
-	out := &output{e: e, sid: sid, call: call}
+	out := &output{e: e, sid: sid, call: call, resumed: exited == nil}
 	defer out.close()
 	tick := time.NewTicker(e.cfg.Poll)
 	defer tick.Stop()
@@ -146,17 +146,22 @@ func (e *Executor) endPastDeadline(sid uuid.UUID, call string) error {
 
 // output is a follower's read of one call's output file. off and sent are the bytes and chunks
 // the log holds; held are the last chunks pump(true) read, which finish appends with the result.
+// A resumed follower did not start the call, so the log may already hold some of its chunks.
+// unreadable is why the follower gave up reading the file: no more of it is appended, and the
+// result says so.
 type output struct {
-	e     *Executor
-	sid   uuid.UUID
-	call  string
-	epoch int64
-	path  string
-	file  *os.File
-	off   int64
-	sent  int
-	held  []event.Event
-	bufs  [chunkBatch][]byte
+	e          *Executor
+	sid        uuid.UUID
+	call       string
+	epoch      int64
+	path       string
+	file       *os.File
+	off        int64
+	sent       int
+	held       []event.Event
+	resumed    bool
+	unreadable error
+	bufs       [chunkBatch][]byte
 }
 
 func (o *output) close() {
@@ -181,11 +186,31 @@ func (o *output) open() (bool, error) {
 	return true, nil
 }
 
+// resume has a resumed follower read on after the chunks the log already holds, which an earlier
+// follower of this call sent, instead of sending them again. A log it cannot read leaves it at
+// chunk 0: the log keeps the first copy of each chunk number.
+func (o *output) resume() {
+	if !o.resumed {
+		return
+	}
+	o.resumed = false
+	n, err := o.e.cfg.Log.FullChunks(o.e.ctx, o.sid, o.call, ChunkSize)
+	if err != nil {
+		o.e.cfg.Logf("executor: chunks of %s/%s already in the log, so it sends them again: %v", o.sid, o.call, err)
+		return
+	}
+	o.sent = min(n, storedChunks)
+	o.off = int64(o.sent) * ChunkSize
+}
+
 // pump appends each whole chunk the file holds past what was sent, up to StoredOutput, at most
 // chunkBatch chunks an append. With final it also reads the last part chunk, and holds the chunks
-// of its last batch for finish, which appends them with the call's result in one transaction. A
-// follower that starts again sends from chunk 0: the log keeps the first copy of each chunk number.
+// of its last batch for finish, which appends them with the call's result in one transaction.
 func (o *output) pump(final bool) error {
+	if o.unreadable != nil {
+		return nil
+	}
+	o.resume()
 	if ok, err := o.open(); !ok || err != nil {
 		return err
 	}
@@ -274,12 +299,17 @@ func (o *output) finish(rec *toolwrap.Record) error {
 	if err := o.pump(true); err != nil {
 		return err
 	}
+	// Toolwrap creates the output file before it records the tool's pid, so a call with a pid and
+	// no file lost its output, which the result must not show as a tool that printed nothing.
+	if o.file == nil && rec.PID != 0 && o.unreadable == nil {
+		o.unreadable = errors.New("its output file is gone")
+	}
 	stored, chunks := o.off, o.sent+len(o.held)
 	for _, c := range o.held {
 		stored += int64(len(c.Raw))
 	}
 	total := stored
-	if o.file != nil {
+	if o.file != nil && o.unreadable == nil {
 		info, err := o.file.Stat()
 		if err != nil {
 			return err
@@ -300,6 +330,14 @@ func (o *output) finish(rec *toolwrap.Record) error {
 	}
 	if note != "" {
 		result.Result.Content = append(result.Result.Content, event.Content{Type: "text", Text: note})
+	}
+	if o.unreadable != nil {
+		lost := "none of it is in the log"
+		if o.sent > 0 {
+			lost = fmt.Sprintf("output chunks 0 to %d hold what it read before", o.sent-1)
+		}
+		result.Result.Content = append(result.Result.Content, event.Content{Type: "text",
+			Text: fmt.Sprintf("the executor could not read the rest of the output (%v); %s", o.unreadable, lost)})
 	}
 	if total > 0 {
 		result.OutputRef = &event.OutputRef{From: 0, To: chunks, Omitted: total - stored}
@@ -327,7 +365,7 @@ func (o *output) finish(rec *toolwrap.Record) error {
 // out and how much of it the log keeps (stored bytes, in chunks). The result's event holds it to
 // the text rule (event.New).
 func (o *output) text(total, stored int64, chunks int) (string, error) {
-	if total == 0 {
+	if total == 0 || o.unreadable != nil {
 		return "", nil
 	}
 	if total <= 2*HeadTail {
