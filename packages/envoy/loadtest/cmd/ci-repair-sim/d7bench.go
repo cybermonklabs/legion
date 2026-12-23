@@ -64,6 +64,7 @@ type d7Config struct {
 	DSurge       time.Duration `json:"dispatch_10x"`
 	DTail        time.Duration `json:"dispatch_tail"`
 	PlantEvery   time.Duration `json:"plant_every"`
+	fixtureAt    time.Time
 }
 
 type d7Plant struct {
@@ -202,8 +203,19 @@ func d7benchCmd(ctx context.Context, args []string) error {
 	fs.DurationVar(&c.DSurge, "dispatch-surge", 20*time.Minute, "dispatch mode: 10x")
 	fs.DurationVar(&c.DTail, "dispatch-tail", 7*time.Minute, "dispatch mode: after the writers stop, for the last pass")
 	fs.DurationVar(&c.PlantEvery, "plant-every", time.Minute, "dispatch mode: a fresh due need this often")
+	pinnedFixture := fs.String("fixture-at", "", "pin the synthetic plants and cutoff for frontier-control")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *pinnedFixture != "" {
+		if c.Mode != "frontier-control" {
+			return errors.New("-fixture-at is only for frontier-control")
+		}
+		at, err := time.Parse(time.RFC3339Nano, *pinnedFixture)
+		if err != nil {
+			return fmt.Errorf("d7bench -fixture-at: %w", err)
+		}
+		c.fixtureAt = at.UTC()
 	}
 	if c.Database == "" || c.Out == "" || c.RepairSource == "" || (c.Mode != "frontier-control" && c.Mode != "frontier-dispatch" && c.ViewSource == "") {
 		return errors.New("d7bench needs -database, -out and -repair-source (and -view-source in legacy modes)")
@@ -463,7 +475,13 @@ func (b *d7Bench) plant(ctx context.Context, p d7PlantSpec) d7Plant {
 	out := d7Plant{Name: p.name, Needs: p.needs}
 	err := pgx.BeginFunc(ctx, b.pool, func(tx pgx.Tx) error {
 		var repo, sha string
-		if err := tx.QueryRow(ctx, p.sql).Scan(&repo, &sha); err != nil {
+		query := p.sql
+		var params []any
+		if !b.c.fixtureAt.IsZero() && strings.Contains(query, "now()") {
+			query = strings.ReplaceAll(query, "now()", "$1::timestamptz")
+			params = append(params, b.c.fixtureAt)
+		}
+		if err := tx.QueryRow(ctx, query, params...).Scan(&repo, &sha); err != nil {
 			return err
 		}
 		out.Head = repo + "@" + sha
