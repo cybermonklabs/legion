@@ -125,7 +125,7 @@ const (
 // counted pools, permanent listeners and the direct HNSW freeze connection. The listener's and the front door's pods open none.
 // TestDispatchConnectionsPerPodIsTheServers fails when a counted pool's size changes and this
 // does not.
-const dispatchConnectionsPerPod = 127
+const dispatchConnectionsPerPod = 129
 
 // Autopilot's bounds for the app pod's total request, the general-purpose compute class's for a pod
 // with pod anti-affinity, which every Dispatch pod carries, or with the safe-to-evict annotation,
@@ -825,6 +825,21 @@ type DispatchArgs struct {
 	// an envoy-infra release and no Dispatch one.
 	ApiV1End string `pulumi:"apiV1End,optional"`
 
+	// EventStore is the ClickHouse of Legion's event store, whose event schema Dispatch applies:
+	// the app's envoy-dispatch container gets DISPATCH_CLICKHOUSE_URL and
+	// DISPATCH_CLICKHOUSE_SCHEMA_USER as values, and DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD from the
+	// key of that name of the Secret <hostname>-dispatch. Dispatch applies the schema in the
+	// background once its Postgres migrations have run, and runs it again every 5 minutes until
+	// it has all applied, so the app starts and serves whether the store answers or not. Its url,
+	// schemaUser and schemaPassword are all required, schemaPassword the empty string for a user
+	// with no password. Each is an Input, since a consumer takes it
+	// from the store's own outputs, and is judged once it resolves as Dispatch's boot judges its
+	// setting (dispatchEventStoreURL, dispatchEventStoreSchemaUser, dispatchEventStorePassword).
+	// The app's NetworkPolicy fences ingress alone, so nothing here admits the app to the store:
+	// the store's own policy must admit Dispatch's namespace. Unset renders nothing. Refused with
+	// clusterOnly.
+	EventStore *DispatchEventStoreArgs `pulumi:"eventStore,optional"`
+
 	// PriorityClassName is the priorityClassName of every pod the component deploys, including the
 	// optional merge window worker. It names a PriorityClass that already exists in the
 	// cluster, which this component reads once but never creates: a missing class fails the
@@ -1270,6 +1285,8 @@ type Dispatch struct {
 // natsAudience is the audience of the projected token each pod presents to the NATS auth service,
 // and "" where both pods connect by the seed natsSeedSecret holds (newDispatchNATSCredential).
 // apiV1End is "" when its input is unset, where the component renders no end of /api/v1.
+// eventStore is the input of that name set, whose three Inputs the app's container renders from
+// args once they resolve (dispatchEventStoreEnv).
 // callerOwnsNetworkAdmissionAndSeedIam is the input of that name, where the network half registers
 // no Router, RouterNat or Connection. natsSeedGrantsByName and natsSeedGrantsByUID decide the NATS
 // seed's grants, once, for the database half and the pods' credential alike: by name where the
@@ -1326,6 +1343,7 @@ type dispatchSettings struct {
 	preStopSeconds, graceSeconds                int
 	disruption                                  dispatchDisruption
 	azure                                       dispatchAzure
+	eventStore                                  bool
 	existingCluster                             *DispatchClusterArgs
 	existingDatabaseInstance                    bool
 	databaseName, databaseUser                  string
@@ -1609,6 +1627,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"cancelAppId", args.CancelAppId != ""},
 		{"cancelAppPrivateKeySecretName", args.CancelAppPrivateKeySecretName != ""},
 		{"cancelAppPrivateKeySecretKey", args.CancelAppPrivateKeySecretKey != ""},
+		{"eventStore", args.EventStore != nil},
 	}, dispatchDatabaseInputs(args), []dispatchInput{
 		{"databaseName", args.DatabaseName != nil},
 		{"databaseUser", args.DatabaseUser != nil},
@@ -2833,6 +2852,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err != nil {
 		return dispatchSettings{}, err
 	}
+	if err := refuseDispatchEventStore(args.EventStore); err != nil {
+		return dispatchSettings{}, err
+	}
 
 	s := dispatchSettings{
 		frontDoor:       frontDoor,
@@ -2901,6 +2923,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	}
 	s.mergeGroupCancel = mergeGroupCancel
 	s.azure = azure
+	s.eventStore = args.EventStore != nil
 	if args.DatabaseVersion != nil {
 		if *args.DatabaseVersion == "" {
 			return dispatchSettings{}, core.InputErrorf("databaseVersion", "databaseVersion is empty; leave it unset for %s", defaultDispatchDatabaseVersion)

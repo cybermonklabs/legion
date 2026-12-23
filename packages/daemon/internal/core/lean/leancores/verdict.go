@@ -102,10 +102,47 @@ func verdict(w io.Writer, e entry, events []event, packages []string) bool {
 	return ok
 }
 
-// runVerdict is `leancores verdict <entry> <events.jsonl> <package>...`.
+// replayVerdict accepts only test2json results for each exact corpus case in the fuzz package.
+func replayVerdict(w io.Writer, e entry, events []event, corpus []string) bool {
+	const (
+		pass = 1 << iota
+		failedOrSkipped
+	)
+	pkg := "packages/daemon/" + strings.TrimPrefix(e.Go.Fuzz.Package, "./")
+	prefix := e.Go.Fuzz.Target + "/"
+	results := make(map[string]uint8, len(corpus))
+	for _, seed := range corpus {
+		results[seed] = 0
+	}
+	for _, ev := range events {
+		if ev.Package != pkg {
+			continue
+		}
+		seed, match := strings.CutPrefix(ev.Test, prefix)
+		if _, expected := results[seed]; !match || !expected {
+			continue
+		}
+		switch ev.Action {
+		case "pass":
+			results[seed] |= pass
+		case "fail", "skip":
+			results[seed] |= failedOrSkipped
+		}
+	}
+	ok := true
+	for _, seed := range corpus {
+		if results[seed] != pass {
+			fmt.Fprintf(w, "FAIL: %s%s did not pass replay in %s\n", prefix, seed, pkg)
+			ok = false
+		}
+	}
+	return ok
+}
+
+// runVerdict is `leancores verdict <entry> <events.jsonl> <package>... [--replay <seed-filename>...]`.
 func runVerdict(w io.Writer, args []string) error {
 	if len(args) < 2 {
-		return fmt.Errorf("usage: leancores verdict <entry> <events.jsonl> <package>...")
+		return fmt.Errorf("usage: leancores verdict <entry> <events.jsonl> <package>... [--replay <seed-filename>...]")
 	}
 	e, err := readEntry(args[0])
 	if err != nil {
@@ -120,7 +157,16 @@ func runVerdict(w io.Writer, args []string) error {
 	if err != nil {
 		return err
 	}
-	if !verdict(w, e, events, args[2:]) {
+	packages := args[2:]
+	var corpus []string
+	if i := slices.Index(packages, "--replay"); i >= 0 {
+		corpus, packages = packages[i+1:], packages[:i]
+	}
+	if e.Go.Fuzz.Target != "" && len(corpus) == 0 {
+		return fmt.Errorf("entry %s has no replay input names", e.ID)
+	}
+	ok := verdict(w, e, events, packages)
+	if (len(corpus) > 0 && !replayVerdict(w, e, events, corpus)) || !ok {
 		return errFailed
 	}
 	return nil

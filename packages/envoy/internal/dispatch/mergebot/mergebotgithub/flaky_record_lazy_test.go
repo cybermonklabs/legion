@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 func mainRecordArtifact(id, run int64, created string, zipped []byte) map[string]any {
@@ -40,7 +41,7 @@ func TestFlakyRecordLookupFetchesOnlyTheNewestRelevantProducer(t *testing.T) {
 			mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "path": mergebotgithub.MainRecordWorkflow, "head_branch": "main", "head_repository": map[string]any{"full_name": repo}, "conclusion": "success"})
 		case "/repos/" + repo + "/actions/artifacts/2/zip":
-			w.Header().Set("Location", "http://"+r.Host+"/storage/2")
+			w.Header().Set("Location", githubtest.URL(r, "/storage/2"))
 			w.WriteHeader(http.StatusFound)
 		case "/storage/2":
 			_, _ = w.Write(zipped)
@@ -72,7 +73,7 @@ func TestFlakyRecordLookupReadsASharedProducerOnce(t *testing.T) {
 			producerReads.Add(1)
 			_, _ = fmt.Fprintf(w, `{"id":10,"path":%q,"head_branch":"main","head_repository":{"full_name":%q},"conclusion":"success"}`, mergebotgithub.MainRecordWorkflow, repo)
 		case "/repos/" + repo + "/actions/artifacts/1/zip", "/repos/" + repo + "/actions/artifacts/2/zip":
-			w.Header().Set("Location", "http://"+r.Host+"/storage/record")
+			w.Header().Set("Location", githubtest.URL(r, "/storage/record"))
 			w.WriteHeader(http.StatusFound)
 		case "/storage/record":
 			_, _ = w.Write(zipped)
@@ -106,7 +107,7 @@ func TestFlakyRecordRechecksProducerConclusionWithCachedBytes(t *testing.T) {
 			}
 			_, _ = fmt.Fprintf(w, `{"id":10,"path":%q,"head_branch":"main","head_repository":{"full_name":%q},"conclusion":%q}`, mergebotgithub.MainRecordWorkflow, repo, conclusion)
 		case "/repos/" + repo + "/actions/artifacts/1/zip":
-			w.Header().Set("Location", "http://"+r.Host+"/storage/record")
+			w.Header().Set("Location", githubtest.URL(r, "/storage/record"))
 			w.WriteHeader(http.StatusFound)
 		case "/storage/record":
 			downloads.Add(1)
@@ -147,7 +148,7 @@ func TestFlakyRecordByteCacheEvictsBeforeExceedingItsBound(t *testing.T) {
 		case "/repos/" + repo + "/actions/runs/10":
 			_, _ = fmt.Fprintf(w, `{"id":10,"path":%q,"head_branch":"main","head_repository":{"full_name":%q},"conclusion":"success"}`, mergebotgithub.MainRecordWorkflow, repo)
 		case "/repos/" + repo + "/actions/artifacts/1/zip", "/repos/" + repo + "/actions/artifacts/2/zip":
-			w.Header().Set("Location", "http://"+r.Host+"/storage/record")
+			w.Header().Set("Location", githubtest.URL(r, "/storage/record"))
 			w.WriteHeader(http.StatusFound)
 		case "/storage/record":
 			downloads.Add(1)

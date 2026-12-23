@@ -28,19 +28,32 @@ func newAnswerCache() *answerCache {
 	return &answerCache{entries: map[[sha256.Size]byte]cachedAnswer{}}
 }
 
-// lookup is the answer remembered for key, if one is and it is still good at now.
-func (c *answerCache) lookup(key [sha256.Size]byte, now time.Time) (Introspection, bool) {
+// lookup is the answer remembered for key and when it stops being good, if one is remembered and
+// still good at now.
+func (c *answerCache) lookup(key [sha256.Size]byte, now time.Time) (cachedAnswer, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry, ok := c.entries[key]
 	if !ok {
-		return Introspection{}, false
+		return cachedAnswer{}, false
 	}
 	if !entry.until.After(now) {
 		delete(c.entries, key)
-		return Introspection{}, false
+		return cachedAnswer{}, false
 	}
-	return entry.answer, true
+	return entry, true
+}
+
+// keptUntil is when the answer remembered for key stops being good, or the zero time when none is
+// remembered or it is no longer good at now.
+func (c *answerCache) keptUntil(key [sha256.Size]byte, now time.Time) time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[key]
+	if !ok || !entry.until.After(now) {
+		return time.Time{}
+	}
+	return entry.until
 }
 
 // remember keeps answer for key until AffirmativeCacheTTL from now, or until the token's own
@@ -54,7 +67,9 @@ func (c *answerCache) lookup(key [sha256.Size]byte, now time.Time) (Introspectio
 // evicting a live entry: the arrival that does not fit pays one introspection, where picking a
 // victim at every insert would let a flood of distinct tokens evict the answers of the callers
 // actually being served.
-func (c *answerCache) remember(key [sha256.Size]byte, answer Introspection, now time.Time) {
+//
+// It returns when the remembered answer stops being good, or the zero time when nothing was kept.
+func (c *answerCache) remember(key [sha256.Size]byte, answer Introspection, now time.Time) time.Time {
 	until := now.Add(AffirmativeCacheTTL)
 	if expiry := expiryOf(answer); !expiry.IsZero() && expiry.Before(until) {
 		until = expiry
@@ -63,7 +78,7 @@ func (c *answerCache) remember(key [sha256.Size]byte, answer Introspection, now 
 		until = deadline
 	}
 	if !until.After(now) {
-		return
+		return time.Time{}
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -74,8 +89,9 @@ func (c *answerCache) remember(key [sha256.Size]byte, answer Introspection, now 
 			}
 		}
 		if len(c.entries) >= AffirmativeCacheSize {
-			return
+			return time.Time{}
 		}
 	}
 	c.entries[key] = cachedAnswer{answer: answer, until: until}
+	return until
 }
