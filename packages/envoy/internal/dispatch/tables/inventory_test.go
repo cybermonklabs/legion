@@ -35,10 +35,10 @@ func repositoryRoot(t testing.TB) string {
 	return testcheckout.In(t, *dispatchRoot)
 }
 
-// outsidePaths are the 20 paths outside internal/dispatch, under packages/envoy: each is held by a
+// outsidePaths are the 19 paths outside internal/dispatch, under packages/envoy: each is held by a
 // module or is listed in shared-packages.txt, and not both.
 var outsidePaths = []string{
-	"going", "dispatchblocks", "dispatchbody", "steprecord",
+	"going", "dispatchbody", "steprecord",
 	"cmd/dispatch-seed", "cmd/dispatch-route-adopt", "cmd/spec-check", "cmd/architecture-check",
 	"internal/runnerlog", "loadtest", "loadtest/browsertype", "loadtest/listenerclient",
 	"loadtest/cluster", "loadtest/vm", "internal/weborigin", "internal/principal", "internal/pglisten",
@@ -79,20 +79,23 @@ var sharedFiles = []string{
 	"internal/cistore/verify_suite_test.go", "internal/cistore/verify_test.go",
 	"internal/cistore/whole_reads_test.go", "internal/cistore/write_close_test.go",
 	"internal/cistore/write_loss_recovery_test.go", "internal/cistore/writer_test.go",
-	"internal/contracts/ci_lane.go", "internal/contracts/ci_ok.go", "internal/contracts/dedupe.go", "internal/contracts/dispatch_frame.go",
+	"internal/contracts/ci_lane.go", "internal/contracts/ci_ok.go", "internal/contracts/ci_repair.go", "internal/contracts/dedupe.go", "internal/contracts/dispatch_frame.go",
 	"internal/contracts/dispatch_frame_generated.go", "internal/contracts/generated.go",
+	"internal/contracts/github_body.go",
 	"internal/contracts/github_ci.go",
 	"internal/contracts/listenerwire.go", "internal/contracts/message_envelope.go",
 	"internal/contracts/normalize.go", "internal/contracts/plan_rating.go", "internal/contracts/step_answers.go",
-	"internal/contracts/step_place.go", "internal/contracts/subject_project.go",
+	"internal/contracts/step_place.go", "internal/contracts/subject_project.go", "internal/contracts/task_subagent.go",
 	"internal/contracts/approval_frame_test.go",
-	"internal/contracts/ci_lane_test.go", "internal/contracts/ci_observations_test.go",
+	"internal/contracts/ci_lane_test.go", "internal/contracts/ci_observations_test.go", "internal/contracts/ci_repair_test.go",
 	"internal/contracts/ci_unattributed_test.go", "internal/contracts/dedupe_test.go",
 	"internal/contracts/dispatch_frame_test.go", "internal/contracts/envelope_size_test.go",
 	"internal/contracts/export_test.go", "internal/contracts/generated_test.go",
+	"internal/contracts/github_body_test.go",
 	"internal/contracts/github_ci_test.go",
 	"internal/contracts/golden_test.go", "internal/contracts/message_envelope_test.go",
 	"internal/contracts/normalize_pushed_at_test.go",
+	"internal/contracts/normalize_repository_id_test.go",
 	"internal/contracts/normalize_test.go",
 	"internal/contracts/plan_rating_test.go", "internal/contracts/push_subject_test.go",
 	"internal/contracts/step_answers_test.go", "internal/contracts/subject_project_test.go",

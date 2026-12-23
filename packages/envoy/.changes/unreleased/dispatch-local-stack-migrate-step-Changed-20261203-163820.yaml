@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    The local Dispatch load-test stack runs `envoy-dispatch migrate` before starting supported builds with `DISPATCH_MIGRATE_STEP=on`. It waits for `/readyz` before checking `/healthz` for NATS. `bin/envoy-dispatch.json` records support in `migrate_step`; historical build records with that field false or absent keep the old startup path.
+time: 2026-12-03T16:38:20Z
+custom:
+    Issue: INFRA-7368

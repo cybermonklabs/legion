@@ -288,7 +288,7 @@ func refuseRetractionOfUncoveredCheck(ctx context.Context, q queryer, caller, ch
 	if err != nil {
 		return err
 	}
-	if !access.CredentialCovers(access.Credential{Listed: []string{caller}}, project, private) {
+	if !access.CredentialCovers(listedCredential(ctx, caller), project, private) {
 		return outsideProjectScopeError(caller)
 	}
 	return nil

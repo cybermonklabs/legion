@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "appauth.go",
         "bundlelayout.go",
+        "cipher_operations.go",
         "credential.go",
         "exchange.go",
         "identity.go",
@@ -25,6 +26,8 @@ go_library(
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/runtime",
+        "//packages/envoy/cipherappops",
+        "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
         "//packages/envoy/httpoutage",
     ],
