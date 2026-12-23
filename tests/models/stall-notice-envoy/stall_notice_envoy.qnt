@@ -1,4 +1,18 @@
 // -*- mode: Bluespec; -*-
+/// When Envoy tells a session outside Legion, subscribed to its pull request's topics, that the pull
+/// request's head conflicts with its base.
+///
+/// The model states Envoy's merge-state path (packages/envoy/internal/mergestate): the webhook
+/// listener owes a read of a pull request with a subscriber on a push to its head or its base, and
+/// on finding a new subscriber; Dispatch reads GitHub's `mergeable` and confirms a conflict with two
+/// CONFLICTING reads at least a minute apart; the listener sends a separate copy to each session
+/// following `notifications.github.<owner>.<repo>.pr.<n>.merge_state`. Each copy uses the session's
+/// existing inbox. GitHub, the transport of its webhook deliveries and the subscribed session are the
+/// environment. With READS false the model is Envoy before the change: nothing reads the merge
+/// state, and nothing tells the session.
+///
+/// "Told" is a delivery to the live subscribed session, not a published message. The README names
+/// the Go function each action states and what the model leaves out.
 module stall_notice_envoy {
   pure def resolveCanonical(catalog: Set[(str,str)],subject: str): Set[str] = {
     val matching = catalog.filter(entry => entry._1 == subject).map(entry => entry._2)
@@ -12,16 +26,28 @@ module stall_notice_envoy {
   pure def chunkClaimUntil(passStarted: int, claimAt: int): int = claimAt + 3
   val freshChunkClaims = not(watch.bad.contains("freshChunkClaims"))
 
+  /// The pull requests, all on one base, each with at most one subscribed session.
   const PRS: Set[str]
+  /// Envoy's code: false before the change (no merge-state read), true with it.
   const READS: Set[bool]
+  /// The largest head number: a pull request starts at head 0, and each push to it adds one.
   const MAX_HEAD: int
+  /// Pushes to the base in one behaviour.
   const MAX_BASE: int
+  /// Webhook deliveries lost for good, the redelivery sweep's 72 hours past.
   const MAX_LOST: int
+  /// pull_request deliveries of an unchanged head: GitHub's redelivery of one, a ready_for_review,
+  /// or an edit.
   const MAX_REPEAT: int
+  /// Closes of a pull request; each can be followed by a reopen.
   const MAX_CLOSE: int
+  /// Times the subscribed session goes offline (its consumer keeps its messages).
   const MAX_OFFLINE: int
+  /// Times a subscription ends: the session unsubscribes, or it is gone and its row reaped.
   const MAX_LEAVE: int
+  /// Subscriptions made after the behaviour starts (a late subscriber).
   const MAX_SUBSCRIBE: int
+  /// Listener crashes between a publish and the clear of the record's pending event.
   const MAX_CRASH: int
 
 
@@ -29,29 +55,47 @@ module stall_notice_envoy {
   pure val CLOSED = "closed"
   pure val MERGED = "merged"
 
+  /// GitHub's `mergeable`: null (not computed), false or true.
   pure val UNKNOWN = "UNKNOWN"
   pure val MERGEABLE = "MERGEABLE"
   pure val CONFLICTING = "CONFLICTING"
 
+  /// The one-minute wait between the two CONFLICTING reads that confirm a conflict
+  /// (mergestate.ConfirmWait), in ticks of the 30-second ladder wait (mergestate.LadderWait).
   pure val CONFIRM_TICKS = 2
 
 
+  /// GitHub's side of one pull request.
   type GitHub = { state: str, head: int, conflicts: bool, computed: bool }
 
+  /// A first CONFLICTING read (mergestate.FirstRead): head -1 for none; age counts ticks since the
+  /// read and stops at CONFIRM_TICKS.
   type FirstRead = { head: int, age: int }
 
+  /// The pull request's record in envoy_merge_state (mergestate.Record). kept says the key exists;
+  /// owed names a read obligation; ladder waits after an unknown answer; told retains decided
+  /// heads; pending is the unpublished head or -1; closed is a terminal answer; standing is the
+  /// confirmed current conflict or -1; reached names its recipients. history retains every sent
+  /// (head, session) pair, observed names sessions seen by a scan, and interest is its retry lease.
   type Record = {
     kept: bool, owed: bool, ladder: bool, first: FirstRead, told: Set[int], pending: int, closed: bool,
     standing: int, reached: Set[int], prepared: Set[(int, int)],
     observed: Set[int], history: Set[(int, int)], interest: int, closeAge: int, merged: bool,
   }
 
+  /// One answer of GitHub that Dispatch's reader holds before it writes it (mergestate.Answer).
+  /// stale: a trigger owed a new read after this read began (Record.OwedSeq past Answer.Seq).
   type Answer = { state: str, head: int, mergeable: str, stale: bool }
 
+  /// The webhook deliveries on their way to the listener: the heads of each pull request's
+  /// pull_request events (opened, synchronize, reopened), in order, and the pushes to the base.
   type Net = { heads: str -> List[int], bases: List[int] }
 
+  /// What the environment has spent of its bounds.
   type Spent = { base: int, lost: int, repeat: int, close: int, offline: int, leave: int, subscribe: int, crash: int, expiry: int, lateRecovery: int }
 
+  /// One exhaustive scenario selects its limits once. The unrestricted instances use every
+  /// instance bound together; scenario unions explore independent cases without their product.
   type Limits = {
     head: int, base: int, lost: int, repeat: int, close: int, offline: int, leave: int,
     subscribe: int, crash: int, lateRecovery: int, streamExpiry: bool, scanDeadline: bool,
@@ -62,6 +106,7 @@ module stall_notice_envoy {
     lateRecovery: 1, streamExpiry: true, scanDeadline: true,
   }
 
+  /// The environment of a behaviour: Envoy's code and what it has spent.
   type Namespace = {
     enabled: bool, catalog: Set[(str,str,str)], aliases: Set[(str,str)], subject: str, normalized: str,
     number: str, requested: bool, resolved: bool, rejected: bool, targets: Set[str], bindings: str -> str,
@@ -76,6 +121,13 @@ module stall_notice_envoy {
   pure def knownFlag(flags: str -> bool, i: str): bool = if (flags.keys().contains(i)) flags.get(i) else false
   type Env = { reads: bool, spent: Spent, retired: Set[str], limits: Limits, namespace: Namespace, clock: ClaimClock }
 
+  /// What the properties and witnesses read, which no Envoy action reads (told and copied are of the
+  /// pull request's current session). streak is the watch's own
+  /// run of CONFLICTING reads of one head, which a MERGEABLE read or a read of another head ends;
+  /// confirmed the heads read CONFLICTING again at least CONFIRM_TICKS into their streak; decided
+  /// the heads an event was decided for; told the heads delivered to the live subscribed session;
+  /// bad the names of the safety claims a step broke; seen the names of the witnesses reached;
+  /// cleared and unknown the heads a MERGEABLE answer, and an `unknown` answer, was read for.
   type Watch = {
     streak: str -> FirstRead,
     confirmed: str -> Set[int],
@@ -95,10 +147,17 @@ module stall_notice_envoy {
   var gh: str -> GitHub
   var net: Net
   var rec: str -> Record
+  /// Dispatch's reader: the answer it read and has not yet written, per pull request.
   var inflight: str -> List[Answer]
+  /// Whether the pull request's topics have a subscribed session (an interest row), and whether
+  /// that session is connected.
   var subs: str -> bool
+  /// The subscribed session of each pull request: 0 for none, and a new number for each session
+  /// that subscribes.
   var session: str -> int
   var live: str -> bool
+  /// The heads of the merge-state events the stream holds for each pull request (the Nats-Msg-Id of
+  /// each names its head), and those the session's consumer holds undelivered.
   var stream: str -> Set[(int, int)]
   var inbox: str -> Set[int]
   var env: Env
@@ -111,14 +170,18 @@ module stall_notice_envoy {
     standing: -1, reached: Set(), prepared: Set(), observed: Set(), history: Set(), interest: -1, closeAge: -1, merged: false,
   }
 
+  /// mergestate.Record.Due: a read is due when one is owed or a first read waits a minute, and no
+  /// `unknown` answer's 30-second wait runs.
   pure def due(x: Record): bool =
     x.kept and x.interest != 0 and not(x.closed) and not(x.ladder) and (x.owed or (x.first.head >= 0 and x.first.age >= CONFIRM_TICKS))
 
+  /// mergestate.Record.Owe: a trigger owes a read, which a read already begun does not answer.
   pure def owe(x: Record): Record = { ...x, kept: true, owed: true, closed: false, interest: 3 }
 
   pure def observeTerminal(x: Record, state: str): Record = if (state == OPEN) { ...x, closeAge: -1, merged: false }
     else { ...x, closeAge: if (x.closeAge < 0) 0 else x.closeAge, merged: x.merged or state == MERGED }
 
+  /// mergestate.Record.Apply: one answer of GitHub written to the record. It returns the record.
   pure def apply(x0: Record, a: Answer): Record = {
     val owed = x0.owed and a.stale
     val x = observeTerminal(if (a.state != OPEN or a.mergeable == MERGEABLE or a.head != x0.standing) { ...x0, standing: -1 } else x0, a.state)
@@ -137,6 +200,7 @@ module stall_notice_envoy {
   }
 
 
+  /// The watch after Dispatch wrote answer a of pull request i, its record now post.
   pure def watchedAnswer(w: Watch, i: str, pre: Record, post: Record, a: Answer): Watch = {
     val streak = w.streak.get(i)
     val confirms = not(a.stale) and a.state == OPEN and a.mergeable == CONFLICTING and streak.head == a.head and streak.age >= CONFIRM_TICKS
@@ -165,6 +229,9 @@ module stall_notice_envoy {
     }
   }
 
+  /// The watch after a trigger of pull request i: owing names whether it owed a read, should whether
+  /// readsOnEachPush owes one (a push to the head or to the base of a pull request with a
+  /// subscriber).
   pure def watchedTrigger(w: Watch, i: str, sub: bool, owing: bool, should: bool): Watch = {
     ...w,
     bad: w.bad
@@ -175,6 +242,9 @@ module stall_notice_envoy {
 
   pure val noSpent: Spent = { base: 0, lost: 0, repeat: 0, close: 0, offline: 0, leave: 0, subscribe: 0, crash: 0, expiry: 0, lateRecovery: 0 }
 
+  /// The initial state of a behaviour: which pull requests are open, whether each head conflicts,
+  /// which have a subscribed session, and Envoy's code. Each open pull request is at head 0, GitHub
+  /// has not computed it, and its opened event is on its way.
   action initWithClock(open: str -> bool, conflicts: str -> bool, subscribed: str -> bool, reads: bool, limits: Limits, namespace: Namespace, clock: ClaimClock): bool = all {
     gh' = PRS.mapBy(i => { state: if (not(open.keys().contains(i))) MERGED else if (open.get(i)) OPEN else CLOSED,
       head:0,conflicts:knownFlag(conflicts,i),computed:namespace.enabled }),
@@ -226,6 +296,8 @@ module stall_notice_envoy {
   }
 
 
+  /// A push to the pull request's branch: a new head, which conflicts or not (c), and which GitHub
+  /// has not computed. Its synchronize delivery goes to the listener, or is lost for good (lose).
   action pushHeadWith(i: str, c: bool, lose: bool): bool = all {
     gh.get(i).state == OPEN,
     gh.get(i).head < env.limits.head,
@@ -255,6 +327,8 @@ module stall_notice_envoy {
 
   action returnHead(i: str): bool = { nondet h = 0.to(MAX_HEAD).oneOf() returnToHead(i,h) }
 
+  /// A push to the base: each open pull request's head conflicts or not as c says, and GitHub
+  /// computes each again. Its push delivery goes to the listener, or is lost for good.
   action pushBaseWith(c: str -> bool, lose: bool): bool = all {
     env.spent.base < env.limits.base,
     lose implies env.spent.lost < env.limits.lost,
@@ -273,6 +347,7 @@ module stall_notice_envoy {
     pushBaseWith(c, lose)
   }
 
+  /// GitHub computes `mergeable` for the head and the base as they stand.
   action compute(i: str): bool = all {
     gh.get(i).state == OPEN,
     not(gh.get(i).computed),
@@ -280,6 +355,8 @@ module stall_notice_envoy {
     net' = net, rec' = rec, inflight' = inflight, subs' = subs, session' = session, live' = live, stream' = stream, inbox' = inbox, env' = env, watch' = watch,
   }
 
+  /// Another pull_request delivery of the head: GitHub's redelivery of one, a ready_for_review, an
+  /// edit.
   action sameHeadEvent(i: str): bool = all {
     gh.get(i).state == OPEN,
     env.spent.repeat < env.limits.repeat,
@@ -288,6 +365,7 @@ module stall_notice_envoy {
     gh' = gh, rec' = rec, inflight' = inflight, subs' = subs, session' = session, live' = live, stream' = stream, inbox' = inbox, watch' = watch,
   }
 
+  /// A closed pull request may reopen; a merged one never does.
   action close(i: str): bool = all {
     env.spent.close < env.limits.close,
     gh.get(i).state == OPEN,
@@ -304,6 +382,7 @@ module stall_notice_envoy {
     rec' = rec, inflight' = inflight, subs' = subs, session' = session, live' = live, stream' = stream, inbox' = inbox, watch' = watch,
   }
 
+  /// The pull request reopens at its head; its reopened delivery goes to the listener.
   action reopen(i: str): bool = all {
     gh.get(i).state == CLOSED,
     gh' = gh.set(i, { ...gh.get(i), state: OPEN, computed: false }),
@@ -312,6 +391,7 @@ module stall_notice_envoy {
   }
 
 
+  /// The session's connection drops; its consumer keeps what is published for it.
   action offline(i: str): bool = all {
     live.get(i),
     env.spent.offline < env.limits.offline,
@@ -320,6 +400,7 @@ module stall_notice_envoy {
     gh' = gh, net' = net, rec' = rec, inflight' = inflight, subs' = subs, session' = session, stream' = stream, inbox' = inbox, watch' = watch,
   }
 
+  /// The subscribed session connects again.
   action online(i: str): bool = all {
     subs.get(i),
     not(live.get(i)),
@@ -327,6 +408,8 @@ module stall_notice_envoy {
     gh' = gh, net' = net, rec' = rec, inflight' = inflight, subs' = subs, session' = session, stream' = stream, inbox' = inbox, env' = env, watch' = watch,
   }
 
+  /// The subscription ends: the session unsubscribes, or it is gone and the reaper removes its row
+  /// with its consumer.
   action leave(i: str): bool = all {
     subs.get(i),
     env.spent.leave < env.limits.leave,
@@ -338,6 +421,9 @@ module stall_notice_envoy {
     gh' = gh, net' = net, rec' = rec, inflight' = inflight, stream' = stream, watch' = watch,
   }
 
+  /// A session subscribes to the pull request's topics (a new session, or the owner's session
+  /// launched again). Its consumer starts after the last message the stream holds, so it receives no
+  /// event published before it; what it has been told starts empty.
   action subscribe(i: str): bool = all {
     not(env.retired.contains(i)),
     not(subs.get(i)),
@@ -351,6 +437,7 @@ module stall_notice_envoy {
     gh' = gh, net' = net, rec' = rec, inflight' = inflight, stream' = stream,
   }
 
+  /// The live session receives one event its consumer holds.
   action deliverWith(i: str, h: int): bool = all {
     live.get(i),
     inbox.get(i).contains(h),
@@ -372,6 +459,10 @@ module stall_notice_envoy {
   action deliver(i: str): bool = nondet h = inbox.get(i).oneOf() deliverWith(i, h)
 
 
+  /// The webhook route hands a pull_request delivery (opened, synchronize, reopened) to the
+  /// listener's requester (mergestate.Requester.Observe): a pull request with a subscriber owes a
+  /// read, and an answer read before it no longer answers it. Before the change the delivery is
+  /// published and nothing else happens.
   action applyHeadEvent(i: str): bool = all {
     net.heads.get(i).length() > 0,
     val owing = env.reads and (subs.get(i) or rec.get(i).kept)
@@ -384,6 +475,8 @@ module stall_notice_envoy {
     gh' = gh, subs' = subs, session' = session, live' = live, stream' = stream, inbox' = inbox, env' = env,
   }
 
+  /// The webhook route hands a push to the base to the requester: each pull request on that base
+  /// with a record and a subscriber owes a read (mergestate.Requester.Observe, basePushed).
   action applyBaseEvent: bool = all {
     net.bases.length() > 0,
     val owing = PRS.filter(i => env.reads and rec.get(i).kept and not(rec.get(i).closed) and subs.get(i))
@@ -399,6 +492,8 @@ module stall_notice_envoy {
     gh' = gh, subs' = subs, session' = session, live' = live, stream' = stream, inbox' = inbox, env' = env,
   }
 
+  /// The listener's scan of the interest rows (mergestate.Listener.scan): a pull request with a
+  /// subscriber and no record gets one, which owes a read.
   action scan(i: str): bool = all {
     not(env.namespace.enabled) or (env.namespace.resolved and env.namespace.targets.contains(i)),
     env.reads,
@@ -414,6 +509,10 @@ module stall_notice_envoy {
     gh' = gh, net' = net, subs' = subs, session' = session, live' = live, stream' = stream, inbox' = inbox, env' = env,
   }
 
+  /// The listener publishes the record's pending event (mergestate.Listener.publish): the stream
+  /// stores it once for its head (its Nats-Msg-Id names the head), the subscribed session's consumer
+  /// takes a stored message, and the record's pending event is cleared, unless the listener crashes
+  /// before that write (crash).
   action publishWith(i: str, crash: bool): bool = all {
     env.reads,
     rec.get(i).pending >= 0 or rec.get(i).prepared.size() > 0,
@@ -441,6 +540,9 @@ module stall_notice_envoy {
 
   action publish(i: str): bool = publishWith(i, false)
 
+  /// The listener's scan finds a subscribed session that the standing conflict's event never
+  /// reached (it subscribed after the publish, or nobody was subscribed then), while no trigger
+  /// waits on a read, and sends that session a copy on its own topic (mergestate.Listener.copyOne).
   action copyToLateSubscriber(i: str): bool = all {
     env.reads,
     subs.get(i),
@@ -461,6 +563,9 @@ module stall_notice_envoy {
   }
 
 
+  /// Dispatch's reader reads GitHub for a record whose read is due (mergestate.Reader.pass, in
+  /// batches of five pull requests per GraphQL query): GitHub answers for the head and the base as
+  /// they stand.
   action readStartNormal(i: str): bool = all {
     env.reads,
     due(rec.get(i)),
@@ -511,6 +616,8 @@ module stall_notice_envoy {
     else if(env.clock.phase==5)competingChunkReader
     else stutter
 
+  /// Dispatch's reader writes the answer it read to the record (mergestate.Record.Apply, under the
+  /// bucket's compare-and-swap).
   action applyAnswer(i: str): bool = all {
     inflight.get(i).length() > 0,
     val a = inflight.get(i)[0]
@@ -646,8 +753,13 @@ module stall_notice_envoy {
     gh' = gh, net' = net, rec' = rec, inflight' = inflight, subs' = subs, session' = session, live' = live, inbox' = inbox, watch' = watch,
   }
 
+  /// The listener scans every 30 seconds; its interest lease lasts 90. A continuously subscribed
+  /// record must be scanned before the clock can expire that lease. Otherwise weak fairness
+  /// permits scans exactly after every expiry and starves the intermittently enabled reader.
   val scanBeforeLeaseExpiry = PRS.forall(i => not(subs.get(i) and rec.get(i).interest == 1))
 
+  /// 30 seconds pass while a first read or an `unknown` answer waits. The reader writes each answer
+  /// it read before the next tick (a stated bound).
   action tick: bool = all {
     PRS.forall(i => inflight.get(i).length() == 0),
     env.limits.scanDeadline implies scanBeforeLeaseExpiry,
@@ -666,6 +778,7 @@ module stall_notice_envoy {
     gh' = gh, net' = net, inflight' = inflight, subs' = subs, session' = session, live' = live, stream' = stream, inbox' = inbox, env' = env,
   }
 
+  /// Nothing moves: the end of a bounded behaviour is no deadlock.
   action stutter: bool = all {
     gh' = gh, net' = net, rec' = rec, inflight' = inflight, subs' = subs, session' = session, live' = live, stream' = stream, inbox' = inbox, env' = env, watch' = watch,
   }
@@ -690,18 +803,27 @@ module stall_notice_envoy {
   action step = if(env.clock.enabled) claimClockStep else any { environment, envoy }
 
 
+  /// Receipt identity is unconditional: a late restart never erases a duplicate.
   val onceForEachHead = not(watch.bad.contains("onceForEachHead"))
+  /// The production two-write publication path requires recovery before stream deduplication expires.
   val recoveryWithinDuplicateWindow = env.spent.lateRecovery == 0
   val onceWithinDuplicateWindow = recoveryWithinDuplicateWindow implies onceForEachHead
 
+  /// Never falsely: an event is decided only for a head read CONFLICTING twice, at least a minute
+  /// apart, with no MERGEABLE read of it between.
   val toldOnlyConfirmed = not(watch.bad.contains("toldOnlyConfirmed"))
 
+  /// GitHub's budget: a trigger owes a read only of a pull request with a subscriber.
   val owedOnlySubscribed = not(watch.bad.contains("owedOnlySubscribed"))
 
+  /// The triggers: a push to the head or to the base of a pull request with a subscriber
+  /// (and a record, for the base) owes a read.
   val readsOnEachPush = not(watch.bad.contains("readsOnEachPush"))
 
+  /// No trigger is lost to a read that began before it: its read stays owed.
   val noTriggerLost = not(watch.bad.contains("noTriggerLost"))
 
+  /// Told in time: from the step that confirms a conflict of a head, an event of that head is decided.
   val toldInTime = PRS.forall(i => watch.confirmed.get(i).subseteq(watch.decided.get(i)))
 
   val subscriberLeaseLive = env.limits.scanDeadline implies not(watch.bad.contains("subscriberLeaseLive"))
@@ -712,6 +834,8 @@ module stall_notice_envoy {
   val safety = and { onceWithinDuplicateWindow, toldOnlyConfirmed, owedOnlySubscribed, readsOnEachPush, noTriggerLost, toldInTime, subscriberLeaseLive, knownTriggersBlockStaleCopies }
 
 
+  /// Head h of i's pull request conflicts on GitHub while it is open and a session subscribed; a
+  /// session that stays subscribed is one session (a new one starts what it was told afresh).
   def stuckAt(i: str, h: int): bool = {
     val g = gh.get(i)
     g.state == OPEN and g.head == h and g.conflicts and subs.get(i) and
@@ -735,16 +859,23 @@ module stall_notice_envoy {
     eventually(always(stuckAt(i, h) and session.get(i) == s)) implies eventually(received(i, s, h)))))
 
   temporal fair = and { fairEvents, fairGitHub, fairReads, fairTicks, fairPublish, fairSessions }
+  /// A behaviour of Envoy with the change, in which every delivery reaches the listener.
   temporal healthy = always(env.reads and env.spent.lost == 0 and env.spent.expiry == 0 and env.spent.lateRecovery == 0)
   temporal scanWithinLease = always(not(watch.bad.contains("subscriberLeaseLive")))
+  /// A continuously subscribed session consumes its copy before transport retention removes it.
   temporal consumedBeforeExpiry = always(not(watch.seen.contains("expiredUnreadCopy")))
 
+  /// Told: under every assumption, a head that stays conflicting is told to its subscribed session.
   temporal told = (fair and scanWithinLease and consumedBeforeExpiry) implies (healthy implies toldWhileStuck)
 
   val currentReceipts = PRS.forall(i => stuckAt(i,gh.get(i).head) implies received(i,session.get(i),gh.get(i).head))
   temporal toldCurrentWhileStuck = eventually(always(currentReceipts))
   temporal toldCurrent = (fair and scanWithinLease and consumedBeforeExpiry) implies (healthy implies toldCurrentWhileStuck)
+  /// Told by Envoy before the change, which reads no merge state: a violate property, the five
+  /// stalls the README's "Historical scenarios" replays.
   temporal toldBeforeTheChange = (fair and scanWithinLease and consumedBeforeExpiry) implies (always(not(env.reads) and env.spent.lost == 0) implies toldWhileStuck)
+  /// Told when a delivery is lost for good, the redelivery sweep's 72 hours past: the gap the
+  /// README shows.
   temporal toldDespiteALostEvent = (fair and scanWithinLease and consumedBeforeExpiry) implies (always(env.reads) implies toldWhileStuck)
   temporal toldWithoutEvents = and { consumedBeforeExpiry, scanWithinLease, fairGitHub, fairReads, fairTicks, fairPublish, fairSessions } implies (healthy implies toldWhileStuck)
   temporal toldWithoutGitHub = and { consumedBeforeExpiry, scanWithinLease, fairEvents, fairReads, fairTicks, fairPublish, fairSessions } implies (healthy implies toldWhileStuck)
@@ -759,6 +890,7 @@ module stall_notice_envoy {
   } implies (healthy implies PRS.forall(i => 0.to(MAX_HEAD).forall(h =>
     (eventually(watch.receipts.contains((i, 1, h))) and eventually(always(stuckAt(i, h) and session.get(i) == 2)))
       implies eventually(received(i, 2, h)))))
+  /// Without the retention premise, a sent but unread copy can expire with no further publication.
   temporal toldWithoutRetention = (fair and scanWithinLease) implies (healthy implies toldWhileStuck)
 
   temporal toldCurrentBeforeTheChange = (fair and scanWithinLease and consumedBeforeExpiry) implies (always(not(env.reads) and env.spent.lost==0) implies toldCurrentWhileStuck)
@@ -780,11 +912,13 @@ module stall_notice_envoy {
   val toldOnce = watch.seen.contains("toldOnce")
   val toldTwoHeads = watch.seen.contains("toldTwoHeads")
   val oneEventAcrossBasePushes = watch.seen.contains("readAgainAfterEvent")
+  /// A head read MERGEABLE, then made to conflict by a push to its base (#6058's shape), is told.
   val toldAfterABasePush = watch.seen.contains("toldAfterABasePush")
   val unknownThenConfirmed = watch.seen.contains("unknownThenConfirmed")
   val foundByScan = watch.seen.contains("foundByScan")
   val republishDeduped = watch.seen.contains("republishDeduped")
   val toldAfterOffline = watch.seen.contains("toldAfterOffline")
   val staleAnswerKeptOwed = watch.seen.contains("staleAnswerKeptOwed")
+  /// A session that subscribed after its head's event was published is told by a copy.
   val lateSubscriberTold = watch.seen.contains("lateSubscriberTold")
 }
