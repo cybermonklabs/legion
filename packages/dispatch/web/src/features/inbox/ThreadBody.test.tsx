@@ -27,6 +27,7 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   MarginReadTogether,
+  OPENING_PAUSE_MS,
   PageReadTogether,
   usePageReadsPending,
 } from "../refs/reference-reads-together";
@@ -769,6 +770,23 @@ for (const paused of [false, true]) {
         </QueryClientProvider>
       </MemoryRouter>
     );
+    // The opening pause's own timer would send the page's reads too, 5 s on; holding it leaves the
+    // near reply's open surface (`ReadTogether interactive`) the only way they go.
+    // A plain function, not a spy: Testing Library reads a mocked setTimeout as fake timers.
+    const timers = globalThis.setTimeout;
+    globalThis.setTimeout = ((
+      handler: (...args: unknown[]) => void,
+      delay?: number,
+      ...args: unknown[]
+    ) =>
+      delay === OPENING_PAUSE_MS
+        ? timers(() => {}, 0)
+        : timers(handler, delay, ...args)) as typeof setTimeout;
+    restores.push({
+      mockRestore: () => {
+        globalThis.setTimeout = timers;
+      },
+    });
     const view = render(draw(false));
     await userEvent
       .setup()

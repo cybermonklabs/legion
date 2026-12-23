@@ -176,7 +176,7 @@ function memberError(member: ReadMember): ApiError {
 }
 
 // Give the live editor's first-sync deadline and build a chance to finish before opening reads alone.
-const OPENING_PAUSE_MS = 5_000;
+export const OPENING_PAUSE_MS = 5_000;
 
 /** One page's reads, gathered and sent together. */
 export class ReadsTogether {
