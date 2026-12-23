@@ -22,35 +22,6 @@ const createSendWait = 10 * time.Second
 
 const bucketSendWait = 4 * createSendWait
 
-// SendCreate sends a test fixture's own create of a stream or a bucket on conn until the cluster
-// answers it, and returns the answer: nil once the stream is made, or the cluster's refusal. send
-// makes one create on conn, publishing to subjects, and reports a create that drew no answer as
-// natsgo.ErrTimeout or context.DeadlineExceeded; sendWait is the longest one send can take:
-// createSendWait for a stream's create through a JetStream context, bucketSendWait for a bucket's,
-// and its own request's bound for a create a test sends as a raw request. The sends are the shared
-// wait's (testwait.Until), and each ends inside the margin that wait leaves before the test
-// binary's deadline (sendWithin), so a create never answered fails naming its sends, never in go
-// test's timeout panic. A send whose sendWait would end later than createSendWait past the shared
-// wait's give-up, and every send in a child whose waits read a step clock, runs on a goroutine of
-// its own (sendWithin), so send calls no method of t that ends the test.
-//
-// nats-server v2.15.1 leaves a stream create unanswered on several paths, which internal/bus's
-// sentAgain lists with their source lines, and sends no answer later: a fixture that waited two
-// minutes for one failed TestADispatchStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream
-// at its first create, in a whole-package run on a loaded machine. The answer to a create the
-// cluster took is also lost with the connection it was sent on when that connection drops before
-// the stream's first leader answers. A send again recovers that answer only on a connection that
-// reconnects, as CreateStream's own does; CreateKeyValue sends on its caller's, and none of its
-// callers' connections reconnects (Connect, ConnectSeed, internal/bus's clusterConn), so there the
-// drop ends the create with the connection's error.
-//
-// A second identical create is answered with the stream the first one made: the meta leader
-// proposes the equal assignment again (jsClusteredStreamRequest) and each member that holds the
-// stream answers it (processClusterCreateStream). So a create that landed costs one more send,
-// never a refusal. A publish conn's grant does not cover draws no answer either, as the server
-// reports it on the connection and never in the answer; the refusal conn records during the send
-// (refusalOf) is then the answer, so a refused create is sent once. The sends end otherwise only on
-// an answer, or where the shared wait gives up, whose failure names the sends that drew none.
 func SendCreate(t testing.TB, conn *natsgo.Conn, what string, sendWait time.Duration, subjects []string, send func() error) error {
 	t.Helper()
 	return sendCreate(t, conn, what, sendWait, subjects, send)
@@ -106,13 +77,6 @@ func refusalOf(conn *natsgo.Conn, before error, subjects []string) error {
 	return nil
 }
 
-// CreateKeyValue creates the KV bucket config names on conn (CreateKeyValueOn), waits until every
-// running member of the cluster answers for the bucket's stream (AwaitBucket), and returns its
-// handle opened afresh on conn under MaxWait (openKeyValue), not taken from the create, whose
-// JetStream context createSendWait bounds: so each request a caller makes on it is bounded by what
-// is left until testDeadline (MaxWait), and not by createSendWait, which bounds only the create's
-// own sends. conn is the connection whose grant the create is made under, so a test of a client's
-// permissions creates the bucket as that client.
 func (c *Cluster) CreateKeyValue(t testing.TB, conn *natsgo.Conn, config *natsgo.KeyValueConfig) natsgo.KeyValue {
 	t.Helper()
 	CreateKeyValueOn(t, conn, config)
@@ -124,12 +88,6 @@ func (c *Cluster) CreateKeyValue(t testing.TB, conn *natsgo.Conn, config *natsgo
 	return openKeyValue(t, caller, config.Bucket)
 }
 
-// CreateKeyValueOn creates the KV bucket config names on conn, sent until the cluster answers it
-// (SendCreate), and returns its handle as soon as the create is answered: CreateKeyValue without
-// AwaitBucket's wait, which reads each member on a connection of its own that carries no
-// credential. A bucket whose stream the cluster already holds with another configuration fails
-// the test with both: the stream the cluster holds, and the bucket the create asked for. A create
-// conn's grant does not cover fails the test with the server's refusal after one send.
 func CreateKeyValueOn(t testing.TB, conn *natsgo.Conn, config *natsgo.KeyValueConfig) natsgo.KeyValue {
 	t.Helper()
 	js, err := conn.JetStream(natsgo.MaxWait(createSendWait))
@@ -186,28 +144,11 @@ func (o bucketOpen) String() string {
 	return o.err.Error()
 }
 
-// AwaitBucket is AwaitStream for the stream of bucket and a subject of its keys: it returns once
-// a lookup of the bucket's stream through every running member is answered and each member routes
-// a write to the bucket.
 func (c *Cluster) AwaitBucket(t testing.TB, bucket string) {
 	t.Helper()
 	c.AwaitStream(t, "KV_"+bucket, "$KV."+bucket+".a")
 }
 
-// AwaitStream waits until a lookup of stream through every running member of the cluster is
-// answered and each member holds the interest a publish to subject, one of the stream's subjects,
-// is routed by, each member until the end of a wait on a server's own fact (testDeadline), read as
-// its wait begins. The lookup is answered by whichever server answers for the stream (this file's
-// opening comment), so it says the stream is there, not that this member has applied it. The
-// member's own part is the interest: the subscription the stream holds on its subjects, which
-// reaches a member that does not host the stream over the cluster's routes. A publish through a
-// member that holds no such interest yet is answered "no responders", which nats.go gives a caller
-// as `nats: no response from stream`. After a create, that interest is a leader's that serves
-// writes, since a stream subscribes to its subjects only once it leads (server/stream.go:1479).
-// After a raise from one copy it is not: the old member keeps its subscription while its new
-// group elects, so this wait says nothing of a publish sent just after a raise. A create's answer
-// proves neither the lookup nor the interest, so a test that publishes through any member after
-// a create waits here first.
 func (c *Cluster) AwaitStream(t testing.TB, stream, subject string) {
 	t.Helper()
 	for i, server := range c.Servers {
@@ -237,8 +178,6 @@ func (c *Cluster) awaitStreamOn(t testing.TB, i int, server *Server, stream, sub
 		})
 }
 
-// CreateObjectStoreOn creates config's object store through the fixture's bounded
-// create path, as CreateKeyValueOn does, and reports a conflicting stream.
 func CreateObjectStoreOn(t testing.TB, conn *natsgo.Conn, config *natsgo.ObjectStoreConfig) natsgo.ObjectStore {
 	t.Helper()
 	js, err := conn.JetStream(natsgo.MaxWait(createSendWait))

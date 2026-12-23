@@ -22,8 +22,6 @@ const (
 
 var ErrMeaningVectorIndexBuildHeld = errors.New("another process holds the meaning vector index build lock")
 
-// meaningVectorPartitionAwaitsGraph is true while a project's partition of meaning_vectors still
-// lacks a readable graph: no index named after it with _hnsw that is valid, ready and live.
 const meaningVectorPartitionAwaitsGraph = `exists (select 1 from pg_inherits h
 		join pg_class c on c.oid = h.inhrelid join pg_namespace n on n.oid = c.relnamespace
 		join public.projects p on c.relname = public.meaning_vectors_partition_name(p.key)
@@ -32,21 +30,11 @@ const meaningVectorPartitionAwaitsGraph = `exists (select 1 from pg_inherits h
 			where x.relnamespace = c.relnamespace and x.relname = c.relname || '_hnsw' and i.indrelid = c.oid
 			  and ` + searchIndexReadable + `))`
 
-// meaningVectorIndexesPending reads, in one statement, whether the fill is done and unpaused,
-// whether a project's partition still lacks a valid graph, and how many rows the default
-// partition holds (counted only once the fill is done and unpaused).
 const meaningVectorIndexesPending = `select f.done and not f.paused,
 	` + meaningVectorPartitionAwaitsGraph + `,
 	case when f.done and not f.paused then (select count(*) from public.meaning_vectors_default) else 0 end
 	from public.meaning_vectors_fill f where f.singleton`
 
-// MeaningVectorWorkSettled reports whether the meaning vectors owe nothing a server does on its
-// own: every project has its partition (EnsureMeaningVectorPartitions makes the rest), and the
-// fill is paused, which only an operator ends, or it is done and every project's partition holds a
-// readable graph, the state in which BuildMeaningVectorIndexes builds nothing. While the fill runs,
-// a project lacks its partition, or a partition awaits its graph after the fill, it reports false.
-// It reads one statement without the fill's lease or the build lock, so a caller can poll it beside
-// a serving process.
 func (s *Store) MeaningVectorWorkSettled(ctx context.Context) (bool, error) {
 	var settled bool
 	if err := s.Pool.QueryRow(ctx, `select not exists (select 1 from public.projects p where not `+meaningVectorProjectHasPartition+`)
@@ -57,14 +45,6 @@ func (s *Store) MeaningVectorWorkSettled(ctx context.Context) (bool, error) {
 	return settled, nil
 }
 
-// BuildMeaningVectorIndexes builds named partitions' HNSW indexes after the fill.
-// It is safe to call again to discover partitions created since a previous pass.
-// It first reads meaningVectorIndexesPending on a pooled connection, and takes the build
-// session, which pins one connection and closes it at the end, only when a partition awaits
-// its graph: a pass while the fill runs or is paused, or once every graph is built, ends there.
-// Before each graph it builds it reads on that session whether another session builds a partial
-// or expression index (partialIndexBuildInProgress), whose table scan the build's last wait would
-// wait for, and while one does it answers ErrIndexBuildDeferred with the graphs built before it.
 func (s *Store) BuildMeaningVectorIndexes(ctx context.Context) (built []string, err error) {
 	var ready, pending bool
 	var defaultRows int64
@@ -165,10 +145,6 @@ type meaningVectorIndexResult struct {
 	paused   bool
 }
 
-// createMeaningVectorIndex builds the index name on the partition part through the runner's
-// IndexBuild, which writes the statement from its parts rather than reading it with libpg_query:
-// the parser's first call would leave this serving process holding its compiled module, about
-// 60 MiB of heap, for good (pgmigrate.IndexBuild).
 func (s *Store) createMeaningVectorIndex(ctx context.Context, pooled *pgxpool.Conn, locking pgmigrate.Locking, part, name string) (meaningVectorIndexResult, error) {
 	conn := pooled.Conn()
 	table := pgx.Identifier{"public", part}.Sanitize()
@@ -190,8 +166,6 @@ func (s *Store) createMeaningVectorIndex(ctx context.Context, pooled *pgxpool.Co
 	if partial {
 		return meaningVectorIndexResult{}, partialIndexBuildDeferral()
 	}
-	// A plain column with no predicate: PostgreSQL then sets the build's safe flag, and other
-	// concurrent index builds in the database do not wait for this one.
 	build := pgmigrate.IndexBuild{
 		Name: "meaning vector index " + name, Schema: "public", Table: part, Index: name,
 		Definition: fmt.Sprintf(`using hnsw (embedding_prefix halfvec_cosine_ops)

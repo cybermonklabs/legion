@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// declaredPair is a tree experiment naming overlays and an issue experiment naming an
-// instructions file, each with a control arm that names nothing.
 func declaredPair() []config.Experiment {
 	return []config.Experiment{
 		{Name: "alpha", Unit: config.ExperimentTree, Variants: []config.Variant{
@@ -31,9 +29,6 @@ func declaredPair() []config.Experiment {
 	}
 }
 
-// The keys a launch reads are the unit keys its declaration draws for: the tree's alone where
-// every experiment draws for the tree, the issue's beside it where one draws for the issue, and
-// none at all where no arm names a file, which is the declaration a launch can do nothing with.
 func TestTheKeysReadAreTheUnitsTheDeclarationDrawsFor(t *testing.T) {
 	const tree, issue = "LEGION-1", "LEGION-2"
 	for _, tc := range []struct {
@@ -53,16 +48,11 @@ func TestTheKeysReadAreTheUnitsTheDeclarationDrawsFor(t *testing.T) {
 			}
 		})
 	}
-	// A root's own launch reads its key once, since its issue is its tree.
 	if got := ForLaunch(declaredPair(), "/state").Keys(tree, tree); !reflect.DeepEqual(got, []string{tree}) {
 		t.Errorf("a root's Keys = %q, want %q alone", got, tree)
 	}
 }
 
-// The arms are the rows the record holds for each unit, in the order the project's file declares
-// the experiments: the tree's row for the tree experiment, the issue's own for the issue
-// experiment, each arm carrying the overlays and the key the operator wrote them under, and each
-// arm that names an instructions file carrying the daemon's copy of it under the state directory.
 func TestTheArmsAreTheRecordedRowsInTheDeclaredOrder(t *testing.T) {
 	const tree, issue = "LEGION-1", "LEGION-2"
 	recorded := map[string][]record.Assignment{
@@ -83,9 +73,6 @@ func TestTheArmsAreTheRecordedRowsInTheDeclaredOrder(t *testing.T) {
 	}
 }
 
-// The `memory` block's arm reads its copy back at the block's own `memory-instructions.md`, the
-// path a memory-group role's prompt named before any experiment was declared, while the same arm
-// declared under `experiments.memory` reads the key's per-experiment copy like any other arm.
 func TestTheMemoryBlocksArmReadsTheBlocksOwnInstructionsCopy(t *testing.T) {
 	const tree = "LEGION-1"
 	recorded := map[string][]record.Assignment{tree: {{Experiment: "memory", Variant: "memory"}}}
@@ -110,8 +97,6 @@ func TestTheMemoryBlocksArmReadsTheBlocksOwnInstructionsCopy(t *testing.T) {
 	}
 }
 
-// A unit runs in no arm of an experiment it holds no row for, and in none of an arm the
-// project's file no longer names: the launch names the files the file still holds.
 func TestAnUnrecordedUnitAndAnArmTheFileDroppedRunInNoArm(t *testing.T) {
 	const tree, issue = "LEGION-1", "LEGION-2"
 	launch := ForLaunch(declaredPair(), "/state")
@@ -135,9 +120,6 @@ func TestAnUnrecordedUnitAndAnArmTheFileDroppedRunInNoArm(t *testing.T) {
 	}
 }
 
-// An experiment's `roles` decides which launches load its arms, one experiment at a time: a
-// reviewer's launch takes no arm of the tree experiment that names only the implementer, and
-// still takes its arm of the issue experiment that names no roles, in the declared order.
 func TestARoleAnExperimentLeavesOutTakesNoArmOfThatExperimentAlone(t *testing.T) {
 	const tree, issue = "LEGION-1", "LEGION-2"
 	recorded := map[string][]record.Assignment{

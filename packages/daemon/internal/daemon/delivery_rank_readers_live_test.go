@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// These steps read the same public projects through Dispatch, the daemons, the merge window,
-// the merge bot and the real next-issue command. Every level is non-P0. The P0 admission
-// exception stays on.
-
-// nextIssue compares the actual command's printed keys with Dispatch's answer for its candidates.
-// cliShell gives the command its own home and session, with only this step's Dispatch credential.
 func (p *deliveryRankProof) nextIssue(r *rankProject, want ...scratchIssue) {
 	p.t.Helper()
 	keys := issueKeys(want)
@@ -36,7 +30,6 @@ func (p *deliveryRankProof) nextIssue(r *rankProject, want ...scratchIssue) {
 	p.note("dispatch next-issue --project %s prints %v, matching Dispatch's answer", r.cfg.Project, got)
 }
 
-// readersLevels opposes numeric levels to board places in admission, next-issue and a conflict hold.
 func (p *deliveryRankProof) readersLevels() {
 	board, win := p.windowBoard()
 	a, b := board.project("A", 1), board.project("B", 1)
@@ -64,8 +57,6 @@ func (p *deliveryRankProof) readersLevels() {
 	}, prB, prA)
 }
 
-// readersCap leaves exactly one place: the real reconcile reads an empty queue, capped at one.
-// C2 is filed and approved first and has the lower pull request number, all against C1's rank.
 func (p *deliveryRankProof) readersCap() {
 	board, win := p.windowBoard()
 	a, b := board.project("A", 1), board.project("B", 1)
@@ -81,7 +72,6 @@ func (p *deliveryRankProof) readersCap() {
 	}, pr2, pr1)
 }
 
-// readersTie distinguishes admission's total order from a hold's effective-rank comparison.
 func (p *deliveryRankProof) readersTie() {
 	board, win := p.windowBoard()
 	a := board.project("A", 1)
@@ -110,8 +100,6 @@ func (p *deliveryRankProof) readersTie() {
 	}, pr1, pr2)
 }
 
-// readersEdit keeps A's slot occupied throughout all eight writes. The combined window has a
-// cap of one, two separate conflicting pairs, and two pull requests that conflict with nothing.
 func (p *deliveryRankProof) readersEdit() {
 	board, win := p.windowBoard()
 	a, b := board.project("A", 1), board.project("B", 1)
@@ -162,15 +150,12 @@ func (p *deliveryRankProof) readersEdit() {
 	} {
 		started := time.Now()
 		written := edit.r.setLevel(edit.issue, edit.level)
-		// For a line member, also require a current decision read after the write began.
 		a.waitWithin(60*time.Second, "the unchanged line after "+written.Key+"'s numeric-level edit", func(s api.State) bool {
 			if !rankCurrent(s, lineKeys...) {
 				return false
 			}
 			return !slices.Contains(lineKeys, written.Key) || s.Admission.Rank.ReadAt.After(started)
 		})
-		// Drain any earlier pass under the existing lease and force a new judgement. An old
-		// unchanged check run alone is not evidence that the window processed the edit.
 		win.judgeAgain()
 		got := win.verdicts("the same window verdicts after "+written.Key+"'s numeric-level edit", func(v map[int]rankVerdict) bool { return maps.Equal(v, baseline) }, pulls...)
 		p.note("after %s=P%d, unchanged window verdicts: %s", written.Key, edit.level, rankVerdictsText(got))
@@ -187,9 +172,6 @@ func (p *deliveryRankProof) readersEdit() {
 	}
 }
 
-// setLevel writes issue's numeric level, never P0, as the person, reads the level back from
-// Dispatch, and waits until r's daemon has applied the write's issue.updated event: the applied
-// row commits with the daemon's changed-input processing.
 func (r *rankProject) setLevel(issue scratchIssue, level int) scratchIssue {
 	r.t.Helper()
 	if level == 0 {
@@ -214,8 +196,6 @@ func (r *rankProject) setLevel(issue scratchIssue, level int) scratchIssue {
 	return written
 }
 
-// readersChain gives B two occupied slots and frees one at a time. N keeps its first slot while
-// U takes the next, so N remains unfinished throughout the removed-link and done-boundary reads.
 func (p *deliveryRankProof) readersChain() {
 	board := p.board()
 	a, b := board.project("A", 1), board.project("B", 2)
@@ -255,13 +235,6 @@ func (p *deliveryRankProof) readersChain() {
 	board.ordered(answer, []scratchIssue{u, n}, nil)
 }
 
-// readersBot runs the merge bot in print mode over the window's admission list, with a group size
-// N of 2, on readersBotFixture. Its four pull requests conflict with nothing, so the window frees
-// each one, and the bot's own order alone decides which two it takes. Dispatch's order of them, the
-// fixture's Want, is one that no simple rule over what the bot can read gives, at the first group
-// or after an edit. After each numeric-level write the
-// step waits until the bot has judged a window pass that began after the write, since an unchanged
-// group writes no row, and requires the bot's order to be Dispatch's again.
 func (p *deliveryRankProof) readersBot() {
 	fx := readersBotFixture
 	board, win := p.windowBoard()
@@ -283,7 +256,6 @@ func (p *deliveryRankProof) readersBot() {
 		byName[issue.Name] = issue
 		project := projects[issue.Project]
 		filed[issue.Name] = project.file(fmt.Sprintf("%s: P%d at place %d", issue.Name, issue.Level, issue.Place), issue.Level, fields)
-		// The fixture's keys are rankBotKeyNumbers, so the keys Dispatch gives must be those.
 		if want := fmt.Sprintf("%s-%d", project.cfg.Project, numbers[issue.Name]); filed[issue.Name].Key != want {
 			p.t.Fatalf("Dispatch keyed %s as %s, but rankBotKeyNumbers gives %s", issue.Name, filed[issue.Name].Key, want)
 		}
@@ -345,9 +317,6 @@ func (p *deliveryRankProof) readersBot() {
 	}
 }
 
-// rankBotGroup is one group the merge bot recorded at a pass of the window, as GET
-// /api/v2/merge-bot/groups answers it: its members, in the order the group applies them, and a
-// row for each other pull request of the window's admission list, in the bot's order.
 type rankBotGroup struct {
 	Mode    string `json:"mode"`
 	Size    int    `json:"size"`
@@ -364,13 +333,6 @@ type rankBotGroup struct {
 	} `json:"left_out"`
 }
 
-// botOrder waits until the newest group the bot recorded is one of print mode at size, fewer than
-// the pull requests of issues, that takes size of them, each with its rank read and naming its
-// issue, and leaves each other one out beyond the group's size. It answers the bot's order over
-// the window's admission list as pull request numbers: the group's members, then the pull
-// requests it left out, in the order the group records them.
-// The read takes every UTC day from since's to now's, so a run across midnight still reads the
-// first group, which a re-check reads again when the group did not change.
 func (w *rankWindow) botOrder(size int, issues map[int]scratchIssue, since time.Time) []int {
 	w.t.Helper()
 	var groups []rankBotGroup
@@ -415,10 +377,6 @@ func (w *rankWindow) botOrder(size int, issues map[int]scratchIssue, since time.
 	return order
 }
 
-// botFollows holds that the bot's order, by pull request number, lists the issues of those pull
-// requests exactly as answer does, Dispatch's rank across projects of the issues, which is the
-// order mergewindow.CompareRank gives their ranks. Where it does not, the step fails naming the
-// first pair the bot puts otherwise, or, where no such pair exists, both orders alone.
 func (b *rankBoardRig) botFollows(answer rankAcross, order []int, issues map[int]scratchIssue) {
 	b.t.Helper()
 	keys := make([]string, len(order))

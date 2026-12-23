@@ -11,15 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestTheBackfillRefusesToRunWithoutItsIndexes holds Backfill to refusing, before it writes
-// anything, while any of BackfillIndexes is absent, to naming it, and to naming the background
-// index build as the remedy: each index is dropped in turn, as its down file drops it after its
-// version is recorded, which leaves its marked build owed. The run must fail naming that index and
-// no other, leave the block row it would have written naming no node, and record no horizon. The
-// background job's call (store.BuildOwedIndexes) must then build that index alone, as its migration
-// built it (pg_get_indexdef, read before the drop). The control is the same run once every index
-// stands again: it succeeds and names the block's node, so the refusal is the index's absence and
-// nothing else of the database, and the remedy it names is one that clears it.
 func TestTheBackfillRefusesToRunWithoutItsIndexes(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -47,17 +38,6 @@ func TestTheBackfillRefusesToRunWithoutItsIndexes(t *testing.T) {
 	}
 }
 
-// TestTheBackfillRefusesToRunOverAnInvalidIndex holds Backfill to refusing while one of
-// BackfillIndexes stands but is invalid, as a concurrent build that failed leaves it, and to naming
-// the background index build as the remedy, which drops an INVALID index of the name before it
-// builds: its migration's create ... if not exists would leave such an index as it is.
-// document_blocks_naming_no_node is dropped and a concurrent build of that name fails on the
-// table's rows, which leaves an INVALID index of the name in the catalog, one the planner never
-// reads. The run must fail naming it and leave the block rows naming no node and record no horizon.
-// The background job's call (store.BuildOwedIndexes) must then build the index the migration built;
-// the same run, the control, then succeeds and names both blocks' nodes, so the refusal is the
-// index's invalidity and nothing else of the database, and the remedy it names is one that clears
-// it.
 func TestTheBackfillRefusesToRunOverAnInvalidIndex(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -68,8 +48,6 @@ func TestTheBackfillRefusesToRunOverAnInvalidIndex(t *testing.T) {
 	if _, err := pool.Exec(ctx, "drop index "+index.Name); err != nil {
 		t.Fatalf("drop %s: %v", index.Name, err)
 	}
-	// The two block rows of one document share artifact_id, so a unique build over it fails once
-	// its catalog entry is made, and the entry stays, marked invalid.
 	if _, err := pool.Exec(ctx, "create unique index concurrently "+index.Name+" on document_blocks (artifact_id)"); err == nil {
 		t.Fatalf("the unique build of %s over two blocks of one document succeeded; this test needs it to fail", index.Name)
 	}
@@ -93,7 +71,6 @@ func TestTheBackfillRefusesToRunOverAnInvalidIndex(t *testing.T) {
 	}
 }
 
-// indexDefinitions reads pg_get_indexdef of each of BackfillIndexes, as the migrations built them.
 func indexDefinitions(t *testing.T, pool *store.Pool) map[string]string {
 	t.Helper()
 	definitions := map[string]string{}
@@ -107,8 +84,6 @@ func indexDefinitions(t *testing.T, pool *store.Pool) map[string]string {
 	return definitions
 }
 
-// backfillWrites answers how many of the document's blocks name their node and how many horizons
-// graph_backfill_horizon holds: what a refused run must leave at none.
 func backfillWrites(t *testing.T, pool *store.Pool, artifactID string) func() (int, int) {
 	return func() (blocks, horizons int) {
 		t.Helper()
@@ -122,9 +97,6 @@ func backfillWrites(t *testing.T, pool *store.Pool, artifactID string) func() (i
 	}
 }
 
-// requireRefusal fails unless err is the refusal of a run with index alone unusable: it names that
-// index and no other of BackfillIndexes, and names as its remedy the background index build and
-// the store README's section on it, with no statement to run by hand, which would race that build.
 func requireRefusal(t *testing.T, err error, index BackfillIndex) {
 	t.Helper()
 	if err == nil {
@@ -150,8 +122,6 @@ func requireRefusal(t *testing.T, err error, index BackfillIndex) {
 	t.Logf("with %s unusable: %s", index.Name, message)
 }
 
-// buildInTheBackground runs the background index build's call, as a serving process's job runs it
-// (store.BuildOwedIndexes), and requires it to build index alone.
 func buildInTheBackground(t *testing.T, database *store.Store, index BackfillIndex) {
 	t.Helper()
 	built, err := database.BuildOwedIndexes(context.Background(), nil, nil)
@@ -160,8 +130,6 @@ func buildInTheBackground(t *testing.T, database *store.Store, index BackfillInd
 	}
 }
 
-// requireDefinition fails unless the index name stands valid with definition, the one its
-// migration built.
 func requireDefinition(t *testing.T, pool *store.Pool, name, definition string) {
 	t.Helper()
 	var got string

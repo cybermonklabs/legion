@@ -38,8 +38,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_RUM_ENV":                rumSettingReachesShell("DISPATCH_RUM_ENV", "env"),
 	"DISPATCH_TEST_RUM_INTAKE_ORIGIN": rumTestOriginReachesOnlyTheForward,
 	"DISPATCH_API_V1_END": func(t *testing.T) {
-		// The instant as time.RFC3339 reads it, its offset kept and whitespace at either end
-		// ignored; unset or empty, /api/v1 has no end.
 		want := time.Date(2027, time.January, 1, 9, 0, 0, 0, time.FixedZone("", 9*60*60))
 		boot := resolveWith(t, map[string]string{"DISPATCH_API_V1_END": " 2027-01-01T09:00:00+09:00 "})
 		if _, offset := boot.APIV1End.Zone(); !boot.APIV1End.Equal(want) || offset != 9*60*60 {
@@ -50,13 +48,9 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Errorf("DISPATCH_API_V1_END=%q: APIV1End = %v, want no end", unset, boot.APIV1End)
 			}
 		}
-		// A value time.RFC3339 does not read refuses the boot, a date alone and a time with no
-		// offset among them, rather than serve /api/v1 past an end the deployment set.
 		for _, invalid := range []string{"2027-01-01", "2027-01-01T00:00:00", "next year"} {
 			refusedWith(t, map[string]string{"DISPATCH_API_V1_END": invalid}, fmt.Sprintf("DISPATCH_API_V1_END=%q is not an RFC 3339 time", invalid))
 		}
-		// The router main serves holds the /api/v1 paths to it: with the end a day ahead an
-		// unknown path's 404 carries Sunset naming it, and with it a day back the path is 410.
 		unknownPathUnder := func(end time.Time) *httptest.ResponseRecorder {
 			boot := resolveWith(t, map[string]string{"DISPATCH_API_V1_END": end.Format(time.RFC3339)})
 			response := httptest.NewRecorder()
@@ -76,8 +70,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("DISPATCH_DEV_SIGNIN=1: DevSignIn %t, %v", boot.DevSignIn, err)
 		}
 		refusedWith(t, map[string]string{"DISPATCH_DEV_SIGNIN": "yes"}, "DISPATCH_DEV_SIGNIN")
-		// The route the flag mounts: a sign-in as any email sets its session cookie, and
-		// without the flag the route is not there.
 		t.Run("router", func(t *testing.T) {
 			for value, want := range map[string]int{"1": http.StatusFound, "": http.StatusNotFound} {
 				boot, err := resolveBootConfig(devSignInEnvironment(map[string]string{"DISPATCH_DEV_SIGNIN": value}))
@@ -93,10 +85,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		})
 	},
 	"DISPATCH_DEV_SIGNIN_SHARED_KEY": func(t *testing.T) {
-		// Without dev sign-in nothing would sign with it, so a boot that sets it is refused.
 		refusedWith(t, map[string]string{"DISPATCH_DEV_SIGNIN_SHARED_KEY": "harness-secret"}, "DISPATCH_DEV_SIGNIN_SHARED_KEY")
-		// The key set one dev-sign-in process signs cookies with, each in a data dir of its own:
-		// always one key, so the registry of live server processes compares one fingerprint.
 		devKey := func(t *testing.T, shared string) auth.SigningKeys {
 			t.Helper()
 			boot, err := resolveBootConfig(devSignInEnvironment(map[string]string{"DISPATCH_DEV_SIGNIN_SHARED_KEY": shared}))
@@ -117,13 +106,10 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}
 			return cookie.Value
 		}
-		// Two processes of one harness: a session minted on A authenticates on B.
 		a, b := devKey(t, "harness-secret"), devKey(t, "harness-secret")
 		if session, ok := auth.VerifySession(cookieOf(t, "alice@example.com", a), b); !ok || session.Login != "alice@example.com" {
 			t.Errorf("a cookie process A minted verified on process B as %#v, %t; want alice@example.com", session, ok)
 		}
-		// The value is never the key itself: a production DISPATCH_SIGNING_KEY pasted here mints
-		// nothing its own server accepts, and that server's cookies sign no one in here.
 		production := auth.SingleSigningKey("harness-secret")
 		if slices.Equal(a.Fingerprints(), production.Fingerprints()) {
 			t.Error("dev sign-in signs with DISPATCH_DEV_SIGNIN_SHARED_KEY's own value")
@@ -134,7 +120,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if _, ok := auth.VerifySession(cookieOf(t, "alice@example.com", production), a); ok {
 			t.Error("a dev-sign-in process accepted a cookie signed with the shared value itself")
 		}
-		// Another harness's value is another key, and with none each process keeps its own.
 		if slices.Equal(devKey(t, "another-harness").Fingerprints(), a.Fingerprints()) {
 			t.Error("two shared values derived one key")
 		}
@@ -143,7 +128,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_DEV_EMBEDDER": func(t *testing.T) {
-		// Its reader: the embedder newEmbedder builds, which calls nothing and names itself.
 		boot, err := resolveBootConfig(devSignInEnvironment(map[string]string{"DISPATCH_DEV_EMBEDDER": "1"}))
 		if err != nil {
 			t.Fatalf("DISPATCH_DEV_EMBEDDER=1 under dev sign-in: %v", err)
@@ -161,8 +145,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "true"}); boot.TestHooksEnabled {
 			t.Error("DISPATCH_TEST_HOOKS=true: hooks on, want only 1 to mount them")
 		}
-		// The routes the flag mounts: the e2e harness's hooks that close every open live socket, as
-		// a restart (1012) or the socket's age (4001) does.
 		t.Run("router", func(t *testing.T) {
 			for _, hook := range []string{"/api/v1/live/_test/disconnect", "/api/v1/live/_test/rotate"} {
 				for value, want := range map[string]int{"1": http.StatusOK, "": http.StatusNotFound} {
@@ -194,11 +176,17 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	},
 	"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD": func(t *testing.T) {
 		const name = "DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD"
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.SettlementResumePeriod != 0 {
+			t.Errorf("unset %s = %s, want 0 to keep the production cadence", name, boot.SettlementResumePeriod)
+		}
 		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "5s"})
 		if boot.SettlementResumePeriod != 5*time.Second {
 			t.Errorf("%s: period = %s, want 5s", name, boot.SettlementResumePeriod)
 		}
-		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "0s"}, `DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD="0s" (expected a positive Go duration)`)
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
 		refusedWith(t, map[string]string{name: "5s"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
 	"DISPATCH_TEST_STREAM_KEEP_PERIOD": func(t *testing.T) {
@@ -398,6 +386,37 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_HORIZON_WARN_EVERY": "250ms"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
+	"DISPATCH_TEST_BLOCK_INDEX_WAKE": func(t *testing.T) {
+		refusedWith(t, map[string]string{"DISPATCH_TEST_BLOCK_INDEX_WAKE": "1"}, "DISPATCH_TEST_HOOKS=1 required")
+		if boot := resolveWith(t, map[string]string{}); boot.BlockIndexTestWake {
+			t.Error("the block-index wake is enabled without a test setting")
+		}
+		if boot := resolveWith(t, map[string]string{
+			"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_BLOCK_INDEX_WAKE": "1",
+		}); !boot.BlockIndexTestWake {
+			t.Error("the test setting did not enable the block-index wake")
+		}
+	},
+	migrateTestRetryBudgetSetting: func(t *testing.T) {
+		refusedWith(t, map[string]string{migrateTestRetryBudgetSetting: "6s"}, "DISPATCH_TEST_HOOKS=1 required")
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", migrateTestRetryBudgetSetting: "0s"}, "expected a positive Go duration")
+		if boot := resolveWith(t, map[string]string{}); boot.MigrateTestRetryBudget != 0 {
+			t.Errorf("default migration retry budget = %s; want the zero value that keeps production's", boot.MigrateTestRetryBudget)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", migrateTestRetryBudgetSetting: "6s"}); boot.MigrateTestRetryBudget != 6*time.Second {
+			t.Errorf("migration retry budget = %s; want 6s", boot.MigrateTestRetryBudget)
+		}
+	},
+	cursorFillBatchSetting: func(t *testing.T) {
+		refusedWith(t, map[string]string{cursorFillBatchSetting: "16"}, "DISPATCH_TEST_HOOKS=1 required")
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", cursorFillBatchSetting: "0"}, "expected a positive integer")
+		if boot := resolveWith(t, map[string]string{}); boot.CursorFillBatchSize != 0 {
+			t.Fatalf("default cursor-fill batch override = %d; want 0 to keep the production batch", boot.CursorFillBatchSize)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", cursorFillBatchSetting: "16"}); boot.CursorFillBatchSize != 16 {
+			t.Fatalf("cursor-fill batch override = %d; want 16", boot.CursorFillBatchSize)
+		}
+	},
 	"DISPATCH_TEST_EDIT_NOTICE_QUIET": func(t *testing.T) {
 		const shortQuiet = 3 * time.Second
 		boot := resolveWith(t, map[string]string{
@@ -421,6 +440,16 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Error("DISPATCH_TEST_RECONCILE_AT_START=true: ReconcileAtStart true, want only 1 to set it")
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_RECONCILE_AT_START": "1"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_MIGRATE_WAIT_ONCE": func(t *testing.T) {
+		const name = "DISPATCH_TEST_MIGRATE_WAIT_ONCE"
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "1"}); !boot.MigrateWaitOnce {
+			t.Errorf("%s=1: MigrateWaitOnce false", name)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "true"}); boot.MigrateWaitOnce {
+			t.Errorf("%s=true: MigrateWaitOnce true, want only 1 to set it", name)
+		}
+		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 	},
 	"DISPATCH_TEST_HOLD_DECISIONS_STEP": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}); !boot.HoldDecisionsStep {
@@ -455,8 +484,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("%s=true: MergeBotFast true, want only 1 to set it", name)
 		}
 		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
-		// Its reader, the bot's pauses under the setting, is every whole-process merge bot proof
-		// (startMergeBotRuntime).
 	},
 	"DISPATCH_TEST_CI_RECONCILE_AT_START": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.CIReconcileAtStart {
@@ -517,6 +544,16 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 	},
+	"DISPATCH_TEST_DELIVERY_STANDBY_REPORTS": func(t *testing.T) {
+		const name = "DISPATCH_TEST_DELIVERY_STANDBY_REPORTS"
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "1"}); !boot.DeliveryStandbyReports {
+			t.Errorf("%s=1 did not select reports of every standby decision", name)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.DeliveryStandbyReports {
+			t.Errorf("%s unset did not keep the normal reporting interval", name)
+		}
+		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+	},
 	"DISPATCH_TEST_INTAKE_TAKE_DEADLINE": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); !boot.IntakeTakeDeadline.IsZero() {
 			t.Errorf("DISPATCH_TEST_INTAKE_TAKE_DEADLINE unset: IntakeTakeDeadline = %q, want the zero value (each try at production's bounds)", boot.IntakeTakeDeadline)
@@ -574,9 +611,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_ENVOY_CALL_DEADLINE": "none"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_ENVOY_CALL_DEADLINE")
 
-		// The router's listener client ends GET /api/v1/agents's read of the listener at the
-		// setting's moment: a moment already past ends the call before it goes out, where the
-		// call's window lets the same read reach the listener.
 		var reads atomic.Int32
 		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			reads.Add(1)
@@ -707,8 +741,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT": invalid},
 				fmt.Sprintf("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT=%q (expected a positive Go duration)", invalid))
 		}
-		// The floor: a deadline that is not past the statement timeout the lock timeout gives
-		// (searchFillBounds) would end a read before Postgres's own timeouts could.
 		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT": "6s"},
 			`DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT="6s" (expected longer than 6s`)
 		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT": "500ms", "DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT": "1.5s"},
@@ -809,8 +841,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT": invalid},
 				fmt.Sprintf("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT=%q (expected a positive Go duration)", invalid))
 		}
-		// The floor: a millisecond is taken, and anything shorter would reach Postgres as 0ms,
-		// no lock timeout at all.
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT": "1ms"}); boot.SearchFillLockTimeout != time.Millisecond {
 			t.Errorf("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT=1ms: SearchFillLockTimeout = %v, want 1ms", boot.SearchFillLockTimeout)
 		}
@@ -873,8 +903,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("%s unset: SearchIndexBackground true", name)
 		}
 		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
-		// Its reader, a boot that leaves the search indexes to the background task, is
-		// TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes.
 	},
 	"DISPATCH_TEST_SEARCH_INDEX_RETRY": func(t *testing.T) {
 		const name = "DISPATCH_TEST_SEARCH_INDEX_RETRY"
@@ -1007,8 +1035,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HTTP_DRAIN": invalid},
 				fmt.Sprintf("DISPATCH_TEST_HTTP_DRAIN=%q (expected a positive Go duration)", invalid))
 		}
-		// The ceiling: a deployment's drain is allowed, but a longer drain would let the
-		// document service's budget run past the serving exit deadline.
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HTTP_DRAIN": "11s"}); boot.HTTPDrain != 11*time.Second {
 			t.Errorf("DISPATCH_TEST_HTTP_DRAIN=11s: HTTPDrain = %v, want 11s", boot.HTTPDrain)
 		}
@@ -1017,8 +1043,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, map[string]string{"DISPATCH_TEST_HTTP_DRAIN": "2s"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
 	"DISPATCH_TEST_DELIVERY_COMMIT": func(t *testing.T) {
-		// Its reader is the seam main hands the router (api.Deps.BeforeDeliveryCommit), which
-		// every write that makes a delivery runs before it commits.
 		seamOf := func(t *testing.T, values map[string]string) func(context.Context, string, string) error {
 			t.Helper()
 			return appContextOptions(resolveWith(t, values), routes.AppContextOptions{}).BeforeDeliveryCommit
@@ -1043,12 +1067,10 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			`DISPATCH_TEST_DELIVERY_COMMIT="1" (expected hold, rollback or unset)`)
 		refusedWith(t, map[string]string{"DISPATCH_TEST_DELIVERY_COMMIT": "hold"},
 			"DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_DELIVERY_COMMIT")
-		// The rollback fails the write it is given, so that write rolls back.
 		rollback := seamOf(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DELIVERY_COMMIT": "rollback"})
 		if err := rollback(context.Background(), "comment", "c-1"); err == nil {
 			t.Error("rollback: the seam answered no error, so the write would commit")
 		}
-		// The hold returns once the request ends, with the request's own error.
 		hold := seamOf(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DELIVERY_COMMIT": "hold"})
 		ended, endRequest := context.WithCancel(context.Background())
 		endRequest()
@@ -1069,9 +1091,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				fmt.Sprintf("DISPATCH_TEST_POOL_BUDGET=%q (expected a whole number of connections, at least store.MinBudget's %d)", invalid, least))
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_POOL_BUDGET": "19"}, "DISPATCH_TEST_HOOKS=1 required")
-		// Its reader: the server opens its database with every pool scaled to the budget, and,
-		// without one, at the sizes store.Open gives, which storetest opened this database at.
-		// Either way, an omitted idle option preserves the URL's nondefault idle settings.
 		database := storetest.Open(t)
 		databaseURL := databaseURLOf(t, database) + "&pool_max_conn_idle_time=7m&pool_health_check_period=13s"
 		scaled, err := store.ScaledPoolSizes(least)
@@ -1116,10 +1135,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_POOL_IDLE": "15s"}, "DISPATCH_TEST_HOOKS=1 required")
 
-		// Its reader: omitted preserves the URL's nondefault idle settings; set alone keeps
-		// production's pool sizes and sets MaxConnIdleTime and HealthCheckPeriod=max(idle/5,1s)
-		// on the shared pool and copied separate pools; set alongside DISPATCH_TEST_POOL_BUDGET
-		// applies both independently.
 		database := storetest.Open(t)
 		databaseURL := databaseURLOf(t, database) + "&pool_max_conn_idle_time=7m&pool_health_check_period=13s"
 		ctx := testwait.Context(t)
@@ -1208,8 +1223,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT=%s: ShutdownProbe = %v and the shutdown's probes %+v, want %v and a probe of %v with an eighth of it, 15ms, between two, on the wall clock",
 				quick, boot.ShutdownProbe, shutdownProbes(boot.ShutdownProbe), quick, quick)
 		}
-		// shutdownProbes never lengthens the pause past drainPollInterval, even for a probe the
-		// boot refuses.
 		if got, want := shutdownProbes(4*time.Second), (silenceBounds{clock: clock.Real(), probeTimeout: 4 * time.Second, pause: drainPollInterval}); got != want {
 			t.Errorf("a 4s shutdown probe gives the shutdown's probes %+v, want %+v: the pause is never longer than drainPollInterval", got, want)
 		}
@@ -1217,8 +1230,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT": invalid},
 				fmt.Sprintf("DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT=%q (expected a positive Go duration)", invalid))
 		}
-		// The ceiling: the store's own bound is taken, and anything longer would name a probe
-		// the store cuts to its two seconds (store.HealthProbeTimeout).
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT": "2s"}); boot.ShutdownProbe != 2*time.Second {
 			t.Errorf("DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT=2s: ShutdownProbe = %v, want 2s", boot.ShutdownProbe)
 		}
@@ -1238,8 +1249,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT": invalid},
 				fmt.Sprintf("DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT=%q (expected a positive Go duration)", invalid))
 		}
-		// The ceiling: the hold's renewal interval is taken, and anything longer would name a
-		// release the fill cuts to that interval (textversions.MaxReleaseTimeout).
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT": "5s"}); boot.SearchFillReleaseTimeout != 5*time.Second {
 			t.Errorf("DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT=5s: SearchFillReleaseTimeout = %v, want 5s", boot.SearchFillReleaseTimeout)
 		}
@@ -1299,8 +1308,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Error("DISPATCH_TEST_ROSTER_UNCACHED=true: ListenerRosterUncached true, want only 1 to set it")
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_ROSTER_UNCACHED": "1"}, "DISPATCH_TEST_HOOKS=1 required")
-		// Its reader: two agents lists within the copy's five seconds ask the listener twice
-		// with the copy off, once with it on.
 		t.Run("router", func(t *testing.T) {
 			for value, want := range map[string]int32{"1": 2, "": 1} {
 				var calls atomic.Int32
@@ -1328,8 +1335,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		})
 	},
 	"DISPATCH_TEST_EMBEDDER_OFF": func(t *testing.T) {
-		// Azure's own environment, the one shape that builds an embedder with no AWS SDK and
-		// no model service reachable, so the switch is what decides and not the credentials.
 		if boot := resolveWith(t, azureEmbedEnvironment(map[string]string{
 			"DISPATCH_TEST_HOOKS":        "1",
 			"DISPATCH_TEST_EMBEDDER_OFF": "1",
@@ -1355,9 +1360,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Error("unset: CreateStaged true")
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_CREATE_STAGED": "1"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_CREATE_STAGED")
-		// Its reader, a process that takes the documents putting the elements its manifest stages
-		// into a document that holds none, is TestAProcessCreatesAStagedElementOnlyWhenTold,
-		// whose two process boots run beside the package's other tests.
 	},
 })
 
