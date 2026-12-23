@@ -21,7 +21,6 @@ go_test(
     name = "topology_test",
     size = "small",
     srcs = ["topology_test.go"],
-    data = glob(["testdata/**"]),
     deps = [
         ":topology",
         "//packages/envoy/cievidence",
