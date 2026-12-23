@@ -1,8 +1,9 @@
 /** @stack real Times the painted answer on a model-backed test stack, never against production. */
+import { setTimeout as sleep } from "node:timers/promises";
 import { createIssue, createProject } from "./api";
 import { setModelRules } from "./fake-model-helpers";
 import { modKey } from "./keyboard-palette";
-import { armPress, delayWordReads, figuresOf, type Press, pressEnded, reportFigures } from "./model-aid-latency-lib";
+import { armPress, figuresOf, type Press, pressEnded, reportFigures } from "./model-aid-latency-lib";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -36,12 +37,16 @@ test("delaying the card stream by six seconds breaks the first-word assertion", 
   const session = await asUser(browser, "alice");
   try {
     const page = await session.newPage();
-    const held = await delayWordReads(page, 6_000, (path) => /^\/api\/v2\/going-requests\/[^/]+\/stream$/u.test(path));
+    let holdStream = false;
+    await page.route(/\/api\/v2\/going-requests\/[^/]+\/stream$/u, async (route) => {
+      if (holdStream && route.request().method() === "GET") await sleep(6_000);
+      await route.continue();
+    });
     const bar = await openCardBar(page);
     const box = bar.getByRole("combobox");
     await box.fill("quasar observation lo");
     await armPress(page, bar, watch);
-    held.start();
+    holdStream = true;
     await box.press("s");
     const press = await pressEnded(page, 20_000);
     await reportFigures(info, "six-second delivery hold", figuresOf([press]));
