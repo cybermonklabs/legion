@@ -48,6 +48,10 @@ const PrivateNamesCheck = "private-names"
 // the pull request's stored open head and a check applies there: every applicable check fails.
 // UnreadableCIRepo names each applicable check whose `ci_repo` Dispatch cannot read as
 // owner/repo, with the value it holds: such a check fails at every pull request.
+// RecordUndecided names each of Failing whose answer at this head is that the listener's CI record
+// cannot decide it yet (record_undecided): the record's late facts can pass it with no change of
+// the window's facts or of the issue's revision, so View.WouldTake keeps no answer it decided. No
+// readiness rule reads it.
 type IssueResults struct {
 	Read               bool
 	AcceptanceRequired bool
@@ -58,6 +62,7 @@ type IssueResults struct {
 	DesignGateNotOpen  bool
 	StaleHead          *StaleHead
 	UnreadableCIRepo   []UnreadableCIRepo
+	RecordUndecided    []string
 }
 
 // StaleHead is the pull request's head Dispatch stores (Stored) beside the head the bot asked at

@@ -3,9 +3,13 @@ package cistore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -219,5 +223,37 @@ func TestAWholeListingOfAHeadsRunsMakesTheRunsWhole(t *testing.T) {
 	}
 	if st, _ := recordRunsStored(t, s); !st.RunsWhole {
 		t.Fatalf("an empty whole listing left %+v, want its runs whole", st)
+	}
+}
+
+// A whole listing written under GitHub's spelling of the repository's name marks whole the head's
+// record under another spelling that a build before RunsWhole wrote (markSpellingsWhole), so the
+// fold of the two (MergeStates) reads whole after one whole read, as the settler reads the head,
+// and the listing makes no record under a spelling the bucket did not hold.
+func TestAWholeListingMarksTheHeadsOtherSpellingsWhole(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openStore(t, conn)
+	writer := dispatchWriter(t, conn)
+	ctx := context.Background()
+	if err := s.Record(ctx, suiteRun("test", 7, contracts.GithubActionsAppID, "100")); err != nil {
+		t.Fatalf("record the run: %v", err)
+	}
+	rewriteAsEarlierBuild(t, s, func(*State) {})
+	upper := contracts.CIHead{Owner: strings.ToUpper(recordRunsOwner), Repo: strings.ToUpper(recordRunsRepo), Number: recordRunsNumber, SHA: recordRunsSHA}
+	run := suiteRun("test", 7, contracts.GithubActionsAppID, "100")
+	run.Owner, run.Repo = upper.Owner, upper.Repo
+	if _, err := writer.RecordHeadRuns(ctx, upper, []contracts.CIObservation{run}); err != nil {
+		t.Fatalf("RecordHeadRuns under %s/%s: %v", upper.Owner, upper.Repo, err)
+	}
+	earlier, _ := recordRunsStored(t, s)
+	whole := getState(t, s, upper.Owner, upper.Repo, upper.Number, upper.SHA)
+	if !earlier.RunsWhole || !whole.RunsWhole || !MergeStates(earlier, whole).RunsWhole {
+		t.Fatalf("after one whole listing under %s/%s the earlier build's record is whole %v and the listing's %v; want the fold of both whole",
+			upper.Owner, upper.Repo, earlier.RunsWhole, whole.RunsWhole)
+	}
+	mixed := Key("Example-Org", recordRunsRepo, recordRunsNumber, recordRunsSHA)
+	if _, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), mixed); !errors.Is(err, jetstream.ErrKeyNotFound) {
+		t.Fatalf("the bucket holds %s after the listing (%v), want no record made under a spelling it did not hold", mixed, err)
 	}
 }

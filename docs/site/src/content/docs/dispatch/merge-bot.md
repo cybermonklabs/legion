@@ -257,7 +257,7 @@ A fork's claim decides the fork's own issue, rank and readiness, and an unlinked
 For branch applicability, the results route, the check-state settler and the gate use the claim's record first, then the merge window's record if there is no claim record.
 If neither supplies a fact, the stored branch stays eligible.
 All three treat a pull request they know comes from a fork as having no branch.
-The routes, `?at=` included, read check runs from GitHub and answer a record that cannot decide a check `read_failed`.
+The routes, `?at=` included, read check runs from GitHub, and a check whose GitHub Actions suite the record holds no facts of reads `read_failed` there.
 
 Each step that read results for the window's judgements logs
 `dispatch: merge bot: read the issues' results` with `repo`, `reads`, `failed`, `ci_reads`, `ci_heads` and

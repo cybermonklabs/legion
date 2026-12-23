@@ -85,9 +85,9 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A head with no webhook mark is stamped only if its record overflowed and holds no active verify stop, the pass gives the head up, or the answer meets the conditions above.
   Otherwise it waits.
   An attributed webhook write sets the mark and its time, `webhook_at` (`cistore.Store.Record`, `RecordSuite`).
-Dispatch's reads and the listener's writes from webhooks that name no pull request (`cistore.Store.RecordHeld`, `RecordHeldSuiteEvent`) leave both unchanged.
-For a fork head with a record made by a read, a held write can add a run, a completed suite or the facts of a suite that a workflow run carries without marking the record.
-The listener asks no read of that unmarked record.
+  Dispatch's reads and the listener's writes from webhooks that name no pull request (`cistore.Store.RecordHeld`, `RecordHeldSuiteEvent`) leave both unchanged.
+  For a fork head with a record made by a read, a held write can add a run, a completed suite or the facts of a suite that a workflow run carries without marking the record.
+  The listener asks no read of that unmarked record.
   When the pass reads such a head again depends on the listener it runs beside (The listener the pass runs beside, below).
   Beside a listener that marks records, the pass reads a waiting head again after a wait, 10 minutes doubled at each such read up to 6 hours (`cireconcile.UnrecordedRetry`, `UnrecordedRetryMax`), while its pull request remains open at that commit.
   The read can recover checks whose deliveries did not reach a record.

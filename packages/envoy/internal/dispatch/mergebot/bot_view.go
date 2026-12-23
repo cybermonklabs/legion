@@ -167,7 +167,9 @@ func (c *TakeCache) forgetClosed(s mergewindow.Snapshot) {
 // with the window's own verdict of pr taken as free, and the bot did not exclude that head
 // (BotFacts.Excluded). A fact Ready could not read answers unread, naming it, and so does a head
 // GitHub has not answered mergeable or conflicting: it may be ready a moment later. An answer that
-// read every fact is kept in Takes, and given again while its digest stands (takeDigest).
+// read every fact is kept in Takes, and given again while its digest stands (takeDigest), unless a
+// check the listener's CI record could not decide decided it (IssueResults.RecordUndecided): the
+// record's late facts move no input of the digest.
 func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewindow.PullRequest) (bool, string) {
 	if s.Bot != nil && slices.Contains(s.Bot.Excluded, mergewindow.HeadRef{Number: pr.Number, Head: pr.Head}) {
 		return false, ""
@@ -192,7 +194,7 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 		return false, fmt.Sprintf("the Dispatch results of #%d's issue", pr.Number)
 	}
 	take, unread := takeOf(Ready(pr, free, results, s.RequiredChecks, s.Rules.CheckApps, s.DefaultBranch, s.ApprovalCheck), pr)
-	if cached && unread == "" {
+	if cached && unread == "" && len(results.RecordUndecided) == 0 {
 		v.Takes.keep(key, digest, take)
 	}
 	return take, unread

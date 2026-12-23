@@ -53,17 +53,21 @@ body: |-
   before starts whole with only the runs written since, so the CI record watch and the settler
   leave a head's recorded expiry that has passed as it is, and the CI reconcile reads such a head
   whole even where its record carries it; only that read, once its writes landed, moves the expiry
-  on.
+  on. A whole read of a head also marks whole the head's record under each other case spelling of
+  the repository's name that the bucket holds, so a record that a build before this one wrote no
+  longer keeps the head not whole.
   The merge bot's gate reads each check CI proves at the head it judges from the listener's record
   of each of the issue's pull requests there, through the settler's reader, in place of the merge
   window's lists of the pull request's checks, and still asks GitHub for no check run there. A run
   of another App that the window lists as successful no longer passes a check at the gate. Where the
   record is missing, overflowed, not whole or lacks a needed suite's facts, the check fails with
   the case and reason `record_undecided`, which replaces `snapshot_undecided`, and the results stay
-  read, so a lower pull request that conflicts is judged. A record gap is never `read_failed` at
-  the gate; a failed read of the record stays `read_failed`. The gate reads the record at the
-  judged pull request's head alone, the one subject it takes. It logs each check the record cannot
-  decide at INFO, and each `ambiguous` one whose suite's earlier attempts the record does not hold,
+  read, so a lower pull request that conflicts is judged. The merge bot keeps no window answer that
+  such a check decided, so the window reads the issue's results again until the record decides it.
+  A record gap is never `read_failed` at the gate; a failed read of the record stays
+  `read_failed`. The gate reads the record at the judged pull request's head alone, the one subject
+  it takes. It logs each check the record cannot decide at INFO, and each `ambiguous` one whose
+  suite's earlier attempts the record does not hold,
   with the fact the record lacks (`dispatch: merge gate: the listener's CI record cannot decide a
   check`); each check a failed read decides, with the read and its cause (`dispatch: merge gate: a
   read that failed decides a check, so the issue's results are not read`); and, for each read at a

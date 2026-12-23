@@ -359,6 +359,7 @@ func TestTheGateAnswersBranchlessCIForTheExplicitBodyClaim(t *testing.T) {
 	}
 	r.github.set(r.repo, headCommit, completedRun(81, "go-checks", "success"))
 	r.github.deliver(t, r.repo, 70, headCommit)
+	recordAssigneeGateAcceptanceOf(t, r, 70, headCommit)
 	results, ready := r.readinessAt(t, headCommit, 70)
 	if !results.Read || len(results.Failing) != 0 || !ready.Ready {
 		t.Fatalf("the passing branchless check of the body claim did not stand: results=%+v readiness=%+v", results, ready)

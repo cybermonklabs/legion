@@ -31,7 +31,9 @@ type botWindow struct {
 	hooked  atomic.Int32
 	mu      sync.Mutex
 	failing bool
-	asked   int
+	// undecided has results fail c-ready as a check the listener's CI record cannot decide yet.
+	undecided bool
+	asked     int
 }
 
 // newBotWindow is botWindow with the bot in mode. The head's first record holds no run of each
@@ -61,6 +63,9 @@ func newBotWindow(t *testing.T, mode string, lacks ...string) *botWindow {
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			w.asked++
+			if w.undecided {
+				return mergebot.IssueResults{Read: true, Failing: []string{"c-ready"}, RecordUndecided: []string{"c-ready"}}, nil
+			}
 			if w.failing {
 				return mergebot.IssueResults{Read: true, Failing: []string{"c-ready"}}, nil
 			}

@@ -115,6 +115,32 @@ func TestMergeBotViewRereadsWhenADaemonStepFirstNamesThePullRequest(t *testing.T
 	check("the daemon finishes the same linked step", 0, 2)
 }
 
+// The bot's view keeps no WouldTake answer that a check the listener's CI record cannot decide yet
+// decided (IssueResults.RecordUndecided): the record's late facts change no input of the kept
+// answer's digest, so a pass that judges the repository again with nothing of #1 changed reads #1's
+// results again.
+func TestMergeBotViewKeepsNoAnswerARecordGapDecided(t *testing.T) {
+	t.Parallel()
+	w := newBotWindow(t, mergebot.ModePrint)
+	w.undecided = true
+	w.h.Evaluator.Bot = mergebot.View{Bot: w.bot, Store: w.store, Takes: new(mergebot.TakeCache)}
+	attributor := delivery.NewAttributor()
+	w.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+		return attributor.LoadEveryWindowSnapshot(ctx, w.h.Store.Pool, repo, now)
+	}
+	w.h.Pass()
+	w.requireHooked(t, "the first pass", 1)
+	w.h.Evaluator.Build = "another release"
+	w.h.Pass()
+	w.requireHooked(t, "the pass of another release", 2)
+	w.mu.Lock()
+	reads := w.asked
+	w.mu.Unlock()
+	if reads != 2 {
+		t.Fatalf("two judging passes over a record gap read #1's results %d times; want 2, none kept", reads)
+	}
+}
+
 // appendEvent appends an event of kind to issue's events, as a write of it does.
 func appendEvent(t *testing.T, w *botWindow, issue, kind string) {
 	t.Helper()

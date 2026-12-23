@@ -485,7 +485,7 @@ func ciSelectRecorded(recorded ciRecordedHead, ciMap cichecks.Map, names []strin
 }
 
 // readCIAtHeads is the results routes' read of names, the names the checks CI proves write in
-// `ci_check`, at each of heads, each answer at the index of its head; the merge bot gate's reads take
+// `ci_check`, at each of heads, each answer at the index of its head; the merge bot gate's read takes
 // readCIRecordsAt. It reads the CI checks map of each repository among
 // heads in one statement (cichecks.ReadHeads), each repository keyed as the importer keys its row
 // (refs.RepoKey), so a row names the repository however a pull request row spells it; a
@@ -558,7 +558,7 @@ func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, is
 		if slices.Contains(pulls.open, head.Number) {
 			number = head.Number
 		}
-		wholeReads = append(wholeReads, delivery.CIWholeRead{Repo: head.Repo, Number: number, SHA: head.HeadSHA})
+		wholeReads = append(wholeReads, delivery.CIWholeRead{Repo: pulls.rowRepos[number], Number: number, SHA: head.HeadSHA})
 	}
 	if err := delivery.RequestCIWholeReads(ctx, s.deps.Store.Pool, wholeReads); err != nil {
 		return nil, err
@@ -567,9 +567,12 @@ func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, is
 }
 
 // ciPulls is the issue's pull requests at one head: numbers, each whose current head it is and the
-// pull request the read names the head by, and open, those of them that are open.
+// pull request the read names the head by, open, those of them that are open, and rowRepos, the
+// repository of each open one's row (delivery.AttributedHead.RowRepo), which a whole-read request
+// names it by.
 type ciPulls struct {
 	numbers, open []int
+	rowRepos      map[int]string
 }
 
 // ciPullsAt is the issue's pull requests at head, of attributed, the issue's open and merged pull
@@ -585,6 +588,10 @@ func ciPullsAt(head delivery.NewestHead, attributed []delivery.AttributedHead) c
 		pulls.numbers = append(pulls.numbers, row.Number)
 		if row.Open {
 			pulls.open = append(pulls.open, row.Number)
+			if pulls.rowRepos == nil {
+				pulls.rowRepos = map[int]string{}
+			}
+			pulls.rowRepos[row.Number] = row.RowRepo()
 		}
 	}
 	if !slices.Contains(pulls.numbers, head.Number) {

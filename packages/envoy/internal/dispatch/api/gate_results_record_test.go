@@ -247,6 +247,9 @@ func TestTheGateReadsTheRecordByTheOneSelection(t *testing.T) {
 			if err != nil || got.Read != row.read || !slices.Equal(got.Failing, row.failing) {
 				t.Errorf("the gate answers %+v (%v); want read %t, failing %v", got, err, row.read, row.failing)
 			}
+			if undecided := row.reason == passStandsReasonRecordUndecided; undecided != slices.Equal(got.RecordUndecided, []string{"c1"}) {
+				t.Errorf("the gate's record_undecided checks are %v; want c1 named %t", got.RecordUndecided, undecided)
+			}
 			if row.ciCase != "" {
 				check := r.gateCheckAt(t, headCommit, "c1")
 				if check.CI == nil || check.CI.Case != row.ciCase {

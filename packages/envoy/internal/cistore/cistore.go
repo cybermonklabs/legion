@@ -712,8 +712,10 @@ func (w *Writer) RecordRuns(ctx context.Context, observations []contracts.CIObse
 // compare-and-swap, each run by the record's own rules as RecordRuns writes it (Checks keeps the
 // newest run of each name, Runs the others), and marks the record's runs whole (State.RunsWhole),
 // also where the listing holds no run: the listing holds every run GitHub has at the head, so the
-// record then holds each one. It reports whether that changed the record, and refuses, with an
-// error and before it reads anything, a run of another head than head.
+// record then holds each one. It then marks whole the record of the head under each other spelling
+// of the repository's name that the bucket holds (markSpellingsWhole), and reports whether the
+// head's own record changed. It refuses, with an error and before it reads anything, a run of
+// another head than head.
 func (w *Writer) RecordHeadRuns(ctx context.Context, head contracts.CIHead, runs []contracts.CIObservation) (bool, error) {
 	for _, run := range runs {
 		if run.Owner != head.Owner || run.Repo != head.Repo || run.Number != head.Number || run.SHA != head.SHA {
@@ -722,7 +724,7 @@ func (w *Writer) RecordHeadRuns(ctx context.Context, head contracts.CIHead, runs
 		}
 	}
 	s := w.store
-	return s.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, "", s.marked(byRead, func(st *State) bool {
+	changed, err := s.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, "", s.marked(byRead, func(st *State) bool {
 		changed := !st.RunsWhole
 		st.RunsWhole = true
 		for _, run := range runs {
@@ -732,6 +734,44 @@ func (w *Writer) RecordHeadRuns(ctx context.Context, head contracts.CIHead, runs
 		}
 		return changed
 	}))
+	if err != nil {
+		return changed, err
+	}
+	return changed, w.markSpellingsWhole(ctx, head)
+}
+
+// markSpellingsWhole marks whole (State.RunsWhole) each record the bucket holds of head under
+// another spelling of the repository's name that differs in case alone, where one is not whole and
+// has not overflowed. A reader takes a head as whole only where every such record is (MergeStates),
+// and a build before RunsWhole wrote records that read not whole, so one it keyed in another case
+// would keep the head not whole until it expired; the whole listing written under head's own key
+// holds every run any of them holds. It writes no record the bucket does not hold (updateHeld), and
+// passes over a record past its bound, whose head reads overflowed whatever it holds.
+func (w *Writer) markSpellingsWhole(ctx context.Context, head contracts.CIHead) error {
+	s := w.store
+	own := Key(head.Owner, head.Repo, head.Number, head.SHA)
+	scanned, err := headKeys(ctx, s.clock, s.kv(), head.Number, head.SHA, own)
+	if err != nil {
+		return err
+	}
+	for _, entry := range scanned {
+		segments := strings.Split(entry.Key(), ".")
+		if entry.Key() == own || len(segments) != 4 {
+			continue
+		}
+		owner, repo := strings.ReplaceAll(segments[0], "=", "."), strings.ReplaceAll(segments[1], "=", ".")
+		_, err := s.updateHeld(ctx, owner, repo, head.Number, head.SHA, s.marked(byRead, func(st *State) bool {
+			if st.RunsWhole || st.Overflowed {
+				return false
+			}
+			st.RunsWhole = true
+			return true
+		}))
+		if err != nil && !errors.Is(err, bus.ErrTooLarge) {
+			return fmt.Errorf("mark the CI record of %s/%s#%s at %s whole: %w", owner, repo, head.Number, head.SHA, err)
+		}
+	}
+	return nil
 }
 
 // RecordWorkflowRuns folds a whole listing of one head's workflow runs into the head's record in
@@ -1629,10 +1669,7 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bo
 		}
 	}
 	marked := current.MergeWindow || current.MergeBot
-	ownApp := s.ownCheckApp(name)
-	if ownApp == "" && marked {
-		ownApp = current.AppID
-	}
+	ownApp := s.ownAppOf(st, name)
 	owned := ownApp != "" && observation.AppID == ownApp ||
 		current.CheckRunID == id && marked
 	if owned && len(st.ChecksByApp[name]) == 0 &&
@@ -1652,6 +1689,19 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bo
 	rearm(st)
 	st.SettledHash = ""
 	return true
+}
+
+// ownAppOf is the App whose runs of key are the window's or the bot's own check (ownCheckApp), or,
+// where the store was opened without that App, as a Writer is, the App of the run Checks holds of
+// key where that run is marked as the window's or the bot's (Check.MergeWindow, Check.MergeBot).
+func (s *Store) ownAppOf(st *State, key string) string {
+	if own := s.ownCheckApp(key); own != "" {
+		return own
+	}
+	if current := st.Checks[key]; current.MergeWindow || current.MergeBot {
+		return current.AppID
+	}
+	return ""
 }
 
 func (s *Store) ownCheckApp(name string) string {
@@ -1756,12 +1806,12 @@ func (s *Store) applyNamedRun(st *State, observation contracts.CIObservation) bo
 }
 
 // keepOtherRun keeps run in st's Runs (State.keepRun) unless it is the window's or the bot's own
-// run (Check.MergeWindow, Check.MergeBot, or a run of the App ownCheckApp names for key), and
-// reports whether that changed st. The selection reads another App's runs of those names, which a
-// CI checks map can map a check to, while their own runs write no record, as the App fold writes
-// none (applyCheckRun).
+// run (Check.MergeWindow, Check.MergeBot, or a run of the App ownAppOf names for key), and reports
+// whether that changed st. The selection reads another App's runs of those names, which a CI checks
+// map can map a check to, while their own runs write no record, as the App fold writes none
+// (applyCheckRun).
 func (s *Store) keepOtherRun(st *State, key string, run Check) bool {
-	if own := s.ownCheckApp(key); run.MergeWindow || run.MergeBot || own != "" && run.AppID == own {
+	if own := s.ownAppOf(st, key); run.MergeWindow || run.MergeBot || own != "" && run.AppID == own {
 		return false
 	}
 	return st.keepRun(key, run)
@@ -1770,7 +1820,8 @@ func (s *Store) keepOtherRun(st *State, key string, run Check) bool {
 // keepRun keeps run, a run of the check key that Checks does not hold, in st's Runs, in order of
 // its id, and reports whether that changed st. A run Runs holds under the same id is replaced only
 // as Checks' run of a name is (observationMayReplace), and keeps its stored mark
-// (Check.MergeWindow). A run in Runs keeps no concluded run.
+// (Check.MergeWindow) and, where the run names no App, as a read whose answer gives the App as null
+// does, its stored App. A run in Runs keeps no concluded run.
 func (st *State) keepRun(key string, run Check) bool {
 	run.Concluded = ConcludedRun{}
 	runs := st.Runs[key]
@@ -1779,7 +1830,7 @@ func (st *State) keepRun(key string, run Check) bool {
 	})
 	if found {
 		held := runs[i]
-		run.MergeWindow = held.MergeWindow
+		run.MergeWindow, run.AppID = held.MergeWindow, cmp.Or(run.AppID, held.AppID)
 		if run == held || !observationMayReplace(run.ObservedAt, held.ObservedAt, run.Status, held.Status) {
 			return false
 		}

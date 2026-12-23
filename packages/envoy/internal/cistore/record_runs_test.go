@@ -392,3 +392,21 @@ func TestAnOlderRunThatDidNotConcludeIsNoConcludedRun(t *testing.T) {
 		})
 	}
 }
+
+func TestAnOtherRunReplayedWithNoAppKeepsItsApp(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openStore(t, conn)
+	older := recordRunsCheck("go-tests", 100, "completed", "failure", "2026-11-22T00:01:00Z")
+	older.AppID = "15368"
+	newer := recordRunsCheck("go-tests", 200, "completed", "success", "2026-11-22T00:02:00Z")
+	newer.AppID = "15368"
+	recordAll(t, s, older, newer)
+	replayed := older
+	replayed.AppID = ""
+	recordAll(t, s, replayed)
+	st, _ := recordRunsStored(t, s)
+	if kept := st.Runs["go-tests"]; len(kept) != 1 || kept[0].CheckRunID != 100 || kept[0].AppID != "15368" {
+		t.Fatalf("run 100 replayed with no App is kept as %+v, want it among go-tests' other runs with App 15368", kept)
+	}
+}

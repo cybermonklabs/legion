@@ -110,9 +110,10 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 		return mergebot.IssueResults{}, err
 	}
 	results, unread := gateResultsOf(atHead, applicable, known, gate.ciOKAbsent)
-	for _, u := range unread {
+	for _, check := range unread {
 		g.s.log().Info("dispatch: merge gate: a read that failed decides a check, so the issue's results are not read",
-			"issue", issueKey, "repo", repo, "number", number, "head", head, "check", u.check, "read", u.read, "cause", u.cause())
+			"issue", issueKey, "repo", repo, "number", number, "head", head, "check", check.BlockID, "read", gateReadAtHead,
+			"cause", gateUnreadCause(check))
 	}
 	if len(results.Failing) > 0 {
 		results.StaleHead = stale
@@ -253,10 +254,12 @@ func (g *GateReader) contentsToken(ctx context.Context, owner, name, repo string
 // until it is fixed: UnreadableCIRepo names it with that value.
 //
 // Where the answer at head is a read that failed (read_failed), the results are not read (Read
-// false), and Failing names the check too; unread holds each such check for the gate's line.
-func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known bool, ciOKAbsent map[string]bool) (mergebot.IssueResults, []gateUnread) {
+// false), and Failing names the check too; unread holds each such check for the gate's line. Where
+// the answer at head is that the listener's CI record cannot decide the check (record_undecided),
+// RecordUndecided names it beside Failing.
+func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known bool, ciOKAbsent map[string]bool) (mergebot.IssueResults, []displaymodel.CheckBlock) {
 	results := mergebot.IssueResults{Read: true}
-	var unread []gateUnread
+	var unread []displaymodel.CheckBlock
 	interim := !slices.ContainsFunc(atHead, namesBranches)
 	for _, check := range atHead {
 		if check.When != docs.CheckWhenBeforeMerge || !slices.Contains(applicable, check.BlockID) {
@@ -269,7 +272,10 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 		answer, reason := check.PassStands.Answer, check.PassStands.Reason
 		if answer == model.PassStandsUnknown && reason == model.PassStandsReasonReadFailed {
 			results.Read = false
-			unread = append(unread, gateUnread{check: check.BlockID, read: gateReadAtHead, block: check})
+			unread = append(unread, check)
+		}
+		if answer == model.PassStandsUnknown && reason == passStandsReasonRecordUndecided {
+			results.RecordUndecided = append(results.RecordUndecided, check.BlockID)
 		}
 		if answer != model.PassStandsYes {
 			results.Failing = append(results.Failing, check.BlockID)
@@ -286,23 +292,17 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 	return results, unread
 }
 
-// gateReadAtHead names the read that decides a check at the gate (gateUnread.read): the gate's read
-// at the asked head.
+// gateReadAtHead names the read that decides a check at the gate, for the gate's line: the gate's
+// read at the asked head.
 const gateReadAtHead = "at head"
 
-// gateUnread is a check whose deciding read failed at the gate (gateResultsOf): block is the check
-// as that read answered it.
-type gateUnread struct {
-	check, read string
-	block       displaymodel.CheckBlock
-}
-
-// cause names what u's read answered for read_failed: its CI read's case and detail, each subject
-// that read failed with its pull request and commit, and each result whose commit could not be
-// placed; "no failed read named" where the block carries none of them.
-func (u gateUnread) cause() string {
+// gateUnreadCause names what the gate's read of check, a check whose deciding read failed
+// (gateResultsOf), answered for read_failed: its CI read's case and detail, each subject that read
+// failed with its pull request and commit, and each result whose commit could not be placed; "no
+// failed read named" where the block carries none of them.
+func gateUnreadCause(check displaymodel.CheckBlock) string {
 	var causes []string
-	for _, subject := range u.block.PassStands.Subjects {
+	for _, subject := range check.PassStands.Subjects {
 		if subject.Reason != model.PassSubjectReasonReadFailed {
 			continue
 		}
@@ -316,10 +316,10 @@ func (u gateUnread) cause() string {
 		}
 		causes = append(causes, cause)
 	}
-	if ci := u.block.CI; ci != nil && ci.Case == string(ciCaseReadFailed) {
+	if ci := check.CI; ci != nil && ci.Case == string(ciCaseReadFailed) {
 		causes = append(causes, fmt.Sprintf("ci %s at %s: %s", ci.Case, ci.Commit, ci.Detail))
 	}
-	for _, result := range u.block.Results {
+	for _, result := range check.Results {
 		if stands := result.CommitStands; stands != nil && stands.Reason == model.ReasonReadFailed {
 			causes = append(causes, fmt.Sprintf("result %s: its commit's place %s", result.ID, stands.Reason))
 		}

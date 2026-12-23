@@ -167,21 +167,7 @@ func runtimeResultsStepsAfterFirstGroup(output string) int {
 // group it records.
 func TestMergeBotResultsReadsRuntime(t *testing.T) {
 	t.Parallel()
-	if control := *mergeBotRuntimeControl; control != "" {
-		c, ok := runtimeControls[control]
-		if !ok {
-			t.Fatalf("unknown control %q", control)
-		}
-		if c.Subtest != "results" {
-			t.Skipf("control %s plants no fault in this test", control)
-		}
-	}
-	if os.Getenv(storetest.DatabaseURLEnv) == "" {
-		if os.Getenv("GITHUB_ACTIONS") == "true" { // CI's target starts the server: a skip there tests nothing
-			t.Fatal(storetest.DatabaseURLEnv + " must be set for the whole-process results proof")
-		}
-		t.Skip(storetest.DatabaseURLEnv + " must be set for the whole-process results proof")
-	}
+	requireResultsRuntime(t, "results")
 	passed := func(name string) []runtimeCIRun { return []runtimeCIRun{{Name: name, Conclusion: "success"}} }
 	unfolded := []runtimeCIRun{{Name: "go-checks", Conclusion: "success", Unfolded: true}}
 	scenario := runtimeScenario{Name: "results-gate", Pulls: 12, CreateStaged: true,
@@ -213,33 +199,7 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 		holdRuntimeLease(h, cireconcile.Lease)
 		creates = watchRuntimeConsumerCreates(h)
 	}
-	h := startMergeBotRuntime(t, "print", scenario)
-	records := mergebotstore.New(h.database.Pool)
-	testwait.Until(t, "the first group the bot records", func() (withOutput[string], bool) {
-		group, found, err := records.LastGroup(t.Context(), runtimeRepo)
-		return readWith(fmt.Sprintf("%+v %t %v", group, found, err), h.process.Output), err == nil && found
-	})
-	// The readings below are what Dispatch and the conflict worker did through those steps, so both
-	// must run through all of them: a process that exits early leaves readings that say nothing of
-	// the steps after.
-	testwait.Until(t, fmt.Sprintf("the bot's %d steps of results reads after the first group, or an exit", runtimeResultsSteps), func() (withOutput[string], bool) {
-		select {
-		case <-h.process.Exited:
-			return readWith("Dispatch exited", h.process.Output), true
-		case <-h.worker.Exited:
-			return readWith("the conflict worker exited", h.process.Output), true
-		default:
-		}
-		steps := runtimeResultsStepsAfterFirstGroup(h.process.Output.String())
-		return readWith(fmt.Sprintf("%d of %d steps", steps, runtimeResultsSteps), h.process.Output), steps >= runtimeResultsSteps
-	})
-	select {
-	case <-h.process.Exited:
-		t.Fatalf("Dispatch exited within %d steps of the first group; its output:\n%s", runtimeResultsSteps, h.process.Output.String())
-	case <-h.worker.Exited:
-		t.Fatalf("the conflict worker exited within %d steps of the first group; its output:\n%s", runtimeResultsSteps, h.worker.Output.String())
-	default:
-	}
+	h, records := runResultsRuntime(t, scenario)
 
 	head := func(number int) string { return h.pulls[number-1].Head }
 	issueHeads := []string{head(gateCIApp), head(gateGap), head(gateOverflow), head(gateLaterAttempt)}
@@ -405,27 +365,27 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 		len(counts), miscounted, uncounted, watchesSeen, len(crossed), listed, branchListed, len(steps), most)
 
 	const check = "c-gate-surface"
-	h.assert("window-lists-other-app-pass", check, nil, windowPassed, fmt.Sprintf("%+v (%v)", window, windowErr))
-	h.assert("no-check-run-listing", check, []string{"results-lists-github"}, listed == 0 && branchListed == 0,
+	h.expect("window-lists-other-app-pass", check, nil, windowPassed, fmt.Sprintf("%+v (%v)", window, windowErr))
+	h.expect("no-check-run-listing", check, []string{"results-lists-github"}, listed == 0 && branchListed == 0,
 		fmt.Sprintf("%d listings of ACME-1's heads, %d of the heads of the issues whose checks name branches", listed, branchListed))
-	h.assert("other-app-not-passing", check, []string{"results-any-app"}, notPassing(gateOtherApp), judgedOf(gateOtherApp))
-	h.assert("ci-app-passes", check, nil, free(gateCIApp), judgedOf(gateCIApp))
-	h.assert("old-name-passes-through-map", check, []string{"results-no-map"}, free(gateOldName), judgedOf(gateOldName))
-	h.assert("lower-conflicting-free", check, []string{"results-gap-read-failed-at-head"}, free(gateLowerOf[gateGap]) && free(gateLowerOf[gateOverflow]),
+	h.expect("other-app-not-passing", check, []string{"results-any-app"}, notPassing(gateOtherApp), judgedOf(gateOtherApp))
+	h.expect("ci-app-passes", check, nil, free(gateCIApp), judgedOf(gateCIApp))
+	h.expect("old-name-passes-through-map", check, []string{"results-no-map"}, free(gateOldName), judgedOf(gateOldName))
+	h.expect("lower-conflicting-free", check, []string{"results-gap-read-failed-at-head"}, free(gateLowerOf[gateGap]) && free(gateLowerOf[gateOverflow]),
 		judgedOf(gateLowerOf[gateGap], gateLowerOf[gateOverflow]))
-	h.assert("gap-and-overflow-not-passing-read", check, nil, notPassing(gateGap) && notPassing(gateOverflow), judgedOf(gateGap, gateOverflow))
-	h.assert("branch-lower-conflicting-free", check, []string{"results-gap-read-failed-at-head"},
+	h.expect("gap-and-overflow-not-passing-read", check, nil, notPassing(gateGap) && notPassing(gateOverflow), judgedOf(gateGap, gateOverflow))
+	h.expect("branch-lower-conflicting-free", check, []string{"results-gap-read-failed-at-head"},
 		free(gateLowerOf[gateBranchGap]) && free(gateLowerOf[gateBranchOverflow]), judgedOf(gateLowerOf[gateBranchGap], gateLowerOf[gateBranchOverflow]))
-	h.assert("branch-gap-and-overflow-not-passing-read", check, nil, notPassing(gateBranchGap) && notPassing(gateBranchOverflow),
+	h.expect("branch-gap-and-overflow-not-passing-read", check, nil, notPassing(gateBranchGap) && notPassing(gateBranchOverflow),
 		judgedOf(gateBranchGap, gateBranchOverflow))
-	h.assert("earlier-attempts-not-passing", check, nil, notPassing(gateLaterAttempt), judgedOf(gateLaterAttempt))
-	h.assert("undecided-logged", check, []string{"results-no-undecided-line"}, len(unlogged) == 0, unlogged)
-	h.assert("earlier-attempts-logged", check, []string{"results-no-attempts-line"}, attemptsLogged,
+	h.expect("earlier-attempts-not-passing", check, nil, notPassing(gateLaterAttempt), judgedOf(gateLaterAttempt))
+	h.expect("undecided-logged", check, []string{"results-no-undecided-line"}, len(unlogged) == 0, unlogged)
+	h.expect("earlier-attempts-logged", check, []string{"results-no-attempts-line"}, attemptsLogged,
 		fmt.Sprintf("no line at %s with fact %q", head(gateLaterAttempt), "earlier attempts not recorded"))
-	h.assert("record-reads-counted", check, []string{"results-record-twice"}, len(counts) > 0 && len(miscounted) == 0 && len(uncounted) == 0,
+	h.expect("record-reads-counted", check, []string{"results-record-twice"}, len(counts) > 0 && len(miscounted) == 0 && len(uncounted) == 0,
 		fmt.Sprintf("miscounted %v; heads with no line %v", miscounted, uncounted))
-	h.assert("record-watches-on-nats", check, []string{"results-record-twice", "results-watch-uncounted"}, watchesHeld, watchesSeen)
-	h.assert("heads-not-listed-logged", check, nil, most >= len(issueHeads), fmt.Sprintf("the most heads one step's reads selected: %d", most))
+	h.expect("record-watches-on-nats", check, []string{"results-record-twice", "results-watch-uncounted"}, watchesHeld, watchesSeen)
+	h.expect("heads-not-listed-logged", check, nil, most >= len(issueHeads), fmt.Sprintf("the most heads one step's reads selected: %d", most))
 }
 
 // TestMergeBotResultsApplyEachCheckToItsBranchRuntime is the whole process's proof that the merge
@@ -438,21 +398,7 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 // pull request but #2 and c2's as #2 alone.
 func TestMergeBotResultsApplyEachCheckToItsBranchRuntime(t *testing.T) {
 	t.Parallel()
-	if control := *mergeBotRuntimeControl; control != "" {
-		c, ok := runtimeControls[control]
-		if !ok {
-			t.Fatalf("unknown control %q", control)
-		}
-		if c.Subtest != "results-branches" {
-			t.Skipf("control %s plants no fault in this test", control)
-		}
-	}
-	if os.Getenv(storetest.DatabaseURLEnv) == "" {
-		if os.Getenv("GITHUB_ACTIONS") == "true" { // CI's target starts the server: a skip there tests nothing
-			t.Fatal(storetest.DatabaseURLEnv + " must be set for the whole-process results proof")
-		}
-		t.Skip(storetest.DatabaseURLEnv + " must be set for the whole-process results proof")
-	}
+	requireResultsRuntime(t, "results-branches")
 	const pulls = 12
 	scenario := runtimeScenario{Name: "results-branches", Pulls: pulls, CreateStaged: true, Issues: map[int]int{},
 		Verifications: map[int]string{1: runtimeResultsVerification}, CIRuns: map[int][]runtimeCIRun{}}
@@ -467,33 +413,7 @@ func TestMergeBotResultsApplyEachCheckToItsBranchRuntime(t *testing.T) {
 		scenario.Issues[number] = 1
 		scenario.CIRuns[number] = []runtimeCIRun{{Name: "go-checks", Conclusion: goChecks}, {Name: "lint", Conclusion: lint}}
 	}
-	h := startMergeBotRuntime(t, "print", scenario)
-	records := mergebotstore.New(h.database.Pool)
-	testwait.Until(t, "the first group the bot records", func() (withOutput[string], bool) {
-		group, found, err := records.LastGroup(t.Context(), runtimeRepo)
-		return readWith(fmt.Sprintf("%+v %t %v", group, found, err), h.process.Output), err == nil && found
-	})
-	// The readings below are what Dispatch and the conflict worker did through those steps, so both
-	// must run through all of them: a process that exits early leaves readings that say nothing of
-	// the steps after.
-	testwait.Until(t, fmt.Sprintf("the bot's %d steps of results reads after the first group, or an exit", runtimeResultsSteps), func() (withOutput[string], bool) {
-		select {
-		case <-h.process.Exited:
-			return readWith("Dispatch exited", h.process.Output), true
-		case <-h.worker.Exited:
-			return readWith("the conflict worker exited", h.process.Output), true
-		default:
-		}
-		steps := runtimeResultsStepsAfterFirstGroup(h.process.Output.String())
-		return readWith(fmt.Sprintf("%d of %d steps", steps, runtimeResultsSteps), h.process.Output), steps >= runtimeResultsSteps
-	})
-	select {
-	case <-h.process.Exited:
-		t.Fatalf("Dispatch exited within %d steps of the first group; its output:\n%s", runtimeResultsSteps, h.process.Output.String())
-	case <-h.worker.Exited:
-		t.Fatalf("the conflict worker exited within %d steps of the first group; its output:\n%s", runtimeResultsSteps, h.worker.Output.String())
-	default:
-	}
+	h, records := runResultsRuntime(t, scenario)
 
 	var groups []mergebot.Group
 	for _, day := range slices.Compact([]time.Time{h.day, time.Now().UTC().Truncate(24 * time.Hour)}) {
@@ -555,11 +475,67 @@ func TestMergeBotResultsApplyEachCheckToItsBranchRuntime(t *testing.T) {
 	t.Logf("%d steps after the first group: %d groups, #2 left out: %t, #3 left out: %t, #5 left out for its results: %v, others: %v",
 		runtimeResultsSteps, len(groups), leftOutTwo, leftOutThree, namedElsewhere, others)
 	const check = "c-results-snapshot"
-	h.assert("failed-ci-left-out", check, nil, leftOutTwo, groups)
-	h.assert("results-cli-applies-by-branch", check, []string{"named-check-everywhere"}, cliMatches, report)
-	h.assert("named-check-gates-its-branch-alone", check, []string{"named-check-everywhere"}, len(namedElsewhere) == 0, namedElsewhere)
-	h.assert("unnamed-check-gates-unnamed-branches", check, []string{"unnamed-check-nowhere"}, leftOutThree, groups)
-	h.assert("no-other-left-out-for-results", check, nil, len(others) == 0, others)
+	h.expect("failed-ci-left-out", check, nil, leftOutTwo, groups)
+	h.expect("results-cli-applies-by-branch", check, []string{"named-check-everywhere"}, cliMatches, report)
+	h.expect("named-check-gates-its-branch-alone", check, []string{"named-check-everywhere"}, len(namedElsewhere) == 0, namedElsewhere)
+	h.expect("unnamed-check-gates-unnamed-branches", check, []string{"unnamed-check-nowhere"}, leftOutThree, groups)
+	h.expect("no-other-left-out-for-results", check, nil, len(others) == 0, others)
+}
+
+// requireResultsRuntime skips a whole-process results proof under a control of another subtest than
+// sub, and where no database is set outside CI, whose target starts one.
+func requireResultsRuntime(t *testing.T, sub string) {
+	t.Helper()
+	if control := *mergeBotRuntimeControl; control != "" {
+		c, ok := runtimeControls[control]
+		if !ok {
+			t.Fatalf("unknown control %q", control)
+		}
+		if c.Subtest != sub {
+			t.Skipf("control %s plants no fault in this test", control)
+		}
+	}
+	if os.Getenv(storetest.DatabaseURLEnv) == "" {
+		if os.Getenv("GITHUB_ACTIONS") == "true" { // CI's target starts the server: a skip there tests nothing
+			t.Fatal(storetest.DatabaseURLEnv + " must be set for the whole-process results proof")
+		}
+		t.Skip(storetest.DatabaseURLEnv + " must be set for the whole-process results proof")
+	}
+}
+
+// runResultsRuntime starts scenario in print mode and waits for the bot's first recorded group and
+// runtimeResultsSteps steps of results reads after it, failing the test where Dispatch or the conflict
+// worker exits first, and answers the runtime and its group records.
+func runResultsRuntime(t *testing.T, scenario runtimeScenario) (*mergeBotRuntime, *mergebotstore.Store) {
+	t.Helper()
+	h := startMergeBotRuntime(t, "print", scenario)
+	records := mergebotstore.New(h.database.Pool)
+	testwait.Until(t, "the first group the bot records", func() (withOutput[string], bool) {
+		group, found, err := records.LastGroup(t.Context(), runtimeRepo)
+		return readWith(fmt.Sprintf("%+v %t %v", group, found, err), h.process.Output), err == nil && found
+	})
+	// The readings below are what Dispatch and the conflict worker did through those steps, so both
+	// must run through all of them: a process that exits early leaves readings that say nothing of
+	// the steps after.
+	testwait.Until(t, fmt.Sprintf("the bot's %d steps of results reads after the first group, or an exit", runtimeResultsSteps), func() (withOutput[string], bool) {
+		select {
+		case <-h.process.Exited:
+			return readWith("Dispatch exited", h.process.Output), true
+		case <-h.worker.Exited:
+			return readWith("the conflict worker exited", h.process.Output), true
+		default:
+		}
+		steps := runtimeResultsStepsAfterFirstGroup(h.process.Output.String())
+		return readWith(fmt.Sprintf("%d of %d steps", steps, runtimeResultsSteps), h.process.Output), steps >= runtimeResultsSteps
+	})
+	select {
+	case <-h.process.Exited:
+		t.Fatalf("Dispatch exited within %d steps of the first group; its output:\n%s", runtimeResultsSteps, h.process.Output.String())
+	case <-h.worker.Exited:
+		t.Fatalf("the conflict worker exited within %d steps of the first group; its output:\n%s", runtimeResultsSteps, h.worker.Output.String())
+	default:
+	}
+	return h, records
 }
 
 // storeRuntimeCIChecksMap stores the version of the repository's .dispatch/ci-checks.yaml that gives

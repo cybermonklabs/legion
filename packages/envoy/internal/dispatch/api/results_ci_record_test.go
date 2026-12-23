@@ -8,6 +8,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -307,7 +308,9 @@ func TestAHeadWhoseRecordLacksANeededSuiteReadsUnread(t *testing.T) {
 // of the same head does. A head whose record holds a run of every listed suite asks none, though
 // one suite's facts are missing (the settler asks for those), and neither does a merged pull
 // request's final head nor a head whose record overflowed. A head of a SHA-256 repository, 64
-// hex digits, is asked for as a 40-digit one is.
+// hex digits, is asked for as a 40-digit one is. A parent's pull request learned through the fork
+// (pull_request_heads.read_via) is asked for on the parent's own row, the one the CI reconcile
+// reads.
 func TestTheResultsReadAsksAWholeReadForARunTheRecordNeverGot(t *testing.T) {
 	t.Parallel()
 	fake := newCheckRunsFake()
@@ -329,6 +332,9 @@ func TestTheResultsReadAsksAWholeReadForARunTheRecordNeverGot(t *testing.T) {
 		recorded func(t *testing.T, head string, number int)
 		read     func(t *testing.T, key, head string, number int)
 		asks     bool
+		// parent, where it is set, is the repository whose pull request's row the read learned
+		// through acme/widgets.
+		parent string
 	}{
 		{name: "a writer's read beside a suite the record never got", state: "open",
 			recorded: func(t *testing.T, head string, number int) {
@@ -345,6 +351,10 @@ func TestTheResultsReadAsksAWholeReadForARunTheRecordNeverGot(t *testing.T) {
 				assertReadFailed(t, checkOf(t, readResults(t, rig.handler, key), "c1"), ciCheckRun, "32")
 			}, asks: true},
 		{name: "a writer's read of a head with no record", state: "open", asks: true},
+		{name: "a writer's read of a parent's pull request learned through the fork", state: "open", parent: "acme/upstream",
+			recorded: func(t *testing.T, head string, number int) {
+				deliverCIRuns(t, fake.record, "acme/widgets", number, head, []map[string]any{held()})
+			}, asks: true},
 		{name: "the merge gate's read at a head", state: "open",
 			recorded: func(t *testing.T, head string, number int) {
 				deliverCIRuns(t, fake.record, "acme/widgets", number, head, []map[string]any{held()})
@@ -391,7 +401,13 @@ func TestTheResultsReadAsksAWholeReadForARunTheRecordNeverGot(t *testing.T) {
 			if row.head != "" {
 				head = row.head
 			}
-			writeHead(t, rig.database, "acme/widgets", number, head, row.state, key)
+			repo := cmp.Or(row.parent, "acme/widgets")
+			writeHead(t, rig.database, repo, number, head, row.state, key)
+			if row.parent != "" {
+				if _, err := rig.database.Pool.Exec(t.Context(), `update pull_request_heads set read_via = 'acme/widgets' where repo = $1 and number = $2`, repo, number); err != nil {
+					t.Fatal(err)
+				}
+			}
 			fake.set(head, held(), unheld())
 			if row.recorded != nil {
 				row.recorded(t, head, number)
@@ -405,8 +421,8 @@ func TestTheResultsReadAsksAWholeReadForARunTheRecordNeverGot(t *testing.T) {
 			if row.asks {
 				want = head
 			}
-			if asked := ciReadWholeSHA(t, rig.database, "acme/widgets", number); asked != want {
-				t.Fatalf("acme/widgets#%d asks a whole read of %q, want %q", number, asked, want)
+			if asked := ciReadWholeSHA(t, rig.database, repo, number); asked != want {
+				t.Fatalf("%s#%d asks a whole read of %q, want %q", repo, number, asked, want)
 			}
 		})
 	}

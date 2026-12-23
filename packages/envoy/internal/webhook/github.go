@@ -172,6 +172,15 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			}
 			log.Print(line)
 		}
+		logRecordedEvent := func(o contracts.SuiteEventObservation, number string, held bool) {
+			line := fmt.Sprintf("github recorded delivery=%q target_id=%q kind=%q repository=%q object_id=%q head_sha=%q pr=%q suite_id=%q workflow_event=%q attempt=%d",
+				delivery, targetID, event, githubLogBodyField(repository), githubLogBodyField(objectID),
+				githubLogBodyField(o.SHA), githubLogBodyField(number), githubLogBodyField(o.SuiteID), githubLogBodyField(o.Event), o.Attempt)
+			if held {
+				line += fmt.Sprintf(" held=%q", "true")
+			}
+			log.Print(line)
+		}
 		if obs := contracts.GithubCIObservations(event, payload, verdictAppID); len(obs) > 0 {
 			recorded := 0
 			for _, o := range obs {
@@ -221,9 +230,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				failures.deliveryFailed(w, "github ci suite event record", err, failedOn{delivery: delivery, event: event})
 				return
 			}
-			log.Printf("github recorded delivery=%q target_id=%q kind=%q repository=%q object_id=%q head_sha=%q pr=%q suite_id=%q workflow_event=%q attempt=%d",
-				delivery, targetID, event, githubLogBodyField(repository), githubLogBodyField(objectID),
-				githubLogBodyField(o.SHA), githubLogBodyField(o.Number), githubLogBodyField(o.SuiteID), githubLogBodyField(o.Event), o.Attempt)
+			logRecordedEvent(o, o.Number, false)
 			recordedEvents++
 		}
 		// A workflow_run that names no pull request, as a re-run after its pull request merged,
@@ -232,9 +239,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		if o, ok := contracts.GithubSuiteEventUnattributed(event, payload); ok {
 			heads, err := ci.RecordHeldSuiteEvent(answer, o)
 			for _, head := range heads {
-				log.Printf("github recorded delivery=%q target_id=%q kind=%q repository=%q object_id=%q head_sha=%q pr=%q suite_id=%q workflow_event=%q attempt=%d held=%q",
-					delivery, targetID, event, githubLogBodyField(repository), githubLogBodyField(objectID),
-					githubLogBodyField(o.SHA), head.Number, githubLogBodyField(o.SuiteID), githubLogBodyField(o.Event), o.Attempt, "true")
+				logRecordedEvent(o, head.Number, true)
 				recordedEvents++
 			}
 			if errors.Is(err, bus.ErrRefused) {
