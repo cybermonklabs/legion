@@ -582,11 +582,6 @@ type scratchDispatchOptions struct {
 	// for the run (scratchAppKey). The three settings go before env's, which may replace them.
 	// Empty runs the server with no App, so it reads no GitHub.
 	github string
-	// addressed, when set, is settings that name the server's own address, which the first start
-	// chooses: it is called once, with the base URL the server will serve at, before the server
-	// first starts, and its settings go after env's. A sign-in issuer's callback, which the issuer
-	// must know before the server reads the issuer, is one (architect_world_live_test.go).
-	addressed func(base string) []string
 }
 
 // scratchDispatch is a real Dispatch server a test runs: its binary, its own database, the
@@ -665,13 +660,6 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 	d.env = append(sharedScratchBroker().dispatchEnv(), d.env...)
 	if err := os.MkdirAll(d.home, 0o700); err != nil {
 		t.Fatalf("create scratch Dispatch home: %v", err)
-	}
-	if options.addressed != nil {
-		// The port is taken here rather than at the first start (start), so the settings that name
-		// the address can be made before the server reads them.
-		d.socket, d.port = ownPort(t)
-		d.base = fmt.Sprintf("http://127.0.0.1:%d", d.port)
-		d.env = append(d.env, options.addressed(d.base)...)
 	}
 	if d.natsURL != "" {
 		if _, err := testnatsstream.Provision([]string{d.natsURL}, testnatsstream.Settings{Environment: environLookup(d.env)}); err != nil {
@@ -882,11 +870,11 @@ func ownPortSocket(t *testing.T, what string) *os.File {
 // boot reads (scratchDispatchTemplate.build). How long the server takes to stop is no subject of
 // these tests, and Dispatch's own stop may take up to its stopGrace (30 s,
 // packages/envoy/cmd/dispatch's shutdown.go), so the wait sets no span of its own: it ends on the
-// exit, or at replyContext's end, replySpare before the test binary's deadline, where it kills the
-// server, so no Dispatch outlives its test. It reports with Errorf and never stops the goroutine it
-// runs on, since a seam's act calls it on one of the daemon's (stepRecordsRig.onSignOffStatusWrite).
-// It returns true at once when d.command is nil: before a start set it, after a start whose server
-// exited before it was ready, and after a stop.
+// exit, or at replyContext's end, where it kills the server, so no Dispatch outlives its test. It
+// reports with Errorf and never stops the goroutine it runs on, since a seam's act calls it on one
+// of the daemon's (stepRecordsRig.onSignOffStatusWrite). It returns true at once when d.command is
+// nil: before a start set it, after a start whose server exited before it was ready, and after a
+// stop.
 func (d *scratchDispatch) stop() bool {
 	if d.command == nil {
 		return true
@@ -906,7 +894,8 @@ func (d *scratchDispatch) stop() bool {
 	case <-giveUp.Done():
 		_ = command.Process.Kill()
 		<-d.exited
-		d.t.Errorf("scratch Dispatch did not exit after SIGINT by %s before the test binary's deadline, and was killed:\n%s", replySpare, d.output.String())
+		end, _ := giveUp.Deadline()
+		d.t.Errorf("scratch Dispatch did not exit after SIGINT by %s, its replyContext's end, and was killed:\n%s", end.UTC().Format(time.RFC3339Nano), d.output.String())
 		clean = false
 	}
 	// At the test's end the socket is closed already, since ownPortSocket's cleanup runs before

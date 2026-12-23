@@ -50,8 +50,8 @@ const (
 	// read-only token (ReadToken), and empty otherwise.
 	TokenCommandReadOnly = "LEGION_GITHUB_READ_ONLY"
 	// TokenCommandRole names, in a token_command's environment, the role whose lease the daemon
-	// wants (LeaseRoleFor): a role of Legion's by its name, and a role the deployment or an
-	// issue's plan defines as implementer or architect by its type. It is empty for a call that is
+	// wants (LeaseRoleFor): a role of Legion's by its name, and a role an issue's plan defines as
+	// implementer or architect by its type. It is empty for a call that is
 	// no role's: a read lease (ReadToken), the release of every installation (InstalledOwners,
 	// AppLogin) and a write lease the daemon asks for itself (Token without leaseRoleOf).
 	TokenCommandRole = "LEGION_GITHUB_ROLE"
@@ -121,15 +121,13 @@ var tokenCommandLimit = 35 * time.Minute
 // when its wait ended: no answer about the App, so a later run may pass.
 const exitPending = 75
 
-// brokerRequestPending is the code the secrets broker refuses a request with while another request
-// of the session for the same name waits (packages/envoy/internal/cipher/api,
-// handlers_requests.go), which `agent-secrets` prints on stderr and exits exitRefused with. A
-// profile's grant is reused, and its waiting request joined, only for the same target, so while a
-// human-tier profile's request for one owner waits on a person, the request for another owner is
-// refused this way. Like exit 75 it is no answer about the App: a later run may pass. Only a run
-// that exited exitRefused is read so; the text in a run that exited otherwise is not
-// `agent-secrets`' refusal.
+// The broker refuses an overlapping pending request of the same session if it cannot join.
+// An exit of exitRefused with this code or the enrollment cap below gives no answer about
+// the App. A later run can succeed.
 const brokerRequestPending = "(REQUEST_PENDING)"
+
+// The shared enrollment can be full even though this session has no pending request of its own.
+const brokerPendingRequestLimit = "(PENDING_REQUEST_LIMIT)"
 
 // exitRefused is `agent-secrets`' exit status for a refusal its message names.
 const exitRefused = 1
@@ -139,10 +137,9 @@ const exitRefused = 1
 // caller's next attempt joins it.
 var ErrCommandPending = errors.New("token_command is still running")
 
-// ErrApprovalPending is a token_command that ended on the secrets broker's request waiting on a
-// person: `agent-secrets` exited 75 (exitPending), or the broker refused it REQUEST_PENDING
-// (brokerRequestPending). Its TransientError carries the command's own failure, which reads as
-// this error too (approvalPending).
+// ErrApprovalPending means a token_command is waiting for a broker approval or that the
+// enrollment has no room for another pending request. Its TransientError carries the command's
+// own failure, which reads as this error too (approvalPending).
 var ErrApprovalPending = errors.New("the secrets broker's request waits on a person's approval")
 
 // approvalPending is a token_command's failure that ErrApprovalPending names, with the failure's
@@ -327,15 +324,18 @@ func (m *Manager) execTokenCommand(ctx context.Context, app config.GitHubApp, re
 			return nil, fmt.Errorf("%s could not run: %w", field, err)
 		}
 		failed := fmt.Errorf("%s failed (%s)", field, end)
-		if message := strings.TrimSpace(stderr.String()); message != "" {
+		message := strings.TrimSpace(stderr.String())
+		if message != "" {
 			failed = fmt.Errorf("%s failed (%s): %s", field, end, message)
 		}
-		if end.ExitedWith(exitPending) || (end.ExitedWith(exitRefused) && strings.Contains(stderr.String(), brokerRequestPending)) {
+		if end.ExitedWith(exitPending) || (end.ExitedWith(exitRefused) &&
+			(strings.Contains(message, brokerRequestPending) || strings.Contains(message, brokerPendingRequestLimit))) {
 			return nil, &TransientError{Err: approvalPending{err: failed}}
 		}
 		return nil, failed
 	}
-	installations, err := parseRelease(stdout.buf.Bytes(), field, m.now())
+	read := m.now()
+	installations, err := parseRelease(stdout.buf.Bytes(), field, read)
 	if err != nil {
 		return nil, err
 	}
@@ -343,6 +343,15 @@ func (m *Manager) execTokenCommand(ctx context.Context, app config.GitHubApp, re
 	// of, whichever of them a caller goes on to use (Options.Counter).
 	for _, released := range installations {
 		m.register(released.token, released.id)
+	}
+	// And every installation it names is one the daemon's github_rate messages read as this
+	// App's (Options.Released).
+	if m.released != nil && len(installations) > 0 {
+		releases := make([]Release, 0, len(installations))
+		for _, released := range installations {
+			releases = append(releases, Release{AppID: strings.TrimSpace(app.AppID), Installation: released.id, Account: released.owner, At: read})
+		}
+		m.released(ctx, releases)
 	}
 	return installations, nil
 }
@@ -612,16 +621,17 @@ func (m *Manager) forgetLoginRelease(role AppRole) {
 	m.mu.Unlock()
 }
 
-// tokenIdentityCaller is the caller kind of tokenIdentity's reads (githubrate.WithCaller), which
-// the daemon's rate reading counts token mode's checks of a released token by.
-const tokenIdentityCaller = "token_identity"
+// TokenIdentityCaller is the caller kind of tokenIdentity's reads (githubrate.WithCaller), which
+// the daemon's rate reading and its github_rate messages count token mode's checks of a released
+// token by.
+const TokenIdentityCaller = "token_identity"
 
 // tokenIdentity is the bot identity of the App whose installation token token is, with no JWT:
 // verifyTokenApp checks the token is appID's App's and names its bot login, run for every token,
 // and GET /users/<login> gives the bot user's id for its noreply email, read once per App. Its
-// three reads, the GraphQL viewer among them, are counted as tokenIdentityCaller's.
+// three reads, the GraphQL viewer among them, are counted as TokenIdentityCaller's.
 func (m *Manager) tokenIdentity(ctx context.Context, role AppRole, appID, token string) (GitIdentity, error) {
-	ctx = githubrate.WithCaller(ctx, tokenIdentityCaller)
+	ctx = githubrate.WithCaller(ctx, TokenIdentityCaller)
 	login, err := m.verifyTokenApp(ctx, role, appID, token)
 	if err != nil {
 		return GitIdentity{}, err

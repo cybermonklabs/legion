@@ -19,14 +19,8 @@ import type {
 
 type Listener = (event: Event) => void;
 
-/** How long the page waits before it reconnects after `FakeLiveSocket.restart`: its draw of the
- *  first reconnect's spread, taken near the spread's start. Not 0, a timer Bun's fake clock does
- *  not always fire. */
 export const RESTART_RECONNECT_MS = 10;
 
-/** A WebSocket the test drives: `open`, `receive` and `drop` act as the server; `sent` is every
- *  frame the page sent. `close`, called by the page, only records its code, as a browser fires its
- *  close event later and the page has already let the socket go. */
 export class FakeLiveSocket {
   readyState = 0;
   readonly sent: LiveClientFrame[] = [];
@@ -72,15 +66,11 @@ export class FakeLiveSocket {
     this.emit("message", new MessageEvent("message", { data: JSON.stringify(frame) }));
   }
 
-  /** The server or the network ends the connection; before `open`, the handshake failed. */
   drop(code = 1006): void {
     this.readyState = 3;
     this.emit("close", Object.assign(new Event("close"), { code }));
   }
 
-  /** Dispatch restarts under this socket (close 1012). The page reconnects within the first
-   *  attempt's spread, `reconnectDelayMs(0)`; the draw here is `RESTART_RECONNECT_MS` into it, so
-   *  its next socket opens once that much time has passed, on the test's clock or the real one. */
   restart(): void {
     const random = spyOn(Math, "random").mockReturnValue(
       RESTART_RECONNECT_MS / RECONNECT_SPREAD_MS
@@ -92,22 +82,18 @@ export class FakeLiveSocket {
     }
   }
 
-  /** The browser reports a connection error before it has delivered a close event. */
   fail(): void {
     this.emit("error", new Event("error"));
   }
 
-  /** The subscribe frames sent, in order. */
   subscribes(): LiveSubscribe[] {
     return this.sent.filter((frame): frame is LiveSubscribe => frame.type === "subscribe");
   }
 
-  /** The unsubscribe frames sent, in order. */
   unsubscribes(): LiveUnsubscribe[] {
     return this.sent.filter((frame): frame is LiveUnsubscribe => frame.type === "unsubscribe");
   }
 
-  /** The subscribe frame sent last for a view of `kind`. */
   subscribed(kind: LiveView["kind"]): LiveSubscribe {
     const frame = this.subscribes()
       .filter((sent) => sent.view.kind === kind)
@@ -121,16 +107,12 @@ export class FakeLiveSocket {
   }
 }
 
-/** The fake sockets a test installed: every one the page opened, in order, the last of them, and
- *  the restore that puts the real WebSocket back. */
 export interface FakeLiveSockets {
   readonly sockets: FakeLiveSocket[];
   latest(): FakeLiveSocket;
   restore(): void;
 }
 
-/** Replaces `WebSocket` with FakeLiveSocket until `restore`. `latest` is the socket the page
- *  opened last. */
 export function installFakeLiveSockets(): FakeLiveSockets {
   const original = globalThis.WebSocket;
   const sockets: FakeLiveSocket[] = [];
@@ -152,11 +134,8 @@ export function installFakeLiveSockets(): FakeLiveSockets {
   };
 }
 
-/** What a page holds after a snapshot that names no revision; a test that sends no delta never
- *  reads them. */
 const NO_REVS: DeliveryLiveRevs = { items: {}, maps: {}, counts: {}, fields: {} };
 
-/** Dispatch's first answer to subscription `sub`: `body`, as of change `seq`. */
 export function snapshotFrame(
   sub: string,
   body: DeliveryLiveBody,
@@ -172,14 +151,10 @@ export function snapshotFrame(
   };
 }
 
-/** Dispatch refusing subscription `sub` with the code the matching GET route would answer. */
 export function errorFrame(sub: string, code: string, message: string): LiveError {
   return { type: "error", sub, code, message };
 }
 
-/** A live-owned timeline query and an ordinary run read, both held in `queryClient`'s cache with
- *  data and no observer, keyed and marked (`meta`) by the page's own query options, so a test reads
- *  which of them a write invalidates. The live one is kept past its `gcTime` of 0. */
 export function seedDeliveryReads(queryClient: QueryClient): {
   live: readonly unknown[];
   run: readonly unknown[];

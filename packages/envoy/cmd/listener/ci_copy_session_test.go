@@ -1,8 +1,5 @@
 package main
 
-// A session follows a CI delivery's copy on GitHub's lane only by naming its kind, ci: a session on
-// a wildcard of the lane is neither handed one nor woken by one.
-
 import (
 	"encoding/json"
 	"testing"
@@ -11,10 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A stopped session that follows notifications.github.acme.widgets.> is woken by a pull request of
-// the repository and not by a CI delivery's copy, while a stopped session that names ci on the same
-// listener is woken by the copy: the copy reaches the fan-out through the session that names ci,
-// and the fan-out wakes that session alone.
 func TestAStoppedSessionOnAGitHubWildcardIsNotWokenByACICopy(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
@@ -41,8 +34,6 @@ func TestAStoppedSessionOnAGitHubWildcardIsNotWokenByACICopy(t *testing.T) {
 	}
 }
 
-// A live session following a GitHub wildcard receives pull requests but not CI copies. Another
-// session on the same listener names ci and receives those copies.
 func TestALiveSessionOnAGitHubWildcardIsHandedNoCICopy(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -98,7 +89,6 @@ func TestALiveSessionOnAGitHubWildcardIsHandedNoCICopy(t *testing.T) {
 	rig.awaitPending(t, sessionID, 0)
 }
 
-// A session that follows both representations gets both envelopes through its own consumer.
 func TestASessionFollowingGitHubAndCIReceivesBothRepresentations(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -159,7 +149,7 @@ func TestASessionFollowingGitHubAndCIReceivesBothRepresentations(t *testing.T) {
 	}
 }
 
-func TestAGitHubWildcardSessionGetsEventStreamsButNotCICopies(t *testing.T) {
+func TestAGitHubWildcardSessionReceivesNeitherNamedKind(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	for _, row := range []struct {
@@ -167,32 +157,45 @@ func TestAGitHubWildcardSessionGetsEventStreamsButNotCICopies(t *testing.T) {
 	}{
 		{"ses_stream_wide", "notifications.github.acme.widgets.>"},
 		{"ses_stream_kind", "notifications.github.acme.widgets.*.>"},
+		{"ses_stream_named", "notifications.github.acme.widgets.stream.>"},
 	} {
 		registerFollowedSession(t, rig, row.session, row.session, contracts.LegacyAgentSubject(row.session), row.topic)
 		awaitSessionConsumerStored(t, rig.harness.client.Conn, row.session)
 	}
 	copySeq := rig.store(t, "notifications.github.acme.widgets.ci.workflow_job.completed")
-	streamSeq := rig.store(t, "notifications.github.acme.widgets.stream.7.read")
+	streamSeqs := []uint64{
+		rig.store(t, "notifications.github.acme.widgets.stream.7.merge_conflict"),
+		rig.store(t, "notifications.github.acme.widgets.stream.7.read"),
+		rig.store(t, "notifications.github.acme.widgets.stream.7.unwatched"),
+	}
 	prSeq := rig.store(t, "notifications.github.acme.widgets.pr.7")
 	ctx := testwait.Context(t)
-	for _, session := range []string{"ses_stream_wide", "ses_stream_kind"} {
+	for _, row := range []struct {
+		session string
+		want    []uint64
+	}{
+		{"ses_stream_wide", []uint64{prSeq}},
+		{"ses_stream_kind", []uint64{prSeq}},
+		{"ses_stream_named", streamSeqs},
+	} {
+		session := row.session
 		pull, err := rig.consumers.Pull(ctx, session, fixedConsumerName(t, session))
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer pull.Stop()
-		for _, want := range []uint64{streamSeq, prSeq} {
+		for _, want := range row.want {
 			msg, err := pull.Next(ctx)
 			if err != nil {
-				t.Fatalf("%s: pull stream/PR sequence %d: %v", session, want, err)
+				t.Fatalf("%s: pull sequence %d: %v", session, want, err)
 			}
 			if msg.StreamSeq != want {
-				t.Errorf("%s: delivered sequence %d, want %d (stream=%d, PR=%d, excluded CI=%d)", session, msg.StreamSeq, want, streamSeq, prSeq, copySeq)
-				break
+				t.Fatalf("%s: delivered sequence %d, want %d (streams=%v, PR=%d, CI=%d)", session, msg.StreamSeq, want, streamSeqs, prSeq, copySeq)
 			}
 			if err := msg.Ack(); err != nil {
 				t.Fatal(err)
 			}
 		}
+		rig.awaitPending(t, session, 0)
 	}
 }

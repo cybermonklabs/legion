@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -77,7 +78,7 @@ func newReviewStagePlan(t *testing.T) reviewStagePlan {
 	return reviewStagePlan{Self: self, Mount: stageMountPoint(t), Path: strings.Join(path, ":")}
 }
 
-// customReviewStageRoles are review roles a deployment defines, beside the built-in reviewer: the
+// customReviewStageRoles are review roles the issues' plans define, beside the built-in reviewer: the
 // stage starts each as the reviewer starts, told the same recorded commits, and the test holds each
 // to what the reviewer gets.
 var customReviewStageRoles = []string{"security-reviewer", "critic"}
@@ -90,7 +91,7 @@ var customReviewStageRoles = []string{"security-reviewer", "critic"}
 // Successful preparation logs the verified head and base, while a refused preparation logs no
 // success. A retired review clone an earlier build kept on the volume stays there, and no role,
 // the reviewer included, sees it or writes through its cover to the volume. The implementer's
-// checkout does not move. Each review role the deployment defines (customReviewStageRoles) starts
+// checkout does not move. Each review role the issue's plan defines (customReviewStageRoles) starts
 // as the reviewer does: its role-init prepares the recorded commits it is told, whatever its slot's
 // name, and it reads the head through the issue workspace with the Git role-init tells it.
 func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
@@ -101,7 +102,9 @@ func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stage := exec.Command(plan.Self, "-test.run=^TestReviewStageHelper$")
+	// The stage's own -test.timeout ends it (reentry), so the wait for its end below needs no bound
+	// of its own.
+	stage := exec.Command(plan.Self, reentry(t, "TestReviewStageHelper")...)
 	stage.Env = append(os.Environ(), reviewStageEnv+"="+string(encoded))
 	stage.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags:                 syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS | syscall.CLONE_NEWNET,
@@ -396,9 +399,10 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		if err := process.start(); err != nil {
 			return err
 		}
-		status, _ := io.ReadAll(process.status)
+		var status []byte
+		testwait.Returns(t, label+"'s role-init to report its shim's status", func() { status, _ = io.ReadAll(process.status) })
 		_ = process.status.Close()
-		_ = process.cmd.Wait()
+		testwait.Returns(t, label+"'s role-init to exit after its status", func() { _ = process.cmd.Wait() })
 		reportedStatus := "none"
 		if parsed := parseStatus(status); parsed != nil {
 			reportedStatus = strconv.Itoa(parsed.ExitStatus())
@@ -410,7 +414,7 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 	if err := generation("reviewer", "agent-reviewer", s.located.Dir, s.first); err != nil {
 		return err
 	}
-	// Each review role the deployment defines, told the same recorded commits the runtime tells
+	// Each review role the issue's plan defines, told the same recorded commits the runtime tells
 	// the reviewer, under a slot named for that role rather than the reviewer.
 	for _, role := range customReviewStageRoles {
 		if err := generation(role, "agent-"+role, s.located.Dir, s.first); err != nil {
@@ -691,9 +695,9 @@ func runReviewLeftoverStage(t *testing.T, plan reviewLeftoverPlan) error {
 	if err := process.start(); err != nil {
 		return err
 	}
-	_, _ = io.ReadAll(process.status)
+	testwait.Returns(t, "role-init's status pipe to end", func() { _, _ = io.ReadAll(process.status) })
 	_ = process.status.Close()
-	_ = process.cmd.Wait()
+	testwait.Returns(t, "role-init's exit after its drain of the preparation's leftovers", func() { _ = process.cmd.Wait() })
 	child, _ := os.ReadFile(filepath.Join(record, setupChildPidFile))
 	report, err := json.Marshal(reviewLeftoverReport{
 		Exit: process.cmd.ProcessState.ExitCode(), Stdout: stdout.String(), Stderr: stderr.String(),

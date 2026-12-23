@@ -2,6 +2,13 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
 # gazelle:build_tags natslive
 
+# The migration gate checks that it can read the exact auth.conf that Render writes.
+# keep
+exports_files(
+    ["testdata/authorization-callout.golden"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
 go_library(
     name = "core",
     srcs = [
@@ -27,6 +34,7 @@ go_library(
 
 go_test(
     name = "core_test",
+    size = "small",  # keep
     srcs = [
         "allowed_hosts_agreement_test.go",
         "bucket_raise_test.go",
@@ -35,41 +43,37 @@ go_test(
         "consumer_names_test.go",
         "dispatch_permissions_live_test.go",
         "dotted_machine_id_test.go",
-        "grant_fixture_test.go",
         "hub_host_live_test.go",
         "intake_permissions_test.go",
         "lanes_test.go",
         "listener_env_test.go",
         "machine_id_test.go",
+        "nats_auth_clickhouse_test.go",
         "nats_auth_live_test.go",
         "nats_auth_test.go",
         "nats_auth_unchanged_test.go",
         "nats_callout_live_test.go",
         "nats_callout_test.go",
         "nats_callout_timeout_live_test.go",
+        "nats_image_tools_live_test.go",
         "nats_monitor_healthcheck_live_test.go",
         "nats_monitor_test.go",
         "nats_ping_live_test.go",
         "nats_ping_test.go",
+        "nats_release_live_test.go",
         "nats_server_tags_test.go",
         "nkey_test.go",
         "permissions_live_test.go",
         "permissions_test.go",
         "pyfmt_test.go",
-        "retired_hold_bucket_test.go",
         "seedinputs_test.go",
         "task_bucket_grants_test.go",
     ],
-    # Its plain build runs NATS servers in the process and its start scripts under the runner's sh,
-    # and reads only the files declared here, so it runs in the sandbox and Bazel can reuse its
-    # result. The natslive files, which build Dispatch and the listener, are core_natslive_test's.
     data = glob(["testdata/**"]) + [
         ":core",  # keep
-        "//packages/envoy/internal/testnats:all_files",  # keep
     ],
-    deadline = 1800,  # keep
+    deadline = 60,  # keep
     embed = [":core"],
-    race = "on",  # keep
     deps = [
         "//packages/envoy/infra/aws/rendering",
         "//packages/envoy/internal/bus",
@@ -102,25 +106,40 @@ go_test(
     ],
 )
 
-# The tests of core_test's //go:build natslive files, in its build with that tag. They build
-# Dispatch and the listener with the host go from their sources (dispatch_listener_go_srcs).
-# resources:memory: its processes held 1,886 MB at once (run 50601219288's test-arm64 (2), its
-# leg's `ci-leg: machine` line at 08:34:43Z), with a tenth more (INFRA-6469).
 # keep
 go_tagged_test(
     name = "core_natslive_test",
+    size = "small",
     of = "core_test",
     data = glob(["testdata/**"]) + [
         ":core",
-        "//packages/envoy:dispatch_listener_go_srcs",
-        "//packages/envoy/internal/testnats:all_files",
+        "//bazel/tools:nats_server_2_15_4",
+        "//packages/envoy/cmd/dispatch",
+        "//packages/envoy/cmd/listener",
+        "@ci_nats_2_15_4_alpine",
     ],
-    deadline = 1500,
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    deadline = 60,
+    env = {
+        "CORE_NATS_IMAGE_LAYOUT": "$(rlocationpath @ci_nats_2_15_4_alpine)",
+        "ENVOY_TEST_BINARIES": json.encode([
+            {
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+                }],
+                "command": "envoy-dispatch",
+            },
+            {
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+                }],
+                "command": "envoy-listener",
+            },
+        ]),
+        "TESTNATS_SERVER_2_15_4": "$(rlocationpath //bazel/tools:nats_server_2_15_4)",
+    },
+    services = ["postgres"],
     tag = "natslive",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "resources:memory:2100",
-    ],
+    tags = ["resources:memory:2100"],
 )

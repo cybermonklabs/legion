@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
@@ -36,6 +37,9 @@ type refusingStore struct {
 	reads  int
 	refuse func(method string, c Claim) bool
 	now    func() time.Time
+	// readsFail makes every read of the claim fail with err, so the read a refused write owes stays
+	// owed (Machine.rereadOwed).
+	readsFail bool
 	// askedAt and readAt are the clock's times of each claim write asked for and each read, in
 	// order, where now is set.
 	askedAt, readAt []time.Time
@@ -164,7 +168,11 @@ func (s *refusingStore) ReadClaim(ctx context.Context, token claim.Token) (Claim
 	if s.now != nil {
 		s.readAt = append(s.readAt, s.now())
 	}
+	failing := s.readsFail
 	s.mu.Unlock()
+	if failing {
+		return Claim{}, false, s.err
+	}
 	return s.memStore.ReadClaim(ctx, token)
 }
 
@@ -303,7 +311,7 @@ func TestEveryClaimWriteOfTheMachinePassesTheRule(t *testing.T) {
 			h.store.fillHolds(h.token, 2)
 			refuse()
 			_, err := h.m.ReleaseNames(h.ctx)
-			h.m.Wait()
+			testwait.Returns(h.t, "the machine's decisions in flight to end", h.m.Wait)
 			return err
 		}},
 		{"PauseStopped", func(h *harness, pause *pauseFlag, refuse func()) error {
@@ -359,6 +367,7 @@ var rebuildFields = map[string]string{
 	"cancelStart":           "kept: a start's cancel belongs to the decision that holds mu",
 	"startStopped":          "kept: a start's cancel belongs to the decision that holds mu",
 	"turnOutcomeDecided":    "kept: a test's hook",
+	"sendAsked":             "kept: a test's hook",
 	"launchWritten":         "kept: the channel of the decision HandleStart runs, set and cleared by that decision's handle",
 	"answering":             "kept: the early answer of the decision HandleAnswering runs, set and cleared by that decision's handle",
 	"turnOutcomeFailed":     "kept: HandleTurnOutcome reads it and clears it after the rebuild",
@@ -391,6 +400,7 @@ var rebuildFields = map[string]string{
 	"send":                  built,
 	"helloDuringSend":       built,
 	"heldSend":              built,
+	"refusedEarly":          built,
 	"unansweredPrompt":      built,
 	"unsaved":               built,
 	"owedWrite":             built,
@@ -406,6 +416,7 @@ var rebuildFields = map[string]string{
 	"refusedEarlierRelease": built,
 	"outstanding":           built,
 	"answeredBusy":          built,
+	"sends":                 "kept: Machine.sends, which the row does not hold; a confirmation or refusal after the rebuild still reads it (recordPromptConfirmed, recordPromptRefused)",
 	"ranTask":               built,
 	"completedTask":         built + ": a rebuild has no proven result of an outstanding prompt",
 	"workAdvance":           built + ": reread reapplies any later invalidation after rebuilding",
@@ -537,9 +548,9 @@ func (c *orderedConn) GetState(ctx context.Context) (runtime.ConnState, error) {
 	return c.Conn.GetState(ctx)
 }
 
-func (c *orderedConn) Prompt(ctx context.Context, deliveryID, message string) (string, error) {
-	c.note("prompt " + deliveryID)
-	return c.Conn.Prompt(ctx, deliveryID, message)
+func (c *orderedConn) Prompt(ctx context.Context, send runtime.Send, message string) error {
+	c.note("prompt " + send.Delivery)
+	return c.Conn.Prompt(ctx, send, message)
 }
 
 func (c *orderedConn) note(what string) {
@@ -1500,4 +1511,38 @@ func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
 		wantBusy(t, h, reached, 0, refusedAt.Add(testProbe))
 		wantStoredMark(t, h, false)
 	})
+}
+
+// A read of the claim after a refused write that failed builds nothing and is owed (reread). Its
+// line names the store's failure at Warn, or, where the daemon's own stop cut the read short
+// (cutByStop), the stop's cut at Info (rereadFailed, storeFailureLine). The stop, where there is
+// one, comes while the read runs.
+func TestAReadAfterARefusedWriteThatFailedSaysWhy(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		stopped bool
+	}{
+		{name: "the store broke the connection"},
+		{name: "the daemon's stop cut the read short", stopped: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, s := refusingHarness(t, queuedClaim())
+			conn := h.connectOrdered()
+			h.reach(StateReady)
+			conn.take()
+			if tc.stopped {
+				h.stopIn("ReadClaim")
+			} else {
+				h.store.fail("ReadClaim", brokenConnection())
+			}
+			s.refuseCalls("PutClaim")
+			if err := h.handle(StreamTurnStart{Claim: h.token}); !errors.Is(err, s.err) {
+				t.Fatalf("the turn start returned %v, want the store's refusal", err)
+			}
+			if h.m.rereadOwed == "" {
+				t.Fatal("the read that failed left no read owed")
+			}
+			wantStoreFailureLine(t, h, rereadFailed, slog.LevelWarn, tc.stopped)
+		})
+	}
 }

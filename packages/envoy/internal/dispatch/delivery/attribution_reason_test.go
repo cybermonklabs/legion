@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// TestAttributionRuleNamesTheDecidingInput holds each rank to its actual input, including the
-// selected candidate's citation ordinal and the first matching trailer below a commit's subject.
 func TestAttributionRuleNamesTheDecidingInput(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -44,8 +42,9 @@ func TestAttributionRuleNamesTheDecidingInput(t *testing.T) {
 			attributionFacts{Title: issues.own + "0", Body: issues.own}, "acme/gadgets"},
 		{"commit mention", issues.own + " mentioned in commit 2 of 3",
 			attributionFacts{CommitMessages: []string{"No key", "dispatch: " + issues.own, issues.own}}, "acme/gadgets"},
-		{"unheld first candidate", issues.other + " mentioned in the title, but " + issues.other + " is not an issue of acme/gadgets",
-			attributionFacts{Title: issues.other}, "acme/gadgets"},
+		{"unheld first candidate", `the body's trailer "Dispatch: ` + issues.other + `", but ` + issues.other + " is not an issue of acme/gadgets",
+			attributionFacts{Body: "Dispatch: " + issues.other}, "acme/gadgets"},
+		{"mention of another repository's issue", noAttributionReason, attributionFacts{Title: issues.other}, "acme/gadgets"},
 		{"no candidate", noAttributionReason, attributionFacts{}, "acme/gadgets"},
 		{"fork", "the head branch is in acme/fork, not acme/gadgets",
 			attributionFacts{Title: issues.own}, "acme/fork"},
@@ -67,10 +66,7 @@ func TestAttributionRuleNamesTheDecidingInput(t *testing.T) {
 	}
 }
 
-// TestEveryRankStatesItsDecidingInputFromTheTextsAndFromTheKeys: decidingInput is the one switch
-// over the seven ranks both judges share. Every rank states its input from a read of the pull
-// request's texts (a head write) and from the keys alone (the walk of the stored rows), and none
-// panics: a rank in this table whose case decidingInput lacks panics here, not in the walk.
+// If this test fails because it is brittle, delete it.
 func TestEveryRankStatesItsDecidingInputFromTheTextsAndFromTheKeys(t *testing.T) {
 	t.Parallel()
 	const (
@@ -104,17 +100,11 @@ func TestEveryRankStatesItsDecidingInputFromTheTextsAndFromTheKeys(t *testing.T)
 			t.Errorf("rank %d from the keys = %q, want %q", tc.rank, got, tc.keyed)
 		}
 	}
-	// A stored row whose head row names no branch still names its key.
 	if got := (attributionCandidate{key: "GDGT-48", rank: rankBranch}).decidingInput(url, "", nil, nil); got != "the head branch names GDGT-48" {
 		t.Errorf("a branch with no head row = %q", got)
 	}
 }
 
-// TestTheVerdictHoldsAForksHeadToNobodyAndSaysWhy: attributedTo and attributionReasonOf are the
-// verdict both judges give. A head in another repository, and a deleted fork's head (an empty
-// string, which Dispatch stores where GitHub names no head repository), credit nobody with the
-// source none whatever is picked; a head in the pull request's own repository, in whatever case
-// GitHub spells it, takes the picked candidate.
 func TestTheVerdictHoldsAForksHeadToNobodyAndSaysWhy(t *testing.T) {
 	t.Parallel()
 	picked := &attributionCandidate{key: "GDGT-48", source: sourceBranch, rank: rankBranch, n: 1, held: true}

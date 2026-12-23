@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/tlstimeout"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
@@ -49,6 +50,12 @@ type operatorCall struct {
 	wait   *time.Duration
 	waited time.Duration
 	until  time.Time
+	clock  callClock
+}
+
+type callClock interface {
+	Now() time.Time
+	After(d time.Duration) <-chan time.Time
 }
 
 // defaultWait is --wait's default, the bound of a call that names none: a minute. The call reads
@@ -90,6 +97,7 @@ func newOperatorCall(cmd *cobra.Command, tokenUsage string, stdout, stderr io.Wr
 		port:       flags.Int("port", 0, "port to reach, overriding the configured one"),
 		stdout:     stdout,
 		stderr:     stderr,
+		clock:      clock.Real(),
 	}
 }
 
@@ -111,7 +119,7 @@ func (c *operatorCall) check(required ...string) (code int, ok bool) {
 		if !c.flags.Changed("wait") {
 			c.waited = programbound.Of(&defaultWait)
 		}
-		c.until = time.Now().Add(c.waited)
+		c.until = c.clock.Now().Add(c.waited)
 	}
 	return 0, true
 }
@@ -209,6 +217,9 @@ func (c *operatorCall) printAnswer(op operator, path string, answer []byte, prin
 type operator struct {
 	base   string
 	bearer string
+	// onSuccess reads response metadata only after a complete 2xx answer. Commands that need no
+	// headers leave it nil, so their output and refusal handling stay unchanged.
+	onSuccess func(http.Header)
 	// configuredTokenFile is the operator_token_file of the legion.yaml the command read base from
 	// (stateAddress): "" when it read none (a pane, or --port alone) or that file names none.
 	configuredTokenFile string
@@ -247,6 +258,9 @@ func (op operator) do(ctx context.Context, method, path string, body any) (int, 
 	answer, err := io.ReadAll(response.Body)
 	if err != nil {
 		return 0, nil, fmt.Errorf("read the answer to %s %w", method, redact.RequestError(daemonServer, route, err))
+	}
+	if response.StatusCode/100 == 2 && op.onSuccess != nil {
+		op.onSuccess(response.Header)
 	}
 	return response.StatusCode, answer, nil
 }

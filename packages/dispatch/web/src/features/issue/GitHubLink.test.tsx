@@ -23,11 +23,6 @@ function renderLink(link: ExternalLink) {
 const json = (body: unknown) =>
   new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
 
-// Each row of the shared address table (`@legion/contracts`), which the server's citation reader
-// is held to, as an issue's link. An issue or a pull request draws its repository and number
-// and asks GitHub for that issue or pull request, and its tooltip, once GitHub answers, reads
-// `<owner>/<name>#<number>` and the title; any other address asks GitHub nothing and is drawn as
-// it is. A pull request is told by its address alone.
 for (const { value, address } of GITHUB_ADDRESSES) {
   test(`the link ${value} ${address === null ? "is drawn as its address and asks GitHub nothing" : `reads GitHub's ${address.kind} ${address.owner}/${address.name}#${address.number}`}`, async () => {
     const answer = (path: string) => `The answer to ${path}`;
@@ -58,9 +53,6 @@ for (const { value, address } of GITHUB_ADDRESSES) {
   });
 }
 
-// A checks read that failed is said where its result would stand, so a reader tells it from one
-// that has not answered yet; the title and the state already read stay (dispatch://INFRA-5200,
-// c-review F5).
 test("a pull request whose checks could not be read says so beside its title and state", async () => {
   const githubRest = spyOn(api, "githubRest").mockImplementation(async (path) => {
     if (path === "repos/owner/repository/pulls/7") {
@@ -142,7 +134,6 @@ test("GitHubLink keeps the pull title and marks a first-byte-stalled checks stre
       "https://github.com/acme/widgets/pull/7"
     );
   } finally {
-    // Each step runs whatever the step before it threw, in this order.
     try {
       view?.unmount();
     } finally {
@@ -167,8 +158,6 @@ test("GitHubLink keeps the pull title and marks a first-byte-stalled checks stre
   }
 });
 
-// An address that is no safe link is text no click opens, cut to its cell; its title carries the
-// whole address and why it is not a link (dispatch://INFRA-5200, c-review F4).
 test("an unsafe address is no link, and its title holds the whole address", () => {
   const url = `javascript:alert(${"1".repeat(80)})`;
   const view = renderLink({ kind: "url", url });
@@ -181,8 +170,6 @@ test("an unsafe address is no link, and its title holds the whole address", () =
   }
 });
 
-// The page keeps a GitHub answer fresh for its 30 s (`APP_QUERY_DEFAULTS`), as long as the
-// interval it is read again on, so a remount inside it asks GitHub nothing.
 test("a remount inside thirty seconds reuses both GitHub answers", async () => {
   jest.useFakeTimers();
   let reads = 0;
@@ -217,8 +204,6 @@ test("a remount inside thirty seconds reuses both GitHub answers", async () => {
   }
 });
 
-// GitHub changes without a Dispatch event, so a mounted link reads its pull and checks again on
-// its own 30 s interval; a hidden page reads nothing, and catches up when it is shown again.
 test("a mounted GitHub pull refreshes every thirty seconds while visible, never while hidden", () =>
   inABrowser(async () => {
     jest.useFakeTimers();
@@ -277,8 +262,6 @@ test("a mounted GitHub pull refreshes every thirty seconds while visible, never 
     }
   }));
 
-// Without an installation or an App key, a shown link asks once: no retry and no interval read.
-// A transient GitHub outage is asked again on the interval.
 for (const [code, status, asksAgain] of [
   ["GITHUB_APP_NOT_INSTALLED", 404, false],
   ["GITHUB_TOKEN_UNAVAILABLE", 503, false],

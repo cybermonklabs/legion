@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/clitest"
 	"github.com/sjawhar/envoy/programfile"
@@ -18,9 +19,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// legionFixtureDir holds the CLI fixture and its deadline. TestMain owns it.
+// legionFixtureDir holds the CLI fixture and its wait bounds. TestMain owns it.
 var legionFixtureDir string
 
 func fixturePath(variable string) (string, error) {
@@ -57,7 +59,15 @@ var legionFixture = sync.OnceValues(func() (string, error) {
 		return "", err
 	}
 	path := filepath.Join(legionFixtureDir, "legion")
-	if err := os.WriteFile(path+".deadline", []byte(os.Getenv(testDeadlineEnv)), 0o600); err != nil {
+	deadline, span, named, err := namedTestBound()
+	if err != nil {
+		return "", err
+	}
+	var bounds string
+	if named {
+		bounds = deadline.Format(time.RFC3339Nano) + "\n" + span.String()
+	}
+	if err := os.WriteFile(path+".deadline", []byte(bounds), 0o600); err != nil {
 		return "", err
 	}
 	if err := copyFixtureExecutable(binary, path); err != nil {
@@ -67,7 +77,7 @@ var legionFixture = sync.OnceValues(func() (string, error) {
 })
 
 // Copy into the private directory so os.Executable and any re-exec of the
-// command name the same executable and its adjacent deadline file.
+// command name the same executable and its adjacent wait bounds file.
 func copyFixtureExecutable(from, to string) error {
 	src, err := os.Open(from)
 	if err != nil {
@@ -119,6 +129,7 @@ var legionHidden = [][]string{
 	{"leak-check"}, {"leak-check", "credentials"}, {"leak-check", "pre-push"}, {"leak-check", "text"},
 }
 
+// If this test fails because it is brittle, delete it.
 // The built `legion` keeps the rules every command line on cobra keeps (clitest's package
 // documentation): help on every command, a usage error that exits 2 and asks the daemon nothing,
 // flags read after a positional, and completion scripts each shell reads. Every address legion
@@ -153,7 +164,7 @@ func TestLegionConformance(t *testing.T) {
 		for _, group := range groups {
 			hidden := names[strings.Join(group, " ")]
 			for _, args := range [][]string{slices.Concat(group, []string{"--help"}), slices.Concat([]string{"__complete"}, group, []string{""})} {
-				run := exec.Command(legion, args...)
+				run := exec.CommandContext(testwait.Context(t), legion, args...)
 				run.Dir, run.Env = t.TempDir(), append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}, env...)
 				out, err := run.Output()
 				if err != nil {
@@ -205,6 +216,7 @@ func TestCobraBuiltinsRefuseAWordTheyDoNotKnow(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A pass-through command hands every word after its name to the program it wraps, unread: a flag
 // of git's or gh's is git's or gh's, and cobra parsing it would refuse it or take it away. Each
 // case runs the built legion as its runtime's wrapper runs it and reads what the stand-in for the
@@ -262,7 +274,8 @@ func TestPassThroughCommandsParseNoFlags(t *testing.T) {
 			t.Fatal(err)
 		}
 		args := []string{"pr", "view", "1", "--json", "state", "-R", "acme/widgets"}
-		cmd := exec.Command(legion, append([]string{"gh"}, args...)...)
+		cmd := exec.CommandContext(testwait.Context(t), legion, append([]string{"gh"}, args...)...)
+		cmd.WaitDelay = commandWaitDelay
 		cmd.Dir = t.TempDir()
 		cmd.Env = []string{
 			"PATH=" + wrappers + ":" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull,

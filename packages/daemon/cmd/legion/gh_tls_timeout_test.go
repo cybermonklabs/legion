@@ -167,18 +167,21 @@ func TestLeakCheckPrePushRecordsTheGuardsGhTLSHandshakeTimeout(t *testing.T) {
 }
 
 // legionWithTheProductsBounds runs this test binary as `legion args…` as legionIn does, with none
-// of this binary's deadline (testDeadlineEnv), so the run keeps the product's own bounds
-// (boundByTheEnvironment): a row that reads one such bound's own stop, the leak guard's
-// ghReadBound of 8 s, would otherwise have to outlast what is left of this binary's deadline,
-// which the bound would then be. Every other wait of the run has its product bound too, which a
-// stand-in answers well within.
+// of this binary's deadline and span (testDeadlineEnv, testSpanEnv), so the run keeps the product's
+// own bounds (boundByTheEnvironment): a row that reads one such bound's own stop, the leak guard's
+// ghReadBound of 8 s, would otherwise have to outlast the span or what is left of this binary's
+// deadline, which the bound would then be. Every other wait of the run has its product bound too,
+// which a stand-in answers well within.
 func legionWithTheProductsBounds(t *testing.T, env map[string]string, stdin string, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	cmd := legionCommand(t, t.TempDir(), env, args...)
-	cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool { return strings.HasPrefix(entry, testDeadlineEnv+"=") })
+	cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool {
+		return strings.HasPrefix(entry, testDeadlineEnv+"=") || strings.HasPrefix(entry, testSpanEnv+"=")
+	})
 	return runLegionCommand(t, cmd, stdin)
 }
 
+// If this test fails because it is brittle, delete it.
 // The leak guard's own bound: where the real gh of the guard's REST visibility read prints nothing
 // and sleeps past ghReadBound, as the real gh does while its TLS handshake stalls (it prints
 // `net/http: TLS handshake timeout` only at net/http's 10 s), the guard stops it at the bound,

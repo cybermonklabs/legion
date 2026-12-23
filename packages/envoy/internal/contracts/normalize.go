@@ -14,14 +14,31 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/checknames"
 )
 
+// LegionDaemonSessionPrefix mirrors oauthwire for packages that cannot import Cipher.
+// TestTheLegionDaemonSessionPrefixIsCiphers holds both values equal.
+const LegionDaemonSessionPrefix = "legion-daemon:"
+
+// IsLegionDaemonSession recognizes a Legion daemon's session for any Dispatch project.
+func IsLegionDaemonSession(id string) bool {
+	project, found := strings.CutPrefix(id, LegionDaemonSessionPrefix)
+	return found && projectKey.MatchString(project)
+}
+
+// GithubEnvelopeInput is one GitHub delivery: its event (X-GitHub-Event), its delivery GUID, its
+// body decoded, and the ids its envelopes take. Raw is the body as GitHub sent it, given where the
+// listener publishes GitHub's body (ENVOY_GITHUB_BODIES): GithubEnvelopes then carries it whole on
+// each envelope of a non-CI kind (githubBodyEvent). Nil, no envelope carries a body.
 type GithubEnvelopeInput struct {
 	Event    string
 	Delivery string
 	Body     map[string]any
 	EventID  string
 	TraceID  string
+	Raw      []byte
 }
 
 func GithubEnvelope(input GithubEnvelopeInput) Envelope {
@@ -67,26 +84,20 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 		return []Envelope{GithubEnvelope(input)}
 	}
 	if githubCIEvent(input.Event) {
-		// A pull request's CI events fold into envoy_ci_state through the webhook handler's
-		// CIRecorder, and the listener emits one settled pr.<n>.checks envelope. Any other CI
-		// event but a finished Actions job is published nowhere.
 		return nil
 	}
 	item := GithubEnvelope(input)
 	if item.Topic == "" || item.Payload == "" {
-		// The event is published nowhere: one the listener does not normalize, for which githubTopic
-		// names no topic and githubPayload no payload (a commit status, a branch created, a webhook's
-		// ping), or one it does that names no route (a push to a ref that is neither a branch nor a
-		// tag). An envelope with no payload would go on the bus with none, since Payload is
-		// omitempty, and every Legion daemon that hears the repository terminates such an envelope
-		// as poison.
 		return nil
 	}
+	if input.Raw != nil && githubBodyEvent(input.Event) {
+		if reason := githubBodyOtherRepository(input.Event, input.Body); reason != "" {
+			item = GithubBodyMarker(item, input, len(input.Raw), reason)
+		} else {
+			item.GithubEvent, item.GithubBody = input.Event, string(input.Raw)
+		}
+	}
 	if copied, ok := githubDefaultBranchWorkflowCopy(input, item); ok {
-		// The copy goes first and keeps the envelope's dedupe key, as a mention copy does below: a
-		// session that follows both topics takes the copy first, and its client writes one event id
-		// and dedupe key once, so the session is handed the run once, on the topic that names its
-		// event.
 		return []Envelope{copied, item}
 	}
 	if !githubCommentEvent(input.Event) {
@@ -97,39 +108,20 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 		return []Envelope{item}
 	}
 	owner, repo := githubRepo(input.Body)
-	// Publish mention topic with same structure: type.number.mention
 	num := githubNumber(input.Event, input.Body)
 	base := githubParentKind(input.Event, input.Body)
-	// Fan-out copies share the base dedupe key, and the MOST SPECIFIC copy is
-	// published FIRST. The listener dedupes per (dedupe_key, session) and the
-	// per-machine listener consumes in stream (= publish) order, so a session
-	// whose subscriptions match several copies receives exactly one push,
-	// labeled with the most specific matching topic. Publishing the base copy
-	// first instead would silently starve the more specific subscriptions.
 	mentions := []Envelope{}
 	if num != "" {
-		// notifications.github.owner.repo.pr.7706.mention
 		mention := item
 		mention.Topic = GithubSubject(owner, repo, base+"."+num+"."+githubMentionKind)
 		mentions = append(mentions, mention)
 	}
-	// Also publish repo-wide mention: notifications.github.owner.repo.mention
 	mention := item
 	mention.Topic = GithubSubject(owner, repo, githubMentionKind)
 	mentions = append(mentions, mention)
 	return append(mentions, item)
 }
 
-// githubDefaultBranchWorkflowCopy is item, the envelope of a workflow_run, on its default-branch
-// topic (GithubDefaultBranchWorkflowSubject), and whether the run has one. It has one when the run's
-// event, its head branch, the repository's default branch and the run's head repository are all
-// named, the head branch is the default branch exactly, and the head repository is the repository
-// itself, compared without case as GitHub compares names: a fork's run on a branch of the fork
-// named as the default branch (a pull_request run that names no pull request) is no run of the
-// default branch. A copy whose topic is past SubjectMaxBytes is dropped with one line naming the
-// run: the webhook handler publishes a delivery's envelopes in order and stops at the first that
-// fails, so a copy the bus refuses, which goes first, would keep the workflow envelope from the bus
-// on every redelivery.
 func githubDefaultBranchWorkflowCopy(input GithubEnvelopeInput, item Envelope) (Envelope, bool) {
 	if input.Event != "workflow_run" {
 		return Envelope{}, false
@@ -207,29 +199,20 @@ type CIReadRequest struct {
 // CIObservation is a per-PR check_run or check_suite fact for the CI state
 // aggregator.
 type CIObservation struct {
-	Owner      string
-	Repo       string
-	Number     string
-	SHA        string
-	AppID      string
-	CheckName  string
-	CheckRunID uint64
-	SuiteID    string
-	// SuiteListsNoPullRequest says GitHub's check suite object carried a pull_requests list and it
-	// was empty: GitHub names no pull request on a fork's suite, and names its pull request on the
-	// suite of a head in the pull request's own repository. A suite object with no such list, and
-	// every check run, leave it false. The CI store holds a workflow run waiting for approval only
-	// on such a suite (cistore's suiteHolds).
+	Owner                   string
+	Repo                    string
+	Number                  string
+	SHA                     string
+	AppID                   string
+	CheckName               string
+	CheckRunID              uint64
+	SuiteID                 string
 	SuiteListsNoPullRequest bool
 	URL                     string
 	Status                  string
 	Conclusion              string
-	// ObservedAt orders observations of one run: completed_at, else started_at
-	// (check runs) or updated_at (suites).
-	ObservedAt string
-	// StartedAt is a check run's started_at, "" for a suite and for a run GitHub gave none: when
-	// the run began, which decides whether a run of ci-ok's proves a check (CIOKRunProves).
-	StartedAt string
+	ObservedAt              string
+	StartedAt               string
 }
 
 // GithubCIObservations extracts one CI observation per associated PR. Both check runs and suites
@@ -299,7 +282,6 @@ func GithubCIUnattributed(event string, body map[string]any, verdictAppID string
 
 func githubCIObservationOf(event string, body map[string]any, verdictAppID string, numbers []string) (CIObservation, bool) {
 	owner, repo := githubRepo(body)
-	// The CI event name is also the key of its object in the body.
 	object := mapValue(body[event])
 	obs, ok := GithubCIObservation(event, object, owner, repo, "")
 	if !ok {
@@ -424,11 +406,6 @@ func NormalizeCIObservation(obs CIObservation, run bool) (CIObservation, bool) {
 	return obs, true
 }
 
-// checkName is a check's name, or a commit status's context, as the CI store keys it: whole, or
-// past maxEnvelopeTextRunes its first maxEnvelopeTextRunes runes and an ellipsis followed by a
-// digest of the whole name, so two names that share the kept text stay two entries and one name
-// keys the same entry every time. The name is the one text a repository chooses in an observation
-// (a workflow's job names a check run, and whatever posts a status names its context).
 func checkName(name string) string {
 	if utf8.RuneCountInString(name) <= maxEnvelopeTextRunes {
 		return name
@@ -449,15 +426,12 @@ func CheckNameKey(name string) string {
 // (TerminalStatusState). A status is an entry of its own kind in the record, apart from any check
 // run of the same name.
 type StatusObservation struct {
-	Owner  string
-	Repo   string
-	Number string
-	SHA    string
-	// Context names the status, as the CI store keys it (checkName).
-	Context string
-	// State is success, failure or error, as GitHub's REST answer spells it.
-	State string
-	// CreatedAt is GitHub's created_at, which orders two statuses of one context.
+	Owner       string
+	Repo        string
+	Number      string
+	SHA         string
+	Context     string
+	State       string
 	CreatedAt   string
 	URL         string
 	Description string
@@ -497,26 +471,13 @@ func NormalizeStatusObservation(obs StatusObservation) (StatusObservation, bool)
 	return obs, true
 }
 
-// LegionVerdictCheck is the check run the Legion daemon writes on a head from its verdict.
-const LegionVerdictCheck = "legion-verdict"
-
-// MergeWindowCheck is the check run Dispatch's merge window posts on a pull request's head with its
-// verdict (mergewindow.CheckRunName). The listener's CI store (cistore) names it too, to tell the
-// window's own run, posted by the window's App, from the CI runs of the head.
-const MergeWindowCheck = "merge-window"
-
-// MergeBotCheck is the check run Dispatch's merge bot posts on a head (mergewindow.BotCheckRunName).
-// The listener's CI store names it too, to tell the bot's own run, posted by the bot's App, from
-// the CI runs of the head.
-const MergeBotCheck = "merge-bot"
-
-// SelfDependentCheck reports whether name is the merge bot's run (MergeBotCheck) or the merge
-// window's (MergeWindowCheck), which Dispatch posts about a head's CI, never as a part of it. A
-// Verification check cannot take either as its CI proof (docs.CICheckRule): the bot's run passes
+// SelfDependentCheck reports whether name is `merge-bot` or `merge-window`. Dispatch posts these
+// runs about a head's CI, never as a part of it.
+// A Verification check cannot take either as its CI proof (docs.CICheckRule): the bot's run passes
 // only after the head's group passed, and a group takes only approved heads, so a reviewer who
 // waited for it would never approve. Names compare exactly, as GitHub's check runs are named.
 func SelfDependentCheck(name string) bool {
-	return name == MergeBotCheck || name == MergeWindowCheck
+	return name == checknames.MergeBotCheck || name == checknames.MergeWindowCheck
 }
 
 // ReviewerVerdict is what the shared rule says about one check run's name and the App that
@@ -551,7 +512,7 @@ const (
 // the rule.
 func ReviewerVerdictDecision(checkName, appID, verdictAppID string) ReviewerVerdict {
 	switch checkName {
-	case LegionVerdictCheck, "tester", "architect":
+	case checknames.LegionVerdictCheck, "tester", "architect":
 	default:
 		return VerdictNotAVerdict
 	}
@@ -561,7 +522,7 @@ func ReviewerVerdictDecision(checkName, appID, verdictAppID string) ReviewerVerd
 	if appID != verdictAppID {
 		return VerdictUntrusted
 	}
-	if checkName == LegionVerdictCheck {
+	if checkName == checknames.LegionVerdictCheck {
 		return VerdictAppsOwnRun
 	}
 	return VerdictTrusted
@@ -571,11 +532,6 @@ func GithubIsBotSender(body map[string]any) bool {
 	return strings.EqualFold(nestedString(body, "sender", "type"), "Bot")
 }
 
-// githubRepo returns the delivery's repository owner and name, preferring full_name because it
-// names the canonical repository and is also the payload's repo (githubPayload). The topic and
-// payload must agree or Dispatch's intake treats the message as a former-name copy (intakeKey).
-// If full_name does not split into two non-empty parts, owner.login and name supply the answer,
-// with "unknown" for each missing part.
 func githubRepo(body map[string]any) (string, string) {
 	owner, repo, _ := strings.Cut(nestedString(body, "repository", "full_name"), "/")
 	if owner == "" || repo == "" {
@@ -656,29 +612,12 @@ func SlackEnvelopes(input SlackEnvelopeInput) []Envelope {
 		if team != "" && channel != "" {
 			threaded := item
 			threaded.Topic = SlackThreadSubject(team, channel, thread, slackKind(input.Body))
-			// Thread copy FIRST, sharing the base dedupe key: per-(key, session)
-			// dedupe + publish-order delivery means a dual-subscribed session gets
-			// one push labeled with the most specific topic, while thread-only and
-			// channel-only subscribers each get their matching copy.
 			out = []Envelope{threaded, item}
 		}
 	}
 	return out
 }
 
-// githubTopic builds the full topic path with number hierarchy.
-// PR #7706 opened:        pr.7706
-// Comment on PR #7706:    pr.7706.comment
-// Review on PR #7706:     pr.7706.review
-// Issue #42 opened:       issue.42
-// Comment on issue #42:   issue.42.comment
-// Push to branch main:    push.branch.main
-// Push to tag v1.0.0:     push.tag.v1_0_0 (dots sanitized to underscores)
-// workflow_run:            workflow.<filename>.<action>
-// Its default-branch copy: default_branch.workflow.<filename>.<action>.<event> (GithubEnvelopes)
-// Actions job finished:   job.<run_id>.completed (a check_run on the default branch, of a run with no pull request)
-// Authority events:       repository, installation, installation_repositories, github_app_authorization
-// Returns empty string for events that should not be routed (e.g. push to refs that aren't heads or tags).
 func githubTopic(owner string, repo string, event string, body map[string]any) string {
 	if runID, _, ok := githubActionsJob(event, body); ok {
 		return GithubJobSubject(owner, repo, runID, "completed")
@@ -705,19 +644,14 @@ func githubTopic(owner string, repo string, event string, body map[string]any) s
 	num := githubNumber(event, body)
 	parent := githubParentKind(event, body)
 	if num != "" && kind != parent {
-		// e.g., pr.7706.comment, pr.7706.review, issue.42.comment
 		return GithubSubject(owner, repo, parent+"."+num+"."+kind)
 	}
 	if num != "" {
-		// e.g., pr.7706, issue.42
 		return GithubSubject(owner, repo, kind+"."+num)
 	}
-	// e.g., ci (un-PR'd; filtered out by GithubEnvelopes)
 	return GithubSubject(owner, repo, kind)
 }
 
-// githubPushRefSegments splits a push event's ref field into (refType, refName).
-// Returns false for refs other than refs/heads/... or refs/tags/...
 func githubPushRefSegments(body map[string]any) (refType, refName string, ok bool) {
 	ref := stringValue(body["ref"])
 	switch {
@@ -729,8 +663,6 @@ func githubPushRefSegments(body map[string]any) (refType, refName string, ok boo
 	return "", "", false
 }
 
-// githubWorkflowFilename returns the basename of the workflow_run.path field,
-// e.g. ".github/workflows/ci.yml" -> "ci.yml". Returns "" if the path is missing.
 func githubWorkflowFilename(body map[string]any) string {
 	path := nestedString(body, "workflow_run", "path")
 	if path == "" {
@@ -742,10 +674,6 @@ func githubWorkflowFilename(body map[string]any) string {
 	return path
 }
 
-// nestedNumberString formats a nested numeric (or any) value as a string,
-// returning "" if missing. JSON numbers always unmarshal to float64; whole
-// values are formatted as integers so large IDs (e.g. GitHub run_id) do not
-// render in scientific notation.
 func nestedNumberString(body map[string]any, keys ...string) string {
 	v := nested(body, keys...)
 	if v == nil {
@@ -757,8 +685,6 @@ func nestedNumberString(body map[string]any, keys ...string) string {
 	return fmt.Sprintf("%v", v)
 }
 
-// githubParentKind returns the entity type that owns the number.
-// For issue_comment, checks body["issue"]["pull_request"] to distinguish PR vs issue.
 func githubParentKind(event string, body map[string]any) string {
 	if event == "issue_comment" && nested(body, "issue", "pull_request") != nil {
 		return "pr"
@@ -766,8 +692,6 @@ func githubParentKind(event string, body map[string]any) string {
 	return githubEventParents[event]
 }
 
-// githubEventParents names the resource an event's number belongs to; an issue_comment on a pull
-// request belongs to the pull request instead (githubParentKind).
 var githubEventParents = map[string]string{
 	"pull_request":                "pr",
 	"pull_request_review":         "pr",
@@ -777,8 +701,6 @@ var githubEventParents = map[string]string{
 	"issue_comment":               "issue",
 }
 
-// githubEventKinds names the topic kind of each GitHub event the listener publishes. The four
-// authority events (github_authority_event.go) are published under their own event names.
 var githubEventKinds = map[string]string{
 	"pull_request":                  "pr",
 	"issues":                        "issue",
@@ -797,16 +719,10 @@ var githubEventKinds = map[string]string{
 	GitHubAuthorityKindAuthorization:            GitHubAuthorityKindAuthorization,
 }
 
-// githubJobKind is the kind a finished Actions job on the default branch, of a run with no pull
-// request, is published under (githubActionsJob), and its payload's kind.
 const githubJobKind = "job"
 
-// githubMentionKind is the kind a mention copy is published under, after the repository or after
-// the mentioning resource.
 const githubMentionKind = "mention"
 
-// githubDefaultBranchKind is the token a run's default-branch copy is published under after the
-// repository (GithubDefaultBranchWorkflowSubject, githubDefaultBranchWorkflowCopy).
 const githubDefaultBranchKind = "default_branch"
 
 // GithubEventStreamsKind separates cipher's Event Streams from webhook deliveries.
@@ -830,23 +746,19 @@ func githubTopicKinds() []string {
 // GithubFiltersWithoutCI keeps normal GitHub events, including Event Streams, without the raw CI
 // copies. prefix ends at the repository token, without a trailing dot.
 func GithubFiltersWithoutCI(prefix string) []string {
-	return githubFiltersWithoutCI(prefix, true)
+	return githubFiltersWithout(prefix, []string{GithubCIKind})
 }
 
-// GithubWebhookFiltersWithoutCI is for consumers that read only the listener's webhook events
-// and settlement topics, not cipher's Event Streams.
-func GithubWebhookFiltersWithoutCI(prefix string) []string {
-	return githubFiltersWithoutCI(prefix, false)
+// GithubFiltersWithoutNamedOnly keeps webhook and settlement topics without the CI copies
+// or Event Streams kinds that sessions must name explicitly.
+func GithubFiltersWithoutNamedOnly(prefix string) []string {
+	return githubFiltersWithout(prefix, githubKindsNamedOnly)
 }
 
-func githubFiltersWithoutCI(prefix string, streams bool) []string {
-	count := len(GithubTopicKinds) - 1
-	if !streams {
-		count--
-	}
-	filters := make([]string, 0, 2*count)
+func githubFiltersWithout(prefix string, excluded []string) []string {
+	filters := make([]string, 0, 2*(len(GithubTopicKinds)-len(excluded)))
 	for _, kind := range GithubTopicKinds {
-		if kind != GithubCIKind && (streams || kind != GithubEventStreamsKind) {
+		if !slices.Contains(excluded, kind) {
 			filter := prefix + "." + kind
 			filters = append(filters, filter, filter+".>")
 		}
@@ -908,8 +820,6 @@ func githubNumber(event string, body map[string]any) string {
 	case "issues":
 		return GithubPRNumber(nested(body, "issue", "number"))
 	case "sub_issues":
-		// GitHub delivers a sub-issue's change to each issue's repository: sub_issue_* to the
-		// parent's, parent_issue_* to the child's. The number is that repository's issue.
 		if strings.HasPrefix(stringValue(body["action"]), "parent_issue_") {
 			return GithubPRNumber(nested(body, "sub_issue", "number"))
 		}
@@ -940,23 +850,10 @@ func githubCIEvent(event string) bool {
 	return false
 }
 
-// githubActionsJobURL is the details_url GitHub Actions gives the check run of each job it runs:
-// the run's id, then the job's.
 var githubActionsJobURL = regexp.MustCompile(`^https://github\.com/[^/]+/[^/]+/actions/runs/(\d+)/job/(\d+)$`)
 
-// githubPullHeadRef is the head branch GitHub gives a check suite it runs on a pull request's
-// head: the ref that head is fetched by. The number is anchored and admits no leading zero,
-// because the CI store keys a record by the number as it is written, and `refs/pull/007/head`
-// would key a second record beside the one the webhook's own pull_requests list keys.
 var githubPullHeadRef = regexp.MustCompile(`^refs/pull/([1-9][0-9]*)/head$`)
 
-// githubActionsJob reports whether a webhook is a finished GitHub Actions job on the repository's
-// default branch, of a run with no pull request, and its run and job ids: a completed check_run
-// that lists no pull request, from the GitHub Actions App, whose check suite's head_branch is the
-// repository's default_branch and whose details_url names the run and the job. A merge queue's
-// commit and a branch push run with no pull request too, and are most of a busy repository's jobs,
-// so they are left out. The check run of a job of a pull request's run lists it and goes to the CI
-// store instead (GithubCIObservations).
 func githubActionsJob(event string, body map[string]any) (runID, jobID string, ok bool) {
 	if event != "check_run" || stringValue(body["action"]) != "completed" {
 		return "", "", false
@@ -997,13 +894,6 @@ func githubCIPullRequests(event string, body map[string]any) []string {
 	return nums
 }
 
-// githubCIHeadBranchPullRequest is the pull request a CI event's check suite names through its
-// head branch, and "" when it names none. GitHub leaves a check suite's pull_requests list empty
-// whenever it cannot resolve the pull request itself (a fork's head above all), and the listener
-// then has nothing to key the observation by; the suite's head_branch still carries the ref the
-// pull request's head is fetched by, so it attributes the event where pull_requests cannot. Only
-// refs/pull/<n>/head does: refs/pull/<n>/merge is GitHub's merge commit, a merge queue's branch
-// is the queue's own, and a branch push names no pull request at all.
 func githubCIHeadBranchPullRequest(event string, body map[string]any) string {
 	var branch string
 	switch event {
@@ -1155,10 +1045,6 @@ func githubSummary(event string, body map[string]any) string {
 	return OneLineSummary(summary)
 }
 
-// githubPayload encodes, as one JSON object, the fields a consumer reads of an event the listener
-// normalizes. Every event githubEventKinds names has a case here but check_suite, and a check run
-// has one only as a finished Actions job: a pull request's CI folds into the CI store instead. An
-// authority event has one only for the actions it is published for (githubAuthorityPayload).
 func githubPayload(event string, body map[string]any) string {
 	repo := nestedString(body, "repository", "full_name")
 	if repo == "" {
@@ -1218,18 +1104,15 @@ func githubPayload(event string, body map[string]any) string {
 	case "pull_request_review":
 		reviewBody := nestedString(body, "review", "body")
 		data = map[string]string{
-			"kind":        "review",
-			"action":      action,
-			"repo":        repo,
-			"number":      number,
-			"title":       nestedString(body, "pull_request", "title"),
-			"parent_kind": "pr",
-			"author":      nestedString(body, "review", "user", "login"),
-			"url":         nestedString(body, "review", "html_url"),
-			"state":       nestedString(body, "review", "state"),
-			// Consumers order reviews by submitted_at, then review_id, rather than by delivery. The id
-			// alone is not enough: GitHub assigns it when a review is created, and a pending review
-			// keeps it when it is submitted later.
+			"kind":         "review",
+			"action":       action,
+			"repo":         repo,
+			"number":       number,
+			"title":        nestedString(body, "pull_request", "title"),
+			"parent_kind":  "pr",
+			"author":       nestedString(body, "review", "user", "login"),
+			"url":          nestedString(body, "review", "html_url"),
+			"state":        nestedString(body, "review", "state"),
 			"review_id":    GithubPRNumber(nested(body, "review", "id")),
 			"submitted_at": nestedString(body, "review", "submitted_at"),
 			"commit_id":    nestedString(body, "review", "commit_id"),
@@ -1239,55 +1122,30 @@ func githubPayload(event string, body map[string]any) string {
 		addCappedBody(data, reviewBody, maxEnvelopeBodyRunes)
 	case "pull_request":
 		data = map[string]string{
-			"kind":     "pr",
-			"action":   action,
-			"repo":     repo,
-			"number":   number,
-			"title":    nestedString(body, "pull_request", "title"),
-			"author":   nestedString(body, "pull_request", "user", "login"),
-			"url":      nestedString(body, "pull_request", "html_url"),
-			"head_sha": nestedString(body, "pull_request", "head", "sha"),
-			// before is the head a synchronize moved the branch from (GitHub sends it, with after,
-			// only on synchronize): the Legion daemon reads the move a head arrives by from it.
-			"before": stringValue(body["before"]),
-			// sender is the account whose push the synchronize reports (the webhook's sender): the
-			// daemon takes the move's push by it.
-			"sender":   nestedString(body, "sender", "login"),
-			"head_ref": nestedString(body, "pull_request", "head", "ref"),
-			// head_repo is the repository the head branch lives in, which is this repository for a
-			// branch of it and another for a fork's. Dispatch compares a check's results with a
-			// pull request's head only when the two are the same, since anyone may open a fork's
-			// pull request at any commit and title it after an issue (delivery's headAttribution).
-			// GitHub sends null for it once a fork is deleted, which normalizes to the empty string.
-			"head_repo": nestedString(body, "pull_request", "head", "repo", "full_name"),
-			"base_ref":  nestedString(body, "pull_request", "base", "ref"),
-			// state is GitHub's word for the pull request when the event happened, open or closed
-			// (a merged one is closed, and merged says so). Only opened, reopened and closed name
-			// a state in the action: a label, an edit, a lock and every other action can come after
-			// a close, so Dispatch stores the state from this field (delivery's
-			// recordPullRequestHead).
-			"state": nestedString(body, "pull_request", "state"),
-			// draft is GitHub's draft flag, and stack_read says this listener read the pull request's
-			// stack (below): Dispatch's merge window takes a payload without them for an older
-			// listener's, which leaves the draft unknown and the stack as it was.
+			"kind":             "pr",
+			"action":           action,
+			"repo":             repo,
+			"number":           number,
+			"title":            nestedString(body, "pull_request", "title"),
+			"author":           nestedString(body, "pull_request", "user", "login"),
+			"url":              nestedString(body, "pull_request", "html_url"),
+			"head_sha":         nestedString(body, "pull_request", "head", "sha"),
+			"before":           stringValue(body["before"]),
+			"sender":           nestedString(body, "sender", "login"),
+			"head_ref":         nestedString(body, "pull_request", "head", "ref"),
+			"head_repo":        nestedString(body, "pull_request", "head", "repo", "full_name"),
+			"base_ref":         nestedString(body, "pull_request", "base", "ref"),
+			"state":            nestedString(body, "pull_request", "state"),
 			"draft":            strconv.FormatBool(boolValue(nested(body, "pull_request", "draft"))),
 			"stack_read":       "true",
 			"merged":           strconv.FormatBool(boolValue(nested(body, "pull_request", "merged"))),
 			"merge_commit_sha": nestedString(body, "pull_request", "merge_commit_sha"),
-			// merged_at is when GitHub merged the pull request, null and so absent until it has:
-			// Dispatch orders two merges of one issue by it, since updated_at moves with every
-			// later edit (delivery's MergeOfIssue).
-			"merged_at":  nestedString(body, "pull_request", "merged_at"),
-			"merged_by":  nestedString(body, "pull_request", "merged_by", "login"),
-			"updated_at": nestedString(body, "pull_request", "updated_at"),
-			// reason is GitHub's top-level reason for the action, which it sends with dequeued (why
-			// the pull request left the merge queue, MERGE where it left by merging) and with the
-			// auto-merge actions; payloadJSON drops it where GitHub sent none.
-			"reason": stringValue(body["reason"]),
+			"merged_at":        nestedString(body, "pull_request", "merged_at"),
+			"merged_by":        nestedString(body, "pull_request", "merged_by", "login"),
+			"updated_at":       nestedString(body, "pull_request", "updated_at"),
+			"reason":           stringValue(body["reason"]),
 		}
 		addCappedBody(data, nestedString(body, "pull_request", "body"), maxEnvelopeTextRunes)
-		// GitHub puts a stack object in the event of a pull request in a stack; with none, the pull
-		// request is in no stack, which stack_read above lets a reader tell from an older listener.
 		if _, ok := nested(body, "pull_request", "stack").(map[string]any); ok {
 			data["stack_number"] = nestedNumberString(body, "pull_request", "stack", "number")
 			data["stack_base_ref"] = nestedString(body, "pull_request", "stack", "base", "ref")
@@ -1295,10 +1153,6 @@ func githubPayload(event string, body map[string]any) string {
 			data["stack_size"] = nestedNumberString(body, "pull_request", "stack", "size")
 		}
 	case "merge_group":
-		// A merge group GitHub asks checks of, or destroys, for Dispatch's merge window and the merge
-		// queue's webhook cancel; its other actions are published nowhere. A destroyed group carries
-		// GitHub's reason (dequeued, invalidated or merged); GitHub sends none with checks_requested,
-		// and payloadJSON drops the empty value.
 		if action != "checks_requested" && action != "destroyed" {
 			return ""
 		}
@@ -1325,10 +1179,6 @@ func githubPayload(event string, body map[string]any) string {
 		}
 		addCappedBody(data, issueBody, maxEnvelopeTextRunes)
 	case "sub_issues":
-		// The event is published on the topic of the issue in the webhook's own repository
-		// (githubNumber), so number is that issue's. The two issues can be in two repositories:
-		// GitHub names the other in parent_issue_repo or sub_issue_repo, and each falls back to
-		// the webhook's own repository.
 		data = map[string]string{
 			"kind":             "sub_issue",
 			"action":           action,
@@ -1346,20 +1196,20 @@ func githubPayload(event string, body map[string]any) string {
 		}
 	case "push":
 		data = map[string]string{
-			"kind":   "push",
-			"repo":   repo,
-			"ref":    stringValue(body["ref"]),
-			"after":  stringValue(body["after"]),
-			"before": stringValue(body["before"]),
-			"pusher": nestedString(body, "pusher", "name"),
-			// sender is the account that pushed, as a pull request's synchronize names it.
+			"kind":         "push",
+			"repo":         repo,
+			"ref":          stringValue(body["ref"]),
+			"after":        stringValue(body["after"]),
+			"before":       stringValue(body["before"]),
+			"pusher":       nestedString(body, "pusher", "name"),
 			"sender":       nestedString(body, "sender", "login"),
 			"head_subject": FirstNonEmptyLine(nestedString(body, "head_commit", "message")),
 			"commit_count": strconv.Itoa(len(sliceValue(body["commits"]))),
 			"compare_url":  stringValue(body["compare"]),
-			// pushed_at is GitHub's time of the push, which the merge window's decision journal
-			// takes as the time of a push to the default branch.
-			"pushed_at": githubTime(nested(body, "repository", "pushed_at")),
+			"pushed_at":    githubTime(nested(body, "repository", "pushed_at")),
+		}
+		if forced, ok := body[GithubPushForcedField].(bool); ok {
+			data[GithubPushForcedField] = strconv.FormatBool(forced)
 		}
 	case "workflow_run":
 		headBranch := nestedString(body, "workflow_run", "head_branch")
@@ -1407,7 +1257,12 @@ func githubPayload(event string, body map[string]any) string {
 	default:
 		return ""
 	}
+	data["repository_id"], data["repository_node_id"] = githubRepositoryIDs(body)
 	return payloadJSON(data)
+}
+
+func githubRepositoryIDs(body map[string]any) (id, nodeID string) {
+	return githubAuthorityID(nested(body, "repository", "id")), nestedString(body, "repository", "node_id")
 }
 
 func githubWorkflowPullRequestNumbers(body map[string]any) string {
@@ -1421,8 +1276,6 @@ func githubWorkflowPullRequestNumbers(body map[string]any) string {
 	return strings.Join(numbers, ",")
 }
 
-// addCappedBody stores body in data["body"], cut to its first maxRunes runes with no ellipsis, and
-// says so in body_truncated where it cut.
 func addCappedBody(data map[string]string, body string, maxRunes int) {
 	capped, truncated := capBody(body, maxRunes)
 	data["body"] = capped
@@ -1431,8 +1284,6 @@ func addCappedBody(data map[string]string, body string, maxRunes int) {
 	}
 }
 
-// markLegionFooter checks the uncapped body, not the capped one stored in "body": the body's cap
-// can cut off a trailing footer on a long body, and this flag must still reflect its presence.
 func markLegionFooter(data map[string]string, body string) {
 	if strings.Contains(body, "<!-- legion:") {
 		data["legion_footer"] = "true"
@@ -1487,7 +1338,6 @@ func slackKind(body map[string]any) string {
 	return "message"
 }
 
-// slackSummary describes a message in one line, text being the words it delivers.
 func slackSummary(body map[string]any, text string) string {
 	event := mapValue(body["event"])
 	message := slackMessage(event)
@@ -1544,7 +1394,6 @@ func slackSummary(body map[string]any, text string) string {
 	return OneLineSummary(summary)
 }
 
-// slackPayload encodes a message's fields, text being the words it delivers.
 func slackPayload(body map[string]any, text string) string {
 	event := mapValue(body["event"])
 	message := slackMessage(event)
@@ -1625,8 +1474,6 @@ func slackBotName(event map[string]any) string {
 	return stringValue(event["bot_id"])
 }
 
-// slackEventSlice is the list a message carries under key, or, when the message carries none and
-// the event is an edit, the one the event carries beside the edited message.
 func slackEventSlice(event, message map[string]any, key string) []any {
 	if items := sliceValue(message[key]); len(items) > 0 {
 		return items
@@ -1637,33 +1484,14 @@ func slackEventSlice(event, message map[string]any, key string) []any {
 	return nil
 }
 
-// slackDisplayFields are the field names an attachment or a block shows words under, ranked in
-// the order Slack renders them. alt_text is the string Slack renders in an image block's place,
-// and author_subname the one it renders beside author_name. The ninth, slackFallbackField, is not
-// ranked among them: it is read after everything else its object carries.
 var slackDisplayFields = []string{
 	"pretext", "author_name", "author_subname", "title", "text", "alt_text", "value", "footer",
 }
 
-// slackFallbackField is an attachment's fallback: the plain-text copy of the attachment that Slack
-// shows only where the attachment itself cannot be shown, so nobody who sees the attachment's own
-// fields and blocks render sees it. It is read last, once the object's whole subtree has been read,
-// and only when that subtree has not already yielded it, so it never stands ahead of the body it
-// copies and never says that body's words a second time.
 const slackFallbackField = "fallback"
 
-// slackOwnTextEntities resolves the three entities Slack escapes in a message's own text, in one
-// left-to-right pass, so that a rich_text segment's unescaped copy of those same words reads as
-// the copy it is.
 var slackOwnTextEntities = strings.NewReplacer("&amp;", "&", "&lt;", "<", "&gt;", ">")
 
-// slackDeliveredText is every word a Slack message delivers: its own text, then each display
-// string its blocks and its attachments carry that neither repeats the message's own words nor a
-// string the object showing it has already shown, a line apiece. Blocks come first because Slack
-// renders them as the message body and an attachment after it, so an attachment's fallback is
-// never read ahead of the body. An app posts its words there as often as in the message's own text,
-// and a deleted message delivers none. A rich_text block that only repeats the message's own
-// words is left unread: it is the Slack client's structured copy of them.
 func slackDeliveredText(body map[string]any) string {
 	event := mapValue(body["event"])
 	if stringValue(event["subtype"]) == "message_deleted" {
@@ -1681,34 +1509,17 @@ func slackDeliveredText(body map[string]any) string {
 	return walk.text
 }
 
-// slackTextWalk collects the display strings of an attachment or block tree into one text.
 type slackTextWalk struct {
-	text string
-	// runes is the rune count of text, kept as it grows so no piece recounts the whole.
-	runes int
-	// ownWords is the message's own text and each of its non-blank lines, and it is the only
-	// thing a piece is compared against walk-wide: those words the message already says itself,
-	// so a block or an attachment saying them again, anywhere in the tree, says nothing new. No
-	// piece gathered from the tree joins them — two objects carrying the same string are two
-	// words a reader sees, and dropping the second loses one of them; what one object repeats
-	// under its own keys is slackWalkPieces's to drop. takeOwn builds the set, so a message
-	// with no text of its own allocates none.
+	text     string
+	runes    int
 	ownWords map[string]struct{}
-	// own is the message's own text with Slack's entities resolved, kept only when that text
-	// holds a word at all. It is what the outermost rich_text object is measured against before
-	// the walk reads it, and it is read for nothing else: it never removes a piece already taken
-	// and never bears on a piece gathered elsewhere in the message.
-	own string
+	own      string
 }
 
-// full reports that the text has run past what an envelope carries. It bounds the work the walk
-// does and nothing else: where the delivered text is cut is capBody's decision.
 func (w *slackTextWalk) full() bool {
 	return w.runes > maxEnvelopeTextRunes
 }
 
-// take appends a display string, unless it holds no word or is exactly the message's own words or
-// one of their lines, which the message has delivered already.
 func (w *slackTextWalk) take(piece string) {
 	if w.full() || strings.TrimSpace(piece) == "" {
 		return
@@ -1725,12 +1536,6 @@ func (w *slackTextWalk) take(piece string) {
 	}
 }
 
-// takeOwn delivers the message's own text as the one piece it is, and records it and each of its
-// lines in ownWords beside it. Slack tells app authors to put a message's plain-text copy in text
-// and its formatting in a rich_text block, which carries those same words a segment apiece, so a
-// block that adds one line to them delivers that line and not the rest a second time. These are
-// the only words compared across the whole walk, because they are the only ones the message is
-// known to have delivered before the tree is read at all.
 func (w *slackTextWalk) takeOwn(own string) {
 	w.take(own)
 	if strings.TrimSpace(own) == "" {
@@ -1745,8 +1550,6 @@ func (w *slackTextWalk) takeOwn(own string) {
 	}
 }
 
-// walk delivers every display string an attachment or block tree carries, in the order
-// slackWalkPieces reads them, and stops once the text has run past what an envelope carries.
 func (w *slackTextWalk) walk(value any) {
 	if w.full() {
 		return
@@ -1757,37 +1560,6 @@ func (w *slackTextWalk) walk(value any) {
 	})
 }
 
-// slackWalkPieces yields to visit every display string value carries, in the one order the walk
-// reads them, and stops as soon as visit asks for no more; it reports whether to go on. An object
-// is read through the key order slackWalkKeys gives it, a string under a display name is a piece
-// and every other value is descended into, so that a block's nested text reaches visit in the
-// place the object shows it; an array is descended in index order. A string that holds no word is
-// never yielded.
-//
-// An object yields a given string once: an attachment whose title is also its text shows one word
-// under two of its own names, and that is one piece. The comparison reaches the object's own keys
-// and never its subtree — a nested text object, and each element of a fields array, is an object
-// of its own with a tally of its own — because a subtree-wide tally would drop a nested block's
-// word for matching a title above it, and nothing is compared across objects, so two attachments
-// reading "web-1 ok" and "web-2 ok" both deliver their ok. At most one string is yielded per ranked
-// display name, so the tally holds eight at the most and is scanned straight through.
-//
-// fallback is the one exception to both, and slackWalkFallback reads it: a string fallback that
-// holds a word is yielded after every other key of its object, and only when nothing anywhere in
-// that object's subtree yielded the same string, because it is the plain-text copy of exactly that
-// subtree. An attachment whose fallback repeats its title, or the text of its own section block,
-// delivers that line once. A fallback that is not a string is no piece, and is descended into in
-// the alphabetical tail like any other container.
-//
-// measure is the message's own text, with Slack's entities resolved, while a rich_text object is
-// still to be measured against it, and empty once one has been. rich_text is the only kind name
-// the walk recognises, and only to skip the whole object — yielding nothing, descending nothing —
-// when the object says nothing that text does not say already. The Slack client's structured copy
-// of a person's words satisfies that by construction, since it is built from those words; an app's
-// own rich text, which Slack tells app authors to post beside a short text field, does not, and so
-// is read like any other block. The question is asked once, for the outermost rich_text object: an
-// object that is read is read with measure cleared, so every rich_text nested inside it is read as
-// part of it, and a chain of them costs one pass and not one per level.
 func slackWalkPieces(value any, measure string, visit func(string) bool) bool {
 	switch node := value.(type) {
 	case map[string]any:
@@ -1811,10 +1583,6 @@ func slackWalkPieces(value any, measure string, visit func(string) bool) bool {
 	return true
 }
 
-// slackWalkFallback reads an object that carries fallback, a string holding a word: every other key
-// of it first, through slackWalkObject, with visit wrapped to note whether the subtree yields
-// fallback, then fallback itself unless it did. Only such an object pays for the wrapper, so every
-// other object's pieces reach visit with no call in between.
 func slackWalkFallback(node map[string]any, fallback, measure string, visit func(string) bool) bool {
 	said := false
 	if !slackWalkObject(node, measure, func(piece string) bool {
@@ -1826,9 +1594,6 @@ func slackWalkFallback(node map[string]any, fallback, measure string, visit func
 	return said || visit(fallback)
 }
 
-// slackWalkObject reads an object's keys in the order slackWalkKeys gives them, as slackWalkPieces
-// describes: a string under a display name is a piece unless the object has already yielded it
-// under another, and every other value is descended into.
 func slackWalkObject(node map[string]any, measure string, visit func(string) bool) bool {
 	var yielded []string
 	for _, key := range slackWalkKeys(node) {
@@ -1839,7 +1604,6 @@ func slackWalkObject(node map[string]any, measure string, visit func(string) boo
 				return false
 			}
 		case strings.TrimSpace(text) == "" || slices.Contains(yielded, text):
-			// No word to read, or this object's own word under a second of its names.
 		default:
 			yielded = append(yielded, text)
 			if !visit(text) {
@@ -1850,12 +1614,6 @@ func slackWalkObject(node map[string]any, measure string, visit func(string) boo
 	return true
 }
 
-// slackOwnWordsOnly reports that every display string anywhere in value is already held by own,
-// the message's own text with Slack's entities resolved. It reads value through slackWalkPieces,
-// as the walk itself does, so the strings it measures are the strings the walk would deliver, and
-// it stops at the first one own does not hold. It reads with no measurement left to make, so a
-// rich_text object nested in value is traversed here once and measured nowhere. It reads nothing
-// but value and own.
 func slackOwnWordsOnly(value any, own string) bool {
 	ownWords := true
 	slackWalkPieces(value, "", func(piece string) bool {
@@ -1865,12 +1623,6 @@ func slackOwnWordsOnly(value any, own string) bool {
 	return ownWords
 }
 
-// slackWalkKeys is the order an object's keys are read in: the display names it carries, ranked as
-// slackDisplayFields ranks them, then its remaining keys alphabetically. A remaining key whose
-// value is a string is left out: a string under a name Slack does not display is not a word a
-// person reads, and a string is nothing to descend into, so such a key can contribute nothing. A
-// string fallback is left out with them, because slackWalkFallback reads it once the rest is read;
-// a fallback holding anything else is a remaining key like any other.
 func slackWalkKeys(node map[string]any) []string {
 	var keys []string
 	for _, field := range slackDisplayFields {
@@ -1904,9 +1656,6 @@ func slackFilesSuffix(files []any) string {
 	return fmt.Sprintf(" (%d file(s): %s)", len(files), first(label, 80))
 }
 
-// payloadJSON encodes a webhook payload without its empty fields. Every value is copied from the
-// webhook and the listener publishes the envelope whole, so each is capped at maxEnvelopeTextRunes
-// and a body at maxEnvelopeBodyRunes (a body, which says it was cut, caps itself first).
 func payloadJSON(data map[string]string) string {
 	for key, value := range data {
 		if value == "" {
@@ -1958,8 +1707,6 @@ func stringValue(value any) string {
 	}
 }
 
-// githubTime is a time GitHub gives as RFC 3339 text or, as a push event gives repository.pushed_at,
-// as Unix seconds, in RFC 3339 and UTC; "" for neither.
 func githubTime(value any) string {
 	switch t := value.(type) {
 	case string:
@@ -2009,23 +1756,8 @@ func truncateWithEllipsis(s string, maxRunes int) string {
 	return string([]rune(s)[:maxRunes]) + "…"
 }
 
-// maxEnvelopeTextRunes caps each text an envelope copies from its webhook body. The listener
-// publishes an envelope to NATS whole, and a publish larger than the server's max payload (1 MiB
-// by default) fails, so no field may grow with the webhook it came from. The listener checks a
-// delivery's signature, not its fields' lengths, so a field GitHub itself bounds (its interface
-// stops a title at 256 characters) is capped as well as one it does not (a ref, a path, a workflow
-// name, a commit message). A body is cut without an ellipsis and says so in body_truncated: a
-// review's or a comment's at maxEnvelopeBodyRunes, a pull request's or an issue's at this cap.
 const maxEnvelopeTextRunes = 2048
 
-// maxEnvelopeBodyRunes caps a review's or a comment's body, which the facts of a pull request's
-// review rounds read whole from the bus. A rune takes at most 7 bytes there: payloadJSON writes
-// "<" as \u003c, and the envelope's own encoding escapes that backslash again. So a body at the cap
-// is at most 344,064 bytes, and a review's envelope holding it with every other text at
-// maxEnvelopeTextRunes stays under half the hub's 1 MiB max payload, the bound
-// TestAGithubEnvelopeStaysUnderNATSMaxPayloadWhateverItsFieldsHold holds every envelope to; 48 Ki
-// is the largest such round size. A pull request's or an issue's body keeps maxEnvelopeTextRunes:
-// every event of the pull request carries it again (each push, label and edit).
 const maxEnvelopeBodyRunes = 48 << 10
 
 func capBody(s string, maxRunes int) (string, bool) {

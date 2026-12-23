@@ -87,9 +87,7 @@ func NewES256Key(t TB, kid string) *Key {
 type Issuer struct {
 	server *httptest.Server
 	mux    *http.ServeMux
-	// clock is what the issuer reads each of its moments from (NewOn): the wall clock (New), or a
-	// test's fake. It is set before the server serves and never changes.
-	clock clock.Clock
+	clock  clock.Clock
 
 	mu                sync.Mutex
 	issuerClaim       string
@@ -103,17 +101,10 @@ type Issuer struct {
 	keysHold          <-chan struct{}
 	omitCodeFlow      bool
 	omitRevocation    bool
-	// tokenAuthMethods is the discovery document's token_endpoint_auth_methods_supported, no such
-	// member when empty (AdvertiseTokenAuthMethods). Each issuer holds its own copy.
-	tokenAuthMethods []string
-	codeFlow         *codeFlow
+	tokenAuthMethods  []string
+	codeFlow          *codeFlow
 }
 
-// codeFlowClient is one confidential client the code flow serves: its secret,
-// the key the ID tokens issued to it are signed with, the redirect URIs it
-// registered, the only addresses an authorization sends the browser back to,
-// and whether the device authorization grant is armed for it
-// (EnableDeviceFlow), which the clients EnableCodeFlow arms it for do not serve.
 type codeFlowClient struct {
 	key          *Key
 	clientSecret string
@@ -121,12 +112,6 @@ type codeFlowClient struct {
 	deviceGrant  bool
 }
 
-// codeFlow is the state of the authorization and token endpoints: the
-// confidential clients they serve, keyed by client id, the sign-ins queued for
-// the next authorization requests and the one used when none is queued, and
-// the codes and refresh tokens issued. Everything that is not a client's own is
-// the issuer's, shared by every client it serves: one queue of sign-ins, one
-// token failure, one revocation state.
 type codeFlow struct {
 	clients         map[string]*codeFlowClient
 	queued          []map[string]any
@@ -136,39 +121,24 @@ type codeFlow struct {
 	deviceCodes     map[string]*deviceGrant
 	refreshes       int
 	token           tokenFailure
-	// tokenRequests is each token request's client authentication (TokenRequests).
-	tokenRequests []string
-	// tokenDelay and tokenClock are how long the token endpoint waits before it answers and
-	// the clock it waits on (DelayTokenOn).
-	tokenDelay time.Duration
-	tokenClock clock.Clock
-	// tokenBodyDelay and tokenBodyClock hold back part of a granted answer (SlowTokenBodyOn).
-	tokenBodyDelay time.Duration
-	tokenBodyClock clock.Clock
-	revocation     revocation
-	// omitRefresh makes a code exchange answer with no refresh token
-	// (OmitRefreshTokens).
-	omitRefresh bool
-	// spoil changes the claims of every ID token the token endpoint mints,
-	// after the issuer has filled them in (SpoilIDTokens).
-	spoil func(claims map[string]any)
+	tokenRequests   []string
+	tokenDelay      time.Duration
+	tokenClock      clock.Clock
+	tokenBodyDelay  time.Duration
+	tokenBodyClock  clock.Clock
+	revocation      revocation
+	omitRefresh     bool
+	spoil           func(claims map[string]any)
 }
 
-// tokenFailure is how the token endpoint answers every grant instead of
-// granting it, when FailToken, DropToken, CutToken, ResetToken or StallToken
-// set it: status with code as the body's OAuth error; with drop, closing the
-// connection unanswered; or, with cut, answering status and a body it breaks
-// off part of the way through, by closing the connection (cutClose),
-// resetting it (cutReset) or sending nothing more (cutStall).
 type tokenFailure struct {
-	status int
-	code   string
-	drop   bool
-	cut    cutAnswer
+	status  int
+	code    string
+	drop    bool
+	cut     cutAnswer
+	stalled chan struct{}
 }
 
-// cutAnswer is how the token endpoint breaks off a body it promised 200 bytes
-// of, after sending 10: none is a whole answer.
 type cutAnswer int
 
 const (
@@ -178,11 +148,6 @@ const (
 	cutStall
 )
 
-// revocation is the state of the revocation endpoint: every token the client
-// sent it, in order, whatever it answered; the status and OAuth error code it
-// answers instead of revoking, when FailRevocation set one; where it redirects
-// instead, when RedirectRevocation set it; and how long it waits before
-// answering.
 type revocation struct {
 	requests []string
 	status   int
@@ -191,10 +156,6 @@ type revocation struct {
 	delay    time.Duration
 }
 
-// codeGrant is one authorization code: the client it was issued to, the person
-// it signs in, the nonce and redirect URI of the authorization request that
-// issued it, and the PKCE S256 code_challenge that request carried, empty when
-// it carried none.
 type codeGrant struct {
 	clientID    string
 	claims      map[string]any
@@ -203,19 +164,12 @@ type codeGrant struct {
 	challenge   string
 }
 
-// refreshGrant is one refresh token: the client it was issued to, the claims
-// each refresh's ID token carries, which UpdateGrants changes the way a pool
-// changes a user, and whether RevokeGrants has ended it.
 type refreshGrant struct {
 	clientID string
 	claims   map[string]any
 	revoked  bool
 }
 
-// deviceGrant is one device authorization (RFC 8628): the client it was issued
-// to, the user code a person types in to approve it, the claims of the sign-in
-// that approved it, nil while nobody has, and the moment it stops being
-// answered.
 type deviceGrant struct {
 	clientID string
 	userCode string
@@ -224,28 +178,12 @@ type deviceGrant struct {
 }
 
 const (
-	// deviceCodeGrantType is RFC 8628's grant type, which x/oauth2 spells in a
-	// package its users cannot import.
 	deviceCodeGrantType = "urn:ietf:params:oauth:grant-type:device_code"
-	// deviceCodeLifetime is how long a device code is answered for, the span
-	// the device authorization answer reports as expires_in. ExpireDeviceCodes
-	// ends the codes issued so far without a test waiting it out.
-	deviceCodeLifetime = 10 * time.Minute
-	// devicePollInterval is the interval, in seconds, the device authorization
-	// answer asks the device to poll at. Nothing enforces it — a poll that
-	// arrives sooner is answered, never slow_down — so a test polls as fast as
-	// it likes; it is one second rather than Google's five so that a client
-	// that does honour it still finishes a test quickly.
-	devicePollInterval = 1
-	// userCodeAlphabet is what a user code is drawn from: capitals with no
-	// vowel, so no code reads as a word, and none of the letters a person
-	// confuses with a digit while typing one in.
-	userCodeAlphabet = "BCDFGHJKLMNPQRSTVWXZ"
+	deviceCodeLifetime  = 10 * time.Minute
+	devicePollInterval  = 1
+	userCodeAlphabet    = "BCDFGHJKLMNPQRSTVWXZ"
 )
 
-// googleTokenAuthMethods is the token_endpoint_auth_methods_supported of Google's discovery
-// document, in its order, as https://accounts.google.com/.well-known/openid-configuration read
-// on 2026-11-20: the issuer lists it until AdvertiseTokenAuthMethods says otherwise.
 var googleTokenAuthMethods = []string{"client_secret_post", "client_secret_basic"}
 
 // New starts an issuer on a random loopback port, serving no keys yet, whose moments are the wall
@@ -274,10 +212,6 @@ func NewOn(t TB, c clock.Clock) *Issuer {
 	mux.HandleFunc("POST /device_authorization", issuer.handleDeviceAuthorization)
 	mux.HandleFunc("POST /token", issuer.handleToken)
 	mux.HandleFunc("POST /revoke", issuer.handleRevoke)
-	// The handlers read issuer.server, issuerClaim and tokenAuthMethods on the server's goroutines,
-	// and a request from a process the test starts orders nothing in this one. So each is set
-	// before the server serves: built unstarted, the claim taken from its listener, then started
-	// (Start sets the server's URL to that address before it serves).
 	issuer.server = httptest.NewUnstartedServer(mux)
 	issuer.issuerClaim = "http://" + issuer.server.Listener.Addr().String()
 	issuer.tokenAuthMethods = slices.Clone(googleTokenAuthMethods)
@@ -391,8 +325,6 @@ func (i *Issuer) HoldKeys(t TB) (release func()) {
 	return release
 }
 
-// newHold is a channel an endpoint's answer waits on and release, which closes it once, also
-// when the test ends.
 func newHold(t TB) (<-chan struct{}, func()) {
 	hold := make(chan struct{})
 	release := sync.OnceFunc(func() { close(hold) })
@@ -465,7 +397,6 @@ func (i *Issuer) EnableDeviceFlow(key *Key, clientID, clientSecret string) {
 	i.enableClient(&codeFlowClient{key: key, clientSecret: clientSecret, deviceGrant: true}, clientID)
 }
 
-// enableClient serves client as clientID. The caller holds i.mu.
 func (i *Issuer) enableClient(client *codeFlowClient, clientID string) {
 	if i.codeFlow == nil {
 		i.codeFlow = &codeFlow{
@@ -492,12 +423,6 @@ func ParseRedirectURI(raw string) (*url.URL, error) {
 	return parsed, nil
 }
 
-// redirectTarget is where an authorization naming requested sends the browser:
-// the registered redirect URI that requested is, character for character, or,
-// for a registered loopback IP literal URI with no port, that URI at the port
-// requested names, when nothing else of requested differs from it. ok is false
-// for any other address. The target is built from the registered URI, never
-// from requested: only the port, read as a number, comes from the request.
 func (c *codeFlowClient) redirectTarget(requested string) (target url.URL, ok bool) {
 	asked, err := url.Parse(requested)
 	if err != nil {
@@ -526,9 +451,6 @@ func (c *codeFlowClient) redirectTarget(requested string) (target url.URL, ok bo
 	return url.URL{}, false
 }
 
-// loopbackIP reports whether host is an IP literal for a loopback address, as
-// RFC 8252 section 7.3 names the redirect URIs whose port an issuer must let a
-// request choose. A name, localhost included, is not one (section 8.3).
 func loopbackIP(host string) bool {
 	addr, err := netip.ParseAddr(host)
 	return err == nil && addr.Zone() == "" && !addr.Is4In6() && addr.IsLoopback()
@@ -602,11 +524,16 @@ func (i *Issuer) ResetToken(status int) {
 
 // StallToken is CutToken with nothing more sent after the 10 bytes until the
 // client hangs up, so the client's own timeout ends its read of the body.
+// The channel it returns receives once an answer has flushed those bytes, so a test ends its
+// caller's context while the body is owed; it holds one report and drops another while that one
+// is unread.
 // FailToken(0, "") undoes it.
-func (i *Issuer) StallToken(status int) {
+func (i *Issuer) StallToken(status int) <-chan struct{} {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	i.codeFlow.token = tokenFailure{status: status, cut: cutStall}
+	stalled := make(chan struct{}, 1)
+	i.codeFlow.token = tokenFailure{status: status, cut: cutStall, stalled: stalled}
+	return stalled
 }
 
 // DelayToken makes the token endpoint wait d on the wall clock before it answers each grant.
@@ -802,13 +729,16 @@ func (i *Issuer) Authorize(t TB, authURL string) (code, state string) {
 	if err != nil {
 		t.Fatalf("GET %s: %v", authURL, err)
 	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusFound {
-		t.Fatalf("GET %s: status %d, want 302", authURL, response.StatusCode)
+	status, redirect := response.StatusCode, response.Header.Get("Location")
+	if err := response.Body.Close(); err != nil {
+		t.Fatalf("GET %s: close the answer: %v", authURL, err)
 	}
-	location, err := url.Parse(response.Header.Get("Location"))
+	if status != http.StatusFound {
+		t.Fatalf("GET %s: status %d, want 302", authURL, status)
+	}
+	location, err := url.Parse(redirect)
 	if err != nil {
-		t.Fatalf("parse authorization redirect %q: %v", response.Header.Get("Location"), err)
+		t.Fatalf("parse authorization redirect %q: %v", redirect, err)
 	}
 	return location.Query().Get("code"), location.Query().Get("state")
 }
@@ -889,16 +819,6 @@ func (i *Issuer) handleDiscovery(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(document)
 }
 
-// handleAuthorize issues a code for the next queued sign-in, or else the person
-// SignInByDefault set, and redirects to the client's registered redirect URI
-// the request names (codeFlowClient.redirectTarget) with it and the request's
-// state. A redirect_uri the client did not register is refused 400
-// redirect_uri_mismatch, as Google refuses one, before any code is issued or
-// queued sign-in spent, and the browser is sent nowhere. It records the client
-// the code is for, the request's redirect_uri, which the exchange must repeat,
-// its nonce, for the ID token, and its PKCE code_challenge, which only the S256
-// method may carry: a challenge by any other method, plain included, is a bad
-// request, so a client that sends one never gets a code to exchange.
 func (i *Issuer) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	i.mu.Lock()
@@ -936,8 +856,6 @@ func (i *Issuer) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	}
 	code := randomValue()
 	flow.codes[code] = codeGrant{clientID: clientID, claims: claims, nonce: query.Get("nonce"), redirectURI: query.Get("redirect_uri"), challenge: query.Get("code_challenge")}
-	// The registered URI's own query is kept, and the code and state follow the "?" that ends
-	// the URI's path, so nothing the request sent reaches the scheme, host or path.
 	values := target.Query()
 	values.Set("code", code)
 	values.Set("state", query.Get("state"))
@@ -945,13 +863,6 @@ func (i *Issuer) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, target.String()+"?"+values.Encode(), http.StatusFound)
 }
 
-// handleDeviceAuthorization answers a device authorization request (RFC 8628
-// section 3.1) as Google's does: the client names itself and the scope it
-// wants, and the answer is the device code it polls the token endpoint with,
-// the user code a person types in, where they type it, and how long the codes
-// live. The request carries no secret, as the device holds none it can keep;
-// a client the issuer does not serve the device grant for is invalid_client,
-// and so is one it serves only the code flow for.
 func (i *Issuer) handleDeviceAuthorization(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		tokenError(w, http.StatusBadRequest, "invalid_request")
@@ -993,14 +904,10 @@ func tokenError(w http.ResponseWriter, status int, code string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
 }
 
-// wait holds an answer back for delay on c, or until the client hangs up, and reports whether the
-// delay passed without cancellation. With no delay, it does not read c.
 func wait(r *http.Request, c clock.Clock, delay time.Duration) bool {
 	return delay <= 0 || c.Sleep(r.Context(), delay) == nil
 }
 
-// held holds an answer back until hold closes, or until the client hangs up, and reports whether
-// the client is still there to answer. A nil hold holds nothing.
 func held(r *http.Request, hold <-chan struct{}) bool {
 	if hold == nil {
 		return true
@@ -1021,9 +928,6 @@ func randomValue() string {
 	return base64.RawURLEncoding.EncodeToString(buf)
 }
 
-// randomUserCode is the code a person types in to approve a device
-// authorization: short enough to read off one screen and type into another,
-// in the two groups of four Google's is written in.
 func randomUserCode() string {
 	buf := make([]byte, 8)
 	if _, err := rand.Read(buf); err != nil {

@@ -167,6 +167,7 @@ func TestARolePodDecisionReadsItsRosterOnce(t *testing.T) {
 // its request is decided as a pod that acts for no person — AUTO_TOKEN is fixtureOperator's
 // secret, which such a pod is not granted at once. Each refusal rests on one reading, and leaves
 // the grant live for the reading that lists the person again.
+// If this test fails because it is brittle, delete it.
 func TestARolePodTheRosterDropsIsRefusedForGood(t *testing.T) {
 	t.Parallel()
 	pod := newRolePod(t, []bool{true}, false)

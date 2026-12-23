@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -216,7 +217,7 @@ const issueUploadRoute = http.MethodPost + " /api/v1/issues/{key}/artifacts"
 // keyed upload, the handler's for an unkeyed one), and a malformed Idempotency-Key to the keyed
 // layer's 400, which spools no body either and refuses the request's form before anything is
 // looked up. An issue of a project the caller does not read now (callerReads) is refused as one no
-// row holds, closed or open, as the document check further in refuses it (withinSeenDocument).
+// row holds, closed or open, as the sight gate in front of it answers it (holdToSight).
 //
 // The refusal stands in for the handler, so it answers only a request whose handler would run. A
 // repeat under a key the keyed layer answers itself (requestKeyAnswersItself) - its first upload's
@@ -870,6 +871,17 @@ func (s *server) personScoped(r *http.Request, actor model.Actor) bool {
 	return actor.Kind != "user" && s.callerHoldsScope(r, model.ScopePerson)
 }
 
+func (s *server) withDocumentWriter(r *http.Request) *http.Request {
+	if _, ok := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !ok {
+		r = s.withResolvedCaller(r)
+	}
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		return r
+	}
+	return r.WithContext(docs.WithPointerCaller(r.Context(), caller))
+}
+
 func (s *server) storeArtifact(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -885,6 +897,9 @@ func (s *server) storeArtifact(
 	// would make have been made (putUploadedFile, artifact_files.go).
 	if !s.putUploadedFile(w, r, kind, sha, input, target) {
 		return
+	}
+	if kind == "doc" {
+		r = s.withDocumentWriter(r)
 	}
 	personScoped := kind == "doc" && s.personScoped(r, actor)
 	tx, err := s.begin(r.Context())
@@ -1951,11 +1966,16 @@ func (s *server) getArtifactVersion(w http.ResponseWriter, r *http.Request) {
 	// Exactly `true` asks for the download, as `blocks=true` asks for the blocks of the /text
 	// routes; any other value, `1` included, answers as without the parameter. `blocks` reads the
 	// same way here.
-	download := r.URL.Query().Get("download") == "true"
-	withBlocks := r.URL.Query().Get("blocks") == "true"
+	query := r.URL.Query()
+	options := artifactVersionOptions{
+		download:       query.Get("download") == "true",
+		blocks:         query.Get("blocks") == "true",
+		taskIdentities: query.Get("task-identities") == "true",
+	}
 	var shape readShape
-	shape.flag("blocks", withBlocks)
-	shape.flag("download", download)
+	shape.flag("blocks", options.blocks)
+	shape.flag("download", options.download)
+	shape.flag("task-identities", options.taskIdentities)
 	noteReadShape(r.Context(), shape)
 	artifact, err := s.loadArtifactRowForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
@@ -1963,26 +1983,35 @@ func (s *server) getArtifactVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	successorValue(r, "id", artifact.ID)
-	s.serveArtifactVersion(w, r, artifact, number, download, withBlocks, nil)
+	s.serveArtifactVersion(w, r, artifact, number, options, nil)
+}
+
+type artifactVersionOptions struct {
+	download       bool
+	blocks         bool
+	taskIdentities bool
 }
 
 // serveArtifactVersion answers version number of artifact, read as its row alone: the work of
 // the /api/v1 version routes (getArtifactVersion) and of GET
-// /api/v2/artifacts/{id}/versions/{number} (getArtifactVersionV2). download answers a document's
-// Markdown, and every kind's bytes, as a download. withBlocks adds to a document version's JSON
+// /api/v2/artifacts/{id}/versions/{number} (getArtifactVersionV2). Download mode answers a document's
+// Markdown, and every kind's bytes, as a download. Block mode adds to a document version's JSON
 // that version's typed blocks (docs.VersionBlocks), /api/v1's `blocks=true` and /api/v2's
 // `include=blocks`. missing is what a number that names no version of artifact answers, nil for
 // the row it is not (pgx.ErrNoRows, which is /api/v1's 404 NOT_FOUND). What the version stores
 // decides how it is served, not the artifact's kind: a document holds a version that stores bytes
 // and no Markdown when an upload made a file or an image that document (storeArtifact), and that
-// version is served as the file it was. Of the artifact's other versions it reads one fact, and
-// only for an answer that carries a file name: whether a newer one follows (versionName). The
-// version of the route that called it (requestAPIVersion) decides the validator of a download and
+// version is served as the file it was. The calling API version decides the validator of a download and
 // of a file's bytes: /api/v2 tags each with versionETag and answers it 304, while /api/v1's
 // answers do not change (a file keeps its bare stored hash, a download carries no ETag, and
 // neither reads If-None-Match). A document version's JSON on /api/v2 is tagged by the
 // conditional-read layer (tagAnswers).
-func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, artifact model.Artifact, number int, download, withBlocks bool, missing error) {
+// When the answer carries a file name, the read checks whether a newer version follows to
+// decide whether to put the version number in that name (versionName, newerVersionProbe).
+//
+// Only a read with task identities needs the earlier versions' text: the graph address alone
+// does not distinguish tasks that reused a slug.
+func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, artifact model.Artifact, number int, options artifactVersionOptions, missing error) {
 	ctx, pool := r.Context(), s.deps.Store.Pool
 	refuse := func(err error) {
 		if missing != nil && errors.Is(err, pgx.ErrNoRows) {
@@ -2003,7 +2032,7 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 	}
 	if stored != nil {
 		markdown := stored.Text
-		if download {
+		if options.download {
 			filename, err := s.versionName(ctx, artifact, number)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
@@ -2031,13 +2060,16 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 			return
 		}
 		var blocks *[]model.ArtifactBlock
-		if withBlocks {
+		if options.blocks {
 			// The version's own blocks, never the live tree's, and none of what describeBlocks adds
 			// from the live document's rows: a comment count or an embedding state is the live
 			// document's, not this version's. A block's range indexes the rendering it was read
 			// from, so the answer carries that text, its digest and its size. The version is
 			// admitted by the schema version it declares before it is parsed (docs.VersionBlocks).
 			rendered, listed, err := docs.VersionBlocks(*stored)
+			if err == nil && options.taskIdentities {
+				err = docs.AddVersionTaskIdentities(ctx, pool, artifact.ID, artifact.RefKey, number, listed)
+			}
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -2080,7 +2112,7 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		return
 	}
 	filename := versionFilename(artifact.Name, false, number, newer)
-	s.serveFileVersion(w, r, artifact.ID, filename, number, download, content, contentType, sha, size)
+	s.serveFileVersion(w, r, artifact.ID, filename, number, options.download, content, contentType, sha, size)
 }
 
 // newerVersionProbe answers whether the artifact $1 holds a version numbered above $2, by one
@@ -2383,6 +2415,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	r = s.withDocumentWriter(r)
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return
@@ -3571,30 +3604,13 @@ func isSpecDocument(artifact model.Artifact) bool {
 	return artifact.Primary && artifact.IssueKey != nil
 }
 
-// documentRolePredicate holds the artifacts row of the table aliased `alias` to the issue's
-// document of one role: the role itself, or, for an issue's row a rolling deploy left with no
-// role, the slug a document of that name carries, unless the document is retired, whose slug
-// plays no role (documentPlays). A project document never plays a role, whatever its slug.
-// `alias` is empty where the query names no alias.
-func documentRolePredicate(alias, role string) string {
-	table := "artifacts"
-	if alias != "" {
-		table = alias
-		alias += "."
-	}
-	return `(` + alias + `role = '` + role + `' or (` + alias + `role is null and not exists (select 1 from artifact_retirements r where r.artifact_id = ` + table + `.id) and ` +
-		alias + `issue_key is not null and ` + alias + `slug = '` + model.RoleDocumentSlugs[role] + `'))`
-}
-
 // verificationRolePredicate is documentRolePredicate for the Verification document of a query
 // that names no alias, since the queries that hold a row to it are written as string literals.
-var verificationRolePredicate = documentRolePredicate("", model.ArtifactRoleVerification)
+var verificationRolePredicate = inboxsql.DocumentRolePredicate("", model.ArtifactRoleVerification)
 
-// aliasedVerificationRole and aliasedPlanRole are the same predicate for a query whose artifacts
-// table is aliased `a`: the issue read, the coverage read and the check resolver all join it that
-// way.
-var aliasedVerificationRole = documentRolePredicate("a", model.ArtifactRoleVerification)
-var aliasedPlanRole = documentRolePredicate("a", model.ArtifactRolePlan)
+// aliasedPlanRole is that predicate for the plan of a query whose artifacts table is aliased `a`:
+// the issue read and the coverage read join it that way.
+var aliasedPlanRole = inboxsql.DocumentRolePredicate("a", model.ArtifactRolePlan)
 
 // decisionsAreNodes is the 409 refusing an upload or a create named name, on an issue, whose slug
 // is the slug of a decisions document, and any write of new text to an issue's decisions document

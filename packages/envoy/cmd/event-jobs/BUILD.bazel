@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
-load("//bazel/images:tags.bzl", "IMAGE_TAGS")  # keep
 
 go_library(
     name = "event-jobs_lib",
@@ -7,6 +6,9 @@ go_library(
         "codesurvival.go",
         "codesurvival_github.go",
         "codesurvival_store.go",
+        "gitfacts.go",
+        "gitfacts_github.go",
+        "gitfacts_store.go",
         "main.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/event-jobs",
@@ -23,16 +25,17 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
-# Each container test belongs to one part and is excluded from the test that loads no images.
 # keep
 CONTAINER_PARTS = {
     "event_jobs_code_survival_containers_test": ["TestCodeSurvivalLive"],
+    "event_jobs_git_facts_containers_test": ["TestGitFactsLive"],
 }
 
 CONTAINERS = [test for tests in CONTAINER_PARTS.values() for test in tests]
 
 go_test(
     name = "event-jobs_test",
+    size = "small",
     srcs = [
         "codesurvival_answers_test.go",
         "codesurvival_fixture_test.go",
@@ -41,6 +44,9 @@ go_test(
         "codesurvival_stream_test.go",
         "codesurvival_test.go",
         "codesurvival_token_test.go",
+        "gitfacts_fixture_test.go",
+        "gitfacts_live_test.go",
+        "gitfacts_test.go",
         "main_test.go",
     ],
     args = [
@@ -57,33 +63,26 @@ go_test(
     ],
 )
 
-# One store, with the ClickHouse, NATS and Redpanda Connect images used by telemetry's parts.
 # keep
 [
     go_test_part(
         name = name,
+        size = "medium",
         timeout = "moderate",
         of = "event-jobs_test",
         args = [
             "-test.run",
             anchored(cases),
         ],
-        data = ["//packages/envoy/internal/eventstoreimage"],
-        env = {
-            "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
-            "TELEMETRY_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
-            "TELEMETRY_READER_IMAGE": IMAGE_TAGS["//bazel/images:ci_redpanda_connect"],
-            "TELEMETRY_STORE_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/eventstoreimage)",
-        },
-        images = [
-            "//bazel/images:ci_clickhouse_server",
-            "//bazel/images:ci_nats_2_15_4_alpine",
-            "//bazel/images:ci_redpanda_connect",
+        deadline = 120,
+        services = [
+            "clickhouse",
+            "nats_event_store",
         ],
         tags = [
-            "requires-docker",
             "resources:memory:1500",
         ],
+        tools = ["git"],
     )
     for name, cases in CONTAINER_PARTS.items()
 ]
