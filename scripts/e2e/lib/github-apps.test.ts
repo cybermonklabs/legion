@@ -235,6 +235,16 @@ env "\${app_key_unsets[@]}" sh -c "echo \\"left \\$(env | grep -c -E '^($names)=
     expect(stdout).toContain("left 0");
   });
 
+  test("app_credential_unsets accepts an absent review App without keeping the implement credential", async () => {
+    const { code, stdout, stderr } = await githubApps(
+      appInputs,
+      `export IMPLEMENT_APP=x IMPLEMENT_APP_READ=x KEEP_THIS=y
+app_credential_unsets IMPLEMENT_APP ""
+env "\${app_key_unsets[@]}" sh -c 'test -z "\${IMPLEMENT_APP-}\${IMPLEMENT_APP_READ-}" && printf "%s\\n" "$KEEP_THIS"'`
+    );
+    expect({ code, stdout, stderr }).toEqual({ code: 0, stdout: "y", stderr: "" });
+  });
+
   test("an id that is not a number, a secret name unsafe in a shell, or one App id for both beside a review key command is refused", async () => {
     const cases: [Record<string, string>, string][] = [
       [{ LEGION_E2E_IMPLEMENT_APP_ID: "12a" }, "LEGION_E2E_IMPLEMENT_APP_ID must be"],
