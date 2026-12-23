@@ -849,7 +849,7 @@ local macro "check_wait_wire" : tactic =>
   `(tactic| simp [unansweredAt, UnansweredChoice.takes, unansweredScript, nativeInputAt, Input.isNativeIntake,
     timedEvent, RuleRunner.Event.capturedFleet, DispatchCommand, e, FiniteInputs.launchVerdictLabel] <;>
     first | (intro entry typed same; subst entry <;> exact typed) |
-    exact ⟨6, by decide, by rfl⟩ | exact ⟨18, by decide, by rfl⟩)
+    exact ⟨6, by decide, by decide⟩ | exact ⟨18, by decide, by decide⟩)
 
 local macro "prove_wait_wire" : tactic =>
   `(tactic| (normalize_wait_wire; constructor <;> check_wait_wire))
@@ -1229,7 +1229,7 @@ theorem answeredRelaunchStep (merge : OpaqueMerge.State) (bad : Bool) :
     cases bad <;> exact Nat.zero_le _
   have ready : TimedFleet.Step s.fleet .daemon (.start key id) t.fleet := by
     refine .start _ _ _ _ (.engine _ _ _ _ (.retryArchitect _ key id row 0 ?_ rfl (Or.inl rfl)
-      (List.mem_cons_self ..) absent unblocked (Nat.le_refl _)) trivial
+      (by cases bad <;> exact List.mem_cons_self ..) absent unblocked (by cases bad <;> decide)) trivial
       ⟨⟨0, by cases bad <;> rfl⟩, slot⟩) nowReady noIncumbent ?_ ?_
     all_goals cases bad <;> rfl
   have drain : (answeredProfile bad).rules.permitsDrainFleet s (.start key id) t.fleet := by
@@ -1305,7 +1305,7 @@ theorem answeredRelaunchSendStep (merge : OpaqueMerge.State) (bad : Bool) :
         cases bad <;> change decide (0 = i ∧ some key = some key) = true at taken
         all_goals exact (of_decide_eq_true taken).1.symm
       subst i
-      refine ⟨?_, fun _ => rfl⟩
+      refine ⟨?_, fun _ => by cases bad <;> rfl⟩
       intro effect stored
       cases bad <;> cases Option.some.inj stored <;>
         exact ⟨row, rfl, Or.inl ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
@@ -1357,7 +1357,7 @@ theorem answeredRelaunchReadySteps (merge : OpaqueMerge.State) (bad : Bool) :
           some ({ replacementPending with phase := .running })) = true at taken
         all_goals simpa [eq_comm] using taken
       subst i
-      refine ⟨?_, fun _ => rfl⟩
+      refine ⟨?_, fun _ => by cases bad <;> rfl⟩
       intro effect stored
       cases bad <;> cases Option.some.inj stored <;>
         exact ⟨row, rfl, Or.inl ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
@@ -1531,7 +1531,7 @@ theorem answeredDecisionCommitStep (merge : OpaqueMerge.State) (bad : Bool) :
             (world s).dispatch.decided 7 = none ∧ (world t).dispatch.decided 7 = some answeredWork) = true at taken
           exact (of_decide_eq_true taken).2.1.symm
         subst i
-        refine ⟨?_, fun _ => rfl⟩
+        refine ⟨?_, fun _ => by cases bad <;> rfl⟩
         intro stamp recorded
         cases bad <;> cases Option.some.inj recorded <;>
           exact ⟨row, rfl, Or.inl ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩,
