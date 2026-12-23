@@ -145,7 +145,6 @@ func readyAtSnapshot(pr mergewindow.PullRequest, admission *mergewindow.Admissio
 	return readiness(pr, admission, results, s.RequiredChecks, s.Rules.CheckApps, s.DefaultBranch, s.ApprovalCheck)
 }
 
-// A nil admission checks only this head's own facts; it grants no window slot.
 func readiness(pr mergewindow.PullRequest, admission *mergewindow.Admission, results IssueResults, required []string, apps map[string][]int64, defaultBranch string, approval mergewindow.ApprovalCheck) Readiness {
 	if defaultBranch == "" {
 		return notRead(LeftOutFactDefaultBranch)

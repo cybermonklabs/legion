@@ -344,7 +344,6 @@ type Staging struct {
 	HalfOf  uuid.UUID // uuid.Nil for none
 	BaseSHA string
 	Members []Member
-	// RequireCurrentGroup fences a new bot start against the durable window decision.
 	RequireCurrentGroup bool           `json:"-"`
 	SHA, Tree           string         // empty until built
 	Commits             []string       // one per member, in order

@@ -275,7 +275,6 @@ func (w *window) admit(heads []headJudgement) []Admission {
 			freed[i] = true
 			admitKind := kind
 			if h.queued >= 0 && w.s.Bot != nil {
-				// The queued success cannot express this pull request's own verdict.
 				admitKind = h.judged[m].kind
 			}
 			admissions = append(admissions, w.admission(i, h.head, admitKind,

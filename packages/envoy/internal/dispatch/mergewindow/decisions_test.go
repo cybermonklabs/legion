@@ -59,7 +59,6 @@ func TestPeerReadJournalFillsOnlyTheExactHeadAndCarriesTransitions(t *testing.T)
 			if err := e.decide(ctx, lease, repo, "prior", []decision{tc.prior}, nil, tc.priorAt, 1); err != nil {
 				t.Fatal(err)
 			}
-			// The next pass starts with the previous decision, not its seed journal rows.
 			if _, err := lease.Exec(ctx, `delete from merge_window_events where repo=$1`, repo); err != nil {
 				t.Fatal(err)
 			}

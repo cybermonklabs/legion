@@ -122,8 +122,6 @@ type PullRequestVerdict struct {
 	// Causes is, by an entry of Unread, the answer of the read that left that fact unread, where
 	// one is recorded: the line names it, the title does not.
 	Causes map[string]string
-	// PeerReadUntil delays publication and staged rechecks, never admission. A zero
-	// value means this verdict has no peer read grace.
 	PeerReadUntil time.Time
 	peerReadOnly  bool
 	Wait          CapWait
@@ -898,7 +896,6 @@ func (w *window) unreadFact(q int) (string, string) {
 	return fmt.Sprintf("the queue of #%d", p.Number), p.UnreadCauses[UnreadQueue]
 }
 
-// PendingMergeability is the unread fact the bot reports for GitHub's pending answer.
 func PendingMergeability(number int) string {
 	return fmt.Sprintf("GitHub's mergeable answer of #%d", number)
 }

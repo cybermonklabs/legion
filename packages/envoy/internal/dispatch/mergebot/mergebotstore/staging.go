@@ -125,7 +125,6 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 		if err != nil || !current {
 			return false, err
 		}
-		// RecordGroup locks the marker above before changing the selected group.
 		var latest uuid.UUID
 		err = tx.QueryRow(ctx, `select id from merge_bot_groups where repo=$1
 			order by judgement desc,pass_at desc,id desc limit 1`, staging.Repo).Scan(&latest)

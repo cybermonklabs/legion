@@ -23,8 +23,6 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 			r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
 			pr := &r.readiness.Snapshot.PullRequests[0]
 			pr.Rank.HasIssue, pr.Rank.IssueKey = true, "TEST-1"
-			// Land mode reads the issue's design gate while the ruleset does not require Legion
-			// verification: it reads open here, so the issue results decide.
 			publishOpenGate(t, r, "TEST-1")
 			failed, unread, readErr, reads := false, false, false, 0
 			r.b.Results = func(_ context.Context, issue, head, repo, base string, number int, _ mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
@@ -206,8 +204,6 @@ func testStagingPeerRead(t *testing.T, expires bool) {
 		t.Fatalf("the ready member did not start a staging: %+v, active=%t err=%v", staged, active, err)
 	}
 
-	// The staged pull request does not ask about peers by rank. Its shared head
-	// is judged at #2's higher rank, where #3 may be a holder.
 	w.h.Issue("ACME-2", "ACME", 1, "B")
 	w.h.OpenLinked(2, "ACME-2", w.head, "b2", "main")
 	w.h.GitHub.Edit(2, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableYes })
