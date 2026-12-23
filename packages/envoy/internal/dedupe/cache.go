@@ -5,24 +5,22 @@ import (
 	"time"
 )
 
-// Cache is one process's record of the (dedupe key, session) pairs it has confirmed, kept for a
-// TTL. It is not the delivery ledger: the ledger is the machine's record of what every lane
-// delivered or forwarded, and the listener's publish route keeps this one beside it, because only
-// a forward the stream stored through the route may answer a later send of the same key 200 with
-// nothing forwarded (cmd/listener/confirmed.go). It also keeps what that answer reads and the
-// ledger does not hold: the stream sequence of the stored copy (Stored), which a repeat is answered
-// with, and the forward under the request that made it (Forward), which an echo of that request is
-// answered with. The route reads no other process's record for either. Thread-safe via
-// sync.RWMutex.
-type Cache struct {
+// Cache keeps only copies the local publish route confirmed, including their sequence.
+// The shared ledger records delivery attempts but cannot answer that route's repeat.
+type Cache[K comparable] struct {
 	mu      sync.RWMutex
-	entries map[Key]entry
+	entries map[cacheKey[K]]entry
 	// forwards is, for each request key its recorder names (RecordForward), the newest stored
 	// copy that request's delivery made: the session it went to and the copy's sequence.
 	forwards map[string]stored
 	ttl      time.Duration
 	clock    func() time.Time
 	stop     chan struct{}
+}
+
+type cacheKey[K comparable] struct {
+	message   K
+	sessionID string
 }
 
 // entry is one recorded delivery: when it was recorded, and the stream sequence of the copy it
@@ -41,15 +39,15 @@ type stored struct {
 }
 
 // New makes a cache with the given TTL and starts the background sweep that drops expired entries.
-func New(ttl time.Duration) *Cache {
-	return NewWithClock(ttl, time.Now)
+func New[K comparable](ttl time.Duration) *Cache[K] {
+	return NewWithClock[K](ttl, time.Now)
 }
 
 // NewWithClock is New on the clock clock, which this package's tests and a route's test that holds
 // the clock across the TTL set.
-func NewWithClock(ttl time.Duration, clock func() time.Time) *Cache {
-	c := &Cache{
-		entries:  make(map[Key]entry),
+func NewWithClock[K comparable](ttl time.Duration, clock func() time.Time) *Cache[K] {
+	c := &Cache[K]{
+		entries:  make(map[cacheKey[K]]entry),
 		forwards: make(map[string]stored),
 		ttl:      ttl,
 		clock:    clock,
@@ -61,17 +59,17 @@ func NewWithClock(ttl time.Duration, clock func() time.Time) *Cache {
 
 // Seen reports whether the pair was recorded within the TTL window. It changes nothing:
 // RecordStored is the write, made once the delivery is confirmed.
-func (c *Cache) Seen(dedupeKey, sessionID string) bool {
-	_, ok := c.Stored(dedupeKey, sessionID)
+func (c *Cache[K]) Seen(message K, sessionID string) bool {
+	_, ok := c.Stored(message, sessionID)
 	return ok
 }
 
 // Stored reports whether the (dedupeKey, sessionID) pair was recorded within the TTL window, and
 // the stream sequence of the copy that delivery stored where RecordStored named one, else 0.
-func (c *Cache) Stored(dedupeKey, sessionID string) (uint64, bool) {
+func (c *Cache[K]) Stored(message K, sessionID string) (uint64, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	e, ok := c.entries[Key{DedupeKey: dedupeKey, SessionID: sessionID}]
+	e, ok := c.entries[cacheKey[K]{message, sessionID}]
 	if !ok || c.clock().Sub(e.at) > c.ttl {
 		return 0, false
 	}
@@ -80,17 +78,17 @@ func (c *Cache) Stored(dedupeKey, sessionID string) (uint64, bool) {
 
 // RecordStored marks a (dedupeKey, sessionID) pair as delivered by the copy the stream holds at
 // sequence, which Stored hands back to a later reader of the pair.
-func (c *Cache) RecordStored(dedupeKey, sessionID string, sequence uint64) {
+func (c *Cache[K]) RecordStored(message K, sessionID string, sequence uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.entries[Key{DedupeKey: dedupeKey, SessionID: sessionID}] = entry{at: c.clock(), sequence: sequence}
+	c.entries[cacheKey[K]{message, sessionID}] = entry{at: c.clock(), sequence: sequence}
 }
 
 // RecordForward records that the request request names, a key of its recorder's own that holds
 // everything that makes two requests the same request, was delivered to sessionID by the copy the
 // stream holds at sequence, which Forward hands back to a later reader of the request whichever
 // session it went to.
-func (c *Cache) RecordForward(request, sessionID string, sequence uint64) {
+func (c *Cache[K]) RecordForward(request, sessionID string, sequence uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.forwards[request] = stored{sessionID: sessionID, at: c.clock(), sequence: sequence}
@@ -98,7 +96,7 @@ func (c *Cache) RecordForward(request, sessionID string, sequence uint64) {
 
 // Forward reports the session the newest delivery of request recorded by RecordForward went to
 // within the TTL window, and the stream sequence of the copy it stored.
-func (c *Cache) Forward(request string) (sessionID string, sequence uint64, ok bool) {
+func (c *Cache[K]) Forward(request string) (sessionID string, sequence uint64, ok bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	s, ok := c.forwards[request]
@@ -109,18 +107,18 @@ func (c *Cache) Forward(request string) (sessionID string, sequence uint64, ok b
 }
 
 // Clear removes a recorded pair, so Seen and Stored answer for it as for a pair never recorded.
-func (c *Cache) Clear(dedupeKey, sessionID string) {
+func (c *Cache[K]) Clear(message K, sessionID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	delete(c.entries, Key{DedupeKey: dedupeKey, SessionID: sessionID})
+	delete(c.entries, cacheKey[K]{message, sessionID})
 }
 
 // Stop ends the background sweep.
-func (c *Cache) Stop() {
+func (c *Cache[K]) Stop() {
 	close(c.stop)
 }
 
-func (c *Cache) cleanup() {
+func (c *Cache[K]) cleanup() {
 	ticker := time.NewTicker(c.ttl)
 	defer ticker.Stop()
 	for {

@@ -77,7 +77,7 @@ func TestInterestRetentionResumesStoppedSession(t *testing.T) {
 			addressed := rig.store(t, contracts.LegacyAgentSubject(sessionID))
 			registerFollowedSession(t, rig, sessionID, "process-2", contracts.LegacyAgentSubject(sessionID))
 			ctx := testwait.Context(t)
-			pull, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID))
+			pull, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID), nil)
 			if err != nil {
 				t.Fatal(err)
 			}

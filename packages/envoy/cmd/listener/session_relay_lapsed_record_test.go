@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -56,7 +57,7 @@ func TestARelayHandsOverALapsedSessionsMessagesToTheConsumerThatStands(t *testin
 		if frame.item.EventID != stored.EventID {
 			continue
 		}
-		if delivered := frame.msg.Header.Get(relayHeaderDelivered); delivered != "1" {
+		if delivered := frame.msg.Header.Get(bus.RelayHeaderDelivered); delivered != "1" {
 			t.Fatalf("the session that registered again was sent the message the relay held as delivery %q, want 1: the registration's restart creates the consumer again at its ack floor, and only a consumer kept would deliver it again, after its ack wait", delivered)
 		}
 		return

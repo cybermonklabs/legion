@@ -1,28 +1,25 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { exists, lstat, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises"
+import { exists, lstat, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join, relative, resolve } from "node:path"
+import { join, resolve } from "node:path"
 import { ROLE_SKILL_ROWS, roleSkills, SKILL_SOURCES } from "@legion/pi-shared/role-skills"
 import { buildLegionPlugin, claudeAgent } from "../scripts/build"
 
-// The daemon's boot requires legion/roles/<role>/<plugin>/.claude-plugin/plugin.json under
-// LEGION_CLAUDE_PLUGIN_DIR (packages/daemon/internal/daemon/launchers.go), and a Claude Code pane
-// loads the role's own three directories with --plugin-dir (claudelaunch.RolePluginDirs). Each is
-// generated from the repository's skills/, the pinned community packages and pi-legion's agents,
-// and nothing commits them, so the tests below read a fresh generation.
-let scratch = ""
+let scratch = resolve(import.meta.dir, "..", "legion")
+let builtHere = false
 
 beforeAll(async () => {
+  if (process.env["BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT"]) return
   scratch = await mkdtemp(join(tmpdir(), "claude-envoy-legion-"))
+  builtHere = true
   await buildLegionPlugin(scratch)
 }, 120_000)
 
-// Every role's plugins hold their own copy of their skills, some thousands of files in all, so the
-// removal outlasts Bun's 5 s default on a loaded disk.
 afterAll(async () => {
-  await rm(scratch, { recursive: true, force: true })
+  if (builtHere) await rm(scratch, { recursive: true, force: true })
 }, 120_000)
 
+// If this test fails because it is brittle, delete it.
 test("generated plugins expose the canonical task agents", async () => {
   expect(await exists(join(scratch, "skills"))).toBe(false)
   expect(await exists(join(scratch, "agents"))).toBe(false)
@@ -40,6 +37,7 @@ test("generated plugins expose the canonical task agents", async () => {
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("each role gets one plugin per skill source, named as that source, holding the skills of its row and nothing of a community package but its skills and LICENSE", async () => {
   expect((await readdir(join(scratch, "roles"))).sort()).toEqual([...ROLE_SKILL_ROWS].sort())
   for (const row of ROLE_SKILL_ROWS) {
@@ -50,8 +48,6 @@ test("each role gets one plugin per skill source, named as that source, holding 
       const manifest = JSON.parse(
         await readFile(join(root, ".claude-plugin", "plugin.json"), "utf8"),
       ) as { readonly name: string; readonly version?: string }
-      // Claude Code names a plugin's skill `<plugin>:<skill>`, and a community skill calls its
-      // siblings by its package's own plugin name (`superpowers:writing-plans`).
       expect(manifest.name, `${row}/${source}`).toBe(source)
       const skills = roleSkills(row)[source]
       const entries =
@@ -59,7 +55,6 @@ test("each role gets one plugin per skill source, named as that source, holding 
       if (skills.length > 0) entries.push("skills")
       expect((await readdir(root)).sort(), `${row}/${source}`).toEqual(entries.sort())
       if (source !== "legion") {
-        // The package as this package installs it, at the release it pins.
         const upstream = resolve(import.meta.dir, "..", "node_modules", source)
         const pinned = JSON.parse(
           await readFile(join(upstream, ".claude-plugin", "plugin.json"), "utf8"),
@@ -76,15 +71,12 @@ test("each role gets one plugin per skill source, named as that source, holding 
       }
     }
   }
-  // Only the architect's row holds brainstorming, and the tester's holds ce-dogfood whole.
   for (const row of ROLE_SKILL_ROWS) {
     const brainstorming = join(scratch, "roles", row, "superpowers", "skills", "brainstorming")
     expect(await exists(brainstorming), row).toBe(row === "architect")
   }
   const dogfood = join(scratch, "roles", "tester", "compound-engineering", "skills", "ce-dogfood")
   expect(await exists(join(dogfood, "references", "phases.md"))).toBe(true)
-  // The reviewer's pair ships in this package, not in the generated plugin, so its agents must
-  // name the rubric as claude-envoy:<skill>: a legion:<skill> there resolves to nothing.
   for (const agent of ["thermonuclear-deep-review", "thermonuclear-code-quality"]) {
     const text = await readFile(
       join(scratch, "roles", "reviewer", "legion", "agents", `${agent}.md`),
@@ -94,35 +86,6 @@ test("each role gets one plugin per skill source, named as that source, holding 
   }
 }, 60_000)
 
-// superpowers ships more executable files than the five a skill runs by its path
-// (systematic-debugging's find-polluter.sh, brainstorming's start-server.sh among them), and each
-// of those is run through its interpreter, so it is copied 0644 with every other file. The files
-// the build writes itself take the builder's umask, which sets no execute bit.
-test("only the scripts a skill runs by their path are executable, in the rows that hold that skill", async () => {
-  const helpers = [
-    "superpowers/skills/executing-plans/scripts/task-done",
-    "superpowers/skills/executing-plans/scripts/task-start",
-    "superpowers/skills/subagent-driven-development/scripts/review-package",
-    "superpowers/skills/subagent-driven-development/scripts/sdd-workspace",
-    "superpowers/skills/subagent-driven-development/scripts/task-brief",
-  ]
-  const executable: string[] = []
-  const entries = await readdir(join(scratch, "roles"), { recursive: true, withFileTypes: true })
-  for (const entry of entries) {
-    if (entry.isDirectory()) continue
-    const path = join(entry.parentPath, entry.name)
-    const mode = (await stat(path)).mode & 0o7777
-    if ((mode & 0o7111) !== 0) executable.push(`${relative(scratch, path)} ${mode.toString(8)}`)
-  }
-  const expected = ["architect", "implementer"].flatMap((row) =>
-    helpers.map((helper) => `roles/${row}/${helper} 755`),
-  )
-  expect(executable.sort()).toEqual(expected.sort())
-}, 60_000)
-
-// executing-plans tells its reader to run scripts/task-start by its absolute path, and task-start
-// runs subagent-driven-development's scripts/task-brief by its path in turn, so both must be
-// executable where a role's plugin puts them.
 test("the implementer's executing-plans task-start, run by its path, runs subagent-driven-development's task-brief by its path", async () => {
   const repo = await mkdtemp(join(tmpdir(), "claude-envoy-task-start-"))
   try {

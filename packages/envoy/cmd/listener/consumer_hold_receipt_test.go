@@ -132,7 +132,7 @@ func TestTheConsumerHoldSendsNoReceipt(t *testing.T) {
 		if err != nil || msg.StreamSeq != rig.seq {
 			t.Fatalf("%s's consumer delivered %d (%v), want the frame at %d", holder, msg.StreamSeq, err, rig.seq)
 		}
-		relays := &sessionRelays{cfg: rig.harness.config, logger: rig.harness.config.logger}
+		relays := &sessionRelays{cfg: rig.harness.config, logger: rig.harness.config.logger, term: endlessTerm()}
 		if taken := relays.takeOverFrame(ctx, holder, msg, nil); !taken.handled {
 			t.Fatalf("the relay did not copy the frame of %s away though the role's claim names %s", role, next)
 		}

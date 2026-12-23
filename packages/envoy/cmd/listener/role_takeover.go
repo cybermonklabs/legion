@@ -1165,8 +1165,10 @@ func withdrawnFrame(forwarded contracts.Envelope, key string, seq uint64) contra
 // kept lane. A sender chooses its own dedupe key, so the key's prefix alone proves
 // nothing. The mark is told by its message id, which only the listener sets: the id of a takeover
 // copy of a frame (takenFrameMsgID), whose key and frame sequence the mark's dedupe key must name
-// exactly. A keep stores a sender's copy under bus.KeptMsgID of its key, which ends with the kept
-// lane's subject and never with a frame sequence, so no key a sender chooses lands in that space.
+// exactly. A keep stores a sender's copy under bus.KeptMsgID of its key (bus.MsgIDKey), which ends
+// with the kept lane's subject, or under that id with ":after:" and a sequence behind it
+// (storeKeptRoleCopy), and never with keptFrameMark and a sequence, so no key a sender chooses
+// lands in that space.
 func isWithdrawnFrame(dedupeKey, msgID, role string) bool {
 	if !strings.HasPrefix(dedupeKey, withdrawnFrameKeyPrefix) {
 		return false

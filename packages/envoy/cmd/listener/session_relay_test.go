@@ -1423,7 +1423,7 @@ func testPausedRelayProbeRevalidates(t *testing.T, change string) {
 			Subject: bus.DeliverSubject(sessionID),
 			Header:  natsgo.Header{bus.RelayHeaderStreamSeq: []string{"0"}},
 			Data:    marshalListenerEnvelope(t, marker),
-		}); err != nil {
+		}, nil); err != nil {
 			t.Fatal(err)
 		}
 		standIn.noneBefore(t, marker)
@@ -1481,7 +1481,7 @@ func testPausedProbeStaleDoneAfterStreamReplacement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("recreate consumer on incarnation B: %v", err)
 	}
-	pullB, err := rig.consumers.Pull(ctx, sessionID, startB.Name)
+	pullB, err := rig.consumers.Pull(ctx, sessionID, startB.Name, nil)
 	if err != nil {
 		t.Fatalf("pull consumer on incarnation B: %v", err)
 	}

@@ -2237,12 +2237,18 @@ labelled issue from every credential that may write the project.
 
 `issueCreateScope`, `false` by default, renders `DISPATCH_ISSUE_CREATE_SCOPE=on` only when true.
 It reaches the `envoy-dispatch` container alone in every mode that runs Dispatch.
-With it on, both issue-create APIs and external imports require `person` or `issue-create` on the authenticated credential before writing an issue, parent link, graph node or event, and a credential that holds `issue-create` without `person` and names one project creates issues only in that project.
+With it on, both issue-create APIs, external imports and the Legion daemon's outage route require `person` or `issue-create` on the authenticated credential before writing an issue, parent link, graph node or event, and a credential that holds `issue-create` without `person` and names one project creates issues only in that project.
 Holding neither scope, or `issue-create` without `person` on a credential that names another project, answers `403 ISSUE_CREATE_SCOPE_REQUIRED` naming `issue-create`.
 Every other access, P0 and parent rule still applies.
 False leaves the variable unset and existing pods unchanged; `clusterOnly` refuses it because that mode runs no Dispatch.
 Leave it false until the rollout prerequisites in `packages/envoy/cmd/dispatch/settings_issue_create.go` hold.
 An image predating the setting ignores it, so deploying the input alone does not establish enforcement.
+
+`issueCreateOutageProjects`, empty by default, renders `DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS` on the `envoy-dispatch` container, its project keys separated by spaces, in every mode that runs Dispatch.
+Each project it names lets that project's proven Legion daemon open its own outage issue through `POST /api/v2/projects/{key}/legion-outages` while `issueCreateScope` is on; the daemon's broker token never holds `issue-create`, so a project it leaves out gets no outage issue under enforcement, and the daemon retries the join until the project is named.
+The grant covers that one route in that one project: the daemon's create on either issue API is still refused.
+A key that is no Dispatch project key, and a key named twice, are refused naming the input; empty leaves the variable unset, and `clusterOnly` refuses it because that mode runs no Dispatch.
+An image predating the setting ignores it.
 
 `nativeRemovalStep`, `false` by default, renders `DISPATCH_NATIVE_REMOVAL_STEP` on the `envoy-dispatch` container in every mode that runs Dispatch: `on` when true, `off` otherwise.
 The variable is never absent, so that a later Dispatch build that refuses to start without the setting can reach a stack that already renders it; an image that does not read the setting ignores it.
@@ -6144,20 +6150,6 @@ The command lives in package `roles`, beside `seed`, `render`, `buckets`, `route
 Its tests, `cmd/envoy-infra/generation_test.go`, are part of `//packages/envoy/infra/cmd/envoy-infra:envoy-infra_test`, which CI's build graph selects and which runs under the race detector, against the same fake, through `STORAGE_EMULATOR_HOST`.
 They check the usage errors of a missing or malformed flag, made before any request; that `show` prints its six keys with an `object_generation` above 2^53 exactly, and that `advance` stores no `object_generation`; that `go list -deps` of package `roles` names no `github.com/nats-io/` package, so neither command can open a NATS connection, and that the built binary creates, advances and shows the object with no `NATS_URL` or `NATS_URLS`; and that both commands exit 1 on a credentials file the client cannot use, naming its type and printing no part of it, and exit 2 on an `--object` that is not `gs://<bucket>/<name>` before the client reads that file.
 
-`TestGenerationObjectOnARealBucket` runs the package against real Cloud Storage.
-It skips unless `GENERATION_TEST_OBJECT` names an object, so it skips in CI.
-Run it alone, in a Kubernetes Job in namespace `builds`, with that Job's Application Default Credentials and `GENERATION_TEST_OBJECT` naming a new rehearsal object, which must not exist yet; the test leaves it in place.
-`-v` prints its log:
-
-```sh
-GENERATION_TEST_OBJECT=gs://<bucket>/<name> go -C packages/envoy test -count=1 -v -run '^TestGenerationObjectOnARealBucket$' ./rolegeneration
-```
-
-It creates the object at generation 1 with `CreateAt`, then lands another writer's update between `Advance`'s read and its write.
-It checks that `Advance` made exactly a read, an upload with `ifGenerationMatch` set to the created object generation that Cloud Storage answered 412, a second read, and an upload matching the other writer's object generation answered 200, and that the object then holds generation 3, which the package and an independent client read alike.
-Then it writes a `serving` body at generation 7 with the independent client, and checks that `Create` on it sends one upload with `ifGenerationMatch=0`, which Cloud Storage answers 412, and fails with that 412; that `CreateAt` sends one upload with `ifGenerationMatch=0`, answered 412, and one read, and answers 7; and that neither changed the object's bytes or object generation.
-It logs the object, the bytes and object generation it ends with, and any answer the client retried by itself.
-
 ### The released command
 
 `scripts/generation-release-check.sh` proves a published release of the command against Cloud Storage.
@@ -7644,9 +7636,11 @@ notification stream's info request, its stored-message get
 `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` (the read `legion state` makes of each durable
 consumer's oldest waiting message, whose time is that consumer's lag; it reads one stored message
 at a time and can create, change or delete nothing), the info, create and next-message requests of
-any consumer of that stream, and their acknowledgements. It subscribes to the daemon's role-lane
-delivery exceptions and to reply inboxes. The consumer subjects are not narrowed to the daemon's
-own three,
+any consumer of that stream, and their acknowledgements. It also publishes the daemon's GitHub API
+use, `notifications.envoy.github_rate.>`, and no other notification subject; the notification
+stream stores each such message and acknowledges it on a reply inbox. It subscribes to the daemon's
+role-lane delivery exceptions and to reply inboxes. The consumer subjects are not narrowed to the
+daemon's own three,
 so its seed can read, recreate and drain every consumer of the stream, each host's listener
 consumer included, and create a push consumer that delivers the stream's messages to any subject,
 one it may not publish to included. Its `_INBOX.>` subscription receives every reply any client

@@ -108,12 +108,7 @@ type listenerDeps struct {
 	// own dedupe answer: the ledger records what this machine delivered, a forward this pod
 	// published, which is not this route's own forward to the holder.
 	delivery *listenerDeliveryHandlerConfig
-	// confirmed is the publish route's own record of each (dedupe key, session) the route stored a
-	// forward for, which only the route writes, and which this pod alone holds (README, "State the
-	// pods share"). A send skips a holder or recipient recorded there, so envoy-client's retry of
-	// a send does not forward again to one the first attempt already had the stream store the
-	// message for.
-	confirmed *dedupe.Cache
+	confirmed *dedupe.Cache[bus.MsgKey]
 	// sendsToUnresponsive counts the sends POST /v1/messages/send took for a recipient past the
 	// live window and stored for it (sendHandler). It is how a box's operator sees that a growing
 	// share of its traffic is going to sessions that have stopped answering, before any of them
@@ -2292,7 +2287,7 @@ func main() {
 		streamName:    bus.Stream,
 		wakes:         wakes,
 		delivery:      &deliveryConfig,
-		confirmed:     dedupe.New(10 * time.Minute),
+		confirmed:     dedupe.New[bus.MsgKey](10 * time.Minute),
 
 		sendsToUnresponsive: sendsToUnresponsive,
 		wakesWithoutProject: wakesWithoutProject,

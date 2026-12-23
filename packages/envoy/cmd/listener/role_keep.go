@@ -1103,7 +1103,7 @@ func keepRoleMessage(cfg listenerDeliveryHandlerConfig, role string, item contra
 func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, publish keptRolePublish, keep bus.Keep) (keptRoleCopy, error) {
 	item.HolderEpoch = nil
 	subject := (keptLane{role: role, keepFor: keep.For}).subject()
-	first := bus.KeptMsgID(item.DedupeKey, role)
+	first := bus.KeptMsgID(bus.MsgIDKey(item).String(), role)
 	msgID := first
 	// ownSend records whether an unanswered send under msgID may have stored this keep's copy,
 	// so a later failure still says maybe stored and a duplicate is read back as possibly its own.
@@ -3096,7 +3096,7 @@ const (
 // copy the role's new holder is waiting for is worth the repeat the stream's duplicate window and
 // the holder's own dedupe key would drop anyway.
 func keptRoleForwardAttempt(cfg listenerDeliveryHandlerConfig, role, holder string, item contracts.Envelope) (dedupe.Attempt, func(), keptRoleAttemptEnd) {
-	attempt, err := cfg.ledger.Attempt(item.DedupeKey, holder)
+	attempt, err := cfg.ledger.Attempt(bus.MsgIDKey(item).String(), holder)
 	if err != nil {
 		cfg.logger.Warn(ledgerUnavailableLine,
 			slog.String("operation", "attempt"),

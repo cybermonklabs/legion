@@ -499,7 +499,7 @@ func TestANoticeThatCannotBeSentLeavesTheMessageUnacknowledged(t *testing.T) {
 		Subject: bus.DeliverSubject(sessionID),
 		Header:  natsgo.Header{bus.RelayHeaderStreamSeq: []string{"0"}},
 		Data:    marshalListenerEnvelope(t, marker),
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("publish the marker on the relay's own connection: %v", err)
 	}
 	standIn.noneBefore(t, marker)

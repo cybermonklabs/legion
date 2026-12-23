@@ -181,7 +181,7 @@ func TestAnImplementerAndAReviewerAsDefaultStepsAttestTheImplementersWork(t *tes
 
 // The workflow judges a later version against the plan in force (UnattestedSince): it refuses a task
 // no step attests where it is new or newly so, and warns of one the plan in force holds unchanged:
-// a task the version does not change (ChangedTasks: the same steps word for word, the same text,
+// a task the version does not change (CompareTasks: the same steps word for word, the same text,
 // needs and merges, and the same block of each role its steps name), with no step attesting it in
 // the plan in force either. So a give again of the version in force, and a later version that
 // leaves such a task as it was, warn of it; a later version that adds one, changes its steps, only

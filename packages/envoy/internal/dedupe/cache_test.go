@@ -9,14 +9,14 @@ import (
 
 // entryCount is how many pairs c holds, read under its lock, as its writes and its sweep change
 // them.
-func entryCount(c *Cache) int {
+func entryCount(c *Cache[string]) int {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return len(c.entries)
 }
 
 // mustBeStored fails t unless c answers the pair as recorded with the copy at sequence.
-func mustBeStored(t *testing.T, c *Cache, dedupeKey, sessionID string, sequence uint64) {
+func mustBeStored(t *testing.T, c *Cache[string], dedupeKey, sessionID string, sequence uint64) {
 	t.Helper()
 	if got, ok := c.Stored(dedupeKey, sessionID); !ok || got != sequence {
 		t.Fatalf("Stored(%q, %q) = %d, %t; want %d, true", dedupeKey, sessionID, got, ok, sequence)
@@ -25,7 +25,7 @@ func mustBeStored(t *testing.T, c *Cache, dedupeKey, sessionID string, sequence 
 
 func TestCache_ClearRemovesRecordedDelivery(t *testing.T) {
 	clock := newTestClock()
-	c := NewWithClock(10*time.Minute, clock.Now)
+	c := NewWithClock[string](10*time.Minute, clock.Now)
 	defer c.Stop()
 
 	c.RecordStored("key-1", "ses-A", 5)
@@ -42,7 +42,7 @@ func TestCache_ClearRemovesRecordedDelivery(t *testing.T) {
 // after the TTL.
 func TestCache_ForwardNamesTheNewestStoredCopyOfARequest(t *testing.T) {
 	clock := newTestClock()
-	c := NewWithClock(10*time.Minute, clock.Now)
+	c := NewWithClock[string](10*time.Minute, clock.Now)
 	defer c.Stop()
 
 	c.RecordStored("key-1", "ses-A", 5)
@@ -70,7 +70,7 @@ func TestCache_ForwardNamesTheNewestStoredCopyOfARequest(t *testing.T) {
 func TestCache_NotSeenAtExactTTLBoundary(t *testing.T) {
 	clock := newTestClock()
 	ttl := 10 * time.Minute
-	c := NewWithClock(ttl, clock.Now)
+	c := NewWithClock[string](ttl, clock.Now)
 	defer c.Stop()
 
 	c.RecordStored("key-1", "ses-A", 5)
@@ -92,7 +92,7 @@ func TestCache_NotSeenAtExactTTLBoundary(t *testing.T) {
 // A read records nothing: only RecordStored writes a pair, once the delivery is confirmed.
 func TestCache_RecordOnlyAfterSuccess(t *testing.T) {
 	clock := newTestClock()
-	c := NewWithClock(10*time.Minute, clock.Now)
+	c := NewWithClock[string](10*time.Minute, clock.Now)
 	defer c.Stop()
 
 	// Multiple reads without RecordStored
@@ -108,7 +108,7 @@ func TestCache_RecordOnlyAfterSuccess(t *testing.T) {
 // Writes and reads of one pair from many goroutines at once race on nothing (the race detector
 // reads it).
 func TestCache_ConcurrentAccess(t *testing.T) {
-	c := New(10 * time.Minute)
+	c := New[string](10 * time.Minute)
 	defer c.Stop()
 
 	var wg sync.WaitGroup
@@ -136,7 +136,7 @@ func TestCache_ConcurrentAccess(t *testing.T) {
 func TestCache_BackgroundCleanup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const ttl = time.Minute
-		c := New(ttl)
+		c := New[string](ttl)
 		defer c.Stop()
 		c.RecordStored("old", "ses-A", 5)
 		mustBeStored(t, c, "old", "ses-A", 5)

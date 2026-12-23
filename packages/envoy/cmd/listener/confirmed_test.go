@@ -59,9 +59,9 @@ func (h listenerDeliveryHarness) publishDeps(t *testing.T) *listenerDeps {
 
 // newConfirmedRecord is the publish route's own confirmation record as main makes it, stopped
 // when the test ends.
-func newConfirmedRecord(t *testing.T) *dedupe.Cache {
+func newConfirmedRecord(t *testing.T) *dedupe.Cache[bus.MsgKey] {
 	t.Helper()
-	confirmed := dedupe.New(10 * time.Minute)
+	confirmed := dedupe.New[bus.MsgKey](10 * time.Minute)
 	t.Cleanup(confirmed.Stop)
 	return confirmed
 }
@@ -564,7 +564,7 @@ func TestPublishRouteDoesNotForwardARepeatKeyItsHolderConfirmed(t *testing.T) {
 	// repeat must find the first send's confirmation inside the record's ten minutes, and on the
 	// real clock a row slowed past them, which a run's deadline leaves room for, would forward the
 	// repeat again.
-	deps.confirmed = dedupe.NewWithClock(10*time.Minute, held.Now)
+	deps.confirmed = dedupe.NewWithClock[bus.MsgKey](10*time.Minute, held.Now)
 	t.Cleanup(deps.confirmed.Stop)
 	body := `{"topic":"` + contracts.RoleTopicPrefix + role + `","message":"once","idempotency_key":"repeat-1"}`
 
@@ -618,7 +618,8 @@ func TestDurableDecidesAStoredForwardCopyByItsSubjectAndDeliversNothing(t *testi
 		}
 		return info, info.Delivered.Stream >= 1 && info.AckFloor.Stream >= info.Delivered.Stream && info.NumAckPending == 0
 	})
-	if ledgerAttempted(t, harness.config, forwardCopy.DedupeKey, "ses_subscriber") || ledgerDelivered(t, harness.config, forwardCopy.DedupeKey, "ses_subscriber") {
+	key := bus.MsgIDKey(forwardCopy).String()
+	if ledgerAttempted(t, harness.config, key, "ses_subscriber") || ledgerDelivered(t, harness.config, key, "ses_subscriber") {
 		t.Fatalf("the durable recorded an attempt or delivery of the stored copy to the topic's subscriber, which is sent nothing for it")
 	}
 	if reports := deliveryRecords(t, harness.logs.String(), "listener agent wake reported"); len(reports) != 1 || reports[0].SessionID != "ses_self_subscribed" {

@@ -695,7 +695,8 @@ func reportLedgerAttempt(cfg listenerDeliveryHandlerConfig, message deliveryMess
 // rather than retried.
 func askLedger(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, decideAtLast bool) (attempt dedupe.Attempt, deliver bool, retryIn time.Duration) {
 	durable := message.mode == durableDelivery
-	attempt, err := cfg.ledger.Attempt(item.DedupeKey, sessionID)
+	key := bus.MsgIDKey(item).String()
+	attempt, err := cfg.ledger.Attempt(key, sessionID)
 	// Only the durable lane waits for the ledger's connection and asks again: every other ask
 	// retries nothing, so it delivers under the zero attempt rather than waiting. The wait runs
 	// on the message's own context, or the background one for a message that carries none.
@@ -706,7 +707,7 @@ func askLedger(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item 
 		}
 		if cfg.ledgerReconnected(ctx) {
 			first := err
-			if attempt, err = cfg.ledger.Attempt(item.DedupeKey, sessionID); err == nil {
+			if attempt, err = cfg.ledger.Attempt(key, sessionID); err == nil {
 				cfg.logger.Info("delivery ledger answered once its connection was back", slog.String("session_id", sessionID), slog.String("event_id", item.EventID), slog.String("first_error", first.Error()))
 			}
 		}

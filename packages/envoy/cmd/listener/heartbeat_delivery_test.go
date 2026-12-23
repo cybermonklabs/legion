@@ -103,7 +103,7 @@ func deliveryRowPaused(t *testing.T) {
 	returned := startSessionStandIn(t, c.url, s.id, answerDone)
 	ctx := testwait.Context(t)
 	unlocked.set(func(string) {
-		if err := c.a.deps.consumers.consumers.Publish(ctx, &natsgo.Msg{Subject: unlockMark}); err != nil {
+		if err := c.a.deps.consumers.consumers.Publish(ctx, &natsgo.Msg{Subject: unlockMark}, nil); err != nil {
 			t.Errorf("publish the mark of the heartbeat's lock release: %v", err)
 		}
 	})

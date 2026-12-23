@@ -82,7 +82,7 @@ func TestTheInterestsListAnswersWithinItsBudgetWhileTheLastSeenBucketHangs(t *te
 	started := time.Now()
 	go func() {
 		recorder := httptest.NewRecorder()
-		adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/interests/", nil))
+		adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/interests/", nil))
 		answered <- recorder
 	}()
 	var recorder *httptest.ResponseRecorder

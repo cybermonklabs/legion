@@ -144,36 +144,35 @@ func forwardRefused(err error) bool {
 	return errors.Is(err, bus.ErrRefused) || errors.Is(err, bus.ErrPublishDenied)
 }
 
-// confirm records that the stream stored item, the message under its dedupe key, for sessionID
-// through the route, at sequence. The route's own record (listenerDeps.confirmed) is what a later
-// send of the same key reads, so envoy-client's retry of a send skips a recipient the first
-// attempt stored it for; the delivery ledger every lane asks is told too, so no lane forwards the
-// same key to that session again, on this pod or any other of the machine. A ledger that cannot be
-// read or written leaves only the route's own record, under one WARN: the lane that takes the pair
-// next settles it itself. It also records the forward under the request that made it
-// (forwardRequest), which a later echo of the same request reads (settledBeforeForward).
+// The route stores its own confirmation so a retry can return the original sequence.
+// The shared ledger prevents the delivery lanes on either pod from repeating the delivery.
 func (d *listenerDeps) confirm(item contracts.Envelope, sessionID string, sequence uint64) {
-	dedupeKey := item.DedupeKey
-	d.confirmed.RecordStored(dedupeKey, sessionID, sequence)
-	d.confirmed.RecordForward(forwardRequest(item), sessionID, sequence)
-	attempt, err := d.delivery.ledger.Attempt(dedupeKey, sessionID)
+	key := bus.MsgIDKey(item)
+	d.confirmed.RecordStored(key, sessionID, sequence)
+	d.confirmed.RecordForward(forwardRequestOf(item, key), sessionID, sequence)
+	attempt, err := d.delivery.ledger.Attempt(key.String(), sessionID)
 	if err != nil {
-		d.delivery.logger.Warn(ledgerUnavailableLine, slog.String("operation", "attempt"), slog.String("session_id", sessionID), slog.String("dedupe_key", dedupeKey), slog.String("error", err.Error()))
+		d.delivery.logger.Warn(ledgerUnavailableLine, slog.String("operation", "attempt"), slog.String("session_id", sessionID), slog.String("dedupe_key", item.DedupeKey), slog.String("error", err.Error()))
 		return
 	}
-	if attempt.Verdict != dedupe.Proceed {
-		return
+	if attempt.Verdict == dedupe.Proceed {
+		recordLedgerAttempt(*d.delivery, item, sessionID, attempt)
 	}
-	recordLedgerAttempt(*d.delivery, item, sessionID, attempt)
 }
 
 // forwardRequest is the key the route's record keeps a role forward under for an echo to read:
 // everything that makes two role sends the same request, which a repeat of one has in common with
-// it - the sender (source and source_session), the role topic and the dedupe key - so a repeat
-// reads the forward of its own request and never one another sender, or the same sender to
-// another role, made under the same key.
+// it - the sender (source and source_session), the role topic and the message's key
+// (bus.MsgIDKey) - so a repeat reads the forward of its own request and never one another sender,
+// or the same sender to another role, made under the same key.
 func forwardRequest(item contracts.Envelope) string {
-	return strings.Join([]string{item.Source, item.SourceSession, item.Topic, item.DedupeKey}, "\x00")
+	return forwardRequestOf(item, bus.MsgIDKey(item))
+}
+
+// forwardRequestOf is forwardRequest for a caller that already holds item's message key, which
+// for an outbox key is a hash of the message's content, so the route hashes it once.
+func forwardRequestOf(item contracts.Envelope, key bus.MsgKey) string {
+	return strings.Join([]string{item.Source, item.SourceSession, item.Topic, key.String()}, "\x00")
 }
 
 // roleSend is one role message through the publish route. The route does not publish on the role
@@ -944,7 +943,7 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 		// sequence the stream holds that forward at, which is the copy this repeat answers. A
 		// record that lapsed since the verdict read it is forwarded again, which the stream
 		// answers as a duplicate naming the same copy.
-		seq, recorded := s.d.confirmed.Stored(s.item.DedupeKey, s.holder)
+		seq, recorded := s.d.confirmed.Stored(bus.MsgIDKey(s.item), s.holder)
 		if !recorded {
 			return false
 		}
@@ -995,8 +994,9 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 // the window can still get the message. If the window ends on such attempts, the listener
 // answers 504, naming the holder its first resolution found live, and keeps nothing.
 // Each attempt forwards the same envelope, until the send meets a withdrawn frame (below), under
-// the role forward's dedupe key and under one Nats-Msg-Id, the key and the holder's subject
-// (bus.ForwardMsgID), and waits what is left of the send, at most roleForwardTimeout or the
+// the role forward's dedupe key and under one Nats-Msg-Id, the key with a hash of a Legion daemon
+// outbox key's content (bus.MsgIDKey) and the holder's subject (bus.ForwardMsgID), and waits what
+// is left of the send, at most roleForwardTimeout or the
 // client's request wait a test sets (forwardWindow), for the stream's acknowledgement that it
 // stored it; that acknowledgement is the send's 200, since the holder answers nothing and reads
 // the stored copy from its session consumer (startRoleForward).
@@ -1007,7 +1007,9 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 // (windowEnded): that uncertainty is kept for the rest of the send, past later forwards that sent
 // nothing, and a later size refusal answers it too.
 // A duplicate acknowledgement names a forward the stream already held under that id: an earlier
-// attempt's, or an earlier send's of the same key. It is read back with the time the stream stored
+// attempt's, an earlier send's of the same key, and for an outbox key the same content, or a kept
+// lane's walk's forward of the same message to the holder (roleForward.msgID). It is read back with
+// the time the stream stored
 // it (heldCopy) and answered as that forward (deliveredCopy), at once for a frame no withdrawal
 // can have marked (frameStoredLate), and for a late one once the stream answers that no mark
 // stands for it (standing, lateFrameWithdrawn). A withdrawn one is forwarded again past it

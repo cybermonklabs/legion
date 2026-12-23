@@ -120,7 +120,9 @@ func memoryRowReap(t *testing.T) {
 	r.a.harness.sessionClock.Advance(live + horizon + time.Millisecond)
 	delivery := r.a.deps.consumers
 	reaped := r.a.harness.sessions.ReapSessions(testwait.Context(t), session.SessionReaper{
-		DeleteConsumer: func(ctx context.Context, sessionID string) { delivery.deleteConsumer(ctx, r.a.deps, sessionID, nil) },
+		DeleteConsumer: func(ctx context.Context, sessionID string) {
+			delivery.deleteConsumer(ctx, r.a.deps, sessionID, nil, nil)
+		},
 	})
 	if _, err := r.a.harness.sessions.Get(r.s.id); reaped == 0 || !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("the plant did not take: the reaper reaped %d sessions and the entry of %s reads %v, want it reaped", reaped, r.s.id, err)

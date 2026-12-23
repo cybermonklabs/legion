@@ -650,7 +650,7 @@ func TestARelayUnsubscribesItsPullWhenItsTermEndsSoTheNextHolderTakesEachMessage
 	if got, want := frame.listener(), strings.TrimSuffix(next.relays.replyPrefix, "."); got != want {
 		t.Fatalf("the message was relayed by %s, want the next holder %s", got, want)
 	}
-	if delivered := frame.msg.Header.Get(relayHeaderDelivered); delivered != "1" {
+	if delivered := frame.msg.Header.Get(bus.RelayHeaderDelivered); delivered != "1" {
 		t.Fatalf("the next holder relayed delivery %s of the message, want its first: an earlier delivery went to the old pod's pull", delivered)
 	}
 	standIn.none(t, time.Second)
@@ -774,7 +774,7 @@ func TestARoleFrameWhoseTakeOverIsReachedAfterTheTermEndedCopiesAndAcksNothing(t
 	msg.SessionAcker = acker
 
 	endTerm()
-	taken, ended := rig.relays.takeOverFrame(ctx, run.sessionID, msg)
+	taken := rig.relays.takeOverFrame(ctx, run.sessionID, msg, nil)
 	if copies := copiesOf(storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(role)), item.EventID); copies != 0 {
 		t.Fatalf("the role's kept lane holds %d copies of a role message the relay judged after its term ended, want none: the judgement acted once the next holder may hold the session's consumer", copies)
 	}
@@ -784,10 +784,10 @@ func TestARoleFrameWhoseTakeOverIsReachedAfterTheTermEndedCopiesAndAcksNothing(t
 	if reads := claimReads.Load(); reads != 0 {
 		t.Fatalf("the relay read the role's claim %d times for a role message it judged after its term ended, want none", reads)
 	}
-	if !taken {
+	if !taken.handled {
 		t.Fatal("the relay left a role message it judged after its term ended to be sent to the session, which holds no claim on its role")
 	}
-	if ended {
+	if taken.ended {
 		t.Fatal("the relay reported a role message it left unanswered after its term ended as ended, so its refusals would end there though the session's next relay is handed it again")
 	}
 	if _, ackPending := consumerCounts(t, rig, run.sessionID); ackPending != 1 {

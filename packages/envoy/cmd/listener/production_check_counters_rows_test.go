@@ -675,7 +675,7 @@ func runCounterZeroRow(t *testing.T) {
 					}
 					w = startCounterWindowInHook(t, r)
 				}
-				r.deps.consumers.deleteConsumer(testwait.Context(t), r.deps, id, nil)
+				r.deps.consumers.deleteConsumer(testwait.Context(t), r.deps, id, nil, nil)
 				finishCounterRewrites(t, r)
 			}
 			after := heartbeatCounterSamples(t, r.met)
