@@ -54,7 +54,7 @@ daemon_go_tools_tar() {
   tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh daemon-go-job-auth.go daemon-go-nats-image.py report-port.sh \
     daemon-go-ci-only-report.jq \
     -C "$root" .github/scripts/go_name_lists.py .github/scripts/go_build_tags.py bazel/bazel_patterns.py \
-    .github/scripts/ci-targets/targets.py .github/actions/setup-bazel/home-rc.sh \
+    .github/scripts/ci-targets/targets.py .github/actions/setup-bazel/home-rc.sh .github/actions/setup-bazel/downloader.cfg \
     scripts/e2e/lib/daemon-go-job-fixtures.py scripts/e2e/lib/daemon_go_job_test_selection.py \
     scripts/e2e/lib/daemon-go-job-envoy.py scripts/e2e/lib/daemon-go-job-event-store.py \
     packages/envoy/scripts/database-skips.sh

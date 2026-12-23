@@ -105,6 +105,7 @@ func (w *workflowRuntime) oweListedWrites(owed map[string]listedWriteOwed) {
 	w.listedWritesMu.Lock()
 	defer w.listedWritesMu.Unlock()
 	w.listedWritesOwed = owed
+	w.flowReasonVersion.Add(1)
 }
 
 func (w *workflowRuntime) owesListedWrites() bool {

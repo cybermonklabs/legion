@@ -51,6 +51,7 @@ bun_test(
         "daemon-go-job-run.sh",
         "daemon_go_job_test_selection.py",
         "report-port.sh",
+        "//.github/actions/setup-bazel:downloader.cfg",
         "//.github/actions/setup-bazel:home-rc.sh",
         "//.github/scripts:ci-targets/targets.py",
         "//.github/scripts:go_build_tags.py",

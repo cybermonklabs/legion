@@ -36,7 +36,7 @@ const (
 	archivePath = "bazelbuild/rules_jvm_external/releases/download/6.3/rules_jvm_external-6.3.tar.gz"
 	olderPath   = "bazelbuild/rules_jvm_external/releases/download/6.2/rules_jvm_external-6.2.tar.gz"
 	otherPath   = "bazelbuild/rules_go/releases/download/v0.50.1/rules_go-v0.50.1.tar.gz"
-	zigPath     = "download/0.15.2/zig-x86_64-linux-0.15.2.tar.xz"
+	zigArchive  = "zig-x86_64-linux-0.15.2.tar.xz"
 	zigNextPath = "download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz"
 
 	githubPrefix = "http://github.com/"
@@ -49,8 +49,9 @@ const (
 	olderMirror   = mirrorPrefix + "github.com/" + olderPath
 	otherURL      = githubPrefix + otherPath
 	otherMirror   = mirrorPrefix + "github.com/" + otherPath
-	zigURL        = zigPrefix + zigPath
-	zigMirror     = mirrorPrefix + "ziglang.org/" + zigPath
+	zigURL        = zigPrefix + "download/0.15.2/" + zigArchive
+	zigMirror     = "http://pkg.hexops.org/zig/" + zigArchive + "?source=legion"
+	zigFallback   = "http://zig.bcr.ist/" + zigArchive + "?source=legion"
 	zigNextURL    = zigPrefix + zigNextPath
 	zigNextMirror = mirrorPrefix + "ziglang.org/" + zigNextPath
 )
@@ -512,25 +513,33 @@ download(name = "fixture_zig_next", url = %q, sha256 = %q)
 			output:  []string{"Checksum was " + other.integrity() + " but wanted " + good.integrity()},
 		},
 		{
-			name:    "the mirror serves Zig 0.15.2, and ziglang.org is not asked",
+			name:    "the first mirror serves Zig 0.15.2, and the other URLs are not asked",
 			source:  zig,
-			routes:  map[string]answer{zigMirror: serve(zigGood), zigURL: missing},
+			routes:  map[string]answer{zigMirror: serve(zigGood), zigFallback: missing, zigURL: missing},
 			fetched: true,
 			asked:   []string{zigMirror},
 		},
 		{
-			name:    "the mirror lacks Zig 0.15.2, and ziglang.org serves it",
+			name:    "the second mirror serves Zig 0.15.2 when the first misses",
 			source:  zig,
-			routes:  map[string]answer{zigMirror: missing, zigURL: serve(zigGood)},
+			routes:  map[string]answer{zigMirror: missing, zigFallback: serve(zigGood), zigURL: missing},
 			fetched: true,
-			asked:   []string{zigMirror, zigURL},
+			asked:   []string{zigMirror, zigFallback},
 			output:  []string{"Download from " + zigMirror + " failed"},
 		},
 		{
-			name:   "the mirror serves wrong Zig 0.15.2 bytes, and ziglang.org serves nothing",
+			name:    "both mirrors miss Zig 0.15.2, and ziglang.org serves it",
+			source:  zig,
+			routes:  map[string]answer{zigMirror: missing, zigFallback: missing, zigURL: serve(zigGood)},
+			fetched: true,
+			asked:   []string{zigMirror, zigFallback, zigURL},
+			output:  []string{"Download from " + zigMirror + " failed", "Download from " + zigFallback + " failed"},
+		},
+		{
+			name:   "the first mirror serves wrong Zig 0.15.2 bytes, and the remaining URLs miss",
 			source: zig,
-			routes: map[string]answer{zigMirror: serve(zigWrong), zigURL: missing},
-			asked:  []string{zigMirror, zigURL},
+			routes: map[string]answer{zigMirror: serve(zigWrong), zigFallback: missing, zigURL: missing},
+			asked:  []string{zigMirror, zigFallback, zigURL},
 			output: []string{"Checksum was " + zigWrong.sha256 + " but wanted " + zigGood.sha256},
 		},
 	}

@@ -88,7 +88,9 @@ It records those names in `run.json` even if one does not produce a result.
 The directory is relative to the repository root; optional `.` and empty path components do not change which module a step selects.
 Before the steps run, the Job reads the Go test rules of those packages in the tested checkout.
 It builds the declared standalone fixtures for the `legion`, `dispatch`, and `quality` commands, the stock GitHub CLI programs, and the pinned database programs for `ompsessions`.
-Fixture builds use the GitHub CI downloader rules to try Bazel's mirror before the origin for Zig 0.15.2.
+Fixture and service input builds keep a downloader configuration set by a direct `common` or `build` option in the tested checkout's `.bazelrc`.
+Otherwise the Job passes the staged configuration, so older commits still use the shared mirrors.
+If the staged configuration is missing or unreadable, setup exits 3 before Go tests run even when the checkout sets its own configuration.
 The Job passes `--config=race` to Bazel for a `--race` Job.
 It sets fixture variables for the steps that use them, unless the caller sets a `LEGION_` fixture variable with `--env`.
 The Job streams fixture progress to the test container's log.

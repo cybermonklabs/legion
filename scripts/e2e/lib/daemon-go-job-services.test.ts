@@ -154,6 +154,58 @@ gate.test(
   }
 );
 
+for (const ownConfig of [false, true]) {
+  gate.test(
+    `service input lookup ${ownConfig ? "keeps the checkout's" : "uses the staged"} downloader config`,
+    () => {
+      if (python === null) throw new Error("python tool missing");
+      const root = scratch();
+      mkdirSync(join(root, "fixtures"));
+      if (ownConfig) {
+        writeFileSync(join(root, ".bazelrc"), "common --downloader_config=local.cfg\n");
+        writeFileSync(join(root, "local.cfg"), "");
+      }
+      const result = Bun.spawnSync(
+        [
+          python,
+          "-c",
+          `
+import json, runpy, sys
+from pathlib import Path
+from types import SimpleNamespace
+program = Path(sys.argv[1])
+sys.path.insert(0, str(program.parent))
+service_inputs = runpy.run_path(str(program))["service_inputs"]
+service = ${JSON.stringify(eventNats)}
+rules = {service: SimpleNamespace(attrs={"env": {"stringDictValue": []}})}
+scope = service_inputs.__globals__
+scope["RuleGraph"] = SimpleNamespace(load=lambda **_: SimpleNamespace(rules=rules))
+def build_outputs(bazel, flags, targets):
+    assert targets == ["//bazel/redpanda:connect", "//bazel/tools:nats_server_2_15_4"], targets
+    print(json.dumps(flags))
+    paths = {}
+    for target in targets:
+        path = Path.cwd() / target.split(":")[1]
+        path.write_text("#!/bin/sh\\nexit 0\\n")
+        path.chmod(0o755)
+        paths[target] = path
+    return paths, Path.cwd()
+scope["build_outputs"] = build_outputs
+service_inputs(Path.cwd() / "service-inputs.json", [service])
+`,
+          join(import.meta.dir, "daemon-go-job-fixtures.py"),
+        ],
+        { cwd: root, env: { PATH: process.env.PATH, PYTHONDONTWRITEBYTECODE: "1" } }
+      );
+      expect(result.stderr.toString()).toContain("Bazel service input preparation:");
+      expect(result.exitCode).toBe(0);
+      expect(JSON.parse(result.stdout.toString())).toEqual(
+        ownConfig ? [] : [`--downloader_config=${join(root, "fixtures/bazel-downloader.cfg")}`]
+      );
+    }
+  );
+}
+
 function sampleMemory(statuses: string[], cgroupFiles: Record<string, number> = {}) {
   if (python === null) throw new Error("python3 is not on this host");
   const root = scratch();

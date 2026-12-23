@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -143,6 +144,7 @@ def service_inputs(cache, services):
     if not missing:
         return
     started = time.monotonic()
+    flags = downloader_flags(cache.parent / "fixtures")
     graph = RuleGraph.load(pattern="set(" + " ".join(map(json.dumps, sorted(missing))) + ")")
     envs, configs = {}, {}
     for service in sorted(missing):
@@ -161,7 +163,6 @@ def service_inputs(cache, services):
     needed = sorted(targets - files.keys())
     if needed:
         bazel = [os.environ.get("BAZEL", "bazel")]
-        flags = [f"--downloader_config={downloader_config(cache.parent / 'fixtures')}"]
         paths, root = build_outputs(bazel, flags, needed)
         for target in needed:
             path = paths.get(target)
@@ -246,14 +247,41 @@ def step_env(step, paths, root, errors):
     return b"".join(f"{key}={value}\0".encode() for key, value in env.items())
 
 
-def downloader_config(directory):
+def checkout_sets_downloader_config():
+    rc = Path(".bazelrc")
+    if not rc.is_file():
+        return False
+    for line in rc.read_text().splitlines():
+        if "--downloader_config" not in line:
+            continue
+        tokens = shlex.split(line, comments=True)
+        if tokens and tokens[0] in {"common", "build"} and any(
+            flag == "--downloader_config" or flag.startswith("--downloader_config=") for flag in tokens[1:]
+        ):
+            return True
+    return False
+
+
+def downloader_flags(directory):
     writer = TOOLS / ".github/actions/setup-bazel/home-rc.sh"
-    return subprocess.check_output(["bash", str(writer)],
-                                   env={**os.environ, "HOME": str(directory), "RUNNER_TEMP": str(directory)},
-                                   text=True).strip()
+    source = writer.with_name("downloader.cfg")
+    with source.open("rb") as staged:
+        staged.read(1)
+    if checkout_sets_downloader_config():
+        print("Bazel fixture builds use the tested checkout's downloader configuration.", file=sys.stderr)
+        return []
+    try:
+        config = subprocess.check_output(["bash", str(writer)],
+                                         env={**os.environ, "HOME": str(directory), "RUNNER_TEMP": str(directory)},
+                                         text=True).strip()
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ValueError(f"Could not prepare the Bazel downloader configuration from {source}: {error}") from error
+    print(f"Bazel fixture builds use {config}, copied from {source}.", file=sys.stderr)
+    return [f"--downloader_config={config}"]
 
 
 def prepare(directory, config):
+    flags = downloader_flags(directory)
     groups = step_packages(config["steps"])
     packages = {label for group in groups for label in group.values() if label is not None}
     patterns = [f"{package}:*" for package in sorted(packages)
@@ -272,12 +300,6 @@ def prepare(directory, config):
     paths, root = {}, None
     failed = {}
     if batches:
-        flags = []
-        try:
-            flags.append(f"--downloader_config={downloader_config(directory)}")
-        except (OSError, subprocess.CalledProcessError) as error:
-            print(error, file=sys.stderr)
-            notices.append("The Job could not write the Bazel downloader configuration. It builds fixtures without it.")
         if config.get("race"):
             flags.append("--config=race")
         bazel = [os.environ.get("BAZEL", "bazel"), "--batch"]
