@@ -48,8 +48,6 @@ func (ti *serviceTokenIssuer) verifier(t *testing.T) *oidc.VerifierSet {
 	return oidc.NewVerifierSet([]oidc.NamedIssuer{{URL: ti.URL()}}, serviceTokenAudience)
 }
 
-// discoveredVerifier is verifier with its issuer already discovered, so a test that runs on a fake
-// clock, or reads claims directly, never waits on discovery.
 func (ti *serviceTokenIssuer) discoveredVerifier(t *testing.T) *oidc.VerifierSet {
 	t.Helper()
 	verifier := ti.verifier(t)

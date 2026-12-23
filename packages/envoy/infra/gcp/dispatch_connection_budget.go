@@ -10,34 +10,19 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// postgresReservedConnections is the connections PostgreSQL keeps out of max_connections from a
-// login that holds no superuser: superuser_reserved_connections at its default 3, and PostgreSQL
-// 16's reserved_connections at its default 0. The instance's budget for Dispatch is
-// connectionBudget's maxConnections less its otherDatabases less these.
 const postgresReservedConnections = 3
 
-// dispatchServerRole is the key of connectionBudget's roles whose processes are the app
-// Deployment's pods: the one key roles requires, and the budget DISPATCH_CONNECTION_BUDGET renders.
 const dispatchServerRole = "server"
 
-// dispatchConnectionBudget is connectionBudget as the app's envoy-dispatch container takes it:
-// budget is roles.server, DISPATCH_CONNECTION_BUDGET, and processes the most of the server's
-// processes (its app pods, and with migrateStep the migrate Job) that hold connections at one time,
-// DISPATCH_CONNECTION_PROCESSES. The zero value is no block, where
-// neither renders; a block sets both to at least 1.
 type dispatchConnectionBudget struct {
 	budget, processes int
 }
 
-// connectionTerm is one kind of process in the budget's account: count processes, each opening up
-// to connections.
 type connectionTerm struct {
 	kind               string
 	count, connections int
 }
 
-// held is the most connections the term's processes hold together, exact at any count: a product
-// taken in int wraps past math.MaxInt and could fall under the budget it passes.
 func (t connectionTerm) held() *big.Int {
 	return new(big.Int).Mul(big.NewInt(int64(t.count)), big.NewInt(int64(t.connections)))
 }
@@ -47,17 +32,6 @@ func (t connectionTerm) String() string {
 	return fmt.Sprintf("%s %d × %d", t.kind, t.count, t.connections)
 }
 
-// dispatchServerProcesses are the server's processes that can hold connections at one time, by
-// kind: the app pods, at dispatchConnectionsPerPod each, for the update rule the app Deployment
-// renders with, the strategy its replica count gives it (dispatchStrategyFor), or the writer
-// hold's (heldReplacementStrategy) under replaceUnderHold, and with migrateStep the migrate Job at
-// migrateJobConnections. A rolling update runs the replicas new pods and the maxSurge pods above
-// them, while up to as many old pods as the replicas are still in their grace period, each holding
-// its connections until its server stops; maxUnavailable lets an old pod go sooner, never more of
-// them. A Recreate roll starts no new pod until every old pod has gone, so it runs the replicas pods
-// alone. The migrate Job runs beside the earlier build's pods before the roll, and can run beside a
-// roll that an earlier apply left unfinished, so the roll counts it in every rule; a
-// migrateJobConnections of 0, as without migrateStep, adds no term.
 func dispatchServerProcesses(replicas int, replaceUnderHold bool, migrateJobConnections int) []connectionTerm {
 	strategy := dispatchStrategyFor(replicas)
 	if replaceUnderHold {
@@ -79,16 +53,6 @@ func dispatchServerProcesses(replicas int, replaceUnderHold bool, migrateJobConn
 	return terms
 }
 
-// newDispatchConnectionBudget resolves connectionBudget for the app's replicas and update rule, as
-// newDispatchSettings resolved them: the zero value, rendering nothing and checking nothing, when
-// the block is unset. A block refuseDispatchConnectionBudget refuses is refused first. Then two
-// checks, each a core.InputError whose message carries the whole account: the server's processes
-// (dispatchServerProcesses, the migrate Job's migrateJobConnections among them) passing
-// roles.server, which names connectionBudget.roles; and every role's budget with every other
-// process's count times its connections passing the instance's budget, maxConnections less
-// otherDatabases less postgresReservedConnections, which names connectionBudget. The instance
-// counts each role at its budget, the most its processes may hold, so a role the component runs no
-// Deployment for counts there alone. Each sum is exact (held), so no value wraps past a budget.
 func newDispatchConnectionBudget(args *DispatchArgs, replicas int, replaceUnderHold bool, migrateJobConnections int) (dispatchConnectionBudget, error) {
 	b := args.ConnectionBudget
 	if b == nil {
@@ -132,19 +96,9 @@ func newDispatchConnectionBudget(args *DispatchArgs, replicas int, replaceUnderH
 			"connectionBudget's roles and other processes can hold %d connections, above the instance's budget of %d: %s; raise maxConnections, or lower a role's budget or another process's count or connections",
 			instanceHeld, instanceBudget, account)
 	}
-	// processes is at most serverHeld, which roles.server, an int, holds.
 	return dispatchConnectionBudget{budget: serverBudget, processes: int(processes.Int64())}, nil
 }
 
-// refuseDispatchConnectionBudget refuses a block whose account cannot be made: a maxConnections
-// below 1, which no instance runs with; a negative otherDatabases; roles without server, whose
-// budget the app's pods are checked against and DISPATCH_CONNECTION_BUDGET renders; a role with no
-// name, which the account could not name, or a role's budget below 1; and a process with no kind,
-// which the account could not name, or with a count or connections below 1, which would count
-// nothing. Each refusal is a core.InputError naming the
-// input as the schema does, roles and otherProcesses by their own names, and its message names
-// the entry. dispatchSeededInput has refused a seed in a role's name or a kind already, so a
-// refusal may quote one.
 func refuseDispatchConnectionBudget(b *DispatchConnectionBudgetArgs) error {
 	if b.MaxConnections < 1 {
 		return core.InputErrorf("connectionBudget.maxConnections", "connectionBudget.maxConnections %d is below 1: it is the instance's max_connections", b.MaxConnections)
@@ -178,9 +132,6 @@ func refuseDispatchConnectionBudget(b *DispatchConnectionBudgetArgs) error {
 	return nil
 }
 
-// dispatchConnectionRoles are the names of roles, which holds server, in the order the account
-// lists them: server first, then every other role by name, so a refusal reads the same on every
-// run.
 func dispatchConnectionRoles(roles map[string]int) []string {
 	names := []string{dispatchServerRole}
 	for _, name := range slices.Sorted(maps.Keys(roles)) {

@@ -183,11 +183,9 @@ func TestEveryLineTheRouterWritesIsCharged(t *testing.T) {
 		return func(*testing.T) *http.Request { return httptest.NewRequest(method, target, nil) }
 	}
 	for _, row := range []struct {
-		name string
-		// configure changes the router's options from newTestRouterWith's, nil for none.
-		configure func(*AppContextOptions)
-		request   func(*testing.T) *http.Request
-		// route is the route the one line names, and kind and key the charge's.
+		name             string
+		configure        func(*AppContextOptions)
+		request          func(*testing.T) *http.Request
 		route, kind, key string
 	}{
 		{"an API route", nil, asPerson(http.MethodGet, "http://dispatch.test/api/v1/whoami"), "/api/v1/whoami", "person", person},

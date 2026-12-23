@@ -119,10 +119,6 @@ func refreshSearchTermStatsBeforeSnapshots(ctx context.Context, pool *store.Pool
 	return items, tx.Commit(ctx)
 }
 
-// lockSearchTermTotalsBeforeSnapshots takes project's totals row in tx with that release's row
-// lock (searchTermTotalsLockBeforeSnapshots), a wait that lifts the session's default
-// statement_timeout and keeps any bound the transaction set of its own (store.ExecLockWait): a
-// refresh of the same project ahead holds the row through its whole transaction.
 func lockSearchTermTotalsBeforeSnapshots(ctx context.Context, tx pgx.Tx, project string) error {
 	return store.ExecLockWait(ctx, tx, searchTermTotalsLockBeforeSnapshots, project)
 }

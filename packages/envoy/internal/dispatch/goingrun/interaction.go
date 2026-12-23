@@ -73,8 +73,6 @@ func Sweep(ctx context.Context, pool *store.Pool) error {
 	return errors.Join(failed...)
 }
 
-// interactionNodeTaken is graphstore.NodeRowLockSQL taken without waiting: a row another
-// transaction holds is skipped, and no row is taken.
 const interactionNodeTaken = graphstore.NodeRowLockSQL + ` skip locked`
 
 // Take the person lock, then existing graph nodes, then run rows. Skip the whole conversation

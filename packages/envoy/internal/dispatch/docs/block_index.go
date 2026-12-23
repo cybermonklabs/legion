@@ -637,9 +637,7 @@ func (owner wholeTextOwner) listOwners(ctx context.Context, pool *store.Pool, af
 	return keys, nil
 }
 
-// ownersStatementTimeout is the statement_timeout of the read of a kind's window owners (owners),
-// past the role's default.
-const ownersStatementTimeout = 140 * time.Second // twice 67 s, the top of the band production's longest fell in (16.8 to 67 s), rounded up to 10 s (Query Insights)
+const ownersStatementTimeout = 140 * time.Second
 
 func (owner wholeTextOwner) ownersRead(after string, limit int, keys *[]string) *pgx.Batch {
 	batch := &pgx.Batch{}
@@ -838,8 +836,6 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		return false, false, err
 	}
 	defer tx.Rollback(ctx)
-	// Every statement of the transaction runs under wholeVersionStatementTimeout from its begin, so
-	// the index of the version sets no bound of its own (withWholeVersionBound).
 	queued, _ := queueWrites(withWholeVersionBound(ctx), tx)
 	owner, _, err := lockArtifactOwner(queued, tx, document.id)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1004,6 +1000,4 @@ func versionEventID(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifac
 	return eventID, nil
 }
 
-// versionEventStatementTimeout is the statement_timeout of versionEventID's read, past the role's
-// default.
-const versionEventStatementTimeout = 140 * time.Second // twice 67 s, the top of the band production's longest fell in (16.8 to 67 s), rounded up to 10 s (Query Insights)
+const versionEventStatementTimeout = 140 * time.Second

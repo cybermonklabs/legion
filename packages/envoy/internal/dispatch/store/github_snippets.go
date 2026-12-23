@@ -251,9 +251,6 @@ func (s GitHubSnippets) Publish(ctx context.Context, c GitHubReadClaim, result G
 	return true, tx.Commit(ctx)
 }
 
-// lockSnippetCachePublication takes the lock that serializes the snippet cache's publication and
-// pruning, waiting past the role's default statement_timeout (ExecLockWait): another Publish holds
-// it through the inserts and prunes of its whole transaction.
 func lockSnippetCachePublication(ctx context.Context, tx pgx.Tx) error {
 	return ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('dispatch-github-snippet-cache'), 0)`)
 }

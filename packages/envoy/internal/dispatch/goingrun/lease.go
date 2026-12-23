@@ -28,9 +28,6 @@ const (
 		greatest(` + workingBudgetMS + ` - coalesce((r.budget_used->>'working_ms')::bigint, 0), 0) / 1000.0)`
 )
 
-// lockInstanceRuns takes, for the rest of tx, the lock of instance's working runs: another claim or
-// renewal by that instance holds it to its commit. The wait lifts the session's default
-// statement_timeout while keeping any bound the transaction set of its own (store.ExecLockWait).
 func lockInstanceRuns(ctx context.Context, tx pgx.Tx, instance string) error {
 	return store.ExecLockWait(ctx, tx, instanceLock, instance)
 }

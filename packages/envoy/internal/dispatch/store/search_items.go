@@ -383,9 +383,6 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 // row and waits on nothing of the table's.
 const lockSearchItemsQuery = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
 
-// lockSearchItems takes the search items lock (lockSearchItemsQuery) in tx, a wait that lifts the
-// session's default statement_timeout and keeps any bound the transaction set of its own
-// (ExecLockWait): a fill batch or a worker batch ahead holds it through its whole transaction.
 func lockSearchItems(ctx context.Context, tx pgx.Tx) error {
 	if err := ExecLockWait(ctx, tx, lockSearchItemsQuery); err != nil {
 		return fmt.Errorf("take the search items lock: %w", err)

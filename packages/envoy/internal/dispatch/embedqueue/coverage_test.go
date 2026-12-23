@@ -131,8 +131,6 @@ func mustExec(t *testing.T, q querier, sql string, args ...any) {
 	}
 }
 
-// mustMaintain runs sql, a VACUUM or an ANALYZE of a test's setup, as mustExec does, on a session
-// of its own with no statement bound (testdb.ExecSetupMaintenance).
 func mustMaintain(t *testing.T, pool *store.Pool, sql string) {
 	t.Helper()
 	if err := testdb.ExecSetupMaintenance(context.Background(), pool, sql); err != nil {

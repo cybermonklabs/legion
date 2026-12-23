@@ -846,7 +846,6 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed inside the existing cluster's location", "existingCluster.location", func(a *gcp.DispatchArgs) {
 			a.ExistingCluster = &gcp.DispatchClusterArgs{Name: "example-existing", Location: "us-" + lower + "1"}
 		}},
-		// A role's name is named by roles alone, so the refusal never quotes it.
 		{"a lowercase seed as a connection budget role's name", "connectionBudget.roles", func(a *gcp.DispatchArgs) {
 			a.ConnectionBudget = &gcp.DispatchConnectionBudgetArgs{MaxConnections: 800, Roles: map[string]int{"server": 121, lower: 1}}
 		}},

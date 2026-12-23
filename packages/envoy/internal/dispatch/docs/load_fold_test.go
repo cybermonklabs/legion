@@ -260,9 +260,7 @@ type boundedStatement struct {
 	deadline time.Time
 	left     time.Duration
 	conn     *pgx.Conn
-	// settled is whether conn answered outside a transaction after the statement ran, which ends a
-	// bound the statement set for its transaction alone.
-	settled bool
+	settled  bool
 }
 
 func (w *waitBounds) record(ctx context.Context, conn *pgx.Conn, statements ...string) {

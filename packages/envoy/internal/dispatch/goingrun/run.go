@@ -38,9 +38,6 @@ var (
 	ErrNotEnded  = errors.New("the run has not ended")
 )
 
-// lockPersonRuns takes, for the rest of tx, the lock of login's runs: another create or renewal for
-// that person holds it to its commit. The wait lifts the session's default statement_timeout while
-// keeping any bound the transaction set of its own (store.ExecLockWait).
 func lockPersonRuns(ctx context.Context, tx pgx.Tx, login string) error {
 	return store.ExecLockWait(ctx, tx, personLock, login)
 }

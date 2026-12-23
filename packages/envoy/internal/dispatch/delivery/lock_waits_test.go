@@ -20,7 +20,6 @@ import (
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	database := storetest.Open(t)
-	// The facts lock is a row lock: the row it locks must be there.
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into pull_request_window_facts (repo, number, head_sha) values ('example/wait', 7, 'head-7')`); err != nil {
 		t.Fatalf("seed the facts row the facts lock holds: %v", err)

@@ -821,10 +821,6 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		appEnv = append(appEnv, valueEnv("DISPATCH_API_V1_END", s.apiV1End))
 	}
 	if s.connectionBudget.budget > 0 {
-		// The connection budget envoy-dispatch checks before it opens a pool: roles.server, and
-		// the most of the server's processes that hold connections at one time
-		// (newDispatchConnectionBudget). It renders last, and only with connectionBudget, so a
-		// deployment that leaves the block unset renders the pod it always had.
 		appEnv = append(appEnv, valueEnv("DISPATCH_CONNECTION_BUDGET", strconv.Itoa(s.connectionBudget.budget)),
 			valueEnv("DISPATCH_CONNECTION_PROCESSES", strconv.Itoa(s.connectionBudget.processes)))
 	}

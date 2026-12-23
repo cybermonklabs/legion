@@ -27,8 +27,6 @@ func TestTheREADMEsConnectionBaselineIsThisBuilds(t *testing.T) {
 	require.NoError(t, err)
 	text := string(readme)
 	const replicas, pods = 2, 5
-	// today is the instance budget the README computes from production's max_connections 800,
-	// otherDatabases 165 and PostgreSQL's 3.
 	const today = 800 - 165 - postgresReservedConnections
 	server := pods * dispatchConnectionsPerPod
 
@@ -42,8 +40,6 @@ func TestTheREADMEsConnectionBaselineIsThisBuilds(t *testing.T) {
 	} {
 		require.True(t, strings.Contains(text, sentence), "infra/docs/gcp-dispatch-inputs.md's connection baseline no longer says: %s", sentence)
 	}
-	// A pool's size is named by its constant, never written as a number that the next pool change
-	// leaves stale: the baseline states no "pool's <n>".
 	require.False(t, regexp.MustCompile("pool's [0-9]").MatchString(text), "infra/docs/gcp-dispatch-inputs.md states a pool's size as a number; name its constant")
 
 	block := regexp.MustCompile("(?s)```yaml\n(connectionBudget:\n.*?)```").FindStringSubmatch(text)
@@ -82,9 +78,6 @@ func TestTheREADMEsConnectionBaselineIsThisBuilds(t *testing.T) {
 
 	require.Equal(t, server, got.budget, "the app pods render roles.server, %d", server)
 
-	// The migrateStep sentence: the same block with roles.server and maxConnections each one
-	// dispatchConnectionsPerPod higher holds the migrate Job as a sixth process, and a roles.server
-	// one connection lower is refused, naming 6 × dispatchConnectionsPerPod as the least that fits.
 	withJob := *args.ConnectionBudget
 	withJob.MaxConnections += dispatchConnectionsPerPod
 	withJob.Roles = maps.Clone(b.Roles)

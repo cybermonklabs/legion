@@ -2494,9 +2494,7 @@ func versionInsert(artifactID, markdown string, authors []model.Actor, number in
 	}, nil
 }
 
-// versionInsertStatementTimeout is the statement_timeout of a document version's insert
-// (versionInsert), past the role's default.
-const versionInsertStatementTimeout = 150 * time.Second // twice 73.3 s, production's longest, rounded up to 10 s (Query Insights and pg_stat_statements)
+const versionInsertStatementTimeout = 150 * time.Second
 
 func versionSlot(ctx context.Context, tx pgx.Tx, artifactID string) (int, time.Time, error) {
 	if ledger := queueFor(ctx, tx); ledger != nil {

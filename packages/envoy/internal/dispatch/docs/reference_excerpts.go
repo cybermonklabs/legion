@@ -52,8 +52,6 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err := queueDocumentIndexOwed(ctx, tx, artifactID, s.markingRule); err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	// It reads the document's whole stored index and every block's typed facts, so it runs under
-	// the bound of a whole version's index (boundWholeVersionIndex).
 	end, err := boundWholeVersionIndex(ctx, tx)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
@@ -114,24 +112,8 @@ func offsetBlocks(offsets []pmdoc.BlockOffset) []model.ArtifactBlock {
 	return blocks
 }
 
-// wholeVersionBeginQuery begins a transaction that indexes a whole version of a document and whose
-// waits need not stay unbounded - a settlement's (settleRoomWithin), the block-index
-// reconciliation's (indexOwedDocument) - with wholeVersionStatementTimeout in force for every
-// statement of it, its reads and its write phase, before any of them runs: one query of the simple
-// protocol, which pgx sends for a begin query that carries no argument (pgx.TxOptions.BeginQuery),
-// so the bound takes no round trip of its own. A statement in it that keeps a bound of its own (the
-// version insert, the tuple append) gives the transaction this bound back after it
-// (store.WriteBatch.QueueStatementTimeout), and each of its lock waits keeps this bound
-// (store.ExecLockWait), so such a transaction waits for its document's locks up to
-// wholeVersionStatementTimeout, not without limit.
 var wholeVersionBeginQuery = "begin; " + store.StatementTimeoutSetting(wholeVersionStatementTimeout)
 
-// wholeVersionStatementTimeout is the statement_timeout of each statement that indexes a whole
-// version of a document, past the role's default (store.RoleStatementTimeout): the index's reads
-// and writes grow with the version's blocks, and a 150,000-block version's settlement measured its
-// graph_nodes insert at 17.8 s and its document_blocks insert at 23.1 s alone on a build runner,
-// and past 30 s under load. It is the bound of the version's insert, and more than three times the
-// longest hold of a document's owner lock measured, 44 s, by a block-index pass.
 const wholeVersionStatementTimeout = versionInsertStatementTimeout
 
 func withWholeVersionBound(ctx context.Context) context.Context {
@@ -145,24 +127,11 @@ func underWholeVersionBound(ctx context.Context) bool {
 
 type wholeVersionBound struct{}
 
-// The settings boundWholeVersionIndex keeps the bound in force before an index in, transaction-local:
-// one for the index's reads and one for its writes, since writes that run at once run inside the
-// reads' bound (joinAtOnce). Neither is the one setting store.QueueStatementTimeout and the lock
-// waits keep theirs in, so a statement inside that keeps a bound of its own, or waits for a lock,
-// does not overwrite the bound these give back.
 const (
 	wholeVersionReadsBefore = "dispatch.whole_version_reads_before"
 	wholeVersionWriteBefore = "dispatch.whole_version_write_before"
 )
 
-// boundWholeVersionIndex runs the index of a whole version that its caller runs next in tx, its
-// reads and every write it queues, under wholeVersionStatementTimeout, where wholeVersionBeginQuery
-// did not begin ctx's transaction (underWholeVersionBound): it sets that bound now for the reads, in
-// one round trip, and queues a statement that sets it for the writes (write), keeping each bound in
-// force before in a setting of its own. It answers end, which the caller runs once it has queued
-// the index's last write: end queues the give-back of the writes' earlier bound, so the statements
-// queued after them keep theirs whenever the write phase runs, and gives the reads' earlier bound
-// back now, so the transaction's other statements and its lock waits keep theirs.
 func boundWholeVersionIndex(ctx context.Context, tx pgx.Tx) (end func() error, err error) {
 	if underWholeVersionBound(ctx) {
 		return func() error { return nil }, nil
@@ -277,10 +246,6 @@ func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifac
 	return changes, endWholeVersionIndex(ctx, tx, end, clearOwed)
 }
 
-// endWholeVersionIndex runs end, the end of a whole version's index (boundWholeVersionIndex), and
-// then queues clearOwed, the excerpt clear the index's references owe where it is not nil
-// (replaceVersionRefs): the clear's lock wait runs under the bound the transaction had before the
-// index, so a wait the transaction's own bound lifts stays unbounded.
 func endWholeVersionIndex(ctx context.Context, tx pgx.Tx, end func() error, clearOwed WriteStep) error {
 	if err := end(); err != nil {
 		return err

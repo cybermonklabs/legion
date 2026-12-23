@@ -114,7 +114,6 @@ func buildPrioritiesReadCorpus(t *testing.T, ctx context.Context, database *stor
 		connection.Release()
 		return fmt.Errorf("configure the priorities corpus: %w", err)
 	}
-	// Loads 15,771 issues and 699,947 events with statement_timeout off; the reads under test keep the role's default.
 	if err := storetest.WithoutStatementTimeout(ctx, connection, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, prioritiesReadCorpusSQL)
 		return err

@@ -66,11 +66,6 @@ func concurrentIndex(sql string) (concurrentStatement, error) {
 	return admitted, nil
 }
 
-// declarationRefusal refuses a statement bound declared (-- pgmigrate:statement-timeout) on a
-// concurrent build: a build runs with no statement bound (indexBuildSettings), so the declaration
-// would read as a bound the build never runs under, and a bound that ended a build before it
-// commits would leave its index INVALID. A drop takes its declaration (buildStatementTimeout).
-// Load and ExecNonTransactional call it, so a set that LoadBuilt reads unchecked is refused too.
 func (s concurrentStatement) declarationRefusal(declared time.Duration) error {
 	if s.Drop || declared == 0 {
 		return nil
@@ -312,7 +307,6 @@ func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration M
 	for _, s := range pinned {
 		names = append(names, s.name)
 	}
-	// A drop sets statement_timeout below; a build's indexBuildSettingNames name it already.
 	if statement.Drop {
 		names = append(names, "statement_timeout")
 	} else {
@@ -392,9 +386,6 @@ func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration M
 	return execErr
 }
 
-// buildStatementTimeout is the statement_timeout ExecNonTransactional runs m's concurrent index
-// drop under: the bound m declares (Migration.StatementTimeout), else IndexBuildStatementTimeout. A
-// build runs with none (indexBuildSettings).
 func (m Migration) buildStatementTimeout() time.Duration {
 	return cmp.Or(m.StatementTimeout, IndexBuildStatementTimeout)
 }

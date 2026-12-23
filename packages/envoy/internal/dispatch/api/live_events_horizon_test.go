@@ -532,8 +532,6 @@ func TestTheRelaysFirstStartDoesNotReadTheWholeEventLogWhileAWriterFromBeforeBoo
 	}}, nil)
 	testwait.Receive(t, "the server's boot mark", rig.served.bootMark)
 	issue := createPlainIssue(t, rig.handler, "TEST")
-	// The fill writes 200,000 events in one statement, a fixture no production statement writes,
-	// so it runs with the statement_timeout off in a transaction of its own.
 	if err := storetest.WithoutStatementTimeout(t.Context(), rig.database.Pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(t.Context(), `
 		insert into events (seq, type, actor, payload, notify, published_at)
@@ -660,8 +658,6 @@ func TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromB
 	const logSize = 200_000
 	first, database, _ := newTestServer(t, testServerOptions{store: countedStore(t)})
 	issue := createPlainIssue(t, first, "TEST")
-	// The fill writes 200,000 events in one statement, a fixture no production statement writes,
-	// so it runs with the statement_timeout off in a transaction of its own.
 	if err := storetest.WithoutStatementTimeout(t.Context(), database.Pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(t.Context(), `
 		insert into events (seq, type, actor, payload, notify, published_at)

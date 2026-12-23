@@ -496,8 +496,6 @@ func requireOneRow(t *testing.T, run *consumer, what, statement string, args ...
 	}
 }
 
-// passStatementRecorder records individual queries and every statement returned by a batch.
-// ExecLockWait sends the cursor lock and its setting statements in one batch.
 type passStatementRecorder struct {
 	storetest.StatementRecorder
 }

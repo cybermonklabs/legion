@@ -104,9 +104,6 @@ func TestEveryGeneratedNearCopyTitleIsWrittenByItsTokens(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	titles := generatedNearCopyTitles(6924, 2000)
-	// The read tokenizes 2,000 titles in one statement, a batch no production read sends, so it
-	// runs in a transaction of its own with the statement_timeout off, which the role's default
-	// would otherwise cut on a busy runner.
 	tx, err := database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatalf("begin the read of the titles: %v", err)

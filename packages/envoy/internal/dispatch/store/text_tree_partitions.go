@@ -605,12 +605,6 @@ func finalizePendingTextTreePartition(ctx context.Context, conn *pgxpool.Conn, n
 // and made a new one - or the table is gone or attached, it attaches nothing. An attach that fails
 // ends the pass or the ensure; the table stays standalone, and the next ensure of its version drops
 // it and makes the partition afresh.
-//
-// The ATTACH, the transaction's last statement, runs under the detach's statement_timeout
-// (textTreeDetachStatementTimeout), set local before it, and not under the connection's own: the
-// boot repairs on the shared pool, whose sessions opened after the role-default migration start at
-// the role's default (RoleStatementTimeout), and the fill pass on the display tree pool
-// (TextTreeStatementTimeout).
 func attachPendingTextTreePartitionAgain(ctx context.Context, pool *Pool, p TextTreePartition) error {
 	return withTextTreePartitionKeyHeld(ctx, pool, func(conn *pgxpool.Conn) error {
 		if err := finalizePendingTextTreePartition(ctx, conn, p.Name); err != nil {

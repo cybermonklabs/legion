@@ -715,9 +715,6 @@ func settledNothingToEmbed(identity string) string {
 // whether a row has nothing to embed and the content_hash settling records are read from the
 // same text: a write landing after head picked the row waits for this statement, and its own
 // trigger makes the row pending again with the new text.
-//
-// The statement runs under scanStatementTimeout, sent in one pipeline after the set_config that
-// sets it (boundOnPool), so it costs the one round trip it costs alone.
 func scanPending(ctx context.Context, deps Deps) (pending []pendingRow, settled int, err error) {
 	scan := func(rows pgx.Rows) error {
 		for rows.Next() {
@@ -764,20 +761,10 @@ func scanPending(ctx context.Context, deps Deps) (pending []pendingRow, settled 
 }
 
 const (
-	// scanStatementTimeout is the statement_timeout of scanPending's statement, past the role's
-	// default.
-	scanStatementTimeout = 140 * time.Second // twice 67 s, the top of the band production's longest fell in (16.8 to 67 s), rounded up to 10 s (Query Insights)
-	// commitStatementTimeout is the statement_timeout of commitEmbeddings' statement, past the
-	// role's default.
-	commitStatementTimeout = 110 * time.Second // twice 53.2 s, production's longest, rounded up to 10 s (Query Insights and pg_stat_statements)
+	scanStatementTimeout   = 140 * time.Second
+	commitStatementTimeout = 110 * time.Second
 )
 
-// boundOnPool runs one statement of the queue's, sql with args, on deps' pool under a
-// statement_timeout of bound, and hands its rows to read: one pipeline of the set_config that sets
-// the bound (store.StatementTimeoutConfig) and the statement, which Postgres runs in one implicit
-// transaction of their own, committed as the pipeline ends, so the bound holds that statement
-// alone, the pooled connection carries it no further, and the statement costs the one round trip
-// it costs alone. It answers the first failure, read's own included.
 func boundOnPool(ctx context.Context, deps Deps, bound time.Duration, read func(pgx.Rows) error, sql string, args ...any) error {
 	batch := &pgx.Batch{}
 	batch.Queue(store.StatementTimeoutConfig(bound))

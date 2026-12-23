@@ -110,10 +110,6 @@ func recountSchedule(timeout time.Duration) (interval, jitter time.Duration) {
 // share (pg_advisory_xact_lock), which ends with the transaction that took it.
 const countsLock = `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`
 
-// lockCounts takes countsLock in tx, a wait that lifts only the session's default
-// statement_timeout and so keeps the bound a counts transaction sets of its own before it
-// (countsTransaction, store.ExecLockWait): the fold, the recount or the fill ahead holds the lock
-// through its whole transaction.
 func lockCounts(ctx context.Context, tx pgx.Tx) error {
 	if err := store.ExecLockWait(ctx, tx, countsLock); err != nil {
 		return fmt.Errorf("take the counts lock: %w", err)

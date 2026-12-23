@@ -120,8 +120,6 @@ import (
 // and no test whose name ends in PastTheRolesDefault.
 var Analyzer = newAnalyzer(HelperSites, Exemptions, LockFunctions)
 
-// newAnalyzer is the rule over helperSites, exemptions and lockFunctions: the module's own
-// (HelperSites, Exemptions, LockFunctions), or a test's.
 func newAnalyzer(helperSites map[string][]string, exemptions map[string]map[string][]exemption, lockFunctions []string) *analysis.Analyzer {
 	listed := rules{helperSites: helperSites, exemptions: exemptions, lockFunctions: map[string]bool{}}
 	for _, function := range lockFunctions {
@@ -139,16 +137,12 @@ func newAnalyzer(helperSites map[string][]string, exemptions map[string]map[stri
 	}
 }
 
-// rules is the data the rule holds the server's source to.
 type rules struct {
 	helperSites   map[string][]string
 	exemptions    map[string]map[string][]exemption
 	lockFunctions map[string]bool
 }
 
-// lockBuilder is the fact of an exported function or method of a helper site that returns its
-// lock: Site is the site as "<file> <location>". Every call of it in scope, in any package, gives
-// its answer to a lock-wait helper.
 type lockBuilder struct {
 	Site string
 }
@@ -157,9 +151,6 @@ func (*lockBuilder) AFact() {}
 
 func (f *lockBuilder) String() string { return "builds the lock of " + f.Site }
 
-// lockValue is the fact of an exported package-level value of a helper site whose text is a lock
-// that waits: Site is the site as "<file> <location>". Every call in scope, in any package, that
-// carries it in an argument is a lock-wait helper.
 type lockValue struct {
 	Site string
 }
@@ -168,21 +159,14 @@ func (*lockValue) AFact() {}
 
 func (f *lockValue) String() string { return "holds the lock of " + f.Site }
 
-// reason is why a site of Exemptions waits under the role's default statement_timeout, which the
-// rule checks as far as the statement shows it (reason.problem).
 type reason string
 
 const (
-	// rowLockReadsItsAnswer is a row lock whose answer its caller reads: it selects data.
-	rowLockReadsItsAnswer reason = "a row lock whose answer its caller reads"
-	// rowLockReadsWhetherARowAnswered is a row lock of a constant whose caller reads whether a row answered.
+	rowLockReadsItsAnswer           reason = "a row lock whose answer its caller reads"
 	rowLockReadsWhetherARowAnswered reason = "a row lock whose caller reads whether a row answered"
-	// lockInsideALargerStatement is a lock in a with ahead of the write or the read it guards.
-	lockInsideALargerStatement reason = "a lock inside a larger statement, ahead of the write or the read it guards"
-	// lockUnderABoundOfItsOwn is a lock whose wait a lock_timeout set beside it, in its function, ends.
-	lockUnderABoundOfItsOwn reason = "a lock that keeps a bound of its own"
-	// migrationLockWait is a migration's lock wait, which pgmigrate.LockTimeout bounds.
-	migrationLockWait reason = "a migration's lock wait under pgmigrate.LockTimeout"
+	lockInsideALargerStatement      reason = "a lock inside a larger statement, ahead of the write or the read it guards"
+	lockUnderABoundOfItsOwn         reason = "a lock that keeps a bound of its own"
+	migrationLockWait               reason = "a migration's lock wait under pgmigrate.LockTimeout"
 )
 
 // HelperSites are the sites whose lock reaches Postgres through a lock-wait helper, keyed by
@@ -252,8 +236,6 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/textversions/restore.go": {"lockCursorRow"},
 }
 
-// exemption is one statement of Exemptions: a fragment of its normalised text that names it and no
-// other lock that waits in its location, and why it waits under the role's default.
 type exemption struct {
 	statement string
 	reason    reason
@@ -450,15 +432,8 @@ var Exemptions = map[string]map[string][]exemption{
 // an analyzer no file but its package's Go files.
 var LockFunctions = []string{"priority_members_lock"}
 
-// scopeRoots are the module-relative directories whose non-test Go files the rule reads: the
-// Dispatch server, its seed command, its packages and the migration runner.
 var scopeRoots = []string{"cmd/dispatch/", "cmd/dispatch-seed/", "internal/dispatch/", "internal/pgmigrate/"}
 
-// inScope reports whether the file at rel, a module-relative path, is one the rule reads: under a
-// scope root, and in no directory that holds test support only (a name that ends in test, such as
-// storetest or legiontest, and testdata, testlimits and benchtime): the rule reads no package under
-// a testdata directory, and the analyzers' own testdata, which holds planted faults, is under no
-// scope root either.
 func inScope(rel string) bool {
 	if !slices.ContainsFunc(scopeRoots, func(root string) bool { return strings.HasPrefix(rel, root) }) {
 		return false
@@ -471,12 +446,8 @@ func inScope(rel string) bool {
 	return true
 }
 
-// pastTheRolesDefaultTest is the name of a test whose name ends in PastTheRolesDefault.
 var pastTheRolesDefaultTest = regexp.MustCompile(`^Test\w*PastTheRolesDefault$`)
 
-// scan is one pass as the rule reads it: its files in scope, with what the checks of a helper site
-// read across them (the expressions a helper call's arguments carry, each range over a call), and
-// the builders and values of the pass's helper sites, each by its object, with its site.
 type scan struct {
 	*reader
 	rules      rules
@@ -597,9 +568,6 @@ func (listed rules) run(pass *analysis.Pass) error {
 	return nil
 }
 
-// firstTestClause is the package clause of the test file of tests whose name sorts first, where a
-// pass that holds the package's test files reports a missing lock-wait test: a pass of the
-// library alone has no test file, and nogo vets that pass beside the test archive's.
 func firstTestClause(pass *analysis.Pass, tests []*ast.File) token.Pos {
 	first := tests[0]
 	for _, file := range tests[1:] {
@@ -610,7 +578,6 @@ func firstTestClause(pass *analysis.Pass, tests []*ast.File) token.Pos {
 	return first.Package
 }
 
-// declaresALockWaitTest reports whether file declares a test whose name ends in PastTheRolesDefault.
 func declaresALockWaitTest(file *ast.File) bool {
 	return slices.ContainsFunc(file.Decls, func(declared ast.Decl) bool {
 		function, ok := declared.(*ast.FuncDecl)
@@ -618,10 +585,6 @@ func declaresALockWaitTest(file *ast.File) bool {
 	})
 }
 
-// declarationOf is where an entry of location in file, a file of the pass, is reported once the
-// rule finds no lock there: the declaration of the function, or of the package-level value, its
-// location names, else file's package clause, else nowhere (token.NoPos) for a file gone from its
-// package, which report.Absence places at the package's first file.
 func declarationOf(file *ast.File, location string) token.Pos {
 	if file == nil {
 		return token.NoPos
@@ -636,8 +599,6 @@ func declarationOf(file *ast.File, location string) token.Pos {
 	return file.Package
 }
 
-// checkHelperSite checks the claim of the helper site at location of f, whose sites are sites,
-// and holds each builder and text value it finds to its callers (checkCalls).
 func (s *scan) checkHelperSite(f *file, location string, sites []site) {
 	at := f.rel + " " + location
 	switch sites[0].kind {
@@ -679,7 +640,6 @@ func (s *scan) checkHelperSite(f *file, location string, sites []site) {
 			_, ok = s.folded.Text(ast.Unparen(value))
 		}
 		if !ok {
-			// A value that is not text: what reads its fields is beyond the rule.
 			return
 		}
 		object := s.pass.TypesInfo.Defs[name]
@@ -693,11 +653,6 @@ func (s *scan) checkHelperSite(f *file, location string, sites []site) {
 	}
 }
 
-// checkFunctions checks that the statements of a helper site in a function or in a field's
-// function literals, bodies, reach Postgres through a lock-wait helper: every call in them that
-// carries the text of a lock that waits is a helper (call.helper), and every statement of the site
-// is carried by such a call or returned. It reports whether a statement is returned, which makes
-// bodies a builder whose calls checkCalls checks.
 func (s *scan) checkFunctions(f *file, location string, sites []site, bodies []ast.Node) bool {
 	carried, returned := map[string]bool{}, map[string]bool{}
 	for _, body := range bodies {
@@ -753,11 +708,6 @@ func (s *scan) checkFunctions(f *file, location string, sites []site, bodies []a
 	return builder
 }
 
-// checkCalls checks every call of the pass's files in scope against the builders and the text
-// values of helper sites, this package's and those an imported package's facts name: a call of a
-// builder gives its answer to a lock-wait helper, as an argument of a helper call or as the call a
-// range runs over, every use of whose element is one; and a call that carries such a value in an
-// argument is a helper.
 func (s *scan) checkCalls() {
 	for _, f := range s.files {
 		for _, c := range f.calls {
@@ -781,8 +731,6 @@ func (s *scan) checkCalls() {
 	}
 }
 
-// builderOf is the site whose lock called's callee builds: a builder of this pass's helper sites,
-// or a function or method of another package of the module whose fact names one (lockBuilder).
 func (s *scan) builderOf(called *ast.CallExpr) (string, bool) {
 	object := calleeObject(s.pass.TypesInfo, called)
 	if object == nil {
@@ -798,9 +746,6 @@ func (s *scan) builderOf(called *ast.CallExpr) (string, bool) {
 	return "", false
 }
 
-// valueOf is the site whose lock expression names: a text value of this pass's helper sites, by
-// its bare name, or a package-level value of another package of the module, by its qualified name,
-// whose fact names one (lockValue).
 func (s *scan) valueOf(expression ast.Expr) (string, bool) {
 	var object types.Object
 	switch node := expression.(type) {
@@ -826,15 +771,10 @@ func (s *scan) valueOf(expression ast.Expr) (string, bool) {
 	return "", false
 }
 
-// imported reports whether object is declared in another package of the module than the pass's,
-// whose pass exports the facts of its helper sites.
 func (s *scan) imported(object types.Object) bool {
 	return object.Pkg() != nil && object.Pkg() != s.pass.Pkg && report.InModule(object.Pkg().Path())
 }
 
-// checkExemptions holds sites, the sites of location in f, to entries, its entries in Exemptions:
-// each site must be named by one entry (exemption.statement), whose reason its statement bears out
-// as far as it shows it (reason.problem), and each entry must name one site.
 func (s *scan) checkExemptions(f *file, location string, sites []site, entries []exemption) {
 	named := make([]int, len(entries))
 	for _, at := range sites {
@@ -872,15 +812,11 @@ func (s *scan) checkExemptions(f *file, location string, sites []site, entries [
 	}
 }
 
-// staleExemption is the problem of entry, an entry of location in file in Exemptions that names no
-// lock that waits there.
 func staleExemption(file, location string, entry exemption) string {
 	return fmt.Sprintf("%s %s is in lockwaits.Exemptions, but the rule finds no lock that waits there that its entry %q names: drop the entry, or name the statement the lock moved to",
 		file, location, entry.statement)
 }
 
-// problem is what is wrong with at standing in Exemptions for why, whose location holds
-// statements, or "" where its statement shows nothing wrong.
 func (why reason) problem(at site, statements []string, lockFunctions map[string]bool) string {
 	var fault string
 	switch why {

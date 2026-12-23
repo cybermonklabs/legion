@@ -432,9 +432,6 @@ func TestLoadDependencyChainBeyondClosureLimit(t *testing.T) {
 		select 'CORE-' || (n + 1), 'blocked_by', 'CORE-' || n
 		from generate_series(1, $1::int) n
 	`, MaxClosure+1)
-	// Autovacuum gives a production table its statistics. Without them the planner reads the
-	// recursive closure of this chain with a plan that runs past the role's default
-	// statement_timeout, which the read under test keeps.
 	if err := testdb.ExecSetupMaintenance(t.Context(), db.Pool, `analyze issues, issue_links`); err != nil {
 		t.Fatalf("analyze the chain: %v", err)
 	}
@@ -474,10 +471,6 @@ func assertUnread(t *testing.T, answer Answer, code string) {
 	}
 }
 
-// seed writes a fixture of the rank tests in a transaction of its own with the statement_timeout
-// off (storetest.WithoutStatementTimeout): TestLoadDependencyChainBeyondClosureLimit's chain is a
-// write of a size no production statement makes, which the role's 30 s default can cut on a loaded
-// runner, while the code under test keeps the default.
 func seed(t *testing.T, db *store.Store, statement string, args ...any) {
 	t.Helper()
 	if err := storetest.WithoutStatementTimeout(t.Context(), db.Pool, func(tx pgx.Tx) error {

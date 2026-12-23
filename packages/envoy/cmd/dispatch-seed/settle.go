@@ -234,8 +234,6 @@ func (r *seedRun) checkNoOwedWindows(ctx context.Context) error {
 	return nil
 }
 
-// This database-wide bulk operation uses a disposable session with statement_timeout off.
-// The caller's context still cancels it, and no pooled session keeps the override.
 func (r *seedRun) vacuum(ctx context.Context) error {
 	connection, err := r.database.Pool.Dedicated(ctx, "dispatch-seed-vacuum")
 	if err != nil {

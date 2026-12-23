@@ -205,8 +205,6 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 				  where c.issue_key = 'CACHE-1'
 				  order by v.n`, []any{identity, vectors[5201:]}, commentWindows},
 		} {
-			// Each step loads the corpus with statement_timeout off; the meaning read under test
-			// keeps the role's default.
 			if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
 				tag, err := tx.Exec(ctx, step.sql, step.args...)
 				if err != nil {

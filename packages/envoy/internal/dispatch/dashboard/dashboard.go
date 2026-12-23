@@ -354,10 +354,6 @@ func Prune(ctx context.Context, pool *store.Pool) (Pruned, error) {
 	return Pruned{Builds: builds.RowsAffected(), Assets: assets.RowsAffected()}, nil
 }
 
-// lockAssetsShared takes lockName shared in tx, as a publish holds it, a wait that lifts the
-// session's default statement_timeout and keeps any bound the transaction set of its own
-// (store.ExecLockWait): a prune ahead holds the lock through its whole transaction, which deletes
-// every build and asset it prunes.
 func lockAssetsShared(ctx context.Context, tx pgx.Tx) error {
 	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock_shared(hashtext($1))`, lockName); err != nil {
 		return fmt.Errorf("lock the dashboard assets: %w", err)
@@ -365,9 +361,6 @@ func lockAssetsShared(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// lockAssets takes lockName exclusive in tx, as a prune holds it, a wait that lifts the default as
-// lockAssetsShared's does: each publish in flight holds the lock shared through its whole
-// transaction, which stores a build's every missing asset.
 func lockAssets(ctx context.Context, tx pgx.Tx) error {
 	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext($1))`, lockName); err != nil {
 		return fmt.Errorf("lock the dashboard assets: %w", err)

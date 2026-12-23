@@ -18,16 +18,9 @@ import (
 )
 
 const (
-	// lockWaitRoleDefault is the role's default TestTheOwnerLocksWaitPastTheRolesDefault gives its
-	// database, short enough that a wait it cut would fail at once, and long against the
-	// few-millisecond statements around the wait; storetest.LockWaitRoleDefault is the other
-	// packages' copy, which this package's tests cannot import.
-	lockWaitRoleDefault = 200 * time.Millisecond
-	// lockWaitPastTheDefault is how long the holder keeps the lock once the waiter has queued
-	// behind it: past lockWaitRoleDefault, so a wait that default bounded ends first.
+	lockWaitRoleDefault    = 200 * time.Millisecond
 	lockWaitPastTheDefault = 500 * time.Millisecond
-	// lockWaitSpanWhy is why a holder keeps the lock past the default with a span (testwait.Span).
-	lockWaitSpanWhy = "no state shows whether the role's default statement_timeout will cut a wait that queued behind the lock, since the waiter stays queued either way; synctest.Wait does not reach a Postgres backend; and the one later action, the holder's release, ends the wait, so the holder keeps the lock past that default before it lets go"
+	lockWaitSpanWhy        = "no state shows whether the role's default statement_timeout will cut a wait that queued behind the lock, since the waiter stays queued either way; synctest.Wait does not reach a Postgres backend; and the one later action, the holder's release, ends the wait, so the holder keeps the lock past that default before it lets go"
 )
 
 // Each owner lock that waits, the machine-login approvals' lock, a write phase's lock wait
@@ -248,8 +241,6 @@ func TestALockWaitKeepsATransactionsOwnBound(t *testing.T) {
 	}
 }
 
-// lockWaitTimeoutIn reads the statement_timeout in force in tx, as pg_settings holds it in
-// milliseconds.
 func lockWaitTimeoutIn(t *testing.T, tx pgx.Tx) time.Duration {
 	t.Helper()
 	var milliseconds int64
@@ -390,16 +381,12 @@ func TestConnectionsAcrossARoleDefaultChangeEachLiftTheirOwnDefault(t *testing.T
 	}
 	t.Cleanup(firstOpened.Close)
 	beforePool := NewPool(firstOpened)
-	// Pin one connection open before the role default changes, so the pool already holds a live
-	// session with the first default recorded.
 	beforeConn, err := beforePool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("open a connection before the role default changes: %v", err)
 	}
 	t.Cleanup(beforeConn.Release)
 
-	// Also test a connection opened when the role had no default (0), as on the boot that applies
-	// the role-default migration: it recorded '0', and a bound a transaction sets on it is kept.
 	zeroConn, err := s.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a connection opened before any role default: %v", err)
@@ -413,7 +400,6 @@ func TestConnectionsAcrossARoleDefaultChangeEachLiftTheirOwnDefault(t *testing.T
 		t.Fatalf("%s on a connection opened at 0 = %q, want \"0\"", defaultStatementTimeout, zeroRecorded)
 	}
 
-	// Change the role's default in this database, then open a second pool after the change.
 	if _, err := s.Pool.Exec(ctx, testdb.WithRoleStatementTimeout(name, afterDefault)); err != nil {
 		t.Fatalf("give the role its second default statement_timeout of %s: %v", afterDefault, err)
 	}
@@ -447,8 +433,6 @@ type lockWaitBeginner interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
-// lockWaitConnection takes a connection of pool for one side of a lock-wait test, released when t
-// ends.
 func lockWaitConnection(t *testing.T, pool *Pool) *pgxpool.Conn {
 	t.Helper()
 	connection, err := pool.Acquire(context.Background())
@@ -459,8 +443,6 @@ func lockWaitConnection(t *testing.T, pool *Pool) *pgxpool.Conn {
 	return connection
 }
 
-// lockWaitQueued reports whether the backend pid waits on a lock holder's transaction holds,
-// reading pg_locks through holder's own connection.
 func lockWaitQueued(t *testing.T, holder pgx.Tx, pid uint32) bool {
 	t.Helper()
 	var queued bool
@@ -472,7 +454,6 @@ func lockWaitQueued(t *testing.T, holder pgx.Tx, pid uint32) bool {
 	return queued
 }
 
-// execLock is a hold that runs lockSQL as a plain statement.
 func execLock(lockSQL string) func(context.Context, pgx.Tx) error {
 	return func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, lockSQL)
@@ -480,16 +461,10 @@ func execLock(lockSQL string) func(context.Context, pgx.Tx) error {
 	}
 }
 
-// execLockWait is a wait that runs lockSQL through ExecLockWait.
 func execLockWait(lockSQL string) func(context.Context, pgx.Tx) error {
 	return func(ctx context.Context, tx pgx.Tx) error { return ExecLockWait(ctx, tx, lockSQL) }
 }
 
-// beginLockWaitPair takes the lock with hold in a transaction on a connection of holderPool and
-// begins the waiter's transaction on waiterConn. It first runs each side's statements once on its
-// connection (testdb.Warm) - the hold and the queued read (lockWaitQueued) on the holder's, the
-// timeout read (lockWaitTimeoutIn) and wait on the waiter's - so no prepare round runs under the
-// bound the test times: a cut prepare would fail the hold, or end a wait that never queued.
 func beginLockWaitPair(t *testing.T, holderPool *Pool, hold func(context.Context, pgx.Tx) error, waiterConn lockWaitBeginner, wait func(context.Context, pgx.Tx) error) (holder, waiter pgx.Tx) {
 	t.Helper()
 	ctx := context.Background()

@@ -95,18 +95,8 @@ func TestEverySessionDispatchOpensRunsWithJITOff(t *testing.T) {
 	}
 }
 
-// sessionQuery sends one statement on a session and answers its row.
 type sessionQuery func(ctx context.Context, sql string, args ...any) pgx.Row
 
-// eachSessionDispatchOpens calls read, by name, with each kind of session s opens on its database:
-// the shared pool, before and after the reset the migration runner gives a connection
-// (pgmigrate.ResetSession); a connection opened from a pooled connection's own configuration, as
-// the migration runner's lock watch is; each pool Pool.separate opens, and the events outbox's and
-// the display tree fill's; the connections Listener and Dedicated hand out; and a pool opened from
-// Pool.Config, as the server process registry's pool and the tests' own pools are. Each connection
-// and pool it opens itself closes when t ends. TestEverySessionDispatchOpensRunsWithJITOff and
-// TestTheServersRoleStartsEverySessionAtAThirtySecondStatementTimeout read this one list, so a
-// pool added to it is held to both settings.
 func eachSessionDispatchOpens(t *testing.T, ctx context.Context, s *Store, read func(name string, query sessionQuery)) {
 	t.Helper()
 	separate := func(name string, open func() (*pgxpool.Pool, error)) {

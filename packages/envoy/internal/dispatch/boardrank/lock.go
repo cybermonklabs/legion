@@ -66,9 +66,6 @@ func WaitKey(ctx context.Context, pool *store.Pool, contended *Contended) error 
 	return nil
 }
 
-// lockKey takes the board rank key key until tx ends, waiting past the role's default
-// statement_timeout while keeping any bound the transaction set of its own (store.ExecLockWait):
-// the move that holds it keeps it through its whole transaction.
 func lockKey(ctx context.Context, tx pgx.Tx, key int64) error {
 	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock($1::bigint)`, key)
 }

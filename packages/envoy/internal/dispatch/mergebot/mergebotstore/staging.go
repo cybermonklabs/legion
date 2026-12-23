@@ -318,8 +318,6 @@ func (s *Store) ClaimStagingStep(ctx context.Context, repo string, interval time
 	return tag.RowsAffected() == 1, err
 }
 
-// lockStagingStarts serializes the staging starts of repo, waiting past the role's default
-// statement_timeout (store.ExecLockWait): another start of the same repository holds it to its commit.
 func lockStagingStarts(ctx context.Context, tx pgx.Tx, repo string) error {
 	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended($1,0))`, repo)
 }

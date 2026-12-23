@@ -181,7 +181,6 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 			maxSum, store.ListenerConnections, store.HNSWFreezeConnections, store.HealthRetirementConnections, total, store.ConnectionsPerProcess)
 	}
 
-	// Releasing the shared connection is reflected on the next scrape.
 	release()
 	_, after := scrape()
 	if after["dispatch_db_pool_in_use_conns"]["requests"] != 0 {

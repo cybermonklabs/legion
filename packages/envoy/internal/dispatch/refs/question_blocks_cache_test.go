@@ -94,9 +94,6 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	sent := &storetest.SentStatements{}
 	watched := storetest.SentStore(t, database, sent)
 
-	// Connection setup records its default statement_timeout before the first query. Acquire
-	// before either measurement, and hold this connection through both reads, so each count
-	// measures the map alone without hiding an extra statement the map sends.
 	mapConnection, err := watched.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire the question-map connection: %v", err)
@@ -374,8 +371,6 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	}
 
 	const otherDocs = 10_000
-	// A seed of a size no production statement writes, which the role's default can cut on a busy
-	// machine (storetest.WithoutStatementTimeout); the reads below keep it.
 	var bulkIDs []string
 	if err := storetest.WithoutStatementTimeout(ctx, pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `

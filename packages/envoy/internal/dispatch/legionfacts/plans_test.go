@@ -563,8 +563,6 @@ func TestEachDeletionOfStaleFactsReadsItsListOnce(t *testing.T) {
 		{"the analyze", `analyze issues; analyze issue_facts; analyze issue_filings`},
 	} {
 		started := time.Now()
-		// Each part runs with statement_timeout off; the deletions under test keep the
-		// role's default.
 		if err := storetest.WithoutStatementTimeout(ctx, pool, func(tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, part.statement)
 			return err

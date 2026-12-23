@@ -60,9 +60,7 @@ func BacklinkCounts(
 	return counts, nil
 }
 
-// backlinkCountStatementTimeout is the statement_timeout of the count's statement, past the role's
-// default: an issue whose backlink count runs past that default could not be read at all.
-const backlinkCountStatementTimeout = 170 * time.Second // twice 83.1 s, production's longest, rounded up to 10 s (Query Insights and pg_stat_statements)
+const backlinkCountStatementTimeout = 170 * time.Second
 
 // QueueBacklinkCounts is the batched half: it queues BacklinkCounts's statement in b and reads its
 // rows into counts, for a caller that counts beside its other reads instead of spending a round

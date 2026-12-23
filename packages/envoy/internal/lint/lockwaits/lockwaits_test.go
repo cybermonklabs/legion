@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// testHelperSites are the helper sites of the tree at testdata.
 var testHelperSites = map[string][]string{
 	"internal/dispatch/api/helpers.go": {
 		"builders.lock", "goneHelper", "lockByVariable", "lockDelivered", "lockLocal", "lockStatements", "lockThings", "lockThingsSQL",
@@ -19,7 +18,6 @@ var testHelperSites = map[string][]string{
 	"internal/dispatch/store/ownerlock.go":     {"OwnerLockStatement", "OwnersLock", "QueueLockOwner", "ownerLockExclusive", "ownersLock"},
 }
 
-// testExemptions are the exemptions of the tree at testdata.
 var testExemptions = map[string]map[string][]exemption{
 	"internal/dispatch/api/exempt.go": {
 		"readAnswer":          {{"select body from messages where id = $1 for update", rowLockReadsItsAnswer}},
@@ -46,7 +44,6 @@ var testExemptions = map[string]map[string][]exemption{
 		"takeFirstLocks": {{"lock table , in share update exclusive mode", migrationLockWait}}},
 }
 
-// testLockFunctions are the lock functions of the tree at testdata's migrations.
 var testLockFunctions = []string{"planted_lock", "priority_members_lock"}
 
 // Each lock that waits outside the lock-wait helpers and on neither list is reported: an advisory
@@ -95,13 +92,10 @@ func TestEachSpellingOfATableLockThatWaitsIsALock(t *testing.T) {
 		{`lock table issue_facts_cursor in share row exclusive mode`, true},
 		{`lock "odd" in row exclusive mode`, true},
 		{`lock table issues in exclusive mode;`, true},
-		// internal/pgmigrate's first lock, whose list of tables the source builds at runtime.
 		{`lock table , in share update exclusive mode`, true},
 		{`select 1; lock table issues in share mode`, true},
 		{`perform 1; lock issues in share mode`, true},
-		// fmt.Sprintf("lock %s in exclusive mode", table), the table's name filled at run time.
 		{`lock in exclusive mode`, true},
-		// fmt.Sprintf("LOCK ONLY %s IN SHARE ROW EXCLUSIVE MODE", table).
 		{`lock only in share row exclusive mode`, true},
 		{`lock issues;`, true},
 		{`lock only public.issues, b;`, true},
@@ -116,8 +110,6 @@ func TestEachSpellingOfATableLockThatWaitsIsALock(t *testing.T) {
 		{`select 1; lock table issues nowait`, false},
 		{`select 1; lock issues in share mode nowait`, false},
 		{`set local statement_timeout = 0; lock table issues nowait`, false},
-		// The two spellings of a table lock beyond the rule's reach: `lock issues`, and
-		// "lock table " + name, which renders as `lock table`.
 		{`lock issues`, false},
 		{normalSQL("lock table " + "  "), false},
 	} {

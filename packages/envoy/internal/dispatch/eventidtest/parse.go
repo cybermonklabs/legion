@@ -1496,9 +1496,6 @@ func (w *sqlWalker) formatOfIntegers(value json.RawMessage) (string, bool) {
 	return statement, true
 }
 
-// formatCall reads value as a call of format(), bare or as pg_catalog's, with no VARIADIC,
-// aggregate or window clause, and answers its constant template and its other arguments; any other
-// expression, a template that is no string constant or a call with no other argument answers false.
 func formatCall(value json.RawMessage) (string, []json.RawMessage, bool) {
 	call, ok := namedNode(value, "FuncCall")
 	if !ok {
@@ -1526,20 +1523,8 @@ func formatCall(value json.RawMessage) (string, []json.RawMessage, bool) {
 	return template, args[1:], true
 }
 
-// sessionNamePlaceholder is the name formatOfSessionNames writes in place of a session name, whose
-// value is read only when the statement runs; the parse tree of the formatted statement shows where
-// each one stands.
 const sessionNamePlaceholder = "eventidtest_session_name"
 
-// formatOfSessionNames reads value, the expression an EXECUTE runs (selectedValue), as format() of
-// a constant template whose every other argument is a string literal, which only %L may write and
-// which it writes as format() does, or a name of the session the statement runs in (sessionName),
-// which only %I may write and which it writes as a placeholder (sessionNamePlaceholder). It answers
-// the formatted statement only where every placeholder names whose default the statement sets
-// (sessionNamesOnlyOwnSettings): a session name read anywhere else, a relation, a function, a
-// setting or a schema, could be any name when the statement runs, which the guard's readers would
-// judge by the placeholder. A literal holding a backslash (which %L writes as an escape string), any
-// other argument or specifier, and every template formatTemplate refuses answer false.
 func formatOfSessionNames(value json.RawMessage) (string, bool, error) {
 	template, args, ok := formatCall(value)
 	if !ok {
@@ -1570,12 +1555,6 @@ func formatOfSessionNames(value json.RawMessage) (string, bool, error) {
 	return statement, true, nil
 }
 
-// sessionNamesOnlyOwnSettings reports whether every placeholder statement holds
-// (sessionNamePlaceholder) is the role or the database of an ALTER ROLE ... SET or RESET or the
-// database of an ALTER DATABASE ... SET or RESET: names whose default the statement changes, by
-// which it reads and runs nothing, while the walk of the statement still judges the setting
-// (readSetting). A placeholder anywhere else in the tree, inside a literal or a name included, and
-// a statement that does not parse answer false; a parser panic is the error it answers.
 func sessionNamesOnlyOwnSettings(statement string) (bool, error) {
 	tree, err := parseSQLJSON(statement)
 	if err != nil {
@@ -1620,8 +1599,6 @@ func sessionNamesOnlyOwnSettings(statement string) (bool, error) {
 	return owners == strings.Count(tree, sessionNamePlaceholder), nil
 }
 
-// sessionNameValues are the SQL value functions the parser writes for current_user, session_user,
-// current_role and current_catalog (SQLValueFunction's op), keywords no migration can redefine.
 var sessionNameValues = map[string]bool{
 	"SVFOP_CURRENT_USER":    true,
 	"SVFOP_SESSION_USER":    true,
@@ -1629,11 +1606,6 @@ var sessionNameValues = map[string]bool{
 	"SVFOP_CURRENT_CATALOG": true,
 }
 
-// sessionName reports an argument that names the session a statement runs in: one of
-// sessionNameValues, or current_database(), bare or as pg_catalog's, with no argument and no
-// clause. A bare current_database() may be a migration's own function on its search_path, so its
-// value may be any name; formatOfSessionNames lets a session name stand only where any name is
-// harmless.
 func sessionName(raw json.RawMessage) bool {
 	if value, ok := namedNode(raw, "SQLValueFunction"); ok {
 		fields, ok := objectFields(value)
@@ -1712,11 +1684,6 @@ func formatWithZeros(template string) (string, int, bool) {
 	})
 }
 
-// formatTemplate is template with each specifier replaced by what write answers for it, given its
-// place among the template's specifiers and its letter, and how many it replaced. A specifier must
-// stand alone (formatSpecifierStandsAlone) outside every quoted string and identifier; a template
-// with a specifier anywhere else, any other '%', a '$', a backslash or a comment, or a specifier
-// write refuses, answers false.
 func formatTemplate(template string, write func(index int, specifier byte) (string, bool)) (string, int, bool) {
 	if strings.ContainsAny(template, `$\`) || strings.Contains(template, "--") || strings.Contains(template, "/*") {
 		return "", 0, false

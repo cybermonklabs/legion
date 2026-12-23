@@ -65,11 +65,6 @@ func FillScopes(ctx context.Context, tx pgx.Tx, scopes []Scope) (int64, error) {
 	return filled, nil
 }
 
-// lockScopeNodes queues on b the lock of the rows of the nodes (kinds[i], ids[i]) the store holds,
-// in ascending (kind, id), a wait that lifts the session's default statement_timeout and keeps any
-// bound the transaction set of its own (store.WriteBatch.QueueLockWait): a writer of one of those
-// nodes ahead holds its row through its whole transaction. A node the store does not hold locks
-// nothing.
 func lockScopeNodes(b *store.WriteBatch, kinds, ids []string) {
 	b.QueueLockWait("lock the nodes whose scope the write fills", `
 		select 1 from graph_nodes held

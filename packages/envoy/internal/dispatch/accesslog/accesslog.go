@@ -216,9 +216,6 @@ type recorder struct {
 	inboxPage                                        InboxPage
 }
 
-// callerFacts is what the authentication layer noted of a request's caller (Note, NoteToken,
-// NoteBrokerToken), held in one place: write reads it once, for the line's caller_kind, caller and
-// credential (lineFields), and for the key the request's database time is charged to (chargeKey).
 type callerFacts struct {
 	kind string
 	id   string
@@ -238,10 +235,6 @@ type callerFacts struct {
 	brokerSession string
 }
 
-// lineFields is the caller_kind, caller and credential the access line writes for c: a broker
-// token that proved a session writes caller_kind=session caller=<session>
-// credential=broker-token:<writer> even on a read where bearerSessionActor did not run, while
-// c.kind and c.id stay KindBrokerToken and the writer for Caller and search_records.
 func (c callerFacts) lineFields() (kind, id, credential string) {
 	if c.kind == KindBrokerToken && c.brokerSession != "" {
 		return KindSession, c.brokerSession, KindBrokerToken + ":" + c.id
@@ -1419,8 +1412,6 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		}
 		rec.observer.observe(rec.method, rec.route, observed, end.Sub(rec.start))
 	}
-	// The database time cut to milliseconds once: the line writes it and the request's caller is
-	// charged it, so a caller's share lines sum the very numbers its access lines carry.
 	database := time.Duration(rec.timing.database.Load()).Milliseconds()
 	// Keep the fixed fields in the declaration order above, before every optional field;
 	// read_shape is the first optional field.

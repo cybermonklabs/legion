@@ -226,7 +226,6 @@ func backfillObjectNodes(ctx context.Context, database *store.Store) ([]KindBack
 	return done, errors.Join(moved...)
 }
 
-// countUnmarked counts kind's rows their marker does not mark, in a read of its own (objectRead).
 func countUnmarked(ctx context.Context, database *store.Store, kind objectKind) (int64, error) {
 	var remaining int64
 	count := func(rows pgx.Rows) error {
@@ -238,15 +237,8 @@ func countUnmarked(ctx context.Context, database *store.Store, kind objectKind) 
 	return remaining, err
 }
 
-// objectReadStatementTimeout is the statement_timeout of each read of the object pass's rows
-// (objectRead), past the role's default: the read of a kind's rows its marker does not mark, the
-// messages' a recursive walk over their threads, runs for minutes on a large store.
-const objectReadStatementTimeout = 340 * time.Second // twice 165.2 s, production's longest, rounded up to 10 s (Query Insights and pg_stat_statements)
+const objectReadStatementTimeout = 340 * time.Second
 
-// objectRead is the pipeline one read of the object pass sends on the pool - a batch of a kind's
-// rows its marker does not mark (readObjectNodes), or the count of those left (countUnmarked) -
-// sql with args, its rows handed to read, behind the statements that run it read-only under
-// objectReadStatementTimeout in a transaction of its own (store.QueueBoundedRead).
 func objectRead(sql string, args []any, read func(pgx.Rows) error) *pgx.Batch {
 	batch := &pgx.Batch{}
 	store.QueueBoundedRead(batch, objectReadStatementTimeout)
