@@ -113,13 +113,13 @@ private theorem nativeFrame {s t : RuleRunner.State} {p event}
     case transfer =>
       cases move
       cases identified
-      simpa [RuleRunner.Rules.afterNativeDutyDrain, NativeDutyDrain.State.inherit] using before
+      simp [RuleRunner.Rules.afterNativeDutyDrain, NativeDutyDrain.State.inherit] <;> split <;> exact before
     case cancelWorkerReservation owner attempt source successor =>
       cases move
       cases identified
       cases successor <;> cases stamp : source.nudge <;>
-        simpa [RuleRunner.Rules.afterNativeDutyDrain, NativeDutyDrain.State.inherit,
-          NativeDutyDrain.State.seedWorkerNudge, stamp] using before
+        simp [RuleRunner.Rules.afterNativeDutyDrain, NativeDutyDrain.State.inherit,
+          NativeDutyDrain.State.seedWorkerNudge, stamp] <;> split <;> exact before
   case dutyDrain => exact recordKeepsTypedOrigin (frozen _ _) (by assumption) before
   case gap =>
     unfold RuleRunner.NativeState.captureGap
@@ -213,13 +213,13 @@ private theorem withoutConclusionKeepsSuccessor {s t : RuleRunner.State} {p even
     case transfer =>
       cases move
       cases identified
-      simp [RuleRunner.Rules.afterNativeDutyDrain, NativeDutyDrain.State.inherit]
+      simp [RuleRunner.Rules.afterNativeDutyDrain, NativeDutyDrain.State.inherit] <;> split <;> rfl
     case cancelWorkerReservation owner attempt source successor =>
       cases move
       cases identified
       cases successor <;> cases stamp : source.nudge <;>
         simp [RuleRunner.Rules.afterNativeDutyDrain, NativeDutyDrain.State.inherit,
-          NativeDutyDrain.State.seedWorkerNudge, stamp]
+          NativeDutyDrain.State.seedWorkerNudge, stamp] <;> split <;> rfl
   case dutyDrain => expose_names; cases conclusion : disposition.conclusion <;> simp [NativeDutyDrain.State.record, conclusion]
   case gap =>
     unfold RuleRunner.NativeState.captureGap

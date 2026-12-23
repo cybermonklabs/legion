@@ -1,2 +1,4 @@
 import Engine.Proofs.R9BSilent.ArchitectUniqueness
 import Engine.Proofs.R9BSilent.DrainNudgeFrame
+import Engine.Proofs.R9BSilent.TypedConclusion
+import Engine.Proofs.R9BSilent.PeripheralTypedSources

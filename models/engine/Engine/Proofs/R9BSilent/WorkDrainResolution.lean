@@ -1,5 +1,4 @@
-import Engine.Proofs.R9.DrainEnable
-import Engine.Proofs.R9.DrainConclusionFrame
+import Engine.Contracts
 
 namespace Engine.V7.Contracts.Proofs.R9BSilent
 
