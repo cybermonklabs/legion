@@ -435,6 +435,13 @@ func readyHeldRestoreCarry(t *testing.T, moved bool) heldDocumentWait {
 // given on and marks the document owed.
 func readyHeldRestoration(t *testing.T) heldDocumentWait {
 	t.Helper()
+	site, _ := readyHeldRestorationOf(t)
+	return site
+}
+
+// readyHeldRestorationOf is readyHeldRestoration, and the document the restored ask is on.
+func readyHeldRestorationOf(t *testing.T) (heldDocumentWait, string) {
+	t.Helper()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	original := createProjectDocument(t, database, "# First")
@@ -483,7 +490,28 @@ func readyHeldRestoration(t *testing.T) heldDocumentWait {
 				t.Fatalf("a restoration that never took the copy lock marked the document owed %d times", owed)
 			}
 		},
+	}, original
+}
+
+// TestARestorationWaitsForItsAsksOwnerOutsideItsTransaction: another session holds the owner lock
+// of the restored ask's document, as a write of that document does, for storetest.HeldWaitSpan once
+// the restoration's backend queues behind it. Every sample of that backend shows it waiting on the
+// owner hold's statement with no transaction older than storetest.HeldWaitTransactionBound, the
+// wait and the restoration's write of asks run in different virtualtransactions, and once the lock
+// is let go the ask asks the question it was answered on.
+//
+//nolint:paralleltest // it holds HeldWaitTransactionBound, a wall-clock bound of 2.25 s, over a hold of 5.5 s.
+func TestARestorationWaitsForItsAsksOwnerOutsideItsTransaction(t *testing.T) {
+	site, document := readyHeldRestorationOf(t)
+	held := storetest.HeldOwner(store.ArtifactOwner(document), store.OwnerHoldStatement).Writing(site.table)
+	err, samples := storetest.HoldPastTries(t, site.database, 0, held, func() error {
+		return site.call(context.Background())
+	})
+	samples.RequireOutside(t, store.OwnerHoldStatement)
+	if err != nil {
+		t.Fatalf("the restoration once the owner was let go: %v", err)
 	}
+	site.wrote(t)
 }
 
 // A settlement during Shutdown waits behind no writer: one whose project's copy lock another
