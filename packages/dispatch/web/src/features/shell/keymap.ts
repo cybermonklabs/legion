@@ -3,20 +3,6 @@ import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { takesText } from "../../lib/text-entry";
 
-/**
- * One keyboard registry for the SPA. Components register bindings under a scope
- * (`useKeymap`), pages and dialogs push their scope onto the shell-owned stack
- * (`useKeymapScope`), and a single `window` keydown listener (`KeymapProvider`) resolves each
- * key top-down through the stack: the first scope holding a matching binding wins, and while
- * a `dialog` scope is on the stack it is the only scope consulted. `keys` follows tinykeys' string
- * syntax — `"g i"` is a chord, `"$mod+k"` matches Cmd+K on a Mac and Ctrl+K elsewhere (a Mac's
- * text field keeps Control+K), `"Shift+P"` a shifted letter, `"?"` the character an unshifted or
- * shifted key produces. A combo is matched by the character its key types, so a reader on AZERTY
- * or Dvorak presses the letter a shortcut names wherever it sits; on a Mac, one that holds `Alt`
- * also matches by the key's position (`KeyM` for `m`), because Option changes the character:
- * `$mod+Alt+m` types `µ` there.
- */
-
 export type KeymapScope =
   | "global"
   | "dialog"
@@ -30,62 +16,22 @@ export type KeymapScope =
   | "agents"
   | "agent-live"
   | "answers"
-  /** The ask card's own keys: pushed above the page's scope while a card, or the Inbox row
-   *  whose card the reading pane shows, is in hand, so `1`–`9`, Enter and the card's letters
-   *  act on the card before the page's keys do (`features/inbox/ask-card-keys.ts`). */
   | "ask";
 
-/** What running a binding does to the reader: moves their place or their focus - a focus, a
- *  tab, a dialog or palette that takes the focus, another page - or moves neither. */
 export type ShortcutEffect = "moves the reader" | "moves nothing";
 
 export interface KeyBinding {
-  /** Stable identifier, unique within the registering component. */
   id: string;
-  /**
-   * One or more alternatives in tinykeys syntax, e.g. `["j", "ArrowDown"]`. `[]` is a
-   * palette-only action: no key press ever matches it, and it is offered by `actions()` alone.
-   */
   keys: string | readonly string[];
   label: string;
   run: (event: KeyboardEvent) => void;
-  /**
-   * What `run` does to the reader, which every binding declares where it binds its key: the
-   * page's watches over the reader's place read a key the registry acts on by this and nothing
-   * else (`effectOf`, read by the table of the reader's inputs in
-   * `features/doc/readers-scroll.ts`). A binding that moves the focus, opens a dialog or a
-   * palette that takes it, switches a tab or goes to another page moves the reader, and the
-   * page lets go of their place for it; one that changes nothing their place or focus hangs on -
-   * a write, a toggle, a copy - moves nothing, and the page goes on keeping their place through
-   * it. Required, so a binding cannot be added without saying which.
-   */
   effect: ShortcutEffect;
-  /** Whether the binding applies right now; `false` neither fires nor shadows lower scopes. */
   when?: () => boolean;
-  /** Fires while a control that takes typed text has focus - a `TEXTAREA`, a `SELECT`, a
-   *  contentEditable element, a text-entry `INPUT`, or the trigger of an option list
-   *  (`LIST_TRIGGER`) - and while the focus is anywhere inside an open panel
-   *  (`PANEL_ATTRIBUTE`). The key then reaches every such control, so a binding that belongs to
-   *  only some of them says which in its `when`: the document's `$mod+Alt+m` runs only while its
-   *  editor has focus and a selection, never from a comment composer or any other field. */
   inEditable?: boolean;
-  /** Acts only where no other binding of its scope takes the press: the last step of one key's
-   *  chain, as a dialog's Escape-to-close stands beneath the Escapes of what the dialog holds
-   *  (the Inbox drawer's way back to a row). So it is never one of two bindings acting at once
-   *  (`conflicts`). */
   fallback?: boolean;
-  /** Whether `⌘K` offers this binding as an action. The default is `true` for a binding with one
-   *  key or none that is not `inEditable`, and `false` otherwise. A row presses only its first
-   *  key, and a binding with several keys may pick what it does by the key pressed (the arrows,
-   *  `1`–`9`), so one whose keys all do the same thing says `true`. An `inEditable` binding's key
-   *  is one that has to work while the reader types - Escape, `$mod+k`, the document's
-   *  `$mod+Alt+m` - and is a row only when it says `true`: Escape closes the palette, and `$mod+k`
-   *  is its own key. Keys that walk a list with the row in hand set `false`, as does a second key
-   *  for an action that already has a row; any other binding that sets it says why beside it. */
   palette?: boolean;
 }
 
-/** A binding as `?` describes it: keys as typed, its scope, and whether it applies right now. */
 export interface KeyBindingDescription {
   enabled: boolean;
   id: string;
@@ -94,17 +40,13 @@ export interface KeyBindingDescription {
   scope: KeymapScope;
 }
 
-/** Two bindings of one scope that one key press can fire at once (`Keymap.conflicts`): the
- *  registry runs the one registered first, so the other is dead while both apply. */
 export interface KeyConflict {
-  /** The key sequence both match, as the first binding spells it. */
   keys: string;
   first: string;
   second: string;
   scope: KeymapScope;
 }
 
-/** A binding the palette offers as a row: its label, the keys that also run it, and the run. */
 export interface KeymapAction {
   id: string;
   keys: readonly string[];
@@ -115,9 +57,7 @@ export interface KeymapAction {
 
 export const DIALOG_SCOPE: KeymapScope = "dialog";
 const IS_MAC = navigator.userAgent.includes("Mac");
-/** How `$mod` is shown to the reader: the Command glyph on a Mac, `Ctrl` elsewhere. */
 export const MOD_KEY_LABEL = IS_MAC ? "⌘" : "Ctrl";
-/** How `Alt` is shown to the reader: the Option glyph on a Mac, `Alt` elsewhere. */
 export const ALT_KEY_LABEL = IS_MAC ? "⌥" : "Alt";
 
 const KEY_GLYPHS: Record<string, string> = {
@@ -129,8 +69,6 @@ const KEY_GLYPHS: Record<string, string> = {
   Escape: "Esc",
 };
 
-/** Each step of a chord as shown to the reader (`$mod+k` → `⌘+k`, `g g` → `["g", "g"]`): how a
- *  binding's keys are formatted in `?`, the palette, and wherever a page names them. */
 export function keyTokens(keys: string): string[] {
   return keys
     .trim()
@@ -156,7 +94,6 @@ interface KeyCombo {
 
 interface KeyPress {
   altKey: boolean;
-  /** The physical key (`KeyM`), whatever character the layout and modifiers make it type. */
   code: string;
   ctrlKey: boolean;
   key: string;
@@ -168,7 +105,6 @@ interface Registration {
   binding: KeyBinding;
   chords: readonly (readonly KeyCombo[])[];
   scope: KeymapScope;
-  /** Each of `chords` as text (`chordText`), which the prefix index files the binding under. */
   texts: readonly { prefixes: readonly string[]; whole: string }[];
 }
 
@@ -223,8 +159,6 @@ function keysOf(binding: KeyBinding): readonly string[] {
   return typeof binding.keys === "string" ? [binding.keys] : binding.keys;
 }
 
-/** The physical key a letter or digit names, by its place on a US keyboard: `KeyM` for `m`,
- *  `Digit1` for `1`. */
 function physicalCode(key: string): string | undefined {
   if (/^[a-z]$/i.test(key)) {
     return `Key${key.toUpperCase()}`;
@@ -241,7 +175,6 @@ function matchesCombo(combo: KeyCombo, press: KeyPress, isMac: boolean): boolean
   if (!(sameCharacter || samePosition) || combo.alt !== press.altKey) {
     return false;
   }
-  // A single non-letter character (`?`, `/`, `1`) already encodes whether Shift was held.
   const shiftEncodedInKey =
     combo.key.length === 1 && combo.key.toLowerCase() === combo.key.toUpperCase();
   if (!shiftEncodedInKey && combo.shift !== press.shiftKey) {
@@ -250,34 +183,23 @@ function matchesCombo(combo: KeyCombo, press: KeyPress, isMac: boolean): boolean
   return press.ctrlKey === holdsControl(combo, isMac) && press.metaKey === holdsMeta(combo, isMac);
 }
 
-/** Whether a press of `combo` holds Ctrl on the platform: `$mod` is Ctrl away from a Mac. */
 function holdsControl(combo: KeyCombo, isMac: boolean): boolean {
   return combo.control || (combo.mod && !isMac);
 }
 
-/** Whether a press of `combo` holds Cmd (Meta) on the platform: `$mod` is Cmd on a Mac, as
- *  tinykeys reads it, since a Mac's text field keeps its Control keys (Control+K deletes to the
- *  end of the line). */
 function holdsMeta(combo: KeyCombo, isMac: boolean): boolean {
   return combo.meta || (combo.mod && isMac);
 }
 
-/** A press as text: whether it holds Alt, Shift, Ctrl and Cmd on the platform (`holdsControl`,
- *  `holdsMeta`), each as `1` or `0`, then its lower-cased key. The flags take a fixed four
- *  characters, so two presses have one text exactly when they are one key press (`sameCombo`). */
 function pressText(combo: KeyCombo, isMac: boolean): string {
   const held = [combo.alt, combo.shift, holdsControl(combo, isMac), holdsMeta(combo, isMac)];
   return `${held.map(Number).join("")}${combo.key.toLowerCase()}`;
 }
 
-/** Whether two combos are one key press on the platform, as `matchesCombo` reads a press: on a
- *  Mac `$mod+k` is `Meta+k` and not `Control+k`, and elsewhere the other way round. It compares
- *  their texts (`pressText`): the same key, whatever its case, with the same modifiers held. */
 function sameCombo(a: KeyCombo, b: KeyCombo, isMac: boolean): boolean {
   return pressText(a, isMac) === pressText(b, isMac);
 }
 
-/** Whether the presses of `shorter` begin `longer` (`g` begins `g i`) on the platform. */
 function isStrictPrefix(
   shorter: readonly KeyCombo[],
   longer: readonly KeyCombo[],
@@ -289,10 +211,6 @@ function isStrictPrefix(
   );
 }
 
-/** A chord as text, so that two chords are one key sequence on the platform exactly when their
- *  texts are equal: the text of each press (`pressText`), joined by a space, which no key name
- *  holds since `register` splits a chord's keys on spaces. `prefixes` are the texts of the
- *  chord's first presses short of the whole (`g` of `g i`). */
 function chordText(
   chord: readonly KeyCombo[],
   isMac: boolean
@@ -305,36 +223,10 @@ function chordText(
   return { prefixes, whole: presses.join(" ") };
 }
 
-/** The attribute every open panel's element carries (`AnchoredPanel` writes it): what tells the
- *  registry a key was pressed inside one (`isEditableTarget`). */
 export const PANEL_ATTRIBUTE = "data-anchored-panel";
 const IN_PANEL = `[${PANEL_ATTRIBUTE}]`;
-/** An option list's trigger: the button that names the `listbox` it opens (`MultiSelect`). */
 const LIST_TRIGGER = '[aria-haspopup="listbox"]';
 
-/**
- * Whether a key pressed on `target` is the control's own, so that only the bindings that fire
- * while the reader types (`inEditable`) may take it: a control that takes typed text
- * (`takesText`), a `<select>`, the trigger of an option list, or anything at all inside an open
- * panel. The table of the reader's inputs reads it as the field that takes Space, the arrows,
- * Home and End for itself (`features/doc/readers-scroll.ts`).
- *
- * A panel - the display menu, a filter panel and the lists opened from it, a column filter, a
- * control's own list such as Edit labels' - stands over the page, and its keys are its own
- * whatever control of it holds the focus: Tab and Shift+Tab walk it, the arrows walk a group of radios,
- * Space ticks a box, and Escape closes it (`AnchoredPanel` takes Escape before this registry
- * hears it). A radio or a checkbox takes no text, so without this rule `j` on the display menu's
- * radio would walk the table behind the panel, and the Inbox's single keys would act on its
- * rows. Only the key's own target counts: a panel standing open while the focus is on the page -
- * the Board's, restored on load - masks nothing.
- *
- * An option list's trigger (`MultiSelect`'s, the one control that names a `listbox` popup) takes
- * the keys a select takes, open or closed; a typed character goes to its list's search. Which
- * keys open a closed list is `MultiSelect`'s to say. So a digit on the issue header's Assignee is
- * no priority, and `c` on a Settings project list opens no Create issue. A key the trigger leaves
- * alone, such as a letter on a busy trigger, fires only the bindings that fire while the reader
- * types (`inEditable`).
- */
 export function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) {
     return false;
@@ -342,55 +234,25 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   if (takesText(target) || target.closest(IN_PANEL) !== null) {
     return true;
   }
-  // An `<input>` that takes no text - a checkbox, radio or button - leaves its keys to the page,
-  // so a page's single-key shortcuts keep working while one has focus. That is a permission with
-  // an obligation attached: the registry stops guarding those controls, so a page whose key
-  // writes something must say for itself where the reader may press it (`IssuePage`'s
-  // `outsideInputsAndAskCards`, the Inbox's `outsideAskCard`).
   if (target instanceof HTMLInputElement) {
     return false;
   }
-  // A `<select>` stays editable: its own keys type-ahead and step through the options. A list's
-  // trigger is read as one, and the Inbox's `h` hands a Snooze list's trigger focus on purpose.
   return target.tagName === "SELECT" || target.matches(LIST_TRIGGER);
 }
 
 export interface KeymapOptions {
-  /** Whether the browser runs on a Mac, where `$mod` is Cmd and an Alt combo may match a physical
-   *  key; production follows the browser's Mac identity. */
   isMac?: boolean;
-  /** Timer seam for the chord timeout; tests drive it without real waits. */
   clearTimeout?: (handle: number) => void;
   setTimeout?: (callback: () => void, ms: number) => number;
-  /** Throw on a prefix conflict (development); otherwise report it and keep going. */
   strict?: boolean;
 }
 
 export interface Keymap {
-  /**
-   * The palette's rows: every enabled binding of the scopes beneath the innermost dialog whose
-   * `palette` is `true`, innermost scope first. Unset, `palette` is `false` for a binding with
-   * several keys or one that fires in an editable (`KeyBinding.palette`). A row runs its binding
-   * only if the binding is still registered and its `when()` still holds when the row is chosen.
-   */
   actions(): KeymapAction[];
-  /** Every registered binding with its `when()` evaluated now — the source for `?`. One component
-   *  mounted twice registers its bindings twice (an issue's hidden Spec beside another of its
-   *  documents), and they are one row, enabled when either instance's `when()` holds. */
   describe(): KeyBindingDescription[];
-  /** Every pair of bindings of one scope whose `when()` holds now, that a press on the focused
-   *  control fires (only `inEditable` ones in a text field), and whose keys one press matches
-   *  alike (`$mod+k` and `Control+k` among them); a `fallback` binding is in none. No page should
-   *  ever hold one: the registry would run the first and the second would act on nothing. A test
-   *  reads it with a page mounted and the focus where a reader puts it. */
   conflicts(): KeyConflict[];
-  /** What the binding a key press would run does to the reader (`KeyBinding.effect`), `moves
-   *  nothing` for the first key of a chord the registry would hold, and `undefined` for a key it
-   *  would leave to the browser. It runs nothing and moves no chord on, so a watch listening on
-   *  the capture phase can read the press before the registry's own listener answers it. */
   effectOf(event: KeyboardEvent): ShortcutEffect | undefined;
   handleKeyDown(event: KeyboardEvent): void;
-  /** The keys typed so far of an unfinished chord (`"g"`), or `""`. */
   pending(): string;
   pushScope(scope: KeymapScope): () => void;
   register(scope: KeymapScope, bindings: readonly KeyBinding[]): () => void;
@@ -409,9 +271,6 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
   const strict = options.strict ?? false;
 
   const registrations: Registration[] = [];
-  // The registered bindings by their chords' texts (`Registration.texts`), which
-  // `checkPrefixConflicts` reads: `byChord` holds each registration under the whole text of each
-  // of its chords, and `byPrefix` under each of their prefixes.
   const byChord = new Map<string, Set<Registration>>();
   const byPrefix = new Map<string, Set<Registration>>();
   const scopes: KeymapScope[] = [];
@@ -445,19 +304,12 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
     console.error(message);
   };
 
-  /** Where the index files `registration`, read alike to file it and to take it out. */
   const entriesOf = (registration: Registration) =>
     registration.texts.flatMap(({ prefixes, whole }) => [
       { map: byChord, text: whole },
       ...prefixes.map((text) => ({ map: byPrefix, text })),
     ]);
 
-  /** Reports each pair of chords where one is a strict prefix of the other: a chord of a binding
-   *  of `incoming`, and one of each other binding, registered or incoming, in the order a compare
-   *  of every pair meets them. It compares a candidate only with the registered bindings the
-   *  index finds for its chords, so a register call costs what can conflict with it, not every
-   *  registered binding, since an ask card registers some 20 bindings with the same keys on every
-   *  card. */
   const checkPrefixConflicts = (incoming: readonly Registration[]) => {
     const reportPrefixes = (candidate: Registration, other: Registration) => {
       for (const chord of candidate.chords) {
@@ -474,9 +326,6 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       }
     };
     for (const candidate of incoming) {
-      // The registered bindings with a chord that is a prefix of one of the candidate's or extends
-      // it. Each conflicts with the candidate, so the scan of `registrations` below runs only where
-      // a report follows.
       const near = new Set<Registration>();
       for (const { prefixes, whole } of candidate.texts) {
         for (const prefix of prefixes) {
@@ -484,7 +333,6 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
         }
         for (const other of byPrefix.get(whole) ?? []) near.add(other);
       }
-      // As a compare of every pair meets them: the registered ones in their order, then incoming.
       if (near.size > 0) {
         for (const other of registrations) {
           if (near.has(other)) reportPrefixes(candidate, other);
@@ -497,14 +345,12 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
   };
 
   const resolve = (presses: readonly KeyPress[], editable: boolean): Resolution => {
-    // A modal owns the keyboard: nothing beneath it fires, however the scopes are ordered.
     const stack: KeymapScope[] = scopes.includes(DIALOG_SCOPE)
       ? [DIALOG_SCOPE]
       : ["global", ...scopes];
     for (let depth = stack.length - 1; depth >= 0; depth -= 1) {
       const scope = stack[depth];
       let exact: Registration | undefined;
-      // A fallback binding of the scope takes the press only where no other binding does.
       let fallback: Registration | undefined;
       let partial = false;
       for (const registration of registrations) {
@@ -536,10 +382,6 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
     return { exact: undefined, partial: false };
   };
 
-  /** The presses `event` completes and what the registry would do with them, or `undefined` for
-   *  a press it leaves alone: one already handled, an input method's key (`inputMethodKey`), a
-   *  modifier on its own. It changes nothing, so `effectOf` reads a press exactly as
-   *  `handleKeyDown` then answers it. */
   const readThePress = (
     event: KeyboardEvent
   ): { presses: KeyPress[]; resolution: Resolution } | undefined => {
@@ -558,7 +400,6 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
     const presses = [...pending, press];
     const resolution = resolve(presses, editable);
     if (resolution.exact === undefined && !resolution.partial && pending.length > 0) {
-      // A key that does not continue the chord is read afresh on its own.
       return { presses: [press], resolution: resolve([press], editable) };
     }
     return { presses, resolution };
@@ -566,8 +407,6 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
 
   return {
     actions() {
-      // Everything beneath the innermost dialog: the palette is itself a dialog, so this is the
-      // page the reader is looking at. A scope pushed twice contributes one set of rows.
       const stack: KeymapScope[] = ["global", ...scopes];
       const dialog = stack.lastIndexOf(DIALOG_SCOPE);
       const beneath = dialog === -1 ? stack : stack.slice(0, dialog);
@@ -594,9 +433,6 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
             id: binding.id,
             keys,
             label: binding.label,
-            // The rows are decided when the palette opens; by the time one is chosen its control
-            // may have gone (another writer reopened the issue) or its component unmounted (the
-            // page fell to its error view), so the row asks again.
             run: () => {
               if (registrations.includes(registration) && binding.when?.() !== false) {
                 binding.run(new KeyboardEvent("keydown", { key: keys[0] ?? "" }));
@@ -605,20 +441,12 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
             scope,
           });
         }
-        // Registration order is mount timing — the same page reached by a navigation and by a
-        // reload registers its scopes in a different order — so which row the palette highlights
-        // first would follow the load path. Within a scope the rows read alphabetically instead:
-        // collated, since a code-unit compare puts every capital before every lowercase letter
-        // ("Go to Settings" before "Go to project…"). English collation, as the labels are, so the
-        // order does not move with the reader's locale.
         inScope.sort((a, b) => a.label.localeCompare(b.label, "en"));
         offered.push(...inScope);
       }
       return offered;
     },
     conflicts() {
-      // A press goes to the focused control, where a text field passes through only the
-      // bindings that fire in one; a fallback acts only where no other binding does.
       const editable = isEditableTarget(document.activeElement);
       const enabled = registrations.filter(
         ({ binding }) =>
@@ -752,17 +580,8 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
   };
 }
 
-/** The application's registry; `KeymapProvider` binds it to `window`. Unit tests build their own.
- *  Strict in Vite's development build. A module loaded outside Vite has no `import.meta.env`:
- *  the browser rows import names from the app's control modules in Node (`e2e/issue-page-h.e2e.ts`
- *  imports `repoControlName`), and those modules reach this one through the shared list
- *  (`MultiSelect`) and the focus hand-offs (`components/focus-place.ts`). */
 export const appKeymap = createKeymap({ strict: import.meta.env?.DEV === true });
 
-/** Registers `bindings` under `scope` for the component's lifetime. A binding's `run`, `when`,
- *  `effect` and `label` are read as the newest render declares them, at each press and each
- *  read, so a component may declare them by its own state; its `id` and `keys` are registered
- *  once, and a change of either registers the bindings again. */
 export function useKeymap(scope: KeymapScope, bindings: readonly KeyBinding[]): void {
   const latest = useRef(bindings);
   latest.current = bindings;
@@ -785,12 +604,10 @@ export function useKeymap(scope: KeymapScope, bindings: readonly KeyBinding[]): 
   }, [scope, signature]);
 }
 
-/** Pushes `scope` onto the stack while mounted; `null` pushes nothing (a closed dialog). */
 export function useKeymapScope(scope: KeymapScope | null): void {
   useLayoutEffect(() => (scope === null ? undefined : appKeymap.pushScope(scope)), [scope]);
 }
 
-/** The keys typed so far of an unfinished chord (`"g"`), or `""`. */
 export function usePendingChord(): string {
   return useSyncExternalStore(appKeymap.subscribe, appKeymap.pending);
 }

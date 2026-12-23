@@ -32,20 +32,12 @@ import { colorForLogin } from "./connection";
 import { type CreateEditor, createEditor, type EditorHandle } from "./editor";
 import { DOCUMENT_DRAWN_ATTRIBUTE } from "./ProofDocument";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
 answerTextReadsWithTheSeededText();
 
-/**
- * The document surface's own shared reads (`documentSurfaceHandlers`), and the reads this file
- * adds to them: a reference link the pointer rests on opens a preview card, which reads the
- * issue the reference names and the documents it holds, and, for a document that summary leaves
- * out, the names read that asks whether a delete marked it, which answers every address gone.
- */
 beforeEach(() => {
   answerRequests(
     http.get("/api/v1/issues/:key/summary", ({ params }) =>
@@ -120,8 +112,6 @@ test("ProofDocument reveals the editor once bound even when the live document ho
   }
 });
 
-/** Puts `count` paragraphs into `doc`'s fragment, each under a block id of its own: the document
- *  a room holds before its sync. */
 function withParagraphs(doc: Y.Doc, count: number): void {
   doc.getXmlFragment("prosemirror").insert(
     0,
@@ -134,13 +124,6 @@ function withParagraphs(doc: Y.Doc, count: number): void {
   );
 }
 
-// The editor builds a batch of blocks at a time, and its handle arrives only after the last
-// batch, many tasks after the first put the editor in the parent and began taking the reader's
-// edits (`@legion/proof-editor`'s `progressive-build.ts`). A teardown in those tasks - here a
-// socket the server refuses, which tears the editor down and admits the document again into the
-// same parent (`onOutsideSchema`) - tears down the editor being built: the next editor is the
-// parent's only one, and the torn-down document takes no edit, from the reader or from the rest
-// of the old build. The documents' own editor builds here, since only its write path shows that.
 test("ProofDocument tears down an editor still building: the parent holds one editor, and the torn-down document takes no edit", async () => {
   const fake = fakeDocumentRuntime();
   const firstBatch = Promise.withResolvers<void>();
@@ -151,8 +134,6 @@ test("ProofDocument tears down an editor still building: the parent holds one ed
     const first = builds.length === 0;
     const building = createEditor(root, {
       ...options,
-      // The first editor's build waits after its first batch, most of its document still to
-      // build, until the row lets it go.
       betweenBatches: first
         ? async (batchesDone) => {
             if (batchesDone === 1) {
@@ -200,7 +181,6 @@ test("ProofDocument tears down an editor still building: the parent holds one ed
     });
     expect(article.getAttribute(DOCUMENT_DRAWN_ATTRIBUTE)).toBe("true");
 
-    // The first build is still held after its first batch.
     const shown = [...article.querySelectorAll(".ProseMirror")];
     expect(shown).toHaveLength(1);
     await act(async () => {
@@ -214,7 +194,6 @@ test("ProofDocument tears down an editor still building: the parent holds one ed
     });
 
     expect(lateWrites).toBe(0);
-    // The reader's presence is published on the live connection alone.
     expect(torn.awareness.getLocalState()?.user).toBeUndefined();
     expect(next.awareness.getLocalState()?.user).toMatchObject({ name: "alice" });
     expect(next.doc.getXmlFragment("prosemirror").toString()).toContain("Typed. Paragraph 0.");
@@ -224,9 +203,6 @@ test("ProofDocument tears down an editor still building: the parent holds one ed
   }
 });
 
-// An admission or a close that lands while the editor builds reaches the editor being built,
-// which is on the screen and takes edits from its first batch, long before its build answers the
-// handle (`createEditor`'s `onConstructed`).
 test("ProofDocument gives an admission and a close that land during the build to the editor being built", async () => {
   const fake = fakeDocumentRuntime({ text: "The live document" });
   const letGo = fake.holdBuilds();
@@ -241,7 +217,6 @@ test("ProofDocument gives an admission and a close that land during the build to
     expect(editors[0]?.access).toBe("read");
     rerender({ isClosed: true });
     expect(editors[0]?.access).toBe("comment");
-    // The build has not answered its handle, so the document is not drawn yet.
     const article = within(view.container).getByRole("article");
     expect(article.hasAttribute(DOCUMENT_DRAWN_ATTRIBUTE)).toBe(false);
   } finally {
@@ -295,9 +270,6 @@ test("ProofDocument clears the parent's toolbar bag on unmount", () => {
   expect(toolbar.current).toBeUndefined();
 });
 
-// Dispatch named the version and lost its answer (`409 KEY_COMMITTED`): a landing, not a refusal.
-// The dialog closes with no refusal, so a second press names nothing twice, and the document says
-// what was made.
 test("a version named with its answer lost closes the dialog and says it was made", async () => {
   const user = userEvent.setup();
   const createArtifactVersion = spyOn(api, "createArtifactVersion").mockRejectedValue(
@@ -323,8 +295,6 @@ test("a version named with its answer lost closes the dialog and says it was mad
   }
 });
 
-// A read of the document asked before a version is named answers the versions from before it.
-// Landing after the version's answer, it would take the new version back off the toolbar's list.
 test("a read of the document asked before a version is named does not take the version back off the list", async () => {
   const user = userEvent.setup();
   const queryClient = createQueryClient();
@@ -346,7 +316,6 @@ test("a read of the document asked before a version is named does not take the v
     await waitFor(() =>
       expect(queryClient.getQueryState(["artifact", artifact.id])?.status).toBe("success")
     );
-    // A refresh of the document, asked before the version is named and still out.
     await act(async () => {
       void queryClient.invalidateQueries({ exact: true, queryKey: ["artifact", artifact.id] });
       await settle();
@@ -359,8 +328,6 @@ test("a read of the document asked before a version is named does not take the v
     await user.paste("Settled the rollout");
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(createArtifactVersion).toHaveBeenCalledTimes(1));
-    // The answer gives up the read still out and asks for the document again, after the version
-    // is named: Dispatch lists the version then.
     getArtifact.mockResolvedValueOnce({ ...artifact, versions: [named] });
     await act(async () => {
       answer.resolve(named);
@@ -368,7 +335,6 @@ test("a read of the document asked before a version is named does not take the v
     });
     await waitFor(() => expect(toolbar.current?.versions).toEqual([named]));
 
-    // The read answers the document as the server held it before the version was named.
     await act(async () => {
       before.resolve(artifact);
       await settle();
@@ -516,19 +482,12 @@ test("ProofDocument opens a hover card for a dispatch:// link in the live editor
     await waitFor(() => expect(editors).toHaveLength(1));
     const root = editors[0]?.root;
     if (root === undefined) throw new Error("editor root missing");
-    // The fake runtime never runs Markdown through the real proof-editor serializer (its
-    // createEditor stub just dumps a debug string), so this stands in for what that serializer
-    // now actually emits for a dispatch:// link mark: href sanitized to "", the real target
-    // carried in data-dispatch-href. `doc.e2e.ts` proves the real serializer produces this shape
-    // and that clicking it navigates in a genuinely live document.
     act(() => {
       root.innerHTML =
         '<p><a href="" data-dispatch-href="dispatch://CORE-1">dispatch://CORE-1</a></p>';
     });
     const anchor = root.querySelector("a");
     if (anchor === null) throw new Error("anchor missing");
-    // Triggers are delegated document-wide, so an anchor inserted after mount is one too:
-    // keyboard focus opens the card at once, with the target's title once fetched.
     act(() => {
       anchor.focus();
     });
@@ -548,10 +507,6 @@ test("ProofDocument opens a hover card for a dispatch:// link in the live editor
   }
 });
 
-// A link's target is a node its author named, so a click on a link to a document whose name is
-// past the bound text is held to (2683 characters, which a new upload's reference key still
-// holds) opens that document in-app, rather than leaving the browser to follow the sanitized
-// mark's empty href.
 test("ProofDocument opens an explicit link to a long-named document in-app", async () => {
   const user = userEvent.setup();
   const slug = "a".repeat(2683);
@@ -562,7 +517,6 @@ test("ProofDocument opens an explicit link to a long-named document in-app", asy
     await waitFor(() => expect(editors).toHaveLength(1));
     const root = editors[0]?.root;
     if (root === undefined) throw new Error("editor root missing");
-    // What the proof-editor serializer emits for a dispatch:// link mark (the test above says why).
     act(() => {
       root.innerHTML = `<p><a href="" data-dispatch-href="dispatch://CORE-1/artifact/${slug}">design</a></p>`;
     });
@@ -624,11 +578,6 @@ test("the margin's wait for this browser's edits is answered by a report taken a
     const bridge = margin.current?.documentBridge;
     if (bridge === undefined) throw new Error("expected a registered document");
 
-    // The mark the margin has just written is an update of its own, and the store counts a local
-    // update only once its IndexedDB write is through. So the report that says this browser holds
-    // nothing has to be one taken after the wait began: the last report before it was taken
-    // without that mark in it, and on a quiet document it says nothing pending, which would send
-    // the retry straight back into the refusal it is recovering from.
     act(() =>
       pending({
         count: 0,
@@ -666,9 +615,6 @@ test("the margin's wait for this browser's edits is answered by a report taken a
     await waiting;
     expect(answered).toBe(true);
 
-    // A read-only admission cannot send the row it holds, and a row another tab holds is not
-    // this page's to send either: the bound is what ends the wait, and the margin sends again
-    // whatever it answers.
     act(() =>
       pending({
         count: 1,
@@ -771,10 +717,6 @@ test("ProofDocument compares a selected version with the current settled text wh
   }
 });
 
-// A version the read answers with a stored file's bytes rather than text, a version a document
-// keeps from the file it was before a Markdown upload made it one, with the change view asked for:
-// that read is done, so the page draws `VersionView`'s failure for the version, never "Loading
-// version…" for good and never a change view against no text.
 test("ProofDocument shows the version failure, not a diff, when showDiff is true and the version is a stored file", async () => {
   const document = {
     ...artifact,
@@ -883,7 +825,6 @@ test("a margin block focus request focuses and pulses the block once", async () 
     await waitFor(() => expect(editors).toHaveLength(1));
     act(() => margin.current?.focusBlock("block-1"));
     await waitFor(() => expect(editors[0]?.focusedBlocks).toContain("block-1"));
-    // The editor is reached on the next frame; one frame more lets any later request through.
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     expect(editors[0]?.focusedBlocks).toEqual(["block-1"]);
   } finally {
@@ -891,12 +832,6 @@ test("a margin block focus request focuses and pulses the block once", async () 
   }
 });
 
-// A focus opens the folds that hide its target (`@legion/proof-editor`'s `focusMark` and
-// `focusBlock`), and so does each re-run after a growth of the drawing until one has found the
-// target: the reader asked to go there and has not seen it yet. No re-run after that opens one:
-// in a read-only document a click that folds the target again moves neither the focus nor the
-// selection, so it ends no watch, and a re-run that revealed would open that fold again at the
-// next growth.
 test("a focus in the editor reveals its target until a run has found it, and its re-runs after that do not", async () => {
   const { editors, margin, sync, view } = renderProofDocument();
   const sizes = installResizeObserver();
@@ -906,10 +841,8 @@ test("a focus in the editor reveals its target until a run has found it, and its
     await waitFor(() => expect(editors).toHaveLength(1));
     const editor = editors[0];
     if (editor === undefined) throw new Error("expected an editor");
-    // happy-dom lays nothing out, so the drawn root is as tall as this says.
     let height = 100;
     editor.root.getBoundingClientRect = () => ({ height, top: 0 }) as DOMRect;
-    // A card drawn late grows the root; the re-run lands in the next frame.
     const grow = async () => {
       height += 50;
       sizes.resize(editor.root);
@@ -917,7 +850,6 @@ test("a focus in the editor reveals its target until a run has found it, and its
       requestAnimationFrame(() => frame.resolve());
       await act(() => frame.promise);
     };
-    // The fake editor finds the targets the root draws (`document-runtime.ts`).
     const mark = document.createElement("span");
     mark.dataset.id = "m-9";
     const block = document.createElement("p");
@@ -939,8 +871,6 @@ test("a focus in the editor reveals its target until a run has found it, and its
       { id: "block-1", reveal: false },
     ]);
 
-    // A block not drawn yet: the first focus and the re-run after it find nothing, the re-run
-    // after it is drawn finds it and reveals it, and the next re-run reveals nothing.
     act(() => margin.current?.focusBlock("block-late"));
     await waitFor(() => expect(editor.focuses).toHaveLength(5));
     await grow();
@@ -987,8 +917,6 @@ test("a selection-bar action opens the margin composer for the mark and settles 
     if (compose?.open === undefined) throw new Error("expected an open compose");
     return { ...compose.open, seq: compose.seq };
   };
-  /** Sends the compose the margin has open, as its composer's Send does: from then on the
-   *  compose is its send's, and the library's promise resolves. */
   const sendOpenCompose = () => {
     const { anchor, kind } = openCompose();
     heldSends(queryClient).send(marginComposeSendKey(anchor.artifact), {
@@ -1040,7 +968,6 @@ test("a selection-bar action opens the margin composer for the mark and settles 
     });
     act(() => sendOpenCompose());
     await expect(comment).resolves.toBeUndefined();
-    // The send lands before the next selection-bar action, which would otherwise wait on it.
     await waitFor(() => expect(queryClient.isMutating()).toBe(0));
 
     let suggest: Promise<void> | undefined;
@@ -1104,8 +1031,6 @@ test("a selection-bar action opens the margin composer for the mark and settles 
   }
 });
 
-// A closed issue's document takes no mark, so the bar's Comment there reports the selection, and
-// the margin's composer names the text by quote and occurrence, which the server anchors.
 test("a closed document's Comment opens a quote composer with no mark, which posts the quote and its occurrence", async () => {
   const schema = new Schema({
     nodes: {
@@ -1114,7 +1039,6 @@ test("a closed document's Comment opens a quote composer with no mark, which pos
       text: {},
     },
   });
-  // "brown" twice: the reader selects the second (positions 11 to 16).
   const document = schema.node("doc", undefined, [
     schema.node("paragraph", undefined, [schema.text("brown fox brown")]),
   ]);
@@ -1123,7 +1047,6 @@ test("a closed document's Comment opens a quote composer with no mark, which pos
   const createEditor = fake.runtime.createEditor;
   fake.runtime.createEditor = async (root, options) => {
     const handle = await createEditor(root, options);
-    // The fake view's state is a plain object whose `doc` the test supplies.
     const state = handle.view.state as unknown as { doc: ProseMirrorNode };
     state.doc = document;
     handle.removeMark = (markId) => void removed.push(markId);
@@ -1157,7 +1080,6 @@ test("a closed document's Comment opens a quote composer with no mark, which pos
       kind: "comment",
     });
     expect(compose?.open?.anchor.mark_id).toBeUndefined();
-    // Ending it unsent takes nothing out of the document: there is no mark.
     act(() => margin.current?.cancelCompose(artifact.id, compose?.seq ?? -1));
     await expect(cancelled).rejects.toThrow("composer closed");
     expect(removed).toEqual([]);
@@ -1198,9 +1120,6 @@ test("a closed document's Comment opens a quote composer with no mark, which pos
   }
 });
 
-// The bar offers a closed document's Comment only for a selection that holds text; should the
-// host's own reading of a selection still find none, it tells the reader so, opens no composer and
-// rejects nothing into the bar. The next Comment that opens one takes the notice away.
 test("a closed document's Comment on a selection with no text to quote says so and opens no composer", async () => {
   const schema = new Schema({
     nodes: {
@@ -1210,7 +1129,6 @@ test("a closed document's Comment on a selection with no text to quote says so a
       text: { group: "inline" },
     },
   });
-  // "brown " then an image: the image alone is positions 7 to 8.
   const document = schema.node("doc", undefined, [
     schema.node("paragraph", undefined, [schema.text("brown "), schema.node("image")]),
   ]);
@@ -1218,7 +1136,6 @@ test("a closed document's Comment on a selection with no text to quote says so a
   const createEditor = fake.runtime.createEditor;
   fake.runtime.createEditor = async (root, options) => {
     const handle = await createEditor(root, options);
-    // The fake view's state is a plain object whose `doc` the test supplies.
     const state = handle.view.state as unknown as { doc: ProseMirrorNode };
     state.doc = document;
     return handle;
@@ -1389,8 +1306,6 @@ test("mark placements are published to the margin after document changes", async
   }
 });
 
-/** Presses Control+Alt+M on `target` through the application's registry, as `KeymapProvider`'s
- *  window listener does, and answers whether a binding claimed it. */
 function pressCommentChord(target: Element): boolean {
   const event = new KeyboardEvent("keydown", {
     altKey: true,
@@ -1421,19 +1336,15 @@ test("Ctrl+Alt+M comments on the selection while the editor has focus, and nowhe
     editor.root.tabIndex = 0;
     editor.root.focus();
 
-    // A caret, not a selection: the bar offers no Comment, so neither does the chord.
     expect(pressCommentChord(editor.root)).toBe(false);
     editor.selectionEmpty = false;
     expect(pressCommentChord(editor.root)).toBe(true);
     expect(editor.commented).toBe(1);
 
-    // Focus in a comment composer: the key is the composer's, and the chord does nothing.
     composer.focus();
     expect(pressCommentChord(composer)).toBe(false);
     expect(editor.commented).toBe(1);
 
-    // A closed issue's document is read-only and cannot hold focus, so the chord stays out of it;
-    // the bar's own Comment is how a reader comments there.
     editor.root.focus();
     rerender({ isClosed: true });
     expect(pressCommentChord(editor.root)).toBe(false);
@@ -1444,11 +1355,6 @@ test("Ctrl+Alt+M comments on the selection while the editor has focus, and nowhe
   }
   expect(appKeymap.describe().some((entry) => entry.id === "comment-on-selection")).toBe(false);
 });
-
-// ---------------------------------------------------------------------------------------------
-// `surface="pane"`: the same live document drawn in a reading column beside a list (the Inbox's).
-// It takes no edits, publishes no presence, and claims none of the page-level singletons.
-// ---------------------------------------------------------------------------------------------
 
 const openDecision: Ask = {
   anchor: null,
@@ -1533,10 +1439,8 @@ test("a pane registers no document with the margin, reports no toolbar and shows
   } finally {
     pane.view.unmount();
   }
-  // Not even the unmount's "there is no toolbar now", which would clear a host's own controls.
   expect(pane.toolbarChanges).toEqual([]);
 
-  // The same document on its own page claims all three.
   const pageClient = createQueryClient();
   pageClient.setQueryData(["asks", "CORE-1"], [openDecision]);
   const page = renderProofDocument({ queryClient: pageClient });
@@ -1582,8 +1486,6 @@ test("a pane writes no dispatch-search highlight, where the page writes one for 
     try {
       await pane.sync();
       await waitFor(() => expect(pane.editors).toHaveLength(1));
-      // Each of the three ways a page writes the registry: the bind, a routed term, a document
-      // change.
       pane.rerender({ highlightTerm: "altitude" });
       act(() => pane.connections[0]?.doc.getXmlFragment("prosemirror").delete(0, 1));
       expect(highlights.has("dispatch-search")).toBe(false);
@@ -1629,15 +1531,10 @@ test("a pane pushes no document keymap scope and registers no binding of its own
   }
 });
 
-/** A block id as the editor mints one, and the first eight characters of it, which is how a
- *  person or an agent writes it short. */
 const WHOLE_BLOCK = "2a7f1c90-7d5e-4a21-9b3c-6f0e5d4c3b2a";
 const OTHER_BLOCK = "2a7f1c90-0000-4000-8000-000000000000";
 const SHORT_BLOCK = "2a7f1c90";
 
-/** The fake editor draws no blocks of its own, so a test that links to one draws them: these
- *  are the `[data-block-id]` elements a short id is resolved against and `focusBlock` looks a
- *  whole one up in. */
 function runtimeWithBlocks(blockIds: readonly string[]): FakeDocumentRuntime {
   const fake = fakeDocumentRuntime({ text: "The live document" });
   const createEditor = fake.runtime.createEditor;
@@ -1663,8 +1560,6 @@ test("ProofDocument focuses the whole block a hash names short and replaces the 
   try {
     await sync();
     await waitFor(() => expect(editors[0]?.focusedBlocks).toEqual([WHOLE_BLOCK]));
-    // The address carries the whole id from here on, and it replaced the short one rather than
-    // leaving a second entry in the reader's history.
     expect(window.location.hash).toBe(`#b-${WHOLE_BLOCK}`);
     expect(window.history.length).toBe(entries);
   } finally {
@@ -1676,8 +1571,6 @@ test("ProofDocument focuses the whole block a hash names short and replaces the 
 test("ProofDocument focuses a whole block id as written, resolving nothing against the document", async () => {
   const originalHash = window.location.hash;
   window.history.replaceState(null, "", `#b-${WHOLE_BLOCK}`);
-  // No block of this document is drawn: a whole id is focused as the hash wrote it, as it was
-  // before a short one could be written.
   const { editors, sync, view } = renderProofDocument();
 
   try {
@@ -1700,7 +1593,6 @@ test("ProofDocument focuses nothing for a short block id two blocks of the docum
   try {
     await sync();
     await waitFor(() => expect(editors).toHaveLength(1));
-    // Two blocks start with it, so it names neither; the address stays as the reader wrote it.
     expect(editors[0]?.focusedBlocks).toEqual([]);
     expect(window.location.hash).toBe(`#b-${SHORT_BLOCK}`);
   } finally {
@@ -1709,9 +1601,6 @@ test("ProofDocument focuses nothing for a short block id two blocks of the docum
   }
 });
 
-// INFRA-869: a `#id` names a question of the text's own document, so a reader who follows one
-// from the margin stays on the page already open. The editor binds once; the block focus
-// follows the address from then on.
 test("a hash change on the page already open focuses the block it names, whole and short", async () => {
   const originalHash = window.location.hash;
   window.history.replaceState(null, "", "/");
@@ -1729,19 +1618,15 @@ test("a hash change on the page already open focuses the block it names, whole a
   try {
     await sync();
     await waitFor(() => expect(editors).toHaveLength(1));
-    // The page was opened at no block, so the bind focused none.
     expect(editors[0]?.focusedBlocks).toEqual([]);
 
     await follow(`#b-${WHOLE_BLOCK}`);
     await waitFor(() => expect(editors[0]?.focusedBlocks).toEqual([WHOLE_BLOCK]));
 
-    // A short id names the one block of this document it starts, and the address carries the
-    // whole one from then on.
     await follow(`#b-${SHORT_BLOCK}`);
     await waitFor(() => expect(editors[0]?.focusedBlocks).toEqual([WHOLE_BLOCK, WHOLE_BLOCK]));
     expect(window.location.hash).toBe(`#b-${WHOLE_BLOCK}`);
 
-    // One editor on one connection throughout: following the address binds nothing again.
     expect(editors).toHaveLength(1);
     expect(connections).toHaveLength(1);
   } finally {

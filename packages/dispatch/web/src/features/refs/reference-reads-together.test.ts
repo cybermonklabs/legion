@@ -24,37 +24,26 @@ import {
 } from "./reference-reads-together";
 import { cancelGatheredFetch, readTogetherOptions } from "./reference-target";
 
-/**
- * One turn of the loader's own flush: a zero-delay timer made after the loader scheduled its
- * flush fires after that flush, since timers of one delay fire in the order they were made. A row
- * that asserts a request was not sent waits for this turn, the one the request would have gone
- * in; a request that was sent is waited for as a fact (`until`).
- */
 function afterTheLoadersTurn(): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   setTimeout(resolve, 0);
   return promise;
 }
 
-/** The query string one request of `paths` writes, as the client writes it. */
 function queryOf(paths: readonly string[]): string {
   return paths.map((path) => new URLSearchParams({ read: path }).toString()).join("&");
 }
 
-/** A comment's single read, named as its client sends it. */
 const comment = (index: number) =>
   `/api/v1/comments/${String(index).padStart(8, "0")}-0000-4000-8000-000000000000`;
 
-/** A question map's single read, which a reader holds the page's reads for. */
 const QUESTION_MAP = "/api/v1/references/questions?id=doc-1&kind=artifact";
 
-/** A stub read of several records, and the reads each request it was sent named. */
 interface StubReads {
   readonly sent: string[][];
   readonly readSeveral: (reads: readonly string[]) => Promise<ReadSeveralAnswer>;
 }
 
-/** A read of several records whose every member answers 200 with a body naming its read. */
 function answeringEach(): StubReads {
   const sent: string[][] = [];
   return {
@@ -68,24 +57,18 @@ function answeringEach(): StubReads {
   };
 }
 
-/** The body each stub member answers; a stub that counts its requests adds the number of the
- *  request that carried it, so a row can tell an earlier answer from a later one. */
 interface AskBody {
   readonly read: string;
   readonly request?: number;
 }
 
-/** A query function `readTogetherOptions` replaces, there to type each fixture query's data. */
 const replacedRead = (): Promise<AskBody> =>
   Promise.reject(new Error("the page's reads answer this query"));
 
-/** A stub whose requests answer only once `release` is called. */
 interface HeldReads extends StubReads {
   readonly release: () => void;
 }
 
-/** `answeringEach`, but each request answers only once `release` is called, and each member's
- *  body names the request that carried it. */
 function holdingEach(): HeldReads {
   const sent: string[][] = [];
   const held: (() => void)[] = [];
@@ -110,7 +93,6 @@ function holdingEach(): HeldReads {
   };
 }
 
-/** An ask's read and its thread's, gathered under one read path; `id` keys both. */
 function gatheredAskReads(reads: StubReads = answeringEach(), id = "shared") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const together = new ReadsTogether(reads.readSeveral);
@@ -136,7 +118,6 @@ function gatheredAskReads(reads: StubReads = answeringEach(), id = "shared") {
   };
 }
 
-/** Answers the mounted thread's first read, then starts a refetch of it that `held` holds. */
 async function refetchHeld(
   held: HeldReads,
   client: QueryClient,
@@ -160,8 +141,6 @@ test("a first read does not take a sibling's answer that an event's refresh stil
     refreshQueries(client, [{ queryKey: ["ask-thread"] }]);
     held.release();
     await refetch;
-    // The read begun before the event landed and cleared the stale mark; the refresh it owes
-    // waits for the scheduler's interval.
     const beforeTheEvent = client.getQueryData(thread.queryKey);
     expect(client.getQueryState(thread.queryKey)?.isInvalidated).toBe(false);
     const answer = client.fetchQuery(target);
@@ -186,8 +165,6 @@ test("a first read does not take a sibling's answer while the refresh an event m
     held.release();
     await refetch;
     await until("the refresh the event owed the thread is sent", () => held.sent.length === 3);
-    // The scheduler forgave the debt as it sent that read, and the body from before the event is
-    // still the thread's, with no stale mark.
     const beforeTheEvent = client.getQueryData(thread.queryKey);
     expect(client.getQueryState(thread.queryKey)?.isInvalidated).toBe(false);
     const answer = client.fetchQuery(target);
@@ -208,8 +185,6 @@ test("a first read does not take a sibling's answer while an event's check waits
   try {
     const { refetch } = await refetchHeld(held, client, thread.queryKey);
     refreshQueries(client, [{ queryKey: ["ask-thread"], when: () => true }]);
-    // The check waits on the read that is out. Cancelling that read leaves the thread idle with
-    // its body from before the event, and no answer has judged the check.
     await client.cancelQueries({ exact: true, queryKey: thread.queryKey });
     await refetch;
     const beforeTheEvent = client.getQueryData<AskBody>(thread.queryKey);
@@ -229,9 +204,6 @@ test("a first read does not take a sibling's answer while an event's check waits
   }
 });
 
-// The feed hears an event as it arrives and hands its refresh to the scheduler at the end of its
-// batch window: inside the window the thread holds no stale mark and owes the scheduler nothing,
-// though its answer is older than the event.
 test("a first read does not take a sibling's answer that an event the feed has heard owes", async () => {
   const held = holdingEach();
   const { client, target, thread } = gatheredAskReads(held);
@@ -256,11 +228,6 @@ test("a first read does not take a sibling's answer that an event the feed has h
   }
 });
 
-// An event this build cannot read reaches a read only through a test of its key or data, so its
-// arrival owes nothing the sibling rule reads, and an ask in the cache but not yet read - one a
-// component has just mounted - takes the thread's answer from before the event. The batch's
-// refresh must still mark the ask stale. The keys name the event's issue, as
-// `unknownEventTargets`' first target tests.
 test("an ask that took its thread's answer while the feed held an event this build cannot read is marked stale by the batch's refresh", async () => {
   const held = holdingEach();
   const { client, target, thread } = gatheredAskReads(held, "CORE-1");
@@ -301,8 +268,6 @@ test("an ask whose first read failed reads a new body when an event refreshes it
     unsubscribe = new QueryObserver(client, { ...target, retryOnMount: false }).subscribe(
       () => undefined
     );
-    // The event names the ask before its thread, so the ask's refetch starts before the thread,
-    // which nothing renders, is marked stale.
     refreshQueries(client, [
       { queryKey: ["ask", "shared"] },
       { queryKey: ["ask-thread", "shared"] },
@@ -318,8 +283,6 @@ test("an ask whose first read failed reads a new body when an event refreshes it
   }
 });
 
-// A margin card's thread can hold what the Inbox answered (`useAskThreadRead`'s `initialThread`)
-// rather than a read of its own; an event's refresh treats that seed as it treats a read.
 test("an ask whose first read failed reads a new body when an event refreshes it before its seeded thread", async () => {
   const held = holdingEach();
   const { client, path, target, thread } = gatheredAskReads(held);
@@ -349,9 +312,6 @@ test("an ask whose first read failed reads a new body when an event refreshes it
   }
 });
 
-// The whole-cache refresh after a gap in the live feed (`refreshQueries` with no targets) reaches
-// queries in the order the cache holds them; the ask's key here is cached before its thread's, so
-// the refresh drives the failed ask before it marks the thread.
 test("an ask whose first read failed reads a new body when a feed gap refreshes the whole cache", async () => {
   const held = holdingEach();
   const { client, path, target, thread } = gatheredAskReads(held);
@@ -402,16 +362,10 @@ test("an ask whose first read failed reads again when it is asked again, with no
   }
 });
 
-// A query's retry runs its function again inside the same fetch, after the first attempt failed
-// and before the fetch counts an error: by then a sibling may hold an answer, which the retry
-// must not take.
 test("an ask's retry after its first attempt failed reads again rather than take its thread's answer", async () => {
   const sent: string[][] = [];
   const busy = { code: "DATABASE_BUSY", error: "the database is busy" };
-  // An earlier row's loader can leave its zero-delay flush timer on the real clock. Installed over
-  // it, the fake clock fires this row's flush one jump late, so one real turn lets it fire first.
   await afterTheLoadersTurn();
-  // The fake clock goes in before the loader opens, so its flush timer is the clock's to move.
   jest.useFakeTimers();
   const { client, path, target, thread } = gatheredAskReads({
     readSeveral: (reads) => {
@@ -533,10 +487,6 @@ test("a first read does not reuse a sibling that names another read path", async
   }
 });
 
-// A reader that must send its own read of a record - an Inbox open - takes back a fetch of it that
-// waits on the page's reads (`cancelGatheredFetch`): its query stands as it did before that fetch,
-// and the read leaves the page's next request unless another key still waits on it there. A
-// fetch sent alone is left out.
 test("a gathered fetch taken back before it is sent stands as before and leaves the page's request unless another key waits on its read", async () => {
   const { client, path, reads, target, thread, together } = gatheredAskReads();
   const threadQuery = () => client.getQueryCache().find({ exact: true, queryKey: thread.queryKey });
@@ -573,8 +523,6 @@ test("a gathered fetch taken back before it is sent stands as before and leaves 
   }
 });
 
-// A read the page's reads have already sent goes on as it went: the fetch taken back stands as
-// before it, and that request's answer does not land in its query.
 test("a gathered fetch taken back once its read is sent stands as before, and the read's answer does not land in it", async () => {
   const held = holdingEach();
   const { client, thread } = gatheredAskReads(held);
@@ -596,9 +544,6 @@ test("a gathered fetch taken back once its read is sent stands as before, and th
   }
 });
 
-// Every request but the last is full: one more of the reads would pass the count or the
-// characters of query string the names read keeps (`referenceTargetBatches`), and every read is in
-// exactly one request, in the order the reads came.
 test("reads are packed into requests that are each full but the last, within both bounds", () => {
   const many = Array.from({ length: REFERENCE_TARGETS_MAX * 2 + 3 }, (_, index) => `/r/${index}`);
   const byCount = fullBatches(many, (path) => path);
@@ -626,17 +571,13 @@ test("reads are packed into requests that are each full but the last, within bot
     }
   }
 
-  // A request a later, shorter read still fits takes it rather than closing early.
   const long = `/r/${"x".repeat(REFERENCE_TARGETS_MAX_QUERY_CHARS - 100)}`;
   const short = "/r/short";
   expect(fullBatches([long, long, short], (path) => path)).toEqual([[long, short], [long]]);
-  // A read longer than the whole budget goes alone.
   const past = `/r/${"x".repeat(REFERENCE_TARGETS_MAX_QUERY_CHARS)}`;
   expect(fullBatches([short, past], (path) => path)).toEqual([[short], [past]]);
 });
 
-// The page's first wave goes in one flush once the page opens its reads, and every read of it,
-// one read alone included, goes in a read of several: no record the page gathers is read alone.
 test("reads wait for the page to open them, then go together, a lone read among them", async () => {
   const reads = answeringEach();
   const together = new ReadsTogether(reads.readSeveral);
@@ -647,17 +588,11 @@ test("reads wait for the page to open them, then go together, a lone read among 
   expect(await Promise.all(answers)).toEqual([{ read: comment(1) }, { read: comment(2) }]);
   expect(reads.sent).toEqual([[comment(1), comment(2)]]);
 
-  // A read made once the reads are open - an event's refresh of one record - goes alone in a
-  // read of several, and two queries naming one read share it.
   const again = [together.read(comment(3)), together.read(comment(3))];
   expect(await Promise.all(again)).toEqual([{ read: comment(3) }, { read: comment(3) }]);
   expect(reads.sent).toEqual([[comment(1), comment(2)], [comment(3)]]);
 });
 
-// A member answers what its single read answers: its body, or the refusal its status and body
-// say, as the client makes the error of a refused single read. A member the answer lacks, and a
-// request that failed, fail every read they hold, so each query retries and shows its error as
-// the single read's failure would.
 test("each read is answered by its member, and a failed request fails each read it held", async () => {
   const together = new ReadsTogether((reads) =>
     Promise.resolve({
@@ -696,10 +631,6 @@ test("each read is answered by its member, and a failed request fails each read 
   ]);
 });
 
-// A member refused for a busy moment carries the Retry-After its single read's route wrote, and
-// the read's failure carries the wait it names: the page's query waits that long before it reads
-// the member again (`queryRetryDelay`), as it waits before it reads the single read again, rather
-// than the page's own short wait. A busy member that names no wait keeps the page's own.
 test("a member refused for a busy moment is read again after the wait its route asked for", async () => {
   const busy = { code: "DATABASE_BUSY", error: "the database is busy" };
   const together = new ReadsTogether((reads) =>
@@ -723,15 +654,6 @@ test("a member refused for a busy moment is read again after the wait its route 
   expect(queryRetryDelay(0, unnamed, () => 0)).toBe(QUERY_RETRY_DELAY_MS);
 });
 
-// Every request is one kind, a read of several records. A reader that waits on an answer which
-// makes more reads - a body whose question map names the ask a `#id` reads, a link whose
-// shortened id's graph read names its record - holds the page's reads until the render that
-// mounts those reads. The first request leads with the question map, since a reader holds until
-// it answers, and is filled with the records already waiting, so it is full; the last request,
-// the rest of the records, waits for every hold, however long the answer or the render takes -
-// here a minute, far past any quiet time a loader could guess - and goes once the last is
-// released, with the reads made meanwhile in it. So only the page's last request is not full. A
-// hold released twice is released once.
 test("the first request is full of the map and the waiting records, and the late reads join the last", async () => {
   jest.useFakeTimers();
   try {
@@ -750,14 +672,12 @@ test("the first request is full of the map and the waiting records, and the late
     expect(reads.sent).toEqual([first]);
     expect(first).toHaveLength(REFERENCE_TARGETS_MAX);
 
-    // The body draws the `#id` the map named a minute later, and releases its hold twice.
     answers.push(together.read(comment(3)));
     body();
     body();
     await jump(60_000);
     expect(reads.sent).toEqual([first]);
 
-    // The shortened id's record, read in the render its graph read answered in.
     answers.push(together.read(comment(4)));
     link();
     await jump(0);
@@ -773,9 +693,6 @@ test("the first request is full of the map and the waiting records, and the late
   }
 });
 
-// A request that carries a read a reader waits on goes at once, with every record that fits it,
-// whatever holds: holding it would hold the page for ever. A page whose every read fits one
-// request so sends it, and the reads its answers make go in one more, once no reader holds.
 test("a request that carries a read a reader waits on goes at once, and the reads it makes go next", async () => {
   const reads = answeringEach();
   const together = new ReadsTogether(reads.readSeveral);
@@ -799,10 +716,6 @@ test("a request that carries a read a reader waits on goes at once, and the read
   );
 });
 
-// A refresh of a query that already holds data - an event's, the one after a gap in the feed -
-// is no read of a wave: no reader waits on it to draw, so it goes at the next flush while a
-// reader holds, in a request of the refreshes alone, and the read of the wave beside it goes on
-// waiting for the hold.
 test("a refresh of a read that holds data goes while a reader holds, and the wave's read waits", async () => {
   const reads = answeringEach();
   const together = new ReadsTogether(reads.readSeveral);
@@ -819,13 +732,6 @@ test("a refresh of a read that holds data goes while a reader holds, and the wav
   expect(reads.sent).toEqual([[comment(2)], [comment(1)]]);
 });
 
-// The refreshes one event batch makes (`refreshQueries`) are asked in one synchronous turn, the
-// turn in which the batch's refreshes of other queries fetch. They go in one request at the end of
-// that turn, in a microtask, so they leave ahead of a task queued before them rather than behind
-// it, and the read of the wave asked beside them goes on waiting for the reader's hold. The task
-// is a real zero-delay timer, since what the row claims is the order of the event loop's turns.
-// The row first waits out the flush `open` queued: a read asked before it fires joins it, and it
-// fires ahead of the row's own timer.
 test("refreshes asked in one turn go in one request ahead of a task queued before them", async () => {
   const reads = answeringEach();
   const together = new ReadsTogether(reads.readSeveral);
@@ -848,7 +754,6 @@ test("refreshes asked in one turn go in one request ahead of a task queued befor
   expect(reads.sent).toEqual([[comment(2), comment(3)], [comment(1)]]);
 });
 
-// A full request goes at once, whatever holds: only the page's last request waits.
 test("a full request of records goes at once while a reader holds", async () => {
   const sent: string[][] = [];
   const together = new ReadsTogether((reads) => {
@@ -864,8 +769,6 @@ test("a full request of records goes at once while a reader holds", async () => 
   expect(sent.map((batch) => batch.length)).toEqual([REFERENCE_TARGETS_MAX]);
 });
 
-// A page that unmounts sends whatever it still holds, holds and all, so no query waits on a page
-// that is gone.
 test("a page that is gone sends the reads it held", async () => {
   const reads = answeringEach();
   const together = new ReadsTogether(reads.readSeveral);
@@ -876,8 +779,6 @@ test("a page that is gone sends the reads it held", async () => {
   expect(reads.sent).toEqual([[comment(1)]]);
 });
 
-// A document pauses the whole first wave, not only the last request. Replacing its loading
-// view with the document hands the pause over in one commit; either cleanup releases once.
 test("a loading view hands its pause to the document before the shared first wave goes", async () => {
   const reads = answeringEach();
   const together = new ReadsTogether(reads.readSeveral);
@@ -935,6 +836,5 @@ test("closing a page sends its reads despite a document pause and a reader's hol
   expect(reads.sent).toEqual([[comment(1)]]);
   drawn();
   held();
-  // Each release schedules a flush; it fires in this row rather than on the clock of the next.
   await afterTheLoadersTurn();
 });

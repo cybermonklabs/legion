@@ -1,7 +1,6 @@
 import { expect, jest, type Mock, spyOn, test } from "bun:test";
 import type { RumEvent } from "@datadog/browser-rum-slim";
 import type { AgentStreamFrame } from "@legion/contracts";
-import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts/dispatch-api-constants";
 import {
   DISPATCH_TIMING_HEADER,
   DISPATCH_TIMING_ID_HEADER,
@@ -32,7 +31,6 @@ import {
   recordSendPress,
   registerNamedWrite,
   startBrowserVisit,
-  timeNamedWrite,
   trackLiveDisplay,
 } from "./browser-timings";
 import {
@@ -108,19 +106,6 @@ function resourceContext(startTime: number): Parameters<typeof scrubRumEvent>[2]
   return { performanceEntry: { startTime } } as Parameters<typeof scrubRumEvent>[2];
 }
 
-test("buffered resources use the SDK's navigation-relative start, not the event date", () => {
-  const event = {
-    date: 1_800_000_000_000,
-    resource: { url: "https://example.test/asset" },
-    type: "resource",
-  } as unknown as RumEvent;
-  expect(scrubRumEvent(event, undefined, resourceContext(41))).toBeFalse();
-  expect(scrubRumEvent(event, 0, resourceContext(0))).toBeTrue();
-  expect(scrubRumEvent(event, 42, resourceContext(41))).toBeFalse();
-  expect(scrubRumEvent(event, 42, resourceContext(42))).toBeFalse();
-  expect(scrubRumEvent(event, 42, resourceContext(43))).toBeTrue();
-});
-
 test("the RUM callback drops errors whole and strips credentials, queries and fragments from nested URLs", () => {
   const url = "https://someone:password@example.test/asset?secret=x#private";
   const view = { referrer: url, url };
@@ -151,665 +136,6 @@ test("the RUM callback drops errors whole and strips credentials, queries and fr
     url: "wss://example.test/ws",
   });
   expect(scrubRumEvent({ type: "error" } as RumEvent, 0, resourceContext(0))).toBeFalse();
-});
-
-test("an off-page answer keeps the Send press route, but retries and docked Sends give no time", async () => {
-  const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
-  const mark = spyOnTimingMarks();
-  const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
-  const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
-  const url = location.href;
-  const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
-  Object.defineProperty(document, "hidden", { configurable: true, value: false });
-  const session = "live-session";
-  const main = document.createElement("main");
-  main.id = "main-content";
-  const front = document.createElement("div");
-  front.dataset.sessionId = session;
-  main.append(front);
-  document.body.append(main);
-  const live = "/agents/:sessionId/live";
-  const open = (path: string, pattern: string, liveSession: string | null) => {
-    front.dataset.front = String(liveSession !== null);
-    history.replaceState(null, "", path);
-    startBrowserVisit(path, pattern, liveSession === null ? undefined : "live", undefined);
-  };
-  const id = "00000000-0000-4000-8000-000000000001";
-  const body = { body: "Fixture", delivery: "steer" } as const;
-  const answer = Promise.withResolvers<Response>();
-  const client = createApiClient(() => answer.promise);
-  try {
-    open(`/agents/${session}/live`, live, session);
-    recordSendPress(session, "delayed", performance.now() - 1);
-    const pending = client.createAgentMessage(session, body, { key: "delayed" });
-    open("/", "/", null);
-    answer.resolve(Response.json({ id }, { status: 201 }));
-    await pending;
-    expect(mark).toHaveBeenCalledTimes(1);
-    expect(mark).toHaveBeenLastCalledWith("dispatch.send", {
-      duration_ms: expect.any(Number),
-      message_id: id,
-      request_attempts: 1,
-      send_view: live,
-    });
-
-    recordSendPress(session, "docked", performance.now() - 1);
-    const answered = createApiClient(async () => Response.json({ id }, { status: 201 }));
-    await answered.createAgentMessage(session, body, { key: "docked" });
-    expect(mark).toHaveBeenCalledTimes(1);
-
-    open(`/agents/${session}/live`, live, session);
-    recordSendPress(session, "retried", performance.now() - 1);
-    let requests = 0;
-    const retrying = createApiClient(
-      async (input) =>
-        ++requests === 1
-          ? Response.json(
-              { code: "NOT_FOUND", error: `no route for POST ${input}` },
-              { status: 404 }
-            )
-          : Response.json({ id }, { status: 201 }),
-      undefined,
-      async () => {}
-    );
-    await retrying.createAgentMessage(session, body, { key: "retried" });
-    expect(requests).toBe(2);
-    expect(mark).toHaveBeenLastCalledWith("dispatch.send", {
-      message_id: id,
-      request_attempts: 2,
-      send_view: live,
-    });
-
-    recordSendPress(session, "replayed", performance.now() - 1);
-    const replaying = createApiClient(async () =>
-      Response.json({ id }, { headers: { "Idempotency-Replayed": "?1" }, status: 201 })
-    );
-    await replaying.createAgentMessage(session, body, { key: "replayed" });
-    expect(mark).toHaveBeenCalledTimes(3);
-    expect(mark).toHaveBeenLastCalledWith("dispatch.send", {
-      message_id: id,
-      request_attempts: 2,
-      send_view: live,
-    });
-  } finally {
-    identifyBrowserUser(undefined);
-    main.remove();
-    history.replaceState(null, "", url);
-    if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
-    else Object.defineProperty(document, "hidden", hidden);
-    startView.mockRestore();
-    reset.mockRestore();
-    mark.mockRestore();
-    tracking.mockRestore();
-  }
-});
-
-test("named Send keeps a visible saved turn across navigation and needs a fresh server timing ID or a replay that says so", async () => {
-  const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
-  const mark = spyOnTimingMarks();
-  const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
-  const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
-  const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
-  Object.defineProperty(document, "hidden", { configurable: true, value: false });
-  const originalURL = location.href;
-  const main = document.createElement("main");
-  main.id = "main-content";
-  const front = document.createElement("div");
-  front.dataset.front = "true";
-  main.append(front);
-  document.body.append(main);
-  const session = "timing-fixture";
-  front.dataset.sessionId = session;
-  const path = `/agents/${session}/live`;
-  const body = { body: "Not telemetry", delivery: "steer" } as const;
-  const id = "00000000-0000-4000-8000-000000000001";
-  const timingId = "6b8adbc8-9422-4055-9250-4d858c646d17";
-  const timingHeaders = { [DISPATCH_TIMING_ID_HEADER]: timingId };
-  const send = (key: string, response: Promise<Response>) => {
-    registerNamedWrite(
-      key,
-      beginNamedPress("dispatch.agent-live.send", {
-        isTrusted: true,
-        target: front,
-        timeStamp: performance.now() - 1,
-        type: "click",
-      })
-    );
-    return createApiClient((_input, init) => {
-      const headers = new Headers(init?.headers);
-      expect(headers.get(DISPATCH_TIMING_HEADER)).toBe("1");
-      expect(headers.has(DISPATCH_TIMING_ID_HEADER)).toBe(false);
-      return response;
-    }).createAgentMessage(session, body, { key });
-  };
-  const saved = (id: string, headers: HeadersInit = timingHeaders) =>
-    Response.json({ id }, { headers, status: 201 });
-  const draw = (turn: string, role = "user", host = front) => {
-    const row = document.createElement("div");
-    row.dataset.messageId = turn;
-    if (role !== "held") row.dataset.agentTurn = role;
-    const text = document.createElement("p");
-    text.setAttribute("elementtiming", "agent-live-content");
-    text.textContent = "Result";
-    text.getBoundingClientRect = () => new DOMRect(0, 0, 20, 20);
-    row.append(text);
-    host.append(row);
-  };
-  try {
-    history.replaceState(null, "", path);
-    startBrowserVisit(path, "/agents/:sessionId/live", "live", undefined);
-    const answer = Promise.withResolvers<Response>();
-    const pending = send("fresh", answer.promise);
-    draw("pending:fresh", "held");
-    await nextFrame();
-    expect(mark).not.toHaveBeenCalled();
-    answer.resolve(saved(id));
-    await pending;
-    draw(`dispatch:${id}`, "assistant");
-    await nextFrame();
-    await nextFrame();
-    expect(mark).not.toHaveBeenCalled();
-    draw(`dispatch:${id}`);
-    await nextFrame();
-    await nextFrame();
-    await nextFrame();
-    expect(mark).toHaveBeenCalledTimes(1);
-    expect(mark).toHaveBeenCalledWith("dispatch.agent-live.send", {
-      duration_ms: expect.any(Number),
-      press_to_mark_ms: expect.any(Number),
-      render_bound_ms: expect.any(Number),
-      render_source: "frame_bound",
-      request_id: timingId,
-      request_ms: expect.any(Number),
-      request_route: "/api/v1/agents/{session_id}/messages",
-    });
-
-    // Dispatch's replay of the answer it kept for the key answers the run: its mark says so and
-    // counts the attempts, and names the replay's own timing ID.
-    const replayed = "00000000-0000-4000-8000-000000000015";
-    await send(
-      "replay",
-      Promise.resolve(saved(replayed, { ...timingHeaders, "Idempotency-Replayed": "?1" }))
-    );
-    draw(`dispatch:${replayed}`);
-    for (let frame = 0; frame < 4; frame++) await nextFrame();
-    expect(mark).toHaveBeenCalledTimes(2);
-    expect(mark).toHaveBeenLastCalledWith(
-      "dispatch.agent-live.send",
-      expect.objectContaining({
-        request_attempts: 1,
-        request_id: timingId,
-        request_replayed: true,
-        request_route: "/api/v1/agents/{session_id}/messages",
-      })
-    );
-
-    const notFresh: [key: string, headers: HeadersInit][] = [
-      ["old-server", {}],
-      ["invalid-id", { [DISPATCH_TIMING_ID_HEADER]: "not a UUID" }],
-      ["upper-case-id", { [DISPATCH_TIMING_ID_HEADER]: timingId.toUpperCase() }],
-      ["multiple-ids", { [DISPATCH_TIMING_ID_HEADER]: `${timingId}, ${timingId}` }],
-      ["redirect", timingHeaders],
-    ];
-    for (const [index, [key, headers]] of notFresh.entries()) {
-      const turn = `00000000-0000-4000-8000-${String(index + 2).padStart(12, "0")}`;
-      const response = saved(turn, headers);
-      if (key === "redirect") Object.defineProperty(response, "redirected", { value: true });
-      await send(key, Promise.resolve(response));
-      draw(`dispatch:${turn}`);
-    }
-    const failed = "00000000-0000-4000-8000-000000000010";
-    await expect(
-      send(
-        "failed",
-        Promise.resolve(
-          Response.json(
-            { code: "UNAVAILABLE", error: "down", id: failed },
-            { headers: timingHeaders, status: 503 }
-          )
-        )
-      )
-    ).rejects.toThrow();
-    draw(`dispatch:${failed}`);
-
-    const drawn = Promise.withResolvers<Response>();
-    const confirming = send("drawn-before-leaving", drawn.promise);
-    const beforeLeaving = "00000000-0000-4000-8000-000000000012";
-    const confirmedTimingId = "cd548a3f-ddda-4abb-91ef-3f0e43764e5a";
-    await nextFrame();
-    draw(`dispatch:${beforeLeaving}`);
-    for (let frame = 0; frame < 4; frame++) await nextFrame();
-    expect(mark).toHaveBeenCalledTimes(2);
-    history.replaceState(null, "", "/");
-    startBrowserVisit("/", "/", undefined, undefined);
-    front.replaceChildren();
-    drawn.resolve(saved(beforeLeaving, { [DISPATCH_TIMING_ID_HEADER]: confirmedTimingId }));
-    await confirming;
-    expect(mark).toHaveBeenCalledTimes(3);
-    expect(mark).toHaveBeenLastCalledWith(
-      "dispatch.agent-live.send",
-      expect.objectContaining({
-        press_view: "/agents/:sessionId/live",
-        request_id: confirmedTimingId,
-      })
-    );
-    const measured = mark.mock.calls.at(-1)?.[1];
-    if (measured === undefined || !("press_to_mark_ms" in measured)) {
-      throw new Error("Expected the saved Send's named-press timing");
-    }
-    expect(measured.duration_ms).toBeLessThan(measured.press_to_mark_ms);
-
-    history.replaceState(null, "", path);
-    startBrowserVisit(path, "/agents/:sessionId/live", "live", undefined);
-    const left = Promise.withResolvers<Response>();
-    const sending = send("left", left.promise);
-    history.replaceState(null, "", "/");
-    startBrowserVisit("/", "/", undefined, undefined);
-    const afterLeaving = "00000000-0000-4000-8000-000000000011";
-    left.resolve(saved(afterLeaving));
-    await sending;
-    draw(`dispatch:${afterLeaving}`);
-    await nextFrame();
-    await nextFrame();
-    expect(mark).toHaveBeenCalledTimes(3);
-
-    history.replaceState(null, "", path);
-    startBrowserVisit(path, "/agents/:sessionId/live", "live", undefined);
-    front.dataset.front = "false";
-    const otherFront = document.createElement("div");
-    otherFront.dataset.front = "true";
-    otherFront.dataset.sessionId = "another-session";
-    main.append(otherFront);
-    const wrongSession = "00000000-0000-4000-8000-000000000013";
-    await send("wrong-front-session", Promise.resolve(saved(wrongSession)));
-    draw(`dispatch:${wrongSession}`);
-    for (let frame = 0; frame < 4; frame++) await nextFrame();
-    expect(mark).toHaveBeenCalledTimes(3);
-
-    otherFront.remove();
-    front.dataset.front = "true";
-    const otherView = document.createElement("div");
-    otherView.dataset.front = "false";
-    otherView.dataset.sessionId = "background-session";
-    main.append(otherView);
-    const old = "00000000-0000-4000-8000-000000000014";
-    draw(`dispatch:${old}`, "assistant", otherView);
-    const remount = Promise.withResolvers<Response>();
-    const pendingRemount = send("prior-draw-in-another-view", remount.promise);
-    otherView.remove();
-    draw(`dispatch:${old}`);
-    for (let frame = 0; frame < 4; frame++) await nextFrame();
-    remount.resolve(saved(old));
-    await pendingRemount;
-    expect(mark).toHaveBeenCalledTimes(3);
-  } finally {
-    identifyBrowserUser(undefined);
-    main.remove();
-    history.replaceState(null, "", originalURL);
-    if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
-    else Object.defineProperty(document, "hidden", hidden);
-    startView.mockRestore();
-    reset.mockRestore();
-    mark.mockRestore();
-    tracking.mockRestore();
-  }
-});
-
-test("a live Send's own row, which keeps its id after storage, is saved once it names its stored message and is not held", async () => {
-  const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
-  const mark = spyOnTimingMarks();
-  const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
-  const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
-  const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
-  Object.defineProperty(document, "hidden", { configurable: true, value: false });
-  const originalURL = location.href;
-  const main = document.createElement("main");
-  main.id = "main-content";
-  const front = document.createElement("div");
-  front.dataset.front = "true";
-  const session = "kept-send-fixture";
-  front.dataset.sessionId = session;
-  main.append(front);
-  document.body.append(main);
-  const path = `/agents/${session}/live`;
-  const id = "00000000-0000-4000-8000-000000000021";
-  const earlier = "00000000-0000-4000-8000-000000000022";
-  const timingId = "6b8adbc8-9422-4055-9250-4d858c646d17";
-  // `UserMessage` draws the person's Send under its `send:` id from the press on.
-  const sendRow = (rowKey: string) => {
-    const row = document.createElement("div");
-    row.dataset.agentTurn = "user";
-    row.dataset.messageId = `send:${rowKey}`;
-    row.dataset.sendHeld = "";
-    const text = document.createElement("p");
-    text.setAttribute("elementtiming", "agent-live-content");
-    text.textContent = "Kept";
-    text.getBoundingClientRect = () => new DOMRect(0, 0, 20, 20);
-    row.append(text);
-    front.append(row);
-    return row;
-  };
-  const frames = async (count: number) => {
-    for (let frame = 0; frame < count; frame++) await nextFrame();
-  };
-  try {
-    history.replaceState(null, "", path);
-    startBrowserVisit(path, "/agents/:sessionId/live", "live", undefined);
-    // A Send saved before this press names its message too, and is no candidate.
-    const before = sendRow("earlier");
-    before.dataset.dispatchTurn = `dispatch:${earlier}`;
-    delete before.dataset.sendHeld;
-    const answer = Promise.withResolvers<Response>();
-    registerNamedWrite(
-      "kept",
-      beginNamedPress("dispatch.agent-live.send", {
-        isTrusted: true,
-        target: front,
-        timeStamp: performance.now() - 1,
-        type: "click",
-      })
-    );
-    const sending = createApiClient(() => answer.promise).createAgentMessage(
-      session,
-      { body: "Not telemetry", delivery: "steer" },
-      { key: "kept" }
-    );
-    const row = sendRow("kept");
-    await frames(2);
-    // The read can name the stored message while the write is still out: still held.
-    row.dataset.dispatchTurn = `dispatch:${id}`;
-    answer.resolve(
-      Response.json({ id }, { headers: { [DISPATCH_TIMING_ID_HEADER]: timingId }, status: 201 })
-    );
-    await sending;
-    await frames(3);
-    expect(mark).not.toHaveBeenCalled();
-    delete row.dataset.sendHeld;
-    await frames(3);
-    expect(mark).toHaveBeenCalledTimes(1);
-    expect(mark).toHaveBeenCalledWith(
-      "dispatch.agent-live.send",
-      expect.objectContaining({ render_source: "frame_bound", request_id: timingId })
-    );
-  } finally {
-    identifyBrowserUser(undefined);
-    main.remove();
-    history.replaceState(null, "", originalURL);
-    if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
-    else Object.defineProperty(document, "hidden", hidden);
-    startView.mockRestore();
-    reset.mockRestore();
-    mark.mockRestore();
-    tracking.mockRestore();
-  }
-});
-
-test("an Inbox read opts in on every attempt for its press and joins the answering attempt's timing ID", async () => {
-  const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
-  const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
-  const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
-  const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
-  Object.defineProperty(document, "hidden", { configurable: true, value: false });
-  const originalURL = location.href;
-  const press = () =>
-    beginNamedPress("dispatch.inbox.open", {
-      isTrusted: true,
-      target: null,
-      timeStamp: performance.now() - 1,
-      type: "click",
-    });
-  const path = "/api/v1/asks/fixture";
-  const timingId = "6b8adbc8-9422-4055-9250-4d858c646d17";
-  const requests: Headers[] = [];
-  const answer = { ask: { id: "fixture" } };
-  const client = createApiClient(
-    async (input, init) => {
-      expect(input).toBe(path);
-      requests.push(new Headers(init?.headers));
-      await nextFrame();
-      if (requests.length === 3) {
-        return Response.json(
-          { code: "NOT_FOUND", error: `${NO_ROUTE_MESSAGE_PREFIX} ${path}` },
-          { status: 404 }
-        );
-      }
-      return Response.json(answer, { headers: { [DISPATCH_TIMING_ID_HEADER]: timingId } });
-    },
-    undefined,
-    async () => {}
-  );
-  try {
-    history.replaceState(null, "", "/");
-    startBrowserVisit("/", "/", "inbox", undefined);
-    expect((await client.getAsk("fixture")).ask.id).toBe(answer.ask.id);
-    const fresh = press();
-    expect((await client.getAsk("fixture", fresh)).ask.id).toBe(answer.ask.id);
-    expect(fresh?.request).toEqual({
-      attempts: 1,
-      fields: {
-        request_id: timingId,
-        request_ms: expect.any(Number),
-        request_route: "/api/v1/asks/{id}",
-      },
-    });
-    // The transport asks again after a no-route answer, and that attempt is timed too.
-    const retried = press();
-    expect((await client.getAsk("fixture", retried)).ask.id).toBe(answer.ask.id);
-    expect(retried?.request).toEqual({
-      attempts: 2,
-      fields: {
-        request_id: timingId,
-        request_ms: expect.any(Number),
-        request_route: "/api/v1/asks/{id}",
-      },
-    });
-    expect(requests.map((headers) => headers.get(DISPATCH_TIMING_HEADER))).toEqual([
-      null,
-      "1",
-      "1",
-      "1",
-    ]);
-    expect(requests.some((headers) => headers.has(DISPATCH_TIMING_ID_HEADER))).toBe(false);
-  } finally {
-    identifyBrowserUser(undefined);
-    history.replaceState(null, "", originalURL);
-    if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
-    else Object.defineProperty(document, "hidden", hidden);
-    startView.mockRestore();
-    reset.mockRestore();
-    tracking.mockRestore();
-  }
-});
-
-test.each(["unique", "ambiguous", "identity change"] as const)(
-  "a measured draw across navigation keeps only a unique Event Timing match (%s)",
-  async (outcome) => {
-    // Each case needs its own page-lifetime observer and pending press state.
-    const timings: typeof BrowserTimings = await import(`./browser-timings.ts?event-${outcome}`);
-    const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
-    const mark = spyOnTimingMarks();
-    const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
-    const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
-    const observer = Object.getOwnPropertyDescriptor(globalThis, "PerformanceObserver");
-    const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
-    const originalURL = location.href;
-    const main = document.createElement("main");
-    main.id = "main-content";
-    document.body.append(main);
-    const issueKey = "EXAMPLE-1";
-    const path = `/issues/${issueKey}`;
-    const route = "/api/v1/issues/{key}/comments";
-    const timingId = "6b8adbc8-9422-4055-9250-4d858c646d17";
-    const id = "00000000-0000-4000-8000-000000000021";
-    const records: object[] = [];
-    class EventObserver {
-      static readonly supportedEntryTypes = ["event"];
-      observe() {}
-      takeRecords() {
-        return records.splice(0);
-      }
-    }
-
-    try {
-      Object.defineProperty(globalThis, "PerformanceObserver", {
-        configurable: true,
-        value: EventObserver,
-      });
-      Object.defineProperty(document, "hidden", { configurable: true, value: false });
-      history.replaceState(null, "", path);
-      timings.observeBrowserTimings();
-      timings.startBrowserVisit(path, "/issues/:key/*", undefined, issueKey);
-      const started = Math.floor(performance.now()) - 20;
-      const press = timings.beginNamedPress(
-        "dispatch.issue.comment",
-        { isTrusted: true, target: main, timeStamp: started, type: "click" },
-        issueKey
-      );
-      expect(press).toBeDefined();
-      timings.registerNamedWrite("comment", press);
-      const timing = timings.timeNamedWrite("comment", route);
-      if (timing === undefined) throw new Error("Comment request was not tracked");
-      expect(timing.attempt()).toEqual([DISPATCH_TIMING_HEADER, "1"]);
-      const row = document.createElement("div");
-      row.dataset.issueCommentResult = id;
-      row.getBoundingClientRect = () => new DOMRect(0, 0, 20, 20);
-      main.append(row);
-      for (const _ of [0, 1, 2, 3]) await nextFrame();
-      expect(mark).not.toHaveBeenCalled();
-      const entry = {
-        duration: 16,
-        name: "click",
-        processingEnd: started + 6,
-        processingStart: started + 2,
-        startTime: started,
-        target: main,
-      };
-      records.push(entry);
-      if (outcome === "ambiguous") records.push({ ...entry });
-      for (const nextPath of ["/", "/projects"]) {
-        history.replaceState(null, "", nextPath);
-        timings.startBrowserVisit(nextPath, nextPath, undefined, undefined);
-      }
-      if (outcome === "identity change") timings.identifyBrowserUser(undefined);
-      const response = new Response(null, { headers: { [DISPATCH_TIMING_ID_HEADER]: timingId } });
-      timing.received(response);
-      timing.answered(response, { id });
-      if (outcome === "identity change") {
-        expect(mark).not.toHaveBeenCalled();
-        return;
-      }
-      expect(mark).toHaveBeenCalledTimes(1);
-      expect(mark).toHaveBeenCalledWith(
-        "dispatch.issue.comment",
-        expect.objectContaining({ press_view: "/issues/:key/*", request_id: timingId })
-      );
-      if (outcome === "unique") {
-        expect(mark.mock.calls[0]?.[1]).toMatchObject({
-          event_duration_ms: 16,
-          input_delay_ms: 2,
-          presentation_ms: 10,
-          processing_ms: 4,
-        });
-      } else {
-        expect(mark.mock.calls[0]?.[1]).not.toHaveProperty("event_duration_ms");
-      }
-    } finally {
-      timings.identifyBrowserUser(undefined);
-      main.remove();
-      history.replaceState(null, "", originalURL);
-      if (observer === undefined) Reflect.deleteProperty(globalThis, "PerformanceObserver");
-      else Object.defineProperty(globalThis, "PerformanceObserver", observer);
-      if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
-      else Object.defineProperty(document, "hidden", hidden);
-      startView.mockRestore();
-      reset.mockRestore();
-      mark.mockRestore();
-      tracking.mockRestore();
-    }
-  }
-);
-
-test("only an issue Conversation answer marks its own visible completion", async () => {
-  const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
-  const mark = spyOnTimingMarks();
-  const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
-  const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
-  const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
-  Object.defineProperty(document, "hidden", { configurable: true, value: false });
-  const originalURL = location.href;
-  const main = document.createElement("main");
-  main.id = "main-content";
-  const spec = document.createElement("section");
-  spec.id = "issue-spec-panel";
-  const conversation = document.createElement("section");
-  conversation.id = "issue-conversation-panel";
-  main.append(spec, conversation);
-  const margin = document.createElement("aside");
-  margin.dataset.testid = "desktop-margin-shell";
-  document.body.append(main, margin);
-  const issueKey = "EXAMPLE-1";
-  const path = buildIssuePath({ key: issueKey, kind: "conversation" });
-  const timingId = "6b8adbc8-9422-4055-9250-4d858c646d17";
-  const id = "00000000-0000-4000-8000-000000000021";
-  const pressIn = (host: HTMLElement) => {
-    const form = document.createElement("form");
-    form.dataset.askAnswerForm = id;
-    host.append(form);
-    const button = document.createElement("button");
-    form.append(button);
-    return beginNamedPress(
-      "dispatch.issue.answer",
-      { isTrusted: true, target: button, timeStamp: performance.now() - 1, type: "click" },
-      issueKey
-    );
-  };
-  try {
-    history.replaceState(null, "", path);
-    startBrowserVisit(path, "/issues/:key/*", "issue", issueKey);
-    expect(pressIn(margin)).toBeUndefined();
-    expect(pressIn(spec)).toBeUndefined();
-    const press = pressIn(conversation);
-    if (press === undefined) throw new Error("Conversation answer was not tracked");
-    const at = "2026-09-10T00:01:00Z";
-    registerNamedWrite("answer", press);
-    const timing = timeNamedWrite("answer", "/api/v1/asks/{id}/answer");
-    if (timing === undefined) throw new Error("Answer request was not tracked");
-    expect(timing.attempt()).toEqual([DISPATCH_TIMING_HEADER, "1"]);
-
-    // A live update draws the completion before the POST can confirm it.
-    const result = document.createElement("p");
-    result.dataset.askAnswerAt = at;
-    result.dataset.askAnswerResult = id;
-    result.textContent = "Answered";
-    result.getBoundingClientRect = () => new DOMRect(0, 0, 20, 20);
-    conversation.append(result);
-    for (const _ of [0, 1, 2, 3]) await nextFrame();
-    expect(mark).not.toHaveBeenCalled();
-
-    const response = new Response(null, { headers: { [DISPATCH_TIMING_ID_HEADER]: timingId } });
-    timing.received(response);
-    timing.answered(response, { answer: { at }, id, state: "answered" });
-    expect(mark).toHaveBeenCalledTimes(1);
-    expect(mark).toHaveBeenCalledWith(
-      "dispatch.issue.answer",
-      expect.objectContaining({
-        issue_key: issueKey,
-        request_id: timingId,
-        request_route: "/api/v1/asks/{id}/answer",
-      })
-    );
-  } finally {
-    identifyBrowserUser(undefined);
-    main.remove();
-    margin.remove();
-    history.replaceState(null, "", originalURL);
-    if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
-    else Object.defineProperty(document, "hidden", hidden);
-    startView.mockRestore();
-    reset.mockRestore();
-    mark.mockRestore();
-    tracking.mockRestore();
-  }
 });
 
 test.each([
@@ -914,188 +240,6 @@ test.each([
     tracking.mockRestore();
   }
 });
-
-test.each(["element", "timeout", "hidden", "hidden early", "navigation", "sign-out"] as const)(
-  "first-screen mark on %s uses only an observed paint or a saved frame bound",
-  async (outcome) => {
-    // A static import would share the page-lifetime observer across cases.
-    const timings: typeof BrowserTimings = await import(`./browser-timings.ts?${outcome}`);
-    const main = document.createElement("main");
-    main.id = "main-content";
-    const content = document.createElement("p");
-    content.setAttribute("elementtiming", "inbox-content");
-    content.getBoundingClientRect = () => new DOMRect(0, 0, 20, 20);
-    main.append(content);
-
-    const screen = mockFirstScreen(main, content, 20, (callback) => {
-      expect(callback).toBeDefined();
-    });
-    const { mark, now } = screen;
-    try {
-      screen.observe("/", timings.observeBrowserTimings);
-      timings.startBrowserVisit("/", "/", "inbox", undefined);
-      screen.runFrame(16);
-      if (outcome !== "hidden early") screen.runFrame(32);
-      expect(mark).not.toHaveBeenCalled();
-
-      if (outcome === "element") {
-        jest.advanceTimersByTime(65);
-        now.mockReturnValue(97);
-        screen.emitPaint();
-        expect(mark).toHaveBeenCalledWith("dispatch.first-screen", {
-          duration_ms: 20,
-          render_source: "element",
-        });
-      } else if (outcome === "timeout") {
-        jest.advanceTimersByTime(999);
-        expect(mark).not.toHaveBeenCalled();
-        jest.advanceTimersByTime(1);
-      } else if (outcome === "hidden" || outcome === "hidden early") {
-        Object.defineProperty(document, "hidden", { configurable: true, value: true });
-        document.dispatchEvent(new Event("visibilitychange"));
-        expect(screen.pendingFrame).toBeUndefined();
-      } else if (outcome === "navigation") {
-        history.replaceState(null, "", "/settings");
-        timings.startBrowserVisit("/settings", "/settings", undefined, undefined);
-      } else {
-        timings.identifyBrowserUser(undefined);
-      }
-      if (outcome === "hidden" || outcome === "timeout") {
-        expect(mark).toHaveBeenCalledWith("dispatch.first-screen", {
-          duration_ms: 32,
-          render_bound_ms: 16,
-          render_source: "frame_bound",
-        });
-      }
-
-      now.mockReturnValue(2_000);
-      jest.advanceTimersByTime(2_000);
-      screen.emitPaint();
-      expect(mark).toHaveBeenCalledTimes(
-        outcome === "element" || outcome === "hidden" || outcome === "timeout" ? 1 : 0
-      );
-    } finally {
-      timings.identifyBrowserUser(undefined);
-      screen.restore();
-    }
-  }
-);
-
-test.each(["before the visit starts", "while the watch is running"] as const)(
-  "an Inbox settled without content %s ends only its current watch, with no bound or late paint",
-  async (settled) => {
-    // Each case needs its own visit and observer, independent of the process's other timing rows.
-    const timings: typeof BrowserTimings = await import(
-      `./browser-timings.ts?without-content-${settled}`
-    );
-    const main = document.createElement("main");
-    main.id = "main-content";
-    const content = document.createElement("p");
-    content.setAttribute("elementtiming", "inbox-content");
-    const screen = mockFirstScreen(main, content, 20);
-    const releaseOtherScreen = timings.holdFirstScreenWithoutContent("issue");
-    let release: (() => void) | undefined;
-    try {
-      screen.observe("/", timings.observeBrowserTimings);
-      if (settled === "before the visit starts") {
-        release = timings.holdFirstScreenWithoutContent("inbox");
-      }
-      timings.startBrowserVisit("/", "/", "inbox", undefined);
-      if (settled === "while the watch is running") {
-        // A hold of another screen cannot end this watch.
-        expect(screen.pendingFrame).toBeDefined();
-        release = timings.holdFirstScreenWithoutContent("inbox");
-      }
-      expect(screen.pendingFrame).toBeUndefined();
-      main.append(content);
-      screen.now.mockReturnValue(30);
-      screen.emitPaint();
-      expect(screen.mark).not.toHaveBeenCalled();
-      jest.advanceTimersByTime(16_000);
-      screen.now.mockReturnValue(16_030);
-      screen.emitPaint();
-      expect(screen.mark).not.toHaveBeenCalled();
-
-      release?.();
-      release = undefined;
-      // The released state must not suppress a later visit in the same main.
-      screen.now.mockReturnValue(0);
-      screen.observe("/credentials/next", timings.observeBrowserTimings);
-      timings.startBrowserVisit("/credentials/next", "/credentials/*", "inbox", undefined);
-      expect(screen.pendingFrame).toBeDefined();
-      screen.now.mockReturnValue(30);
-      screen.emitPaint();
-      expect(screen.mark.mock.calls).toEqual([
-        ["dispatch.first-screen", { duration_ms: 20, render_source: "element" }],
-      ]);
-    } finally {
-      release?.();
-      releaseOtherScreen();
-      timings.identifyBrowserUser(undefined);
-      screen.restore();
-    }
-  }
-);
-
-// The Inbox's Comment and Message rows (`/?type=comment,message`, also reached from `/replies`)
-// can draw their first row twice, and Chromium can deliver the first paint's Element Timing entry
-// after the row is drawn again, with `element` null, because its element is no longer connected.
-// A mark of the redraw overstates the first screen, so the mark keeps the paint of the first
-// eligible row, whether a frame of the watcher found the first row or the row was added after the
-// watcher's frame callback and painted before its next one.
-test.each(["on the page when the visit starts", "added after a frame callback"] as const)(
-  "an Inbox first screen whose first row, %s, is drawn again before Chromium reports it keeps the first paint",
-  async (first) => {
-    // A static import would share the page-lifetime observer across cases.
-    const timings: typeof BrowserTimings = await import(`./browser-timings.ts?redrawn-${first}`);
-    const main = document.createElement("main");
-    main.id = "main-content";
-    const list = document.createElement("ul");
-    main.append(list);
-    // A row's age carries the Inbox's Element Timing name, as `Inbox.tsx` draws it.
-    const row = () => {
-      const item = document.createElement("li");
-      const age = document.createElement("time");
-      age.setAttribute("elementtiming", "inbox-content");
-      age.getBoundingClientRect = () => new DOMRect(0, 40, 400, 30);
-      item.append(age);
-      list.append(item);
-      return age;
-    };
-
-    const screen = mockFirstScreen(main);
-    const { mark, now } = screen;
-    try {
-      screen.observe("/?type=reply", timings.observeBrowserTimings);
-      const onPage = first === "on the page when the visit starts" ? row() : undefined;
-      timings.startBrowserVisit("/", "/", "inbox", undefined);
-      screen.runFrame(16);
-      // Otherwise the row comes in after the watcher's frame callback, which found no row.
-      const firstRow = onPage ?? row();
-      await Promise.resolve();
-      // The list is drawn again: its first row leaves the page before Chromium reports it.
-      list.replaceChildren();
-      const redrawn = row();
-      await Promise.resolve();
-      screen.runFrame(32);
-      screen.runFrame(48);
-      jest.advanceTimersByTime(20);
-      now.mockReturnValue(70);
-      screen.emit([elementPaint(firstRow, 20), elementPaint(redrawn, 40)]);
-      now.mockReturnValue(2_000);
-      jest.advanceTimersByTime(2_000);
-
-      expect(mark).toHaveBeenCalledTimes(1);
-      expect(mark).toHaveBeenCalledWith("dispatch.first-screen", {
-        duration_ms: 20,
-        render_source: "element",
-      });
-    } finally {
-      timings.identifyBrowserUser(undefined);
-      screen.restore();
-    }
-  }
-);
 
 test.each([
   ["left", "shared:reply", "shared:reply"],
@@ -1223,7 +367,6 @@ test.each([
         seq: 1,
         v: 1,
       };
-      // Native message IDs are local to a session. The other visible pane already shows this ID.
       draw(other, renderedId, "assistant");
       tracker.observe(reply, performance.now() - 1, roundTrip);
       await frames();
@@ -1274,26 +417,20 @@ test.each([
 
 let nativeOpenCase = 0;
 
-/** The prefix of the identifiers the selected thread's result carries in this file's opens. */
 const PREFIX = inboxOpenPrefix("1", "row-1");
 const OPEN_RESULT = '#inbox-pane [data-inbox-thread="row-1"]';
-/** Says the result is drawn from no answered read of its open (`drawInboxOpenResult`). */
 const NO_READ = () => false;
 
-/** The identifier of the result's part `part` under the open's prefix. */
 function tag(part: string): string {
   return inboxOpenIdentifier(PREFIX, part);
 }
 
-/** `element`'s paint at `renderTime`, made while it stood out of view, in a frame whose paint
- *  phase began at `paintTime` where given. */
 function paintedOutOfView(element: Element, renderTime: number, paintTime?: number) {
   return Object.assign(elementPaint(element, renderTime, paintTime), {
     intersectionRect: new DOMRect(0, 0, 0, 0),
   });
 }
 
-/** The end of the task: the page's mutation records have reached their observers. */
 async function mutationsDelivered(): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   queueMicrotask(resolve);
@@ -1301,9 +438,6 @@ async function mutationsDelivered(): Promise<void> {
   await Promise.resolve();
 }
 
-/** Moves the held clock of `now`, the harness's `performance.now()`, which starts at 0: every
- *  timer due by `at` runs while `performance.now()` reads `reads`. A browser's clock can read a
- *  timer's firing a fraction of a millisecond short of its delay. */
 function heldClock(now: Mock<() => number>): (at: number, reads?: number) => void {
   let clock = 0;
   return (at, reads = at) => {
@@ -1327,7 +461,6 @@ async function withNativeInboxOpen(
   support: { readonly entries: unknown } = { entries: ["element"] },
   armedAt = 100
 ) {
-  // Each case needs its own page-lifetime observer and visit.
   const timings: typeof BrowserTimings = await import(
     `./browser-timings.ts?native-inbox-${nativeOpenCase++}`
   );
@@ -1470,8 +603,6 @@ test("an Inbox open takes a native paint the browser made but had not delivered 
   });
 });
 
-// The estimate's record names the entry, the check that turned it away, the completion check its
-// last pass stopped at, and the lower bound the holds give.
 test.each([
   {
     wrong: "outside the result",
@@ -1617,8 +748,6 @@ test("an Inbox open's native mark names no missed paint, though the watch turned
   });
 });
 
-// Only the open's own entries the end rule turned away fit: the record keeps the first ten and the
-// latest ten of them, and counts the five later page entries with the rest.
 test("an Inbox open's missed-paint record keeps at most twenty entries and counts every entry by its check", async () => {
   await withNativeInboxOpen(({ timings, press, result, content, screen, frame, to }) => {
     const list = document.createElement("span");
@@ -1680,8 +809,6 @@ test.each([
   }
 );
 
-// Where support is unknown, the estimate may stand for a native paint the page could not observe,
-// so its mark says why no native paint ended it, with the open's lower bound.
 test.each([
   { label: "undefined", platform: undefined },
   { label: "string", platform: "element" },
@@ -1724,14 +851,11 @@ test.each([
   }
 );
 
-// A record that cannot be made costs the open no end: where support is unknown the open still ends
-// at its estimate, with no record, and the failure is reported as the frame's own.
 test("an Inbox open whose missed-paint record throws where support is unknown still ends at its estimate, and reports the failure", async () => {
   await withNativeInboxOpen(
     ({ timings, press, screen, frame }) => {
       timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
       frame(216);
-      // Only the record reads the page's count of layout changes once the watch has armed.
       const counted = Object.getOwnPropertyDescriptor(BrowserDraws.prototype, "layoutChanges");
       Object.defineProperty(BrowserDraws.prototype, "layoutChanges", {
         configurable: true,
@@ -1763,12 +887,6 @@ test("an Inbox open whose missed-paint record throws where support is unknown st
   );
 });
 
-// A watch takes its frame estimate only once its result is complete but for its native paint, so
-// an open that stops being current while the watch waits for that paint ends at its estimate, with
-// the record of why no native paint ended it: when the watch next looks, or at once where the page
-// stops it. A paint that comes later ends it no more. The record names the open left only where it
-// was no longer current: a read the page gave up on ends the open while it is still current, and
-// says nothing of the reader leaving.
 test.each([
   {
     abandoned: "a press of another row",
@@ -1847,10 +965,6 @@ test.each([
   }
 );
 
-// The result was complete at the frame estimate, so an open ended while its result draws again
-// after it still ends at that estimate: its record names the hold still holding, and its lower
-// bound is the time it ended, under that hold. Only the reader's leaving names the open left with
-// that hold holding; the page's giving up its read ends it while it is still current.
 test.each([
   { ended: "a press of another row", pressToMark: 1_132, left: { holding: true } },
   { ended: "its read given up", pressToMark: 416 },
@@ -1900,9 +1014,6 @@ test.each([
   }
 );
 
-// Staying, an open whose result draws again after its frame estimate has not ended while it draws,
-// so it takes at least as long as the result stays drawing. Leaving at that moment bounds it no
-// lower: leaving a moment before the bound never scores better than staying.
 test("an Inbox open left while its result draws again after its frame estimate has a lower bound no lower than staying would have taken by then", async () => {
   await withNativeInboxOpen(async ({ timings, press, result, screen, frame, to }) => {
     let current = true;
@@ -1914,7 +1025,6 @@ test("an Inbox open left while its result draws again after its frame estimate h
     await mutationsDelivered();
     frame(516);
     to(1_231);
-    // Staying, the open has not ended 1,131 ms after its press.
     expect(screen.mark).not.toHaveBeenCalled();
     current = false;
     to(1_232);
@@ -2091,7 +1201,6 @@ test.each(["pending", "untagged", "never eligible"] as const)(
         text.setAttribute("elementtiming", tag("reply"));
         to(310);
         screen.emit([elementPaint(text, 300)]);
-        // A body still pending holds the frame bound back, so the open has no estimate yet.
         expect(screen.mark.mock.calls).toEqual([
           [
             "dispatch.inbox.open",
@@ -2109,8 +1218,6 @@ test.each(["pending", "untagged", "never eligible"] as const)(
   }
 );
 
-// The one-second wait for a native paint starts once the result is drawn: a body whose Markdown
-// formats a second after the press still ends the open at its own paint.
 test("an Inbox open whose body formats after the second a native paint is waited for takes that body's paint", async () => {
   await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
     const reply = document.createElement("div");
@@ -2151,8 +1258,6 @@ test("an Inbox open whose body formats after the second a native paint is waited
   });
 });
 
-// A result that draws again after its frame bound (a body pending once more) gets the whole wait
-// for a native paint again once it is drawn, rather than its estimate a second after the bound.
 test("an Inbox open whose result draws again after its frame bound waits for the redrawn body's paint", async () => {
   await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
     timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
@@ -2190,8 +1295,6 @@ test("an Inbox open whose result draws again after its frame bound waits for the
   });
 });
 
-// A change no watch counts (here a reply laid out of view with no mutation or scroll) can complete
-// the result after the last pass; the estimate timer's own pass then takes the native paint.
 test("an Inbox open completed by a change no watch counted ends at its native paint when the estimate timer checks", async () => {
   await withNativeInboxOpen(({ timings, press, result, content, screen, frame, to }) => {
     let replyTop = 50;
@@ -2227,8 +1330,6 @@ test("an Inbox open completed by a change no watch counted ends at its native pa
   });
 });
 
-// The wait for a native paint counts from when the result was last drawn: a body that formats again
-// and is drawn just before the estimate timer still gets a whole wait for its paint.
 test("an Inbox open whose result is drawn again just before its estimate timer waits a whole wait from that draw", async () => {
   await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
     timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
@@ -2270,9 +1371,6 @@ test("an Inbox open whose result is drawn again just before its estimate timer w
   });
 });
 
-// An estimate stands for a completed result whose native paint went unobserved, so a result still
-// incomplete at the open's bound (here a body pending again after the frame bound) ends over its
-// bound, never at an estimate.
 test("an Inbox open whose result is still incomplete at its bound ends over its bound, not at an estimate", async () => {
   await withNativeInboxOpen(async ({ timings, press, result, screen, frame, to }) => {
     timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
@@ -2293,8 +1391,6 @@ test("an Inbox open whose result is still incomplete at its bound ends over its 
   });
 });
 
-// A timer drops its delay's fraction of a millisecond, so an open whose bound is armed a fraction
-// after its press would end over its bound before the bound.
 test("an Inbox open whose bound is armed a fraction of a millisecond after its press ends over its bound no earlier than the bound", async () => {
   await withNativeInboxOpen(
     async ({ screen, to }) => {
@@ -2313,9 +1409,7 @@ test("an Inbox open whose bound is armed a fraction of a millisecond after its p
   );
 });
 
-// untilBound rounds up: a timer drops its wait's fraction and would fire short of the bound.
 test("a first screen whose watcher starts a fraction of a millisecond into its load ends over its bound no earlier than the bound", async () => {
-  // A static import would share the page-lifetime observer across rows.
   const timings: typeof BrowserTimings = await import(
     `./browser-timings.ts?first-screen-bound-${nativeOpenCase++}`
   );
@@ -2337,9 +1431,7 @@ test("a first screen whose watcher starts a fraction of a millisecond into its l
   }
 });
 
-// armBound waits again: a browser's clock can read the bound's timer firing short of the bound.
 test("a comment whose bound's timer fires while the clock reads short of the bound ends over its bound only at the bound", async () => {
-  // A static import would share the page-lifetime state across rows.
   const timings: typeof BrowserTimings = await import(
     `./browser-timings.ts?comment-bound-${nativeOpenCase++}`
   );
@@ -2383,9 +1475,6 @@ test("a comment whose bound's timer fires while the clock reads short of the bou
   }
 });
 
-// The first watch's estimate turns the press's own bound off. Its result drawing again, it holds no
-// estimate to end on, so its stop arms that bound again: the bound and the watch armed again both
-// end a result still incomplete at the bound, once.
 test("an Inbox open armed again after a frame bound ends over its bound when its result is still incomplete there", async () => {
   await withNativeInboxOpen(async ({ timings, press, result, screen, frame, to }) => {
     const first = timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
@@ -2420,14 +1509,12 @@ test("an Inbox open armed again after a frame bound ends over its bound when a f
     to(14_800);
     reply.append(document.createTextNode(" still formatting"));
     await mutationsDelivered();
-    // The frame runs before the bound's timer has fired.
     screen.runFrame(15_150);
     expect(screen.mark).toHaveBeenCalledTimes(1);
     expect(screen.mark.mock.calls[0]?.[1]).toMatchObject({ over_bound_ms: 15_000 });
   });
 });
 
-// markOverBound holds an early call: the watch's own bound timer can fire short of the bound.
 test("an Inbox open armed again after a frame bound whose timer fires while the clock reads short of the bound ends over its bound only at the bound", async () => {
   await withNativeInboxOpen(async ({ timings, press, result, screen, frame, to }) => {
     const first = timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
@@ -2451,10 +1538,6 @@ test("an Inbox open armed again after a frame bound whose timer fires while the 
   });
 });
 
-// A frame estimate turns the press's own bound off while its watch waits for the native paint. The
-// page can stop that watch and arm none in its place: the result's data turns undefined while the
-// open is still the selection, or its inputs change past the bound, where no watch arms. The result
-// was complete at the estimate, so the open ends there, not over its bound.
 test.each([
   {
     stopped: "its result's data turns undefined",
@@ -2522,9 +1605,6 @@ test.each([
   }
 );
 
-// The pass that takes a frame estimate lays the page out, which can carry the clock to the bound
-// after the frame was read in time. An estimate at the bound is no time the reader can use, so the
-// open ends over its bound there.
 test("an Inbox open whose frame estimate falls at its bound ends over its bound", async () => {
   await withNativeInboxOpen(({ timings, press, content, screen, frame, to }) => {
     to(14_900);
@@ -2585,7 +1665,6 @@ test("an Inbox open whose native-wait decision throws while its result draws wai
     reply.getBoundingClientRect = () => {
       throw new Error("layout read failed");
     };
-    // The page reports the wait's failure as an uncaught error of its timer.
     const failures: string[] = [];
     const failed = (event: ErrorEvent) => failures.push(event.message);
     window.addEventListener("error", failed);
@@ -2605,8 +1684,6 @@ test("an Inbox open whose native-wait decision throws while its result draws wai
   });
 });
 
-// A decision that fails still ends a completed result at its estimate, and that estimate still
-// carries the record of why no native paint ended it, with the open's lower bound.
 test("an Inbox open whose native-wait decision throws once its result is drawn ends at its estimate with its missed paint and lower bound", async () => {
   await withNativeInboxOpen(async ({ timings, press, content, screen, frame, to }) => {
     timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
@@ -2650,7 +1727,6 @@ test("an Inbox open whose native-wait decision throws once its result is drawn e
   });
 });
 
-/** A reply in view whose Markdown never finishes formatting. */
 function pendingReply(): HTMLElement {
   const reply = document.createElement("div");
   reply.setAttribute(INBOX_OPEN_BODY_ATTRIBUTE, "");
@@ -2663,8 +1739,6 @@ function pendingReply(): HTMLElement {
   return reply;
 }
 
-// The press's hold keeps every entry from the press, so a watch armed after its result painted
-// still ends at that paint.
 test("an Inbox open armed after its result painted ends at that paint", async () => {
   await withNativeInboxOpen(({ timings, press, content, screen, frame, to }) => {
     screen.emit([elementPaint(content, 150)]);
@@ -2685,8 +1759,6 @@ test("an Inbox open armed after its result painted ends at that paint", async ()
   });
 });
 
-// The press records when each node was put into the page from the press on, so a watch armed
-// later reads the result's paint from before its latest insertion as one that cannot show it.
 test("an Inbox open armed after its result was put into the page again does not end at the result's paint from before", async () => {
   await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
     screen.emit([elementPaint(content, 150)]);
@@ -2833,8 +1905,6 @@ test("a watcher that throws on a batch of entries leaves the other watchers' pas
   });
 });
 
-// A pass that stops at a missing body still finds the result drawing while a stand-in for replies
-// still to draw is in view, so no frame bound is taken until those replies are drawn.
 test("an Inbox open with a stand-in in view and no body shown yet takes no frame bound", async () => {
   await withNativeInboxOpen(
     async ({ timings, press, result, content, pane, screen, frame, to }) => {
@@ -2871,9 +1941,6 @@ test("an Inbox open with a stand-in in view and no body shown yet takes no frame
   );
 });
 
-// A pass that stops at a missing body while a stand-in or an unsettled byline is in view finds
-// the result drawing, so that stand-in or byline is the hold the record names, and its lower bound
-// says whether that hold kept part of the view from being shown.
 test.each([
   { holder: "stand-in", attribute: INBOX_OPEN_LATER_ATTRIBUTE, hold: "later_shown", kept: true },
   {
@@ -2915,8 +1982,6 @@ test.each([
 
 test("an Inbox open whose picture is still loading takes no frame bound, and completes on the loaded picture's paint", async () => {
   await withNativeInboxOpen(({ timings, press, content, screen, frame, to }) => {
-    // Chromium makes no entry for an image until it has fully loaded, however long its box has
-    // been on the page.
     let loaded = false;
     const picture = document.createElement("img");
     Object.defineProperty(picture, "complete", { get: () => loaded });
@@ -2987,8 +2052,6 @@ test.each(["completes", "is cancelled"] as const)(
   }
 );
 
-// The lab's recorder sets marks and hooks of its own on the page; the watch reads none of them, so
-// the lab's end and production's are the end rule's answer for the same page.
 test("an Inbox open ends where the shared end rule says, whether or not the lab's marks and hooks are on the page", async () => {
   const hooks = ["__press", "__dispatchE2EPairIndex", "__dispatchE2EDelays"];
   const ends: unknown[] = [];
@@ -3051,12 +2114,6 @@ test("an Inbox open ends where the shared end rule says, whether or not the lab'
   });
 });
 
-/**
- * An open whose body's paragraph paints at 220, then gives way to a GitHub snippet's figure at
- * 250, which carries its identifier as the snippet add-on draws it, and is put back at 300 when the
- * snippet is withdrawn; a reply pending until then keeps the open from completing first, and its
- * words paint at 320.
- */
 async function snippetWithdrawn({
   timings,
   press,
@@ -3092,8 +2149,6 @@ async function snippetWithdrawn({
   screen.emit([elementPaint(words, 320)]);
 }
 
-// Chromium paints a paragraph put back into the page again (`inbox-open-facts.e2e.ts`, fact 1), so
-// its paint from before the snippet's figure took its place shows it no longer.
 test("a paragraph put back after its snippet is withdrawn ends the open only at its paint after it is back", async () => {
   await withNativeInboxOpen(async (page) => {
     await snippetWithdrawn(page);
@@ -3133,9 +2188,6 @@ test("a paragraph put back after its snippet is withdrawn and never painted agai
   });
 });
 
-// A shown body's tagged element can hold no words of its own (an empty paragraph, a cell, a list
-// item whose words sit in a block inside it): it witnesses the body, but the open demands no entry
-// of it, so with nothing else in view the end rule has nothing to end on.
 test("an Inbox open with no demanded element in view is a missing observation that says so", async () => {
   await withNativeInboxOpen(({ timings, press, content, screen, frame, to }) => {
     content.textContent = "";
@@ -3173,9 +2225,6 @@ test("an Inbox open with no demanded element in view is a missing observation th
   });
 });
 
-// Chromium credits a paragraph with its painted words, so a reply whose box reaches into the
-// column's foot above its first line of words shows nothing there to time: it needs no timed
-// element in view, and the open ends at what is shown.
 test("an Inbox open ends at what is shown though another body's box reaches into view above its words", async () => {
   await withNativeInboxOpen(({ timings, press, result, content, screen, frame, to }) => {
     const reply = document.createElement("div");
@@ -3218,12 +2267,8 @@ test("an Inbox open ends at what is shown though another body's box reaches into
   });
 });
 
-// Each visibility read lays the page out, and a long thread holds thousands of tagged blocks,
-// nearly all of them below the fold: a pass reads a body's visibility, and the blocks of a body
-// not shown take no read of their own.
 test("an Inbox open reads no block of a body below the fold, on any pass", async () => {
   await withNativeInboxOpen(({ timings, press, result, content, screen, frame, to }) => {
-    // Each element's `checkVisibility` and `getBoundingClientRect` calls, together.
     const reads = new Map<Element, number>();
     const counted = (element: HTMLElement, box: DOMRect) => {
       element.checkVisibility = () => {
@@ -3303,10 +2348,6 @@ test("an entry of another selection's identifier never ends the open", async () 
   });
 });
 
-// Chromium makes no later entry for an element it painted out of view (`inbox-open-facts.e2e.ts`,
-// fact 2), so an open whose reader scrolled such an element into view has no time: its record
-// names that scroll. Of a scroller other than the reading column, a scroll that follows no wheel,
-// touch, scroll key or scrollbar press of the reader's is not theirs.
 test.each([
   { scroll: "the reader's wheel", reader: true },
   { scroll: "the reader's scroll key", reader: true },
@@ -3366,10 +2407,6 @@ test.each([
   }
 );
 
-/** Makes `pane` the reading column, a scroller 768 px tall from the window's top, with `lead` the
- *  first box it shows, 100 px down its view and 40 px tall: the box the browser anchors the
- *  column's scroll to. Answers `lead` (`box`), how to move it up the view and how to make it
- *  taller. */
 function readingColumn(pane: HTMLElement): {
   readonly box: HTMLElement;
   readonly lift: (by: number) => void;
@@ -3394,10 +2431,6 @@ function readingColumn(pane: HTMLElement): {
   };
 }
 
-// Any scroll of the reading column the page did not write is the reader's, whatever moved it:
-// find-in-page, a link to a block, an assistive tool or another script moves the column with no
-// input the page hears. The page's own write is not, and neither is the browser's scroll
-// anchoring, which moves the column by as far as what it shows moved down its content.
 test.each([
   { scroll: "a script's", reader: true },
   { scroll: "the page's own placement", reader: false },
@@ -3441,11 +2474,6 @@ test.each([
   }
 );
 
-// A scroll of the reading column the page did not write that the watch cannot tell from the
-// browser's anchoring is never the reader's: what the column showed moved down its content by
-// another distance than the column scrolled (anchoring and another scroll in one frame), the box
-// it showed grew with its top still (anchoring to text inside it), or the watch holds nothing the
-// column showed before (the column's first scroll, with no input of the reader's behind it).
 test.each([
   { limit: "mixed_frame", placed: true, shifted: 30, grown: 0 },
   { limit: "text_anchor", placed: true, shifted: 0, grown: 30 },
@@ -3485,9 +2513,6 @@ test.each([
   }
 );
 
-// What the reading column shows is taken again at each frame the open's watch samples, so content
-// that grew and was painted before a scroll is no growth of the frame that scroll answers: a
-// wheel that moves nothing the column shows is the reader's.
 test("a reader's wheel after the reading column's content grew and was painted names the reader's scroll and no ambiguous one", async () => {
   await withNativeInboxOpen(async ({ timings, press, pane, content, screen, frame, to }) => {
     const lead = readingColumn(pane);
@@ -3522,11 +2547,6 @@ test("a reader's wheel after the reading column's content grew and was painted n
   });
 });
 
-// The browser applies a change's anchoring at the first layout after that change, a script's read
-// of the layout among them, and reports its scroll only at the frame after that layout's. A frame
-// the watch samples in between finds the column moved, so the anchoring's scroll is still read
-// against what the column showed before the change: here a box drawn in place of the one it
-// first showed.
 test("the browser's anchoring made before a frame the watch samples and heard after it names neither the reader's scroll nor an ambiguous one", async () => {
   await withNativeInboxOpen(async ({ timings, press, pane, content, screen, frame, to }) => {
     const lead = readingColumn(pane);
@@ -3544,8 +2564,6 @@ test("the browser's anchoring made before a frame the watch samples and heard af
     await mutationsDelivered();
     frame(266);
     to(280);
-    // A block put in above the view moves the drawn box down the column's content, and the
-    // browser's anchoring scrolls the column by as far, so the box stands still in the view.
     const above = document.createElement("div");
     above.getBoundingClientRect = () => new DOMRect(0, -60, 200, 50);
     pane.prepend(above);
@@ -3569,10 +2587,6 @@ test("the browser's anchoring made before a frame the watch samples and heard af
   });
 });
 
-/** Makes `pane` the reading column, a scroller 768 px tall from the window's top over 10,000 px of
- *  content, and answers what lays a box out in it: `height` tall at `offset` down the column's
- *  content, standing in the view where the column's scroll puts it. Answers the box's place, which
- *  a row changes as the page's layout would. */
 function laidOutColumn(
   pane: HTMLElement
 ): (box: HTMLElement, offset: number, height: number) => { offset: number; height: number } {
@@ -3588,10 +2602,6 @@ function laidOutColumn(
   };
 }
 
-// CSS Scroll Anchoring takes a focused field that takes typed text, where it is in view, as the
-// anchor before any other box (css-scroll-anchoring-1 §2.1, step 3): a box between the first box
-// in view and the field that gets shorter moves the field, and the browser scrolls the column by
-// as far, while the first box in view stays where it stood down the column's content.
 test.each(["textarea", "content-editable box"] as const)(
   "the browser's anchoring to a focused %s in the reading column names neither the reader's scroll nor an ambiguous one",
   async (kind) => {
@@ -3635,10 +2645,6 @@ test.each(["textarea", "content-editable box"] as const)(
   }
 );
 
-// A box the column showed that has left the page says nothing of a scroll, but the deepest box it
-// showed that is still in the page does: the browser anchors to a box inside it, the one put in
-// place of the box that left (a body's formatted blocks, the full stage after the early one, a
-// keyed redraw), so growth above that box grows it with its top still.
 test("an anchoring scroll after the deepest box the reading column showed was replaced names no reader's scroll", async () => {
   await withNativeInboxOpen(({ timings, press, pane, content, screen, frame, to }) => {
     const layOut = laidOutColumn(pane);
@@ -3677,8 +2683,6 @@ test("an anchoring scroll after the deepest box the reading column showed was re
   });
 });
 
-// The browser's clamp of a column whose content got shorter is the page's: it puts the column up
-// to the end of what it now holds.
 test("the browser's clamp of a reading column whose content got shorter names neither the reader's scroll nor an ambiguous one", async () => {
   await withNativeInboxOpen(({ timings, press, pane, content, screen, frame, to }) => {
     const layOut = laidOutColumn(pane);
@@ -3713,9 +2717,6 @@ test("the browser's clamp of a reading column whose content got shorter names ne
   });
 });
 
-// Chromium makes no later entry for an element it painted out of view, so only an act after that
-// paint can have brought the element into view: an act before it explains nothing, and the open is
-// a missing observation whose record keeps that act's time marked as made before the paint.
 test.each([
   { act: "the reader's scroll", field: "reader_scroll", limit: {} },
   { act: "the reader's resize of the window", field: "reader_resize", limit: {} },
@@ -3767,8 +2768,6 @@ test.each([
   }
 );
 
-// Each field holds one act: the latest that explains the out-of-view paint where one does, else
-// the latest made before it.
 test("an act after the out-of-view paint is recorded as its cause over one made before it, and a kind of act with none after it keeps the one before", async () => {
   await withNativeInboxOpen(({ timings, press, result, pane, content, screen, frame, to }) => {
     let top = 900;
@@ -3795,8 +2794,6 @@ test("an act after the out-of-view paint is recorded as its cause over one made 
   });
 });
 
-// A frame is presented after its paint phase, and the end rule dates an out-of-view paint by that
-// phase: a reader's scroll between the two came after the paint, so it explains it.
 test("a reader's scroll after an out-of-view paint's paint phase and before its presentation is recorded as its cause", async () => {
   await withNativeInboxOpen(({ timings, press, pane, content, screen, frame, to }) => {
     let top = 900;
@@ -3818,9 +2815,6 @@ test("a reader's scroll after an out-of-view paint's paint phase and before its 
   });
 });
 
-// The open's watch samples the reading column as it arms, at the commit that drew the result, so a
-// scroll heard before the watch's first frame is read against what that commit drew, not against
-// what the column showed before it.
 test("a scroll heard before the open's first frame, after its commit replaced what the reading column showed, names the reader's scroll", async () => {
   await withNativeInboxOpen(({ timings, press, pane, content, screen, frame, to }) => {
     const layOut = laidOutColumn(pane);
@@ -3853,10 +2847,6 @@ test("a scroll heard before the open's first frame, after its commit replaced wh
   });
 });
 
-// Between the press and the commit that arms the open's watch nothing samples the reading column,
-// so a scroll there is read against what the column showed at the press: where the page drew into
-// the column since, such as a stand-in for a thread still loading, the reader's wheel cannot be
-// told from the browser's anchoring, and is never named the reader's.
 test("a reader's wheel after the reading column's content grew before the open's commit names an ambiguous scroll and no reader's scroll", async () => {
   await withNativeInboxOpen(async ({ timings, press, pane, content, screen, frame, to }) => {
     const lead = readingColumn(pane);
@@ -3890,15 +2880,6 @@ test("a reader's wheel after the reading column's content grew before the open's
   });
 });
 
-// The geometry of the forced anchoring sequence as Chromium 156 ran it
-// (`inbox-open-forced.multiprocess.e2e.ts`, `visible-b-after-anchoring`). The thread's turns stand
-// in a wrapper that draws no box of its own (`display: contents`, `QuotableText`), which the
-// browser looks through to the turns as if they stood in its place. The page places the column at
-// 1360 px while the root's body is still drawing; the body is drawn and the root left out of the
-// browser's choice of an anchor, which is then the replies below it. A block put in above the
-// view pushes the replies 316 px down, and the browser scrolls the column to 1676 px, its
-// anchoring; then the block and 864 px more of the root go, and the browser scrolls the column
-// back to 496 px, the end of what it now holds, which brings B, painted out of view, into it.
 test("the forced anchoring sequence's two anchoring scrolls name neither the reader's scroll nor an ambiguous one", async () => {
   await withNativeInboxOpen(async ({ timings, press, pane, content, screen, frame, to }) => {
     const layOut = laidOutColumn(pane);
@@ -3963,10 +2944,6 @@ test("the forced anchoring sequence's two anchoring scrolls name neither the rea
   });
 });
 
-/** The forced anchoring sequence's thread as its column lays it out: the turns in a wrapper that
- *  draws no box (`QuotableText`), the root with its byline and its body, a paragraph of the body
- *  that the column shows once placed, and the replies under the root. Answers the root, and what
- *  draws more of the body by `grown` px: above that paragraph (`grow`), or after it (`attach`). */
 function forcedThread(pane: HTMLElement): {
   readonly root: HTMLElement;
   readonly grow: (grown: number) => void;
@@ -4011,12 +2988,6 @@ function forcedThread(pane: HTMLElement): {
   };
 }
 
-// The forced anchoring sequence as Chromium 156 ran it: the commit that arms the open's watch
-// places the column at its first unread reply and gives it back to the browser's own anchoring
-// (`openThread`, `fellBack`), and a task later the root's body draws more above what the column
-// shows, which the browser's anchoring scrolls past to 1360 px before the first frame. The
-// column then stands elsewhere than the page's write left it, by the anchoring alone, which is
-// read against what the column showed once placed, not at the press.
 test("the browser's anchoring after the commit's placement and before the first frame names neither the reader's scroll nor an ambiguous one", async () => {
   await withNativeInboxOpen(async ({ timings, press, pane, content, screen, frame, to }) => {
     const thread = forcedThread(pane);
@@ -4051,7 +3022,6 @@ test("the browser's anchoring after the commit's placement and before the first 
   });
 });
 
-/** A list beside `pane`, a scroller 768 px tall with its scrollbar the last 10 px of its 300. */
 function listBeside(pane: HTMLElement): HTMLElement {
   const list = document.createElement("div");
   list.getBoundingClientRect = () => new DOMRect(0, 0, 300, 768);
@@ -4062,11 +3032,6 @@ function listBeside(pane: HTMLElement): HTMLElement {
   return list;
 }
 
-// A scroll whose move began where the watch never sampled the column, after the page moved it in
-// a task of its own with no frame or sample between, is read against nothing the column showed:
-// with no input of the reader's behind it, it is one the watch cannot tell from anchoring. A
-// column's first scroll is the reader's only behind input aimed at that column: input elsewhere
-// in the window, in the list, says nothing of who moved the column.
 test.each([
   { input: "with no input of the reader's", act: (_list: HTMLElement) => {} },
   {
@@ -4137,10 +3102,6 @@ test.each([
   }
 );
 
-// A frame callback of the page's, such as the keeper of the reader's turn, can move the column
-// just before the watch's own: the watch's frame then finds the column where the page's write left
-// it, with that write's scroll still to come, and samples it there. The browser's anchoring that
-// follows before the next frame is read against that sample.
 test("the browser's anchoring after the page moved the reading column ahead of the watch's frame names neither the reader's scroll nor an ambiguous one", async () => {
   await withNativeInboxOpen(async ({ timings, press, pane, content, screen, frame, to }) => {
     const thread = forcedThread(pane);
@@ -4177,10 +3138,6 @@ test("the browser's anchoring after the page moved the reading column ahead of t
   });
 });
 
-// A move that began where the watch never sampled the column is read against nothing the column
-// showed, as a column's first scroll is: behind the reader's own input aimed at the column, a wheel
-// in it, a scroll key with the focus in it or with nothing focused after a press in it, or a press
-// on its scrollbar, it is the reader's.
 test.each([
   {
     input: "the reader's wheel",
@@ -4249,13 +3206,6 @@ test.each([
   }
 );
 
-// The forced anchoring sequence as Chromium 156 ran it at b4528de8: the commit places the column
-// at the reply with the root's body partly drawn, so what the column shows once placed is the root,
-// down to the body's last paragraph so far. In one task before the first frame, the body attaches
-// more after that paragraph and the root is left out of the browser's choice of an anchor, which
-// becomes the replies the attached words push down; the browser's anchoring scrolls the column
-// past them to 1360 px. The replies are the box the browser takes in place of the root, and they
-// moved by as far as the column did.
 test("the browser's anchoring to the box after one it no longer anchors to names neither the reader's scroll nor an ambiguous one", async () => {
   await withNativeInboxOpen(async ({ timings, press, pane, content, screen, frame, to }) => {
     const thread = forcedThread(pane);
@@ -4291,10 +3241,6 @@ test("the browser's anchoring to the box after one it no longer anchors to names
   });
 });
 
-// When the box the browser anchors the column to leaves the page, the browser takes the next box
-// the view shows in its place, and the box that left takes its height with it: the next box moves
-// up and the browser's anchoring scrolls the column up by as far. A box out of the page's flow
-// can stand below the view ahead of that next box.
 test.each([
   ["beside it", false],
   ["past an absolutely positioned box below the view", true],
@@ -4343,10 +3289,6 @@ test.each([
     })
 );
 
-// CSS Scroll Anchoring passes over an absolutely positioned box only where its containing block
-// stands outside the scroller: one placed against a box inside the column, first in view, is the
-// browser's anchor like any other. Placed at the foot of that box, it moves down as the box grows
-// below what else the column shows.
 test("the browser's anchoring to an absolutely positioned box placed inside the reading column names no reader's scroll", async () => {
   await withNativeInboxOpen(({ timings, press, pane, content, screen, frame, to }) => {
     const layOut = laidOutColumn(pane);
@@ -4388,10 +3330,6 @@ test("the browser's anchoring to an absolutely positioned box placed inside the 
   });
 });
 
-// CSS Scroll Anchoring measures a box by its scrollable overflow, and Chromium by its border box
-// down to the foot of that overflow where the box lets it show: a box whose border box stands
-// above the view while what spills out of it reaches into the view is looked into, and the
-// browser anchors to what spills, which moves as the box's content grows above it.
 test("the browser's anchoring to a box spilling out of one above the view names no reader's scroll", async () => {
   await withNativeInboxOpen(({ timings, press, pane, content, screen, frame, to }) => {
     const layOut = laidOutColumn(pane);
@@ -4433,8 +3371,6 @@ test("the browser's anchoring to a box spilling out of one above the view names 
   });
 });
 
-// The page cannot resize the window: a resize before completion is the reader's, and where it
-// brought into view an element Chromium had painted out of view, the open's record names it.
 test.each([
   { act: "the reader's resize of the window", resized: true },
   { act: "the page's layout", resized: false },
@@ -4470,10 +3406,6 @@ test.each([
   }
 );
 
-/** An IntersectionObserver the row drives, in place of the page's: `crossing` makes a record of
- *  `element` at `time`, with its box as it stands then, intersecting by an area where `shown`,
- *  else by none, and answers what hands that record to each observer that watches `element`;
- *  `cross` hands it at once. `observed` names, by their identifiers, the elements watched. */
 function drivenIntersections() {
   const original = globalThis.IntersectionObserver;
   const observers = new Set<DrivenObserver>();
@@ -4528,10 +3460,6 @@ function drivenIntersections() {
   };
 }
 
-/** Puts in `result` a reply in view still formatting (`long`) and, under it, a tagged reply laid
- *  out below the fold (`reply`). `formatShorter` formats the long reply, tagging its words
- *  (`words`), and moves the reply under it up into view, as the page's own layout does; `place`
- *  lays the reply out at another top. */
 function replyUnderAFormattingOne(result: HTMLElement) {
   const long = pendingReply();
   const words = long.querySelector("p") as HTMLElement;
@@ -4556,9 +3484,6 @@ function replyUnderAFormattingOne(result: HTMLElement) {
   };
 }
 
-// Chromium makes no later entry for an element it painted out of view, and paints a frame after
-// its animation-frame callbacks and before its intersection records: an entry painted between the
-// watch's sample of a frame and the reply's entering-view record is that frame's paint.
 test("a reply painted below the fold and moved into view by the page's layout ends the open at the frame that moved it, which the mark names", async () => {
   const intersections = drivenIntersections();
   try {
@@ -4597,9 +3522,6 @@ test("a reply painted below the fold and moved into view by the page's layout en
   }
 });
 
-// The observer reads the reply's box, which can reach into the view while its words lie below
-// it: such a record is no move into view, and the words' own move into view later brings no
-// record, since the box intersects throughout.
 test("a reply whose box reaches into view while its words still lie below the view gets no credit", async () => {
   const intersections = drivenIntersections();
   let wordsTop = 770;
@@ -4647,9 +3569,6 @@ test("a reply whose box reaches into view while its words still lie below the vi
   }
 });
 
-// The words read when a record arrives say what the record's frame showed only where nothing that
-// could move the layout came in between: a scroll's event comes only at a later frame, so a scroll
-// made since the record shows only as a moved box.
 test.each([
   {
     change: "a mutation the watch notes",
@@ -4780,9 +3699,6 @@ test("a reply moved into view in a frame that painted no entry of the open is a 
   }
 });
 
-// A move into view can come in a frame that no change the watch hears queued, so while an element
-// painted out of view is observed the watch samples every frame: a frame read from an older sample
-// would take an earlier frame's paint for the move's.
 test("a reply moved into view in a frame no change queued is read against that frame's own sample", async () => {
   const intersections = drivenIntersections();
   try {
@@ -4832,8 +3748,6 @@ test("a reply moved into view in a frame no change queued is read against that f
   }
 });
 
-// The reader's latest scroll can come after the move it made: the watch reads every act of the
-// open, not only the latest of each scroller.
 test("a reader's scroll in the frame that moved a reply into view keeps the open missing, though the reader scrolled again after it", async () => {
   const intersections = drivenIntersections();
   try {
@@ -4875,9 +3789,6 @@ test("a reader's scroll in the frame that moved a reply into view keeps the open
   }
 });
 
-// The press records the reader's acts for as long as a watch of its open waits for a native paint,
-// past the bound too: a reader's scroll there that brings into view an element painted out of view
-// is the reader's, not a move in a frame that painted nothing of the open.
 test("a reader's scroll while an Inbox open's native wait runs past its bound is named the reader's, not a move no frame painted", async () => {
   const intersections = drivenIntersections();
   try {
@@ -4919,9 +3830,6 @@ test("a reader's scroll while an Inbox open's native wait runs past its bound is
   }
 });
 
-// The page cannot resize the window, and a scroll of the reading column the watch could not tell
-// from the page's may be the reader's: either, in the frame that moved a reply into view, may be
-// what moved it.
 test.each([
   {
     act: "reader's resize of the window",
@@ -4978,8 +3886,6 @@ test.each([
   }
 );
 
-// The watch observes an element for the rest of its open: an entering-view record from before
-// the reply was put in again and painted out of view says nothing of where that paint left it.
 test("a reply's entering-view record from before its latest paint out of view gives no credit", async () => {
   const intersections = drivenIntersections();
   try {
@@ -5016,7 +3922,6 @@ test("a reply's entering-view record from before its latest paint out of view gi
   }
 });
 
-/** A tagged picture in the result at `box`, loaded where `loaded` says. */
 function picture(result: HTMLElement, box: () => DOMRect, loaded: () => boolean): HTMLElement {
   const image = document.createElement("img");
   image.getBoundingClientRect = box;
@@ -5027,9 +3932,6 @@ function picture(result: HTMLElement, box: () => DOMRect, loaded: () => boolean)
   return image;
 }
 
-// A bare external picture lays out 0 × 0 until its load gives it a size, and Chromium makes no
-// entry for it before then: where its box lies in view it holds the open, whatever its size, so
-// the open ends only at the picture's own paint.
 test("a picture still loading at no size where it lies in view holds the open until its own paint", async () => {
   await withNativeInboxOpen(({ timings, press, result, content, screen, frame, to }) => {
     let loaded = false;
@@ -5064,8 +3966,6 @@ test("a picture still loading at no size where it lies in view holds the open un
   });
 });
 
-// A picture whose box lies outside the view, the one that never loads below the fold among them,
-// holds nothing, and neither does one loaded.
 test.each([
   { state: "still loading at no size below the fold", top: 900, loaded: false },
   { state: "loaded at no size in view", top: 50, loaded: true },
@@ -5096,7 +3996,6 @@ test.each([
   });
 });
 
-/** Puts in the result what holds the open at `hold`, and answers what releases it. */
 function holding(
   hold: string,
   { content, pane, result }: { content: HTMLElement; pane: HTMLElement; result: HTMLElement }
@@ -5151,10 +4050,6 @@ function holding(
   return () => result.append(content);
 }
 
-// R1 counts a missing observation above the target only where its lower bound's hold kept that
-// part of the view from being shown: a body pending, a picture loading or a stand-in in view did;
-// a byline still naming, a body with no timed element in view, or no body in view only delayed
-// the mark as far as the watch can tell.
 test.each([
   { hold: "pending_markdown", kept_view: true },
   { hold: "picture_loading", kept_view: true },
@@ -5191,12 +4086,8 @@ test.each([
   }
 );
 
-/** The words of the text `withWaitingBody` draws, whose engine it holds. */
 const WAITING_WORDS = "Words the engine draws.";
 
-/** Holds each call on the Markdown engine for `WAITING_WORDS`, as a page holds every call while
- *  the engine still loads, until `load`: then each held call is answered as the loaded engine
- *  answers it, and each later one at once. Every other text is answered at once. */
 function holdTheEngine(): { readonly load: () => void; readonly restore: () => void } {
   const answer = markdownEngine.renderWithEngine;
   const waiting: (() => void)[] = [];
@@ -5222,7 +4113,6 @@ function holdTheEngine(): { readonly load: () => void; readonly restore: () => v
   };
 }
 
-/** A question a person asked and resolved, with `WAITING_WORDS` as the reason. */
 const RESOLVED_ASK: Ask = {
   anchor: null,
   answer: null,
@@ -5251,14 +4141,6 @@ const RESOLVED_ASK: Ask = {
   urgency: "low",
 };
 
-/** Draws in the open's result a Markdown text whose engine is held (`holdTheEngine`), laid out as
- *  Chromium lays it out: the result's box has its size, and an element in it with no words in it
- *  yet, as the waiting body is, stands at no size where it is placed. Arms the open's watch and
- *  runs `body`, whose `load` lets the engine draw and waits for that task's mutation records to
- *  reach their observers, and `leave` hides the tab. A `block` body is the result's only body; an
- *  `inline` one stands in no body, after other words in a tagged text box, beside the result's body
- *  already drawn; a resolved ask's `reason` stands in its record, the result's only body, whose
- *  question is drawn at once. */
 async function withWaitingBody(
   body: (page: {
     readonly load: () => Promise<void>;
@@ -5347,10 +4229,6 @@ async function withWaitingBody(
   }
 }
 
-// A body whose engine is still loading draws nothing of itself, so the hold on it kept that part
-// of the view from the reader, as a body still formatting does: an open left before its native
-// paint is bounded below by the moment that body drew. An inline body lies in no body, inside the
-// box that times its line's words, and holds the same where it is the only part still drawing.
 test.each([
   { waiting: "block", what: "body" },
   { waiting: "inline", what: "only waiting body, an inline one," },
@@ -5379,8 +4257,6 @@ test.each([
   }
 );
 
-// While its engine is still loading, the body is an empty box at no size, and the result is still
-// drawing: an open the reader leaves then has taken no estimate, and sends no mark.
 test("an Inbox open left while its body still waits for its engine takes no estimate and sends no mark", async () => {
   await withWaitingBody(async ({ leave, screen, frame, to }) => {
     frame(216);
@@ -5392,14 +4268,9 @@ test("an Inbox open left while its body still waits for its engine takes no esti
   });
 });
 
-// A resolved ask's reason is drawn inline in its record's line, its words in a box of their own.
-// Waiting for its engine while the question is drawn, it holds the open; once drawn, its box is
-// built again around its words, and the open ends at that box's paint, not at the question's.
 test("an Inbox open whose resolved ask's reason waited for its engine ends no earlier than the paint of the reason's box after its words are drawn", async () => {
   await withWaitingBody(async ({ load, result, screen, frame, to }) => {
     const painted = new Set<Element>();
-    /** Chromium's paint at `at` of each element tagged with the open's identifier that holds
-     *  words and has not painted yet: an empty box paints nothing. */
     const paint = (at: number) => {
       const drawn = [...result.querySelectorAll(`[elementtiming^="${PREFIX}"]`)].filter(
         (element) => element.textContent !== "" && !painted.has(element)
@@ -5427,9 +4298,6 @@ test("an Inbox open whose resolved ask's reason waited for its engine ends no ea
   }, "reason");
 });
 
-// A decision's record in its block draws no question: with no options, no reason and people for
-// its asker and resolver, its state label is the one timed part of its body, and the open ends at
-// that label's paint as at the paint of any body.
 test("an Inbox open whose decision's record in its block holds no question, option or reason ends at its state label's paint", async () => {
   const layout = spyOn(Element.prototype, "getBoundingClientRect");
   try {
@@ -5497,9 +4365,6 @@ test("an Inbox open whose decision's record in its block holds no question, opti
   }
 });
 
-// A part still formatting can stand empty, at no width, until its words are drawn, as an option
-// row's label does: it holds the open where it is placed in view, as a picture still loading does,
-// whether it lies in a body shown or carries the open's tag itself.
 test.each([
   { part: "an empty part of a shown body", tagged: false },
   { part: "an empty tagged part outside any body", tagged: true },

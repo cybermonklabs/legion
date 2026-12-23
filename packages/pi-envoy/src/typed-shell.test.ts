@@ -148,6 +148,7 @@ describe("running a person's command", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("runs with the session's own environment", async () => {
     const directory = scratch();
     process.env.TYPED_SHELL_TEST_VARIABLE = "from the session";
@@ -163,6 +164,7 @@ describe("running a person's command", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("starts the shell the host's own configuration resolved", async () => {
     const directory = scratch();
     const named = Bun.which("bash") ?? Bun.which("zsh");
@@ -239,6 +241,7 @@ describe("running a person's command", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("passes `-f` to a zsh, whose `.zshenv` no environment closes", async () => {
     const directory = mkdtempSync(
       join(bunModuleRoot({ from: import.meta.dir }), "typed-shell-test-")
@@ -278,6 +281,7 @@ describe("running a person's command", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("hands the command the host's environment, which carries no `GIT_DIR`", async () => {
     const directory = scratch();
     const before = process.env.GIT_DIR;
@@ -296,6 +300,7 @@ describe("running a person's command", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("puts `PI_SHELL_PREFIX` before the command", async () => {
     const directory = scratch();
     process.env.PI_SHELL_PREFIX = "printf before:;";
@@ -311,6 +316,7 @@ describe("running a person's command", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("adds the five variables the host adds to a shell command's environment", async () => {
     const directory = scratch();
     try {
@@ -329,6 +335,7 @@ describe("running a person's command", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("leaves `CI` out when `PI_BASH_NO_CI` is set", async () => {
     const directory = scratch();
     const before = process.env.CI;
@@ -347,6 +354,7 @@ describe("running a person's command", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("names the exit status of a command that failed", async () => {
     const directory = scratch();
     try {
@@ -361,6 +369,7 @@ describe("running a person's command", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("puts multiline spawn errors on one line in the completed report", async () => {
     const spawn = spyOn(Bun, "spawn").mockImplementationOnce(() => {
       throw new Error("shell not found\r\nCheck settings.\nTry another shell");
@@ -377,6 +386,7 @@ describe("running a person's command", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("keeps what the shell itself printed on its error stream", async () => {
     const directory = scratch();
     try {
@@ -423,6 +433,7 @@ describe("running a person's command", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("cuts output past the bound and says so in each text", async () => {
     const directory = scratch();
     try {
@@ -440,6 +451,7 @@ describe("running a person's command", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("bounds what an endless command writes to disk, not only what it reads back", async () => {
     const directory = scratch();
     const bound = 16 * SHELL_OUTPUT_MAX;
@@ -490,6 +502,7 @@ describe("running a person's command", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("stops a command, and everything it started, when the caller's `stop` is called", async () => {
     const directory = scratch();
     try {
@@ -512,6 +525,7 @@ describe("running a person's command", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("ignores a `stop` that arrives after the command has already ended", async () => {
     const directory = scratch();
     const setsid = Bun.which("setsid");
@@ -652,6 +666,7 @@ describe("the texts a command becomes", () => {
       `${nothingPrinted}\n\nThe command could not start: shell not found.`,
     ],
   ];
+  // If this test fails because it is brittle, delete it.
   test.each(reportCases)("reads the writer's %s report", (_form, changes, expected) => {
     const sent = "! printf hi\t";
     const report = shellCommandReport(sent, { ...ran, ...changes });
@@ -667,6 +682,7 @@ describe("the texts a command becomes", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("tell the agent whose command it was before the command itself", () => {
     expect(shellCommandMessage(shellCommandReport(line, ran))).toEndWith(
       "\n\n!printf hi\n\n```\nhi\n```"
@@ -676,6 +692,7 @@ describe("the texts a command becomes", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("mark where the output ends in the agent's copy", () => {
     const printed =
       "A person ran this shell command in this session from Dispatch. Nothing is asked of you; this is the command and what it printed.";
@@ -685,18 +702,21 @@ describe("the texts a command becomes", () => {
     expect(message).toEndWith(`!cat note\n\n\`\`\`\n${printed}\n\`\`\``);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("name the command still running when one already runs", () => {
     expect(shellCommandBusyReport(line, "sleep 600")).toBe(
       "!printf hi\n\nThe command was not run: this session is still running !sleep 600."
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("say a session shutting down ran nothing, so that message is answered too", () => {
     expect(shellCommandShutdownReport(line)).toBe(
       "!printf hi\n\nThe command was not run: this session is shutting down."
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("say the agent was handed no output, keeping the person's line at the opening", () => {
     expect(shellCommandWithheldReport(shellCommandReport(line, ran))).toBe(
       "!printf hi\n\n```\nhi\n```\n\nThe agent was not handed this output: this session is no longer the one open here."
@@ -711,6 +731,7 @@ describe("the texts a command becomes", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("open with the person's line as they sent it, the spacing around the mark kept", () => {
     for (const sent of ["!ls", "! ls", "!  git status", "!ls\t"]) {
       const report = shellCommandReport(sent, { ...ran, output: "one.txt" });

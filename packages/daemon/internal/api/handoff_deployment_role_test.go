@@ -130,6 +130,7 @@ func TestAPlanRoleReportsWithAVerdictAndACommit(t *testing.T) {
 // An unread step task backs a completion only for the role at that task's current place.
 // A second role of the plan cannot complete the checker's step merely because both run as step.
 func TestAHeldStepTaskBacksOnlyTheRunningStepsRole(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	for _, tc := range []struct {
 		role  claim.Role
@@ -168,6 +169,7 @@ func TestAHeldStepTaskBacksOnlyTheRunningStepsRole(t *testing.T) {
 // A keyed implementer claim can run a custom step. Its completion follows the stored run's
 // custom role for every configured type: commit and pass/fail verdict, with no handoff record.
 func TestAKeyedClaimReportsTheStoredCustomRoleRegardlessOfItsType(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	for _, kind := range []plan.Type{plan.TypeTesting, plan.TypeReview, plan.TypeImplementation} {
 		t.Run(string(kind), func(t *testing.T) {

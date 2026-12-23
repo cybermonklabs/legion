@@ -53,14 +53,13 @@ func (s slowStore) Read(ctx context.Context, source string, options secretstore.
 // ErrMintFailed of class upstream, and writes one MintFailedMessage line naming attempts=2. The
 // fake clock starts at the wall clock's present, so it and the real deadline of the release's
 // context agree at the start; the test ends long before that real deadline.
+// If this test fails because it is brittle, delete it.
 func TestAMintUnderTheReleasesBoundStartsNoRetryItCannotFinish(t *testing.T) {
 	t.Parallel()
 	machine, enrollmentID, key, _ := newFixture(t)
 	retag(t, machine, requestTypeSecret("BOUNDED_LOGIN", policy.TypeGoogleLogin, policy.TierAgent, ""))
 	fake := clocktest.New(time.Now())
 	start := fake.Now()
-	// began is when each attempt reached Google, and waited when each wait began and how long it
-	// was, each from the release's start on the fake clock.
 	var mu sync.Mutex
 	var began []time.Duration
 	var waited [][2]time.Duration

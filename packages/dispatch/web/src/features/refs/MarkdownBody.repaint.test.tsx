@@ -47,7 +47,6 @@ function canonical(node: Node): string {
   node = drawnSources.get(node) ?? node;
   if (node.nodeType === Node.TEXT_NODE) return JSON.stringify(node.nodeValue);
   if (!(node instanceof Element)) return "";
-  // Plain Markdown gets generated block IDs. Element Timing is instrumentation, not authored DOM.
   const attributes = Array.from(node.attributes)
     .filter(({ name }) => name !== BLOCK_ID_ATTRIBUTE && name !== "elementtiming")
     .map(({ name, value }) => `${name}=${JSON.stringify(value)}`)
@@ -67,7 +66,6 @@ function snapshot(root: Element): string {
 function elementsBySignature(body: Element): Map<string, Set<Element>> {
   const groups = new Map<string, Set<Element>>();
   function visit(node: Node, parent: string, inheritedLanguage: string): void {
-    // Compare authored DOM, not worker-dependent clones or generated token spans.
     const element = drawnSources.get(node) ?? node;
     if (!(element instanceof Element)) return;
     const language = element.getAttribute("data-language") ?? inheritedLanguage;
@@ -81,8 +79,6 @@ function elementsBySignature(body: Element): Map<string, Set<Element>> {
   return groups;
 }
 
-/** For each signature, keep as many original nodes as still have matching copies.
- * A node reused for a different signature does not count. */
 function lostNodes(initial: Map<string, Set<Element>>, body: Element): string[] {
   const final = elementsBySignature(body);
   const lost: string[] = [];
@@ -135,7 +131,6 @@ function mountPaint(
       return waitFor(
         () => {
           expect(completed).toBeGreaterThan(after);
-          // An earlier sliced paint can finish while the last requested frame is still owed.
           expect(body).not.toHaveAttribute("data-markdown-pending");
         },
         { container: body }
@@ -155,8 +150,6 @@ async function freshPaint(markdown: string, Body: PaintBody): Promise<string> {
   }
 }
 
-// Large lists cross the 500-node sliced-paint threshold but stay under the parse worker's
-// 2,000-character threshold.
 const list = (n: number, change?: number) =>
   Array.from({ length: n }, (_, i) => `- ${i.toString(36)}${i === change ? "!" : ""}`).join("\n");
 
@@ -178,7 +171,6 @@ for (const preservePaintedNodes of [false, true]) {
           visibleLayouts++;
           const items = this.querySelectorAll("li").length;
           if (!initiallyFolded && !foldedDuringPaint && items > 0 && items < 300) {
-            // A real fold can close over an already-running keeper between two paint batches.
             this.parentElement?.setAttribute(OUTLINE_HIDDEN_ATTR, "");
             foldedDuringPaint = true;
           }
@@ -206,7 +198,6 @@ for (const preservePaintedNodes of [false, true]) {
         else expect(foldedDuringPaint).toBe(true);
         view.body.parentElement?.removeAttribute(OUTLINE_HIDDEN_ATTR);
         const beforeLayouts = visibleLayouts;
-        // A different large block needs fresh page batches on both paint paths.
         const beforePaints = view.rerender("1. x\n".repeat(300));
         await view.waitForPaint(beforePaints);
         expect(view.body.querySelectorAll("ol > li")).toHaveLength(300);
@@ -305,7 +296,6 @@ for (const [name, steps] of cases) {
   }
 }
 
-/** A synthetic post-paint pass: drop directive lines and link WRAPME in painted text. */
 function MutatingBody({ markdown, onRendered, taskComments, ...paint }: PaintProps): ReactNode {
   const box = useRef<HTMLDivElement>(null);
   const mutate = useCallback(() => {
@@ -332,7 +322,6 @@ function MutatingBody({ markdown, onRendered, taskComments, ...paint }: PaintPro
       anchor.append(rest);
     }
   }, []);
-  // Like RowText, the fixture runs its pass from its own layout effect as well as after a paint.
   useLayoutEffect(mutate, [mutate]);
   return (
     <div ref={box}>
@@ -373,8 +362,6 @@ for (const [name, [initial, final]] of mutatingCases) {
   });
 }
 
-/** A result of the Inbox, selected in `generation` where `selected` says, with the app's decision
- *  card for an ask a body holds. */
 function SelectedResult({
   children,
   generation = "1",
@@ -441,7 +428,6 @@ afterEach(() => {
   invalidateGitHubSnippets();
 });
 
-/** Draws the code and diagrams of the rows below with the fake add-on worker. */
 function withAddOnWorker(): void {
   globalThis.Worker = AddOnWorker as unknown as typeof Worker;
   resetCodeHighlighting();
@@ -450,7 +436,6 @@ function withAddOnWorker(): void {
 
 const LINK = "https://github.com/acme/widgets/blob/main/notes.txt#L1-L2";
 
-/** The route's answer for the lines `LINK` names. */
 function notes(): GitHubSnippetRead {
   return {
     metadata: { deadline: Date.now() + 86_400_000, repositoryId: "3130" },
@@ -462,13 +447,10 @@ function notes(): GitHubSnippetRead {
   };
 }
 
-/** The words of a table row wider than the column an Inbox body is drawn in. */
 const WIDE_ROW = "A row of words much wider than the column the body is drawn in";
 
-/** A wide table, which an Inbox body scrolls sideways where it wraps a code block's lines. */
 const WIDE_TABLE = `| Wide |\n|------|\n| ${WIDE_ROW} |`;
 
-/** A code block's line, which an Inbox body wraps rather than scrolls. */
 const CODE_LINE = "const wide = 'a line wider than its block';";
 
 test("after an open in its scope ends at its paint, a same-text preserving paint keeps its code, diagram, snippet and wide table nodes with their attributes, the table's sideways scroll and a selection, tags none of them again and marks no second open", async () => {
@@ -486,7 +468,6 @@ test("after an open in its scope ends at its paint, a same-text preserving paint
   document.body.append(main);
   const opens = timedInboxOpens(main);
   const tree = displayTree(markdown);
-  // A live refresh hands the stored text's tree again: equal, not the same object.
   const draw = () => (
     <SelectedResult>
       <MarkdownBody
@@ -499,7 +480,6 @@ test("after an open in its scope ends at its paint, a same-text preserving paint
   );
   let unmount: (() => void) | undefined;
   const restoreScroll = clampTableScroll();
-  // Every element of the main content is laid out in view, so the open ends at their paint.
   const layout = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
@@ -572,7 +552,6 @@ test("after an open in its scope ends at its paint, a same-text preserving paint
   }
 });
 
-/** Pictures are drawn from same-origin bytes routes, so the page has an origin. */
 function onDispatchPage(): () => void {
   const page = window as unknown as HappyDOMWindow;
   const originalURL = location.href;
@@ -582,8 +561,6 @@ function onDispatchPage(): () => void {
 
 const REF = "dispatch://CORE-1/ask/ask-1";
 
-/** A body of each kind of portal and drawing a reselection carries over, and more nodes than one
- *  task attaches. */
 const RESELECTED = [
   `\`\`\`js\n${CODE_LINE}\n\`\`\``,
   WIDE_TABLE,
@@ -593,7 +570,6 @@ const RESELECTED = [
   "- x\n".repeat(300),
 ].join("\n\n");
 
-/** The reference links of `root`: every link but a picture's placeholder. */
 function referenceLinks(root: Element): HTMLAnchorElement[] {
   return [...root.querySelectorAll("a")].filter(
     (link) => !link.hasAttribute("data-dispatch-picture")
@@ -639,7 +615,6 @@ test("a result selected again builds its body again off the page and swaps it in
     Object.defineProperty(picture, "complete", { configurable: true, value: true });
     Object.defineProperty(picture, "naturalWidth", { configurable: true, value: 640 });
 
-    // Another result is selected: nothing of this one is drawn again.
     const changes = recordMutations(body, {
       attributes: true,
       characterData: true,
@@ -691,14 +666,12 @@ test("a result selected again builds its body again off the page and swaps it in
     for (let turn = 0; turn < 200 && body.hasAttribute("data-markdown-pending"); turn += 1) {
       if (!reselect.step()) await act(async () => {});
     }
-    // Testing Library reads a spied timer as a fake clock, which a wait below would try to move.
     reselect.restore();
     tasks = undefined;
     expect(body).not.toHaveAttribute("data-markdown-pending");
     expect(faults).toEqual([]);
     expect(pendingSeen).toBe(true);
     expect(ran).toBeGreaterThan(2);
-    // The list is filled in the shell that stood there, as the body itself is: its items are new.
     expect(before.filter((block) => block.isConnected).map((block) => block.nodeName)).toEqual([
       "UL",
     ]);
@@ -706,7 +679,6 @@ test("a result selected again builds its body again off the page and swaps it in
       [...body.querySelectorAll("li")].filter((item) => items.has(item)).map(described)
     ).toEqual([]);
     const prefix = inboxOpenPrefix("3", "thread-1");
-    // The decision card draws its own header and footer, which are its own to time.
     expect(
       paintedHolders(body)
         .filter(
@@ -726,7 +698,6 @@ test("a result selected again builds its body again off the page and swaps it in
     ]);
     const [link] = referenceLinks(body);
     expect(link).toHaveAttribute("href", "/issues/CORE-1/asks/ask-1");
-    // The new link's portal is live: a new answer for its target redraws its name.
     read.mockResolvedValue(thread(answeredAsk({ author: { id: "carol", kind: "user" } })));
     await act(() => client.invalidateQueries());
     await waitFor(() => expect(referenceLinks(body)[0]?.textContent).toContain("carol"));
@@ -777,15 +748,12 @@ test("a reselection whose new picture's decode never settles swaps its body in o
   }
 });
 
-/** Each block container of `body` with nothing in it: a shell put on the page before its first
- *  block, which a reader would see as a frame of nothing. */
 function emptyShells(body: Element): string[] {
   return [...body.querySelectorAll("blockquote, ul, ol, li, table, thead, tbody, tr")]
     .filter((shell) => shell.firstChild === null)
     .map((shell) => shell.localName);
 }
 
-/** A quote of more than a batch's nodes whose first paragraph holds more than a batch alone. */
 const QUOTED = `Intro words.\n\n> ${"*a* ".repeat(300).trim()}\n>\n> A second paragraph.`;
 
 for (const preservePaintedNodes of [false, true]) {
@@ -869,7 +837,6 @@ test("a reselection puts a decision card's footer of more than a batch's nodes i
       <MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} tree={tree} />
     </SelectedResult>
   );
-  /** How many options each footer of the body shows. */
   const shown = (body: Element): string =>
     [...body.querySelectorAll("[data-dispatch-ask-footer]")]
       .map((footer) => footer.textContent?.match(/Option \d+/g)?.length ?? 0)
@@ -911,8 +878,6 @@ test("a reselection puts a decision card's footer of more than a batch's nodes i
 for (const stop of ["a newer paint", "an unmount"] as const) {
   test(`a replacing paint in slices puts a decision card's footer of more than a batch's nodes in whole, so ${stop} in the middle of its attach unmounts the card without a throw`, () => {
     const options = Array.from({ length: 120 }, (_, at) => `- O${at}: Option ${at}`).join("\n");
-    // A batch of paragraphs ahead of the decision, so its card mounts off the page before the
-    // attach reaches its footer, and paragraphs after it, so a stop there is in the middle.
     const markdown = `${"x\n\n".repeat(300)}:::ask{urgency="high"}\nWhich one?\n\n${options}\n:::\n\n${"y\n\n".repeat(50)}`;
     const faults: string[] = [];
     let ended = 0;
@@ -970,8 +935,6 @@ for (const stop of ["a newer paint", "an unmount"] as const) {
 test("a reselection that a render of its own staging stops paints that render's words, from the step it was stopped in", async () => {
   let armed = false;
   let rewrite: ((words: string) => void) | undefined;
-  // A card that, mounted into a block the reselection builds, has the body's host draw new words:
-  // a render the staging's `flushSync` runs inside the reselection's own step.
   function RewritingCard({ host }: { host: AskBlockHost }): ReactNode {
     useLayoutEffect(() => {
       if (!armed) return;
@@ -1001,8 +964,6 @@ test("a reselection that a render of its own staging stops paints that render's 
       expect(body.textContent).toContain("First words.");
     });
     tasks = pageTasks(() => {});
-    // Each read of the clock passes a slice's budget, so the reselection builds its body a piece a
-    // task and stages its portals from one of those tasks, not from the commit that started it.
     const realNow = performance.now.bind(performance);
     let skew = 0;
     clock = spyOn(performance, "now").mockImplementation(() => {
@@ -1036,7 +997,6 @@ test("a reselection that a render of its own staging stops paints that render's 
 });
 
 test("a reselection whose rebuild throws leaves no pending mark, no keeper of the reader's place and no staged paint", async () => {
-  /** The hosts of each decision card mounted now, on the page or in a paint still off it. */
   const cards = new Set<AskBlockHost>();
   let stagedSeen = false;
   function CountedCard({ host }: { host: AskBlockHost }): ReactNode {
@@ -1100,7 +1060,6 @@ test("a reselection whose rebuild throws leaves no pending mark, no keeper of th
   }
 });
 
-/** How many nodes `node` holds, itself included. */
 function size(node: Node): number {
   let count = 1;
   for (let child = node.firstChild; child !== null; child = child.nextSibling) count += size(child);
@@ -1123,7 +1082,6 @@ test("a reselection's swap puts no more than a batch of new nodes on the page in
     view.rerender(draw("2", false));
     const added = recordMutations(body, { childList: true, subtree: true });
     const watch = watchPaint(body);
-    /** For each task of the swap, each subtree it put on the page, by its size. */
     const batches: number[][] = [];
     const check = (): void => {
       watch.taskEnded();
@@ -1131,7 +1089,6 @@ test("a reselection's swap puts no more than a batch of new nodes on the page in
         .take()
         .flatMap((record) => [...record.addedNodes])
         .filter((node) => body.contains(node));
-      // A shell put in and filled in the same task counts once, with what it holds.
       const sizes = nodes
         .filter((node) => !nodes.some((other) => other !== node && other.contains(node)))
         .map(size);
@@ -1145,7 +1102,6 @@ test("a reselection's swap puts no more than a batch of new nodes on the page in
     tasks = undefined;
     added.stop();
     watch.stop();
-    // The paragraph of more than a batch's nodes showed all its words from its first task.
     expect(watch.partial()).toEqual([]);
     const prefix = inboxOpenPrefix("3", "thread-1");
     expect(
@@ -1154,7 +1110,6 @@ test("a reselection's swap puts no more than a batch of new nodes on the page in
         .map(described)
     ).toEqual([]);
     expect(batches.length).toBeGreaterThan(2);
-    // One block a batch has room for may overrun it; a larger holder goes in alone.
     expect(
       batches.filter((sizes) => {
         const total = sizes.reduce((sum, count) => sum + count, 0);
@@ -1190,7 +1145,6 @@ test("a reselection's swap of an ordered list of more than a batch's nodes, inte
       ended += 1;
       const lists = body.querySelectorAll("ol");
       if (lists.length !== 1) faults.push(`task ${ended}: ${lists.length} lists`);
-      // A browser numbers each item by its place in its list, from the list's start.
       for (const list of lists) {
         const start = Number(list.getAttribute("start") ?? "1");
         const misnumbered = [...list.children].findIndex(
@@ -1211,7 +1165,6 @@ test("a reselection's swap of an ordered list of more than a batch's nodes, inte
     view.rerender(draw("3", true));
     check();
     tasks.until(() => mixed > 0);
-    // A newer selection undoes the swap, which gives the list back whole, and swaps again.
     view.rerender(draw("4", true));
     check();
     expect(
@@ -1235,14 +1188,12 @@ test("a reselection's swap of an ordered list of more than a batch's nodes, inte
   }
 });
 
-/** Every node of `root`'s subtree, `root` included. */
 function nodesOf(root: Node, into = new Set<Node>()): Set<Node> {
   into.add(root);
   for (let child = root.firstChild; child !== null; child = child.nextSibling) nodesOf(child, into);
   return into;
 }
 
-/** The words a list item shows of its own, without those of a list nested in it. */
 function itemWords(item: Element): string {
   return [...item.childNodes]
     .filter(
@@ -1254,15 +1205,10 @@ function itemWords(item: Element): string {
     .trim();
 }
 
-/** Whether a reselection's swap opens `holder` and fills it in place (`swapInBlocks`): a
- *  container of more than a batch's nodes whose children are all blocks, so it holds no words of
- *  its own for the open to demand an entry of, and keeps the tag it was painted with. */
 function swapOpens(holder: Element): boolean {
   return nodesOf(holder).size > ATTACH_BATCH && opensForAttach(holder);
 }
 
-/** A list item holding a nested list of more than a batch's nodes, and how many items the body
- *  shows in all. */
 const NESTED_LISTS = [
   {
     kind: "a bulleted item holding a bulleted list",
@@ -1294,7 +1240,6 @@ for (const { items: count, kind, markdown } of NESTED_LISTS) {
         <MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} tree={tree} />
       </SelectedResult>
     );
-    /** The item that holds the nested list, at the top level of `body`. */
     const holderOf = (body: Element) =>
       [...body.querySelectorAll(":scope > :is(ul, ol) > li")].find(
         (item) => item.querySelector(":scope > :is(ul, ol)") !== null
@@ -1312,7 +1257,6 @@ for (const { items: count, kind, markdown } of NESTED_LISTS) {
       view.rerender(draw("2", false));
       const added = recordMutations(body, { childList: true, subtree: true });
       const watch = watchPaint(body);
-      /** How many nodes each task of the swap put on the page. */
       const batches: number[] = [];
       const faults: string[] = [];
       let ended = 0;
@@ -1324,7 +1268,6 @@ for (const { items: count, kind, markdown } of NESTED_LISTS) {
           .take()
           .flatMap((record) => [...record.addedNodes])
           .filter((node) => body.contains(node));
-        // A shell put in and filled in the same task counts once, with what it holds.
         const attached = nodes
           .filter((node) => !nodes.some((other) => other !== node && other.contains(node)))
           .reduce((sum, node) => sum + nodesOf(node).size, 0);
@@ -1333,7 +1276,6 @@ for (const { items: count, kind, markdown } of NESTED_LISTS) {
         if (lists !== 2) faults.push(`task ${ended}: ${lists} lists`);
         const items = [...body.querySelectorAll("li")];
         if (items.length !== count) faults.push(`task ${ended}: ${items.length} items`);
-        // A browser numbers each item by its place in its list, from the list's start.
         for (const list of body.querySelectorAll("ol")) {
           const start = Number(list.getAttribute("start") ?? "1");
           const misnumbered = [...list.children].findIndex(
@@ -1355,7 +1297,6 @@ for (const { items: count, kind, markdown } of NESTED_LISTS) {
       view.rerender(draw("3", true));
       check();
       tasks.until(() => mixed > 0);
-      // A newer selection undoes the swap, which gives the old list back whole, and swaps again.
       view.rerender(draw("4", true));
       check();
       expect(
@@ -1437,8 +1378,6 @@ test("an open of a result selected again, whose loose list item of more than a b
   }
 });
 
-/** How far a table scrolls sideways: as far as its widest cell's words run past a column 100 px
- *  wide, at 8 px a character. */
 function tableReach(table: HTMLTableElement): number {
   return Math.max(
     0,
@@ -1449,14 +1388,6 @@ function tableReach(table: HTMLTableElement): number {
   );
 }
 
-/**
- * Gives every table a sideways scroll a browser holds within what the table's rows allow
- * (`tableReach`): each frame's layout clamps the offset, here each read, and a clamped offset
- * stays clamped when wider rows come back. A table off the page has no box to scroll, so it
- * loses its offset as it leaves the page, as Chromium's tables do when they are removed and put
- * back, even within one task; happy-dom's `disconnectedFromDocument` hook says when one leaves.
- * happy-dom keeps whatever it is given. Answers the restore.
- */
 function clampTableScroll(): () => void {
   const offsets = new WeakMap<Element, number>();
   const reach = (table: HTMLTableElement): number => (table.isConnected ? tableReach(table) : 0);
@@ -1490,8 +1421,6 @@ function clampTableScroll(): () => void {
   };
 }
 
-/** A table of more than a batch's nodes whose widest rows come first: it reaches furthest
- *  sideways once its first rows are in, and less with each row it gives up from the top. */
 const WIDE_FIRST = [
   "| Number | Words |",
   "|---|---|",
@@ -1516,7 +1445,6 @@ test("a reselection's swap keeps the sideways offset of a table of more than a b
     table.scrollLeft = 40;
     expect(table.scrollLeft).toBe(40);
     view.rerender(draw("2", false));
-    /** Each task end at which the new table showed its rows at another offset than the reader's. */
     const moved: string[] = [];
     let partial = 0;
     let ended = 0;
@@ -1565,13 +1493,11 @@ test("a reselection interrupted in the middle of its swap puts the old table's r
     const all = table.querySelectorAll("tr").length;
     table.scrollLeft = 40;
     view.rerender(draw("2", false));
-    // Each task end lays out every table on the page, which clamps its offset.
     tasks = pageTasks(() => {
       for (const found of body.querySelectorAll("table")) void found.scrollLeft;
     });
     view.rerender(draw("3", true));
     tasks.until(() => body.querySelectorAll("table").length === 2);
-    // The old table has given up its widest rows, so it can no longer stand at the offset.
     expect(tableReach(table)).toBeLessThan(40);
     view.rerender(draw("4", true));
     expect([body.querySelectorAll("table").length, body.querySelector("table") === table]).toEqual([
@@ -1610,13 +1536,11 @@ test("a reselection interrupted after a small wide table went out whole puts it 
     table.scrollLeft = 40;
     expect(table.scrollLeft).toBe(40);
     view.rerender(draw("2", false));
-    // Each task end lays the old table out, wherever it is.
     tasks = pageTasks(() => {
       void table.scrollLeft;
     });
     view.rerender(draw("3", true));
     tasks.until(() => !table.isConnected);
-    // The table went out whole in a task of a swap that still has the list to put in.
     expect(body).toHaveAttribute("data-markdown-pending");
     expect(table.scrollLeft).toBe(0);
     view.rerender(draw("4", true));
@@ -1634,8 +1558,6 @@ test("a reselection interrupted after a small wide table went out whole puts it 
   }
 });
 
-// A paint the parse worker answers runs in a task of its own, where portals mount at once; a
-// streaming turn of the agent live view repaints that way.
 test("a preserving repaint from the parse worker loads no copy of a picture it keeps into a node it leaves off the page", async () => {
   const leave = onDispatchPage();
   const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
@@ -1660,7 +1582,6 @@ test("a preserving repaint from the parse worker loads no copy of a picture it k
     <MarkdownBody markdown={markdown} preservePaintedNodes taskComments={WHOLE_TEXT} />
   );
   const view = renderWithQueries(draw(first));
-  /** Each image given a source from the repaint on: each one the browser loads. */
   const loaded: HTMLImageElement[] = [];
   const setAttribute = Element.prototype.setAttribute;
   const sources = spyOn(Element.prototype, "setAttribute").mockImplementation(function (

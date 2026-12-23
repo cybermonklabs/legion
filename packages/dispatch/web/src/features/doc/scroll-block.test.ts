@@ -7,8 +7,6 @@ import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "./scrol
 
 const CONTAINER_TOP = 100;
 
-/** A scrolling container whose top edge is at `CONTAINER_TOP`, holding one block whose top edge
- * is `below` pixels under it. happy-dom lays nothing out, so both boxes are the ones stated. */
 function containerHolding(blockId: string, below: number) {
   const container = document.createElement("div");
   container.getBoundingClientRect = () => ({ top: CONTAINER_TOP }) as DOMRect;
@@ -51,10 +49,6 @@ test("a block id a CSS selector would read as syntax is found by its own name", 
   expect(container.scrollTop).toBe(120);
 });
 
-// A box that keeps a band at its top for something drawn over it - the phone reading view's strip
-// - says so with `scroll-padding-top`, and a block scrolled to its top lands under that band, as
-// the browser's own `scrollIntoView` lands it. The container is in the page, where its style is
-// computed.
 test("a block scrolled to the top of a container with a top scroll padding stands under it", () => {
   const container = containerHolding("b-1", 240);
   container.style.scrollPaddingTop = "44px";
@@ -71,8 +65,6 @@ test("a block scrolled to the top of a container with a top scroll padding stand
   }
 });
 
-// happy-dom lays nothing out, so each box is the one stated: the block's own lies far below its
-// fold, where the browser would lay out the hidden content it holds.
 test("a block a fold hides is scrolled to its fold's top, and its own box is never read", () => {
   const container = document.createElement("div");
   container.getBoundingClientRect = () => ({ top: CONTAINER_TOP }) as DOMRect;
@@ -94,11 +86,6 @@ test("a block a fold hides is scrolled to its fold's top, and its own box is nev
   expect(blockBox).not.toHaveBeenCalled();
 });
 
-// The skip's re-run watches the document drawn in the column, so a card, a picture or a font
-// drawing above the block the reader skipped to, which pushes it down, puts it back at the top:
-// with no drawn root to watch and no diagram to wait on there would be no re-run at all.
-// happy-dom lays nothing out, so the column's overflow and sizes, and where the document and the
-// block stand in it, are stated here.
 test("a block the reader skipped to is put back at the top when the document drawn above it grows", async () => {
   const sizes = installResizeObserver();
   let grown = 0;
@@ -121,7 +108,6 @@ test("a block the reader skipped to is put back at the top when the document dra
     expect(scrollBlockToTop("answer", container, drawn)).toBe(true);
     expect(container.scrollTop).toBe(600);
 
-    // What stands above it draws at its full height: 450 px more than it stood at.
     grown = 450;
     sizes.resize(drawn);
     await waitFor(() => expect(container.scrollTop).toBe(1_050));

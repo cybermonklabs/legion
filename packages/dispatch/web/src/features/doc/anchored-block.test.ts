@@ -29,14 +29,10 @@ import { createEditor, type EditorHandle } from "./editor";
 import { ProofDocument, type ProofDocumentProps } from "./ProofDocument";
 import { DocumentRuntime } from "./runtime";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** The plain blocks of a document, drawn the way the Proof schema draws them: each stamps its own
- *  `data-block-id`, which is what the node view below has to reproduce. */
 const schema = new Schema({
   nodes: {
     doc: { content: "block+" },
@@ -60,15 +56,10 @@ function paragraph(blockId: string, text: string): ProseMirrorNode {
   return schema.node("paragraph", { blockId }, [schema.text(text)]);
 }
 
-/** Installs the typed blocks on a stand-in for the editor's view - the one seam `installTypedBlocks`
- *  needs - and answers the node views it registered and the host slots it published. */
 function install(anchoredBlockId: string | undefined) {
   const dom = document.createElement("div");
   const props: { nodeViews?: Record<string, (node: ProseMirrorNode) => NodeView> } = {};
   const hosts: (AnchoredBlockHost | undefined)[] = [];
-  // A stand-in for the editor's view: `installTypedBlocks` reads its DOM, its props and its
-  // schema, and writes its props back. It holds no plugins, so a prop is read from its own props
-  // alone. Nothing of ProseMirror's own behaviour is under test here.
   const view = {
     dom,
     props,
@@ -96,13 +87,10 @@ test("no anchored block leaves every plain block without a node view of its own"
 
 test("the anchored block's node view draws the block and a slot a thread portals into", () => {
   const { hosts, nodeViews } = install("b-2");
-  // Every plain block type of the schema takes the view; `doc` and `text` are no blocks of a
-  // document.
   expect(Object.keys(nodeViews).sort()).toEqual(["ask", "heading", "image", "paragraph"]);
   const construct = nodeViews.paragraph;
   if (construct === undefined) throw new Error("no paragraph node view was installed");
 
-  // A block that is not the anchored one is drawn by its own spec and nothing else.
   const other = construct(paragraph("b-1", "Before"));
   expect(other.dom.nodeName).toBe("P");
   expect((other.dom as HTMLElement).getAttribute("data-block-id")).toBe("b-1");
@@ -111,7 +99,6 @@ test("the anchored block's node view draws the block and a slot a thread portals
   const anchored = construct(paragraph("b-2", "The anchored words"));
   const frame = anchored.dom as HTMLElement;
   expect(frame.dataset.dispatchThreadAnchor).toBe("b-2");
-  // The block itself is still drawn by its own spec, with its id, and the slot follows it.
   const block = frame.firstElementChild;
   expect(block?.nodeName).toBe("P");
   expect(block?.getAttribute("data-block-id")).toBe("b-2");
@@ -121,7 +108,6 @@ test("the anchored block's node view draws the block and a slot a thread portals
   expect(slot.getAttribute("contenteditable")).toBe("false");
   expect(hosts).toEqual([{ blockId: "b-2", key: expect.any(Number), slot }]);
 
-  // ProseMirror never reads the slot back as an edit, and the composer's keystrokes stay in it.
   const inSlot = document.createElement("textarea");
   slot.append(inSlot);
   expect(anchored.ignoreMutation?.({ target: inSlot, type: "childList" } as never)).toBe(true);
@@ -131,11 +117,9 @@ test("the anchored block's node view draws the block and a slot a thread portals
   expect(anchored.stopEvent?.({ target: inSlot } as never)).toBe(true);
   expect(anchored.stopEvent?.({ target: block as Node } as never)).toBe(false);
 
-  // The block's own text changing keeps the slot, and the portal in it, mounted.
   expect(
     anchored.update?.(paragraph("b-2", "The anchored words, reworded"), [], null as never)
   ).toBe(true);
-  // A changed id is another block, which ProseMirror redraws.
   expect(anchored.update?.(paragraph("b-3", "Elsewhere"), [], null as never)).toBe(false);
 
   anchored.destroy?.();
@@ -280,8 +264,6 @@ for (const next of ["b-2", undefined] as const) {
   });
 }
 
-// The pane installs the anchored view for every document it draws, and the editor's code blocks
-// are drawn by a plugin's view, the Mermaid one, which the anchored view must leave in place.
 test("a decision's pane with no anchored thread draws its Mermaid block's diagram", async () => {
   answerRequests(...documentSurfaceHandlers());
   const source = "sequenceDiagram\n  Alice->>Bob: Hi";
@@ -365,8 +347,6 @@ test("a decision's pane with no anchored thread draws its Mermaid block's diagra
   }
 });
 
-// The editor's code blocks are drawn by a plugin's view, the Mermaid one, so the block a thread
-// is anchored to keeps that view inside the frame that holds the thread's slot.
 for (const language of ["", "mermaid"] as const) {
   test(`a pane's thread anchored to a ${language === "" ? "plain" : "Mermaid"} code block stands under its block, drawn by the editor's code-block view`, async () => {
     answerRequests(...documentSurfaceHandlers());
@@ -454,8 +434,6 @@ for (const language of ["", "mermaid"] as const) {
   });
 }
 
-/** A pane's live document on a real editor over the fake's room, with `thread` anchored in it,
- *  and every editor the pane built. */
 function anchoredPane(thread: ProofDocumentProps["anchoredThread"]) {
   answerRequests(...documentSurfaceHandlers());
   const fake = fakeDocumentRuntime();
@@ -501,8 +479,6 @@ function anchoredPane(thread: ProofDocumentProps["anchoredThread"]) {
   return { client, editors, fake, page };
 }
 
-// The thread's words are the reader's to select, as under every other block: the code block's
-// own view takes every selection inside its drawing as the editor's.
 test("a selection in the thread under a code block stays the reader's, and the editor's selection stays where it was", async () => {
   const readText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "```\nconst attempts = 3;\n```\n",
