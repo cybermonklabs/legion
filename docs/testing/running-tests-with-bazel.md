@@ -266,6 +266,16 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 
 - `source_tree_git` is `source_tree` with the tree made a git repository of one commit, with a fixed author, committer and date, for a test that stamps a build with the checkout's `HEAD` or reads its git status.
 
+- `source_tree_tracked` declares `//:tracked_tree`: every file of the tree (`//:tree`) made a git repository whose index holds the paths the checkout's git index tracks, with their modes, by one action (`bazel/tracked_tree.bzl`) that every test holding it shares.
+  The wrapper names that tree, read-only, `LEGION_TEST_CHECKOUT`, so `bazel/sh/checkout.sh` runs the test there in place, with no copy of its own.
+  The Gazelle diff, plugin-name and kept-for-one-release checks, quality-class census, and CI images check's tree mode use this tool.
+  `@tracked_files` (`bazel/tracked_files.bzl`) holds each tracked path, its mode and a link's target, but no object ID.
+  Bazel refreshes it when the index or an indexed path changes, including when a tracked file disappears or returns.
+  The listing leaves out a path with nothing at it in the working tree, such as an uncommitted removal in a colocated jj workspace, whose index jj writes from `@-`.
+  `bazel/tools/tracked-tree.sh build` puts a tracked file a `.gitignore` ignores in the index as the checkout's index holds it, leaves each declared file git does not track untracked, records a link in the index with nothing at its path (git grep and the checks read no link in the checkout either), and fails when the declared files lack a tracked file, naming it; it writes no object and no file time, so `git ls-files`, `git grep` and an attribute pathspec read in the tree what they read in the checkout, HEAD is unborn, and two builds of the same files are byte-identical.
+  `tracked-tree.sh check` fails a test before it runs where the tree as the test sees it holds a link or lacks a tracked file.
+  The checks still rerun on nearly every change, since each reads every tracked file: the cache serves them on a repeated tree, and the gain is the sandbox.
+
 - `tmux` declares Ubuntu 24.04's tmux, the build the runner images install, with the libevent and libutempter it links: locked packages of `bazel/deb/packages.lock.json`, unpacked as `postgresql`'s are, with the same `host-runtime.json` of the host libraries it loads.
   The wrapper puts its `bin/tmux`, which names those libraries, first on `PATH` and in `LEGION_TEST_TMUX`, the variable pi-envoy's tmux place test reads its tmux from; tmux publishes no binary of its own.
 

@@ -40,7 +40,12 @@ if [ -n "${LEGION_GO_PROXY:-}" ]; then
   mkdir -p "$GOMODCACHE" "$GOCACHE" "$GOPATH"
 fi
 
-if [ -n "${LEGION_SOURCE_TREE:-}" ]; then
+if [ "${LEGION_SOURCE_TREE:-}" = tracked ]; then
+  index=$(readlink -f "${LEGION_TRACKED_TREE:?source_tree_tracked names the tree in LEGION_TRACKED_TREE}/.git/index")
+  tree=${index%/.git/index}
+  bash "${LEGION_TRACKED_TREE_TOOL:?source_tree_tracked names its program in LEGION_TRACKED_TREE_TOOL}" check "$tree"
+  export LEGION_TEST_CHECKOUT=$tree GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0=$tree
+elif [ -n "${LEGION_SOURCE_TREE:-}" ]; then
   tree=${TEST_TMPDIR:?the source tree is copied under bazel test, which sets TEST_TMPDIR}/checkout
   mkdir -p "$tree"
   cp -RL "$runfiles/_main/." "$tree/"
