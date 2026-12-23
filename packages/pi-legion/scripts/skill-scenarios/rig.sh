@@ -3557,6 +3557,7 @@ controller_profile_plugin() {
     set +x
     local bound=$1 omp timer
     shift
+    if [ "$1" = disable ]; then return 0; fi
     omp=$(rig_omp "$pin" "$pin_sha256") || exit 1
     timer=$(type -P timeout) || exit 1
     [[ $omp = /* ]] || omp=$PWD/$omp
