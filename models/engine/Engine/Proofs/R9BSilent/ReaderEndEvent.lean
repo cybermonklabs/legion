@@ -1,5 +1,6 @@
 import Engine.Proofs.R9BSilent.TimedReaderEnd
-import Engine.Proofs.R9BSilent.SilentReaderWindow
+import Engine.Proofs.R9BSilent.ReaderStopOrigin
+import Engine.Proofs.R9BSilent.ArchitectSlot
 
 namespace Engine.V7.Contracts.Proofs.R9BSilent
 
@@ -140,5 +141,55 @@ theorem exactReaderLossNamesActualEvent (r : Runner Original) (boot : Boots r) (
     exact scopedEndWrite (by simpa only [Runner.policy, ite_self] using valid.1) key id now.2 ended
 
 #print axioms exactReaderLossNamesActualEvent
+
+private theorem stampedReaderCannotRetireOlder (r : Runner Original) (m : Nat)
+    (key : EscalationKey) (id : SessionId) (current : (timed (r.state m)).current key)
+    (running : NativeSilentArchitect (r.state m) key id) :
+    r.event m ≠ .retireOlder id := by
+  intro selected
+  have move := r.nativeStepAt m _ selected (by intro _ impossible; cases impossible)
+  obtain ⟨_, a, row, found, seen, older, _, _⟩ := move.retireOlderEffect
+  have actual := Option.some.inj (found.symm.trans running.1.2)
+  subst a
+  rcases older with oldRun | oldMode
+  · obtain ⟨before, known, sameKey, _⟩ := current
+    have sameRow := Option.some.inj (known.symm.trans seen)
+    subst row
+    have epoch := congrArg EscalationKey.epoch sameKey
+    exact (Nat.ne_of_lt oldRun) epoch
+  · obtain ⟨_, _, _, _, _, _, _, _, stamp, earlier⟩ := oldMode
+    have same := Option.some.inj (stamp.symm.trans running.2.2)
+    exact (Nat.ne_of_lt earlier) (congrArg OpaqueModeDrain.Effect.epoch same)
+
+/-- The first broken native reader window identifies the actual first
+handler: a fence, run replacement, ordinary end, or exact duty replacement. -/
+theorem firstSilentReaderInterruption (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (causal : CausalInputs r input) (limits : Limits) (configured : ∀ k, (r.state k).native.limits = some limits)
+    (n id : Nat) (key : EscalationKey) (reader : NativeSilentArchitect (r.state n) key id) :
+    (∀ m ≥ n, (timed (r.state m)).current key ∧ NativeSilentArchitect (r.state m) key id) ∨
+    ∃ m ≥ n,
+      (∀ j, n ≤ j → j ≤ m → (timed (r.state j)).current key ∧ NativeSilentArchitect (r.state j) key id) ∧
+      ((∃ target, IssueFenceAt r key.issue ((r.state n).native.drain.ledger (timed (r.state n)) key.issue).epoch m .a2 target) ∨
+        IssueReplaced r (m+1) key ∨ Seen r m (.base (.engine (.engine (.attemptEnded id)))) ∨
+        ∃ duty, r.event m = .replaceSilent duty id) := by
+  have current := nativeSilentReaderHasCurrentRun r boot n id key reader
+  rcases exactSilentReaderWindow r boot (configured 0) n key id current reader with stable | ⟨m, later, window, edge⟩
+  · exact Or.inl stable
+  refine Or.inr ⟨m, later, window, ?_⟩
+  rcases edge with fence | obsolete | ended
+  · exact Or.inl fence
+  · exact Or.inr (Or.inl obsolete)
+  obtain ⟨present, running⟩ := window m later (Nat.le_refl _)
+  have lost : ¬ (world (r.state (m+1))).currentArchitect key id := by
+    intro same
+    cases ended.symm.trans same.2
+  rcases exactReaderLossNamesActualEvent r boot m key id running.1 lost with ordinary | replaced | retired | ⟨receipt, stop⟩
+  · exact Or.inr (Or.inr (Or.inl ordinary))
+  · exact Or.inr (Or.inr (Or.inr replaced))
+  · exact (stampedReaderCannotRetireOlder r m key id present running retired).elim
+  · exact (lost (currentReaderCannotEndByCausalStop r input boot causal limits configured m key id receipt
+      present running.1 stop)).elim
+
+#print axioms firstSilentReaderInterruption
 
 end Engine.V7.Contracts.Proofs.R9BSilent

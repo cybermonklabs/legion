@@ -96,6 +96,7 @@ private theorem cancellationRouting {e : RuleRunner.Event} {key : ParentDutyKey}
     | delivery duty id => cases duty <;> cases seen
     | _ => cases seen
   case dutyInput duty attempt => cases duty <;> cases seen
+  all_goals cases seen
 
 private theorem cancellationTimedStep {s t : RuleRunner.State} {part event} {key : ParentDutyKey}
     (move : RuleRunner.Step Original s part event t) (seen : timedEvent event = some (cancelParent key)) :
@@ -111,12 +112,19 @@ private theorem cancellationTimedStep {s t : RuleRunner.State} {part event} {key
       rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with step | ⟨_, obs⟩
       · exact step
       · cases obs
-    | dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
   · cases move with
     | gap =>
       cases ‹GapControls.Step _ _ _ _ _›
       assumption
-    | gapDropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
+
+private theorem parentCancellationFleetWrite {s t : Fleet.State} {p} {key : ParentDutyKey}
+    (move : Fleet.Step s p (.engine (.cancelParentChoice key)) t) :
+    ∃ reason : ParentCancellation, reason.matches key s.engine.world ∧ t.engine.cancelledChoices key = some reason := by
+  cases move with
+  | engine =>
+    cases ‹Engine.V7.Step _ _ _ _› with
+    | cancelParentChoice _ _ reason _ _ why _ _ =>
+      exact ⟨reason, why, by simp [put]⟩
 
 /-- The selected Dispatch cancellation writes the reason for this exact
 choice, including when the cancellation is routed through replay. -/
@@ -131,12 +139,7 @@ theorem selectedParentCancellationRecordsReason (r : Runner Original) (n : Nat) 
     cases selected)
   have pinned : r.policy n = Original := by simp [Runner.policy]
   rw [pinned] at actual
-  have moved := TimedFleet.projectsFleet (cancellationTimedStep actual selected)
-  cases moved with
-  | engine =>
-    cases ‹Engine.V7.Step _ _ _ _› with
-    | cancelParentChoice _ _ reason _ _ why _ _ =>
-      exact ⟨reason, why, by simp [fleet, put]⟩
+  exact parentCancellationFleetWrite (TimedFleet.projectsFleet (cancellationTimedStep actual selected))
 
 #print axioms selectedParentCancellationRecordsReason
 

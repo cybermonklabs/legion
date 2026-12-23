@@ -8,14 +8,20 @@ private theorem worldEndsRunning {s t : World} {p event} (move : Move s p event 
     (id : SessionId) (key : EscalationKey)
     (running : s.daemon.attempts id = some ⟨key, .architect, .running⟩)
     (ended : t.daemon.attempts id = some ⟨key, .architect, .ended⟩) : event = .attemptEnded id := by
-  cases move <;> try exact (by rw [running] at ended; cases ended)
+  cases move <;> try solve
+    | have same : (some (⟨key, .architect, .running⟩ : Attempt)) =
+          some ⟨key, .architect, .ended⟩ := running.symm.trans ended
+      cases same
   all_goals
-    expose_names
-    simp only [put] at ended
+    change put _ _ _ id = _ at ended
+    unfold put at ended
     split at ended <;> rename_i same
-    · first | exact congrArg V6.Event.attemptEnded same.symm | cases ended
-    · rw [running] at ended
-      cases ended
+    · first
+      | exact congrArg V6.Event.attemptEnded same.symm
+      | have phase := congrArg Attempt.phase (Option.some.inj ended)
+        cases phase
+    · have clash := running.symm.trans ended
+      cases clash
 
 private theorem fleetEndsRunning {s t : Fleet.State} {p event} (step : Fleet.Step s p event t)
     (id : SessionId) (key : EscalationKey)
@@ -24,12 +30,12 @@ private theorem fleetEndsRunning {s t : Fleet.State} {p event} (step : Fleet.Ste
     event = .engine (.engine (.attemptEnded id)) ∨ event = .engine (.failedAttempt id) := by
   by_cases touches : fleetTouch id event
   · cases event <;> try contradiction
-    cases step
-    rename_i move _ _
-    have ends := worldEndsRunning (Engine.V7.projectsWorldStep move) id key running ended
-    cases move <;> try solve | cases ends
-    · exact Or.inl (congrArg (fun e => Fleet.Action.engine (.engine e)) ends)
-    · exact Or.inr (congrArg (fun i => Fleet.Action.engine (.failedAttempt i)) (V6.Event.attemptEnded.inj ends))
+    cases step with
+    | engine _ _ _ _ move _ _ =>
+      have ends := worldEndsRunning (Engine.V7.projectsWorldStep move) id key running ended
+      cases move <;> try solve | cases ends
+      · exact Or.inl (congrArg (fun e => Fleet.Action.engine (.engine e)) ends)
+      · exact Or.inr (congrArg (fun i => Fleet.Action.engine (.failedAttempt i)) (V6.Event.attemptEnded.inj ends))
   · have same := TimedFleet.fleetFramesAttempt step touches
     rw [same, running] at ended
     cases ended
@@ -54,8 +60,10 @@ theorem timedReaderEndHasOrdinaryLabel {s t : TimedFleet.State} {p event}
       cases impossible
   · cases step <;> try solve | cases failure
     case base =>
-      rw [failure] at ‹regular _›
-      contradiction
+      expose_names
+      change e = .engine (.failedAttempt id) at failure
+      rw [failure] at allowed
+      exact allowed.elim
     case timeout =>
       expose_names
       have identity := V7.Action.failedAttempt.inj (Fleet.Action.engine.inj failure)
