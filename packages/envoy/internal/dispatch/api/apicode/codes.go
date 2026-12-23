@@ -858,7 +858,8 @@ var (
 	AccessListFull = both("ACCESS_LIST_FULL", http.StatusConflict)
 	// MachineLoginApprovalInFlight refuses a removal from an access list that owes the person's
 	// machine logins a revocation while an approval of theirs is being relayed to the secrets
-	// broker (store.ErrMachineLoginApprovalInFlight); the removal is tried again.
+	// broker (store.ErrMachineLoginApprovalInFlight); the removal writes nothing, and its caller may
+	// send it again.
 	MachineLoginApprovalInFlight = both("MACHINE_LOGIN_APPROVAL_IN_FLIGHT", http.StatusConflict)
 	// AdminRequired refuses a member route to a caller who acts for no administrator.
 	AdminRequired = both("ADMIN_REQUIRED", http.StatusForbidden)

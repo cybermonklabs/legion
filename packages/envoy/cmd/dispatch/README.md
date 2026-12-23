@@ -4,7 +4,7 @@ The `envoy-dispatch` Go binary serves the Dispatch dashboard and API.
 People sign in through a configured Cognito pool, directly with Google, or through Identity-Aware Proxy.
 Dispatch identifies people by lowercase email.
 It can use short-lived, repository-scoped tokens from the secrets broker to read GitHub for check result comparisons without a GitHub App key.
-Architecture reads and the App's background jobs still use the configured App.
+Architecture reads and the App's background jobs never use the broker's tokens: they need the App's private key, which Dispatch refuses beside `DISPATCH_GITHUB_READ_BROKER_PROFILE`, so where results are read through the broker they have no App key to use.
 Dispatch keeps application state in Postgres.
 The [`subcommands` table](subcommands.go) defines the subcommands and lists them when Dispatch refuses an unknown argument.
 See the [HTTP API](https://cybermonklabs.github.io/legion/dispatch/reference/api/), [HTTP API v1](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/), [configuration](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) and [operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) references.

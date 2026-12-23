@@ -58,7 +58,7 @@ A search at a past time reads that rule over the document as the cut gives it in
 Both read the rule's own reads, of the session's ties and projects, as they stand today.
 The present's meaning ask arm tests that rule above its candidate limit, over its candidates alone (`searchMeaningAskOwnerRule`), and inside its walk lets an ask of no project through: the rule's reads are no walk of an index, and inside the walk they kept it off `embeddings_cosine_ask_part`.
 So an ask of no project the caller may not read can take a place among the arm's candidates, though it is never answered.
-A personal token reads what its own list lets it read, and that list names no project at this release, so it reads no private project, its own person's among them.
+A personal token reads what its own list (`agent_tokens.projects`) lets it read: a full member's token reads each public project and each private project it lists that its person also sees, and no private project it does not list, its own person's among them (`access.Credential.Sees`).
 
 Search covers issue titles, the latest settled document text, comments, asks (questions, option labels and descriptions, free-text answers and the options an answer chose), and messages.
 The document arms' selection rules are described in [the search implementation](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/search.go).

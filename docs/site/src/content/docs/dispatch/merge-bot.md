@@ -108,7 +108,7 @@ The generated rows specify complete accepted syntax, omissions and startup refus
 from the [registered setting declarations](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/settings_merge_window.go),
 [ParseModes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/modes.go),
 [ParseGroupSizes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/size.go)
-and the retry gate in [FlakyRecordFor](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotgithub/flaky_record.go).
+and [ParseStacks](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/stacks.go).
 
 GitHub's queue capacity and recorded outcomes do not change N. A label, numeric level or fix of
 `main` does not jump the shared delivery-rank order. Among equally ranked heads, the earliest
@@ -381,14 +381,17 @@ normalized-error or test-name matching.
   requires a split.
 
 Missing, unreadable, incomplete or inconsistent job artifacts and changed-file reads produce
-unknown evidence, not success. The cause reader excludes the aggregate `ci-ok` job from failed
-targets; other failed jobs need their own artifact and must have failed only in `Judge this leg`.
+unknown evidence, not success. The cause reader leaves the aggregate `ci-ok` job out of failed
+targets where it ran to a failure, but for a staging run's setup failure
+([Cancelled-group and setup recovery](#cancelled-group-and-setup-recovery)); every other failed
+job needs its own artifact and must have failed only in `Judge this leg`, or, for the one-job
+workflow's `ci` job, only in `Build and test`.
 A target that failed to build names no member where the file marks its failure class as
 infrastructure, or gives it no class or no log line: the cause is unknown, and the group splits.
 Infrastructure is every class but the action's own error, `spawn.NON_ZERO_EXIT`
-(`ownFailureClasses` in `merge-bot-check`'s `failed_targets.go`): a remote, cache, file-system,
-sandbox, worker, out-of-memory, timeout or lost-input failure, an internal error, or a class Bazel
-adds later. A member's own compile
+(`InfrastructureBuildFailureClass` in mergebot's `cause.go`, which `merge-bot-check`'s
+`failed_targets.go` calls): a remote, cache, file-system, sandbox, worker, out-of-memory, timeout
+or lost-input failure, an internal error, or a class Bazel adds later. A member's own compile
 error still names that member, and the comment on its issue prints the failing action's log line.
 One rule marks the whole file infrastructure, so it names no member and the cause is unknown: the
 leg's Bazel exit was other than 0, 1 or 3, so not every target ran to a result; a target of the
@@ -424,11 +427,16 @@ Failed target labels without input files leave the cause incomplete, even when a
 The bot keeps the cause unknown if a signal ended a test and Bazel did not report a pass for
 that test in the same configuration. A summary from a different configuration or an incomplete
 summary cannot clear the signal, even when the same invocation reported a compile error.
-A build failure caused by infrastructure or a signal, or one without a failure class and
-diagnostic, also stays unknown.
-Missing or unreadable evidence leaves the cause unknown and splits a group, or ends a one-unit group as `unknown`.
-For one unit, a known failed test or target action ends the staging as `failed_alone` only if
-`oom-kills.json` in the same archive reports at least one readable count and no increase.
+A build failure caused by infrastructure or a signal, or one without a failure class or without a
+diagnostic line, also stays unknown.
+Missing evidence, a failed-target file that does not decode, or an unusable one-job `bazel-bep`
+archive leaves the cause unknown and splits a group, or ends a one-unit group as `unknown`; a
+split-workflow `bazel-failed-*` artifact that cannot be downloaded whole is a read error that the
+bot retries.
+The split workflow's reader checks no out-of-memory count, since the writer's rule above marks the
+failed-target file. In the one-job workflow, a known failed test or target
+action of one unit ends the staging as `failed_alone` only if `oom-kills.json` in the same
+`bazel-bep` archive reports at least one readable count and no increase.
 The file records `vmstat.before` and `vmstat.after` for the runner and `cgroup.before` and
 `cgroup.after` for the job. A count the runner cannot read is null, not zero.
 This describes the staging result, not a file-based match to a member.
@@ -691,8 +699,9 @@ that never reached GitHub also clears those checks if the unit did not merge. Th
 track the request after discard.
 
 Each landing step sets `merge-bot` back to failure on every head whose success no running stack merge
-holds and whose pull request did not merge. Each staging step in drain and land mode also sets
-`merge-bot` back to failure on each head that did not merge of every journal row of another
+holds and whose pull request did not merge. Each staging step in drain mode, and in land mode once
+landing is allowed ([Before the cutover](#before-the-cutover-and-stagings-another-mode-started)),
+also sets `merge-bot` back to failure on each head that did not merge of every journal row of another
 staging that is neither confirmed nor `failure_posted`: a process that stopped between a post and
 its merge, or a landing that ended, leaves such a success behind. Where every layer of such a row
 merged, the row is confirmed only where the squash commits chain from the commit the bot read
@@ -910,8 +919,9 @@ retains the collected evidence, including an unsuccessful check.
   The check also requires that only the repository Admin role can bypass the ruleset, through a
   pull request. It checks for linear history and squash-only merges, no strict up-to-date policy,
   no `merge_queue` or `workflows` rule, and no required status checks from classic branch
-  protection. It verifies `ci.yaml` on `main` by its git blob hash and checks that it still has
-  the `merge_group` trigger for rollback.
+  protection. It verifies `ci.yaml` on `main` by its git blob hash; for the split workflow it
+  checks that `ci.yaml` still has the `merge_group` trigger for rollback, and for the one-job
+  workflow that it triggers on `pull_request` and `push` and not on `merge_group`.
 - `staging` checks the bound ref/SHA, attempt-1 jobs, required work and shared-cache evidence.
 - `github-stack` changes a separately named scratch repository to test how the bot lands a group of
   one plain pull request and a native stack. An agent profile's token of an App other than App

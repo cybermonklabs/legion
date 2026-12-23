@@ -18,7 +18,7 @@ With neither setting, the server does not enable this credential.
 A verified caller acts as the `session` it names in the request body, and every actor it writes carries `service`, the token's verified subject (`system:serviceaccount:<namespace>:<name>`)
 — set from the token, never from the body.
 A JWT the verifier rejects, one whose `iss` names no configured issuer among them, is `401 OIDC_TOKEN_INVALID` naming the reason class; it is never retried as a personal token.
-`DISPATCH_PROJECT_REPOSITORY_READERS` decides on which routes Dispatch admits a verified service-account token, and whether it admits a named issuer's token at all: its row in the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) gives its entries and what a listed or unlisted token is answered (`servesServiceToken`, `errServiceTokenOffItsRoute`).
+`DISPATCH_PROJECT_REPOSITORY_READERS` and `DISPATCH_ACCESS_ACCOUNTS` together decide the routes on which Dispatch admits a verified service-account token, and whether it admits a named issuer's token at all: their rows in the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) give their entries and the answer to a listed or unlisted token (`servesServiceToken`, `errServiceTokenOffItsRoute`).
 The access log names a named issuer's caller `<issuer name>/<subject>` (`accesslog.KindService`).
 
 With `DISPATCH_AGENT_SECRETS_URL` set, Dispatch accepts a secrets-broker access token, the only credential that proves its own session.
@@ -193,7 +193,7 @@ It reads those messages once within the results read, however many of that read'
 [`fetchCommitMessagesWithToken`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/intake.go) defines the paging bounds.
 A pulls read planned before an earlier application of the same read learns a head at that commit is discarded when applied and still counts.
 It makes one compare read for each step of an `after_merge` or `default_branch` walk that no stored branch row that still stands, no merge the request learned and no unseen hold answers.
-A step at the repository's default branch makes none where the newest read of the repository failed, was refused or never named a default branch (`delivery.Branches.ApplyCommitOnBranch`).
+Where the newest read of the repository failed or was refused, a step at the default branch this process last resolved for it makes none (`delivery.Branches.ApplyCommitOnBranch`); where no read ever named a default branch, a step at a branch named from the database, such as the one an issue merged into, is read as any other branch and makes its compare read.
 Where no read ever named that branch, the step answers unknown; otherwise a stored branch row that still stands or a merge the request learned answers it, and it answers unknown where neither does.
 For a check CI proves, a results read at the present time without `?at=` reads the check runs at each open pull request head in scope, or, where none is open, at the final head of the pull request in scope that merged last.
 It follows each next page GitHub names, up to 100 pages of 100 runs.
@@ -252,7 +252,7 @@ The revocation bound for resolving a read-only broker token is documented at `ci
 
 The document socket answers a read-only broker token as `GET /ws/live` does: `403 READ_ONLY_TOKEN`, or `403 AS_OF_TOKEN_NOT_SERVED` naming the socket for one that carries a cut.
 It reads no personal token, so a read-only personal token with no sign-in beside it is `401 DOC_SOCKET_CREDENTIAL_REFUSED`, as every personal token is there (above).
-The other mounts outside the table take no broker token at all: those that `internal/dispatch/routes/mounted_paths.go` declares, such as `/auth/*`, `/api/github/rest/*` and the dashboard's `/`, and the probes `/healthz`, `/livez` and `/metrics` (`cmd/dispatch/mounted_paths.go`).
+The other mounts outside the table take no broker token at all: those that `internal/dispatch/routes/mounted_paths.go` declares, such as `/auth/*`, `/api/github/rest/*` and the dashboard's `/`, and the probes `/healthz`, `/readyz`, `/livez` and `/metrics` (`cmd/dispatch/mounted_paths.go`).
 The probes take no credential (`dispatchHandler`), so they answer a request that carries a read-only token as they answer any other caller, and none of these mounts makes a write for it.
 The document socket's check, once a second, asks again only of the credential that opened it (`api.documentSocketStillResolves`).
 A socket that a broker token opened asks the broker, as the live socket does, within the same bound (`ciphertoken.AffirmativeCacheTTL`), and a socket that a sign-in opened checks only that sign-in again, the sign-in cookie or, under `DISPATCH_IDENTITY=iap`, the IAP assertion its upgrade carried ([browser credentials](/legion/dispatch/server/identity/)), and nothing the request carries beside it.
@@ -512,10 +512,10 @@ A deployment that holds no private project and no restricted member answers ever
 
 - `sightUntilPrivate`: no statement holds the route's rows to the viewer yet.
   The gate admits every full member, whatever is private, and answers a restricted member `403 RESTRICTED_MEMBER`, so the class refuses no caller this deployment serves today and the route answers a full member as it did before the gate; what the route's own reads hold they still hold, such as the prefix layer's document clause.
-  A later slice holds each of these rows to the projects its caller sees, which is what an outside collaborator needs and this class does not give.
+  The class does not hold its rows to the projects a caller sees, which an outside collaborator needs.
   `GET /ws/live` and `GET /ws/doc/{room}` apply the same rule when the socket opens only, and refuse a restricted member there alone.
-  After that, the live socket's heartbeat re-checks the credential; the document socket's heartbeat re-checks its browser credential and whether its person still reads the room's document project (`signInStillReadsRoom`).
-  Neither re-checks the viewer the gate read, until a later slice of INFRA-7414 does.
+  After that, the live socket's heartbeat re-checks the credential; the document socket's heartbeat re-checks the credential that opened it, a broker token or its browser credential, and, every `roomReadInterval`, whether that credential's caller still reads the room's document project (`documentSocketStillReadsRoom`).
+  Neither re-checks the viewer the gate read.
 
 - `sightOpenOnly`: `403 RESTRICTED_MEMBER` to a restricted member: the merge bot, the forward-merge read, GitHub's reads, the credential decisions but a personal token's mint and change, the revoke of a credential grant and the deployment's own writes.
   The GitHub proxy (`/api/github/rest/`) refuses a restricted member the same way.

@@ -4,7 +4,7 @@ title: Giving a project to another owner
 ### Giving a project to another owner
 
 Every project has one owner, recorded in `projects.owner`.
-A transfer gives a project only to a full member who has signed in (`access.OwnerAllowed`), but a new project's owner is its default assignee, who can be any person who has signed in, a restricted member included.
+A transfer gives a project only to a full member who has signed in (`access.OwnerAllowed`), and so does a project's create: its default assignee, which becomes its owner, must be a full member who has signed in too.
 Changing its owner does not change its public or private visibility.
 An operator gives any project to another full member with the database credential alone, with no server running if need be:
 

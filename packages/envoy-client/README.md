@@ -1165,9 +1165,9 @@ Even the run wait is far shorter than the 24 h `IdempotencyKeyTTL` (`packages/en
 A 2xx that is no answer of Dispatch
 settles nothing from either state: one whose body is empty or not typed JSON (a captive portal's
 200 page; every Dispatch write answers JSON, or a bodiless 204 or 205), whatever key it names back,
-and one that names no key back, or another request's key, whatever its body (a proxy's page, a
-gateway's own JSON 201), since every answer the keyed layer gives a keyed write names its key back
-(`foreign-2xx`).
+and one that names no key back, or another request's key (a proxy's page, a gateway's own JSON
+201), since every answer the keyed layer gives a keyed write from its key claim on names its key
+back (`foreign-2xx`); a typed JSON body that does not parse is first retried as `body-malformed`.
 Every other end — a 3xx,
 a page something in Dispatch's place wrote, a refusal Dispatch's auth made before its keyed layer
 ran (a 401, `403 READ_ONLY_TOKEN`, a second `401 BROKER_TOKEN_NOT_ACTIVE`), a credential that
