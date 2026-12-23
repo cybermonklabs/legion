@@ -346,8 +346,8 @@ func (l *issueBranchAfterMergeLive) nextChange() {
 	create := func(repo, ref, commit string) (bool, error) {
 		return false, roleGitHub.Post(ctx, "/repos/"+repo+"/git/refs", map[string]string{"ref": ref, "sha": commit}, nil)
 	}
-	start := workspace.WorkingCopyStart{Branch: branch, Base: merged.base, MergedHead: merged.head}
-	started, err := start.Prepare(run, create, "git", "jj", ws.Dir)
+	preparation := workspace.WorkingCopyStart{Branch: branch, Base: merged.base, MergedHead: merged.head}
+	started, err := preparation.Prepare(run, create, "git", "jj", ws.Dir)
 	if head := l.standing(ws.Dir); err != nil || !started.Moved || started.At != base || head != base {
 		t.Fatalf("the agent's next-change checkout = %+v, %v; its parent is %s, want %s's head %s", started, err, head, merged.base, base)
 	}
