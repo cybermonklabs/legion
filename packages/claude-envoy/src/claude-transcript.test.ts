@@ -772,7 +772,7 @@ function steppedClock(resumesAt?: readonly number[]) {
 }
 
 const refusalBoundary = [1_490, 1_500] as const
-const sharedReplayWindow = [1_000, ...Array.from({ length: 50 }, (_, i) => 1_010 + i * 10)]
+const sharedReplayWindow = [1_000, ...Array.from({ length: 50 }, (_, i) => 1_010 + i * 10)] as const
 const indexingRefusal = (file: string) =>
   `${TRANSCRIPT_READ_FAILED} — the ${file} changed during indexing and stayed changed past the read's 1500 ms wait`
 const bodyRefusal = (file: string) =>
