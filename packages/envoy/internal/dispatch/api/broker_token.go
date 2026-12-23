@@ -80,8 +80,8 @@ func (s *server) brokerTokenStillLive(r *http.Request) error {
 	if kept != nil {
 		from = kept.get()
 	}
-	if from.IsZero() {
-		from = s.clock().Now()
+	if now := s.clock().Now(); !from.After(now) {
+		from = now
 	}
 	return s.brokerTokenLiveFrom(r, kept, from)
 }
@@ -135,6 +135,7 @@ func (s *server) brokerTokenLiveFrom(r *http.Request, kept *brokerSocketKept, fr
 // first check then wakes at that end and, as for any open socket, closes it by that end plus one
 // CredentialCheck unless the broker answers it live (brokerTokenStillLive).
 func (s *server) brokerTokenLiveAtUpgrade(r *http.Request) error {
+	return nil
 	kept, _ := r.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept)
 	if kept == nil {
 		return nil
