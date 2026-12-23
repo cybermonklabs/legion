@@ -122,7 +122,8 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 	}
 }
 
-// heldLookups stops each socket's credential check before it can start its project read.
+// heldLookups holds each look-up of a socket's sign-in, its credential check's and its project
+// read's alike, from a hold until its release.
 type heldLookups struct {
 	identity.Identity
 	waiting atomic.Int64
