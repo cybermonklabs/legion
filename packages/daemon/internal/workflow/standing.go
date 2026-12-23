@@ -803,9 +803,7 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 		return Standing{}, fmt.Errorf("the task of a start of %s in %s: task %s: %w", issue.Key, works, w.Task, err)
 	}
 	at.own = pullRequestPart(works, pr, scopedPulls{})
-	if at.pullNotes, err = pullRequestNotes(issue, works, pr); err != nil {
-		return Standing{}, err
-	}
+	at.pullNotes = pullRequestNotes(works, pr)
 	at.pull = at.own
 	if !w.Stored {
 		return at, nil

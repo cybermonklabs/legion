@@ -247,14 +247,15 @@ func TestAnIssueHandedOffIsReadFromItsCurrentImplementersStep(t *testing.T) {
 	})
 }
 
-// A pull request lets an issue's implementation move on while it is open or merged as the issue's
-// own merge (LetsImplementationMove); none, a closed one and one that merged into another issue's
-// branch (PullRequest.MergedIntoIssueBase), which is no merge of the issue, let nothing move. The
-// list of issues handed off with no pull request that lets them move
-// (HandedOffWithoutOpenOrMergedPullRequest) reads the same rule in its SQL, so each issue here,
-// in implementing with its implementer's handoff and one pull request of its own, is listed exactly
-// where the predicate lets nothing move. The control is the merge into the default branch, which
-// lets the implementation move and is not listed.
+// A pull request lets an issue's implementation move on while it is open or merged, onto whatever
+// base it merged (LetsImplementationMove); none and a closed one let nothing move. The list of
+// issues handed off with no pull request that lets them move
+// (HandedOffWithoutOpenOrMergedPullRequest) reads the same rule, so each issue here, in
+// implementing with its implementer's handoff and one pull request of its own, is listed exactly
+// where the predicate lets nothing move. LEGION-344's pull request merged into another issue's
+// branch, its row marked as the release before marked such a merge
+// (pull_requests.merged_into_issue_base), which this release reads nowhere: it moves and is not
+// listed, as the merge into the default branch, its control, is not.
 func TestTheHandedOffListReadsTheRuleOfLetsImplementationMove(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -273,7 +274,7 @@ func TestTheHandedOffListReadsTheRuleOfLetsImplementationMove(t *testing.T) {
 		{key: "LEGION-341", pr: &pullRequestOf{state: PullRequestOpen}, moves: true},
 		{key: "LEGION-342", pr: &pullRequestOf{state: PullRequestClosed}},
 		{key: "LEGION-343", pr: &pullRequestOf{state: PullRequestMerged}, moves: true},
-		{key: "LEGION-344", pr: &pullRequestOf{state: PullRequestMerged, stacked: true}},
+		{key: "LEGION-344", pr: &pullRequestOf{state: PullRequestMerged, stacked: true}, moves: true},
 	}
 	var listed []string
 	inTx(t, st, func(tx pgx.Tx) {
@@ -291,9 +292,13 @@ func TestTheHandedOffListReadsTheRuleOfLetsImplementationMove(t *testing.T) {
 				pr = &PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 40 + i, Branch: "legion/" + issue.Key, Base: issue.DefaultBranch,
 					HeadSHA: "handoff", Failing: []string{}, State: tc.pr.state}
 				if tc.pr.stacked {
-					pr.Base, pr.MergedIntoIssueBase = "legion/LEGION-341", true
+					pr.Base = "legion/LEGION-341"
 				}
 				must(t, records.PutPullRequest(ctx, tx, *pr))
+				if tc.pr.stacked {
+					_, err := tx.Exec(ctx, `update pull_requests set merged_into_issue_base = true where repo = $1 and number = $2`, pr.Repo, pr.Number)
+					must(t, err)
+				}
 			}
 			if got := LetsImplementationMove(pr); got != tc.moves {
 				t.Errorf("LetsImplementationMove of %s's pull request %+v = %t, want %t", issue.Key, tc.pr, got, tc.moves)

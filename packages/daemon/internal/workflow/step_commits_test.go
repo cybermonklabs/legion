@@ -206,8 +206,8 @@ func TestAStepOfARoleOfAPlanEndsAtTheCommitItsCompletionReports(t *testing.T) {
 // so the end reads the task's head, the head of the pull request the issue's own merge merged (the
 // child's #43 at head-43), in a live tree, where the move is a transition, and in a lingering one,
 // where closeMerged names the end itself (nameMoveEnd). The controls, kept: the task has no head
-// once its pull request closed without a merge or merged into another issue's branch, neither of
-// which is the issue's merge (record.IssueMerged).
+// once its pull request closed without a merge, which is no merge of the issue (record.IssueMerged),
+// and stands at its merged head once it merged into another issue's branch, as into any base.
 func TestAMergeEndsTheMergeStepAtTheMergedHead(t *testing.T) {
 	t.Parallel()
 	for _, lingering := range []bool{false, true} {
@@ -237,11 +237,13 @@ func TestAMergeEndsTheMergeStepAtTheMergedHead(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		pr   record.PullRequest
+		want string
 	}{
-		{name: "a pull request closed without a merge", pr: record.PullRequest{State: record.PullRequestClosed}},
-		{name: "a merge into another issue's branch", pr: record.PullRequest{State: record.PullRequestMerged, MergeSHA: "merge", MergedIntoIssueBase: true}},
+		{name: "a pull request closed without a merge leaves the task no head", pr: record.PullRequest{State: record.PullRequestClosed}},
+		{name: "a merge into another issue's branch leaves the task at its merged head",
+			pr: record.PullRequest{State: record.PullRequestMerged, MergeSHA: "merge", Base: claim.IssueBranch("LEGION-300")}, want: "head"},
 	} {
-		t.Run(tc.name+" leaves the task no head", func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			stepRoot(t, pool, phase.Merging)
@@ -255,8 +257,8 @@ func TestAMergeEndsTheMergeStepAtTheMergedHead(t *testing.T) {
 				head = headOf(own)
 				return err
 			})
-			if head != "" {
-				t.Fatalf("the task's head with %s = %q, want none", tc.name, head)
+			if head != tc.want {
+				t.Fatalf("the task's head with %s = %q, want %q", tc.name, head, tc.want)
 			}
 		})
 	}

@@ -135,13 +135,12 @@ type PullRequest struct {
 	// round (mergesInRound).
 	Draft bool
 
-	Repo                string
-	Number              int64
-	Task                string
-	Branch              string
-	MergedIntoIssueBase bool
-	WorkingCopy         string
-	MergeForward        MergeForward
+	Repo         string
+	Number       int64
+	Task         string
+	Branch       string
+	WorkingCopy  string
+	MergeForward MergeForward
 
 	Pushes             []Push
 	MergeState         string
@@ -165,25 +164,24 @@ type PullRequest struct {
 }
 
 type Task struct {
-	ID                      string
-	Line                    []LineStep
-	At                      int64
-	State                   TaskState
-	Pass                    int64
-	OwnersRetro             bool
-	RetroHeldTold           []string
-	Needs                   []string
-	PassedHead              string
-	JoinedHead              string
-	JoinedInputs            []Input
-	JoinAttempt             int64
-	Wait                    string
-	JoinBlocked             bool
-	JoinUnqueued            bool
-	PullState               string
-	PullHead                string
-	PullMergeForward        MergeForward
-	PullMergedIntoIssueBase bool
+	ID               string
+	Line             []LineStep
+	At               int64
+	State            TaskState
+	Pass             int64
+	OwnersRetro      bool
+	RetroHeldTold    []string
+	Needs            []string
+	PassedHead       string
+	JoinedHead       string
+	JoinedInputs     []Input
+	JoinAttempt      int64
+	Wait             string
+	JoinBlocked      bool
+	JoinUnqueued     bool
+	PullState        string
+	PullHead         string
+	PullMergeForward MergeForward
 
 	AgentHeldByChildren bool
 	// RetroHeldMovedBack says the task, held for its children before its retro, was held by a move

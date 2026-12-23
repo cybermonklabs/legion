@@ -23,10 +23,8 @@ import (
 // the workflow tells the architect a pull request is missing only while the issue still waits for
 // one at the completion the pass named: in implementing, its implementer's handoff at that commit,
 // and no open or merged pull request recorded. A pull request recorded closed is not an open one;
-// one recorded merged told the architect (pr-merged), and a completion moves the issue on it. One
-// recorded merged into another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge
-// of the issue, which no completion moves on (record.LetsImplementationMove), so the issue still
-// waits for a pull request of its own and is told.
+// one recorded merged, into whatever base, another issue's branch among them, told the architect
+// (pr-merged), and a completion moves the issue on it (record.LetsImplementationMove).
 func TestAMissingPullRequestIsToldOnlyWhileTheCompletionWaitsForOne(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -34,16 +32,16 @@ func TestAMissingPullRequestIsToldOnlyWhileTheCompletionWaitsForOne(t *testing.T
 		phase    phase.Phase
 		handoff  string
 		recorded record.PullRequestState
-		stacked  bool
+		base     string
 		told     bool
 	}{
-		{"the completion waits with no pull request", phase.Implementing, "handoff", "", false, true},
-		{"the completion waits with its pull request closed", phase.Implementing, "handoff", record.PullRequestClosed, false, true},
-		{"the completion waits with its pull request merged into another issue's branch", phase.Implementing, "handoff", record.PullRequestMerged, true, true},
-		{"an open pull request is recorded since", phase.Implementing, "handoff", record.PullRequestOpen, false, false},
-		{"its pull request merged since", phase.Implementing, "handoff", record.PullRequestMerged, false, false},
-		{"the implementer completed again at another commit", phase.Implementing, "later", "", false, false},
-		{"the issue moved on", phase.Testing, "handoff", "", false, false},
+		{"the completion waits with no pull request", phase.Implementing, "handoff", "", "", true},
+		{"the completion waits with its pull request closed", phase.Implementing, "handoff", record.PullRequestClosed, "", true},
+		{"its pull request merged into another issue's branch since", phase.Implementing, "handoff", record.PullRequestMerged, "legion/LEGION-300", false},
+		{"an open pull request is recorded since", phase.Implementing, "handoff", record.PullRequestOpen, "", false},
+		{"its pull request merged since", phase.Implementing, "handoff", record.PullRequestMerged, "", false},
+		{"the implementer completed again at another commit", phase.Implementing, "later", "", "", false},
+		{"the issue moved on", phase.Testing, "handoff", "", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -51,11 +49,8 @@ func TestAMissingPullRequestIsToldOnlyWhileTheCompletionWaitsForOne(t *testing.T
 				Title: "root", Phase: tc.phase, Generation: 1, Status: "in_progress", Rank: "U"}, tc.phase)
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", HandoffCommit: tc.handoff})
 			if tc.recorded != "" {
-				pr := record.PullRequest{State: tc.recorded, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "handoff", Failing: []string{}}
-				if tc.stacked {
-					pr.Base, pr.MergedIntoIssueBase = "legion/LEGION-300", true
-				}
-				seedPR(t, pool, pr)
+				seedPR(t, pool, record.PullRequest{State: tc.recorded, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208",
+					Base: tc.base, HeadSHA: "handoff", Failing: []string{}})
 			}
 			fact := intake.PullRequestMissing{Issue: "LEGION-208", Repo: "sjawhar/legion", Branch: "legion/LEGION-208", HandoffCommit: "handoff"}
 			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", "missing", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {

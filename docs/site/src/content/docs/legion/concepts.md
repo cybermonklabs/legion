@@ -167,8 +167,7 @@ Dispatch shows it `in_progress`, and no role of it works: the architect's `sign_
 under it is open, it goes back by itself to the phase it held, a held test, review or acceptance
 as the first step of its plan after the implementer's (`testing` on the default steps) unless its
 pull request merged during the wait, with a task that names the children that merged during
-the wait. A merge into another issue's branch or a join branch is no merge of the parent or of a child here. The
-return asks for no merge of the base into its branch, which takes its base under the
+the wait. The return asks for no merge of the base into its branch, which takes its base under the
 rules of any other pull request.
 Parent checking uses the pushed parent head merged with the needed base tip in the tester's or reviewer's private checkout.
 That scratch merge is pushed nowhere.
@@ -960,31 +959,10 @@ When a merge fails, the decision is the merger's, on GitHub's own answer: wait f
 waits for, merge again at the head it re-reads, or tell the architect what no worker can do — a
 repository setting or an App permission only a person can change.
 
-On a repository that deletes a merged branch, GitHub points a pull request whose base is another
-Legion issue's branch at the default branch by itself when the base merges. A merge into such a
-base, by a person or by a merger, closes nothing and moves no phase:
-the daemon records the merge and tells the architect that owns the issue (the architect above a
-child, a root's own architect) once, in a `pr-merged-into-base` notice that names the pull request
-and the base. The issue then ends by that architect's `done` on a child, or by a person's close on
-a root, without waiting for the base to merge. The merge that carries the change to the default
-branch or to a branch that is not another issue's closes the open pull requests of the issue's
-other tasks, with `Merged in #<n>.`, and the production check, where the project runs one, waits
-for it. A wait on the branch of another task of the other issue is carried by the merge of that
-issue's task that merges into the default branch only where GitHub shows that task's branch
-holding the change: the daemon asks GitHub's compare of the merge commit the change stands at on
-that branch with the head of the merged pull request, whose tree the merge puts on the default
-branch whether GitHub merged or squashed it, and opens the check where the answer is ahead or
-identical. Any other answer, a failed read, or a commit the record does not hold spends the
-wait, opens no check, and tells the architect in a `pr-merged-into-base` notice that Legion cannot
-confirm the change reached the default branch. A merge into the join branch made of the pull
-request's own head leaves the wait on that head, which a later merge of it carries. A path into
-another issue's join branch made of another branch ([another issue's
-branch](/legion/legion/running-legion/#the-github-apps)), directly or through another base, opens
-no production check, records no wait and closes no other task's pull request, and the
-`pr-merged-into-base` notice tells the architect why: the change does not reach its task's branch
-on its own, since nothing Legion records merges the join into that branch again unless the task's
-join row runs again (a retry, a repair or a later join), and Legion opens no production check when
-such a run carries it on either.
+The merge of a task's own pull request counts as its merge regardless of the destination branch.
+The architect is responsible for checking where the change went. The merge of an issue's task
+that merges closes the other tasks' open pull requests with `Merged in #<n>.` and supplies the
+merge record for the issue's production check where one is configured.
 
 A conflict with the base, and a check the base's newer code breaks, are the merger's to resolve,
 and the issue stays in `merging`: the work passed every step of its task, and what is left is its
@@ -1499,12 +1477,8 @@ The retro's task says that the issue is closed. The retro moves the closed issue
 daemon refuses a backward move of a closed issue. A requirement that the retro finds unmet goes to
 the architect of the tree's root, which puts it to you as one decision. A requirement that another
 open child of the same parent carries is pending and goes to no one. If the issue is still open but
-its pull request merged, the retro reports an unmet requirement as a defect with `report_defect`,
-which starts the issue's next change. A pull request that merged into another issue's branch or a
-join branch is the exception: that issue stays in `merging` until you, or for a child its
-architect, end it with `done`, or, after a merge into a join branch, whose change is on no base,
-until a later merge of the task's branch, so its retro sends an unmet requirement to the architect
-of the tree's root, as after a close.
+its pull request merged, the retro uses `report_defect` to record the requirement for the issue's
+next change.
 
 The retro ends with its report, which rates the plan as every retro does, or 24 hours after it
 starts, with no rating. A `todo` that runs the issue again also ends it. The issue's status stays
