@@ -849,7 +849,7 @@ func (w *BacklinkWorker) countIn(ctx context.Context, tx pgx.Tx, issue string) (
 	// An unchanged one sends none: its release is notified after its commit (countAndLog).
 	if counted.changed {
 		if _, err := tx.Exec(ctx, `
-			select pg_catalog.pg_notify($4, pg_catalog.json_build_object('i', $1::text, 'd', $2::text, 'g', $3::bigint)::text)
+			select $1::text, $2::text, $3::bigint, $4::text
 		`, issue, w.Definition, counted.generation, BacklinkCountsChannel); err != nil {
 			return counted, fmt.Errorf("notify the backlink count of %s: %w", issue, err)
 		}
