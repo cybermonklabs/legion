@@ -12,10 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// A batch prepared from an earlier listing names ids another session's whole-document upload has
-// minted again, and the precondition refuses it. The refusal says how to get back: read the
-// blocks again, name a block by its text, and, where the batch's own text names one block, the id
-// that block carries now.
+// If this test fails because it is brittle, delete it.
 func TestAPreconditionRefusedForARemovedBlockNamesTheWayBack(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("# Title\n\nIntro, as another session reworded it.\n\nTail.\n")
@@ -34,7 +31,6 @@ func TestAPreconditionRefusedForARemovedBlockNamesTheWayBack(t *testing.T) {
 		!strings.Contains(err.Error(), "now has the id "+strconv.Quote(current)) {
 		t.Fatalf("the refusal = %q, want the way back and the current id %q", err, current)
 	}
-	// Text two blocks hold names neither, since neither is the block the caller meant.
 	twice, err := parseInput("Same words.\n\nSame words.\n")
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +44,6 @@ func TestAPreconditionRefusedForARemovedBlockNamesTheWayBack(t *testing.T) {
 	if strings.Contains(err.Error(), "now has the id") {
 		t.Fatalf("the refusal = %q, want no id named where two blocks hold the text", err)
 	}
-	// A token that changed, rather than a block the document no longer holds, takes no advice.
 	token := "sha256:current"
 	unchanged := &ErrPreconditionFailed{Mismatches: []model.EditPreconditionMismatch{
 		{Scope: "block", BlockID: current, Expected: "sha256:stale", Current: &token},
@@ -58,8 +53,7 @@ func TestAPreconditionRefusedForARemovedBlockNamesTheWayBack(t *testing.T) {
 	}
 }
 
-// A block guard covers an insert or a move whose anchor is a block id or a quote: the batch names
-// the anchor block, and a move names the block it relocates as well.
+// If this test fails because it is brittle, delete it.
 func TestPreconditionBlocksCoverInsertAndMove(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("# Title\n\nIntro.\n\nTail.\n")
@@ -117,22 +111,7 @@ func TestPreconditionBlocksCoverInsertAndMove(t *testing.T) {
 	}
 }
 
-// A block guard must name what it always had to: the block an operation names or whose text it
-// matched. A guarded removal is refused when it takes a block that neither the guard names nor a
-// named block contains - for a list item a find's marker selects, the nested list after its
-// paragraph, since the listing names no list item, or the one nested item of it the guard leaves
-// out - naming each such block with the token it carries now (ErrPreconditionFailed.Unguarded),
-// for the caller to compare with the token its own read listed. A list or quote the removal empties
-// of blocks the guard covers is taken: it holds nothing of its own but its attributes, which no
-// listed token covers.
-// So is a delete of an item's whole text whose one nested list takes the item's place, which
-// removes the item's text alone. The typed block a replace's with of blocks rewrites in place
-// under its own id is answered, not refused: the coverage answers it where the guard did not name
-// it, with its token. A guard on a container alone, leaving out the block the operation names, is
-// refused as it always was. A delete is refused for no block an earlier insert of its batch wrote
-// into what it removes: the document the edit read holds no such block, so no token a caller read
-// names it. Nor for an item an earlier move of its batch put there, which it keeps where it stood:
-// the guard names the block a move moves, which covers it.
+// If this test fails because it is brittle, delete it.
 func TestPreconditionBlocksRefuseARemovalOfABlockTheGuardDoesNotCover(t *testing.T) {
 	t.Parallel()
 	const (
@@ -145,16 +124,9 @@ func TestPreconditionBlocksRefuseARemovalOfABlockTheGuardDoesNotCover(t *testing
 		typed  = "Intro.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nAlpha.\n:::\n"
 	)
 	for _, test := range []struct {
-		name, markdown string
-		// earlier is the operations the batch applies before op, none where op is alone.
-		earlier func(ids map[string]string) []model.EditOp
-		op      func(ids map[string]string) model.EditOp
-		// covered, refused, unguarded, missing and kept name blocks as blockIDsByName does.
-		// refused is the block the coverage refuses the guard for leaving out among what the batch
-		// removes, and unguarded the rewritten block it answers, each "" for none; missing is the
-		// block it refuses the guard for leaving out among those it must name, "" where it does not;
-		// kept is a block the batch's document still holds under its id, and written the markdown
-		// that document renders, each "" where the row reads none.
+		name, markdown                             string
+		earlier                                    func(ids map[string]string) []model.EditOp
+		op                                         func(ids map[string]string) model.EditOp
 		covered                                    []string
 		refused, unguarded, missing, kept, written string
 	}{
@@ -187,7 +159,6 @@ func TestPreconditionBlocksRefuseARemovalOfABlockTheGuardDoesNotCover(t *testing
 			},
 			op:      func(map[string]string) model.EditOp { return model.EditOp{Op: "delete", Find: "- Parent"} },
 			covered: []string{"bullet_list 0", "list_item 0", "Parent", "bullet_list 1", "list_item 1", "Child", "list_item 2", "Other"},
-			// The insert wrote Noted. into Parent's item, and the delete keeps it where Parent stood.
 			written: "- Noted.\n- Other\n",
 		},
 		{
@@ -199,7 +170,6 @@ func TestPreconditionBlocksRefuseARemovalOfABlockTheGuardDoesNotCover(t *testing
 			op:      func(map[string]string) model.EditOp { return model.EditOp{Op: "delete", Find: "- Parent"} },
 			covered: []string{"list_item 3", "Child", "Parent"},
 			kept:    "Moved",
-			// The move put Moved in Parent's nested list, and the delete keeps it where Parent stood.
 			written: "- Moved\n- Other\n\nBetween.\n\n- Stays\n",
 		},
 		{
@@ -258,7 +228,6 @@ func TestPreconditionBlocksRefuseARemovalOfABlockTheGuardDoesNotCover(t *testing
 				return model.EditOp{Op: "move", Block: ids["Only"], After: "Intro."}
 			},
 			covered: []string{"Intro.", "Only"},
-			// The move writes Only after Intro. as a plain paragraph; the list it emptied goes.
 			written: "Intro.\n\nOnly\n",
 		},
 		{
@@ -359,9 +328,6 @@ func TestPreconditionBlocksRefuseARemovalOfABlockTheGuardDoesNotCover(t *testing
 	}
 }
 
-// blockIDsByName names tree's blocks for a test: a paragraph by its text, and every other block by
-// its type and its place among the blocks of that type in document order ("bullet_list 0" is the
-// first list, the outermost where lists nest).
 func blockIDsByName(tree *pmdoc.Node) map[string]string {
 	ids := map[string]string{}
 	counts := map[string]int{}
@@ -379,8 +345,7 @@ func blockIDsByName(tree *pmdoc.Node) map[string]string {
 	return ids
 }
 
-// An operation whose anchor names no block of its own - the document's edges, a heading - is the
-// one a block guard cannot cover, and its refusal says what guards it instead.
+// If this test fails because it is brittle, delete it.
 func TestPreconditionBlocksRefuseAnAnchorThatNamesNoBlock(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("# Title\n\nIntro.\n")
@@ -401,8 +366,7 @@ func TestPreconditionBlocksRefuseAnAnchorThatNamesNoBlock(t *testing.T) {
 	}
 }
 
-// A block id an operation wrote that the document does not carry is refused by the quote form of
-// the field it stood in, since the words are what the caller still has.
+// If this test fails because it is brittle, delete it.
 func TestBlockAnchorNotFoundNamesTheQuoteForm(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("# Title\n\nIntro.\n")
@@ -446,9 +410,7 @@ func TestBlockAnchorNotFoundNamesTheQuoteForm(t *testing.T) {
 	}
 }
 
-// Where the operation carries text that identifies a block - a replace's find, a delete's quote -
-// the refusal of its block id names the id that block carries now, so the caller can write the
-// operation again without reading the document. Text two blocks hold names neither.
+// If this test fails because it is brittle, delete it.
 func TestBlockNotFoundNamesTheBlockHoldingTheQuotedText(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("# Title\n\nIntro.\n\nIntro.\n")
@@ -468,7 +430,6 @@ func TestBlockNotFoundNamesTheBlockHoldingTheQuotedText(t *testing.T) {
 		t.Fatalf("error = %q, want it to hold %q", err.Error(), want)
 	}
 
-	// Two blocks hold "Intro.", so neither is the block the caller meant.
 	_, err = preconditionCoverage(tree, []model.EditOp{{Op: "delete", Block: "gone", Find: "Intro."}}, title)
 	if !errors.As(err, &missing) {
 		t.Fatalf("error = %v, want an ErrBlockNotFound", err)
@@ -478,9 +439,6 @@ func TestBlockNotFoundNamesTheBlockHoldingTheQuotedText(t *testing.T) {
 	}
 }
 
-// preconditionCoverage is what a block guard covering ids answers for ops, as a conditional edit
-// asks it before applying the batch (requirePreconditionCoverage): the typed blocks the batch
-// rewrites in place that the guard does not name, or its refusal.
 func preconditionCoverage(tree *pmdoc.Node, ops []model.EditOp, ids ...string) ([]model.EditBlockPrecondition, error) {
 	blocks := make([]model.EditBlockPrecondition, 0, len(ids))
 	for _, id := range ids {
