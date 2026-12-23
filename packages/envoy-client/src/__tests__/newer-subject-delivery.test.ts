@@ -64,7 +64,11 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
         ENVOY_WEBHOOKS: "github",
         ENVOY_GITHUB_WEBHOOK_SECRET: webhookSecret,
         ENVOY_REVIEWER_APP_ID: "1",
+        // A CI copy and its receipt are published with a Nats-TTL header, which the stream refuses
+        // unless it allows per-message TTLs; the stream-owning listener enables that, as a
+        // deployment with copies on does (packages/envoy/deploy/README.md).
         ENVOY_GITHUB_CI_COPIES: "on",
+        ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL: "true",
       },
     });
   });
@@ -211,7 +215,7 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
               source: envelope.source_event_id,
             });
             frame.done();
-            if (delivered.length === 2) arrived.resolve();
+            if (delivered.length === 3) arrived.resolve();
           },
           gap: (notice) => failures.push(notice.message),
           log: (message, error) => failures.push(`${message}: ${String(error)}`),
@@ -250,8 +254,12 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
       const body = JSON.stringify({
         action: "completed",
         repository: { full_name: "acme/widgets" },
+        // A CI receipt names the run's head commit and attempt, so the listener refuses (503) a
+        // workflow_run delivery that lacks either, as GitHub never sends one.
         workflow_run: {
           id: 1,
+          run_attempt: 1,
+          head_sha: "0123456789abcdef0123456789abcdef01234567",
           path: ".github/workflows/check.yml",
           status: "completed",
           pull_requests: [],
@@ -268,10 +276,13 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
         body,
       });
       expect(response.status).toBe(200);
-      await settled("both representations of the delivery", arrived.promise);
-      expect(delivered.map((item) => [item.key, item.source])).toEqual([
-        [`github.${guid}`, guid],
-        [`github-ci.${guid}`, guid],
+      await settled("both representations and the receipt", arrived.promise);
+      // After the raw copy the listener stores its body-free receipt on the repository's
+      // ci.receipt subject, which the session's ci.> topic also follows.
+      expect(delivered.map((item) => [item.topic, item.key, item.source])).toEqual([
+        [expect.any(String), `github.${guid}`, guid],
+        [expect.any(String), `github-ci.${guid}`, guid],
+        ["notifications.github.acme.widgets.ci.receipt", `ci-receipt.${guid}`, guid],
       ]);
       expect(failures).toEqual([]);
     } finally {
