@@ -963,8 +963,8 @@ func readQuintTraces(t *testing.T, path string, opts modelreplay.RunOptions) []m
 	}
 	defer f.Close()
 	reader := tar.NewReader(f)
-	want := fmt.Sprintf("--main=%s --n-traces=%d --max-samples=%d --max-steps=%d --seed=%s",
-		opts.Module, opts.Traces, opts.Samples, opts.Steps, opts.Seed)
+	want := fmt.Sprintf("%s --main=%s --n-traces=%d --max-samples=%d --max-steps=%d --seed=%s",
+		opts.Main, opts.Module, opts.Traces, opts.Samples, opts.Steps, opts.Seed)
 	header, err := reader.Next()
 	if err != nil {
 		t.Fatalf("read Quint archive options.txt, want %q: %v", want, err)

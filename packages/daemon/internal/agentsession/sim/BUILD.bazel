@@ -48,10 +48,11 @@ genrule(
         out="$$PWD/$@"
         traces=$$(mktemp -d)
         trap 'rm -rf "$$traces"' EXIT
+        model="$(location %s)"
         args=(--main=agentsession --n-traces=200 --max-samples=200 --max-steps=60 --seed=0x1234)
-        "$(location //bazel/tools:quint)" run "$(location %s)" "$${args[@]}" --mbt \\
+        "$(location //bazel/tools:quint)" run "$$model" "$${args[@]}" --mbt \\
             --out-itf="$$traces/trace_{seq}.itf.json" --n-threads=1 --backend=rust --verbosity=1
-        echo "$${args[*]}" > "$$traces/options.txt"
+        echo "$$model $${args[*]}" > "$$traces/options.txt"
         cd "$$traces"
         tar --mtime=@0 --owner=0 --group=0 --numeric-owner -cf "$$out" options.txt trace_*.itf.json
     """ % QUINT_MAIN,
