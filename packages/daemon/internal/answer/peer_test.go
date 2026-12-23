@@ -188,6 +188,7 @@ func TestAnswerEndsWhereOMPDoesNotExitOnceItsOutputEnded(t *testing.T) {
 // written, the process exits within the exit wait, and the answer ends as that exit, Lease, which
 // posts nothing.
 func TestAnswerReadsAWriteErrorAsTheExitBehindIt(t *testing.T) {
+	t.Parallel()
 	e := peerEngine(t, "held", 2*time.Minute, filepath.Join(t.TempDir(), "report"))
 	reply := testwait.ReceiveWithin(t, 30*time.Second, "the answer's reply", "the answer waits on a process that took no command and exited", startPeerAnswer(t, e))
 	if reply.Fault != Lease || reply.Text != "" || !strings.Contains(reply.Detail, "negotiate_protocol") || !strings.Contains(reply.Detail, peerSession) {
@@ -200,6 +201,7 @@ func TestAnswerReadsAWriteErrorAsTheExitBehindIt(t *testing.T) {
 // still finds its working directory as its stdin closes, which ends it, and once Answer has
 // returned the directory is gone.
 func TestAnswerRemovesItsWorkingDirectoryOnceItsProcessHasEnded(t *testing.T) {
+	t.Parallel()
 	report := filepath.Join(t.TempDir(), "report")
 	e := peerEngine(t, "answers", 2*time.Minute, report)
 	if reply := testwait.ReceiveWithin(t, 30*time.Second, "the answer's reply", "the answer does not end at the tool check", startPeerAnswer(t, e)); reply.Fault != ToolList {
