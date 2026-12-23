@@ -693,7 +693,7 @@ export function citedReferences(
  * `references` by its `dispatch://` reference, an issue key's being its issue's, and among those
  * named where a name was written in its place.
  */
-function nameReferences(
+export function nameReferences(
   text: string,
   naming: ReferenceNaming,
   references: LineReferences
@@ -734,7 +734,7 @@ function nameReferences(
  * no name - and the link's reference is added to `references` where it has one to read, and
  * among those named where a name was written in place of its words.
  */
-function linkDrawn(
+export function linkDrawn(
   href: string,
   words: string,
   formatting: WordsFormatting,

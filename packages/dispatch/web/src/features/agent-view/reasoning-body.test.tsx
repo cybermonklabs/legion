@@ -24,6 +24,7 @@ import {
   installFakeParseWorker,
   restoreParseWorker,
 } from "../refs/parse-worker-fixture";
+import { heldWords } from "./held-text";
 import {
   heldLines,
   NearTurns,
@@ -48,8 +49,10 @@ function long(lead: string): string {
   return `${lead}\n${"- a step of the reasoning\n".repeat(Math.ceil(markdownWorkerThreshold / 26) + 20)}`;
 }
 
-/** The held part's words, whose first line fits a desktop pane's column and wraps in a phone's. */
+/** The held part's words, whose first line fits a desktop pane's column and wraps in a phone's,
+ *  and the words its held block draws of them. */
 const HELD = long("Held. Its first line runs to seventy characters, so a phone wraps it.");
+const HELD_WORDS = heldWords(HELD);
 
 /** The column a 390 px phone's live view draws its turns in, and a desktop pane's. */
 const PHONE_COLUMN = 362;
@@ -376,7 +379,7 @@ test("a held part whose turn comes near while the reader's own scroll may still 
     expect(theReaderIsScrolling()).toBe(true);
 
     act(() => comeNear("held"));
-    expect(view.container.querySelector("[data-markdown-held]")?.textContent).toBe(HELD);
+    expect(view.container.querySelector("[data-markdown-held]")?.textContent).toBe(HELD_WORDS);
 
     // Two frames with no scroll end the reader's scroll, and the body swaps in then.
     await waitFor(() => expect(theReaderIsScrolling()).toBe(false));
@@ -546,7 +549,29 @@ test("a held part shows its words in the commit that mounts it, as a near one do
   try {
     await act(() => worker.waitForRequests(1));
     // No frame shows a held part's toggle over an empty block.
-    expect(firstDraw).toEqual([{ held: HELD, near: long("Newest.") }]);
+    expect(firstDraw).toEqual([{ held: HELD_WORDS, near: long("Newest.") }]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a held part's block draws its words without their Markdown marks, as a far turn's held form draws them", () => {
+  const { cards } = nearCards();
+  const text = "Weighing **both** paths: `cache` first.";
+  const view = render(
+    <Thread
+      cards={cards}
+      holdLine={() => () => {}}
+      messages={[
+        { content: [{ text, type: "reasoning" }], id: "held", role: "assistant" },
+        ...MESSAGES.slice(1, -1),
+      ]}
+    />
+  );
+  try {
+    expect(view.container.querySelector("[data-markdown-held]")?.textContent).toBe(
+      "Weighing both paths: cache first."
+    );
   } finally {
     view.unmount();
   }
@@ -579,7 +604,7 @@ test("a part whose turn comes near and goes far again while the worker parses an
     await act(() => worker.waitForRequests(1));
     act(() => comeNear("held"));
     act(() => goFar("held"));
-    expect(view.container.querySelector("[data-markdown-held]")?.textContent).toBe(HELD);
+    expect(view.container.querySelector("[data-markdown-held]")?.textContent).toBe(HELD_WORDS);
 
     // The worker takes the next body only once it has answered the one it holds.
     await act(() => worker.answer(0));
@@ -599,7 +624,7 @@ test("a finished open part marks its words for the display record, in its held b
   try {
     await act(() => worker.waitForRequests(1));
     const block = view.container.querySelector("[data-markdown-held]");
-    expect(block?.textContent).toBe(HELD);
+    expect(block?.textContent).toBe(HELD_WORDS);
     expect(block).toHaveAttribute("elementtiming", "agent-live-content");
 
     act(() => comeNear("held"));

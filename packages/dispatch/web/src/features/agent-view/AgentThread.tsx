@@ -64,7 +64,7 @@ import {
 } from "../../theme/shell-classes";
 import { DraftUploadStatus, useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
 import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
-import { PendingSendLabel, PendingSendStatus } from "../conversation/PendingSendTurn";
+import { PendingSendStatus } from "../conversation/PendingSendTurn";
 import {
   refusesTyping,
   replaceInTextarea,
@@ -96,7 +96,16 @@ import { SessionTurnParts } from "./parts/turn-parts";
 import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./ReferenceTriggers";
 import { NearTurns, ReadersLine, ReasoningColumn, ReasoningTurn } from "./reasoning-body";
 import { settleDraftAttachment } from "./settle-draft-attachment";
-import { AssistantFrame, PersonFrame, ReplyFrame, type TurnKind, turnKindOf } from "./turn-frames";
+import {
+  AssistantFrame,
+  NOT_RUN,
+  PersonFrame,
+  ReplyFrame,
+  type TurnKind,
+  turnKindOf,
+  usePersonMarks,
+  WITHDRAWN_LINE,
+} from "./turn-frames";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { LIVE_SCROLL_FLOOR_ATTRIBUTE, useLiveFollow } from "./use-live-follow";
 import type { EarlierTurns, GapControl } from "./useAgentStream";
@@ -129,8 +138,8 @@ const SendAgainContext = createContext<(SendAgainControl & { held: boolean }) | 
 function WithdrawnMark({ body, turn }: { body: string; turn: string }): ReactNode {
   const sendAgain = useContext(SendAgainContext);
   return (
-    <div className={`mt-1 flex items-center gap-2 text-xs ${textSecondaryOnCanvas}`}>
-      <span>Not run</span>
+    <div className={WITHDRAWN_LINE}>
+      <span>{NOT_RUN}</span>
       {sendAgain === null || body === "" ? null : (
         <RefusableButton
           busy={sendAgain.pending.has(turn) ? "Send again" : undefined}
@@ -150,30 +159,16 @@ function PersonMessage({ turn }: { turn: string }): ReactNode {
   // A message someone other than the viewer sent the session, stored or taken as its own turn
   // (AgentRuntimeThread names them): it sits on the session's side of the thread in a delivered
   // event's card, under the sender line its stored part draws, never styled as the viewer's own.
-  const other = useAuiState(
-    (state) => readDispatchMarks(state.message.metadata.custom).author !== undefined
-  );
-  const dispatchTurn = useAuiState(
-    (state) => readDispatchMarks(state.message.metadata.custom).dispatchTurn
-  );
-  const heldSendRowKey = useAuiState(
-    (state) => readDispatchMarks(state.message.metadata.custom).heldSendRowKey
-  );
-  const unsaved = heldSendRowKey !== undefined;
-  const withdrawnBody = useAuiState(
-    (state) => readDispatchMarks(state.message.metadata.custom).withdrawnBody
-  );
+  const marks = usePersonMarks();
+  const { heldSendRowKey, withdrawnBody } = marks;
   // Attribution can arrive or disappear after the row is painted. Keep the body in the same
   // subtree, and change only the alignment and the frame; the stored part draws the sender line.
   return (
     <PersonFrame
       after={heldSendRowKey === undefined ? null : <LiveSendStatus rowKey={heldSendRowKey} />}
-      dispatchTurn={dispatchTurn}
-      other={other}
+      marks={marks}
       turn={turn}
-      unsaved={unsaved}
     >
-      {unsaved ? <PendingSendLabel /> : null}
       <CorrectedParts />
       {withdrawnBody === undefined ? null : <WithdrawnMark body={withdrawnBody} turn={turn} />}
     </PersonFrame>

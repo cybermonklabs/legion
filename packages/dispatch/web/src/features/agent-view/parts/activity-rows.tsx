@@ -6,7 +6,7 @@ import { TruncatedText } from "../../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../../theme/classes";
 import { dangerText, textSecondaryOnCanvas } from "../../../theme/shell-classes";
 import type { AgentToolArtifact, CallChild } from "../conversation";
-import { progressWords } from "../plan-subagents";
+import { progressWords, SUBAGENT_STATE_WORDS } from "../plan-subagents";
 import { AgentReadsContext } from "./agent-reads";
 import { KindIcon } from "./kind-icon";
 import { LeftOut, leftOutWords } from "./left-out";
@@ -167,6 +167,10 @@ export function SubagentNaming({
   );
 }
 
+/** What a subagent's row says where its runtime records no transcript of it or the view opens
+ *  none. */
+const NO_TRANSCRIPT = "no transcript recorded";
+
 /** A subagent's row as a press that opens its own page, or, where its runtime records no
  *  transcript of it or the view opens none (`onOpen`), its words and a line that says so.
  *  `marked` draws the mark of a row that opens a page after the press's words. */
@@ -185,8 +189,7 @@ export function SubagentOpener({
 }): ReactNode {
   return child.transcript === undefined || onOpen === undefined ? (
     <div className={className}>
-      {children}{" "}
-      <span className={`shrink-0 text-xs ${textMutedOnCanvas}`}>no transcript recorded</span>
+      {children} <span className={`shrink-0 text-xs ${textMutedOnCanvas}`}>{NO_TRANSCRIPT}</span>
     </div>
   ) : (
     <button className={className} onClick={() => onOpen(child)} type="button">
@@ -203,13 +206,16 @@ export function SubagentOpener({
   );
 }
 
+/** What a subagent's row in the transcript is headed by. */
+const SUBAGENT = "Subagent";
+
 /** What a subagent's row in the transcript says: its kind, then its naming. Its live time, tool
  *  count and latest activity show in its pinned row alone. */
 function SubagentWords({ child }: { child: CallChild | AskedTask }): ReactNode {
   return (
     <>
       <KindIcon kind="subagent" />
-      <span className="shrink-0 font-semibold">Subagent</span>{" "}
+      <span className="shrink-0 font-semibold">{SUBAGENT}</span>{" "}
       <SubagentNaming child={child} titleClass="min-w-0 flex-1" />
     </>
   );
@@ -271,20 +277,33 @@ export function subagentRows(artifact: AgentToolArtifact): SubagentRows {
   };
 }
 
+/** A subagent row's words as its row shows them: its kind, its title and kind of agent, its
+ *  state's word, and, where the view opens no page of it (`opens`), the line that says so. */
+function subagentRowWords(each: CallChild | AskedTask, opens: boolean): string {
+  return [
+    SUBAGENT,
+    each.title,
+    ...(each.agent === undefined ? [] : [each.agent]),
+    ...("state" in each ? [SUBAGENT_STATE_WORDS[each.state]] : []),
+    ...("id" in each && (each.transcript === undefined || !opens) ? [NO_TRANSCRIPT] : []),
+  ].join(" ");
+}
+
 /** What one items `SubagentRows` counts are called. */
 function rowItem(asked: boolean): readonly [one: string, many: string] {
   return asked ? ["task", "tasks"] : ["subagent", "subagents"];
 }
 
-/** A subagent call's rows in one line of the words `SubagentCall` draws, but for each row's state:
- *  one row's own words, else the call's line, each row's naming and what its publisher left
- *  out. */
-export function subagentCallWords(toolName: string, artifact: AgentToolArtifact): string {
-  const { asked, listed, omitted } = subagentRows(artifact);
-  const named = listed.map(([, each]) =>
-    each.agent === undefined ? each.title : `${each.title} ${each.agent}`
-  );
-  if (listed.length === 1 && omitted === 0) return `Subagent ${named.join("")}`;
+/** A subagent call's `rows` in one line of the words `SubagentCall` draws, but for the call's own
+ *  status: one row's own words, else the call's line, each row's words and what its publisher
+ *  left out. `opens` is whether the view opens a subagent's own page. */
+export function subagentCallWords(
+  toolName: string,
+  { asked, listed, omitted }: SubagentRows,
+  opens: boolean
+): string {
+  const named = listed.map(([, each]) => subagentRowWords(each, opens));
+  if (listed.length === 1 && omitted === 0) return named.join("");
   const count = listed.length + omitted;
   return [
     `${toolName} · ${asked ? "asks for" : "started"} ${count} ${count === 1 ? "subagent" : "subagents"}`,
@@ -302,10 +321,17 @@ export function subagentCallWords(toolName: string, artifact: AgentToolArtifact)
  * rows are the tasks it asked for, with no state, unless it failed or ended incomplete, since
  * none of them will start.
  */
-export function SubagentCall({ call, toolName }: { call: CallProps; toolName: string }): ReactNode {
+export function SubagentCall({
+  call,
+  rows: { asked, listed, omitted },
+  toolName,
+}: {
+  call: CallProps;
+  rows: SubagentRows;
+  toolName: string;
+}): ReactNode {
   const { artifact, toolCallId } = call;
   const fold = useResultFold(call);
-  const { asked, listed, omitted } = subagentRows(artifact);
   const rows = listed.length;
   const row = (after: ReactNode) => (key: string, each: CallChild | AskedTask) =>
     "id" in each ? (
@@ -351,10 +377,15 @@ export function SubagentCall({ call, toolName }: { call: CallProps; toolName: st
         {fold.toggle}
       </div>
       {fold.opened}
-      <div className="flex flex-col pl-6">
+      <div className={`flex flex-col ${ROW_WORDS_INDENT}`}>
         {listed.map((entry) => row(undefined)(...entry))}
         <LeftOut count={omitted} item={rowItem(asked)} />
       </div>
     </CallRowRoot>
   );
 }
+
+/** Where a row's words stand after its kind's glyph (`KindIcon`'s 16 px and the row's 8 px gap),
+ *  and a call box's after its border and padding as well. */
+export const ROW_WORDS_INDENT = "pl-6";
+export const CALL_BOX_WORDS_INDENT = "pl-9";

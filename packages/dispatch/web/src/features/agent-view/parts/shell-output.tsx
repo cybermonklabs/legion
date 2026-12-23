@@ -3,6 +3,8 @@ import type { ShellCommandReport } from "@legion/contracts";
 import { shellCommandFrom } from "@legion/contracts/shell-command-report";
 import type { ReactNode } from "react";
 
+import { heldLines } from "../reasoning-body";
+import { HELD_TEXT, type Held, XS_LINE_PX } from "../turn-frames";
 import { TerminalBlock, terminalWords } from "./terminal-block";
 
 /** The name of the data part a person's `!command` report becomes in their row
@@ -53,13 +55,23 @@ export const ShellOutputPart: DataMessagePartComponent<ShellOutputData> = ({ dat
   </div>
 );
 
-/** The words of a person's `!command` output as its block shows them (`terminalWords`). */
-export function shellOutputWords(data: ShellOutputData): string {
-  return terminalWords({
+/** A person's `!command` output in its turn's held form: the words its block shows
+ *  (`terminalWords`) as plain text, in a column `width` px wide. */
+export function heldShellOutput(data: ShellOutputData, width: number | null): Held {
+  const words = terminalWords({
     command: data.command,
     done: true,
     exitCode: data.exitCode,
     notes: data.notes,
     output: data.output,
   });
+  return {
+    height: SHELL_OUTPUT_GAP.down + heldLines(words, width) * XS_LINE_PX,
+    node: (
+      <pre className={`${SHELL_OUTPUT_GAP.className} font-mono text-xs ${HELD_TEXT}`}>
+        {/* The command's words as plain text: the reading list's `agent-turn-held`. */}
+        {words}
+      </pre>
+    ),
+  };
 }

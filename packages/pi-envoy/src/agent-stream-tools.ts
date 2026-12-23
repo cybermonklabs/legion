@@ -231,6 +231,7 @@ export class OmpAgentStreamTools {
         this.#host.changed();
       },
       generation: () => this.#generation,
+      looking: () => this.#restoreReads.join(),
       storage: host.storage,
     });
     this.#exits = new StoredExits(host.sessionFile, host.storage, (at) => {
@@ -321,7 +322,8 @@ export class OmpAgentStreamTools {
 
   /**
    * Settles once no read is under way that the newest restore began of a kept child's own
-   * session, or that such a read began of a child it named, nor one of a restore that follows
+   * session, or that such a read began of a child it named, nor a look one of them began for the
+   * children an open `task` call requests (`RequestedChildren`), nor one of a restore that follows
    * meanwhile; undefined where none is. A restore clears the work, so until those reads end it
    * holds the session's own children but none that their own sessions name.
    */

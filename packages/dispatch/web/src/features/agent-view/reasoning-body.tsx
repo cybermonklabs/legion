@@ -2,6 +2,8 @@ import {
   type CSSProperties,
   createContext,
   type ReactNode,
+  type RefObject,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -17,6 +19,7 @@ import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scro
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { markdownClassName } from "../refs/markdown-engine";
 import { WHOLE_TEXT } from "../refs/task-comments";
+import { heldWords } from "./held-text";
 import { useFrameCoalesced } from "./useFrameCoalesced";
 
 /** The turns of the transcript near the reader (`useNearCards`); a view that watches nothing, as
@@ -179,11 +182,39 @@ export function holdsTheReader(element: Element): boolean {
   );
 }
 
+/** Calls `left` once the reader, who was in `element` (`readerIn`), has left it: its focus and its
+ *  selection both gone from it, or the element from the page. A focus move fires `focusout` before
+ *  the focus lands and a selection is read once it is made, so each is checked a task later. */
+export function useReaderLeaves(
+  readerIn: boolean,
+  element: RefObject<HTMLElement | null>,
+  left: (element: HTMLElement | null) => void
+): void {
+  useEffect(() => {
+    if (!readerIn) return;
+    let check: ReturnType<typeof setTimeout> | undefined;
+    const moved = () => {
+      clearTimeout(check);
+      check = setTimeout(() => {
+        const now = element.current;
+        if (now === null || !holdsTheReader(now)) left(now);
+      });
+    };
+    const moves = ["focusin", "focusout", "selectionchange"] as const;
+    for (const move of moves) document.addEventListener(move, moved);
+    return () => {
+      clearTimeout(check);
+      for (const move of moves) document.removeEventListener(move, moved);
+    };
+  }, [element, left, readerIn]);
+}
+
 /**
  * The words of an open reasoning part, which every reasoning element of the thread draws.
  *
  * A transcript opens every part it replays at once, a hundred and more, so a part draws its words
- * as plain text, line breaks kept, in a block that says its formatting is owed
+ * as plain text without their Markdown marks (`heldWords`), as a far turn's held form draws them,
+ * line breaks kept, in a block that says its formatting is owed
  * (`data-markdown-pending`, `data-markdown-held`), until its turn comes near the reader
  * (`useCardNear`) or is one of the newest screenful, drawn near where the view places a reader
  * who follows; only then does it mount its Markdown body. A held block has a fixed height, its
@@ -246,27 +277,17 @@ export function ReasoningBody({
       hold.letGo();
     }
   );
-  useEffect(() => {
-    if (!readerIn) return;
-    // A focus move fires `focusout` before the focus lands and a selection is read once it is
-    // made, so each is checked a task later. The body is held at the height it draws then.
-    let check: ReturnType<typeof setTimeout> | undefined;
-    const left = () => {
-      clearTimeout(check);
-      check = setTimeout(() => {
-        const element = block.current;
-        if (element === null || holdsTheReader(element)) return;
+  // The body is held at the height it draws as the reader leaves it.
+  const leave = useCallback(
+    (element: HTMLElement | null) => {
+      if (element !== null) {
         setDrawn({ height: element.getBoundingClientRect().height, text: markdown, width });
-        setReaderIn(false);
-      });
-    };
-    const moves = ["focusin", "focusout", "selectionchange"] as const;
-    for (const move of moves) document.addEventListener(move, left);
-    return () => {
-      clearTimeout(check);
-      for (const move of moves) document.removeEventListener(move, left);
-    };
-  }, [markdown, readerIn, width]);
+      }
+      setReaderIn(false);
+    },
+    [markdown, width]
+  );
+  useReaderLeaves(readerIn, block, leave);
   const elementTiming = rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined;
   // A held part whose turn comes near while the reader's own scroll may still be moving the page
   // keeps its held block until that scroll ends: the follow hook writes nothing meanwhile
@@ -283,10 +304,11 @@ export function ReasoningBody({
   }, [waitsForTheScroll]);
   drawnHeld.current = (!near || waitsForTheScroll) && !readerIn && !running;
   if (drawnHeld.current) {
+    const words = heldWords(markdown);
     const size =
       drawn !== null && drawn.text === markdown && drawn.width === width
         ? `${drawn.height}px`
-        : `${heldLines(markdown, width)}lh`;
+        : `${heldLines(words, width)}lh`;
     return (
       <div
         className={`${markdownClassName} h-(--held-height) max-w-none overflow-hidden whitespace-pre-wrap`}
@@ -297,7 +319,7 @@ export function ReasoningBody({
         ref={block}
         style={{ "--held-height": size, contentVisibility: "auto" } as CSSProperties}
       >
-        {markdown}
+        {words}
       </div>
     );
   }

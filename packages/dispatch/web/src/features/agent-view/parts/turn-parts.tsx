@@ -1,7 +1,7 @@
 import {
-  MessagePrimitive,
   type ReasoningMessagePartComponent,
   type TextMessagePartComponent,
+  type ThreadMessage,
   useAuiState,
 } from "@assistant-ui/react";
 import { type ReactNode, useContext, useState } from "react";
@@ -11,6 +11,7 @@ import { MarkdownBody } from "../../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../../refs/task-comments";
 import { AGENT_IMAGES_PART, type AgentImagesData } from "../conversation";
 import { TurnHoldsTheLine } from "../reasoning-body";
+import { HELD_TEXT, type Held, SM_LINE_PX, smLines, TurnParts } from "../turn-frames";
 import { useFrameCoalesced } from "../useFrameCoalesced";
 import { ImagesPart } from "./image";
 import { ReasoningRoot } from "./reasoning";
@@ -51,6 +52,19 @@ export const MarkdownText: TextMessagePartComponent = ({ text }) => {
   );
 };
 
+/** A text part, `words` without their Markdown marks, in its turn's held form: plain text at
+ *  `text-sm` in a column `width` px wide, with its formatting owed. */
+export function heldText(words: string, width: number | null): Held {
+  return {
+    height: smLines(words, width) * SM_LINE_PX,
+    node: (
+      <div className={HELD_TEXT} data-markdown-pending="true">
+        {words}
+      </div>
+    ),
+  };
+}
+
 /** How long this view watched a reasoning part stream, in whole seconds and at least one: from
  *  the render that first drew it streaming to the first that drew it done. No frame carries how
  *  long a session thought, so it is undefined while the part streams and for a part already done
@@ -74,46 +88,32 @@ export const Reasoning: ReasoningMessagePartComponent = ({ status, text }) => {
   return <ReasoningRoot defaultOpen seconds={seconds} streaming={thinking} text={text} />;
 };
 
-/** `MessagePrimitive.GroupedParts`' grouping: none, since a run of calls spans the turns that
- *  hold it and each call finds its run itself (`RunMemberBox`). */
-const NO_GROUPS = () => null;
+type Part = ThreadMessage["content"][number];
 
-/** What each part of a turn the session wrote is drawn as. */
-export type SessionPart = "images" | "reasoning" | "text" | "tool-call";
+/** A part of a turn the session wrote that the turn draws: its words, its reasoning, a call, or
+ *  its pictures. */
+export type SessionPart =
+  | Extract<Part, { type: "reasoning" | "text" | "tool-call" }>
+  | (Extract<Part, { type: "data" }> & { readonly data: AgentImagesData });
 
-/** What `part` of a turn the session wrote is drawn as, in either of the turn's forms; undefined
+/** `part` of a turn the session wrote where the turn draws it, in either of its forms; undefined
  *  for one that draws nothing. */
-export function sessionPartOf(part: {
-  readonly name?: string;
-  readonly type: string;
-}): SessionPart | undefined {
-  if (part.type === "text" || part.type === "reasoning" || part.type === "tool-call") {
-    return part.type;
-  }
-  return part.type === "data" && part.name === AGENT_IMAGES_PART ? "images" : undefined;
+export function sessionPartOf(part: Part): SessionPart | undefined {
+  if (part.type === "text" || part.type === "reasoning" || part.type === "tool-call") return part;
+  return part.type === "data" && part.name === AGENT_IMAGES_PART ? part : undefined;
 }
 
-/** The parts of a turn the session wrote, each by its type and each call by its kind: what the
- *  thread draws of the session's own turn and of a subagent's own rows. */
+/** A module constant, as `EVENT_PARTS` is: the components a session's turn draws its parts with,
+ *  each call by its kind (`ToolPart`). */
+const SESSION_PARTS = {
+  data: { by_name: { [AGENT_IMAGES_PART]: ImagesPart } },
+  Reasoning,
+  Text: MarkdownText,
+  tools: { Fallback: ToolPart },
+};
+
+/** The parts of a turn the session wrote that `sessionPartOf` draws: what the thread draws of the
+ *  session's own turn and of a subagent's own rows. */
 export function SessionTurnParts(): ReactNode {
-  return (
-    <MessagePrimitive.GroupedParts groupBy={NO_GROUPS} indicator="never">
-      {({ part }) => {
-        switch (sessionPartOf(part)) {
-          case "text":
-            return part.type === "text" ? <MarkdownText {...part} /> : null;
-          case "reasoning":
-            return part.type === "reasoning" ? <Reasoning {...part} /> : null;
-          case "tool-call":
-            return part.type === "tool-call" ? <ToolPart {...part} /> : null;
-          case "images":
-            return part.type === "data" ? (
-              <ImagesPart {...part} data={part.data as AgentImagesData} />
-            ) : null;
-          default:
-            return null;
-        }
-      }}
-    </MessagePrimitive.GroupedParts>
-  );
+  return <TurnParts components={SESSION_PARTS} draws={sessionPartOf} />;
 }

@@ -1,12 +1,16 @@
-import { beforeAll, expect, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { waitFor } from "@testing-library/react";
-import { createElement } from "react";
+import { createElement, type ReactNode } from "react";
+import { MemoryRouter } from "react-router-dom";
 
 import { renderWithQueries } from "../../__tests__/query-provider";
+import { ApiError, api } from "../../api/client";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { heldWords } from "./held-text";
+import { cachedReferenceNames } from "./held-text-references";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -55,17 +59,29 @@ function wordsOf(text: string): string[] {
 }
 
 /** The words the full form shows for `markdown`: Dispatch's renderer with a turn's text props
- *  (`MarkdownText`), its references left unread, since what a read names is no word of the text. */
-async function fullWords(markdown: string): Promise<string[]> {
+ *  (`MarkdownText`). Without `cache` its references are unread (`resolveReferences: false`), so
+ *  a reference reads as its written words, as it does in the held text with no lookup; with
+ *  `cache` they resolve against what it holds, as a settled turn's do. */
+async function fullWords(markdown: string, cache?: QueryClient): Promise<string[]> {
   const view = renderWithQueries(
     createElement(MarkdownBody, {
       markdown,
       preservePaintedNodes: true,
-      resolveReferences: false,
+      resolveReferences: cache !== undefined,
       softBreaks: "line",
       taskComments: WHOLE_TEXT,
       wholeText: true,
-    })
+    }),
+    cache === undefined
+      ? undefined
+      : {
+          wrapper: ({ children }: { children: ReactNode }) =>
+            createElement(
+              QueryClientProvider,
+              { client: cache },
+              createElement(MemoryRouter, null, children)
+            ),
+        }
   );
   try {
     const body = view.container.firstElementChild as HTMLElement;
@@ -210,6 +226,10 @@ const CASES: readonly (readonly [string, string])[] = [
     "AT&amp;T and 3 &lt; 4 &copy; 2026 &#x41; &#35; &#0; R&D",
   ],
   ["a reference no one knows stays", "a &bogus; b"],
+  [
+    "every named reference draws its character",
+    "&alpha; &check; &hearts; &Auml; &rarr; &frac12; &NotEqualTilde;",
+  ],
   ["a no-break space is no word", "a&nbsp;b"],
   ["a backslash hard break draws a break and no backslash", "First line\\\nSecond"],
   ["a trailing backslash at a paragraph's end stays", "end\\"],
@@ -263,6 +283,17 @@ const CASES: readonly (readonly [string, string])[] = [
   ["front matter draws its lines as written", "---\ntitle: x\n- a\n---\n\nBody"],
   ["a `---` never closed is a rule, not front matter", "---\ntitle: x\n\nbody"],
   ["an unknown typed block draws its lines as written", ':::test_case{title="Fast"}\nbody\n:::'],
+  ["a check block drops its fence lines and draws its header", ":::check\nverified **now**\n:::"],
+  ["a callout block drops its fence lines and draws its header", ":::callout{}\ncalled _out_\n:::"],
+  ["a decision block drops its fence lines and draws its header", ":::decision\ndecided\n:::"],
+  [
+    "a typed block's header draws the attributes its opener writes, in the schema's order",
+    ':::check{when="after_merge" surface=cli #c-1}\nran\n:::\n\n:::callout{kind="warning" title="Heads up"}\nsee\n:::',
+  ],
+  [
+    "a Mermaid fence draws what its figure and its source show",
+    "Flow:\n\n```mermaid\ngraph TD\n  A --> B\n```\n\nafter",
+  ],
   ["CRLF line ends are line ends", "a\r\n**b**\r\n\r\n- c\r\n```\r\n**d**\r\n```"],
   ["tabs indent code and part words", "\tcode **tab**\n\npara\twith **tab**\n-\titem"],
 ];
@@ -277,3 +308,95 @@ test("plain prose and its line breaks are kept as written", () => {
   const prose = "First line.\n\nSecond line,\n  indented.\n";
   expect(heldWords(prose)).toBe(prose);
 });
+
+/** A read the server has not answered: what a reference whose answer is not cached waits on. */
+const stillOut = () => new Promise<never>(() => {});
+
+/** A cache holding what the referenced rows say exists, under the keys their reads cache them:
+ *  an issue's summary, a project document's summary and a project's architecture; and an issue
+ *  whose summary is cached from an older answer but whose last read failed. */
+function seededCache(): QueryClient {
+  const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  for (const key of ["CORE-1", "CORE-2"]) {
+    cache.setQueryData(["issue-summary", key], {
+      documents: [],
+      key,
+      project: "CORE",
+      status: "in_progress",
+      title: `Walk the notes ${key}`,
+    });
+  }
+  cache
+    .getQueryCache()
+    .find({ queryKey: ["issue-summary", "CORE-2"] })
+    ?.setState({
+      error: new ApiError(404, { code: "NOT_FOUND", error: "no issue CORE-2" }),
+      status: "error",
+    });
+  cache.setQueryData(["doc-summary", "DEMO", "oncall-handbook"], {
+    id: "artifact-1",
+    kind: "doc",
+    latest_version: 2,
+    name: "On-call handbook",
+    slug: "oncall-handbook",
+  });
+  cache.setQueryData(["architecture", "CORE"], {
+    components: [{ id: "walker", prose: "", title: "The walker" }],
+  });
+  return cache;
+}
+
+/** Texts whose references a settled turn resolves, rendered against `seededCache`: the held
+ *  text, given the lookup built from that cache, shows the words the full form shows. */
+const REFERENCED: readonly (readonly [string, string])[] = [
+  [
+    "an issue's address draws as its key once its summary is cached",
+    "See dispatch://CORE-1 today.",
+  ],
+  [
+    "a link whose words are an issue's address draws as its key, a link of other words as them",
+    "[dispatch://CORE-1](dispatch://CORE-1) and [the walk](dispatch://CORE-1)",
+  ],
+  [
+    "a project document's address draws as its name",
+    "Read dispatch://DEMO/artifact/oncall-handbook first.",
+  ],
+  ["a component's address draws as its title", "The dispatch://CORE/component/walker walks."],
+  [
+    "a reference the cache does not hold stays as written in both forms",
+    "See dispatch://CORE-9, [@Planner](dispatch://agent/worker-session) and `dispatch://CORE-1`.",
+  ],
+  [
+    "a reference whose last read failed stays as written, though an older answer is cached",
+    "See dispatch://CORE-2 now.",
+  ],
+];
+
+for (const [name, markdown] of REFERENCED) {
+  test(`held text names references from the cache the full form reads: ${name}`, async () => {
+    const reads = [
+      "getAgentArtifact",
+      "getArchitecture",
+      "getAsk",
+      "getComment",
+      "getIssueSummary",
+      "getKnownSessions",
+      "getMessage",
+      "getProjectArtifact",
+      "getProjectDocumentSummary",
+      "getReferences",
+      "listAgentStates",
+      "listAgents",
+      "listUsers",
+    ] as const;
+    const spies = reads.map((read) => spyOn(api, read).mockImplementation(stillOut));
+    try {
+      const cache = seededCache();
+      expect(wordsOf(heldWords(markdown, cachedReferenceNames(cache)))).toEqual(
+        await fullWords(markdown, cache)
+      );
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+}

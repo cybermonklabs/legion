@@ -1,11 +1,14 @@
 import { expect, test } from "bun:test";
+import type { AgentStreamFrame } from "@legion/contracts";
 import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream";
 import { DELIVERY_ACCEPT_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
 
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import type { Message, MessageDelivery } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
-import { directTurnEnd } from "./stored-message-rows";
+import { applyFrames, EMPTY_CONVERSATION, toThreadMessages } from "./conversation";
+import { dispatchTurns } from "./dispatch-turns";
+import { directTurnEnd, withShellReports } from "./stored-message-rows";
 
 const SESSION = "planner-session";
 const OPENED = "2026-09-27T21:16:16.100Z";
@@ -85,4 +88,46 @@ test("no direct turn can take a message the session answered with the moved repl
   });
   const accepted = attempt({ accepted_as: "user_turn", accepted_at: OPENED, reply_id: "moved" });
   expect(directTurnEnd(sent([accepted]), new Map([["moved", reply]]), SESSION)).toBe(true);
+});
+
+test("a person's `!command` turn keeps its row with the report across a frame that leaves it alone", () => {
+  const command: AgentStreamFrame = {
+    kind: "message",
+    message: {
+      at: 10,
+      dispatchMessageId: "command-m",
+      id: "command",
+      parts: [
+        {
+          text: "!hostname\n\n```\nplanner-host\n```\n\nThe command ended with exit status 1.",
+          type: "text",
+        },
+      ],
+      role: "user",
+      streaming: false,
+    },
+    seq: 1,
+    v: 1,
+  };
+  const later: AgentStreamFrame = {
+    kind: "message",
+    message: {
+      at: 20,
+      id: "a20",
+      parts: [{ text: "Done.", type: "text" }],
+      role: "assistant",
+      streaming: false,
+    },
+    seq: 2,
+    v: 1,
+  };
+  const rows = (conversation: typeof EMPTY_CONVERSATION) =>
+    withShellReports(toThreadMessages(conversation), dispatchTurns(conversation));
+  const before = applyFrames(EMPTY_CONVERSATION, [command]);
+  const [row] = rows(before);
+  expect(row?.content).toEqual([
+    { text: "!hostname", type: "text" },
+    expect.objectContaining({ data: expect.objectContaining({ command: "hostname" }) }),
+  ]);
+  expect(rows(applyFrames(before, [later]))[0]).toBe(row);
 });

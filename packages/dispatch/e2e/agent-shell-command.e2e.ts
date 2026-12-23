@@ -149,7 +149,12 @@ test("the live view shows a person's shell command, its output and its exit stat
     const own = frontLiveView(page).getByTestId("agent-message-user");
     await expect(own).toContainText(COMMAND_LINE);
     await expect(own).toContainText(OUTPUT);
-    await expect(own).toContainText("The command ended with exit status 1.");
+    // The terminal block draws the `$` line and the exit badge from the session's report, never
+    // the report's own sentence for the exit status.
+    const terminal = own.getByTestId("agent-terminal");
+    await expect(terminal).toContainText("$ cat missing.txt");
+    await expect(terminal).toContainText("exit 1");
+    await expect(own).not.toContainText("The command ended with exit status 1.");
 
     // Theirs, not the session's: nothing here is drawn as a turn the agent took, neither a
     // streamed one nor the session's Dispatch reply saying it all again, and nothing names

@@ -1,8 +1,8 @@
 /**
  * Where the reader of the agent live view's transcript is, read off the page: the turn at the top
  * of the scroller, the line under its middle and the block at its reading line, each with its
- * offset from the scroller's top edge, and the move that puts a line back there. Nothing here
- * keeps state; `use-live-follow.ts` decides when each is read and held.
+ * offset from the scroller's top edge, and the move that puts a line back there; and the holds
+ * out on that line (`LineHolds`). `use-live-follow.ts` decides when each is read and held.
  */
 import { moveTheBox } from "../doc/readers-place";
 import type { LivePlace } from "./live-views";
@@ -10,6 +10,9 @@ import type { LivePlace } from "./live-views";
 export const TURN_ID_ATTRIBUTE = "data-message-id";
 const DISPATCH_TURN_ATTRIBUTE = "data-dispatch-turn";
 export const TURN_SELECTOR = `[${TURN_ID_ATTRIBUTE}]`;
+/** The index of a part in its message, on the element each of a turn's forms draws the part in
+ *  (`TurnPart`). */
+export const TURN_PART_ATTRIBUTE = "data-turn-part";
 /** How far down from the point it starts at the probe below walks, and in what steps, while it
  *  lands on nothing a turn owns; the reader's place starts it just inside the viewport's top
  *  edge. */
@@ -79,16 +82,29 @@ export function measuredLine(element: HTMLElement, line: readonly Element[]): He
 }
 
 /** A held line none of whose elements is on the page any more, as one in a turn that swapped from
- *  its held form to its full one (`FullTurn`): the turn's new element, held where the old one
- *  stood. Null where the turn has left the page too. */
+ *  its held form to its full one (`FullTurn`): the same part of the turn's new element
+ *  (`TURN_PART_ATTRIBUTE`) where the old part stood, so the line keeps its offset into the part
+ *  however the parts above it grew, then the turn's new element where the old one stood. Null
+ *  where the turn has left the page too. */
 export function relinedTurn(element: HTMLElement, line: HeldLine): HeldLine | null {
   const turn = line.at(-1);
   const id = turn?.element.getAttribute(TURN_ID_ATTRIBUTE);
   if (turn === undefined || id == null) return null;
-  for (const now of element.querySelectorAll(TURN_SELECTOR)) {
-    if (now.getAttribute(TURN_ID_ATTRIBUTE) === id) return [{ element: now, top: turn.top }];
-  }
-  return null;
+  const now = [...element.querySelectorAll(TURN_SELECTOR)].find(
+    (each) => each.getAttribute(TURN_ID_ATTRIBUTE) === id
+  );
+  if (now === undefined) return null;
+  const part = line.find(({ element: on }) => on.hasAttribute(TURN_PART_ATTRIBUTE));
+  const index = part?.element.getAttribute(TURN_PART_ATTRIBUTE);
+  const partNow = [...now.querySelectorAll(`[${TURN_PART_ATTRIBUTE}="${index}"]`)].find(
+    (each) => each.closest(TURN_SELECTOR) === now
+  );
+  return part === undefined || partNow === undefined
+    ? [{ element: now, top: turn.top }]
+    : [
+        { element: partNow, top: part.top },
+        { element: now, top: turn.top },
+      ];
 }
 
 /** The line of a reader at the top of the thread: the top itself, so what stands above its first
@@ -117,11 +133,13 @@ const READING_BLOCKS = "p, li, pre, [data-markdown-held]";
  *  ancestors up to its turn as `lineThrough` holds them. A point between two turns walks down to
  *  the turn below, and a point in a turn but in none of its blocks, as the gap between two
  *  paragraphs, walks down to the next block of that turn; a turn with no block there is held
- *  itself. */
+ *  through the element first under the line, so its part (`TURN_PART_ATTRIBUTE`) is held with it
+ *  across a swap, as a held form's plain text is. */
 export function readingLineAt(element: HTMLElement): HeldLine | null {
   const rect = element.getBoundingClientRect();
   const x = rect.left + rect.width / 2;
   let landed: Element | null = null;
+  let under: Element | null = null;
   for (let step = 0; step <= PROBE_STEPS; step += 1) {
     const at = document.elementFromPoint(x, rect.top + rect.height / 3 + step * PROBE_STEP_PX);
     const turn = at?.closest(TURN_SELECTOR) ?? null;
@@ -131,17 +149,47 @@ export function readingLineAt(element: HTMLElement): HeldLine | null {
     }
     if (landed !== null && turn !== landed) break;
     landed = turn;
+    under ??= at;
     const block = at.closest(READING_BLOCKS);
     if (block !== null && turn.contains(block)) return lineThrough(element, block);
   }
-  return landed === null ? null : lineThrough(element, landed);
+  return under === null ? null : lineThrough(element, under);
 }
 
-/** The line a hold keeps: the block at the reading line while a turn swaps from its held form
- *  (`swap`), else what the viewport shows under its middle; the top for a reader there. */
-export function lineToHold(element: HTMLElement, swap: boolean): HeldLine | typeof THE_TOP | null {
-  if (!swap || element.scrollTop <= 0) return lineAt(element);
-  return readingLineAt(element);
+/** The holds out on the reader's line (`useLiveFollow`'s `holdLine`), and the line they keep. */
+export class LineHolds {
+  #all = 0;
+  #swaps = 0;
+
+  /** Whether a hold is out. */
+  get out(): boolean {
+    return this.#all > 0;
+  }
+
+  /** Takes a hold, a turn's swap from its held form where `swap`. `first` is whether it changes
+   *  which line the holds keep, so the line is taken afresh, and `only` whether no other is out. */
+  take(swap: boolean): { first: boolean; only: boolean } {
+    this.#all += 1;
+    if (swap) this.#swaps += 1;
+    return { first: this.#all === 1 || (swap && this.#swaps === 1), only: this.#all === 1 };
+  }
+
+  /** Lets a hold `take` took go; whether none is out now. */
+  release(swap: boolean): boolean {
+    this.#all -= 1;
+    if (swap) this.#swaps -= 1;
+    return this.#all === 0;
+  }
+
+  /** The line the holds out keep in `element`, none where none is out: the block at the reading
+   *  line while a swap's is out, since the swapped turns' heights were only estimated and what the
+   *  reader reads keeps its place however the turns between it and the middle change; else what
+   *  the viewport shows under its middle; the top for a reader there. */
+  lineIn(element: HTMLElement): HeldLine | typeof THE_TOP | null {
+    if (this.#all === 0) return null;
+    if (this.#swaps === 0 || element.scrollTop <= 0) return lineAt(element);
+    return readingLineAt(element);
+  }
 }
 
 /**

@@ -263,36 +263,49 @@ export function shellContent(
   return unchanged ? previous : content;
 }
 
+/** A person's `!command` turn as their line and the report in a terminal part, where a completed
+ *  report follows the line: the session writes the line, the separator and the report
+ *  (`shellCommandReport`), and a line can hold a separator of its own, so the line ends at the
+ *  first separator after which a completed report stands. Any other turn as it is. */
+function shellReported(message: StreamMessage): StreamMessage {
+  const { content } = message;
+  if (typeof content === "string" || content.length !== 1) return message;
+  const [part] = content;
+  if (part?.type !== "text" || !part.text.startsWith("!")) return message;
+  const { text } = part;
+  for (
+    let end = text.indexOf(SHELL_COMMAND_REPORT_SEPARATOR);
+    end !== -1;
+    end = text.indexOf(SHELL_COMMAND_REPORT_SEPARATOR, end + 1)
+  ) {
+    const line = text.slice(0, end);
+    const report = readShellCommandReport(text, line);
+    if (report !== undefined) {
+      return { ...message, content: [{ text: line, type: "text" }, shellOutputPart(report, line)] };
+    }
+  }
+  return message;
+}
+
+/** Each person's turn's row as `shellReported` gives it, by the converted message, which
+ *  `toThreadMessages` keeps while its frame is unchanged. */
+const REPORTED = new WeakMap<StreamMessage, StreamMessage>();
+
 /** Each tagged turn that is a person's `!command` report, as their line and the report in a
- *  terminal part: the parts the stored command draws in (`shellContent`), so the row has that
- *  form before any stored read names the command. The session writes the line, the separator and
- *  the report (`shellCommandReport`); a line can hold a separator of its own, so the line ends at
- *  the first separator after which a completed report stands. */
+ *  terminal part (`shellReported`): the parts the stored command draws in (`shellContent`), so the
+ *  row has that form before any stored read names the command. */
 export function withShellReports(
   stream: StreamMessage[],
   turns: ReadonlyMap<string, DispatchTurn>
 ): StreamMessage[] {
   for (const [index, message] of stream.entries()) {
-    const { content } = message;
-    if (typeof content === "string" || content.length !== 1) continue;
-    const [part] = content;
-    if (part?.type !== "text" || !part.text.startsWith("!")) continue;
     if (turns.get(message.id)?.via !== "turn") continue;
-    const { text } = part;
-    for (
-      let end = text.indexOf(SHELL_COMMAND_REPORT_SEPARATOR);
-      end !== -1;
-      end = text.indexOf(SHELL_COMMAND_REPORT_SEPARATOR, end + 1)
-    ) {
-      const line = text.slice(0, end);
-      const report = readShellCommandReport(text, line);
-      if (report === undefined) continue;
-      stream[index] = {
-        ...message,
-        content: [{ text: line, type: "text" }, shellOutputPart(report, line)],
-      };
-      break;
+    let reported = REPORTED.get(message);
+    if (reported === undefined) {
+      reported = shellReported(message);
+      REPORTED.set(message, reported);
     }
+    stream[index] = reported;
   }
   return stream;
 }

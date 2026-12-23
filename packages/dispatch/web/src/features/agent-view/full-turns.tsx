@@ -21,6 +21,7 @@ import {
   NearTurns,
   TurnHoldsTheLine,
   useLineHold,
+  useReaderLeaves,
 } from "./reasoning-body";
 import { TurnRoot } from "./turn-frames";
 
@@ -217,8 +218,9 @@ export function FullTurn({ children, turn }: { children: ReactNode; turn: string
 
 /** Watches the held turn `turn`, whose element is `root`, and swaps it to its full form once it
  *  comes near, under a hold on the reader's line taken as it comes near, once the reader's scroll
- *  has ended and the reader is not in it. */
-export function useSwapWhenNear(turn: string, root: RefObject<HTMLElement | null>): void {
+ *  has ended and the reader is not in it; and answers whether the reader is in it, which keeps it
+ *  held until they leave. */
+export function useSwapWhenNear(turn: string, root: RefObject<HTMLElement | null>): boolean {
   const turns = useContext(NearTurns);
   const drawn = useContext(TurnsDrawnFull);
   const hold = useLineHold("swap");
@@ -241,23 +243,7 @@ export function useSwapWhenNear(turn: string, root: RefObject<HTMLElement | null
     }
     return watchTheReadersScroll(swap);
   }, [drawn, hold, near, readerIn, root, turn]);
-  useEffect(() => {
-    if (!readerIn) return;
-    // A focus move fires `focusout` before the focus lands and a selection is read once it is
-    // made, so each is checked a task later.
-    let check: ReturnType<typeof setTimeout> | undefined;
-    const left = () => {
-      clearTimeout(check);
-      check = setTimeout(() => {
-        const element = root.current;
-        if (element === null || !holdsTheReader(element)) setReaderIn(false);
-      });
-    };
-    const moves = ["focusin", "focusout", "selectionchange"] as const;
-    for (const move of moves) document.addEventListener(move, left);
-    return () => {
-      clearTimeout(check);
-      for (const move of moves) document.removeEventListener(move, left);
-    };
-  }, [readerIn, root]);
+  const left = useCallback(() => setReaderIn(false), []);
+  useReaderLeaves(readerIn, root, left);
+  return readerIn;
 }

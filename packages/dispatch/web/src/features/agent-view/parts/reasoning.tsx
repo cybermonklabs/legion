@@ -40,8 +40,8 @@ import { DisclosureToggle } from "../../../components/DisclosureToggle";
 import { textMutedOnCanvas } from "../../../theme/classes";
 import { borderDefault } from "../../../theme/shell-classes";
 import { heldWords } from "../held-text";
-import { ReasoningBody } from "../reasoning-body";
-import type { Inset } from "../turn-frames";
+import { heldLines, ReasoningBody } from "../reasoning-body";
+import { type Held, type Inset, within, XS_LINE_PX } from "../turn-frames";
 
 /** A reasoning part's frame and the px it takes down the turn: the words' size and muted ink,
  *  set on it so a held block and a formatted body, each a `.dispatch-markdown` that inherits its
@@ -58,22 +58,28 @@ export const REASONING_BAR: Inset = {
 /** What a part's toggle reads where the view did not watch it stream. */
 const REASONING_LABEL = "Reasoning";
 
-/** A reasoning part in its turn's held form (`HeldTurn`): what its toggle reads, and its words
- *  without their Markdown marks (`heldWords`) muted beside a bar, the block saying it is held
- *  and its formatting owed. */
-export function heldReasoning(text: string, key: number): ReactNode {
-  return (
-    <div className={REASONING_ROOT.className} key={key}>
-      <p className="font-medium">{REASONING_LABEL}</p>
-      <div
-        className={`${REASONING_BAR.className} whitespace-pre-wrap [overflow-wrap:anywhere]`}
-        data-markdown-held="true"
-        data-markdown-pending="true"
-      >
-        {heldWords(text)}
+/** A reasoning part in its turn's held form (`HeldTurn`), in a column `width` px wide: what its
+ *  toggle reads, and its words without their Markdown marks (`heldWords`) muted beside a bar, the
+ *  block saying it is held and its formatting owed. */
+export function heldReasoning(text: string, width: number | null): Held {
+  const words = heldWords(text);
+  return {
+    height:
+      REASONING_ROOT.down +
+      XS_LINE_PX * (1 + heldLines(words, within(width, REASONING_BAR.across))),
+    node: (
+      <div className={REASONING_ROOT.className}>
+        <p className="font-medium">{REASONING_LABEL}</p>
+        <div
+          className={`${REASONING_BAR.className} whitespace-pre-wrap [overflow-wrap:anywhere]`}
+          data-markdown-held="true"
+          data-markdown-pending="true"
+        >
+          {words}
+        </div>
       </div>
-    </div>
-  );
+    ),
+  };
 }
 
 /**

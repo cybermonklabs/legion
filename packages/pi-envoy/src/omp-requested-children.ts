@@ -24,6 +24,8 @@ export interface RequestedChildrenHost {
   readonly generation: () => number;
   /** A look kept a child. */
   readonly found: () => void;
+  /** A look begins: what ends it, once `found` began the reads of the children it kept. */
+  readonly looking: () => () => void;
 }
 
 /**
@@ -76,71 +78,82 @@ export class RequestedChildren<T extends ChildTimes> {
       .filter(({ key }) => !this.#claimed.has(key));
     if (asks.length === 0) return;
     for (const { key } of asks) this.#claimed.add(key);
-    const spawner = scope.at(-1);
-    const prefix = spawner === undefined ? "" : `${spawner}.`;
     const generation = this.#host.generation();
     const current = () => generation === this.#host.generation();
-    void (async () => {
-      // A failed listing finds nothing and lets the next look ask again: the release's file
-      // storage rethrows any fault but a missing folder (`session/session-storage.ts:2166-2178`),
-      // and it ends its process at an unhandled rejection (`utils/src/postmortem.ts:861-873`).
-      let sessions: Set<string>;
-      let names: string[];
+    const looked = this.#host.looking();
+    void this.#look(storage, folder, parentFile, scope, keeper, asks, current).finally(looked);
+  }
+
+  /** Lists `folder`, beside `parentFile`, and keeps each child `asks` requests that a session
+   *  there is stored at, while `current` says the reader has not stopped since the look began. */
+  async #look(
+    storage: HostSessionStorage,
+    folder: string,
+    parentFile: string,
+    scope: readonly string[],
+    keeper: ChildKeeper<T>,
+    asks: readonly { readonly call: OpenTaskCall; readonly key: string; readonly name: string }[],
+    current: () => boolean
+  ): Promise<void> {
+    // A failed listing finds nothing and lets the next look ask again: the release's file
+    // storage rethrows any fault but a missing folder (`session/session-storage.ts:2166-2178`),
+    // and it ends its process at an unhandled rejection (`utils/src/postmortem.ts:861-873`).
+    let sessions: Set<string>;
+    let names: string[];
+    try {
+      await storage.refresh?.({ dirs: [folder] });
+      if (!current()) return;
+      // Read with the storage's own listing, both synchronous, so the look ends within the turns
+      // the storage's reads take, as each read of a child's file does.
       try {
-        await storage.refresh?.({ dirs: [folder] });
-        if (!current()) return;
-        // Read with the storage's own listing, both synchronous, so the look ends within the turns
-        // the storage's reads take, as each read of a child's file does.
-        try {
-          names = readdirSync(folder);
-        } catch {
-          names = [];
-        }
-        sessions = new Set(
-          storage.listFilesSync(folder, "*.jsonl").map((key) => path.basename(key, ".jsonl"))
-        );
+        names = readdirSync(folder);
       } catch {
-        for (const { key } of asks) this.#claimed.delete(key);
-        return;
+        names = [];
       }
-      // Every name the folder holds, a result's markdown or a session, by its first segment after
-      // the spawner's id in any letter case, as the release reserves it.
-      const markdowns = names.flatMap((file) => (file.endsWith(".md") ? [file.slice(0, -3)] : []));
-      const taken = new Set<string>();
-      for (const name of [...sessions, ...markdowns]) {
-        if (name.slice(0, prefix.length).toLowerCase() !== prefix.toLowerCase()) continue;
-        const segment = name.slice(prefix.length).split(".")[0];
-        if (segment) taken.add(segment.toLowerCase());
-      }
-      const reserved = new Set(
-        spawner === undefined ? [...RESERVED_IDS, ADVISOR_ID] : [ADVISOR_ID]
+      sessions = new Set(
+        storage.listFilesSync(folder, "*.jsonl").map((key) => path.basename(key, ".jsonl"))
       );
-      const held = new Set(this.#work.children().map((child) => child.id.toLowerCase()));
-      let kept = false;
-      for (const { call, name } of asks) {
-        for (let suffix = 1; ; suffix += 1) {
-          const segment = suffix === 1 ? name : `${name}-${suffix}`;
-          const id = `${prefix}${segment}`;
-          if (childSessionKey(parentFile, id) === undefined) break;
-          if (reserved.has(segment.toLowerCase()) || held.has(id.toLowerCase())) continue;
-          if (this.#work.state(id) !== undefined) continue;
-          if (!sessions.has(id)) {
-            if (taken.has(segment.toLowerCase())) continue;
-            held.add(id.toLowerCase());
-            break;
-          }
+    } catch {
+      for (const { key } of asks) this.#claimed.delete(key);
+      return;
+    }
+    const spawner = scope.at(-1);
+    const prefix = spawner === undefined ? "" : `${spawner}.`;
+    // Every name the folder holds, a result's markdown or a session, by its first segment after
+    // the spawner's id in any letter case, as the release reserves it.
+    const markdowns = names.flatMap((file) => (file.endsWith(".md") ? [file.slice(0, -3)] : []));
+    const taken = new Set<string>();
+    for (const name of [...sessions, ...markdowns]) {
+      if (name.slice(0, prefix.length).toLowerCase() !== prefix.toLowerCase()) continue;
+      const segment = name.slice(prefix.length).split(".")[0];
+      if (segment) taken.add(segment.toLowerCase());
+    }
+    const reserved = new Set(spawner === undefined ? [...RESERVED_IDS, ADVISOR_ID] : [ADVISOR_ID]);
+    const held = new Set(this.#work.children().map((child) => child.id.toLowerCase()));
+    let kept = false;
+    for (const { call, name } of asks) {
+      for (let suffix = 1; ; suffix += 1) {
+        const segment = suffix === 1 ? name : `${name}-${suffix}`;
+        const id = `${prefix}${segment}`;
+        if (childSessionKey(parentFile, id) === undefined) break;
+        if (reserved.has(segment.toLowerCase()) || held.has(id.toLowerCase())) continue;
+        if (this.#work.state(id) !== undefined) continue;
+        if (!sessions.has(id)) {
+          if (taken.has(segment.toLowerCase())) continue;
           held.add(id.toLowerCase());
-          this.#work.child(id, call.toolCallId, () => keeper.make(id, {}, call.at), {
-            at: call.at,
-            scope,
-            startKnown: false,
-            state: "pending",
-          });
-          kept = true;
           break;
         }
+        held.add(id.toLowerCase());
+        this.#work.child(id, call.toolCallId, () => keeper.make(id, {}, call.at), {
+          at: call.at,
+          scope,
+          startKnown: false,
+          state: "pending",
+        });
+        kept = true;
+        break;
       }
-      if (kept && current()) this.#host.found();
-    })();
+    }
+    if (kept && current()) this.#host.found();
   }
 }

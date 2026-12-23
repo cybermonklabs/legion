@@ -48,6 +48,12 @@ export const AGENT_STREAM_WATCH_INTERVAL_MS = 10_000;
 
 export const AGENT_STREAM_REPLAY_TIMEOUT_MS = 2_000;
 
+/** The longest a session works on a replay before it answers, as when it waits for a read the
+ *  answer needs: three quarters of the viewer's wait for it (AGENT_STREAM_REPLAY_TIMEOUT_MS),
+ *  counted from the request's arrival, which leaves the answer a quarter of that wait to arrive
+ *  in. */
+export const AGENT_STREAM_REPLAY_WAIT_MS = (AGENT_STREAM_REPLAY_TIMEOUT_MS * 3) / 4;
+
 /** How long Dispatch waits for a stop answer. */
 export const AGENT_STREAM_INTERRUPT_ANSWER_MS = 5_000;
 

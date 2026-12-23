@@ -1,6 +1,6 @@
 import type { ToolCallMessagePartProps } from "@assistant-ui/react";
 import type { AgentStreamQuestion, AgentStreamToolKind } from "@legion/contracts";
-import { type ReactNode, useMemo } from "react";
+import { type ReactNode, useContext, useMemo } from "react";
 
 import { textMutedOnCanvas } from "../../../theme/classes";
 import { textSecondaryOnCanvas } from "../../../theme/shell-classes";
@@ -8,13 +8,18 @@ import { MODE_LABELS } from "../../conversation/delivery";
 import type { AgentToolArtifact } from "../conversation";
 import { callQuestions, type QuestionForm } from "../native-question";
 import { callMember } from "../thread-runs";
+import { type Held, XS_LINE_PX } from "../turn-frames";
 import {
+  CALL_BOX_WORDS_INDENT,
   PlanRow,
   planRowWords,
+  ROW_WORDS_INDENT,
   SubagentCall,
+  type SubagentRows,
   subagentCallWords,
   subagentRows,
 } from "./activity-rows";
+import { AgentReadsContext } from "./agent-reads";
 import { CodeDiff } from "./code-diff";
 import { LeftOut } from "./left-out";
 import { TerminalBlock } from "./terminal-block";
@@ -55,58 +60,70 @@ function callTitle(artifact: AgentToolArtifact, toolName: string): string | unde
   return artifact.kind === undefined ? artifact.title : (artifact.title ?? toolName);
 }
 
-/** What `ToolCall` draws a call as: the question it puts, its kind's own row, or the generic
- *  call, which a subagent call with no row to draw is too. */
-type CallChoice = "edit" | "execute" | "fallback" | "plan" | "question" | "subagent";
+/** What `ToolCall` draws a call as: the question it puts, its kind's own row, its subagents' rows
+ *  (`rows`), or the generic call, which a subagent call with no row to draw is too. */
+type CallChoice =
+  | { readonly kind: "edit" | "execute" | "fallback" | "plan" | "question" }
+  | { readonly kind: "subagent"; readonly rows: SubagentRows };
 
 function callChoice(artifact: AgentToolArtifact): CallChoice {
-  if (artifact.question !== undefined) return "question";
+  if (artifact.question !== undefined) return { kind: "question" };
   switch (artifact.kind) {
     case "edit":
     case "execute":
     case "plan":
-      return artifact.kind;
+      return { kind: artifact.kind };
     case "subagent": {
-      const { listed, omitted } = subagentRows(artifact);
-      return listed.length + omitted === 0 ? "fallback" : "subagent";
+      const rows = subagentRows(artifact);
+      return rows.listed.length + rows.omitted === 0
+        ? { kind: "fallback" }
+        : { kind: "subagent", rows };
     }
     default:
-      return "fallback";
+      return { kind: "fallback" };
   }
 }
 
-/** The class a held call's line stands in (`HeldToolPart`), and the px it takes down the turn
- *  besides its line. */
-export const HELD_CALL_LINE = { className: "my-1", down: 8 } as const;
+/** The class a held call's line stands in, and the px it takes down the turn besides its line. */
+const HELD_CALL_LINE = { className: "my-1", down: 8 } as const;
 
 /** A call in its held form: one muted line, cut to the line, of the words its row shows but its
- *  status, at the indent its row's words stand at - a to-do or subagent row's after its kind's
- *  glyph, a call box's inside its border too - in its run's box where it is a member of one. */
-export function HeldToolPart({
+ *  status, at the indent its row's words stand at, in its run's box where it is a member of
+ *  one. */
+function HeldToolPart({
   artifact: raw,
   toolCallId,
   toolName,
 }: Pick<ToolCallMessagePartProps, "artifact" | "toolCallId" | "toolName">): ReactNode {
+  const opens = useContext(AgentReadsContext)?.openSubagent !== undefined;
   const artifact = artifactOf(raw);
   const choice = callChoice(artifact);
   const label = callLabel(artifact, toolName);
   const title = callTitle(artifact, toolName);
   const words =
-    choice === "plan"
+    choice.kind === "plan"
       ? `${label} · ${planRowWords(artifact)}`
-      : choice === "subagent"
-        ? subagentCallWords(toolName, artifact)
+      : choice.kind === "subagent"
+        ? subagentCallWords(toolName, choice.rows, opens)
         : title === undefined || title === ""
           ? label
           : `${label} · ${title}`;
-  const indent = choice === "plan" || choice === "subagent" ? "pl-6" : "pl-9";
+  const indent =
+    choice.kind === "plan" || choice.kind === "subagent" ? ROW_WORDS_INDENT : CALL_BOX_WORDS_INDENT;
   return (
-    <RunMemberBox member={callMember(toolCallId)}>
+    <RunMemberBox held member={callMember(toolCallId)}>
       <p className={`${HELD_CALL_LINE.className} ${indent} truncate text-xs ${textMutedOnCanvas}`}>
         {words}
       </p>
     </RunMemberBox>
   );
+}
+
+/** A call `part` in its turn's held form (`HeldToolPart`): one line. */
+export function heldCall(
+  part: Pick<ToolCallMessagePartProps, "artifact" | "toolCallId" | "toolName">
+): Held {
+  return { height: HELD_CALL_LINE.down + XS_LINE_PX, node: <HeldToolPart {...part} /> };
 }
 
 function QuestionWords({ question }: { question: AgentStreamQuestion }): ReactNode {
@@ -254,7 +271,8 @@ function ToolCall({
   const artifact = artifactOf(raw);
   const call: CallProps = { argsText, artifact, title: callTitle(artifact, toolName), toolCallId };
   const label = callLabel(artifact, toolName);
-  switch (callChoice(artifact)) {
+  const choice = callChoice(artifact);
+  switch (choice.kind) {
     case "question":
       return <QuestionCall call={call} label={label} />;
     case "execute":
@@ -264,7 +282,13 @@ function ToolCall({
     case "plan":
       return <PlanRow argsText={argsText} artifact={artifact} toolCallId={toolCallId} />;
     case "subagent":
-      return <SubagentCall call={{ argsText, artifact, toolCallId }} toolName={toolName} />;
+      return (
+        <SubagentCall
+          call={{ argsText, artifact, toolCallId }}
+          rows={choice.rows}
+          toolName={toolName}
+        />
+      );
     case "fallback":
       return <ToolFallback {...call} label={label} />;
   }

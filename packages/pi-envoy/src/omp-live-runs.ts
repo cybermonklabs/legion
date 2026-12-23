@@ -17,7 +17,7 @@ import type {
   OmpLiveLeft,
   OmpLiveProgress,
 } from "./omp-live-binding";
-import { EndedServings, type OmpLiveWindow, ranIn, runWindows } from "./omp-live-ended";
+import { EndedServings, type OmpLiveWindow, ownsIn, ranIn, runWindows } from "./omp-live-ended";
 import { FRAME_ENDS, lifecycleFrame } from "./omp-live-frames";
 import type { OmpLiveSource } from "./omp-live-source";
 import { fields, text } from "./omp-tool-kinds";
@@ -455,8 +455,7 @@ export class OmpLiveRuns {
         const own = child === undefined ? undefined : serving.agents.get(child);
         if (own?.runs.some((run) => run.serving === serving.number) === true) return true;
         return (
-          at !== undefined &&
-          ids.some((id) => id !== child && ranIn(this.#owning(session, serving, id), at))
+          at !== undefined && ids.some((id) => id !== child && this.#owns(session, serving, id, at))
         );
       },
       progress: (agent) => {
@@ -488,9 +487,14 @@ export class OmpLiveRuns {
         const current = [...this.#mains.values()].includes(session) ? serving : undefined;
         return {
           earlier: this.#kept.earlier(session),
-          ran: (id, at) =>
-            ranIn(this.#windows(serving?.agents.get(id)), at) ||
-            ranIn(this.#kept.windows(session, id), at),
+          ran: (id, at) => {
+            const facts = serving?.agents.get(id);
+            return (
+              ranIn(facts?.past, at) ||
+              ranIn(this.#windows(facts), at) ||
+              ranIn(this.#kept.windows(session, id), at)
+            );
+          },
           start: current?.start ?? Number.POSITIVE_INFINITY,
         };
       },
@@ -511,7 +515,7 @@ export class OmpLiveRuns {
   /** Keeps what each subagent `serving` holds gave its last run (`EndedServings.keepLast`). */
   #keepEnds(serving: Serving): void {
     for (const [id, facts] of serving.agents) {
-      this.#kept.keepLast(serving.key, id, facts.runs, this.#windows(facts));
+      this.#kept.keepLast(serving.key, id, facts.runs, this.#windows(facts), facts.past);
     }
   }
 
@@ -520,34 +524,36 @@ export class OmpLiveRuns {
   #changedRun(serving: Serving, id: string): void {
     const facts = serving.agents.get(id);
     if (facts !== undefined && this.#sessions.get(serving.key) !== serving) {
-      this.#kept.keepLast(serving.key, id, facts.runs, this.#windows(facts));
+      this.#kept.keepLast(serving.key, id, facts.runs, this.#windows(facts), facts.past);
     }
     this.#notify(serving.key, id);
   }
 
-  /** The windows this process ran the subagent of `facts` in, its records written then being this
-   *  process's own (`runWindows`), those of the runs let go of among them (`Agent.past`): the last
-   *  to its binding's stop where a binding of this process ran it. None for one no run of which
-   *  this process saw start. */
+  /** The windows this process ran the subagent of `facts` in, by the runs it keeps whole
+   *  (`runWindows`), those of the runs let go of being `Agent.past`: the last to its binding's
+   *  stop where a binding of this process ran it, its records written until then being this
+   *  process's own, though the work it owns ends with that run. None for one no run of which this
+   *  process saw start. */
   #windows(facts: Agent | undefined): OmpLiveWindow[] {
     if (facts === undefined) return [];
     const stopped =
       facts.bound === true ? (facts.stoppedAt ?? Number.POSITIVE_INFINITY) : undefined;
-    const windows = runWindows(facts.runs, stopped);
-    return facts.past === undefined ? windows : [...facts.past, ...windows];
+    return runWindows(facts.runs, stopped);
   }
 
-  /** The windows of the runs of the subagent `id` of `session` this process saw start that own
-   *  the work they began while they ran (`OmpLiveSource.owned`): its runs in `serving`, the
-   *  current one, which holds every run of a subagent's own subagent an earlier serving saw that
-   *  goes on (`#begin`), and the later runs an earlier serving saw. The release reaps every job a
-   *  subagent owns as the run its call began ends, but cancels only the turn of a later run, whose
-   *  work runs on (`task/executor.ts:3553-3581`, `:5413-5425`). */
-  #owning(session: string, serving: Serving, id: string): OmpLiveWindow[] {
-    return [
-      ...this.#windows(serving.agents.get(id)),
-      ...(this.#kept.windows(session, id) ?? []).filter((window) => window.later),
-    ];
+  /** Whether a run of the subagent `id` of `session` this process saw start owns the work begun at
+   *  `at` (`OmpLiveSource.owned`): one of its runs in `serving`, the current one, which holds every
+   *  run of a subagent's own subagent an earlier serving saw that goes on (`#begin`), and a later
+   *  run an earlier serving saw. The release reaps every job a subagent owns as the run its call
+   *  began ends, but cancels only the turn of a later run, whose work runs on
+   *  (`task/executor.ts:3553-3581`, `:5413-5425`). */
+  #owns(session: string, serving: Serving, id: string, at: number): boolean {
+    const facts = serving.agents.get(id);
+    return (
+      ownsIn(facts?.past, at) ||
+      ownsIn(this.#windows(facts), at) ||
+      this.#kept.laterOwns(session, id, at)
+    );
   }
 
   /** The sessions and the subagents (`session:id`) the record holds facts of, and the sessions it

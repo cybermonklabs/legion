@@ -184,12 +184,20 @@ export class CallsWork {
   }
 }
 
+/** Whether a message to a child dated `resumeAt` takes the child's next run from the run an end
+ *  dated `endAt` ended: one dated at or before that end sent its message to that run, as the
+ *  records of one file read in order say of a message and an end, one at the end's own
+ *  millisecond among them, as Codex records a `followup_task` and the interrupt that ends the run
+ *  it went to. The one rule of `AgentWork.resumed`, read at once or after the end. */
+export function takesNextRun(resumeAt: number, endAt: number): boolean {
+  return resumeAt > endAt;
+}
+
 /**
  * The calls that sent a child a message that runs it again, by the child, oldest first, read
  * before the child's own records gave an end of the run before (`AgentWork.resumed`): the first
- * one dated after an end those records give takes the child's next run then, as read after that
- * end it would have taken it at once, and one dated at or before that end sent its message to the
- * run that end ended, as the records of one file read in order say of a message and an end.
+ * one that end leaves the next run to (`takesNextRun`) takes it then, as read after that end it
+ * would have taken it at once, and each before it sent its message to the run that end ended.
  * Past `REMEMBERED` calls of all children together, the child kept longest lets go of its oldest
  * call, so no child loses the call its next end needs to a bound of its own.
  */
@@ -219,7 +227,7 @@ export class PendingResumes {
   ): { readonly toolCallId: string; readonly at: number } | undefined {
     const kept = this.#byChild.get(id);
     if (kept === undefined || at === undefined) return undefined;
-    const next = kept.findIndex((resume) => resume.at > at);
+    const next = kept.findIndex((resume) => takesNextRun(resume.at, at));
     const resume = kept[next];
     const taken = next === -1 ? kept.length : next + 1;
     kept.splice(0, taken);

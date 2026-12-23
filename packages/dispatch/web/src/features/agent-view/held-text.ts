@@ -1,3 +1,7 @@
+import { htmlBlockNames, htmlRawNames } from "micromark-util-html-tag-name";
+
+import { compiledBlockSchema } from "../doc/schema";
+import type { ReferenceNameLookup, ReferenceNaming } from "../refs/markdown-engine";
 import { CLOSE_TAG, labelKey, OPEN_TAG } from "./held-text-characters";
 import { inlineWords } from "./held-text-inline";
 
@@ -15,12 +19,16 @@ import { inlineWords } from "./held-text-inline";
  * comments; a fence, a rule, a heading's underline, a link's definition and a picture draw no
  * words; a footnote draws its label where it is called and beside its note; a table's cells stand a
  * space apart. A mark that opens nothing stays, as the formatted body draws it.
+ *
+ * `names` names the references the text holds, as a settled turn's full form names them once
+ * their reads answer (`cachedReferenceNames`): a reference it names draws as that name, and every
+ * other as the words its author wrote. Left out, every reference reads as written.
  */
-export function heldWords(markdown: string): string {
+export function heldWords(markdown: string, names?: ReferenceNameLookup): string {
   const lines = markdown.split(LINE_END);
-  const blocks = new HeldBlocks();
+  const blocks = new HeldBlocks(names === undefined ? undefined : { names });
   const matterEnd = frontMatterEnd(lines);
-  for (let at = 0; at <= matterEnd; at += 1) blocks.push(lines[at], AS_WRITTEN);
+  for (let at = 0; at <= matterEnd; at += 1) blocks.push(lines[at], "written");
   for (let at = matterEnd + 1; at < lines.length; at += 1) blocks.read(withoutTabs(lines[at]));
   return blocks.words();
 }
@@ -59,23 +67,33 @@ type Container = { kind: "quote" } | { kind: "item"; indent: number } | { kind: 
 
 const NOTE_INDENT = 4;
 
-/** What a line of the held text is, until the inline scan reads it. */
-const AS_WRITTEN = 0;
-const INLINE = 1;
-const ROW = 2;
+/** What a line of the held text is until the inline scan reads it: its words as written, the
+ *  text of a paragraph or a heading, or a table row. */
+type LineKind = "written" | "inline" | "row";
 
 /** How a block of HTML ends: on a line holding its closer, or on a blank line. */
 const HTML_BLOCKS: readonly (readonly [RegExp, RegExp | undefined])[] = [
-  [/^<(?:pre|script|style|textarea)(?:[ >]|$)/i, /<\/(?:pre|script|style|textarea)>/i],
+  [
+    new RegExp(`^<(?:${htmlRawNames.join("|")})(?:[ >]|$)`, "i"),
+    new RegExp(`</(?:${htmlRawNames.join("|")})>`, "i"),
+  ],
   [/^<!--/, /-->/],
   [/^<\?/, /\?>/],
   [/^<![A-Za-z]/, />/],
   [/^<!\[CDATA\[/, /\]\]>/],
-  [
-    /^<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ >]|\/>|$)/i,
-    undefined,
-  ],
+  [new RegExp(`^</?(?:${htmlBlockNames.join("|")})(?:[ >]|/>|$)`, "i"), undefined],
 ];
+
+/** The typed blocks of the document schema the renderer draws with a header in a body: those
+ *  that stand on their own, less `ask`, whose card draws its own words. */
+const HEADED_BLOCKS = new Map(
+  compiledBlockSchema.types
+    .filter((type) => type.name !== "ask" && type.parents === undefined)
+    .map((type) => [type.name, type])
+);
+const TYPED_OPEN = /:{3,}([A-Za-z][\w-]*)(?:\{([^}\n]*)\})?[ \t]*$/y;
+const TYPED_CLOSE = /:{3,}[ \t]*$/y;
+const DIRECTIVE_ATTRIBUTE = /([#.]?)([^\s#.="'}]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\s"'}]+)))?/g;
 
 /** A line of one whole tag, which opens a block of HTML where it does not interrupt a paragraph. */
 const TAG_LINE = new RegExp(`^(?:${OPEN_TAG}|${CLOSE_TAG})[ \\t]*$`);
@@ -106,7 +124,7 @@ function indentAt(line: string, from: number): number {
  *  which waits for every definition and footnote the text holds, wherever they are. */
 class HeldBlocks {
   private readonly lines: string[] = [];
-  private readonly kinds: number[] = [];
+  private readonly kinds: LineKind[] = [];
   private readonly containers: Container[] = [];
   private readonly links = new Set<string>();
   private readonly notes = new Set<string>();
@@ -116,8 +134,12 @@ class HeldBlocks {
   private fenceIndent = 0;
   private htmlEnd: RegExp | undefined;
   private inComment = false;
+  /** How many typed blocks with a header are open around the line. */
+  private typedBlocks = 0;
 
-  push(line: string, kind: number): void {
+  constructor(private readonly naming: ReferenceNaming | undefined) {}
+
+  push(line: string, kind: LineKind): void {
     this.lines.push(line);
     this.kinds.push(kind);
   }
@@ -155,7 +177,7 @@ class HeldBlocks {
         ) {
           this.leaf = "none";
         } else {
-          this.push(line.slice(pos + Math.min(indent, this.fenceIndent)), AS_WRITTEN);
+          this.push(line.slice(pos + Math.min(indent, this.fenceIndent)), "written");
         }
         return;
       }
@@ -164,7 +186,7 @@ class HeldBlocks {
       if (all) {
         if (this.htmlEnd === undefined && blank) {
           this.leaf = "none";
-          this.push("", AS_WRITTEN);
+          this.push("", "written");
         } else {
           this.html(line.slice(pos));
         }
@@ -173,14 +195,14 @@ class HeldBlocks {
       this.leaf = "none";
     } else if (this.leaf === "indented") {
       if (all && (blank || indent >= 4)) {
-        this.push(blank ? "" : line.slice(pos + 4), AS_WRITTEN);
+        this.push(blank ? "" : line.slice(pos + 4), "written");
         return;
       }
       this.leaf = "none";
       afterCode = true;
     } else if (this.leaf === "table") {
       if (all && !blank && !this.interrupts(line, pos, indent, false)) {
-        this.push(line.slice(pos), ROW);
+        this.push(line.slice(pos), "row");
         return;
       }
       this.leaf = "none";
@@ -196,7 +218,7 @@ class HeldBlocks {
     }
     if (blank) {
       this.closeParagraph();
-      this.push("", AS_WRITTEN);
+      this.push("", "written");
       return;
     }
 
@@ -219,7 +241,7 @@ class HeldBlocks {
         this.closeParagraph();
         this.containers.push({ kind: "note" });
         this.notes.add(labelKey(note[1]));
-        this.push(note[1], AS_WRITTEN);
+        this.push(note[1], "written");
         pos = at + note[0].length;
         pos += indentAt(line, pos);
         itemOpened = false;
@@ -237,7 +259,7 @@ class HeldBlocks {
     const at = pos + indentAt(line, pos);
     if (at >= line.length) {
       this.closeParagraph();
-      this.push("", AS_WRITTEN);
+      this.push("", "written");
       return;
     }
 
@@ -251,9 +273,10 @@ class HeldBlocks {
     }
     if (at - pos >= 4) {
       this.leaf = "indented";
-      this.push(line.slice(pos + 4), AS_WRITTEN);
+      this.push(line.slice(pos + 4), "written");
       return;
     }
+    if (this.typedFence(line, at)) return;
     FENCE_OPEN.lastIndex = at;
     const fence = FENCE_OPEN.exec(line);
     if (fence !== null) {
@@ -269,12 +292,12 @@ class HeldBlocks {
         .slice(at + heading[0].length)
         .trim()
         .replace(HEADING_CLOSE, "");
-      this.push(words, INLINE);
+      this.push(words, "inline");
       return;
     }
     const first = line[at];
     if ((first === "-" || first === "*" || first === "_") && RULE.test(line.slice(pos))) {
-      this.push("", AS_WRITTEN);
+      this.push("", "written");
       return;
     }
     if (first === "<") {
@@ -338,6 +361,8 @@ class HeldBlocks {
       case "~":
         FENCE_OPEN.lastIndex = at;
         return FENCE_OPEN.test(line);
+      case ":":
+        return this.isTypedFence(line, at);
       case "[":
         NOTE_LABEL.lastIndex = at;
         return NOTE_LABEL.test(line);
@@ -365,7 +390,7 @@ class HeldBlocks {
     if (rowCells(head).length !== rowCells(rest).length) return false;
     this.paragraph.pop();
     this.closeParagraph();
-    this.push(head, ROW);
+    this.push(head, "row");
     this.leaf = "table";
     return true;
   }
@@ -399,7 +424,7 @@ class HeldBlocks {
         this.inComment = false;
       }
     }
-    if (kept.trim() !== "" || line.trim() === "") this.push(kept, AS_WRITTEN);
+    if (kept.trim() !== "" || line.trim() === "") this.push(kept, "written");
   }
 
   /** Keeps the open paragraph's text for the inline scan, less the definitions it opens with. */
@@ -416,23 +441,79 @@ class HeldBlocks {
       this.links.add(labelKey(definition[1]));
       from = DEFINITION.lastIndex;
     }
-    if (from < text.length) this.push(text.slice(from), INLINE);
+    if (from < text.length) this.push(text.slice(from), "inline");
+  }
+
+  /** Whether `line`, from `at`, opens a typed block that draws a header or closes an open one. */
+  private isTypedFence(line: string, at: number): boolean {
+    TYPED_OPEN.lastIndex = at;
+    const open = TYPED_OPEN.exec(line);
+    if (open !== null) return HEADED_BLOCKS.has(open[1]);
+    TYPED_CLOSE.lastIndex = at;
+    return this.typedBlocks > 0 && TYPED_CLOSE.test(line);
+  }
+
+  /** Reads `line` from `at` where it opens a typed block that draws a header, as the header's
+   *  words, or closes an open one, as nothing; answers whether it did either. */
+  private typedFence(line: string, at: number): boolean {
+    if (line[at] !== ":") return false;
+    TYPED_OPEN.lastIndex = at;
+    const open = TYPED_OPEN.exec(line);
+    const type = open === null ? undefined : HEADED_BLOCKS.get(open[1]);
+    if (open !== null && type !== undefined) {
+      this.typedBlocks += 1;
+      this.push(typedHeader(type, open[2] ?? ""), "written");
+      return true;
+    }
+    TYPED_CLOSE.lastIndex = at;
+    if (this.typedBlocks === 0 || !TYPED_CLOSE.test(line)) return false;
+    this.typedBlocks -= 1;
+    return true;
   }
 
   words(): string {
     this.closeParagraph();
     const { kinds, lines } = this;
     for (let at = 0; at < lines.length; at += 1) {
-      if (kinds[at] === INLINE) {
-        lines[at] = inlineWords(lines[at], this.links, this.notes);
-      } else if (kinds[at] === ROW) {
+      if (kinds[at] === "inline") {
+        lines[at] = inlineWords(lines[at], this.links, this.notes, this.naming);
+      } else if (kinds[at] === "row") {
         lines[at] = rowCells(lines[at])
-          .map((cell) => inlineWords(cell, this.links, this.notes))
+          .map((cell) => inlineWords(cell, this.links, this.notes, this.naming))
           .join(" ");
       }
     }
     return lines.join("\n");
   }
+}
+
+/** The words a typed block's header draws (`renderTypedBlock`): its name with its kind and its
+ *  title against it, then each other attribute's name and value in the schema's order, the
+ *  schema's default where the opener writes none, never one the server owns or one that points
+ *  at blocks. */
+function typedHeader(type: (typeof compiledBlockSchema.types)[number], written: string): string {
+  const values = new Map<string, string>();
+  for (const [, prefix, name, double, single, bare] of written.matchAll(DIRECTIVE_ATTRIBUTE)) {
+    if (prefix === "") values.set(name, double ?? single ?? bare ?? "");
+  }
+  let kind = "";
+  let title = "";
+  const others: string[] = [];
+  for (const [name, attribute] of Object.entries(type.attributes)) {
+    const fallback = attribute.default;
+    const value =
+      values.get(name) ??
+      (fallback === undefined
+        ? ""
+        : Array.isArray(fallback)
+          ? JSON.stringify(fallback)
+          : String(fallback));
+    if (attribute.server === true || attribute.kind === "block[]" || value === "") continue;
+    if (name === "kind") kind = value;
+    else if (name === "title") title = value;
+    else others.push(`${name} ${value}`);
+  }
+  return [`${type.name.replaceAll("_", " ")}${kind}${title}`, ...others].join(" ");
 }
 
 /** Where the HTML comment open before `from` in `text` ends: past its `-->`, or the `--!>` a
