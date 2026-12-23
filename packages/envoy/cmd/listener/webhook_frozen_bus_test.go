@@ -156,7 +156,7 @@ func TestGitHubCIDeliveriesStayOnTheReadyListenerDuringRoll(t *testing.T) {
 			t.Fatalf("open the CI store: %v", err)
 		}
 		t.Cleanup(store.StopWatch)
-		deps := &listenerDeps{client: client, consumer: consumer, ciStore: store}
+		deps := &listenerDeps{client: client, ciStore: store}
 		served := new(atomic.Pointer[listenerDeps])
 		served.Store(deps)
 		route := webhook.GitHubHandler(webhookSecret, "@legion", "", client, store, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
