@@ -5,7 +5,7 @@ It must fail TestSenderNoticesUseTheSharedDecoderAtCurrentAndHistoricalPositions
 
 --- a/packages/envoy/internal/fanout/protocol/heads.go
 +++ b/packages/envoy/internal/fanout/protocol/heads.go
-@@ -6,7 +6,6 @@ import (
+@@ -6,7 +6,6 @@
  	"maps"
  	"slices"
  
@@ -13,7 +13,7 @@ It must fail TestSenderNoticesUseTheSharedDecoderAtCurrentAndHistoricalPositions
  	"github.com/sjawhar/envoy/listenerwire"
  	"github.com/sjawhar/envoy/listenerwire/native"
  )
-@@ -282,12 +281,6 @@ func (p *Partition) DecideAt(src Source, later []Source) (Result, error) {
+@@ -284,12 +283,6 @@
  	if cls.Class == ClassGitHub || cls.Class == ClassMergeState {
  		return Result{}, ErrDecidedByAuthority
  	}
@@ -23,6 +23,6 @@ It must fail TestSenderNoticesUseTheSharedDecoderAtCurrentAndHistoricalPositions
 -			return result, nil
 -		}
 -	}
- 	byContext := map[ContextKey][]Source{}
- 	for _, rec := range later {
- 		if c := Classify(rec.Subject); c.Class == ClassContextRecord && p.sessionPartition(c.Session) {
+ 	if err := laneRefusal(src, cls); err != nil && p.sessionPartition(cls.Session) {
+ 		result.Unreadable = err
+ 		return result, nil

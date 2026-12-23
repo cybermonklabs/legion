@@ -1,0 +1,18 @@
+Control lane-prefix-only of fanout-v-eligibility: a Nats-Msg-Id's prefix is checked alone, so an id
+of the right prefix in another form (31 or 33 digits, an upper-case digit, a token after the nonce,
+no nonce) is copied.
+It must fail TestALaneCopiesOnlyItsWritersNewMessages:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestALaneCopiesOnlyItsWritersNewMessages$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/listenerwire/native/subjects.go
++++ b/packages/envoy/listenerwire/native/subjects.go
+@@ -375,7 +375,8 @@
+ 			continue
+ 		}
+ 		for _, form := range lane.forms {
+-			if nonce, ok := strings.CutPrefix(msgID, form+"."); ok && isRandomID(nonce) {
++			// Control lane-prefix-only: an id's prefix is checked alone, whatever follows it.
++			if strings.HasPrefix(msgID, form+".") {
+ 				return true
+ 			}
+ 		}

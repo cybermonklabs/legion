@@ -1,0 +1,18 @@
+Control lane-short-duplicate-window of fanout-v-eligibility: the test stream's duplicate window is a
+second, shorter than its age, so it stores again a key repeated past that window and fan-out copies
+it twice.
+It must fail TestALaneCopiesOnlyItsWritersNewMessages:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestALaneCopiesOnlyItsWritersNewMessages$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/eligibility_live_test.go
++++ b/packages/envoy/internal/fanout/protocol/eligibility_live_test.go
+@@ -1279,7 +1279,8 @@
+ 		Name:       bus.Stream,
+ 		Subjects:   []string{native.BrokerWakePrefix + ">", native.NoticePrefix + ">"},
+ 		MaxAge:     contracts.DeliveryDuplicateWindow,
+-		Duplicates: contracts.DeliveryDuplicateWindow,
++		// Control lane-short-duplicate-window: the stream forgets a key a second after storing it.
++		Duplicates: time.Second,
+ 		Storage:    natsgo.FileStorage,
+ 		FirstSeq:   2,
+ 	}); err != nil {

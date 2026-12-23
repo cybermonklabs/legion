@@ -1,0 +1,28 @@
+Control lane-subject-only of fanout-v-eligibility: a message on a writer's lane is judged by its
+subject alone, so the answers a JetStream request aimed at the lane has the server store there are
+copied.
+It must fail TestALaneCopiesOnlyItsWritersNewMessages:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestALaneCopiesOnlyItsWritersNewMessages$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/route.go
++++ b/packages/envoy/internal/fanout/protocol/route.go
+@@ -185,18 +185,7 @@
+ 	if !slices.Contains(writerLanes, cls.Family) {
+ 		return nil
+ 	}
+-	for _, name := range directGetHeaders {
+-		if _, ok := src.Header[name]; ok {
+-			return fmt.Errorf("protocol: a message on a writer's lane carries %s, a header of a direct get's answer", name)
+-		}
+-	}
+-	var id string
+-	if ids := src.Header[native.HeaderNatsMsgID]; len(ids) > 0 {
+-		id = ids[0]
+-	}
+-	if !native.LaneMessageIDAllowed(src.Subject, id) {
+-		return fmt.Errorf("protocol: a message on a writer's lane carries Nats-Msg-Id %q, no form of that lane's writer", id)
+-	}
++	// Control lane-subject-only: a message on a writer's lane is judged by its subject alone.
+ 	return nil
+ }
+ 
