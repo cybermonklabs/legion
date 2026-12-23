@@ -35,23 +35,21 @@ import (
 //  2. the issue whose external link is a GitHub issue the body cites, a full
 //     github.com/<owner>/<repo>/issues/<n> URL or a bare #N in the pull request's own repository,
 //     the first such citation in body order whose issue resolves to the pull request's repository;
-//  3. a key in its head branch name, whatever its case;
+//  3. a key in its head branch name, whatever its case, then the sole eligible key in its title;
 //  4. keys on the body's `Dispatch:` trailer lines, then on the commits' trailer lines;
 //  5. keys mentioned in the title or body, title first, then in commit messages in commit order.
 //
-// Each part of sources 4 and 5 is a rank of its own. A commit trailer is the pull request's own
-// statement of its issue; a mention in prose is not. In particular, quoted evidence in a body
-// must not outrank the commits' trailer. The body trailers still rank above the commit trailers.
+// A commit in a merge group can declare the issue of another pull request in the group.
+// A title that names one issue identifies the pull request itself, not a commit it includes.
+// Without that title or a stronger source, a body trailer still ranks above a commit trailer,
+// and a commit trailer still ranks above a key in body prose or an ambiguous title.
 // In a body any line can be a trailer (dispatchTrailer); in a commit message only a line below
 // its subject can (commitTrailerKeys), since a subject is the commit's title. A commit titled
 // "dispatch: keep the rows" declares nothing and its subject's keys are mentions. Trailer keys
 // keep the order they were read in, the commits' in commit order. Where a trailer names a key the
 // walk stops there, even where no issue of the pull request's repository has it.
 //
-// Links and a branch name are acts that name the issue: someone linked it or branched for it.
-// Mentions can as readily name work the pull request reverts, follows or quotes. Commit mentions
-// stay last, but commit trailers precede title and body mentions, so attributeHead reads commits
-// whenever only a mention or no source yet names an issue.
+// attributeHead reads commits only when a commit trailer could change the attribution.
 //
 // The walk stops at the first source that names an issue because a later source is weaker
 // evidence about the same pull request, never evidence that the pull request belongs to another
@@ -111,6 +109,8 @@ import (
 // another repository: a branch's or a mention's key of such an issue is no candidate, so the walk
 // goes on past it, and a trailer's key that names no issue is one, so the walk stops there and
 // credits nobody. It is 16, not 15, because cybermonklabs/legion#4230 numbers its own rules odd.
+// 18 puts a title's single key above body and commit trailers, with the same repository
+// test as a branch key.
 //
 // Raising this is how a later change to the attribution, or to what a merged row stores, reaches
 // the rows already stored. Nothing else revisits every one — the reconcile reads an open or merged
@@ -126,7 +126,7 @@ import (
 // (attributionInputsUnread). Without that, the head pass reads the head row under the new rule and
 // moves it, with its events, and the walk then judges the old stored keys and moves it back, with
 // its own; the head row now carries the new rule, so nothing reads it again.
-const AttributionRuleVersion = 16
+const AttributionRuleVersion = 18
 
 // attributionSource names the source a pull request's issue came from.
 type attributionSource string
@@ -148,6 +148,7 @@ const (
 	rankExternalLink = iota
 	rankCitedIssue
 	rankBranch
+	rankSingleTitle
 	rankBodyTrailer
 	rankCommitTrailer
 	rankTitleBodyMention
@@ -157,9 +158,9 @@ const (
 // AttributionInputs is what the attribution reads from GitHub, as stored on the pull request's
 // row: the issue keys its title and body name, the GitHub issue URLs its body cites, the keys its
 // head branch names and the keys its commit messages name, each deduplicated in first-seen order,
-// and of those the keys the body's and the commits' `Dispatch:` trailer lines name
-// (dispatchTrailer). Nil on a DeliveryPullRequest means they have not been read; a row stored
-// before the trailer keys were holds nil trailer keys, which the attribution reads as no trailer.
+// plus the keys the body's and the commits' `Dispatch:` trailer lines name (dispatchTrailer).
+// TitleOnlyKeys keeps the title's keys apart so only an issue of the repository can decide.
+// The combined TitleKeys still lets the fallback walk try the title and body in order.
 //
 // HeadRepo is the repository GitHub named for the head branch at the same read, "" where it named
 // none (a deleted fork), and nil where it was not read: attributionInputsFrom leaves it nil, and
@@ -168,6 +169,7 @@ const (
 // another repository to nobody by it, as a read of GitHub does (headInOwnRepository,
 // AttributePullRequests).
 type AttributionInputs struct {
+	TitleOnlyKeys     []string
 	TitleKeys         []string
 	CitedIssues       []string
 	BranchKeys        []string
@@ -311,8 +313,13 @@ func isHostByte(b byte) bool {
 }
 
 func attributionInputsFrom(facts attributionFacts) AttributionInputs {
+	titleAndBody := distinct.New()
+	titleAndBody.Add(issueKeyCandidate.FindAllString(facts.Title, -1)...)
+	titleOnly := titleAndBody.List()
+	titleAndBody.Add(issueKeyCandidate.FindAllString(facts.Body, -1)...)
 	return AttributionInputs{
-		TitleKeys:         uniqueKeys(facts.Title, facts.Body),
+		TitleOnlyKeys:     titleOnly,
+		TitleKeys:         titleAndBody.List(),
 		CitedIssues:       citedIssues(facts.Repo, citebody.New(facts.Body, nil)),
 		BranchKeys:        uniqueKeys(strings.ToUpper(facts.HeadRef)),
 		CommitKeys:        uniqueKeys(facts.CommitMessages...),
@@ -360,11 +367,9 @@ func citedIssues(repo string, body citebody.Body) []string {
 	return urls.List()
 }
 
-// attributionColumns are the SQL expressions attributionCandidates reads a pull request's URL
-// and its six stored inputs from: bound parameters for one pull request
-// (resolveAttributionCandidates), or a stored row's own columns (attributionRowColumns, which
-// AttributePullRequests and ResolvedCandidates read). Named, so the callers cannot hand the six
-// text[] inputs over in another order. The citations and the branch's and the mentions' keys are
+// attributionColumns names the SQL inputs for the live and stored attribution queries so they
+// use the same ranking without depending on the order of their text arrays. The citations and
+// the branch's and the mentions' keys are
 // each read in two places: attributionCitedHeld reads CitedIssues, and attributionKeysHeld
 // BranchKeys, TitleKeys and CommitKeys, with the repository and the number of the pull request
 // (Repo, Number) and From, the FROM item the inputs are columns of, which their unnest joins
@@ -374,6 +379,7 @@ func citedIssues(repo string, body citebody.Body) []string {
 // attributionOneRepo or the batch's own c.pr_repo.
 type attributionColumns struct {
 	URL, TitleKeys, CitedIssues, BranchKeys, CommitKeys, BodyTrailerKeys, CommitTrailerKeys string
+	TitleOnlyKeys                                                                           string
 
 	Repo, Number, From, CitedKeys, CitedNs, HeldKeys string
 }
@@ -433,6 +439,10 @@ func attributionCandidates(c attributionColumns) string {
 		union all
 		select b.key, '` + string(sourceBranch) + `', ` + strconv.Itoa(rankBranch) + `, b.n
 			from unnest(` + c.BranchKeys + `) with ordinality b(key, n) where b.key = any(` + c.HeldKeys + `)
+		union all
+		select min(t.key), '` + string(sourceTitleBody) + `', ` + strconv.Itoa(rankSingleTitle) + `, 1
+			from unnest(` + c.TitleOnlyKeys + `) t(key) where t.key = any(` + c.HeldKeys + `)
+			having count(*) = 1
 		union all
 		select t.key, '` + string(sourceTitleBody) + `', ` + strconv.Itoa(rankBodyTrailer) + `, t.n
 			from unnest(` + c.BodyTrailerKeys + `) with ordinality t(key, n)
@@ -525,17 +535,15 @@ func attributionHeld(repo string) string {
 		` and lower(` + refs.IssueRepoResolved + `) = lower(` + repo + `), false)`
 }
 
-// attributionOneColumns are the bound parameters one pull request's candidates are read from:
-// its URL, then its first four inputs; attributionOneRepo, the sixth parameter, is the repository
-// the pull request is in, which attributionHeld reads; the seventh and the eighth are the two
-// trailer inputs. resolveAttributionCandidates binds the eight in that order. HeldKeys is cast to
-// text[] because `= any((select …))` reads a subquery's rows, and the arms compare with the one
-// array the term holds.
+// attributionOneColumns names the SQL parameters for resolveAttributionCandidates.
+// HeldKeys is cast to text[] so `= any(...)` compares with the array itself, not the
+// rows of the subquery that returns it.
 var attributionOneColumns = attributionColumns{
 	URL: "$1", TitleKeys: "$2::text[]", CitedIssues: "$3::text[]",
 	BranchKeys: "$4::text[]", CommitKeys: "$5::text[]",
 	BodyTrailerKeys: "$7::text[]", CommitTrailerKeys: "$8::text[]",
-	Repo: attributionOneRepo, Number: "0",
+	TitleOnlyKeys: "$9::text[]",
+	Repo:          attributionOneRepo, Number: "0",
 	CitedKeys: "(select h.keys from cited_held h)", CitedNs: "(select h.ns from cited_held h)",
 	HeldKeys: "(select k.keys from keys_held k)::text[]",
 }
@@ -579,7 +587,8 @@ var attributionRowColumns = attributionColumns{
 	URL: "src.url", TitleKeys: "src.attribution_title_keys", CitedIssues: "src.attribution_cited_issues",
 	BranchKeys: "src.attribution_branch_keys", CommitKeys: "src.attribution_commit_keys",
 	BodyTrailerKeys: "src.attribution_body_trailer_keys", CommitTrailerKeys: "src.attribution_commit_trailer_keys",
-	Repo: "src.repo", Number: "src.number", From: "batch src cross join lateral",
+	TitleOnlyKeys: "src.attribution_title_only_keys",
+	Repo:          "src.repo", Number: "src.number", From: "batch src cross join lateral",
 	CitedKeys: "h.keys", CitedNs: "h.ns", HeldKeys: "k.keys",
 }
 
@@ -619,7 +628,7 @@ func attributionBatchQuery() string {
 		with recursive batch as (
 			select repo, number, url, issue_key, updated_at, attribution_title_keys, attribution_cited_issues,
 				attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys,
-				attribution_commit_trailer_keys, attribution_head_repo, ` + attributionInputsUnread + ` as unread
+				attribution_commit_trailer_keys, attribution_head_repo, attribution_title_only_keys, ` + attributionInputsUnread + ` as unread
 			from delivery_pull_requests
 			where attribution_title_keys is not null
 			order by attribution_checked_at nulls first, repo, number
@@ -719,7 +728,7 @@ func resolvedCandidatesQuery() string {
 		with recursive batch as (
 			select pr.repo, pr.number, pr.url, pr.attribution_title_keys, pr.attribution_cited_issues,
 				pr.attribution_branch_keys, pr.attribution_commit_keys, pr.attribution_body_trailer_keys,
-				pr.attribution_commit_trailer_keys
+				pr.attribution_commit_trailer_keys, pr.attribution_title_only_keys
 			from unnest($1::text[], $2::int[]) as given(repo, number)
 			join delivery_pull_requests pr on pr.repo = given.repo and pr.number = given.number
 			where pr.attribution_title_keys is not null
@@ -840,7 +849,7 @@ type attributionCandidate struct {
 func (a *Attributor) resolveAttributionCandidates(ctx context.Context, db store.Queryer, repo, url string, inputs AttributionInputs) ([]attributionCandidate, error) {
 	rows, err := db.Query(ctx, a.candidatesQuery,
 		url, inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.CommitKeys, repo,
-		inputs.BodyTrailerKeys, inputs.CommitTrailerKeys)
+		inputs.BodyTrailerKeys, inputs.CommitTrailerKeys, inputs.TitleOnlyKeys)
 	if err != nil {
 		return nil, fmt.Errorf("resolve the issue of %s: %w", url, err)
 	}
