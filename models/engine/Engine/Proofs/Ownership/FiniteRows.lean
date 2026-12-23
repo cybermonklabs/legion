@@ -145,7 +145,12 @@ private theorem boundedNativeTables {s t : RuleRunner.State} {p e} (move : RuleR
     exact ⟨⟨boundedPut obligations.1, obligations.2⟩, sources⟩
   case drain =>
     cases ‹NativeDrain.Step _ _ _ _ _ _› <;>
-      first | exact ⟨obligations, sources⟩ | exact ⟨⟨boundedPut obligations.1, obligations.2⟩, sources⟩ | contradiction
+      try solve | exact ⟨obligations, sources⟩ | exact ⟨⟨boundedPut obligations.1, obligations.2⟩, sources⟩ | contradiction
+    case cancelWorkerReservation =>
+      expose_names
+      cases successor
+      · exact ⟨obligations, sources⟩
+      · exact ⟨⟨boundedPut obligations.1, obligations.2⟩, sources⟩
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact ⟨obligations, sources⟩
     case deliver delivery =>

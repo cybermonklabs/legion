@@ -518,10 +518,11 @@ private def DisposedAt (r : Runner Original) (input : InputTrace) (n issue : Nat
       (effect.kind = .start →
         (∃ id ticket, id = effect.id ∧ PendingStart (r.state n) id ticket ∧ ticket.key.issue = issue) →
         b.cancelledStart n effect.id)
-  | .transferred dl => (b.modeLedger n issue).receipts addr = none ∧ dl = effect.kind.deadline ∧
+  | .transferred dl => (b.modeLedger n issue).receipts addr = none ∧
       ∃ obligation owed, b.drainTransfer n issue addr obligation ∧
         (world (r.state n)).dispatch.obligations obligation = none ∧
         (world (r.state (n+1))).dispatch.obligations obligation = some owed ∧ owed.key.issue = issue ∧
+        dl = ((r.state n).native.drain.transferTime (timed (r.state n)) owed.key effect).clock ∧
         (∀ deadline, dl = some deadline → owed.deadline = deadline)
   | .grantHandedOver _ => False
 
@@ -535,12 +536,21 @@ private def DrainDispositionData (s : NativeDrain.State) (f g : TimedFleet.State
       (effect.kind = .start →
         (∃ ticket, f.pending effect.id ticket ∧ ticket.key.issue = issue) →
         event = .cancelStart issue effect.id)
-  | .transferred dl => (s.rows issue).receipts addr = none ∧ dl = effect.kind.deadline ∧
+  | .transferred dl => (s.rows issue).receipts addr = none ∧
       ∃ id owed, event = .transfer issue addr id ∧
         (NativeDrain.world f).dispatch.obligations id = none ∧
         (NativeDrain.world g).dispatch.obligations id = some owed ∧ owed.key.issue = issue ∧
+        dl = (s.transferTime f owed.key effect).clock ∧
         (∀ deadline, dl = some deadline → owed.deadline = deadline)
   | .grantHandedOver _ => False
+
+private theorem transferDeadlineMatches {time : NativeDrain.TransferTime} {due deadline : Nat}
+    (allowed : time.permits due) (recorded : time.clock = some deadline) : due = deadline := by
+  cases time with
+  | owed => exact allowed.trans (Option.some.inj recorded)
+  | deadlineOnly => exact allowed.trans (Option.some.inj recorded)
+  | untimed => cases recorded
+  | unavailable => cases recorded
 
 private theorem nativeDispositionData {s t : NativeDrain.State} {f g p event}
     (edge : NativeDrain.Step s f p event t g) (issue : IssueId) (addr : NativeDrain.Addr)
@@ -592,13 +602,15 @@ private theorem nativeDispositionData {s t : NativeDrain.State} {f g p event}
   case transfer =>
     expose_names
     obtain ⟨sameIssue, sameAddr, sameValue⟩ := exactWrite (s := s) (i := i) (j := issue) (address := a)
-      (disposition := .transferred effect.kind.deadline)
+      (disposition := .transferred (s.transferTime f (x.key i) effect).clock)
       (fun queried => by
         by_cases same : issue = i <;> simp [NativeDrain.State.setRows, NativeDrain.Rows.dispose, put, same]) present different
     subst issue; subst addr; subst d
-    let obligation : OwedRecord := ⟨x.key i, f.now, due⟩
-    exact ⟨openRow.1.2.2.1, effect, openRow.1.1, openRow.2, rfl,
-      id, obligation, rfl, fresh, by simp [NativeDrain.writeObligation, NativeDrain.world, put, obligation], rfl, deadline⟩
+    let time := s.transferTime f (x.key i) effect
+    let obligation : OwedRecord := ⟨x.key i, time.since f.now, due⟩
+    exact ⟨openRow.1.2.2.1, effect, openRow.1.1, openRow.2, id, obligation, rfl, fresh,
+      by simp [NativeDrain.writeObligation, NativeDrain.world, put, obligation, time], rfl, rfl,
+      fun _ kept => transferDeadlineMatches clock kept⟩
 
 theorem nativeDispositionSafety (r : Runner Original) (input : InputTrace) (n issue : Nat)
     (addr : NativeDrain.Addr) (d : OpaqueModeDrain.Disposition)
@@ -640,9 +652,9 @@ theorem nativeDispositionSafety (r : Runner Original) (input : InputTrace) (n is
       have earlier := detail.2 kind ⟨ticket, ⟨pending.1, pending.2.2.1, pending.2.2.2⟩, exactIssue⟩
       exact ⟨issue, label.trans (congrArg RuleRunner.Event.drain earlier)⟩
     | transferred dl =>
-      obtain ⟨missing, deadline, id, owed, transfer, unused, committed, exactIssue, kept⟩ := detail
+      obtain ⟨missing, id, owed, transfer, unused, committed, exactIssue, deadline, kept⟩ := detail
       exact ⟨by simpa [project, ProjectedModeLedger, configured, NativeDrain.State.ledger] using missing,
-        deadline, id, owed, label.trans (congrArg RuleRunner.Event.drain transfer), unused, committed, exactIssue, kept⟩
+        id, owed, label.trans (congrArg RuleRunner.Event.drain transfer), unused, committed, exactIssue, deadline, kept⟩
     | grantHandedOver generation => exact (ordinary generation rfl).elim
 
 #print axioms nativeDispositionSafety

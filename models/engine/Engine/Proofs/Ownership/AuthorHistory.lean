@@ -202,7 +202,10 @@ private theorem nativeAuthorOrigin {s t : RuleRunner.State} {p e}
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _› <;> exact authorsUnchanged rfl
   case drain =>
     have addressed := ‹NativeDrain.Event.cutoverIssue _ = _›
-    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first | exact authorsUnchanged rfl | cases addressed
+    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> try solve | exact authorsUnchanged rfl | cases addressed
+    case cancelWorkerReservation =>
+      expose_names
+      cases successor <;> exact authorsUnchanged rfl
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact authorsUnchanged rfl
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
