@@ -38,14 +38,16 @@ _STAMPED = {
     "dispatch_test_nats_down": ("envoy-dispatch-nats-down", "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"),
 }
 
-# The build of envoy-dispatch TestDispatchWritesOneLineForEachAcknowledgementAndRoleRoute asks
-# cmdtest for (event_lines_live_test.go, eventLinesCommand), by the main variables it sets with -X:
-# a short mark interval, and the delivery intake's lowered head-write cap and redelivery delay.
+# The build of envoy-dispatch the live line tests of event_lines_live_test.go ask cmdtest for
+# (eventLinesCommand), by the main variables it sets with -X:
+# a short mark interval, the delivery intake's lowered head-write cap and redelivery delay, and the
+# github_rate pass's first run a second after its start.
 # keep
 _EVENT_LINES = {
     "main.eventMarkIntervalBuild": "2s",
     "main.headWriteMaxDeliveriesBuild": "2",
     "main.headWriteRedeliverAfterBuild": "10ms",
+    "main.githubRateFirstAfterBuild": "1s",
 }
 
 # The build of envoy-dispatch the held-lines stop tests ask cmdtest for (log_exit_test.go,
@@ -620,16 +622,38 @@ _DISPATCH_TEST_PARTS = [
             env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY])},
         ),
     ),
-    # The live line test drives one Dispatch process through every acknowledgement and role route,
-    # longer than a shard of dispatch_test's deadline holds.
     dict(
         cases = ["TestDispatchWritesOneLineForEachAcknowledgementAndRoleRoute"],
         rule = dict(
             name = "dispatch_event_lines_test",
-            size = "medium",
-            timeout = "moderate",
+            size = "small",
+            timeout = "short",
             of = "dispatch_test",
-            deadline = 240,
+            deadline = 60,
+            services = ["postgres"],
+            shared = True,
+        ),
+    ),
+    dict(
+        cases = ["TestDispatchWritesOneLineForEachRouteItsOutboxReadsAgain"],
+        rule = dict(
+            name = "dispatch_event_lines_reread_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres"],
+            shared = True,
+        ),
+    ),
+    dict(
+        cases = ["TestDispatchWritesOneLineForTheRouteHeldBehindItsHoldersMention"],
+        rule = dict(
+            name = "dispatch_event_lines_behind_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
             services = ["postgres"],
             shared = True,
         ),

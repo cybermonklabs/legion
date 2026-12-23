@@ -30,37 +30,73 @@ import (
 // server, a test build of it (eventLinesCommand), on a NATS server and a Postgres database of the
 // test's own, with a stand-in listener and a stand-in GitHub. It keeps every line Dispatch writes
 // and makes it answer a message on each of its three service durables, hand one back and give one
-// up at the head-write cap; its outbox works out fourteen role routes, each staged by a subtest; and
-// its held durables' first lookups and its CI durable's first read on the fresh server get 10014.
-// Then it checks the lines (check), runs the docs' query files over them, and shows that each
-// control of the check fails the lines or the queries.
+// up at the head-write cap; its outbox works out ten of the fourteen role routes, each staged by a
+// subtest; and its held durables' first lookups, its CI durable's first read on the fresh server and
+// its github_rate pass's first read of ClickHouse's durable get 10014. Then it checks the lines
+// (check), runs the docs' query files over them, and shows that each control of the check fails the
+// lines or the queries (finish).
+// TestDispatchWritesOneLineForEachRouteItsOutboxReadsAgain and
+// TestDispatchWritesOneLineForTheRouteHeldBehindItsHoldersMention stage the other four routes, each
+// test on a Dispatch of its own that does not wait for the ClickHouse read, so that each test stays
+// within a short test's minute.
 // Each route's subtest runs alone too (-run '<name>/<route>'), but for deleted, which deletes the
-// row route's comment, and controls, which reads what every subtest caused.
+// row route's comment, and controls, which reads what every subtest of its test caused.
 func TestDispatchWritesOneLineForEachAcknowledgementAndRoleRoute(t *testing.T) {
 	t.Parallel()
-	rig := newEventLinesRig(t)
+	rig := newEventLinesRig(t, true)
 
 	t.Run("10014", rig.notFoundLines)
 	t.Run("acknowledgements", rig.acknowledgements)
 	t.Run("held", func(t *testing.T) { rig.plainRoute(t, "held", heldRole) })
 	t.Run("unclaimed", func(t *testing.T) { rig.plainRoute(t, "unclaimed", unclaimedRole) })
-	t.Run("unacknowledged", rig.unacknowledged)
 	t.Run("unresponsive", rig.unresponsive)
 	t.Run("echo", rig.echo)
 	t.Run("invalid", func(t *testing.T) { rig.plainRoute(t, "invalid", invalidRole) })
 	t.Run("dropped", rig.dropped)
 	t.Run("skipped", rig.skipped)
-	t.Run("blocked", rig.blocked)
-	t.Run("behind", rig.behind)
 	t.Run("row", rig.row)
 	t.Run("deleted", rig.deleted)
-	t.Run("twin", rig.twin)
 	t.Run("released", rig.released)
-	t.Run("lines", rig.checkLines)
-	t.Run("queries", rig.queries)
-	t.Run("controls", rig.controls)
+	rig.finish(t, "acknowledgements", "held", "unclaimed", "unresponsive", "echo", "invalid", "dropped", "skipped", "row", "deleted", "released")
+}
+
+// TestDispatchWritesOneLineForEachRouteItsOutboxReadsAgain runs the routes of l-v-dispatch-lines
+// whose events the outbox reads again before it settles them, as
+// TestDispatchWritesOneLineForEachAcknowledgementAndRoleRoute runs the others: the unacknowledged
+// route's forward, sent again once its holder's subject is captured again; the blocked forward,
+// read again while its holder's mention is being sent; and the twin route's event, read again after
+// its forward while its other copy waits on a mention.
+func TestDispatchWritesOneLineForEachRouteItsOutboxReadsAgain(t *testing.T) {
+	t.Parallel()
+	rig := newEventLinesRig(t, false)
+
+	t.Run("unacknowledged", rig.unacknowledged)
+	t.Run("blocked", rig.blocked)
+	t.Run("twin", rig.twin)
+	rig.finish(t, "unacknowledged", "blocked", "twin")
+}
+
+// TestDispatchWritesOneLineForTheRouteHeldBehindItsHoldersMention runs the behind route of
+// l-v-dispatch-lines, as TestDispatchWritesOneLineForEachAcknowledgementAndRoleRoute runs the
+// others: its event backs off at each read while its holder's mention is being sent, which takes
+// the longest of the routes.
+func TestDispatchWritesOneLineForTheRouteHeldBehindItsHoldersMention(t *testing.T) {
+	t.Parallel()
+	rig := newEventLinesRig(t, false)
+
+	t.Run("behind", rig.behind)
+	rig.finish(t, "behind")
+}
+
+// finish checks the lines the test's Dispatch wrote (lines), runs the query files over them
+// (queries) and runs the controls of what the test staged (controls), where staged names each
+// subtest whose answers or route the controls read.
+func (r *eventLinesRig) finish(t *testing.T, staged ...string) {
+	t.Run("lines", r.checkLines)
+	t.Run("queries", r.queries)
+	t.Run("controls", func(t *testing.T) { r.controls(t, staged) })
 	if t.Failed() {
-		t.Logf("Dispatch's output:\n%s", rig.process.Output.String())
+		t.Logf("Dispatch's output:\n%s", r.process.Output.String())
 	}
 }
 
@@ -921,22 +957,26 @@ func (r *eventLinesRun) checkQueries(t *testing.T, in linequery.Input, acks, sen
 
 // controls shows that the check fails each copy of the code the check's controls name, as the
 // lines that copy would have written, at the clause that reads what the copy changed, and each copy
-// of the query files they name.
-func (r *eventLinesRig) controls(t *testing.T) {
+// of the query files they name. staged names each subtest of the test whose answers or route the
+// controls read: a control runs in the test that staged what it reads, and a control of several
+// routes reads those of them its test staged.
+func (r *eventLinesRig) controls(t *testing.T, staged []string) {
 	lines := r.keptLines(t)
 	r.run.mu.Lock()
 	routes := maps.Clone(r.run.routes)
+	answered := slices.Clone(r.run.acks)
 	r.run.mu.Unlock()
-	for _, name := range []string{"held", "unclaimed", "unacknowledged", "unresponsive", "echo", "invalid", "dropped", "skipped", "blocked", "behind", "row", "deleted", "twin", "released"} {
-		if _, ok := routes[name]; !ok {
-			t.Fatalf("the controls read every route, and the %s route was not staged: run the whole test", name)
+	for _, name := range staged {
+		if _, ok := routes[name]; !ok && (name != "acknowledgements" || len(answered) == 0) {
+			t.Fatalf("the controls read what the %s subtest staged, which did not run: run the whole test", name)
 		}
-	}
-	if len(r.run.acks) == 0 {
-		t.Fatal("the controls read the answers to the durables, which were not staged: run the whole test")
 	}
 	if failures := r.run.check(lines); len(failures) > 0 {
 		t.Fatalf("each control copies the run's lines, which the check must pass first:\n%s", strings.Join(failures, "\n"))
+	}
+	ran := func(name string) bool { return slices.Contains(staged, name) }
+	ranOf := func(names ...string) []string {
+		return slices.DeleteFunc(names, func(name string) bool { return !ran(name) })
 	}
 	isRoute := func(line keptLine, names ...string) bool {
 		for _, name := range names {
@@ -957,7 +997,6 @@ func (r *eventLinesRig) controls(t *testing.T) {
 	}
 	r.run.mu.Lock()
 	marks := maps.Clone(r.run.marks)
-	givenUp := r.run.acks[slices.IndexFunc(r.run.acks, func(fact ackFact) bool { return fact.outcome == "give_up" })]
 	r.run.mu.Unlock()
 	// copied is the lines a copy of Dispatch writes where the run kept lines: those drop leaves, and
 	// extra, where not nil, written right after the run's line at index after. The copy's one
@@ -1008,45 +1047,71 @@ func (r *eventLinesRig) controls(t *testing.T) {
 		}
 		return failures
 	}
-	givingUp := slices.IndexFunc(lines, giveUp)
-	codeControls := []struct {
+	type codeControl struct {
 		name   string
 		copied copied
 		// want is every failure the check gives the copy, and no other: the clause that reads what
 		// the copy changed.
 		want []string
-	}{
-		{"no line for the give-up", without(func(_ int, line keptLine) bool { return giveUp(line) }),
-			[]string{answerLines(givenUp, nil)}},
-		{"an acknowledgement line beside the give_up line", withAfter(givingUp, relabel(lines[givingUp], map[string]any{"outcome": "ack"})),
-			[]string{acksBesideGiveUp(givenUp, 1)}},
-		{"the role-send line only for a forward to a held role", without(func(_ int, line keptLine) bool {
-			return isRoute(line, "unclaimed", "echo", "invalid", "dropped", "skipped", "behind")
-		}), noLine("unclaimed", "echo", "invalid", "dropped", "skipped", "behind")},
-		{"the line at each re-read of a blocked forward", withAfter(marks["blocked"]-1, lines[firstRoleSend(lines, routes["blocked"])]),
-			[]string{blockedEarly}},
-		{"the line at each read of a forward held behind its holder's mention", withAfter(marks["behind"]-1, lines[firstRoleSend(lines, routes["behind"])]),
-			[]string{behindEarly}},
-		{"no line where the batch first holds a route as a row", without(func(i int, line keptLine) bool {
-			return isRoute(line, "row") && i < marks["row deleted"]
-		}), noLine("row")},
-		{"the line at a read of a forward that waits for its unnamed attempts", withAfter(marks["row held"]-1, lines[firstRoleSend(lines, routes["row"])]),
-			[]string{rowEarly}},
-		{"no line where the batch drops a route for its holder's own mention", without(func(_ int, line keptLine) bool {
+	}
+	var codeControls []codeControl
+	if ran("acknowledgements") {
+		givenUp := answered[slices.IndexFunc(answered, func(fact ackFact) bool { return fact.outcome == "give_up" })]
+		givingUp := slices.IndexFunc(lines, giveUp)
+		codeControls = append(codeControls,
+			codeControl{"no line for the give-up", without(func(_ int, line keptLine) bool { return giveUp(line) }),
+				[]string{answerLines(givenUp, nil)}},
+			codeControl{"an acknowledgement line beside the give_up line", withAfter(givingUp, relabel(lines[givingUp], map[string]any{"outcome": "ack"})),
+				[]string{acksBesideGiveUp(givenUp, 1)}})
+	}
+	if held := ranOf("unclaimed", "echo", "invalid", "dropped", "skipped", "behind"); len(held) > 0 {
+		codeControls = append(codeControls, codeControl{"the role-send line only for a forward to a held role", without(func(_ int, line keptLine) bool {
+			return isRoute(line, held...)
+		}), noLine(held...)})
+	}
+	if ran("blocked") {
+		codeControls = append(codeControls, codeControl{"the line at each re-read of a blocked forward", withAfter(marks["blocked"]-1, lines[firstRoleSend(lines, routes["blocked"])]),
+			[]string{blockedEarly}})
+	}
+	if ran("behind") {
+		codeControls = append(codeControls, codeControl{"the line at each read of a forward held behind its holder's mention", withAfter(marks["behind"]-1, lines[firstRoleSend(lines, routes["behind"])]),
+			[]string{behindEarly}})
+	}
+	if ran("row") {
+		codeControls = append(codeControls,
+			codeControl{"no line where the batch first holds a route as a row", without(func(i int, line keptLine) bool {
+				return isRoute(line, "row") && i < marks["row deleted"]
+			}), noLine("row")},
+			codeControl{"the line at a read of a forward that waits for its unnamed attempts", withAfter(marks["row held"]-1, lines[firstRoleSend(lines, routes["row"])]),
+				[]string{rowEarly}})
+	}
+	if ran("dropped") {
+		codeControls = append(codeControls, codeControl{"no line where the batch drops a route for its holder's own mention", without(func(_ int, line keptLine) bool {
 			return isRoute(line, "dropped")
-		}), noLine("dropped")},
-		{"no line where the batch skips a route its holder's mention's intent delivered", without(func(_ int, line keptLine) bool {
+		}), noLine("dropped")})
+	}
+	if ran("skipped") {
+		codeControls = append(codeControls, codeControl{"no line where the batch skips a route its holder's mention's intent delivered", without(func(_ int, line keptLine) bool {
 			return isRoute(line, "skipped")
-		}), noLine("skipped")},
-		{"the line on the outcome of the route's event", without(func(i int, line keptLine) bool {
-			return isRoute(line, "twin") && i < marks["twin waiting"]
-		}), noLine("twin")},
-		{"the line at a re-read of the route's event after its forward", edited(func(i int, line keptLine) bool {
-			return isRoute(line, "twin") && i < marks["twin waiting"]
-		}, marks["twin waiting"], &lines[firstRoleSend(lines, routes["twin"])]), []string{twinLate}},
-		{"the line only at a route's first forward or keep", without(func(i int, line keptLine) bool {
-			return isRoute(line, "echo", "invalid", "dropped", "skipped", "behind") || (isRoute(line, "unresponsive") && i < marks["unresponsive back"])
-		}), append(noLine("echo", "invalid", "dropped", "skipped", "behind"), unresponsiveLate)},
+		}), noLine("skipped")})
+	}
+	if ran("twin") {
+		codeControls = append(codeControls,
+			codeControl{"the line on the outcome of the route's event", without(func(i int, line keptLine) bool {
+				return isRoute(line, "twin") && i < marks["twin waiting"]
+			}), noLine("twin")},
+			codeControl{"the line at a re-read of the route's event after its forward", edited(func(i int, line keptLine) bool {
+				return isRoute(line, "twin") && i < marks["twin waiting"]
+			}, marks["twin waiting"], &lines[firstRoleSend(lines, routes["twin"])]), []string{twinLate}})
+	}
+	if first := ranOf("echo", "invalid", "dropped", "skipped", "behind"); len(first) > 0 || ran("unresponsive") {
+		want := noLine(first...)
+		if ran("unresponsive") {
+			want = append(want, unresponsiveLate)
+		}
+		codeControls = append(codeControls, codeControl{"the line only at a route's first forward or keep", without(func(i int, line keptLine) bool {
+			return isRoute(line, first...) || (ran("unresponsive") && isRoute(line, "unresponsive") && i < marks["unresponsive back"])
+		}), want})
 	}
 	for _, control := range codeControls {
 		t.Run(control.name, func(t *testing.T) {
@@ -1061,14 +1126,20 @@ func (r *eventLinesRig) controls(t *testing.T) {
 	}
 	in := r.queryInput(t)
 	acks, sends := linequery.Query(t, "durable_acks.sql"), linequery.Query(t, "role_sends.sql")
-	queryControls := []struct {
+	type queryControl struct {
 		name, acks, sends string
-	}{
-		{"the give_up lines counted as acknowledgements",
-			strings.Replace(acks, "payload->>'outcome' = 'ack'", "payload->>'outcome' IN ('ack', 'give_up')", 1), sends},
-		{"every outbox line counted", acks,
+	}
+	var queryControls []queryControl
+	if ran("acknowledgements") {
+		queryControls = append(queryControls, queryControl{"the give_up lines counted as acknowledgements",
+			strings.Replace(acks, "payload->>'outcome' = 'ack'", "payload->>'outcome' IN ('ack', 'give_up')", 1), sends})
+	}
+	// Only a route with more than one line tells a count of lines from a count of routes: the
+	// unresponsive route has a line at each back-off and one at its forward.
+	if ran("unresponsive") {
+		queryControls = append(queryControls, queryControl{"every outbox line counted", acks,
 			strings.Replace(sends, "WHEN 'outbox' THEN ['outbox', payload->>'event_id', payload->>'role_route']",
-				"WHEN 'outbox' THEN ['line', payload->>'lifetime_id', payload->>'line']", 1)},
+				"WHEN 'outbox' THEN ['line', payload->>'lifetime_id', payload->>'line']", 1)})
 	}
 	for _, control := range queryControls {
 		t.Run(control.name, func(t *testing.T) {

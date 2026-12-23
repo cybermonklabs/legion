@@ -8,6 +8,9 @@ go_library(
         "listenertest.go",
         "standin.go",
     ],
+    # Binary finds the checkout it builds cmd/listener from by the pins file's runfile, since a
+    # Bazel build gives the package's source path relative to it.
+    data = ["//:bazel_pins"],
     importpath = "github.com/sjawhar/envoy/internal/listenertest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [

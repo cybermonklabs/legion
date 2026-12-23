@@ -118,6 +118,7 @@ func (t *intakeTuning) holdSchedule() (ttl, renew, poll time.Duration) {
 	}
 	return intakeHoldTTL, intakeHoldRenew, durableBindInterval
 }
+
 func tunedBy(options []IntakeOption) *intakeTuning {
 	tuning := newIntakeTuning()
 	for _, option := range options {

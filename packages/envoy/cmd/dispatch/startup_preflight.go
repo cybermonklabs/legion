@@ -83,25 +83,27 @@ func prepareStartup(build buildOptions) *startupState {
 	signals, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	ctx, cancel := context.WithCancel(signals)
 	state := &startupState{
-		env:          env,
-		boot:         boot,
-		envoyConfig:  envoyConfig,
-		serverURL:    serverURL,
-		dataDir:      dataDir,
-		appCfg:       appCfg,
-		signals:      signals,
-		stopSignals:  stopSignals,
-		grace:        build.grace,
-		marks:        build.marks,
-		holdLines:    build.holdLines,
-		serveFailure: build.serveFailure,
-		ctx:          ctx,
-		cancel:       cancel,
-		intakeLimits: build.limits,
-		met:          metrics.New(),
+		env:                  env,
+		boot:                 boot,
+		envoyConfig:          envoyConfig,
+		serverURL:            serverURL,
+		dataDir:              dataDir,
+		appCfg:               appCfg,
+		signals:              signals,
+		stopSignals:          stopSignals,
+		grace:                build.grace,
+		marks:                build.marks,
+		holdLines:            build.holdLines,
+		serveFailure:         build.serveFailure,
+		ctx:                  ctx,
+		cancel:               cancel,
+		intakeLimits:         build.limits,
+		githubRateFirstAfter: build.githubRateFirstAfter,
+		met:                  metrics.New(),
 	}
 	state.lines.Watch(signals, state.killAfter)
-	context.AfterFunc(ctx, state.stopBegan)
+	// A signal ends ctx too, and Begin then keeps the window the signal's kill opened (killAfter).
+	context.AfterFunc(ctx, state.lines.Begin)
 	return state
 }
 

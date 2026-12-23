@@ -79,10 +79,11 @@ func failedServeLinesCommand() cmdtest.Command {
 const heldStopTakes = 2 * time.Second
 
 // A stop that SIGTERM begins exits within its budget of the signal however long standard error
-// takes nothing: the Log's drain (stopLines) gives up half a second before the kill the signal's
-// time fixes, however long the ordered stop took before it. The test build holds the Log's writer,
-// as a standard error that takes nothing would, so the drain runs to that deadline, and a rename
-// waiting on a lock the test holds keeps the ordered stop going for heldStopTakes after the signal.
+// takes nothing: the Log's drain (eventline.StopWindow.StopLog) gives up half a second before the
+// kill the signal's time fixes, however long the ordered stop took before it. The test build holds
+// the Log's writer, as a standard error that takes nothing would, so the drain runs to that
+// deadline, and a rename waiting on a lock the test holds keeps the ordered stop going for
+// heldStopTakes after the signal.
 func TestASignalledStopExitsByItsBudgetWithStandardErrorHeld(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -140,25 +141,30 @@ func TestAStopAServeFailureBeganEndsItsWriteByTheFailureWithStandardErrorHeld(t 
 			p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Binary: cmdtest.BuildCommand(t, row.command)})
 			p.waitHealthy(t)
 			answered, release := holdRename(t, p, database)
-			failed := time.Now()
+			sent := time.Now()
 			if err := p.Cmd.Process.Signal(syscall.SIGUSR2); err != nil {
 				t.Fatalf("send Dispatch SIGUSR2: %v", err)
 			}
 			const stopping = "the ordered stop the Serve failure began waits for the rename, which only the release of the lock below ends"
-			testwait.Quiet(t, "Dispatch's exit", p.Exited, time.Until(failed.Add(time.Second)), stopping)
+			testwait.Quiet(t, "Dispatch's exit", p.Exited, time.Until(sent.Add(time.Second)), stopping)
 			signalled := p.Terminate(t)
-			testwait.Quiet(t, "Dispatch's exit", p.Exited, time.Until(failed.Add(heldStopTakes)), stopping)
+			testwait.Quiet(t, "Dispatch's exit", p.Exited, time.Until(sent.Add(heldStopTakes)), stopping)
 			release()
 			testwait.Receive(t, "Dispatch to exit after its Serve failure and SIGTERM with its Log's writer held", p.Exited)
 			exited := time.Now()
 			out := p.Output.String()
-			t.Logf("Dispatch exited %s after its Serve failure and %s after SIGTERM", exited.Sub(failed), exited.Sub(signalled))
 			if got := testwait.Receive(t, "the rename's answer", answered); got.err != nil || got.status != http.StatusOK {
 				t.Fatalf("the rename the ordered stop waited for answered %d (%v), want 200:\n%s", got.status, got.err, out)
 			}
-			if code := p.Cmd.ProcessState.ExitCode(); code != 1 || !strings.Contains(out, `msg="dispatch: serve"`) {
+			if code := p.Cmd.ProcessState.ExitCode(); code != 1 {
 				t.Fatalf("Dispatch exited %d, want 1 from the Serve failure its closed socket made:\n%s", code, out)
 			}
+			// The failure's own line, which Dispatch writes just before the cancel that begins the
+			// window, and not the send of SIGUSR2, which the failure follows by however long the
+			// signal and Serve's error take to arrive. No line marks the SIGTERM's arrival, so its
+			// kill counts from the send.
+			failed := p.loggedAt(t, `msg="dispatch: serve"`)
+			t.Logf("Dispatch exited %s after its Serve failure and %s after SIGTERM", exited.Sub(failed), exited.Sub(signalled))
 			end := failed.Add(failedStopWrite)
 			if kill := signalled.Add(row.grace - 500*time.Millisecond); kill.Before(end) {
 				end = kill

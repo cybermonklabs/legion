@@ -34,16 +34,19 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// The test build of Dispatch that TestDispatchWritesOneLineForEachAcknowledgementAndRoleRoute
+// The test build of Dispatch that each live line test of event_lines_live_test.go
 // starts: its marks come every eventLinesMarkEvery, so a mark follows the run's last line within
 // the run, and its delivery intake gives an envelope whose head row is not stored up at its
-// eventLinesHeadWriteCap-th delivery, each hand-back redelivered after eventLinesRedeliverAfter
+// eventLinesHeadWriteCap-th delivery, each hand-back redelivered after eventLinesRedeliverAfter;
+// its github_rate pass first runs eventLinesGitHubRateFirstAfter after its start, so a rig that
+// waits for the pass's first read of ClickHouse's durable waits that long, not up to a minute
 // (main's build settings; cmd/dispatch/BUILD.bazel declares the same build as
 // dispatch_test_event_lines).
 const (
-	eventLinesMarkEvery      = 2 * time.Second
-	eventLinesHeadWriteCap   = 2
-	eventLinesRedeliverAfter = 10 * time.Millisecond
+	eventLinesMarkEvery            = 2 * time.Second
+	eventLinesHeadWriteCap         = 2
+	eventLinesRedeliverAfter       = 10 * time.Millisecond
+	eventLinesGitHubRateFirstAfter = time.Second
 	// eventLinesRefusedHead is the pull request whose head row the test's database refuses.
 	eventLinesRefusedHead = 9301
 )
@@ -54,7 +57,8 @@ func eventLinesCommand() cmdtest.Command {
 		"-tags", serverTag, "-ldflags",
 		"-X main.eventMarkIntervalBuild=" + eventLinesMarkEvery.String() +
 			" -X main.headWriteMaxDeliveriesBuild=" + strconv.Itoa(eventLinesHeadWriteCap) +
-			" -X main.headWriteRedeliverAfterBuild=" + eventLinesRedeliverAfter.String(),
+			" -X main.headWriteRedeliverAfterBuild=" + eventLinesRedeliverAfter.String() +
+			" -X main.githubRateFirstAfterBuild=" + eventLinesGitHubRateFirstAfter.String(),
 	}}
 }
 
@@ -155,7 +159,11 @@ type eventLinesRig struct {
 	live   map[string]bool
 }
 
-func newEventLinesRig(t *testing.T) *eventLinesRig {
+// newEventLinesRig starts the rig's servers and Dispatch, marks the 10014 bound once Dispatch's
+// durables are bound, and stages the routes' issues. With clickHouse it waits first for the
+// github_rate pass's first read of ClickHouse's durable, which the 10014 clause then requires a line
+// of; a rig without it requires the line of a read only where one came before the bound.
+func newEventLinesRig(t *testing.T, clickHouse bool) *eventLinesRig {
 	t.Helper()
 	server, natsURL := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
@@ -193,17 +201,20 @@ func newEventLinesRig(t *testing.T) *eventLinesRig {
 	for _, durable := range []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable} {
 		rig.process.waitForLog(t, time.Minute, `msg="dispatch delivery: NATS consumer bound"`, "name="+durable)
 	}
-	// The pass uses its real minute clock. Waiting for its first answered read makes the
-	// ClickHouse missing-line control exercise an actual answer rather than an empty window.
-	testwait.Until(t, "Dispatch's github_rate pass to read the missing ClickHouse durable and receive 10014", func() (int, bool) {
-		reads := 0
-		for _, request := range watch.answered(time.Now()) {
-			if request.caller == clickHouseReadCaller {
-				reads++
+	// The test build runs the pass first eventLinesGitHubRateFirstAfter after its start. Waiting
+	// for its first answered read makes the ClickHouse missing-line control exercise an actual
+	// answer rather than an empty window.
+	if clickHouse {
+		testwait.Until(t, "Dispatch's github_rate pass to read the missing ClickHouse durable and receive 10014", func() (int, bool) {
+			reads := 0
+			for _, request := range watch.answered(time.Now()) {
+				if request.caller == clickHouseReadCaller {
+					reads++
+				}
 			}
-		}
-		return reads, reads > 0
-	})
+			return reads, reads > 0
+		})
+	}
 	// The answer can arrive before Dispatch stamps its line. The mark waits for those lines;
 	// taking another request snapshot afterward includes a later answer whose line crossed it.
 	bound := time.Now()

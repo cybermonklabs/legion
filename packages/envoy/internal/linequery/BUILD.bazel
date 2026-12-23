@@ -1,4 +1,10 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# keep
+_QUERY_FILE_PARTS = {
+    "linequery_roles_and_lines_test": ["TestTheQueryFilesOfRolesAndLines"],
+    "linequery_sessions_test": ["TestTheQueryFilesOfSessions"],
+}
 
 go_library(
     name = "linequery",
@@ -15,11 +21,16 @@ go_library(
 
 go_test(
     name = "linequery_test",
+    size = "small",
     srcs = [
         "gaps_test.go",
         "queries_helpers_test.go",
         "queries_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored([test for tests in _QUERY_FILE_PARTS.values() for test in tests]),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         # The DuckDB of .github/ci-tools.yaml's duckdb rows, which DUCKDB names.
         "//bazel/tools:duckdb",  # keep
@@ -27,3 +38,16 @@ go_test(
     env = {"DUCKDB": "$(rlocationpath //bazel/tools:duckdb)"},  # keep
     deps = [":linequery"],
 )
+
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "linequery_test",
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
+    )
+    for name, tests in _QUERY_FILE_PARTS.items()
+]

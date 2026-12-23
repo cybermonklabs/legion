@@ -155,6 +155,26 @@ func iapWhoami(handler http.Handler, assertion string, headers map[string]string
 	return response
 }
 
+// A test build's githubRateFirstAfterBuild is a duration above zero, and buildSettings refuses any
+// other value, naming the setting; every other build leaves it empty, which keeps the github_rate
+// pass's whole-minute schedule. It sets the package's setting, so it runs alone.
+func TestBuildSettingsReadTheGitHubRateFirstRunAndRefuseOneThatIsNoDurationAboveZero(t *testing.T) {
+	saved := githubRateFirstAfterBuild
+	t.Cleanup(func() { githubRateFirstAfterBuild = saved })
+	for value, want := range map[string]time.Duration{"": 0, "3s": 3 * time.Second} {
+		githubRateFirstAfterBuild = value
+		if build, err := buildSettings(); err != nil || build.githubRateFirstAfter != want {
+			t.Errorf("buildSettings with main.githubRateFirstAfterBuild=%q: first run after %s, err %v; want %s", value, build.githubRateFirstAfter, err, want)
+		}
+	}
+	for _, value := range []string{"soon", "0s", "-1s"} {
+		githubRateFirstAfterBuild = value
+		if _, err := buildSettings(); err == nil || !strings.Contains(err.Error(), "main.githubRateFirstAfterBuild=") {
+			t.Errorf("buildSettings with main.githubRateFirstAfterBuild=%q: err %v, want the setting's refusal", value, err)
+		}
+	}
+}
+
 func TestResolveBootConfigReadsIAPIdentity(t *testing.T) {
 	t.Parallel()
 	boot, err := resolveBootConfig(envGetter(iapIdentityEnvironment(map[string]string{"DISPATCH_IDENTITY": " iap "})))

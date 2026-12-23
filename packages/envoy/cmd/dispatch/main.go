@@ -36,18 +36,25 @@ var (
 	// (startupState.listen), which ends Serve with an error as a socket that fails does, so that a
 	// test sees the stop a Serve failure begins.
 	serveFailureBuild string
+	// githubRateFirstAfterBuild, a duration, runs the github_rate pass first that long after it
+	// starts, where every other build waits for the next whole minute (githubrateevents.Pass.Run),
+	// so that a test sees the pass's first read of ClickHouse's durable without waiting out the
+	// minute.
+	githubRateFirstAfterBuild string
 )
 
 // buildOptions are what the build's settings ask of the process: the options of its Log, whether
 // its writer is held (holdLinesBuild), the delivery intake's limits, the runtime's grace after a
-// signal, stopGrace unless the build sets stopGraceBuild, and whether SIGUSR2 closes the served
-// socket (serveFailureBuild).
+// signal, stopGrace unless the build sets stopGraceBuild, whether SIGUSR2 closes the served socket
+// (serveFailureBuild), and how long after its start the github_rate pass first runs, zero for the
+// next whole minute (githubRateFirstAfterBuild).
 type buildOptions struct {
-	marks        []eventline.Option
-	holdLines    bool
-	limits       delivery.IntakeLimits
-	grace        time.Duration
-	serveFailure bool
+	marks                []eventline.Option
+	holdLines            bool
+	limits               delivery.IntakeLimits
+	grace                time.Duration
+	serveFailure         bool
+	githubRateFirstAfter time.Duration
 }
 
 // buildSettings is what the build's settings ask for, or why a setting does not parse.
@@ -93,6 +100,13 @@ func buildSettings() (buildOptions, error) {
 		}
 		build.serveFailure = true
 	}
+	if githubRateFirstAfterBuild != "" {
+		after, err := time.ParseDuration(githubRateFirstAfterBuild)
+		if err != nil || after <= 0 {
+			return buildOptions{}, fmt.Errorf("main.githubRateFirstAfterBuild=%q is no duration above zero", githubRateFirstAfterBuild)
+		}
+		build.githubRateFirstAfter = after
+	}
 	return build, nil
 }
 
@@ -120,14 +134,15 @@ func main() {
 }
 
 // serveDispatch serves Dispatch (runDispatch) inside the process's Log, which stops as it returns
-// (stopLines); each exit that does not return stops it first (exit).
+// by the server's stop window (startupState.lines); each exit that does not return stops it first
+// (exit).
 func serveDispatch(build buildOptions) {
 	startup := prepareStartup(build)
 	startLines(startup.marks)
 	if startup.holdLines {
 		eventline.HoldWriter(nil, nil)
 	}
-	defer startup.stopLines()
+	defer startup.lines.StopLog()
 	runDispatch(startup)
 }
 
@@ -156,16 +171,11 @@ func startLines(marks []eventline.Option) {
 	eventline.Start(eventline.Dispatch, replica, marks...)
 }
 
-// stopLines stops the server's Log by the server's stop window (startupState.lines), writing what
-// it still holds queued.
-func (state *startupState) stopLines() {
-	state.lines.StopLog()
-}
-
-// exit stops the server's Log (stopLines) and exits with code. Each exit of the server after its
-// Log starts takes it, since os.Exit runs no deferred call, main's stop of the Log among them.
+// exit stops the server's Log by the server's stop window (startupState.lines), writing what it
+// still holds queued, and exits with code. Each exit of the server after its Log starts takes it,
+// since os.Exit runs no deferred call, main's stop of the Log among them.
 func (state *startupState) exit(code int) {
-	state.stopLines()
+	state.lines.StopLog()
 	os.Exit(code)
 }
 
@@ -178,16 +188,6 @@ func (state *startupState) killAfter(arrived time.Time) time.Time {
 		return time.Time{}
 	}
 	return arrived.Add(state.grace)
-}
-
-// stopBegan opens the server's stop window as the process context ends with no signal: a Serve
-// failure, a refusal by the registry of live server processes or an exit of the boot, each of which
-// cancels it. A signal leaves its own error as the context's cause, and puts its kill into the
-// window itself (killAfter).
-func (state *startupState) stopBegan() {
-	if context.Cause(state.ctx) == context.Canceled {
-		state.lines.Begin()
-	}
 }
 
 func runDispatch(startup *startupState) {

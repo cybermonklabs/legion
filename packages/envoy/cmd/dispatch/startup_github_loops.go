@@ -189,8 +189,18 @@ func (startup *startupState) startGitHubLoops() {
 		slog.Info("dispatch: publishing the process's GitHub API use every minute", "process", identity.Process, "deployment", identity.Deployment)
 		go func() {
 			defer close(gitHubRateStopped)
-			githubRatePass(busGitHubRate(natsClient), busGitHubRateReady(natsClient), gitHubCalls, rateScopes, identity,
-				startup.githubRatePublications, nil, func() time.Time { return startup.exitDeadline }, slog.Default()).Run(rates)
+			pass := githubRatePass(busGitHubRate(natsClient), busGitHubRateReady(natsClient), gitHubCalls, rateScopes, identity,
+				startup.githubRatePublications, nil, func() time.Time { return startup.exitDeadline }, slog.Default())
+			if after := startup.githubRateFirstAfter; after > 0 {
+				first := time.NewTimer(after)
+				select {
+				case <-rates.Done():
+					first.Stop()
+				case at := <-first.C:
+					pass.Once(rates, at)
+				}
+			}
+			pass.Run(rates)
 		}()
 	} else {
 		gitHubCalls.SetAccumulator(nil, false)

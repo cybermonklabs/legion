@@ -583,23 +583,48 @@ func TestAStartsLogDrainEndsInsideItsStopWindowWhileItsOutputIsHeld(t *testing.T
 			if code := command.ProcessState.ExitCode(); code != want {
 				t.Fatalf("legion start exited %d after its %s, want %d: %s", code, row.signal, want, logs.String())
 			}
-			end := signalled.Add(failedWrite)
+			// From the child's own lines, not from the sends above, which a signal's arrival and the
+			// stand-in's stop follow by however long the machine takes to deliver them.
+			began := loggedTime(t, logs.String(), standInStopBegins)
+			arrived := loggedTime(t, logs.String(), signalArrived)
+			end := began.Add(failedWrite)
 			if row.signal == syscall.SIGTERM {
-				end = signalled.Add(row.grace - exitAfter)
+				end = arrived.Add(row.grace - exitAfter)
 			}
-			if row.fails && failed.Add(failedWrite).Before(end) {
-				end = failed.Add(failedWrite)
+			if row.fails && began.Add(failedWrite).Before(end) {
+				end = began.Add(failedWrite)
 			}
 			if at.Before(end) || !at.Before(end.Add(exitAfter)) {
-				t.Fatalf("legion start exited %s after its %s, want from %s to %s: %s", at.Sub(signalled), row.signal, end.Sub(signalled), end.Add(exitAfter).Sub(signalled), logs.String())
+				t.Fatalf("legion start exited %s after its %s arrived, want from %s to %s: %s", at.Sub(arrived), row.signal, end.Sub(arrived), end.Add(exitAfter).Sub(arrived), logs.String())
 			}
 		})
 	}
 }
 
+// loggedTime is the time, in RFC 3339, that the line of logs that begins with marker names after it.
+func loggedTime(t *testing.T, logs, marker string) time.Time {
+	t.Helper()
+	for line := range strings.Lines(logs) {
+		if stamp, ok := strings.CutPrefix(strings.TrimSpace(line), marker); ok {
+			at, err := time.Parse(time.RFC3339Nano, stamp)
+			if err != nil {
+				t.Fatalf("read the time of %q: %v", line, err)
+			}
+			return at
+		}
+	}
+	t.Fatalf("legion start wrote no line that begins %q: %s", marker, logs)
+	return time.Time{}
+}
+
 const (
 	standInServes = "legion daemon stand-in serves until its stop"
 	standInStop   = 3 * time.Second
+	// standInStopBegins and signalArrived begin the lines the held-lines start writes, each with a
+	// time after it: when the stand-in's stop began, just before it opens the stop window, and
+	// when a signal that the window took arrived.
+	standInStopBegins = "legion daemon stand-in's stop begins at "
+	signalArrived     = "legion start's stop window took a signal that arrived at "
 )
 
 func startWithItsLinesHeld(window string) int {
@@ -619,6 +644,7 @@ func startWithItsLinesHeld(window string) int {
 		case <-failure:
 			served = errors.New("serve the API on the stand-in's address: its socket failed")
 		}
+		fmt.Fprintf(logs, "%s%s\n", standInStopBegins, time.Now().Format(time.RFC3339Nano))
 		stopBegan()
 		lines := time.NewTicker(100 * time.Millisecond)
 		defer lines.Stop()
@@ -639,7 +665,11 @@ func startWithItsLinesHeld(window string) int {
 	}
 	os.Stderr = held
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	startLines.Watch(ctx, killAfterSIGTERM(ctx, grace))
+	kill := killAfterSIGTERM(ctx, grace)
+	startLines.Watch(ctx, func(arrived time.Time) time.Time {
+		fmt.Fprintf(logs, "%s%s\n", signalArrived, arrived.Format(time.RFC3339Nano))
+		return kill(arrived)
+	})
 	code := run(ctx, os.Args, os.Stdout, logs)
 	stop()
 	runtime.KeepAlive(read)

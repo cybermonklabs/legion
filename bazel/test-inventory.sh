@@ -27,6 +27,8 @@ tools/bazelci/cmd/ci-size/testdata/cases/* the case trees that TestCases of ci-s
 docs/research/internet-of-cognition/check.test.sh no job runs it today: the self-test of a research deliverable
 packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs it today: the tests of the benchmark farm behind //go:build farm, which r7.sh and r8.sh build with go test -c -tags farm by hand
 packages/envoy/cmd/dispatch/proof_failover_test.go no CI job runs it: the DPoP proof-store failover drill behind //go:build failover runs with go test -tags failover,multiprocess in an external build Job as a before-merge check
+packages/envoy/internal/headadds/*_test.go no CI job runs it: the l-v-no-counters comparison behind //go:build headadds runs base and head builds of the four programs with go test -tags headadds by hand as a before-merge check
+packages/envoy/internal/measurebounds/census/programs_test.go no CI job runs it: the census of each JetStream API call site of the four programs, whose go list -deps -export over them took 131-155 s on the remote runner, runs with go test as the t-jsapi before-merge guard
 '
 
 excluded_patterns=()
