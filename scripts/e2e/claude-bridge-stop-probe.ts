@@ -3,7 +3,6 @@ import { appendFileSync, readFileSync, readlinkSync, writeFileSync } from "node:
 import type { Readable } from "node:stream";
 
 export function record(path: string, channel: string, line: string, pid?: number) {
-  // A single O_APPEND write puts this row in the same timeline as the driver's socket/RPC rows.
   appendFileSync(path, `${JSON.stringify({ ms: Date.now(), channel, pid, line })}\n`);
 }
 
@@ -44,9 +43,6 @@ async function tap() {
   record(trace, "tap", JSON.stringify({ launcherPid: child.pid }));
   let pid: number | undefined;
   const redact = (line: string) => line.replaceAll(key, "[model key removed]");
-  // bunx can fork rather than exec. The real native process identifies itself in initialize's
-  // reply and in the per-process messaging socket named in each step's init. Keep its identity
-  // with the following rows; any earlier rows belong to this same launch, not to bunx's PID.
   readLines(child.stdout, (line, newline) => {
     try {
       const row = JSON.parse(line);
@@ -61,7 +57,6 @@ async function tap() {
         pid = reported;
     } catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
-      // The bridge receives non-JSON output verbatim too.
     }
     const captured = redact(line);
     record(trace, "claude.out", captured, pid);
@@ -80,7 +75,6 @@ async function tap() {
   process.stdin.on("end", () => child.stdin.end());
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     process.on(signal, () => {
-      // The native child shares the process group, but the bridge can signal this tap alone.
       if (pid !== undefined && pid !== child.pid && claudeExecutable(pid))
         process.kill(pid, signal);
       child.kill(signal);

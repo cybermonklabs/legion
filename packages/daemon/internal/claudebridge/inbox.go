@@ -16,29 +16,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 )
 
-// InboxVariable names the inbox socket in Claude Code's environment, which its MCP servers inherit:
-// packages/claude-envoy's channel server writes each Envoy delivery there instead of a channel
-// notification, which Claude Code's print mode never delivers.
 const InboxVariable = "LEGION_CLAUDE_INBOX"
 
-// InboxStopVariable equals InboxVariable's value only when this bridge accepts stop and turns
-// lines. An inherited value naming an older bridge's parent socket does not advertise support.
 const InboxStopVariable = "LEGION_CLAUDE_INBOX_STOP"
 
-// InboxDelivery is one rendered Envoy delivery written to the inbox. InboxAnswer is ok once Claude
-// Code has taken the delivery (the bridge's echoed); otherwise it carries the error of the step's
-// end, the process's exit or a Stop's withdrawal. An error does not prove the delivery was never
-// taken.
 type InboxDelivery struct {
-	ID      string `json:"id"`
-	Content string `json:"content"`
-	Message string `json:"message,omitempty"` // Dispatch id of a person's message
-	// Blocks is the delivery as Claude Code's own content blocks, which a line carries where the
-	// delivery is more than its text: a person's own message and the pictures it embeds
-	// (packages/claude-envoy, src/legion-inbox.ts). The bridge reads none of it — each block goes
-	// to Claude Code as it came — and Content stays the delivery's text, so a line without the
-	// field is the line it always was and a bridge of any age delivers the text.
-	Blocks []json.RawMessage `json:"blocks,omitempty"`
+	ID      string            `json:"id"`
+	Content string            `json:"content"`
+	Message string            `json:"message,omitempty"`
+	Blocks  []json.RawMessage `json:"blocks,omitempty"`
 }
 
 type InboxAnswer struct {
@@ -47,12 +33,9 @@ type InboxAnswer struct {
 	Error     string    `json:"error,omitempty"`
 	Code      string    `json:"code,omitempty"`
 	Outcome   string    `json:"outcome,omitempty"`
-	Withdrawn *[]string `json:"withdrawn,omitempty"` // present (possibly empty) for stopped only
+	Withdrawn *[]string `json:"withdrawn,omitempty"`
 }
 
-// inbox is the bridge's listener: a unix socket in a directory of its own, 0700, so only this user
-// reaches it, made under the system's temporary directory because a socket's path is bounded (108
-// bytes on Linux) and a claim's directory under a state directory need not fit.
 type inbox struct {
 	dir      string
 	path     string
@@ -60,39 +43,27 @@ type inbox struct {
 	wg       sync.WaitGroup
 }
 
-// inboxDirPrefix names the inbox's directory, which os.MkdirTemp makes under inboxBase, and
-// inboxSocketName the socket the bridge binds in it.
 const (
 	inboxDirPrefix  = "legion-claude-"
 	inboxSocketName = "inbox.sock"
 )
 
-// InboxLongestPath is the longest path the bridge makes under its inbox's base, written relative
-// to it: the inbox directory and the socket in it. The ten digits are os.MkdirTemp's own suffix at
-// its widest, a random number below 1e10. A test that hands this to testtmp.Dir as the room the
-// TMPDIR it places needs finds the inbox in that directory (inboxBase).
 const InboxLongestPath = inboxDirPrefix + "0123456789" + "/" + inboxSocketName
 
-// inboxFallbackBase is the inbox's base where TMPDIR leaves no room for it: the temporary
-// directory a process with no TMPDIR already uses, short on every system.
 const inboxFallbackBase = "/tmp"
 
-// inboxBase is the directory the inbox's own is made in: the process TMPDIR where InboxLongestPath
-// under it fits a unix socket's address, whose sun_path holds the path and its terminating zero,
-// and inboxFallbackBase otherwise. Measured against the widest suffix, the choice never depends on
-// os.MkdirTemp's draw, and the bind never fails on the path's length.
-func inboxBase() string {
-	base := os.TempDir()
+func inboxBase(base string) string {
+	if base == "" {
+		base = os.TempDir()
+	}
 	if len(base)+len("/"+InboxLongestPath) < len(syscall.RawSockaddrUnix{}.Path) {
 		return base
 	}
 	return inboxFallbackBase
 }
 
-// listenInbox opens the inbox and serves it until close, handing each request to the loop; clock
-// is the bridge's (Config.Clock), which the flush of what a client is owed runs on.
-func listenInbox(events chan<- event, stop <-chan struct{}, clock Clock, logger *log.Logger) (*inbox, error) {
-	dir, err := os.MkdirTemp(inboxBase(), inboxDirPrefix)
+func listenInbox(tempDir string, events chan<- event, stop <-chan struct{}, clock Clock, logger *log.Logger) (*inbox, error) {
+	dir, err := os.MkdirTemp(inboxBase(tempDir), inboxDirPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("make the inbox directory: %w", err)
 	}
@@ -125,25 +96,17 @@ func listenInbox(events chan<- event, stop <-chan struct{}, clock Clock, logger 
 }
 
 const (
-	// inboxPending bounds the deliveries one client has sent and the bridge has not yet answered;
-	// past it the inbox reads that client's next line once the oldest is answered.
-	inboxPending = 64
-	// inboxFlushTimeout bounds writing what a client is owed once the inbox closes: the answers
-	// the loop gave before closing it, each one short line a reading client takes at once.
+	inboxPending      = 64
 	inboxFlushTimeout = 100 * time.Millisecond
 	malformedDelivery = "an inbox delivery is one JSON object with an id and content"
 )
 
-// A released binary keeps inboxFlushTimeout. A test running stand-ins gives the flush its deadline
-// through programbound.
 var inboxFlushTimeoutBound = inboxFlushTimeout
 
 func init() {
 	programbound.Register(&inboxFlushTimeoutBound)
 }
 
-// owed is one response in the order the client wrote its inbox lines. A turns watch takes
-// over that connection after all earlier replies, if any.
 type owed struct {
 	id     string
 	answer <-chan InboxAnswer
@@ -152,7 +115,7 @@ type owed struct {
 
 type turnWatch struct {
 	id       string
-	updates  chan string // the bridge's turn id, or "" when no turn runs
+	updates  chan string
 	dropped  chan struct{}
 	peerGone chan struct{}
 }
@@ -165,9 +128,6 @@ func (d delivery) respond(err error) {
 	d.answer <- answer
 }
 
-// serveInbox reads a client's lines as they arrive and writes each response in input order.
-// On shutdown the loop has already answered every request it accepted; those answers may
-// flush within inboxFlushTimeout on clock even after the reader is unblocked.
 func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock Clock, logger *log.Logger) {
 	served, readerDone := make(chan struct{}), make(chan struct{})
 	defer func() {
@@ -216,7 +176,6 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			var request event
 			var watch *turnWatch
 			var refusal string
-			// The kind decides what the line is, and so what it must name and how it is refused.
 			switch err := json.Unmarshal(line, &d); {
 			case err != nil:
 				refusal = malformedDelivery
@@ -241,8 +200,6 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			if watch != nil {
 				next = owed{id: d.ID, watch: watch}
 			}
-			// Reserve the response slot before handing the loop the request; it can
-			// then settle the response even if it closes the inbox immediately.
 			select {
 			case pending <- next:
 			case <-served:
@@ -251,8 +208,6 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 				return
 			}
 			if watch != nil {
-				// No more requests are read on a watch connection. A byte or EOF
-				// closes it, including a write already blocked on an unread update.
 				_, _ = reader.ReadByte()
 				close(watch.peerGone)
 				_ = conn.Close()
@@ -290,8 +245,6 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 	}
 }
 
-// serveTurns writes only on the connection's handler. A slow reader is dropped when its
-// update queue fills; closing the socket releases both the writer and disconnect reader.
 func serveTurns(conn net.Conn, encoder *json.Encoder, w *turnWatch, hand func(event) bool, stop <-chan struct{}) {
 	if !hand(event{watch: w}) {
 		return
@@ -329,8 +282,6 @@ func serveTurns(conn net.Conn, encoder *json.Encoder, w *turnWatch, hand func(ev
 	}
 }
 
-// close stops accepting, waits for every client, which closing stop ends, and removes the socket's
-// directory.
 func (in *inbox) close() {
 	_ = in.listener.Close()
 	in.wg.Wait()

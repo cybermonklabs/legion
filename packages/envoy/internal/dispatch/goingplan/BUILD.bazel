@@ -1,0 +1,37 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "goingplan",
+    srcs = [
+        "observe.go",
+        "plan.go",
+        "rules.go",
+        "status_options.go",
+        "store.go",
+        "translate.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/goingplan",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/going/agentwire",
+        "//packages/envoy/internal/dispatch/goingrun",
+        "//packages/envoy/internal/dispatch/goingtools",
+        "//packages/envoy/internal/dispatch/toolspec",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "goingplan_test",
+    srcs = [
+        "observe_test.go",
+        "plan_test.go",
+        "translate_test.go",
+    ],
+    embed = [":goingplan"],
+    deps = [
+        "//packages/envoy/going/agentwire",
+        "//packages/envoy/internal/dispatch/goingrun",
+        "//packages/envoy/internal/dispatch/model",
+    ],
+)

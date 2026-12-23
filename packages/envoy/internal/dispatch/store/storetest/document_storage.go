@@ -11,12 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// DocumentStorage is every row of database's document storage as it stands, one line each,
-// sorted: each doc_updates row by its document and version, with the transaction that wrote it
-// (xmin), its content_changed and a hash of its bytes, and each doc_compaction_owed,
-// artifact_versions and doc_settlements_pending row, each with the transaction that wrote it. Two
-// readings are equal only where no row of them was written, rewritten or deleted between the two.
-// It reads through the pool, so it sees only what committed.
 // kept for one release: decisions-step
 func DocumentStorage(t testing.TB, database *store.Store) []string {
 	t.Helper()
@@ -38,9 +32,6 @@ func DocumentStorage(t testing.TB, database *store.Store) []string {
 	return stored
 }
 
-// RequireDocumentStorageAsStored fails t unless database's document storage reads as before
-// (DocumentStorage), naming each row gone or rewritten since and each row new since; during names
-// what ran between the two readings, for the failure.
 // kept for one release: decisions-step
 func RequireDocumentStorageAsStored(t testing.TB, database *store.Store, before []string, during string) {
 	t.Helper()

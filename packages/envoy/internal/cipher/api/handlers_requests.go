@@ -96,7 +96,7 @@ func writeProfileRefusal(w http.ResponseWriter, err error) bool {
 
 // projectAccessUnavailable is the one sentence a session reads for a 503
 // PROJECT_ACCESS_UNAVAILABLE. It names no project: what the K3 client answered names the tag's
-// project key ("dispatch answered /api/v1/access/projects/PRIV 503"), and the broker names no
+// project key ("dispatch answered /api/v1/projects/PRIV/membership 503"), and the broker names no
 // project to a session, so that text goes to the broker's log alone
 // (writeProjectAccessUnavailable).
 const projectAccessUnavailable = "the broker could not ask Dispatch about the project of a requested secret, so nothing was decided or released; ask again once Dispatch answers"
@@ -311,22 +311,15 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 		writeError(w, http.StatusBadRequest, "MIXED_APPROVERS", err.Error())
 		return
 	case errors.As(err, &bounded):
-		// A secret's max-grant tag, or a judge key's judge seconds, bounds the lifetime its
-		// request may sign; the answer names that bound for a client to ask within.
 		writeLifetimeRefusal(w, http.StatusBadRequest, "GRANT_REQUIRES_LIFETIME", err.Error(), bounded.MaxSeconds)
 		return
 	case errors.Is(err, requests.ErrGrantRequiresLifetime):
-		// The same refusal where no bound was carried with it.
 		writeError(w, http.StatusBadRequest, "GRANT_REQUIRES_LIFETIME", err.Error())
 		return
 	case errors.Is(err, requests.ErrReplacedGrantUnknown):
-		// The answer for an id no grant has, given alike for another session's grant and a
-		// revoked or expired one, so the session learns nothing of a grant not its own.
 		writeError(w, http.StatusNotFound, "NOT_FOUND", "no such grant")
 		return
 	case errors.Is(err, requests.ErrReplacedGrantNeverEnds):
-		// The session's own grant lasts until its session ends, so it needs no successor and no
-		// grant can end later; nothing was reused or written.
 		writeError(w, http.StatusBadRequest, "GRANT_NEVER_ENDS", err.Error())
 		return
 	case errors.As(err, &noProgress):
@@ -342,40 +335,24 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 		writeError(w, http.StatusBadRequest, "SESSION_ID_INPUT", err.Error())
 		return
 	case errors.Is(err, policy.ErrServedOnlyAsProfiles):
-		// A source asked for by its own name, which profiles of other names use: the message
-		// names those the policy serves, so the caller asks for one of those instead, or says
-		// that the policy refuses each of them. It is final, as UNKNOWN_SECRET is, and asked
-		// before that code, since the policy's error is that one too.
 		writeError(w, http.StatusForbidden, "SERVED_ONLY_AS_PROFILES", err.Error())
 		return
 	case errors.Is(err, policy.ErrProfileRefused):
-		// A profile the policy refuses against its source, or a github-app secret no profile
-		// names: the message gives the reason and its detail, which the profiles file or the
-		// source's tags fix.
 		writeError(w, http.StatusForbidden, "PROFILE_REFUSED", err.Error())
 		return
 	case errors.Is(err, policy.ErrUnknownSecret):
 		writeError(w, http.StatusBadRequest, "UNKNOWN_SECRET", err.Error())
 		return
 	case errors.Is(err, requests.ErrProjectAccessUnavailable):
-		// A requested secret belongs to a Dispatch project, and the broker could not ask Dispatch
-		// about it. Nothing was decided; the same request succeeds once Dispatch answers.
 		writeProjectAccessUnavailable(w, "create request", err)
 		return
 	case errors.Is(err, policy.ErrPendingValue):
-		// A secret `agent-secrets secret create` made and has not yet filled: not final, unlike
-		// UNKNOWN_SECRET, so the caller may ask again once the owner stores the value.
 		writeError(w, http.StatusBadRequest, "PENDING_VALUE", err.Error())
 		return
 	case errors.Is(err, pgx.ErrNoRows):
-		// The proof was verified moments ago against a live enrollment, but it was revoked (or
-		// its lease lapsed) before Create read it or locked it to write — the same race
-		// enroll.Renew guards against. The caller's proof is no longer good for anything.
 		writeError(w, http.StatusUnauthorized, "PROOF_INVALID", "enrollment is not live")
 		return
 	case writeMemberKindUncheckable(w, "the secret request", err):
-		// The broker could not learn whether Dispatch calls the session's person a restricted
-		// member, so it decides nothing and writes no request: 503, and the session asks again.
 		return
 	case err != nil:
 		writeInternal(w, "create request", err)
@@ -766,34 +743,19 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, enrollmentI
 		writeError(w, http.StatusNotFound, "SECRET_NOT_IN_STORE", err.Error())
 		return
 	case errors.Is(err, requests.ErrMintedOnly):
-		// A stored secret under a proxy block of kind dpop: that name is a capability the broker
-		// mints and holds, and nothing of the stored value is released, to the session or to the
-		// proxy. The refusal is the policy's, never a fault of the broker's.
 		writeError(w, http.StatusForbidden, "MINTED_ONLY", err.Error())
 		return
 	case err != nil && errors.Is(r.Context().Err(), context.Canceled):
-		// The caller went away first, so whatever its leaving cut short failed on it, not on the
-		// broker: no "read grant values failed", and no mint failure line unless the minter
-		// refused the stored value, which the release logs and refuses whoever waits
-		// (requests.MintFailedMessage).
 		answer.FromWriter(w).NoteCallerEnded()
 		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before the release finished; send it again")
 		return
 	case errors.Is(err, requests.ErrMintFailed):
-		// The type's upstream (GitHub or Google) refused or failed a mint the profile's scope is
-		// not at fault for: an App with no installation, a Google login that needs a new sign-in,
-		// an upstream that could not be asked. Its message says why and never holds the stored
-		// value.
 		writeError(w, http.StatusBadGateway, "MINT_FAILED", err.Error())
 		return
 	case errors.Is(err, requests.ErrProjectAccessUnavailable):
-		// The grant holds a secret of a Dispatch project, which is checked again on every release,
-		// and Dispatch did not answer. Nothing was released and the grant stays live.
 		writeProjectAccessUnavailable(w, "read grant values", err)
 		return
 	case writeMemberKindUncheckable(w, "the release", err):
-		// As the request route answers it: nothing is released while the broker cannot learn
-		// whether the session's person is a restricted member.
 		return
 	case err != nil:
 		writeInternal(w, "read grant values", err)
@@ -804,8 +766,6 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, enrollmentI
 		values = map[string]string{}
 	}
 	if narrowing != nil {
-		// The answer a released client reads: its values and the narrowing applied, nothing
-		// it does not know.
 		writeJSON(w, http.StatusOK, grantValuesResponse{ExpiresAt: release.Expires, Values: values,
 			GitHubApp: &gitHubAppAnswer{Owner: narrowing.Owner, Repositories: narrowing.Repositories, ReadOnly: narrowing.ReadOnly}})
 		return
