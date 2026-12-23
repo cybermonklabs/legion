@@ -163,7 +163,7 @@ func writeBoundProject(b testing.TB, handler http.Handler) {
 // answers 409 POSSIBLE_DUPLICATE to the upload's issue inside the first round and to every path
 // from the second round on, since `go test -count 10` re-invokes each sub-benchmark against the
 // same server and the same database, and A6's own command is exactly that run at the base and at
-// the head (TestTheWriteBoundBenchmarksOpenTheirIssues holds this).
+// the head.
 func writeBoundIssue(b testing.TB, handler http.Handler, title string) struct {
 	Key               string `json:"key"`
 	PrimaryArtifactID string `json:"primary_artifact_id"`

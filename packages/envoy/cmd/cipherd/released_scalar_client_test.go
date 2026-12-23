@@ -228,7 +228,6 @@ func (c scalarCaptures) write(t *testing.T, shape string, observed scalarObserva
 	if err := os.WriteFile(path, append(raw, '\n'), 0o600); err != nil {
 		t.Fatalf("write the %s capture: %v", shape, err)
 	}
-	// WriteFile keeps the mode of a file already there, and the umask can narrow a new one.
 	if err := os.Chmod(path, 0o600); err != nil {
 		t.Fatalf("make the %s capture mode 0600: %v", shape, err)
 	}
@@ -266,8 +265,9 @@ func requireHeld(t *testing.T, result releasedScalarResult, who string) {
 // listener refuses a held caller after verification, not the verifier. A passed deadline verifies
 // and the release's own Lapsed judges it lapsed, so no reader of that release takes it for a fresh
 // admission.
+//
+//nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (the 6 s not_held_until).
 func TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (the 6 s not_held_until).
 	const heldPerson, deadlinePerson, passedPerson = "ivy@example.com", "dan@example.com", "lee@example.com"
 	client := openReleasedScalarClient(t)
 	databaseURL := storetest.URL(t)
@@ -288,7 +288,6 @@ func TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer(t *testing.T) {
 	token := live.exchanged(t, form)
 	ended := live.exchanged(t, form)
 	live.revoked(t, ended, oauthwire.ExchangeClientID, apiToken)
-	// introspected's own checks, made here so the capture keeps the request's send time and body.
 	sent := time.Now()
 	status, answer, body := live.scalarAnswer(t, token, apiToken)
 	if status != http.StatusOK {
@@ -319,14 +318,11 @@ func TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer(t *testing.T) {
 	heldKey, heldToken := releasedSession(t, gate.Addr, apiToken, heldPerson, "released-client-ivy")
 	deadlineKey, deadlineToken := releasedSession(t, gate.Addr, apiToken, deadlinePerson, "released-client-dan")
 	passedKey, passedToken := releasedSession(t, gate.Addr, apiToken, passedPerson, "released-client-lee")
-	// Each login asked the hold gate about its person. A fresh process reads each changed hold
-	// decision instead of sleeping out the cache.
 	stopBroker(t, gate)
 	dispatch.SetHeld(heldPerson, true)
 	gate = startBroker(t, brokerOptions{Binary: binary, Env: append(gateEnv, "BROKER_HOLD_REQUIRES_DEADLINE=true")})
 	gate.Await(t, "token exchange")
 	gated := newPlainBroker(gate.Addr)
-	// Set the deadline after boot, before this process's first read of this person.
 	deadline := time.Now().Add(6 * time.Second)
 	dispatch.SetNotHeldUntil(deadlinePerson, deadline)
 	status, answer, _ = gated.scalarAnswer(t, deadlineToken, apiToken)
@@ -343,7 +339,6 @@ func TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer(t *testing.T) {
 	}
 	requireHeld(t, client.verify(t, gated.base, apiToken, heldKey, heldToken)[0], heldPerson)
 
-	// A fresh gate reads Dispatch's already-passed deadline without waiting for wall time.
 	stopBroker(t, gate)
 	dispatch.SetNotHeldUntil(passedPerson, time.Now().Add(-time.Hour))
 	gate = startBroker(t, brokerOptions{Binary: binary, Env: append(gateEnv, "BROKER_HOLD_REQUIRES_DEADLINE=true")})
@@ -367,8 +362,9 @@ func TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer(t *testing.T) {
 // and deadline answers as it reads the candidate's: verified, held caller reported held, and the
 // future deadline not lapsed. --with-broker builds this binary from the same released source as
 // the client.
+//
+//nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (the 6 s not_held_until).
 func TestThePreviousScalarProducerResponse(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (the 6 s not_held_until).
 	const heldPerson, deadlinePerson = "ivy@example.com", "dan@example.com"
 	client := openReleasedScalarClient(t)
 	binary := filepath.Join(client.dir, "envoy-broker")
@@ -382,7 +378,6 @@ func TestThePreviousScalarProducerResponse(t *testing.T) {
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
 	_, revision := candidateBroker(t)
 	captures := openScalarCaptures(t, "previous", client.version, client.commit, revision)
-	// The pod's entry names the project for its person, so Dispatch must show it to them.
 	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
 		project: {Visibility: "private", Owner: person},
 	}, map[string]string{
@@ -401,8 +396,6 @@ func TestThePreviousScalarProducerResponse(t *testing.T) {
 	live.revoked(t, ended, oauthwire.ExchangeClientID, apiToken)
 	heldKey, heldToken := releasedSession(t, broker.Addr, apiToken, heldPerson, "old-producer-ivy")
 	deadlineKey, deadlineToken := releasedSession(t, broker.Addr, apiToken, deadlinePerson, "old-producer-dan")
-	// Introspection contains no token, credential value or private key. Capture the previous
-	// producer's real response members instead of deleting validity from a current answer.
 	captured := func(shape string, observed scalarObservation) {
 		t.Helper()
 		raw, err := json.Marshal(observed.body)
@@ -428,14 +421,11 @@ func TestThePreviousScalarProducerResponse(t *testing.T) {
 		t.Errorf("the actual released verifier read its own producer's live answer as %+v, want verified with %+v and not lapsed", result, want)
 	}
 
-	// Each login asked the hold gate about its person. A fresh process reads each changed hold
-	// decision instead of sleeping out the cache.
 	stopBroker(t, broker)
 	dispatch.SetHeld(heldPerson, true)
 	broker = startBroker(t, brokerOptions{Binary: binary, Env: env})
 	broker.Await(t, "token exchange")
 	gated := newPlainBroker(broker.Addr)
-	// Set the deadline after boot, before this process's first read of this person.
 	deadline := time.Now().Add(6 * time.Second)
 	dispatch.SetNotHeldUntil(deadlinePerson, deadline)
 	observed = observeScalar(t, gated, deadlineToken, apiToken)

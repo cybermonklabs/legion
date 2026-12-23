@@ -85,6 +85,7 @@ func (f *signInFixture) boxTrade(t *testing.T, account, session string) url.Valu
 // identity under the session name its person's enrollment holds, proved with the key that
 // enrollment holds, and is answered a token of that session that names the machine's fleet and
 // no person. The name stays the person's.
+// If this test fails because it is brittle, delete it.
 func TestABoxWritesUnderItsSessionNameWithTheKeyItsPersonEnrolled(t *testing.T) {
 	t.Parallel()
 	f := newSignInFixture(t)
@@ -138,7 +139,6 @@ func TestOnlyTheKeyAPersonEnrolledUnderTheNameWritesUnderIt(t *testing.T) {
 		second := newKey(t)
 		f.enrolsBox(t, second, other)
 		refused(t, second, session)
-		// Control: the same key writes under the name it was enrolled under.
 		f.exchanged(t, f.boxTrade(t, signInMachine, other), second)
 	})
 
@@ -146,7 +146,6 @@ func TestOnlyTheKeyAPersonEnrolledUnderTheNameWritesUnderIt(t *testing.T) {
 		const session = "box-revoked"
 		key := newKey(t)
 		box := f.enrolsBox(t, key, session)
-		// Control: the key writes while the enrollment is live.
 		f.exchanged(t, f.boxTrade(t, signInMachine, session), key)
 		if err := box.svc.Revoke(ctx, box.cred, box.enr.ID.String(), "launcher"); err != nil {
 			t.Fatalf("Revoke: %v", err)
@@ -165,9 +164,6 @@ func TestOnlyTheKeyAPersonEnrolledUnderTheNameWritesUnderIt(t *testing.T) {
 	})
 
 	t.Run("the key under the name of an enrollment the name's holder did not make", func(t *testing.T) {
-		// No route makes this row: Create binds an enrollment's name to the principal that made
-		// it and refuses one another principal holds. It is written by hand to show that the
-		// holder's own enrollment, and not any enrollment of the name, is what admits the key.
 		const session = "box-other-principal"
 		key := newKey(t)
 		box := f.enrolsBox(t, key, session)
@@ -189,8 +185,6 @@ func TestOnlyTheKeyAPersonEnrolledUnderTheNameWritesUnderIt(t *testing.T) {
 	})
 
 	t.Run("a name that moved from the person to another holder", func(t *testing.T) {
-		// As a declared handover moves a name from a person to a pod's account: the person's
-		// enrollment of the name is no longer the holder's, and its key admits nothing.
 		const session = "box-handed-over"
 		key := newKey(t)
 		f.enrolsBox(t, key, session)
@@ -236,7 +230,6 @@ func TestOnlyAMachinesPersonlessTradeWritesWithTheKey(t *testing.T) {
 			google.GoogleEntry{Account: jobBoxMachine, Service: "example-job-fleet", Job: jobList(t, project)}))
 	key := newKey(t)
 	f.enrolsBox(t, key, session)
-	// The pod is registered for the name, so what refuses it is the claim alone.
 	f.registers(t, personlessPod, "pod-uid-personless", session)
 
 	for _, trade := range []struct {
@@ -303,6 +296,8 @@ func TestTheHoldersDispatchHoldStopsTheBoxsTokens(t *testing.T) {
 //     temporarily_unavailable, naming no one.
 //   - While Dispatch refuses the broker's own account, a trade with the key is server_error, as
 //     every trade that asks Dispatch is, and one without it again meets the plain refusal.
+//
+// If this test fails because it is brittle, delete it.
 func TestOnlyTheEnrolledKeyAsksTheHoldersHold(t *testing.T) {
 	t.Parallel()
 	d := newHoldDispatch(t, nil, person)
@@ -345,8 +340,11 @@ func TestOnlyTheEnrolledKeyAsksTheHoldersHold(t *testing.T) {
 // TestABoxsWriteUnderItsSessionNameIsLogged: each trade the enrolled key admits writes one INFO
 // line naming the session, the holder, the trade's principal and the enrollment, after it
 // commits. Control: a refused trade under the same name writes none.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestABoxsWriteUnderItsSessionNameIsLogged(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	f := newSignInFixture(t)

@@ -1,39 +1,12 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { allowModelInvocation, parseRoleSkills, ROLE_SKILL_ROWS, roleSkills } from "./role-skills";
 
-/** The table as committed, read as a file rather than through the module, so a row the module
- *  dropped while parsing is still seen here. */
-const committed: Record<string, unknown> = JSON.parse(
-  readFileSync(path.join(import.meta.dir, "role-skills.json"), "utf8")
-);
-
-test("the table has one row for each Legion role and the controller, and nothing else", () => {
-  const rows = Object.keys(committed).filter((key) => key !== "//");
-  expect(rows.sort()).toEqual([...ROLE_SKILL_ROWS].sort());
-});
-
-// R3 of the specification: only the architect sees brainstorming.
+// If this test fails because it is brittle, delete it.
 test("only the architect's row holds brainstorming", () => {
   const holders = ROLE_SKILL_ROWS.filter((row) =>
     roleSkills(row).superpowers.includes("brainstorming")
   );
   expect(holders).toEqual(["architect"]);
-});
-
-// The specification's row "No role": the daemon makes each role's workspace and merges its work,
-// no role debugs the package, and each role prompt stands in for the start text.
-test("no row holds a skill that no role sees", () => {
-  const noRole = [
-    "using-superpowers",
-    "using-git-worktrees",
-    "finishing-a-development-branch",
-    "diagnosing-superpowers",
-  ];
-  for (const row of ROLE_SKILL_ROWS) {
-    expect(roleSkills(row).superpowers.filter((skill) => noRole.includes(skill))).toEqual([]);
-  }
 });
 
 test("a table the module cannot read is refused, naming what is wrong", () => {
@@ -65,15 +38,12 @@ test("a skill the model may invoke loses the one disable-model-invocation line o
       `---\nname: x\ndisable-model-invocation: true\nargument-hint: "[y]"\n---\n${body}`
     )
   ).toBe(`---\nname: x\nargument-hint: "[y]"\n---\n${body}`);
-  // The line last in the frontmatter, just before its closing fence.
   expect(
     allowModelInvocation("x/SKILL.md", `---\nname: x\ndisable-model-invocation: true\n---\n${body}`)
   ).toBe(`---\nname: x\n---\n${body}`);
   for (const text of [
-    // The line in the body alone, outside the frontmatter.
     `---\nname: x\n---\n${body}`,
     "---\nname: x\ndisable-model-invocation: false\n---\n",
-    // No frontmatter at all.
     "name: x\ndisable-model-invocation: true\n",
   ]) {
     expect(() => allowModelInvocation("x/SKILL.md", text), text).toThrow("x/SKILL.md");

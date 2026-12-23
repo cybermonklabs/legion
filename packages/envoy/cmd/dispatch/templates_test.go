@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // restoreTemplate is the template TestKeywordVersionsRestoreWritesEachWholeVectorBack clones:
@@ -42,7 +43,7 @@ func fillRestoreTemplate(ctx context.Context, database *store.Store) error {
 	}); err != nil {
 		return fmt.Errorf("write the versions of each kind: %w", err)
 	}
-	if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
+	if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool), dispatchversions.HeadForm); err != nil {
 		return fmt.Errorf("fill the versions' events: %w", err)
 	}
 	restoreKinds = kinds

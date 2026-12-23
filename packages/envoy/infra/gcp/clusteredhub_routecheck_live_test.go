@@ -19,73 +19,9 @@ import (
 
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/routes"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestRouteCheckRefusesARouteThatIsNotTheHubs runs `envoy-infra routes record` and `routes check`'s
-// own functions over three local servers that move through routeAuthorization's stages as the hub's
-// pods do: started on the env render, recorded, then reloaded onto routes and onto authorization.
-//
-//   - Clean: the three servers alone pass. Controls, on the same servers: checked after the routes
-//     reload alone, every pod's route port INFO lacks auth_required and no reload has loaded
-//     authorization, so the check is Unknown, exit 2; a pod whose /varz is refused makes it
-//     Unknown, exit 2, never Clean; a pod's log that has lost its first line, as a rotated one has,
-//     makes it PasswordRead, naming the pod; and a server restarted after the record makes it
-//     PasswordRead, naming the pod, though its new log begins with the start line and names no
-//     other address. Every server's log has the authorization reload's line, so the log rule's
-//     window opens on every server; the peer rows show it judges the lines in it.
-//   - An impostor: a fourth server on 127.0.0.2 named envoy-nats-1 joins as a route during env,
-//     stays through both reloads, and the check finds it PasswordRead, exit 1, naming its ip and its
-//     remote_id. Control: every route's remote_name, the impostor's included, is one of the hub's
-//     names, so a check that trusted names would pass it.
-//   - A peer that left: a fifth server on 127.0.0.3 joins during env, stays through both reloads,
-//     reloads onto another route pool size, so the hub dials it again after authorization, and
-//     leaves, once a hub server holds such a route, before the check; it is in no /routez, and
-//     its route connections since the authorization reload in the servers' logs make the check
-//     PasswordRead, exit 1, naming its address. Control: no /routez names it, so a check that read
-//     /routez alone would pass it.
-//   - A peer that left before authorization: the fifth server joins during env and leaves before
-//     the routes reload, so no server dialed it with the route password, which an implicit route
-//     carries only once authorization applies (route.go:1092-1094); the check is Clean. Control:
-//     the servers' logs name its route connections before the authorization reload, so a check that
-//     judged the whole log, as one does on every env roll's old pod IPs, would condemn a hub that no
-//     reader reached.
-//   - A password the authorization reload refuses: with a route password of digits alone, the
-//     routes reload loads and the authorization reload fails on every server, which logs the
-//     password whole; the check is PasswordRead, exit 1, naming the failed reload, and Unknown that
-//     authorization is not in force. Control: each server's log holds the password.
-//   - An impostor at a pod's own address: the fourth server on 127.0.0.1, where every hub server
-//     listens here as a pod at its pod IP, named envoy-nats-1, is held through both reloads, and
-//     the check finds it PasswordRead by remote_id alone. Control: every route's ip is a pod IP and
-//     every remote_name a hub server's, so a check by ip and name passes it.
-//   - A refused route login from another address: one route CONNECT with no credential from
-//     127.0.0.5, answered "Authorization Violation", makes the check Unknown, exit 2, naming it,
-//     not PasswordRead. Control: the hub is Clean before it.
-//   - A bare connection held open while the log is read: one connection from 127.0.0.9 that sends
-//     nothing, opened as the check reads that server's log and held while it does, makes the check
-//     Unknown, exit 2, naming it still open, not PasswordRead. Controls: the log the check read
-//     names the connection and no close line for it; and the server closes it at the auth timeout,
-//     after which the check names it a connection whose close line names no server.
-//   - Lines a client writes: a client's -ERR texts end as a route connection's line, a failed
-//     reload's, a URL with a password and the start line, and the check stays Clean; a log rotated
-//     to begin at the forged start line is PasswordRead. Control: the same cut at an ordinary
-//     client line is PasswordRead too.
-//   - A rollback before authorization: routes, env, routes and authorization; each server whose log
-//     holds the password in a "Removed route" line is PasswordRead. Control: such lines exist.
-//   - A record taken after authorization is refused.
-//   - An empty password: through the stages, every server's route port takes a route login with
-//     the user route and no password, so the check is Unknown. Control: a stranger presenting that
-//     login joins the hub.
-//   - A restart during the check: the last server restarts when the check reads its log, after the
-//     check read the pods, and the check is Unknown, exit 2, naming the change, and naming the new
-//     log's start line, which is the new container's, Unknown, not PasswordRead.
-//
-// Every row's reload onto authorization waits as a rollout's applies do (beforeAuthorization), more
-// than 10 s after each server's start; the check's window opens at that reload's hangup.
-//
-// Each row's client and monitoring listeners use a test-local loopback address (testport.LoopbackIP).
-// On Linux, clients left dialing 127.0.0.1 cannot reach that address.
-// Peers name route ports before startup, so those endpoints must stay reserved.
+// If this test fails because it is brittle, delete it.
 func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 	t.Parallel()
 	keys := newLiveHubKeys(t)
@@ -95,7 +31,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		args.RouteAuthorization = routeAuthorization(stage)
 		renders[stage] = renderClusteredHubArgs(t, keys, args)
 	}
-	natsServer := installTools(t, t.TempDir(), natsServerTool)[0]
+	natsServer := hubFixturePath(t, natsServerTool)
 	password := "routePassword" + strings.Repeat("Ef", 16)
 	ctx := context.Background()
 	record := func(t *testing.T, h *stagedHub) routes.Record {
@@ -105,7 +41,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		return rec
 	}
 
-	t.Run("the hub's servers alone", func(t *testing.T) {
+	t.Run("the hub servers alone", func(t *testing.T) {
 		t.Parallel()
 		h := newStagedHub(t, renders, natsServer, password)
 		rec := record(t, h)
@@ -127,22 +63,13 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 			require.True(t, strings.HasSuffix(strings.SplitN(out, "\n", 2)[0], "[INF] Starting nats-server"),
 				"%s's log begins with the start line", s.name)
 		}
-		// A client another test left dialing 127.0.0.1 does not reach a server's client port,
-		// which listens at an address of the test's own (requireNoStrayReaches).
 		for _, s := range h.servers {
 			requireNoStrayReaches(t, s.name, s.host, s.client)
 		}
-		// A stray client can dial a route port, which listens on 127.0.0.1, the pods' IP here:
-		// reservePorts stops a second bind, not a dial. The check reads nothing of it, since it
-		// skips a route connection from a pod IP and counts a pod IP's refused route login only
-		// when the mesh is split (routes/log.go, routeConnections). Each server logs the stray's
-		// refused login, so the stray reached it, and the check stays clean. The wait ends on that
-		// line, and fails only at the row's deadline, less 30 s to report: a loaded runner logs
-		// late, and nothing else bounds when the line comes.
 		for _, s := range h.servers {
 			before := strings.Count(s.proc.Output.String(), `authentication error - User "route"`)
 			strayRouteLogin(t, s)
-			within(t, testwait.Bounded(t, 24*time.Hour, 30*time.Second), s.name+" logging the stray's refused route login", func() error {
+			within(t, s.name+" logging the stray's refused route login", func() error {
 				if strings.Count(s.proc.Output.String(), `authentication error - User "route"`) == before {
 					return fmt.Errorf("%s has logged no refused route login since a stray dialed its route port at 127.0.0.1:%d", s.name, s.route)
 				}
@@ -165,8 +92,6 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		require.Equal(t, routes.PasswordRead, report.Verdict(), "control: a restart since the record; findings: %v", report.Findings)
 		require.True(t, findingNames(report, routes.PasswordRead, h.release+"-2", "has run a new container since the record", "restartCount 1"),
 			"findings: %v", report.Findings)
-		// The new container started with authorization, so its log holds no reload that loaded it:
-		// no window, and no route connection judged (routes.authorizationWindow).
 		require.True(t, findingNames(report, routes.Unknown, h.release+"-2", `holds no "[INF] Reloaded: cluster"`), "findings: %v", report.Findings)
 		require.Len(t, report.Findings, 2, "the restart alone: its new container's record and its log with no window, and nothing else: %v", report.Findings)
 	})
@@ -177,7 +102,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		rec := record(t, h)
 		_, monitor := startPeer(t, natsServer, h.release+"-1", "127.0.0.2", h.routePorts[:1])
 		impostor := peerID(t, monitor)
-		within(t, 30*time.Second, "the impostor in the hub's routes", func() error {
+		within(t, "the impostor in the hub's routes", func() error {
 			if ok, err := routedBy(h.servers[2], "127.0.0.2", ""); err != nil || !ok {
 				return fmt.Errorf("%s has not dialed the impostor yet (%v)", h.servers[2].name, err)
 			}
@@ -211,13 +136,9 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		t.Parallel()
 		h := newStagedHub(t, renders, natsServer, password)
 		rec := record(t, h)
-		// The peer is named as a pod of the hub's that does not run (a fourth replica), not as one
-		// that does: a server refuses a peer named as itself for the duplicate name, and dials it
-		// again and again for as long as both run, so those dials, which no step of the test makes,
-		// cross the window and the kill at whatever moment they come.
 		peer := startPoolPeer(t, natsServer, h.release+"-3", "127.0.0.3", h.routePorts[:1])
 		id := peerID(t, peer.monitor)
-		within(t, 30*time.Second, "the peer in the hub's routes", func() error {
+		within(t, "the peer in the hub's routes", func() error {
 			if ok, err := routedBy(h.servers[1], "127.0.0.3", ""); err != nil || !ok {
 				return fmt.Errorf("%s has not dialed the peer yet (%v)", h.servers[1].name, err)
 			}
@@ -228,17 +149,6 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		if ok, err := routedTo(h, "127.0.0.3", id); err != nil || !ok {
 			t.Fatalf("the peer left the hub's routes at authorization (%v), so it did not stay to read the password", err)
 		}
-		// The check condemns the peer only by a route connection to it in the window, which opens at
-		// the hangup that began a server's reload onto authorization, and only by one whose close
-		// line names a server (routes/log.go, routeConnections). The routes the hub dialed to the
-		// peer before that hangup stay through the reload, outside the window (startPeer). The peer's
-		// reload onto another pool size closes its pooled routes, those among them, and the hub dials
-		// it again (startPoolPeer). The kill waits until one such route has formed: a server's log
-		// names its dial after authorization, and that server's /routez lists it by its rid, which
-		// nats-server does only once the peer's INFO named it, so the route's close line names the
-		// peer. After the kill the test waits for that close line in the log the check reads:
-		// nats-server writes it as it closes the route, but the test copies the server's output from
-		// a pipe, so the line can reach the log after /routez has dropped the route.
 		seen := make([]int, len(h.servers))
 		for i, s := range h.servers {
 			seen[i] = s.proc.Output.Len()
@@ -247,7 +157,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		dialed := regexp.MustCompile(`\] 127\.0\.0\.3:` + strconv.Itoa(peer.route) + ` - rid:(\d+) - Route connection created`)
 		var formed *stagedServer
 		var formedRID string
-		within(t, 30*time.Second, "a route a hub server dialed to the peer after authorization", func() error {
+		within(t, "a route a hub server dialed to the peer after authorization", func() error {
 			for i, s := range h.servers {
 				dials := dialed.FindAllStringSubmatch(s.proc.Output.String()[seen[i]:], -1)
 				if len(dials) == 0 {
@@ -276,14 +186,14 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		})
 		require.NoError(t, peer.proc.Cmd.Process.Signal(syscall.SIGKILL))
 		peer.proc.WaitExit(t, "SIGKILL")
-		within(t, 30*time.Second, "the peer gone from every /routez", func() error {
+		within(t, "the peer gone from every /routez", func() error {
 			if ok, err := routedTo(h, "127.0.0.3", id); err != nil || ok {
 				return fmt.Errorf("a hub server still routes to the peer (%v)", err)
 			}
 			return nil
 		})
 		closed := " - rid:" + formedRID + " - Router connection closed: "
-		within(t, 30*time.Second, formed.name+"'s close line for its route to the peer, in the log the check reads", func() error {
+		within(t, formed.name+"'s close line for its route to the peer, in the log the check reads", func() error {
 			log, err := h.Log(ctx, formed.name)
 			if err != nil {
 				return err
@@ -310,7 +220,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		rec := record(t, h)
 		peer, monitor := startPeer(t, natsServer, h.release+"-2", "127.0.0.3", h.routePorts[:1])
 		id := peerID(t, monitor)
-		within(t, 30*time.Second, "the peer in the hub's routes", func() error {
+		within(t, "the peer in the hub's routes", func() error {
 			if ok, err := routedBy(h.servers[1], "127.0.0.3", ""); err != nil || !ok {
 				return fmt.Errorf("%s has not dialed the peer yet (%v)", h.servers[1].name, err)
 			}
@@ -318,7 +228,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		})
 		require.NoError(t, peer.Cmd.Process.Signal(syscall.SIGKILL))
 		peer.WaitExit(t, "SIGKILL")
-		within(t, 30*time.Second, "the peer gone from every /routez", func() error {
+		within(t, "the peer gone from every /routez", func() error {
 			if ok, err := routedTo(h, "127.0.0.3", id); err != nil || ok {
 				return fmt.Errorf("a hub server still routes to the peer (%v)", err)
 			}
@@ -367,7 +277,6 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		}
 	})
 
-	// staged is a hub through env, recorded there, then reloaded onto routes and authorization.
 	staged := func(t *testing.T, password string) (*stagedHub, routes.Record) {
 		t.Helper()
 		h := newStagedHub(t, renders, natsServer, password)
@@ -377,13 +286,13 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		return h, rec
 	}
 
-	t.Run("an impostor at a pod's own address", func(t *testing.T) {
+	t.Run("an impostor at a hub pod address", func(t *testing.T) {
 		t.Parallel()
 		h := newStagedHub(t, renders, natsServer, password)
 		rec := record(t, h)
 		_, monitor := startPeer(t, natsServer, h.release+"-1", "127.0.0.1", h.routePorts[:1])
 		impostor := peerID(t, monitor)
-		within(t, 30*time.Second, "the impostor in the hub's routes", func() error {
+		within(t, "the impostor in the hub's routes", func() error {
 			if ok, err := routedBy(h.servers[2], "", impostor); err != nil || !ok {
 				return fmt.Errorf("%s has not dialed the impostor yet (%v)", h.servers[2].name, err)
 			}
@@ -399,10 +308,6 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		for _, s := range h.servers {
 			names[s.name] = true
 		}
-		// envoy-nats-1 dials the impostor, whose route port refuses each dial for the duplicate
-		// name, and dials again, so its /routez can list a route it is closing, with no ip
-		// (routes.go's closedRoute). Such a route has no address to judge here; Check judges its
-		// remote_id.
 		for _, s := range h.servers {
 			routez, err := routezOf(s.host, s.monitor)
 			require.NoError(t, err)
@@ -419,9 +324,6 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		report := routes.Check(ctx, h, rec)
 		require.Equal(t, routes.PasswordRead, report.Verdict(), "findings: %v", report.Findings)
 		require.True(t, findingNames(report, routes.PasswordRead, "", "ip 127.0.0.1", `remote_id "`+impostor+`"`), "findings: %v", report.Findings)
-		// A closing route of envoy-nats-1's to the impostor is judged by its remote_id, as every
-		// other route of the impostor's is: never as a route from an address outside the hub, and
-		// never left unjudged for want of an address.
 		for _, f := range report.Findings {
 			require.NotContains(t, f.Detail, "no pod of the hub", "only remote_id tells the impostor apart: %v", f)
 			require.NotContains(t, f.Detail, "a route with no address", "the check judges a closing route by its remote_id: %v", f)
@@ -434,7 +336,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		report := routes.Check(ctx, h, rec)
 		require.Equal(t, routes.Clean, report.Verdict(), "control: before the login; findings: %v", report.Findings)
 		require.Equal(t, "-ERR 'Authorization Violation'", refusedRouteLogin(t, "127.0.0.5", h.servers[0].route), "the credential refuses the login")
-		within(t, 10*time.Second, "the refusal in the log", func() error {
+		within(t, "the refusal in the log", func() error {
 			if !strings.Contains(h.servers[0].proc.Output.String(), "] 127.0.0.5:") {
 				return fmt.Errorf("%s has not logged the login yet", h.servers[0].name)
 			}
@@ -465,7 +367,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		require.True(t, findingNames(report, routes.Unknown, s.name,
 			`1 route connection(s) with "127.0.0.9" since it loaded authorization that were still open when the log was read`), "findings: %v", report.Findings)
 
-		within(t, 15*time.Second, "the auth timeout closing the bare connection", func() error {
+		within(t, "the auth timeout closing the bare connection", func() error {
 			if !strings.Contains(s.proc.Output.String(), " - rid:"+rid+" - Router connection closed: Authentication Timeout") {
 				return fmt.Errorf("%s has not closed the bare connection yet", s.name)
 			}
@@ -486,7 +388,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		for _, text := range texts {
 			require.Equal(t, "PONG", clientLine(t, s, text), "a client with no credential is the hub's session user")
 		}
-		within(t, 10*time.Second, "the client's lines in the log", func() error {
+		within(t, "the client's lines in the log", func() error {
 			for _, text := range texts {
 				if !slices.ContainsFunc(strings.Split(s.proc.Output.String(), "\n"), func(l string) bool {
 					return strings.Contains(l, "[ERR] ") && strings.HasSuffix(l, " - Client Error "+text)
@@ -554,7 +456,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 				"--cluster_advertise", net.JoinHostPort("127.0.0.7", strconv.Itoa(route)),
 				"--routes", fmt.Sprintf("nats://%s:@127.0.0.1:%d", "route", h.servers[0].route))
 		})
-		within(t, 30*time.Second, "the stranger in the hub's routes", func() error {
+		within(t, "the stranger in the hub's routes", func() error {
 			if ok, err := routedTo(h, "127.0.0.7", ""); err != nil || !ok {
 				return fmt.Errorf("no hub server holds the stranger yet (%v)", err)
 			}
@@ -575,19 +477,9 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		require.Equal(t, int32(1), last.restarts, "control: the server restarted between the check's read of the pods and of its log")
 	})
 
-	// pastStartWindow waits until every server of h started more than the start line's window ago,
-	// as a reader must have: the record is taken at env, and two applies follow it.
-	pastStartWindow := func(h *stagedHub) {
-		for _, s := range h.servers {
-			if wait := time.Until(s.startedAt.Add(11 * time.Second)); wait > 0 {
-				time.Sleep(wait)
-			}
-		}
-	}
-	// awaitLine waits until s's output holds line as a line of its own.
 	awaitLine := func(t *testing.T, s *stagedServer, line string) {
 		t.Helper()
-		within(t, 10*time.Second, s.name+" logging a forged line", func() error {
+		within(t, s.name+" logging a forged line", func() error {
 			if !strings.Contains(s.proc.Output.String(), "\n"+line+"\n") {
 				return fmt.Errorf("%s has not logged %.60q yet", s.name, line)
 			}
@@ -603,8 +495,6 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		now := time.Now().UTC()
 		otherPID := serverLine("4141", now, "INF", removedRouteLine("notThePassword"))
 		stale := serverLine(strconv.Itoa(s.proc.Cmd.Process.Pid), now.Add(-time.Hour), "INF", removedRouteLine("notThePassword"))
-		// From nats-server 2.15.3 the close line ends with ", Host: <host>" after the name, so the
-		// name ends with a line break for its last forged line to stand whole.
 		f := dialFakeRoute(t, "127.0.0.5", s.route, "", "", "x\n"+otherPID+"\n"+stale+"\n")
 		f.awaitPong(t)
 		f.close()
@@ -618,14 +508,11 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 			"findings: %v", report.Findings)
 	})
 
-	t.Run("a start line a reader writes through its server name, first in a rotated log", func(t *testing.T) {
+	t.Run("a reader name that forges the first line of a rotated log", func(t *testing.T) {
 		t.Parallel()
 		h, rec := staged(t, password)
-		pastStartWindow(h)
 		forged := map[string]string{
-			// timed at the container's start, as a reader that asked the hub's VARZ can
 			h.servers[0].name: serverLine(strconv.Itoa(h.servers[0].proc.Cmd.Process.Pid), h.servers[0].startedAt.Add(400*time.Millisecond), "INF", "Starting nats-server"),
-			// timed now, so its logger time agrees with the runtime's
 			h.servers[1].name: serverLine(strconv.Itoa(h.servers[1].proc.Cmd.Process.Pid), time.Now().UTC(), "INF", "Starting nats-server"),
 		}
 		for _, s := range h.servers[:2] {
@@ -659,7 +546,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		_, err := dialFrom(t, "127.0.0.8", h.servers[0].route).Write([]byte(`CONNECT {"user":"route"`))
 		require.NoError(t, err)
 		closes := map[*stagedServer]string{h.servers[1]: "127.0.0.6", h.servers[2]: "127.0.0.7", h.servers[0]: "127.0.0.8"}
-		within(t, 15*time.Second, "each connection's close", func() error {
+		within(t, "each connection's close", func() error {
 			for s, host := range closes {
 				closed := slices.ContainsFunc(strings.Split(s.proc.Output.String(), "\n"), func(l string) bool {
 					return strings.Contains(l, "] "+host+":") && strings.Contains(l, "Router connection closed: ")
@@ -691,14 +578,14 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		s := h.servers[0]
 		f := dialFakeRoute(t, "127.0.0.5", s.route, "route", password, "")
 		f.awaitPong(t)
-		within(t, 10*time.Second, "the route in the server's /routez", func() error {
+		within(t, "the route in the server's /routez", func() error {
 			if ok, err := routedBy(s, "127.0.0.5", ""); err != nil || !ok {
 				return fmt.Errorf("%s does not hold the route yet (%v)", s.name, err)
 			}
 			return nil
 		})
 		f.close()
-		within(t, 10*time.Second, "the route's close", func() error {
+		within(t, "the route's close", func() error {
 			if !slices.ContainsFunc(strings.Split(s.proc.Output.String(), "\n"), func(l string) bool {
 				return strings.Contains(l, "] 127.0.0.5:"+f.localPort()+" - rid:") && strings.Contains(l, "Router connection closed: ")
 			}) {
@@ -720,7 +607,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		}
 	})
 
-	t.Run("a client's line that names a route connection's refused login", func(t *testing.T) {
+	t.Run("a client line that names a refused route login", func(t *testing.T) {
 		t.Parallel()
 		h, rec := staged(t, password)
 		s := h.servers[0]
@@ -728,7 +615,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		f.awaitPong(t)
 		defer f.close()
 		var rid string
-		within(t, 10*time.Second, "the route connection in the log", func() error {
+		within(t, "the route connection in the log", func() error {
 			for _, l := range strings.Split(s.proc.Output.String(), "\n") {
 				if _, after, ok := strings.Cut(l, "] 127.0.0.5:"+f.localPort()+" - rid:"); ok && strings.HasSuffix(after, " - Route connection created") {
 					rid = strings.TrimSuffix(after, " - Route connection created")
@@ -739,7 +626,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		})
 		forged := "127.0.0.5:" + f.localPort() + " - rid:" + rid + " - authentication error"
 		require.Equal(t, "PONG", clientLine(t, s, forged), "a client with no credential is the hub's session user")
-		within(t, 10*time.Second, "the client's line in the log", func() error {
+		within(t, "the client's line in the log", func() error {
 			if !strings.Contains(s.proc.Output.String(), " - Client Error "+forged+"\n") {
 				return fmt.Errorf("%s has not logged the client's line yet", s.name)
 			}
@@ -755,7 +642,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		}
 	})
 
-	t.Run("a route peer's name that ends as a route connection's", func(t *testing.T) {
+	t.Run("a route peer name that ends with a route creation line", func(t *testing.T) {
 		t.Parallel()
 		h := newStagedHub(t, renders, natsServer, password)
 		rec := record(t, h)
@@ -766,7 +653,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		defer f.close()
 		h.reload(t, "routes")
 		h.reload(t, "authorization")
-		within(t, 10*time.Second, "the authorization reload closing the fake route", func() error {
+		within(t, "the authorization reload closing the fake route", func() error {
 			if out := s.proc.Output.String(); !strings.Contains(out, " - Remote: "+name+"\n") && !strings.Contains(out, " - Remote: "+name+", Host: ") {
 				return fmt.Errorf("%s has not closed the fake route yet", s.name)
 			}

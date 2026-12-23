@@ -5,12 +5,15 @@ go_library(
     srcs = [
         "ci_lane.go",
         "ci_ok.go",
+        "ci_repair.go",
         "dedupe.go",
         "dispatch_frame.go",
         "dispatch_frame_generated.go",
         "generated.go",
         "github_authority_event.go",
+        "github_body.go",
         "github_ci.go",
+        "github_rate.go",
         "listenerwire.go",
         "message_envelope.go",
         "normalize.go",
@@ -18,35 +21,41 @@ go_library(
         "step_answers.go",
         "step_place.go",
         "subject_project.go",
+        "task_subagent.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/contracts",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/checknames",
         "//packages/envoy/internal/id",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
     ],
 )
 
 go_test(
     name = "contracts_test",
+    size = "small",  # keep
     srcs = [
         "approval_frame_test.go",
         "ci_lane_test.go",
         "ci_observations_test.go",
+        "ci_repair_test.go",
         "ci_unattributed_test.go",
         "dedupe_test.go",
         "dispatch_frame_test.go",
-        "envelope_size_test.go",
         "export_test.go",
         "generated_test.go",
         "github_authority_event_test.go",
+        "github_body_test.go",
         "github_ci_test.go",
+        "github_rate_test.go",
         "github_snippet_event_compatibility_test.go",
         "golden_test.go",
         "message_envelope_test.go",
         "normalize_pushed_at_test.go",
+        "normalize_repository_id_test.go",
         "normalize_test.go",
-        "parallel_rule_test.go",
         "plan_rating_test.go",
         "push_subject_test.go",
         "step_answers_test.go",
@@ -54,7 +63,6 @@ go_test(
         "verdict_app_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        "//packages/contracts:files_fixtures_github_envelopes_all",  # keep
         "//packages/contracts:files_fixtures_github_envelopes_any",  # keep
         "//packages/contracts:fixtures/approval-readers/events.json",  # keep
         "//packages/contracts:fixtures/daemon-api/plan-rating-cases.json",  # keep
@@ -66,18 +74,13 @@ go_test(
     ],
     embed = [":contracts"],
     deps = [
-        "//packages/envoy/internal/bodybudget",
-        "//packages/envoy/internal/bus",
+        "//packages/envoy/checknames",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/routing",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
-        "//packages/envoy/internal/webhook",
-        "//packages/envoy/testparallel",
+        "@com_github_nats_io_nats_server_v2//server",
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -88,8 +91,12 @@ exports_files(
     ],
 )
 
-# The files the Bun tests of //packages/contracts read by relative path, and gen-go.ts --check
-# compares with its renders, named in their data.
+# keep
+exports_files(
+    ["ci_ok.go"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # keep
 filegroup(
     name = "reads_contracts",

@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -135,7 +136,7 @@ func (w planWorld) leaves(t *testing.T, key string) {
 func (w planWorld) firstStep(t *testing.T) {
 	t.Helper()
 	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
 		issue, err := record.NewStore().Issue(ctx, tx, "LEGION-209")
@@ -237,18 +238,20 @@ func (w planWorld) notTaken(t *testing.T) []string {
 
 // A version that a first step passed over is no duplicate of the give that was passed over, though
 // a give of it again has that give's id: the store no longer holds the version, so the give is
-// judged as any version is and stored, with its task a in place of the default steps' task. Here
-// the sub-architect gives version 1 for LEGION-209, its own issue then stands in a tree of its own,
-// so LEGION-209's first step passes the version over and runs the default steps, and the default
-// task is stopped; then version 1 is given again at the same generation by the root's architect, or
-// by the sub-architect once its issue is in the tree again.
+// judged as any version is. Here the sub-architect gives version 1 for LEGION-209, its own issue
+// then stands in a tree of its own, so LEGION-209's first step passes the version over and runs the
+// default steps, and the default task is stopped; then version 1 is given again at the same
+// generation by the root's architect, or by the sub-architect once its issue is in the tree again.
+// Its task a would replace the default task, whose branch and run are implementation work, so the
+// judgement refuses it and the default task stays.
 //
-// The fault it catches is a give answered as taken for its id alone, which stores nothing (its
+// The fault it catches is a give answered as taken for its id alone, which judges nothing (its
 // control: intake.ApplyFact answering a PlanGiven whose id is marked as a duplicate, under which the
-// default steps stay). The second row's fault is an id that names the giver (its control: the
+// give is answered 200). The second row's fault is an id that names the giver (its control: the
 // route's id naming the giver's claim, with intake.ApplyFact answering a marked id as a duplicate,
-// under which the first row passes and the second stores nothing).
-func TestAPlanVersionPassedOverIsStoredWhenGivenAgain(t *testing.T) {
+// under which the first row passes and the second is answered 200).
+func TestAPlanVersionPassedOverIsJudgedWhenGivenAgain(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		giver func(w planWorld) liveClaim
@@ -273,12 +276,14 @@ func TestAPlanVersionPassedOverIsStoredWhenGivenAgain(t *testing.T) {
 				t.Fatalf("stop the default steps = %d %s, want 200", stopped.Code, stopped.Body)
 			}
 
-			w.takenRunning(t, giver, 1, "the version passed over is judged again and stored")
-			if got, want := w.versionsOf(t, 1), []versionRow{defaultVersion, ownersVersion(1, giver)}; !reflect.DeepEqual(got, want) {
-				t.Errorf("LEGION-209 holds %+v at generation 1, want %+v", got, want)
+			refused := registerPlan(w.h, giver.grant(t), "LEGION-209", childDoc, 1)
+			work := intake.TaskWorkRemoved(plan.DefaultTask, []string{"the branch legion/LEGION-209", "a run of step 1"})
+			assertPlanRefused(t, refused, PlanReason{Task: work.Task, Reason: work.Reason})
+			if got := w.versionsOf(t, 1); !reflect.DeepEqual(got, []versionRow{defaultVersion}) {
+				t.Errorf("LEGION-209 holds %+v at generation 1 after the refusal, want the default steps alone", got)
 			}
-			if got := w.tasksOf(t, 1); !slices.Equal(got, []string{"a"}) {
-				t.Errorf("LEGION-209 holds the tasks %q at generation 1, want [a]: the version's task, and the default steps' task gone", got)
+			if got := w.tasksOf(t, 1); !slices.Equal(got, []string{plan.DefaultTask}) {
+				t.Errorf("LEGION-209 holds the tasks %q at generation 1, want [default]: its work stays", got)
 			}
 		})
 	}
@@ -298,6 +303,7 @@ func TestAPlanVersionPassedOverIsStoredWhenGivenAgain(t *testing.T) {
 // record.Store.AddPlanGiver without its guard, under which a giver's give again rewrites the
 // version's givers and the time it was given, in place, which a count of rows does not see).
 func TestAGiveOfTheVersionInForceStoresNothing(t *testing.T) {
+	t.Parallel()
 	t.Run("taken at the issue's generation, given again by its giver and by another owner", func(t *testing.T) {
 		w := newPlanWorld(t, true)
 		w.taken(t, w.sub, 1, "premise: the sub-architect's version 1")
@@ -343,6 +349,7 @@ func TestAGiveOfTheVersionInForceStoresNothing(t *testing.T) {
 // force (its control: versionRefusal taking a held version at or below the one in force as taken,
 // under which both gives answer 200 with version 1's plan while version 2 runs).
 func TestAGiveOfAVersionBelowThePlanInForceIsRefusedWhateverItsID(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		given func(t *testing.T, w planWorld)
@@ -384,6 +391,7 @@ func TestAGiveOfAVersionBelowThePlanInForceIsRefusedWhateverItsID(t *testing.T) 
 // reading no earlier owner's plan at the give, under which the same version keeps the departed
 // sub-architect as a giver and the lower version is refused).
 func TestAnOwnersGiveOverAnEarlierOwnersVersionIsStoredAndRuns(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name           string
 		earlier, given int
@@ -422,6 +430,7 @@ func TestAnOwnersGiveOverAnEarlierOwnersVersionIsStoredAndRuns(t *testing.T) {
 // reading given_by alone, as a release before this one does, under which the first step passes the
 // version over and runs the default steps).
 func TestAVersionRunsWhileOneOfItsGiversOwnsTheIssue(t *testing.T) {
+	t.Parallel()
 	w := newPlanWorld(t, true)
 	w.taken(t, w.root, 1, "the root's architect's version 1")
 	w.taken(t, w.sub, 1, "the sub-architect's give of the same version")
@@ -450,6 +459,7 @@ func TestAVersionRunsWhileOneOfItsGiversOwnsTheIssue(t *testing.T) {
 // (its control: versionRefusal reading no earlier owner's plan at the give, under which addGiver
 // adds the root's architect to the two who left).
 func TestAVersionEveryGiverOfWhichLeftIsPassedOver(t *testing.T) {
+	t.Parallel()
 	given := func(t *testing.T) planWorld {
 		t.Helper()
 		w := newPlanWorld(t, true)
@@ -492,6 +502,7 @@ func TestAVersionEveryGiverOfWhichLeftIsPassedOver(t *testing.T) {
 // record.Store.AddPlanGiver without its guard, adding a giver the version names already, under
 // which the second delivery makes the sub-architect the last giver again).
 func TestAGiversGiveAgainAtGenerationZeroWritesNothing(t *testing.T) {
+	t.Parallel()
 	w := newPlanWorld(t, false)
 	w.taken(t, w.sub, 1, "the sub-architect's version 1")
 	w.taken(t, w.root, 1, "the root's architect's give of the same version")
@@ -549,6 +560,7 @@ func (w planWorld) handedOver(t *testing.T, run bool) {
 // that walks it (its control: versionRefusal taking no give as the version in force, sameVersion
 // false).
 func TestTheNewOwnersGiveOfAHandedOverVersion(t *testing.T) {
+	t.Parallel()
 	t.Run("a hand-over that carries its run", func(t *testing.T) {
 		w := newPlanWorld(t, true)
 		w.taken(t, w.root, 1, "premise: the root's architect's version 1")
@@ -595,9 +607,8 @@ func daemonHandlers(engine *workflow.Engine) []intake.Handler {
 // reached it, no outbox row, no message on the issue and no row changed in place, which every
 // table's rows, read whole before and after (testdb.TableRows), hold. Its id stays marked, so a
 // daemon of the release before, after a way back, reads it as a give already applied. The give is
-// the root's architect's version 1, after LEGION-209's first step ran the default steps and the
-// default task was stopped, so its first delivery stores the version and starts its task again,
-// which writes rows and tells its worker.
+// the root's architect's version 1, which changes only the text of the default task that
+// LEGION-209's first step started, so its first delivery stores the version and the new text.
 //
 // The faults it catches: a second delivery applied as a first one (its control: planGiven writing
 // a give of the version in force as a later version, under which the second delivery's write is
@@ -606,14 +617,12 @@ func daemonHandlers(engine *workflow.Engine) []intake.Handler {
 // delivery rewrites the version's givers and the time it was given, in place, which a count of rows
 // does not see).
 func TestASecondDeliveryOfAStoredGiveWritesNothing(t *testing.T) {
+	t.Parallel()
 	w := newPlanWorld(t, true)
 	w.firstStep(t)
-	if stopped := stopTask(w.h, w.root.grant(t), "LEGION-209", plan.DefaultTask); stopped.Code != http.StatusOK {
-		t.Fatalf("stop the default steps = %d %s, want 200", stopped.Code, stopped.Body)
-	}
 	const id = "plan:LEGION-209:1:" + childDoc + ":1"
 	fact := intake.PlanGiven{Issue: "LEGION-209", Generation: 1, GivenBy: w.root.token, Plan: plan.Plan{ArtifactID: childDoc, Version: 1,
-		Tasks: []plan.Task{{ID: "a", Steps: implementerReviewer, Text: "Do the change."}}}}
+		Tasks: []plan.Task{{ID: plan.DefaultTask, Text: "Do the change."}}}}
 	deliver := func(what string) map[string]string {
 		t.Helper()
 		result, err := intake.ApplyFact(context.Background(), w.h.store.Pool(), "api", id, fact, daemonHandlers(w.engine)...)
@@ -641,6 +650,7 @@ func TestASecondDeliveryOfAStoredGiveWritesNothing(t *testing.T) {
 // naming a, and the workflow stores nothing. The control is a version that attests a, taken and
 // stored. The workflow's own tests read the line each give logs.
 func TestTheWorkflowTakesAVersionThatLeavesATaskNoStepAttestsAsItWas(t *testing.T) {
+	t.Parallel()
 	reason := PlanReason{Task: "a", Reason: "task a has no step that attests its work: add a tester or reviewer step after its last step of the type implementation, " +
 		"implementer at step 1, or a task that needs a with a tester or reviewer step and no step of the type implementation."}
 	for _, tc := range []struct {
@@ -684,6 +694,7 @@ func TestTheWorkflowTakesAVersionThatLeavesATaskNoStepAttestsAsItWas(t *testing.
 // A later version taken on a closed child starts the task it adds, and the end of the child's
 // retro stops nothing of the issue, since the version takes it back into its work.
 func TestAPlanVersionThatMovesTheMergeOfAClosedChildStartsItsWorkAndStopsNothing(t *testing.T) {
+	t.Parallel()
 	const key, tree = "LEGION-209", "LEGION-208"
 	for _, tc := range []struct {
 		name     string

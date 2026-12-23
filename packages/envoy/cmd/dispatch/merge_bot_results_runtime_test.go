@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -96,6 +97,12 @@ const (
 // branch it names.
 var gateBranchVerification = gateBranchCheck(gateBranchGap) + "\n" + gateBranchCheck(gateBranchOverflow)
 
+// The fixture distinguishes the check for feature-2 from the check for unnamed branches.
+const runtimeResultsVerification = ":::check{#c1 when=\"before_merge\" negative_control=\"A head whose lint fails.\" ci_check=\"lint\"}\n" +
+	"The lint passes at the head.\n:::\n\n" +
+	":::check{#c2 when=\"before_merge\" negative_control=\"A head whose build fails.\" ci_check=\"go-checks\" branches=\"feature-2\"}\n" +
+	"The Go checks pass at the head.\n:::\n"
+
 func gateBranchCheck(number int) string {
 	return fmt.Sprintf(":::check{#b%d when=\"before_merge\" negative_control=\"A head of feature-%d whose Go checks fail.\" ci_check=\"go-checks\" branches=\"feature-%d\"}\n"+
 		"The Go checks pass at the head of feature-%d.\n:::\n", number, number, number, number)
@@ -155,9 +162,9 @@ func runtimeResultsStepsAfterFirstGroup(output string) int {
 // leases, the consumers the bucket's stream is asked for at each of those heads, which the test
 // counts on its own NATS connection, are one for each gate read there and as many as the lines
 // name; and the GitHub stand-in lists no check run of ACME-1's heads, nor of the heads of the issues
-// whose checks name branches, which the gate also reads by its ordinary read. The bot's step line
-// counts the heads a listing would have listed. All of it is read through the bot's
-// runtimeResultsSteps steps of results reads after the first group it records.
+// whose checks name branches. The bot's step line counts the heads a listing would have listed.
+// All of it is read through the bot's runtimeResultsSteps steps of results reads after the first
+// group it records.
 func TestMergeBotResultsReadsRuntime(t *testing.T) {
 	t.Parallel()
 	if control := *mergeBotRuntimeControl; control != "" {
@@ -399,16 +406,15 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 
 	const check = "c-gate-surface"
 	h.assert("window-lists-other-app-pass", check, nil, windowPassed, fmt.Sprintf("%+v (%v)", window, windowErr))
-	h.assert("no-check-run-listing", check, []string{"results-lists-github"}, listed == 0, fmt.Sprintf("%d listings of ACME-1's heads", listed))
-	h.assert("no-ordinary-read-listing", check, []string{"results-ordinary-lists-github"}, branchListed == 0,
-		fmt.Sprintf("%d listings of the heads of the issues whose checks name branches, which the gate also reads by its ordinary read", branchListed))
+	h.assert("no-check-run-listing", check, []string{"results-lists-github"}, listed == 0 && branchListed == 0,
+		fmt.Sprintf("%d listings of ACME-1's heads, %d of the heads of the issues whose checks name branches", listed, branchListed))
 	h.assert("other-app-not-passing", check, []string{"results-any-app"}, notPassing(gateOtherApp), judgedOf(gateOtherApp))
 	h.assert("ci-app-passes", check, nil, free(gateCIApp), judgedOf(gateCIApp))
 	h.assert("old-name-passes-through-map", check, []string{"results-no-map"}, free(gateOldName), judgedOf(gateOldName))
 	h.assert("lower-conflicting-free", check, []string{"results-gap-read-failed-at-head"}, free(gateLowerOf[gateGap]) && free(gateLowerOf[gateOverflow]),
 		judgedOf(gateLowerOf[gateGap], gateLowerOf[gateOverflow]))
 	h.assert("gap-and-overflow-not-passing-read", check, nil, notPassing(gateGap) && notPassing(gateOverflow), judgedOf(gateGap, gateOverflow))
-	h.assert("branch-lower-conflicting-free", check, []string{"results-gap-read-failed"},
+	h.assert("branch-lower-conflicting-free", check, []string{"results-gap-read-failed-at-head"},
 		free(gateLowerOf[gateBranchGap]) && free(gateLowerOf[gateBranchOverflow]), judgedOf(gateLowerOf[gateBranchGap], gateLowerOf[gateBranchOverflow]))
 	h.assert("branch-gap-and-overflow-not-passing-read", check, nil, notPassing(gateBranchGap) && notPassing(gateBranchOverflow),
 		judgedOf(gateBranchGap, gateBranchOverflow))
@@ -420,6 +426,140 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 		fmt.Sprintf("miscounted %v; heads with no line %v", miscounted, uncounted))
 	h.assert("record-watches-on-nats", check, []string{"results-record-twice", "results-watch-uncounted"}, watchesHeld, watchesSeen)
 	h.assert("heads-not-listed-logged", check, nil, most >= len(issueHeads), fmt.Sprintf("the most heads one step's reads selected: %d", most))
+}
+
+// TestMergeBotResultsApplyEachCheckToItsBranchRuntime is the whole process's proof that the merge
+// bot requires at each pull request only the checks that apply to its branch. Twelve open pull
+// requests all claim ACME-1, whose Verification document holds c1, of the run lint, which names no
+// branch, and c2, of the run go-checks, which names feature-2. Each record holds a lint run and a
+// go-checks run of the CI App, each with its suite's facts: #2's and #5's go-checks failed and #3's
+// lint failed. The bot leaves #2 out for c2 and #3 out for c1, and no other pull request for its
+// results, so #5's failed go-checks gates nothing, and the CLI's results list c1's subjects as every
+// pull request but #2 and c2's as #2 alone.
+func TestMergeBotResultsApplyEachCheckToItsBranchRuntime(t *testing.T) {
+	t.Parallel()
+	if control := *mergeBotRuntimeControl; control != "" {
+		c, ok := runtimeControls[control]
+		if !ok {
+			t.Fatalf("unknown control %q", control)
+		}
+		if c.Subtest != "results-branches" {
+			t.Skipf("control %s plants no fault in this test", control)
+		}
+	}
+	if os.Getenv(storetest.DatabaseURLEnv) == "" {
+		if os.Getenv("GITHUB_ACTIONS") == "true" { // CI's target starts the server: a skip there tests nothing
+			t.Fatal(storetest.DatabaseURLEnv + " must be set for the whole-process results proof")
+		}
+		t.Skip(storetest.DatabaseURLEnv + " must be set for the whole-process results proof")
+	}
+	const pulls = 12
+	scenario := runtimeScenario{Name: "results-branches", Pulls: pulls, CreateStaged: true, Issues: map[int]int{},
+		Verifications: map[int]string{1: runtimeResultsVerification}, CIRuns: map[int][]runtimeCIRun{}}
+	for number := 1; number <= pulls; number++ {
+		goChecks, lint := "success", "success"
+		if number == 2 || number == 5 {
+			goChecks = "failure"
+		}
+		if number == 3 {
+			lint = "failure"
+		}
+		scenario.Issues[number] = 1
+		scenario.CIRuns[number] = []runtimeCIRun{{Name: "go-checks", Conclusion: goChecks}, {Name: "lint", Conclusion: lint}}
+	}
+	h := startMergeBotRuntime(t, "print", scenario)
+	records := mergebotstore.New(h.database.Pool)
+	testwait.Until(t, "the first group the bot records", func() (withOutput[string], bool) {
+		group, found, err := records.LastGroup(t.Context(), runtimeRepo)
+		return readWith(fmt.Sprintf("%+v %t %v", group, found, err), h.process.Output), err == nil && found
+	})
+	// The readings below are what Dispatch and the conflict worker did through those steps, so both
+	// must run through all of them: a process that exits early leaves readings that say nothing of
+	// the steps after.
+	testwait.Until(t, fmt.Sprintf("the bot's %d steps of results reads after the first group, or an exit", runtimeResultsSteps), func() (withOutput[string], bool) {
+		select {
+		case <-h.process.Exited:
+			return readWith("Dispatch exited", h.process.Output), true
+		case <-h.worker.Exited:
+			return readWith("the conflict worker exited", h.process.Output), true
+		default:
+		}
+		steps := runtimeResultsStepsAfterFirstGroup(h.process.Output.String())
+		return readWith(fmt.Sprintf("%d of %d steps", steps, runtimeResultsSteps), h.process.Output), steps >= runtimeResultsSteps
+	})
+	select {
+	case <-h.process.Exited:
+		t.Fatalf("Dispatch exited within %d steps of the first group; its output:\n%s", runtimeResultsSteps, h.process.Output.String())
+	case <-h.worker.Exited:
+		t.Fatalf("the conflict worker exited within %d steps of the first group; its output:\n%s", runtimeResultsSteps, h.worker.Output.String())
+	default:
+	}
+
+	var groups []mergebot.Group
+	for _, day := range slices.Compact([]time.Time{h.day, time.Now().UTC().Truncate(24 * time.Hour)}) {
+		recorded, err := records.DayGroups(t.Context(), runtimeRepo, day)
+		if err != nil {
+			t.Fatal(err)
+		}
+		groups = append(groups, recorded...)
+	}
+	forResults := func(left mergebot.LeftOut) bool {
+		return left.Reason == mergebot.LeftOutIssueResultsNotPassed ||
+			(left.Reason == mergebot.LeftOutFactNotRead && left.Fact == mergebot.LeftOutFactIssueResults)
+	}
+	leftOutTwo, leftOutThree := false, false
+	var namedElsewhere, others []mergebot.LeftOut
+	for _, g := range groups {
+		for _, left := range g.LeftOut {
+			switch {
+			case left.Number == 2 && left.Reason == mergebot.LeftOutIssueResultsNotPassed:
+				leftOutTwo = true
+			case left.Number == 3 && left.Reason == mergebot.LeftOutIssueResultsNotPassed:
+				leftOutThree = true
+			case left.Number == 5 && forResults(left):
+				namedElsewhere = append(namedElsewhere, left)
+			}
+			if left.Number != 2 && left.Number != 3 && forResults(left) {
+				others = append(others, left)
+			}
+		}
+	}
+	report := h.cli("results", "--issue", "ACME-1")
+	subjectLine := regexp.MustCompile(`^  - #([0-9]+)\b`)
+	subjects := map[string][]int{}
+	headings := map[string]int{}
+	section := ""
+	for line := range strings.Lines(report) {
+		if strings.HasPrefix(line, "- ") {
+			section = ""
+			for _, id := range []string{"c1", "c2"} {
+				if strings.HasPrefix(line, "- "+id+" ") {
+					section = id
+					headings[id]++
+				}
+			}
+		}
+		if match := subjectLine.FindStringSubmatch(line); section != "" && match != nil {
+			number, err := strconv.Atoi(match[1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			subjects[section] = append(subjects[section], number)
+		}
+	}
+	slices.Sort(subjects["c1"])
+	slices.Sort(subjects["c2"])
+	cliMatches := headings["c1"] == 1 && headings["c2"] == 1 &&
+		slices.Equal(subjects["c1"], []int{1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}) &&
+		slices.Equal(subjects["c2"], []int{2}) && !strings.Contains(report, "not yet due")
+	t.Logf("%d steps after the first group: %d groups, #2 left out: %t, #3 left out: %t, #5 left out for its results: %v, others: %v",
+		runtimeResultsSteps, len(groups), leftOutTwo, leftOutThree, namedElsewhere, others)
+	const check = "c-results-snapshot"
+	h.assert("failed-ci-left-out", check, nil, leftOutTwo, groups)
+	h.assert("results-cli-applies-by-branch", check, []string{"named-check-everywhere"}, cliMatches, report)
+	h.assert("named-check-gates-its-branch-alone", check, []string{"named-check-everywhere"}, len(namedElsewhere) == 0, namedElsewhere)
+	h.assert("unnamed-check-gates-unnamed-branches", check, []string{"unnamed-check-nowhere"}, leftOutThree, groups)
+	h.assert("no-other-left-out-for-results", check, nil, len(others) == 0, others)
 }
 
 // storeRuntimeCIChecksMap stores the version of the repository's .dispatch/ci-checks.yaml that gives

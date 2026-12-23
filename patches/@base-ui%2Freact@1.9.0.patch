@@ -1,0 +1,811 @@
+@base-ui/react 1.9.0 patches both the ESM (.mjs) and CommonJS (.js) builds, and the types where
+noted. The first four changes below are from #8862 at 24e89de2.
+
+Combobox `externalInputElement` (AriaCombobox, ComboboxRoot): a combobox can take a text box the
+page already draws as its input, which takes the list's keys through `dispatchExternalKeyDown` and
+gets `role`, `aria-expanded`, `aria-controls` and `aria-activedescendant` for as long as it is the
+input. For every Combobox, with or without it, the highlight follows its item's value when the
+list changes under the same query, and moves to the first item, or to none, when that item leaves
+the list. Why: a text box keeps its own element and editor while it drives a list. Proved at
+24e89de2 by packages/design/tests/components/Combobox.test.tsx (commit 542bf71bda46); t-popups
+brings Combobox here with its rows.
+
+The composite no-op scroll guard (internals/composite, `scrollIntoViewIfNeeded`): a `scrollTo`
+that would leave the position where it is, on a box that neither scrolls (`overflow` auto or
+scroll) nor is the page, is skipped; every scroll that moves, and every scroll of a scrolling box
+or the page, still runs. Why: commit d6a8f0b97d59, "skip no-op composite scrolling without changing
+real scroll containers"; this package's RadioGroup moves its focus through composite. Proved by
+packages/design/test/composite-scroll.test.ts, #8862's test, which this package runs.
+
+The native TabsPanel id (TabsPanel): a panel keeps the `id` its caller gives, and its tab's
+`aria-controls` names that id, where Base UI wrote one of its own. Why: a page that links a tab to
+its panel by id keeps that link. Proved at 24e89de2 by
+packages/design/tests/components/TabsSegmented.test.tsx (commit 46db13df183e); t-popups brings
+Tabs here.
+
+SelectTrigger mounts its items on focus at once, where Base UI waited a 0 ms timeout. Why: a key
+typed as soon as a closed select takes the focus finds its items. Proved at 24e89de2 by
+packages/dispatch/web/src/components/MultiSelect.test.tsx (commit 0c08028a92d3); t-popups brings
+Select here.
+
+Combobox outside accessibility (ComboboxPopup, FloatingFocusManager): an untrapped typeable
+Combobox only hides outside content from assistive technology when its root opts into modality.
+Input focus, popup guards, dismissal, Autocomplete and other floating controls keep their
+existing behavior. The popup consumer checks the outside control's exposure and keyboard focus.
+
+diff --git a/combobox/popup/ComboboxPopup.mjs b/combobox/popup/ComboboxPopup.mjs
+--- a/combobox/popup/ComboboxPopup.mjs
++++ b/combobox/popup/ComboboxPopup.mjs
+@@ -46,6 +46,7 @@
+   const inputInsidePopup = store.useState('inputInsidePopup');
+   const inputElement = store.useState('inputElement');
+   const modal = store.useState('modal');
++  const selectionMode = store.useState('selectionMode');
+   const rootId = store.useState('id');
+   const empty = useListEmpty();
+   const popupId = elementProps.id ?? (inputInsidePopup ? getComboboxPopupId(rootId) : undefined);
+@@ -105,6 +106,7 @@
+     context: floatingRootContext,
+     disabled: !mounted,
+     modal: focusManagerModal,
++    hideOutsideWhenUntrapped: modal || selectionMode === 'none',
+     openInteractionType: openMethod,
+     initialFocus: resolvedInitialFocus,
+     returnFocus: resolvedFinalFocus,
+diff --git a/combobox/popup/ComboboxPopup.js b/combobox/popup/ComboboxPopup.js
+--- a/combobox/popup/ComboboxPopup.js
++++ b/combobox/popup/ComboboxPopup.js
+@@ -52,6 +52,7 @@
+   const inputInsidePopup = store.useState('inputInsidePopup');
+   const inputElement = store.useState('inputElement');
+   const modal = store.useState('modal');
++  const selectionMode = store.useState('selectionMode');
+   const rootId = store.useState('id');
+   const empty = (0, _parts.useListEmpty)();
+   const popupId = elementProps.id ?? (inputInsidePopup ? (0, _utils2.getComboboxPopupId)(rootId) : undefined);
+@@ -111,6 +112,7 @@
+     context: floatingRootContext,
+     disabled: !mounted,
+     modal: focusManagerModal,
++    hideOutsideWhenUntrapped: modal || selectionMode === 'none',
+     openInteractionType: openMethod,
+     initialFocus: resolvedInitialFocus,
+     returnFocus: resolvedFinalFocus,
+diff --git a/combobox/root/AriaCombobox.mjs b/combobox/root/AriaCombobox.mjs
+--- a/combobox/root/AriaCombobox.mjs
++++ b/combobox/root/AriaCombobox.mjs
+@@ -64,6 +64,7 @@
+     readOnly = false,
+     required = false,
+     inputRef: inputRefProp,
++    externalInputElement,
+     grid = false,
+     items: itemsProp,
+     filteredItems: filteredItemsProp,
+@@ -191,6 +192,8 @@
+   const selectionEventRef = React.useRef(null);
+   const lastHighlightRef = React.useRef(INITIAL_LAST_HIGHLIGHT);
+   const pendingQueryHighlightRef = React.useRef(null);
++  const prevQueryForIdentityRef = React.useRef(null);
++  const wasOpenForIdentityRef = React.useRef(false);
+ 
+   /**
+    * Contains the currently visible list of item values post-filtering.
+@@ -438,6 +441,18 @@
+   const listElement = store.useState('listElement');
+   const triggerElement = store.useState('triggerElement');
+   const inputElement = store.useState('inputElement');
++  useIsoLayoutEffect(() => {
++    if (!externalInputElement) {
++      return;
++    }
++    const previousInputElement = store.state.inputElement;
++    store.set('inputElement', externalInputElement);
++    return () => {
++      if (store.state.inputElement === externalInputElement) {
++        store.set('inputElement', previousInputElement);
++      }
++    };
++  }, [externalInputElement, store]);
+   const inputGroupElement = store.useState('inputGroupElement');
+   const inline = store.useState('inline');
+   const inputInsidePopup = store.useState('inputInsidePopup');
+@@ -778,10 +793,50 @@
+     setPreventUnmountOnClose,
+     onUnmount: handleUnmountCleanup
+   });
++  const dispatchExternalKeyDown = useStableCallback(event => {
++    if (!(store.state.open || store.state.inline) || disabled || event.isComposing || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) {
++      return false;
++    }
++    const key = event.key;
++    if (key !== 'ArrowDown' && key !== 'ArrowUp' && key !== 'Home' && key !== 'End' && key !== 'Enter' && key !== 'Escape') {
++      return false;
++    }
++    const candidateItems = hasItems || hasFilteredItemsProp ? flatFilteredValues : valuesRef.current;
++    const currentIndex = store.state.activeIndex;
++    if (key !== 'Escape' && (candidateItems.length === 0 || key === 'Enter' && (readOnly || currentIndex == null || currentIndex >= candidateItems.length))) {
++      return false;
++    }
++    const nativeEvent = event instanceof KeyboardEvent ? event : new KeyboardEvent('keydown', { key });
++    if (key === 'Escape') {
++      setOpen(false, createChangeEventDetails(REASONS.escapeKey, nativeEvent));
++    } else if (key === 'Enter') {
++      handleSelection(nativeEvent, candidateItems[currentIndex]);
++    } else {
++      const lastIndex = candidateItems.length - 1;
++      let nextIndex;
++      if (key === 'Home') {
++        nextIndex = 0;
++      } else if (key === 'End') {
++        nextIndex = lastIndex;
++      } else {
++        nextIndex = currentIndex == null ? key === 'ArrowDown' ? 0 : lastIndex : currentIndex + (key === 'ArrowDown' ? 1 : -1);
++        nextIndex = loopFocus ? (nextIndex + candidateItems.length) % candidateItems.length : Math.max(0, Math.min(lastIndex, nextIndex));
++      }
++      setIndices({
++        activeIndex: nextIndex,
++        type: REASONS.keyboard,
++        event: nativeEvent
++      });
++    }
++    event.preventDefault?.();
++    event.stopPropagation?.();
++    return true;
++  });
+   React.useImperativeHandle(props.actionsRef, () => ({
+     unmount: handleUnmount,
+-    close: () => setOpen(false, createChangeEventDetails(REASONS.imperativeAction))
+-  }), [handleUnmount, setOpen]);
++    close: () => setOpen(false, createChangeEventDetails(REASONS.imperativeAction)),
++    dispatchExternalKeyDown
++  }), [handleUnmount, setOpen, dispatchExternalKeyDown]);
+   useIsoLayoutEffect(function syncSelectedIndex() {
+     const closeQueryReleased = previousCloseQueryRef.current !== null && closeQuery === null;
+     previousCloseQueryRef.current = closeQuery;
+@@ -826,6 +881,16 @@
+     }
+   }, [open]);
+   useIsoLayoutEffect(() => {
++    const sameIdentityScope = wasOpenForIdentityRef.current && prevQueryForIdentityRef.current === query;
++    if (externalInputElement && wasOpenForIdentityRef.current && !sameIdentityScope && (open || inline)) {
++      const nextItems = hasItems || hasFilteredItemsProp ? flatFilteredValues : valuesRef.current;
++      store.set('activeIndex', nextItems.length > 0 ? 0 : null);
++    }
++    wasOpenForIdentityRef.current = open || inline;
++    prevQueryForIdentityRef.current = query;
++    if (!open && !inline || !sameIdentityScope) {
++      lastHighlightRef.current = INITIAL_LAST_HIGHLIGHT;
++    }
+     // A kept-mounted dialog hides its inline list on close. Discard query-clear restoration
+     // before it can overwrite the cleared highlight or report an item from the unfiltered list.
+     if (!open && inline && resolvedPopupRef.current) {
+@@ -899,6 +964,24 @@
+       return;
+     }
+     const storeActiveIndex = store.state.activeIndex;
++    if (sameIdentityScope && lastHighlightRef.current.value !== NO_ACTIVE_VALUE && storeActiveIndex === lastHighlightRef.current.index) {
++      const movedIndex = findItemIndex(candidateItems, lastHighlightRef.current.value, store.state.isItemEqualToValue);
++      if (movedIndex !== -1 && movedIndex !== storeActiveIndex) {
++        store.set('activeIndex', movedIndex);
++        emitHighlight(candidateItems[movedIndex], movedIndex, REASONS.none);
++        return;
++      }
++      if (movedIndex === -1) {
++        if (candidateItems.length > 0) {
++          store.set('activeIndex', 0);
++          emitHighlight(candidateItems[0], 0, REASONS.none);
++        } else {
++          store.set('activeIndex', null);
++          emitHighlight(undefined, -1, REASONS.none);
++        }
++        return;
++      }
++    }
+     if (storeActiveIndex == null) {
+       if (autoHighlightMode === 'always' && candidateItems.length > 0) {
+         store.set('activeIndex', 0);
+@@ -921,7 +1004,7 @@
+   }, [activeIndex, autoHighlightMode, emitHighlight, hasFilteredItemsProp, hasItems, flatFilteredValues, inline, open, resolvedPopupRef, store,
+   // Reruns the effect when the query changes without affecting the deps above, such as
+   // clearing the input when no items are filtered out (individually rendered items).
+-  inputValue]);
++  inputValue, query, externalInputElement]);
+   useIsoLayoutEffect(() => {
+     if (selectionMode === 'none') {
+       setFilled(String(inputValue) !== '');
+@@ -1007,6 +1090,34 @@
+   // combobox is permanently expanded even while the internal open state is `false`.
+   const expanded = open || inline;
+   const ariaExpanded = expanded ? 'true' : 'false';
++  useIsoLayoutEffect(() => {
++    if (!externalInputElement || !expanded) {
++      return;
++    }
++    const attributes = {
++      role: 'combobox',
++      'aria-expanded': 'true',
++      'aria-controls': listElement?.id,
++      'aria-activedescendant': activeIndex == null ? undefined : `${id}-${activeIndex}`
++    };
++    const previousAttributes = Object.keys(attributes).map(name => [name, externalInputElement.getAttribute(name)]);
++    Object.entries(attributes).forEach(([name, value]) => {
++      if (value == null) {
++        externalInputElement.removeAttribute(name);
++      } else {
++        externalInputElement.setAttribute(name, value);
++      }
++    });
++    return () => {
++      previousAttributes.forEach(([name, value]) => {
++        if (value == null) {
++          externalInputElement.removeAttribute(name);
++        } else {
++          externalInputElement.setAttribute(name, value);
++        }
++      });
++    };
++  }, [externalInputElement, expanded, listElement?.id, id, activeIndex]);
+   const role = React.useMemo(() => {
+     const isPlainInput = inputElement?.tagName === 'INPUT';
+     // During SSR and initial hydration, the input ref is not available yet.
+diff --git a/combobox/root/AriaCombobox.js b/combobox/root/AriaCombobox.js
+--- a/combobox/root/AriaCombobox.js
++++ b/combobox/root/AriaCombobox.js
+@@ -71,6 +71,7 @@
+     readOnly = false,
+     required = false,
+     inputRef: inputRefProp,
++    externalInputElement,
+     grid = false,
+     items: itemsProp,
+     filteredItems: filteredItemsProp,
+@@ -198,6 +199,8 @@
+   const selectionEventRef = React.useRef(null);
+   const lastHighlightRef = React.useRef(_constants.INITIAL_LAST_HIGHLIGHT);
+   const pendingQueryHighlightRef = React.useRef(null);
++  const prevQueryForIdentityRef = React.useRef(null);
++  const wasOpenForIdentityRef = React.useRef(false);
+ 
+   /**
+    * Contains the currently visible list of item values post-filtering.
+@@ -445,6 +448,18 @@
+   const listElement = store.useState('listElement');
+   const triggerElement = store.useState('triggerElement');
+   const inputElement = store.useState('inputElement');
++  (0, _useIsoLayoutEffect.useIsoLayoutEffect)(() => {
++    if (!externalInputElement) {
++      return;
++    }
++    const previousInputElement = store.state.inputElement;
++    store.set('inputElement', externalInputElement);
++    return () => {
++      if (store.state.inputElement === externalInputElement) {
++        store.set('inputElement', previousInputElement);
++      }
++    };
++  }, [externalInputElement, store]);
+   const inputGroupElement = store.useState('inputGroupElement');
+   const inline = store.useState('inline');
+   const inputInsidePopup = store.useState('inputInsidePopup');
+@@ -785,10 +800,50 @@
+     setPreventUnmountOnClose,
+     onUnmount: handleUnmountCleanup
+   });
++  const dispatchExternalKeyDown = (0, _useStableCallback.useStableCallback)(event => {
++    if (!(store.state.open || store.state.inline) || disabled || event.isComposing || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) {
++      return false;
++    }
++    const key = event.key;
++    if (key !== 'ArrowDown' && key !== 'ArrowUp' && key !== 'Home' && key !== 'End' && key !== 'Enter' && key !== 'Escape') {
++      return false;
++    }
++    const candidateItems = hasItems || hasFilteredItemsProp ? flatFilteredValues : valuesRef.current;
++    const currentIndex = store.state.activeIndex;
++    if (key !== 'Escape' && (candidateItems.length === 0 || key === 'Enter' && (readOnly || currentIndex == null || currentIndex >= candidateItems.length))) {
++      return false;
++    }
++    const nativeEvent = event instanceof KeyboardEvent ? event : new KeyboardEvent('keydown', { key });
++    if (key === 'Escape') {
++      setOpen(false, (0, _createBaseUIEventDetails.createChangeEventDetails)(_reasons.REASONS.escapeKey, nativeEvent));
++    } else if (key === 'Enter') {
++      handleSelection(nativeEvent, candidateItems[currentIndex]);
++    } else {
++      const lastIndex = candidateItems.length - 1;
++      let nextIndex;
++      if (key === 'Home') {
++        nextIndex = 0;
++      } else if (key === 'End') {
++        nextIndex = lastIndex;
++      } else {
++        nextIndex = currentIndex == null ? key === 'ArrowDown' ? 0 : lastIndex : currentIndex + (key === 'ArrowDown' ? 1 : -1);
++        nextIndex = loopFocus ? (nextIndex + candidateItems.length) % candidateItems.length : Math.max(0, Math.min(lastIndex, nextIndex));
++      }
++      setIndices({
++        activeIndex: nextIndex,
++        type: _reasons.REASONS.keyboard,
++        event: nativeEvent
++      });
++    }
++    event.preventDefault?.();
++    event.stopPropagation?.();
++    return true;
++  });
+   React.useImperativeHandle(props.actionsRef, () => ({
+     unmount: handleUnmount,
+-    close: () => setOpen(false, (0, _createBaseUIEventDetails.createChangeEventDetails)(_reasons.REASONS.imperativeAction))
+-  }), [handleUnmount, setOpen]);
++    close: () => setOpen(false, (0, _createBaseUIEventDetails.createChangeEventDetails)(_reasons.REASONS.imperativeAction)),
++    dispatchExternalKeyDown
++  }), [handleUnmount, setOpen, dispatchExternalKeyDown]);
+   (0, _useIsoLayoutEffect.useIsoLayoutEffect)(function syncSelectedIndex() {
+     const closeQueryReleased = previousCloseQueryRef.current !== null && closeQuery === null;
+     previousCloseQueryRef.current = closeQuery;
+@@ -833,6 +888,16 @@
+     }
+   }, [open]);
+   (0, _useIsoLayoutEffect.useIsoLayoutEffect)(() => {
++    const sameIdentityScope = wasOpenForIdentityRef.current && prevQueryForIdentityRef.current === query;
++    if (externalInputElement && wasOpenForIdentityRef.current && !sameIdentityScope && (open || inline)) {
++      const nextItems = hasItems || hasFilteredItemsProp ? flatFilteredValues : valuesRef.current;
++      store.set('activeIndex', nextItems.length > 0 ? 0 : null);
++    }
++    wasOpenForIdentityRef.current = open || inline;
++    prevQueryForIdentityRef.current = query;
++    if (!open && !inline || !sameIdentityScope) {
++      lastHighlightRef.current = _constants.INITIAL_LAST_HIGHLIGHT;
++    }
+     // A kept-mounted dialog hides its inline list on close. Discard query-clear restoration
+     // before it can overwrite the cleared highlight or report an item from the unfiltered list.
+     if (!open && inline && resolvedPopupRef.current) {
+@@ -906,6 +971,24 @@
+       return;
+     }
+     const storeActiveIndex = store.state.activeIndex;
++    if (sameIdentityScope && lastHighlightRef.current.value !== _constants.NO_ACTIVE_VALUE && storeActiveIndex === lastHighlightRef.current.index) {
++      const movedIndex = (0, _itemEquality.findItemIndex)(candidateItems, lastHighlightRef.current.value, store.state.isItemEqualToValue);
++      if (movedIndex !== -1 && movedIndex !== storeActiveIndex) {
++        store.set('activeIndex', movedIndex);
++        emitHighlight(candidateItems[movedIndex], movedIndex, _reasons.REASONS.none);
++        return;
++      }
++      if (movedIndex === -1) {
++        if (candidateItems.length > 0) {
++          store.set('activeIndex', 0);
++          emitHighlight(candidateItems[0], 0, _reasons.REASONS.none);
++        } else {
++          store.set('activeIndex', null);
++          emitHighlight(undefined, -1, _reasons.REASONS.none);
++        }
++        return;
++      }
++    }
+     if (storeActiveIndex == null) {
+       if (autoHighlightMode === 'always' && candidateItems.length > 0) {
+         store.set('activeIndex', 0);
+@@ -928,7 +1011,7 @@
+   }, [activeIndex, autoHighlightMode, emitHighlight, hasFilteredItemsProp, hasItems, flatFilteredValues, inline, open, resolvedPopupRef, store,
+   // Reruns the effect when the query changes without affecting the deps above, such as
+   // clearing the input when no items are filtered out (individually rendered items).
+-  inputValue]);
++  inputValue, query, externalInputElement]);
+   (0, _useIsoLayoutEffect.useIsoLayoutEffect)(() => {
+     if (selectionMode === 'none') {
+       setFilled(String(inputValue) !== '');
+@@ -1014,6 +1097,34 @@
+   // combobox is permanently expanded even while the internal open state is `false`.
+   const expanded = open || inline;
+   const ariaExpanded = expanded ? 'true' : 'false';
++  (0, _useIsoLayoutEffect.useIsoLayoutEffect)(() => {
++    if (!externalInputElement || !expanded) {
++      return;
++    }
++    const attributes = {
++      role: 'combobox',
++      'aria-expanded': 'true',
++      'aria-controls': listElement?.id,
++      'aria-activedescendant': activeIndex == null ? undefined : `${id}-${activeIndex}`
++    };
++    const previousAttributes = Object.keys(attributes).map(name => [name, externalInputElement.getAttribute(name)]);
++    Object.entries(attributes).forEach(([name, value]) => {
++      if (value == null) {
++        externalInputElement.removeAttribute(name);
++      } else {
++        externalInputElement.setAttribute(name, value);
++      }
++    });
++    return () => {
++      previousAttributes.forEach(([name, value]) => {
++        if (value == null) {
++          externalInputElement.removeAttribute(name);
++        } else {
++          externalInputElement.setAttribute(name, value);
++        }
++      });
++    };
++  }, [externalInputElement, expanded, listElement?.id, id, activeIndex]);
+   const role = React.useMemo(() => {
+     const isPlainInput = inputElement?.tagName === 'INPUT';
+     // During SSR and initial hydration, the input ref is not available yet.
+diff --git a/combobox/root/AriaCombobox.d.mts b/combobox/root/AriaCombobox.d.mts
+--- a/combobox/root/AriaCombobox.d.mts
++++ b/combobox/root/AriaCombobox.d.mts
+@@ -128,6 +128,8 @@
+    * A ref to the hidden input element.
+    */
+   inputRef?: React.Ref<HTMLInputElement> | undefined;
++  /** The real external contenteditable; its text is owned by the host editor. */
++  externalInputElement?: HTMLElement | null | undefined;
+   /**
+    * Whether list items are presented in a grid layout.
+    * When enabled, arrow keys navigate across rows and columns inferred from DOM rows.
+@@ -263,9 +265,20 @@
+ export declare namespace AriaCombobox {
+   type Props<Value, Mode extends SelectionMode = 'none', Item = Value> = AriaComboboxProps<Value, Mode, Item>;
+   type State = AriaComboboxState;
++  interface ExternalKeyDownEvent {
++    key: string;
++    shiftKey?: boolean;
++    ctrlKey?: boolean;
++    metaKey?: boolean;
++    altKey?: boolean;
++    isComposing?: boolean;
++    preventDefault?: () => void;
++    stopPropagation?: () => void;
++  }
+   interface Actions {
+     unmount: () => void;
+     close: () => void;
++    dispatchExternalKeyDown?: ((event: ExternalKeyDownEvent) => boolean) | undefined;
+   }
+   type HighlightEventReason = typeof REASONS.keyboard | typeof REASONS.pointer | typeof REASONS.none;
+   type HighlightEventDetails = BaseUIHighlightEventDetails<HighlightEventReason, {
+diff --git a/combobox/root/ComboboxRoot.d.mts b/combobox/root/ComboboxRoot.d.mts
+--- a/combobox/root/ComboboxRoot.d.mts
++++ b/combobox/root/ComboboxRoot.d.mts
+@@ -17,6 +17,8 @@
+    * @default false
+    */
+   multiple?: Multiple | undefined;
++  /** The real external contenteditable; its text is owned by the host editor. */
++  externalInputElement?: HTMLElement | null | undefined;
+   /**
+    * Provides a hint to the browser for autofill.
+    * @see https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Attributes/autocomplete
+diff --git a/combobox/root/AriaCombobox.d.ts b/combobox/root/AriaCombobox.d.ts
+--- a/combobox/root/AriaCombobox.d.ts
++++ b/combobox/root/AriaCombobox.d.ts
+@@ -128,6 +128,8 @@
+    * A ref to the hidden input element.
+    */
+   inputRef?: React.Ref<HTMLInputElement> | undefined;
++  /** The real external contenteditable; its text is owned by the host editor. */
++  externalInputElement?: HTMLElement | null | undefined;
+   /**
+    * Whether list items are presented in a grid layout.
+    * When enabled, arrow keys navigate across rows and columns inferred from DOM rows.
+@@ -263,9 +265,20 @@
+ export declare namespace AriaCombobox {
+   type Props<Value, Mode extends SelectionMode = 'none', Item = Value> = AriaComboboxProps<Value, Mode, Item>;
+   type State = AriaComboboxState;
++  interface ExternalKeyDownEvent {
++    key: string;
++    shiftKey?: boolean;
++    ctrlKey?: boolean;
++    metaKey?: boolean;
++    altKey?: boolean;
++    isComposing?: boolean;
++    preventDefault?: () => void;
++    stopPropagation?: () => void;
++  }
+   interface Actions {
+     unmount: () => void;
+     close: () => void;
++    dispatchExternalKeyDown?: ((event: ExternalKeyDownEvent) => boolean) | undefined;
+   }
+   type HighlightEventReason = typeof REASONS.keyboard | typeof REASONS.pointer | typeof REASONS.none;
+   type HighlightEventDetails = BaseUIHighlightEventDetails<HighlightEventReason, {
+diff --git a/combobox/root/ComboboxRoot.d.ts b/combobox/root/ComboboxRoot.d.ts
+--- a/combobox/root/ComboboxRoot.d.ts
++++ b/combobox/root/ComboboxRoot.d.ts
+@@ -17,6 +17,8 @@
+    * @default false
+    */
+   multiple?: Multiple | undefined;
++  /** The real external contenteditable; its text is owned by the host editor. */
++  externalInputElement?: HTMLElement | null | undefined;
+   /**
+    * Provides a hint to the browser for autofill.
+    * @see https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Attributes/autocomplete
+diff --git a/internals/composite/composite.mjs b/internals/composite/composite.mjs
+--- a/internals/composite/composite.mjs
++++ b/internals/composite/composite.mjs
+@@ -1,4 +1,4 @@
+-import { isHTMLElement } from '@floating-ui/utils/dom';
++import { isHTMLElement, isLastTraversableNode, isOverflowElement } from '@floating-ui/utils/dom';
+ export { stopEvent, isIndexOutOfListBounds, isListIndexDisabled, findNonDisabledListIndex, getMaxListIndex, getMinListIndex } from "../../floating-ui-react/utils.mjs";
+ export const ARROW_UP = 'ArrowUp';
+ export const ARROW_DOWN = 'ArrowDown';
+@@ -66,6 +66,9 @@
+       targetY = elementOffsetTop + element.offsetHeight + elementStyles.scrollMarginBottom - scrollContainer.clientHeight + containerStyles.scrollPaddingBottom;
+     }
+   }
++  if (targetX === scrollContainer.scrollLeft && targetY === scrollContainer.scrollTop && !isLastTraversableNode(scrollContainer) && !isOverflowElement(scrollContainer)) {
++    return;
++  }
+   scrollContainer.scrollTo({
+     left: targetX,
+     top: targetY,
+diff --git a/internals/composite/composite.js b/internals/composite/composite.js
+--- a/internals/composite/composite.js
++++ b/internals/composite/composite.js
+@@ -110,6 +110,9 @@
+       targetY = elementOffsetTop + element.offsetHeight + elementStyles.scrollMarginBottom - scrollContainer.clientHeight + containerStyles.scrollPaddingBottom;
+     }
+   }
++  if (targetX === scrollContainer.scrollLeft && targetY === scrollContainer.scrollTop && !(0, _dom.isLastTraversableNode)(scrollContainer) && !(0, _dom.isOverflowElement)(scrollContainer)) {
++    return;
++  }
+   scrollContainer.scrollTo({
+     left: targetX,
+     top: targetY,
+diff --git a/tabs/panel/TabsPanel.mjs b/tabs/panel/TabsPanel.mjs
+--- a/tabs/panel/TabsPanel.mjs
++++ b/tabs/panel/TabsPanel.mjs
+@@ -27,6 +27,7 @@
+   const {
+     className,
+     value,
++    id: idProp,
+     render,
+     keepMounted = false,
+     style,
+@@ -39,7 +40,7 @@
+     tabActivationDirection,
+     registerMountedTabPanel
+   } = useTabsRootContext();
+-  const id = useBaseUiId();
++  const id = useBaseUiId(idProp);
+   const {
+     ref: listItemRef,
+     index
+diff --git a/tabs/panel/TabsPanel.js b/tabs/panel/TabsPanel.js
+--- a/tabs/panel/TabsPanel.js
++++ b/tabs/panel/TabsPanel.js
+@@ -33,6 +33,7 @@
+   const {
+     className,
+     value,
++    id: idProp,
+     render,
+     keepMounted = false,
+     style,
+@@ -45,7 +46,7 @@
+     tabActivationDirection,
+     registerMountedTabPanel
+   } = (0, _TabsRootContext.useTabsRootContext)();
+-  const id = (0, _useBaseUiId.useBaseUiId)();
++  const id = (0, _useBaseUiId.useBaseUiId)(idProp);
+   const {
+     ref: listItemRef,
+     index
+diff --git a/select/trigger/SelectTrigger.mjs b/select/trigger/SelectTrigger.mjs
+--- a/select/trigger/SelectTrigger.mjs
++++ b/select/trigger/SelectTrigger.mjs
+@@ -88,7 +88,6 @@
+     native: nativeButton
+   });
+   const setTriggerElement = store.useStateSetter('triggerElement');
+-  const timeoutFocus = useTimeout();
+   const timeoutMouseDown = useTimeout();
+   const selectedDelayTimeout = useTimeout();
+   React.useEffect(() => {
+@@ -131,12 +130,8 @@
+         store.context.setOpen(false, createChangeEventDetails(REASONS.none, event.nativeEvent));
+       }
+ 
+-      // Saves a re-render on initial click: `forceMount === true` mounts
+-      // the items before `open === true`. We could sync those cycles better
+-      // without a timeout, but this is enough for now.
+-      timeoutFocus.start(0, () => {
+-        store.set('forceMount', true);
+-      });
++      // Register closed items on focus before the first key uses the library matcher.
++      store.set('forceMount', true);
+     },
+     onBlur(event) {
+       // If focus is moving into the popup, don't count it as a blur.
+diff --git a/select/trigger/SelectTrigger.js b/select/trigger/SelectTrigger.js
+--- a/select/trigger/SelectTrigger.js
++++ b/select/trigger/SelectTrigger.js
+@@ -94,7 +94,6 @@
+     native: nativeButton
+   });
+   const setTriggerElement = store.useStateSetter('triggerElement');
+-  const timeoutFocus = (0, _useTimeout.useTimeout)();
+   const timeoutMouseDown = (0, _useTimeout.useTimeout)();
+   const selectedDelayTimeout = (0, _useTimeout.useTimeout)();
+   React.useEffect(() => {
+@@ -137,12 +136,8 @@
+         store.context.setOpen(false, (0, _createBaseUIEventDetails.createChangeEventDetails)(_reasons.REASONS.none, event.nativeEvent));
+       }
+ 
+-      // Saves a re-render on initial click: `forceMount === true` mounts
+-      // the items before `open === true`. We could sync those cycles better
+-      // without a timeout, but this is enough for now.
+-      timeoutFocus.start(0, () => {
+-        store.set('forceMount', true);
+-      });
++      // Register closed items on focus before the first key uses the library matcher.
++      store.set('forceMount', true);
+     },
+     onBlur(event) {
+       // If focus is moving into the popup, don't count it as a blur.
+diff --git a/floating-ui-react/components/FloatingFocusManager.mjs b/floating-ui-react/components/FloatingFocusManager.mjs
+--- a/floating-ui-react/components/FloatingFocusManager.mjs
++++ b/floating-ui-react/components/FloatingFocusManager.mjs
+@@ -121,6 +121,7 @@
+     explicitReturnFocus,
+     restoreFocus = false,
+     modal = true,
++    hideOutsideWhenUntrapped = true,
+     closeOnFocusOut = true,
+     openInteractionType = '',
+     nextFocusableElement,
+@@ -141,7 +142,7 @@
+   // A typeable combobox reference (e.g. input/textarea) with `initialFocus={false}`
+   // has different focus semantics: focus is not trapped inside the floating element,
+-  // so in the modal case the guards are not rendered, but `aria-hidden` is still
+-  // applied to the outside nodes.
++  // so the modal guards are not rendered. Outside ARIA hiding is independent.
+   const isUntrappedTypeableCombobox = isTypeableCombobox(domReference) && ignoreInitialFocus;
++  const hideOutside = isUntrappedTypeableCombobox ? hideOutsideWhenUntrapped : modal;
+   const initialFocusRef = useValueAsRef(initialFocus);
+   const returnFocusRef = useValueAsRef(returnFocus);
+@@ -344,3 +345,3 @@
+     const ariaHiddenCleanup = markOthers(insideElements, {
+-      ariaHidden: modal || isUntrappedTypeableCombobox,
++      ariaHidden: hideOutside,
+       mark: false
+@@ -353,4 +354,4 @@
+     };
+-  }, [open, disabled, domReference, floating, modal, portalContext, isUntrappedTypeableCombobox, tree, getNodeId, nextFocusableElement, previousFocusableElement, getResolvedInsideElements]);
+-
++  }, [open, disabled, domReference, floating, hideOutside, portalContext, isUntrappedTypeableCombobox, tree, getNodeId, nextFocusableElement, previousFocusableElement, getResolvedInsideElements]);
++
+   // Focus the initial element when the floating element opens.
+diff --git a/floating-ui-react/components/FloatingFocusManager.js b/floating-ui-react/components/FloatingFocusManager.js
+--- a/floating-ui-react/components/FloatingFocusManager.js
++++ b/floating-ui-react/components/FloatingFocusManager.js
+@@ -127,6 +127,7 @@
+     explicitReturnFocus,
+     restoreFocus = false,
+     modal = true,
++    hideOutsideWhenUntrapped = true,
+     closeOnFocusOut = true,
+     openInteractionType = '',
+     nextFocusableElement,
+@@ -147,7 +148,7 @@
+   // A typeable combobox reference (e.g. input/textarea) with `initialFocus={false}`
+   // has different focus semantics: focus is not trapped inside the floating element,
+-  // so in the modal case the guards are not rendered, but `aria-hidden` is still
+-  // applied to the outside nodes.
++  // so the modal guards are not rendered. Outside ARIA hiding is independent.
+   const isUntrappedTypeableCombobox = (0, _element.isTypeableCombobox)(domReference) && ignoreInitialFocus;
++  const hideOutside = isUntrappedTypeableCombobox ? hideOutsideWhenUntrapped : modal;
+   const initialFocusRef = (0, _useValueAsRef.useValueAsRef)(initialFocus);
+   const returnFocusRef = (0, _useValueAsRef.useValueAsRef)(returnFocus);
+@@ -350,3 +351,3 @@
+     const ariaHiddenCleanup = (0, _markOthers.markOthers)(insideElements, {
+-      ariaHidden: modal || isUntrappedTypeableCombobox,
++      ariaHidden: hideOutside,
+       mark: false
+@@ -359,4 +360,4 @@
+     };
+-  }, [open, disabled, domReference, floating, modal, portalContext, isUntrappedTypeableCombobox, tree, getNodeId, nextFocusableElement, previousFocusableElement, getResolvedInsideElements]);
+-
++  }, [open, disabled, domReference, floating, hideOutside, portalContext, isUntrappedTypeableCombobox, tree, getNodeId, nextFocusableElement, previousFocusableElement, getResolvedInsideElements]);
++
+   // Focus the initial element when the floating element opens.
+diff --git a/floating-ui-react/hooks/useListNavigation.mjs b/floating-ui-react/hooks/useListNavigation.mjs
+--- a/floating-ui-react/hooks/useListNavigation.mjs
++++ b/floating-ui-react/hooks/useListNavigation.mjs
+@@ -74,5 +74,6 @@
+     rtl = false,
+     virtual = false,
+     focusItemOnOpen = 'auto',
++    syncKeyboardFocusOnOpen = false,
+     focusItemOnHover = true,
+     openOnArrowKeyDown = true,
+@@ -247,5 +248,9 @@
+             // would regress that behavior (see mui/base-ui#2604).
+             // The key came from the trigger, so it is read on the trigger's orientation.
+             indexRef.current = keyRef.current == null || isMainOrientationToEndKey(keyRef.current, triggerOrientation, rtl) || nested ? getMinListIndex(listRef) : getMaxListIndex(listRef);
++            // The next key must reach the menu, not the trigger's focus guard.
++            if (syncKeyboardFocusOnOpen && keyRef.current != null) {
++              forceSyncFocusRef.current = true;
++            }
+             keyRef.current = null;
+             onNavigate();
+@@ -257,7 +262,7 @@
+       indexRef.current = activeIndex;
+       focusItem();
+       forceScrollIntoViewRef.current = false;
+     }
+-  }, [enabled, open, floatingElement, activeIndex, selectedIndexRef, nested, listRef, triggerOrientation, rtl, onNavigate, focusItem, waitForListPopulatedFrame]);
++  }, [enabled, open, floatingElement, activeIndex, selectedIndexRef, nested, listRef, triggerOrientation, rtl, onNavigate, focusItem, waitForListPopulatedFrame, syncKeyboardFocusOnOpen]);
+-
++
+   // Ensure the parent floating element has focus when a nested child closes
+diff --git a/floating-ui-react/hooks/useListNavigation.js b/floating-ui-react/hooks/useListNavigation.js
+--- a/floating-ui-react/hooks/useListNavigation.js
++++ b/floating-ui-react/hooks/useListNavigation.js
+@@ -83,5 +83,6 @@
+     rtl = false,
+     virtual = false,
+     focusItemOnOpen = 'auto',
++    syncKeyboardFocusOnOpen = false,
+     focusItemOnHover = true,
+     openOnArrowKeyDown = true,
+@@ -256,5 +257,9 @@
+             // would regress that behavior (see mui/base-ui#2604).
+             // The key came from the trigger, so it is read on the trigger's orientation.
+             indexRef.current = keyRef.current == null || isMainOrientationToEndKey(keyRef.current, triggerOrientation, rtl) || nested ? (0, _composite.getMinListIndex)(listRef) : (0, _composite.getMaxListIndex)(listRef);
++            // The next key must reach the menu, not the trigger's focus guard.
++            if (syncKeyboardFocusOnOpen && keyRef.current != null) {
++              forceSyncFocusRef.current = true;
++            }
+             keyRef.current = null;
+             onNavigate();
+@@ -266,7 +271,7 @@
+       indexRef.current = activeIndex;
+       focusItem();
+       forceScrollIntoViewRef.current = false;
+     }
+-  }, [enabled, open, floatingElement, activeIndex, selectedIndexRef, nested, listRef, triggerOrientation, rtl, onNavigate, focusItem, waitForListPopulatedFrame]);
++  }, [enabled, open, floatingElement, activeIndex, selectedIndexRef, nested, listRef, triggerOrientation, rtl, onNavigate, focusItem, waitForListPopulatedFrame, syncKeyboardFocusOnOpen]);
+-
++
+   // Ensure the parent floating element has focus when a nested child closes
+diff --git a/floating-ui-react/hooks/useListNavigation.d.mts b/floating-ui-react/hooks/useListNavigation.d.mts
+--- a/floating-ui-react/hooks/useListNavigation.d.mts
++++ b/floating-ui-react/hooks/useListNavigation.d.mts
+@@ -42,5 +42,7 @@
+    */
+   focusItemOnOpen?: boolean | 'auto' | undefined;
++  /** Whether a keyboard open focuses the initial item without waiting for a frame. */
++  syncKeyboardFocusOnOpen?: boolean | undefined;
+   /**
+    * Whether hovering an item synchronizes the focus.
+    * @default true
+diff --git a/floating-ui-react/hooks/useListNavigation.d.ts b/floating-ui-react/hooks/useListNavigation.d.ts
+--- a/floating-ui-react/hooks/useListNavigation.d.ts
++++ b/floating-ui-react/hooks/useListNavigation.d.ts
+@@ -42,5 +42,7 @@
+    */
+   focusItemOnOpen?: boolean | 'auto' | undefined;
++  /** Whether a keyboard open focuses the initial item without waiting for a frame. */
++  syncKeyboardFocusOnOpen?: boolean | undefined;
+   /**
+    * Whether hovering an item synchronizes the focus.
+    * @default true
+diff --git a/menu/root/MenuRoot.mjs b/menu/root/MenuRoot.mjs
+--- a/menu/root/MenuRoot.mjs
++++ b/menu/root/MenuRoot.mjs
+@@ -389,5 +389,6 @@
+     // highlight an item as ordinary menus do. The input stays in the arrow-key loop unless the
+     // filter highlights automatically.
+     focusItemOnOpen: virtualFocus ? keyboardOpen : undefined,
++    syncKeyboardFocusOnOpen: !virtualFocus && parent.type === undefined,
+     allowEscape: virtualFocus && loopFocus && allowEscape,
+     orientation,
+diff --git a/menu/root/MenuRoot.js b/menu/root/MenuRoot.js
+--- a/menu/root/MenuRoot.js
++++ b/menu/root/MenuRoot.js
+@@ -394,5 +394,6 @@
+     // highlight an item as ordinary menus do. The input stays in the arrow-key loop unless the
+     // filter highlights automatically.
+     focusItemOnOpen: virtualFocus ? keyboardOpen : undefined,
++    syncKeyboardFocusOnOpen: !virtualFocus && parent.type === undefined,
+     allowEscape: virtualFocus && loopFocus && allowEscape,
+     orientation,

@@ -34,7 +34,7 @@ const (
 	Implementing     Phase = "implementing"
 	Testing          Phase = "testing"
 	Reviewing        Phase = "reviewing"
-	// Step is a step of a role the deployment or the issue's plan defines: none of Legion's own
+	// Step is a step of a role the issue's plan defines: none of Legion's own
 	// roles works it, and the role that does is the one the issue's plan names for the step.
 	Step      Phase = "step"
 	Accepting Phase = "accepting"
@@ -90,7 +90,7 @@ func MovesBack(from, to Phase) bool {
 
 // MovesBackOn says whether to stands before from on line. Both must stand on it: a phase the line
 // does not hold is no part of it, so nothing moves back into or out of it. A phase the line holds
-// at two places, as step where a task names two roles the deployment defines, is read at its first.
+// at two places, as step where a task names two roles its issue's plan defines, is read at its first.
 func MovesBackOn(line []Phase, from, to Phase) bool {
 	toIndex := slices.Index(line, to)
 	return toIndex >= 0 && toIndex < slices.Index(line, from)
@@ -110,7 +110,7 @@ func BackwardPairs() []string {
 // then the pairs of step: step to each phase of Order, each phase of Order to step, and step-step.
 // A task in another order than today's moves back by its own order (workflow's Walk.MovesBack),
 // so the move back of one task, testing to reviewing, is a forward pair of Order. A step of a role
-// the deployment defines runs as step wherever it stands in its task, so a move back may leave or
+// the issue's plan defines runs as step wherever it stands in its task, so a move back may leave or
 // reach step, and one from such a step to an earlier one is step-step, the one pair of a phase
 // with itself. It is the whole vocabulary the readers of a move share: the engine counts a move
 // back under its pair, the config loader refuses a hook naming a pair outside it, and the outbox
@@ -201,7 +201,7 @@ func buildMovePairSet() map[string]bool {
 // role of Legion's own step that runs as the phase (the planner, the implementer, the tester and
 // the reviewer of the default steps, which plan.RunsAs reads the other way round). Retro and merging
 // write none, and report the commit they stand on; accepting is the architect's sign-off, no
-// handoff at all; and step, whose role the deployment or the issue's plan defines, writes none
+// handoff at all; and step, whose role the issue's plan defines, writes none
 // either.
 func Handoff(p Phase) (word string, writer claim.Role, ok bool) {
 	switch p {

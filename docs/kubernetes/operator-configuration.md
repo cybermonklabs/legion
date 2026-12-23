@@ -1,7 +1,8 @@
 # Operator configuration
 
 The Go coordinator's.
-Legion holds no provider or route, and names a model only where `legion.yaml` or an issue's plan names one (`models`, `roles.<name>.model`, a role block's `model`).
+Legion holds no provider or route.
+`legion.yaml` lists models in `models`; a role can select one in its plan block or repository file.
 Everything a pod's Oh My Pi needs to reach a model is the operator's, and the daemon hands the same pieces to every pod it runs:
 each issue's pod (every role of it alike) and the image probe's.
 
@@ -143,7 +144,7 @@ each issue's pod (every role of it alike) and the image probe's.
   `legion model-token` is a model `apiKey` command that signs a pod in to Cognito with its projected service-account token and prints the access token;
   the [operator route README](../../deploy/kubernetes/operator-route/README.md) shows the line and what the command does.
 
-- **Each role's model** is the operator's, but for a role whose settings or plan name a model (`models`, below):
+- **Each role's model** is the operator's default, unless a role's plan block or repository file names a listed model:
   the `models.yml` and `overlay.yml` they keep in a directory of their own (for example `~/.local/state/legion-model-config`), which `deploy/kubernetes/operator-route/apply.sh --context <kube context> <directory>` writes into the ConfigMap `legion-operator-route` in namespace `legion`, with a server-side apply under its own field manager that forces conflicts:
   it takes the two keys over from any tool that wrote them before and names that tool's field manager on stderr.
   A tool that still declares the ConfigMap acts at its own next apply:
@@ -155,7 +156,7 @@ each issue's pod (every role of it alike) and the image probe's.
   To give one Legion role a model of its own (the reviewer on another model family than the implementer, say), name under that role in `role_config_files` an overlay that sets its own `modelRoles.default`: that role's `PI_CONFIG_FILES` names it after the operator's overlays, so its `default` outranks theirs for that role alone.
   The file must be in an operator mount, and an issue pod made before that mount has drifted: a role's overlays are drift that drains, so the pod opens no update round for it and no launch replaces it, its roles keep running in it on the overlays it holds, and the role stays on its old model until the pod's idle release, when the issue's next pod mounts the file; the controller's pod alone is replaced for it, at the restart where the controller runs and otherwise at its next launch (`role_config_files` and "Rolling it out", below).
   `modelRoles.default` is the model of every Legion role that names none of its own, whose launch names `--model @default`.
-  A role whose `roles.<name>.model` in `legion.yaml` or whose plan's role block names a `model` runs on that model (`--model <model>`), in place of the `default` line.
+  A role runs on the `model` that its plan block or repository file names (`--model <model>`), in place of the `default` line.
   Where the deployment's `plan_guidance` file names the models that its recent issues' reviewer and implementer ran on, measure them again once issues have run on a role's new model, and write that sentence again: Legion reads no model from that file.
   The example overlay also turns `retry.modelFallback` on (a failed model call is retried on another model;
   which model is the repository's `retry.fallbackChains` to name):
@@ -164,7 +165,7 @@ each issue's pod (every role of it alike) and the image probe's.
   — a report, not a refusal; a `capabilities.decided.model-fallback: "<reason>"` line in `legion.yaml` records a decision to keep it off ([The deployment's capability report](the-deployments-capability-report.md#the-deployments-capability-report)).
 
 - **`models`**, a top-level `legion.yaml` key, lists the models a role of an owner's plan may name, in the order the owner is told them: `models: [<model>, …]`.
-  The listed models are `models`, then each model a role of `roles` names that `models` lacks, so a role of the deployment's model is listed whether or not `models` names it.
+  The listed models are `models` alone.
   Every architect is told them in its `Legion addressing` line, right after the sentence every launch is told and before the design gate steps and the production check (`The models of this deployment, which a role of your plan can name: <m1>, <m2>.`, or `This deployment lists no model, so a role of your plan names none and starts on the default model.`).
   `legion config check` prints them on one line right after the project lines (`models: <m1>, <m2>`, or `models: none` where none is named).
   The served settings carry them as `settings.models`, absent where none is named.
@@ -189,7 +190,6 @@ each issue's pod (every role of it alike) and the image probe's.
   A task of an issue that stands out of the workflow at the boot, in `triage`, `icebox` or `backlog`, is stopped when it moves onto a step of such a role once the issue is back in the workflow.
   The owner's next version of the plan, on a listed model, starts the task again, as listing the model again and setting the root back to `todo` does.
   A rollback past the release that adds `models` removes the key from `legion.yaml` first: the release before refuses it at load (`unknown key models`; [Pinning a release that drops what a running pod still uses](pinning-a-release-that-drops-what-a-running-pod-still-uses.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)).
-  Give a role of the deployment its model in the settings, as `roles.<name>.model`: Legion lists that model, and compares the `model` of a role block with the listed models.
   A model that only a role's Oh My Pi overlay names is neither compared nor listed; the step record shows the model that each session ran.
 
 - **The pace of the wakes the daemon causes** is the operator's, as two top-level `legion.yaml` keys:
@@ -215,6 +215,7 @@ each issue's pod (every role of it alike) and the image probe's.
   An issue's numeric priority gives no wake a preference.
   A wake carries a message when its `start` row's wake kind is `role_message`, `agent_message` or `followed_topic`, or when the Envoy listener reports such a wake for its claim while the wake waits, whatever the claim's state.
   The daemon stores that mark on the claim (`claims.message_mark_at`) in the transaction that set it, and the mark stands until the role's next turn, so a restart keeps it and the boot places that claim's relaunch in the first queue.
+  A start of the daemon's boot (`ruleResume`) writes no mark of its own, whatever its wake kind, since no message raised it (the boot's start of a closed tree's root architect that a project release stopped takes the kind of the retro's wake it restarts, `role_message`), and a mark the claim already holds, or one a listener's report writes while that start waits, still places it in the first queue.
   Envoy keeps a role's message for one hour, and with one queue a wake that was raised behind a restart's backlog could wait longer than that, so the role came back to nothing (dispatch://INFRA-5682).
 
   - A first-queue wake runs within `k + 2 + floor(k/3)` turns of its latest entry into that queue.
@@ -286,7 +287,7 @@ each issue's pod (every role of it alike) and the image probe's.
   Each boot logs how many unproved sign-offs still stand (`sign-offs an earlier release made that the records prove neither owed nor used; ...`, with `count`, zero included), and a sign-off this release records in the same run ends one.
 
 - **`role_config_files`** gives one role Oh My Pi overlays no other role gets:
-  a top-level `legion.yaml` key mapping a role (an issue role, a role of `roles`, or `controller` under `controller: daemon`) to absolute paths of overlays in the operator's mounts.
+  a top-level `legion.yaml` key mapping a role (an issue role, or `controller` under `controller: daemon`) to absolute paths of overlays in the operator's mounts.
   A deployment that wants a model fallback chain only for the roles whose output a machine checks keeps `retry.modelFallback` off in the operator's `overlay.yml` and puts the chain in an overlay of its own, in a ConfigMap of its own (`apply.sh` writes only `legion-operator-route`'s two keys) ([Starting fresh when a session is lost or wedged](starting-fresh-when-a-session-is-lost-or-wedged.md#starting-fresh-when-a-session-is-lost-or-wedged)):
 
   ```yaml
@@ -477,7 +478,7 @@ each issue's pod (every role of it alike) and the image probe's.
 - **`projects.<KEY>.experiments`** declares the experiments the project draws its trees and its issues into, as a mapping of an experiment's name to its block, read and kept in the file's order.
   An experiment's name is 1 to 32 characters of `a-z`, `0-9` and `-`, and the project names it once:
   every draw records it.
-  `mode` is `off`, `on` or `random`, and a block with no mode gets `off`.
+  `mode` is `off`, `on`, `random` or `hash`, and a block with no mode gets `off`.
   `off` gives every new unit no arm, and the daemon records that unit at the empty arm, with the mode `off` and the instant.
   The record keeps that arm as `""`, and `legion state --json` shows `""` too.
   The plain `legion state` line prints it as `none`.
@@ -485,10 +486,10 @@ each issue's pod (every role of it alike) and the image probe's.
   `unit` is `tree`, the default, which draws once for a whole tree and gives every issue of it the same arm, or `issue`, which draws for each issue of the project on its own.
 
   - `roles` lists the issue roles whose launches load the experiment's arms, each once, and it may name only Legion's six.
-    Where the block names none, every issue role loads them, each role of `roles` included.
+    Where the block names none, every issue role loads them, each role an issue's plan defines included.
     A launch of a role the list leaves out loads none of this experiment's overlays or instructions while its unit keeps the arm it drew (the operator's and the role's own overlays, and other experiments' arms that reach it, still apply), so an experiment can leave the roles that judge the work (the reviewer, the tester, the architect who accepts it) out of what it changes.
 
-  `variants` are the arms it compares, and a mode other than `off` needs at least two of them, since a draw among one arm measures nothing.
+  List at least two variants unless the declaration is `off` or is a dated `mode: on` rollout.
   Each arm takes a `name` (the same characters, named once in its experiment), a `weight` (a whole number above zero, `1` where the arm names none), `config_files`, the Oh My Pi overlays a role of a unit drawn into it names, `instructions`, one markdown file on the daemon's own disk, and `plan`, how the issues drawn into it are done (below).
   Neither file key is required:
   the arm that names no file at all is the control the others are measured against.
@@ -515,11 +516,24 @@ each issue's pod (every role of it alike) and the image probe's.
 
   (beside the block's other volumes and mounts).
 
+- **`mode: hash`** requires `unit: issue` and assigns each issue to an arm by its exact issue key.
+  It uses the GrowthBook v2 hash with the experiment name as the seed and compares its bucket to exact cumulative weight ratios.
+  Set `starts_at` to a future UTC timestamp with whole seconds.
+  Confirm both the daemon and any independent client use the same declaration before that time.
+  Do not backdate the cutoff: the daemon does not redraw already recorded issues.
+  Issues created in Dispatch before that time keep the ordinary text and are outside the trial.
+  Load both declarations before the handoff and set primary `ends_at` to the holdback `starts_at`.
+  `ends_at` is exclusive and does not change recorded arms.
+  End the holdback after two weeks and start the dated `mode: on` shipment declaration at that end.
+  Before applying the configuration, deploy a daemon that accepts both hash mode and a dated `mode: on` with one variant.
+  Remove the hash declarations and the dated shipment declaration before rolling back the daemon image.
+
 - **An arm's `plan`: how the issues drawn into it are done.**
-  `owner`'s issues take the plan their owner gives with `register_plan`, and `default`'s issues run the project's `default_steps`.
-  Legion takes from the owner of a `default` issue only a version that changes nothing but the text of its running task `default`.
-  Once the daemon records an issue drawn into `default`, every other `register_plan` and every `stop_task` of its owner are answered `409 PLAN_NOT_TAKEN`.
-  A plan its owner gave before is passed over at the issue's first step and told in a `plan-not-taken` notice.
+  `owner`'s issues take the plan their owner gives with `register_plan`, and `default`'s issues normally run the project's `default_steps`.
+  The owner of a `default` issue can edit only the text of a running task; other `register_plan` calls and `stop_task` are answered `409 PLAN_NOT_TAKEN`.
+  The first step passes over an earlier plan without implementation work.
+  If that would drop unmerged work, it keeps the plan instead.
+  The `plan-not-taken` notice explains the choice.
   An experiment that names `plan` in one arm names it in every arm and is `unit: issue`, and at most one experiment of a project sets it;
   the loader refuses an arm that names none beside one that does, such an experiment at `unit: tree`, a second experiment of the project that sets it, a word other than those two, and `owner-alone`, the owner doing the whole issue itself in one step, which this release does not carry out.
   The draw records the arm's `plan` beside the arm, and the issue keeps it for its whole life, whatever the file says later.
@@ -539,6 +553,10 @@ each issue's pod (every role of it alike) and the image probe's.
   A re-admission, a new generation and the next epoch after a cleanup keep it, and a child its finished root hands over as a tree of its own is settled at the hand-over with the answers of the tree it leaves:
   for each experiment of unit `tree` that tree held a row for, that row's arm, mode and instant verbatim, marked carried, and no arm at all for each experiment that tree held no tree row for and the child holds no row of its own for, which is an answer and is never drawn for later.
   A unit opened before an experiment was declared holds no row for it and runs in no arm of it.
+  For a default draw, `GET /legion/v1/state` and the issue record add `ownerPlanSelected: true` once a first step selects an owner's plan.
+  A pending offer does not count.
+  The marker is set at selection, before a worker starts, and stays set if later generations take the default steps.
+  `legion state` leaves that issue out of the default-plan count, without changing its counts for other experiments.
   An operator's spawn whose tree has no issue record records no answer and runs in no arm; nothing is refused and no record is invented.
   The launch follows the record, not the mode:
   a unit the daemon drew into an arm keeps that arm's overlays and its instructions while the project's file still names the arm, whatever the mode is now, so moving a mode to `off` gives every new unit no arm and takes nothing from a unit already running.

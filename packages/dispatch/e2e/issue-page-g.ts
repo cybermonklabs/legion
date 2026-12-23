@@ -31,6 +31,7 @@ import {
   getIssue,
   patchIssue,
   recordCheckResult,
+  seedAskWithQuestion,
   userHeaders,
 } from "./api";
 import { withIssuePage } from "./issue-page-option";
@@ -1281,13 +1282,17 @@ export async function seedRows(): Promise<RowSeed> {
     asPlanner
   );
   await answerAsk(answered.id, { expected_edited_at: null, selected: [], text: answerWords });
-  const answeredLong = await createAsk(
+  const answeredLong = await seedAskWithQuestion(
     key,
     { question: longWords("asked", 160), urgency: "high" },
     asPlanner
   );
-  await answerAsk(answeredLong.id, { expected_edited_at: null, selected: [], text: "The first." });
-  const waitingLong = await createAsk(
+  await answerAsk(answeredLong.id, {
+    expected_edited_at: answeredLong.edited_at ?? null,
+    selected: [],
+    text: "The first.",
+  });
+  const waitingLong = await seedAskWithQuestion(
     key,
     { question: longWords("waits", 160), urgency: "high" },
     asPlanner

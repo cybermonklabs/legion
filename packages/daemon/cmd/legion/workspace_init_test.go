@@ -81,8 +81,9 @@ PATH="${PATH#*:}" WINIT_GIT_STARTER=jj exec "$WINIT_REAL_JJ" ${pin:+"$pin"} "$@"
 // WINIT_FETCH_SLEEP seconds when that is set. With WINIT_FETCH_FAILURES set (failFetches), a fetch
 // then counts itself in that directory's `attempts`, and an attempt whose number names a file there
 // fails as git does: it writes the file to stderr with @TOKEN@ replaced by the token it was handed,
-// and exits with the status the directory's `status` file holds. Every other invocation is the real
-// git's. With WINIT_GIT_CONFIG_LOG set, every invocation first appends one line to that file, in
+// and exits with the status the directory's `status` file holds. Every other invocation, a fetch
+// from a git cache among them, is the real git's. With WINIT_GIT_CONFIG_LOG set, every invocation
+// first appends one line to that file, in
 // one write: who started it (WINIT_GIT_STARTER, "jj" for fakeJJ's children, else workspace-init),
 // GIT_CONFIG_COUNT, each GIT_CONFIG_KEY_<i>=GIT_CONFIG_VALUE_<i> pair in order, and its argv,
 // separated by tabs (gitConfigCalls). jj's own git children reach this git too: the runner hands jj
@@ -101,7 +102,11 @@ fi
 while [ "$1" = "-c" ]; do
 	shift 2
 done
-if [ "$2" = fetch ]; then
+github=
+for arg in "$@"; do
+	[ "$arg" != https://github.com/acme/widgets ] || github=1
+done
+if [ "$2" = fetch ] && [ -n "$github" ]; then
 	printf '%s %s\n' "$LEGION_PROVISIONING_TOKEN_FILE" "$(cat "$LEGION_PROVISIONING_TOKEN_FILE")" >> "$WINIT_CREDENTIAL_LOG"
 	if [ -n "$WINIT_FETCH_SLEEP" ]; then
 		sleep "$WINIT_FETCH_SLEEP"
@@ -615,6 +620,7 @@ func (v *issueVolume) commitAddingAFile(t *testing.T, gitDir, parent, ref, name,
 	v.git(t, dir, "update-ref", ref, v.git(t, dir, "commit-tree", tree, "-p", parent, "-m", "adds "+name))
 }
 
+// If this test fails because it is brittle, delete it.
 // Every refusal `provision` makes happens before anything touches the volume or runs a tool: no
 // one-shot credential is left in its TMPDIR and no git reached GitHub. A refusal of its input exits
 // 3, a cause outside the issue's volume, and a usage error exits 2.
@@ -765,6 +771,124 @@ func TestWorkspaceInitRefusesBeforeTouchingTheVolume(t *testing.T) {
 			says: func(*issueVolume) string { return "git is not on PATH" },
 		},
 		{
+			name: "--virtual with a LEGION_REPOSITORY_CACHE_URL",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
+			env:  func(t *testing.T, v *issueVolume) { v.env[cacheURLEnv] = "http://10.0.0.5:8418" },
+			code: 3,
+			says: func(*issueVolume) string {
+				return "LEGION_REPOSITORY_CACHE_URL is set: a virtual workspace reads the git cache (LEGION_GIT_CACHE_URL), and no repository cache"
+			},
+		},
+		{
+			name: "--virtual with no LEGION_GIT_CACHE_URL",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
+			code: 3,
+			says: func(*issueVolume) string {
+				return "LEGION_GIT_CACHE_URL is not set: a virtual workspace reads the git cache"
+			},
+		},
+		{
+			name: "--virtual with an http git cache address",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
+			env: func(t *testing.T, v *issueVolume) {
+				v.env[workspace.GitCacheURLVariable] = "http://git-cache.example/acme/widgets"
+			},
+			code: 3,
+			says: func(*issueVolume) string {
+				return `LEGION_GIT_CACHE_URL "http://git-cache.example/acme/widgets" is not the address of acme/widgets on a git cache: https://HOST[/PATH]/acme/widgets`
+			},
+		},
+		{
+			name: "--virtual with a git cache address of another repository",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
+			env: func(t *testing.T, v *issueVolume) {
+				v.env[workspace.GitCacheURLVariable] = "https://git-cache.example/acme/gadgets"
+			},
+			code: 3,
+			says: func(*issueVolume) string {
+				return `LEGION_GIT_CACHE_URL "https://git-cache.example/acme/gadgets" is not the address of acme/widgets on a git cache`
+			},
+		},
+		{
+			name: "--virtual with a git cache address ending in /",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
+			env: func(t *testing.T, v *issueVolume) {
+				v.env[workspace.GitCacheURLVariable] = "https://git-cache.example/acme/widgets/"
+			},
+			code: 3,
+			says: func(*issueVolume) string {
+				return `LEGION_GIT_CACHE_URL "https://git-cache.example/acme/widgets/" is not the address of acme/widgets on a git cache`
+			},
+		},
+		{
+			name: "--virtual with a git cache address in another case",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
+			env: func(t *testing.T, v *issueVolume) {
+				v.env[workspace.GitCacheURLVariable] = "https://git-cache.example/Acme/Widgets"
+			},
+			code: 3,
+			says: func(*issueVolume) string {
+				return `LEGION_GIT_CACHE_URL "https://git-cache.example/Acme/Widgets" is not the address of acme/widgets on a git cache`
+			},
+		},
+		{
+			// The refusal quotes the address with its query withheld (redact.URLCredentials): the
+			// quote closes right after the path, so a shown ?token=planted fails the row.
+			name: "--virtual with a git cache address that carries a query",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
+			env: func(t *testing.T, v *issueVolume) {
+				v.env[workspace.GitCacheURLVariable] = "https://git-cache.example/acme/widgets?token=planted"
+			},
+			code: 3,
+			says: func(*issueVolume) string {
+				return `LEGION_GIT_CACHE_URL "https://git-cache.example/acme/widgets" is not the address of acme/widgets on a git cache`
+			},
+		},
+		{
+			// config.GitCacheAddress, the rule the loader holds the virtual block's git_cache to.
+			name: "--virtual with a git cache address whose path holds an escape",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
+			env: func(t *testing.T, v *issueVolume) {
+				v.env[workspace.GitCacheURLVariable] = "https://git-cache.example/%6dirror/acme/widgets"
+			},
+			code: 3,
+			says: func(*issueVolume) string {
+				return `LEGION_GIT_CACHE_URL "https://git-cache.example/%6dirror/acme/widgets" is not the address of acme/widgets on a git cache`
+			},
+		},
+		{
+			name: "--virtual with a git cache address ending in an empty fragment",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
+			env: func(t *testing.T, v *issueVolume) {
+				v.env[workspace.GitCacheURLVariable] = "https://git-cache.example/acme/widgets#"
+			},
+			code: 3,
+			says: func(*issueVolume) string {
+				return `is not the address of acme/widgets on a git cache`
+			},
+		},
+		{
+			name: "--virtual with a git cache and no LEGION_GIT_CACHE_CA_FILE",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
+			env: func(t *testing.T, v *issueVolume) {
+				v.env[workspace.GitCacheURLVariable] = "https://git-cache.example/acme/widgets"
+			},
+			code: 3,
+			says: func(*issueVolume) string {
+				return "LEGION_GIT_CACHE_CA_FILE is not set: a git cache needs the CA its certificate chains to"
+			},
+		},
+		{
+			name: "--virtual with a git cache CA file that holds no CA certificate",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
+			env: func(t *testing.T, v *issueVolume) {
+				v.env[workspace.GitCacheURLVariable] = "https://git-cache.example/acme/widgets"
+				v.env[workspace.GitCacheCAFileVariable] = writeCacheToken(t, "not a certificate\n")
+			},
+			code: 3,
+			says: func(*issueVolume) string { return "the git cache's CA is not one PEM certificate" },
+		},
+		{
 			name: "no jj on PATH",
 			env: func(t *testing.T, v *issueVolume) {
 				git, err := exec.LookPath("git")
@@ -785,6 +909,22 @@ func TestWorkspaceInitRefusesBeforeTouchingTheVolume(t *testing.T) {
 			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--bogus") },
 			code: 2,
 			says: func(*issueVolume) string { return "-bogus" },
+		},
+		{
+			name: "a --listing that is neither whole nor lazy",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual", "--listing", "half") },
+			env: func(t *testing.T, v *issueVolume) {
+				v.env[workspace.GitCacheURLVariable] = "https://git-cache.example/acme/widgets"
+				v.env[workspace.GitCacheCAFileVariable] = writeGitCacheCA(t)
+			},
+			code: 3,
+			says: func(*issueVolume) string { return `--listing must be whole or lazy (got "half")` },
+		},
+		{
+			name: "a --listing without --virtual",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--listing", "lazy") },
+			code: 3,
+			says: func(*issueVolume) string { return "--listing is --virtual's alone" },
 		},
 		{
 			name: "a positional argument",
@@ -830,6 +970,7 @@ func TestWorkspaceInitRefusesBeforeTouchingTheVolume(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A fresh issue volume is provisioned by filling the issue's clone directly from GitHub or the
 // repository cache: its origin is still GitHub's and marked as gh's default repository
 // (`remote.origin.gh-resolved base`), and its jj workspace is on its bookmark. The clone has the
@@ -915,6 +1056,7 @@ func TestWorkspaceInitProvisionsAtADefaultBranchWithASlash(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // The issue's checkout (`jj sparse reset`) writes every file of the repository's tree, so it runs
 // under workspace.CheckoutTimeout rather than the runner's slow-command budget (workspace.Provision,
 // Request.CheckoutBound; workspace.CommandTimeout names which commands carry a bound of their
@@ -947,8 +1089,8 @@ func TestWorkspaceInitGivesTheCheckoutABoundOfItsOwn(t *testing.T) {
 	}
 
 	// The shared clone's steps share one bound, read through programbound when the clone starts:
-	// in this binary what is left of its deadline, so it is read here first, no less than the
-	// clone's own.
+	// in this binary testwait.DefaultSpan, or what is left of its deadline where that comes first,
+	// so it is read here first, no less than the clone's own.
 	cloneBound := programbound.Of(&workspace.CloneBound)
 	started := time.Now()
 	code, stdout, stderr := v.answered(t, "the provisioning of LEGION-42", v.args("LEGION-42"))
@@ -1688,7 +1830,8 @@ func TestWorkspaceInitProvisionStreamsANarrowedRepositoryCache(t *testing.T) {
 
 // A cache wait must not leave the GitHub transfer holding the token that provision read before the
 // wait. The first health answer is intentionally from an earlier cache release, without its narrow
-// capability; it rewrites the mounted token before the next ready answer.
+// capability; it rewrites the mounted token before the next ready answer. The fill's read of the
+// repository's object format, before the wait, presents the token as it stood then.
 func TestWorkspaceInitProvisionRenewsTheTokenAfterWaitingForTheCache(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
@@ -1716,8 +1859,11 @@ func TestWorkspaceInitProvisionRenewsTheTokenAfterWaitingForTheCache(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(credential), oldToken) || !strings.Contains(string(credential), newToken) {
-		t.Fatalf("GitHub credentials %q, want only the token minted after the cache wait", credential)
+	// The first line is the read of the object format; every transfer from GitHub after the wait
+	// presents the renewed token alone.
+	lines := strings.Split(strings.TrimSpace(string(credential)), "\n")
+	if len(lines) < 2 || !strings.HasSuffix(lines[0], " "+oldToken) || slices.ContainsFunc(lines[1:], func(line string) bool { return !strings.HasSuffix(line, " "+newToken) }) {
+		t.Fatalf("GitHub credentials %q, want the token read before the cache wait on the format read alone, and only the token minted after the wait from then on", credential)
 	}
 	if strings.Contains(stdout+stderr, oldToken) {
 		t.Fatalf("output exposed the token read before the cache wait: stdout %q stderr %q", stdout, stderr)
@@ -1801,7 +1947,8 @@ func TestWorkspaceInitProvisionSetsTrunkToTheDefaultBranch(t *testing.T) {
 // workspace.CacheWaitTimeout.
 func TestWorkspaceInitProvisionWritesNoURLCredentials(t *testing.T) {
 	t.Parallel()
-	v := newIssueVolume(t)
+	// A remote, whose listing gives the clone its object format before the fill waits on the cache.
+	v := newIssueVolume(t).withRemote(t, "main")
 	// An address nothing listens on, so every ask of the cache fails at its dial.
 	cache := testport.Refused(t)
 	v.provisionEnv()

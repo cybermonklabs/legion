@@ -3,9 +3,8 @@
 // or job_recorded), and the cases where it has not ended there, its end could not be read, or its
 // runs ended and give no one outcome (ambiguous). The event's schema closes ci_case to the lists
 // of packages/contracts. Of the ended cases, Go generates job_recorded alone (internal/contracts)
-// and reads the conclusions from cievidence's table (cievidence.Conclusion.Ended), so that table
-// stays the one list of GitHub's conclusions in the module; a test of this package holds the two
-// to the schema's list. The other cases are the list generated from packages/contracts.
+// and reads the conclusions from cievidence's table (cievidence.Conclusion.Ended). The other cases
+// are the list generated from packages/contracts.
 //
 // A module outside envoy reads the cases here, since Go's internal rule bars it from
 // github.com/sjawhar/envoy/internal/contracts, and a package of the envoy module that asks which

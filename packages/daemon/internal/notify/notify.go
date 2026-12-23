@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
 
+	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
@@ -139,32 +140,37 @@ type ErrMessageRefused = fault.EnvoyMessageRefused
 // resolves a role at the publish itself: a publish without keep is stored for the role's live
 // holder alone, on that session's own agent subject, so a notice reaches whichever session holds
 // the role and never one that has stopped following a topic.
-const RoleTopicPrefix = "notifications.role."
+const RoleTopicPrefix = core.RoleTopicPrefix
 
 // StateTopic is the topic of the project's state events (legionStateSubject,
 // packages/contracts/src/subject.ts). The daemon publishes there the events of each transaction it
 // committed that queued state events, in sequence order, in one message or, past the message bound,
 // in several (legionStateMessage, packages/contracts/src/legion-api.ts; the outbox's stateEvents
-// executor splits them): each change of what Dispatch observes of an issue (its phase, tree, slot,
-// waitingOn, stepRole or a role's claim; a move from one step of the deployment to another moves
-// stepRole and no phase), each move of one step's design-gate answer (designGate, which Dispatch
-// does not observe), each change of the admission block, and the boot event that opens each run.
-// Dispatch reads it from a durable of its own and writes its observations from it. token
-// is the project token panes are told as LEGION_PROJECT
+// executor splits them): each change of what Dispatch observes of an issue (its phase, generation,
+// tree, slot, waitingOn, stepRole or a role's claim; a move from one step of the deployment to
+// another moves stepRole and no phase), each move of one step's design-gate answer (designGate,
+// which Dispatch does not observe), each change of the admission block, and the boot event that
+// opens each run. Dispatch reads it from a durable of its own and writes its observations from it.
+// token is the project token panes are told as LEGION_PROJECT
 // (packages/pi-legion/src/controller-session.ts), never the Dispatch project key, which each
 // message carries itself.
 func StateTopic(token string) string {
 	return "notifications.legion." + token + ".state"
 }
 
+func WorkerTopic(token string) string {
+	return "notifications.legion." + token + ".worker"
+}
+
 // Publisher delivers a notice to one listener topic. Publish asks the listener to keep nothing
 // for a role no live session holds, and answers the session the listener stored the message for:
 // the holder its 200 names (listenerwire.PublishResponse.Holder), "" where the answer names none -
 // a topic that is no role's, or a listener that names no holder. PublishKept asks it to keep the
-// message for the role's next holder and says whether it did.
+// message for the role's next holder, says whether it did, and answers the holder a delivered one
+// was stored for as Publish does, "" for a kept one.
 type Publisher interface {
 	Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (holder string, err error)
-	PublishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (kept bool, err error)
+	PublishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (kept bool, holder string, err error)
 }
 
 // HTTPPublisher calls the Envoy listener's publish route.
@@ -230,9 +236,9 @@ func (p *HTTPPublisher) Publish(ctx context.Context, topic, message string, payl
 // with that copy and stores nothing new. Once the listener has handed the copy to the role's
 // holder, a repeat — a caller's retry after a 202 it never read — is forwarded again, so a kept
 // publish reaches its holder at least once, and can reach it twice.
-func (p *HTTPPublisher) PublishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (bool, error) {
+func (p *HTTPPublisher) PublishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (bool, string, error) {
 	answer, err := p.publish(ctx, topic, message, payload, dedupeKey, true)
-	return answer.kept, err
+	return answer.kept, answer.holder, err
 }
 
 // published is what a publish the listener accepted says (HTTPPublisher.publish): whether the

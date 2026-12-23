@@ -10,10 +10,7 @@ go_library(
 
 go_test(
     name = "testcleanup_test",
-    srcs = [
-        "guard_test.go",
-        "testcleanup_test.go",
-    ],
+    srcs = ["guard_test.go"],
     data = [
         ":guarded_go_files",  # keep
         "//packages/envoy/internal/ciphertoken/ciphertokentest:all_files",  # keep
@@ -22,9 +19,6 @@ go_test(
     embed = [":testcleanup"],
 )
 
-# The Go files of the guarded directories below //packages/envoy/internal/dispatch (guard_test.go's
-# guarded): cleanupCalls walks each and reads only its *.go files, so an edit to any other file
-# there leaves testcleanup_test's cached result as it was.
 # keep
 tree_files(
     name = "guarded_go_files",

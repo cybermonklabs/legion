@@ -1,9 +1,12 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
 load("@rules_shell//shell:sh_library.bzl", "sh_library")  # keep
 load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/bun:defs.bzl", "bun_script_test")  # keep
-load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/go:vet.bzl", "go_vet")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":rig_binaries.bzl", "rig_binaries")
 load(":rig_binaries_test.bzl", "rig_binaries_guard_test")
 
@@ -125,6 +128,7 @@ step_test(
         "//tools/moves/internal/gitx:context_files",
         "//tools/moves/internal/manifest:context_files",
         "//tools/moves/internal/refuse:context_files",
+        "//tools/moves/internal/registryinputs:context_files",
         "//tools/moves/internal/transform:context_files",
         "//tools/moves/internal/tsbridge:context_files",
         "//tools/moves/internal/vcs:context_files",
@@ -203,50 +207,18 @@ bun_script_test(
     tags = ["x86_64"],
 )
 
-# Job test-arm64: `go vet -tags e2e ./...`, the host go's vet with its analyzers, in the checkout:
-# no compile-only build stands in for it, and no nogo, which would run in every Go compile of every
-# job. The host go reads this module, the envoy module it imports through go.work, the workspace
-# files and the module cache, so its data are both modules' trees and the workspace files.
-# resources:memory: its processes held 1,795 MB at once (run 50592398535's test-arm64 (4), its
-# leg's `ci-leg: machine` line at 06:50:32Z), with a tenth more (INFRA-6469).
 # keep
-step_test(
+go_vet(
     name = "go_vet_e2e",
-    timeout = "long",
-    command = [
-        "go",
-        "vet",
-        "-tags",
-        "e2e",
-        "./...",
-    ],
-    data = [
-        ":tree",
-        "//:go_work",
-        "//packages/envoy:tree",
-    ],
-    deadline = 1800,
-    directory = "packages/daemon",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "resources:memory:2000",
-    ],
+    variants = {"host": ["e2e"]},
 )
 
-# Job test-arm64: the module's darwin vet, its e2e-tagged live proofs included (bazel/go/defs.bzl,
-# go_vet_darwin). exclusive-if-local: its go vet compiles the module's packages for darwin several at once,
-# the daemon package's 913 files (5.1 GB alone) among them, so it runs alone, as
-# //packages/envoy/infra:go_vet_darwin does.
 # keep
-go_vet_darwin(
+go_vet(
     name = "go_vet_darwin",
-    data = ["//packages/envoy:tree"],
-    deadline = 1800,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-    ],
+    variants = {"darwin_arm64": [
+        "e2e,legion_prepush_fixture",
+    ]},
 )
 
 # The module's Go files for gofmt: every *.go file of :tree, test files and testdata among them,
@@ -261,18 +233,26 @@ tree_files(
     visibility = ["//packages/envoy/testwait:__pkg__"],
 )
 
-# Job test-arm64: the gofmt check of this module: gofmt -l packages/daemon,
-# failing when it lists a file (.github/scripts/gofmt-check.sh). In the sandbox, over the module's
-# Go files in its runfiles (:gofmt_files), with the gofmt on PATH; //:go_work holds go.work's Go
-# version, which is that gofmt's.
+# Run the SDK's gofmt over the module's declared Go files in the sandbox.
 # keep
-harness_test(
-    name = "gofmt",
-    src = "//.github/scripts:gofmt-check.sh",
-    args = ["packages/daemon"],
+sh_binary(
+    name = "gofmt_command",
+    srcs = ["//bazel/go:gofmt-check.sh"],
     data = [
         ":gofmt_files",
+        "//:bazel_pins",
         "//:go_work",
+    ],
+)
+
+# keep
+with_tools_test(
+    name = "gofmt",
+    args = ["packages/daemon"],
+    test = ":gofmt_command",
+    tools = [
+        "gofmt",
+        "source_tree",
     ],
 )
 
@@ -309,6 +289,7 @@ exports_files(
     ],
     visibility = [
         "//.github/scripts:__pkg__",
+        "//bazel/go:__pkg__",
         "//packages/daemon/internal/ghroute:__pkg__",
         "//packages/daemon/internal/launcher:__pkg__",
         "//packages/daemon/internal/podsafety:__pkg__",
@@ -420,15 +401,16 @@ exports_files(
 )
 
 # The daemon's legion as source (bazel/go:srcs.bzl), for the targets that build it with a go
-# command rather than run a binary Bazel built, so their runs compile none of it as Bazel actions.
-# `visibility` names their packages, and a `bazel query` of this target's rdeps names the targets.
+# command rather than run a binary Bazel built, so their runs compile none of it as Bazel actions:
+# the legion release path check (//.github/scripts:check_legion_release_paths), which lists
+# legion's packages for every release target, so these sources must be all of what legion builds
+# from; and textcheck's go list test, which type-checks its packages. `visibility` names their
+# packages.
 # keep
 go_srcs(
     name = "legion_go_srcs",
     visibility = [
         "//.github/scripts:__pkg__",
-        "//packages/daemon/internal/leakguard:__pkg__",
-        "//packages/daemon/internal/stream:__pkg__",
     ],
     deps = ["//packages/daemon/cmd/legion"],
 )
@@ -470,9 +452,10 @@ go_srcs(
     ],
 )
 
-# The guides' layout target reads this package's architecture.
+# The guides' line-break test (//scripts:bun_test_semantic_line_breaks_guides) reads this package's
+# architecture.
 # keep
 exports_files(
     ["ARCHITECTURE.md"],
-    visibility = ["//:__pkg__"],
+    visibility = ["//scripts:__pkg__"],
 )

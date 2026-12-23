@@ -8,9 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -28,29 +27,26 @@ func (h *mergeBotRuntime) runJSON(run runtimeRun, attemptOne bool) map[string]an
 		attempt = 1
 	}
 	started := h.day.Add(2 * time.Hour)
-	if attempt > 1 {
-		started = started.Add(time.Hour)
-	}
 	conclusion := run.Conclusion
 	if attempt > 1 && h.scenario.Failure != "" {
 		conclusion = "success"
 	}
 	path := ".github/workflows/ci.yaml"
-	if run.ID == 900 {
-		path = ".github/workflows/ci-main-record.yaml"
-	}
 	// The bot's writer App pushed every branch a run here ran on, so GitHub names its bot user the
 	// run's actor and triggering actor: App 5341240's, legion-implementer[bot], whose slug /app
 	// answers, since merge-bot-check staging fails a run started by any other identity.
 	_, writer := h.writerApp()
 	bot := map[string]any{"login": writer + "[bot]", "id": 343353655, "type": "Bot"}
-	return map[string]any{"id": run.ID, "run_attempt": attempt, "head_sha": run.SHA, "head_branch": run.Branch, "event": run.Event, "display_title": run.Title, "path": path, "status": run.Status, "conclusion": conclusion, "run_started_at": started, "created_at": started, "updated_at": started.Add(time.Minute), "head_repository": map[string]any{"full_name": h.repo()}, "html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", h.repo(), run.ID), "actor": bot, "triggering_actor": bot}
+	return map[string]any{"id": run.ID, "run_attempt": attempt, "head_sha": run.SHA, "head_branch": run.Branch, "event": run.Event, "display_title": run.Title, "path": path, "status": run.Status, "conclusion": conclusion, "run_started_at": started, "created_at": started, "updated_at": started.Add(time.Minute), "head_repository": map[string]any{"full_name": runtimeRepo}, "html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", runtimeRepo, run.ID), "actor": bot, "triggering_actor": bot}
 }
 
 // runtimeFailedLeg is the test leg the stand-in fails on a red staging's first push. Its
 // failed-target file is the artifact bazel-failed-<its check run id>, as ci.yaml's test legs
 // upload it.
 const runtimeFailedLeg = "test-x86_64 (2)"
+
+const runtimeBEPFailedLabel = "//tools/tagged-tests:ci_acceptance_failure"
+const runtimeBEPMixedTestLabel = "//tools/tagged-tests:interrupted_test"
 
 // jobID is the id GitHub gives run's job name, which is also its check run's id (check_run_url):
 // one per job of jobs.json, by its place there.
@@ -65,13 +61,17 @@ func (h *mergeBotRuntime) jobID(run runtimeRun, name string) int64 {
 func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 	jobs := []any{}
 	for _, name := range h.jobNames {
-		status, conclusion := "completed", "success"
+		conclusion := "success"
 		// Each job lists one step of its own work, which a failure of the job is: ci-ok's verdict
 		// step, a test leg's configuration groups, else a step no recovery reads as setup. A runner
 		// step such as Complete job would read as setup (mergebot.StagingSetupStep), and the bot
 		// would run the staging again instead of judging the failure.
 		step := "Judge every job of this run"
-		if name != mergebot.CIOKCheck {
+		switch name {
+		case mergebot.CICheck:
+			step = runner.BazelBuildStep
+		case mergebot.CIOKCheck:
+		default:
 			step = "Run the job's own work"
 		}
 		if strings.HasPrefix(name, "test-") {
@@ -80,11 +80,8 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 		// jobs.json holds the verdict jobs as ci.yaml names them on the merge bot's push run
 		// (workflow-expressions.test.sh holds the two equal).
 		if run.Push > 0 {
-			if h.scenario.HoldStaging && !h.ciComplete {
-				status, conclusion = "in_progress", ""
-			}
 			if (h.scenario.Failure != "" && run.Push == 1) || (h.scenario.Cancel || h.scenario.FailFast) {
-				if name == mergebot.CIOKCheck || name == runtimeFailedLeg {
+				if name == mergebot.CIOKCheck || name == runtimeFailedLeg || name == mergebot.CICheck {
 					conclusion = "failure"
 				}
 			}
@@ -102,31 +99,85 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 			}
 		}
 		id := h.jobID(run, name)
-		job := map[string]any{"id": id, "name": name, "head_sha": run.SHA, "check_run_url": fmt.Sprintf("%s/repos/%s/check-runs/%d", h.githubURL, h.repo(), id), "status": status, "conclusion": conclusion, "completed_at": h.day.Add(3 * time.Hour), "steps": []any{map[string]any{"name": step, "status": status, "conclusion": conclusion}}}
+		job := map[string]any{"id": id, "name": name, "head_sha": run.SHA, "check_run_url": fmt.Sprintf("%s/repos/%s/check-runs/%d", h.githubURL, runtimeRepo, id), "status": "completed", "conclusion": conclusion, "completed_at": h.day.Add(3 * time.Hour), "steps": []any{map[string]any{"name": step, "status": "completed", "conclusion": conclusion}}}
 		jobs = append(jobs, job)
 	}
 	return jobs
 }
+
+// sawStagedJob checks the jobs response the bot received for this staging's own run and head.
+func (h *mergeBotRuntime) sawStagedJob(s mergebot.Staging, name, conclusion string) bool {
+	p := fmt.Sprintf("%s/actions/runs/%d/attempts/1/jobs", runtimeRepoPath, s.Pushes[0].Run)
+	for _, call := range h.recorder.all() {
+		path, _, _ := strings.Cut(call.URL, "?")
+		if path != p || call.Method != http.MethodGet || call.Status != http.StatusOK {
+			continue
+		}
+		var listing struct {
+			Jobs []runtimeCheck `json:"jobs"`
+		}
+		if json.Unmarshal([]byte(call.Answer), &listing) != nil || (name == mergebot.CICheck && len(listing.Jobs) != 1) {
+			continue
+		}
+		for _, job := range listing.Jobs {
+			if job.ID > 0 && job.Name == name && job.Head == s.SHA && job.Status == "completed" && job.Conclusion == conclusion {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (h *mergeBotRuntime) bazelArtifact(evidence string) []byte {
+	bep := runtimeZipEntry{"bep.json", []byte(evidence)}
+	if h.scenario.BazelOOM == "" {
+		return runtimeZipEntries(bep)
+	}
+	return runtimeZipEntries(bep, runtimeZipEntry{"oom-kills.json", []byte(h.scenario.BazelOOM)})
+}
+
 func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
-	if run.ID == 900 {
-		b, err := os.ReadFile(filepath.Join(h.root, "packages/envoy/internal/dispatch/mergebot/testdata/main-record.json"))
-		if err != nil {
-			panic(err)
+	if h.scenario.OneCIJob {
+		if run.Push != 1 || h.scenario.Failure == "" || h.scenario.Failure == "missing" {
+			return 0, "", nil
 		}
-		var record map[string]any
-		if err := json.Unmarshal(b, &record); err != nil {
-			panic(err)
+		var completion string
+		var testEvents string
+		switch h.scenario.Failure {
+		case "failed-build", "failed-build-test-killed", "failed-build-test-killed-no-summary":
+			completion = `{"failureDetail":{"message":"compiler: missing semicolon","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":1}}}`
+		case "build-killed":
+			completion = `{"failureDetail":{"message":"compiler was killed","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":137}}}`
+		case "build-no-detail":
+			completion = `{"success":false}`
 		}
-		record["repository"] = h.repo()
-		record["read_from"] = h.day.Add(-24 * time.Hour)
-		record["read_through"] = h.day.Add(time.Hour)
-		record["complete"] = true
-		record["confirmed_flaky"] = []any{map[string]any{"target": "//pkg:x_test", "input_key": runtimeInputKey, "main_commit": h.base, "excluded_runs": []int64{1, 2}, "confirmation": map[string]any{"at": h.day.Add(time.Hour), "run": 4, "attempt": 1}, "failed": map[string]any{"run": 1, "attempt": 1}, "passed": map[string]any{"run": 2, "attempt": 1}}}
-		if !h.scenario.Retry {
-			record["confirmed_flaky"] = []any{}
+		if h.scenario.Failure == "failed-build-test-killed" || h.scenario.Failure == "failed-build-test-killed-no-summary" {
+			testEvents = fmt.Sprintf(`{"id":{"testResult":{"label":%q}},"testResult":{"status":"FAILED","executionInfo":{"exitCode":137}}}`+"\n", runtimeBEPMixedTestLabel)
+			if h.scenario.Failure == "failed-build-test-killed" {
+				testEvents += fmt.Sprintf(`{"id":{"testSummary":{"label":%q}},"testSummary":{"overallStatus":"FAILED"}}`+"\n", runtimeBEPMixedTestLabel)
+			}
 		}
-		data, _ := json.Marshal(record)
-		return 900, "main-record", runtimeZip("main-record.json", data)
+		if completion != "" {
+			evidence := fmt.Sprintf(`{"id":{"started":{}},"started":{"command":"test"}}
+{"id":{"targetConfigured":{"label":%[1]q}},"children":[{"targetCompleted":{"label":%[1]q,"configuration":{"id":"compile"}}}],"configured":{"testSize":"SMALL"}}
+{"id":{"targetCompleted":{"label":%[1]q,"configuration":{"id":"compile"}}},"completed":%[2]s}
+%[3]s{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}},"lastMessage":true}
+`, runtimeBEPFailedLabel, completion, testEvents)
+			return run.ID * 100, "bazel-bep", h.bazelArtifact(evidence)
+		}
+		label := runtimeBEPFailedLabel
+		if h.scenario.Failure == "unrelated" {
+			label = "//outsider:failed_test"
+		}
+		var execution string
+		if h.scenario.Failure == "test-killed" {
+			execution = fmt.Sprintf("{\"id\":{\"testResult\":{\"label\":%q}},\"testResult\":{\"status\":\"FAILED\",\"executionInfo\":{\"exitCode\":137}}}\n", label)
+		}
+		evidence := fmt.Sprintf(`{"id":{"started":{}},"started":{"command":"test"}}
+%s{"id":{"testSummary":{"label":%q}},"testSummary":{"overallStatus":"FAILED"}}
+{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}},"lastMessage":true}
+`, execution, label)
+		return run.ID * 100, "bazel-bep", h.bazelArtifact(evidence)
 	}
 	if run.Push == 1 && h.scenario.Failure != "" && h.scenario.Failure != "missing" {
 		inputs := []string{"pkg/BUILD.bazel", "pkg/one.go"}
@@ -139,21 +190,13 @@ func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 		data, _ := json.Marshal(mergebot.FailedTargetsFile{Version: mergebot.FailedTargetsVersion, Complete: h.scenario.Failure != "incomplete", GlobalNames: []string{"MODULE.bazel"}, GlobalDirs: []string{}, Packages: []string{"pkg"}, Targets: []mergebot.FailedTarget{{Label: "//pkg:x_test", Status: "FAILED", Inputs: inputs, FailedInputKeys: []string{runtimeInputKey}}}})
 		return run.ID * 100, "bazel-failed-" + strconv.FormatInt(h.jobID(run, runtimeFailedLeg), 10), runtimeZip("failed-targets.json", data)
 	}
-	if run.Push > 1 && h.scenario.Retry {
-		key := runtimeInputKey
-		if h.scenario.WrongKey {
-			key = strings.Repeat("b", 64)
-		}
-		data, _ := json.Marshal(map[string]any{"version": 1, "complete": true, "targets": []any{map[string]any{"label": "//pkg:x_test", "status": "PASSED", "spawns": []any{map[string]any{"key": key, "cache_hit": h.scenario.CacheHit}}}}})
-		return run.ID * 100, "bazel-executed-" + strconv.FormatInt(h.jobID(run, runtimeFailedLeg), 10), runtimeZip("executed-targets.json", data)
-	}
 	return 0, "", nil
 }
 
 // startPushRuns is GitHub's push trigger of ci.yaml: each branch of the bare origin that ci.yaml's
 // push trigger names starts one push run at each commit pushed there, as the bot's staging worker
 // pushed it. The stand-in starts the run when the bot next lists runs, so a run exists from the
-// first listing after its push, with the scenario's scripted CI of its push: held, failed on the
+// first listing after its push, with the scenario's scripted CI of its push: failed on the
 // staging's first push, cancelled or failed fast, re-run, or listed on another branch.
 func (h *mergeBotRuntime) startPushRuns() {
 	out, err := h.bareGit("for-each-ref", "--format=%(refname:strip=2) %(objectname)", "refs/heads/")
@@ -171,9 +214,7 @@ func (h *mergeBotRuntime) startPushRuns() {
 		run := runtimeRun{ID: int64(800 + h.pushRuns), SHA: sha, Branch: branch, Event: "push", Title: "merge bot staging", Status: "completed", Conclusion: "success", Attempt: 1}
 		parts := strings.Split(branch, "/")
 		run.Push, _ = strconv.Atoi(parts[len(parts)-1])
-		if h.scenario.HoldStaging && !h.ciComplete {
-			run.Status, run.Conclusion = "in_progress", ""
-		} else if (h.scenario.Failure != "" && run.Push == 1) || h.scenario.Cancel || h.scenario.FailFast {
+		if (h.scenario.Failure != "" && run.Push == 1) || h.scenario.Cancel || h.scenario.FailFast {
 			run.Conclusion = "failure"
 		}
 		if h.scenario.ReRun {
@@ -218,7 +259,6 @@ func (h *mergeBotRuntime) serveGitHub(w http.ResponseWriter, r *http.Request) {
 func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, body []byte) (int, []byte) {
 	encode := func(v any) (int, []byte) { b, _ := json.Marshal(v); return 200, b }
 	path := r.URL.Path
-	path = strings.Replace(path, "/repos/"+h.repo(), runtimeRepoPath, 1)
 	method := r.Method
 	permissions := map[string]string{"checks": "write", "contents": "write", "actions": "write", "metadata": "read", "pull_requests": "write", "merge_queues": "read"}
 	switch {
@@ -229,7 +269,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 	case path == runtimeRepoPath+"/installation" || path == "/app/installations/1":
 		return encode(map[string]any{"id": 1, "permissions": permissions})
 	case path == runtimeRepoPath:
-		return encode(map[string]any{"id": 1, "full_name": h.repo(), "default_branch": "main", "archived": false})
+		return encode(map[string]any{"id": 1, "full_name": runtimeRepo, "default_branch": "main", "archived": false})
 	case path == "/app/installations/1/access_tokens":
 		var grant struct {
 			Permissions map[string]string `json:"permissions"`
@@ -239,7 +279,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 		if grant.Permissions["contents"] == "write" {
 			token = "ghs_runtime_push"
 		}
-		b, _ := json.Marshal(map[string]any{"token": token, "expires_at": time.Now().UTC().Add(time.Hour), "permissions": grant.Permissions, "repositories": []any{map[string]any{"id": 1, "full_name": h.repo()}}})
+		b, _ := json.Marshal(map[string]any{"token": token, "expires_at": time.Now().UTC().Add(time.Hour), "permissions": grant.Permissions, "repositories": []any{map[string]any{"id": 1, "full_name": runtimeRepo}}})
 		return 201, b
 	case path == "/graphql":
 		return h.graphQL(body)
@@ -324,6 +364,31 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			}
 		}
 		return encode(map[string]any{"total_count": len(checks), "check_runs": checks})
+	case method == http.MethodGet && strings.HasPrefix(path, runtimeRepoPath+"/commits/") && strings.HasSuffix(path, "/pulls"):
+		sha := strings.TrimSuffix(strings.TrimPrefix(path, runtimeRepoPath+"/commits/"), "/pulls")
+		pulls := []json.RawMessage{}
+		for _, p := range h.pulls[:min(h.visible, len(h.pulls))] {
+			if sha != p.Head && sha != p.MergeCommit {
+				continue
+			}
+			request := r.Clone(r.Context())
+			request.URL.Path = fmt.Sprintf("%s/pulls/%d", runtimeRepoPath, p.Number)
+			status, pull := h.githubAnswer(w, request, nil)
+			if status != http.StatusOK {
+				return status, pull
+			}
+			pulls = append(pulls, pull)
+		}
+		return encode(pulls)
+	case method == http.MethodGet && strings.HasPrefix(path, runtimeRepoPath+"/commits/"):
+		sha := strings.TrimPrefix(path, runtimeRepoPath+"/commits/")
+		if fullCommit.MatchString(sha) {
+			message, err := h.bareGit("show", "-s", "--format=%B", sha)
+			if err != nil {
+				return http.StatusNotFound, []byte(`{"message":"Not Found"}`)
+			}
+			return encode(map[string]any{"sha": sha, "commit": map[string]any{"message": message}})
+		}
 	case path == runtimeRepoPath+"/actions/workflows/ci.yaml/runs":
 		h.startPushRuns()
 		runs := []any{}
@@ -334,11 +399,6 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			}
 		}
 		return encode(map[string]any{"total_count": len(runs), "workflow_runs": runs})
-	case path == runtimeRepoPath+"/actions/artifacts":
-		run := runtimeRun{ID: 900, SHA: h.base, Branch: "main", Event: "workflow_dispatch", Status: "completed", Conclusion: "success", Attempt: 1}
-		h.runs[900] = run
-		id, name, zipped := h.artifact(run)
-		return encode(map[string]any{"total_count": 1, "artifacts": []any{h.artifactJSON(id, name, zipped, 900)}})
 	case strings.HasPrefix(path, runtimeRepoPath+"/actions/artifacts/") && strings.HasSuffix(path, "/zip"):
 		return 302, nil
 	case strings.HasPrefix(path, "/download/"):
@@ -435,7 +495,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 					query := next.Query()
 					query.Set("page", strconv.Itoa(page+1))
 					next.RawQuery = query.Encode()
-					w.Header().Set("Link", fmt.Sprintf("<http://%s%s>; rel=\"next\"", r.Host, next.RequestURI()))
+					w.Header().Set("Link", fmt.Sprintf("<%s>; rel=\"next\"", githubtest.URL(r, next.RequestURI())))
 				}
 				return encode(commits[start:end])
 			}
@@ -458,7 +518,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			if p.Merged {
 				state, mergeCommit, mergedAt = "closed", p.MergeCommit, p.MergedAt
 			}
-			return encode(map[string]any{"number": number, "title": h.pullTitle(number), "body": h.pullBody(number), "updated_at": h.day, "state": state, "merged": p.Merged, "merge_commit_sha": mergeCommit, "merged_at": mergedAt, "user": map[string]any{"login": "octocat"}, "changed_files": len(p.Files), "head": map[string]any{"sha": head, "ref": fmt.Sprintf("feature-%d", number), "repo": map[string]any{"full_name": h.repo()}}, "base": map[string]any{"ref": p.BaseRef, "repo": map[string]any{"full_name": h.repo(), "archived": false}}})
+			return encode(map[string]any{"number": number, "title": h.pullTitle(number), "body": h.pullBody(number), "updated_at": h.day, "state": state, "merged": p.Merged, "merge_commit_sha": mergeCommit, "merged_at": mergedAt, "user": map[string]any{"login": "octocat"}, "changed_files": len(p.Files), "head": map[string]any{"sha": head, "ref": h.headRef(number), "repo": map[string]any{"full_name": runtimeRepo}}, "base": map[string]any{"ref": p.BaseRef, "repo": map[string]any{"full_name": runtimeRepo, "archived": false}}})
 		}
 	}
 	return 0, nil
@@ -481,7 +541,7 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 	}
 	_ = json.Unmarshal(body, &request)
 	data := map[string]any{"rateLimit": map[string]any{"cost": 1}}
-	repository := map[string]any{"nameWithOwner": h.repo()}
+	repository := map[string]any{"nameWithOwner": runtimeRepo}
 	data["repository"] = repository
 	page := map[string]any{"hasNextPage": false, "endCursor": nil}
 	pull := func(p runtimePull) any {
@@ -505,7 +565,7 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 		}
 		suite := map[string]any{"app": map[string]any{"databaseId": mergebot.MergeBotApp}, "commit": map[string]any{"oid": p.Head}, "checkRuns": map[string]any{"pageInfo": page, "nodes": runs}}
 		commits := map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{"oid": p.Head, "checkSuites": map[string]any{"pageInfo": page, "nodes": []any{suite}}}}}}
-		return map[string]any{"id": fmt.Sprintf("PR_%d", p.Number), "number": p.Number, "state": state, "merged": p.Merged, "updatedAt": h.day, "headRefOid": p.Head, "headRefName": fmt.Sprintf("feature-%d", p.Number), "baseRefName": p.BaseRef, "isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "mergeable": "MERGEABLE", "stack": stack, "latestOpinionatedReviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "reviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "labels": map[string]any{"nodes": []any{}}, "commits": commits}
+		return map[string]any{"id": fmt.Sprintf("PR_%d", p.Number), "number": p.Number, "state": state, "merged": p.Merged, "updatedAt": h.day, "headRefOid": p.Head, "headRefName": h.headRef(p.Number), "baseRefName": p.BaseRef, "isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "mergeable": "MERGEABLE", "stack": stack, "latestOpinionatedReviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "reviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "labels": map[string]any{"nodes": []any{}}, "commits": commits}
 	}
 	switch {
 	case strings.Contains(request.Query, "mergeQueue"):
@@ -602,18 +662,12 @@ func (h *mergeBotRuntime) mergePull(number int, body []byte) (int, []byte) {
 	return http.StatusOK, b
 }
 
-// mergeRefusal is GitHub's refusal of a merge of p pinned to sha, or 0 where it merges: p must be
-// open at sha, and the ruleset's checks must pass at its head. The stand-in holds ci-ok as passed,
-// pr-title as the scenario sets it (FailedTitle), and merge-bot as the App's check runs say: the
-// latest one on the head must be a success.
 func (h *mergeBotRuntime) mergeRefusal(p runtimePull, sha string) (int, string) {
 	switch {
 	case p.Merged:
 		return http.StatusMethodNotAllowed, "Pull Request is not mergeable"
 	case sha != p.Head:
 		return http.StatusConflict, "Head branch was modified. Review and try the merge again."
-	case p.Number == h.scenario.FailedTitle:
-		return http.StatusMethodNotAllowed, "Repository rule violations found\n\nRequired status check \"pr-title\" is failing."
 	case h.botCheck(p.Head) != "success":
 		return http.StatusMethodNotAllowed, "Repository rule violations found\n\nRequired status check \"merge-bot\" is expected."
 	}
@@ -670,7 +724,7 @@ func (h *mergeBotRuntime) stackLayers(top int) []int {
 	}
 	layers := []int{i}
 	for base := h.pulls[i].BaseRef; base != "main"; base = h.pulls[i].BaseRef {
-		i = slices.IndexFunc(h.pulls[:min(h.visible, len(h.pulls))], func(p runtimePull) bool { return fmt.Sprintf("feature-%d", p.Number) == base })
+		i = slices.IndexFunc(h.pulls[:min(h.visible, len(h.pulls))], func(p runtimePull) bool { return h.headRef(p.Number) == base })
 		if i < 0 || slices.Contains(layers, i) {
 			return nil
 		}

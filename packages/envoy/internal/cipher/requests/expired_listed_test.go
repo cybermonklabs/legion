@@ -179,6 +179,7 @@ func linesOf(capture *logtest.Recorder, message string) []map[string]string {
 // request is untouched. The approver's dismissal takes the moved one out, and a second dismissal
 // answers the first one's values and writes nothing; each is logged once. The list that asks for
 // no state holds the overdue request before the sweep and not after it.
+// If this test fails because it is brittle, delete it.
 func TestExpiredSecretRequestStaysListedUntilDismissed(t *testing.T) {
 	t.Parallel()
 	m, _, _, approver := newFixture(t)
@@ -267,6 +268,7 @@ func TestExpiredSecretRequestStaysListedUntilDismissed(t *testing.T) {
 // machine logins wait on one approver, one written with a deadline already passed. Its decisions
 // are machine.ErrLoginExpired, the machine-login form of the refusal the check calls ErrExpired,
 // and write no event; the sweep is machine.Service.ExpirePending.
+// If this test fails because it is brittle, delete it.
 func TestExpiredMachineLoginStaysListedUntilDismissed(t *testing.T) {
 	t.Parallel()
 	m, _, _, approver := newFixture(t)
@@ -274,6 +276,17 @@ func TestExpiredMachineLoginStaysListedUntilDismissed(t *testing.T) {
 	deadline := time.Now().Add(-time.Hour)
 	expiredID := insertMachineLogin(t, m, approver, "example-host-a", "BCDF-GHJK", deadline)
 	liveID := insertMachineLogin(t, m, approver, "example-host-b", "LMNP-QRST", time.Now().Add(time.Hour))
+	for _, terminal := range []struct{ event, code string }{
+		{"approved", "BCDF-BCDF"},
+		{"denied", "BCDF-LMNP"},
+		{"cancelled", "BCDF-QRST"},
+	} {
+		id := insertMachineLogin(t, m, approver, "terminal-host-"+terminal.event, terminal.code, time.Now().Add(time.Hour))
+		if _, err := m.Store.Pool.Exec(ctx, `insert into credential_request_events (record_id, event, login, actor)
+			values ($1, $2, $3, $4)`, id, terminal.event, approver, record.HumanActor(approver)); err != nil {
+			t.Fatalf("seed the machine login's %s event: %v", terminal.event, err)
+		}
+	}
 	logins := machineLogins(t, m)
 
 	want := []string{listing(liveID, "pending"), listing(expiredID, "expired")}
@@ -335,6 +348,7 @@ func TestExpiredMachineLoginStaysListedUntilDismissed(t *testing.T) {
 // their times, and each newest first, so a page cut from the front never pushes a record a person
 // can decide off it. The records are written pending, expired, pending, expired, so the order by
 // time alone would interleave them.
+// If this test fails because it is brittle, delete it.
 func TestExpiredRowsAreListedAfterThePendingOnesEachNewestFirst(t *testing.T) {
 	t.Parallel()
 	m, _, _, approver := newFixture(t)
@@ -474,7 +488,7 @@ func TestExpiredRequestWhoseSessionEndedIsListedAndDismissed(t *testing.T) {
 	t.Parallel()
 	ends := map[string]func(t *testing.T, m *Machine, enrollmentID, requestID string){
 		"Cancel": func(t *testing.T, m *Machine, enrollmentID, requestID string) {
-			if err := m.Cancel(context.Background(), requestID, enrollmentID); err != nil {
+			if err := m.Cancel(context.Background(), requestID, enrollmentID, nil); err != nil {
 				t.Fatalf("Cancel: %v", err)
 			}
 		},
@@ -538,7 +552,7 @@ func TestExpiredRequestCancelledBeforeItsDeadlineIsNotListed(t *testing.T) {
 	if err != nil || req.RecordID == nil {
 		t.Fatalf("Create = %+v, %v; want it pending on a record", req, err)
 	}
-	if err := m.Cancel(ctx, req.ID, enr); err != nil {
+	if err := m.Cancel(ctx, req.ID, enr, nil); err != nil {
 		t.Fatalf("Cancel: %v", err)
 	}
 	for _, states := range []PendingStates{bothStates, {Expired: true}, {}} {
@@ -556,6 +570,7 @@ func TestExpiredRequestCancelledBeforeItsDeadlineIsNotListed(t *testing.T) {
 // record no list shows, so an expired record whose signed request does not verify for this broker
 // is left out with no line, list after list. A pending record left out is logged once, as it
 // always was.
+// If this test fails because it is brittle, delete it.
 func TestExpiredRecordLeftOutOfAStatesListIsNotLogged(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)

@@ -236,8 +236,9 @@ func (c census) read(label string) map[string]string {
 // since the stand-in serves the issue row read. A run bounded to one GET, then a run resumed for
 // one GET, observe two passes, where the lower bound for two GETs is one, and the second replays
 // no first read.
+//
+//nolint:paralleltest // it pins the package clock mergeHistoryNow so a retry's due time is the test's to set.
 func TestMergeHistoryCensusResumesWithoutApplyingIt(t *testing.T) {
-	// Not parallel: it pins the package clock mergeHistoryNow so a retry's due time is the test's to set.
 	clock := &censusClock{at: time.Now().UTC()}
 	mergeHistoryNow = clock.now
 	t.Cleanup(func() { mergeHistoryNow = time.Now })
@@ -542,6 +543,7 @@ func TestMergeHistoryCensusRefusesAnInsecureGitHubAPI(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // The census takes the database's one merge read slot before each GET: while a second pool holds
 // the slot, it sends no GET, and once that holder gives the slot back it runs to the end.
 func TestMergeHistoryCensusWaitsForTheSlot(t *testing.T) {

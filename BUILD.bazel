@@ -1,7 +1,6 @@
 load("@gazelle//:def.bzl", "gazelle", "gazelle_test")
 load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/sh:defs.bzl", "step_test")
 
 # Gazelle writes the BUILD.bazel file of every Go package, and //:gazelle_test, which a test leg
 # runs, fails a Go change whose BUILD.bazel change is missing; `bazel run //:gazelle` writes it.
@@ -13,46 +12,16 @@ load("//bazel/sh:defs.bzl", "step_test")
 # gazelle:map_kind go_binary go_binary //bazel/go:defs.bzl
 # gazelle:map_kind go_library go_library //bazel/go:defs.bzl
 # gazelle:map_kind go_test go_test //bazel/go:defs.bzl
-#
-# A package declares the build tags its Go files need: docs/testing/a-go-change-commits-the-build-files-gazelle-writes.md.
-#
-# A testdata directory holds fixtures, Go sources among them: leaving its Go files out keeps the
-# directory in its test's data and makes no package of it.
 # gazelle:exclude **/testdata/**/*.go
 # gazelle:exclude **/node_modules
-#
-# Go sources outside the modules whose tests a job runs: the Go modules no job tests
-# (scripts/nats-census, and docs/research/temporal-evaluation-2026-11/prototype under the exclude
-# of docs/research; neither is in go.work), sources that the scripts or tests of another language
-# read, and scripts/red-at-base, which its harness builds (scripts/red-at-base/BUILD.bazel holds
-# its sources for it). Bazel still reads their files, as source files of the package that holds
-# them, so a step or a test that reads them can hold them (REPO.bazel says why).
 # gazelle:exclude docs/research
-# gazelle:exclude packages/envoy-client/test/fixtures
-# gazelle:exclude packages/pi-legion/scripts/skill-scenarios
-# gazelle:exclude scripts/nats-census
-# gazelle:exclude scripts/red-at-base
-#
-# .github/scripts holds no Go source; its BUILD.bazel is written by hand, and Gazelle would rewrite
-# the order of that file's lists.
 # gazelle:exclude .github/scripts
-#
-# packages/envoy/infra/frontdoor-tailscale/servetest is a Go module of its own, outside go.work,
-# that requires tailscale.com, which no Bazel repository holds: only its image's build runs its
-# test (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile).
-# gazelle:exclude packages/envoy/infra/frontdoor-tailscale/servetest
 gazelle(name = "gazelle")
 
-# The Gazelle diff, which `bazel run --config=ci //:gazelle -- -mode=diff` gave before: gazelle
-# 0.54.0's own test rule, which runs the same Gazelle with the same configuration (update, -mode
-# diff) from the workspace's root, the directory of this file, and fails when Gazelle would change a
-# BUILD.bazel. The rule tags it no-sandbox, no-cache and external. Gazelle reads every Go file and
-# BUILD file of the tree, so the whole tree is in its data and a change to any file reaches it; it
-# ran in 4 minutes, within the moderate timeout's 5. It runs in test-arm64.
 # keep
 gazelle_test(
     name = "gazelle_test",
-    timeout = "moderate",
+    size = "small",
     data = [":tree"],
     workspace = "//:BUILD.bazel",
 )
@@ -132,6 +101,7 @@ filegroup(
         "go.work.sum",
         "//packages/daemon:go.mod",
         "//packages/daemon:go.sum",
+        "//packages/daemon/stockgit:go.mod",
         "//packages/envoy:go.mod",
         "//packages/envoy:go.sum",
         "//packages/envoy/infra:go.mod",
@@ -163,8 +133,9 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The guides scripts/semantic-line-breaks.guides.test.ts holds to semantic line breaks: those of
-# this package, and the ARCHITECTURE.md that each package exports to this one for it.
+# The guides of this package that scripts/semantic-line-breaks.guides.test.ts holds to semantic line
+# breaks. Each package's ARCHITECTURE.md is named in the test's own data, so this group holds files
+# of this one package and an edit to another package's guide selects nothing through it.
 filegroup(
     name = "reads_scripts_guides",
     srcs = [
@@ -173,18 +144,6 @@ filegroup(
         "CONTRIBUTING.md",
         "docs/kubernetes.md",
         "docs/testing.md",
-        "//packages/cipher-client:ARCHITECTURE.md",
-        "//packages/claude-envoy:ARCHITECTURE.md",
-        "//packages/contracts:ARCHITECTURE.md",
-        "//packages/daemon:ARCHITECTURE.md",
-        "//packages/dispatch:ARCHITECTURE.md",
-        "//packages/envoy:ARCHITECTURE.md",
-        "//packages/envoy-client:ARCHITECTURE.md",
-        "//packages/pi-envoy:ARCHITECTURE.md",
-        "//packages/pi-legion:ARCHITECTURE.md",
-        "//packages/pi-shared:ARCHITECTURE.md",
-        "//packages/proof-editor:ARCHITECTURE.md",
-        "//packages/test-fixtures:ARCHITECTURE.md",
     ] + glob([
         "docs/kubernetes/*.md",
         "docs/rollbacks/*.md",

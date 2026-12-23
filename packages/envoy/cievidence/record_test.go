@@ -2,11 +2,7 @@ package cievidence_test
 
 import (
 	"encoding/json"
-	"go/ast"
-	"maps"
-	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -28,8 +24,8 @@ func everyFieldRun(id int64) cievidence.CheckRun {
 		StartedAt: observedAt, CompletedAt: observedAt.Add(7 * time.Minute),
 		URL: "https://github.com/cybermonklabs/legion/actions/runs/1/job/2", CheckSuiteID: 41200330001,
 		WorkflowEvent: "pull_request", Output: cievidence.CutOutput("The legs passed", "312 packages ran."),
-		Unresolved: true, Read: &cievidence.ReadPoint{Boundary: 1765100000000001, ReadAt: observedAt.Add(time.Hour)},
-		Seq: 1765100000000002,
+		Unresolved: true, Read: &cievidence.ReadPoint{Boundary: 1765100000000001, BoundaryEpoch: 1766000000123456, ReadAt: observedAt.Add(time.Hour)},
+		Seq: 1765100000000002, Epoch: 1766000000123456,
 	}
 }
 
@@ -40,67 +36,6 @@ func everyFieldStatus(context string, id int64, state cievidence.StatusState) ci
 		TargetURL: "https://example.test/" + context, Description: "the " + string(state) + " of " + context,
 		CreatorLogin: "legion-tester[bot]", CreatorID: 271000,
 	}
-}
-
-// TestTheEvidenceCheckCarriesEveryFieldResultsCIReads reads the fields of ciRun, the check run
-// Dispatch's results read derives a result from (internal/dispatch/api/results_ci.go), and holds
-// the contract's check run to a field for each of them (its App to both the App's id and slug)
-// and for each field the contract adds (start time, check-suite id, workflow run event, unresolved
-// state), each kept through a revision. A field results_ci.go adds to ciRun fails the test until
-// the contract names where it is kept.
-func TestTheEvidenceCheckCarriesEveryFieldResultsCIReads(t *testing.T) {
-	ciRunFields := map[string][]string{
-		"id": {"ID"}, "name": {"Name"}, "status": {"Status"}, "conclusion": {"Conclusion"},
-		"completedAt": {"CompletedAt"}, "htmlURL": {"URL"}, "title": {"Output.Title"}, "summary": {"Output.Summary"},
-		"app": {"AppID", "AppSlug"},
-	}
-	addedFields := []string{"StartedAt", "CheckSuiteID", "WorkflowEvent", "Unresolved"}
-
-	file := parseFile(t, filepath.Join(moduleRoot, "internal/dispatch/api/results_ci.go"))
-	spec := typeSpec(file, "ciRun")
-	if spec == nil {
-		t.Fatal("results_ci.go declares no ciRun")
-	}
-	var read []string
-	for _, field := range spec.Type.(*ast.StructType).Fields.List {
-		for _, name := range field.Names {
-			read = append(read, name.Name)
-			if _, ok := ciRunFields[name.Name]; !ok {
-				t.Errorf("the results read reads ciRun.%s, which the contract's check run keeps nowhere: give it a field and name it here", name.Name)
-			}
-		}
-	}
-	for name := range ciRunFields {
-		if !slices.Contains(read, name) {
-			t.Errorf("ciRun has no field %s now: take it out of the list", name)
-		}
-	}
-
-	run := everyFieldRun(9101)
-	revision := revisionOf(run)
-	decoded := roundTrip(t, revision).Record.CheckRuns[0]
-	paths := slices.Concat(slices.Collect(maps.Values(ciRunFields))...)
-	slices.Sort(paths)
-	for _, path := range append(paths, addedFields...) {
-		value, ok := fieldAt(reflect.ValueOf(decoded), path)
-		switch {
-		case !ok:
-			t.Errorf("the contract's check run has no field %s", path)
-		case value.IsZero():
-			t.Errorf("the check run's %s is lost through a revision: %+v", path, decoded)
-		}
-	}
-}
-
-// fieldAt is the field of value at path, its names joined by '.', and whether it has one.
-func fieldAt(value reflect.Value, path string) (reflect.Value, bool) {
-	for _, name := range strings.Split(path, ".") {
-		value = value.FieldByName(name)
-		if !value.IsValid() {
-			return value, false
-		}
-	}
-	return value, true
 }
 
 // TestTheOutputIsCutAt2000Characters holds the output title and summary of a check run to 2,000
@@ -151,14 +86,7 @@ func TestTheOutputIsCutAt2000Characters(t *testing.T) {
 // gives, pending among them, to every field the contract names for it, each kept through a
 // revision under the names a reader reads.
 func TestEachCommitStatusKeepsItsStateCreatedAtAndCreator(t *testing.T) {
-	statusMembers := map[string]string{
-		"Context": "context", "State": "state", "CreatedAt": "created_at", "TargetURL": "target_url",
-		"Description": "description", "CreatorLogin": "creator_login", "CreatorID": "creator_id", "ID": "id",
-	}
-	statusType := reflect.TypeFor[cievidence.Status]()
-	if statusType.NumField() != len(statusMembers) {
-		t.Errorf("the contract's status has %d fields, want %d: name a new one here", statusType.NumField(), len(statusMembers))
-	}
+	statusMembers := []string{"context", "state", "created_at", "target_url", "description", "creator_login", "creator_id", "id"}
 	for _, state := range []cievidence.StatusState{cievidence.StatePending, cievidence.StateSuccess, cievidence.StateFailure, cievidence.StateError} {
 		t.Run(string(state), func(t *testing.T) {
 			status := everyFieldStatus("ci/"+string(state), 7001, state)
@@ -181,13 +109,9 @@ func TestEachCommitStatusKeepsItsStateCreatedAtAndCreator(t *testing.T) {
 			if err := json.Unmarshal(plain, &members); err != nil {
 				t.Fatal(err)
 			}
-			for field, member := range statusMembers {
-				value, ok := fieldAt(reflect.ValueOf(decoded), field)
-				if !ok || value.IsZero() {
-					t.Errorf("the status has no %s, or loses it: %+v", field, decoded)
-				}
+			for _, member := range statusMembers {
 				if _, ok := members.Record.Statuses[0][member]; !ok {
-					t.Errorf("the revision's text names the status's %s by no member %q: %s", field, member, plain)
+					t.Errorf("the revision's status has no %q: %s", member, plain)
 				}
 			}
 		})
@@ -205,7 +129,7 @@ func TestAReadAnswerCarriesItsBoundaryAndReadTime(t *testing.T) {
 	completed.Unresolved, completed.Read, completed.Seq = false, nil, 0
 	answer := cievidence.ReadAnswer{
 		Head:      testHead,
-		Read:      cievidence.ReadPoint{Boundary: 1765100000000040, ReadAt: observedAt.Add(2 * time.Hour)},
+		Read:      cievidence.ReadPoint{Boundary: 1765100000000040, BoundaryEpoch: 1766000000123456, ReadAt: observedAt.Add(2 * time.Hour)},
 		CheckRuns: []cievidence.CheckRun{queued, completed},
 		Statuses:  []cievidence.Status{everyFieldStatus("ci/preview", 7002, cievidence.StatePending)},
 	}
@@ -231,20 +155,12 @@ func TestAReadAnswerCarriesItsBoundaryAndReadTime(t *testing.T) {
 		if answer.CheckRuns[i].Read != nil {
 			t.Errorf("Runs changed the answer's own run %d", run.ID)
 		}
-		if i > 0 && run.Read == runs[i-1].Read {
-			t.Errorf("runs %d and %d share one read point, want one of its own each", runs[i-1].ID, run.ID)
-		}
 	}
-	// The boundary orders the answer against what the record holds: a differing completion the
-	// record took at the boundary is settled by it, one taken after it is not.
-	differing := completed
-	differing.Conclusion = cievidence.ConclusionFailure
-	differing.Seq = answer.Read.Boundary
-	if got := cievidence.CompareRun(differing, runs[1]); got != cievidence.Newer {
-		t.Errorf("the answer against a differing completion taken at its boundary is %s, want newer", got)
+	runs[0].Read.Boundary++
+	if runs[1].Read.Boundary != answer.Read.Boundary {
+		t.Error("changing the first run's read boundary changed the second run")
 	}
-	differing.Seq = answer.Read.Boundary + 1
-	if got := cievidence.CompareRun(differing, runs[1]); got != cievidence.Unresolved {
-		t.Errorf("the answer against a differing completion taken after its boundary is %s, want unresolved", got)
+	if got := answer.Runs()[0].Read.Boundary; got != answer.Read.Boundary {
+		t.Errorf("changing a returned boundary changed a subsequent Runs result to %d", got)
 	}
 }

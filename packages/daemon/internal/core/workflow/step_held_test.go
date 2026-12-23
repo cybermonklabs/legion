@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 )
 
 const cChecker = "LEG-7/checker"
@@ -31,14 +30,6 @@ func TestStepHeld(t *testing.T) {
 				s = st.state
 			}
 		})
-	}
-}
-
-// The topic the notice of a held completion names is the one the listener serves a claim on.
-func TestTheHeldNoticeNamesTheTopicNotifyServes(t *testing.T) {
-	t.Parallel()
-	if roleTopicPrefix != notify.RoleTopicPrefix {
-		t.Errorf("the notice names topics under %q, and the listener serves a claim under %q", roleTopicPrefix, notify.RoleTopicPrefix)
 	}
 }
 
@@ -170,7 +161,7 @@ func TestACloseEndsAHeldCompletion(t *testing.T) {
 // A task whose steps passed holds no completion, so its own pull request's close (or its merge at
 // another head) ends no hold. Standing reads a passed task at its implementation step as
 // implementing, so without the guard the step would owe the implementer's start again and leave
-// the task passed, which the copy's one-live-start guarantee refutes (Workflow.Faults.PassedHoldEnd).
+// the task passed.
 // Its control: the same state with the task still running its step, where the close ends the hold.
 func TestAPassedTasksCloseEndsNoHold(t *testing.T) {
 	t.Parallel()
@@ -232,7 +223,7 @@ func TestAPassedTasksOpenPullRequestMovesAndTellsNothing(t *testing.T) {
 
 // The loader computes PassedHeadOnMain at the task's passed head (WF-OM1), so the end of a hold as
 // work on main, which writes the head on main as the passed head, keeps the fact only where that
-// head is the passed head it was computed at, as a pass at a new head does (the copy's applyOnMain).
+// head is the passed head it was computed at, as a pass at a new head does.
 // Task a holds its completion at h2, and a person merged its passed head h0 to main outside its own
 // pull request. That pull request merged to main at h1 ends the hold at passed head h1, which the
 // loader never read, so the fact falls. The control: the pull request closed without merging ends
@@ -253,10 +244,19 @@ func TestAHoldEndedOnMainKeepsTheOnMainFactOnlyAtItsHead(t *testing.T) {
 		{"merged to main at h1", toMain, "h1", false},
 		{"closed without merging", closed, "h0", true},
 	} {
-		got, _ := Step(start, pullRequestAt(300, c.pr, true))
+		got, effects := Step(start, pullRequestAt(300, c.pr, true))
 		if a := got.Tasks[0]; a.At != 3 || a.PassedHead != c.head || a.PassedHeadOnMain != c.onMain {
 			t.Errorf("%s, task a is at %d with passed head %q and PassedHeadOnMain %v; want it at 3, its passed head %s, PassedHeadOnMain %v",
 				c.name, a.At, a.PassedHead, a.PassedHeadOnMain, c.head, c.onMain)
+		}
+		// The end of the hold as work on main (applyOnMain) carries the implementer's report, its
+		// record among it, to the step it moves the task to.
+		carried := false
+		for _, e := range effects {
+			carried = carried || e.Kind == EffectOweTask && e.Owe.Place == 3 && e.Owe.Report.Record == "rec-impl" && e.Owe.Report.Body == implBody
+		}
+		if !carried {
+			t.Errorf("%s, the move to step 3 carries no implementer's report with record rec-impl: %+v", c.name, effects)
 		}
 	}
 }
@@ -348,7 +348,8 @@ func heldSequences() []sequence {
 					s.Owed = []Owed{{Effect: 3, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 1}}
 					s.LastEffect = 6
 				}), []Effect{{ID: 3, Kind: EffectOweTask, Owe: Owe{Claim: cTester, Role: Tester, Task: "a", Place: 3, Phase: Testing, Entry: 1,
-					Report: Handoff{Word: "implement", Version: 1, Role: Implementer, Session: "s-impl", Head: "h2", Summary: "implemented", Body: implBody}}},
+					Report: Handoff{Word: "implement", Version: 1, Role: Implementer, Session: "s-impl", Head: "h2", Summary: "implemented", Body: implBody,
+						Record: "rec-impl"}}},
 					openStep(4, "LEG-7/a/3/tester/1", 3), finished(5, "a", 2, Implementer, Implementing, "implemented", ""),
 					stepEnd(6, StepRecord{Task: "a", Place: 2, Role: Implementer, Claim: cImplementer, Entry: 1, Result: ResultPassed,
 						Record: "rec-impl", Commit: "h2"})}},
@@ -448,7 +449,8 @@ func heldSequences() []sequence {
 					s.Owed = []Owed{{Effect: 1, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 1}}
 					s.LastEffect = 4
 				}), []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cTester, Role: Tester, Task: "a", Place: 3, Phase: Testing, Entry: 1,
-					Report: Handoff{Word: "implement", Version: 1, Role: Implementer, Session: "s-impl", Head: "h2", Summary: "implemented", Body: implBody}}},
+					Report: Handoff{Word: "implement", Version: 1, Role: Implementer, Session: "s-impl", Head: "h2", Summary: "implemented", Body: implBody,
+						Record: "rec-impl"}}},
 					openStep(2, "LEG-7/a/3/tester/1", 1), finished(3, "a", 2, Implementer, Implementing, "implemented", ""),
 					stepEnd(4, StepRecord{Task: "a", Place: 2, Role: Implementer, Claim: cImplementer, Entry: 1, Result: ResultPassed,
 						Record: "rec-impl", Commit: "h2"})}},

@@ -11,11 +11,13 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -219,7 +221,7 @@ type proofPullTimeout struct {
 }
 
 func (p proofPullTimeout) RoundTrip(request *http.Request) (*http.Response, error) {
-	if request.URL.Path != namedPullPath {
+	if githubtest.Path(request.URL.Path) != namedPullPath {
 		return p.base.RoundTrip(request)
 	}
 	ctx, cancel := p.clock.WithTimeout(request.Context(), githubapp.RequestTimeout)
@@ -288,7 +290,7 @@ func (h *harness) closeProofGate(gate string, cancel context.CancelFunc) {
 	if gate == "installation" {
 		scope = githubapp.InstallationScope(h.github.installationID())
 	}
-	if err := h.reconciler.Limits.Record(h.ctx, scope, time.Hour); err != nil {
+	if _, err := h.reconciler.Limits.Record(h.ctx, scope, time.Hour, githubrate.CausePrimaryLimit); err != nil {
 		h.t.Fatalf("record the %s budget limit: %v", gate, err)
 	}
 }

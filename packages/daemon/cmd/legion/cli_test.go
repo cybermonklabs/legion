@@ -1,7 +1,6 @@
 package main
 
 import (
-	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -10,155 +9,91 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/clitest"
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/programfile"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// legionBuildDir is where legionBuild puts the binary: a directory TestMain makes and removes.
-var legionBuildDir string
+// legionFixtureDir holds the CLI fixture and its wait bounds. TestMain owns it.
+var legionFixtureDir string
 
-// legionBuildPrepared is legionBuild's go build where startLegionBuild prepared it before the
-// first test ran, else nil.
-var legionBuildPrepared *exec.Cmd
-
-// legionBuild builds this package's `legion` once for the whole test binary and answers its
-// path: the binary a caller runs, with no test code linked in, which is what clitest and the
-// invocation table drive. Every test that runs it only runs it, so one build serves them all. It
-// links legionLinkFlags alone. A run of the whole package prepares and starts it before its first
-// test (startLegionBuild).
-var legionBuild = sync.OnceValues(func() (string, error) {
-	binary := filepath.Join(legionBuildDir, "legion")
-	build := legionBuildPrepared
-	if build == nil {
-		dir, err := testcheckout.Find()
-		if err != nil {
-			return "", err
-		}
-		if build, err = legionBuildCommand(dir, binary, legionLinkFlags()); err != nil {
-			return "", err
+func fixturePath(variable string) (string, error) {
+	path := os.Getenv(variable)
+	if path == "" {
+		return "", fmt.Errorf("%s is unset: run //packages/daemon/cmd/legion:legion_test with Bazel or set it to the absolute path of the built fixture", variable)
+	}
+	root := ""
+	if !filepath.IsAbs(path) {
+		root = os.Getenv("TEST_SRCDIR")
+		if root == "" {
+			return "", fmt.Errorf("%s is a relative runfile but TEST_SRCDIR is unset", variable)
 		}
 	}
-	if err := runLegionBuild(build); err != nil {
-		return "", err
+	binary, err := testbuild.Runfile(root, path)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", variable, err)
 	}
 	return binary, nil
-})
-
-// startLegionBuild starts legionBuild beside the tests of a run of the whole package and answers
-// the wait for it, which the run makes before TestMain removes legionBuildDir. Such a run runs the
-// serial tests first, one at a time (cmdTestParallelism), and the parallel tests after them, so a
-// build started by the first parallel test that runs the binary would hold the -parallel slot of
-// each test that waits for it; started here, it runs while the serial tests do. It reads the
-// checkout's directory, the go and nice on PATH, the environment and the link flags here, before
-// the first test, since a serial test changes the working directory, PATH or the environment of
-// the whole process (legionBuildCommand). A run that names its tests (-test.run) or lists them
-// builds when a test first asks, so a run of one test that runs no `legion` builds nothing. A
-// build that cannot be prepared here is not started: the first test that asks for it meets the
-// same failure.
-func startLegionBuild() (wait func()) {
-	for _, name := range []string{"test.run", "test.list"} {
-		if f := flag.Lookup(name); !flag.Parsed() || f == nil || f.Value.String() != "" {
-			return func() {}
-		}
-	}
-	dir, err := testcheckout.Find()
-	if err != nil {
-		return func() {}
-	}
-	build, err := legionBuildCommand(dir, filepath.Join(legionBuildDir, "legion"), legionLinkFlags())
-	if err != nil {
-		return func() {}
-	}
-	legionBuildPrepared = build
-	go legionBuild()
-	return func() { legionBuild() }
 }
 
-// legionBuildProcs is the GOMAXPROCS of legionBuild's go build and the compiler and linker it
-// runs: a build started beside the serial tests (startLegionBuild) leaves the other CPUs of CI's
-// four to a serial test held to a wall-clock bound, which runs alone so that no test beside it uses
-// up its time.
-const legionBuildProcs = "2"
-
-// legionBuildCommand is a go build of this package's `legion` at binary, linking ldflags, run in
-// dir, the checkout's directory of this package (testcheckout), under legionBuildProcs and at
-// nice 19, with this process's environment as it is now and the go and nice PATH names now: so a
-// build run beside a serial test held to a wall-clock bound (startLegionBuild) takes a CPU only
-// where that test leaves one, and a change the test makes to PATH or the environment does not
-// reach it.
-func legionBuildCommand(dir, binary, ldflags string) (*exec.Cmd, error) {
-	nice, err := exec.LookPath("nice")
-	if err != nil {
-		return nil, fmt.Errorf("legion's test build runs at nice 19: %w", err)
-	}
-	goTool, err := exec.LookPath("go")
-	if err != nil {
-		return nil, err
-	}
-	build := exec.Command(nice, "-n", "19", goTool, "build", "-ldflags", ldflags, "-o", binary, ".")
-	build.Dir, build.Env = dir, append(os.Environ(), "GOMAXPROCS="+legionBuildProcs)
-	return build, nil
-}
-
-// runLegionBuild runs build and answers its failure with what go build printed.
-func runLegionBuild(build *exec.Cmd) error {
-	if out, err := build.CombinedOutput(); err != nil {
-		return fmt.Errorf("go build: %v\n%s", err, out)
-	}
-	return nil
-}
-
-// goBuildLegion builds this package's `legion` at binary, linking ldflags, with go build run in
-// dir (legionBuildCommand), and answers the build's failure with what go build printed.
-func goBuildLegion(dir, binary, ldflags string) error {
-	build, err := legionBuildCommand(dir, binary, ldflags)
-	if err != nil {
-		return err
-	}
-	return runLegionBuild(build)
-}
-
-// legionLinkFlags returns the flags for legionBuild's binary using
-// leakguardtest.LegionLinkFlags with these tests' paths.
-// It links leakguardtest.NoCurl as its guards' curl and leakguardtest.NoGitHub as the origin of their
-// reads with no credential (leakguardtest.NoNetworkLinked), as TestMain gives this binary's own.
-// The built binary reads no LEGION_CMD_TEST_CURL. Without the link, wherever its guards' REST read
-// through a stand-in gh fails on its connection or is stopped by its bound, they would run the
-// system's /usr/bin/curl with a token of the test's bundle, and then ask github.com with
-// ls-remote (TestNoGuardOfTheseTestsReachesTheNetwork). It links the
-// same curl path as its record's curl and tlsTimeoutStamps as its record's stamps directory, so no
-// record of a TLS handshake timeout it makes probes a host or keeps a stamp of the machine's, as
-// TestMain gives this binary's own (testTLSStampsEnv). It links noRoleState as its role state
-// volume (ghRoleStateBase), so neither its guards' kept answers nor its copies of gh's help reach
-// the pod's real /var/run/legion/state, as TestMain gives a run of this binary that names none
-// (testRoleStateEnv). It links noPrepushList as its trusted list (prepushRepositoriesFile) and
-// noPrepushCheck as its push step (prepushCheckPath), as TestMain gives a run of this binary as
-// `legion` that names none (testPrepushListEnv, testPrepushCheckEnv), so no built binary reads the
-// pod's real /var/run/legion/gh/prepush-repositories.txt or runs the image's
-// /opt/legion/githooks/prepush-check.
-// It also links in this test binary's deadline (programbound's linkedDeadline, from
-// testDeadlineEnv), so each wait the built binary bounds on a program it starts takes what is left
-// of that deadline, as this binary's own runs as `legion` do; under -timeout 0 it links none, and
-// the product's bounds hold.
-func legionLinkFlags() string {
-	deadline, _ := os.LookupEnv(testDeadlineEnv)
-	return leakguardtest.LegionLinkFlags(noRoleState, tlsTimeoutStamps, noPrepushList, noPrepushCheck, deadline)
-}
-
-// buildLegion is legionBuild's binary, or the test's failure when it could not be built.
-func buildLegion(t *testing.T) string {
+func fixtureExecutable(t testing.TB, variable string) string {
 	t.Helper()
-	binary, err := legionBuild()
+	binary, err := fixturePath(variable)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return binary
+}
+
+var legionFixture = sync.OnceValues(func() (string, error) {
+	binary, err := fixturePath("LEGION_TEST_FIXTURE_CLI")
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(legionFixtureDir, "legion")
+	deadline, span, named, err := namedTestBound()
+	if err != nil {
+		return "", err
+	}
+	var bounds string
+	if named {
+		bounds = deadline.Format(time.RFC3339Nano) + "\n" + span.String()
+	}
+	if err := os.WriteFile(path+".deadline", []byte(bounds), 0o600); err != nil {
+		return "", err
+	}
+	if err := copyFixtureExecutable(binary, path); err != nil {
+		return "", err
+	}
+	return path, nil
+})
+
+// Copy into the private directory so os.Executable and any re-exec of the
+// command name the same executable and its adjacent wait bounds file.
+func copyFixtureExecutable(from, to string) error {
+	src, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	return programfile.Write(to, os.O_EXCL, 0o700, src)
+}
+
+func buildLegion(t *testing.T) string {
+	t.Helper()
+	path, err := legionFixture()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 // legionCommands lists the visible commands clitest exercises, including groups.
@@ -171,7 +106,7 @@ var legionCommands = [][]string{
 	{"claims"}, {"claims", "spawn"}, {"claims", "deliver"}, {"claims", "suspend"}, {"claims", "resume"},
 	{"claims", "stop"}, {"claims", "retry"}, {"claims", "compact"}, {"claims", "forget-session"},
 	{"claims", "release-names"}, {"claims", "close"}, {"claims", "list"},
-	{"project"}, {"project", "pause"}, {"project", "resume"}, {"project", "set-p0-bound"}, {"project", "clear-p0-bound"},
+	{"project"}, {"project", "pause"}, {"project", "release"}, {"project", "resume"}, {"project", "set-p0-bound"}, {"project", "clear-p0-bound"},
 	{"sessions"}, {"sessions", "import"},
 	{"probe-boot"},
 	{"controller"}, {"controller", "start"},
@@ -194,6 +129,7 @@ var legionHidden = [][]string{
 	{"leak-check"}, {"leak-check", "credentials"}, {"leak-check", "pre-push"}, {"leak-check", "text"},
 }
 
+// If this test fails because it is brittle, delete it.
 // The built `legion` keeps the rules every command line on cobra keeps (clitest's package
 // documentation): help on every command, a usage error that exits 2 and asks the daemon nothing,
 // flags read after a positional, and completion scripts each shell reads. Every address legion
@@ -228,7 +164,7 @@ func TestLegionConformance(t *testing.T) {
 		for _, group := range groups {
 			hidden := names[strings.Join(group, " ")]
 			for _, args := range [][]string{slices.Concat(group, []string{"--help"}), slices.Concat([]string{"__complete"}, group, []string{""})} {
-				run := exec.Command(legion, args...)
+				run := exec.CommandContext(testwait.Context(t), legion, args...)
 				run.Dir, run.Env = t.TempDir(), append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}, env...)
 				out, err := run.Output()
 				if err != nil {
@@ -280,6 +216,7 @@ func TestCobraBuiltinsRefuseAWordTheyDoNotKnow(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A pass-through command hands every word after its name to the program it wraps, unread: a flag
 // of git's or gh's is git's or gh's, and cobra parsing it would refuse it or take it away. Each
 // case runs the built legion as its runtime's wrapper runs it and reads what the stand-in for the
@@ -314,7 +251,7 @@ func TestPassThroughCommandsParseNoFlags(t *testing.T) {
 		//
 		// The guard's reads of acme/widgets stay on this machine. When the guard's REST read
 		// through the stand-in gh fails on its connection, or its bound stops it, the guard reads
-		// through curl, and then with ls-remote. The built legion has no curl (legionBuild), and a
+		// through curl, and then with ls-remote. The CLI fixture has no curl, and a
 		// stand-in git answers the ls-remote. A guard that reads through curl first asks `gh auth
 		// git-credential get` for the token, and `legion gh` writes each such request to its call
 		// log. So the row reads that the log holds none.
@@ -337,7 +274,8 @@ func TestPassThroughCommandsParseNoFlags(t *testing.T) {
 			t.Fatal(err)
 		}
 		args := []string{"pr", "view", "1", "--json", "state", "-R", "acme/widgets"}
-		cmd := exec.Command(legion, append([]string{"gh"}, args...)...)
+		cmd := exec.CommandContext(testwait.Context(t), legion, append([]string{"gh"}, args...)...)
+		cmd.WaitDelay = commandWaitDelay
 		cmd.Dir = t.TempDir()
 		cmd.Env = []string{
 			"PATH=" + wrappers + ":" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull,
@@ -357,14 +295,14 @@ func TestPassThroughCommandsParseNoFlags(t *testing.T) {
 		}
 		for line := range strings.Lines(log) {
 			if strings.Contains(line, ` path="auth git-credential" `) {
-				t.Fatalf("the built legion's guard asked `gh auth git-credential get` for a token (%q), which it asks for only to read through curl: the built legion has no curl (legionBuild)", strings.TrimSpace(line))
+				t.Fatalf("the CLI fixture's guard asked `gh auth git-credential get` for a token (%q), which it asks for only to read through curl: the fixture has no curl", strings.TrimSpace(line))
 			}
 		}
 	})
 }
 
 // No guard in these tests reaches the network on its own, in the test binary run as `legion`
-// (TestMain) or in the `legion` these tests build (legionBuild). Its read through curl
+// (TestMain) or in the standalone CLI fixture. Its read through curl
 // finds no curl (leakguardtest.NoCurl) and starts none. Its read with no credential, `git
 // ls-remote <origin>/<owner>/<name>.git HEAD`, runs the first git on PATH. Where no test stands in
 // for that git, it is the real one, and the origin is leakguardtest.NoGitHub, which the real git

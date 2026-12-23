@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -136,7 +137,7 @@ func TestAMergedRootWaitsForItsChildrenAndClosesWhenTheLastLeaves(t *testing.T) 
 			t.Fatalf("seed the root's recorded production check: %v", err)
 		}
 	})
-	if result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "outbox", "read", intake.CloseChecksRead{Issue: finishedRoot, Generation: 1, ReadAt: fixedNow.Add(time.Second),
+	if result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "outbox", "read", intake.CloseChecksRead{Issue: finishedRoot, Generation: 1, ReadAt: fixedNow.Add(time.Second),
 		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: finishedRoot}}}, engine, admission); err != nil || result.Refusal != nil {
 		t.Fatalf("read %s's checks = %+v, %v", finishedRoot, result.Refusal, err)
 	}
@@ -335,6 +336,7 @@ func TestAHandedOverChildCarriesItsPhaseGateAndPullRequest(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAHandedOverLegacyReviewHistoryKeepsItsProvenTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -661,6 +663,7 @@ func TestTheOutboxsConsumptionOfAHandOverIsLogged(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A carried root's workers resume from what the carry kept. A carried merger is resumed into
 // merging and told no approved head (below). A carried root held from a phase starts no worker,
 // and the only held notice went to the old tree's architect, so its own architect is told of the
@@ -916,14 +919,14 @@ func TestAStrandedMidRunChildHandedToLegionByAPersonCarriesItsState(t *testing.T
 		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: root.Key, ArtifactID: "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26", LatestVersion: 1}); err != nil {
 			t.Fatalf("seed the old root's unopened gate: %v", err)
 		}
-		if _, err := treelifecycle.Open(ctx, tx, "legion", root.Key, treelifecycle.AuthorityWorkflow); err != nil {
+		if _, err := treelifecycle.Open(testpg.Held(t, ctx), tx, "legion", root.Key, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open old tree lifecycle: %v", err)
 		}
-		lifecycle, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", root.Key, treelifecycle.AuthorityWorkflow)
+		lifecycle, err := treelifecycle.ReserveCleanup(testpg.Held(t, ctx), tx, "legion", root.Key, treelifecycle.AuthorityWorkflow)
 		if err != nil {
 			t.Fatalf("reserve old tree cleanup: %v", err)
 		}
-		if err := treelifecycle.ConfirmCleanup(ctx, tx, "legion", root.Key, lifecycle.Epoch); err != nil {
+		if err := treelifecycle.ConfirmCleanup(testpg.Held(t, ctx), tx, "legion", root.Key, lifecycle.Epoch); err != nil {
 			t.Fatalf("confirm old tree cleanup: %v", err)
 		}
 	})

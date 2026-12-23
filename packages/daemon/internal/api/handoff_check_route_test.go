@@ -18,10 +18,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -37,6 +37,13 @@ import (
 // fact the routes applied.
 func newWorkflowHarness(t *testing.T, cfg workflow.Config) (*harness, *workflow.Engine, *factRecorder) {
 	t.Helper()
+	return newWorkflowHarnessWith(t, cfg, nil)
+}
+
+// newWorkflowHarnessWith is newWorkflowHarness whose server options with, where given, changes
+// before the server is made: a test's reader of a repository's role files (Options.RepositoryRoles).
+func newWorkflowHarnessWith(t *testing.T, cfg workflow.Config, with func(*Options)) (*harness, *workflow.Engine, *factRecorder) {
+	t.Helper()
 	h := newHarness(t)
 	h.handoffs = &statusRecorder{}
 	github := newHandoffGitHub(t)
@@ -44,14 +51,18 @@ func newWorkflowHarness(t *testing.T, cfg workflow.Config) (*harness, *workflow.
 	records := record.NewStore()
 	engine := workflow.New(records, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	h.completions = workflowCompletions(h, records, engine)
-	h.handler = NewServer("127.0.0.1", 8437, Options{
+	options := Options{
 		Steps:      cfg.Steps,
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
 		Handlers: []intake.Handler{engine, facts}, Completions: h.completions, Dispatch: h.handoffs, Deployment: cfg.Deployment,
 		Acceptance: engine, AcceptanceRetryWait: time.Millisecond,
 		Tokens: handoffTokens{}, GitHubAPI: github.url, Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
-	}).Handler
+	}
+	if with != nil {
+		with(&options)
+	}
+	h.handler = NewServer("127.0.0.1", 8437, options).Handler
 	return h, engine, facts
 }
 
@@ -204,6 +215,7 @@ func namesTheRuleAndNoLookID(t *testing.T, h *harness, key, message string) {
 // CHECK_LOOK_NOT_SERVED, which says that a report gives check_opened_at and look_id from the
 // task of its look. It records nothing and leaves the check untouched.
 func TestATestingVerdictAfterTheMergedCloseIsNoReportOnTheProductionCheck(t *testing.T) {
+	t.Parallel()
 	h, facts, tester, machine := mergedCloseBehindATestingTurn(t)
 	if p := machine.Claim().Pending; p == nil || p.ConfirmedAt.IsZero() || p.Entry != 1 {
 		t.Fatalf("the tester's delivery after the close is %+v, want the testing task still confirmed and pending: the look's start waits for it", p)
@@ -232,6 +244,7 @@ func TestATestingVerdictAfterTheMergedCloseIsNoReportOnTheProductionCheck(t *tes
 // issue runs no phase for the verdict to complete either: it is refused CHECK_LOOK_NOT_SERVED,
 // before the phase path, with nothing recorded and the check left open at its look.
 func TestATestingVerdictBehindAnUnreadLooksTaskIsNoReportOnTheProductionCheck(t *testing.T) {
+	t.Parallel()
 	h, facts, tester, machine := mergedCloseBehindATestingTurn(t)
 	ctx := context.Background()
 	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
@@ -276,6 +289,7 @@ func TestATestingVerdictBehindAnUnreadLooksTaskIsNoReportOnTheProductionCheck(t 
 // claim that is not the retro's agent, and a look's report that left out checkOpenedAt where only
 // that retro is open, name that agent rather than saying no role has anything to report.
 func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *testing.T) {
+	t.Parallel()
 	retroReport := retroReportBy("")
 	for _, tc := range []struct {
 		name string
@@ -392,9 +406,8 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 			t.Fatalf("start the retro's turn: %v", err)
 		}
 		completion(t, h.complete(retroReportBy(implementer.grant(t))))
-		want := intake.RetroReport{Issue: "LEGION-208", Claim: implementer.token, Generation: 1,
-			PlanRating: record.PlanRating{Rating: retroRating, Reason: retroReason}}
-		if got := since(); len(got) != 1 || got[0] != want {
+		want := ratedReport("LEGION-208", implementer.token, 1)
+		if got := since(); !oneRetroReport(got, want) {
 			t.Fatalf("facts after the retro's own turn = %#v, want the one report %#v", got, want)
 		}
 	})
@@ -421,7 +434,7 @@ func closedBehindAnImplementingTurn(t *testing.T) (*harness, *factRecorder, live
 	if given := registerPlan(h, architect.grant(t), root, planDoc, 1); given.Code != http.StatusOK {
 		t.Fatalf("the owner's plan = %d %s, want 200", given.Code, given.Body)
 	}
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), h.store.Pool(), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = engine.OpenFact(ctx)
 		issue, err := record.NewStore().Issue(ctx, tx, root)
 		if err != nil {
@@ -453,6 +466,7 @@ func closedBehindAnImplementingTurn(t *testing.T) (*harness, *factRecorder, live
 // task of its look. Both ways of having no open check read alike: a check its last report closed,
 // and an issue with no check row at all. Nothing of the call is recorded either way.
 func TestACompletionOfADoneIssueWithNoOpenProductionCheckIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		check func(t *testing.T, h *harness)
@@ -496,6 +510,7 @@ func TestACompletionOfADoneIssueWithNoOpenProductionCheckIsRefused(t *testing.T)
 // daemon refuses one rather than dropping the field unread, before any fact is applied, and the
 // same completion without a time is taken.
 func TestAPhaseCompletionNamingAWakeIsRefused(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
@@ -520,6 +535,7 @@ func TestAPhaseCompletionNamingAWakeIsRefused(t *testing.T) {
 // claim serves: the claim's turn is on look 1's task, the record is at look 2, and the report
 // that gives look 2's id is recorded on look 2, with the check it named.
 func TestACheckReportCarriesTheLookItsIDNamesNotTheLookTheClaimServes(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
 	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, false)
@@ -538,6 +554,7 @@ func TestACheckReportCarriesTheLookItsIDNamesNotTheLookTheClaimServes(t *testing
 // open check's current look and the rule in the one sentence the engine's refusal gives too
 // (intake.AnotherCheckOpen), and holds neither look id.
 func TestACheckReportOfAReplacedChecksLookIsRefused(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
 	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, false)
@@ -564,6 +581,7 @@ func TestACheckReportOfAReplacedChecksLookIsRefused(t *testing.T) {
 }
 
 func TestAReportOfTheFirstOfTwoOpenChecksClosesTheFirst(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), ProductionCheckRole: claim.RoleImplementer, ProductionCheckBound: 336 * time.Hour,
 		Clock: func() time.Time { return checkOpenedAt.Add(2 * time.Hour) }})

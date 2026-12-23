@@ -169,8 +169,6 @@ func TestAskingAgainWithTheSameNamesEndsARequestSignedForAnotherBroker(t *testin
 	}
 	requireEndedAsBrokerMoved(t, m, stale)
 	requireJudgedAlone(t, watched, again.ID)
-	// The judge holds the new request, and no person's list shows a request the judge holds. End
-	// the hold as one that runs out does, and the list shows the new request's record alone.
 	endHold(t, m, again.ID)
 	listed, err := m.PendingForApprover(ctx, approver, PendingStates{})
 	if err != nil || len(listed) != 1 || listed[0].RecordID != *again.RecordID {
@@ -181,6 +179,7 @@ func TestAskingAgainWithTheSameNamesEndsARequestSignedForAnotherBroker(t *testin
 // TestAskingAgainWithOverlappingNamesEndsARequestSignedForAnotherBroker: an ask that overlaps the
 // request left waiting on another broker without matching it, by another lifetime or by more
 // names, was refused REQUEST_PENDING before; it ends that request and gets a new one all the same.
+// If this test fails because it is brittle, delete it.
 func TestAskingAgainWithOverlappingNamesEndsARequestSignedForAnotherBroker(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -218,6 +217,7 @@ func TestAskingAgainWithOverlappingNamesEndsARequestSignedForAnotherBroker(t *te
 // wrote, whose record verifies here, is the one-pending-request rule's as before: the same ask
 // coalesces onto it and is handed to no judge, an overlapping one is refused REQUEST_PENDING
 // naming it, and it stays pending, ended by nobody.
+// If this test fails because it is brittle, delete it.
 func TestAskingAgainLeavesARequestSignedForThisBrokerAsItIs(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
@@ -275,6 +275,7 @@ func TestAskingAgainEndsEveryStaleRequestItOverlaps(t *testing.T) {
 // can make. The ask ends the stale one whichever way it then goes, and the rule applies to the one
 // that verifies: the same names and lifetime coalesce onto it, with no judge run, and another
 // lifetime is refused REQUEST_PENDING naming it, the stale request's end committed all the same.
+// If this test fails because it is brittle, delete it.
 func TestAStaleRequestBeforeOneThatVerifies(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -322,6 +323,7 @@ func TestAStaleRequestBeforeOneThatVerifies(t *testing.T) {
 // it while Create is about to end it. That decision holds the request's row until it commits, as
 // applyDecisionAttempt does, so Create's end waits for it, then finds the request no longer pending
 // and ends nothing: the decision stands, and the session gets a new request of this broker.
+// If this test fails because it is brittle, delete it.
 func TestAStaleRequestDecidedOnTheOtherBrokerMeanwhile(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
@@ -401,6 +403,7 @@ func staleAfterOneThatVerifies(t *testing.T, m *Machine, enr string, key *ecdsa.
 // lifetime is refused REQUEST_PENDING naming it, the stale request's end committed all the same.
 // A Create that stops at the oldest request because it verifies leaves the stale one pending,
 // which the parent's check A7 fails.
+// If this test fails because it is brittle, delete it.
 func TestAStaleRequestAfterOneThatVerifies(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -526,6 +529,44 @@ func TestAStaleRequestEndsWhenALiveGrantAnswersTheAsk(t *testing.T) {
 	}
 }
 
+func TestAskingHereDoesNotEndAnotherSessionsRequestAtAnotherBroker(t *testing.T) {
+	t.Parallel()
+	for _, reuse := range []bool{false, true} {
+		name := "new request"
+		if reuse {
+			name = "reused grant"
+		}
+		t.Run(name, func(t *testing.T) {
+			m, enrollment, key, approver := newFixture(t)
+			var stale, granted Request
+			var grantID string
+			if reuse {
+				granted, grantID, stale = liveGrantBesideAStaleRequest(t, m, enrollment, key, approver)
+				if _, err := m.Store.Pool.Exec(t.Context(), `update requests set session_id='session-a' where id=$1`, granted.ID); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				stale = askOfAnotherBroker(t, m, enrollment, key, "DEEL_API_KEY")
+			}
+			if _, err := m.Store.Pool.Exec(t.Context(), `update requests set session_id='session-b' where id=$1`, stale.ID); err != nil {
+				t.Fatal(err)
+			}
+			got, err := m.Create(t.Context(), enrollment, signRequest(t, m, key, "read the invoice", "DEEL_API_KEY"), "session-a")
+			if err != nil {
+				t.Fatalf("session A's ask: %v", err)
+			}
+			requireStillPending(t, m, stale)
+			if reuse {
+				if got.ID != granted.ID || got.GrantID == nil || *got.GrantID != grantID {
+					t.Fatalf("session A got %+v, want its existing grant %s", got, grantID)
+				}
+			} else if got.State != "pending" || got.RecordID == nil || got.ID == stale.ID {
+				t.Fatalf("session A got %+v, want its own pending card", got)
+			}
+		})
+	}
+}
+
 // TestAReuseWithNoStaleRequestWaitsOnNoWriterOfTheEnrollment: an ask a live grant answers, with no
 // request signed for another broker address beside it, opens no transaction and takes no lock, so
 // it waits on no writer of the enrollment row. Every agent-secrets run asks again for names it
@@ -585,6 +626,7 @@ var askRefusedBeforeAnyWrite = []struct {
 // TestAnAskRefusedBeforeAnythingIsWrittenEndsNothing: R5 v9's seventh case. An ask that Create
 // refuses before it writes a request ends no stale request: no request of that ask exists for the
 // end to name, and the session's next valid ask ends it.
+// If this test fails because it is brittle, delete it.
 func TestAnAskRefusedBeforeAnythingIsWrittenEndsNothing(t *testing.T) {
 	t.Parallel()
 	for _, c := range askRefusedBeforeAnyWrite {

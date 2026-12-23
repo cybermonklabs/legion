@@ -365,7 +365,7 @@ type operatorDaemon struct {
 	tokenFile       string
 }
 
-func newOperatorDaemon(t *testing.T) *operatorDaemon {
+func newOperatorDaemon(t *testing.T, options ...func(*api.Options)) *operatorDaemon {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -385,11 +385,15 @@ func newOperatorDaemon(t *testing.T) *operatorDaemon {
 	// The server reads a record of its own: the operator's spawn reads the claim of the agent on the
 	// role's step (api's workerToken) before it reaches a claim machine.
 	records := testpg.CloneStore(t, "legion_cmd_claims")
-	handler := api.NewServer("127.0.0.1", 0, api.Options{
+	opts := api.Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: claims, Trees: claims, Releaser: rt, BootTokens: tokens, Project: claimsProject, OperatorToken: claimsOperatorToken, Log: quiet,
 		Pool: records.Pool(), Record: record.NewStore(),
-	}).Handler
+	}
+	for _, option := range options {
+		option(&opts)
+	}
+	handler := api.NewServer("127.0.0.1", 0, opts).Handler
 
 	d := &operatorDaemon{t: t, runtime: rt, conns: conns, claimSupervisor: claims, tokenFile: writeFile(t, "operator-token", claimsOperatorToken+"\n")}
 	d.recordingDaemon = serveRecorded(t, handler)
@@ -1148,7 +1152,7 @@ func TestClaimsPrintsTheDaemonsRefusalAndFails(t *testing.T) {
 				return append(args, "--tree", "LEGION-208", "--issue", "LEGION-210", "--role", "controller",
 					"--prompt-file", writeFile(d.t, "controller.md", "Control."))
 			},
-			want: `the daemon answered 400 Bad Request: role "controller" is not one of architect, planner, implementer, tester, reviewer, merger, or a role of this deployment`,
+			want: `the daemon answered 400 Bad Request: role "controller" is not one the operator spawns (architect, planner, implementer, tester, reviewer, merger)`,
 		},
 		{
 			name: "a bearer the daemon does not hold",
@@ -1294,6 +1298,7 @@ func TestClaimsRefusesAnOperatorTokenFileItCannotRead(t *testing.T) {
 			return path
 		},
 	}
+	d := newOperatorDaemon(t)
 	prompt := writeFile(t, "prompt.md", "Reply ready and wait.")
 	for _, sub := range [][]string{
 		{"spawn", "--tree", "LEGION-208", "--issue", "LEGION-208", "--role", "architect", "--prompt-file", prompt},
@@ -1307,11 +1312,16 @@ func TestClaimsRefusesAnOperatorTokenFileItCannotRead(t *testing.T) {
 	} {
 		for name, file := range files {
 			t.Run(sub[0]+"/"+name, func(t *testing.T) {
-				d := newOperatorDaemon(t)
 				path := file(t)
-				args := append(slices.Clone(sub), "--port", strconv.Itoa(d.port), "--operator-token-file", path)
+				args := append(append([]string{"legion", "claims"}, sub...), "--port", strconv.Itoa(d.port), "--operator-token-file", path)
 
-				code, out, errb := d.claims(args...)
+				var stdout, stderr bytes.Buffer
+				code := run(context.Background(), args, &stdout, &stderr)
+				out, errb := stdout.String(), stderr.String()
+
+				if strings.Contains(out+errb, claimsOperatorToken) {
+					t.Fatalf("legion claims %v printed the operator token: stdout %q, stderr %q", args, out, errb)
+				}
 
 				if code != 1 || out != "" {
 					t.Fatalf("exit %d, stdout %q; want 1 and nothing on stdout", code, out)
@@ -1325,10 +1335,10 @@ func TestClaimsRefusesAnOperatorTokenFileItCannotRead(t *testing.T) {
 				if strings.Contains(errb, "could not be read") && strings.Contains(errb, path) {
 					t.Fatalf("stderr = %q names the path of a file that could not be read", errb)
 				}
-				d.wantNothingReached()
 			})
 		}
 	}
+	d.wantNothingReached()
 }
 
 // The role prompt is a file too: one that cannot be read fails the spawn naming the path.
@@ -1390,16 +1400,16 @@ func TestClaimsForgetSessionRequiresTheRecordedSession(t *testing.T) {
 	d.wantNothingReached()
 }
 
-// INFRA-945 R6: the one line a claim prints as says when the claim's idle pod was released, so an
-// operator reading `legion claims list` does not read it as a suspension someone must lift. A
-// claim of an agent the project's controller suspended says so too (#4065), so the operator
-// tells that suspension from its own: the controller's resume_agent lifts the controller's
-// suspension, where the operator's own is the operator's alone to lift. Every other claim prints
-// the state it is in, suspended by an operator among them. None of the four is in an update
-// round, in a tool call or refused by the leak check, so each line ends in the round, head, call
-// and leak-check cause columns' `-`, and none carries a failure record — the failed one is a
-// claim served by a
-// daemon older than that record — so each prints `-` for the cause beside its state as well
+// The one line a claim prints as says when the claim's idle pod was released, so an operator
+// reading `legion claims list` does not read it as a suspension someone must lift, and says the
+// same of a claim the project release stopped, which the daemon's next boot starts. A claim of an
+// agent the project's controller suspended says so too, so the operator tells that suspension from
+// its own: the controller's resume_agent lifts the controller's suspension, where the operator's
+// own is the operator's alone to lift. Every other claim prints the state it is in, suspended by
+// an operator among them. None of them is in an update round, in a tool call or refused by the
+// leak check, so each line ends in the round, head, call and leak-check cause columns' `-`, and
+// none carries a failure record — the failed one is a claim served by a daemon older than that
+// record — so each prints `-` for the cause beside its state as well
 // (TestTheClaimsListPrintsTheCause reads a line that carries one).
 func TestClaimLineNamesAReleasedClaimApartFromASuspendedAndAFailedOne(t *testing.T) {
 	t.Parallel()
@@ -1413,6 +1423,12 @@ func TestClaimLineNamesAReleasedClaimApartFromASuspendedAndAFailedOne(t *testing
 			claim: api.OperatorClaim{Token: "legion-legion-legion-208-implementer", Role: "implementer", Issue: "LEGION-208",
 				State: "suspended", SuspendedBy: "released", Generation: 3, PluginContract: api.DaemonAPIVersion()},
 			want: "legion-legion-legion-208-implementer implementer LEGION-208 suspended:released - 3 " + thisBinarysContract + " - - - -\n",
+		},
+		{
+			name: "stopped by the project release",
+			claim: api.OperatorClaim{Token: "legion-legion-legion-211-architect", Role: "architect", Issue: "LEGION-211",
+				State: "suspended", SuspendedBy: "project_release", Generation: 4, PluginContract: api.DaemonAPIVersion()},
+			want: "legion-legion-legion-211-architect architect LEGION-211 suspended:project_release - 4 " + thisBinarysContract + " - - - -\n",
 		},
 		{
 			name: "suspended by the operator",

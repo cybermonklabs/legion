@@ -16,6 +16,7 @@ import {
   createIssueArtifact,
   createMessage,
   createProject,
+  seedAskWithQuestion,
 } from "../api";
 import { webDistOf } from "../harness-processes";
 import { searchable } from "../search";
@@ -38,7 +39,7 @@ import {
   probePaintInputs,
   readPaintInputs,
 } from "./paint-probes";
-import { type SeededDocument, seedDocument, storeVersion, WITH_TREES } from "./seed";
+import { type SeededDocument, seedDocument, storeUncountedVersion, WITH_TREES } from "./seed";
 import {
   type EditorState,
   expectBoxAndBlock,
@@ -228,7 +229,7 @@ export async function seedAsks(fixtures: readonly DrawingFixture[]): Promise<See
   const issue = await createIssue({ force: true, project: PROJECT, title: "Drawn questions" });
   const asks: SeededAsk[] = [];
   for (const fixture of fixtures) {
-    const ask = await createAsk(issue.key, { question: fixture.markdown }, asker);
+    const ask = await seedAskWithQuestion(issue.key, { question: fixture.markdown }, asker);
     asks.push({ fixture, id: ask.id });
   }
   return asks;
@@ -268,7 +269,9 @@ export async function seedOriginDocuments(names: readonly string[]): Promise<See
   const documents: SeededOrigin[] = [];
   for (const name of names) {
     const created = await createIssueArtifact(owner.key, { content: "", name: `${name}.md` });
-    await storeVersion(created.artifact.id, documentSource(originCase(name).source));
+    // An origin's source may hold block HTML, which renders no tree, and an issue document has no
+    // task count to record, so it is stored uncounted.
+    await storeUncountedVersion(created.artifact.id, documentSource(originCase(name).source));
     documents.push({ id: created.artifact.id, name });
   }
   for (const { id } of documents) await searchable(ORIGIN_QUERY, "document", id);
@@ -297,13 +300,13 @@ export async function seedOriginAsks(
   }
   for (const name of names) {
     const source = askSource(originCase(name).source);
-    const ask = await createAsk(owner.key, {
+    const ask = await seedAskWithQuestion(owner.key, {
       question: source.question,
       ...(source.options === undefined ? {} : { options: [...source.options] }),
     });
     if (source.answer !== undefined) {
       await answerAsk(ask.id, {
-        expected_edited_at: null,
+        expected_edited_at: ask.edited_at ?? null,
         selected: [...source.answer.selected],
         ...(source.answer.text === undefined ? {} : { text: source.answer.text }),
       });

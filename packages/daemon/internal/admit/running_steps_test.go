@@ -15,10 +15,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -37,7 +38,7 @@ func storedTaskID(t *testing.T, tx pgx.Tx, records record.Store, issue string, g
 // scope and settle (Admission.OpenFact, Admission.SettleFact).
 func promoteMembers(t *testing.T, pool *pgxpool.Pool, admission *Admission, root record.Issue) {
 	t.Helper()
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = admission.OpenFact(ctx)
 		issues, _, _, err := admission.reread(ctx, tx)
 		if err != nil {
@@ -307,7 +308,7 @@ func putCheckerBesideImplementer(t *testing.T, pool *pgxpool.Pool, key string) {
 	})
 }
 
-// A promotion starts the worker of a step of a role the deployment defines beside the worker of a
+// A promotion starts the worker of a step of a role the issue's plan defines beside the worker of a
 // step of Legion's: LEGION-306, in implementing with task a at the implementer's step 1 and task b
 // at the checker's step 2 (putCheckerBesideImplementer), each worker's claim suspended by the
 // daemon, has both the implementer and the checker started (promoteMemberOfTasks). The member

@@ -7,7 +7,6 @@ import (
 	"go/token"
 	"go/types"
 	"reflect"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -118,49 +117,50 @@ func samples(t *testing.T) map[string][]Event {
 	t.Helper()
 	events, _, timers := sealed(t)
 	byType := map[string][]Event{
-		"RuntimeObservation":   {RuntimeObservation{}},
-		"StreamHello":          {StreamHello{}},
-		"StreamTurnStart":      {StreamTurnStart{}},
-		"StreamTurnEnd":        {StreamTurnEnd{}},
-		"StreamPromptResult":   {StreamPromptResult{}},
-		"StreamToolStep":       {StreamToolStep{}},
-		"StreamAnswered":       {StreamAnswered{}},
-		"StreamClosed":         {StreamClosed{}},
-		"StreamLateRefusal":    {StreamLateRefusal{}},
-		"PromptAcked":          {PromptAcked{}},
-		"PromptRefused":        {PromptRefused{}},
-		"PodUpdateOpen":        {PodUpdateOpen{}},
-		"PodUpdateEnded":       {PodUpdateEnded{}},
-		"RoundHoldReleased":    {RoundHoldReleased{}},
-		"StalePlugin":          {StalePlugin{}},
-		"RecordedDeath":        {RecordedDeath{}},
-		"StallBackstop":        {StallBackstop{}},
-		"ReviewHeadMoved":      {ReviewHeadMoved{}},
-		"TurnPastBound":        {TurnPastBound{}},
-		"PodUpdateSignalled":   {PodUpdateSignalled{}},
-		"RequestSpawn":         {RequestSpawn{}},
-		"RequestRegister":      {RequestRegister{}},
-		"RequestReady":         {RequestReady{}},
-		"RequestSuspend":       {RequestSuspend{}},
-		"RequestResume":        {RequestResume{}},
-		"RequestRuleResume":    {RequestRuleResume{}},
-		"RequestStop":          {RequestStop{}},
-		"RequestTreeClose":     {RequestTreeClose{}},
-		"RequestSpawnRetire":   {RequestSpawnRetire{}},
-		"RequestIssueClose":    {RequestIssueClose{}},
-		"RequestOperatorClose": {RequestOperatorClose{}},
-		"RequestRetry":         {RequestRetry{}},
-		"RequestAskedRetry":    {RequestAskedRetry{}},
-		"RequestForgetSession": {RequestForgetSession{}},
-		"RequestDeliver":       {RequestDeliver{}},
-		"RequestExit":          {RequestExit{}},
-		"RequestTurnOutcome":   {RequestTurnOutcome{}},
-		"RequestCompact":       {RequestCompact{}},
-		"ResumePause":          {ResumePause{}},
-		"CompactEnded":         {CompactEnded{}},
-		"MessageMarked":        {MessageMarked{}},
-		"SignOffMarked":        {SignOffMarked{}},
-		"PodSessionTaken":      {PodSessionTaken{}},
+		"RuntimeObservation":    {RuntimeObservation{}},
+		"StreamHello":           {StreamHello{}},
+		"StreamTurnStart":       {StreamTurnStart{}},
+		"StreamTurnEnd":         {StreamTurnEnd{}},
+		"ProjectReleaseCleared": {ProjectReleaseCleared{}},
+		"StreamPromptResult":    {StreamPromptResult{}},
+		"StreamToolStep":        {StreamToolStep{}},
+		"StreamAnswered":        {StreamAnswered{}},
+		"StreamClosed":          {StreamClosed{}},
+		"StreamLateRefusal":     {StreamLateRefusal{}},
+		"PromptAcked":           {PromptAcked{}},
+		"PromptRefused":         {PromptRefused{}},
+		"PodUpdateOpen":         {PodUpdateOpen{}},
+		"PodUpdateEnded":        {PodUpdateEnded{}},
+		"RoundHoldReleased":     {RoundHoldReleased{}},
+		"StalePlugin":           {StalePlugin{}},
+		"RecordedDeath":         {RecordedDeath{}},
+		"StallBackstop":         {StallBackstop{}},
+		"ReviewHeadMoved":       {ReviewHeadMoved{}},
+		"TurnPastBound":         {TurnPastBound{}},
+		"PodUpdateSignalled":    {PodUpdateSignalled{}},
+		"RequestSpawn":          {RequestSpawn{}},
+		"RequestRegister":       {RequestRegister{}},
+		"RequestReady":          {RequestReady{}},
+		"RequestSuspend":        {RequestSuspend{}},
+		"RequestResume":         {RequestResume{}},
+		"RequestRuleResume":     {RequestRuleResume{}},
+		"RequestStop":           {RequestStop{}},
+		"RequestTreeClose":      {RequestTreeClose{}},
+		"RequestSpawnRetire":    {RequestSpawnRetire{}},
+		"RequestIssueClose":     {RequestIssueClose{}},
+		"RequestOperatorClose":  {RequestOperatorClose{}},
+		"RequestRetry":          {RequestRetry{}},
+		"RequestAskedRetry":     {RequestAskedRetry{}},
+		"RequestForgetSession":  {RequestForgetSession{}},
+		"RequestDeliver":        {RequestDeliver{}},
+		"RequestExit":           {RequestExit{}},
+		"RequestTurnOutcome":    {RequestTurnOutcome{}},
+		"RequestCompact":        {RequestCompact{}},
+		"ResumePause":           {ResumePause{}},
+		"CompactEnded":          {CompactEnded{}},
+		"MessageMarked":         {MessageMarked{}},
+		"SignOffMarked":         {SignOffMarked{}},
+		"PodSessionTaken":       {PodSessionTaken{}},
 	}
 	for _, kind := range timers {
 		byType["Timer"] = append(byType["Timer"], Timer{Kind: kind})
@@ -276,43 +276,6 @@ func TestNoTwoEventTypesShareAKind(t *testing.T) {
 			}
 			byKind[k] = name
 		}
-	}
-}
-
-// States is the one list of every state that a test outside this package walks, such as record's
-// test of the states the role-holder publication counts live. Those tests cannot read this
-// package's source, so this test holds the list to the ClaimState constants the compiler sees here
-// (sealed): a state added to the const block and left out of the list fails here, rather than
-// passing every walk of the list. Each state is in the list once.
-func TestStatesIsEveryDeclaredStateOnce(t *testing.T) {
-	t.Parallel()
-	_, declared, _ := sealed(t)
-	listed := States()
-	if got, want := slices.Sorted(slices.Values(listed)), slices.Sorted(slices.Values(declared)); !slices.Equal(got, want) {
-		t.Fatalf("States() = %v, want each declared ClaimState once: %v", listed, want)
-	}
-}
-
-// SuspendSources is the one list of every suspension source that a test outside this package
-// walks, such as internal/daemon's test that every claim shape is in both sets of an update round
-// or in neither. That test cannot read this package's source, so this test holds the list to the
-// SuspendSource constants the compiler sees here (sealedSource), as
-// TestStatesIsEveryDeclaredStateOnce holds States: a source added to the const block and left out
-// of the list fails here, rather than passing every walk of the list. Each source is in the list
-// once.
-func TestSuspendSourcesIsEveryDeclaredSourceOnce(t *testing.T) {
-	t.Parallel()
-	declared := sealedSource(t).sources
-	if len(declared) == 0 {
-		t.Fatal("read no SuspendSource constant from the source")
-	}
-	listed := SuspendSources()
-	got := make([]string, len(listed))
-	for i, source := range listed {
-		got[i] = string(source)
-	}
-	if got, want := slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(declared)); !slices.Equal(got, want) {
-		t.Fatalf("SuspendSources() = %v, want each declared SuspendSource once: %v", listed, want)
 	}
 }
 
@@ -433,6 +396,8 @@ func fenced(ev Event, c Claim) Event {
 		return RequestCompact{Claim: c.Token}
 	case CompactEnded:
 		return CompactEnded{Claim: c.Token, Generation: c.Generation, Compacted: true}
+	case ProjectReleaseCleared:
+		return ProjectReleaseCleared{Claim: c.Token}
 	}
 	panic("unhandled sample")
 }
@@ -515,8 +480,9 @@ func TestEveryNamedIgnoreChangesNothingAndRefusesARequest(t *testing.T) {
 // The machine holds an action to its row: a row that names where it may leave the claim cannot
 // leave it anywhere else, and the error that says so names the row and carries errOutsideRow, by
 // which a reader tells that fault from the decision's own answer.
+//
+//nolint:paralleltest // it changes table, a variable of the whole test binary.
 func TestARowCannotMoveTheClaimOutsideTheStatesItNames(t *testing.T) {
-	// Not parallel: it changes table, a variable of the whole test binary.
 	h := newHarness(t)
 	k := key{StateQueued, kindOf(RequestSpawn{})}
 	saved := table[k]

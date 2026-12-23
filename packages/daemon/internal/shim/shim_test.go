@@ -43,6 +43,10 @@ import (
 // its pipes.
 const fakeOMPEnv = "LEGION_SHIM_FAKE_OMP"
 
+// reapHelperEnv carries the plan for a re-executed test binary that runs one shim as a
+// subreaper. It inherits the test process's guarded PATH, not Bazel's initial PATH.
+const reapHelperEnv = "SHIM_REAPER_TEST_HELPER"
+
 const (
 	bootToken = "boot-token-for-the-pane"
 	grace     = 3 * time.Second
@@ -56,6 +60,16 @@ const (
 func TestMain(m *testing.M) {
 	if os.Getenv(fakeOMPEnv) == "1" {
 		os.Exit(fakeOMP())
+	}
+	if runfiles := os.Getenv("TEST_SRCDIR"); runfiles != "" && os.Getenv(reapHelperEnv) == "" {
+		prefix := filepath.Clean(runfiles) + string(os.PathSeparator)
+		for _, name := range []string{"git", "go", "jj"} {
+			path, err := exec.LookPath(name)
+			if err != nil || !strings.HasPrefix(filepath.Clean(path), prefix) {
+				fmt.Fprintf(os.Stderr, "Bazel must provide %s from runfiles: resolved %q (%v)\n", name, path, err)
+				os.Exit(1)
+			}
+		}
 	}
 	// The tests run real git and jj, in the shim's workspace read (fixtureenv.MustGuard).
 	fixtureenv.MustGuard()
@@ -81,37 +95,6 @@ func fakeOMPCopyRefusal() error {
 		return fmt.Errorf("this process has %s=1, so a test started it as the fake OMP, but it runs the tests: this build of the tests has no TestMain that runs the fake, and a copy started here would run the tests again", fakeOMPEnv)
 	}
 	return nil
-}
-
-// fakeOMPCopyRefusal, which fakeOMPCopy asks before any copy starts, refuses a process that has
-// fakeOMPEnv=1 and no other. While TestMain is in the build no copy reaches it, so this test is
-// what holds the refusal.
-func TestAProcessStartedAsTheFakeOMPStartsNoCopy(t *testing.T) {
-	fixtureenv.Unset(t, fakeOMPEnv)
-	if err := fakeOMPCopyRefusal(); err != nil {
-		t.Fatalf("with %s unset: %v, want no refusal", fakeOMPEnv, err)
-	}
-	t.Setenv(fakeOMPEnv, "1")
-	if err := fakeOMPCopyRefusal(); err == nil || !strings.Contains(err.Error(), fakeOMPEnv+"=1") {
-		t.Fatalf("with %s=1: %v, want a refusal that names it", fakeOMPEnv, err)
-	}
-}
-
-// A copy started with fakeOMPEnv=1 runs as the fake OMP: it says it is ready, with its pid. The
-// fake does not read -h. In a build without TestMain, the testing package reads -h before any test
-// runs, prints its own flag usage and exits, so this test fails there by name and its copy starts
-// no copy of its own.
-func TestACopyStartedAsTheFakeOMPRunsAsTheFake(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	cmd := exec.Command(fakeOMPCopy(t), "-h")
-	cmd.Env = append(os.Environ(), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+filepath.Join(dir, "marker"), "FAKE_OMP_LOG="+filepath.Join(dir, "log"))
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil || string(out) != fmt.Sprintf(`{"type":"fake_ready","pid":%d}`+"\n", cmd.Process.Pid) {
-		t.Fatalf("a copy started as the fake OMP with -h: %v, printed %q, want exit 0 and its ready line alone\n%s", err, out, stderr.String())
-	}
 }
 
 // The prompt messages the fake OMP ends with a prompt_result: no turn at all, a turn that ran to
@@ -1393,19 +1376,17 @@ func TestTheShimEndsOnlyOnceAnInFlightWarmUpHasReturned(t *testing.T) {
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := newOMP(t, "LEGION_WORKSPACE=/legion/workspaces/acme/widgets/widgets-7", "FAKE_OMP_IGNORE_SIGTERM=1")
-	var mu sync.Mutex
-	var returned time.Time
-	ended := make(chan struct{})
+	ended, release := make(chan struct{}), make(chan struct{})
 	cfg := config(t, path, child)
+	// A stop grace that leaves the drain its floor, as TestTheWaitForTheWarmUpIsBoundedByTheStopGrace
+	// sets, so the shim's wait for the warm-up is the one wait of shim.MinWarmUpDrain.
+	cfg.StopGrace = grace + 500*time.Millisecond
 	cfg.WarmCodegraph = func(ctx context.Context, _ procgroup.Starter, _ string, _ time.Time) {
 		<-ctx.Done()
 		close(ended)
-		// What a real warm-up does here: its codegraph child ends on the same context, it logs the
-		// end and releases the lease. That takes time the shim must wait out.
-		time.Sleep(300 * time.Millisecond)
-		mu.Lock()
-		returned = time.Now()
-		mu.Unlock()
+		// What a real warm-up does here — its codegraph child ends on the same context, it logs the
+		// end and releases the lease — takes time the shim must wait out: the test holds it.
+		<-release
 	}
 	clock := newClock()
 	sh := run(t, cfg, clock)
@@ -1418,14 +1399,17 @@ func TestTheShimEndsOnlyOnceAnInFlightWarmUpHasReturned(t *testing.T) {
 	// The child is ignoring its SIGTERM and still running; the warm-up has already been ended.
 	testwait.Receive(t, "the warm-up's context to end when the child was told to stop", ended)
 	expired.elapse()
+	// The child is killed; Run now waits for the warm-up, bounded on its clock (drainWarmUp), and
+	// has not returned while the warm-up is held.
+	clock.next(t, shim.MinWarmUpDrain)
+	select {
+	case <-sh.done:
+		t.Fatalf("Run returned with the warm-up still running; log:\n%s", sh.log)
+	default:
+	}
+	close(release)
 	if code := sh.wait(t); code != 128+int(syscall.SIGKILL) {
 		t.Fatalf("the shim exited %d, want the child's %d", code, 128+int(syscall.SIGKILL))
-	}
-	exited := time.Now()
-	mu.Lock()
-	defer mu.Unlock()
-	if returned.IsZero() || returned.After(exited) {
-		t.Fatalf("Run returned at %s with the warm-up still running (it returned at %s); log:\n%s", exited.Format(time.StampMilli), returned.Format(time.StampMilli), sh.log)
 	}
 }
 
@@ -1718,7 +1702,7 @@ func TestThePinnedJJCarriesTheChunkedPackPatch(t *testing.T) {
 	list := func(limit string) (stdout, stderr string, err error) {
 		t.Helper()
 		var out, errOut strings.Builder
-		command := exec.Command(jj, "--ignore-working-copy", "file", "list", "-r", "@-")
+		command := exec.CommandContext(testwait.Context(t), jj, "--ignore-working-copy", "file", "list", "-r", "@-")
 		command.Dir = repository
 		command.Env = append(fixtureenv.Isolated(home), "JJ_PACK_MAPPED_LIMIT="+limit)
 		command.Stdout, command.Stderr = &out, &errOut

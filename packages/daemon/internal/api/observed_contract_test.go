@@ -20,7 +20,7 @@ func observedContracts() []int {
 // observedMembers is the part of a whole state body the observed view carries, read from the
 // whole body's own JSON: the daemon block, the settings and the admission block whole but for
 // `admission.slots`, the slots reading, which only the whole state serves, and each issue's `key`,
-// `phase`, `tree`, `slot.index`, `waitingOn`, `architect.state` and each worker's `claim.state`,
+// `generation`, `phase`, `tree`, `slot.index`, `waitingOn`, `architect.state` and each worker's `claim.state`,
 // each absent where the whole body's is absent, and `workers` absent where the whole body's is
 // empty (api.ObservedIssue).
 func observedMembers(t *testing.T, body []byte) map[string]any {
@@ -37,6 +37,9 @@ func observedMembers(t *testing.T, body []byte) map[string]any {
 			if field, carried := issue[name]; carried {
 				member[name] = field
 			}
+		}
+		if generation, _ := issue["generation"].(float64); generation > 0 {
+			member["generation"] = generation
 		}
 		if slot, carried := issue["slot"].(map[string]any); carried {
 			member["slot"] = map[string]any{"index": slot["index"]}
@@ -64,13 +67,13 @@ func observedMembers(t *testing.T, body []byte) map[string]any {
 
 // observedPart is state with only the members the observed view carries: its daemon block, its
 // settings, its admission block but for its slots reading (Admission.Slots, which only the whole
-// state serves), and each issue's key, phase, tree, wait, slot index, architect's claim state and
+// state serves), and each issue's key, generation, phase, tree, wait, slot index, architect's claim state and
 // each worker's claim state. It is the narrowest State an observed read can answer
 // (StateSource.ObservedState), so a view served from it is read from those members and nothing else.
 func observedPart(state State) State {
 	issues := make(map[string]Issue, len(state.Issues))
 	for key, whole := range state.Issues {
-		issue := Issue{Key: whole.Key, Phase: whole.Phase, Tree: whole.Tree, WaitingOn: whole.WaitingOn}
+		issue := Issue{Key: whole.Key, Generation: whole.Generation, Phase: whole.Phase, Tree: whole.Tree, WaitingOn: whole.WaitingOn}
 		if whole.Slot != nil {
 			issue.Slot = &SlotView{Index: whole.Slot.Index}
 		}
@@ -103,6 +106,7 @@ func observedPart(state State) State {
 // same caller at the same contract. The whole body is the reference: its members are read from its
 // own JSON (observedMembers), not from the view's Go value.
 func TestTheObservedViewIsTheWholeStatesMembersAtEveryContract(t *testing.T) {
+	t.Parallel()
 	// The narrowings the comparison passes through, so a run that met none of them proves nothing
 	// of the rule: a body below entryNumber(stateSeqContract) without `stateSeq` and one at it with
 	// the key, and a body below treeContract without `admission.trees`.

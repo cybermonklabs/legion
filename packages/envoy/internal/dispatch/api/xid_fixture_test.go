@@ -53,6 +53,10 @@ type xidFixture struct {
 	handler  http.Handler
 	database *store.Store
 	deps     Deps
+	// served is the server Register mounted, whose Background.RelayIntent a step settles a
+	// delivery intent through on its own goroutine (relaySeededIntents): no outbox runs beside
+	// this fixture, so nothing of the relay's falls inside a measured window.
+	served   *server
 	tracer   *xidwindowtest.XidTracer
 	issueKey string
 	specID   string
@@ -105,7 +109,7 @@ func newXidFixture(t *testing.T, options testServerOptions, spec string) *xidFix
 		spec, _ = xidSpec(1)
 	}
 	fixture.spec = spec
-	seeding := testServerOptions{settle: options.settle, parentStatusRule: options.parentStatusRule}
+	seeding := testServerOptions{settle: options.settle, parentStatusRuleProjects: options.parentStatusRuleProjects}
 	key := xidFixtureKey(spec, seeding)
 	options.store = storetest.OpenFilled(t, storetest.Filled{Key: key, Fill: func(_ context.Context, database *store.Store) error {
 		seedXidTemplate(t, key, database, seeding, spec, fixture.quotes)
@@ -115,7 +119,10 @@ func newXidFixture(t *testing.T, options testServerOptions, spec string) *xidFix
 	fixture.issueKey, fixture.specID = seed.issueKey, seed.specID
 	fixture.comments, fixture.asks, fixture.spare = slices.Clone(seed.comments), slices.Clone(seed.asks), slices.Clone(seed.spare)
 	options.tracer = fixture.tracer
-	fixture.handler, fixture.database, fixture.deps = newTestServer(t, options)
+	// A transaction-id window measures the statements of one request, so this server runs no relay
+	// and no LISTEN hub beside it. A step that needs a delivery settled relays it itself
+	// (relaySeededIntents), on the test's own goroutine, outside every measured window.
+	fixture.handler, fixture.database, fixture.deps, fixture.served = newRegisteredTestServer(t, options)
 	awaitQuietDatabase(t, fixture.database, false)
 	fixture.deps.Docs.(*docs.Service).ScheduleSettlement(fixture.specID)
 	t.Logf("xid fixture: spec of %d bytes, %d requirement cells, %d open anchored comments and %d open anchored asks, seeded in %s from template %q",
@@ -134,7 +141,7 @@ func newXidFixture(t *testing.T, options testServerOptions, spec string) *xidFix
 // writes calls, since none mentions a session and the issue has no route.
 func xidFixtureKey(spec string, seeding testServerOptions) string {
 	sum := sha256.Sum256([]byte(spec))
-	return fmt.Sprintf("api xid fixture: spec %x, settle %s, parent status rule %t", sum[:8], seeding.settle, seeding.parentStatusRule)
+	return fmt.Sprintf("api xid fixture: spec %x, settle %s, parent status projects %q", sum[:8], seeding.settle, seeding.parentStatusRuleProjects)
 }
 
 // xidSeed is what a template's seed wrote that the steps on a fixture address: the issue, its

@@ -88,6 +88,10 @@ const (
 	SlotAzureAccessPrefix  = "azure-access:"
 )
 
+// The password shares the placeholders' indexed grant lookup and lifetime but
+// does not stand for a value to swap.
+const proxyPasswordSlot = "~proxy-password"
+
 // GitHubSlot is the slot of a github-app secret's installation on owner: SlotGitHubPrefix and
 // owner with its ASCII letters lowered (fold.ASCII). githubAppSplit writes each installation's
 // slot with it and the proxy reads the slot of the account a request names with it, so the
@@ -171,7 +175,6 @@ func (m *Machine) mintPlaceholders(ctx context.Context, grantID string, expires 
 // (deleteSpentPlaceholders), and AirlockConnection answers it among the name's slots.
 func (m *Machine) AirlockAccessPlaceholder(ctx context.Context, grantID, name, slot string) (string, error) {
 	if _, _, minted := m.mintedKindOfGrant(grantID); minted {
-		// A minted grant holds its kind's one slot, and no exchange is ever made for it.
 		return "", ErrGrantNotLive
 	}
 	if !strings.HasPrefix(slot, SlotAzureAccessPrefix) {
@@ -262,8 +265,7 @@ type airlockSplit struct {
 	azure secrets.AzureLoginValue
 }
 
-// slots are the name's slots, sorted, so they are in one order whatever the map iteration gave,
-// which is the order the proxy password is chosen in.
+// slots are the name's slots, sorted so the release can choose its proxy password.
 func (s airlockSplit) slots() []string { return slices.Sorted(maps.Keys(s.values)) }
 
 // airlockSplitOf reads value, the real value a release of an airlock name read or minted, and
@@ -304,8 +306,6 @@ func airlockSplitOf(way, secretType, gitHubValue, value string) (airlockSplit, e
 		return valueSplit(value), nil
 	}
 	if err != nil {
-		// One wrap for every shape the helpers below refuse, so each keeps its own words and
-		// none of them can be the one that forgets the sentinel.
 		return airlockSplit{}, fmt.Errorf("%w: %w", ErrAirlockValueShape, err)
 	}
 	return split, nil
@@ -334,8 +334,8 @@ func objectSplit(value string, required, optional map[string]string) (airlockSpl
 // fieldsSplit is objectSplit of a document already read, for a kind that reads more of the same
 // document than its secret fields (azureLoginSplit) and so must not read it twice.
 func fieldsSplit(doc map[string]json.RawMessage, required, optional map[string]string) (airlockSplit, error) {
-	holes := map[string]string{}  // field -> slot
-	values := map[string]string{} // slot -> the field's own string
+	holes := map[string]string{}
+	values := map[string]string{}
 	for field, slot := range required {
 		held, ok := jsonString(doc[field])
 		if !ok {
@@ -406,8 +406,8 @@ func githubAppSplit(value string) (airlockSplit, error) {
 	if json.Unmarshal(doc["installations"], &installations) != nil {
 		return airlockSplit{}, errors.New("its minted value holds no installations object, which the airlock stands a placeholder in for")
 	}
-	slotOf := map[string]string{} // slot -> installation key
-	values := map[string]string{} // slot -> that installation's own token
+	slotOf := map[string]string{}
+	values := map[string]string{}
 	for owner, installation := range installations {
 		token, ok := jsonString(installation["token"])
 		if !ok {
@@ -512,9 +512,6 @@ func (m *Machine) airlockRelease(ctx context.Context, grantID string, expires *t
 		released.Names[name] = entry
 	}
 	released.ProxyPassword = proxyPassword(released.Names)
-	// Which names went out as a placeholder rather than as their value, recorded where the
-	// request's own decision for each name is. Nothing reads it; it is the audit trail's answer
-	// to "what did this grant actually hand over".
 	if _, err := m.Store.Pool.Exec(ctx, `update request_secrets set delivery='proxy'
 		where request_id = (select request_id from grants where id=$1) and name = any($2)`,
 		grantID, slices.Sorted(maps.Keys(splits))); err != nil {
@@ -523,11 +520,8 @@ func (m *Machine) airlockRelease(ctx context.Context, grantID string, expires *t
 	return released, nil
 }
 
-// proxyPassword is the placeholder of the first (name, slot) pair in sorted order, by name and
-// then by slot. Every placeholder of a live grant opens a connection anyway — they sit in one
-// command's environment and are of equal power — so one of them has to be the password, and
-// taking the first in sorted order is what makes a grant of several names unambiguous for the
-// command and for the proxy.
+// Every placeholder of the grant can authenticate it; choosing the first
+// keeps repeated releases independent of map iteration.
 func proxyPassword(names map[string]AirlockName) string {
 	for _, name := range slices.Sorted(maps.Keys(names)) {
 		slots := names[name].Slots
@@ -706,8 +700,11 @@ func endedGrantOf(conn AirlockConnection, ends grantEnds) error {
 // that publishes (fenced), and still behind refuses policy.ErrPolicyStale, ending nothing. A
 // connection that ends nothing reads no head: a cache hit's admission costs what it did.
 func (m *Machine) AirlockConnection(ctx context.Context, presented string) (AirlockConnection, error) {
+	if word, tail := placeholder.MintedFromProxyPassword(presented); word != "" {
+		return m.mintedConnection(ctx, m.mintedKind(word), presented, tail)
+	}
 	if kind, minted := m.mintedKindOfPlaceholder(presented); minted {
-		return m.mintedConnection(ctx, kind, presented)
+		return m.mintedConnection(ctx, kind, presented, "")
 	}
 	return fenced(ctx, m, func(ctx context.Context) (AirlockConnection, error) {
 		return m.airlockConnection(ctx, m.Policy.Get(), presented)
@@ -745,8 +742,6 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 		return AirlockConnection{}, endedGrantOf(conn, ends)
 	}
 	enr.ID = conn.EnrollmentID
-	// The one roster reading this connection rests on: its stale refusal, its refusal of a pod
-	// that acts for nobody and the project rule over its names (proxyNamesOf) all read it.
 	enr.roster = m.rosterRead(enr)
 	restricted, err := m.restrictedOperator(ctx, enr)
 	if err != nil {
@@ -797,6 +792,10 @@ func (m *Machine) proxyNamesOf(ctx context.Context, set *policy.Set, grantID, de
 	requester := policy.Requester{Withheld: withheld}
 	names := map[string]AirlockGrantName{}
 	for name, slots := range held {
+		delete(slots, proxyPasswordSlot)
+		if len(slots) == 0 {
+			continue
+		}
 		if decidedBy == "" && set.Withholds(requester, name) {
 			continue
 		}
@@ -856,7 +855,6 @@ func (m *Machine) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exc
 	if len(names) == 0 {
 		return nil, nil
 	}
-	// Its ends are AirlockConnection's, fenced as those are (endFenced, fenced).
 	return fenced(ctx, m, func(ctx context.Context) ([]AirlockConnection, error) {
 		return m.proxyGrantsOfEnrollment(ctx, m.Policy.Get(), enrollmentID, exceptGrantID, names)
 	})
@@ -869,7 +867,6 @@ func (m *Machine) proxyGrantsOfEnrollment(ctx context.Context, set *policy.Set, 
 		return nil, err
 	}
 	defer rows.Close()
-	// One row per placeholder, a grant's rows together since they are in grant id order.
 	type liveGrant struct {
 		conn              AirlockConnection
 		reason, decidedBy string
@@ -899,8 +896,6 @@ func (m *Machine) proxyGrantsOfEnrollment(ctx context.Context, set *policy.Set, 
 	if err := rows.Err(); err != nil || len(grants) == 0 {
 		return nil, err
 	}
-	// The row the checks below read is complete once every placeholder row has been scanned, so
-	// the one roster reading this read rests on is taken here (rosterRead).
 	enr.roster = m.rosterRead(enr)
 	restricted, err := m.restrictedOperator(ctx, enr)
 	if err != nil {
@@ -989,7 +984,7 @@ func rolePodRosterUnavailable() error {
 //     under another digest, or for a kind this broker does not serve.
 func (m *Machine) ProxyPlaceholderGrant(ctx context.Context, presented string) (string, error) {
 	if kind, minted := m.mintedKindOfPlaceholder(presented); minted {
-		conn, err := m.mintedConnection(ctx, kind, presented)
+		conn, err := m.mintedConnection(ctx, kind, presented, "")
 		if errors.Is(err, ErrGrantNotLive) {
 			return "", nil
 		}
@@ -1012,9 +1007,6 @@ func (m *Machine) airlockProjectRule(ctx context.Context, grantID string, enr en
 	if err != nil || facts.states == nil {
 		return err
 	}
-	// policy.ProjectRule is the rule Evaluate applies at the release, so the proxy's check and the
-	// release's cannot drift. projectFacts resolves a state for every tagged project of names, so
-	// ErrNoProjectState here is a broken caller, and fails the connection rather than keeping it.
 	requester := facts.requester(policy.Requester{})
 	slices.Sort(names)
 	for _, name := range names {
@@ -1122,23 +1114,10 @@ func (m *Machine) airlockValues(ctx context.Context, set *policy.Set, grantID st
 	if err != nil {
 		return nil, "", err
 	}
-	// A grant holding a project-tagged name is read again by the proxy within
-	// airlockProjectRecheck: whether the project is private, and whether the session's person may
-	// still see it, are Dispatch's and move no policy version, so nothing else would make a pod
-	// holding these values run the release checks again once access is lost.
 	var recheck time.Time
 	if anyProjectTagged(checked.set, checked.granted) {
 		recheck = time.Now().Add(airlockProjectRecheck)
 	}
-	// The channels the grant's credential may post to, for a project-channels secret released to
-	// a credential that names a private project (channelLimit). Such a secret is bounded to
-	// airlockProjectRecheck itself whenever its credential names any project, Limited or not:
-	// whether a named project is private, and the channels its owner allows, are Dispatch's and
-	// move no policy version, and the Slack bot token carries no dispatch-project tag, so the
-	// bound above would never reach it. Without it, a project the credential names turning
-	// private, or an owner's change to its list, would never reach a running proxy. Its reads of
-	// Dispatch end channelReadReserve before ctx's deadline, so the grant.used row below has its
-	// time while Dispatch does not answer.
 	channels, limited := m.channelLimit(ctx, checked)
 	readAt := time.Now()
 	values := map[string]AirlockSecret{}
@@ -1162,8 +1141,6 @@ func (m *Machine) airlockValues(ctx context.Context, set *policy.Set, grantID st
 		}
 		values[released.name] = value
 	}
-	// The same grant.used row and line a session's own release writes, marked as the proxy's: the
-	// values did leave the broker, and an operator reading the trail must see that they did.
 	if err := m.auditGrantUsed(ctx, grantID, checked, grantUse{names: releasedNames(read), airlock: true}); err != nil {
 		m.giveBack(ctx, read)
 		return nil, "", err

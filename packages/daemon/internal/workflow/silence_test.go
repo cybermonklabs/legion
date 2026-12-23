@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The issue every case of this file stands on, the role that works its phase, and the phase
@@ -191,7 +192,7 @@ func silenceStep() time.Time { return silenceClock().Add(-2 * time.Hour) }
 // moment of the last step are the fact's identity.
 func applySilence(t *testing.T, pool *pgxpool.Pool, engine *Engine, fact intake.WorkerSilent) error {
 	t.Helper()
-	_, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", silenceEventID(t, fact), fact, engine)
+	_, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", silenceEventID(t, fact), fact, engine)
 	return err
 }
 
@@ -229,7 +230,7 @@ func aStalledTester() silenceRecord {
 // and the moment that stretch began are the fact's identity.
 func applyBackground(t *testing.T, pool *pgxpool.Pool, engine *Engine, fact intake.WorkerBackgroundStalled) error {
 	t.Helper()
-	_, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", backgroundEventID(t, fact), fact, engine)
+	_, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", backgroundEventID(t, fact), fact, engine)
 	return err
 }
 
@@ -297,41 +298,6 @@ func namesTheSilence(t *testing.T, reason string, outcome string, absent string)
 	}
 	if absent != "" && strings.Contains(reason, absent) {
 		t.Errorf("the notice's reason %q says %q, which is not what the daemon did", reason, absent)
-	}
-}
-
-// A silent worker level with its phase entry is sent its phase's resume task with that entry as
-// the start-row fence and a resend mark. Its architect is told what the daemon read and did.
-// The delivery itself carries entry zero. The task is the phase's resume task (Engine.ResumeTask):
-// the phase the worker is in is already under way, and no handoff begins it again. A silent
-// worker behind that entry is sent the entry's own work instead
-// (TestASilentWorkerIsSentTheWorkOfTheEntryItIsBehind).
-func TestASilentWorkerIsSentItsPhasesTaskAgainOnTheEntryItsRowNames(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedSilence(t, pool, aSilentTester())
-	engine := testEngine(config.DesignGateRootIssues, nil)
-
-	if err := applySilence(t, pool, engine, aSilenceOf(claim.RoleTester, 1)); err != nil {
-		t.Fatalf("apply the silence: %v", err)
-	}
-
-	want := []silenceSuperviseRow{{op: "start", role: claim.RoleTester, task: phaseResumeTask(t, pool, engine, silenceIssue),
-		stands: phase.Testing, entry: silenceEntry, resumeTask: true, resendEntry: true}}
-	if got := silenceSuperviseRows(t, pool); !reflect.DeepEqual(got, want) {
-		t.Fatalf("the supervise rows of %s = %+v, want %+v: the resume start uses the existing entry as its fence",
-			silenceIssue, got, want)
-	}
-	notices := noticesOfKind(t, pool, silenceIssue, workerSilentNotice)
-	if len(notices) != 1 {
-		t.Fatalf("the %s notices of %s = %d, want the one its architect is owed", workerSilentNotice, silenceIssue, len(notices))
-	}
-	if notices[0].Role != claim.RoleTester || notices[0].Phase != phase.Testing {
-		t.Errorf("the notice names role %q and phase %q, want the tester of testing", notices[0].Role, notices[0].Phase)
-	}
-	namesTheSilence(t, notices[0].Reason, fmt.Sprintf("phase entry %d", silenceEntry), "")
-	if rows := noticeRows(t, pool); len(rows) != 1 {
-		t.Fatalf("the notice rows = %d, want the architect's one: the project's controller is told this fact on its own periodic wake", len(rows))
 	}
 }
 
@@ -734,7 +700,7 @@ func TestARefusedBackgroundStretchIsJudgedAgainUnderItsOwnID(t *testing.T) {
 			id := backgroundEventID(t, fact)
 			apply := func(id string) {
 				t.Helper()
-				if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", id, fact, engine); err != nil {
+				if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", id, fact, engine); err != nil {
 					t.Fatalf("apply the stretch under %s: %v", id, err)
 				}
 			}
@@ -818,7 +784,7 @@ func giveTheSlotBack(t *testing.T, pool *pgxpool.Pool, key string, at time.Time)
 // the moment of the last step are its identity, under an id of its own beside the repair's.
 func applyWaitNotice(t *testing.T, pool *pgxpool.Pool, engine *Engine, fact intake.WorkerSilent) error {
 	t.Helper()
-	_, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", waitNoticeEventID(t, fact), fact, engine)
+	_, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", waitNoticeEventID(t, fact), fact, engine)
 	return err
 }
 

@@ -33,8 +33,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -47,12 +49,13 @@ type workflowRuntime struct {
 	// lanes and callbacks open comes from it, and each of them marks a context of its own so a
 	// second connection asked for under a held one is refused at that call rather than waited for
 	// (poolguard.ErrNestedAcquire).
-	pool      *store.Pool
-	records   record.Store
-	engine    *workflow.Engine
-	admission *admit.Admission
-	handlers  []intake.Handler
-	dispatch  dispatch.Client
+	pool               *store.Pool
+	records            record.Store
+	engine             *workflow.Engine
+	virtualWorkspaceOf func(runtime.Locator) (bool, error)
+	admission          *admit.Admission
+	handlers           []intake.Handler
+	dispatch           dispatch.Client
 	// runner is the workflow core's runner (workflowcore.RunnerUnder, under coreLimits), which
 	// decides what a phase worker's completion advances and is told each delivery of a task it owed.
 	runner *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]
@@ -63,9 +66,10 @@ type workflowRuntime struct {
 	// route, never to the controller; without a topic they are logged as undelivered.
 	alerts *alertline.Route
 	// Nil for a workflow that authenticates with dispatch_token_file.
-	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
+	putProjectController func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
 	// controllerP0 is `controller_p0`, which each outbox's controller publication reads.
-	controllerP0 bool
+	controllerP0    bool
+	blockerEvidence func(context.Context, string) (dispatch.BlockerEvidence, error)
 	// recordStore is the Postgres store openWorkflow builds records over (projectRecords), kept so
 	// the boot can turn its state events on once the boot event is queued (publishRecordStates).
 	recordStore *record.Postgres
@@ -236,6 +240,9 @@ type workflowRuntime struct {
 	// each moment it delivers and at no other, in place of both its timers. nil, in production, is
 	// the timers.
 	controllerTicks <-chan time.Time
+	// workerTicks, when not nil, is tickWorkerLane's one source of ticks, in place of its
+	// tickPeriod ticker: a test delivers the moments. nil, in production, is the ticker.
+	workerTicks <-chan time.Time
 	// keptSweepTicks is overrides.keptSweepTicks, the intake consumers' KeptSweepTicks (connect):
 	// when not nil, the deletion pass of kept facts runs once per moment it delivers. nil, in
 	// production, is the pass's ticker.
@@ -258,6 +265,14 @@ type workflowRuntime struct {
 	// the reading. Nil where release is off and in a test that builds the runtime by hand, which
 	// reads as no drift.
 	idleRepositoryDrifted func(ctx context.Context, issue string) bool
+	// releaseMark is the daemon's project release mark, set by attach: while it holds, the idle and
+	// unowned ticks decide no pod (idlePass) and the wakes fire nothing (wakePass). Nil, in a test
+	// that builds the runtime by hand, holds nothing.
+	releaseMark *projectRelease
+	// releaseStopped is the claims a boot found stopped by a project release whose sessions do not
+	// hold their roles yet, the set attach also gives the outbox: a claim's turn or failure takes
+	// it out (claimDurableState). Nil, in a test that builds the runtime by hand, holds no claim.
+	releaseStopped *releaseStoppedClaims
 	// now is the daemon's one clock (overrides.clock, the machines' clock, the wall clock in
 	// production), which the engine stamps its deadlines with (workflow.Config.Clock) and the
 	// idle, wake and stuck passes read their now from, so a test clock moves all of them
@@ -507,6 +522,10 @@ type workflowRuntime struct {
 	// the reading of the token manager the workflow makes itself, and nil beside a token source
 	// a test supplies, whose calls nothing counts.
 	rates *rateReader
+	// rateEvents is the daemon's github_rate messages (rateEvents), which run
+	// publishes on the workflow's NATS connection beside the other loops: of the same counter as
+	// rates, and nil beside a token source a test supplies.
+	rateEvents *rateEvents
 	// receipts belongs to the owned token manager and REST transport, and closes after they stop.
 	// A supplied token source owns no stream, so this is nil when ownsTransport is false.
 	receipts *githubrate.ReceiptStream
@@ -570,7 +589,7 @@ type workflowRuntime struct {
 //
 // coreLimits are the limits the workflow core's composed step runs under (overrides.coreLimits):
 // the zero value, in production, is coredaemon.DefaultLimits.
-func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run string, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs, coreLimits coredaemon.Limits) (opened *workflowRuntime, _ error) {
+func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run string, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs, coreLimits coredaemon.Limits, quota *gitHubQuotaListener) (opened *workflowRuntime, _ error) {
 	if cfg.DispatchURL == "" {
 		return nil, nil
 	}
@@ -583,19 +602,27 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	tokens := suppliedTokens
 	var owned *appauth.Manager
 	var rates *rateReader
+	var events *rateEvents
 	var receipts *githubrate.ReceiptStream
 	if tokens == nil {
 		// Every call the daemon makes to GitHub with an installation token counts on that
 		// installation (countingTokens): the manager's own and every workflow read's, all through
-		// the process's REST client. The rate reading logs the counts beside GitHub's own counters.
+		// the process's REST client. The rate reading logs the counts beside GitHub's own counters,
+		// and the github_rate messages publish them on the notification stream each minute, the
+		// installations a token_command releases written to the database at each release
+		// (recordRateReleases).
 		// The manager mints at the same GitHub root as the workflow reads (empty is
 		// api.github.com).
 		var counter *githubrate.Counter
-		owned, counter = countingTokens(cfg.GitHubApps, githubAPI, log)
+		owned, counter = countingTokens(cfg.GitHubApps, githubAPI, recordRateReleases(st.Pool(), log), log)
+		if quota != nil {
+			quota.observe(counter)
+		}
 		receipts = githubrate.NewReceiptStream(githubrate.NativeIdentity("daemon", cfg.Revision), log, time.Now)
 		counter.SetReceiptStream(receipts)
 		tokens = owned
 		rates = newRateReader(owned, counter, cfg.GitHubApps, cfg.Project, githubAPI, log)
+		events = newRateEvents(counter, st.Pool(), cfg.GitHubApps, cfg.Project, rates.listedScopes, log)
 	}
 	// The process runs one workflow, which owns the REST client's transport and the manager it
 	// made. A boot that fails before returning the workflow gives the transport back and closes
@@ -636,7 +663,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		mergeStateRunning: map[pullRead]*mergeStateRun{}, baseWake: newWakeSet[string](), etags: githubrest.NewETags(etagBytes),
 		controllerWake: cfg.ControllerWakeInterval, githubAPI: githubAPI, now: clock, graphQLShare: cfg.GitHubGraphQLShare, appCalls: appCalls,
 		defaultBranches: newDefaultBranches(tokens, repos, githubAPI, defaultBranchTTL, time.Now),
-		rates:           rates, receipts: receipts, ownsTransport: ownsTransport, coreLimits: coreLimits,
+		rates:           rates, rateEvents: events, receipts: receipts, ownsTransport: ownsTransport, coreLimits: coreLimits,
 	}
 	// A read of a default branch GitHub's rate limit refuses, answered from the branch held, is
 	// logged and read again once the limit has passed, wherever it is made.
@@ -658,10 +685,18 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		return nil, err
 	}
 	w.oneApp = cfg.GitHubApps.OneAppForBothRoles
+	implementCredential := "private_key_command"
+	if cfg.GitHubApps.Implement.TokenCommand != "" {
+		implementCredential = "token_command"
+	}
 	log.Info("legion daemon: github apps", "project", cfg.Project, "one_app_for_both_roles", w.oneApp,
 		"implement_app_id", strings.TrimSpace(cfg.GitHubApps.Implement.AppID), "review_app_id", strings.TrimSpace(cfg.GitHubApps.Review.AppID),
-		"review_login", reviewAppLogin)
-	if err := proveAppKeys(ctx, tokens, installed, w.oneApp, waits, log); err != nil {
+		"review_login", reviewAppLogin, "implement_credential", implementCredential)
+	readOwners := tokens.InstalledOwners
+	if owned != nil {
+		readOwners = owned.BootInstalledOwners
+	}
+	if err := proveAppKeys(ctx, readOwners, installed, w.oneApp, waits, log); err != nil {
 		return nil, err
 	}
 	// The database is shared by every project's daemon: the workflow reads this project's issues.
@@ -671,7 +706,12 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	// record store is kept beside the scoped records for the switch that turns its state events on
 	// (publishRecordStates).
 	w.catchUps = &catchUpPacing{ctx: ctx, pool: st.Pool(), pacer: pacer, now: clock, wake: w.wakeOutbox, log: log}
-	w.recordStore = record.NewStore()
+	if cfg.BlockerMergeEndsWait {
+		w.blockerEvidence = client.BlockerEvidence
+		w.recordStore = record.NewStoreWithBlockerMerges(cfg.Project, 2*cfg.ControllerWakeInterval, clock)
+	} else {
+		w.recordStore = record.NewStore()
+	}
 	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, log: log, catchUps: w.catchUps,
 		gateSteps: cfg.Gates.Steps(), publishGates: true}
 	w.pool = st.Pool()
@@ -1053,27 +1093,20 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	}
 	// The reconcile is its own transaction, so it owns the commit hooks its admission and workflow
 	// changes register (pg.OnCommit), as ApplyFact does for a fact, and it records issues, so it
-	// takes the lock every fact applies under: a read of the live records for the repository
-	// caches (refreshLive) never publishes over an issue it is recording. It settles the runs its
-	// writes end as a fact does (intake.OpenSettlers), before it commits.
-	// Keep the fact turn until the listing's pass report reaches the owed-pass timer, before
-	// another fact takes its turn.
-	turn, err := w.pool.FactTurn(ctx)
-	if err != nil {
-		return nil, nil, fmt.Errorf("wait for the reconcile's fact turn: %w", err)
-	}
-	defer turn()
+	// runs under the project barrier held exclusive, as every fact does: a read of the live records
+	// for the repository caches (refreshLive) never publishes over an issue it is recording. It
+	// settles the runs its writes end as a fact does (intake.OpenSettlers), before it commits. The
+	// listing's pass report reaches the owed-pass timer before the runner releases the pool's fact
+	// gate (intake.OnCommitBeforeNextFact), before another fact takes the gate.
 	var refused []string
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, w.pool, "reconcile admission", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		refused = nil
 		ctx, settle := intake.OpenSettlers(ctx, w.handlers...)
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return fmt.Errorf("serialize the reconcile with every fact: %w", err)
-		}
 		// The boot's whole listing refills the project's rows of the copy of Dispatch's issues
 		// where the project's mark asks for it (record.Store.TakeDispatchRefill): the first boot
 		// of a project on the release of 20261120055717_dispatch_issue_value_sequences empties
 		// the project's rows here, and the mirror below fills them from this listing, so the
-		// empty, the fill and the mark's stamp commit together, under the fact lock and before
+		// empty, the fill and the mark's stamp commit together, under the barrier and before
 		// admission's pass, the boot's first decision. A transaction that fails leaves the mark,
 		// and the next attempt refills. A recovery's listing is a part of the project, and it
 		// never refills. Dispatch deletes no issue and moves none to another project, and the

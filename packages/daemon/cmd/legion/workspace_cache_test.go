@@ -289,8 +289,7 @@ func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 	}
 }
 
-// cmdTestBucket is the bucket the cache command's bucket test points the cache at: the
-// placeholder bucket the double's fixtures name.
+// cmdTestBucket is the placeholder bucket the cache command's bucket test points the cache at.
 const cmdTestBucket = "example-legion-packs"
 
 // cacheGet is GET url, presenting bearer where it is not empty, within ctx: the status, the
@@ -326,7 +325,7 @@ func cacheGet(t *testing.T, ctx context.Context, url, bearer string) (int, http.
 // naming no repository. Either way no line it prints holds a signed address, a V4 parameter, its
 // bearer or the planted ref's contents.
 func TestWorkspaceInitCacheUsesTheBucketWhenSet(t *testing.T) {
-	// Not parallel: it sets STORAGE_EMULATOR_HOST for the whole process (startPacksCache), which the cache's bucket reads there as Google's clients do.
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		bucket bool
@@ -335,6 +334,7 @@ func TestWorkspaceInitCacheUsesTheBucketWhenSet(t *testing.T) {
 		{"with the bucket unset it sends the double nothing and /packs is 404", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			v := newIssueVolume(t).withRemote(t, "main")
 			cache, planted := v.startPacksCache(t, tc.bucket)
 			ctx := testwait.Context(t)

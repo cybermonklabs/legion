@@ -237,12 +237,9 @@ func TestGrantRevokeInsideASessionIsASessionCommand(t *testing.T) {
 		writePendingMarker(t, r.keyDir(), 0)
 		fixture := t.TempDir()
 		writeSessionFiles(t, fixture, "launcher-enrollment")
-		// A day, so that the bound cannot end the wait within the shared test wait; the launcher
-		// changes the key dir once the call says it waits for that change (playTheLauncher).
 		r.env["AGENT_SECRETS_ENROLL_WAIT"] = "24h"
 
 		grantID := uuid.NewString()
-		// The rig leaves AGENT_SECRETS_KEY_DIR unset, so the call names its key dir by the default.
 		const named = "$XDG_RUNTIME_DIR/agent-secrets (AGENT_SECRETS_KEY_DIR is unset)"
 		c := startCall(t, r.command("grant", "revoke", grantID))
 		playTheLauncher(t, c, r.keyDir(), named, fixture, "24h0m0s")
@@ -289,10 +286,8 @@ func TestGrantRevokeTriesNoOtherRouteAfterNotYours(t *testing.T) {
 	}
 }
 
-// notYoursStderr is the whole of what `grant revoke` prints when the broker refuses it NOT_YOURS:
-// the broker ends only a grant of the enrollment that signs, so the line names that and no wider
-// "another session".
+// notYoursStderr is the message for a grant this session cannot revoke.
 func notYoursStderr(grantID string) string {
-	return "agent-secrets grant revoke: grant " + grantID + " was given to another broker identity (enrollment) than the one this process signs as; " +
-		"its holder ends it, or its operator from their own shell (agent-secrets grant revoke " + grantID + "), or its approver on Dispatch's Live grants page\n"
+	return "agent-secrets grant revoke: grant " + grantID + " does not belong to this session; " +
+		"revoke it from the session that requested it, as its operator from their own shell (agent-secrets grant revoke " + grantID + "), or as its approver on Dispatch's Live grants page\n"
 }

@@ -69,18 +69,6 @@ func TestGithubCIObservationsExtractCheckSuite(t *testing.T) {
 	}
 }
 
-// A check_suite delivery whose action is requested or rerequested is GitHub asking the suite's App
-// to run its checks, sent to that App alone: it maps to no observation, so the CI record never
-// takes the queued suite it carries. A completed delivery maps to its suite. The two suites are
-// this repository's, each captured with
-//
-//	gh api repos/cybermonklabs/legion/check-suites/<id> --jq '{id, status, conclusion, latest_check_runs_count, head_sha, head_branch, updated_at, app: {id: .app.id}, pull_requests: [.pull_requests[] | {number}]}'
-//
-// for 120620537894 (testdata/check_suite_queued_no_runs.json: an App's suite queued with no check
-// run) and 120620605808 (testdata/check_suite_completed.json: GitHub Actions' suite completed with
-// 48 runs). The API answers each with no pull request and the branch's name as head_branch, so the
-// test wraps each in a check_suite webhook body whose suite names pull request 4464, as GitHub's
-// event names an open pull request at that head.
 func TestGithubCIObservationsLeavesOutASuiteRequestToItsApp(t *testing.T) {
 	t.Parallel()
 	const sha = "4198cda5fd0ae76e055089846f40f7be0d10dcf4"
@@ -128,8 +116,6 @@ func TestGithubCIObservationsLeavesOutASuiteRequestToItsApp(t *testing.T) {
 	})
 }
 
-// A check run's observation names the run's check suite, its start and its end as the delivery
-// gives them, so the CI record keeps each run with its suite (cistore's Check.SuiteID).
 func TestACheckRunObservationKeepsItsSuiteStartAndEnd(t *testing.T) {
 	t.Parallel()
 	body := map[string]any{
@@ -157,9 +143,6 @@ func TestACheckRunObservationKeepsItsSuiteStartAndEnd(t *testing.T) {
 	}
 }
 
-// A workflow_run delivery maps to the facts of its check suite once for each pull request it lists:
-// the workflow file, the event, the run's id and the attempt with its start. A delivery that lists
-// no pull request, that names no suite or no event, or of another event, maps to none.
 func TestAWorkflowRunMapsToItsSuitesFactsForEachPullRequestItLists(t *testing.T) {
 	t.Parallel()
 	body := func(edit func(run map[string]any)) map[string]any {
@@ -212,9 +195,6 @@ func TestAWorkflowRunMapsToItsSuitesFactsForEachPullRequestItLists(t *testing.T)
 	}
 }
 
-// A commit status keeps the fields it is given, its state lower-cased: a status whose state is
-// written in upper case, such as FAILURE, maps to the observation of the same status in lower
-// case. A status with no link and no description maps with both empty.
 func TestNormalizeStatusObservationKeepsAStatusAndLowerCasesItsState(t *testing.T) {
 	t.Parallel()
 	const sha = "0123456789abcdef0123456789abcdef01234567"
@@ -238,10 +218,6 @@ func TestNormalizeStatusObservationKeepsAStatusAndLowerCasesItsState(t *testing.
 	}
 }
 
-// The record keeps a status in success, failure or error alone, whatever the case of its state.
-// Every other state maps to no observation in either case: pending, which GitHub's REST listing
-// gives a context that has not finished, and any other word. Neither does a status with no
-// context or a head with no sha.
 func TestNormalizeStatusObservationKeepsOnlyATerminalStatus(t *testing.T) {
 	t.Parallel()
 	const sha = "0123456789abcdef0123456789abcdef01234567"
@@ -278,10 +254,6 @@ func TestNormalizeStatusObservationKeepsOnlyATerminalStatus(t *testing.T) {
 	}
 }
 
-// What a status observation copies goes to the CI record, which goes to NATS whole, so each text is
-// capped as a check run's is. The record is keyed by context, so a context past the cap keeps a
-// digest of the whole context after its ellipsis: two contexts that share the kept text stay two
-// entries, and one context keys the same entry every time.
 func TestAStatusIsCappedAtTheEnvelopeTextCap(t *testing.T) {
 	t.Parallel()
 	const sha = "0123456789abcdef0123456789abcdef01234567"

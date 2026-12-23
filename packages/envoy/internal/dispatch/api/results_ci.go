@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -27,24 +28,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// results_ci.go answers a check CI proves (validCICheck) on the read of an issue's results. No
-// role records a result for such a check (refuseCheckProvedByCI), and nothing is stored for it
-// either. A check that is not yet due reads no CI. Each other check uses every open head in
-// scope, or if none is open, the final head of the pull request in scope that merged last.
-// The comparison supplies the scope when the document names branches and the read names no
-// commit. Otherwise issueCIHeads uses the issue's attributed pull requests. A check that names
-// the repository its CI runs in (`ci_repo`) takes its heads from the issue's pull requests in
-// that repository alone, compared without case (R3), and no check run of another repository is
-// read for it. The routes' reads read check runs once per repository and commit, and one selection
-// (cichecks.Select) decides each check at each head from them: every run of the name `ci_check`
-// names and of each name the CI checks map of its repository gives it in its place
-// (.dispatch/ci-checks.yaml: the version the repository's row of ci_check_map_heads names), of
-// every App, with the facts of each GitHub Actions suite that the listener's CI record of the
-// issue's pull requests at the head holds (readCIRecordedHead). The check-state settler and both of
-// the merge bot gate's reads give the same selection the record's runs (checkStatesCIAt,
-// readCIRecordsAt), so all three answer alike from the same runs; the gate reads no check run. A
-// derived result comes from the run or runs the selection chose (ciAnswerOfSelection). The same
-// comparisonReader judges where derived and recorded results stand.
+// results_ci.go answers a check CI proves on a results read. Without a named commit, it reads
+// the subjects of the pull requests the check applies to; with a named commit, it reads the
+// issue-wide heads in the check's repository scope. The routes' reads read check runs once per
+// repository and commit, and one selection (cichecks.Select) decides each check at each head from
+// them: every run of the name `ci_check` names and of each name the CI checks map of its
+// repository gives it in its place (.dispatch/ci-checks.yaml: the version the repository's row of
+// ci_check_map_heads names), of every App, with the facts of each GitHub Actions suite that the
+// listener's CI record of the issue's pull requests at the head holds (readCIRecordedHead). The
+// check-state settler and the merge bot gate's read give the same selection the record's runs
+// (checkStatesCIAt, readCIRecordsAt), so all three answer alike from the same runs; the gate reads
+// no check run. A derived result comes from the run or runs the selection chose
+// (ciAnswerOfSelection).
 
 // ciReadDeadline bounds the whole read of the check runs of every head of one results read, the
 // token mints and every page together: the route is read inside a role's turn and inside the
@@ -131,9 +126,9 @@ const (
 // ciRunCompleted is the status of a check run that has concluded.
 const ciRunCompleted = "completed"
 
-// resultsCaller separates an API route's CI results reads from its other GitHub calls. A caller
+// ResultsCaller separates an API route's CI results reads from its other GitHub calls. A caller
 // that already has a narrower kind, such as the merge bot, keeps that kind.
-const resultsCaller = "results"
+const ResultsCaller = "results"
 
 // ciOKEvidenceEndText is contracts.CIOKEvidenceEnd, from which a run of ci-ok's proves no check
 // (cichecks), as the route descriptions write it: 2026-12-19T02:00:00Z.
@@ -161,26 +156,19 @@ type ciApp struct {
 	slug string
 }
 
-// ciGate is a read of the merge bot gate (GateReader.ResultsAt), judging the pull request whose
-// repository and head commit judged names, and whose repository's open heads its reads take from
-// the explicit claims (heads). A route's read has none. ciOKAbsent holds each check the read
+// ciGate is a read of the merge bot gate (GateReader.ResultsAt), whose repository's open heads its
+// reads take from the explicit claims (heads). A route's read has none. ciOKAbsent holds each check the read
 // answered absent at a head, true where each such answer stood for a ci-ok run that proves no
 // check (cichecks.Answer.CIOKProvesNothing): the owner's interim takes absent for that cause alone
 // (gateResultsOf).
 type ciGate struct {
-	judged     ciHeadKey
 	heads      *gateOpenHeads
 	ciOKAbsent map[string]bool
 }
 
-// newCIGate is the gate's read of pull request number of repo at head.
-func newCIGate(repo, head string, number int) *ciGate {
-	return &ciGate{judged: ciHeadKeyOf(repo, head), heads: &gateOpenHeads{repo: repo, number: number}}
-}
-
-// again is another read of the same pull request, with no absent answer noted yet.
-func (g *ciGate) again() *ciGate {
-	return &ciGate{judged: g.judged, heads: g.heads}
+// newCIGate is the gate's read of pull request number of repo.
+func newCIGate(repo string, number int) *ciGate {
+	return &ciGate{heads: &gateOpenHeads{repo: repo, number: number}}
 }
 
 // noteAbsent records an absent answer of check, whose cause was a ci-ok run that proves no check
@@ -193,20 +181,13 @@ func (g *ciGate) noteAbsent(check string, ciOK bool) {
 	g.ciOKAbsent[check] = ciOK && (prior || !noted)
 }
 
-// deriveCIResults reads each check CI proves (validCICheck). Without a named commit, on an
-// issue whose checks name branches, it reads the check's subjects, and skips a check that is not
-// yet due. Otherwise it reads the issue-wide heads of the check's scope (ciHeadSetsOf), including,
-// with a named commit, any at that commit. A check that names a repository in `ci_repo` is read
-// at the heads of the issue's pull requests in that repository alone, compared without case
-// (R3): a head of another repository is no head of the check, and no check run is read there for
-// it. Its comparison reads the same scope from the check's `ci_repo` (ciRepoScope), so the heads
-// a check is read at are the heads its comparison names. Checks share one GitHub read
-// per repository and commit, and all those reads share one deadline. A failed GitHub read makes
-// that head unread, while a failed Dispatch database read returns an error. With gate, the merge
-// bot gate's reads list no check run: they select the same heads and answer each from the
-// listener's record there (readCIRecordsAt), and a check the record cannot decide reads
-// record_undecided where a route's read answers read_failed. The count it answers is the number of
-// heads it selected, each of which a read that lists check runs lists once.
+// deriveCIResults reads each check CI proves at its compared subjects, or at the scoped heads
+// including a named commit. Checks share one read per repository and commit and one deadline.
+// A failed GitHub read makes that head unread; a failed Dispatch database read returns an error.
+// With gate, the merge bot gate's read lists no check run: it selects the same heads and answers
+// each from the listener's record there (readCIRecordsAt), and a check the record cannot decide
+// reads record_undecided where a route's read answers read_failed. The count it answers is the
+// number of heads it selected, each of which a read that lists check runs lists once.
 //
 // Before GitHub is read, and only where a head is read, the CI checks maps of every repository
 // among the heads are read in one statement (cichecks.ReadHeads); where that read fails, every head
@@ -225,7 +206,7 @@ func (g *ciGate) noteAbsent(check string, ciOK bool) {
 // own read and a pass in one repository cannot hide a fail at the same commit in another.
 func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, issueKey string, checks []displaymodel.CheckBlock, gate *ciGate) (map[string]map[ciHeadKey]*model.CheckCI, int, error) {
 	if githubrate.CallerOf(ctx) == GitHubCaller {
-		ctx = githubrate.WithCaller(ctx, resultsCaller)
+		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
 	var proved []provedCI
 	for index := range checks {
@@ -237,8 +218,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	if len(proved) == 0 {
 		return nil, 0, nil
 	}
-	// A non-nil set marks an issue whose checks name branches, even if no stored entry is valid.
-	if reader.at != noCommitNamed || reader.partBranches[issueKey] == nil {
+	if reader.at != noCommitNamed {
 		sets, err := s.ciHeadSetsOf(ctx, issueKey, reader, proved)
 		if err != nil {
 			return nil, 0, err
@@ -268,11 +248,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	var heads []delivery.NewestHead
 	headIndex := make(map[ciHeadKey]int)
 	names := make(map[string]struct{})
-	active := slices.DeleteFunc(proved, func(p provedCI) bool { return p.reason == model.ReasonNotYetDue })
-	if len(active) == 0 {
-		return nil, 0, nil
-	}
-	for _, p := range active {
+	for _, p := range proved {
 		names[p.name] = struct{}{}
 		for _, head := range p.heads {
 			key := ciHeadKeyOf(head.Repo, head.HeadSHA)
@@ -292,15 +268,15 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	switch {
 	case len(heads) == 0:
 	case gate != nil:
-		atHeads, err = s.readCIRecordsAt(ctx, reader, issueKey, heads, names, gate.judged)
+		atHeads, err = s.readCIRecordsAt(ctx, reader, issueKey, heads, names)
 	default:
 		atHeads, err = s.readCIAtHeads(ctx, reader, issueKey, heads, names)
 	}
 	if err != nil {
 		return nil, 0, err
 	}
-	answers := make(map[string]map[ciHeadKey]*model.CheckCI, len(active))
-	for _, p := range active {
+	answers := make(map[string]map[ciHeadKey]*model.CheckCI, len(proved))
+	for _, p := range proved {
 		if p.unordered {
 			detail := fmt.Sprintf("Dispatch holds no time of merge for a merged pull request of %s, so it cannot tell which of them merged last, and read no head.", ciIssueIn(issueKey, p.repo))
 			if reader.at == noCommitNamed && len(p.check.Branches) != 0 {
@@ -312,7 +288,11 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		if len(p.heads) == 0 {
 			detail := fmt.Sprintf("Dispatch holds no open or merged pull request head of %s.", ciIssueIn(issueKey, p.repo))
 			if p.reason == model.ReasonNoPullRequestOnBranches {
-				detail = fmt.Sprintf("Dispatch holds no open or merged pull request on the check's branches%s.", ciInRepo(p.repo))
+				if len(p.check.Branches) == 0 {
+					detail = fmt.Sprintf("Dispatch holds no open or merged pull request%s on a branch that no check names.", ciInRepo(p.repo))
+				} else {
+					detail = fmt.Sprintf("Dispatch holds no open or merged pull request on the check's branches%s.", ciInRepo(p.repo))
+				}
 			}
 			p.check.CI = ciUnconcluded(*p.check, p.name, nil, model.CIStateNoResult, ciCaseNoHead,
 				detail, words)
@@ -369,12 +349,10 @@ type ciAtHead struct {
 	undecided string
 }
 
-// readCIRecordsAt is each of the merge bot gate's reads (GateReader.ResultsAt), at a commit and its
-// ordinary read: it decides names at each of heads, each answer at the index of its head, and lists
-// no check run. At a commit, a head at another commit is skipped, since the gate reads the pass of a
-// check at the named commit alone (namedCommitStands). The ordinary read, which names none, skips
-// every head but judged, the head of the pull request the gate judges: the gate takes no other
-// head's subject (gateResultsOf), so no other head's record is read or its gap logged. At each head
+// readCIRecordsAt is the merge bot gate's read at a commit (GateReader.ResultsAt): it decides names
+// at each of heads, each answer at the index of its head, and lists no check run. A head at another
+// commit is skipped, since the gate reads the pass of a check at the named commit alone
+// (namedCommitStands), so no other head's record is read or its gap logged. At each head
 // it decides it reads the CI checks map of the head's repository, all in one statement as
 // readCIAtHeads does, and the listener's record of each of the issue's pull requests there through
 // the settler's reader (readCIRecordedHead), and decides each name from the record's runs and
@@ -382,12 +360,11 @@ type ciAtHead struct {
 // read_failed there. Where the record is missing, overflowed, not whole or lacks a needed suite's
 // facts, each name it cannot decide reads record_undecided, which the gate takes for no pass and
 // not for a failed read (logRecordCannotDecide). It asks for no whole read and writes nothing.
-func (s *server) readCIRecordsAt(ctx context.Context, reader *comparisonReader, issueKey string, heads []delivery.NewestHead, names map[string]struct{}, judged ciHeadKey) ([]ciAtHead, error) {
+func (s *server) readCIRecordsAt(ctx context.Context, reader *comparisonReader, issueKey string, heads []delivery.NewestHead, names map[string]struct{}) ([]ciAtHead, error) {
 	atHeads := make([]ciAtHead, len(heads))
 	var repos []string
 	for index, head := range heads {
-		if reader.at != noCommitNamed && head.HeadSHA != reader.at ||
-			reader.at == noCommitNamed && (head.HeadSHA != judged.commit || !strings.EqualFold(head.Repo, judged.repo)) {
+		if head.HeadSHA != reader.at {
 			atHeads[index].skipped = true
 		} else if key := refs.RepoKey(head.Repo); !slices.Contains(repos, key) {
 			repos = append(repos, key)
@@ -722,7 +699,8 @@ type ciHeadSet struct {
 	ordered bool
 }
 
-// ciHeadSetsOf is the heads each scope of proved is read at, by the scope (ciRepoScopeOf): "" for
+// ciHeadSetsOf, which serves only a read that names a commit, is the heads each scope of proved is
+// read at, by the scope (ciRepoScopeOf): "" for
 // the checks that name no repository in `ci_repo`, whose heads are of every repository (R4), and
 // the repository, lower-cased, for the checks that name one, whose heads are of
 // that repository alone (R3). Each scope's heads are read once (issueCIHeads), at a generation of
@@ -764,7 +742,7 @@ func (s *server) ciHeadSetsOf(ctx context.Context, issueKey string, reader *comp
 // repository the one head delivery.NewestPullRequestHead answers, and in one the head of the
 // lowest MergeRank among its rows. If it cannot order the merges, it returns no heads and false.
 //
-// For ?at= it also selects the named commit wherever it heads an open or merged pull
+// It also selects the named commit wherever it heads an open or merged pull
 // request among those rows, including linked pull requests. A repository and commit already
 // selected needs no second read. A commit that heads no open or merged pull request there adds
 // no head, so ciAt answers it not_derived_at: the head of a pull request in another repository
@@ -815,12 +793,8 @@ func (s *server) issueCIHeads(ctx context.Context, issueKey, scope string, reade
 }
 
 // withNamedCommitHeads is heads followed by each of attributed whose commit is at, the commit a
-// reader named, unless heads holds its repository and commit already (withCIHead), and heads
-// alone where at is noCommitNamed.
+// reader named, unless heads holds its repository and commit already (withCIHead).
 func withNamedCommitHeads(heads []delivery.NewestHead, attributed []delivery.AttributedHead, at string) []delivery.NewestHead {
-	if at == noCommitNamed {
-		return heads
-	}
 	for _, head := range attributed {
 		if head.HeadSHA == at {
 			heads = withCIHead(heads, delivery.NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA})
@@ -916,22 +890,12 @@ type provedCI struct {
 // ciRepoScope is a check's repository applicability, independent of CI derivation.
 // Invalid nonempty scope stays nonempty, so it never falls back to every repository.
 func ciRepoScope(check displaymodel.CheckBlock) string {
-	return ciRepoScopeOf(strings.TrimSpace(check.CIRepo))
+	return ciRepoScopeOf(check.CIRepo)
 }
 
-// ciRepoScopeOf is the scope a `ci_repo`, trimmed as the rules read it, names: the repository's
-// key (refs.RepoKey: the form Dispatch stores one it reads, refs.ParseExternalRepo, lower-cased,
-// one trailing `.git` trimmed off the name, as GitHub strips it and as the rules take it,
-// refs.SplitGitHubRepo), since rows are compared with it without case (repositoryHeads); and ""
-// where it names none. A value refs.ParseExternalRepo refuses, such as one with a second `/`,
-// whitespace inside or a `#` in its name, breaks the repository rule of `ci_repo`, and reaches here
-// all the same: validCICheck holds a check CI proves to the rules of `ci_check` alone, and a write
-// from the browser keeps such a `ci_repo` until settlement deletes it. It keeps its trimmed form,
-// lower-cased, so it names no stored row and the check reads no head (ciCaseNoHead). It never
-// scopes to "", which is every repository (R4). Every key of a scope's heads and comparison is made
-// here, so a check is read at the heads its comparison names.
 func ciRepoScopeOf(repo string) string {
-	return refs.RepoKey(repo)
+	scope, _ := checkapply.RepoScope(repo)
+	return scope
 }
 
 // readCIRuns reads every page of the check runs of head's commit, in head's own repository,

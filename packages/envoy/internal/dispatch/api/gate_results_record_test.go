@@ -117,7 +117,7 @@ func (r gateRig) logged() (gateRig, *logtest.Buffer) {
 // its ci and its pass_stands there.
 func (r gateRig) gateCheckAt(t *testing.T, head, blockID string) displaymodel.CheckBlock {
 	t.Helper()
-	body, _, _, err := r.gate.s.readIssueChecks(t.Context(), r.issue, head, newCIGate(r.repo, head, 70), nil)
+	body, _, _, err := r.gate.s.readIssueChecks(t.Context(), r.issue, head, newCIGate(r.repo, 70), nil)
 	if err != nil {
 		t.Fatalf("the gate's read of %s at %s: %v", r.issue, head, err)
 	}
@@ -347,12 +347,11 @@ func TestTheGateLogsTheRecordReadsOfItsReadAtAHead(t *testing.T) {
 	}
 }
 
-// TestTheGatesOrdinaryReadReadsARecordGapAsUndecided: on the part rig, whose checks name branches,
-// #70's record lacks the facts of its go-checks run's suite. The ordinary read, which decides c1 at
-// its subject #70, reads it record_undecided as the read at the head does, so c1 fails and the
-// results stay read: a lower pull request that conflicts with #70 is judged. A failed read of the
-// bucket leaves the results not read.
-func TestTheGatesOrdinaryReadReadsARecordGapAsUndecided(t *testing.T) {
+// TestTheGatesReadOfABranchCheckReadsARecordGapAsUndecided: on the part rig, whose checks name
+// branches, #70's record lacks the facts of its go-checks run's suite. The gate's read at #70's
+// head reads c1 record_undecided there, so c1 fails and the results stay read: a lower pull request
+// that conflicts with #70 is judged. A failed read of the bucket leaves the results not read.
+func TestTheGatesReadOfABranchCheckReadsARecordGapAsUndecided(t *testing.T) {
 	t.Parallel()
 	r := newPartCIGateRigOf(t, true)
 	if got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70); err != nil || !got.Read || !slices.Equal(got.Failing, []string{"c1"}) {
@@ -364,11 +363,10 @@ func TestTheGatesOrdinaryReadReadsARecordGapAsUndecided(t *testing.T) {
 	}
 }
 
-// TestTheGatesOrdinaryReadReadsTheRecordAtTheAskedHeadAlone: c1 names two parts' branches, so #70
-// and #72, open on them, are both its subjects, and only #70's record holds c1's run. Asked at #70's
-// head, the gate takes #70's subject alone (gateResultsOf), so it reads no record of #72, neither in
-// the read at the head, whose commit #72's is not, nor in the ordinary read, and logs no gap of it.
-func TestTheGatesOrdinaryReadReadsTheRecordAtTheAskedHeadAlone(t *testing.T) {
+// TestTheGatesReadReadsTheRecordAtTheAskedHeadAlone: c1 names two parts' branches, so #70 and #72,
+// open on them, are both its subjects, and only #70's record holds c1's run. Asked at #70's head,
+// the gate reads no record of #72, whose commit is not the asked head, and logs no gap of it.
+func TestTheGatesReadReadsTheRecordAtTheAskedHeadAlone(t *testing.T) {
 	t.Parallel()
 	const first, second = "legion/GATE-1-p1", "legion/GATE-1-p2"
 	r := newGateRig(t, ":::check{#c1 negative_control=\"A build whose server does not build.\" ci_check=\"go-checks\" branches=\""+first+" "+second+"\"}\n"+
@@ -467,35 +465,21 @@ func TestTheGateKeepsTheHeadsItSelectedWhenALaterReadFails(t *testing.T) {
 	}
 }
 
-// TestTheGateAnswersEachFailedStepOfItsOrdinaryReadWithTheHeadsAlone: on the part rig
-// (newPartCIGateRig), whose checks name branches, the gate's read at #70's head selects c1's three
-// open heads, and the ordinary read then places the checks. Each step of the ordinary read that can
-// fail, failed in turn (GateReader.faults), answers an error that carries the planted one, in the
-// step's own words, with CIHeads 3 and nothing else, as the failed carry of the owner's acceptance
-// does (TestTheGateKeepsTheHeadsItSelectedWhenALaterReadFails): the read itself, its comparison, the
-// resolve of the issue's repository and the issue's attributed heads.
-func TestTheGateAnswersEachFailedStepOfItsOrdinaryReadWithTheHeadsAlone(t *testing.T) {
+// TestTheGateAnswersAFailedStoredHeadsReadWithTheHeadsAlone: on the part rig (newPartCIGateRig),
+// whose checks name branches, the gate's read at #70's head selects c1's three open heads, and the
+// read of #70's stored head then places the checks. That read, failed (GateReader.faults), answers
+// an error that carries the planted one, with CIHeads 3 and nothing else, as the failed carry of the
+// owner's acceptance does (TestTheGateKeepsTheHeadsItSelectedWhenALaterReadFails).
+func TestTheGateAnswersAFailedStoredHeadsReadWithTheHeadsAlone(t *testing.T) {
 	t.Parallel()
 	r := newPartCIGateRig(t)
 	if got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70); err != nil || !got.Read || got.CIHeads != 3 {
-		t.Fatalf("with no step failed the gate answers %+v (%v); want a read with CIHeads 3", got, err)
+		t.Fatalf("with no read failed the gate answers %+v (%v); want a read with CIHeads 3", got, err)
 	}
-	for _, row := range []struct {
-		step string
-		// says is what the step's error says: the planted error's words, and the step's own where it
-		// has an error of its own.
-		says string
-	}{
-		{step: "ordinary read", says: "the planted failure of the ordinary read"},
-		{step: "comparison", says: "read the checks of " + r.issue + ": the ordinary read answered no comparison\nthe planted failure of the comparison"},
-		{step: "resolve", says: "read the repository of " + r.issue + ": the resolve did not answer\nthe planted failure of the resolve"},
-		{step: "attributed heads", says: "the planted failure of the attributed heads"},
-	} {
-		planted := errors.New("the planted failure of the " + row.step)
-		r.gate.faults = map[string]error{row.step: planted}
-		got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70)
-		if want := (mergebot.IssueResults{CIHeads: 3}); !errors.Is(err, planted) || err.Error() != row.says || !reflect.DeepEqual(got, want) {
-			t.Errorf("with the %s failed the gate answers %+v (%v); want an error that says %q, with %+v", row.step, got, err, row.says, want)
-		}
+	planted := errors.New("the planted failure of the stored heads")
+	r.gate.faults = map[string]error{"stored heads": planted}
+	got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70)
+	if want := (mergebot.IssueResults{CIHeads: 3}); !errors.Is(err, planted) || !reflect.DeepEqual(got, want) {
+		t.Errorf("with the stored heads' read failed the gate answers %+v (%v); want the planted error with %+v", got, err, want)
 	}
 }

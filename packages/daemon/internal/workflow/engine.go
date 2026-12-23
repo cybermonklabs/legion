@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -67,6 +66,11 @@ type Config struct {
 	// in an engine built without it, judges every owner whose report explains no wait silent at
 	// the fire.
 	WorkerSilence time.Duration
+	// LaunchFailureLimit is the deployment's `launch_failure_limit` (config.Config.LaunchFailureLimit):
+	// the number of times the sessions of one run of a step may end, whenever each ended, before the
+	// workflow core owes that step's entry no more (the core's worker_lost). Zero takes the
+	// shipped 3 (launchFailureLimit).
+	LaunchFailureLimit int
 	// ProductionCheckBound is how long a production check runs from its opening before its last
 	// look (config.Config.ProductionCheckBound, `production_check_hours`): the check's bound_at is
 	// its open plus this. Zero takes the shipped 14 days.
@@ -81,13 +85,12 @@ type Config struct {
 	// none, and of a task whose block names neither steps nor a sub-owner. Nil takes the steps of
 	// a project that names none.
 	DefaultSteps []plan.Step
-	// Deployment is the roles a step may name, each with its type, its model and its harness, as
-	// the deployment this engine is given defines them, with the models it lists: a stored step
-	// takes the type plan.RolesOf gives its role, the plan's own role's before the deployment's
-	// (planSteps), and a task with a step of a role neither it nor the plan in force defines, or of
-	// a role of the plan on a model it does not list, stops (Walk.lostAt). A Config that sets no
-	// roles takes Legion's own (plan.BuiltinRoles). The daemon gives its engine the settings'
-	// deployment (config.Config.Deployment): Legion's own roles and each role of `roles`.
+	// Deployment is Legion's roles a step may name, each with its type, its model and its harness,
+	// with the models the deployment lists: a stored step takes the type plan.RolesOf gives its
+	// role, the plan's own role's before Legion's (planSteps), and a task with a step of a role of
+	// the plan on a model it does not list stops (Walk.lostAt). A Config that sets no roles takes
+	// Legion's own (plan.BuiltinRoles). The daemon gives its engine the settings' deployment
+	// (config.Config.Deployment): Legion's own roles with their harnesses and the listed models.
 	Deployment plan.Deployment
 	Clock      func() time.Time
 	// ReviewAppLogin is the review App's bot login (<slug>[bot]) from its boot token lease. A review
@@ -259,10 +262,9 @@ type Config struct {
 // Engine interprets the table of each issue's walk (Walk: Table, or the table of its plan's line)
 // and writes only records and outbox rows through the supplied Store.
 type Engine struct {
-	store      record.Store
-	cfg        Config
-	log        *slog.Logger
-	claimRoles []claim.Role
+	store record.Store
+	cfg   Config
+	log   *slog.Logger
 	// droppedSettlements is the identities of the checks settlements whose drop checks has logged,
 	// the last intake.DroppedSettlementsKept of them (logDroppedSettlement). It is marked once a
 	// fact's transaction commits, and facts commit on each consumer's goroutine and the API's, so
@@ -287,9 +289,8 @@ var _ intake.Handler = (*Engine)(nil)
 
 // New constructs a workflow engine, taking the shipped production check bound, default steps,
 // deployment and clock for every one of them a caller omits, and the daemon's own slot rule
-// (record.MainRule) where it names none. A deployment it takes is a fresh map of Legion's own roles
-// for each engine, so a role one engine adds reaches no other. The engine settles its issues
-// through the workflow core core builds over it (CoreDoor).
+// (record.MainRule) where it names none. The engine settles its issues through the workflow
+// core built by core (CoreDoor).
 func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engine {
 	if cfg.ProductionCheckBound <= 0 {
 		cfg.ProductionCheckBound = 336 * time.Hour
@@ -310,7 +311,7 @@ func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engin
 		log = slog.Default()
 	}
 	cfg.SlotRule = cfg.SlotRule.OrMain()
-	e := &Engine{store: store, cfg: cfg, log: log, claimRoles: pods.ClaimRolesOf(cfg.Deployment),
+	e := &Engine{store: store, cfg: cfg, log: log,
 		droppedSettlements: intake.NewRecentKeys[intake.SettlementIdentity](intake.DroppedSettlementsKept)}
 	e.coreEvents = core(store, e)
 	return e
@@ -338,12 +339,6 @@ func (e *Engine) ExperimentSource() func(uint64) (uint64, error) { return e.cfg.
 // are one pull request there as they are here.
 func (e *Engine) RepositoryRenames() ghrepo.Renames { return e.cfg.RepositoryRenames }
 
-// Deployment is the roles a step may name as this engine holds them (Config.Deployment, Legion's
-// own where its Config set none): the deployment the engine judges a lost role by (lostRole). The
-// daemon's outbox takes it from the running engine to judge each queued merge-forward message
-// (MergeForwardAt), whichever daemon wrote the row.
-func (e *Engine) Deployment() plan.Deployment { return e.cfg.Deployment }
-
 // Apply changes workflow-owned phase state for one durable intake fact. It never performs I/O;
 // every externally visible consequence is an outbox row committed with the record change.
 //
@@ -362,7 +357,10 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	// An architect's request is judged again on the record as the fact reads it before anything
 	// else (requestRefusal); its refusal writes nothing and is left unspent. It comes first so that
 	// a request whose architect no longer owns the issue, or whose generation the issue has left, is
-	// answered that, and is never answered the hold below, whose words name the plan's tasks.
+	// answered that, and is never answered the hold below, whose words name the plan's tasks. The
+	// architect's move back names no generation here: the workflow core fences its generation and
+	// run (BACKWARD_STALE_GENERATION, BACKWARD_STALE_ENTRY), and the core steps nothing of a held
+	// issue, so a stale move back of a held issue is answered the hold.
 	if refusal, err := e.requestRefusal(ctx, tx, fact); err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
 	}
@@ -448,6 +446,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.closed(ctx, tx, fact)
 	case intake.PullRequestBranchReadDone:
 		return e.pullRequestBranchRead(ctx, tx, fact)
+	case intake.StackedCarryReadDone:
+		return e.stackedCarryRead(ctx, tx, fact)
 	case intake.PullRequestDequeued:
 		return e.dequeued(ctx, tx, fact)
 	case intake.PullRequestReviewRequests:
@@ -574,8 +574,7 @@ var binaryUnits = []string{"KiB", "MiB", "GiB", "TiB", "PiB", "EiB"}
 // hold's words are written, which its refusals (acceptanceHold.refusal), the words naming what
 // holds a parent before its retro (acceptanceHold.holding) and that parent's retro-held notice
 // (retroHeldNotice) all read. So a hold added to acceptanceHeld is written here for each of them,
-// which TestEveryAcceptanceHoldRefusesBothActs holds every entry to, and one the table misses for
-// an act still refuses that act (acceptanceHold.refusal).
+// and one the table misses for an act still refuses that act (acceptanceHold.refusal).
 var acceptanceHolds = map[string]holdTexts{
 	signOffChildInWorkflow: {
 		holding: beneathHolding,

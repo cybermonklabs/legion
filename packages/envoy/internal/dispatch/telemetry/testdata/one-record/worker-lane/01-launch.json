@@ -17,6 +17,27 @@
         "model": "",
         "release": "legion-v52.0.0",
         "start": "fresh"
+      },
+      {
+        "kind": "notice",
+        "issue": "WK-2",
+        "role": "architect",
+        "notice": "phase-finished",
+        "reason": "phase finished",
+        "text_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      {
+        "kind": "send_back",
+        "issue": "WK-2",
+        "role": "tester",
+        "from": "testing",
+        "to": "implementing",
+        "reason": "tester_failed",
+        "text_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      {
+        "kind": "tick",
+        "state_seq": 7
       }
     ]
   }

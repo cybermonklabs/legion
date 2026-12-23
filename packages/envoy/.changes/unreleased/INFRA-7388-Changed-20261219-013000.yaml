@@ -61,12 +61,9 @@ body: |-
   record is missing, overflowed, not whole or lacks a needed suite's facts, the check fails with
   the case and reason `record_undecided`, which replaces `snapshot_undecided`, and the results stay
   read, so a lower pull request that conflicts is judged. A record gap is never `read_failed` at
-  the gate; a failed read of the record and the gate's other failed reads, of a commit's pull
-  requests and of branches, stay `read_failed`. The gate's read naming no commit, made where a
-  check names branches, decides from the record too and lists no check run, where it listed them
-  as the results routes do, and reads the record at the judged pull request's head alone, the one
-  subject the gate takes; a record gap there reads `record_undecided`. The gate logs each such
-  check at INFO, and each `ambiguous` one whose suite's earlier attempts the record does not hold,
+  the gate; a failed read of the record stays `read_failed`. The gate reads the record at the
+  judged pull request's head alone, the one subject it takes. It logs each check the record cannot
+  decide at INFO, and each `ambiguous` one whose suite's earlier attempts the record does not hold,
   with the fact the record lacks (`dispatch: merge gate: the listener's CI record cannot decide a
   check`); each check a failed read decides, with the read and its cause (`dispatch: merge gate: a
   read that failed decides a check, so the issue's results are not read`); and, for each read at a

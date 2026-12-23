@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-load("//bazel/images:tags.bzl", "IMAGE_TAGS")  # keep
 
 go_library(
     name = "telemetry",
@@ -7,6 +6,7 @@ go_library(
         "client.go",
         "migrate.go",
         "reader.go",
+        "reads.go",
         "run.go",
     ],
     # The schema by the package's own //go:embed pattern (schema/*.up.sql), so a new migration
@@ -16,6 +16,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/pgmigrate",
     ],
 )
@@ -27,17 +28,109 @@ go_library(
 #
 # Tests within a part are serial. They reuse one pair of servers and start
 # with fresh databases and streams; tests that use the reader start their own.
+#
+# The stored timeline's case (timeline_stored_test.go) waits out the refresh's 10-second margin at
+# each of its steps, and the volume case (timeline_volume_test.go) fills a store of 7 million rows,
+# on servers of its own sized 2 GiB, and stores every issue's timeline before it reads; each has a
+# named part, the volume case's under the eternal timeout (CONTAINER_PART_TIMEOUTS). The review
+# rounds' read (review_rounds_test.go) and the deliveries' projection read
+# (projection_by_kind_time_test.go) each fill a store of 160,000 rows or more in one insert, which
+# went past the 819 MiB cap of a 1 GiB server in CI on servers of their own too (run 51155846925):
+# each runs on servers of its own sized 2 GiB, in a named part. The review rounds' other cases ran
+# part 9 past its timeout (run 51155846925), and the timeline's figures by issue type part 1: each
+# has a named part too.
+# The GitHub use views' thirty days (github_use_test.go) write 482,146 messages and compare each
+# view with its view of before. In part 1, after the two GitHub use cases before it on the same
+# server, its writes and compares went past the 819 MiB cap of the 1 GiB server in CI (runs
+# 51197649671, 51202484272, 51207000441 and 51221625637): it has a named part, on servers of its
+# own at the same cap.
+# Dispatch's reads (dispatch_reads_test.go), each case of which stores the reads' fixture and reads
+# it as Dispatch's login, have a named part too.
 # keep
 CONTAINER_PARTS = {
+    "telemetry_containers_acceptance_edges_test": [
+        "TestAStackedPrerequisiteIsABlockedByEdge",
+        "TestLegionReaderReadsTheResultsDeploysAndEdgesOfAPublicProjectAlone",
+        "TestTheCheckResultsOfAnIssue",
+        "TestTheDeploysAnnouncedOnAnIssue",
+    ],
     "telemetry_containers_one_record_test": [
         "TestOneRecord",
     ],
+    "telemetry_containers_design_gate_test": [
+        "TestADesignGateChangeOfNoStepEndsEveryStepsGateSpan",
+    ],
+    "telemetry_containers_prerequisite_edges_test": [
+        "TestAStackedPullRequestIsABlockedByEdgeWithNoLink",
+        "TestLegionReaderReadsTheStackEdgesOfAPublicProjectAlone",
+    ],
+    "telemetry_containers_project_deploys_test": [
+        "TestEveryDeployOfAProjectsRepositories",
+        "TestLegionReaderReadsTheDeploysOfAPublicProjectAlone",
+    ],
+    "telemetry_containers_timeline_refresh_test": [
+        "TestTheStoredTimelineFollowsEachChange",
+    ],
+    "telemetry_containers_handoff_waits_test": [
+        "TestAHandOffThatWaitsKeepsItsVisitOpenWithItsWaits",
+        "TestAStageEndedWithNoExitCodeEndsItsVisit",
+        "TestAStepRunAndItsOverlappingLaunchAreOneVisit",
+    ],
+    "telemetry_containers_check_attempts_test": [
+        "TestACheckResultIsItsRecordingIssuesOwn",
+        "TestAPrivateChecksResultReachesNoPublicVisit",
+        "TestAVisitLinksTheNextComparableCheck",
+        "TestCheckResultsKeepTheRowIssueFactsKeeps",
+        "TestEveryCheckRunHasItsStageRecord",
+    ],
+    "telemetry_containers_timeline_volume_test": [
+        "TestTheTimelineReadsOneIssueInUnderASecond",
+    ],
+    "telemetry_containers_timeline_unknown_test": [
+        "TestAStageVisitAcrossAnIntervalReadsUnknownForTheTimeItCoversAlone",
+        "TestAnUnknownIntervalChangesOnlyTheTimeItCovers",
+        "TestTheMigrationMarksTheIssuesOfTheUnknownRowsStoredBeforeIt",
+        "TestTheTimelineReadsTheHistoryLoadsUnknownIntervals",
+    ],
+    "telemetry_containers_dispatch_reads_test": [
+        "TestALimitedMembersBoardReadsNoNumberOfAHiddenProject",
+        "TestDispatchsIssueFiguresAreEachIssuesStoredSegmentsAndVisits",
+        "TestLegionReaderReadsNoDispatchNumberOfAPrivateProject",
+        "TestTheBoardReadWithoutTheViewersFilterFindsTheHiddenProjectsNumbers",
+        "TestTheLeadTimesRunFromEachCreditedPullRequestsOpeningToItsMerge",
+        "TestTheProjectCIViewsCountEachRunAndJobByItsNewestAction",
+    ],
+    "telemetry_containers_issue_prs_test": [
+        "TestAnIssuesPullRequestsKeepEveryCreditedPullRequest",
+    ],
+    "telemetry_containers_review_rounds_test": [
+        "TestAMergeKeepsTheEarliestDeliveryOfAReview",
+        "TestLegionReaderReadsTheReviewRoundsOfAPublicProjectAlone",
+        "TestTheReviewRoundsOfAnIssue",
+    ],
+    "telemetry_containers_review_rounds_read_test": [
+        "TestOneIssuesReviewRoundsReadItsOwnPullRequests",
+    ],
+    "telemetry_containers_deliveries_projection_test": [
+        "TestAClosedPullRequestReadReadsTheKindTimeProjection",
+    ],
+    "telemetry_containers_timeline_figures_test": [
+        "TestTheTimelinesFiguresByIssueType",
+    ],
+    "telemetry_containers_linear_views_test": [
+        "TestTheLinearViewsGiveTheQuadraticViewsRows",
+    ],
+    "telemetry_containers_linear_views_claims_test": [
+        "TestTheRefreshStoresIssuesOfTenThousandClaimChanges",
+    ],
     "telemetry_containers_1_test": [
         "TestGithubUseViewsAnchorWindowOnVisibleHours",
-        "TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits",
         "TestLegionReaderReadsNoGithubUseRowOfAProjectNotMarkedPublic",
         "TestStoreFixtureResetsTheDatabaseAndStreams",
         "TestTheBusWriterReachesEveryTypedTableThroughBusIn",
+    ],
+    "telemetry_containers_github_use_volume_test": [
+        "TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits",
     ],
     "telemetry_containers_2_test": [
         "TestAPrivateProjectsRowsReachNoViewLegionReaderReads",
@@ -70,24 +163,176 @@ CONTAINER_PARTS = {
         "TestTheSchemaLoginHoldsNoSettingsProfileGrant",
     ],
     "telemetry_containers_7_test": [
+        "TestLegionReaderReadsTheTimelineOfAPublicProjectAlone",
+        "TestTheTimelineOfAFarmRunIssue",
+        "TestTheTimelineOfALegionRunIssue",
+        "TestTheTimelineOfStepsAReopenAndAnOpenVisit",
+    ],
+    "telemetry_containers_8_test": [
+        "TestAGithubDeliveryInsertReadsOnlyItsPullRequestsCredits",
+        "TestALiveDispatchEventOutranksItsHistoryCopy",
+        "TestAVisibilityChangeOnlyInHistoryGuardsTheReaders",
+        "TestLegionReaderReadsNoCICopyOfAPrivateRepository",
+        "TestTheHistoryCheckFindsACrossKeyPairUntilTheRepair",
+    ],
+    "telemetry_containers_9_test": [
+        "TestEachVisitNamesItsWorkflowVersion",
+        "TestGitHubCIReceiptsStayOutOfDeliveryAndCIFacts",
         "TestGithubRefusedHourlyGivesTheRowsOfOneInstantWhicheverViewReadsTheClockFirst",
+        "TestIssueFactsKeepARepairCommentWhole",
+        "TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot",
+        "TestTwoRepositoriesOfOneNameReadAsTwo",
+    ],
+    "telemetry_containers_10_test": [
+        "TestIssueCIWaitUnsplitOverlap",
+        "TestIssueCIWaitClassifiesOpenParentAttempt",
+        "TestIssueCIWaitClassifiesNonRunningAndInvalid",
+        "TestIssueCIWaitTracksQueuedStatus",
+    ],
+    "telemetry_containers_11_test": [
+        "TestIssueCIWaitsIncludeEveryHeadAndUnionOverlaps",
+        "TestIssueCIWaitsKeepMissingQueueTimeUnknown",
+        "TestIssueCIWaitPublicTotalHidesPrivateJobs",
+        "TestIssueCIWaitUnknownAttemptDoesNotInventJoblessTime",
+    ],
+    "telemetry_containers_12_test": [
+        "TestIssueCIWaitReconcilesRunAttemptByStart",
+        "TestIssueCIWaitUnknownParentAttemptStaysUnknown",
+        "TestIssueCIWaitUnionsManyJobs",
+        "TestIssueCIWaitTreatsLaterMarkerAsUnknown",
+        "TestStageVisitSegmentsAddUpToTheVisit",
+    ],
+    "telemetry_containers_13_test": [
+        "TestIssueCIWaitMarksStaleOpenUnknown",
+    ],
+    "telemetry_containers_14_test": [
+        "TestStageVisitSegmentsSpecLockFollowsTheDesignGateChanges",
+        "TestStageVisitSegmentsReadManyJobsUnderTheReaderLimits",
+    ],
+    "telemetry_containers_49_test": [
+        "TestLegionReaderReadsRepositoryCIOfAPublicRepositoryAlone",
+        "TestRepositoryCIQueueReworkRunnerMinutesAndMerges",
+        "TestRepositoryCIWaitsSplitIntoTheirCriticalPaths",
+        "TestTheCIJobsTableTypesEachJobsStepsRunnerGroupAndDefaultBranch",
+    ],
+    "telemetry_containers_50_test": [
+        "TestRepositoryCIHeadsKeepTheirPushRunsAndStartWhateverTheWindow",
+        "TestRepositoryCIPricesListCountsCeilingsAndCompleteness",
+        "TestTheRequestOfARunOutlivesItsCompletedDelivery",
+    ],
+    "telemetry_containers_ci_wait_volume_test": [
+        "TestIssueCIWaitReadsWithinReaderLimitsAtVolume",
+    ],
+    "telemetry_containers_versions_blockers_test": [
+        "TestLegionReaderReadsTheVersionsPromptsAndWaitsOfAPublicProjectAlone",
+        "TestTheHoursIssuesWaitedOnABlocker",
+        "TestThePromptsCountDeliveriesNotSends",
+        "TestTheReleaseAResumedSessionLoaded",
+        "TestTheSpecAndPlanVersionsOfAnIssue",
     ],
 }
 
-CONTAINERS = [test for tests in CONTAINER_PARTS.values() for test in tests]
+# The regular parts took at most 205.2 s in an uncached native run. Give the shorter
+# parts less time. The volume part took 451.8 s and needs a large test's budget.
+# keep
+_PART_BUDGETS = {
+    "telemetry_containers_50_test": ("medium", 150),
+    "telemetry_containers_ci_wait_volume_test": ("medium", 120),
+    "telemetry_containers_issue_prs_test": ("medium", 120),
+    "telemetry_containers_linear_views_claims_test": ("medium", 120),
+    "telemetry_containers_prerequisite_edges_test": ("medium", 120),
+    "telemetry_containers_project_deploys_test": ("medium", 120),
+    "telemetry_containers_timeline_volume_test": ("large", 840),
+}
+
+_MEDIUM_BUDGET = ("medium", 300)
+
+_TIMEOUT_FOR_SIZE = {
+    "medium": "moderate",
+    "large": "long",
+}
+
+# The parts that reserve more memory than the 1,500 MB below: the claims case's ClickHouse runs on
+# 4 GiB (linearViewsClickHouseMemory), and its controls take a query to its 2,000,000,000-byte
+# limit over the server's own 540 to 760 MiB (volumeClickHouseMemory's comment): 2.7 GiB, with a
+# tenth more 3,000 MB.
+# keep
+CONTAINER_PART_MEMORY = {
+    "telemetry_containers_linear_views_claims_test": 3000,
+}
+
+_CLICKHOUSE_SERVICE = {
+    "telemetry_containers_ci_wait_volume_test": "clickhouse_volume",
+    "telemetry_containers_deliveries_projection_test": "clickhouse_volume",
+    "telemetry_containers_linear_views_claims_test": "clickhouse_claims",
+    "telemetry_containers_review_rounds_read_test": "clickhouse_volume",
+    "telemetry_containers_timeline_volume_test": "clickhouse_volume",
+}
+
+# The tests on a store of two ClickHouse replicas and one Keeper (no_loss_test.go), which
+# packages/envoy/scripts/telemetry-rig.sh --replicas 2 runs, each list a part of its own below.
+# TestNoLoss holds both servers down for five minutes. The combined part waits out a two-minute
+# duplicate window after testing replica restarts. Both need more time than the controls alone.
+# keep
+TWO_REPLICA_PARTS = {
+    "telemetry_containers_no_loss_test": [
+        "TestNoLoss",
+    ],
+    "telemetry_containers_no_loss_controls_test": [
+        "TestNoLossControls",
+    ],
+    "telemetry_containers_two_replicas_test": [
+        "TestNoLossCICases",
+        "TestTwoReplicaRig",
+    ],
+}
+
+CONTAINERS = [test for parts in [
+    CONTAINER_PARTS,
+    TWO_REPLICA_PARTS,
+] for tests in parts.values() for test in tests]
 
 go_test(
     name = "telemetry_test",
     srcs = [
+        "acceptance_edges_test.go",
+        "ci_wait_test.go",
+        "ci_wait_volume_test.go",
         "design_gate_golden_test.go",
+        "dispatch_reads_test.go",
+        "dispatch_record_golden_test.go",
         "export_test.go",
+        "github_deliveries_public_test.go",
         "github_rate_example_test.go",
         "github_rate_test.go",
+        "github_repository_ids_test.go",
         "github_use_instant_test.go",
         "github_use_test.go",
+        "issue_facts_body_test.go",
+        "linear_views_test.go",
+        "no_loss_test.go",
+        "prerequisite_edges_test.go",
+        "project_deploys_test.go",
+        "projection_by_kind_time_test.go",
+        "repository_ci_test.go",
+        "review_rounds_test.go",
         "store_schema_test.go",
         "store_test.go",
         "telemetry_test.go",
+        "timeline_checks_test.go",
+        "timeline_design_gate_test.go",
+        "timeline_fixture_test.go",
+        "timeline_pull_requests_test.go",
+        "timeline_stored_test.go",
+        "timeline_test.go",
+        "timeline_unknown_test.go",
+        "timeline_visit_records_test.go",
+        "timeline_volume_test.go",
+        "timeline_waits_test.go",
+        "versions_blockers_test.go",
+        "visit_segments_test.go",
+        "visit_versions_test.go",
+        "worker_lane_golden_test.go",
     ],
     # The container cases are the telemetry_containers_*_test parts'.
     args = [
@@ -95,15 +340,26 @@ go_test(
         anchored(CONTAINERS),
     ],  # keep
     # TestTheReferencePageListsEveryColumn reads the page, a top-level document test_files leaves out.
-    # TestTheDesignGateCaseIsWhatTheDaemonsStateLanePublishes reads the daemon's state lane golden.
+    # TestTheDesignGateCaseIsWhatTheDaemonsStateLanePublishes reads the daemon's state lane golden, and
+    # TestTheWorkerEventsCaseIsTheMessageTheDaemonPublishes the daemon's worker-events golden and the
+    # shared outbox key fixture; dispatch_record_golden_test.go holds the dispatch-record case to the
+    # outbox's events.
     data = [
         "REFERENCE.md",
         "//packages/contracts:fixtures/daemon-api/state-events.json",
+        "//packages/contracts:fixtures/daemon-api/worker-events.json",
+        "//packages/contracts:fixtures/dedupe-keys.json",
+        "//packages/contracts:fixtures/dispatch-events/plan-recorded.json",
+        "//packages/contracts:fixtures/dispatch-events/step-recorded.json",
     ],  # keep
     embed = [":telemetry"],
     deps = [
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
+        "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
@@ -111,63 +367,99 @@ go_test(
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testnatsstream",
+        "@com_github_google_uuid//:uuid",
         "@com_github_nats_io_nats_go//:nats_go",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
 
 # The cases' recorded events, for the tests of the routes that publish them (cmd/dispatch's boot
-# test and cmd/listener's route test).
+# test and cmd/listener's route test), and the github_rate example the event store's backup test
+# stores (infra/eventstore's clickhouselive test).
 filegroup(
     name = "testdata",
     srcs = glob(["testdata/**"]),
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/infra/eventstore:__pkg__",
     ],
 )
 
-# Each part starts one ClickHouse and one NATS from .github/ci-images.yaml.
-# Tests start their own Redpanda Connect reader when they need it.
-# The images are loaded under the tags bazel/images/tags.bzl gives them;
-# TELEMETRY_STORE_IMAGE_HELPER names the helper that starts the containers.
+# Each part runs a ClickHouse and a JetStream service. Tests run the pinned reader
+# binary after their migrations, and stop or restart it where the case requires it.
 # Each part holds REFERENCE.md, which TestTheReferencePageListsEveryColumn reads.
 # resources:memory: its ClickHouse containers held 1,341 MB at once (676 and 665 MB in run
 # 50601219288's test-arm64 (11), its leg's `ci-leg: machine` line at 08:47:04Z, while it was the
 # leg's only test; 1,337 MB in run 50592398535's test-arm64 (9) at 07:04:28Z), a lower bound, since
 # the line lists three processes and its NATS and Redpanda Connect containers were not among them;
 # with a tenth more (INFRA-6469). Bazel would otherwise count a medium test's 100 MB.
+# The timeline volume part's ClickHouse runs on 2 GiB, but on CI run 50703801985's test-arm64 (2) (job
+# 156460792425, https://github.com/cybermonklabs/legion/actions/runs/50703801985), beside other
+# actions, its leg's `ci-leg: machine` lines show its
+# ClickHouse server process at most 1,137 MB (01:16:18Z) and its Redpanda Connect process 200 MB
+# (01:19:05Z): 1,337 MB, with a tenth more 1,471 MB, inside the same reservation.
+# The CI volume part, the review rounds' read part and the deliveries' projection part have the same
+# ClickHouse cap; their peak memory use may differ (the two reads' fills asked for 846 and 791 MiB
+# of their 1 GiB servers in run 51155846925, one server each).
 # .github/scripts/go_name_lists.py checks the reservation on every public part.
 # keep
 [
     go_test_part(
         name = name,
+        size = budget[0],
+        timeout = _TIMEOUT_FOR_SIZE[budget[0]],
         of = "telemetry_test",
         args = [
             "-test.run",
             anchored(cases),
         ],
-        data = [
-            "REFERENCE.md",
-            "//packages/envoy/internal/eventstoreimage",
-        ],
-        env = {
-            "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
-            "TELEMETRY_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
-            "TELEMETRY_READER_IMAGE": IMAGE_TAGS["//bazel/images:ci_redpanda_connect"],
-            "TELEMETRY_STORE_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/eventstoreimage)",
-        },
-        images = [
-            "//bazel/images:ci_clickhouse_server",
-            "//bazel/images:ci_nats_2_15_4_alpine",
-            "//bazel/images:ci_redpanda_connect",
+        data = ["REFERENCE.md"] + (glob(["schema/*.up.sql"]) if name in [
+            "telemetry_containers_github_use_volume_test",
+            "telemetry_containers_1_test",
+            "telemetry_containers_3_test",
+            "telemetry_containers_4_test",
+            "telemetry_containers_5_test",
+            "telemetry_containers_7_test",
+            "telemetry_containers_9_test",
+        ] else []),
+        deadline = budget[1],
+        services = [
+            _CLICKHOUSE_SERVICE.get(name, "clickhouse"),
+            "nats_event_store",
         ],
         tags = [
-            "requires-docker",
-            "resources:memory:1500",
+            "resources:memory:%d" % CONTAINER_PART_MEMORY.get(name, 1500),
         ],
     )
     for name, cases in CONTAINER_PARTS.items()
+    for budget in [_PART_BUDGETS.get(name, _MEDIUM_BUDGET)]
+]
+
+# The parts of the two-replica tests: as the parts above, with two ClickHouse servers capped at
+# 1 GiB each and a Keeper beside them, so each reserves twice what a part of one server does.
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "large",
+        timeout = "long",
+        of = "telemetry_test",
+        args = [
+            "-test.run",
+            anchored(cases),
+        ],
+        data = ["REFERENCE.md"],
+        deadline = 480 if name == "telemetry_containers_no_loss_controls_test" else 840,
+        services = [
+            "clickhouse_replicas",
+            "nats_event_store",
+        ],
+        tags = [
+            "resources:memory:3000",
+        ],
+    )
+    for name, cases in TWO_REPLICA_PARTS.items()
 ]
 
 # The event store's schema, which //packages/envoy:edited_migrations compares with the base's:

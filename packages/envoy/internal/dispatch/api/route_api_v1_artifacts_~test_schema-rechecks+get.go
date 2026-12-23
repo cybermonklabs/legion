@@ -7,9 +7,11 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	Method:      http.MethodGet,
-	Pattern:     "/api/v1/artifacts/_test/schema-rechecks",
-	Auth:        authAny,
+	Method:  http.MethodGet,
+	Pattern: "/api/v1/artifacts/_test/schema-rechecks",
+	Auth:    authAny,
+	// This process's own re-check counts, no project's row, as its sibling hooks quiesce and rooms.
+	Sight:       sightDeployment,
 	Description: "Test hook: count this process's schema-admission re-check passes and the writable document sockets they closed, and read the live window that paces them.",
 	Handler:     (*server).getSchemaRechecks,
 	TestHook:    true,

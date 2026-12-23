@@ -43,15 +43,19 @@ type checkStateHead struct {
 	mapFailed    error
 }
 
-// checkStatePullRequest is one pull request at a subject's commit: its number, and isFormer, which
-// says the commit is a former head of it, where false says the commit is its current open head.
-// At a commit two pull requests share, the commit can be a former head of one and the current head
-// of the other, so each carries its own. wholeRead is the commit its row's request for a whole
-// read names (pull_request_heads.ci_read_whole_sha, delivery.AttributedHead.CIReadWholeSHA), ""
-// where none stands or the commit is a former head.
+// checkStatePullRequest is one pull request at a subject's commit. Its branch is the
+// current head's applicability branch, even for a former head. Its rowRepo is where
+// the pull request is stored: the parent's repository for a pull request learned
+// through its fork, otherwise the subject's repository. isFormer is per pull request
+// because a commit can be the former head of one and the current head of another.
+// wholeRead is the commit its row's request for a whole read names
+// (pull_request_heads.ci_read_whole_sha, delivery.AttributedHead.CIReadWholeSHA), "" where none
+// stands or the commit is a former head.
 type checkStatePullRequest struct {
 	number    int
+	branch    string
 	isFormer  bool
+	rowRepo   string
 	wholeRead string
 }
 
@@ -65,30 +69,31 @@ type checkStateCI struct {
 	result *displaymodel.CheckResult
 }
 
-// ciExpiry is when the records a read of a subject found leave the CI bucket, by pull request
-// (byPR): one entry for each pull request whose read answered a record, or an overflow, and none
-// for one the bucket holds no record of. Each pull request's records are keyed by its own number,
-// so two pull requests at one commit expire apart.
+// ciExpiry keeps a deadline for each stored row, even when two rows share one CI record.
 type ciExpiry struct {
-	byPR map[int]prExpiry
+	byPR map[checkStatePRRow]prExpiry
+}
+
+type checkStatePRRow struct {
+	repo   string
+	number int
 }
 
 // prExpiry is when one pull request's records at a subject's commit leave the bucket: earliest,
 // when the first of its keys does, and latest, when the last does, both zero where the bucket has
 // no MaxAge (cistore.State.ExpiresAt and LastExpiresAt, or the same of a cistore.OverflowError);
-// multiKey, whether it holds more than one key there; and isFormer, the pull request's own
-// checkStatePullRequest.isFormer.
+// multiKey says whether it holds more than one key; isFormer is specific to the stored row.
 type prExpiry struct {
 	earliest, latest   time.Time
 	multiKey, isFormer bool
 }
 
-// ciWholeReads is what a read of a subject asks of the CI reconcile, by pull request number: ask,
-// each pull request whose row a request for a whole read of the subject's commit is to be set on
-// (delivery.RequestCIWholeReads), and clear, each whose row's request for it is to be cleared
-// (delivery.ClearCIWholeRead).
+// ciWholeReads is what a read of a subject asks of the CI reconcile, by the row a pull request is
+// keyed under (checkStatePRRow): ask, each row a request for a whole read of the subject's commit is
+// to be set on (delivery.RequestCIWholeReads), and clear, each row whose request for it is to be
+// cleared (delivery.ClearCIWholeRead).
 type ciWholeReads struct {
-	ask, clear []int
+	ask, clear []checkStatePRRow
 }
 
 // checkStatesCIAt reads the CI of head's checks CI proves from the listener's record of head, and
@@ -99,10 +104,10 @@ type ciWholeReads struct {
 // Its name is the one its `ci_check` names, trimmed (docs.CheckAttributesOfBlock); the record's
 // runs are matched to it by the key the listener writes that name under (ciSelectRecorded).
 //
-// It reads each pull request's record of head once (delivery.CIRecords.Head), in head's own
-// repository, and writes nothing. The records of every pull request at the commit are folded into
-// one (ciRecordedHeadOf), which answers the same in any order they are read in. A head with no
-// such check reads nothing. The answers are these:
+// Within the head's repository and commit, it reads the record once per pull request number
+// (delivery.CIRecords.Head) and writes nothing. The records of every pull request at the commit
+// are folded into one (ciRecordedHeadOf), which answers the same in any order they are read in.
+// A head with no such check reads nothing. The answers are these:
 //
 //   - A read of the CI checks maps that failed (mapFailed) makes each check unread for the case
 //     read_failed, and the error is that read's: the settle tries again (ciReadSettles).
@@ -155,16 +160,17 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 	at := delivery.NewestHead{Repo: head.repo, HeadSHA: head.sha}
 	labels := make([]string, 0, len(head.pullRequests))
 	numbers := make([]int, 0, len(head.pullRequests))
-	isFormer := make(map[int]bool, len(head.pullRequests))
 	current := false
-	for index, pr := range head.pullRequests {
-		if index == 0 || pr.number < at.Number {
+	for _, pr := range head.pullRequests {
+		current = current || !pr.isFormer
+		if slices.Contains(numbers, pr.number) {
+			continue
+		}
+		if len(numbers) == 0 || pr.number < at.Number {
 			at.Number = pr.number
 		}
 		labels = append(labels, "#"+strconv.Itoa(pr.number))
 		numbers = append(numbers, pr.number)
-		isFormer[pr.number] = pr.isFormer
-		current = current || !pr.isFormer
 	}
 	subject := head.repo
 	if len(labels) > 0 {
@@ -178,7 +184,7 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 		}
 		return answers
 	}
-	expiry := ciExpiry{byPR: map[int]prExpiry{}}
+	var expiry ciExpiry
 	if head.mapFailed != nil {
 		return unread(fmt.Sprintf("Dispatch could not read the CI checks map of %s: %v.", head.repo, head.mapFailed)), expiry, ciWholeReads{}, head.mapFailed
 	}
@@ -193,19 +199,29 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 	reads, failed := readCIRecords(ctx, records, owner, name, numbers, head.sha)
 	var overflowed error
 	held := make(map[int]cistore.State, len(reads))
+	deadlines := make(map[int]prExpiry, len(reads))
 	for _, read := range reads {
 		switch {
 		case read.overflow != nil:
-			expiry.byPR[read.number] = prExpiry{earliest: read.overflow.ExpiresAt, latest: read.overflow.LastExpiresAt,
-				multiKey: read.overflow.MultiKey, isFormer: isFormer[read.number]}
+			deadlines[read.number] = prExpiry{earliest: read.overflow.ExpiresAt, latest: read.overflow.LastExpiresAt, multiKey: read.overflow.MultiKey}
 			if overflowed == nil {
 				overflowed = read.overflow
 			}
 		case read.held:
-			expiry.byPR[read.number] = prExpiry{earliest: read.state.ExpiresAt, latest: read.state.LastExpiresAt,
-				multiKey: read.state.MultiKey, isFormer: isFormer[read.number]}
+			deadlines[read.number] = prExpiry{earliest: read.state.ExpiresAt, latest: read.state.LastExpiresAt, multiKey: read.state.MultiKey}
 			held[read.number] = read.state
 		}
+	}
+	for _, pr := range head.pullRequests {
+		deadline, read := deadlines[pr.number]
+		if !read {
+			continue
+		}
+		if expiry.byPR == nil {
+			expiry.byPR = make(map[checkStatePRRow]prExpiry, len(head.pullRequests))
+		}
+		deadline.isFormer = pr.isFormer
+		expiry.byPR[checkStatePRRow{repo: pr.rowRepo, number: pr.number}] = deadline
 	}
 	switch {
 	case failed != nil:
@@ -245,11 +261,12 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 		}
 		state, found := held[pr.number]
 		settled := found && state.RunsWhole && state.HoldsEverySuite()
+		row := checkStatePRRow{repo: pr.rowRepo, number: pr.number}
 		switch {
 		case settled && pr.wholeRead == head.sha:
-			whole.clear = append(whole.clear, pr.number)
+			whole.clear = append(whole.clear, row)
 		case !settled && needsRead && pr.wholeRead != head.sha:
-			whole.ask = append(whole.ask, pr.number)
+			whole.ask = append(whole.ask, row)
 		}
 	}
 	return answers, expiry, whole, nil

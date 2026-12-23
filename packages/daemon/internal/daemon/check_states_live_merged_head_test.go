@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The case group merged-head-ci: Dispatch keeps the CI runs of each merged pull request's final
@@ -65,6 +67,13 @@ const statesMergedHeadGroup = "merged-head-ci"
 
 // statesMergedHeadRows is the rows of the group, in the order a run makes them.
 var statesMergedHeadRows = []string{"merge-keeps", "redelivery", "unmerged-close", "rerun-after-merge", "rerun-as-github-sends", "unheld-commit", "restart", "record-expired"}
+
+// The group files no issue and drives its pull requests on liveRepo; it runs after
+// ci-results-from-record, as it did when the cases were one list. Its rows wait on two restarts
+// and on its record's age limit, so it takes 15 minutes of the run's deadline.
+func init() {
+	registerStatesCase(statesCase{Name: statesMergedHeadGroup, Order: 15, Bound: 15 * time.Minute, Repo: liveRepo, Run: (*statesProof).mergedHeadCI})
+}
 
 // statesLintJob is the second CI job of merge-keeps, recorded under the second spelling.
 const statesLintJob = "acme-lint"
@@ -191,7 +200,7 @@ func (r *statesProof) mergeKeeps(m *mergedHeadRun) {
 	r.note("read back: the listener settled #%d while it is open; ci_merged_head_runs holds no row at H", pull.number)
 
 	m.merged = pull
-	m.merged.updatedAt, m.merged.closed, m.merged.merged, m.merged.mergedAt = time.Now(), true, true, time.Now()
+	m.merged.updatedAt, m.merged.state, m.merged.merged, m.merged.mergedAt = time.Now(), "closed", true, time.Now()
 	r.github.pull(m.merged)
 	m.mergeDelivery = "merged-head-" + randomSuffix(r.t)
 	merging := time.Now()
@@ -259,7 +268,7 @@ func (r *statesProof) unmergedClose(m *mergedHeadRun) {
 	r.awaitRecord(pull.number, head, "record-held", func(runs map[string]recordRun, _ []string) bool { return len(runs) == 1 })
 	r.awaitSettlement(pull.number, from, "open-settled")
 	closed := pull
-	closed.updatedAt, closed.closed = time.Now(), true
+	closed.updatedAt, closed.state = time.Now(), "closed"
 	r.github.pull(closed)
 	delivery := "merged-head-" + randomSuffix(r.t)
 	r.listener.postAs("pull_request", delivery, pullRequestHook("closed", closed, ""))
@@ -478,8 +487,11 @@ func (r *statesProof) keptPastRecord(m *mergedHeadRun) {
 }
 
 // psql runs query on Dispatch's own database with psql, unaligned, tuples only, fields split by |.
+// psql is killed at the end of testwait's span from this call, and Wait then gives a child that
+// still holds its output a second before it closes the pipe.
 func (r *statesProof) psql(query string) (string, error) {
-	command := exec.Command("psql", "-X", "-q", "-A", "-t", "-F", "|", "-v", "ON_ERROR_STOP=1", "-d", r.dispatch.database, "-c", query)
+	command := exec.CommandContext(testwait.Context(r.t), "psql", "-X", "-q", "-A", "-t", "-F", "|", "-v", "ON_ERROR_STOP=1", "-d", r.dispatch.database, "-c", query)
+	command.WaitDelay = time.Second
 	out, err := command.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
 }
@@ -580,21 +592,6 @@ func (r *statesProof) awaitIntakeIdle(assertion string) {
 			r.fail(assertion, "Dispatch's durable %s did not handle every envelope within %s: %s", statesDeliveryDurable, statesWait, last)
 		}
 		time.Sleep(250 * time.Millisecond)
-	}
-}
-
-// awaitSettlement waits up to statesWait for the listener's settlement of pull request number at
-// or after from, and ends the row at assertion where none comes.
-func (r *statesProof) awaitSettlement(number int, from time.Time, assertion string) statesSettlement {
-	deadline := time.Now().Add(statesWait)
-	for {
-		if settled := r.bus.settlementsOf(number, from); len(settled) > 0 {
-			return settled[0]
-		}
-		if time.Now().After(deadline) {
-			r.fail(assertion, "the listener published no settlement of #%d within %s", number, statesWait)
-		}
-		time.Sleep(200 * time.Millisecond)
 	}
 }
 

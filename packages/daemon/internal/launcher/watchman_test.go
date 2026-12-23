@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // watchmanHelperEnv carries TestWatchmanHelper's plan, and marks the helper child TestMain runs with
@@ -68,8 +70,9 @@ const watchmanDefaultStateRoot = "/usr/local/var/run"
 // launcher clones it into namespaces of its own, and it reads what it would have been given on the
 // command line from its environment. It exits rather than returning, so nothing of the test
 // framework is written on the output the launcher copies into its log.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestWatchmanHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	body := os.Getenv(watchmanHelperEnv)
 	if body == "" {
 		return
@@ -128,9 +131,9 @@ func watchmanClock(t *testing.T, ws string) string {
 // tree, as it does with no watchman. watchman runs where every directory a role's namespace covers
 // is empty, so a trigger any client of the socket registers, which watchman runs as itself, reads
 // no role's files. A watchman that ends is started again, and the launcher's end ends it.
+//
+//nolint:paralleltest // it writes the package variables watchmanLaunch, containerInit, the role layout and watchmanRestartDelay.
 func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing.T) {
-	// Not parallel: it writes the package variables watchmanLaunch, containerInit, the role layout
-	// and watchmanRestartDelay.
 	requireRoleNamespaces(t)
 	program := requireWatchman(t)
 	tmp := useWatchmanHelper(t)
@@ -212,7 +215,7 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 	// one for a new file.
 	client := func(stdin string, args ...string) string {
 		t.Helper()
-		cmd := exec.Command(program, append(append([]string{"--no-spawn", "--no-pretty"}, watchmanPaths(root, root, sock)...), args...)...)
+		cmd := exec.CommandContext(testwait.Context(t), program, append(append([]string{"--no-spawn", "--no-pretty"}, watchmanPaths(root, root, sock)...), args...)...)
 		cmd.Env, cmd.Dir, cmd.Stdin = fixtureenv.Isolated(gitHome), root, strings.NewReader(stdin)
 		output, err := cmd.Output()
 		if err != nil {
@@ -227,7 +230,7 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 	// A role's jj: told the socket, it reads a planted edit through watchman, whose clock it keeps.
 	jj := func(sockAt string, args ...string) string {
 		t.Helper()
-		cmd := exec.Command("jj", append([]string{`--config=fsmonitor.backend="watchman"`, "--config=git.abandon-unreachable-commits=false"}, args...)...)
+		cmd := exec.CommandContext(testwait.Context(t), "jj", append([]string{`--config=fsmonitor.backend="watchman"`, "--config=git.abandon-unreachable-commits=false"}, args...)...)
 		cmd.Env, cmd.Dir = append(f.run.Env, WatchmanSockVariable+"="+sockAt), f.ws
 		output, err := cmd.CombinedOutput()
 		if err != nil {
@@ -350,8 +353,9 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 
 // A launcher that is not its container's first process, or whose working directory is no issue
 // workspace, serves no watchman: it says why in one line and tells its generations no socket.
+//
+//nolint:paralleltest // it writes the package variable containerInit.
 func TestALauncherServesNoWatchmanWhereThePodHasNoIssueWorkspace(t *testing.T) {
-	// Not parallel: it writes the package variable containerInit.
 	for _, tc := range []struct {
 		name, says string
 		first      bool
@@ -373,6 +377,40 @@ func TestALauncherServesNoWatchmanWhereThePodHasNoIssueWorkspace(t *testing.T) {
 				t.Errorf("serveWatchman = %q, log %q; want no socket and a line holding %q", sock, log.String(), tc.says)
 			}
 		})
+	}
+}
+
+// A virtual-mode pod's launcher serves no watchman: its workspace is under the virtual root, and a
+// virtual workspace's working copy runs no file monitor. The workspace here is a real checkout of
+// the layout that sits under the test's virtual root, so a launcher with no such check reads it as
+// an issue workspace and goes on to watchman: only the check gives the virtual reason.
+func TestALauncherServesNoWatchmanForAVirtualWorkspace(t *testing.T) {
+	// Not parallel: it writes the package variables containerInit, virtualRoot and virtualStateDir.
+	useContainerInit(t, true)
+	root := namespaceScratch(t, "")
+	home := filepath.Join(root, "home")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := newReadFixture(t, root, home)
+	if _, err := workspace.WorkspaceOf(f.ws); err != nil {
+		t.Fatalf("control: the fixture's checkout %s is no issue workspace (%v), so a launcher would stop before watchman without the virtual check", f.ws, err)
+	}
+	useVirtualPaths(t, filepath.Dir(filepath.Dir(filepath.Dir(f.ws))), filepath.Join(root, "state"))
+	// With no watchman on PATH, a launcher with no virtual check stops at "the image has no
+	// watchman" rather than starting one, so the test still fails there and starts nothing.
+	t.Setenv("PATH", t.TempDir())
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	log := &lockedBuffer{}
+	sock, done := serveWatchman(ctx, Config{RolesDir: t.TempDir(), Workspace: f.ws, WatchmanDir: t.TempDir()}, &roleLog{stdout: log, stderr: log}, &pidGuard{})
+	select {
+	case <-done:
+	default:
+		t.Fatalf("a launcher that serves no watchman left its loop running")
+	}
+	if want := "launcher: watchman: off reason=the workspace " + strconv.Quote(f.ws) + " is a virtual workspace"; sock != "" || !strings.Contains(log.String(), want) {
+		t.Errorf("serveWatchman = %q, log %q; want no socket and a line holding %q", sock, log.String(), want)
 	}
 }
 

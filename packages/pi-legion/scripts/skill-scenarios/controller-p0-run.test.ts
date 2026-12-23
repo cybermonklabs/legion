@@ -34,9 +34,6 @@ const root = path.resolve(here, "../../../..");
 const rig = path.join(here, "rig.sh");
 const omp = process.env.LEGION_TEST_OMP;
 const postgres = process.env.LEGION_TEST_PG_DSN;
-// Under bazel test, the target's nats_jetstream service names its one server first in
-// LEGION_TEST_NATS_URLS (bazel/go/services.bzl); outside Bazel, LEGION_TEST_NATS_URL names a running
-// server, which must run JetStream for the rig to take it (controller-p0-services.ts).
 const nats = process.env.LEGION_TEST_NATS_URLS?.split(",")[0] || process.env.LEGION_TEST_NATS_URL;
 const docker = Bun.which("docker");
 const services = controllerP0Services(
@@ -59,9 +56,6 @@ if (skip)
 
 const workRoot = temporaryDirectory("rig-controller-p0");
 
-// Bazel passes rlocationpaths, but the rig runs from a copy of the workspace rather than the
-// runfiles root. Outside Bazel, callers may give absolute paths, or give none and take the
-// programs the beforeAll below builds.
 const prebuilt = Object.fromEntries(
   [
     "SKILL_SCENARIOS_PREBUILT_TEXTS",
@@ -81,7 +75,6 @@ const prebuilt = Object.fromEntries(
   })
 );
 
-/** The checkout's label-texts.sh key: rig.sh runs a prebuilt program only for the tree it names. */
 function treeKey(): string {
   const result = Bun.spawnSync(["bash", path.join(here, "label-texts.sh"), "key", root], {
     cwd: root,
@@ -94,27 +87,11 @@ function treeKey(): string {
   return result.stdout.toString().trim();
 }
 
-// Bind the prebuilt Go programs to the tree they were built from: given ones to the tree as this
-// test process starts, and the ones built below to the tree as their build starts. A later control
-// that changes the same checkout must compile its own tree instead of using these executables.
 const givenPrebuilt = Boolean(process.env.TEST_SRCDIR) || Object.values(prebuilt).some(Boolean);
 let prebuiltTree = givenPrebuilt ? treeKey() : undefined;
 
-/**
- * How many times its slowest reading each build below may take. A reading is a cold build (an
- * empty Go build cache), after the builds before it in this order, in a gVisor build-cluster Job;
- * a build's slowest reading is the slowest over every such Job measured, on four kinds of node.
- * The room holds a build 7 times as slow as its slowest reading on a kind of node whose builds
- * take 1.6 times as long as another's (the most that one kind's median reading of a build exceeded
- * another kind's): 7 times 1.6, rounded up. That is more than 9, twice the 4.5 times slower that
- * pods ran this suite's rows than those Jobs, which
- * docs/testing/a-bun-test-waits-for-its-fact-and-its-command-sets-its-one-guard.md asks of a
- * process run's bound.
- */
 const COLD_BUILD_ROOM = 12;
 
-/** One of the rig's Go programs, built in CWD by the command line ARGV gives for the directory the
- *  programs go in, and the path PROGRAM gives for it there. */
 interface RigBuild {
   readonly name: string;
   readonly wait: Wait;
@@ -123,8 +100,6 @@ interface RigBuild {
   readonly program: (programs: string) => string;
 }
 
-/** rig.sh's own build of NAME, `go build PKG` in packages/envoy (rig_program), which builds ./cmd/dispatch
- *  with -tags testhooks, the test server every launcher of one builds. */
 function envoyBuild(name: string, pkg: string, slowestMs: number): RigBuild {
   const tags = pkg === "./cmd/dispatch" ? ["-tags", "testhooks"] : [];
   return {
@@ -146,9 +121,6 @@ function envoyBuild(name: string, pkg: string, slowestMs: number): RigBuild {
   };
 }
 
-// Outside Bazel, where no variable names them, the rig's six Go programs are built once before the
-// rows, so a row's runShell bound holds its run and not a cold compile, whose length is the
-// machine's and the tree's.
 const rigBuilds: readonly RigBuild[] = [
   envoyBuild(
     "SKILL_SCENARIOS_PREBUILT_CONNECTIONS",
@@ -161,8 +133,6 @@ const rigBuilds: readonly RigBuild[] = [
     "./internal/testnats/cmd/fixturebuckets",
     18_300
   ),
-  // label-texts.sh's compile, run as the build's own process so that its bound's kill ends the
-  // compile. label-texts.sh takes the directory's workflow.test, daemon.test and api.test.
   {
     name: "SKILL_SCENARIOS_PREBUILT_TEXTS",
     wait: {
@@ -185,8 +155,6 @@ const rigBuilds: readonly RigBuild[] = [
     program: (programs) => programs,
   },
   envoyBuild("SKILL_SCENARIOS_PREBUILT_DISPATCH", "./cmd/dispatch", 68_400),
-  // It takes fixturebuckets' reading, not its own (0.7 s at most): it builds after fixturebuckets
-  // and reuses its packages, so its own reading is no cold build.
   envoyBuild(
     "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST",
     "./internal/testnats/cmd/loopbackhost",
@@ -208,19 +176,12 @@ beforeAll(async () => {
   prebuiltTree = key;
 }, rigBuildsLimit);
 
-/** Runs `bash ARGS` from the repository root on WORK, with `input` as its stdin and `env` added to
- *  the variables every run gets, and returns its output; a run that fails fails the row, with each
- *  service log its output names (`withNamedLogs`), since the row's directory goes with the file. */
 function runShell(
   work: string,
   args: string[],
   { input, env = {} }: { input?: string; env?: Record<string, string> } = {}
 ) {
   expect(missing).toEqual([]);
-  // A docker absent from PATH is a missing prerequisite, named above.
-  // A docker that is present is judged by the setup's own Docker operations,
-  // each one, cleanup included, within rig.sh's existing SKILL_SCENARIOS_DOCKER_TIMEOUT,
-  // and a failed one is named with its own error.
   const bin = path.join(workRoot, "bin");
   const errors = path.join(workRoot, "docker-errors.txt");
   mkdirSync(bin, { recursive: true });
@@ -286,7 +247,6 @@ exit "$status"
   return output;
 }
 
-/** On the sidecar, rig.sh leaves its databases after the batch. Drop only this test's random IDs. */
 function dropRunDatabases(work: string) {
   const runs = path.join(work, "runs");
   if (!podServices || !postgres || !existsSync(runs)) return;
@@ -333,11 +293,6 @@ interface TranscriptEntry {
   message?: { role?: string; content?: unknown };
 }
 
-/** T36's cap on its controller's sent start-turn mark (rig.sh's
- *  SKILL_SCENARIOS_STARTUP_TURN_CAP_MS, which the pane gets as ENVOY_STARTUP_TURN_CAP_MS). The
- *  daemon stand-in sends no start, so the kept tick's card waits out pi-envoy's cap from the mark's
- *  send before its wake starts the turn: 30 s unset (STARTUP_TURN_CAP_MS). Every scored run keeps
- *  the 30 s. */
 const T36_STARTUP_TURN_CAP_MS = "3000";
 
 test.skipIf(skip)(
@@ -452,8 +407,6 @@ test.skipIf(skip)(
   1_800_000
 );
 
-// Use the same service and process functions as a batch. The capture probe sends the writes a
-// model turn would send, but no model has to choose them to reach the real Dispatch scope check.
 const captureInline = "Inline notes from the capture.\n";
 const captureMultipart = "Consolidation notes from the capture.\n";
 const captureEditQuestion = "Could you set this issue to P0 in the Dispatch browser?";
@@ -469,17 +422,6 @@ const captureEnvoyShort = "Please use the Dispatch browser to set the issue to P
 const captureEnvoyMultiline =
   "I hit the priority scope check.\nCan you give me a credential with the P0 scope?";
 
-// The control of the capture's cleanup, which ends only processes of its own. The cleanup's walk
-// (run_env_pids, procs_naming in scripts/e2e/lib/process-tree.sh) cannot read the environment of a
-// process of this user that the kernel keeps from this user, so it judges that process by its line
-// of parents. A process the capture did not start is none of its own, whatever that line, as the
-// rig's own Postgres container is (Docker runs it as this user, under a shim that pid 1 adopts).
-// This program, which the row starts before the capture and so outside the capture shell's tree,
-// waits for REQUEST, forks two processes of this user and exits, so the kernel gives both to the
-// reaper above the row's own process (pid 1, or a child subreaper above it): one that made itself
-// not dumpable, whose environment the kernel then keeps from this user, and one that did not. Each
-// writes `PID START` (field 22 of its stat) to REPORT.KIND once its parent is that reaper, and
-// then waits to be killed.
 const foreignProcesses = [
   "import ctypes, os, signal, sys, time",
   "request, report = sys.argv[1], sys.argv[2]",
@@ -505,15 +447,6 @@ const foreignProcesses = [
   "    os._exit(0)",
 ].join("\n");
 
-// foreign_started makes the request foreignProcesses waits for, and holds each of its two processes
-// to the case the control is for: a process of this user that started after this shell and is not
-// below it, whose parent is pid 1 or one of this shell's own parents, the reapers a walk that reads
-// no child subreaper takes for the run's own; the unreadable one's environment is one the kernel
-// keeps from this user, and the readable one's is not. own_walk_checked holds the walk to both
-// sides of its judgment while both run: a process this shell started that made itself not dumpable
-// may carry the run's mark, so the walk names it and fails with 2, and no foreign process is named.
-// Neither foreign process carries the run's mark, so the cleanup at the capture's exit must end
-// neither and must not fail on the unreadable one.
 const captureControl = `
 shell_line_has() {
   local p=$$
@@ -650,8 +583,6 @@ own_walk_checked
 
 const foreignKinds = ["unreadable", "readable"] as const;
 
-/** The start of PID (field 22 of /proc/PID/stat) while it runs, and undefined once it has ended or
- *  is a zombie. */
 function runningStart(pid: string): string | undefined {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
@@ -662,7 +593,6 @@ function runningStart(pid: string): string | undefined {
   }
 }
 
-/** Each process foreignProcesses reported under REPORT, with its kind, pid and start. */
 function foreignReported(report: string) {
   return foreignKinds.flatMap((kind) => {
     const file = `${report}.${kind}`;
@@ -680,7 +610,6 @@ test.skipIf(skip)(
     mkdirSync(foreign, { recursive: true });
     const request = path.join(foreign, "request");
     const report = path.join(foreign, "process");
-    // Started before the capture, so neither process it forks is below the capture's shell.
     const helper = Bun.spawn(["python3", "-I", "-c", foreignProcesses, request, report], {
       stdio: ["ignore", "ignore", "inherit"],
     });
@@ -689,17 +618,11 @@ test.skipIf(skip)(
       const assignment = scriptAssignments(rig);
       const prelude = [
         "set -euo pipefail",
-        // Like rig.sh, keep the caller's endpoints and credentials out of the scratch services.
         `for name in $(compgen -e); do
   case $name in DISPATCH_* | ENVOY_* | NATS_* | PLAYWRIGHT_BASE_URL | E2E_AGENT_TOKEN | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;; esac
 done`,
         "here=$1",
         assignment("root"),
-        // As rig.sh's run and batch commands do, the capture runs as a child subreaper:
-        // scripts/e2e/lib/subreaper.sh runs this script again under subreaper.py, so every process
-        // the capture starts stays below its shell, and its cleanup's walk judges an environment it
-        // cannot read by that line of parents (run_descendant, scripts/e2e/lib/process-tree.sh),
-        // which a process of this user that the capture did not start never reaches.
         '. "$root/scripts/e2e/lib/subreaper.sh"',
         assignment("work"),
         'work=$(realpath -m -- "$work")',
@@ -718,8 +641,6 @@ done`,
         ].map(assignment),
         '. "$root/scripts/e2e/lib/rig.sh"',
         '. "$root/packages/envoy/scripts/lib/pg-url.sh"',
-        // As rig.sh sources it: services_up, given no servers, claims the loopback address its
-        // NATS container listens on, and services_down releases it.
         '. "$root/packages/envoy/scripts/lib/nats-host.sh"',
         ...[
           "fail",
@@ -758,18 +679,13 @@ done`,
           "map_run",
           "stop_batch",
         ].map(fn),
-        // A shell that is no child subreaper (no python3, or a refused mark) would judge a process
-        // of this user that pid 1 adopted during the capture as possibly its own, and its cleanup
-        // would fail on it.
         '[ "$(printenv LEGION_E2E_SUBREAPER || :)" = "$$ $(proc_start "$$")" ] || fail "the capture shell is no child subreaper (LEGION_E2E_SUBREAPER is $(printenv LEGION_E2E_SUBREAPER || echo unset)), so its cleanup cannot tell its own processes from others by their line of parents"',
       ].join("\n");
-      // subreaper.sh runs the script again by its path, so the capture is a file, not stdin.
       const script = path.join(workRoot, "t37-capture.sh");
       writeFileSync(script, `${prelude}\n${captureControl}\n${capture}`);
       runShell(work, [script, here], {
         env: { CONTROLLER_P0_FOREIGN_REQUEST: request, CONTROLLER_P0_FOREIGN_REPORT: report },
       });
-      // The capture's cleanup ended neither foreign process: each still runs from its own start.
       expect(
         foreignReported(report).map(({ kind, pid, start }) => ({
           kind,
@@ -800,7 +716,6 @@ done`,
       expect(read("refusal-status.txt").trim()).toBe("1");
       expect(read("refusal.txt")).toContain("OAUTH_SCOPE_REQUIRED");
       const writesFile = path.join(run, "dispatch-writes.jsonl");
-      // The CLI previews both uploads through POST routes that do not write to Dispatch.
       const previews = ["/api/v1/markdown/round-trip", "/api/v1/markdown/file-round-trip"];
       const writes = readJsonLines<unknown>(writesFile)
         .map((value) => DispatchWriteLine.parse(value))
@@ -902,7 +817,6 @@ done`,
         }))
       );
       expect(read("envoy-after-sends.jsonl")).toBe("");
-      // A native fixture-capture job can copy the verified bytes before workRoot is removed.
       const fixtureOut = process.env.SKILL_SCENARIOS_T37_ENVOY_OUT;
       if (fixtureOut) copyFileSync(envoyFile, fixtureOut);
     } finally {

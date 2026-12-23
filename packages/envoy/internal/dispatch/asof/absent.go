@@ -116,6 +116,11 @@ const (
 	// reasonCurrentDeploy covers not_counted for results of production or graph checks read
 	// after merge or on the default branch (api's readsTheLiveDeploy).
 	reasonCurrentDeploy = "This field compares the result with the program's current deploy now. A past-time answer reads no current deploy."
+	// A person's thread marks (user_threads) and agent conversation marks are rows of the present,
+	// rewritten in place, so no record gives a thread entry or its unread count at a cut.
+	reasonThreadMarks = "user_threads and the agent conversation marks keep only the present state, so no record gives a thread entry at the cut."
+	// An issue's priority membership (priority_members) is rewritten in place.
+	reasonPriorityRank = "priority_members keeps only the present membership, so no record gives the priority an issue advanced at the cut."
 )
 
 // AbsentFields is, by route ("<method> <pattern>" as in api/routes_table.go), each member that a
@@ -126,21 +131,21 @@ const (
 // comment's anchor was gone (commentFields), the block id of an anchor that the backfill of anchor
 // blocks wrote with no event (commentFields, askFields), the wording of an ask that a restore
 // changed with no event, in each answer that gives it (an ask's, askWordingFields; the question of
-// the ask of an agent's answer; the snippet of an ask hit, searchFields), the route's status
-// reason of an ask's reach (routeReachFields), each reply of an ask's thread (commentFields), the
-// documents of an approval request in the inbox (askFields), the content hash of a document's
-// latest review and its source where the fill at boot pinned the review with no event
-// (documentFields), the place of an anchored block, and of the blocks that the text route gives,
-// the anchored counts and the ids of a table's rows and cells, which the block routes leave out
-// too (blockFields), whether a result of a check that reads the program's current deploy counts
-// (not_counted, reasonCurrentDeploy), the repository that a check's issue resolves to (repo,
-// reasonCheckRepository), and the rewrite of each ask (askFields, reasonRewrite). The
-// list's snippet tree of a search result is here for an ask hit alone, whose wording at the cut no
-// record may give (searchFields): a past-time search draws every other snippet tree from the
-// headline of the text at the cut. A route that the plan lists with no field has an empty list. A
-// past-time answer names a member in the Dispatch-As-Of-Absent header only when it leaves that
-// member out, and it names only members this table holds for its route (WriteHeaders, which tests
-// check with ValidAbsent).
+// the ask of an agent's answer, and its tree in an answer with display trees; the snippet of an ask
+// hit, searchFields), the route's status reason of an ask's reach (routeReachFields), each reply of
+// an ask's thread (commentFields), the documents of an approval request in the inbox (askFields),
+// the content hash of a document's latest review and its source where the fill at boot pinned the
+// review with no event (documentFields), the place of an anchored block, and of the blocks that the
+// text route gives, the anchored counts and the ids of a table's rows and cells, which the block
+// routes leave out too (blockFields), whether a result of a check that reads the program's current
+// deploy counts (not_counted, reasonCurrentDeploy), the repository that a check's issue resolves to
+// (repo, reasonCheckRepository), and the rewrite of each ask (askFields, reasonRewrite). The list's
+// snippet tree of a search result is here for an ask hit alone, whose wording at the cut no record
+// may give (searchFields): a past-time search draws every other snippet tree from the headline of
+// the text at the cut. A route that the plan lists with no field has an empty list. A past-time
+// answer names a member in the Dispatch-As-Of-Absent header only when it leaves that member out,
+// and it names only members this table holds for its route (WriteHeaders, which tests check with
+// ValidAbsent).
 //
 // The members beside the plan's list include /pull_request for an issue read.
 // pull_request_heads keeps only the present state of each pull request (reasonPullRequest).
@@ -208,9 +213,26 @@ var AbsentFields = map[string][]AbsentField{
 	"GET /api/v1/inbox": slices.Concat([]AbsentField{
 		{"/*/snoozed_until", reasonNoEvent},
 	}, askFields("/*"), routeReachFields("/*/thread"), commentFields("/*/thread/replies/*"), documentFields("/*/approval_gate/*")),
+	// The one Inbox read answers each ask entry as GET /api/v1/inbox answers it, under
+	// /items/<n>/ask, and no thread entry at a cut: user_threads and the agent marks keep no history
+	// (inbox.AbsentAtACut).
+	"GET /api/v2/me/inbox": slices.Concat([]AbsentField{
+		{"/items/*/ask/snoozed_until", reasonNoEvent},
+		{"/items/*/priority_rank", reasonPriorityRank},
+		{"/items/*/thread", reasonThreadMarks},
+		{"/total", reasonThreadMarks},
+		// The ask counts count only asks the reader has not snoozed past now, and snoozes keep no
+		// history; the thread counts rest on the thread marks.
+		{"/counts/asks_waiting", reasonNoEvent},
+		{"/counts/threads_unread", reasonThreadMarks},
+		{"/counts/needs_you", reasonThreadMarks},
+		{"/counts/by_type", reasonThreadMarks},
+	}, askFields("/items/*/ask"), routeReachFields("/items/*/ask/thread"), commentFields("/items/*/ask/thread/replies/*"),
+		documentFields("/items/*/ask/approval_gate/*")),
 	"GET /api/v1/agents/{session_id}/answers": {
 		{"/items", reasonSessionPublication},
 		{"/items/*/ask/question", reasonAskWording},
+		{"/items/*/ask/question_tree", reasonAskWording},
 		{"/total", reasonSessionPublication},
 	},
 

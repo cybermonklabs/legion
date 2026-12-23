@@ -3,6 +3,7 @@ package architecture
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"regexp"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // One import pass imports every enabled source, two of one project included, and a source whose
@@ -297,6 +299,56 @@ func TestAnImportPassReadsASourceAtMostHourlyAfterASuccessfulSync(t *testing.T) 
 					moreInstallations-installations, moreHeads-heads, want)
 			}
 		})
+	}
+}
+
+func TestALeasedImportPassLogsGitHubRequestsForEveryEnabledSource(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	logged := &logtest.Buffer{}
+	fake := &fakeSource{t: t, installationStatus: http.StatusServiceUnavailable}
+	importer, database := newImporterFixture(t, fake)
+	importer.ScheduledLog = slog.New(slog.NewJSONHandler(logged, nil))
+	holdPushIntake(t, database, false)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into architecture_sources
+			(project_key, repo, branch, installation_id, created_by, last_sync_at, succeeded_at, enabled)
+		values ('CORE', 'acme/covered', 'main', 11, '{"kind":"user","id":"alice"}', now(), now(), true),
+		       ('CORE', 'acme/disabled', 'main', 11, '{"kind":"user","id":"alice"}', now(), now(), false)
+	`); err != nil {
+		t.Fatalf("seed covered and disabled sources: %v", err)
+	}
+	pass, _ := leasedImports(t, importer, database)
+	pass()
+
+	if installations, heads := fake.lookups(); installations != 1 || heads != 0 {
+		t.Fatalf("GitHub saw %d installation requests and %d head requests, want one failed installation request", installations, heads)
+	}
+	var lines, passes []map[string]any
+	for _, line := range logtest.JSONLines(t, logged.String()) {
+		switch line["msg"] {
+		case "dispatch architecture: scheduled source":
+			lines = append(lines, line)
+		case "dispatch architecture: scheduled pass finished":
+			passes = append(passes, line)
+		}
+	}
+	if len(lines) != 2 {
+		t.Fatalf("scheduled source lines = %v, want two enabled sources", lines)
+	}
+	for i, want := range []struct {
+		repo string
+		due  bool
+		sent float64
+	}{{archRepo, true, 1}, {"acme/covered", false, 0}} {
+		line := lines[i]
+		if line["project"] != "CORE" || line["repo"] != want.repo || line["due"] != want.due || line["github_requests"] != want.sent {
+			t.Errorf("scheduled source line = %v, want CORE %s, due %t, %g GitHub requests", line, want.repo, want.due, want.sent)
+		}
+	}
+	if len(passes) != 1 || passes[0]["sources"] != float64(2) || passes[0]["pass_at"] == nil ||
+		lines[0]["pass_at"] != passes[0]["pass_at"] || lines[1]["pass_at"] != passes[0]["pass_at"] {
+		t.Fatalf("scheduled pass lines = %v, source lines = %v; want a finished pass covering both sources", passes, lines)
 	}
 }
 

@@ -109,14 +109,23 @@ const (
 	// second group, or a person. The secret is served to the group's members, so the list names
 	// the group, beside the registered services a human-tier secret may name as well.
 	RequesterFaultNotTheOwnerGroupOnce
+	// RequesterFaultUserDataUnlisted is a userdata secret that carries no requesters tag. Its
+	// token is a person's own prefix of the secret's bucket, so who may hold a prefix is named,
+	// never left to owner and tier alone.
+	RequesterFaultUserDataUnlisted
+	// RequesterFaultUserDataService is a userdata secret whose requesters name a service. A
+	// service's pod acts for no person, so it has no prefix, and its every release would be
+	// refused.
+	RequesterFaultUserDataService
 )
 
 // RequesterRule answers which condition refuses t's requesters, and RequesterFaultNone for a set
 // no such condition refuses. It holds the conditions most fundamental first: the owner is neither
 // a person nor a group, so no list could make the secret servable; the list names a service below
 // human tier; the list does not name that owner exactly once (a group owner: that group, once,
-// and no person; a person owner: that person, once, and no group); the secret is bound to a
-// dev-<name> account and the list names a service, which holds for every type.
+// and no person; a person owner: that person, once, and no group); a userdata secret names no
+// list, or a list that names a service; the secret is bound to a dev-<name> account and the list
+// names a service, which holds for every type.
 //
 // The loader reads none of these apart: it reads TagRules' reason, and every fault here is the
 // one reason ReasonRequestersNotOwner. The fault exists for `agent-secrets`' tagRefusal, which
@@ -125,10 +134,6 @@ const (
 // however its list and tier read, and a list naming a service at agent tier is answered for the
 // tier and not for the person it leaves out.
 func RequesterRule(t TagSet) RequesterFault {
-	// Each entry's own shape is ParseRequesters' and ParseRequesterShapes' business, and they
-	// answer the entries sorted and separated by single spaces, so the conditions below read
-	// only what tells a person, a service and a group apart (SplitRequesters), and read it once
-	// for all of them.
 	people, services, groups := SplitRequesters(t.Requesters)
 	if t.Type == TypeGoogleServiceAccount || t.Type == TypeAnthropicFederation {
 		switch {
@@ -140,6 +145,14 @@ func RequesterRule(t TagSet) RequesterFault {
 			return RequesterFaultNotTheOwnerGroupOnce
 		case ValidPersonOwner(t.Owner) && (len(people) != 1 || people[0] != t.Owner || len(groups) > 0):
 			return RequesterFaultNotTheOwnerOnce
+		}
+	}
+	if t.Type == TypeUserData {
+		switch {
+		case t.Requesters == "":
+			return RequesterFaultUserDataUnlisted
+		case len(services) > 0:
+			return RequesterFaultUserDataService
 		}
 	}
 	if id, _, bound := strings.Cut(t.BoundAccount, "@"); bound && devServiceAccount.MatchString(id) && len(services) > 0 {

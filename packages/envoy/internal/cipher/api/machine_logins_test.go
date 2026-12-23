@@ -98,6 +98,7 @@ func (ts *testServer) enrolledBox(t *testing.T, machineKey *ecdsa.PrivateKey, cr
 // malformed id and a missing name are refused; and the revoke by the person who approved it ends
 // it at once — its session's proofs, its launcher proofs, its grant and its pending request all
 // go, and another person's machine login stays.
+// If this test fails because it is brittle, delete it.
 func TestAPersonRevokesTheirOwnMachineLogin(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -332,8 +333,11 @@ func TestOnlyTheLoginThatEnrolledAPodDeletesItsEnrollment(t *testing.T) {
 // (200); from then on a renewal with no body is 403 POD_TOKEN_REQUIRED, and so is one from a second
 // login's enrollment of the same pod UID. A machine session sending a pod token is 403
 // POD_IDENTITY_MISMATCH.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.Swap, slog.SetDefault).
 func TestAPodRenewsCarryingItsCurrentToken(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.Swap, slog.SetDefault).
 	ts := newTestServer(t)
 	cred, credKey := ts.mintServiceLauncherCredential(t)
 	enrollPod := func(t *testing.T) (string, string, *ecdsa.PrivateKey) {
@@ -413,7 +417,6 @@ func TestAPodRenewsCarryingItsCurrentToken(t *testing.T) {
 			if r.Level == slog.LevelWarn && r.Message == "broker: pod enrollment renewal refused: projected token required" && attrs["enrollment"] == id {
 				refusedWarn++
 			}
-			// The answer's own record, beside that line, names the session the proof proved.
 			if r.Level == slog.LevelWarn && r.Message == answer.RefusalMessage && attrs["code"] == "POD_TOKEN_REQUIRED" &&
 				attrs["caller_class"] == answer.CallerSession && attrs["caller"] == id {
 				recorded++
@@ -569,6 +572,7 @@ type stateBody struct {
 // the credential's row, which the revoke holds (here a transaction holding it as
 // enroll.Service.RevokeCredential does, with revoked_at set), and is answered 401 LAUNCHER_INVALID
 // once the revoke commits, the refusal the helper drops its credential on.
+// If this test fails because it is brittle, delete it.
 func TestAnEnrollmentRacingItsMachineLoginsRevokeIsLauncherInvalid(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)

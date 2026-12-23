@@ -126,14 +126,11 @@ function recordPass(seeded: WholeIssueSeed, observed: string, screenshots?: stri
 
 // Row 1. The body the Verification view draws is `verification-filter/`: each statement with
 // the checks that serve it, each check beside its newest result, and its earlier results folded
-// to one line, as the approved picture draws one result for each check. Two of the eight states
-// the seed cannot make, so this row makes them: `retracted` by withdrawing every result of one
-// check, and `unreadable` by taking `pass_stands` out of the results answer in a route handler
-// of its own, which is the one way a page meets a server that does not send it. A third,
-// `not-yet-due`, needs a check that names branches, which no document holds before block schema
-// 19, so the row draws it in no card and reads only its legend count. The seeded
-// Verification document holds no picture, so the row records a result carrying the issue's own
-// uploaded shot. It reads too the view's measure at each break, the legend's counts, the facts
+// to one line. The seed cannot give a check a withdrawn result or omit `pass_stands`, so the
+// test withdraws every result of one check and intercepts the results response to model a server
+// that does not send `pass_stands`. The seeded Verification document holds no picture, so the
+// row records a result carrying the issue's own uploaded shot. It reads too the view's measure
+// at each break, the legend's counts, the facts
 // opening on the focus and not on hover, and the forced-colours marks.
 // Each load's cards are counted before the page's tree is read, so at a base whose slot draws
 // nothing the row fails on its own message.
@@ -340,9 +337,6 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
         `the gap is not said in the page's own words at ${width} px`
       ).toBe(GAP_LINES.no_check);
 
-      // Each of the eight states a check can be in is told apart by a word and a shape. Six of
-      // them stand on the seeded checks; `unreadable` is below, on the rewritten answer, and
-      // `not-yet-due` needs a check that names branches, which no document holds before 19.
       const drawnChecks = cards.flatMap((card) => card.checks);
       const states = new Map(
         drawnChecks.map((check) => [check.state ?? "", `${check.word} ${check.shape}`])

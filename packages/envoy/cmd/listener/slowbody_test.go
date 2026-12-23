@@ -43,6 +43,8 @@ func (p *slowBodyPublisher) PublishEachWithin(_ context.Context, e contracts.Env
 	return nil
 }
 
+func (p *slowBodyPublisher) MaxPayload(context.Context) (int64, bool) { return 0, false }
+
 type noCI struct{}
 
 func (noCI) Record(context.Context, contracts.CIObservation) error                   { return nil }
@@ -57,12 +59,8 @@ func (noCI) RecordHeldSuiteEvent(context.Context, contracts.SuiteEventObservatio
 	return nil, nil
 }
 
-// slowBodyReadTimeout is the server read timeout these rows pass to newHTTPServer in place of
-// production's 10 s, a caller-passed value no verdict depends on: each row waits for the
-// server's own cut-off or answer, never for how long it took.
 const slowBodyReadTimeout = 150 * time.Millisecond
 
-// serveWebhook puts routes behind the listener's open webhook gate on its own HTTP server.
 func serveWebhook(t *testing.T, readTimeout time.Duration, handlers map[string]http.Handler) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -83,8 +81,6 @@ func serveWebhook(t *testing.T, readTimeout time.Duration, handlers map[string]h
 	return ln.Addr().String()
 }
 
-// startWebhookPOST sends the header and the available prefix together, leaving the connection open
-// for the caller to send the remaining bytes or wait for the server to reject the partial body.
 func startWebhookPOST(t *testing.T, addr, path string, headers map[string]string, length int, prefix []byte) (net.Conn, *bufio.Reader) {
 	t.Helper()
 	conn, err := (&net.Dialer{}).DialContext(testwait.Context(t), "tcp", addr)
@@ -136,8 +132,6 @@ func waitForSlackReadTimeout(t *testing.T, addr, secret string, now time.Time) {
 	if status, err := readWebhookStatus(t, reader, "Slack to begin reading the body"); err != nil || status != http.StatusContinue {
 		t.Fatalf("Slack partial body: status = %d, read error = %v; want 100 Continue", status, err)
 	}
-	// Keep the sender connected without sending the rest. The Slack route still has the server's
-	// read deadline, so it rejects the partial body or the server closes without an answer.
 	status, err := readWebhookStatus(t, reader, "Slack read timeout to cut off the partial body")
 	if status == 0 && (errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)) {
 		return
@@ -147,10 +141,7 @@ func waitForSlackReadTimeout(t *testing.T, addr, secret string, now time.Time) {
 	}
 }
 
-// A GitHub delivery whose body takes longer than the server's read timeout to arrive (10 s in
-// production; slowBodyReadTimeout here) is read whole and published, not cut off with no answer.
-// No sleep paces it: the rest of the body goes out only once a later Slack request on the same
-// server has been cut off by that read timeout, so the GitHub request's own has passed too.
+// If this test fails because it is brittle, delete it.
 func TestAGitHubDeliveryWhoseBodyArrivesOverMoreThanTenSecondsIsPublished(t *testing.T) {
 	t.Parallel()
 	const secret = "s"
@@ -177,8 +168,6 @@ func TestAGitHubDeliveryWhoseBodyArrivesOverMoreThanTenSecondsIsPublished(t *tes
 		t.Fatalf("GitHub partial body: status = %d, read error = %v; want 100 Continue", status, err)
 	}
 
-	// GitHub was already reading its body before this Slack connection started. When the later
-	// connection's read timeout cuts it off, GitHub's original server deadline has passed too.
 	waitForSlackReadTimeout(t, addr, secret, slackClock.Now())
 	writeWebhook(t, conn, "send the rest of the GitHub body after the server read timeout", body[split:])
 	status, err := readWebhookStatus(t, reader, "GitHub's answer to the full body after the server read timeout")
@@ -192,10 +181,8 @@ func TestAGitHubDeliveryWhoseBodyArrivesOverMoreThanTenSecondsIsPublished(t *tes
 	}
 }
 
-// A GitHub sender that goes away partway through its body fails the read, and the failure is
-// logged with what the delivery was and how far its body got.
+//nolint:paralleltest // it swaps the log package's output (log.SetOutput).
 func TestAGitHubBodyReadFailureIsLogged(t *testing.T) {
-	// Not parallel: it swaps the log package's output (log.SetOutput).
 	logged := &lockedBuffer{}
 	previous := log.Writer()
 	log.SetOutput(logged)
@@ -207,7 +194,7 @@ func TestAGitHubBodyReadFailureIsLogged(t *testing.T) {
 		"X-GitHub-Delivery": "delivery-cut",
 		"X-GitHub-Event":    "push",
 	}, 1000, []byte(strings.Repeat("x", 300)))
-	if err := conn.Close(); err != nil { // the sender goes away with 700 bytes still owed
+	if err := conn.Close(); err != nil {
 		t.Fatal(err)
 	}
 	line := testwait.Until(t, "GitHub body read failure log", func() (string, bool) {
@@ -226,9 +213,7 @@ func TestAGitHubBodyReadFailureIsLogged(t *testing.T) {
 	}
 }
 
-// Every other route keeps the server's read timeout on its body (10 s in production;
-// slowBodyReadTimeout here): a Slack body that takes longer to arrive is cut off. The body is a
-// signed url_verification, which the route would answer 200 had it arrived whole.
+// If this test fails because it is brittle, delete it.
 func TestASlackBodyStillHasTheServersReadTimeout(t *testing.T) {
 	t.Parallel()
 	const secret = "s"
@@ -245,11 +230,7 @@ func TestASlackBodyStillHasTheServersReadTimeout(t *testing.T) {
 	}
 }
 
-// The listener's server keeps an idle connection open past the 600 seconds an internal Application
-// Load Balancer keeps one to a backend (listenerIdleTimeout), as net/http reads its idle timeout:
-// IdleTimeout, or ReadTimeout where IdleTimeout is zero. A server that closed first would close a
-// connection the balancer had just sent a request on, and that request would fail with a 502. It
-// reads the server's own settings and dials nothing.
+// If this test fails because it is brittle, delete it.
 func TestTheServerKeepsAnIdleConnectionPastTheLoadBalancersKeepalive(t *testing.T) {
 	t.Parallel()
 	const balancerKeepalive = 600 * time.Second
@@ -263,5 +244,4 @@ func TestTheServerKeepsAnIdleConnectionPastTheLoadBalancersKeepalive(t *testing.
 	}
 }
 
-// lockedBuffer is a log destination the server's goroutines and the test can share.
 type lockedBuffer = logtest.Buffer

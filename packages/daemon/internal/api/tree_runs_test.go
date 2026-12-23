@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -23,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // treeRunsProject is the Dispatch project the roots below are recorded under, and treeRunsNow the
@@ -72,6 +72,7 @@ func (projectedState) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Cla
 // architect's resume, true, since its tree runs while it waits there. A child carries no such
 // key.
 func TestTreeRunsIsServedForEveryRootState(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := testpg.CloneStore(t, "legion_api_test")
 	records := record.NewStore()
@@ -101,7 +102,7 @@ func TestTreeRunsIsServedForEveryRootState(t *testing.T) {
 	issues[3].Awaiting = &record.Awaiting{Ask: "ask-303", Since: record.EventMark{Seq: 5, At: treeRunsNow.Add(-time.Hour)},
 		AnsweredAt: &answeredAt, AnsweredBy: record.AnsweredByAsk}
 	issues[5].DispatchStatus, issues[5].LingerUntil = "backlog", &lingerUntil
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(_ context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, st.Pool(), "record the roots", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range issues {
 			if _, err := recordtest.SeedAt(ctx, tx, records, issue, issue.Phase); err != nil {
 				return err

@@ -396,6 +396,10 @@ func (f *sideHeadArgFixture) run(args ...string) (string, error) {
 		return "", err
 	}
 	i := slices.Index(argv, "-r")
+	if argv[0] == "jj" && len(argv) > 2 && argv[1] == "op" && argv[2] == "log" {
+		// The fixture retains no initial-import provenance for its unknown operation.
+		return "", nil
+	}
 	if argv[0] != "jj" || i < 0 || i+1 == len(argv) {
 		return "", errors.New("fixture expected a jj command with a revision argument")
 	}
@@ -507,8 +511,9 @@ func sideHeadArgResolve(raw string, configs []string) (string, error) {
 // in-flight ProvisionTask checkout), the read fails without running jj in that working copy, so
 // the caller answers no read and keeps the pod. Once the holder lets go, the snapshot succeeds and
 // releases the lock again.
+//
+//nolint:paralleltest // asserts the flock is free right after SnapshotTaskWorkingCopies releases it; a parallel test that forks a child while the lock file is open gives that child a copy of the open file until it execs, so the flock can outlive the snapshot's close.
 func TestSnapshotTaskWorkingCopiesFailsWithoutWaitingWhenTaskCopyLockIsHeld(t *testing.T) {
-	// Not parallel: asserts the flock is free right after SnapshotTaskWorkingCopies releases it; a parallel test that forks a child while the lock file is open gives that child a copy of the open file until it execs, so the flock can outlive the snapshot's close.
 	ctx := context.Background()
 	run := newLocalRunner(t)
 	req := provisionRequest(t)
