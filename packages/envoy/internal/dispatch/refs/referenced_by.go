@@ -242,10 +242,10 @@ func ReferencedByCount(ctx context.Context, q BatchSender, who model.Actor, quer
 // rows of the whole read's own statement (edgeRowsStatement for Query{Direction: "in", Kind:
 // "issue", ID: query.Issue}, with every arm and predicate it binds) that the surface lists
 // (countedRows.condition). It binds no access rule of the rows' own (Query.viewer): each counted
-// kind's test holds the row's source to it, over the row the test reads. It names the scope the
-// whole read answers its blocks in, taken over the blocks the reader may read, as block_scope
-// (blockScopeSelect), which a block's test reads only for a block of a document that moved
-// (referencedByBlockTest).
+// kind's test holds the row's source to it, over the row the test reads. Where the surface counts
+// a document's block, it names the scope the whole read answers its blocks in, taken over the
+// blocks the reader may read, as block_scope (blockScopeSelect), which a block's test reads only
+// for a block of a document that moved (referencedByBlockTest).
 func referencedByCountStatement(who model.Actor, query ReferencedByQuery) (string, []any, error) {
 	rows, args, seen, err := edgeRowsStatement(who, Query{Direction: "in", Kind: "issue", ID: query.Issue})
 	if err != nil {
@@ -266,9 +266,14 @@ func referencedByCountStatement(who model.Actor, query ReferencedByQuery) (strin
 			return placeholder
 		}
 	}
-	// The statement is built before args is read: condition appends to args through bind.
-	statement := `with block_scope (alone, documents) as (` + blockScopeSelect(rows, seen, viewer) + `)
-		select count(*) from (` + rows + `) as e where ` + query.counted().condition(bind, seen, viewer)
+	// condition binds the reader's access argument only where a counted kind's test reads it, and
+	// block_scope, which a block's test names, reads it after that test bound it.
+	condition := query.counted().condition(bind, seen, viewer)
+	statement := `select count(*) from (` + rows + `) as e where ` + condition
+	if strings.Contains(condition, "block_scope") {
+		statement = `with block_scope (alone, documents) as (` + blockScopeSelect(rows, seen, viewer) + `)
+		` + statement
+	}
 	return statement, args, nil
 }
 
