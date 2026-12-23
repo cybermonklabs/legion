@@ -1,8 +1,11 @@
 import Engine.Proofs.R12b.EarlyWakePrefix
+import Engine.Proofs.R12b.Quiet
+import Engine.Proofs.R12a2.CloseMail
 
 namespace Engine.V7.Proofs.R12b.EarlyAnswerTrace
 
 open Engine.V6 Contracts TimedFleet FairContinuation
+open Engine.V7.Contracts.Proofs.R12a2
 
 private def debtKey : EscalationKey := ⟨0, 0⟩
 private def parent : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
@@ -357,7 +360,11 @@ private theorem authorSecond (merge : OpaqueMerge.State) (faulty : Bool) :
              have same : secondStamp = effect := Option.some.inj queued
              subst effect
              exact ⟨rfl, rfl, parent, rfl, (by intro h; cases h), rfl, rfl, rfl, rfl⟩
-           · simp [secondAsk, debtKey, Ne.symm atIssue] at queued
+           · have wrote : t.fleet.engine.world.agents.personAskIntents 7 = some secondAsk := rfl
+             rw [wrote] at queued
+             have unequal : decide (0 = i) = false := decide_eq_false (Ne.symm atIssue)
+             change (if _ && decide (0 = i) then _ else none) = some effect at queued
+             simp [unequal] at queued
          · simp [Ne.symm atId] at queued)
   cases faulty <;> exact .fleet _ (.native edge) (by intro _ h; cases h) rfl trivial (Or.inl rfl)
     ⟨trivial, secondAsk, rfl, ⟨parent, rfl, rfl, Or.inl rfl⟩,
@@ -450,5 +457,129 @@ theorem secondWaitSafetyCut (merge : OpaqueMerge.State) :
 
 #print axioms secondWaitCut
 #print axioms secondWaitSafetyCut
+
+private theorem secondWaitNoWorker (merge : OpaqueMerge.State) (faulty : Bool) (id : Nat) (key : EscalationKey) :
+    (world (secondWaitCut merge faulty)).daemon.attempts id ≠ some ⟨key, .worker, .running⟩ := by
+  intro found
+  by_cases worker : id = 9
+  · subst id; cases faulty <;> cases found
+  · by_cases architect : id = 3
+    · subst id; cases faulty <;> cases found
+    · cases faulty <;>
+        change put (put (put (put (put (fun _ : Nat => (none : Option Attempt))
+          3 (some ⟨debtKey, .architect, .pending⟩)) 3 (some ⟨debtKey, .architect, .running⟩))
+          9 (some pendingWorker)) 9 (some liveWorker)) 9 (some { liveWorker with phase := .ended }) id =
+            some ⟨key, .worker, .running⟩ at found
+      all_goals simp [put, worker, architect] at found
+
+private def waitingCut (merge : OpaqueMerge.State) (faulty : Bool) : RuleRunner.State :=
+  if faulty then atClock (secondWaitCut merge true) 1 else secondWaitCut merge false
+
+private def wakeSettlement (merge : OpaqueMerge.State) (faulty : Bool) : Prefix (rules faulty) 12 where
+  state
+    | 0 => wakeCut merge faulty
+    | 1 => authored merge faulty
+    | 2 => queued merge faulty
+    | 3 => wakeDebtDecided merge faulty
+    | 4 => wakeWorkerPending merge faulty
+    | 5 => wakeWorkerSent merge faulty
+    | 6 => wakeWorkerBuffered merge faulty
+    | 7 => wakeWorkerRunning merge faulty
+    | 8 => wakeWorkerFinished merge faulty
+    | 9 => secondAuthored merge faulty
+    | 10 => secondCommitted merge faulty
+    | 11 => secondDeclared merge faulty
+    | _ => waitingCut merge faulty
+  sender _ := {}
+  owner
+    | 0 | 8 | 10 => .agent
+    | 2 | 9 => .dispatch
+    | _ => .daemon
+  event
+    | 0 => .fleet authorLabel
+    | 1 => .fleet queueLabel
+    | 2 => .fleet answerLabel
+    | 3 => .fleet workerStart
+    | 4 => .fleet (.send 9)
+    | 5 => .ingress (.ready 9)
+    | 6 => .acceptReady 9
+    | 7 => .fleet (AttemptEnd.label 9)
+    | 8 => .fleet secondAuthor
+    | 9 => .fleet secondCommit
+    | 10 => .fleet secondDeclare
+    | _ => .fleet (if faulty then .tick else secondRegister)
+  senderEvent _ := none
+  valid n earlier := by
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later
+    · cases faulty <;> exact CloseMail.normalLocalStep (authorStep merge _) trivial
+    · cases faulty <;> exact CloseMail.normalLocalStep (enqueueStep merge _) trivial
+    · cases faulty <;> exact CloseMail.normalLocalStep (dispatchStep merge _) trivial
+    · cases faulty <;> exact CloseMail.normalLocalStep (workerStaged merge _) trivial
+    · cases faulty <;> exact CloseMail.normalLocalStep (workerSent merge _) trivial
+    · cases faulty <;> exact CloseMail.normalLocalStep (.ingress _ _ rfl) trivial
+    · cases faulty <;> exact ⟨workerReady merge _, rfl, Or.inr (Or.inr ⟨.ready 9, rfl, Or.inl rfl⟩)⟩
+    · cases faulty <;> exact CloseMail.normalLocalStep (AttemptEnd.step rfl rfl rfl rfl rfl (Or.inl rfl)) trivial
+    · cases faulty <;> exact CloseMail.normalLocalStep (authorSecond merge _) trivial
+    · cases faulty <;> exact CloseMail.normalLocalStep (commitSecond merge _) trivial
+    · cases faulty <;> exact CloseMail.normalLocalStep (declareSecond merge _) trivial
+    · cases faulty
+      · exact CloseMail.normalLocalStep (registerSecond merge) trivial
+      · exact CloseMail.normalLocalStep (settledClockStep (rules := dropsWakeRules)
+          (secondWaitCut merge true) 0 rfl rfl rfl rfl (secondWaitNoWorker merge true)) trivial
+    · omega
+
+private def wakeGrant : RuleRunner.RequestRef := .grant 3
+private def wakeGrantReply : RuleRunner.ReplyPayload := .grant (.committed ⟨0, 2⟩)
+def wakeReceivedMail := CloseMail.received {} wakeGrant wakeGrantReply
+
+private def wakeReceivesGrant (merge : OpaqueMerge.State) (faulty : Bool) : Prefix (rules faulty) 3 where
+  state _ := waitingCut merge faulty
+  sender
+    | 0 => {}
+    | 1 => CloseMail.offered {} wakeGrant
+    | 2 => CloseMail.arrived {} wakeGrant
+    | _ => wakeReceivedMail
+  owner
+    | 0 => .dispatch
+    | _ => .daemon
+  event
+    | 0 => .sender (.offer wakeGrant)
+    | 1 => .sender (.arrive wakeGrant)
+    | _ => .sender (.receive wakeGrant)
+  senderEvent
+    | 0 => some (.offer wakeGrant)
+    | 1 => some (.arrive wakeGrant)
+    | _ => some (.receive wakeGrant)
+  valid n earlier := by
+    have exactReply : RuleRunner.DurableReply (waitingCut merge faulty) wakeGrant = some wakeGrantReply := by
+      cases faulty <;> rfl
+    have request : RuleRunner.RequestRecorded (waitingCut merge faulty) wakeGrant := by
+      cases faulty <;> intro missing <;> cases missing
+    have noInput : (waitingCut merge faulty).native.pendingInput = none := by cases faulty <;> rfl
+    obtain ⟨offer, arrives, receive⟩ := CloseMail.exchange (rules := rules faulty)
+      (fun _ h => by cases h) request exactReply (CloseMail.vacantEmpty wakeGrant) noInput
+    rcases n with _ | _ | _ | later
+    · exact offer
+    · exact arrives
+    · exact receive
+    · omega
+
+private def wakeToWaiting (merge : OpaqueMerge.State) (faulty : Bool) : Prefix (rules faulty) 26 :=
+  appendPrefix (wakePrefix merge faulty) (wakeSettlement merge faulty)
+    (wakePrefixEnds merge faulty).1.symm (wakePrefixEnds merge faulty).2.symm
+
+def wakeMatchedPrefix (merge : OpaqueMerge.State) (faulty : Bool) : Prefix (rules faulty) 29 :=
+  appendPrefix (wakeToWaiting merge faulty) (wakeReceivesGrant merge faulty)
+    (appendPrefixEnd (wakePrefix merge faulty) (wakeSettlement merge faulty) _ _).1.symm
+    (appendPrefixEnd (wakePrefix merge faulty) (wakeSettlement merge faulty) _ _).2.symm
+
+theorem wakeMatchedPrefixEnds (merge : OpaqueMerge.State) (faulty : Bool) :
+    (wakeMatchedPrefix merge faulty).state 29 = waitingCut merge faulty ∧
+      (wakeMatchedPrefix merge faulty).sender 29 = wakeReceivedMail :=
+  appendPrefixEnd (wakeToWaiting merge faulty) (wakeReceivesGrant merge faulty) _ _
+
+#print axioms wakeReceivedMail
+#print axioms wakeMatchedPrefix
+#print axioms wakeMatchedPrefixEnds
 
 end Engine.V7.Proofs.R12b.EarlyAnswerTrace

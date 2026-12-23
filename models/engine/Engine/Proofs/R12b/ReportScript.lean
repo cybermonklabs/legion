@@ -410,8 +410,15 @@ private theorem endLabels {merge faulty} (tail : Runner (rules faulty)) (uniform
       (p.join tail uniform start mail).event (40 + k) = endEvent (40 + k) ∧
       (p.join tail uniform start mail).senderEvent (40 + k) = endSignal (40 + k)
     rw [p.joinOwnerAtTail, p.joinEventAtTail, p.joinSenderEventAtTail, Nat.add_comm 40 k]
-    simpa only [endOwner, endEvent, endSignal, insertEnd, show ¬ k + 40 < 27 by omega,
-      show k + 40 ≠ 27 by omega, ite_false, show k + 40 - 1 = k + 39 by omega] using ticks k
+    have later : ∀ k, endOwner (k + 40) = .daemon ∧ endEvent (k + 40) = .fleet .tick ∧
+        endSignal (k + 40) = none := by
+      intro k
+      simp only [endOwner, endEvent, endSignal, insertEnd, show ¬ k + 40 < 27 by omega,
+        show k + 40 ≠ 27 by omega, ite_false, show k + 40 - 1 = k + 39 by omega]
+      exact ⟨rfl, rfl, rfl⟩
+    obtain ⟨own, event, signal⟩ := later k
+    rw [own, event, signal]
+    exact ticks k
 
 private theorem afterEndNativeFits {rules} (r : Runner rules) (atEvent : ∀ n, r.event n = endEvent n) :
     NativeInputsFit r endInput := by
@@ -545,10 +552,10 @@ private theorem afterEndNoCarry (merge : OpaqueMerge.State) (faulty : Bool) :
 #print axioms endLabels
 #print axioms afterEndInputFits
 
+set_option maxHeartbeats 1500000 in
 /-- The architect actually ends before Dispatch consumes the worker report.
 Both arms run from configured boot, fit the same outside script, and join the
 same fair suffix schedule after their real stop and receipt settlement. -/
-set_option maxHeartbeats 1500000 in
 theorem reportAfterArchitectEndOfDurableLife (original : CertifiedOriginal Temporal DurableLife) :
     r12_19_reportAfterArchitectEnd := by
   let merge := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
@@ -607,10 +614,12 @@ theorem reportAfterArchitectEndOfDurableLife (original : CertifiedOriginal Tempo
     ended_report_cases n <;> first
       | exact ⟨aAt.1.trans bAt.1.symm, aAt.2.1.trans bAt.2.1.symm, aAt.2.2.trans bAt.2.2.symm⟩
       | omega
-  · rw [(aBefore.1 28 (by decide)).1]
-    exact queuedAfterArchitectEnd merge
-  · rw [(bBefore.1 28 (by decide)).1]
-    exact queuedAfterArchitectEnd merge
+  · change ¬ LiveOrReplacing (world (good.state 28)) root ∧ _
+    have atCut := (aBefore.1 28 (by decide)).1
+    exact atCut ▸ queuedAfterArchitectEnd merge
+  · change ¬ LiveOrReplacing (world (bad.state 28)) root ∧ _
+    have atCut := (bBefore.1 28 (by decide)).1
+    exact atCut ▸ queuedAfterArchitectEnd merge
   · refine ⟨28, by decide, goodCommit, ?_, ?_⟩
     · change (world (good.state 29)).dispatch.recordedReports 7 = _
       rw [(aBefore.1 29 (by decide)).1]; rfl

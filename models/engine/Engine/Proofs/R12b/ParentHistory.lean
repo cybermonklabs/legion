@@ -1709,20 +1709,20 @@ private theorem parentDaemonQuiet (merge : OpaqueMerge.State) (faulty : Bool) (n
   · exact parentOwnsTimedOffer step label (parentTimedIsSelected handler)
   · exact parentOwnsTimedOffer step label trivial
   · exact parentOwnsTimedOffer step label (Or.inr ⟨id, request, rfl⟩)
-  cases e <;> try cases localEvent
+  cases e <;> try (change False at localEvent; contradiction)
   case gap event =>
-    cases event <;> try cases localEvent
+    cases event <;> try (change False at localEvent; contradiction)
     all_goals cases step
     all_goals obtain ⟨_, found⟩ : ∃ cursor, (parentTailPoint merge faulty n).gap = some cursor := ⟨_, by assumption⟩
     all_goals cases faulty <;> cases found
   case request event =>
-    cases event <;> try cases localEvent
+    cases event <;> try (change False at localEvent; contradiction)
     all_goals cases step
     all_goals obtain ⟨_, found⟩ : ∃ cursor, (parentTailPoint merge faulty n).request = some cursor := ⟨_, by assumption⟩
     all_goals cases faulty <;> cases found
   case queueExpired => cases step; exact (parentTailNoPending _ _ _ _ _ (by assumption)).elim
   case workerClock event =>
-    cases event <;> try cases localEvent
+    cases event <;> try (change False at localEvent; contradiction)
     all_goals cases step
     all_goals cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _›
     all_goals obtain ⟨id, worker, found⟩ : ∃ id worker,
@@ -1731,7 +1731,7 @@ private theorem parentDaemonQuiet (merge : OpaqueMerge.State) (faulty : Bool) (n
     all_goals cases impossible
   case replaceSilent => exact (parentTailHasNoSilentReplacement merge faulty n _ _ step).elim
   case drain event =>
-    cases event <;> try cases localEvent
+    cases event <;> try (change False at localEvent; contradiction)
     cases step
     cases ‹NativeDrain.Step _ _ _ _ _ _›
     exact (parentTailNoDrain (by obtain ⟨_, _, _, phase⟩ := (‹NativeDrain.InDrain _ _ _›); exact phase)).elim
@@ -1766,7 +1766,7 @@ private theorem parentNativeDispatchTimed {merge faulty n event t}
 private theorem parentDispatchTimedOffer {merge faulty n e t event}
     (edge : RuleRunner.Step (rules (parentArm faulty)) (parentTailPoint merge faulty n) .dispatch e t)
     (label : timedEvent e = some event) (selected : parentDispatchTimed event) : False := by
-  cases edge <;> try simp [timedEvent, RuleRunner.Event.capturedFleet] at label
+  cases edge <;> try dsimp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent] at label <;> try contradiction
   case fleet =>
     subst event
     exact parentNativeDispatchTimed (Audit.originalStep (by assumption)) selected
@@ -1809,14 +1809,14 @@ private theorem parentDispatchQuiet (merge : OpaqueMerge.State) (faulty : Bool) 
   rcases selected with ⟨event, label, handler⟩ | ⟨id, label⟩ | localEvent
   · exact parentDispatchTimedOffer step label (by cases event <;> first | exact handler | exact Or.inl handler)
   · exact parentDispatchTimedOffer step label (Or.inr ⟨id, rfl⟩)
-  cases e <;> try cases localEvent
+  cases e <;> try (change False at localEvent; contradiction)
   case request event =>
-    cases event <;> try cases localEvent
+    cases event <;> try (change False at localEvent; contradiction)
     cases step
     obtain ⟨_, found⟩ : ∃ cursor, (parentTailPoint merge faulty n).request = some cursor := ⟨_, by assumption⟩
     cases faulty <;> cases found
   case duties event =>
-    cases event <;> try cases localEvent
+    cases event <;> try (change False at localEvent; contradiction)
     case session =>
       cases step
       cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
@@ -1834,14 +1834,13 @@ private theorem parentDispatchQuiet (merge : OpaqueMerge.State) (faulty : Bool) 
         cases faulty <;> simp [parentArm, rules, RuleRunner.Rules.creditsWrongDelivery] at fault
       · cases faulty <;> contradiction
   case finalization event =>
-    cases event <;> try cases localEvent
+    cases event <;> try (change False at localEvent; contradiction)
     cases step
     cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _›
     obtain ⟨_, found⟩ : ∃ result, (parentTailPoint merge faulty n).native.finalization.recorded _ = some result :=
       ⟨_, by assumption⟩
     cases faulty <;> cases found
   case workerDueSource event =>
-    cases event <;> try cases localEvent
     cases step
     cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›
     obtain ⟨attempt, since, due, found⟩ : ∃ attempt since due,
@@ -1851,7 +1850,7 @@ private theorem parentDispatchQuiet (merge : OpaqueMerge.State) (faulty : Bool) 
     cases step
     exact parentTailHasNoIdleOffer merge faulty n _ (by assumption)
   case drain event =>
-    cases event <;> try cases localEvent
+    cases event <;> try (change False at localEvent; contradiction)
     all_goals cases step
     all_goals cases ‹NativeDrain.Step _ _ _ _ _ _›
     all_goals first
