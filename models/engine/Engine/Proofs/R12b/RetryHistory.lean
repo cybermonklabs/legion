@@ -502,4 +502,103 @@ theorem wrongIdPrefixWitness (merge : OpaqueMerge.State) :
 #print axioms authoredWorkLosesDurableReply
 #print axioms receivesRetriedAuthoredReply
 
+private def reportFault : Rules := { fleet := .dropsReportObligation }
+
+private theorem reportHistoryFleet {s t : RuleRunner.State} {p e}
+    (move : RuleRunner.Step Original s p (.fleet e) t)
+    (native : reportFault.permitsNativeFleet s e t.fleet) :
+    RuleRunner.Step reportFault s p (.fleet e) t := by
+  cases move with
+  | fleet move mode gap allowed parent _ drain =>
+    exact .fleet _ (.native (Audit.originalStep move)) mode gap allowed parent native drain
+  | admission move mode gap allowed parent _ drain =>
+    exact .admission _ move mode gap allowed parent native drain
+  | parent move mode gap allowed _ drain =>
+    exact .parent _ move mode gap allowed native drain
+  | dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
+
+private theorem reportHistoryEligibility {s t : RuleRunner.State} {v : RuleRunner.EligibilityVerdict}
+    (move : RuleRunner.Step Original s .dispatch (.eligibility v) t) :
+    RuleRunner.Step reportFault s .dispatch (.eligibility v) t := by
+  cases move
+  exact .eligibility _ _ (by assumption) (.native (Audit.originalStep (by assumption)))
+    (by assumption) (by assumption) (by assumption) (by assumption)
+
+private theorem reportHistoryReady {s t : RuleRunner.State} {p id}
+    (move : RuleRunner.Step Original s p (.acceptReady id) t) :
+    RuleRunner.Step reportFault s p (.acceptReady id) t := by
+  cases move
+  expose_names
+  have legal := ‹Original.authorizesReady _ _›
+  have kept : reportFault.authorizesReady s ticket :=
+    ⟨Or.inl (legal.1.resolve_right (fun fault => by cases fault.1)), legal.2⟩
+  exact .acceptReady _ _ _ _ (by assumption) (by assumption) (by assumption) kept
+    (by assumption) (by assumption) (by assumption) (by assumption)
+
+private theorem initialReportHistoryStep (merge : OpaqueMerge.State) (n : Nat) (early : n < 17) :
+    RuleRunner.Step reportFault (sample merge n) (owner n) (event n) (sample merge (n + 1)) := by
+  have atStep := actual merge .original n early
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later
+  · exact reportHistoryFleet atStep ⟨trivial, trivial⟩
+  · exact reportHistoryEligibility atStep
+  · exact reportHistoryFleet atStep ⟨trivial, trivial⟩
+  · exact reportHistoryFleet atStep ⟨trivial, trivial⟩
+  · exact reportHistoryFleet atStep ⟨trivial, trivial, reportFault.permitsEpochZero _ _ rfl,
+      Or.inl ⟨issue, rfl, rfl, rfl, rfl, rfl⟩, fun _ _ _ absent => by cases absent⟩
+  · apply reportHistoryFleet atStep
+    refine ⟨trivial, trivial, ?_⟩
+    intro a found
+    have same : (⟨key, .architect, .pending⟩ : Attempt) = a := Option.some.inj found
+    subst a
+    exact ⟨Or.inl ⟨issue, rfl, rfl, Or.inl rfl⟩, reportFault.permitsEpochZero _ _ rfl⟩
+  · exact .ingress _ _ rfl
+  · exact reportHistoryReady atStep
+  · apply reportHistoryFleet atStep
+    exact ⟨trivial, _, rfl, ⟨issue, rfl, rfl, Or.inl rfl⟩,
+      ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩, ⟨rfl, rfl⟩,
+      Or.inl ⟨⟨issue, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩⟩
+  · exact reportHistoryFleet atStep ⟨trivial, trivial⟩
+  · apply reportHistoryFleet atStep
+    exact ⟨trivial, _, rfl, rfl, ⟨issue, rfl, rfl, Or.inl rfl⟩,
+      ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩, ⟨rfl, rfl⟩,
+      Or.inl ⟨⟨issue, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩⟩
+  · cases atStep
+    exact .duties _ trivial (by assumption) (by assumption)
+  · exact reportHistoryFleet atStep ⟨trivial, trivial⟩
+  · exact reportHistoryFleet atStep ⟨trivial, trivial⟩
+  · exact reportHistoryFleet atStep ⟨trivial, trivial⟩
+  · exact .request _ rfl (.publish _ duty .committed rfl rfl rfl rfl rfl)
+  · exact .request _ rfl (.lose _ .committed rfl rfl)
+  · omega
+
+private theorem reportHistoryValid (merge : OpaqueMerge.State) (n : Nat) (within : n < 20) :
+    ComposedStep reportFault (retryState merge false n) {} (retryOwner false n)
+      (retryEvent false n) none (retryState merge false (n + 1)) {} := by
+  by_cases early : n < 17
+  · have original := (lostPrefix merge .original).valid n early
+    rw [retryStateBefore merge false n (by omega), retryStateBefore merge false (n + 1) (by omega)]
+    simp only [retryEvent, retryOwner, ite_eq_left early]
+    exact ⟨initialReportHistoryStep merge n early, original.2.1, original.2.2⟩
+  · have index : n = 17 ∨ n = 18 ∨ n = 19 := by omega
+    rcases index with rfl | rfl | rfl
+    · exact ⟨.request _ rfl (.retry _ 5 duty rfl (Or.inl ⟨⟨rfl, rfl, rfl⟩, by decide⟩)),
+        rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨.request _ rfl (.publish _ duty .committed rfl rfl rfl rfl rfl), rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨.request _ rfl (.receive _ .committed rfl rfl), rfl, Or.inr (Or.inl trivial)⟩
+
+/-- Both report variants reach the same previously committed work from actual
+configured boot, before any report has been offered. -/
+def reportWorkPrefix (merge : OpaqueMerge.State) (faulty : Bool) :
+    FairContinuation.Prefix (if faulty then reportFault else Original) 20 :=
+  match faulty with
+  | false => retryComparisonPrefix merge false
+  | true => ⟨retryState merge false, fun _ => {}, retryOwner false, retryEvent false, fun _ => none,
+      reportHistoryValid merge⟩
+
+theorem reportWorkPrefixEnds (merge : OpaqueMerge.State) (faulty : Bool) :
+    (reportWorkPrefix merge faulty).state 20 = recovered merge := by cases faulty <;> rfl
+
+#print axioms reportWorkPrefix
+#print axioms reportWorkPrefixEnds
+
 end Engine.V7.Proofs.R12b.RetryTrace
