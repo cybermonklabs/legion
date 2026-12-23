@@ -519,5 +519,118 @@ theorem lateSourceRejectsOldDeliveryOutcomes (merge : OpaqueMerge.State) (input 
 #print axioms finishAfterLateDepartureKeepsUnrecordedDuty
 #print axioms bootToLateUndeliveredDeparture
 
+private def settleLive (merge : OpaqueMerge.State) : RuleRunner.State :=
+  complete (complete (complete (late merge) grant) start) exec
+
+private theorem completeLiveEffects (merge : OpaqueMerge.State) :
+    RuleRunner.Path Original (late merge) (settleLive merge) := by
+  let s := late merge
+  let t := complete s grant
+  let u := complete t start
+  have g := completes s grant ⟨3, .admissionGrant 0, .a2, 0⟩ rfl rfl
+    ⟨(by intro h; cases h), .a2, .a1, rfl⟩ (by change 0 < 1; decide)
+    ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl
+  have a := completes t start ⟨3, .start, .a2, 0⟩ rfl rfl
+    ⟨(by intro h; cases h), .a2, .a1, rfl⟩ (by change 0 < 1; decide)
+    ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl
+  have x := completes u exec ⟨3, .executionGrant, .a2, 0⟩ rfl rfl
+    ⟨(by intro h; cases h), .a2, .a1, rfl⟩ (by change 0 < 1; decide)
+    ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl
+  exact .next (.next (.next .initial g) a) x
+
+private theorem sameCoveredRows (merge : OpaqueMerge.State) (a : NativeDrain.Addr) :
+    ((settleLive merge).native.drain.rows 0).effects a = ((settled merge).native.drain.rows 0).effects a := by
+  obtain ⟨kind, id⟩ := a
+  cases kind <;> rfl
+
+private theorem livePendingGrantAbsent (merge : OpaqueMerge.State) (id : Nat) :
+    ¬ NativeDrain.HeldPendingGrant (settleLive merge).fleet 0 id := by
+  rintro ⟨res, held, exactId, _, _, _, unanswered, _⟩
+  change res ∈ [slot] at held
+  have same : res = slot := List.mem_singleton.mp held
+  subst res
+  change 3 = id at exactId
+  subst id
+  cases unanswered
+
+private def checkedRow : Issue :=
+  {fencedRow with closeBasis := {basis with results := put basis.results subject (some .holds)}}
+
+private def abortLive (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := settleLive merge
+  let f := NativeDrain.reflect s.fleet 0 checkedRow .a2 2
+  let d := (s.native.drain.handoverGrants s.fleet 0 .a2 2).setControl 0 {phase := .active .a2, epoch := 2}
+  let duties := Original.afterNativeDutyDrain s 0 f (.abortSwitch 0 1)
+  {s with fleet := f, native := {s.native with drain := d, dutyDrain := duties}}
+
+private theorem abortLiveEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (settleLive merge) .dispatch (.drain (.abortSwitch 0 1)) (abortLive merge) := by
+  let s := settleLive merge
+  have covered : (s.native.drain.ledger s.fleet 0).covered := by
+    intro a e opened
+    have recorded := effectsOnlyThree merge a e ((sameCoveredRows merge a).symm.trans opened)
+    rcases recorded with rfl | rfl | rfl <;> exact ⟨.completed, rfl⟩
+  have frozen : s.native.dutyDrain.covered s.fleet 0 .a2 0 := by
+    constructor
+    · intro selected debt found
+      rw [NativeDutyDrain.State.frozenCut rfl] at found
+      cases selected <;> cases found
+    · intro selected record found
+      cases found
+  exact .drain _ rfl (.abortSwitch _ _ 0 checkedRow .a2 .a1 1 rfl (by intro h; cases h) rfl rfl rfl
+    (NativeDrain.State.coveredAtSwitchOfNoneHeld _ _ _ _ covered (livePendingGrantAbsent merge)))
+    (by intro i h; cases h) (Or.inr (Or.inr (by intro h; cases h)))
+    (Or.inr (Or.inr frozen))
+
+private theorem abortKeepsStartStamp (merge : OpaqueMerge.State) :
+    ((abortLive merge).native.drain.rows 0).effects start = some ⟨3, .start, .a2, 0⟩ := by
+  let s := settleLive merge
+  have eq := NativeDrain.State.handoverGrantsNoneHeld s.native.drain s.fleet 0 .a2 2 (livePendingGrantAbsent merge)
+  change ((s.native.drain.handoverGrants s.fleet 0 .a2 2).rows 0).effects start = _
+  rw [eq]
+  rfl
+
+private theorem cannotRetireAtSameRun {s t : RuleRunner.State} {id : Nat}
+    {a : Attempt} {x : Issue}
+    (attempt : (world s).daemon.attempts id = some a)
+    (issue : (world s).dispatch.issues a.key.issue = some x) (same : a.key = x.key a.key.issue) :
+    ¬ RuleRunner.Step Original s .daemon (.retireOlder id) t := by
+  intro edge
+  obtain ⟨_, other, row, found, current, older, _, _⟩ := edge.retireOlderEffect
+  have aEq := Option.some.inj (found.symm.trans attempt)
+  subst other
+  have rowEq := Option.some.inj (current.symm.trans issue)
+  subst row
+  exact (Nat.ne_of_lt older) (congrArg EscalationKey.epoch same)
+
+/-- Actual abort to A2 retains the unread duty and an incumbent stamped at
+epoch zero. The issue has gone to mode epoch two but not to a new run:
+the incumbent blocks allocation and is neither an active reader nor a
+candidate for the older-run retirement handler. -/
+theorem abortWithStaleIncumbentBlocksNativeResume (merge : OpaqueMerge.State) :
+    ∃ before settled after,
+      RuleRunner.Step Original (fenced merge) .dispatch (.duties (.check key subject (some .holds) 4)) before ∧
+      RuleRunner.Path Original before settled ∧
+      RuleRunner.Step Original settled .dispatch (.drain (.abortSwitch 0 1)) after ∧
+      DutyOpen after key duty ∧ DutyClock after duty = DutyClock before duty ∧
+      (world after).currentArchitect key 3 ∧ ¬ ActiveDeliveryReader after key 3 ∧
+      ¬ ArchitectOwed after key ∧ (∀ next, ¬ RuleRunner.Step Original after .daemon (.retireOlder 3) next) := by
+  let s := abortLive merge
+  have incumbent : (world s).currentArchitect key 3 := ⟨rfl, rfl⟩
+  refine ⟨late merge, settleLive merge, s, lateEdge merge, completeLiveEffects merge, abortLiveEdge merge,
+    ⟨_, rfl, rfl, rfl⟩, rfl, incumbent, ?_, ?_, ?_⟩
+  · rintro (unconfigured | ⟨_, stamped | unrecorded⟩)
+    · cases unconfigured
+    · change (s.native.drain.rows 0).effects start = some ⟨3, .start, .a2, 2⟩ at stamped
+      cases (abortKeepsStartStamp merge).symm.trans stamped
+    · cases unrecorded.1
+  · intro owed
+    exact owed.2.1 ⟨3, ⟨key, .architect, .running⟩, incumbent.2, rfl, rfl, Or.inl rfl⟩
+  · intro next
+    exact cannotRetireAtSameRun (a := ⟨key, .architect, .running⟩)
+      (x := {checkedRow with modeEpoch := 2}) incumbent.2 rfl rfl
+
+#print axioms abortWithStaleIncumbentBlocksNativeResume
+
 end
 end Engine.V7.Contracts.Proofs.R9ADelivery
