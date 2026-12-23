@@ -20,7 +20,6 @@ import (
 // value of the same shapes.
 func TestHoldsSeed(t *testing.T) {
 	t.Parallel()
-	// nats-io's vector: nkeys v0.4.15 README.md line 45, and its public key, line 49.
 	const seed = "SUAKYRHVIOREXV7EUZTBHUHL7NUMHPMAS7QMDU3GTIUWEI5LDNOXD43IZY"
 	const publicKey = "UD466L6EBCM3YY5HEGHJANNTN4LSKTSUXTH7RILHCKEQMQHTBNLHJJXT"
 	if !strings.HasSuffix(seed, "Y") {
@@ -40,8 +39,7 @@ func TestHoldsSeed(t *testing.T) {
 		}
 		return strings.Join(parts, sep)
 	}
-	const k = 29 // where a split row cuts the seed
-	// encoded is the seed percent-encoded times times, as a URL nested in a URL encodes it again.
+	const k = 29
 	encoded := func(times int) string {
 		text := percentEncoded(seed)
 		for range times - 1 {
@@ -49,10 +47,6 @@ func TestHoldsSeed(t *testing.T) {
 		}
 		return text
 	}
-	// nkeys v0.4's decoder, which nats-server 2.15.3 links, reads a seed whose third letter is 'A'
-	// to 'D' (it masks the low three bits of the second byte), so a spelling with 'B' there and its
-	// checksum recomputed is the same seed to it, and one with 'E' is none. nkeys v0.5.1, this
-	// module's, refuses the 'B' spelling as well: HoldsSeed must find it without asking nkeys.
 	thirdB, thirdE := respelled(t, seed, 'B'), respelled(t, seed, 'E')
 	if prefix, raw, ok := nkeysV04Seed(thirdB); !ok || prefix != nkeys.PrefixByteUser || raw != seedBytes(t, seed) {
 		t.Fatalf("nkeys v0.4 does not read the third-letter-B spelling as the seed: prefix %v, read %v", prefix, ok)
@@ -77,7 +71,6 @@ func TestHoldsSeed(t *testing.T) {
 		{"partly percent-encoded, beside a percent that encodes nothing", "%zz/" + seed[:10] + percentEncoded(seed[10:]), true},
 		{"percent-encoded twice", "https://example.invalid/" + encoded(2), true},
 		{"percent-encoded three times", "https://example.invalid/" + encoded(3), true},
-		// HoldsSeed decodes at most three times, a documented limit.
 		{"percent-encoded four times, past the decoding depth", "https://example.invalid/" + encoded(4), false},
 		{"a spelling nkeys v0.4 reads, its third letter B", thirdB, true},
 		{"its third letter E, which no nkeys reads", thirdE, false},
@@ -102,11 +95,9 @@ func TestHoldsSeed(t *testing.T) {
 		{"a proxy host:port, split by a hyphen", seed[:k] + "-" + seed[k:] + ".example.test:1055", true},
 		{"a proxy host:port, split by an underscore", seed[:k] + "_" + seed[k:] + ".example.test:1055", true},
 		{"a proxy host:port, split across DNS labels, lowercase", strings.ToLower(seed[:k]+"."+seed[k:]) + ":1055", true},
-		// The README seed's bytes behind a seed's prefix of the account type, with a valid checksum.
 		{"an account seed", "SAAKYRHVIOREXV7EUZTBHUHL7NUMHPMAS7QMDU3GTIUWEI5LDNOXD443AI", true},
 		{"truncated", seed[:57], false},
 		{"one character changed", seed[:5] + "A" + seed[6:], false},
-		// The same 32 bytes behind the prefix bytes (0, 0), with a valid checksum: no seed.
 		{"a seed's bytes behind another prefix byte", "AAAKYRHVIOREXV7EUZTBHUHL7NUMHPMAS7QMDU3GTIUWEI5LDNOXD43I5I", false},
 		{"a public key", publicKey, false},
 		{"a region", "us-east-1", false},
@@ -115,7 +106,6 @@ func TestHoldsSeed(t *testing.T) {
 		{"a clean proxy host:port split across DNS labels", "abcdefgh.ijklmnop.example.test:1055", false},
 		{"a clean proxy host:port split by hyphens and underscores", "socks-proxy_east-1.example.test:1055", false},
 		{"a clean sentence", "failed to get shared config profile, example; set AWS_PROFILE", false},
-		// Post-quantum seeds, nkeys v0.5.1's own vectors (testvectors/nkeys_pq_vectors.json).
 		{"a post-quantum user seed", pqUserSeed, true},
 		{"a post-quantum operator seed", "SOPQ5ADAMFRGGZDFMZTWQ2LKNNWG23TPOBYXE43UOV3HO6DZPJ5XY7L6P4X2W", true},
 		{"a post-quantum curve seed", "SXPQWAEAQGBIHBEFQ2DYRCMKROGI3DUPSCIZFE4USWLJPGEZTKNZZHM6T6A26", true},
@@ -137,10 +127,6 @@ func TestHoldsSeed(t *testing.T) {
 			}
 		})
 	}
-	// Seeds of every type nkeys knows, as nkeys.DecodeSeed takes them, 100 of each, and
-	// post-quantum seeds of every type and algorithm nkeys v0.5.1 makes, 10 of each: ML-DSA-44, -65
-	// and -87 for each of the five signing types, and X-Wing ML-DSA-44 for a curve key, 16 in all.
-	// So the window checks' own letter and checksum tests are shown to keep every seed nkeys reads.
 	type generator struct {
 		name   string
 		create func() (nkeys.KeyPair, error)
@@ -190,10 +176,6 @@ func TestHoldsSeed(t *testing.T) {
 		})
 	}
 
-	// A seed whose last letter falls just before, at or just after the point where HoldsSeed's run
-	// buffer, twice a post-quantum seed's length, moves its last letters to its start, after a run
-	// of base32 letters that holds no seed; and the same run with the seed's last letter replaced by
-	// a byte that ends the run, which holds none.
 	for _, value := range []string{seed, pqUserSeed} {
 		for end := 2*61 - 2; end <= 2*61+3; end++ {
 			text := strings.Repeat("A", end-len(value)) + value
@@ -207,14 +189,8 @@ func TestHoldsSeed(t *testing.T) {
 	}
 }
 
-// pqUserSeed is nkeys v0.5.1's ML-DSA-44 user seed vector (README.md line 91,
-// testvectors/nkeys_pq_vectors.json ml-dsa-44-user).
 const pqUserSeed = "SUPQ2ABAEERCGJBFEYTSQKJKFMWC2LRPGAYTEMZUGU3DOOBZHI5TYPJ6H6KR2"
 
-// nkeysV04Seed reads text as nkeys v0.4.16's DecodeSeed does (strkey.go:133-192): base32 with no
-// padding, which skips line breaks and ignores the unused bits of the last letter, a CRC-16/XMODEM
-// little-endian over the last two bytes, the seed prefix in the first byte's top five bits, and a
-// public prefix in the next eight bits with their low three masked away, then 32 bytes of seed.
 func nkeysV04Seed(text string) (nkeys.PrefixByte, [32]byte, bool) {
 	var seed [32]byte
 	raw, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(text)
@@ -232,7 +208,6 @@ func nkeysV04Seed(text string) (nkeys.PrefixByte, [32]byte, bool) {
 	return prefix, seed, true
 }
 
-// seedBytes is the 32 seed bytes of a canonical seed, as this module's nkeys decodes them.
 func seedBytes(t *testing.T, seed string) [32]byte {
 	t.Helper()
 	_, raw, err := nkeys.DecodeSeed([]byte(seed))
@@ -242,7 +217,6 @@ func seedBytes(t *testing.T, seed string) [32]byte {
 	return [32]byte(raw)
 }
 
-// crc16 is the CRC-16/XMODEM nkeys appends to a key's bytes.
 func crc16(data []byte) uint16 {
 	var crc uint16
 	for _, b := range data {
@@ -258,7 +232,6 @@ func crc16(data []byte) uint16 {
 	return crc
 }
 
-// respelled is seed with its third letter set to letter and its checksum recomputed.
 func respelled(t *testing.T, seed string, letter byte) string {
 	t.Helper()
 	b32 := base32.StdEncoding.WithPadding(base32.NoPadding)
@@ -266,10 +239,8 @@ func respelled(t *testing.T, seed string, letter byte) string {
 	if err != nil || len(raw) != 36 {
 		t.Fatalf("decode %d bytes: %v", len(raw), err)
 	}
-	// The third letter is the second byte's bits 5 to 1.
 	value := byte(strings.IndexByte("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", letter))
 	raw[1] = raw[1]&^0x3e | value<<1
-	// CRC-16/XMODEM over all but the last two bytes, which hold it little-endian, as nkeys writes.
 	var crc uint16
 	for _, b := range raw[:34] {
 		crc ^= uint16(b) << 8
@@ -285,13 +256,8 @@ func respelled(t *testing.T, seed string, letter byte) string {
 	return b32.EncodeToString(raw)
 }
 
-// fill is unit repeated to n bytes.
 func fill(unit string, n int) string { return strings.Repeat(unit, n/len(unit)+1)[:n] }
 
-// costInputs are values of size bytes that once cost HoldsSeed the most: a '%' nested size/2
-// times, base32 joined by dashes that starts like a seed, the densest windows that start like one
-// (every third letter), those windows again beside nested '%' so every decoding rescans them, and
-// ordinary text.
 func costInputs(size int) []struct{ name, text string } {
 	return []struct{ name, text string }{
 		{"a percent sign nested half the value's length times", "%" + fill("25", size-1)},
@@ -303,8 +269,6 @@ func costInputs(size int) []struct{ name, text string } {
 	}
 }
 
-// The growth TestHoldsSeedCostIsLinear reads: each input at costLarge bytes and at
-// costLarge/costScale, read once each. costBound is three times the growth of a linear cost.
 const (
 	costScale = 16
 	costBound = 3 * costScale

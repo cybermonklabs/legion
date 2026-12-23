@@ -409,16 +409,6 @@ func (w *window) heldSentence(p PullRequest, h Holder) string {
 	return sentence
 }
 
-// runningSentence is what a held line says of q, a running holder (spec R12, "What it shows"):
-// that the CI of its head still runs, the check that shows it, each required check that still runs
-// there or, where it has no run yet, the check run that shows its CI runs, and each GitHub check
-// whose run a before_merge result of its issue waits for (BotTake.Checks), and the time its limit
-// ends, after which the first window pass ends the hold. It names only check runs GitHub shows
-// every reader of the repository, never a block id of the issue, whose project can be private.
-// Where q's rank reads as no public issue (readsAsNoPublicIssue: a public repository, and q's own
-// issue of a private project), it says nothing of the issue either, as rankText says nothing of
-// it: each such check only shows it, and a holder with no check to name says a check it needs
-// shows it.
 func (w *window) runningSentence(q int) string {
 	n := w.prs[q].Number
 	var shown []string

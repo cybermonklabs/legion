@@ -9,11 +9,6 @@ import (
 
 // rulesetCutOver is whether the rules GitHub applies to s's default branch, as the window's last
 // complete read of them found them (mergewindow.Snapshot.Rules), make the bot the one merger:
-// they require merge-bot from mergewindow.MergeBotApp alone and hold no merge_queue rule. Until
-// merge-bot is required from that App, a merge by anyone else passes, and while a merge_queue rule
-// applies, GitHub merges through its queue; so before the cutover's write, and after a rollback's,
-// land mode posts no merge-bot check and merges nothing, whatever the order of the mode change and
-// the write. Rules no read recorded are not cut over.
 func rulesetCutOver(s mergewindow.Snapshot) bool {
 	return s.Rules.Read && !s.Rules.MergeQueue && slices.Contains(s.Rules.CheckApps[checknames.MergeBotCheck], mergewindow.MergeBotApp)
 }

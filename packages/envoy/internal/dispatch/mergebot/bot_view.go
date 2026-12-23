@@ -45,10 +45,6 @@ type takeAnswer struct {
 // takeDigest is the digest of every input of WouldTake's answer of pr in s, apart from the
 // exclusion it checks first: the repository's bot mode, which decides whether the design gate is
 // read, the pull request's facts as the snapshot holds them, the head of its base branch, the
-// repository's required checks, the Apps its rules take each of them from (BranchRules.CheckApps),
-// which decide whose run of a check counts, its default branch and approval check, and its issue's
-// revision (BotFacts.Revisions), which moves with every write of what the results read. ok is false
-// where s carries no bot facts.
 func (v View) takeDigest(s mergewindow.Snapshot, pr mergewindow.PullRequest) (digest [sha256.Size]byte, ok bool) {
 	if s.Bot == nil {
 		return digest, false
@@ -206,8 +202,6 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 	case RunningHolds(pr, results, s.RequiredChecks, s.Rules.CheckApps, s.DefaultBranch, s.ApprovalCheck):
 		take = mergewindow.BotTake{Running: true, Checks: slices.Clone(results.NotCompletedRuns)}
 	default:
-		// A running holder's results not read answer unread, after the design gate, as Ready orders
-		// them (issueReadiness).
 		if issue := issueReadiness(results); issue.Reason == LeftOutFactNotRead {
 			take = takeOf(issue, pr)
 		}

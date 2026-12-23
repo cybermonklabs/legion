@@ -199,9 +199,6 @@ func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results 
 	return issueReadiness(results)
 }
 
-// issueReadiness is Ready's facts of results, the pull request's issue as the caller read it, which
-// Ready judges after the head's checks: the design gate, whether the results were read, the
-// acceptance, and the before_merge checks, but for those NoBranchNoResult names.
 func issueReadiness(results IssueResults) Readiness {
 	if results.DesignGateNotOpen {
 		return Readiness{Reason: LeftOutDesignGateNotOpen}

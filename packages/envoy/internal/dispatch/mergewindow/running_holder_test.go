@@ -24,19 +24,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// The Apps of c-running-holder's fixture: GitHub Actions, which the rules take ci-ok and pr-title
-// from alone, and another App.
 const (
 	holderActions int64 = 15368
 	holderOther   int64 = 5341240
 )
 
-// holderLimit is cybermonklabs/legion's running-holder limit (spec R12, "The limit").
 const holderLimit = 90 * time.Minute
 
-// holderRun is one check run of a head's CI record as the fixture writes it: its name, the App
-// that posts it, GitHub's status of it (queued, in_progress or completed) and its conclusion.
-// rerun gives the run a new id, a run again of its name by its App at the same head.
 type holderRun struct {
 	name, status, conclusion string
 	app                      int64
@@ -55,34 +49,15 @@ func completedRun(name, conclusion string, app int64) holderRun {
 	return holderRun{name: name, status: "completed", conclusion: conclusion, app: app}
 }
 
-// holderRig is c-running-holder's fixture (spec R12, "Running holders"): the window end to end
-// (verdictRig), whose reads of the pull requests' checks run on the window's clock
-// (mergewindowtest.Harness.ReadOnClock), with cybermonklabs/legion's running-holder limit, rules
-// that take ci-ok and pr-title from GitHub Actions alone, and two pull requests whose changes
-// conflict: A (#1, ACME-1 at board rank A) and B (#2, ACME-2 at board rank M), in no group, ready
-// but for ci-ok, whose run of Actions B has none of. A is approved, GitHub answers its review
-// decision APPROVED and its merge MERGEABLE, and every other fact of R1 holds at its head, the
-// Dispatch facts included. Dispatch's reads of A's checks (read) set the head's first
-// required-check start; no case sets it.
 type holderRig struct {
 	*verdictRig
-	t    *testing.T
-	a, b string
-	// runs is, by head, name and App, the run each read gave, whose id a later read of the same
-	// run keeps; id is the last id given.
-	runs map[string]cistore.Check
-	id   cistore.Check
-	// firstRead is the window's clock as A's first read began.
+	t         *testing.T
+	a, b      string
+	runs      map[string]cistore.Check
+	id        cistore.Check
 	firstRead time.Time
 }
 
-// holderOptions shapes one case's fixture: unpinned adds the required check legacy, which the
-// rules pin to no App; mergeBot, where set, adds the required check merge-bot, which the rules take
-// from that App alone; ciOKOnly requires ci-ok alone, and ciOKApp, where set, takes it from that App
-// in place of Actions; ranks swaps A's and B's issues' board ranks; decision is GitHub's review
-// decision of A ("" for APPROVED); first is A's first read, before A is approved and judged (nil
-// for the start state: pr-title passed and Actions' ci-ok run queued); bInFlight makes B's own
-// ci-ok fail at its head and B a member of a group in flight.
 type holderOptions struct {
 	unpinned  bool
 	mergeBot  int64
@@ -94,13 +69,11 @@ type holderOptions struct {
 	bInFlight bool
 }
 
-// holderRead is one read of a head's checks: its runs and the commit statuses there.
 type holderRead struct {
 	runs     []holderRun
 	statuses map[string]string
 }
 
-// holderStart is the start state of A's checks: pr-title passed and Actions' ci-ok run queued.
 func holderStart(more ...holderRun) holderRead {
 	return holderRead{runs: append([]holderRun{completedRun("pr-title", "success", holderActions), queuedRun("ci-ok", holderActions)}, more...)}
 }
@@ -158,9 +131,6 @@ func newHolderRig(t *testing.T, opts holderOptions) *holderRig {
 	return r
 }
 
-// read gives pull request n's head the CI record of in and delivers its settlement, as the
-// listener settles a head: Dispatch's read of the head's checks, at the window's clock. A run the
-// rig gave before keeps its id unless it is a rerun.
 func (r *holderRig) read(n int, head string, in holderRead) {
 	r.t.Helper()
 	state := cistore.State{Number: strconv.Itoa(n), Checks: map[string]cistore.Check{}}
@@ -201,8 +171,6 @@ func (r *holderRig) read(n int, head string, in holderRead) {
 	r.h.SettleAsRecorded(n, head)
 }
 
-// at moves the window's clock on to start and then d, where start is a time of A's reads, and records a complete read of the repository there, as the
-// reconcile's period makes one, which moves no input of the window: GitHub's facts are as they were.
 func (r *holderRig) at(start time.Time, d time.Duration) {
 	r.t.Helper()
 	if wait := start.Add(d).Sub(r.h.Clock.Now()); wait > 0 {
@@ -211,8 +179,6 @@ func (r *holderRig) at(start time.Time, d time.Duration) {
 	r.h.Exec(`update merge_window_repositories set read_at = $2 where repo = $1`, mergewindowtest.Repo, r.h.Clock.Now())
 }
 
-// started is the first required-check start Dispatch stored with #1's head (required_check_started_at):
-// the case reads it, and sets it nowhere.
 func (r *holderRig) started(head string) time.Time {
 	r.t.Helper()
 	var start *time.Time
@@ -223,10 +189,6 @@ func (r *holderRig) started(head string) time.Time {
 	return *start
 }
 
-// requireHolds fails the test unless B is held by A and B's verdict, and the summary of the check
-// run posted at B's head, say A's CI still runs, say clause of the check that shows it, and give
-// the end of A's limit from the first required-check start Dispatch stored with head, A's head. It
-// answers that start.
 func (r *holderRig) requireHolds(step, clause, head string) time.Time {
 	r.t.Helper()
 	r.requireHeld(r.t, step, 2, 1)
@@ -248,7 +210,6 @@ func (r *holderRig) requireHolds(step, clause, head string) time.Time {
 	return start
 }
 
-// requireFreed fails the test unless B is free and its check run at its head is a success.
 func (r *holderRig) requireFreed(step string) {
 	r.t.Helper()
 	r.requireFree(r.t, step, 2)
@@ -257,14 +218,9 @@ func (r *holderRig) requireFreed(step string) {
 	}
 }
 
-// holderVerification is A's issue's Verification document: c1, a before_merge check that CI
-// proves from the run go-checks.
 const holderVerification = ":::check{#c1 negative_control=\"A build whose server does not build.\" ci_check=\"go-checks\"}\n" +
 	"The server builds at the head.\n:::\n"
 
-// holderDocuments serves the text of A's issue's Verification document, the one document the
-// production results reader reads (api.GateReader.ResultsAt); every other operation of the
-// document service is one the reader makes none of.
 type holderDocuments struct {
 	docs.API
 	id, text string
@@ -277,17 +233,11 @@ func (d holderDocuments) Text(_ context.Context, artifactID string) (string, err
 	return d.text, nil
 }
 
-// readResultsInProduction makes the bot read the issues' results through the production reader
-// (api.GateReader.ResultsAt), not the harness's stand-in (issueResults): ACME-1's Verification
-// document holds c1 (holderVerification), and its daemon's planned owner acceptance passed at A's
-// head.
 func (r *holderRig) readResultsInProduction() {
 	r.t.Helper()
 	r.readResultsInProductionOf(holderVerification)
 }
 
-// readResultsInProductionOf is readResultsInProduction with verification as ACME-1's Verification
-// document.
 func (r *holderRig) readResultsInProductionOf(verification string) {
 	r.t.Helper()
 	ctx, pool := r.t.Context(), r.h.Store.Pool
@@ -321,7 +271,6 @@ func (r *holderRig) readResultsInProductionOf(verification string) {
 	r.h.Evaluator.Bot.(mergebot.View).Bot.Results = gate.ResultsAt
 }
 
-// wouldTake is the bot's answer of A in the last pass's snapshot.
 func (r *holderRig) wouldTake() mergewindow.BotTake {
 	r.t.Helper()
 	_, s := r.last(r.t)
@@ -332,8 +281,6 @@ func (r *holderRig) wouldTake() mergewindow.BotTake {
 	return r.h.Evaluator.Bot.WouldTake(r.t.Context(), s, s.PullRequests[i])
 }
 
-// mergeMain makes main move to a commit of work of higher rank, and answers a merge of that main
-// into head, the head the window's reads then find.
 func (r *holderRig) mergeMain(head string) string {
 	r.t.Helper()
 	h := r.h
@@ -364,8 +311,6 @@ func TestMergeWindowRunningHolder(t *testing.T) {
 
 	t.Run("no_run_yet_holds", func(t *testing.T) {
 		t.Parallel()
-		// A's first read holds Actions' test-x86_64 (1) running and nothing else, so that read
-		// alone starts the limit; pr-title's pass is read 30 minutes later.
 		first := holderRead{runs: []holderRun{runningRun("test-x86_64 (1)", holderActions)}}
 		r := newHolderRig(t, holderOptions{first: &first})
 		r.at(r.firstRead, 30*time.Minute)

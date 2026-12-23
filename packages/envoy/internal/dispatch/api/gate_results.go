@@ -28,8 +28,7 @@ type GateReader struct {
 	worker     *conflicts.Client
 	contentsMu sync.Mutex
 	contents   map[string]gateContentsToken
-	// faults lets a test fail the stored-heads read.
-	faults map[string]error
+	faults     map[string]error
 }
 
 type gateContentsToken struct {
@@ -71,9 +70,6 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 	return results, nil
 }
 
-// resultsOfChecks is ResultsAt's answer from atHead, the checks its read at head answered, without
-// CIHeads. ResultsAt answers each error of it with CIHeads alone, whatever the error return here
-// answered beside it, so no return here has to carry the heads or keep a fact out of a failed read.
 func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, atHead []displaymodel.CheckBlock, claims *gateOpenHeads) (mergebot.IssueResults, error) {
 	row, err := g.storedGateHead(ctx, issueKey, repo, number, claims)
 	if err != nil {
@@ -101,8 +97,6 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 	return results, nil
 }
 
-// storedGateHead is the asked pull request's stored head among the issue's attributed heads, with
-// the open heads of repo taken from the issue's explicit claims (gateOpenHeads.heads).
 func (g *GateReader) storedGateHead(ctx context.Context, issueKey, repo string, number int, claims *gateOpenHeads) (delivery.AttributedHead, error) {
 	heads, err := g.s.deps.Attributor.HeadsAttributedTo(ctx, g.s.deps.Store.Pool, issueKey, delivery.HeadAnswers{})
 	if err == nil {
@@ -210,36 +204,6 @@ func (g *GateReader) contentsToken(ctx context.Context, owner, name, repo string
 	return value, nil
 }
 
-// gateResultsOf is the merge bot's results of checks, an issue's checks as readIssueChecks
-// answered them at the pull request's head: the block id of each before_merge check that applies
-// to the pull request (applicable, checkapply.ChecksForPR) and whose pass does not stand there.
-// known says whether the head is the pull request's stored open head; at any other head every
-// applicable check fails.
-//
-// While no check of the issue names branches, NoBranchNoResult names each failing check whose
-// answer at head is no result (no, no_result) and that has no CI side there (no `ci`) or whose
-// `ci` case is absent, which the gate's read gives only for a ci-ok run that proves no check
-// (ciOKProvesNothing), since the snapshot answers a name it holds no run of as snapshot_undecided:
-// the owner's interim keeps no pull request out for such a check while the repository's switch is
-// off, as Ready reads it (dispatch://INFRA-7964/ask/391ff4e2-f5a7-436a-9c24-4e4908ffad5d).
-// Failing still names it, as the results route still answers it. A fail, a pass and a fail at one
-// commit, a read that failed, a run the window's snapshot cannot decide, a run that has not
-// finished (not_completed) and a head the gate read no run at (not_derived_at, no_head) are no
-// part of it. A head that is not the pull request's stored open head fails every applicable check
-// and marks none: a stale head is no missing result. A check whose `ci_repo` Dispatch cannot read
-// is no part of it either, since the one applicability rule holds it failed at every pull request
-// until it is fixed: UnreadableCIRepo names it with that value.
-//
-// NotCompleted names each failing check whose answer at head is no result (no, no_result) with
-// the `ci` case not_completed there, a CI run of the head that is queued, in progress or completed
-// with no conclusion yet (ciAnswerOf): it waits for the CI of the head alone, which R12's running
-// holder passes. A failure standing for the check at head (no, fail; results_pass_stands.go) is no
-// part of it, nor is a run that failed, whose `ci` case is its conclusion, nor any check of a head
-// that is not the stored open head. Failing still names each, and Ready still fails it.
-// NotCompletedRuns names the run of each, once, where its read was at a head of repo, the pull
-// request's repository, compared without case (check.CI.Repo): a ci_repo that names no
-// repository or names repo itself. It is the GitHub check whose run at head it waits for, the
-// public evidence a held line names.
 func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known bool, repo string) mergebot.IssueResults {
 	results := mergebot.IssueResults{Read: true}
 	interim := !slices.ContainsFunc(atHead, namesBranches)
@@ -276,7 +240,6 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 	return results
 }
 
-// namesBranches is whether check names branches (INFRA-6538's R3, `branches`).
 func namesBranches(check displaymodel.CheckBlock) bool {
 	return len(check.Branches) > 0
 }

@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7179
 package mergewindowtest
 
 import (
@@ -136,8 +137,6 @@ type GitHub struct {
 	// installations is SetInstallation's: the App's installation on each owner's repositories.
 	installations map[string]int64
 
-	// requiredChecks is RequireChecks' required-check list for the repository's rules answer, and
-	// checkApps PinChecks' App of each check a rule takes from that App alone.
 	requiredChecks []string
 	checkApps      map[string]int64
 	// codeOwners and changedFiles are RequireCodeOwnerReview's: the base's .github/CODEOWNERS at
@@ -578,19 +577,18 @@ type headRow struct {
 // (Deliver), the reconcile (Reconcile), the evaluator (Pass) with a real conflict worker over the
 // origin fixture, and a fake GitHub that records what the evaluator posts (Posted).
 type Harness struct {
-	t         *testing.T
-	Store     *store.Store
-	Origin    *Origin
-	GitHub    *GitHub
-	CI        *CIRecords
-	Clock     *clocktest.Fake
-	Evaluator *mergewindow.Evaluator
-	client    *githubapp.Client
-	work      string // Work's worktree, cloned on first use, under mu
-	mu        sync.Mutex
-	heads     map[int]*headRow
-	reviews   int
-	// readsOnClock is ReadOnClock's: the intake's records and the reconcile's reads run on Clock.
+	t            *testing.T
+	Store        *store.Store
+	Origin       *Origin
+	GitHub       *GitHub
+	CI           *CIRecords
+	Clock        *clocktest.Fake
+	Evaluator    *mergewindow.Evaluator
+	client       *githubapp.Client
+	work         string // Work's worktree, cloned on first use, under mu
+	mu           sync.Mutex
+	heads        map[int]*headRow
+	reviews      int
 	readsOnClock bool
 }
 
@@ -601,8 +599,6 @@ func (h *Harness) ReadOnClock() {
 	h.readsOnClock = true
 }
 
-// reconcile is the window reconcile of Repo against the fake GitHub and CIRecords, on Clock where
-// ReadOnClock says so.
 func (h *Harness) reconcile() *delivery.WindowReconcile {
 	r := delivery.NewWindowReconcile(h.Store.Pool, h.client, h.CI, []string{Repo}, nil)
 	if h.readsOnClock {

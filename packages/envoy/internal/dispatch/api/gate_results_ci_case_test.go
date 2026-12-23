@@ -86,10 +86,6 @@ func TestGateResultsCarryTheCICase(t *testing.T) {
 	}
 }
 
-// newCICaseGateRig is the gate's read on the window's harness: issue's Verification document
-// holds c1, a check CI proves from go-checks (ciEachHeadVerification), and #70 is its open pull
-// request at the harness origin's p11, opened through delivery, so the window's snapshot of it is
-// delivery's.
 func newCICaseGateRig(t *testing.T) (*GateReader, string, *mergewindowtest.Harness) {
 	t.Helper()
 	github := newCIEachHeadGitHub()

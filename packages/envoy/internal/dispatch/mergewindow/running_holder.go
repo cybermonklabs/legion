@@ -32,9 +32,6 @@ func CheckRunningHolderLimits(raw string) error {
 	return err
 }
 
-// parseRunningHolderLimits is ParseRunningHolderLimits, holding each entry's repository to be one of
-// repos only where listed is true, and to be a GitHub owner/name, as each of repos is, where it is
-// false.
 func parseRunningHolderLimits(raw string, repos []string, listed bool) (RunningHolderLimits, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, nil

@@ -39,11 +39,6 @@ func IsMergeOutputCheck(name string) bool {
 // ruleset takes merge-bot from this App alone (its integration_id).
 const MergeBotApp int64 = 5341240
 
-// otherAppsMergeBot is pins, the Apps the rules take merge-bot from alone, but the bot's own
-// (MergeBotApp). Merge-bot from another App is a check the bot does not post, so R1's readiness
-// needs its run like any required check's. The bot's own merge-bot, which it posts only right
-// before it merges, and merge-bot the rules pin to no App, which the bot's own run satisfies, are
-// its output and no input of its readiness (IsMergeOutputCheck).
 func otherAppsMergeBot(pins []int64) []int64 {
 	return slices.DeleteFunc(slices.Clone(pins), func(app int64) bool { return app == MergeBotApp })
 }
@@ -88,7 +83,6 @@ type RunningCheck struct {
 	Name, Evidence string
 }
 
-// checkStanding is how one required check stands at a pull request's head by R1's producer rules.
 type checkStanding int
 
 const (
@@ -135,16 +129,6 @@ func RunningRequiredChecks(pr PullRequest, required []string, apps map[string][]
 	return running, true
 }
 
-// requiredCheckStanding is how required check name stands at pr's ChecksHead by R1's producer
-// rules, with pins the Apps the rules take it from alone. A pinned check counts each pinned App's
-// newest run there (checkRunOfApp), and no commit status or run of another App. Any other check
-// counts the newest run of its name by each App (CheckRuns), each commit status of its name
-// (Statuses), and its name in FailedChecks. The check passed where each counted run concluded
-// success and each counted status is success; it runs where a counted run has no conclusion yet or
-// a counted status is pending; and it ended where a counted run or status ended without success,
-// also beside a pending one. Where nothing counts for it, or for one of its pinned Apps, it has no
-// run yet unless a check run at the head, queued or in progress, from that App, or from any App
-// where the rules pin none, shows its CI runs (evidenceRun), which evidence names.
 func requiredCheckStanding(pr PullRequest, name string, pins []int64) (standing checkStanding, evidence string) {
 	if len(pins) == 0 {
 		return unpinnedStanding(pr, name)
@@ -178,7 +162,6 @@ func requiredCheckStanding(pr PullRequest, name string, pins []int64) (standing 
 	return standing, evidence
 }
 
-// unpinnedStanding is requiredCheckStanding of a check the rules pin to no App.
 func unpinnedStanding(pr PullRequest, name string) (checkStanding, string) {
 	if slices.Contains(pr.FailedChecks, name) {
 		return checkEnded, ""
@@ -201,9 +184,6 @@ func unpinnedStanding(pr PullRequest, name string) (checkStanding, string) {
 			continue
 		}
 		counted = true
-		// A commit status's state is success, pending, failure or error: the conclusion table
-		// classes them as it classes the conclusions of the same words, and error, a word it does
-		// not name, as a fail.
 		switch cievidence.Conclusion(status.State).Class() {
 		case cievidence.ClassPass:
 		case cievidence.ClassNotCompleted:
@@ -224,10 +204,6 @@ func unpinnedStanding(pr PullRequest, name string) (checkStanding, string) {
 	return checkPassed, ""
 }
 
-// evidenceRun is the first check run of runs, in their order, that is queued or in progress
-// (CheckRun.Running) and that from takes, "" where none is: the run that shows the CI of a head
-// runs for a required check with no run of its own there yet. The view names no run's workflow, so
-// a job of another workflow of the same App counts too, which the running-holder limit bounds.
 func evidenceRun(runs []CheckRun, from func(CheckRun) bool) string {
 	for _, run := range runs {
 		if run.Running && from(run) {
@@ -286,7 +262,6 @@ func (reads CheckReads) Merge(other CheckReads) CheckReads {
 	return merged
 }
 
-// earlier is m with key at the earlier of at and the moment m holds for it.
 func earlier[K comparable](m map[K]time.Time, key K, at time.Time) map[K]time.Time {
 	if m == nil {
 		m = map[K]time.Time{}
@@ -297,7 +272,6 @@ func earlier[K comparable](m map[K]time.Time, key K, at time.Time) map[K]time.Ti
 	return m
 }
 
-// earliest is runs with each App's moment of byApp for name, each at the earlier of the two.
 func earliest(runs map[string]map[int64]time.Time, name string, byApp map[int64]time.Time) map[string]map[int64]time.Time {
 	if runs == nil {
 		runs = map[string]map[int64]time.Time{}
