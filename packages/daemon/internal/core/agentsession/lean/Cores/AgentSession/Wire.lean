@@ -66,21 +66,21 @@ instance : Wire ResultStatus := enumWire
 
 instance : Wire TurnCode := enumWire
   (fun | .done => 0 | .cancelled => 1 | .costLimit => 3 | .contextOverflow => 4
-       | .modelRefused => 5 | .providerError => 6 | .refusedLoop => 7 | .closed => 8)
+       | .modelRefused => 5 | .providerError => 6 | .refusedLoop => 7 | .closed => 8 | .outputLimit => 9)
   (fun i => if i = 0 then some .done else if i = 1 then some .cancelled
     else if i = 3 then some .costLimit
     else if i = 4 then some .contextOverflow else if i = 5 then some .modelRefused
     else if i = 6 then some .providerError else if i = 7 then some .refusedLoop
-    else if i = 8 then some .closed else none)
+    else if i = 8 then some .closed else if i = 9 then some .outputLimit else none)
   (by intro a; cases a <;> decide)
 
 instance : Wire Fault := enumWire
   (fun | .none => 0 | .costLimit => 2 | .contextOverflow => 3 | .modelRefused => 4
-       | .providerError => 5 | .refusedLoop => 6)
+       | .providerError => 5 | .refusedLoop => 6 | .outputLimit => 7)
   (fun i => if i = 0 then some .none
     else if i = 2 then some .costLimit else if i = 3 then some .contextOverflow
     else if i = 4 then some .modelRefused else if i = 5 then some .providerError
-    else if i = 6 then some .refusedLoop else none)
+    else if i = 6 then some .refusedLoop else if i = 7 then some .outputLimit else none)
   (by intro a; cases a <;> decide)
 
 instance : Wire Call where

@@ -6,9 +6,9 @@ diff --git a/packages/daemon/internal/agentsession/driver/effects.go b/packages/
  // call started with no result, which the next driver shows as may-have-run rather than run again.
  func (s *session) runDriverTool(plan event.ToolPlanned) error {
 +	if plan.Name == tools.Task {
-+		_, err := s.d.tools.RunDriver(s.ctx(), s, tools.Env{Tools: s.allowed, Depth: s.depth}, plan.CallID, plan.Name, plan.Args)
++		_, err := s.d.tools.RunDriver(s.ctx(), s, tools.Env{Tools: s.base, Depth: s.depth}, func() error { return nil }, plan.CallID, plan.Name, plan.Args)
 +		return err
 +	}
  	var outcome tools.DriverResult
- 	if _, problem := s.d.tools.Plan(plan.CallID, plan.Name, plan.Args, s.allowed); problem != nil {
+ 	if _, problem := s.d.tools.Plan(plan.CallID, plan.Name, plan.Args, s.base); problem != nil {
  		outcome = tools.DriverResult{CallToolResult: event.TextResult(problem.Error(), true), Refused: true}

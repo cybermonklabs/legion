@@ -69,6 +69,67 @@ func mustEnd(t *testing.T, l *PG, sid uuid.UUID) {
 	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
 }
 
+func TestCannotCreateUnderEndedParent(t *testing.T) {
+	l := migratedActorLog(t)
+	parent := createAs(t, l, event.Person("owner@example.com"), SessionSpec{})
+	mustEnd(t, l, parent)
+	_, err := l.Create(t.Context(), event.SessionActor(parent), SessionSpec{Parent: &parent, Key: "late"})
+	if !errors.Is(err, ErrEnded) {
+		t.Fatalf("create child under ended parent: %v; want ErrEnded", err)
+	}
+	children, err := l.Children(t.Context(), parent)
+	if err != nil || len(children) != 0 {
+		t.Fatalf("children after refused Create: %v, %v; want none", children, err)
+	}
+}
+
+func TestTaskChildAndFirstInputCommitTogetherUnderParentsLease(t *testing.T) {
+	l := migratedActorLog(t)
+	ctx := testwait.Context(t)
+	parent := createAs(t, l, event.Person("owner@example.com"), SessionSpec{})
+	epoch := acquire(t, l, parent, "driver")
+	spec := SessionSpec{Parent: &parent, Key: "task-call"}
+	if _, err := l.CreateTaskChild(ctx, spec, epoch-1, "first task"); !errors.Is(err, ErrFenced) {
+		t.Fatalf("stale task creation returned %v; want ErrFenced", err)
+	}
+	installTrigger := func(sql string) {
+		t.Helper()
+		if err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+			_, err := tx.Exec(ctx, pg.Write(sql))
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	installTrigger(`create function refuse_task_input() returns trigger language plpgsql as
+		$$ begin raise exception 'test blocked the child input'; end $$`)
+	installTrigger(`create trigger refuse_task_input before insert on events for each row
+		when (new.kind = 'input') execute function refuse_task_input()`)
+	if _, err := l.CreateTaskChild(ctx, spec, epoch, "first task"); err == nil || !strings.Contains(err.Error(), "test blocked the child input") {
+		t.Fatalf("creation with input trigger returned %v; want trigger failure", err)
+	}
+	if children, err := l.Children(ctx, parent); err != nil || len(children) != 0 {
+		t.Fatalf("failed creation leaked a child: %v, %v", children, err)
+	}
+	installTrigger(`drop trigger refuse_task_input on events`)
+	child, err := l.CreateTaskChild(ctx, spec, epoch, "first task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	same, err := l.CreateTaskChild(ctx, spec, epoch, "do not replace the task")
+	if err != nil || same != child {
+		t.Fatalf("repeat returned %v, %v; want %v", same, err, child)
+	}
+	evs, err := l.Range(ctx, child, 1, 2)
+	if err != nil || len(evs) != 1 || evs[0].Actor != event.SessionActor(parent) {
+		t.Fatalf("child events %v, %v; want one input from its parent", evs, err)
+	}
+	in, err := event.Decode[event.Input](evs[0].Body)
+	if err != nil || !in.Wake || in.Source != event.SourceParent || in.Items[0].Content[0].Text != "first task" {
+		t.Fatalf("child task %+v, %v; want the first wake input unchanged", in, err)
+	}
+}
+
 func TestActorTable(t *testing.T) {
 	t.Parallel()
 	operators := []string{"op@example.com"}

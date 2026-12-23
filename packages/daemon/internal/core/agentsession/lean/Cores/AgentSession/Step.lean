@@ -142,11 +142,12 @@ def afterClose (s : State) : State × List Effect :=
       | none => callModel s
   else (s, [])
 
-def toolResult (s : State) (id : String) (q : Int64) : State × List Effect :=
+def toolResult (s : State) (id : String) (q : Int64) (r : ResultStatus) : State × List Effect :=
   if !known s.calls id then ({ s with calls := s.calls ++ [tombstone s id q] }, [])
   else if !hasOpen s.calls id then (s, [])
   else afterClose { s with calls := s.calls.map fun c =>
-    if c.id == id && c.status != .done then { c with status := .done, closed := q } else c }
+    if c.id == id && c.status != .done then
+      { c with status := .done, closed := q, endsTurn := c.endsTurn && r == .ok } else c }
 
 /-- Each call that never started, closed at seq `q`. -/
 def closeUnstarted (calls : List Call) (q : Int64) : List Call :=
@@ -339,7 +340,7 @@ def step (s : State) (e : Event) : State × List Effect :=
     | .reply q t k calls final fault => seqOfFresh s q (reply · q t k calls final fault)
     | .toolPlanned q id ends => seqOfFresh s q (toolPlanned · id ends)
     | .toolStarted q id => (toolStarted (advance s q) id q, [])
-    | .toolResult q id _ => toolResult (advance s q) id q
+    | .toolResult q id r => toolResult (advance s q) id q r
     | .cancelRequested q => seqOfFresh s q cancelRequested
     | .closeRequested q => seqOfFresh s q closeRequested
     | .limitReached t => limitReached s t

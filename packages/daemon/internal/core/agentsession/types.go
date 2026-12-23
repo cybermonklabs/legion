@@ -73,7 +73,7 @@ const (
 	PlaceDriver
 )
 
-// ResultStatus is the status of a tool_result. Step reads none of them: any result closes its call.
+// ResultStatus is the status of a tool_result. Any result closes its call; only OK can end a turn.
 // ResultNotStarted says the tool never ran: the executor writes it when its executor ended, or a
 // kill came, before the tool was released, so its tool_started may already be in. A call that
 // cancel_applied closes as never started gets no tool_result at all.
@@ -102,6 +102,7 @@ const (
 	CodeRefusedLoop
 	// CodeClosed ends a session that a close request ended.
 	CodeClosed
+	CodeOutputLimit
 )
 
 // Fault is why a model call failed: FaultNone for a reply, else the turn code the failure ends the
@@ -116,6 +117,8 @@ const (
 	FaultModelRefused
 	FaultProviderError
 	FaultRefusedLoop
+	// FaultOutputLimit is a terminal stop on a partial reply, not a provider failure.
+	FaultOutputLimit
 )
 
 // Code is the turn code a failed model call ends its turn with.
@@ -129,6 +132,8 @@ func (f Fault) Code() TurnCode {
 		return CodeModelRefused
 	case FaultRefusedLoop:
 		return CodeRefusedLoop
+	case FaultOutputLimit:
+		return CodeOutputLimit
 	}
 	return CodeProviderError
 }
@@ -138,9 +143,9 @@ var (
 	placementWords = [...]string{"executor", "driver"}
 	resultWords    = [...]string{"ok", "error", "cancelled", "timeout", "may_have_run", "not_started"}
 	codeWords      = [...]string{"done", "cancelled", "", "cost_limit", "context_overflow", "model_refused",
-		"provider_error", "refused_loop", "closed"}
+		"provider_error", "refused_loop", "closed", "output_limit"}
 	faultWords = [...]string{"none", "", "cost_limit", "context_overflow", "model_refused", "provider_error",
-		"refused_loop"}
+		"refused_loop", "output_limit"}
 )
 
 func word(words []string, v uint8) string {
@@ -166,7 +171,7 @@ type Call struct {
 	Opened int64
 	// Closed is the seq of its tool_result or of the cancel_applied that closed it; 0 while open.
 	Closed int64
-	// EndsTurn is true for a call whose result ends the turn once the step waits on nothing.
+	// EndsTurn is cleared when the call finishes unsuccessfully.
 	EndsTurn bool
 }
 

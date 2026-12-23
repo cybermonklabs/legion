@@ -120,8 +120,8 @@ private theorem reply_benign (s : State) (q t k : Int64) (calls : List ToolCall)
         · exact endTurn_benign _ _ x hx
   · simp at hx
 
-private theorem toolResult_benign (s : State) (id : String) (q : Int64) :
-    ∀ x ∈ (toolResult s id q).2, x.benign = true := by
+private theorem toolResult_benign (s : State) (id : String) (q : Int64) (r : ResultStatus) :
+    ∀ x ∈ (toolResult s id q r).2, x.benign = true := by
   intro x hx
   unfold toolResult at hx
   split at hx
@@ -322,7 +322,7 @@ private theorem step_mem (s : State) (e : Event) (x : Effect) (hx : x ∈ (step 
         exact Or.inr (Or.inl ⟨id, h1, h2, h3, fun _ => rfl⟩)
       · simp at hx
     | toolStarted q id => simp at hx
-    | toolResult q id st => exact Or.inl (toolResult_benign _ _ _ x hx)
+    | toolResult q id st => exact Or.inl (toolResult_benign _ _ _ st x hx)
     | cancelRequested q =>
       simp only [seqOfFresh] at hx
       split at hx
@@ -801,8 +801,8 @@ private theorem toolStarted_settles (s : State) (id : String) (q : Int64) :
     · cases hs : c.status <;> simp_all [CallStatus.settled]
   · exact tombstone_settles _ _ _ _
 
-private theorem toolResult_settles (s : State) (id : String) (q : Int64) :
-    startedOrDone (toolResult s id q).1.calls id = true := by
+private theorem toolResult_settles (s : State) (id : String) (q : Int64) (r : ResultStatus) :
+    startedOrDone (toolResult s id q r).1.calls id = true := by
   unfold toolResult
   split
   · exact tombstone_settles _ _ _ _
@@ -834,7 +834,7 @@ private theorem step_reports (s : State) (e : Event) (id : String) (h : e.report
     | toolResult q c st =>
       simp only [Event.reports, beq_iff_eq] at h
       subst h
-      exact toolResult_settles _ _ _
+      exact toolResult_settles _ _ _ st
     | _ => simp [Event.reports] at h
 
 private theorem mayRun_unsettled (cs : List Call) (id : String) (h : mayRun cs id = true) :
@@ -1126,7 +1126,8 @@ theorem endsTurnAfterAllResults : EndsTurnAfterAllResults step := by
     exact (known_iff _ _).mpr ⟨c, hc', hid⟩
   obtain ⟨X, hX⟩ : ∃ X : State, X = { advance s q with
       calls := (advance s q).calls.map fun c =>
-        if c.id == id && c.status != .done then { c with status := .done, closed := q } else c } :=
+        if c.id == id && c.status != .done then
+          { c with status := .done, closed := q, endsTurn := c.endsTurn && r == .ok } else c } :=
     ⟨_, rfl⟩
   have hs : step s (.toolResult q id r) = afterClose X := by
     have n1 : ¬ (!known (advance s q).calls id) = true := by simp [h1, hk]
@@ -1255,8 +1256,8 @@ private theorem pending_toolStarted (s : State) (id : String) (q : Int64) :
   unfold toolStarted
   split <;> rfl
 
-private theorem pending_toolResult (s : State) (id : String) (q : Int64) :
-    pending (toolResult s id q).1 = pending s := by
+private theorem pending_toolResult (s : State) (id : String) (q : Int64) (r : ResultStatus) :
+    pending (toolResult s id q r).1 = pending s := by
   unfold toolResult
   split
   · simp [pending]
@@ -1483,7 +1484,7 @@ theorem noLostInput : NoLostInput step := by
       simpa [admits, listsAt] using
         (pending_seqOfFresh s q _ fun s' => pending_toolPlanned s' id ends).symm
     | toolStarted q id => simpa [admits, listsAt] using (pending_toolStarted (advance s q) id q).symm
-    | toolResult q id st => simpa [admits, listsAt] using (pending_toolResult (advance s q) id q).symm
+    | toolResult q id st => simpa [admits, listsAt] using (pending_toolResult (advance s q) id q st).symm
     | cancelRequested q =>
       simpa [admits, listsAt] using
         (pending_seqOfFresh s q _ (fun s' => by

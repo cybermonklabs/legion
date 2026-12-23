@@ -51,8 +51,7 @@ const (
 	DefaultExecutorCallTimeout = 10 * time.Second
 	// DefaultModelTime bounds one model attempt, its one retry included.
 	DefaultModelTime = 10 * time.Minute
-	// DefaultOutputTokens bounds each reply: agentloop makes no call without a bound, and every
-	// provider the harness calls takes this many.
+	// DefaultOutputTokens is the answer allowance for a route whose catalog does not set it.
 	DefaultOutputTokens = 16384
 	// DefaultDepth is the recursion limit of a root session created with none.
 	DefaultDepth = 3

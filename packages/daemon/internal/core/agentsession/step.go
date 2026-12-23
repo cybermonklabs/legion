@@ -265,6 +265,7 @@ func toolResult(s State, e ToolResult) (State, []Effect) {
 		if c.ID == e.Call && c.Status != Done {
 			c.Status = Done
 			c.Closed = e.Seq
+			c.EndsTurn = c.EndsTurn && e.Status == ResultOK
 		}
 		return c
 	})

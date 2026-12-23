@@ -12,17 +12,25 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	_ "golang.org/x/image/webp"
 )
 
 // TextTokens estimates the input tokens in text for admission and context-window checks.
 func TextTokens(s string) int {
-	return (utf8.RuneCountInString(s) + 3) / 4
+	return max((utf8.RuneCountInString(s)+2)/3, (len(s)+3)/4)
 }
 
 // ToolTokens estimates the input cost of a tool's name, description and schema.
 func ToolTokens(name, description string, schema json.RawMessage) int {
-	return TextTokens(name) + TextTokens(description) + (utf8.RuneCount(schema)+3)/4
+	return TextTokens(name) + TextTokens(description) + max((utf8.RuneCount(schema)+2)/3, (len(schema)+3)/4)
+}
+
+// AdmissionTokens estimates the irreducible input on this route. Count images the same way
+// the call will send them, including the text markers for images this route cannot show.
+func AdmissionTokens(req Request, kind agentloop.Kind, entry agentdef.ModelEntry) int {
+	req, _, _ = routeImages(req, Route{Entry: entry, Model: agentloop.Model{Endpoint: agentloop.Endpoint{Kind: kind}}})
+	return RequestTokens(req, kind) + 4*len(req.Input)
 }
 
 // NoVisionImageTokens estimates the text marker, with room for four ordinal digits.

@@ -1458,6 +1458,93 @@ func TestReplyFreeTurnHasNoModel(t *testing.T) {
 	}
 }
 
+func TestFaultedAttemptDoesNotNameTheTurnModel(t *testing.T) {
+	var f facts
+	f = f.add(mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}), nil)
+	f = f.add(mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{
+		Turn: 1, ServedModel: "never answered", Fault: &event.Fault{}, Usage: event.Usage{Input: 3}}), nil)
+	if f.turn.Model != "" || f.turn.Usage.Input != 3 {
+		t.Fatalf("turn facts %+v; want no model and the failed attempt's usage", f.turn)
+	}
+	f = f.add(mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{
+		Turn: 1, ServedModel: "answered"}), nil)
+	f = f.add(mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{
+		Turn: 1, ServedModel: "failed", Fault: &event.Fault{}}), nil)
+	if f.turn.Model != "answered" {
+		t.Fatalf("turn facts %+v; the failed attempt replaced the model that answered", f.turn)
+	}
+}
+
+func TestSDKRefusalGivesTheModelAnotherStep(t *testing.T) {
+	var s session
+	const args = `{"command":"ls"}`
+	items := []event.Item{
+		{Type: event.ItemFunctionCall, CallID: "call", Name: "bash", Arguments: args},
+		{Type: event.ItemFunctionCallOutput, CallID: "call", Status: "incomplete"},
+	}
+	for i := 1; i <= 3; i++ {
+		ev := mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: i, Items: items})
+		s.facts.open, s.facts.turn.Turn = true, 1
+		got, err := s.translate(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reply := got.(core.Reply)
+		wantFault := core.FaultNone
+		if i == 3 {
+			wantFault = core.FaultRefusedLoop
+		}
+		if reply.Final || len(reply.Calls) != 0 || reply.Fault != wantFault {
+			t.Fatalf("attempt %d: %+v; want no calls, not final and %v", i, reply, wantFault)
+		}
+		s.facts = s.facts.add(ev, nil)
+	}
+}
+
+func TestFailedAttemptStopsFallbackAtTheTurnCostLimit(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "You code.", "fake/paid", "fake/fallback")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if req.model == "paid" {
+			return agentloop.CallResult{Fault: agentloop.FaultRefusal, Step: agentloop.Step{
+				Usage: agentloop.Usage{Input: 5, CostUSD: 1, Metered: true},
+			}}, nil
+		}
+		return say("fallback should not run"), nil
+	}
+	r.start("driver", func(c *Config) { c.CostLimit = 0.5 })
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(sid, "p1", "do it")
+	end := decode[event.TurnEnded](t, r.await(sid, "cost limit to end turn", turnEnded(1)))
+	if end.Code != event.CodeCostLimit || end.Model != "" || end.Usage.CostUSD != 1 || len(r.model.seen()) != 1 {
+		t.Fatalf("turn ended %+v after %d requests; want one paid failure and a cost-limit stop", end, len(r.model.seen()))
+	}
+	if !slices.Contains(kinds(r.events(sid)), event.KindCancelApplied) {
+		t.Fatal("cost stop did not commit cancel_applied")
+	}
+}
+
+func TestPolicyKeepsRoutesAndPromptTogetherAcrossTakeover(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "Original prompt.", "fake/m1")
+	r.model.script = func(_ context.Context, _ request) (agentloop.CallResult, error) {
+		return say("done"), nil
+	}
+	_, stop := r.start("first", nil)
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(sid, "one", "first turn")
+	r.await(sid, "first turn to end", turnEnded(1))
+	stop()
+	r.agent("coder", "New prompt.", "fake/m2")
+	r.start("second", nil)
+	r.send(sid, "two", "after takeover")
+	r.await(sid, "second turn to end", turnEnded(2))
+	got := r.model.seen()
+	if len(got) != 2 || got[1].system != "Original prompt." || got[1].model != "m1" {
+		t.Fatalf("requests %+v; takeover should keep the original window's prompt and route together", got)
+	}
+}
+
 // A cancel read in the same catch-up as the tool result that asks for the next model call stops
 // the turn with no further model call: the queued CallModel is withdrawn by the cancel fed after
 // it. Control: a driver that runs every queued effect calls the model a second time, and its reply
@@ -2524,6 +2611,9 @@ func TestChildAuthority(t *testing.T) {
 			b := decode[event.ToolResult](t, ev)
 			results[b.CallID] = b
 		}
+		if ev.Kind == event.KindToolStarted && decode[event.ToolStarted](t, ev).CallID == "t1s1_c1" {
+			t.Error("the refused task committed tool_started before checking its requested authority")
+		}
 		if ev.Kind == event.KindInput && ev.Seq != childEnd.Seq && decode[event.Input](t, ev).Source == event.SourceChildEnd {
 			t.Errorf("a second child end at seq %d", ev.Seq)
 		}
@@ -2758,7 +2848,7 @@ func TestChildWorkspaceConflictIsARefusal(t *testing.T) {
 	}
 	parent := r.session(sessionlog.SessionSpec{Agent: "lead", Tools: []string{"task"}, Depth: 1, Workspace: r.ws})
 
-	// Pause StartChild before Create, while the running task still has the old workspace.
+	// Pause definition validation before the task starts, while it still sees the old workspace.
 	loading, moved := make(chan struct{}), make(chan struct{})
 	var pause sync.Once
 	r.start("driver", func(c *Config) {
@@ -2778,21 +2868,25 @@ func TestChildWorkspaceConflictIsARefusal(t *testing.T) {
 	})
 	r.send(parent, "task", "start a child")
 	testwait.Receive(t, "the child definition load to start", loading)
-	start := r.await(parent, "the task call to start", kind(event.KindToolStarted))
+	plan := r.await(parent, "the task call to be planned", kind(event.KindToolPlanned))
 	ctx := testwait.Context(t)
 	change := mustEvent(t, event.KindWorkspaceSet, event.AuthorGateway, event.WorkspaceSet{
 		DeliveryID: "move-parent", Reason: event.WorkspacePause,
 		Workspace: &event.WorkspaceRef{ExecutorID: r.ws.ExecutorID, Dir: t.TempDir()},
 	})
 	moveSeq, dup, err := r.log.AppendInput(ctx, parent, testOwner, change, sessionlog.AppendOpts{})
-	if err != nil || dup || moveSeq <= start.Seq {
-		t.Fatalf("move the parent's workspace after task start at seq %d: seq %d, dup %t, err %v", start.Seq, moveSeq, dup, err)
+	if err != nil || dup || moveSeq <= plan.Seq {
+		t.Fatalf("move the parent's workspace after task plan at seq %d: seq %d, dup %t, err %v", plan.Seq, moveSeq, dup, err)
 	}
 	other, err := r.log.Create(ctx, event.Person("other@example.com"), sessionlog.SessionSpec{Agent: "lead", Workspace: r.ws})
 	if err != nil {
 		t.Fatalf("claim the old workspace as another owner: %v", err)
 	}
 	close(moved)
+	start := r.await(parent, "the task call to start after validation", kind(event.KindToolStarted))
+	if start.Seq <= moveSeq {
+		t.Fatalf("task started at %d while its agent was still being validated; moved at %d", start.Seq, moveSeq)
+	}
 
 	want := "is in use by session " + other.String() + " of another owner"
 	answer := r.await(parent, "the task call's result", kind(event.KindToolResult))

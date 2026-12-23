@@ -278,6 +278,9 @@ type caller struct {
 	// raw is whether the stream's raw provider chunks are read, and blocks whether an Anthropic
 	// call's content blocks are built from them (callSpec.blocks).
 	raw, blocks bool
+	// nativeChat keeps the original JSON stream chunks of a Chat Call; legacy Run only needs
+	// those chunks for refusal detection.
+	nativeChat bool
 	// transport carries every model call, model is what they call, and opts are the stream
 	// options every one of them carries. messages are the request's history and input converted
 	// for the protocol, the history's cache marks placed, and history is how many of them the
@@ -398,7 +401,8 @@ func newCaller(spec callSpec) (*caller, error) {
 	blocks := spec.blocks && anthropicKind(kind)
 	c := &caller{
 		kind: kind, raw: readsRawChunks(kind) || blocks, blocks: blocks,
-		transport: transport, model: model, messages: messages, history: len(history), clock: clk,
+		nativeChat: spec.blocks && kind == OpenAIChat,
+		transport:  transport, model: model, messages: messages, history: len(history), clock: clk,
 		at:    at,
 		price: spec.model.Price, replyLimit: spec.replyLimit,
 		onText: spec.onText, onPartial: spec.onPartial, onStep: spec.onStep,
@@ -476,8 +480,8 @@ type rawCall struct {
 	refusal []byte
 }
 
-// native is the call's own output items: an openai-responses call's items, an Anthropic call's
-// content blocks, and none of an openai-chat call.
+// native is the call's own output: Responses output items, Anthropic content blocks, or the
+// original JSON stream chunks of a Chat Call.
 func (c rawCall) native() []json.RawMessage {
 	if c.content != nil {
 		return c.content.Blocks()
@@ -600,6 +604,9 @@ func (c *caller) readRaw(raw json.RawMessage) {
 		}
 		if json.Unmarshal(raw, &chunk) != nil {
 			return
+		}
+		if c.nativeChat {
+			call.items = append(call.items, raw)
 		}
 		for _, choice := range chunk.Choices {
 			call.refusal = append(append(call.refusal, choice.Delta.Refusal...), choice.Message.Refusal...)

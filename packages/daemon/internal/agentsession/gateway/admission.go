@@ -2,9 +2,7 @@ package gateway
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"strings"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
@@ -19,14 +17,10 @@ import (
 
 func (c *conn) appendPrompt(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Input, opts sessionlog.AppendOpts) (int64, bool, error) {
 	if c.g.checkPromptSize {
-		err := c.g.promptSize(ctx, sid, in)
-		var refusal *acp.RequestError
-		switch {
-		case errors.As(err, &refusal):
-			// A retry returns its committed sequence even if the new body would be too large.
-			opts.ValidateInput = func() error { return refusal }
-		case err != nil:
-			c.g.opts.Logger.Warn("gateway: prompt size not checked", "session", sid, "error", err)
+		if err := c.g.promptSize(ctx, sid, in); err != nil {
+			// A replay still gets its committed sequence. The log invokes this check only
+			// after its permission, duplicate and session-state checks.
+			opts.ValidateInput = func() error { return err }
 		}
 	}
 	return c.appendRequest(ctx, sid, actor, event.KindInput, in, opts)
@@ -56,42 +50,50 @@ func (g *Gateway) promptSize(ctx context.Context, sid uuid.UUID, in event.Input)
 	if err != nil {
 		return err
 	}
-	var largest int
-	for _, route := range routes {
-		window := g.opts.Deployment.Entry(route).ContextWindow
-		if window == 0 {
-			return nil // This route could fit the prompt; we have no basis to refuse it.
-		}
-		largest = max(largest, window)
-	}
-	if largest == 0 {
-		return nil
-	}
-	var text int
-	for _, item := range in.Items {
-		for _, part := range item.Content {
-			if strings.TrimSpace(part.Text) != "" {
-				text += modelcall.TextTokens(part.Text)
-			}
-		}
+	messages, err := modelcall.Messages(in.Items)
+	if err != nil {
+		return err
 	}
 	head := reqctx.Head{Role: def.Prompt, Rules: g.opts.Rules}
-	fixed := modelcall.TextTokens(head.System())
-	if text+fixed <= largest {
-		if len(def.Skills) == 0 {
-			return nil
+	fits := func() (bool, int, int) {
+		system := head.System()
+		var best, largest int
+		for _, route := range routes {
+			provider := g.opts.Deployment.Providers[route.Provider]
+			entry := g.opts.Deployment.Entry(route)
+			window := entry.ContextWindow
+			if window == 0 {
+				window = unlistedContextWindow
+			}
+			req := modelcall.Request{System: system, Input: messages}
+			n := modelcall.AdmissionTokens(req, provider.API, entry)
+			if best == 0 || n < best {
+				best = n
+			}
+			largest = max(largest, window)
+			if n <= window {
+				return true, n, window
+			}
 		}
+		return false, best, largest
+	}
+	ok, estimate, window := fits()
+	if ok && len(def.Skills) > 0 {
 		head.Skills, err = agentdef.LoadSkills(g.opts.SkillDirs, def.Skills)
 		if err != nil {
-			return err
+			return fmt.Errorf("check prompt size: %w", err)
 		}
-		fixed = modelcall.TextTokens(head.System())
-		if text+fixed <= largest {
-			return nil
-		}
+		ok, estimate, window = fits()
+	}
+	if ok {
+		return nil
 	}
 	return acp.NewInvalidParams(legionacp.ErrorData{
 		Code: legionacp.ErrPromptTooLarge, SessionID: sid.String(),
-		Detail: fmt.Sprintf("prompt text is about %d tokens and the system prompt about %d; the largest model window is %d tokens", text, fixed, largest),
+		Detail: fmt.Sprintf("no route can fit the prompt: smallest estimated input is %d tokens; largest window is %d", estimate, window),
 	})
 }
+
+// An unlisted model is not proof that arbitrarily large input can fit. Give it a conservative
+// admission window; deployments can declare a larger known window in the model table.
+const unlistedContextWindow = 128_000

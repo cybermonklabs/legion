@@ -1,6 +1,7 @@
 package leancopy_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"testing"
@@ -179,4 +180,56 @@ func TestNoInputLost(t *testing.T) {
 			len(planted[control]), planted[control][0])
 	}
 	t.Logf("followed %d wake inputs, %d listed by a turn_ended record", real.admitted, real.listed)
+}
+
+func TestAReplyConsumesWaitingInputsItsRequestIncluded(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		stop    bool
+		waiting []int64
+	}{
+		{name: "no redundant model call"},
+		{name: "cost stop does not create a new turn", stop: true},
+		{name: "inputs after the request remain waiting", stop: true, waiting: []int64{8}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := agentsession.State{
+				Seq: 6, Turn: 1, Step: 2, Phase: agentsession.Running, Calling: true,
+				Started: []int64{1},
+			}
+			s, _ = agentsession.Step(s, agentsession.Input{Seq: 7, Wake: true})
+			for _, seq := range tc.waiting {
+				s, _ = agentsession.Step(s, agentsession.Input{Seq: seq, Wake: true})
+			}
+			r := agentsession.Reply{Seq: 9, Turn: 1, Step: 2, Final: !tc.stop}
+			if err := json.Unmarshal([]byte(`{"RequestSeq":7}`), &r); err != nil {
+				t.Fatal(err)
+			}
+			s, effects := agentsession.Step(s, r)
+			code := agentsession.CodeDone
+			if tc.stop {
+				code = agentsession.CodeCostLimit
+				s, _ = agentsession.Step(s, agentsession.LimitReached{Turn: 1})
+				s, effects = agentsession.Step(s, agentsession.CancelApplied{Seq: 10, Turn: 1, Code: code})
+			}
+			if len(effects) != 1 {
+				t.Fatalf("effects %v; want exactly one turn end", effects)
+			}
+			end, ok := effects[0].(agentsession.EndTurn)
+			if !ok || end.Code != code || !slices.Equal(end.Inputs, []int64{1, 7}) {
+				t.Fatalf("effects %v; want %s with inputs 1 and 7", effects, code)
+			}
+			s, effects = agentsession.Step(s, agentsession.TurnEnded{Seq: 11, Turn: 1, Code: code})
+			if len(tc.waiting) == 0 {
+				if s.Phase != agentsession.Idle || len(effects) != 0 {
+					t.Fatalf("turn restarted on a consumed input: %v", effects)
+				}
+				return
+			}
+			start, ok := effects[0].(agentsession.StartTurn)
+			if !ok || !slices.Equal(start.Inputs, tc.waiting) {
+				t.Fatalf("next turn effects %v; want only the input that arrived after the request", effects)
+			}
+		})
+	}
 }

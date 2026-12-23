@@ -163,6 +163,7 @@ var stopReasons = map[string]acp.StopReason{
 	"done":             acp.StopReasonEndTurn,
 	"cancelled":        acp.StopReasonCancelled,
 	"context_overflow": acp.StopReasonMaxTokens,
+	"output_limit":     acp.StopReasonMaxTokens,
 	"cost_limit":       acp.StopReasonMaxTurnRequests,
 	"refused_loop":     acp.StopReasonMaxTurnRequests,
 	"model_refused":    acp.StopReasonRefusal,

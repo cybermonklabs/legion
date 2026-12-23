@@ -14,13 +14,15 @@ import (
 type facts struct {
 	turn event.CheckpointTurn
 	// open is true from the turn's turn_started to its turn_ended.
-	open   bool
-	totals event.CheckpointTotals
+	open     bool
+	totals   event.CheckpointTotals
+	child    bool
+	childEnd *event.SessionEnded
 }
 
 // factsOf is the facts a checkpoint carries, its turn open when the core state it carries has one.
 func factsOf(cp event.Checkpoint, state core.State) facts {
-	f := facts{totals: cp.Totals}
+	f := facts{totals: cp.Totals, child: state.Parent != "", childEnd: cp.ChildEnd}
 	if cp.Turn != nil {
 		f.turn = *cp.Turn
 		f.open = state.Phase != core.Idle && int64(cp.Turn.Turn) == state.Turn
@@ -39,15 +41,35 @@ func (f facts) add(ev event.Event, planned map[core.CallID]event.ToolPlanned) fa
 		}
 	case event.KindTurnEnded:
 		f.open = false
+	case event.KindSessionEnded:
+		if f.child {
+			if end, err := event.Decode[event.SessionEnded](ev.Body); err == nil {
+				f.childEnd = &end
+			}
+		}
 	case event.KindModelReply:
 		r, err := event.Decode[event.ModelReply](ev.Body)
 		if err != nil {
 			break
 		}
-		if r.Turn == f.turn.Turn {
-			f.turn.Model = r.Model
-			if r.ServedModel != "" {
-				f.turn.Model = r.ServedModel
+		if f.open && r.Turn == f.turn.Turn {
+			if r.Fault == nil {
+				f.turn.Model = r.Model
+				if r.ServedModel != "" {
+					f.turn.Model = r.ServedModel
+				}
+				f.turn.Refusal, _ = sdkRefusals(r.Items, f.turn.Refusal)
+				if f.child {
+					var msgs []event.Item
+					for _, item := range r.Items {
+						if item.Type == event.ItemMessage && item.Role == event.RoleAssistant {
+							msgs = append(msgs, item)
+						}
+					}
+					if len(msgs) > 0 {
+						f.turn.FinalMessage = msgs
+					}
+				}
 			}
 			f.turn.Usage = addUsage(f.turn.Usage, r.Usage)
 		}
@@ -96,6 +118,25 @@ func (f facts) add(ev event.Event, planned map[core.CallID]event.ToolPlanned) fa
 	return f
 }
 
+// sdkRefusals folds calls the provider SDK answered with an error before any tool could run.
+// The call and its output have the same id; an output alone cannot advance the streak.
+func sdkRefusals(items []event.Item, streak event.RefusalStreak) (event.RefusalStreak, bool) {
+	var refused bool
+	for _, result := range items {
+		if result.Type != event.ItemFunctionCallOutput || result.Status != "incomplete" || result.CallID == "" {
+			continue
+		}
+		for _, call := range items {
+			if call.Type == event.ItemFunctionCall && call.CallID == result.CallID {
+				streak = refusalAfter(streak, event.ToolPlanned{Name: call.Name, Args: []byte(call.Arguments)}, true)
+				refused = true
+				break
+			}
+		}
+	}
+	return streak, refused
+}
+
 const refusalLimit = 3
 
 func refusalAfter(previous event.RefusalStreak, plan event.ToolPlanned, refused bool) event.RefusalStreak {
@@ -120,7 +161,7 @@ func refusalFingerprint(plan event.ToolPlanned) (sum [32]byte) {
 
 // spend adds u to the totals and, for a compaction during an open turn, to the turn.
 func (f facts) spend(u event.Usage, compaction bool) facts {
-	f.totals.Tokens += int64(u.Input + u.Output)
+	f.totals.Tokens += int64(u.Input) + int64(u.Output) + int64(u.CacheRead) + int64(u.CacheWrite)
 	f.totals.CostUSD += u.CostUSD
 	if compaction && f.open {
 		f.turn.Usage = addUsage(f.turn.Usage, u)

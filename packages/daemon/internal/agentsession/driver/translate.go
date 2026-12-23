@@ -61,6 +61,21 @@ func (s *session) translate(ev event.Event) (core.Event, error) {
 			}
 			return core.Reply{Seq: ev.Seq, Turn: int64(r.Turn), Step: int64(r.Step), Fault: fault}, nil
 		}
+		if r.Finish == string(event.CodeOutputLimit) {
+			return core.Reply{Seq: ev.Seq, Turn: int64(r.Turn), Step: int64(r.Step), Fault: core.FaultOutputLimit}, nil
+		}
+		streak, refused := sdkRefusals(r.Items, s.facts.turn.Refusal)
+		if refused {
+			calls := s.replyToolCalls(r.Items)
+			out := core.Reply{Seq: ev.Seq, Turn: int64(r.Turn), Step: int64(r.Step), Calls: calls}
+			if len(calls) == 0 && streak.Count >= refusalLimit {
+				out.Fault = core.FaultRefusedLoop
+			}
+			return out, nil
+		}
+		if r.Finish == "pause_turn" {
+			return core.Reply{Seq: ev.Seq, Turn: int64(r.Turn), Step: int64(r.Step), Calls: s.replyToolCalls(r.Items)}, nil
+		}
 		return core.Reply{Seq: ev.Seq, Turn: int64(r.Turn), Step: int64(r.Step), Calls: s.replyToolCalls(r.Items), Final: true}, nil
 	case event.KindToolPlanned:
 		b, err := event.Decode[event.ToolPlanned](ev.Body)
@@ -146,7 +161,7 @@ func (s *session) replyToolCalls(items []event.Item) []core.ToolCall {
 		id := core.CallID(item.CallID)
 		planned, ok := s.planned[id]
 		if !ok {
-			planned, _ = s.d.tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), s.allowed)
+			planned, _ = s.d.tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), s.base)
 		}
 		s.replyCalls[id] = item
 		calls = append(calls, core.ToolCall{ID: id, Placement: corePlacement(planned.Placement)})
@@ -270,6 +285,7 @@ var turnCodes = []struct {
 	{event.CodeProviderError, core.CodeProviderError},
 	{event.CodeRefusedLoop, core.CodeRefusedLoop},
 	{event.CodeClosed, core.CodeClosed},
+	{event.CodeOutputLimit, core.CodeOutputLimit},
 }
 
 func coreCode(c event.TurnCode) (core.TurnCode, error) {
