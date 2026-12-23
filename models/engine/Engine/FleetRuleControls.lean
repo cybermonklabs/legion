@@ -15,6 +15,9 @@ inductive Variant where
   | startsUnrequestedWorker
   | stopsParentOnly
   | dropsParentRearm | sendsIssueNoticeToController
+  | skipsArchitectRecovery
+  | dropsReportObligation | acceptsUnapprovedLateReport
+  | restartsDeadlineOnActivity
   deriving DecidableEq, Repr
 
 inductive CloseEvidenceWith : Variant → CloseBasis → CloseBasis → Prop where
@@ -26,6 +29,16 @@ inductive CloseEvidenceWith : Variant → CloseBasis → CloseBasis → Prop whe
       (sameCheck : old.check = current.check) (differentSubject : old.subject ≠ current.subject)
       (recorded : basis.results old = some .holds) (absent : basis.results current = none) :
       CloseEvidenceWith .creditsOldCheck basis { basis with results := put basis.results current (some .holds) }
+
+/-- Only the injected approval bit differs; it does not persist in the mutant. -/
+def withLateApproval (s : State) (approvals : Table Nat AuthoredReport) : State :=
+  { s with fleet := { s.fleet with engine := { s.fleet.engine with world := {
+    s.fleet.engine.world with dispatch := { s.fleet.engine.world.dispatch with acceptedLate := approvals } } } } }
+
+def restoreObligations (before after : State) : State :=
+  { after with fleet := { after.fleet with engine := { after.fleet.engine with world := {
+    after.fleet.engine.world with dispatch := { after.fleet.engine.world.dispatch with
+      obligations := before.fleet.engine.world.dispatch.obligations } } } } }
 
 -- Original and mutant schedules use the same fleet states and events. Each
 -- alternative below replaces one rule at the point of the real event.
@@ -174,6 +187,39 @@ inductive MoveWith (variant : Variant) : State → Part → Event → State → 
           daemon := { s.fleet.engine.world.daemon with exhausted := key.child :: s.fleet.engine.world.daemon.exhausted }
         } } } }
 
+  | skipsArchitectRecovery (s t : State) (key : EscalationKey) (id : SessionId)
+      (mutant : variant = .skipsArchitectRecovery)
+      (actual : Step s .daemon (.start key id) t) :
+      MoveWith variant s .daemon (.start key id) s
+
+  | dropsReportObligation (s t : State) (id reportId : Nat) (report : AuthoredReport)
+      (mutant : variant = .dropsReportObligation)
+      (request : s.fleet.workRequests id = some (.deliver reportId))
+      (fresh : s.fleet.engine.world.dispatch.obligations report.obligation = none)
+      (recorded : t.fleet.engine.world.dispatch.recordedReports reportId = some report)
+      (actual : Step s .dispatch (.base (.work (.answer id))) t) :
+      MoveWith variant s .dispatch (.base (.work (.answer id))) (restoreObligations s t)
+  | acceptsUnapprovedLateReport (s t : State) (id reportId : Nat) (report : AuthoredReport)
+      (mutant : variant = .acceptsUnapprovedLateReport)
+      (request : s.fleet.workRequests id = some (.deliver reportId))
+      (unapproved : s.fleet.engine.world.dispatch.acceptedLate reportId = none)
+      (recorded : t.fleet.engine.world.dispatch.recordedReports reportId = some report)
+      (actual : Step (withLateApproval s (put s.fleet.engine.world.dispatch.acceptedLate reportId (some report)))
+        .dispatch (.base (.work (.answer id))) t) :
+      MoveWith variant s .dispatch (.base (.work (.answer id)))
+        (withLateApproval t s.fleet.engine.world.dispatch.acceptedLate)
+
+  | restartsDeadlineOnActivity (s t : State) (id : Nat) (owed : OwedRecord)
+      (mutant : variant = .restartsDeadlineOnActivity)
+      (recorded : s.fleet.engine.world.dispatch.obligations id = some owed)
+      (overdue : owed.deadline ≤ s.now)
+      (actual : Step s .dispatch (.base (.admission (.eligibility owed.key.issue))) t) :
+      MoveWith variant s .dispatch (.base (.admission (.eligibility owed.key.issue))) {
+        t with fleet := { t.fleet with engine := { t.fleet.engine with world := {
+          t.fleet.engine.world with dispatch := { t.fleet.engine.world.dispatch with
+            obligations := put t.fleet.engine.world.dispatch.obligations id
+              (some { owed with deadline := s.now + 1 }) } } } } }
+
 theorem originalStep {s t : State} {p : Part} {e : Event} (move : MoveWith .original s p e t) : Step s p e t := by
   cases move <;> first | assumption | contradiction | cases ‹CloseEvidenceWith .original _ _›
 
@@ -269,24 +315,44 @@ private def running : State := { sent with
   deliveries := fun (key, reader) =>
     if reader = 8 ∧ clock.role = .architect ∧ key.parent = clock.key ∧
         (sent.fleet.engine.owed key).isSome then some () else sent.deliveries (key, reader) }
-private theorem reachedRunning : Reachable running := by
+private theorem nativeStart : Step (start granted) .daemon (.start root 8) pending := by
   have noLive : ¬ LiveOrReplacing granted.engine.world root := by
     rintro ⟨_, _, h, _⟩
     cases h
   obtain ⟨_, reservation, held, same, _, _, _, noWait, grant⟩ := grantWanted
   have openSlot : granted.hasAdmittedSlot root := ⟨reservation, held, same, grant⟩
-  have intent : Step (start granted) .daemon (.start root 8) pending :=
-    .start _ _ _ _ (.engine _ _ _ _ (.retryArchitect _ root 8 active 0 rfl rfl (Or.inl rfl)
-      (List.mem_cons_self ..) rfl noWait (Nat.le_refl 0)) trivial ⟨⟨0, rfl⟩, openSlot⟩)
-      (Nat.le_refl 0) noLive rfl rfl
-  have send : Step pending .daemon (.send 8) sent :=
-    .send _ _ clock _ ⟨rfl, rfl, rfl⟩ (.engine _ _ _ _ (.engine _ _ _ _
-      (.sendStart _ 8 ⟨root, .architect, .pending⟩ active rfl rfl rfl rfl) rfl) trivial ⟨0, rfl⟩)
+  exact .start _ _ _ _ (.engine _ _ _ _ (.retryArchitect _ root 8 active 0 rfl rfl (Or.inl rfl)
+    (List.mem_cons_self ..) rfl noWait (Nat.le_refl 0)) trivial ⟨⟨0, rfl⟩, openSlot⟩)
+    (Nat.le_refl 0) noLive rfl rfl
+
+private theorem nativeSend : Step pending .daemon (.send 8) sent :=
+  .send _ _ clock _ ⟨rfl, rfl, rfl⟩ (.engine _ _ _ _ (.engine _ _ _ _
+    (.sendStart _ 8 ⟨root, .architect, .pending⟩ active rfl rfl rfl rfl) rfl) trivial ⟨0, rfl⟩)
+
+private theorem reachedRunning : Reachable running := by
   have connected : Step sent .daemon (.connected 8) running := by
     exact Step.connected sent 8 clock runningFleet ⟨rfl, rfl, rfl⟩ rfl
       (.engine _ _ _ _ (.engine _ _ _ _ (.receiveRunning _ 8 ⟨root, .architect, .pending⟩ active
         rfl rfl rfl rfl rfl) rfl) trivial ⟨0, rfl⟩)
-  exact .next (.next (.next reachedGranted intent) send) connected
+  exact .next (.next (.next reachedGranted nativeStart) nativeSend) connected
+
+theorem skipArchitectStartControl :
+    ∃ before okay : State, Reachable before ∧ before.fleet.admission.wanted root ∧
+      Fleet.Path (MoveWith .original) before okay ∧ okay.sent 8 = some () ∧
+      ∃ bad : Run .skipsArchitectRecovery, bad.state 0 = before ∧
+        ∀ n, bad.event n = .start root 8 ∧
+          (∀ id, (bad.state n).fleet.engine.world.daemon.attempts id = none) ∧
+          (∀ id, (bad.state n).sent id = none) := by
+  have reboot : Step (start granted) .daemon (.base (.engine (.engine .reboot))) (start granted) :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.reboot _) rfl) trivial trivial) trivial trivial
+  let bad : Run .skipsArchitectRecovery := {
+    state _ := start granted
+    owner _ := .daemon
+    event _ := .start root 8
+    valid _ := .skipsArchitectRecovery _ _ _ _ rfl nativeStart }
+  exact ⟨_, _, reachedGranted, grantWanted,
+    .next (.next (.next .initial (.native reboot)) (.native nativeStart)) (.native nativeSend), rfl,
+    bad, rfl, fun _ => ⟨rfl, fun _ => rfl, fun _ => rfl⟩⟩
 
 theorem workerIntentUsesRequestedWork {s t : State} {key : EscalationKey} {id : SessionId}
     (step : Step s .daemon (.worker key id) t) :
@@ -749,8 +815,13 @@ private def secondEligible : State := { secondTodo with fleet := { secondTodo.fl
 theorem lastSlotCannotBeSpentTwiceControl :
     Reachable secondEligible ∧
     (∀ t, ¬ MoveWith .original secondEligible .daemon (.base (.admission (.reserve 4))) t) ∧
-    ∃ t, MoveWith .oversubscribes secondEligible .daemon (.base (.admission (.reserve 4))) t ∧
-      t.fleet.engine.capacity < t.fleet.occupied.length := by
+    (∃ t, MoveWith .original secondEligible .dispatch (.base (.admission (.reply 3))) t ∧
+      t.fleet.grantReplies 3 = some (.committed ⟨0, 2⟩) ∧ t.fleet.occupied.length = 1) ∧
+    ∃ t answered, MoveWith .oversubscribes secondEligible .daemon (.base (.admission (.reserve 4))) t ∧
+      Fleet.Path (MoveWith .oversubscribes) t answered ∧
+      answered.fleet.grantReplies 3 = some (.committed ⟨0, 2⟩) ∧
+      answered.fleet.grantReplies 4 = some (.committed ⟨0, 2⟩) ∧
+      answered.fleet.engine.capacity < answered.fleet.occupied.length := by
   have createSecond : Step (start reserved) .dispatch (.base (.engine (.engine (.create 1)))) secondTodo :=
     liftWorld (.create _ 1 none todoIssue.row rfl rfl) rfl trivial trivial trivial trivial
   have publish : Step secondTodo .dispatch (.base (.admission (.eligibility 1))) secondEligible :=
@@ -778,10 +849,28 @@ theorem lastSlotCannotBeSpentTwiceControl :
       · subst j
         exact ((competing.2.2 _ (List.mem_cons_self ..)) rfl).elim
       · simp [one, zero] at found
-  refine ⟨.next (.next reachedReserved createSecond) publish, ?_, _,
-    .oversubscribes _ 1 4 todoIssue rfl candidate rfl first ⟨0, rfl⟩, by decide⟩
-  intro t step
-  exact (by decide : ¬ 1 < 1) (reserveGuard (originalStep step)).1
+  let left : Admission.Reservation := ⟨3, root, todoIssue.row.basis, .needsGrant⟩
+  let right : Admission.Reservation := ⟨4, ⟨1, 0⟩, todoIssue.row.basis, .needsGrant⟩
+  let occupied : State := { secondEligible with fleet := { secondEligible.fleet with
+    occupied := right :: secondEligible.fleet.occupied
+    grants := put secondEligible.fleet.grants 4 (some right)
+    engine := { secondEligible.fleet.engine with world := { secondEligible.fleet.engine.world with daemon := {
+      secondEligible.fleet.engine.world.daemon with slots := 1 :: secondEligible.fleet.engine.world.daemon.slots } } } } }
+  let reply := fun (a : State) (r : Admission.Reservation) =>
+    a.afterBase (.admission (.reply r.id)) (a.fleet.applyAdmission { a.fleet.admission with
+      world := (a.fleet.admission.answer r).2
+      replies := put a.fleet.grantReplies r.id (some (a.fleet.admission.answer r).1) })
+  have grant (a : State) (r : Admission.Reservation) (sent : a.fleet.grants r.id = some r)
+      (route : r.route = .needsGrant) (unanswered : a.fleet.grantReplies r.id = none) :
+      Step a .dispatch (.base (.admission (.reply r.id))) (reply a r) :=
+    .base _ _ _ _ (.admission _ _ _ _ (.answer _ r.id r sent route unanswered) trivial trivial) trivial trivial
+  have oversell : MoveWith .oversubscribes secondEligible .daemon (.base (.admission (.reserve 4))) occupied :=
+    .oversubscribes _ 1 4 todoIssue rfl candidate rfl first ⟨0, rfl⟩
+  exact ⟨.next (.next reachedReserved createSecond) publish,
+    fun _ step => (by decide : ¬ 1 < 1) (reserveGuard (originalStep step)).1,
+    ⟨_, .native (grant secondEligible left rfl rfl rfl), rfl, rfl⟩, _, _, oversell,
+    .next (.next .initial (.native (grant occupied left rfl rfl rfl)))
+      (.native (grant (reply occupied left) right rfl rfl rfl)), rfl, rfl, by decide⟩
 
 private def parkedRow : Issue := { todoIssue with
   row := todoIssue.row.edit .backlog true
