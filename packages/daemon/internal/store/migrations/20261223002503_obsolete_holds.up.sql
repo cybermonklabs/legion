@@ -8,7 +8,12 @@
 -- The project table and point rows use the shapes in
 -- 20261218200127_legacy_agent_waits, with DeliverBound for an entered step and StartBound only for
 -- an unentered agent wait. A retro or merge that no run of its visit entered, held with no start
--- saved, gets the same fresh start at its place, and no wait on the children is written.
+-- saved, gets the same fresh start at its place, and no wait on the children is written. A held
+-- merge on its open run gets its merger's start whatever the state of its pull request: the merger
+-- reports a merged pull request itself.
+-- Where the migration cannot tell what to start, it stops and names the row. The check
+-- store/obsolete_holds_precheck.sql counts each such stop before the upgrade
+-- (docs/rollbacks/20261223002503_obsolete_holds.md).
 -- An issue held for its plan's unrecorded needs (hold reason plan-sinks) keeps that hold, which the
 -- workflow core keeps from boot on, and its copy. Each task held beneath it is released as any
 -- other, but no start, obligation or point is written for the issue while its plan's needs stay
@@ -19,9 +24,12 @@
 -- (agent_wait_effect 0) has that wait cleared, as the record ends a step's wait: the core keeps no
 -- wait it holds no start for, so that version starts the step.
 -- A task held at a group of steps that run together (plan_steps.together) is released as any
--- other. Each member of the group whose report the join has not taken (plan_tasks.join_reported),
--- the lead among them, gets its saved entry back where the hold stopped its claim. Where the hold
--- stopped no member's claim, no start is written for the group, and its architect decides.
+-- other where no member past the group's lead stands on an open run whose report the join has not
+-- taken (plan_tasks.join_reported). The lead gets its saved entry back where the hold stopped its
+-- claim; where the hold stopped no claim, no start is written for the group, and its architect
+-- decides. The workflow core of this release walks a task's steps one place at a time, and its
+-- first settle ends each run at a place the task does not stand at, so the upgrade stops at such a
+-- member, whose report could never reach the join; its join finishes on the release before.
 --
 -- Way back to the preceding release, with all daemons sharing this database stopped: leave the
 -- ordinary starts, obligations, points, run identities and receipts in place. Do not restore holds
@@ -99,7 +107,6 @@ declare
   r step_starts%rowtype;
   v_start outbox%rowtype;
   v_pending pending_task_deliveries%rowtype;
-  v_pr pull_requests%rowtype;
   v_count integer;
   v_steps integer;
   v_group_end integer;
@@ -155,7 +162,10 @@ begin
           and t.task = any(o.needs))
     )
     select count(*) <> 1 or coalesce(bool_or(task = w.task), false) into v_merges from sinks;
-    if w.running_kind = 'step' and w.position not between 1 and v_steps
+    -- A step place holds a step of the plan, so a place with no plan_steps row stops here too
+    -- (positions that skip one), not at the read of its phase below.
+    if w.running_kind = 'step' and (w.position not between 1 and v_steps or not exists (select 1 from plan_steps s
+        where (s.issue, s.generation, s.task, s.position) = (w.issue, w.generation, w.task, w.position)))
       or w.running_kind in ('retro', 'merge') and not v_merges then
       raise exception 'obsolete hold has no current line place: issue %, generation %, task %, kind %, position %',
         w.issue, w.generation, w.task, w.running_kind, w.position;
@@ -220,6 +230,14 @@ begin
         raise exception 'obsolete hold run does not match the current member: issue %, generation %, task %, place %, role % (run role %)',
           w.issue, w.generation, w.task, m.position, m.role, r.role;
       end if;
+      -- A member past the group's lead that stands on an open run and whose report the join has
+      -- not taken (excluded above) works at a place the task does not stand at. The workflow core
+      -- walks a task's steps one place at a time, so its first settle ends that run and withdraws
+      -- what it owes (core/workflow's endOverRuns), and the member's report never reaches the join.
+      if w.running_kind = 'step' and m.position > w.position and v_has_run and r.run = 'open' then
+        raise exception 'obsolete hold strands a joined member past its lead: issue %, generation %, task %, place %, role %, lead place %',
+          w.issue, w.generation, w.task, m.position, m.role, w.position;
+      end if;
       -- A joined report already taken is excluded above by its member position.
       -- phases.completed_at is never null: a row not yet completed holds the zero time
       -- (migration 0026_phase_completed_at), so only a later time is a completion.
@@ -240,13 +258,6 @@ begin
         -- The issue's hold for its plan's unrecorded needs stands: the task is released below, and
         -- the version that ends the hold starts what then stands with no open run.
         continue;
-      end if;
-      if v_has_run and w.running_kind='merge' then
-        select * into v_pr from pull_requests p where p.issue=w.issue and lower(p.repo)=lower(r.pr_repo) and p.number=r.pr_number;
-        if v_pr.state='merged' then
-          -- The normal merge reader takes an own merge. A stacked merge likewise starts no worker.
-          continue;
-        end if;
       end if;
       if v_has_run and r.run = 'ended' then
         continue;
