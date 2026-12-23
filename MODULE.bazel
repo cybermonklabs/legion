@@ -21,6 +21,7 @@ single_version_override(
         "//patches:rules_go-tool-gc-goopts.patch",
         "//patches:rules_go-nogo-list-analyzers.patch",
         "//patches:rules_go-test-archive-nogo.patch",
+        "//patches:rules_go-sdk-license.patch",
     ],
     version = "0.65.0",
 )
@@ -417,13 +418,9 @@ change_base(
     ],
 )
 
-change_base(
-    name = "testsleep_base",
-    paths = [
-        "packages/envoy/internal/lint/testsleep/seed.txt",
-        "packages/envoy/internal/lint/testsleep/sleeps.txt",
-    ],
-)
+testsleep_base = use_repo_rule("//packages/envoy/internal/lint/testsleep:base.bzl", "testsleep_base")
+
+testsleep_base(name = "testsleep_base")
 
 moves_since_base = use_repo_rule("//packages/envoy/internal/lint/testsleep:moves.bzl", "moves_since_base")
 

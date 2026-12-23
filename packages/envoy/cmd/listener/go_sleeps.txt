@@ -1,0 +1,18 @@
+# Real-clock sleeps that stay in this package's Go tests, paths relative to this directory: packages/envoy/internal/lint/testsleep/testsleep.go says the form.
+agent_subject_wake_test.go 1 pending
+edge_live_test.go 1 pending
+listener_durable_names_test.go 1 pending
+lock_held_loss_test.go 1 pending
+lost_reply_relay_test.go 1 pending
+marker_gate_test.go 2 pending
+missing_buckets_known_grant_test.go 1 pending
+missing_buckets_open_test.go 1 pending
+missing_buckets_process_test.go 4 pending
+missing_buckets_split_test.go 1 pending
+missing_ci_state_test.go 1 pending
+missing_known_sessions_test.go 2 pending
+relay_socket_live_test.go 1 pending
+role_claim_sweep_route_test.go 2 pending
+server_change_test.go 1 convertible INFRA-6469: the listener's acceptance of the registration: postListenerUntilAccepted sleeps serverChangeReconnectWait (2 s) between registrations that the listener answers 503 consumer_error while the consumer group elects a leader; poll the same call with testwait.Until instead of the hand loop.
+server_change_test.go 4 pending
+starting_health_test.go 2 pending

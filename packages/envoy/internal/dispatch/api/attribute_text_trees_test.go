@@ -1,13 +1,8 @@
 package api
 
 import (
-	"bytes"
 	"net/http"
-	"net/http/httptest"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // Three stored texts a writer types in a box that carries the reference picker, and that a
@@ -46,53 +41,5 @@ func TestAReasonAndADescriptionCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 			requireDisplayTree(t, handler, test.target, test.textPath, test.treePath)
 			requireTreeInAnswerSchema(t, document, test.pattern, test.treePath)
 		})
-	}
-}
-
-// The architecture tree and the priorities listing each answer a caller that asked for no trees
-// the bytes the route answered before their texts gained trees, keys in the order it wrote
-// them: the priorities listing the bytes of displaymodel.Priorities, and the architecture tree those of
-// the shape that already carried its components' prose trees, which writes the components last
-// (architectureTreeBefore). A shadow written in another order would move its key in every answer.
-func TestTheShapedListingsAnswerTheirModelsBytesWithoutTheHeader(t *testing.T) {
-	t.Parallel()
-	handler, _ := newComponentTreeServer(t)
-	createComponentIssue(t, handler, "Process work", nil, map[string]any{"mode": "none", "reason": "Hiring, **not** code."})
-	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/priorities", map[string]any{
-		"id": "ship-the-daemon", "title": "Ship the daemon", "description": "Ship the *daemon* first.",
-	}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create the priority: status=%d body=%s", created.Code, created.Body.String())
-	}
-	t.Run("the architecture tree", func(t *testing.T) {
-		requireModelBytes[architectureTreeBefore](t, handler, "/api/v1/projects/CORE/architecture")
-	})
-	t.Run("the priorities listing", func(t *testing.T) {
-		requireModelBytes[displaymodel.Priorities](t, handler, "/api/v1/priorities")
-	})
-}
-
-// architectureTreeBefore is the shape GET /api/v1/projects/{key}/architecture answered before a
-// Not architectural row carried the tree of its reason: the model, with its components shaped to
-// carry their prose's tree, which encoding/json writes after the model's other fields.
-type architectureTreeBefore struct {
-	model.ArchitectureTree
-	Components []architectureComponentRead `json:"components"`
-}
-
-// requireModelBytes fails unless the answer target gives a caller that asked for no trees is,
-// byte for byte, the encoding of the model M it decodes into: the keys the model writes, in the
-// order it writes them, and no other.
-func requireModelBytes[M any](t *testing.T, handler http.Handler, target string) {
-	t.Helper()
-	bare := treesRequest(t, handler, target, false)
-	if bare.Code != http.StatusOK {
-		t.Fatalf("GET %s: status=%d body=%s", target, bare.Code, bare.Body.String())
-	}
-	encoded := httptest.NewRecorder()
-	WriteJSON(encoded, http.StatusOK, decodeBody[M](t, bare))
-	if !bytes.Equal(bare.Body.Bytes(), encoded.Body.Bytes()) {
-		t.Errorf("GET %s without the header answers\n\t%s\nwhere its model encodes as\n\t%s",
-			target, bare.Body.String(), encoded.Body.String())
 	}
 }

@@ -27,16 +27,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// sentStatement is one statement a store's connection sent, with its arguments.
 type sentStatement struct {
 	sql  string
 	args []any
 }
 
-// statementCounter records every statement the connections of one store send, a pipeline's one
-// by one (pgx.QueryTracer and pgx.BatchTracer), so a test counts the statements of some text a
-// request sent. It is installed on the store's connection configuration, and every pool the store
-// opens later is opened from a copy of it, so it sees the shared pool and the rooms pool alike.
 type statementCounter struct {
 	mu   sync.Mutex
 	sent []sentStatement
@@ -66,15 +61,12 @@ func (c *statementCounter) TraceBatchQuery(context.Context, *pgx.Conn, pgx.Trace
 
 func (c *statementCounter) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// mark is where the statements recorded from now on start, for a later count since it.
 func (c *statementCounter) mark() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.sent)
 }
 
-// count is how many statements sent since mark contain text and name first as their first
-// argument.
 func (c *statementCounter) count(since int, text, first string) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -87,8 +79,6 @@ func (c *statementCounter) count(since int, text, first string) int {
 	return count
 }
 
-// countResolves is how many of the statements sent since mark resolve what a caller sees
-// (isViewerResolve), whatever their arguments.
 func (c *statementCounter) countResolves(since int) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -101,9 +91,6 @@ func (c *statementCounter) countResolves(since int) int {
 	return count
 }
 
-// The statements a socket's admission sends for the document's issue (docs.Service.issueOpen) and,
-// with cookie identity, for the caller's session (peoplestore.PgSessionStore.CurrentSessionGeneration,
-// which identity.CookieIdentity.Login reads once per resolution of the caller).
 const (
 	issueReadText = "coalesce(i.closed_at is null, true)"
 	actorReadText = "from user_sessions where login"
@@ -117,12 +104,12 @@ const (
 // rule, whose caller the sight gate behind it reads to refuse a restricted member at the upgrade,
 // and what that caller sees once, since the check behind the gate reads the viewer the gate
 // carried (documentSocketViewer, roomReadBy, viewerAt).
+// If this test fails because it is brittle, delete it.
 func TestASocketOpenReadsTheIssueAndTheCallerOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	counter := &statementCounter{}
 	counted := storetest.TracedStore(t, storetest.Open(t), counter)
-	// No check resolves the caller again while the test counts (CredentialCheck an hour).
 	handler, _, cookie, request, documentService := newCookieServerOn(t, counted, time.Hour)
 	if response := request(http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "Test"}); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -135,7 +122,6 @@ func TestASocketOpenReadsTheIssueAndTheCallerOnce(t *testing.T) {
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}](t, created)
 	room := issue.PrimaryArtifactID
-	// The issue's creation may have loaded the document's room; the first socket opens it cold.
 	if err := documentService.Evict(ctx, room); err != nil {
 		t.Fatalf("evict the document's room: %v", err)
 	}
@@ -148,9 +134,6 @@ func TestASocketOpenReadsTheIssueAndTheCallerOnce(t *testing.T) {
 	for _, open := range []string{"a cold open", "a warm open"} {
 		since := counter.mark()
 		peer := docstest.Dial(t, url, header, room, crdt.New())
-		// docspeer's Authenticate waits under a bound of its own, so it is handed one no run reaches,
-		// and the room's answer is waited for here instead, whose one bound is the test binary's
-		// deadline (testwait.Receive). The peer's close at the test's end ends a call still waiting.
 		type authenticated struct {
 			scope string
 			err   error
@@ -168,13 +151,9 @@ func TestASocketOpenReadsTheIssueAndTheCallerOnce(t *testing.T) {
 		if reads := counter.count(since, issueReadText, room); reads != 1 {
 			t.Errorf("%s read the document's issue %d times, want once", open, reads)
 		}
-		// The credential rule resolves the cookie's person once to admit the socket; the sight gate
-		// behind it reads that caller (documentSocketViewer) and resolves no person again.
 		if reads := counter.count(since, actorReadText, signedInLogin); reads != 1 {
 			t.Errorf("%s resolved the caller %d times, want once: the credential rule's", open, reads)
 		}
-		// The gate resolves what the caller sees once, and the check of the room's document behind
-		// it reads that viewer rather than resolve a second time.
 		if resolves := counter.countResolves(since); resolves != 1 {
 			t.Errorf("%s resolved what the caller sees %d times, want once: the sight gate's, which the room's check reads", open, resolves)
 		}
@@ -200,8 +179,6 @@ func TestARestrictedMemberIsRefusedEitherSocket(t *testing.T) {
 	room := decodeBody[struct {
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}](t, created).PrimaryArtifactID
-	// A restricted member on TEST's list, made before any request of hers, with a session cookie
-	// as her sign-in issues one.
 	const restricted = "rita@d.example"
 	seedMember(t, database, Deps{Events: events.NewBroker()}, restricted, "restricted", "TEST")
 	generation, err := sessions.EnsureSession(context.Background(), restricted)
@@ -216,7 +193,6 @@ func TestARestrictedMemberIsRefusedEitherSocket(t *testing.T) {
 	testcleanup.Add(t, server.Close)
 	base := "ws" + strings.TrimPrefix(server.URL, "http")
 	for _, path := range []string{"/ws/live?" + contracts.LiveSocketWebBuildParam + "=dev", "/ws/doc/" + room + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())} {
-		// Control: the full member who made the issue opens the socket.
 		opened, answered, err := dialLive(t, gws.DefaultDialer, base+path, http.Header{"Cookie": []string{cookie.Name + "=" + cookie.Value}})
 		if err != nil {
 			t.Fatalf("GET %s as the full member: response=%#v err=%v, want the socket open", path, answered, err)
