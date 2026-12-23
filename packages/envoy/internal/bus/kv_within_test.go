@@ -375,7 +375,7 @@ func TestKeyValueWithinWithStreamMessageReadsSendsNoDirectGet(t *testing.T) {
 		t.Fatalf("a WithStreamMessageReads handle sent no stream message get of %s", stream)
 	}
 
-	plainJS, err := watcher.Conn.JetStream()
+	plainJS, err := watcher.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the plain JetStream context: %v", err)
 	}
