@@ -3529,8 +3529,16 @@ for (const paused of [false, true]) {
     await act(async () => {
       view.rerender(draw(true));
       viewport.show(card);
-      await nextFrame();
-      await nextFrame();
+    });
+    // The margin and the near reply ask their reads in the commit this act settled, and the
+    // page's loader sends what was asked on its next zero-delay task (`ReadsTogether`), which a
+    // zero-delay timer made after it follows: the row reads the loader's first turn, in which a
+    // pause that still held the reads sends nothing. Frames are no such turn: happy-dom runs them
+    // as immediates, which Bun runs before a zero-delay timer less than 1 ms old.
+    await act(async () => {
+      const loaderTurn = Promise.withResolvers<void>();
+      setTimeout(loaderTurn.resolve, 0);
+      await loaderTurn.promise;
     });
     const reply = "/api/v1/references/questions?id=comment-1-earlier&kind=comment";
     const paths = batched.mock.calls.map(([reads]) => [...reads].sort());
