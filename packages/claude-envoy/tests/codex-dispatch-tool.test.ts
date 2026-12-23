@@ -285,7 +285,6 @@ describe("Codex dispatch tool subcommand classification", () => {
     const identityFlagPattern = /token|credential|session|actor|bearer|identity|author|impersonat/i
     const reviewed: Readonly<Record<string, readonly string[]>> = {
       "send-to-agent": ["--session", "--session-file"],
-      "project-update": ["--proven-sessions", "--proven-sessions-file"],
     }
     for (const [name, entry] of Object.entries(DISPATCH_TOOL_COMMANDS)) {
       if (!dispatchCommandAllowed(entry)) continue
