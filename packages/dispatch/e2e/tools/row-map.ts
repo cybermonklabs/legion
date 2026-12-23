@@ -9,8 +9,6 @@
  *
  *  The map is generated, and git does not keep it. A map that git kept would change on each
  *  pull request that adds a row, and two such pull requests would conflict in it.
- *  `e2e/__tests__/row-map.test.ts` generates the map on each run and fails on each refusal of
- *  this tool.
  *
  *  Where each half comes from:
  *
@@ -30,7 +28,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { listing, projectArguments } from "../__tests__/playwright-listing";
 import {
   multiprocessSpecs,
   outOfDefaultProjectNames,
@@ -47,6 +44,7 @@ import {
   recordingsUnder,
 } from "../stub/recordings";
 import { stackDeclarations } from "../stub/stack-declaration";
+import { listing, projectArguments } from "./playwright-listing";
 
 // A listing names a file relative to the config's own directory, which is `e2e/`.
 const suiteDirectory = fileURLToPath(new URL("..", import.meta.url));
@@ -62,20 +60,7 @@ function table(header: readonly string[], rows: readonly (readonly string[])[]):
   ].join("\n");
 }
 
-// The two `playwright test --list` subprocesses this map is read from, started together so the
-// second collects while the first does. Each runs through `e2e/__tests__/playwright-listing.ts`,
-// which holds the argv, the working directory, the environment floor and what a non-zero exit
-// says. Each is a bounded child, so what it cost is in the line this generation prints on its
-// own stderr when that child ends (`e2e/__tests__/bounded-subprocess.ts`).
-//
-// The second names the clock, on-demand view timing and bus projects (`outOfDefaultProjectNames`
-// in e2e/configurations.ts), in one listing. They carry `default: false`, so a listing that names
-// no project holds none of their rows: no clock row, no row of `issue-page-view-ack.e2e.ts` and
-// no row of `answer-parties.bus.e2e.ts`. With only the default
-// listing, this tool originally refused with "the listing names no real-stack row in them:
-// heavy-bodies.e2e.ts, nested-directive.e2e.ts", when those two were the whole clock set.
-// Neither listing names a process count, so both run
-// one Dispatch process, which is the only mode whose project list declares these projects at all.
+// The second listing names projects that the default listing omits.
 const [defaultListing, clockListing] = await Promise.all([
   listing(import.meta.url, "e2e/playwright.config.ts", {}),
   listing(
