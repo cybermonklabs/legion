@@ -113,6 +113,7 @@ genrule(
         "prepush-strace/ioctl-const.patch",
         "prepush-strace/next-event.patch",
         "prepush-strace/sched-attr.patch",
+        "prepush-strace/sigreturn-unused.patch",
         "prepush-strace/source.json",
         "@prepush_strace_source//:strace.tar.xz",
     ],
