@@ -514,8 +514,8 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 //   - the task-branch-adoption entry (api.DaemonAPITaskBranchAdoption) as the known-support
 //     threshold for --resume-in-cwd: its worker image already pins an Oh My Pi that takes the
 //     flag, and the probe requires that image's plugin contract;
-//   - the capability whose role-init prepares the recorded review commits of a review role a
-//     deployment defines (api.DaemonAPIReviewRoles);
+//   - the capability whose role-init prepares the recorded commits of a review role the plan defines
+//     (api.DaemonAPIReviewRoles);
 //   - the window of contracts whose issue pods were made with gh directories for their task's
 //     owners alone (api.DaemonAPINarrowedGitHub up to api.DaemonAPIInstallationWideGitHub).
 func sandboxContracts() sandbox.Contracts {
@@ -727,7 +727,7 @@ func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Re
 		// of the project, so no path that skips the launch check makes one while it holds.
 		opts.ProjectReleaseHolds = held
 		// The boot's one reader of a role's App, which the credential and each walk's memo of
-		// bundles read alike: the deployment's roles, and a role of an issue's plan from the store.
+		// bundles read alike: Legion's roles, and a role of an issue's plan from the store.
 		opts.RoleApps = roleApps
 		// Each role's start in a pod whose Sandbox owns the issue's kept volume records that pod
 		// with its volume, which the issue's update round reads, and no role starts there until

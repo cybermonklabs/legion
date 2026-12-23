@@ -13,8 +13,7 @@ import (
 // nothing moves, no pass is counted, the state is as it was but for its effect id.
 //
 // The fault it catches is the core reading current by phase alone, at step by any task running the
-// role: a's ended step-2 run's report is charged to the step 1 a stands at, which the copy's
-// Faults/OtherPlaceReport.lean plants.
+// role: a's ended step-2 run's report would be charged to the step 1 a stands at.
 
 const (
 	rpOther = "LEG-7/other"

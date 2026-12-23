@@ -11,6 +11,8 @@
     "./forms": "./src/forms/index.ts",
     "./theme.css": "./src/theme.css",
     "./ui": "./src/ui/index.ts",
+    "./checks/built-css-tokens": "./checks/built-css-tokens.ts",
+    "./checks/contrast": "./checks/contrast.ts",
     "./ui/button": "./src/ui/Button.tsx",
     "./ui/popover": "./src/ui/Popover.tsx"
   },
