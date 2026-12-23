@@ -148,11 +148,11 @@ def captureCommit (f t : TimedFleet.State) (e : TimedFleet.Event)
         decide (b.dispatch.recordedReports id = none) &&
         ((c.dispatch.recordedReports id).any fun r => decide (r.key.issue = i))
   | .base (.work (.answer rid)), .workDecision =>
-      match f.fleet.workRequests rid, b.agents.decisions id with
-      | some (.commit issue key), some d =>
-        decide (issue = i ∧ d.key.issue = i ∧ d.request = key ∧
+      match f.fleet.workRequests rid with
+      | some (.commit obligation d) =>
+        decide (obligation = id ∧ d.key.issue = i ∧ b.agents.decisions id = some d ∧
           b.dispatch.decided id = none ∧ c.dispatch.decided id = some d.work)
-      | _, _ => false
+      | _ => false
   | .base (.terminal (.answer rid)), .terminalRequest =>
       decide (rid = id ∧ f.fleet.finalReplies id = none ∧ t.fleet.finalReplies id = some .committed) &&
         ((f.fleet.finalRequests id).any fun r => decide (r.key.issue = i))

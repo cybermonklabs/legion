@@ -428,6 +428,11 @@ def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) 
       else True
     | .base (.engine (.engine (.answerAsk _))) | .parentDelivered .. => False
     | .base (.admission (.eligibility _)) => False
+    | .base (.work (.rejectDecision obligation _)) =>
+      ∃ d, s.fleet.fleet.engine.world.agents.decisions obligation = some d ∧
+        nativeDeciderOwns s.native.drain s.fleet d.key ∧
+        (s.native.drain.ledger s.fleet d.key.issue).process ≠ .crashed ∧
+        (s.native.drain.rows d.key.issue).dispositions (.workDecision, obligation) = none
     | .base (.engine (.engine (.basisRecorded issue))) =>
       ∀ x y, s.fleet.fleet.engine.world.dispatch.issues issue = some x →
         t.fleet.engine.world.dispatch.issues issue = some y →
