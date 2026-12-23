@@ -2263,8 +2263,8 @@ Git's potentially credential-bearing diagnostic. A whole checkout whose refs mat
 fetches no objects, but still needs the remote ref read. A shallow checkout is made whole even
 when all its refs are present: `build-dispatch-build.sh` refuses a shallow checkout.
 
-`dispatch-build-pins.txt` holds the previous-release, first-rollout, base, keyed-write rollback and
-rank-first commits, and the floor release's (`FLOOR_COMMIT`), which every fetched pin must descend
+`dispatch-build-pins.txt` holds the previous-release, first-rollout, base, keyed-write rollback,
+rank-first and relay commits, and the floor release's (`FLOOR_COMMIT`), which every fetched pin must descend
 from. `dispatch-build-prepare.sh`, the steps with id `builds` of `.github/workflows/ci.yaml` and of
 `.github/workflows/ci-caches.yaml`'s `dispatch-builds` fill (through `dispatch-build-prepare.sh
 resolve`) read the file itself, so the fill keys each entry by the commit the targets look for.
@@ -2282,8 +2282,8 @@ script or the tools change. The fetch is an action, not a repository rule, for t
 `go_module_proxy` is one: a repository is fetched again in every output base that analyzes a target
 holding it (measured: 2.7 GB and 247 s for one release), while an action's output is served from
 the cache. `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_rollout_release`,
-`:dispatch_retry_rollback_release`, `:dispatch_rank_first_release`, `:dispatch_rollback_floor_release`
-and `:dispatch_base_release` are the releases.
+`:dispatch_retry_rollback_release`, `:dispatch_rank_first_release`, `:dispatch_relay_release`,
+`:dispatch_rollback_floor_release` and `:dispatch_base_release` are the releases.
 `dispatch_tree_build` lays out this tree's own build the same way, from Bazel outputs of this tree:
 `//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build` builds release
 N+1, this tree with shipped migrations edited, offline in one action from `dispatch_go_sources`, the

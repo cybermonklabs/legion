@@ -583,6 +583,7 @@ sh_binary(
         ("include_parent", "INCLUDE_PARENT_COMMIT"),
         ("previous", "PREVIOUS_RELEASE_COMMIT"),
         ("rank_first", "RANK_FIRST_COMMIT"),
+        ("relay", "RELAY_COMMIT"),
         ("retry_rollback", "RETRY_ROLLBACK_COMMIT"),
         ("rollback_floor", "ROLLBACK_FLOOR_COMMIT"),
     ]
