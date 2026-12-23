@@ -200,7 +200,7 @@ func TestReadyzWaitsForThisProcessToJoinTheRegistry(t *testing.T) {
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, "registry")
 	requireStartingRoutes(t, p)
-	slowReleaseWait(t, db, env, 0, "")
+	releaseWaitSnapshot(t, env, 0, "")
 	requireReadyz(t, p.url(""), time.Second, "registry")
 	if !migrateRead[bool](t, db, `select content_sha256 is null from artifact_reviews`) {
 		t.Fatal("the review hash was filled before registration")
