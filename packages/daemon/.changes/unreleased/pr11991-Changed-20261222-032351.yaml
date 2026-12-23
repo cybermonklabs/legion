@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  A phase worker's task now names the plugin contract it needs: the daemon API contract that adds
+  the Legion plugin's ask for its agent's task. The daemon never sends such a task to a session
+  whose plugin registered an older contract, and does not fall back to the older plugin. A session
+  the daemon can move is relaunched onto the daemon's plugin and gets the task with the relaunch;
+  at boot, a session still on an older plugin is given its recorded task (its held task, or the
+  phase's resume task or an acceptance's owner step) with the floor, so that relaunch brings it.
+  Nothing refuses the older plugin's registration: the task alone waits. A Claude Code worker under
+  Kubernetes runs its image's own plugin, which no relaunch moves: until the deployment moves
+  `runtime.kubernetes.image` to this release's worker image, such a worker gets no phase task, and
+  its task stays owed. A new `owner-step` notice is an Envoy notice and carries no floor.
+time: 2026-12-22T03:23:51Z
+custom:
+  Issue: pr11991
