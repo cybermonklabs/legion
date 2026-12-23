@@ -1141,8 +1141,9 @@ To keep reviewer instructions, put them in the Markdown file `.legion/roles/revi
 of the repository listed for the issue in Dispatch, Legion's issue tracker.
 For `planner`, `implementer` or `tester`, use that role's name instead of `reviewer`.
 By default, the file adds to Legion's instructions when a new agent starts.
-The default keeps Legion's workflow, workspace and evidence instructions,
-while `mode: replace` keeps only the `Working with Legion` section.
+The default keeps all of Legion's text for the role.
+`mode: replace` drops its `Principles` and `Workflow` sections and keeps the `Working with Legion`
+section, which tells the agent how it gets its task, hands work off and uses `legion` commands.
 To use `mode: replace`, put these lines at the top of the file:
 
 ```yaml
