@@ -5,10 +5,10 @@
 # Applied with patch -p1 from a copy.
 
 diff --git a/packages/envoy/internal/cipher/proxy/github_account.go b/packages/envoy/internal/cipher/proxy/github_account.go
-index cedc84b..8c23f59 100644
+index ae3add66b50..f718a87611f 100644
 --- a/packages/envoy/internal/cipher/proxy/github_account.go
 +++ b/packages/envoy/internal/cipher/proxy/github_account.go
-@@ -496,20 +496,13 @@ func graphQLTokens(document string) []graphQLToken {
+@@ -577,20 +577,13 @@ func graphQLTokens(document string) []graphQLToken {
  		case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ',':
  			i++
  		case strings.HasPrefix(document[i:], `"""`):

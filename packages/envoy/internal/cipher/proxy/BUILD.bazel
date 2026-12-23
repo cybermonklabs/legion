@@ -147,7 +147,6 @@ go_test(
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
-        "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/githubappjwt",
         "//packages/envoy/internal/logging",

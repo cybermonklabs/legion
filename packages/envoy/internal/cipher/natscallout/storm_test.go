@@ -133,15 +133,18 @@ func TestQueuedConnectionsAreReadmittedAfterAHubRestart(t *testing.T) {
 // The server arms a user's expiry once, at admission, so a round trip on ses_a's connection, whose
 // user expires with its two-second token, would have to finish inside those two seconds. So ses_b's
 // connection, whose user lives the product's ten minutes, receives while the service is stopped and
-// stays open through ses_a's expiry, and ses_a's connection is only admitted and then seen closed.
-// ses_a's token expires at the first whole second at least two seconds after its introspection,
-// and the broker answers it live only until then, so no setup step spends that life and its
-// reconnect is refused once it has expired.
+// stays open through ses_a's expiry, and ses_a's connection is only admitted and then seen closed:
+// no earlier than its user's expiry, and by the server for that expiry, as its record of the
+// connections it closed says. ses_a's token expires at the first whole second at least two seconds
+// after its introspection, and the broker answers it live only until then, so no setup step spends
+// that life and its reconnect is refused once it has expired. Beside the expiry, the product bound
+// under test is the hub's authorization window (testnats.CalloutAuthTimeout, 2 s), inside which
+// each connect here is admitted; every wait of the test's own runs to its give-up.
 func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
 	static, staticSeed := publisher(t)
-	url := testnats.StartWithCallout(t, keys, static)
+	server, url := testnats.StartWithCalloutServer(t, keys, static)
 	a := newSession(t, "ses_a", 15*time.Minute)
 	renewed := *a
 	renewed.token = "renewed-access-token-of-ses_a"
@@ -163,54 +166,43 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 	pub, err := testnats.ConnectSeed(t, url, staticSeed)
 	require.NoError(t, err)
 	defer pub.Close()
-	// receivesOn is a message to id's own channel, published by pub and received on conn's
-	// subscription own.
-	receivesOn := func(conn *nats.Conn, own *nats.Subscription, id string) func(payload string) {
-		return func(payload string) {
-			t.Helper()
-			require.NoError(t, conn.Flush())
-			require.NoError(t, pub.Publish(bus.DeliverSubject(id), []byte(payload)))
-			require.NoError(t, pub.Flush())
-			msg, err := own.NextMsgWithContext(testwait.Context(t))
-			require.NoError(t, err, "%s received nothing on its own channel", id)
-			require.Equal(t, payload, string(msg.Data))
-		}
-	}
 
 	var farDisconnected atomic.Int64
-	far, err := nats.Connect(url, sessionOption(b.key, func() string { return b.token }), nats.Timeout(10*time.Second), nats.NoReconnect(),
+	far, err := nats.Connect(url, sessionOption(b.key, func() string { return b.token }), nats.Timeout(testwait.UntilGiveUp(t)), nats.NoReconnect(),
 		nats.DisconnectErrHandler(func(*nats.Conn, error) { farDisconnected.Add(1) }))
 	require.NoError(t, err)
 	defer far.Close()
 	farOwn, err := far.SubscribeSync(bus.DeliverSubject(b.id))
 	require.NoError(t, err)
-	require.NoError(t, far.Flush())
-	receives := receivesOn(far, farOwn, b.id)
+	require.NoError(t, far.FlushWithContext(testnats.Context(t)))
 
 	var current atomic.Value
 	current.Store(a.token)
 	option := sessionOption(a.key, func() string { return current.Load().(string) })
-	var disconnected, reconnected atomic.Int64
-	nc, err := nats.Connect(url, option, nats.IgnoreAuthErrorAbort(), nats.Timeout(10*time.Second), nats.MaxReconnects(-1),
+	var disconnectedAt, reconnected atomic.Int64
+	nc, err := nats.Connect(url, option, nats.IgnoreAuthErrorAbort(), nats.Timeout(testwait.UntilGiveUp(t)), nats.MaxReconnects(-1),
 		nats.ReconnectWait(200*time.Millisecond),
-		nats.DisconnectErrHandler(func(*nats.Conn, error) { disconnected.Add(1) }),
+		nats.DisconnectErrHandler(func(*nats.Conn, error) { disconnectedAt.CompareAndSwap(0, time.Now().UnixNano()) }),
 		nats.ReconnectHandler(func(*nats.Conn) { reconnected.Add(1) }))
 	require.NoError(t, err)
 	defer nc.Close()
+	first, err := nc.GetClientID()
+	require.NoError(t, err)
 	// No flush: its round trip would have to beat the user's expiry. nats.go writes the
 	// subscription again at the reconnect, and the receive after it flushes first.
 	own, err := nc.SubscribeSync(bus.DeliverSubject(a.id))
 	require.NoError(t, err)
 
 	service.Close()
-	receives("while the service is stopped")
-	require.True(t, far.IsConnected())
-	require.Zero(t, farDisconnected.Load(), "the open connection was dropped when the service stopped")
+	receive(t, pub, far, farOwn, b.id, "while the service is stopped")
 
 	testwait.Eventually(t, "the server closing the connection when its user expires", func() bool {
-		return disconnected.Load() > 0
+		return disconnectedAt.Load() != 0
 	})
 	require.False(t, nc.IsConnected(), "the connection outlived its user")
+	if closed, expires := time.Unix(0, disconnectedAt.Load()), time.Unix(expiry.Load(), 0); closed.Before(expires) {
+		t.Fatalf("ses_a's connection closed at %s, before its user's expiry at %s", closed.Format(time.RFC3339Nano), expires.Format(time.RFC3339))
+	}
 	require.True(t, far.IsConnected(), "ses_b's connection, whose user lives ten minutes, closed while the service was stopped")
 	require.Zero(t, farDisconnected.Load(), "ses_b's connection, whose user lives ten minutes, was dropped while the service was stopped")
 
@@ -219,10 +211,26 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 	testwait.Eventually(t, "the reconnect once the service answers again", func() bool {
 		return reconnected.Load() > 0 && nc.IsConnected()
 	})
-	receivesOn(nc, own, a.id)("after the service is back")
+	receive(t, pub, nc, own, a.id, "after the service is back")
+	var expired []uint64
+	for _, conn := range server.Connections(t) {
+		if conn.Reason == "Authentication Expired" {
+			expired = append(expired, conn.Cid)
+		}
+	}
+	require.Equal(t, []uint64{first}, expired, "the connections the server closed because their user expired; want ses_a's first connection alone")
 }
 
-// unixAtOrAfter is the first whole second at or after at, in Unix seconds.
+func receive(t *testing.T, pub, conn *nats.Conn, own *nats.Subscription, id, payload string) {
+	t.Helper()
+	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
+	require.NoError(t, pub.Publish(bus.DeliverSubject(id), []byte(payload)))
+	require.NoError(t, pub.FlushWithContext(testnats.Context(t)))
+	msg, err := own.NextMsgWithContext(testwait.Context(t))
+	require.NoError(t, err, "%s received nothing on its own channel", id)
+	require.Equal(t, payload, string(msg.Data))
+}
+
 func unixAtOrAfter(at time.Time) int64 {
 	seconds := at.Unix()
 	if at.After(time.Unix(seconds, 0)) {

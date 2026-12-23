@@ -175,9 +175,27 @@ func newSlackFixture(t *testing.T) *slackFixture {
 		return server.Client().Transport.RoundTrip(clone)
 	})}
 	f.minter = &SlackLogin{Chains: f.db, Sealer: f.sealer, Now: func() time.Time { return f.now }, HTTP: httpClient,
-		AuthTestURL: server.URL + "/api/auth.test", Retry: NewRetry(metrics.New()), WaitArm: testwait.BoundArm(t)}
+		AuthTestURL: server.URL + "/api/auth.test", Retry: NewRetry(metrics.New()), WaitArm: slackFixtureArm(t)}
 	f.minter.Retry.Draw = func(time.Duration) time.Duration { return 0 }
 	return f
+}
+
+// slackFixtureArm bounds each span of a fixture minter at the later of the span's own end and the
+// test's give-up (testwait.GiveUpAt), and with no end under -timeout 0. So a stand-in held up on a
+// loaded runner ends no span before the give-up, and no span ends before its own bound: the retry's
+// decision reads the refresh's deadline (retryFits), which an end at the give-up alone would cut
+// short near the end of a run.
+func slackFixtureArm(t *testing.T) WaitArm {
+	return func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+		end, bounded := testwait.GiveUpAt(t)
+		if !bounded {
+			return context.WithCancel(ctx)
+		}
+		if own := time.Now().Add(bound); own.After(end) {
+			end = own
+		}
+		return context.WithDeadline(ctx, end)
+	}
 }
 
 func writeSlackPair(w http.ResponseWriter, n int) {
@@ -465,19 +483,43 @@ func TestSlackLoginInFlightElsewhereAnswersWithoutACall(t *testing.T) {
 	f.expectMint(slackAccess1)
 	f.now = f.now.Add(11*time.Hour + time.Minute)
 	f.setMarker(false)
+	// The wait for another broker's refresh gets a context that has already ended, so the mint
+	// answers at once, and the test reads, with no clock, that the mint ended its wait on that
+	// context: a mint that bounds the wait itself never reads it.
+	var waitRead atomic.Bool
+	fixtureArm := f.minter.WaitArm
 	f.minter.WaitArm = func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
 		if bound != 15*time.Second {
-			t.Errorf("the mint bounded a span of %s; want only the wait for the marker, 15 s", bound)
+			return fixtureArm(ctx, bound)
 		}
-		return context.WithTimeout(ctx, time.Second)
+		ended, cancel := context.WithCancel(ctx)
+		cancel()
+		return readContext{Context: ended, read: &waitRead}, cancel
 	}
-	start := time.Now()
-	got, err := f.minter.Mint(t.Context(), f.req)
-	expectSlackError(t, got, err, ErrMintUpstream)
-	if time.Since(start) > 2*time.Second || !strings.Contains(err.Error(), "in flight on another broker") {
-		t.Fatal("did not report the live marker within its bound")
+	result := testwait.Receive(t, "the mint to answer while another broker's refresh is in flight", startSlackMint(t, f.minter, f.req))
+	expectSlackError(t, result.value, result.err, ErrMintUpstream)
+	if !strings.Contains(result.err.Error(), "in flight on another broker") {
+		t.Fatalf("the mint answered %v; want that a refresh is in flight on another broker", result.err)
+	}
+	if !waitRead.Load() {
+		t.Fatal("the mint answered without reading the ended context its arm gave the wait for the other broker's refresh")
 	}
 	f.expectForms("xoxe-1-test")
+}
+
+type readContext struct {
+	context.Context
+	read *atomic.Bool
+}
+
+func (c readContext) Done() <-chan struct{} {
+	c.read.Store(true)
+	return c.Context.Done()
+}
+
+func (c readContext) Err() error {
+	c.read.Store(true)
+	return c.Context.Err()
 }
 
 func TestSlackLoginExpiredClaimDoesNotRetryDuringAStoreOutage(t *testing.T) {
@@ -689,7 +731,7 @@ func startSlackMint(t *testing.T, minter *SlackLogin, req MintRequest) <-chan sl
 		value, err := minter.Mint(t.Context(), req)
 		result <- slackMintResult{value, err}
 	}()
-	t.Cleanup(func() { testwait.InCleanup(t, "the fixture mint to stop", done) })
+	t.Cleanup(func() { testwait.ReceiveInCleanup(t, "the fixture mint to stop", done) })
 	return result
 }
 
@@ -1083,15 +1125,21 @@ func TestSlackLoginDoesNotRetryHTTP429WhenSourceLockUsesAttemptBudget(t *testing
 	// none of their calls during the test.
 	fake := clocktest.New(time.Now().Add(24 * time.Hour))
 	start := fake.Now()
+	// Only the refresh's span, the one span of 25 s, runs on the fake. Every other span takes the
+	// fixture's arm, so the retry's wait for the source lock lasts until this test's commit ends it.
+	fixtureArm := f.minter.WaitArm
 	f.minter.WaitArm = func(ctx context.Context, span time.Duration) (context.Context, context.CancelFunc) {
+		if span != 25*time.Second {
+			return fixtureArm(ctx, span)
+		}
 		armed, cancel := fake.WithTimeout(ctx, span)
 		return fakeDeadline{armed, fake.Now().Add(span)}, cancel
 	}
 	// Once the retry waits for the source lock, only its weighing of the time left (retryFits) reads
-	// Retry.Now, and only once it holds the lock and finds its claim live. A lock wait that
-	// PostgreSQL's lock_timeout (20 s, on the real clock) ends before this test's commit sends no
-	// retry either, so the test asks for that reading. The claim's two-minute life guards against a
-	// hung broker; this test does not measure it.
+	// Retry.Now, and only once it holds the lock and finds its claim live, so the test asks for that
+	// reading. The claim's two-minute life (slackRead, retryRefresh), on the database's clock, stays
+	// unarmed: it outlives the whole 60 s of the package's target, and the tests of its expiry set it
+	// in the database (setMarker).
 	var budgetSpent, weighed atomic.Bool
 	f.minter.Retry.Now = func() time.Time {
 		if budgetSpent.Load() {
@@ -1128,7 +1176,7 @@ func TestSlackLoginDoesNotRetryHTTP429WhenSourceLockUsesAttemptBudget(t *testing
 	ctx := t.Context()
 	var armed []time.Time
 	if err := f.db.InTx(ctx, func(tx secretstore.Tx) error {
-		if err := lockSlackSource(ctx, tx, f.req.Source); err != nil {
+		if err := lockSlackSource(ctx, tx, f.req.Source, nil); err != nil {
 			return err
 		}
 		release()

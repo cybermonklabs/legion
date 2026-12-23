@@ -4,12 +4,12 @@
 # Applied with patch -p1 from a copy.
 
 diff --git a/packages/envoy/internal/cipher/proxy/github_account.go b/packages/envoy/internal/cipher/proxy/github_account.go
-index cedc84b..a429644 100644
+index ae3add66b50..21c930b583b 100644
 --- a/packages/envoy/internal/cipher/proxy/github_account.go
 +++ b/packages/envoy/internal/cipher/proxy/github_account.go
-@@ -558,61 +558,53 @@ func graphQLTokens(document string) []graphQLToken {
- // a list costs one entry, where a call per list that answered its nested lists to the one around
- // it, which copied them on, would cost the square of the depth, up to the mebibyte the proxy reads.
+@@ -640,61 +640,53 @@ func graphQLTokens(document string) []graphQLToken {
+ // it, which copied them on, took 6 s on a dev box for a body of 40,000 nested lists (80 KB,
+ // 2026-12-20), and grows as the square of the depth up to the mebibyte the proxy reads.
  func graphQLArguments(tokens []graphQLToken) []map[string]string {
 -	type list struct {
 -		closing string

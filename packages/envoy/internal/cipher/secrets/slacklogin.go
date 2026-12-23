@@ -43,13 +43,15 @@ type SlackLogin struct {
 	AuthTestURL string // Empty uses Slack's auth.test endpoint.
 	Now         func() time.Time
 	Retry       *Retry
-	// WaitArm bounds, each in place of its own span, every attempt of a refresh (mintAttemptTimeout,
-	// 5 s), the whole refresh (25 s), a wait for another broker's refresh (15 s), the settle of a
-	// refresh that ended without a pair (5 s), the record of a refreshed pair's team and user (5 s),
+	// WaitArm bounds, each in place of its own span: every attempt of a refresh (mintAttemptTimeout,
+	// 5 s), the whole refresh (25 s), a wait for another broker's refresh (15 s), each wait for the
+	// source's lock (lock_timeout, 20 s), the settle of a refresh that ended without a pair (5 s),
+	// each try of a background store (10 s), the record of a refreshed pair's team and user (5 s),
 	// and each auth.test check of a token (5 s, and mintAttemptTimeout for its one attempt).
-	// A test of the minter's answers passes testwait.BoundArm, so a stand-in Slack, a replica or a
-	// database that holds one of these on a loaded runner is not taken for one that never answered;
-	// a test of one of these bounds arms it itself. nil keeps each span.
+	// A test of the minter's answers arms them all, so a stand-in Slack, a replica or a database
+	// that holds one of these on a loaded runner is not taken for one that never answered. Its arm
+	// never ends a span before the span's own bound: the retry's decision reads the refresh's
+	// deadline (retryFits). A test of one of these bounds arms it itself. nil keeps each span.
 	WaitArm WaitArm
 
 	mu      sync.Mutex
@@ -248,17 +250,29 @@ type slackClaim struct {
 	wait                 bool
 }
 
-// Hold the same transaction lock for a claim and a store, including a seed's first insert.
-func lockSlackSource(ctx context.Context, tx secretstore.Tx, source string) error {
-	if err := tx.Exec(ctx, `set local lock_timeout = '20s'`); err != nil {
+// lockSlackSource holds the same transaction lock for a claim and a store, including a seed's first
+// insert. The wait for it ends at PostgreSQL's lock_timeout of 20 s, or with a non-nil arm at the
+// arm's end in that bound's place: the armed wait sets no lock_timeout, and its statement is
+// cancelled once the arm's context ends.
+func lockSlackSource(ctx context.Context, tx secretstore.Tx, source string, arm WaitArm) error {
+	const lock = `select pg_advisory_xact_lock(hashtextextended('slack-login:' || $1, 0))`
+	if arm == nil {
+		if err := tx.Exec(ctx, `set local lock_timeout = '20s'`); err != nil {
+			return err
+		}
+		return tx.Exec(ctx, lock, source)
+	}
+	if err := tx.Exec(ctx, `set local lock_timeout = 0`); err != nil {
 		return err
 	}
-	return tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('slack-login:' || $1, 0))`, source)
+	waiting, cancel := arm(ctx, 20*time.Second)
+	defer cancel()
+	return tx.Exec(waiting, lock, source)
 }
 
 func (m *SlackLogin) claim(ctx context.Context, key slackChainKey, observed time.Time, deadAccess string) (claim slackClaim, err error) {
 	err = m.Chains.InTx(ctx, func(tx secretstore.Tx) error {
-		if err := lockSlackSource(ctx, tx, key.source); err != nil {
+		if err := lockSlackSource(ctx, tx, key.source, m.WaitArm); err != nil {
 			return err
 		}
 		if observed.IsZero() {
@@ -444,7 +458,7 @@ func (m *SlackLogin) refreshAttempt(client *http.Client, request *http.Request, 
 
 func (m *SlackLogin) retryRefresh(ctx context.Context, client *http.Client, request *http.Request, key slackChainKey, claimID string, attempt int) (body []byte, headers http.Header, err error, sent bool) {
 	_ = m.Chains.InTx(ctx, func(tx secretstore.Tx) error {
-		if err := lockSlackSource(ctx, tx, key.source); err != nil {
+		if err := lockSlackSource(ctx, tx, key.source, m.WaitArm); err != nil {
 			return err
 		}
 		var current bool
@@ -522,7 +536,7 @@ func (m *SlackLogin) store(ctx context.Context, key slackChainKey, claimID strin
 	}
 	digest := slackDigest(pair.tokens.Refresh)
 	err = m.Chains.InTx(ctx, func(tx secretstore.Tx) error {
-		if err := lockSlackSource(ctx, tx, key.source); err != nil {
+		if err := lockSlackSource(ctx, tx, key.source, m.WaitArm); err != nil {
 			return err
 		}
 		row, err := slackRead(ctx, tx, key, true)
@@ -573,7 +587,7 @@ func (m *SlackLogin) storeLater(client *http.Client, name string, key slackChain
 		tick := time.NewTicker(2 * time.Second)
 		defer tick.Stop()
 		for range tick.C {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			ctx, cancel := m.WaitArm.within(context.Background(), 10*time.Second)
 			stored, err := m.store(ctx, key, claimID, &pair)
 			cancel()
 			if err != nil {

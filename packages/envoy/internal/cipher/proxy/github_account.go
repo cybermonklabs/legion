@@ -427,7 +427,6 @@ func graphQLNames(graphql githubGraphQL) []githubName {
 		return s
 	}
 	var names githubNames
-	var searched map[string]bool
 	for _, arguments := range graphQLArguments(graphql.tokens) {
 		value := func(key string) string {
 			if variable, isVariable := strings.CutPrefix(arguments[key], "$"); isVariable {
@@ -441,16 +440,8 @@ func graphQLNames(graphql githubGraphQL) []githubName {
 		if login := value("login"); login != "" {
 			names.add(githubName{account: fold.ASCII(login), source: sourceGraphQL})
 		}
-		// A query that many lists give, as many aliases of one search over a variable do, names
-		// the accounts it named at the first of them, so each query is scanned once.
-		if query, given := arguments["query"]; given && !searched[query] {
-			if searched == nil {
-				searched = map[string]bool{}
-			}
-			searched[query] = true
-			for _, name := range searchNames(value("query")) {
-				names.add(name)
-			}
+		for _, name := range searchNames(value("query")) {
+			names.add(name)
 		}
 	}
 	for _, key := range []string{"repo", "repository"} {
@@ -556,7 +547,8 @@ func graphQLTokens(document string) []graphQLToken {
 //
 // It is one walk of the tokens, with the lists open held on a stack of its own: a list nested in
 // a list costs one entry, where a call per list that answered its nested lists to the one around
-// it, which copied them on, would cost the square of the depth, up to the mebibyte the proxy reads.
+// it, which copied them on, took 6 s on a dev box for a body of 40,000 nested lists (80 KB,
+// 2026-12-20), and grows as the square of the depth up to the mebibyte the proxy reads.
 func graphQLArguments(tokens []graphQLToken) []map[string]string {
 	type list struct {
 		closing string

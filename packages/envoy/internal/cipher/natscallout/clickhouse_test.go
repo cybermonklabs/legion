@@ -107,7 +107,7 @@ func TestClickHouseIsAdmittedIntoTheHubAccountWithItsGrant(t *testing.T) {
 		url := testnats.StartWithCallout(t, calloutKeys)
 		startService(t, url, calloutKeys, Deps{ClickHouseIssuer: issuerPublic}, Decide)
 		errs := make(chan error, 4)
-		nc, err := nats.Connect(url, nats.UserInfo(natscred.ClickHouseUser, encoded), nats.Timeout(10*time.Second), nats.NoReconnect(),
+		nc, err := nats.Connect(url, nats.UserInfo(natscred.ClickHouseUser, encoded), nats.Timeout(testwait.UntilGiveUp(t)), nats.NoReconnect(),
 			nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
 				select {
 				case errs <- err:
@@ -117,10 +117,10 @@ func TestClickHouseIsAdmittedIntoTheHubAccountWithItsGrant(t *testing.T) {
 		require.NoError(t, err, "the hub refused ClickHouse's credential")
 		t.Cleanup(nc.Close)
 		require.Equal(t, config.GlobalNATSAccount, testnats.ConnAccount(t, nc), "the hub placed ClickHouse in another account")
-		_, err = nc.Request("$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications", nil, 5*time.Second)
+		_, err = nc.RequestWithContext(testnats.Context(t), "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications", nil)
 		require.NoError(t, err, "the grant refused the durable's info")
 		require.NoError(t, nc.Publish("$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", nil))
-		require.NoError(t, nc.Flush())
+		require.NoError(t, nc.FlushWithContext(testnats.Context(t)))
 		require.ErrorContains(t, testwait.Receive(t, "the hub's permissions violation for ClickHouse's publish of a stream's info, which its grant does not hold", errs),
 			"Permissions Violation for Publish")
 	})

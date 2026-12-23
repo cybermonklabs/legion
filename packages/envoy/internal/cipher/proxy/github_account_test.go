@@ -573,7 +573,7 @@ func TestAnUnroutedGraphQLBodyStreamsUnread(t *testing.T) {
 		_, _ = write.Write([]byte(`}`))
 		_ = write.Close()
 	}()
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://"+boundHost+"/graphql", body)
+	request, err := http.NewRequestWithContext(giveUp, http.MethodPost, "https://"+boundHost+"/graphql", body)
 	if err != nil {
 		t.Fatal(err)
 	}

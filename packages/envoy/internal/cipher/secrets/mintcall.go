@@ -208,10 +208,9 @@ func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what,
 
 // WaitArm bounds a span of a mint in place of that span's own bound, given the span's context and
 // that bound: one attempt of a mint call, through the upstream's answer and the read of its body
-// (mintAttempt), or one of a Slack login's spans (SlackLogin.WaitArm): its refresh, its wait for
-// another broker's, its settle, its record of a pair's team and user, and its auth.test check. The
-// returned cancel function releases the span's context. An arm must keep an earlier cancellation
-// or deadline of the context it is given.
+// (mintAttempt), or a span of a Slack login, which SlackLogin.WaitArm names. The returned cancel
+// function releases the span's context. An arm must keep an earlier cancellation or deadline of the
+// context it is given.
 type WaitArm func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc)
 
 // within bounds ctx by bound, as production does with a nil arm, or by the arm in bound's place.

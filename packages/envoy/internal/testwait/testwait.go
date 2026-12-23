@@ -18,6 +18,9 @@
 // fact that never comes fails it naming what it waited for. Under -timeout 0 there is no deadline,
 // and such a wait has no end. Once the margin has passed, such a wait asks its question once and
 // then fails, a wait in a cleanup included, so the cleanups keep the margin to run in.
+// ReceiveInCleanup is the one other end: in a test that has already failed it waits CleanupShare,
+// since that test's waits may have given up already and its report must still fit before go
+// test's alarm.
 //
 // Eventually gives up a minute after it began, or a second before the test binary's deadline when
 // that is sooner, and a minute after it began under -timeout 0. A step slower than a minute fails
@@ -84,7 +87,8 @@
 // no t: it takes its deadline from the -timeout flag and the process's start, and returns an error
 // where the others fail the test; MainGiveUpAt names that moment, as GiveUpAt names a test's.
 // InHelper and ReceiveInHelper are InMain and Receive for a helper whose callers hand it no t, such
-// as clocktest's fake, and name that helper where InMain names TestMain. A wait inside a
+// as clocktest's fake, and name that helper where InMain names TestMain. ReceiveInCleanup is
+// Receive for a cleanup that waits for what it has just ended. A wait inside a
 // testing/synctest bubble takes the t Bubble hands its function, since the bubble's own t refuses
 // to name a deadline: Bubble names what was left of the test's deadline as the bubble began, past
 // the bubble's start on its clock.
@@ -485,6 +489,23 @@ func ReceiveInHelper[T any](helper, what string, ch <-chan T) (T, error) {
 		return value, errors.New(announce(helper, what, beforeTheDeadline, nil))
 	}
 	return value, nil
+}
+
+// ReceiveInCleanup is Receive for a cleanup: it waits for one receive from ch, the answer to what
+// the cleanup has just ended (a call it released, a goroutine it stopped). While the test has not
+// failed it waits as Receive does, to the give-up. Once the test has failed it waits CleanupShare
+// and then fails t with "<what>: not within <CleanupShare> of the failed test's cleanup", since a
+// failed test's waits may have given up already and its report must still fit before go test's
+// alarm.
+func ReceiveInCleanup[T any](t testing.TB, what string, ch <-chan T) {
+	t.Helper()
+	if !t.Failed() {
+		Receive(t, what, ch)
+		return
+	}
+	if _, answered := Within(ch, CleanupShare); !answered {
+		t.Errorf("%s: not within %s of the failed test's cleanup", what, CleanupShare)
+	}
 }
 
 const whyNoProofReaches = "which of the test's state, synctest.Wait and a later action's effect does not reach the code, and why"

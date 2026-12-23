@@ -18,21 +18,6 @@ import (
 // gives up.
 const CleanupShare = Margin / 3
 
-// InCleanup waits, in a cleanup, for ch to answer what the cleanup has just ended: until the
-// test's give-up while the test has not failed, and for CleanupShare once it has, since a failed
-// test's waits may have given up already and its report must still fit before go test's alarm. It
-// fails t when ch has not answered by then.
-func InCleanup[T any](t testing.TB, what string, ch <-chan T) {
-	t.Helper()
-	if !t.Failed() {
-		Receive(t, what, ch)
-		return
-	}
-	if _, answered := Within(ch, CleanupShare); !answered {
-		t.Errorf("%s: not within %s of the failed test's cleanup", what, CleanupShare)
-	}
-}
-
 // UntilGiveUp is how long is left before the moment every wait for a fact gives up: the test
 // binary's deadline less Margin, the clamp Bounded gives. The day passed to it stands for no bound
 // of the wait's own: Bounded answers what is left before that moment when it is sooner, and the
