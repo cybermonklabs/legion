@@ -95,15 +95,23 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// statement in the batch's last round trip); the first answer only adds the part, which no
 	// reply names yet, and marks nothing.
 	rig.wantStatements = map[string]int{
-		"cookie-get-ask":             13,
-		"bearer-get-ask":             11,
-		expertPressColdComments:      6,
-		expertPressKeptComments:      9,
-		"cookie-post-answer":         36,
-		"cookie-post-comment":        35,
-		expertPressSendName:          37,
-		expertPressBlockAnswer:       50,
-		expertPressBlockAnswerChange: 56,
+		"cookie-get-ask":        13,
+		"bearer-get-ask":        11,
+		expertPressColdComments: 6,
+		expertPressKeptComments: 9,
+		"cookie-post-answer":    36,
+		"cookie-post-comment":   35,
+		expertPressSendName:     37,
+		// Each answer to the ask block appends to the document, and the last statement of its
+		// write phase's batch dates the rows its live write appended at the moment it runs (docs'
+		// Ledger.stampAppendedRows), so compaction's tail rule reads them as young as the write's
+		// commit rather than as old as its transaction: one statement, no round trip of its own.
+		expertPressBlockAnswer: 51,
+		// The change counts that stamp too, and its cold load of the unloaded document reads, in
+		// one round trip and statement of the answer's transaction, the totals a version stored of
+		// the rendering it loaded (docs' roomTotalsOf), so an agent edit of that rendering
+		// measures no block it does not touch.
+		expertPressBlockAnswerChange: 58,
 		expertPressAskReply:          37,
 		// The scope gate authenticates the cookie once and carries its caller to the handler.
 		// The sight gate reads the viewer once. The two data statements also resolve project
@@ -122,15 +130,16 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		meInboxCookieCountsNoTrees: 4,
 	}
 	rig.wantRoundTrips = map[string]int{
-		"cookie-get-ask":             11,
-		"bearer-get-ask":             9,
-		expertPressColdComments:      6,
-		expertPressKeptComments:      9,
-		"cookie-post-answer":         12,
-		"cookie-post-comment":        11,
-		expertPressSendName:          22,
-		expertPressBlockAnswer:       17,
-		expertPressBlockAnswerChange: 21,
+		"cookie-get-ask":        11,
+		"bearer-get-ask":        9,
+		expertPressColdComments: 6,
+		expertPressKeptComments: 9,
+		"cookie-post-answer":    12,
+		"cookie-post-comment":   11,
+		expertPressSendName:     22,
+		expertPressBlockAnswer:  17,
+		// The cold load's read of its rendering's totals (wantStatements says why).
+		expertPressBlockAnswerChange: 22,
 		expertPressAskReply:          12,
 		meInboxCookieList:            10,
 		meInboxCookieListNoTrees:     10,

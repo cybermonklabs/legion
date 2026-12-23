@@ -60,8 +60,17 @@ type writePathCount struct {
 func TestWritePathStatementCounts(t *testing.T) {
 	t.Parallel()
 	want := map[string]writePathCount{
-		"create-title":   {45, 68},
-		"create-spec":    {49, 84},
+		// The count holds one round trip and statement of the version's index: its read of
+		// whether the document owes its block index to a later pass (docs' documentIndexOwed,
+		// document_block_versions), so an owed document's version is indexed whole rather than
+		// from stale rows.
+		"create-title": {46, 69},
+		// The count holds three statements in two round trips: that read of the owed mark; the
+		// block index's stream of the document's stored blocks, each one's text sum and parent
+		// (refs' deriveBlocks), which tells the plan which blocks it must read and place; and, on
+		// the write phase's batch, the version's state row (document_version_states), which a
+		// load ahead of the version takes its totals from.
+		"create-spec":    {51, 87},
 		"comment":        {11, 37},
 		"ask-reply":      {11, 36},
 		"answer":         {11, 35},
@@ -73,10 +82,15 @@ func TestWritePathStatementCounts(t *testing.T) {
 		"thread-read":    {8, 11},
 		"issue-state":    {7, 10},
 		"document-read":  {5, 7},
-		"close-asks-0":   {59, 67},
-		"close-asks-5":   {73, 107},
-		"close-asks-20":  {88, 197},
-		"close-docs-50":  {527, 582},
+		// Each close loads the room of each document of its issue, and each load reads, in one
+		// round trip and statement, the totals a version stored of its rendering or, where none
+		// did, the latest version's state and totals (docs' roomTotalsOf), so the agent edit
+		// after it measures no block it does not touch: one of each for the spec, and one of each
+		// per document of the fifty.
+		"close-asks-0":  {60, 68},
+		"close-asks-5":  {74, 108},
+		"close-asks-20": {89, 198},
+		"close-docs-50": {577, 632},
 	}
 	got := writePathWrites(t)
 	maps.Copy(got, writePathCloses(t))

@@ -561,22 +561,28 @@ func TestEveryVersionPathRecordsTheStateItsTextRenders(t *testing.T) {
 func assertVersionRecordsItsState(t *testing.T, service *Service, artifactID string) []int {
 	t.Helper()
 	ctx := context.Background()
-	latest, held, err := readLatestVersionState(ctx, service.store.Pool, artifactID)
-	if err != nil || !held || latest.state == nil {
-		t.Fatalf("read the latest version's state: held %t, row %t, %v", held, latest.state != nil, err)
+	var number int
+	var state storedVersionState
+	if err := service.store.Pool.QueryRow(ctx, `
+		select v.number, s.renderer_version, s.state_vector, s.delete_set, s.block_ends, s.spread_blocks, s.transformed_blocks, s.render_flags
+		  from artifact_versions v
+		  join document_version_states s on s.artifact_id = v.artifact_id and s.version = v.number
+		 where v.artifact_id = $1 and v.number = (select max(number) from artifact_versions where artifact_id = $1)`,
+		artifactID).Scan(&number, &state.rendererVersion, &state.stateVector, &state.deleteSet, &state.ends, &state.spreads, &state.transformed, &state.flags); err != nil {
+		t.Fatalf("read the latest version's state row: %v", err)
 	}
 	loaded, err := service.loadStoredDocument(ctx, artifactID)
 	if err != nil {
 		t.Fatalf("load the stored document: %v", err)
 	}
-	stateVector, err := crdt.DecodeStateVectorV1(latest.state.stateVector)
+	stateVector, err := crdt.DecodeStateVectorV1(state.stateVector)
 	if err != nil {
 		t.Fatalf("decode the row's state vector: %v", err)
 	}
 	if !reflect.DeepEqual(stateVector, loaded.Doc.StateVector()) {
 		t.Fatalf("the row's state vector is %v, want the stored document's %v", stateVector, loaded.Doc.StateVector())
 	}
-	deleteSet, err := crdt.DecodeIDSet(latest.state.deleteSet)
+	deleteSet, err := crdt.DecodeIDSet(state.deleteSet)
 	if err != nil {
 		t.Fatalf("decode the row's delete set: %v", err)
 	}
@@ -592,15 +598,15 @@ func assertVersionRecordsItsState(t *testing.T, service *Service, artifactID str
 	if err != nil {
 		t.Fatalf("render the stored document: %v", err)
 	}
-	blocks, err := pmdoc.DecodeVersionBlocks(latest.state.ends, latest.state.spreads, latest.state.flags)
+	blocks, err := pmdoc.DecodeVersionBlocks(state.ends, state.spreads, state.flags)
 	if err != nil {
 		t.Fatalf("decode the row's blocks: %v", err)
 	}
-	transformed, err := pmdoc.DecodeOrdinals(latest.state.transformed)
+	transformed, err := pmdoc.DecodeOrdinals(state.transformed)
 	if err != nil {
 		t.Fatalf("decode the row's transformed blocks: %v", err)
 	}
-	stored := versionMarkdown(t, service.store, artifactID, latest.number)
+	stored := versionMarkdown(t, service.store, artifactID, number)
 	now, rendered := rendering.layout.VersionBlocks(rendering.markdown)
 	if !rendered || now.Blocks() != blocks.Blocks() {
 		t.Fatalf("the state renders %d blocks, the version's row records %d", now.Blocks(), blocks.Blocks())
