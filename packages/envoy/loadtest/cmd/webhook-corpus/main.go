@@ -55,7 +55,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return runGenerate(args, stdout, stderr)
 }
 
-// fail reports err on stderr, each problem of a refusal a line of its own, and answers 1.
 func fail(stderr io.Writer, me string, err error) int {
 	var r *refusal
 	if errors.As(err, &r) {

@@ -18,17 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// notificationStream is the stream the listener stores each CI copy on.
 const notificationStream = "ENVOY_NOTIFICATIONS"
 
-// ciCopyFilter is every CI copy on GitHub's lane: notifications.github.<owner>.<repo>.ci.<event>.<token>.
 const ciCopyFilter = "notifications.github.*.*.ci.>"
 
-// copyLine is one line of observe's -out file: one CI copy the stream delivered to the observer's
-// durable. Epoch is the stream's creation time in microseconds, as Dispatch's intake writes a
-// row's stream_epoch, and Sequence its stream sequence. Invalid says why the copy is not the copy
-// of one delivery: a subject of another shape, an envelope that does not decode, or one whose
-// source, topic or dedupe key does not match its subject and delivery.
 type copyLine struct {
 	GUID      string    `json:"guid"`
 	SHA256    string    `json:"sha256"`
@@ -41,9 +34,6 @@ type copyLine struct {
 	Invalid   string    `json:"invalid,omitempty"`
 }
 
-// copyFromMessage reads the copy stored under subject with data as its envelope. The copy's GUID
-// is its envelope's source_event_id, and its SHA256 the hash of its payload, the body as GitHub
-// sent it; a check_run copy also gives its run's id.
 func copyFromMessage(subject string, data []byte, seq uint64) copyLine {
 	c := copyLine{Subject: subject, Sequence: seq}
 	tokens := strings.Split(subject, ".")
@@ -89,18 +79,6 @@ func copyFromMessage(subject string, data []byte, seq uint64) copyLine {
 	return c
 }
 
-// observe counts the CI copies the listener stores, through a durable of its own:
-//
-//	ci-webhook-replay observe -nats <url> -out <copies.jsonl>
-//
-// Under interest retention a copy leaves ENVOY_NOTIFICATIONS once every durable over it has
-// acknowledged it, so the stream itself cannot be read afterwards for what it stored. observe
-// creates a pull durable over every CI copy (ciCopyFilter), from the stream's next message, prints
-// "ready" once it exists, and writes one copyLine for each message delivered to it, synced to disk
-// before the message is acknowledged. A message delivered again is written again under the same
-// sequence, so verify counts a GUID's distinct sequences: two are a copy stored twice. At SIGTERM
-// or SIGINT it reads on until the durable has nothing pending or unacknowledged, deletes the
-// durable and exits.
 func observe(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("observe", flag.ContinueOnError)
 	url := fs.String("nats", "", "a NATS server URL")
@@ -181,8 +159,6 @@ func observe(ctx context.Context, args []string) error {
 		if err := f.Sync(); err != nil {
 			return err
 		}
-		// An acknowledgement lost on its way is followed by the message's redelivery, which is
-		// written again under its sequence, so none waits for its answer.
 		for _, msg := range msgs {
 			if err := msg.Ack(); err != nil {
 				return err

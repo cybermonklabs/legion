@@ -25,8 +25,6 @@ var (
 	provisionalMix = filepath.Join("mix", "provisional-2026-12-07.json")
 )
 
-// shared is the corpus of the committed provisional mix at seed 1, made once for the tests that
-// read a corpus, in a directory TestMain removes.
 var shared struct {
 	once sync.Once
 	root string
@@ -48,8 +46,6 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// generate runs the command with the committed payloads and schemas, which args may name others in
-// place of, and answers its exit code and standard error.
 func generate(args ...string) (int, string) {
 	all := append([]string{"-payloads", recordedDir, "-slack", slackDir, "-schemas", schemasDir}, args...)
 	var stdout, stderr bytes.Buffer
@@ -73,11 +69,8 @@ func sharedCorpus(t *testing.T) string {
 
 const withActionRead = "testdata/prometheus/session-capture.json"
 
-// builtReading is the reading sharedReadCorpus names in the mix it builds from withActionRead.
 const builtReading = "the test read session-capture.json"
 
-// sharedRead is the mix built from withActionRead and its corpus at seed 1, made once for the
-// tests that read them, under shared.root, which TestMain removes.
 var sharedRead struct {
 	once sync.Once
 	mix  string
@@ -85,8 +78,6 @@ var sharedRead struct {
 	err  string
 }
 
-// sharedReadCorpus answers the path of the mix built from withActionRead and the directory of its
-// corpus at seed 1.
 func sharedReadCorpus(t *testing.T) (mixPath, dir string) {
 	t.Helper()
 	sharedRead.once.Do(func() {
@@ -150,11 +141,6 @@ func readMix(path string) (*mixFile, error) {
 	return parseMix(b)
 }
 
-// A mix built from the captured session-listener answer holds the read's pair shares under the
-// listener's own event and action labels, its exclusions and its route histograms, names the
-// reading and is not provisional, and a corpus made at it follows it (sharedReadCorpus). The
-// expectations come from the read file itself, so another capture can replace it with no change
-// here.
 func TestAMixFileIsBuiltFromAReading(t *testing.T) {
 	t.Parallel()
 	mixPath, out := sharedReadCorpus(t)
@@ -278,8 +264,6 @@ func TestAMixFileIsBuiltFromAReading(t *testing.T) {
 	}
 }
 
-// requireFollows holds the corpus in dir to mix: its share of each pair within 1 point, and each
-// route with at least two deliveries at the histogram's nearest-rank p50 and p99 within 5%.
 func requireFollows(t *testing.T, dir string, mix *mixFile) {
 	t.Helper()
 	counts := map[pairKey]int{}
@@ -333,8 +317,6 @@ func requireFollows(t *testing.T, dir string, mix *mixFile) {
 	}
 }
 
-// Every supplemental body is a signed check_run, padded only in output.text.
-// The minute templates and the CI-lane volume stay outside the mixed distribution.
 // If this test fails because it is brittle, delete it.
 func TestTheCorpusHoldsItsLargeBodies(t *testing.T) {
 	t.Parallel()

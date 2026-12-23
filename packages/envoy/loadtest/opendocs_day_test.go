@@ -57,7 +57,6 @@ func TestOpenDocsDayWritesTheMixFile(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/v1/artifacts/" + fixtureID:
-			// Fixture has v3 at 2026-11-30T22:19:28Z (size 7846) and v4 at 2026-12-01T16:52:33Z (size 8233).
 			_, _ = w.Write(artFixture)
 		case "/api/v1/artifacts/doc-big":
 			_, _ = w.Write([]byte(`{"id":"doc-big","versions":[{"number":1,"created_at":"2026-11-30T20:00:00Z","size":300000}]}`))
@@ -82,7 +81,6 @@ func TestOpenDocsDayWritesTheMixFile(t *testing.T) {
 		t.Fatalf("write token: %v", err)
 	}
 
-	// Peak at 2026-11-30T23:13:45Z: 3 documents open (fixtureID: 1 socket, doc-big: 2 sockets, doc-zero: 7 sockets).
 	lines := []openDocsExtractLine{
 		{Timestamp: "2026-11-30T23:14:00Z", Time: "2026-11-30T23:14:00Z", Pod: "dispatch-pod-a", Room: fixtureID, Status: 101, ElapsedMS: 30000},
 		{Timestamp: "2026-11-30T23:14:00Z", Time: "2026-11-30T23:14:00Z", Pod: "dispatch-pod-a", Room: "doc-big", Status: 101, ElapsedMS: 30000},
@@ -151,7 +149,6 @@ func TestOpenDocsDayWritesTheMixFile(t *testing.T) {
 	if mix.Peak.Documents != 3 || mix.Peak.Sockets != 10 {
 		t.Errorf("peak = %+v, want 3 docs, 10 sockets", mix.Peak)
 	}
-	// Rows sorted largest first: 300000 (2), 7846 (1) [v3 not v4!], 0 (7).
 	wantRows := []openDocsMixRow{
 		{Bytes: 300000, Sockets: 2},
 		{Bytes: 7846, Sockets: 1},
@@ -189,7 +186,6 @@ func TestOpenDocsDayWritesTheMixFile(t *testing.T) {
 		t.Errorf("socket band shares sum = %.4f, want 100.0", sockSum)
 	}
 
-	// Raw JSON must not HTML-escape >= or <project> and must end with a newline.
 	rawMix, err := os.ReadFile(mixPath)
 	if err != nil {
 		t.Fatalf("read raw mix: %v", err)
@@ -201,7 +197,6 @@ func TestOpenDocsDayWritesTheMixFile(t *testing.T) {
 		t.Errorf("mix file contains HTML-escaped angle brackets")
 	}
 
-	// A document with no version at or before peak is an error naming it.
 	badLinesPath := filepath.Join(dir, "bad-lines.jsonl")
 	openDocsTestWriteExtract(t, badLinesPath, []openDocsExtractLine{
 		{Timestamp: "2026-11-30T23:14:00Z", Time: "2026-11-30T23:14:00Z", Pod: "dispatch-pod-a", Room: "doc-future", Status: 101, ElapsedMS: 30000},
