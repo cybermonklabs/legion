@@ -250,8 +250,6 @@ func (p *refusalProof) setUp() {
 			key = record.UpdateAskKey(payload.Claim, ids[at], created[at])
 		case record.MergeQueueRemoval, record.MergeForwardMessage:
 			held = true
-		case record.RoleMessage:
-			held = payload.Conflict != nil
 		}
 		p.rows = append(p.rows, refusedRow{id: ids[at], kind: row.Kind, topic: large[at].topic, key: key, held: held})
 		p.note("row %d (%s), its padded field %d bytes, publishes to %s", ids[at], row.Kind, large[at].padded, large[at].topic)

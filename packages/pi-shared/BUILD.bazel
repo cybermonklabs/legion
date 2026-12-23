@@ -21,7 +21,10 @@ bun_test(
     data = _LANE_DATA + ["//:bun_install_inputs"],
     git_index = "ids",
     script = "test:main",
-    tools = ["git", "jj"],
+    tools = [
+        "git",
+        "jj",
+    ],
 )
 
 bun_test(

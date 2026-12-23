@@ -33,9 +33,9 @@ func TestTheLastSentenceOfEachTaskTheReviewerIsSentIsTheDaemons(t *testing.T) {
 		before     = "Continue Workflow. Issue: LEGION-208. Phase: reviewing. Pull request: acme/widgets#118."
 	)
 	for _, tc := range []struct {
-		name       string
-		payload    string
-		task, want string
+		name    string
+		payload string
+		task    string
 	}{
 		{
 			name:    "a task an earlier release queued, its reason ending in that release's two sentences",
@@ -55,8 +55,9 @@ func TestTheLastSentenceOfEachTaskTheReviewerIsSentIsTheDaemons(t *testing.T) {
 				begins, sentence, _ = reviewround.Split(tc.task)
 			}
 			prompt, stored := sentToTheReviewer(t, strings.Replace(tc.payload, "%q", jsonString(t, tc.task), 1))
-			if _, last, ok := reviewround.Split(prompt); !ok || last != sentence || !strings.HasPrefix(prompt, begins) {
-				t.Fatalf("the reviewer's agent is sent %q, want it to begin %q and end with %q: its last sentence is the daemon's", prompt, begins, sentence)
+			want := begins + reviewround.Contract("", false) + sentence
+			if prompt != want {
+				t.Fatalf("the reviewer's agent is sent %q, want %q with the contract before the last sentence", prompt, want)
 			}
 			if stored.Task != tc.task || stored.RoundNamed != named {
 				t.Fatalf("the claim holds the reviewer's delivery %q with the fact %v, want %q as queued with the fact %v",
