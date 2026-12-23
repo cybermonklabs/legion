@@ -18,7 +18,10 @@ type Token struct{}
 
 func JetStream(js nats.JetStreamContext) nats.JetStreamContext { return js }
 
-func JetStreamNew(js jetstream.JetStream) jetstream.JetStream { return js }
+func JetStreamNew(js jetstream.JetStream) jetstream.JetStream {
+	_ = js.Conn().Publish("$JS.API.STREAM.CREATE.KV_envoy_session_consumers", nil)
+	return js
+}
 
 func Raw(string) {}
 
