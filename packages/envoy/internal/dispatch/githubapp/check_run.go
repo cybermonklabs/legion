@@ -11,15 +11,10 @@ import (
 	"time"
 
 	"github.com/google/go-github/v93/github"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
-// CheckRun is one check run as GitHub names it: its id, name, commit and creating App's id.
-// GitHub names the check run of a job after the job's name, the check run of each leg of a matrix
-// job after the job's name with the leg's matrix values in parentheses, and the check run of a
-// job of a called (reusable) workflow after the calling job's name, " / " and the name the called
-// job's own check run would have. A name that ends in parentheses can be a job or a leg, and a
-// name that holds " / " a called job, or a job or a leg whose own name or matrix values hold it,
-// so the name alone does not say which job ran, whether it is a leg or whether it was called.
 type CheckRun struct {
 	ID                 int64
 	AppID              int64
@@ -29,11 +24,6 @@ type CheckRun struct {
 	Status, Conclusion string
 }
 
-// CheckRun reads one check run of owner/repo by its id (`GET /repos/{owner}/{repo}/check-runs/{id}`,
-// with an installation token that reads checks). A 403 or 404 is ErrRepositoryUnreadable, as every
-// repository read's is (CheckRepositoryResponse). An answer that is not the run asked for, or that
-// names no name or no whole commit, is an error and never a run, since a caller holds a result to
-// exactly these facts.
 func (c *Client) CheckRun(ctx context.Context, token, owner, repo string, id int64) (CheckRun, error) {
 	if c == nil {
 		return CheckRun{}, ErrNoAppKey
@@ -54,7 +44,7 @@ func (c *Client) CheckRun(ctx context.Context, token, owner, repo string, id int
 	if err := json.Unmarshal(body, &answer); err != nil {
 		return CheckRun{}, fmt.Errorf("decode check run %d of %s: %w", id, repoFull, err)
 	}
-	if answer.ID != id || answer.Name == "" || !commitSHA.MatchString(answer.HeadSHA) {
+	if answer.ID != id || answer.Name == "" || !commitid.Valid(answer.HeadSHA) {
 		return CheckRun{}, fmt.Errorf("check run %d of %s: GitHub answered the run %d named %q at %q, not the run asked for with a name and a whole commit",
 			id, repoFull, answer.ID, answer.Name, answer.HeadSHA)
 	}
@@ -65,9 +55,6 @@ func (c *Client) CheckRun(ctx context.Context, token, owner, repo string, id int
 	return CheckRun{ID: answer.ID, Name: answer.Name, HeadSHA: answer.HeadSHA, AppID: appID}, nil
 }
 
-// CheckRunAnnotationMessages reads every annotation page for a job's check run, following each
-// next page GitHub's Link names, under the caller's installation read token. An empty page ends
-// the listing.
 func (c *Client) CheckRunAnnotationMessages(ctx context.Context, token, owner, repo string, id int64) ([]string, error) {
 	if c == nil {
 		return nil, ErrNoAppKey
@@ -103,22 +90,16 @@ func (c *Client) CheckRunAnnotationMessages(ctx context.Context, token, owner, r
 	return messages, nil
 }
 
-// CheckRunPost is a check run's commit, external identity, output and status. An empty status
-// means completed; in_progress omits the conclusion and completion time.
 type CheckRunPost struct {
 	Name, HeadSHA, Conclusion, Title, Summary, ExternalID string
 	Status                                                string
 }
 
-// checkRunOutput is a check run's output as GitHub takes it.
 type checkRunOutput struct {
 	Title   string `json:"title"`
 	Summary string `json:"summary"`
 }
 
-// CreateCheckRun posts run to owner/repo (`POST /repos/{owner}/{repo}/check-runs`) and answers
-// its id. Empty status preserves the completed-check default. Anything but GitHub's 201 with
-// an id is an error; rate-limit refusals remain *RateLimitError.
 func (c *Client) CreateCheckRun(ctx context.Context, token, owner, repo string, run CheckRunPost) (int64, error) {
 	if c == nil {
 		return 0, ErrNoAppKey
@@ -151,9 +132,6 @@ func (c *Client) CreateCheckRun(ctx context.Context, token, owner, repo string, 
 	return answer.ID, nil
 }
 
-// UpdateCheckRunOutput replaces the output of check run id of owner/repo with title and summary,
-// and nothing else of it (`PATCH /repos/{owner}/{repo}/check-runs/{id}`). Anything but GitHub's
-// 200 is an error, as CreateCheckRun's are.
 func (c *Client) UpdateCheckRunOutput(ctx context.Context, token, owner, repo string, id int64, title, summary string) error {
 	if c == nil {
 		return ErrNoAppKey
@@ -163,7 +141,6 @@ func (c *Client) UpdateCheckRunOutput(ctx context.Context, token, owner, repo st
 	return err
 }
 
-// CompleteCheckRun completes a previously posted check run.
 func (c *Client) CompleteCheckRun(ctx context.Context, token, owner, repo string, id int64, conclusion, title, summary string) error {
 	if c == nil {
 		return ErrNoAppKey
@@ -174,8 +151,6 @@ func (c *Client) CompleteCheckRun(ctx context.Context, token, owner, repo string
 	return err
 }
 
-// CheckRunsAt lists check runs with name at the exact commit sha, every page GitHub's Link names,
-// and requires a whole listing: one that ends short of the total GitHub counts is an error.
 func (c *Client) CheckRunsAt(ctx context.Context, token, owner, repo, sha, name string) ([]CheckRun, error) {
 	if c == nil {
 		return nil, ErrNoAppKey
@@ -225,47 +200,4 @@ func (c *Client) CheckRunsAt(ctx context.Context, token, owner, repo, sha, name 
 		return nil, fmt.Errorf("incomplete check-run listing at %s", sha)
 	}
 	return runs, nil
-}
-
-// DispatchWorkflow starts the required CI workflow with its durable merge-bot intent.
-func (c *Client) DispatchWorkflow(ctx context.Context, token, owner, repo, ref, migrationBase, intent string) error {
-	if c == nil {
-		return ErrNoAppKey
-	}
-	_, err := c.writeRepositoryJSON(ctx, token, http.MethodPost, RepoPath(owner, repo)+"/actions/workflows/ci.yaml/dispatches", http.StatusNoContent,
-		map[string]any{"ref": ref, "inputs": map[string]string{"migration-base": migrationBase, "merge-bot-intent": intent}})
-	return err
-}
-func (c *Client) DispatchStagingWorkflow(ctx context.Context, token, owner, repo, ref, migrationBase, intent string) (int64, error) {
-	if c == nil {
-		return 0, ErrNoAppKey
-	}
-	body, err := c.writeRepositoryJSON(ctx, token, http.MethodPost, RepoPath(owner, repo)+"/actions/workflows/ci.yaml/dispatches", http.StatusOK,
-		map[string]any{"ref": ref, "inputs": map[string]string{"migration-base": migrationBase, "merge-bot-staging": "true", "merge-bot-intent": intent}, "return_run_details": true})
-	if err != nil {
-		return 0, err
-	}
-	var result struct {
-		RunID int64 `json:"workflow_run_id"`
-	}
-	if err := json.Unmarshal(body, &result); err != nil {
-		return 0, fmt.Errorf("decode staging workflow dispatch: %w", err)
-	}
-	if result.RunID <= 0 {
-		return 0, errors.New("staging workflow dispatch returned no run ID")
-	}
-	return result.RunID, nil
-}
-
-// CancelWorkflowRun stops an extra run of a durable CI intent. An already-ended run is harmless.
-func (c *Client) CancelWorkflowRun(ctx context.Context, token, owner, repo string, run int64) error {
-	if c == nil {
-		return ErrNoAppKey
-	}
-	_, err := c.writeRepositoryJSON(ctx, token, http.MethodPost, RepoPath(owner, repo)+"/actions/runs/"+strconv.FormatInt(run, 10)+"/cancel", http.StatusAccepted, nil)
-	var status *StatusError
-	if errors.As(err, &status) && status.Status == http.StatusConflict {
-		return nil
-	}
-	return err
 }

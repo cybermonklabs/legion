@@ -12,32 +12,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// The task's own pull request, which its issue also links in Dispatch, merged onto the branch of
-// another issue's open pull request is a stacked merge, as it is without the link: it closes
-// nothing, and the architect is told how to end the child (endChildWords), as
-// TestAMergeIntoAStackedBaseClosesNothing tells it for the same merge with no link. The rule of a
-// linked pull request (dispatch://INFRA-5910 D4) is for a linked pull request that is not the
-// task's own: the merge of the task's own pull request is the task's merge, linked or not, as
-// TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge's "a merge of the task's own pull request the
-// issue links" closes the issue at it.
-//
-// The fault it catches: a merge handler that takes every linked pull request merged into another
-// issue's branch for a linked pull request that is not the task's own (merged reads pr.Linked
-// alone), under which the architect is told that the close "is judged again" and the prompt tells
-// it to end nothing by hand, the judge closes nothing (closeAwaitingMerge returns on
-// MergedIntoIssueBase), and the child waits in merging with nobody told to end it.
 func TestTheOwnPullRequestLinkedAndMergedOntoAnotherIssuesBranchIsAStackedMerge(t *testing.T) {
 	t.Parallel()
 	const root, child = "ACME-0", "ACME-1"
 	const repo, base = "acme/widgets", "legion/ACME-0"
 	pool := migratedPool(t)
 	engine := New(record.NewStore(), Config{Project: "ACME", Steps: config.DesignGateRootIssues.Steps(),
-		ProductionCheckRole: claim.RoleTester, ProductionCheckBound: checkBound}, nil)
+		ProductionCheckRole: claim.RoleTester, ProductionCheckBound: checkBound}, nil, testCore)
 	apply := func(source, id string, fact intake.Fact) {
 		t.Helper()
-		if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), source, id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
+		if result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), source, id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
 			t.Fatalf("ApplyFact %s = %+v, %v", id, result.Refusal, err)
 		}
 	}
@@ -75,16 +62,6 @@ func TestTheOwnPullRequestLinkedAndMergedOntoAnotherIssuesBranchIsAStackedMerge(
 	}
 }
 
-// The production check of a linked pull request's merge that lands while its issue still runs
-// opens when the issue leaves the workflow, whatever ends it, and its first look starts then: no
-// merge opens a check while the issue is in the workflow, and the leave opens the check of each
-// merge of the issue's run (mergesOfRun). LEGION-209, in reviewing, links acme/deploy#6990, open;
-// #6990 merges into main, and no check opens. Its own #43 is then closed without a merge, and a
-// person ends LEGION-209 with done. The check of #6990's merge stands open, and a start of its
-// first look that the outbox runs is queued by then.
-//
-// The fault it catches: a leave that opens the check of the issue's own merge alone (leave's
-// merged, openChecksIfMerged), under which #6990's merge, the one merge of the set, is never checked.
 func TestTheCheckOfALinkedMergeStartsItsFirstLookWhenTheIssueEndsWithoutItsOwnMerge(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -119,7 +96,7 @@ func TestTheCheckOfALinkedMergeStartsItsFirstLookWhenTheIssueEndsWithoutItsOwnMe
 	}
 	var runs []string
 	for _, start := range lookStarts(t, pool, child.Key) {
-		if record.WhyLookDoesNotHold(&done, check, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) == "" {
+		if record.LookHolds(&done, check, start.Role, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) {
 			runs = append(runs, fmt.Sprintf("look %d", start.CheckLook))
 		}
 	}

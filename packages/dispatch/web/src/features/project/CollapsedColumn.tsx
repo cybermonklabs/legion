@@ -12,21 +12,11 @@ import {
   statusLabel,
 } from "./board-model";
 
-/**
- * Icebox and Done while the board's edges are hidden: a narrow rail with the status name and
- * its count, no cards. It is the same droppable (`status:<s>` flat, `lane:<l>|status:<s>` inside
- * a swimlane) a full column is, and like every column it spans the board's height, so a card
- * dragged onto it anywhere along the rail is appended to that cell - into Done that closes the
- * issue, exactly as dropping into the full column would. Like a column it is a `tabIndex={-1}`
- * focus target for the board's `h`/`l` keys, and a card moved into it by `Shift+H/L` hands focus
- * to the rail.
- */
 export function CollapsedColumn({
   column,
   lane,
 }: {
   column: BoardColumn;
-  /** The swimlane this rail sits inside, when it does; the flat board omits it. */
   lane?: PriorityLane;
 }): ReactNode {
   const { isOver, setNodeRef } = useDroppable({
@@ -51,6 +41,7 @@ export function CollapsedColumn({
         <span
           className={`text-sm font-semibold tracking-wide ${textPrimaryOnSurface}`}
           style={{ writingMode: "vertical-rl" }}
+          {...{ elementtiming: "board-empty" }}
         >
           {label}
         </span>

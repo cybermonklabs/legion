@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -23,15 +24,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The runtime-level runs of c-unrecorded-replay's R6 behaviours that no startDaemon test covers yet.
-// Each fails when its behaviour breaks while every remaining test passes, so it stays until it is
-// ported to the startDaemon rig.
-
-// linkRead applies the read of #86 linked from CAPTURE-1 at point, under event id read, as the
-// outbox's link read applies it, #86 open at head on branch.
 func (r *replayRig) linkRead(read, branch, head string, point intake.StreamPoint) error {
 	if _, err := r.pool.Exec(context.Background(), `insert into pull_request_links (issue, repo, number) values ('CAPTURE-1', 'acme/widgets', 86)
 		on conflict do nothing`); err != nil {
@@ -44,8 +40,6 @@ func (r *replayRig) linkRead(read, branch, head string, point intake.StreamPoint
 	return err
 }
 
-// recorded86 says whether the record holds #86, read by its repository and number: a linked pull
-// request on a branch of no task included, which capturePhase, reading the issue's own, does not see.
 func (r *replayRig) recorded86() bool {
 	r.t.Helper()
 	var found bool
@@ -55,8 +49,6 @@ func (r *replayRig) recorded86() bool {
 	return found
 }
 
-// heldReadsRig is a replayRig of CAPTURE-1 in reviewing, its pull request 86 forgotten, whose
-// stand-in for GitHub answers a-writer's permission write unless fails is set, when it answers 502.
 func heldReadsRig(t *testing.T, fails *atomic.Bool) *replayRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -79,7 +71,6 @@ func heldReadsRig(t *testing.T, fails *atomic.Bool) *replayRig {
 	return r
 }
 
-// queuedLinkReads is the pull request number of each link read queued for CAPTURE-1.
 func queuedLinkReads(t *testing.T, pool *store.Pool) []int {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select (payload->>'number')::int from outbox where issue = 'CAPTURE-1' and kind = $1 order by 1`,
@@ -94,22 +85,8 @@ func queuedLinkReads(t *testing.T, pool *store.Pool) []int {
 	return numbers
 }
 
-// A review kept for one of the pull requests the boot reads must not hold the boot back. CAPTURE-1
-// links #86, its own pull request, with a person's review kept for it, and #87, on a branch of no
-// task. The boot reads both. In the run kept-every-attempt a new review of #86 is kept after each
-// of the boot's reads of its kept reviews (a hold with no read error); in the run every-read-held
-// the reads of #86's review and of a review kept for #87 fail, so every one of the boot's reads is
-// left out and the boot applies with none. Each time, the boot fact commits
-// (workflowRuntime.applyBoot) with its reads without the ones held back and its issues' links as it
-// read them; the pull requests held back have no row, their reviews stay kept, and their link reads
-// are queued. Each read, once its review can be read, records its pull request and applies its
-// reviews. The run read-fails of the startDaemon test TestABootLeavesOutAPullRequestWhoseKeptReviewCannotBeRead
-// covers one read held back.
-//
-// Controls: leave a read out only for a hold whose read failed (held.readFailed in applyBoot), and
-// kept-every-attempt fails; do not apply a boot left with no reads, and every-read-held fails.
+//nolint:paralleltest // hooks of #86 would reach every other test's #86.
 func TestRuntimeABootLeavesOutAPullRequestAKeptReviewHoldsBack(t *testing.T) {
-	// Not parallel: hooks of #86 would reach every other test's #86.
 	for _, tc := range []struct {
 		name                 string
 		readFails, everyRead bool
@@ -207,9 +184,6 @@ func TestRuntimeABootLeavesOutAPullRequestAKeptReviewHoldsBack(t *testing.T) {
 			if !r.recorded86() || keptOf(t, pool, 86) != 0 {
 				t.Fatalf("after the queued read #86 recorded %v with %d kept facts, want it recorded with none", r.recorded86(), keptOf(t, pool, 86))
 			}
-			// The boot itself ends CAPTURE-1's round on this fixture (its reviewer completed), with or
-			// without a kept review, so the reviews are read off #86's row: the newest deciding one
-			// applied.
 			if _, pr := capturePhase(t, pool); pr == nil || pr.ReviewSeen.ID != next-1 {
 				t.Fatalf("#86 after the queued read = %+v, want its newest applied review %d", pr, next-1)
 			}
@@ -228,13 +202,10 @@ func TestRuntimeABootLeavesOutAPullRequestAKeptReviewHoldsBack(t *testing.T) {
 	}
 }
 
-// boundRig is the intake consumers of a stream of its own whose MaxAge is maxAge, for CAPTURE on
-// pool, with the daemon's clock under the test's control (set) and the consumers' log (log).
 type boundRig struct {
 	consumers *intake.Consumers
 	log       syncBuffer
-	mu        sync.Mutex
-	now       time.Time
+	clock     *clocktest.Fake
 }
 
 func newBoundRig(t *testing.T, pool *store.Pool, maxAge time.Duration, now time.Time) *boundRig {
@@ -247,10 +218,10 @@ func newBoundRig(t *testing.T, pool *store.Pool, maxAge time.Duration, now time.
 		t.Fatalf("open JetStream: %v", err)
 	}
 	testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}, MaxAge: maxAge})
-	b := &boundRig{now: now}
+	b := &boundRig{clock: clocktest.New(now)}
 	b.consumers, err = intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{
 		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}, AckWait: 10 * time.Second, NakDelay: time.Second,
-		Logger: slog.New(slog.NewTextHandler(&b.log, nil)), Now: b.clock,
+		Logger: slog.New(slog.NewTextHandler(&b.log, nil)), Clock: b.clock,
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the bound test's consumers"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the bound test's consumers"),
 	})
@@ -260,19 +231,8 @@ func newBoundRig(t *testing.T, pool *store.Pool, maxAge time.Duration, now time.
 	return b
 }
 
-func (b *boundRig) clock() time.Time {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.now
-}
+func (b *boundRig) set(at time.Time) { b.clock.Set(at) }
 
-func (b *boundRig) set(at time.Time) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.now = at
-}
-
-// pass runs one deletion pass at the daemon's clock at, and answers what it deleted.
 func (b *boundRig) pass(t *testing.T, at time.Time) int64 {
 	t.Helper()
 	b.set(at)
@@ -283,7 +243,6 @@ func (b *boundRig) pass(t *testing.T, at time.Time) int64 {
 	return deleted
 }
 
-// deletedLine is the last line of the deletion passes, "" for none.
 func (b *boundRig) deletedLine() string {
 	var line string
 	for _, l := range strings.Split(b.log.String(), "\n") {
@@ -294,14 +253,6 @@ func (b *boundRig) deletedLine() string {
 	return line
 }
 
-// A review whose author's permission read fails at every recording holds #86's recording back
-// until the kept facts' bound deletes it (spec v21 R6: "If the failure lasts until the kept facts'
-// bound, the bound deletes the review"), on a stream whose MaxAge is 72 hours: the link read that
-// would record #86 commits nothing at 1, 24 and 71 hours and the review stays kept; the pass at the
-// bound deletes it and counts it; the read that then records #86 applies no review.
-//
-// Control: let the deletion pass keep reviews (record.DeleteExpiredKeptFacts with kind <> 'review'),
-// and the pass at the bound deletes nothing.
 func TestRuntimeAKeptReviewWhoseReadFailsUntilTheBoundIsDeletedAndCounted(t *testing.T) {
 	t.Parallel()
 	var fails atomic.Bool
@@ -337,23 +288,21 @@ func TestRuntimeAKeptReviewWhoseReadFailsUntilTheBoundIsDeletedAndCounted(t *tes
 	if !r.recorded86() {
 		t.Fatal("#86 is not recorded by the read after the bound")
 	}
-	if decision, _ := reviewerDecision(t, pool); decision != "" {
+	if decision := reviewerDecision(t, pool); decision != "" {
 		t.Fatalf("the round's decision = %q, want none: the review expired at its bound, counted", decision)
 	}
 }
 
-// A person's review of #86 is kept, and the link read that records #86 is held right after it took
-// #86's identity key; the daemon's own read then follows a newer head (followHead) and applies its
-// synchronize, which has no stream position and so is neither kept nor judged older. It still
-// waits on #86's identity behind the recorder, which applies the kept review first, so the review
-// is not overtaken. The fact lock and the pool's turn are taken away (intake.TestHooks.Unserialized),
-// so only the identity key can put the two in series.
-//
-// Control: let a fact with no stream position take no pull-request key (applyFactAttempt), and the
-// synchronize applies before the recording: ["synchronize to 3a7c1e5" "link read" "review"].
+//nolint:paralleltest // intake.UseTestHooks sets the process's hooks.
 func TestRuntimeAFollowHeadSynchronizeWaitsBehindAKeptReview(t *testing.T) {
-	// Not parallel: intake.UseTestHooks sets the process's hooks.
-	pool := isolatedOutboxPool(t)
+	var lockTrace replayIdentityTrace
+	tracedStore, err := store.OpenTraced(t.Context(), testDSN(t), &lockTrace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(tracedStore.Close)
+	pool := tracedStore.Pool()
+	pool.UseProject(testpg.Project)
 	seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
 	seedReviewerSession(t, pool, "CAPTURE", "CAPTURE-1", "ses-reviewer")
 	forgetCapturePullRequest(t, pool)
@@ -365,9 +314,12 @@ func TestRuntimeAFollowHeadSynchronizeWaitsBehindAKeptReview(t *testing.T) {
 		t.Fatalf("keep the review: %v", err)
 	}
 	const recorderID = "link-read:CAPTURE-1:86:serialize"
+	const followID = "head-read:86"
 	held, release := make(chan struct{}), make(chan struct{})
+	releaseRecorder := sync.OnceFunc(func() { close(release) })
+	defer releaseRecorder()
 	var once sync.Once
-	restore := intake.UseTestHooks(intake.TestHooks{Unserialized: true, AfterPullRequestKeys: func(_ context.Context, _, eventID string, _ intake.Fact) {
+	restore := intake.UseTestHooks(intake.TestHooks{Transact: testpg.TransactUnserialized, AfterPullRequestKeys: func(_ context.Context, _, eventID string, _ intake.Fact) {
 		if eventID == recorderID {
 			once.Do(func() { close(held); <-release })
 		}
@@ -384,24 +336,28 @@ func TestRuntimeAFollowHeadSynchronizeWaitsBehindAKeptReview(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the recorder never reached its hold")
 	}
+	wait := &replayIdentityWait{number: 86, githubEventID: followID}
+	lockTrace.arm(wait)
 	go func() {
 		head := intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 86, Branch: "legion/CAPTURE-1", Before: captureHead, Sender: "author",
 			HeadSHA: replayMovedHead}
-		_, err := intake.ApplyFact(context.Background(), w.pool, "github", "head-read:86", head, w.handlers...)
+		_, err := intake.ApplyFact(t.Context(), pool, "github", followID, head, w.handlers...)
 		followed <- err
 	}()
+	var queued bool
 	if !testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool {
 		select {
 		case err := <-followed:
 			followed <- err
 			return true
 		default:
-			return identityLockWaiters(t, pool) > 0
+			queued = wait.observed(t, pool)
+			return queued
 		}
 	}) {
 		t.Fatal("the followHead synchronize neither waited on #86's identity nor committed")
 	}
-	close(release)
+	releaseRecorder()
 	for name, done := range map[string]chan error{"the recorder": recorded, "the followHead synchronize": followed} {
 		select {
 		case err := <-done:
@@ -412,13 +368,16 @@ func TestRuntimeAFollowHeadSynchronizeWaitsBehindAKeptReview(t *testing.T) {
 			t.Fatalf("%s did not end", name)
 		}
 	}
+	if queued {
+		wait.requireMarkBackend(t)
+	}
 	if want, got := []string{"link read", "review", "synchronize to " + replayMovedHead[:7]}, order.applies(); !slices.Equal(got, want) {
 		t.Fatalf("the facts applied in order %q, want %q: the kept review before the followHead synchronize", got, want)
 	}
 	if _, pr := capturePhase(t, pool); pr == nil || pr.HeadSHA != replayMovedHead {
 		t.Fatalf("#86 = %+v, want it at the followed head %s", pr, replayMovedHead)
 	}
-	if decision, _ := reviewerDecision(t, pool); decision != "approved" {
+	if decision := reviewerDecision(t, pool); decision != "approved" {
 		t.Fatalf("the round's decision = %q, want approved", decision)
 	}
 }

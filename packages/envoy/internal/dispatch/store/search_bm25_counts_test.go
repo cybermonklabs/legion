@@ -15,20 +15,14 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// bm25StoredCountsQuery reads the stored counts of one search item as one text: no row where the
-// item has none.
 const bm25StoredCountsQuery = `select lexemes::text || counts::text || length::text || stamp from search_items_bm25_terms where kind = $1 and id = $2`
 
-// insertBM25Comment inserts one comment row of search_items with text, as a writer that holds no
-// search items lock does; its trigger writes the counts where text is long.
 func insertBM25Comment(t *testing.T, db *Store, id, text string) {
 	t.Helper()
 	seedSearchItemsExec(t, db, "comment "+id, `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
 		values ('comment', $1, now(), 'comment', $1, $2, ''::tsvector)`, id, text)
 }
 
-// restartBM25CountsFill sets the BM25 counts fill's record back to its first key and not done, as
-// an operator's restart does; force makes the next pass write current counts again too.
 func restartBM25CountsFill(t *testing.T, db *Store, force bool) {
 	t.Helper()
 	seedSearchItemsExec(t, db, "restart the BM25 counts fill", `update search_items_bm25_terms_fill
@@ -93,8 +87,6 @@ func TestBM25CountsFillCountsTheTextAWriterCommittedWhileItWaited(t *testing.T) 
 		func(tb testing.TB) { requireCommitted(tb, "the control", lexemes, current) })
 }
 
-// bm25CountsCountedWhereItLocks is bm25CountsFillWriteQuery as it stood at 6aeef5e5: it takes the
-// rows FOR SHARE in the statement that counts their text.
 const bm25CountsCountedWhereItLocks = `
 	insert into search_items_bm25_terms (kind, id, lexemes, counts, length, stamp)
 	select s.kind, s.id, t.lexemes, t.counts, t.length, (select search_items_bm25_fingerprint(search_items_bm25_config()))
@@ -106,10 +98,6 @@ const bm25CountsCountedWhereItLocks = `
 	on conflict (kind, id) do update
 	   set lexemes = excluded.lexemes, counts = excluded.counts, length = excluded.length, stamp = excluded.stamp`
 
-// countsAfterAWriterCommitsDuringTheBatch writes comment 'a' long, with no counts and the fill
-// restarted, has a writer change its text and hold, runs batch until it waits on the writer's row,
-// commits the writer, and answers the comment's stored lexemes once batch returns and whether their
-// stamp is current.
 func countsAfterAWriterCommitsDuringTheBatch(t *testing.T, db *Store, batch func(context.Context) error) ([]string, bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -488,7 +476,6 @@ func TestBM25TokenizesOncePerTextWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	// The trigger runs with search_path pg_catalog, so the stand-in names each function by schema.
 	if _, err := tx.Exec(ctx, `create temporary table bm25_tokenize_calls (n integer);
 		alter function public.search_items_bm25_terms_of(text) rename to search_items_bm25_terms_of_original;
 		create function public.search_items_bm25_terms_of(t text, out lexemes text[], out counts int[], out length int)
@@ -601,8 +588,6 @@ func TestBM25CountsThresholdAndTransitions(t *testing.T) {
 		err := db.Pool.QueryRow(ctx, `select octet_length(s.text),
 			exists (select from search_items_bm25_terms c where (c.kind, c.id) = (s.kind, s.id))
 			from search_items s where s.kind = 'comment' and s.id = $1`, id).Scan(&size, &stored)
-		// Only the counts flag is the check's signal; a failed read or a text of another size stops
-		// the test, so a control cannot fail the check for either.
 		if err != nil || size != bytes {
 			tb.Fatalf("%s: bytes=%d error=%v; want bytes=%d", id, size, err, bytes)
 		}
@@ -671,9 +656,7 @@ func TestBM25TermsAreCountedOverTheExtensionsChunks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := openMigratedTestStore(t, latestVersion)
-	// 131,070 stop words "a " end at byte 262,140, so "orchard " spans bytes 262,141 to 262,148.
 	across := `repeat('a ', 131070) || 'orchard tail'`
-	// 87,382 three-byte characters end at byte 262,146, with no whitespace before.
 	unbroken := `repeat('界', 87382) || ' orchard tail'`
 	count := func(text, lexeme string) (int, error) {
 		var n int

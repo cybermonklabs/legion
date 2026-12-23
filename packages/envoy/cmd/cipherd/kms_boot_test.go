@@ -26,11 +26,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// bootGitHub is a stub GitHub whose GET /app answers the App id appID, whose one installation is on
-// acme, and which mints that installation a token holding metadata at read. It counts each call it
-// receives by "<method> <path>".
 type bootGitHub struct {
 	appID string
 
@@ -66,19 +64,6 @@ func (g *bootGitHub) count(call string) int {
 	return g.calls[call]
 }
 
-// TestBootRefusesAKMSSourceOfAnotherApp boots the broker's policy as main wires it (policyLoader,
-// loadFirstPolicy, newGitHubApp, newRequestMachine) over a github-app-kms secret whose value binds
-// App 123456 to a Cloud KMS key version, which BROKER_KMS_APP_SECRETS binds to the secret, and a
-// second secret, MALLORY, holding the very same value, which the setting binds to nothing: anyone
-// who may write a secret may write that value. The first load refuses MALLORY value-malformed with
-// no signature, and has Cloud KMS sign once for the bound secret and asks GitHub's GET /app. Where
-// GitHub answers another App, the pod serves the bound secret not at all, refusing it as
-// value-malformed with the App GitHub answered. Where it answers App 123456, the control, the
-// secret is served, and the first release carries the token the boot signed: Cloud KMS signs nothing
-// more and GET /app is not asked again; a release from MALLORY is refused as the deployment's
-// binding, with no signature. Named revert: leave the loader's check out (policyLoader's
-// CheckValue), and the other App's binding is served; sign on the value alone, and MALLORY is
-// served and mints.
 func TestBootRefusesAKMSSourceOfAnotherApp(t *testing.T) {
 	t.Parallel()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -99,7 +84,7 @@ func TestBootRefusesAKMSSourceOfAnotherApp(t *testing.T) {
 			kms.AddVersion(policytest.FixtureKMSKeyVersion, key)
 			github := &bootGitHub{appID: row.answered, calls: map[string]int{}}
 			cfg := config.Config{
-				Secrets: awsSecretsConfig(t, policytest.Prefix), AirlockTestGitHubAPIBase: github.serve(t).URL,
+				PolicyConfiguration: policy.Configuration{Prefix: policytest.Prefix}, Secrets: awsSecretsConfig(t, policytest.Prefix), AirlockTestGitHubAPIBase: github.serve(t).URL,
 				KMSAppSecrets: map[string]string{"APP_KEY": policytest.FixtureKMSKeyVersion},
 			}
 			signer := &secrets.KMS{Signers: kms.Client()}
@@ -111,7 +96,7 @@ func TestBootRefusesAKMSSourceOfAnotherApp(t *testing.T) {
 			)
 			profiles := policytest.Profiles(t, policytest.ProfilesFile(policytest.AppProfile("APP_KEY"), policytest.AppProfile("MALLORY")))
 
-			current, err := loadFirstPolicy(t.Context(), policyLoader(cfg, local, profiles, metrics.New(), reader, newGitHubApp(cfg, nil, signer)), reader, metrics.New(), firstGroupReadsWait)
+			current, err := loadFirstPolicy(t.Context(), policyLoader(cfg, nil, local, profiles, metrics.New(), reader, newGitHubApp(cfg, nil, signer)), reader, metrics.New(), firstGroupReadsWait)
 			if err != nil {
 				t.Fatalf("loadFirstPolicy: %v", err)
 			}
@@ -163,8 +148,9 @@ func TestBootRefusesAKMSSourceOfAnotherApp(t *testing.T) {
 // the deployment's import instructions read the line by that literal text. Named revert: log no
 // binding line, under another message, or the fingerprint in another form, and the line is missing
 // or differs.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (main.captureLog, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestBootLogsTheBoundVersionsFingerprintInGitHubsForm(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (main.captureLog, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	const bindingLine = `msg="github app kms binding"`
 	logged := captureLog(t)
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -181,27 +167,23 @@ func TestBootLogsTheBoundVersionsFingerprintInGitHubsForm(t *testing.T) {
 	kms.AddVersion(policytest.FixtureKMSKeyVersion, key)
 	github := &bootGitHub{appID: "123456", calls: map[string]int{}}
 	cfg := config.Config{
-		Secrets: awsSecretsConfig(t, policytest.Prefix), AirlockTestGitHubAPIBase: github.serve(t).URL,
+		PolicyConfiguration: policy.Configuration{Prefix: policytest.Prefix}, Secrets: awsSecretsConfig(t, policytest.Prefix), AirlockTestGitHubAPIBase: github.serve(t).URL,
 		KMSAppSecrets: map[string]string{"APP_KEY": policytest.FixtureKMSKeyVersion},
 	}
 	reader := newGroupReader(cfg, "", oauth2.StaticTokenSource(&oauth2.Token{AccessToken: podBearer}))
 	local := memory.New(policytest.TypeSecret("APP_KEY", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubAppKMS, policytest.TypeValue(policy.TypeGitHubAppKMS)))
 	profiles := policytest.Profiles(t, policytest.ProfilesFile(policytest.AppProfile("APP_KEY")))
-	if _, err := loadFirstPolicy(t.Context(), policyLoader(cfg, local, profiles, metrics.New(), reader, newGitHubApp(cfg, nil, &secrets.KMS{Signers: kms.Client()})), reader, metrics.New(), firstGroupReadsWait); err != nil {
+	if _, err := loadFirstPolicy(t.Context(), policyLoader(cfg, nil, local, profiles, metrics.New(), reader, newGitHubApp(cfg, nil, &secrets.KMS{Signers: kms.Client()})), reader, metrics.New(), firstGroupReadsWait); err != nil {
 		t.Fatalf("loadFirstPolicy: %v", err)
 	}
-	var line string
-	for deadline := time.Now().Add(10 * time.Second); line == ""; time.Sleep(10 * time.Millisecond) {
+	line := testwait.Until(t, "the boot's "+bindingLine+" line", func() (string, bool) {
 		for candidate := range strings.Lines(logged.String()) {
 			if strings.Contains(candidate, bindingLine) {
-				line = candidate
+				return candidate, true
 			}
 		}
-		if line == "" && time.Now().After(deadline) {
-			t.Fatalf("the boot logged no %s line within 10 s; the log reads:\n%s", bindingLine, logged.String())
-		}
-	}
-	// The text handler quotes a value that holds '=', as base64's padding does.
+		return "", false
+	})
 	for _, want := range []string{"level=INFO", "app=123456", "kms_key_version=" + policytest.FixtureKMSKeyVersion, "public_key_fingerprint=" + strconv.Quote(fingerprint)} {
 		if !strings.Contains(line, want) {
 			t.Fatalf("the binding line is %q; want it to carry %s", line, want)

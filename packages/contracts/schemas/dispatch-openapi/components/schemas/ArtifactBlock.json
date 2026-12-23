@@ -6,6 +6,9 @@
       },
       "type": "array"
     },
+    "block_id": {
+      "type": "string"
+    },
     "embedding": {
       "type": "string"
     },

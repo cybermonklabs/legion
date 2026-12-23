@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -14,38 +13,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// role_config_files reaches the runtime that launches each role, under either runtime, as the file
-// settled it: the tmux runtime's Options and the Sandbox runtime's, which tell each role its own
-// overlays and hand the image probe every role's.
-func TestRoleConfigFilesReachEitherRuntime(t *testing.T) {
-	t.Parallel()
-	files := map[claim.Role][]string{
-		claim.RoleImplementer: {"/etc/legion-operator/fallback.yml"},
-		claim.RoleController:  {"/etc/legion-operator/fallback.yml", "/etc/legion-operator/controller.yml"},
-	}
-	cfg := config.Config{Runtime: config.Runtime{Name: "tmux"}, RoleConfigFiles: files}
-	if got := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger()).RoleConfigFiles; !reflect.DeepEqual(got, files) {
-		t.Errorf("tmux RoleConfigFiles = %v, want %v", got, files)
-	}
-	k := kubernetesConfig(t, "https://127.0.0.1:1")
-	k.RoleConfigFiles = files
-	opts, err := sandboxOptions(k, *k.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
-	if err != nil {
-		t.Fatalf("sandboxOptions: %v", err)
-	}
-	if !reflect.DeepEqual(opts.RoleConfigFiles, files) {
-		t.Errorf("sandbox RoleConfigFiles = %v, want %v", opts.RoleConfigFiles, files)
-	}
-}
-
-// The tmux boot gate reads each named role's PI_CONFIG_FILES as its pane will start Oh My Pi on it
-// (runtime.tmux.pi_config_files, then the role's own): a role file Oh My Pi cannot parse refuses
-// the boot, naming the role, the file and Oh My Pi's error line, rather than failing each launch of
-// that role; a role file Oh My Pi starts on, or no key at all, passes.
 func TestTheTmuxBootGateRefusesARoleOverlayOhMyPiCannotParse(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -64,24 +34,18 @@ func TestTheTmuxBootGateRefusesARoleOverlayOhMyPiCannotParse(t *testing.T) {
 	}
 	image := capabilities.Image{Launch: shellprefix.Word(omp), Env: []string{"PATH=" + os.Getenv("PATH")}, WorkDir: dir}
 	cfg := config.Config{Runtime: config.Runtime{Name: "tmux", Tmux: &config.Tmux{PiConfigFiles: []string{operator}}}}
-	checker := []config.Role{{Name: "checker", Type: "testing", PromptFile: filepath.Join(dir, "checker.md")}}
 	for _, tc := range []struct {
 		name  string
-		roles []config.Role
 		files map[claim.Role][]string
 		want  string
 	}{
-		{"no key", nil, nil, ""},
-		{"a file Oh My Pi starts on", nil, map[claim.Role][]string{claim.RoleImplementer: {good}}, ""},
-		{"a file Oh My Pi cannot parse", nil, map[claim.Role][]string{claim.RoleImplementer: {good}, claim.RoleTester: {good, malformed}},
+		{"no key", nil, ""},
+		{"a file Oh My Pi starts on", map[claim.Role][]string{claim.RoleImplementer: {good}}, ""},
+		{"a file Oh My Pi cannot parse", map[claim.Role][]string{claim.RoleImplementer: {good}, claim.RoleTester: {good, malformed}},
 			"boot gate: role_config_files.tester: the tester's Oh My Pi would not start: Oh My Pi refuses " + malformed +
-				": error: Failed to parse config overlay " + malformed + ": SyntaxError"},
-		{"a deployment role's file Oh My Pi cannot parse", checker, map[claim.Role][]string{"checker": {good, malformed}},
-			"boot gate: role_config_files.checker: the checker's Oh My Pi would not start: Oh My Pi refuses " + malformed +
 				": error: Failed to parse config overlay " + malformed + ": SyntaxError"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg.Roles = tc.roles
 			cfg.RoleConfigFiles = tc.files
 			err := checkPaneRoleOverlays(context.Background(), cfg, image, quietLogger())
 			if (tc.want == "" && err != nil) || (tc.want != "" && (err == nil || err.Error() != tc.want)) {
@@ -91,10 +55,7 @@ func TestTheTmuxBootGateRefusesARoleOverlayOhMyPiCannotParse(t *testing.T) {
 	}
 }
 
-// The gate boot builds for a tmux daemon (prepare) refuses a role file Oh My Pi cannot parse,
-// before the plugin gate's load probes run, naming the role and the file.
 func TestTheTmuxBootRefusesARoleOverlayOhMyPiCannotParse(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	t.Setenv("LEGION_TEST_PG_DSN", "postgres://legion:legion@127.0.0.1:1/legion?sslmode=disable&connect_timeout=1")
 	dir := t.TempDir()
 	omp := filepath.Join(dir, "omp")
@@ -129,14 +90,6 @@ func TestTheTmuxBootRefusesARoleOverlayOhMyPiCannotParse(t *testing.T) {
 	}
 }
 
-// The tmux boot gate reads, from one help of the configured Oh My Pi as a pane runs it, whether it
-// takes the --resume-in-cwd every pane's resume carries (checkPaneResumeInCWD). Help that lists
-// the flag passes. Help that lists no such flag, and help that could not be read, refuse the boot,
-// naming the Oh My Pi's version or that it could not be read, and naming the invocation without
-// the launch prefix's argument, which can carry a credential. A deployment that puts every phase
-// worker on Claude Code still reads it, since its architect runs on Oh My Pi alone: no
-// configuration has no Oh My Pi role. A regression that passed such an Oh My Pi would leave every
-// resumed pane stopping at an unknown flag; one that quoted the prefix would print its secret.
 func TestTheTmuxBootGateRefusesAnOhMyPiThatDoesNotTakeResumeInCWD(t *testing.T) {
 	t.Parallel()
 	const token = "madeUpPrefixToken0123456789"

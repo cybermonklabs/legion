@@ -1,0 +1,760 @@
+package workflowcore
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"maps"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core"
+	"github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Event, kept corerun.Kept[workflow.Effect]) (workflow.State, error) {
+	issue, err := c.store.Issue(ctx, tx, subject)
+	if err != nil {
+		return workflow.State{}, err
+	}
+	if issue == nil {
+		return workflow.State{}, fmt.Errorf("load the workflow state of %s: the record holds no such issue", subject)
+	}
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return workflow.State{}, err
+	}
+	walk, err := record.ReadOwnerWalk(ctx, c.store, tx, project, issue.Tree)
+	if err != nil {
+		return workflow.State{}, err
+	}
+	var owner claim.Token
+	if key := walk.Owner(*issue, false); claim.IsIssueKey(key) {
+		if owner, err = claim.NewToken(project, key, claim.RoleArchitect); err != nil {
+			return workflow.State{}, err
+		}
+	}
+	own, err := record.OwnerClaim(*issue)
+	if err != nil {
+		return workflow.State{}, err
+	}
+	lingers, err := record.TreeLingers(ctx, c.store, tx, issue.Tree)
+	if err != nil {
+		return workflow.State{}, err
+	}
+	stored, err := c.store.Plan(ctx, tx, subject, issue.Generation)
+	if err != nil {
+		return workflow.State{}, err
+	}
+	if _, sinks := record.SinksHold(*issue, stored); sinks && e.Kind != workflow.EventDelivered {
+		words, held, err := c.flow.HoldForSinks(ctx, tx, *issue)
+		if err != nil {
+			return workflow.State{}, err
+		}
+		if held {
+			if e.Kind == workflow.EventReport {
+				c.flow.RefusedForSinks(ctx, *issue, stored.Version)
+			}
+			return workflow.State{}, &corerun.HeldSubject{Words: words}
+		}
+		if issue, err = c.store.Issue(ctx, tx, subject); err != nil {
+			return workflow.State{}, err
+		}
+	}
+	owed, err := owedOn(ctx, tx, issue.Project, issue.Key, kept.Effects)
+	if err != nil {
+		return workflow.State{}, err
+	}
+	s := workflow.State{Issue: issue.Key, Tree: issue.Tree, Generation: int64(issue.Generation), Owner: string(owner),
+		Lingers: lingers, MergerOwed: issue.MergerCompletionOwed, Attests: stored != nil && stored.TaskAttestations,
+		MovedAt: TimeOf(issue.MovedAt), Owed: owed, LastEffect: kept.Minted,
+		OutOfWorkflow: !record.InWorkflow(*issue), OwnArchitect: string(own), ChildrenWait: childrenWaitOf(issue.ChildrenWait)}
+	if issue.ChildrenWaitedAt != nil {
+		s.ChildrenWaitedAt = TimeOf(*issue.ChildrenWaitedAt)
+	}
+	lines := linesOf(stored)
+	for _, l := range lines {
+		task, err := c.task(ctx, tx, *issue, l)
+		if err != nil {
+			return workflow.State{}, err
+		}
+		if task.At > 0 && task.At <= int64(len(l.phases)) {
+			task.AgentHeldByChildren = record.StartHeldByChildren(*issue, stored, task.ID, l.phases[task.At-1])
+		}
+		s.Tasks = append(s.Tasks, task)
+	}
+	if err := mergeContract(s.Tasks); err != nil {
+		return workflow.State{}, fmt.Errorf("load the workflow state of %s: the contract on the tasks that merge: %w", subject, err)
+	}
+	running, err := c.store.RunningSteps(ctx, tx, *issue, record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold})
+	if err != nil {
+		return workflow.State{}, err
+	}
+	s.RunningAgentsKnown = true
+	for _, step := range running {
+		s.RunningAgents = append(s.RunningAgents, workflow.AgentOccupant{Task: step.Task, Place: occupantPlace(lines, step), Agent: string(step.Agent),
+			ClaimAgent: string(step.RunsAsAgent), ChildrenHeld: record.StartHeldByChildren(*issue, stored, step.Task, step.Phase)})
+	}
+	if s.Rows, err = c.rows(ctx, tx, *issue, lines); err != nil {
+		return workflow.State{}, err
+	}
+	if s.Runs, err = c.runs(ctx, tx, *issue, lines, s.Tasks, e.Report.Claim); err != nil {
+		return workflow.State{}, err
+	}
+	if s.Entries, err = c.entries(ctx, tx, issue.Key); err != nil {
+		return workflow.State{}, err
+	}
+	if s.CloseHeld, err = c.flow.CloseHeld(ctx, tx, *issue); err != nil {
+		return workflow.State{}, err
+	}
+	attestations, err := c.store.Attestations(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return workflow.State{}, err
+	}
+	s.Evidence = evidenceOf(attestations)
+	readCompared(stored, attestations, s.Tasks)
+	if s.Told, err = told(ctx, tx, *issue); err != nil {
+		return workflow.State{}, err
+	}
+	if s.LostWorkers, err = lostWorkers(ctx, tx, *issue); err != nil {
+		return workflow.State{}, err
+	}
+	if err := c.tree(ctx, tx, *issue, &s); err != nil {
+		return workflow.State{}, err
+	}
+	if s.OpenRuns, err = c.openRuns(ctx, tx, *issue); err != nil {
+		return workflow.State{}, err
+	}
+	if s.TreeWaits, err = c.flow.TreeWaits(ctx, tx, *issue); err != nil {
+		return workflow.State{}, err
+	}
+	if s.MergeCannotLand, err = c.flow.MergeCannotLand(ctx, tx, *issue); err != nil {
+		return workflow.State{}, err
+	}
+	if s.AgentWaiters, err = c.agentWaiters(ctx, tx, *issue, stored, lines, s); err != nil {
+		return workflow.State{}, err
+	}
+	switch e.Kind {
+	case workflow.EventReport:
+		err = c.subjectOf(ctx, tx, *issue, stored, reportTask(s, e.Report), &s)
+		if err == nil {
+			s.Receipts, err = receipts(ctx, tx, *issue, e.Report)
+		}
+	case workflow.EventPullRequest:
+		err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, &s)
+	case workflow.EventSettle:
+		if task, ok := settleSubject(s.Tasks); ok {
+			err = c.subjectOf(ctx, tx, *issue, stored, task, &s)
+		}
+	case workflow.EventBackward:
+		if e.Backward.Role == workflow.Architect {
+			task := e.Backward.Run.Task
+			if e.Backward.Task != "" && e.Backward.Run == (workflow.StepEntry{}) {
+				task = e.Backward.Task
+			}
+			var open record.StepEntry
+			if open, err = c.store.OpenStep(ctx, tx, issue.Key, issue.Generation, task); err == nil {
+				s.OpenStep = StepEntryOf(open)
+			}
+		}
+	}
+	if err != nil {
+		return workflow.State{}, err
+	}
+	return s, nil
+}
+
+func mergeContract(tasks []workflow.Task) error {
+	for _, t := range tasks {
+		if t.State == workflow.TaskPassed && workflow.Merges(t) {
+			return fmt.Errorf("task %s merges and is stored passed", t.ID)
+		}
+		if t.At < 1 || t.At > int64(len(t.Line)) || t.Line[t.At-1].Phase != workflow.Merging {
+			continue
+		}
+		switch t.Wait {
+		case workflow.WaitAttestation:
+			return fmt.Errorf("task %s is stored waiting for attestation at its merge", t.ID)
+		case workflow.WaitVerifying:
+			return fmt.Errorf("task %s is stored waiting for a verifying at its merge", t.ID)
+		}
+	}
+	return nil
+}
+
+func settleSubject(tasks []workflow.Task) (string, bool) {
+	if i := slices.IndexFunc(tasks, workflow.WaitsAtMergeGate); i >= 0 {
+		return tasks[i].ID, true
+	}
+	if i := slices.IndexFunc(tasks, func(t workflow.Task) bool { return t.State == workflow.TaskHeldForChildren }); i >= 0 {
+		return tasks[i].ID, true
+	}
+	return "", false
+}
+
+func occupantPlace(lines []line, step record.RunningStep) int64 {
+	l, ok := lineOfRun(lines, step.Task)
+	if !ok {
+		return 0
+	}
+	place := step.Place
+	if step.At != (record.TaskPlace{}) {
+		place = step.At
+	}
+	return l.place(place)
+}
+
+func reportTask(s workflow.State, r workflow.Report) string {
+	if r.Task != "" {
+		return r.Task
+	}
+	var found *workflow.Run
+	for i, run := range s.Runs {
+		if r.Claim != "" && run.Claim == r.Claim && (found == nil || run.Entry > found.Entry) {
+			found = &s.Runs[i]
+		}
+	}
+	if found != nil {
+		return found.Task
+	}
+	if r.OwnClaim {
+		for _, t := range s.Tasks {
+			if slices.ContainsFunc(t.Line, func(step workflow.LineStep) bool { return step.Phase == workflow.Merging }) {
+				return t.ID
+			}
+		}
+	}
+	if len(s.Tasks) == 1 {
+		return s.Tasks[0].ID
+	}
+	return ""
+}
+
+func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (workflow.Task, error) {
+	steps, err := l.lineSteps(issue.Project, issue.Key)
+	if err != nil {
+		return workflow.Task{}, err
+	}
+	t := l.inputTask(issue)
+	t.Line = steps
+	if !l.planned {
+		return t, nil
+	}
+	t.OwnersRetro = record.OwnersRetro(l.steps)
+	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
+	t.JoinBlocked = len(l.task.JoinConflicts) > 0 || l.task.JoinUnmerged
+	if t.State == workflow.TaskRunning && l.task.StepWait == record.StepWaitJoin {
+		queued, err := c.store.TaskBranchQueued(ctx, tx, issue.Key, issue.Generation, l.task.Task, l.task.JoinAttempt)
+		if err != nil {
+			return workflow.Task{}, err
+		}
+		t.JoinUnqueued = !queued
+	}
+	pr, err := c.store.PullRequestRowOfTask(ctx, tx, l.task.ID)
+	if err != nil {
+		return workflow.Task{}, err
+	}
+	if pr != nil {
+		t.PullState, t.PullHead, t.PullMergeForward = string(pr.State), pr.HeadSHA, mergeForwardOf(pr.MergeForward)
+		t.PullMergedIntoIssueBase, t.PullRepo, t.PullNumber = pr.MergedIntoIssueBase, pr.Repo, int64(pr.Number)
+		t.Forward = forwardOf(pr.ForwardRead)
+	}
+	held := t.State == workflow.TaskHeldForChildren
+	if t.RetroHeldTold, err = c.retroHeldTold(ctx, tx, issue, l, held); err != nil {
+		return workflow.Task{}, err
+	}
+	if t.RetroHeldMovedBack, err = c.retroHeldMovedBack(ctx, tx, issue, l, held); err != nil {
+		return workflow.Task{}, err
+	}
+	return t, nil
+}
+
+func (c Core) retroHeldMovedBack(ctx context.Context, tx pgx.Tx, issue record.Issue, l line, held bool) (bool, error) {
+	if !held {
+		return false, nil
+	}
+	run, err := c.retroRun(ctx, tx, issue, l)
+	if err != nil || run == "" {
+		return false, err
+	}
+	return c.store.Processed(ctx, tx, "retro-held-moved-back", run)
+}
+
+var retroHeldCodes = []string{"SIGNOFF_CHILD_IN_WORKFLOW", "SIGNOFF_RESTING_ROOT_IN_WORKFLOW", "SIGNOFF_CHILD_OPEN"}
+
+func (c Core) retroRun(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (string, error) {
+	retro := record.TaskPlace{Kind: record.PlaceRetro}
+	if l.place(retro) == 0 {
+		retro = record.TaskPlace{Kind: record.PlaceMerge}
+	}
+	if l.place(retro) == 0 {
+		return "", nil
+	}
+	latest, _, err := c.store.LatestRun(ctx, tx, issue.Key, retro.StepPlace(l.task.Task))
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s:%d:%s:%d", issue.Key, issue.Generation, l.task.Task, latest.Ref.Starts()), nil
+}
+
+func (c Core) retroHeldTold(ctx context.Context, tx pgx.Tx, issue record.Issue, l line, held bool) ([]string, error) {
+	run, err := c.retroRun(ctx, tx, issue, l)
+	if err != nil || run == "" {
+		return nil, err
+	}
+	var told []string
+	for _, code := range retroHeldCodes {
+		marked, err := c.store.Processed(ctx, tx, "retro-held-told", run+":"+code)
+		if err != nil {
+			return nil, err
+		}
+		if marked {
+			told = append(told, code)
+		}
+	}
+	if held && !slices.Contains(told, retroHeldCodes[0]) {
+		entered, err := c.store.Processed(ctx, tx, "retro-held-entered", run)
+		if err != nil {
+			return nil, err
+		}
+		if !entered {
+			told = append(told, retroHeldCodes[0])
+		}
+	}
+	slices.Sort(told)
+	return told, nil
+}
+
+func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string, s *workflow.State) error {
+	pr, err := c.pullRequestRow(ctx, tx, issue.Key, stored, task)
+	if err != nil {
+		return err
+	}
+	if pr != nil && c.flow.LeftBehind(&issue, pr) {
+		pr = nil
+	}
+	if pr != nil {
+		s.PullRequest = c.pullRequestOf(issue, *pr)
+	}
+	linked, err := c.flow.LinkedPullRequests(ctx, tx, issue, pr)
+	if err != nil {
+		return err
+	}
+	for _, other := range linked {
+		s.Linked = append(s.Linked, c.pullRequestOf(issue, other))
+	}
+	if _, ok := stored.TaskOf(task); stored != nil && !ok {
+		return nil
+	}
+	implementer, err := c.flow.TaskWorker(ctx, tx, issue, task, claim.RoleImplementer)
+	s.Implementer = string(implementer)
+	return err
+}
+
+func (c Core) tree(ctx context.Context, tx pgx.Tx, issue record.Issue, s *workflow.State) error {
+	open, err := c.flow.ChildrenOpen(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	for _, child := range open {
+		s.OpenChildren = append(s.OpenChildren, workflow.OpenChild{Key: child.Key, Status: child.Status, Cycle: child.Cycle})
+	}
+	slices.SortFunc(s.OpenChildren, func(x, y workflow.OpenChild) int { return cmp.Compare(x.Key, y.Key) })
+	members, err := c.store.TreeIssues(ctx, tx, issue.Tree)
+	if err != nil {
+		return err
+	}
+	if beneath := record.WorkBeneath(issue, members); len(beneath) > 0 {
+		s.Beneath = slices.Sorted(slices.Values(beneath))
+	}
+	resting, err := record.RestingRoots(ctx, tx, c.store, issue.Key)
+	if err != nil {
+		return err
+	}
+	for _, root := range resting {
+		s.Resting = append(s.Resting, workflow.RestingRoot{Key: root.Key, Steps: record.StepNames(root.Steps), Phase: workflow.Phase(root.Phase)})
+	}
+	slices.SortFunc(s.Resting, func(x, y workflow.RestingRoot) int { return cmp.Compare(x.Key, y.Key) })
+	return nil
+}
+
+func evidenceOf(stored []record.Attestation) []workflow.Attestation {
+	var evidence []workflow.Attestation
+	for _, a := range stored {
+		evidence = append(evidence, workflow.Attestation{Task: a.Task, Attester: a.Attester, Position: int64(a.Position), Entry: a.Entry,
+			Attempt: int64(a.Attempt), SourceHead: a.SourceHead, ReadHead: a.ReadHead, Verdict: a.Verdict, Report: a.Report})
+	}
+	slices.SortFunc(evidence, func(x, y workflow.Attestation) int {
+		return cmp.Or(cmp.Compare(x.Task, y.Task), cmp.Compare(x.Attester, y.Attester), cmp.Compare(x.Position, y.Position))
+	})
+	return evidence
+}
+
+func LoadedRead(joined map[string]string, task string) (inputs, compared []workflow.Input, known bool) {
+	inputs = inputsOf(joined)
+	if c, ok := record.ReadCompared(joined, task); ok {
+		return inputs, inputsOf(c), true
+	}
+	return inputs, nil, false
+}
+
+func readCompared(stored *record.StoredPlan, evidence []record.Attestation, tasks []workflow.Task) {
+	for i := range tasks {
+		if tasks[i].ReadComparedKnown {
+			continue
+		}
+		row, ok := stored.TaskOf(tasks[i].ID)
+		if !ok {
+			continue
+		}
+		inputs, ready := stored.ReadInputs(row.Task, evidence)
+		if ready && row.JoinedInputs[record.ReadInputsKey(row.Task)] == record.ReadInputsDigest(inputs) {
+			tasks[i].ReadCompared, tasks[i].ReadComparedKnown = inputsOf(inputs), true
+		}
+	}
+}
+
+var toldKinds = []string{workflow.ToldInputHead, workflow.ToldFailureOnMain, workflow.ToldLinkedUndecided}
+
+func told(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]workflow.Told, error) {
+	var marks []workflow.Told
+	for _, kind := range toldKinds {
+		keys, err := record.ProcessedUnder(ctx, tx, kind, fmt.Sprintf("%s:%d:", issue.Key, issue.Generation))
+		if err != nil {
+			return nil, err
+		}
+		for _, key := range keys {
+			marks = append(marks, workflow.Told{Kind: kind, Key: key})
+		}
+	}
+	slices.SortFunc(marks, func(x, y workflow.Told) int { return cmp.Or(cmp.Compare(x.Kind, y.Kind), cmp.Compare(x.Key, y.Key)) })
+	return marks, nil
+}
+
+const lostWorkerKind = "worker-lost"
+
+func lostWorkerKey(issue record.Issue, p workflow.LostWorker) string {
+	return fmt.Sprintf("%s:%d:%s:%d:%d:%d:%d:%s", issue.Key, issue.Generation, p.Claim, p.Place, p.Entry, p.N, p.At, p.Task)
+}
+
+func lostWorkers(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]workflow.LostWorker, error) {
+	prefix := fmt.Sprintf("%s:%d:", issue.Key, issue.Generation)
+	keys, err := record.ProcessedUnder(ctx, tx, lostWorkerKind, prefix)
+	if err != nil {
+		return nil, err
+	}
+	points := make([]workflow.LostWorker, 0, len(keys))
+	for _, key := range keys {
+		parts := strings.SplitN(strings.TrimPrefix(key, prefix), ":", 6)
+		if len(parts) != 6 {
+			return nil, fmt.Errorf("read the lost worker mark %q of %s: want claim, place, entry, number, time and task", key, issue.Key)
+		}
+		var numbers [4]int64
+		for i, part := range parts[1:5] {
+			if numbers[i], err = strconv.ParseInt(part, 10, 64); err != nil {
+				return nil, fmt.Errorf("read the lost worker mark %q of %s: %w", key, issue.Key, err)
+			}
+		}
+		points = append(points, workflow.LostWorker{Claim: parts[0], Place: numbers[0], Entry: numbers[1], N: numbers[2],
+			At: core.Time(numbers[3]), Task: parts[5]})
+	}
+	slices.SortFunc(points, func(x, y workflow.LostWorker) int {
+		return cmp.Or(cmp.Compare(x.Claim, y.Claim), cmp.Compare(x.Task, y.Task), cmp.Compare(x.Place, y.Place), cmp.Compare(x.Entry, y.Entry),
+			cmp.Compare(x.N, y.N))
+	})
+	return points, nil
+}
+
+func receipts(ctx context.Context, tx pgx.Tx, issue record.Issue, r workflow.Report) ([]workflow.MergerReceipt, error) {
+	generation, entry, err := record.ReadMergerCompletion(ctx, tx, issue.Key, claim.Token(r.Claim), r.Commit)
+	if err != nil || generation == 0 {
+		return nil, err
+	}
+	return []workflow.MergerReceipt{{Claim: r.Claim, Commit: r.Commit, Generation: int64(generation), Entry: entry}}, nil
+}
+
+func (c Core) rows(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line) ([]workflow.Row, error) {
+	phases, err := c.store.Phases(ctx, tx, issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	if q, ok := ctx.Value(startsKey{}).(*starts); ok {
+		q.phaseRows = phases
+	}
+	signOffs, err := record.SignOffsOf(ctx, tx, issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	rows := signOffRows(issue, lines, signOffs)
+	var noStep []record.PhaseRow
+	type key struct {
+		task  string
+		place int64
+		role  claim.Role
+	}
+	own := map[key]bool{}
+	for _, row := range phases {
+		if row.Role == claim.RoleArchitect {
+			continue
+		}
+		l, ok := lineOf(lines, row.StepTask)
+		if !ok {
+			if row.StepTask == "" && row.StepPlace == 0 {
+				noStep = append(noStep, row)
+			}
+			continue
+		}
+		place := l.rowPlace(row)
+		own[key{l.task.Task, place, row.Role}] = true
+		if read, ok := rowAt(l, place, row); ok {
+			rows = append(rows, read)
+		}
+	}
+	for _, row := range noStep {
+		for _, l := range lines {
+			for p := int64(1); l.planned && p <= int64(len(l.phases)); p++ {
+				if l.role(p) != row.Role || own[key{l.task.Task, p, row.Role}] {
+					continue
+				}
+				if read, ok := rowAt(l, p, row); ok {
+					rows = append(rows, read)
+				}
+			}
+		}
+	}
+	slices.SortFunc(rows, func(x, y workflow.Row) int {
+		return cmp.Or(cmp.Compare(x.Task, y.Task), cmp.Compare(x.Place, y.Place), cmp.Compare(x.Role, y.Role))
+	})
+	return rows, nil
+}
+
+func rowAt(l line, place int64, row record.PhaseRow) (workflow.Row, bool) {
+	if place == 0 {
+		return workflow.Row{}, false
+	}
+	read := workflow.Row{Task: l.task.Task, Place: place, Role: string(row.Role), Claim: string(row.Claim),
+		Commit: row.HandoffCommit, Verdict: row.Verdict, Summary: row.Summary, Record: row.HandoffRecord,
+		Version: int64(row.HandoffVersion), Report: row.HandoffReport, Session: row.HandoffSession, Completed: TimeOf(row.CompletedAt),
+		Decision: decisionOf(row.Decision), ReviewedHead: row.ReviewedHead, Reviews: reviewsOf(row.Reviews)}
+	return read, !reflect.DeepEqual(read, workflow.Row{Task: read.Task, Place: read.Place, Role: read.Role})
+}
+
+func signOffRows(issue record.Issue, lines []line, signOffs []record.SignOff) []workflow.Row {
+	var rows []workflow.Row
+	for _, signOff := range signOffs {
+		l, ok := lineOfRun(lines, signOff.Task)
+		place := l.place(signOff.Place)
+		if !ok || signOff.Generation != issue.Generation || place == 0 || l.phases[place-1] != phase.Accepting {
+			continue
+		}
+		rows = append(rows, workflow.Row{Task: l.task.Task, Place: place, Role: string(l.role(place)), Completed: TimeOf(signOff.SignedAt)})
+	}
+	return rows
+}
+
+func (c Core) runs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, tasks []workflow.Task, token string) ([]workflow.Run, error) {
+	entries, err := c.store.EntryRuns(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return nil, err
+	}
+	var runs []workflow.Run
+	for _, run := range entries {
+		if read, ok := c.runOf(issue, lines, run); ok {
+			runs = append(runs, read)
+		}
+	}
+	latest, err := c.store.Runs(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return nil, err
+	}
+	for _, run := range latest {
+		read, ok := c.runOf(issue, lines, run)
+		if !ok || run.Entry.Entry != 0 || !slices.ContainsFunc(tasks, func(t workflow.Task) bool { return t.ID == read.Task && t.At == read.Place }) {
+			continue
+		}
+		runs = slices.DeleteFunc(runs, func(held workflow.Run) bool {
+			return held.Task == read.Task && held.Place == read.Place && held.Role == read.Role
+		})
+		runs = append(runs, read)
+	}
+	if token != "" {
+		run, ran, err := c.store.RunOfClaim(ctx, tx, issue.Key, issue.Generation, claim.Token(token))
+		if err != nil {
+			return nil, err
+		}
+		if read, ok := c.runOf(issue, lines, run); ran && ok && !slices.ContainsFunc(runs, func(held workflow.Run) bool {
+			return held.Task == read.Task && held.Place == read.Place && held.Role == read.Role &&
+				(held.Entry == read.Entry || held.Entry == 0 || read.Entry == 0)
+		}) {
+			runs = append(runs, read)
+		}
+	}
+	slices.SortFunc(runs, func(x, y workflow.Run) int {
+		return cmp.Or(cmp.Compare(x.Task, y.Task), cmp.Compare(x.Place, y.Place), cmp.Compare(x.Role, y.Role), cmp.Compare(x.Entry, y.Entry))
+	})
+	return runs, nil
+}
+
+func (c Core) entries(ctx context.Context, tx pgx.Tx, issue string) ([]workflow.RoleEntry, error) {
+	runs, err := c.store.EntryRuns(ctx, tx, []string{issue})
+	if err != nil {
+		return nil, err
+	}
+	rows, err := c.store.Phases(ctx, tx, issue)
+	if err != nil {
+		return nil, err
+	}
+	roles := map[claim.Role]bool{}
+	for _, run := range runs {
+		roles[run.Role] = true
+	}
+	for _, row := range rows {
+		roles[row.Role] = true
+	}
+	delete(roles, claim.RoleArchitect)
+	var entries []workflow.RoleEntry
+	for _, role := range slices.Sorted(maps.Keys(roles)) {
+		held, _ := record.RoleEntryRun(runs, issue, role)
+		if entry := max(held.Entry.Entry, record.PhaseRowsEntry(rows, role)); entry > 0 {
+			entries = append(entries, workflow.RoleEntry{Role: string(role), Entry: entry})
+		}
+	}
+	return entries, nil
+}
+
+func (c Core) runOf(issue record.Issue, lines []line, run record.Run) (workflow.Run, bool) {
+	if run.Ref.Generation() != issue.Generation {
+		return workflow.Run{}, false
+	}
+	l, ok := lineOfRun(lines, run.Ref.Task().String())
+	if !ok {
+		return workflow.Run{}, false
+	}
+	ran, _ := run.Phase()
+	return workflow.Run{Task: l.task.Task, Place: l.place(record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}),
+		Role: string(run.Role), Claim: string(run.Claim), Entry: run.Entry.Entry, MovedBack: run.Entry.MovedBack, Given: run.Entry.Task != "",
+		Reviewed: c.flow.ProvenReview(run), Phase: workflow.Phase(ran), ReviewType: plan.Type(run.Kept.Type) == plan.TypeReview,
+		BeforeWait: issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt)}, true
+}
+
+func (c Core) pullRequestRow(ctx context.Context, tx pgx.Tx, issue string, stored *record.StoredPlan, task string) (*record.PullRequest, error) {
+	row, ok := stored.TaskOf(task)
+	switch {
+	case stored == nil:
+		return c.store.MergePullRequestRow(ctx, tx, issue)
+	case !ok:
+		return nil, nil
+	}
+	pr, ran, err := c.store.PullRequestRowOfLatestRun(ctx, tx, row.ID, row.Place)
+	if err == nil && !ran {
+		pr, err = c.store.PullRequestRowOfTask(ctx, tx, row.ID)
+	}
+	return pr, err
+}
+
+func (c Core) pullRequestOf(issue record.Issue, pr record.PullRequest) workflow.PullRequest {
+	read := workflow.PullRequest{State: string(pr.State), Head: pr.HeadSHA, Draft: pr.Draft, Repo: pr.Repo, Number: int64(pr.Number),
+		Task: pr.Task, Branch: pr.Branch, MergedIntoIssueBase: pr.MergedIntoIssueBase, WorkingCopy: c.flow.WorkingCopyArg(issue, pr.Branch),
+		MergeForward: mergeForwardOf(pr.MergeForward), MergeState: string(pr.MergeState), Mergeability: string(pr.Mergeability),
+		HeadChecks: string(pr.HeadChecks), Checks: c.flow.HeadChecks(pr), NullMergeableReads: int64(pr.NullMergeableReads),
+		NullMergeableSince: TimeOf(pr.NullMergeableSince), StateReadAt: TimeOf(pr.StateReadAt), EvidenceReadAt: TimeOf(pr.EvidenceReadAt),
+		ConflictingHead: pr.ConflictingHead, Decision: decisionOf(pr.ReviewDecision), CommentReviews: c.flow.CommentReviews()}
+	for _, push := range pr.Pushes {
+		read.Pushes = append(read.Pushes, workflow.Push{Before: push.Before, SHA: push.SHA})
+	}
+	if pr.ReviewsRequested != nil {
+		read.ReviewRequests, read.ReviewRequestsRead = int64(*pr.ReviewsRequested), true
+	}
+	if pr.ConflictRead != nil {
+		read.ConflictRead = pr.ConflictRead.Head
+	}
+	return read
+}
+
+func mergeForwardOf(m *record.MergeForward) workflow.MergeForward {
+	if m == nil {
+		return workflow.MergeForward{}
+	}
+	read := workflow.MergeForward{Head: m.Head, Base: m.Base, Role: string(m.Role), Phase: workflow.Phase(m.Phase), Own: m.Own,
+		Landed: m.Landed, Withdrawn: m.Withdrawn}
+	for _, landed := range m.Earlier {
+		read.Earlier = append(read.Earlier, workflow.LandedMergeForward{Head: landed.Head, Landed: landed.Landed})
+	}
+	return read
+}
+
+func forwardOf(read *record.ForwardRead) workflow.Forward {
+	if read == nil || read.Answer == nil {
+		return workflow.Forward{}
+	}
+	carries, decided := read.Answer.Carries()
+	if !decided {
+		return workflow.Forward{}
+	}
+	return workflow.Forward{From: read.From, To: read.Head, Carries: carries}
+}
+
+func decisionOf(d *record.ReviewDecision) workflow.ReviewDecision {
+	if d == nil {
+		return workflow.ReviewDecision{}
+	}
+	read := workflow.ReviewDecision{State: d.State, Head: d.Head, Body: d.Body, Person: d.Person, Refused: d.Refused,
+		ToldHead: d.ToldStuckHead, ToldState: string(d.ToldStuckState)}
+	if deferred := d.DeferredStuck; deferred != nil {
+		read.Deferred = workflow.DeferredStuck{Repo: deferred.Repo, Number: int64(deferred.Number), Head: deferred.Head,
+			Record: deferred.HandoffRecord, Version: int64(deferred.HandoffVersion)}
+	}
+	for _, told := range d.ToldStuck {
+		read.Told = append(read.Told, workflow.StuckTold{State: string(told.State), Hold: string(told.Hold)})
+	}
+	return read
+}
+
+func reviewsOf(reviews map[claim.Token]record.ReviewRead) []workflow.ReviewRead {
+	var read []workflow.ReviewRead
+	for token, review := range reviews {
+		read = append(read, workflow.ReviewRead{Claim: string(token), Head: review.Head, Entry: review.Entry})
+	}
+	slices.SortFunc(read, func(x, y workflow.ReviewRead) int { return cmp.Compare(x.Claim, y.Claim) })
+	return read
+}
+
+func childrenWaitOf(w *record.ChildrenWait) workflow.ChildrenWait {
+	if w == nil {
+		return workflow.ChildrenWait{}
+	}
+	return workflow.ChildrenWait{Owner: w.Owner.String(), Start: workflow.Phase(w.Start), Reason: w.Reason, Since: TimeOf(w.Since),
+		Children: slices.Clone(w.Children)}
+}
+
+func headsOf(inputs []workflow.Input) map[string]string {
+	heads := make(map[string]string, len(inputs))
+	for _, input := range inputs {
+		heads[input.Key] = input.Head
+	}
+	return heads
+}
+
+func TimeOf(t time.Time) core.Time {
+	if t.IsZero() {
+		return 0
+	}
+	return core.Time(t.UnixMilli())
+}
+
+func clockOf(t core.Time) time.Time {
+	if t == 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(int64(t)).UTC()
+}

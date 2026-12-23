@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync/atomic"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,99 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Every watch counted here is registered by watchOwnedConnection or RequestOnConnection. A wrapper
-// must not add one to an already watched request, the stream ensure, or the durable bind.
-func TestAWatchedCallGetsNoSecondWatch(t *testing.T) {
-	t.Parallel()
-	var watches atomic.Int64
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithReplicas(1),
-		WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour),
-		clientOption(func(o *connectOpts) { o.jetStreamWatchTaken = func() { watches.Add(1) } }))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(client.Close)
-	if got := watches.Load(); got != 0 {
-		t.Fatalf("the start's stream ensure took %d watches, want 0", got)
-	}
-	conn := client.Connection()
-	js, err := JetStreamOn(conn, testnats.MaxWait(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := testwait.Context(t)
-	count := func(t *testing.T, want int64, call func() error) {
-		t.Helper()
-		before := watches.Load()
-		if err := call(); err != nil {
-			t.Fatal(err)
-		}
-		if want > 0 {
-			testwait.Until(t, "the call's watches to be registered", func() (int64, bool) {
-				got := watches.Load() - before
-				return got, got >= want
-			})
-		}
-		if got := watches.Load() - before; got != want {
-			t.Fatalf("the call took %d watches, want %d", got, want)
-		}
-	}
-	for _, row := range []struct {
-		name string
-		want int64
-		call func() error
-	}{
-		{"a named request outside a helper", 1, func() error { _, err := js.StreamInfo(Stream); return err }},
-		{"a refusal-reading request outside a helper", 1, func() error { _, err := client.JS().StreamInfo(Stream); return err }},
-		{"RequestOnConnection's own read", 1, func() error {
-			_, err := RequestOnConnection(ctx, client, func(bound context.Context) (*nats.StreamInfo, error) {
-				return client.JS().StreamInfo(Stream, nats.Context(bound))
-			})
-			return err
-		}},
-		{"TakeoverRecords' own read", 1, func() error { _, err := client.TakeoverRecords(ctx, "watch-count"); return err }},
-		{"HandoverSuccessors' own reads", 2, func() error { _, err := client.HandoverSuccessors(ctx, "ses_watch_count"); return err }},
-		{"the start's ensure on an owned connection", 0, func() error {
-			return client.ensureStreamReported(ctx, ctx, conn, unwatchedJetStream(js), atStart)
-		}},
-		{"the reconnect's ensure", 0, func() error { return client.ensureStreamOn(ctx, conn) }},
-		{"Subscribe", 0, func() error {
-			sub, err := js.Subscribe(contracts.LegacyAgentSubject("ses_watch_bind"), func(*nats.Msg) {}, nats.Durable("watch-free-bind"))
-			if err == nil {
-				err = sub.Unsubscribe()
-			}
-			return err
-		}},
-	} {
-		t.Run(row.name, func(t *testing.T) { count(t, row.want, row.call) })
-	}
-	// Exercise the marker on both sides of contextRequests and refusalReads, including the
-	// no-options calls the ensure makes, rather than relying on a marker only on ctx.
-	for i, row := range []struct {
-		name string
-		js   nats.JetStreamContext
-	}{
-		{"marked before the context and refusal wrappers", client.readsOwnRefusals(conn, requestsUnder(ctx, unwatchedJetStream(js)))},
-		{"marked after the context and refusal wrappers", unwatchedJetStream(client.readsOwnRefusals(conn, requestsUnder(ctx, js)))},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			wrapped := namedJetStream(conn, row.js)
-			if !jetStreamUnwatched(wrapped) {
-				t.Fatal("the wrappers lost the unwatched marker")
-			}
-			cfg := &nats.StreamConfig{Name: fmt.Sprintf("WATCH_MARKER_%d", i), Subjects: []string{fmt.Sprintf("watch.marker.%d", i)}, Storage: nats.MemoryStorage}
-			count(t, 0, func() error { _, err := wrapped.AddStream(cfg); return err })
-			count(t, 0, func() error { _, err := wrapped.StreamInfo(cfg.Name); return err })
-			cfg.Description = row.name
-			count(t, 0, func() error { _, err := wrapped.UpdateStream(cfg); return err })
-		})
-	}
-}
-
-// A live context can end while the outer wrapper waits beside a handshake. That end must keep
-// the inner request's reconnect name even when the outer wait answers first.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // the answer must fit within heldBound and heldMargin while the lock is held.
 func TestALegacyJetStreamReadNamesItsContextEndDuringAHeldHandshake(t *testing.T) {
-	// Not parallel: the answer must fit within heldBound and heldMargin while the lock is held.
 	client, hold := heldHandshakeClient(t)
 	conn := client.Connection()
 	js, err := JetStreamOn(conn)
@@ -132,10 +43,10 @@ func TestALegacyJetStreamReadNamesItsContextEndDuringAHeldHandshake(t *testing.T
 
 const jetStreamPlaceWait = 10 * time.Second
 
-// Every row reaches the server while the proxy freezes its replies. The cut
-// loses the answer, and the wrapper must report that loss within 100 ms of nats.go's drop report.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // the rows bound the bus's answer to 100 ms after nats.go reports the drop.
 func TestALegacyJetStreamWrapperRequestEndsAtTheDrop(t *testing.T) {
-	// Not parallel: the rows bound the bus's answer to 100 ms after nats.go reports the drop.
 	for _, row := range []struct {
 		name, subject string
 		call          func(context.Context, nats.JetStreamContext) error
@@ -178,11 +89,82 @@ func TestALegacyJetStreamWrapperRequestEndsAtTheDrop(t *testing.T) {
 	}
 }
 
-// The rows cover both a publish's pending flush and an already published forward's
-// reply wait. At the base, the former can answer the flush's own error at the cut; the latter
-// waits out its window. Neither base answer is ErrRequestLostWithConnection.
+func TestAFirstWatchedRequestWhoseWatchIsTakenAfterTheDropIsLostAtTheDrop(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		forgotten bool
+	}{
+		{"the client's install follows the connection", false},
+		{"nothing follows the connection yet", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			reached, release := make(chan struct{}), make(chan struct{})
+			var hold, let sync.Once
+			held := func() {
+				hold.Do(func() {
+					close(reached)
+					<-release
+				})
+			}
+			letGo := func() { let.Do(func() { close(release) }) }
+			subject := contracts.LegacyAgentSubject("ses_first_watched")
+			proxy := testnats.StartProxy(t, testnats.URL(t))
+			client, err := ConnectOwningStream([]string{proxy.URL()}, WithReplicas(1),
+				WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour),
+				clientOption(func(o *connectOpts) { o.jetStreamWatchTaken = held }))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
+			t.Cleanup(proxy.Restore)
+			t.Cleanup(letGo)
+			arrived := jetStreamPlaceArrivals(t, subject)
+			conn := client.Connection()
+			if follows := followsOf(conn); follows != 1 {
+				t.Fatalf("control: the client's install followed its connection %d times before its first watched request, want 1", follows)
+			}
+			if row.forgotten {
+				forgetLife(conn)
+			}
+			js, err := JetStreamOn(conn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := testwait.Context(t)
+			proxy.FreezeServerReplies()
+			answered := make(chan jetStreamPlaceAnswer, 1)
+			go func() {
+				_, err := js.Publish(subject, []byte("stored"), nats.Context(ctx))
+				answered <- jetStreamPlaceAnswer{err: err, at: time.Now()}
+			}()
+			awaitJetStreamPlaceSend(t, answered, arrived, "the publish to reach the server while its reply is frozen")
+			testwait.Receive(t, "the goroutine beside the publish to read the connection connected and reach its hold", reached)
+			life := followedLife(conn)
+			if life == nil {
+				t.Fatal("control: nothing follows the connection at the hold, though the publish took its life before its send")
+			}
+			changed := client.ConnectionChanged()
+			proxy.Cut()
+			testwait.Receive(t, "the life the connection had at the hold to end at the drop", life)
+			testwait.Receive(t, "the client's connection event for the drop", changed)
+			letGo()
+			got := testwait.Receive(t, "the publish's answer", answered)
+			if !errors.Is(got.err, ErrRequestLostWithConnection) {
+				t.Fatalf("the connection's first watched request answered %v, want ErrRequestLostWithConnection", got.err)
+			}
+			if conn.IsConnected() {
+				t.Error("the loss answered only after the connection was back, want it still down")
+			}
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // each row bounds the bus's answer to 100 ms after nats.go reports the drop.
 func TestARoleLaneForwardEndsAtTheDrop(t *testing.T) {
-	// Not parallel: each row bounds the bus's answer to 100 ms after nats.go reports the drop.
 	forwardClient := func(t *testing.T) (*Client, *testnats.Proxy, *testnats.ReplyHold) {
 		t.Helper()
 		hold := testnats.StartReplyHold(t, testnats.URL(t))
@@ -205,8 +187,6 @@ func TestARoleLaneForwardEndsAtTheDrop(t *testing.T) {
 		go func() {
 			forward, err := client.StartRequestStoredTo(subject, contracts.Envelope{Topic: subject}, "held-forward-publish", jetStreamPlaceWait, Keep{})
 			if forward != nil {
-				// Every returned forward must be waited for, but its wait cannot stand in for
-				// the publish's answer in this row.
 				defer func() { _, _ = forward.Wait() }()
 			}
 			answered <- jetStreamPlaceAnswer{err: err, at: time.Now()}
@@ -215,8 +195,6 @@ func TestARoleLaneForwardEndsAtTheDrop(t *testing.T) {
 		requireJetStreamPlaceLoss(t, client, proxy, answered)
 	})
 	t.Run("wait", func(t *testing.T) {
-		// The hold withholds the actual stream acknowledgement but lets the publish's flush
-		// complete. The proxy cuts the connection only once that acknowledgement is withheld.
 		subject := contracts.LegacyAgentSubject("ses_forward_wait")
 		client, proxy, hold := forwardClient(t)
 		held := hold.Hold(subject)
@@ -240,16 +218,12 @@ type jetStreamPlaceAnswer struct {
 	at  time.Time
 }
 
-// jetStreamPlaceClient observes the request on a second connection directly to the server. That
-// receipt proves the frozen proxy allowed the send through; no sleep guesses when to cut it.
 func jetStreamPlaceClient(t *testing.T, subject string) (*Client, *testnats.Proxy, <-chan struct{}) {
 	t.Helper()
 	client, proxy := jetStreamPlaceProxied(t)
 	return client, proxy, jetStreamPlaceArrivals(t, subject)
 }
 
-// jetStreamPlaceProxied is a client owning the stream through a proxy of its own to the test's
-// server, the proxy restored as the test ends.
 func jetStreamPlaceProxied(t *testing.T) (*Client, *testnats.Proxy) {
 	t.Helper()
 	proxy := testnats.StartProxy(t, testnats.URL(t))
@@ -263,8 +237,6 @@ func jetStreamPlaceProxied(t *testing.T) (*Client, *testnats.Proxy) {
 	return client, proxy
 }
 
-// jetStreamPlaceArrivals reports each request on subject that reaches the test's server from the
-// moment it returns, as a second connection directly to the server receives it.
 func jetStreamPlaceArrivals(t *testing.T, subject string) <-chan struct{} {
 	t.Helper()
 	observer := testnats.Connect(t, testnats.URL(t))

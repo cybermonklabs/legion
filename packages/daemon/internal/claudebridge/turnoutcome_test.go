@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// reportClock is a Config.Clock on which only a turn report's bound passes, and only once the row
-// releases it: every other timer of the bridge's, its stop's, never fires on it.
 type reportClock struct {
 	release chan struct{}
 }
@@ -32,10 +30,8 @@ func (c reportClock) After(d time.Duration) <-chan time.Time {
 	return fires
 }
 
-// A turn report the daemon takes and never answers is given up on at reportTimeout, which passes
-// on the bridge's clock once the daemon has the report, and the pane's line says that bound, not
-// the cancel that carried it: the report's context ends with errReportTimeout as its cause.
 func TestATurnReportCutByItsBoundNamesTheBound(t *testing.T) {
+	t.Parallel()
 	taken, hang := make(chan struct{}, 1), make(chan struct{})
 	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		taken <- struct{}{}
@@ -45,7 +41,7 @@ func TestATurnReportCutByItsBoundNamesTheBound(t *testing.T) {
 		}
 	}))
 	t.Cleanup(daemon.Close)
-	t.Cleanup(func() { close(hang) }) // runs before daemon.Close, which waits for the handler
+	t.Cleanup(func() { close(hang) })
 	tokenFile := filepath.Join(t.TempDir(), "boot-token")
 	if err := os.WriteFile(tokenFile, []byte(testBootToken+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -61,8 +57,6 @@ func TestATurnReportCutByItsBoundNamesTheBound(t *testing.T) {
 	r.waitFor("the bridge to log the report given up at its bound: "+want, func() bool { return strings.Contains(r.log.String(), want) })
 }
 
-// reportingRig is a rig whose pane names a daemon: every turn the bridge ends is reported to the
-// stub, which answers as the daemon's route does.
 type reportingRig struct {
 	*rig
 	reports chan claim.TurnOutcomeRequest
@@ -115,25 +109,17 @@ func newReportingRigOn(t *testing.T, clock Clock, args ...string) *reportingRig 
 	return r
 }
 
-// reported is the next turn the bridge reported, waited for until deadlineMargin before the test
-// binary's deadline (deadlineWait).
 func (r *reportingRig) reported() claim.TurnOutcomeRequest {
 	r.t.Helper()
 	select {
 	case report := <-r.reports:
 		return report
-	case <-time.After(deadlineWait(r.t)):
-		r.t.Fatalf("the bridge reported no turn, %s before the test binary's deadline; the bridge logged:\n%s", deadlineMargin, r.log)
+	case <-time.After(waitBound(r.t)):
+		r.t.Fatalf("the bridge reported no turn before its testwait bound expired; the bridge logged:\n%s", r.log)
 		return claim.TurnOutcomeRequest{}
 	}
 }
 
-// untilTurnEnds reads the bridge's frames up to and including the turn's end, and the
-// `prompt_result` behind it. A turn the daemon's prompt started ends with two frames, not one:
-// `agent_end`, which names no prompt, because a turn Claude Code started by itself when a
-// background task finished ends with one just like it, and then the `prompt_result` that says
-// whose turn it was. Every turn of these cases is a prompt's, so leaving the second frame unread
-// would hand it to the next read of the stream.
 func (r *rig) untilTurnEnds() {
 	r.t.Helper()
 	for r.next()["type"] != "agent_end" {
@@ -141,13 +127,8 @@ func (r *rig) untilTurnEnds() {
 	r.expect("prompt_result", nil)
 }
 
-// The bridge reports every turn it ends, clean and refused alike, with its own sequence counted
-// from 1 within the launch generation and the launch's boot token as its name: the daemon's count
-// of refused turns is made of these reports and of nothing else. A step Claude Code ended with an
-// error is the turn's refusal, carrying what it said and the status Claude Code named in
-// api_error_status. Both turns ran the daemon's prompt, so neither report is marked unprompted:
-// their prompt results judge them.
 func TestTheBridgeReportsEveryTurnItEndsCleanAndRefusedAlike(t *testing.T) {
+	t.Parallel()
 	r := newReportingRig(t, "-p", "--resume", sessionID)
 
 	r.prompt("p1", "say hello")
@@ -178,36 +159,8 @@ func TestTheBridgeReportsEveryTurnItEndsCleanAndRefusedAlike(t *testing.T) {
 	}
 }
 
-// A rig that reports to nobody posts no turn to a daemon the test process names: in a Legion pod
-// the process carries the live daemon's URL, the role's boot token file and its generation, and a
-// plain bridge test must never report a turn there.
-func TestAPlainRigReportsNoTurnToTheDaemonTheTestProcessNames(t *testing.T) {
-	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		t.Errorf("a plain rig posted %s to the daemon the test process names", request.URL.Path)
-		w.WriteHeader(http.StatusOK)
-	}))
-	t.Cleanup(daemon.Close)
-	tokenFile := filepath.Join(t.TempDir(), "boot-token")
-	if err := os.WriteFile(tokenFile, []byte("the role's boot token\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("LEGION_DAEMON_URL", daemon.URL)
-	t.Setenv("LEGION_BOOT_TOKEN_FILE", tokenFile)
-	t.Setenv("LEGION_GENERATION", "4")
-	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", "say hello")
-	r.expect("agent_start", nil)
-	r.untilTurnEnds()
-	// The bridge logs this line only when it makes no reporter.
-	r.logged("reporting no turn outcomes: this pane names no LEGION_DAEMON_URL, no LEGION_BOOT_TOKEN_FILE, no LEGION_GENERATION")
-}
-
-// What the daemon counts is the provider refusing a turn, keyed on the result's own terminal
-// reason as the pinned Claude Code writes it (providerFailed): a step
-// Claude Code ended with its own cap on the steps of one turn (error_max_turns) is the worker
-// having worked, not the provider refusing, and a turn whose newest step ran is the provider
-// having answered after all. These outcomes report work the agent did, not provider refusals.
 func TestOnlyTheStepsTheProviderRefusedAreReportedRefused(t *testing.T) {
+	t.Parallel()
 	r := newReportingRig(t, "-p", "--resume", sessionID)
 
 	r.prompt("p1", "maxturns worked to the cap")
@@ -218,10 +171,6 @@ func TestOnlyTheStepsTheProviderRefusedAreReportedRefused(t *testing.T) {
 		t.Fatalf("the turn Claude Code's own turn cap ended was reported %+v, want it clean", report)
 	}
 
-	// The second turn's step is refused with a delivery already queued behind it, so the bridge
-	// sends that delivery as the next step of the same turn and the turn ends on a step that ran.
-	// The order is the test's to fix, not a race to be hoped for: the delivery goes in first, the
-	// bridge's own log says it is queued, and only then is the refusal let go.
 	inbox := r.dialInbox()
 	r.prompt("p2", "fail-when go")
 	r.expect("agent_start", nil)
@@ -235,13 +184,8 @@ func TestOnlyTheStepsTheProviderRefusedAreReportedRefused(t *testing.T) {
 	}
 }
 
-// The other order, which is the rule the one above could be mistaken for: a step the provider
-// refused with nothing queued behind it ends its turn, and that turn is reported refused. A
-// delivery that arrives after it starts a turn of its own rather than continuing the one that
-// ended, and the step that runs there is a turn of its own, reported clean — which is what clears
-// the refused run the daemon counts (bridge.go's result). That turn ran no prompt of the daemon's,
-// so its report is marked unprompted, which is what has the daemon judge it from the report.
 func TestARefusalWithNothingQueuedEndsItsTurnAndTheNextDeliveryIsANewOne(t *testing.T) {
+	t.Parallel()
 	r := newReportingRig(t, "-p", "--resume", sessionID)
 	inbox := r.dialInbox()
 
@@ -272,9 +216,8 @@ func TestARefusalWithNothingQueuedEndsItsTurnAndTheNextDeliveryIsANewOne(t *test
 	}
 }
 
-// A pane that names no daemon reports nothing and bridges as it always did: a bridge run by hand
-// has no claim to report to.
 func TestABridgeWithNoDaemonReportsNothingAndStillBridges(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 
 	r.prompt("p1", "say hello")

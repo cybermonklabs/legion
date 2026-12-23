@@ -12,16 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// termsQuery asks for words whose lexeme another tokenization changes: "releases" is 'releas',
-// which to_tsvector reads again as 'relea'; "embedding" is 'embed', read again as 'emb'; and
-// "us-central1" is a compound token of three lexemes. A probe that scored each lexeme as a text
-// found a wrong idf for each (dispatch://INFRA-8556/artifact/infra8556-tsv-production-txt).
 const termsQuery = "releases embedding us-central1"
 
-// termsWorld is a world of comments over 4,096 bytes that hold termsQuery's words at several
-// counts, each with its stored word counts but stale, whose counts carry another stamp, and
-// missing, whose counts are gone, as an item the fill has not reached; and short, at 4,096 bytes
-// or less, which has none.
 type termsWorld struct {
 	*searchAtCutWorld
 	long                  []string
@@ -55,11 +47,8 @@ func newTermsWorld(t *testing.T, project string) termsWorld {
 	return w
 }
 
-// termsScore is a comment's score from its stored counts (searchBM25TermsScore under a probe, nil
-// where it has none) and from its text (searchBM25TextScore), on searchBM25Index for termsQuery.
 type termsScore struct{ counts, text *float64 }
 
-// termsScores is termsScore of each comment of the world under probe.
 func termsScores(t testing.TB, ctx context.Context, database *store.Store, probe string) map[string]termsScore {
 	t.Helper()
 	rows, err := database.Pool.Query(ctx, `with `+probe+`
@@ -84,8 +73,6 @@ func termsScores(t testing.TB, ctx context.Context, database *store.Store, probe
 	return scores
 }
 
-// requireTermsScoresAsText holds every comment of ids to a score from its counts within 1e-4 of its
-// text score (pg_textsearch's float4 rounding moves the two by about 1e-6), and nonzero.
 func requireTermsScoresAsText(tb testing.TB, name string, scores map[string]termsScore, ids []string) {
 	tb.Helper()
 	for _, id := range ids {
@@ -118,8 +105,6 @@ func TestACandidateWithStoredTermsIsScoredFromThemAsFromItsText(t *testing.T) {
 	t.Parallel()
 	w := newTermsWorld(t, "TERMSCORE")
 	ctx := context.Background()
-	// 32 bytes of query words, then 131,054 stop words "a " to byte 262,140, so the next
-	// "releases" spans bytes 262,141 to 262,148.
 	chunked := "releases embedding us-central1  " + strings.Repeat("a ", 131054) + "releases embedding us-central1 " + bm25Padding(30)
 	if _, err := w.database.Pool.Exec(ctx, `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
 		values ('comment', 'chunked', now(), 'comment', 'chunked', $1, ''::tsvector)`, chunked); err != nil {
@@ -134,7 +119,6 @@ func TestACandidateWithStoredTermsIsScoredFromThemAsFromItsText(t *testing.T) {
 			t.Errorf("comment %s scores %v from counts and %v from its text, want no counts score and a text score", id, score.counts, score.text)
 		}
 	}
-	// The control's probe text is each lexeme in place of its token, wherever the probe reads one.
 	lexemes := strings.Replace(strings.ReplaceAll(probe, "probe_debug.token", "probe_debug.lexemes[1]"),
 		"probe_debug.lexemes[1] as lexeme, probe_debug.lexemes[1],", "probe_debug.lexemes[1] as lexeme, probe_debug.lexemes[1] as token,", 1)
 	if !strings.Contains(lexemes, "probe_debug.lexemes[1] as token,") {
@@ -214,8 +198,6 @@ func TestTheReadScoresFromStoredTermsAndReadsOnlyTheTextsWithout(t *testing.T) {
 	w := newTermsWorld(t, "TERMREAD")
 	ctx := context.Background()
 	comments, _ := parseSearchKinds([]string{"comment"})
-	// A hyphenated word reads as a phrase, a condition (searchBM25ConditionFirst), which comments
-	// without it would not meet; the read here asks for every comment.
 	parameters := searchParameters{text: "releases embedding", kinds: comments, limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
 	narrow := bm25ReadOn(parameters, searchBM25Narrow)

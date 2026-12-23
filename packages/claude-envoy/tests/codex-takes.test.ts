@@ -1,5 +1,5 @@
-import { expect, test } from "bun:test"
-import { existsSync } from "node:fs"
+import { expect, spyOn, test } from "bun:test"
+import { existsSync, readFileSync } from "node:fs"
 import { appendFile, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -7,7 +7,7 @@ import { until } from "@legion/test-fixtures/wait"
 import type { CodexCommand } from "../src/codex/codex-cli"
 import { createCodexDelivery } from "../src/codex/codex-delivery"
 import { followRollout } from "../src/codex/codex-history"
-import { codexInboxDirectory, putInbox, takeInbox } from "../src/codex/codex-inbox"
+import { codexInboxDirectory, putInbox, takeInbox, uuidV7Time } from "../src/codex/codex-inbox"
 import { type CodexTakes, codexTakes } from "../src/codex/codex-takes"
 import type { TranscriptFollower } from "../src/codex/codex-transcript"
 import { takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
@@ -16,7 +16,6 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const scratch = temporaryDirectories("codex-takes")
 
-/** A completed UserMessage of `text`, with the client id `clientId` where it has one. */
 function userLine(id: string, text: string, clientId?: string): string {
   return `${JSON.stringify({
     timestamp: "2026-12-09T00:00:00.000Z",
@@ -33,43 +32,68 @@ function userLine(id: string, text: string, clientId?: string): string {
   })}\n`
 }
 
-/** The version-4 client id a message typed at Codex's terminal carries. */
 const TYPED = "8b73ada1-99dd-4315-9f41-a8da79cae2a5"
 
-/** What a stand-in `codex` writes during its run: a version-7 client id made then, as `codex
- *  queue` makes the one of the message it queues, and its `--message=` argument. */
 const STAND_IN_RUN = `
 const time = Date.now().toString(16).padStart(12, '0');
 const clientId = time.slice(0, 8) + '-' + time.slice(8) + '-7d5e-9a41-6c0e3b2f8a17';
 const argument = process.argv.find((word) => word.startsWith('--message=')).slice('--message='.length);
 `
 
-/** A stand-in `codex` in `directory` that answers `codex queue` as Codex does once it has stored
- *  the message, which writes no transcript row, and keeps what its run wrote (`STAND_IN_RUN`),
- *  which `run` reads back. */
-async function storingCodex(directory: string): Promise<{
+async function storingCodex(
+  directory: string,
+  exitCode = 0,
+): Promise<{
   readonly command: CodexCommand
   readonly run: () => Promise<{ readonly argument: string; readonly clientId: string }>
+  readonly latestClientId: () => string | undefined
 }> {
-  const binary = join(directory, "codex")
+  const binary = join(directory, exitCode === 0 ? "codex" : `codex-exit-${exitCode}`)
   const kept = join(directory, "queued-run.json")
   await writeFile(
     binary,
     `#!${process.execPath}
-import { writeFileSync } from 'node:fs';
+import { renameSync, writeFileSync } from 'node:fs';
 ${STAND_IN_RUN}
-writeFileSync(${JSON.stringify(kept)}, JSON.stringify({ argument, clientId }));
+writeFileSync(${JSON.stringify(`${kept}.tmp`)}, JSON.stringify({ argument, clientId }));
+renameSync(${JSON.stringify(`${kept}.tmp`)}, ${JSON.stringify(kept)});
+process.exit(${exitCode});
 `,
     { mode: 0o700 },
   )
   return {
     command: { executable: binary, codexHome: directory, env: {} },
     run: async () => JSON.parse(await readFile(kept, "utf8")),
+    latestClientId: () =>
+      existsSync(kept) ? JSON.parse(readFileSync(kept, "utf8")).clientId : undefined,
   }
 }
 
-/** Follows the rollout at `path` of thread `thread` as the server does, each take a row carries
- *  recorded by `takes`. */
+const HELD_MS = 100
+
+function holdClockAtEachId(latestClientId: () => string | undefined): {
+  readonly held: readonly string[]
+  readonly restore: () => void
+} {
+  const real = Date.now.bind(Date)
+  const held: string[] = []
+  let made = 0
+  let from = 0
+  const clock = spyOn(Date, "now").mockImplementation(() => {
+    const clientId = latestClientId()
+    if (clientId !== undefined && clientId !== held.at(-1)) {
+      const time = uuidV7Time(clientId)
+      if (time === undefined) throw new Error(`the stand-in made ${clientId}, no version-7 id`)
+      held.push(clientId)
+      made = time
+      from = performance.now()
+    }
+    if (held.length === 0) return real()
+    return made + Math.max(0, Math.floor(performance.now() - from - HELD_MS))
+  })
+  return { held, restore: () => clock.mockRestore() }
+}
+
 function follow(
   directory: string,
   thread: string,
@@ -98,17 +122,23 @@ test("a queue's return is no take: each run's own row takes its message, among i
   const codex = await storingCodex(directory)
   const takes = codexTakes(directory, refuseWarnings)
   const runs: { readonly argument: string; readonly clientId: string }[] = []
-  for (const messageId of ["first", "second"]) {
-    await takes.queue(
-      codex.command,
-      "thread",
-      { content: "identical body", take: { sessionId: "recipient", messageId } },
-      journal,
-    )
-    runs.push(await codex.run())
+  const clock = holdClockAtEachId(codex.latestClientId)
+  try {
+    for (const messageId of ["first", "second"]) {
+      await takes.queue(
+        codex.command,
+        "thread",
+        { content: "identical body", take: { sessionId: "recipient", messageId } },
+        journal,
+      )
+      runs.push(await codex.run())
+    }
+  } finally {
+    clock.restore()
   }
   const [first, second] = runs
   if (first === undefined || second === undefined) throw new Error("a queue run kept nothing")
+  expect(clock.held[0]).toBe(first.clientId)
   expect(await recordedTakes(directory, "recipient")).toEqual(new Set())
   let follower = follow(directory, "thread", journal, takes)
   try {
@@ -121,11 +151,47 @@ test("a queue's return is no take: each run's own row takes its message, among i
   } finally {
     follower.stop()
   }
-  // A crash after the row but before its take's marker survived: the next owner reads the
-  // rollout again from its first line.
   await rm(join(takenMessagesDirectory(directory, "recipient"), takenMarkerName("first")))
   follower = follow(directory, "thread", journal, codexTakes(directory, refuseWarnings))
   try {
+    await follower.read()
+    expect(await recordedTakes(directory, "recipient")).toEqual(new Set(["first"]))
+    await appendFile(journal, userLine("second-row", second.argument, second.clientId))
+    await follower.read()
+    expect(await recordedTakes(directory, "recipient")).toEqual(new Set(["first", "second"]))
+  } finally {
+    follower.stop()
+  }
+})
+
+test("a run that failed after Codex stored its message keeps its row's take apart from the next run of the same words", async () => {
+  const directory = scratch()
+  const journal = join(directory, "rollout.jsonl")
+  await writeFile(journal, "")
+  const failing = await storingCodex(directory, 1)
+  const codex = await storingCodex(directory)
+  const takes = codexTakes(directory, refuseWarnings)
+  const item = (messageId: string) => ({
+    content: "identical body",
+    take: { sessionId: "recipient", messageId },
+  })
+  const clock = holdClockAtEachId(codex.latestClientId)
+  let first: { readonly argument: string; readonly clientId: string }
+  let second: { readonly argument: string; readonly clientId: string }
+  try {
+    await expect(takes.queue(failing.command, "thread", item("first"), journal)).rejects.toThrow(
+      "queue exited 1",
+    )
+    first = await failing.run()
+    await takes.queue(codex.command, "thread", item("second"), journal)
+    second = await codex.run()
+  } finally {
+    clock.restore()
+  }
+  expect(clock.held[0]).toBe(first.clientId)
+  const follower = follow(directory, "thread", journal, takes)
+  try {
+    await appendFile(journal, userLine("first-row", first.argument, first.clientId))
     await follower.read()
     expect(await recordedTakes(directory, "recipient")).toEqual(new Set(["first"]))
     await appendFile(journal, userLine("second-row", second.argument, second.clientId))
@@ -197,6 +263,7 @@ test("a failed queue's words typed later take nothing", async () => {
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a queue with no transcript says that no take can be recorded", async () => {
   const directory = scratch()
   const codex = await storingCodex(directory)
@@ -236,8 +303,6 @@ for (const [flush, person] of [
     const ready = join(directory, "write-started")
     const release = join(directory, "release-write")
     const preload = join(directory, "hold-stdout.ts")
-    // A real hook process is held at its stdout write, not at a delivery callback. The original
-    // Bun.write still writes its real pipe on success; failure models the pipe refusing a write.
     await writeFile(
       preload,
       `
@@ -300,9 +365,7 @@ for (const path of ["idle", "turn-end-sweep"] as const) {
       const inbox = codexInboxDirectory(directory, "thread")
       const take = { sessionId: "recipient", messageId: "message" }
       const content = path === "idle" ? "long queue message ".repeat(10_000) : "actual queue body"
-      // A row of the very words from before the run, with no client id, is not this delivery.
       await writeFile(journal, userLine("historical", content))
-      // The run reads what the inbox kept of it, which was kept before the run started.
       await writeFile(
         binary,
         `#!${process.execPath}

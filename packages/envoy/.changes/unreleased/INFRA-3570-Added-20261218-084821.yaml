@@ -1,0 +1,25 @@
+kind: Added
+body: |-
+  A Legion daemon's role publish under its own session gets a receipt once the holder's session
+  took the message: a message from Envoy that names the message and the session, sent when the
+  session answers the frame done to the listener that relays it, not when the stream stored it. A
+  holder that loses the role before its session answers the message sends none, and the message
+  goes on to the role's next holder or to its dead letter. The receipt and the daemon's dead letters
+  go on `notifications.legion.<project>.reports`, which a shared listener may publish for every
+  project, an edge listener for the projects it serves alone, and no session; the publish route
+  refuses it. Every other sender's dead letter stays on its agent subject. No
+  other sender gets a receipt, and a receipt wakes nobody. The dead letter and the receipt of a
+  daemon's message both carry the key the daemon gave it in `source_dedupe_key`.
+  `envoy_role_receipts_total{result}` counts the receipts. An edge's relay socket answers a frame it
+  withholds `done` with `Envoy-Relay-Withheld: true`, which sends no receipt; during a roll, an older
+  socket's withheld frame still sends one. An edge relay still sends every frame on its session's
+  subject, a role message whose role moved among them, since it cannot move one on: at least once,
+  never lost. A role publish whose forward the stream may hold is never
+  answered `504`: a forward stored past its fence is forwarded on to the role's holder and answered
+  `200`, and a send whose forward went unacknowledged is answered `503` with code `maybe_stored`. A
+  takeover's copy of a message its holder did not read keeps the time the message was first kept:
+  its hour, and so its dead letter, counts from then, not from the copy's own store time, and
+  `kept_at` on a forwarded copy now means that first keep.
+time: 2026-12-18T08:48:21Z
+custom:
+    Issue: INFRA-3570

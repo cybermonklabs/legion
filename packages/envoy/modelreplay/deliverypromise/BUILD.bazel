@@ -1,0 +1,82 @@
+load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
+
+go_test(
+    name = "deliverypromise_test",
+    srcs = ["trace_test.go"],
+    data = [
+        "//:bazel_pins",  # keep
+        "//tests/models:delivery-promise/delivery_promise.qnt",  # keep
+    ],
+    tags = ["block-network"],  # keep
+    tools = ["quint"],  # keep
+    deps = ["//packages/envoy/modelreplay"],
+)
+
+# keep
+go_srcs(
+    name = "model_go_srcs",
+    testonly = True,
+    deps = [":deliverypromise_test"],
+)
+
+# keep
+[
+    with_tools_test(
+        name = "formal_model_" + model.replace("-", "_"),
+        size = "medium",
+        args = [
+            "--",
+            "bash",
+            "tests/models/matrix-leg.sh",
+            "run",
+            "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+            model,
+        ],
+        data = [
+            "//tests/models:delivery_promise_model_reads",
+            "//tools/models/cmd/models",
+        ] + ([":model_go_srcs"] if model == "delivery-promise" else []),
+        deadline = 300,
+        env = {
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "MODELS_JOB_LIMIT": "16",
+        },
+        tags = [
+            "block-network",
+            "cpu:16",
+            "exclusive-if-local",
+        ],
+        test = "//bazel/sh:checkout.sh",
+        tools = [
+            "git",
+            "go",
+            "jq",
+            "model_tools",
+            "source_tree",
+        ],
+    )
+    for model in [
+        "delivery-promise",
+        "delivery-promise-restore-streams-direct-unregistered",
+        "delivery-promise-restore-streams-direct-registered",
+        "delivery-promise-restore-streams-topic",
+        "delivery-promise-restore-fanout",
+        "delivery-promise-notifications-restore-direct",
+        "delivery-promise-notifications-restore-topic",
+        "delivery-promise-restart-restore-direct-kept",
+        "delivery-promise-restart-restore-direct-older-unregistered",
+        "delivery-promise-restart-restore-direct-older-registered-copy-lost",
+        "delivery-promise-restart-restore-direct-older-registered-copy-kept-k0",
+        "delivery-promise-restart-restore-direct-older-registered-copy-kept-k1",
+        "delivery-promise-restart-restore-direct-older-registered-copy-kept-k2-up",
+        "delivery-promise-restart-restore-topic-kept",
+        "delivery-promise-restart-restore-topic-older-copy-lost",
+        "delivery-promise-restart-restore-topic-older-copy-kept-k0",
+        "delivery-promise-restart-restore-topic-older-copy-kept-k1-up",
+        "delivery-promise-restart-fanout-restore-direct",
+        "delivery-promise-restart-fanout-restore-topic",
+    ]
+]

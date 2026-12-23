@@ -1,0 +1,505 @@
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"reflect"
+	"slices"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+)
+
+func (f *sightFixture) hiddenMarkers() []string {
+	markers := []string{sightHidden, f.hidden.document, f.hidden.ask, f.hidden.comment, f.hidden.message, f.hidden.result,
+		f.hiddenSession, f.hiddenFile}
+	if f.hiddenHandoff != "" {
+		markers = append(markers, f.hiddenHandoff)
+	}
+	return append(markers, f.walkMarkers...)
+}
+
+type sightCall struct {
+	target string
+	sent   []string
+	short  bool
+	file   bool
+}
+
+func (f *sightFixture) valuesAt(of projectFixture) map[string]string {
+	switch of.key {
+	case sightHidden:
+		return f.walkValues
+	case sightSeen:
+		return f.seenValues
+	}
+	return nil
+}
+
+func (f *sightFixture) sightQueryValue(key string, of projectFixture) (string, bool) {
+	if set, held := f.valuesAt(of)["?"+key]; held {
+		return set, true
+	}
+	switch key {
+	case "project":
+		return of.key, true
+	case "issue", "key", "parent", "ref":
+		return of.issue, true
+	case "session":
+		if of.key == sightHidden {
+			return f.hiddenSession, true
+		}
+		return "x", true
+	case "q", "query", "words":
+		return f.lookup(`select name from projects where key = $1`, of.key), true
+	case "artifact", "document":
+		return of.document, true
+	case "ask":
+		return of.ask, true
+	case "comment":
+		return of.comment, true
+	case "message":
+		return of.message, true
+	}
+	return "", false
+}
+
+func (f *sightFixture) calls(route apiRoute, of projectFixture) []sightCall {
+	sent := func(path string) []string {
+		var values []string
+		for _, name := range patternWildcards(route.Pattern) {
+			values = append(values, f.value(route, name, of))
+		}
+		return values
+	}
+	path := f.path(route, of, false)
+	calls := []sightCall{{target: path, sent: sent(path)}}
+	if row, held := sightStatements[route.ProjectOf]; held && row.kind != "" && route.IDs != nil && route.IDs.Kind == row.kind {
+		short := f.path(route, of, true)
+		calls = append(calls, sightCall{target: short, sent: append(sent(short), sightPrefix(f.value(route, "id", of))), short: true})
+	}
+	var keys []string
+	if route.Query != nil {
+		keys = declaredQueryKeys(route.Query)
+	}
+	for _, key := range keys {
+		if value, takes := f.sightQueryValue(key, of); takes {
+			calls = append(calls, sightCall{target: path + "?" + url.Values{key: {value}}.Encode(), sent: append(sent(path), value)})
+		}
+	}
+	for _, query := range f.rowQueries(route, of) {
+		values := sent(path)
+		if parsed, err := url.ParseQuery(query); err == nil {
+			for _, named := range parsed {
+				values = append(values, named...)
+			}
+		}
+		calls = append(calls, sightCall{target: path + "?" + query, sent: values})
+	}
+	if route.ProjectOf == projectPathArtifact && of.key == sightHidden && f.hiddenFile != "" && strings.Contains(path, of.document) {
+		file := strings.Replace(path, of.document, f.hiddenFile, 1)
+		values := sent(path)
+		for i, value := range values {
+			if value == of.document {
+				values[i] = f.hiddenFile
+			}
+		}
+		calls = append(calls, sightCall{target: file, sent: values, file: true})
+	}
+	return calls
+}
+
+func (f *sightFixture) missingCall(route apiRoute, call sightCall) sightCall {
+	held := f.value(route, sightStatements[route.ProjectOf].value, f.hidden)
+	if call.file {
+		held = f.hiddenFile
+	}
+	absent := "00000000-0000-4000-8000-0000000000ff"
+	switch route.ProjectOf {
+	case projectPathIssue:
+		absent = sightHidden + "-1999999999"
+	case projectPathProject:
+		absent = "ZNOPE"
+	}
+	missing := sightCall{target: strings.Replace(call.target, held, absent, 1)}
+	replaced := false
+	for _, sent := range call.sent {
+		if sent == held && !replaced {
+			sent, replaced = absent, true
+		}
+		missing.sent = append(missing.sent, sent)
+	}
+	return missing
+}
+
+func sightSameHeaders(a http.Header, callA sightCall, b http.Header, callB sightCall) bool {
+	normalized := func(header http.Header, call sightCall) http.Header {
+		kept := http.Header{}
+		for name, values := range header {
+			switch name {
+			case "Date", "X-Request-Id", "Server-Timing", "Content-Length":
+				continue
+			}
+			for _, value := range values {
+				kept.Add(name, sightNormalized(value, call))
+			}
+		}
+		return kept
+	}
+	return reflect.DeepEqual(normalized(a, callA), normalized(b, callB))
+}
+
+func sightNormalized(body string, call sightCall) string {
+	for i, sent := range call.sent {
+		if sent != "" && sent != "x" {
+			body = strings.ReplaceAll(body, sent, fmt.Sprintf("<value %d>", i))
+		}
+	}
+	return body
+}
+
+func (f *sightFixture) rowQueries(route apiRoute, of projectFixture) []string {
+	if set, held := f.valuesAt(of)[route.Method+" "+route.Pattern+" ?"]; held {
+		return []string{set}
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	window := url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339)}, "to": {now.Add(time.Hour).Format(time.RFC3339)}}.Encode()
+	switch pattern := route.Pattern; {
+	case strings.HasSuffix(pattern, "/changes"):
+		if route.columns {
+			return []string{"version_from=1&version_to=2"}
+		}
+		return []string{"version_from=1&version_to=2", "from=1&to=2"}
+	case strings.HasSuffix(pattern, "/reference-reads"):
+		return []string{url.Values{"read": {"/api/v1/comments/" + of.comment, "/api/v1/issues/" + of.issue + "/summary"}}.Encode()}
+	case strings.HasSuffix(pattern, "/handoffs/bodies"):
+		handoff := uuid.NewString()
+		if of.key == sightHidden {
+			handoff = f.hiddenHandoff
+		}
+		return []string{"ids=" + handoff}
+	case strings.HasSuffix(pattern, "/projects/{key}/results"):
+		return []string{"commit=" + headCommit}
+	case strings.HasSuffix(pattern, "/projects/{key}/related"):
+		return []string{url.Values{"title": {f.lookup(`select name from projects where key = $1`, of.key) + " work"}, "text": {"A passage."}}.Encode()}
+	case strings.HasSuffix(pattern, "/legion/observations"), strings.HasSuffix(pattern, "/search-records"):
+		return []string{window}
+	case strings.HasSuffix(pattern, "/search"), strings.HasSuffix(pattern, "/search/results"), strings.HasSuffix(pattern, "/search/coverage"):
+		return []string{url.Values{"q": {f.lookup(`select name from projects where key = $1`, of.key)}}.Encode()}
+	case strings.HasSuffix(pattern, "/repositories/{owner}/{repo}/snippet"):
+		return []string{url.Values{"blob": {sightSnippetCommit + "/" + sightSnippetPath}, "from": {"1"}}.Encode()}
+	case strings.HasSuffix(pattern, "/design-gate-changes"):
+		return []string{"day=" + sightDesignGateDay}
+	case strings.HasSuffix(pattern, "/workflow-changes"):
+		return []string{"day=" + sightDesignGateDay}
+	}
+	return nil
+}
+
+func (f *sightFixture) serve(route apiRoute, call sightCall, login string) *httptest.ResponseRecorder {
+	var request *http.Request
+	key := ""
+	if route.Method == http.MethodGet {
+		request = httptest.NewRequest(route.Method, call.target, nil)
+	} else {
+		key = uuid.NewString()
+		request = httptest.NewRequest(route.Method, call.target, strings.NewReader(routeProbeBody(route)))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+	}
+	request.Header.Set("X-Dispatch-User", login)
+	response := httptest.NewRecorder()
+	f.rig.handler.ServeHTTP(response, request)
+	if echoed := response.Header().Values(contracts.IdempotencyKeyHeader); key != "" && len(echoed) == 1 && echoed[0] == key {
+		response.Header().Set(contracts.IdempotencyKeyHeader, "<the request's own key>")
+	}
+	return response
+}
+
+func heldMarkers(markers []string, call sightCall, body string) []string {
+	longestFirst := slices.Clone(call.sent)
+	slices.SortFunc(longestFirst, func(a, b string) int { return len(b) - len(a) })
+	for _, sent := range longestFirst {
+		if sent != sightHidden && sent != sightSeen && sent != "x" {
+			body = strings.ReplaceAll(body, sent, "")
+		}
+	}
+	var held []string
+	for _, marker := range markers {
+		if strings.Contains(body, marker) {
+			held = append(held, marker)
+		}
+	}
+	return held
+}
+
+var sightKnownLeaks = map[string][]string{
+	"GET /api/v1/issues/{key}":          {"blocked_by[]", "children[].key", "children[].title", "needs[]"},
+	"GET /api/v1/issues/{key}/events":   {"[].payload.blocked_by[]", "[].payload.needs[]", "[].payload.references_changed[].id"},
+	"GET /api/v1/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
+	"GET /api/v2/issues/{key}":          {"blocked_by[]", "needs[]"},
+	"GET /api/v2/issues/{key}/events":   {"items[].payload.blocked_by[]", "items[].payload.needs[]", "items[].payload.references_changed[].id"},
+	"GET /api/v2/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
+	"GET /api/v2/projects/{key}/issues": {"items[].blocked_by[]", "items[].needs[]"},
+}
+
+var sightBlindExempt = map[string]string{
+	"GET /api/v1/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
+	"GET /api/v2/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
+	"GET /api/v1/github/app-installation/{owner}/{repo}":       "the GitHub App's installation on a repository, no project's row",
+	"GET /api/v2/repositories/{owner}/{repo}/app-installation": "the GitHub App's installation on a repository, no project's row",
+	"GET /api/v2/repositories/{owner}/{repo}/forward-merge":    "a repository's forward-merge state, read from GitHub, no project's row",
+	"GET /api/v2/merge-bot/groups":                             "the merge bot's queue of pull requests, no project's row",
+	"GET /api/v2/merge-bot/shadow":                             "the merge bot's shadow queue of pull requests, no project's row",
+	"GET /api/v2/merge-bot/staging":                            "the merge bot's stagings of pull requests, no project's row",
+	"GET /api/v2/merge-bot/journal":                            "the merge bot's journal of the units it landed, no project's row",
+	"GET /api/v2/merge-bot/tree-checks":                        "the merge bot's tested-tree checks of pull requests, no project's row",
+	"GET /api/v2/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +
+		"403 SERVICE_CALLER_REQUIRED before anything is read",
+	"GET /api/v1/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +
+		"403 SERVICE_CALLER_REQUIRED before anything is read",
+	"GET /api/v2/access/projects/{key}/repositories": "a listed reader's alone: every person, the control viewer among them, is refused " +
+		"403 PROJECT_REPOSITORY_READER_REQUIRED before anything is read",
+	"GET /api/v1/members": "an administrator's alone: every other person, the control viewer among them, is refused 403 ADMIN_REQUIRED " +
+		"before anything is read, and a member is a person, no project's row",
+	"GET /api/v2/members": "an administrator's alone: every other person, the control viewer among them, is refused 403 ADMIN_REQUIRED " +
+		"before anything is read, and a member is a person, no project's row",
+	"GET /api/v1/access/person": "a person's member kind, no project's row, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: " +
+		"every person, the control viewer among them, is refused 403 ACCESS_ACCOUNT_REQUIRED before anything is read",
+	"GET /api/v2/access/person": "a person's member kind, no project's row, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: " +
+		"every person, the control viewer among them, is refused 403 ACCESS_ACCOUNT_REQUIRED before anything is read",
+	"GET /api/v1/projects/{key}/membership": "the secrets broker's answer, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: every " +
+		"person, the control viewer among them, is refused 403 ACCESS_ACCOUNT_REQUIRED before anything is read; " +
+		"TestTheAccessAnswersAdmitOnlyTheAccessAccounts holds it",
+	"GET /api/v2/projects/{key}/membership": "the secrets broker's answer, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: every " +
+		"person, the control viewer among them, is refused 403 ACCESS_ACCOUNT_REQUIRED before anything is read; " +
+		"TestTheAccessAnswersAdmitOnlyTheAccessAccounts holds it",
+	"GET /api/v2/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
+		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
+	"GET /api/v1/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
+		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
+}
+
+func seedEmptyProject(t *testing.T, rig *brokerTokenRig) projectFixture {
+	t.Helper()
+	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "EMPTY", "name": "Empty"}); created.Code != http.StatusCreated {
+		t.Fatalf("create EMPTY: %d %s", created.Code, created.Body.String())
+	}
+	empty := projectFixture{key: "EMPTY", ask: uuid.NewString(), comment: uuid.NewString(), message: uuid.NewString(), result: uuid.NewString()}
+	empty.issue = createdIssue(t, "file EMPTY's issue", rig.asPerson(t, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "EMPTY", "title": "Empty work", "spec": "# Spec\n\nAn empty project's passage."})).Key
+	document := rig.asPerson(t, http.MethodPost, "/api/v1/projects/EMPTY/artifacts", map[string]any{
+		"name": "notes.md", "content": "# Notes\n\nAn empty project's document.",
+	})
+	empty.document = decodeBody[struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}](t, document).Artifact.ID
+	if empty.document == "" {
+		t.Fatalf("upload EMPTY's document: %d %s", document.Code, document.Body.String())
+	}
+	return empty
+}
+
+func (f *sightFixture) asEmpty(body string) string {
+	return strings.NewReplacer(
+		f.hidden.issue, f.empty.issue, f.hidden.document, f.empty.document, f.hidden.ask, f.empty.ask,
+		f.hidden.comment, f.empty.comment, f.hidden.message, f.empty.message, f.hidden.result, f.empty.result,
+		sightHidden, f.empty.key, "Hidden", "Empty",
+	).Replace(body)
+}
+
+func leakedFields(body string, markers []string, call sightCall) []string {
+	holds := func(text string) bool { return len(heldMarkers(markers, call, text)) > 0 }
+	if !holds(body) {
+		return nil
+	}
+	var decoded any
+	if err := json.Unmarshal([]byte(body), &decoded); err != nil {
+		return []string{"(body)"}
+	}
+	found := map[string]bool{}
+	var walk func(path string, value any)
+	walk = func(path string, value any) {
+		switch value := value.(type) {
+		case map[string]any:
+			for key, inner := range value {
+				if holds(key) {
+					found[path+"{}"] = true
+				}
+				walk(strings.TrimPrefix(path+"."+key, "."), inner)
+			}
+		case []any:
+			for _, inner := range value {
+				walk(path+"[]", inner)
+			}
+		case string:
+			if holds(value) {
+				found[path] = true
+			}
+		}
+	}
+	walk("", decoded)
+	fields := make([]string, 0, len(found))
+	for field := range found {
+		fields = append(fields, field)
+	}
+	sort.Strings(fields)
+	return fields
+}
+
+// TestTheMountedServerHoldsAHiddenViewerOnEveryRow walks every row the registered server mounts but
+// its test hooks, through the server whole:
+//
+//   - sightRestricted is sent every read, and every write the row's class refuses it, at HIDDEN's
+//     values, and every read at SEEN's, SEEN's issue blocked by HIDDEN's among them: no field of an
+//     answer holds anything of HIDDEN (hiddenMarkers) beyond the values the request sent, but the
+//     fields sightKnownLeaks names; where a sightPath row refuses it, its answer is its answer at
+//     the values of rows nobody holds (sightMissing), byte for byte once each value is a
+//     placeholder (sightNormalized), and where another class refuses it the answer is 403
+//     RESTRICTED_MEMBER;
+//   - sightOutsider, a full member who does not see HIDDEN, is held the same way on every row but
+//     a sightUntilPrivate one. There the gate admits every full member, since no statement holds
+//     those rows to a viewer yet, so the walk holds such a row to admitting it and counts it
+//     (unheld): its answer may name HIDDEN, as main's answer to every caller does, until
+//     INFRA-6168's row policies (slices 2, 3, 9 and 11) and Wave E's E3 hold those rows to what
+//     their caller sees. The restricted member is refused there, and that refusal is checked;
+//   - sightControl, who sees HIDDEN, is sent every read at HIDDEN's values: a sightOwn or
+//     sightDeployment row answers nothing of HIDDEN, and every sightPath, sightFiltered and
+//     sightOpenOnly row but those sightBlindExempt names must read HIDDEN in at least one call: its
+//     answer holds something of HIDDEN, or differs from its answer at EMPTY's values (asEmpty),
+//     which a count does; a call that names no row of either project, the same call at both, reads
+//     HIDDEN when the control's answer differs from sightOutsider's. A row that does none of these
+//     is blind and fails, since a walk that read nothing of HIDDEN there could not have seen a leak
+//     of it. A sightUntilPrivate row is not held to reading HIDDEN: the walk checks no full
+//     member's answer there for a leak, so reading HIDDEN would prove nothing of it.
+//
+// The rows walked and the test hooks left out are held to the rows the server mounts.
+func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
+	t.Parallel()
+	tour := newRouteTour(t)
+	f := sightFixtureOn(t, sightTourRig(tour), func(f *sightFixture) { seedHiddenReads(t, tour, f) })
+	f.empty = seedEmptyProject(t, f.rig)
+	if searched := dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v2/search-results?q=Hidden+work", nil, sightControl); searched.Code != http.StatusOK {
+		t.Fatalf("search HIDDEN's work as %s: %d %s", sightControl, searched.Code, searched.Body.String())
+	}
+	awaitBackgroundWrites(t, f.rig.served)
+	markers := f.hiddenMarkers()
+	mounted := len(f.rig.served.routeIndex) + len(f.rig.served.routeIndexV2)
+	walked, hooks, blind := 0, 0, 0
+	unheld := map[string]bool{}
+	checkLeaks := func(route apiRoute, call sightCall, login string, response *httptest.ResponseRecorder) {
+		name := route.Method + " " + route.Pattern
+		for _, field := range leakedFields(response.Body.String(), markers, call) {
+			if !slices.Contains(sightKnownLeaks[name], field) {
+				t.Errorf("%s (%s) at %s as %s: field %q names HIDDEN, and sightKnownLeaks does not list it: %d %.600s", name,
+					route.Sight, call.target, login, field, response.Code, response.Body.String())
+			}
+		}
+	}
+	waiting := f.seen
+	waiting.issue = f.seenWaiting
+	for _, route := range f.rig.served.routes() {
+		name := route.Method + " " + route.Pattern
+		if strings.Contains(route.Pattern, "~test") || strings.Contains(route.Pattern, "/_test") {
+			hooks++
+			continue
+		}
+		walked++
+		read := route.Method == http.MethodGet
+		for _, call := range f.calls(route, f.hidden) {
+			for _, login := range []string{sightRestricted, sightOutsider} {
+				refused := sightWalkWant(route, login, true)
+				if !read && !refused {
+					continue
+				}
+				response := f.serve(route, call, login)
+				if route.Sight == sightUntilPrivate && !refused {
+					if refusedByTheGate(route, response) {
+						t.Errorf("%s (%s) at %s as %s answered %d %.600s, want the gate to admit a full member", name, route.Sight,
+							call.target, login, response.Code, response.Body.String())
+					}
+					unheld[name] = true
+					continue
+				}
+				checkLeaks(route, call, login, response)
+				switch {
+				case !refused, call.short:
+				case route.Sight == sightPath:
+					// hidden-target check holds (withinSeenTarget), the route's own answer of a
+					missingCall := f.missingCall(route, call)
+					missing := f.serve(route, missingCall, login)
+					hidden, absent := sightNormalized(response.Body.String(), call), sightNormalized(missing.Body.String(), missingCall)
+					judged := f.rig.served.heldByTheHiddenTargetCheck(route) || refusedByTheGate(route, response)
+					if response.Code != missing.Code || hidden != absent || !sightSameHeaders(response.Header(), call, missing.Header(), missingCall) || !judged {
+						t.Errorf("%s at %s as %s answered %d %v %.600s, and at a row nobody holds (%s) %d %v %.600s; want one answer for both, the gate's 404 or the hidden-target check's",
+							name, call.target, login, response.Code, response.Header(), hidden, missingCall.target, missing.Code, missing.Header(), absent)
+					}
+				case !refusedByTheGate(route, response):
+					t.Errorf("%s (%s) at %s as %s answered %d %.600s, want 403 RESTRICTED_MEMBER", name, route.Sight, call.target, login,
+						response.Code, response.Body.String())
+				}
+			}
+		}
+		if !read {
+			continue
+		}
+		seen := false
+		emptyCalls := f.calls(route, f.empty)
+		for i, call := range f.calls(route, f.hidden) {
+			response := f.serve(route, call, sightControl)
+			held := heldMarkers(markers, call, response.Body.String())
+			switch route.Sight {
+			case sightOwn, sightDeployment:
+				if len(held) > 0 {
+					t.Errorf("%s (%s) at %s as %s answered %v of HIDDEN, which no %s row reads", name, route.Sight, call.target,
+						sightControl, held, route.Sight)
+				}
+			default:
+				if seen || len(held) > 0 {
+					seen = true
+					continue
+				}
+				if len(call.sent) == 0 {
+					other := f.serve(route, call, sightOutsider)
+					seen = response.Code != other.Code || response.Body.String() != other.Body.String()
+					continue
+				}
+				if i < len(emptyCalls) {
+					empty := f.serve(route, emptyCalls[i], sightControl)
+					seen = response.Code != empty.Code || f.asEmpty(response.Body.String()) != empty.Body.String()
+				}
+			}
+		}
+		_, exempt := sightBlindExempt[name]
+		if !seen && !exempt && slices.Contains([]sightClass{sightPath, sightFiltered, sightOpenOnly}, route.Sight) {
+			blind++
+			t.Errorf("%s (%s) is blind: no answer to %s at HIDDEN's values holds anything of HIDDEN or differs from its answer at EMPTY's",
+				name, route.Sight, sightControl)
+		}
+		for _, of := range []projectFixture{f.seen, waiting} {
+			for _, call := range f.calls(route, of) {
+				for _, login := range []string{sightRestricted, sightOutsider} {
+					if route.Sight == sightUntilPrivate && login == sightOutsider {
+						continue
+					}
+					checkLeaks(route, call, login, f.serve(route, call, login))
+				}
+			}
+		}
+	}
+	if walked == 0 || walked+hooks != mounted {
+		t.Fatalf("walked %d rows and left out %d test hooks, want every one of the %d the server mounts", walked, hooks, mounted)
+	}
+	t.Logf("walked %d rows, left out %d test hooks; %d blind; %d held by no statement yet, whose answer to a full member may name HIDDEN",
+		walked, hooks, blind, len(unheld))
+}

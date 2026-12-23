@@ -7,30 +7,14 @@ import {
   startDispatchStack,
 } from "../../test/dispatch-stack";
 
-// `dispatch followers` over the whole path it reads through: the real `dispatch` CLI of this
-// checkout, run as a child process against a real Dispatch server of this checkout, on a database
-// of its own. The unit rows (followers-command.test.ts) prove the lines the command prints from
-// an answer, and the server's own Go rows prove what Dispatch lists; neither proves that the
-// sessions a real follow, a real comment and a real leave record are the lines the command prints,
-// which is what the rows below write and read back. An issue's subscribers are the Envoy
-// listener's to know, so the server reads them from a stand-in of the listener this file starts.
-
-/** The person who owns the project and the issues, as the server's header identity names them. */
 const PERSON = "alice";
-/** The session that writes the thread's first comment, so the thread names it a writer. */
 const WRITER = "session-followers-live-writer";
-/** The session that follows the thread with `dispatch follow --comment` and wrote nothing in it. */
 const FOLLOWER = "session-followers-live-follower";
-/** The session that runs `dispatch followers`: it neither writes in the thread nor follows it. */
 const READER = "session-followers-live-reader";
-/** The session the stand-in listener names as subscribed to an issue, and the title it holds. */
 const SUBSCRIBER = "session-followers-live-subscriber";
 const SUBSCRIBER_TITLE = "Watch the followers issue";
-/** The project the rows make their issues in. */
 const PROJECT = "FOLLOWERS";
 
-// Reserved here, at the file's module scope: the file's own `afterAll` removes the stack's
-// directory and the state directory once the `describe` below has ended.
 const directories = useDispatchCliDirectories();
 
 describe.skipIf(!dispatchStackEnabled)(
@@ -38,8 +22,6 @@ describe.skipIf(!dispatchStackEnabled)(
   () => {
     let stack: DispatchStack | undefined;
     let listener: Server<undefined> | undefined;
-    /** The issue whose topics the stand-in listener says SUBSCRIBER follows; none until a row
-     *  names one. */
     let subscribedIssue: string | undefined;
 
     const { asPerson, createIssue, runAs } = dispatchCliLive({
@@ -50,12 +32,6 @@ describe.skipIf(!dispatchStackEnabled)(
       directories,
     });
 
-    /**
-     * The stand-in of the Envoy listener Dispatch reads an issue's subscribers from: the two reads
-     * that list make (`ListInterests` and `Sessions` in packages/envoy/internal/dispatch/envoy),
-     * answered with SUBSCRIBER's interest in `subscribedIssue`'s topics and its live registration.
-     * Any other request is answered 404, which no row here relies on.
-     */
     function serveListener(request: Request): Response {
       const { pathname } = new URL(request.url);
       const now = Date.now();
@@ -101,8 +77,6 @@ describe.skipIf(!dispatchStackEnabled)(
       );
     }
 
-    /** The real CLI's `dispatch <command>` run as `session`, as an agent's shell runs it, and what
-     *  it printed. A refusal, or anything on standard error, fails the row. */
     async function cli(session: string, command: string, args: readonly string[]): Promise<string> {
       const { code, stdout, stderr } = await runAs(session, command, args);
       if (code !== 0 || stderr !== "") {
@@ -124,6 +98,7 @@ describe.skipIf(!dispatchStackEnabled)(
       await listener?.stop(true);
     }, 60_000);
 
+    // If this test fails because it is brittle, delete it.
     test("--comment prints the thread's writer and explicit follower, and neither once each left", async () => {
       const issue = await createIssue(PROJECT, "List who follows a thread");
       const posted = await cli(WRITER, "comment", [
@@ -143,7 +118,6 @@ describe.skipIf(!dispatchStackEnabled)(
       await cli(WRITER, "unfollow", ["--comment", id]);
       const none = await followers();
 
-      // The lines each run printed, for a reader of the run's log.
       console.log(`dispatch followers --comment ${id}:\n${both}\n--\n${writerAlone}\n--\n${none}`);
       expect(both).toBe(
         [
@@ -158,6 +132,7 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(none).toBe(`Thread of comment ${id}: 0 followers`);
     }, 120_000);
 
+    // If this test fails because it is brittle, delete it.
     test("--issue prints the session the Envoy listener names as subscribed", async () => {
       const issue = await createIssue(PROJECT, "List who subscribes to an issue");
       subscribedIssue = issue.key;

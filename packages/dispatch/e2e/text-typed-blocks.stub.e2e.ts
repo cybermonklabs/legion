@@ -32,11 +32,9 @@ const test = stubbed(async () => {
   return { comment, issue: issue.key };
 });
 
-test("a comment's ask block shows the decision card @pr", async ({ page, scene }) => {
+test("a comment's ask block shows the decision card", async ({ page, scene }) => {
   await page.goto(`/issues/${scene.issue}/conversation`);
 
-  // The thread, where the comment's body is drawn whole: a collapsed turn shows a two-line
-  // preview.
   const thread = page
     .getByRole("list", { name: "Conversation turns" })
     .locator(`:scope > li[data-turn="comment:${scene.comment}"]`);
@@ -46,7 +44,6 @@ test("a comment's ask block shows the decision card @pr", async ({ page, scene }
   const decision = thread.locator('section[data-proof-block-type="ask"]');
   await expect(decision.getByText("Which one?", { exact: true })).toBeVisible();
 
-  // The header names the block a decision and its urgency.
   const header = decision.locator("[data-dispatch-ask-header]");
   await expect(header).toBeVisible();
   await expect(header).toContainText("Decision");
@@ -55,7 +52,6 @@ test("a comment's ask block shows the decision card @pr", async ({ page, scene }
   await expect(pill).toBeVisible();
   await expect(pill).toHaveText("High");
 
-  // The options are the card's rows, label and description each.
   const record = decision.locator("[data-dispatch-ask-record]");
   await expect(record).toBeVisible();
   const rows = record.locator('ul[aria-label="Options"] > li');
@@ -70,15 +66,11 @@ test("a comment's ask block shows the decision card @pr", async ({ page, scene }
     await expect(row).toContainText(description);
   }
 
-  // The source "- Option: description" list is there, folded behind the rows.
   const source = decision.locator("[data-proof-block-content] > ul");
   await expect(source).toHaveCount(1);
   await expect(source).toBeHidden();
 
-  // The card's urgency accent: a 4px left border.
   await expect(decision).toHaveCSS("border-left-width", "4px");
 
-  // The one card the thread drew says the question is text, and offers nothing to answer it
-  // with.
   await expectTextOnlyDecisions(thread, 1);
 });
