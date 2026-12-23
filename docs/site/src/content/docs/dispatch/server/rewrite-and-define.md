@@ -44,6 +44,7 @@ After the stream ends, read `GET /definitions/{id}` for the final state, `define
 
 A keyed repeat reads the same definition. It does not create a second row or use. A repeat, the stream, or the delivery sweep can claim a stopped run and start a new attempt.
 A worker's claim expires after 15 s without a heartbeat. The worker can no longer change the definition once a new worker claims it.
+Before it sends another model call, the worker checks that the person can still read the subject and that it is in the same project.
 After three stopped attempts, or when less than 30 s remains at recovery, the result is `the definition did not finish`.
 
 A model call that ends with a provider error status gives the failure `the model gave no definition: the model's provider answered <status> <words>`, such as `429 Too Many Requests` or `500 Internal Server Error`: the final status's number and its HTTP words, and never the provider's own text, which can hold its address or a credential.

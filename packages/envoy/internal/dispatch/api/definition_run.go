@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -28,12 +29,12 @@ const (
 )
 
 type definitionRun struct {
-	id, person string
-	attempt    int16
-	started    time.Time
-	words      []string
-	input      defineInput
-	model      reviewer.Model
+	id, person, project string
+	attempt             int16
+	started             time.Time
+	words               []string
+	input               defineInput
+	model               reviewer.Model
 }
 
 type definitionDraft struct {
@@ -54,16 +55,8 @@ func (s *server) runDefinition(run definitionRun, record *reviewer.Record) {
 
 	failure := ""
 	if record == nil {
-		// A retry must check the reader still has access. It uses the document
-		// version from the initial press and excludes the use that press wrote.
-		person := model.Actor{Kind: "user", ID: run.person}
-		where, err := s.defineSubject(ctx, run.input, person, person, run.words)
-		if err == nil {
-			where.subject.At = run.started
-			var rebuilt reviewer.Record
-			rebuilt, err = reviewer.BuildRecord(ctx, s.deps.Store, where.subject)
-			record = &rebuilt
-		}
+		var err error
+		record, err = s.recoverDefinitionRecord(ctx, run)
 		if err != nil {
 			s.log().Warn("dispatch: read the words of a stopped Define", "definition", run.id, "error", err)
 			failure = "Dispatch could not read the words of this definition"
@@ -118,6 +111,26 @@ func (s *server) runDefinition(run definitionRun, record *reviewer.Record) {
 	if err := s.finishDefinition(finish, run, defined, failure); err != nil {
 		s.log().Warn("dispatch: finish a definition", "definition", run.id, "error", err)
 	}
+}
+
+func (s *server) recoverDefinitionRecord(ctx context.Context, run definitionRun) (*reviewer.Record, error) {
+	// The committed definition names the reader, not an HTTP credential.
+	// Check the reader's current access before sending the record again.
+	person := model.Actor{Kind: "user", ID: run.person}
+	viewer, err := access.RecordedViewer(ctx, s.deps.Store.Pool, person)
+	if err != nil {
+		return nil, err
+	}
+	where, err := s.defineSubject(withHeldViewer(ctx, viewer), run.input, run.person, run.words)
+	if err != nil {
+		return nil, err
+	}
+	if where.project != run.project {
+		return nil, errors.New("the definition's subject moved to another project")
+	}
+	where.subject.At = run.started
+	record, err := reviewer.BuildRecord(ctx, s.deps.Store, where.subject)
+	return &record, err
 }
 
 func (s *server) finishDefinition(ctx context.Context, run definitionRun, defined reviewer.Defined, failure string) error {
@@ -188,9 +201,9 @@ func (s *server) resumeDefinition(ctx context.Context, id, person string) error 
 			finished_at = case when d.attempts >= $3 or d.started_at + $4::interval <= now() then now() end
 		where d.id = $1 and d.person = $2 and `+pendingDefinition+` and `+stoppedRun("d", s.defineBound())+`
 		returning d.attempts, d.finished_at is not null, d.started_at,
-			coalesce(d.ask_id::text, ''), coalesce(d.artifact_id::text, ''), d.version, d.words`,
+			coalesce(d.ask_id::text, ''), coalesce(d.artifact_id::text, ''), d.version, d.words, coalesce(d.project, '')`,
 		id, person, definitionAttempts, intervalOf(s.defineBound()-defineRecoveryRoom), definitionStopped).
-		Scan(&run.attempt, &ended, &run.started, &run.input.AskID, &run.input.Document, &run.input.Version, &run.words)
+		Scan(&run.attempt, &ended, &run.started, &run.input.AskID, &run.input.Document, &run.input.Version, &run.words, &run.project)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}

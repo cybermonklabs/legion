@@ -302,11 +302,15 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 			committed.createdAt.Format(time.RFC3339Nano), healthyAt.Format(time.RFC3339Nano), qualifying.Format(time.RFC3339Nano), until.Format(time.RFC3339Nano))
 	}
 	testwait.Until(t, "the successor defines the words", func() (string, bool) {
-		var meaning string
+		var meaning, failure string
 		err := database.Pool.QueryRow(ctx, `
-			select coalesce(definitions->0->>'meaning', '') from definitions where id = $1::uuid`, committed.id).Scan(&meaning)
+			select coalesce(definitions->0->>'meaning', ''), coalesce(failure, '')
+			from definitions where id = $1::uuid`, committed.id).Scan(&meaning, &failure)
 		if err != nil {
 			t.Fatalf("read the recovered definition: %v", err)
+		}
+		if failure != "" {
+			t.Fatalf("the recovered definition failed: %s", failure)
 		}
 		return meaning, meaning == "The table that keeps the drafts."
 	})

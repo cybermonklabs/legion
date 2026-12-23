@@ -147,8 +147,8 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	ctx := r.Context()
-	where, err := s.defineSubject(ctx, input, person, caller, words)
+	ctx := withRequestViewer(r.Context(), caller)
+	where, err := s.defineSubject(ctx, input, person.ID, words)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -549,7 +549,7 @@ func refuseDeletedAskDocument(ctx context.Context, q queryer, documentID string)
 
 // withinSeenDocument states, and an ask the caller does not see by the access package's rule of an
 // the answer of an ask_id no ask has, by the rule withinSeenTarget states, before its record is
-func (s *server) defineSubject(ctx context.Context, input defineInput, person, caller model.Actor, words []string) (defineSubject, error) {
+func (s *server) defineSubject(ctx context.Context, input defineInput, person string, words []string) (defineSubject, error) {
 	askID, document := strings.TrimSpace(input.AskID), strings.TrimSpace(input.Document)
 	if (askID == "") == (document == "") {
 		return defineSubject{}, errorf(apicode.DefinitionInput, "name the words' ask in ask_id or their document in document, one of the two")
@@ -561,7 +561,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person, c
 		if _, err := uuid.Parse(askID); err != nil {
 			return defineSubject{}, errorf(apicode.DefinitionInput, "ask_id is not an ask's id")
 		}
-		viewer, err := s.viewerAt(ctx, caller)
+		viewer, err := s.requestViewer(ctx)
 		if err != nil {
 			return defineSubject{}, err
 		}
@@ -588,7 +588,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person, c
 		if err := refuseDeletedAskDocument(ctx, s.deps.Store.Pool, subject.DocumentID); err != nil {
 			return defineSubject{}, err
 		}
-		subject.Reader = person.ID
+		subject.Reader = person
 		rewrites, err := readAskRewrites(ctx, s.deps.Store.Pool, []string{askID})
 		if err != nil {
 			return defineSubject{}, err
@@ -631,7 +631,13 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person, c
 		left join artifact_deletions ad on ad.artifact_id = a.id
 		where a.id = $1::uuid`, document, input.Version).Scan(&kind, &agentOwned, &project, &version, &markdown,
 		&held.Slug, &held.Name, &deletedAt, &deletedBy)
-	err = s.unreadAsMissing(ctx, caller, project, err)
+	if err == nil && project != "" {
+		var viewer model.Viewer
+		viewer, err = s.requestViewer(ctx)
+		if err == nil && !viewerReads(viewer, project) {
+			err = pgx.ErrNoRows
+		}
+	}
 	if err == nil {
 		if held.DeletedAt, held.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
 			return defineSubject{}, fmt.Errorf("decode the actor that deleted document %s: %w", document, err)
@@ -654,7 +660,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person, c
 		ID:         document,
 		DocumentID: document,
 		Quote:      words[0],
-		Reader:     person.ID,
+		Reader:     person,
 	}
 	return defineSubject{
 		subject: subject, answers: fmt.Sprintf("version:%s:%d", document, *version), project: project,
