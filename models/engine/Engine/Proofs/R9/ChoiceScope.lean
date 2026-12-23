@@ -1,4 +1,5 @@
 import Engine.Proofs.R9.ChoiceHistory
+import Engine.Proofs.R9.WorkingChoice
 
 namespace Engine.V7.Contracts.Proofs.R9
 
@@ -270,6 +271,179 @@ private theorem applyStopTracksIdle (s : NativeChoice.State) (f : TimedFleet.Sta
     split at running
     · cases congrArg Attempt.phase (Option.some.inj running)
     · exact ⟨authority, found.trans running⟩
+
+private theorem metadataTracksIdle (native : NativeChoice.State) (f : TimedFleet.State)
+    (issue : Nat) (before after : Issue)
+    (known : (NativeDrain.world f).dispatch.issues issue = some before) (same : after.row = before.row)
+    (previous : ChoiceTracksIdle native f) : ChoiceTracksIdle native (editIssue f issue after) := by
+  have idle := idleMetadataEdit f issue before after known same
+  exact unchangedTracksIdle previous idle (readyBackOfReader idle (fun _ _ h => h))
+
+private theorem nativeReflectTracksIdle (native : NativeChoice.State) (f : TimedFleet.State)
+    (issue : Nat) (row : Issue) (mode : OpaqueModeDrain.Mode) (epoch : Nat)
+    (shown : (NativeDrain.world f).dispatch.issues issue = some row) (previous : ChoiceTracksIdle native f) :
+    ChoiceTracksIdle native (NativeDrain.reflect f issue row mode epoch) :=
+  metadataTracksIdle native f issue row { row with modeEpoch := epoch, stepless := decide (mode = .a2) } shown rfl previous
+
+private theorem attachedReflectTracksIdle (native : NativeChoice.State) (f : TimedFleet.State)
+    (issue : Nat) (old next : OpaqueModeDrain.State) (visible : RuleRunner.observeMode f issue old)
+    (previous : ChoiceTracksIdle native f) : ChoiceTracksIdle native (RuleRunner.reflectMode f issue next) := by
+  obtain ⟨row, found, _, _⟩ := visible
+  change (NativeDrain.world f).dispatch.issues issue = some row at found
+  have reflected : RuleRunner.reflectMode f issue next =
+      editIssue f issue { row with modeEpoch := next.epoch, stepless := RuleRunner.modeIsA2 next } := by
+    unfold RuleRunner.reflectMode editIssue
+    change _ = _
+    rw [show (NativeDrain.world f).dispatch.issues issue = some row from found]
+    rfl
+  rw [reflected]
+  exact metadataTracksIdle native f issue row _ found rfl previous
+
+private theorem finalizationTracksIdle {flag s t f g p e}
+    (step : NativeFinalization.StepWith flag s f p e t g) (native : NativeChoice.State)
+    (previous : ChoiceTracksIdle native f) : ChoiceTracksIdle native g := by
+  cases step <;> try exact previous
+  case observeOpen =>
+    expose_names
+    unfold NativeFinalization.observeOpenFleet
+    split
+    · exact metadataTracksIdle native f _ x _ found rfl previous
+    · exact previous
+  case record =>
+    expose_names
+    unfold NativeFinalization.recordFleet
+    split
+    · exact metadataTracksIdle native f _ x _ found rfl previous
+    · exact previous
+  all_goals expose_names; exact metadataTracksIdle native f _ x _ found rfl previous
+
+private theorem nativeDrainTracksIdle {s t : NativeDrain.State} {f g p e bound}
+    (step : NativeDrain.Step s f p e t g) (scoped : e.cutoverIssue = some bound)
+    (native : RuleRunner.NativeState) {limits : Limits} (config : native.limits = some limits)
+    (previous : ChoiceTracksIdle native.choice f) :
+    ChoiceTracksIdle (match e with
+      | .transfer .. | .cancelWorkerReservation .. => native.captureChoice f g
+      | _ => native.choice) g := by
+  cases step <;> try exact previous
+  case fleet => cases scoped
+  case fence | finishSwitch | abortSwitch =>
+    exact nativeReflectTracksIdle native.choice f _ _ _ _ (by assumption) previous
+  case transfer | cancelWorkerReservation =>
+    unfold RuleRunner.NativeState.captureChoice
+    simp only [config, Option.isSome_some, Bool.true_eq, if_true]
+    exact capturedTracksIdle previous
+  case cancelStart =>
+    exact unchangedTracksIdle previous (fun _ => Iff.rfl)
+      (readyBackOfReader (fun _ => Iff.rfl) (readerBeforeNonRunningWrite rfl rfl (by intro h; cases h)))
+
+private theorem originalChoiceTracksIdle {s t : RuleRunner.State} {p event limits}
+    (step : RuleRunner.Step Original s p event t) (config : s.native.limits = some limits)
+    (prior : ChoiceTracksIdle s.native.choice s.fleet) : ChoiceTracksIdle t.native.choice t.fleet := by
+  cases step <;> try exact prior
+  case fleet => exact fleetTracksIdle config (Audit.originalStep (by assumption)) prior
+  case mode => exact attachedReflectTracksIdle _ _ _ _ _ (by assumption) prior
+  case admission =>
+    cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
+      | exact fleetTracksIdle config (by assumption) prior
+      | exact fleetObservationTracksIdle config (by assumption) prior
+      | (expose_names; cases mutant)
+  case gap => exact gapTracksIdle config (by assumption) prior
+  case parent =>
+    rcases ParentCapacityControls.originalMoves (by assumption) with move | ⟨_, observed⟩
+    · exact fleetTracksIdle config move prior
+    · exact fleetObservationTracksIdle config observed prior
+  case ingress => cases ‹RuleRunner.Ingress› <;> exact prior
+  case acceptReady | recoverReady =>
+    change ChoiceTracksIdle (if s.native.limits.isSome && true then s.native.choice.capture s.fleet _ else s.native.choice) _
+    simp only [config, Option.isSome_some, Bool.and_true, Bool.true_eq, if_true]
+    exact capturedTracksIdle prior
+  case applyStop => exact applyStopTracksIdle _ _ _ prior
+  case expireQueue | replaceSilent | retireOlder =>
+    exact unchangedTracksIdle prior (fun _ => Iff.rfl)
+      (readyBackOfReader (fun _ => Iff.rfl) (readerBeforeNonRunningWrite rfl rfl (by intro h; cases h)))
+  case workerClock =>
+    cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> try exact prior
+    exact unchangedTracksIdle prior (fun _ => Iff.rfl)
+      (readyBackOfReader (fun _ => Iff.rfl) (readerBeforeNonRunningWrite rfl rfl (by intro h; cases h)))
+  case workerDueSource | duties | creditWrongDelivery =>
+    unfold RuleRunner.NativeState.captureChoice
+    simp only [config, Option.isSome_some, Bool.true_eq, if_true]
+    exact capturedTracksIdle prior
+  case drain => exact nativeDrainTracksIdle (by assumption) (by assumption) _ config prior
+  case dutyInput =>
+    cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact prior
+    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
+    cases ‹NativeDuties.Duty› <;> exact prior
+  case trainInput =>
+    rcases (‹NativeFinalization.Intake _ _ _ _ _ _›).effectOrUnchanged with move | ⟨_, same⟩
+    · exact finalizationTracksIdle move _ prior
+    · rw [same]
+      exact prior
+  case finalization => exact finalizationTracksIdle (by assumption) _ prior
+  case releaseEndInput => unfold RuleRunner.NativeState.recordReleaseEnd; split <;> exact prior
+  case eligibility =>
+    expose_names
+    rcases applied with ⟨_, rfl⟩ | ⟨_, rfl⟩
+    · exact fleetTracksIdle config (Audit.originalStep publish) prior
+    · change ChoiceTracksIdle
+        (if s.native.limits.isSome && NativeChoice.observesFleet verdict.event then s.native.choice.capture s.fleet s.fleet
+          else s.native.choice) s.fleet
+      split
+      · exact capturedTracksIdle prior
+      · exact prior
+  case openChoice =>
+    expose_names
+    exact openingTracksIdle key owed since (limits.choice key.issue) fresh.2 undecided prior
+
+private theorem bootedChoiceTracksIdle (r : Runner Original) (boot : Boots r) {limits : Limits}
+    (config : (r.state 0).native.limits = some limits) (n : Nat) :
+    ChoiceTracksIdle (r.state n).native.choice (timed (r.state n)) := by
+  induction n with
+  | zero =>
+    refine ⟨?_, ?_⟩
+    · rw [boot.2.2.2.2.2]
+      intro _ _ impossible
+      exact impossible.elim
+    · rintro key ⟨⟨⟨row, found, _, _⟩, _, _, _, _⟩, _, _⟩
+      obtain ⟨⟨_, _, _, empty⟩, _⟩ := boot
+      change (r.state 0).fleet.fleet.engine.world.dispatch.issues key.issue = some row at found
+      rw [empty] at found
+      cases found
+  | succ n prior =>
+    cases sender : r.senderEvent n with
+    | some action => rwa [((r.senderMoveAt n action).mp sender).2.1]
+    | none =>
+      have actual := r.valid n
+      rw [sender] at actual
+      have move : RuleRunner.Step Original (r.state n) (r.owner n) (r.event n) (r.state (n + 1)) := by
+        simpa only [Runner.policy, ite_self] using actual.1
+      exact originalChoiceTracksIdle move ((r.configurationIsImmutable n).trans config) prior
+
+/-- A configured, idle running reader has the current choice candidate.
+The same candidate still denotes its idle scope at every cut where it
+exists, even if the reader itself later departs. -/
+theorem currentIdleChoiceCandidate (r : Runner Original) (boot : Boots r) {limits : Limits}
+    (config : (r.state 0).native.limits = some limits) (n : Nat) (key : EscalationKey) :
+    (∀ since, (r.state n).native.choice.candidate key since → NativeChoice.idleScope (timed (r.state n)) key) ∧
+      (NativeChoice.ready (timed (r.state n)) key → ∃ since, (r.state n).native.choice.candidate key since) :=
+  ⟨(bootedChoiceTracksIdle r boot config n).1 key, (bootedChoiceTracksIdle r boot config n).2 key⟩
+
+/-- Dispatch serves the tracked idle choice at its original onset or
+records the exact same candidate's authorized supersession. -/
+theorem admittedIdleChoiceProgress (r : Runner Original) (boot : Boots r) (service : Temporal r)
+    {limits : Limits} (config : (r.state 0).native.limits = some limits)
+    (n : Nat) (key : EscalationKey) (idle : NativeChoice.ready (timed (r.state n)) key) :
+    PendingChoice r n key := by
+  obtain ⟨since, tracked⟩ := (currentIdleChoiceCandidate r boot config n key).2 idle
+  exact pendingChoiceOfObservedSupersession r boot service limits
+    (fun j => (r.configurationIsImmutable j).trans config) n key since tracked
+    (fun j _ => (currentIdleChoiceCandidate r boot config j key).1 since)
+
+#print axioms admittedIdleChoiceProgress
+
+#print axioms currentIdleChoiceCandidate
+
+#print axioms nativeDrainTracksIdle
 
 #print axioms nativeReflectKeepsIdleScope
 

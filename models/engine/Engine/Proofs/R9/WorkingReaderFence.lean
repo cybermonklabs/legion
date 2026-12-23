@@ -1,4 +1,5 @@
 import Engine.Proofs.R9ADelivery.LiveEntry
+import Engine.Proofs.R9ADelivery.FenceLink
 import Engine.Proofs.R9.WorkingLegacy
 import Engine.Proofs.R9.WorkingMode
 
@@ -9,9 +10,10 @@ open Engine.V6 TimedFleet
 /-- Service the exact open duty at any active Working cut. The only
 unsettled reader outcome is an actual native fence that still owns this
 same open duty. Older start stamps use the shared departure proof. -/
-theorem workingReaderOfTypedFenceService (r : Runner Original) (input : InputTrace)
+private theorem workingReaderOfTypedFenceService (r : Runner Original) (input : InputTrace)
     (boot : Boots r) (causal : CausalInputs r input) (daemon : DaemonService r)
     (typed : ∀ n key duty old fence, n ≤ fence → DutyOpen (r.state n) key duty →
+      (timed (r.state n)).current key → (fleet (r.state n)).hasAdmittedSlot key →
       (timed (r.state fence)).current key → DutyOpen (r.state fence) key duty →
       DutyFenceAt r key.issue old fence →
         DeliveryOutcome r (project r input) n key duty ∨ DutyModeDispositionAt r n key duty old fence)
@@ -31,7 +33,7 @@ theorem workingReaderOfTypedFenceService (r : Runner Original) (input : InputTra
       (fun k after replacement => delivered (Or.inr ⟨k, after, Or.inr (Or.inl replacement)⟩)) fence later
     have stillOpen : DutyOpen (r.state fence) key duty := Classical.byContradiction
       (fun closed => delivered (Or.inr ⟨fence, later, Or.inr (Or.inr closed)⟩))
-    rcases typed n key duty _ fence later opened stillCurrent stillOpen
+    rcases typed n key duty _ fence later opened current held stillCurrent stillOpen
       ⟨edge.1, edge.2.1, target, edge.2.2⟩ with outcome | disposition
     · exact Or.inl outcome
     · exact Or.inr (Or.inr ⟨_, fence, disposition⟩)
@@ -86,6 +88,28 @@ theorem workingDutyFirstConclusion (r : Runner Original) (input : InputTrace) (b
 
 #print axioms workingDutyFirstConclusion
 
-#print axioms workingReaderOfTypedFenceService
+/-- Once admitted drain service is available, the arbitrary-cut reader
+has no additional liveness premise: its exact later switch uses that
+same service and the shared typed duty closure. -/
+theorem workingReaderOfAdmittedDrainService (r : Runner Original) (input : InputTrace)
+    (boot : Boots r) (causal : CausalInputs r input) (daemon : DaemonService r)
+    {limits : Limits} (config : (r.state 0).native.limits = some limits)
+    (drains : ∀ j key, (timed (r.state j)).current key → (fleet (r.state j)).hasAdmittedSlot key →
+      ∀ old target, IssueDrainPhase (r.state j) key.issue old target → CutoverOwed r j key)
+    (n : Nat) (key : EscalationKey) (attempt : Nat) (duty : DutyId)
+    (current : (timed (r.state n)).current key) (held : (fleet (r.state n)).hasAdmittedSlot key)
+    (owns : RuleRunner.nativeDeciderOwns (r.state n).native.drain (timed (r.state n)) key)
+    (reader : (world (r.state n)).currentArchitect key attempt) (opened : DutyOpen (r.state n) key duty) :
+    DeliveryOutcome r (project r input) n key duty ∨ DepartedDuty r (project r input) n key duty attempt ∨
+      DutyModeDisposition r n key duty := by
+  apply workingReaderOfTypedFenceService r input boot causal daemon _ n key attempt duty current held owns reader opened
+  intro start issue work epoch fence after original sameRun sameSlot _ _ fenced
+  rcases workingDutyFirstConclusion r input boot config drains start fence epoch issue work after sameRun sameSlot fenced with
+    answered | ⟨_, _, _, ordered, selected, concluded, first⟩
+  · exact Or.inl answered
+  · exact R9ADelivery.exactDutySettlesAtFirstConclusion r input boot config after ordered original
+      sameRun sameSlot selected concluded first
+
+#print axioms workingReaderOfAdmittedDrainService
 
 end Engine.V7.Contracts.Proofs.R9
