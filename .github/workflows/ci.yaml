@@ -5,7 +5,7 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   push:
-    branches: [main]
+    branches: [infra-6469/main-push-proof-9ab09c6e9180]
 
 cache-mode: none
 
