@@ -76,36 +76,6 @@ type heapPeerReply struct {
 	Error string `json:"error,omitempty"`
 }
 
-func heapPeerCopy(t testing.TB) string {
-	t.Helper()
-	if err := heapPeerCopyRefusal(); err != nil {
-		t.Fatal(err)
-	}
-	return os.Args[0]
-}
-
-func heapPeerCopyRefusal() error {
-	if os.Getenv(heapPeerChildEnv) == "1" {
-		return fmt.Errorf("this process has %s=1, so a test started it as a heap peer, but it runs the tests: this build of the tests has no TestMain that runs the peer, and a copy started here would run the tests again", heapPeerChildEnv)
-	}
-	return nil
-}
-
-func withoutEnvKeys(env []string, keys ...string) []string {
-	drop := make(map[string]struct{}, len(keys))
-	for _, key := range keys {
-		drop[key] = struct{}{}
-	}
-	filtered := make([]string, 0, len(env))
-	for _, entry := range env {
-		name, _, _ := strings.Cut(entry, "=")
-		if _, omit := drop[name]; !omit {
-			filtered = append(filtered, entry)
-		}
-	}
-	return filtered
-}
-
 func runHeapPeerChild() int {
 	fail := func(format string, args ...any) int {
 		fmt.Fprintf(os.Stderr, "heap peer: "+format+"\n", args...)
