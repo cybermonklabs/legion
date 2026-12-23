@@ -794,11 +794,9 @@ _CLOCK_BROWSER_SPECS = E2E_CLOCK_SPECS
 _EVERY_BROWSER_SPEC = glob(["e2e/**/*.e2e.ts"])
 
 # The spec files no CI target runs, each with the reason. A spec left here that a target does run,
-# and one that no target runs and that is not here, each fail loading (e2e/population.bzl).
-_ON_DEMAND_SPECS = {
-    "e2e/ask-card-pictures.e2e.ts": "the ask card's 25 pictures, taken only where a run names the ask-card-pictures project (e2e/configurations.ts)",
-    "e2e/issue-page-view-ack.e2e.ts": "the view-switch timings, run only where a run names the chromium-view-ack-timing project (e2e/configurations.ts)",
-}
+# and one that no target runs and that is not here, each fail loading (e2e/population.bzl). Every
+# spec is run by a CI target today.
+_ON_DEMAND_SPECS = {}
 
 # Every spec the parallel projects run: all but those the step targets below run
 # (e2e/browser-step-specs.bzl).
