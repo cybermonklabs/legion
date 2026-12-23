@@ -1,32 +1,44 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "deadline_test")
 
-deadline_test(
+_TEST_MODULES = [
+    "claims_test",
+    "before_window_test",
+    "sources_test",
+    "models_test",
+    "pull_test",
+    "episodes_test",
+    "kinds_test",
+    "classify_test",
+    "report_test",
+    "live_test",
+    "page_data_test",
+    "review_unseen_test",
+    "unseen_gateway_test",
+    "unseen_sessions_test",
+    "unseen_windows_test",
+]
+
+[
+    deadline_test(
+        name = module,
+        size = "small",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [
+            "tools/instruction-analysis",
+            module,
+        ],
+        data = glob(
+            ["**"],
+            exclude = ["**/__pycache__/**"],
+        ) + ["//:bazel_pins"],
+    )
+    for module in _TEST_MODULES
+]
+
+test_suite(
     name = "unittest_test",
-    size = "small",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        "tools/instruction-analysis",
-        "claims_test",
-        "before_window_test",
-        "sources_test",
-        "models_test",
-        "pull_test",
-        "episodes_test",
-        "kinds_test",
-        "classify_test",
-        "report_test",
-        "live_test",
-        "page_data_test",
-        "review_unseen_test",
-        "unseen_gateway_test",
-        "unseen_sessions_test",
-        "unseen_windows_test",
-    ],
-    data = glob(
-        ["**"],
-        exclude = ["**/__pycache__/**"],
-    ) + ["//:bazel_pins"],
+    tests = [":" + module for module in _TEST_MODULES],
 )
 
 filegroup(
