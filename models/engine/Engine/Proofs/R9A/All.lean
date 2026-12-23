@@ -47,3 +47,5 @@ import Engine.Proofs.R9A.NativeNoExhaustion
 import Engine.Proofs.R9A.ArchitectFailureProgress
 import Engine.Proofs.R9A.StableSend
 import Engine.Proofs.R9A.SubmittedSettlement
+import Engine.Proofs.R9A.UnsentCancellation
+import Engine.Proofs.R9A.UnsentRunEpoch

@@ -62,14 +62,16 @@ private theorem launchAt (r : Runner Original) (n : Nat) (event : TimedFleet.Eve
   rw [policy] at actual
   exact launchRoute actual seen launch
 
+private theorem timedLaunchResults {s t : TimedFleet.State} {p event}
+    (launch : Launch event) (edge : TimedFleet.Step s p event t) : t.results = s.results := by
+  cases launch <;> cases edge <;> rfl
+
 theorem launchResultsUnchanged (r : Runner Original) (n id : Nat) (key : EscalationKey)
     (label : Seen r n (.start key id) ∨ Seen r n (.worker key id)) :
     (timed (r.state (n+1))).results id = (timed (r.state n)).results id := by
   rcases label with architect | worker
-  · cases launchAt r n _ architect (.architect key id)
-    rfl
-  · cases launchAt r n _ worker (.worker key id)
-    rfl
+  · exact congrFun (timedLaunchResults (.architect key id) (launchAt r n _ architect (.architect key id))) id
+  · exact congrFun (timedLaunchResults (.worker key id) (launchAt r n _ worker (.worker key id))) id
 
 #print axioms launchResultsUnchanged
 

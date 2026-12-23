@@ -26,7 +26,6 @@ private theorem nativeArchitectHasUnclaimedId {s t : RuleRunner.State} {p e key 
     case gap =>
       obtain ⟨next, gate⟩ : ∃ next, Original.permitsNativeGap s (.fleet (.start key id)) next := ⟨_, by assumption⟩
       exact unclaimed (by simpa only [RuleRunner.Rules.permitsNativeGap, configured] using gate)
-    case gapDropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
 
 private theorem architectLabelHasUnclaimedId (r : Runner Original) (n : Nat) {key : EscalationKey} {id : SessionId}
     {limits : Limits} (cfg : (r.state n).native.limits = some limits) (label : Seen r n (.start key id)) :

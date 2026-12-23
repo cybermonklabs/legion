@@ -14,7 +14,10 @@ private theorem workerEventRoute {e : RuleRunner.Event} {key : EscalationKey} {i
   case acceptReady => cases seen
   case recoverReady => cases seen
   case dutyInput duty attempt => cases duty <;> cases seen
-  case duties e => cases e <;> try cases seen; cases ‹NativeDuties.Duty› <;> cases seen
+  case duties e =>
+    cases e with
+    | delivery duty attempt => cases duty <;> cases seen
+    | _ => cases seen
   case eligibility => simp [timedEvent, RuleRunner.Event.capturedFleet, RuleRunner.EligibilityVerdict.event] at seen
 
 private theorem capturedLaunch {s t : RuleRunner.State} {p e label limits}
@@ -65,7 +68,7 @@ private theorem projectedAttemptMode (r : Runner Original) (input : InputTrace) 
     (world (r.state j)).dispatch.issues t.key.issue = some x ∧ x.modeEpoch = epoch
   have nonempty : ∃ epoch, selects epoch := ⟨row.modeEpoch, n, ticket, row, written, found, rfl⟩
   change ((if h : ∃ epoch, selects epoch then some (Classical.choose h) else none).getD 0) = _
-  rw [dif_pos nonempty]
+  rw [dite_eq_left nonempty]
   obtain ⟨j, t, other, writes, read, chosen⟩ := Classical.choose_spec nonempty
   obtain ⟨sameTime, sameTicket⟩ := startWrittenUnique r j n id t ticket writes written
   subst j

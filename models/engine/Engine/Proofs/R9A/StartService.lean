@@ -74,15 +74,21 @@ private inductive FailureLabel : TimedFleet.Event → SessionId → FailureCause
 private theorem timedFailure {s t : TimedFleet.State} {p event id why}
     (label : FailureLabel event id why) (step : TimedFleet.Step s p event t) :
     ∃ ticket, s.pending id ticket ∧ t.fleet.engine.failures id = some why ∧
-      t.fleet.engine.world.daemon.attempts id = some ⟨ticket.key, ticket.role, .ended⟩ := by
+      t.fleet.engine.world.daemon.attempts id = some ⟨ticket.key, ticket.role, .ended⟩ ∧
+      (event = .runtimeRefused id → s.sent id = some ()) := by
   cases label <;> cases step <;>
-    exact ⟨_, by assumption, by simp [TimedFleet.State.afterFailure, put],
-      by simp [TimedFleet.State.afterFailure, put]⟩
+    refine ⟨_, by assumption, by simp [TimedFleet.State.afterFailure, put],
+      by simp [TimedFleet.State.afterFailure, put], ?_⟩
+  · intro impossible
+    cases impossible
+  · intro _
+    assumption
 
 private theorem failureRoute {s t : RuleRunner.State} {p event id why}
     (label : FailureLabel event id why) (edge : RuleRunner.Step Original s p (.fleet event) t) :
     ∃ ticket, s.fleet.pending id ticket ∧ t.fleet.fleet.engine.failures id = some why ∧
-      (world t).daemon.attempts id = some ⟨ticket.key, ticket.role, .ended⟩ := by
+      (world t).daemon.attempts id = some ⟨ticket.key, ticket.role, .ended⟩ ∧
+      (event = .runtimeRefused id → s.fleet.sent id = some ()) := by
   cases edge with
   | fleet => exact timedFailure label (Audit.originalStep (by assumption))
   | admission =>
@@ -99,7 +105,8 @@ private theorem failureRoute {s t : RuleRunner.State} {p event id why}
 private theorem gapFailureRoute {s t : RuleRunner.State} {p event id why}
     (label : FailureLabel event id why) (edge : RuleRunner.Step Original s p (.gap (.fleet event)) t) :
     ∃ ticket, s.fleet.pending id ticket ∧ t.fleet.fleet.engine.failures id = some why ∧
-      (world t).daemon.attempts id = some ⟨ticket.key, ticket.role, .ended⟩ := by
+      (world t).daemon.attempts id = some ⟨ticket.key, ticket.role, .ended⟩ ∧
+      (event = .runtimeRefused id → s.fleet.sent id = some ()) := by
   cases edge
   case gap =>
     cases ‹GapControls.Step _ _ _ _ _› with
@@ -124,38 +131,12 @@ private theorem failureLabelRoute (e : RuleRunner.Event) {event : TimedFleet.Eve
   case eligibility =>
     cases failure <;> simp [timedEvent, RuleRunner.Event.capturedFleet, RuleRunner.EligibilityVerdict.event] at seen
 
-theorem runtimeRefusalWasSent (r : Runner Original) (n id : Nat) (seen : Seen r n (.runtimeRefused id)) :
-    (timed (r.state n)).sent id = some () := by
-  have fromTimed {s t : TimedFleet.State} {p} (step : TimedFleet.Step s p (.runtimeRefused id) t) :
-      s.sent id = some () := by cases step; assumption
-  rcases failureLabelRoute (r.event n) (.refused id) seen with plain | tracked
-  · have edge := r.nativeStepAt n _ plain (by intro _ no; cases no)
-    have original : r.policy n = Original := by simp [Runner.policy]
-    rw [original] at edge
-    cases edge
-    case fleet => exact fromTimed (Audit.originalStep (by assumption))
-    case admission =>
-      cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first | exact fromTimed (by assumption) | contradiction
-      cases ‹AdmissionControls.DispatchObservation _ _ _›
-    case parent =>
-      rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with actual | ⟨_, obs⟩
-      · exact fromTimed actual
-      · cases obs
-    case dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
-  · have edge := r.nativeStepAt n _ tracked (by intro _ no; cases no)
-    have original : r.policy n = Original := by simp [Runner.policy]
-    rw [original] at edge
-    cases edge
-    case gap => cases ‹GapControls.Step _ _ _ _ _›; exact fromTimed (by assumption)
-    case gapDropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
-
-#print axioms runtimeRefusalWasSent
-
 private theorem failureAt (r : Runner Original) (n : Nat) {event id why}
     (failure : FailureLabel event id why) (seen : Seen r n event) :
     ∃ actual, (timed (r.state n)).pending id actual ∧
       (fleet (r.state (n + 1))).engine.failures id = some why ∧
-      (world (r.state (n + 1))).daemon.attempts id = some ⟨actual.key, actual.role, .ended⟩ := by
+      (world (r.state (n + 1))).daemon.attempts id = some ⟨actual.key, actual.role, .ended⟩ ∧
+      (event = .runtimeRefused id → (timed (r.state n)).sent id = some ()) := by
   have policy : r.policy n = Original := by simp [Runner.policy]
   rcases failureLabelRoute (r.event n) failure seen with plain | gap
   · have step := r.nativeStepAt n _ plain (by intro a bad; cases bad)
@@ -165,6 +146,13 @@ private theorem failureAt (r : Runner Original) (n : Nat) {event id why}
     rw [policy] at step
     exact gapFailureRoute failure step
 
+theorem runtimeRefusalWasSent (r : Runner Original) (n id : Nat) (seen : Seen r n (.runtimeRefused id)) :
+    (timed (r.state n)).sent id = some () := by
+  obtain ⟨_, _, _, _, sent⟩ := failureAt r n (.refused id) seen
+  exact sent rfl
+
+#print axioms runtimeRefusalWasSent
+
 /-- A local timeout records the exact sent ticket's conclusive failure,
 without inventing a successful runtime receipt. -/
 theorem timeoutSettlesExactTicket (r : Runner Original) (input : InputTrace) (n id : Nat)
@@ -172,7 +160,7 @@ theorem timeoutSettlesExactTicket (r : Runner Original) (input : InputTrace) (n 
     (sent : (timed (r.state n)).sent id = some ())
     (noPriorFailure : (fleet (r.state n)).engine.failures id = none)
     (seen : Seen r n (.timeout id)) : StartSettled r (project r input) n id ticket := by
-  obtain ⟨actual, pending, recorded, ended⟩ := failureAt r n (.timeout id) seen
+  obtain ⟨actual, pending, recorded, ended, _⟩ := failureAt r n (.timeout id) seen
   have same := Option.some.inj (pending.1.symm.trans stored)
   subst actual
   exact Or.inr (Or.inr ⟨noPriorFailure, ended, Or.inl ⟨seen, sent, recorded⟩⟩)
@@ -183,7 +171,7 @@ theorem refusalSettlesExactTicket (r : Runner Original) (input : InputTrace) (n 
     (sent : (timed (r.state n)).sent id = some ())
     (noPriorFailure : (fleet (r.state n)).engine.failures id = none)
     (seen : Seen r n (.runtimeRefused id)) : StartSettled r (project r input) n id ticket := by
-  obtain ⟨actual, pending, recorded, ended⟩ := failureAt r n (.refused id) seen
+  obtain ⟨actual, pending, recorded, ended, _⟩ := failureAt r n (.refused id) seen
   have same := Option.some.inj (pending.1.symm.trans stored)
   subst actual
   exact Or.inr (Or.inr ⟨noPriorFailure, ended, Or.inr ⟨seen, sent, recorded⟩⟩)
@@ -217,7 +205,7 @@ theorem sentUnprotectedCannotRemainPending (r : Runner Original) (boot : Boots r
     have later := Nat.le_trans afterN afterReady
     exact ⟨j, Nat.le_trans afterK afterReady, stays j later, sentBitPersists r n id sent j later,
       Nat.le_trans elapsed (monotone ready j afterReady), unprotected j later, quiet, keeps j later, connected⟩)
-  obtain ⟨actual, old, _, ended⟩ := failureAt r m (.timeout id) fired
+  obtain ⟨actual, old, _, ended, _⟩ := failureAt r m (.timeout id) fired
   have same : actual = ticket := Option.some.inj (old.1.symm.trans (stays m after).1)
   subst actual
   have distinct := Option.some.inj (ended.symm.trans (stays (m + 1) (by omega)).2.2)
