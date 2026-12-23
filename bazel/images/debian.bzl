@@ -46,10 +46,12 @@ debian_image_debs = repository_rule(
     },
 )
 
+_TAR = "@tar.bzl//tar/toolchain:type"
+
 _MERGED_USR = "bin sbin lib lib32 lib64 libx32"
 
 def _merged_usr_layer_impl(ctx):
-    tar = ctx.toolchains["@tar.bzl//tar/toolchain:type"]
+    tar = ctx.toolchains[_TAR]
     layer = ctx.actions.declare_file(ctx.label.name + ".tar")
     ctx.actions.run_shell(
         command = r"""
@@ -59,15 +61,14 @@ rewrite=()
 for dir in $4; do
     top=$(printf '%s\n' "$listing" | awk -v name="./$dir" '$1 == name')
     if [ -z "$top" ] || [[ "$top" == *" type=dir"* ]]; then
-        exact=(-s "|^\(\./\)\{0,1\}$dir$|\1usr/$dir|S")
+        to="\1usr/$dir"
     elif [[ "$top" == *" type=link"* && "$top " == *" link=usr/$dir "* ]]; then
-        exact=(-s "|^\(\./\)\{0,1\}$dir$||S")
+        to=""
     else
         echo "$2: $top is neither a directory nor the base's usr/$dir link" >&2
         exit 1
     fi
-    # A hard link's target is a member name, which -s rewrites too, so the link follows it.
-    rewrite+=(-s "|^\(\./\)\{0,1\}$dir/|\1usr/$dir/|S" "${exact[@]}")
+    rewrite+=(-s "|^\(\./\)\{0,1\}$dir/|\1usr/$dir/|S" -s "|^\(\./\)\{0,1\}$dir$|$to|S")
 done
 "$1" -cf "$3" "${rewrite[@]}" "@$2"
 """,
@@ -83,11 +84,11 @@ done
 _merged_usr_layer = rule(
     implementation = _merged_usr_layer_impl,
     attrs = {"packages": attr.label(allow_single_file = [".tar"], mandatory = True)},
-    toolchains = ["@tar.bzl//tar/toolchain:type"],
+    toolchains = [_TAR],
 )
 
 def _merged_usr_test_impl(ctx):
-    tar = ctx.toolchains["@tar.bzl//tar/toolchain:type"]
+    tar = ctx.toolchains[_TAR]
     run = ctx.actions.declare_file(ctx.label.name + ".sh")
     ctx.actions.write(
         output = run,
@@ -100,7 +101,10 @@ def _merged_usr_test_impl(ctx):
         ),
         is_executable = True,
     )
-    runfiles = ctx.runfiles(files = [ctx.file._check, ctx.file.packages] + ctx.files.layers, transitive_files = tar.default.files)
+    runfiles = ctx.runfiles(
+        files = [ctx.file._check, ctx.file.packages] + ctx.files.layers,
+        transitive_files = depset(transitive = [tar.default.files, ctx.attr._pins[DefaultInfo].files]),
+    )
     return [DefaultInfo(executable = run, runfiles = runfiles)]
 
 _merged_usr_test = rule(
@@ -109,8 +113,9 @@ _merged_usr_test = rule(
         "layers": attr.label_list(allow_files = True, mandatory = True),
         "packages": attr.label(allow_single_file = [".tar"], mandatory = True),
         "_check": attr.label(default = "//bazel/images:merged-usr-check.sh", allow_single_file = True),
+        "_pins": attr.label(default = "//:bazel_pins"),
     },
-    toolchains = ["@tar.bzl//tar/toolchain:type"],
+    toolchains = [_TAR],
     test = True,
 )
 
