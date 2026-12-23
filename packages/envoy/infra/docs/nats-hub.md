@@ -75,9 +75,35 @@ failed. Do not send another delete after that result or after `delete_unconfirme
 belongs to a new consumer, the command does not delete it again.
 
 An open generation-1 give-up remains in the audit history even if generation 2 handles the same
-wake. The daemon refuses to replay the old give-up. After verifying generation 2 applied the
-same message (match the stream identity, sequence and broker timestamp), find the old give-up ID
-in `legion state` and close that record only:
+wake. The daemon refuses to replay the old give-up. Before discarding it, verify that generation 2
+applied the same broker message. For example, a generation-2 replay closed as `applied` records
+its event ID and broker coordinates in `intake_failures`. A broker acknowledgement is not proof of
+application; `processed_events` alone does not identify the consumer, stream, or generation.
+`legion state` does not identify the stream or generation of a give-up. Do not use it to choose an ID.
+
+From the repository root, use `psql` on the project's database to run the
+[read-only lookup](../../../daemon/internal/record/testdata/wake_discard_id.sql). Set the `project`,
+`stream_id`, `stream_seq`, `stored_at`, and `applied_event_id` variables from the verified evidence.
+Use the broker's UTC timestamp in RFC 3339 form (for example, `2000-01-01T00:00:00.123456789Z`),
+without rounding its fractional seconds. The query truncates it to the precision used by the failure
+store. It checks the committed application mark and returns an ID only if the exact broker message
+has one open give-up and that give-up belongs to generation 1.
+
+```sql
+\set ON_ERROR_STOP on
+begin read only;
+set local legion.discard_project = :'project';
+set local legion.discard_stream_id = :'stream_id';
+set local legion.discard_stream_seq = :'stream_seq';
+set local legion.discard_stored_at = :'stored_at';
+set local legion.discard_applied_event_id = :'applied_event_id';
+\i packages/daemon/internal/record/testdata/wake_discard_id.sql
+commit;
+```
+
+If the applied-wake evidence is missing, the query fails, or it returns zero or more than one row,
+do not discard anything. Otherwise set `OLD_GIVE_UP_ID` to the one returned ID and close only that
+record:
 
 ```sh
 legion intake discard --operator-token-file "$OPERATOR_TOKEN_FILE" \
@@ -88,19 +114,23 @@ Do not discard by consumer or sequence range. A superseded wake that was not app
 duplicate; retain its give-up for investigation.
 
 Do not downgrade to a daemon that cannot read wake generations after a supersession. Before
-selecting an older release, read the project's database. Reject that release if this query
-returns true, or if the read cannot establish that the database has no supersession:
+selecting an older release, stop every daemon on the database and keep it stopped through the
+check and any schema rollback. Prevent newer daemons from starting between the check and the
+older release's startup. Reject the older release if this read returns true or is inconclusive:
 
 ```sql
 select exists (select 1 from wake_trust where record_generation > 1)
     or exists (select 1 from wake_trust_history);
 ```
 
-The database way back rejects the same two states. This check is manual because
+If the query returns false and the upgrade migration is present, run its
+[schema rollback](../../../daemon/internal/store/migrations/20261223144944_wake_record_generation.up.sql#L5-L25)
+before starting the older binary; older releases need the earlier failure key. The schema rollback
+refuses both superseded states. This precheck is manual because
 [`Migrate`](../../../daemon/internal/platform/pg/migrate.go#L30-L58) applies known missing migrations
 but does not reject unknown recorded versions; old pods can meet a newer schema during a rolling
 deploy. Do not bypass the check by changing only the image. After a supersession, keep the schema
-and reject every downgrade below the release that supports wake generations.
+and use a release that supports wake generations.
 
 ## What `gcp:NatsHub` deploys
 

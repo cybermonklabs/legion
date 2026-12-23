@@ -368,6 +368,7 @@ go_test(
         "verifying_beneath_test.go",
         "waiting_line_parts_test.go",
         "waiting_line_priority_test.go",
+        "wake_discard_test.go",
         "worker_claim_test.go",
         "worker_event_test.go",
         "worker_order_test.go",
@@ -383,6 +384,7 @@ go_test(
         "//packages/contracts:fixtures/dedupe-keys.json",  # keep
         # TestEveryRecordStatementThatReadsClaimsUsesItsIndex reads the store's list of callers.
         "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
+        "testdata/wake_discard_id.sql",  # keep
     ],
     deadline = 900,  # keep
     embed = [":record"],
