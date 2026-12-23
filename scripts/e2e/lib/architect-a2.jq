@@ -6,6 +6,8 @@ $record[0] as $work
 | (events("work.session_requested")) as $starts
 | (events("work.report_recorded")) as $reports
 | (events("pull_request.finalized")) as $finalized
+| (events("request.answered") | map(select(.payload.request_kind == "delivery_set" and
+    .payload.answer == "committed" and .payload.result.record_revision == $work.delivery_set.record_revision)) | last) as $binding
 | (events("request.answered") | map(select(.payload.reason == "close_basis_unmet"))) as $refusals
 | (events("issue.close_basis") | map(select(.payload.holds))) as $passing_basis
 | (events("issue.status_changed") | map(select(.payload.new_status == "done"))) as $closed
@@ -57,7 +59,11 @@ $record[0] as $work
     any($work.reports[]; .request_id == $merger[0].request_id and .evidence.end_commit == $delivery[0].merged_commit) and
     $finalized[0].event_seq < $merge_report[0].event_seq;
     "the bound pull request did not finalize as a protected merge followed by the merger report")
-| require(any($refusals[]; .event_seq < $finalized[0].event_seq and
+| require($binding != null and $binding.event_seq < $finalized[0].event_seq and
+    for_request($starts; $merger[0])[0].event_seq < $binding.event_seq and
+    for_request($starts; $retro[0])[0].event_seq < $binding.event_seq;
+    "delivery was not bound after both role requests and before the merge")
+| require(any($refusals[]; $binding.event_seq < .event_seq and .event_seq < $finalized[0].event_seq and
     any(.payload.result.unmet[]; .condition == "after_merge") and
     any(.payload.result.unmet[]; .condition == "delivery")) and
     any($refusals[]; .event_seq > $finalized[0].event_seq and .event_seq < $merge_report[0].event_seq and
