@@ -1,6 +1,3 @@
-// machine_requester_test.go drives the authority of a session a machine enrolled under the
-// launcher credential its Google identity token's exchange minted: its fleet's service, and no
-// person's.
 package requests
 
 import (

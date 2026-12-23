@@ -7,34 +7,8 @@ import (
 	"time"
 )
 
-// phaseEntryVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const phaseEntryVersion = 20261111225552
 
-// 20261111225552 puts the phase entry where the assignment stood, and takes the assignment away:
-// phases.entry and phases.entry_task hold the number of the work a role is owed and that work,
-// claims.given_entry and claims.served_entry hold what the claim was queued and what its worker
-// confirmed, and pending_task_deliveries.entry carries the number from the start row to the
-// claim. The three columns the token lived in — phases.assignment, claims.serving_assignment and
-// pending_task_deliveries.assignment — are dropped by the migration's last three statements, so
-// a reader of this record finds one model and not two.
-//
-// The negative control is the daemon's own write before the migration, which names the entry and
-// is refused, and the three reads of the dropped columns afterwards, each of which the database
-// answers that the column does not exist.
-//
-// The fill is read on rows the release before this one left: a phases row holding an assignment
-// is a role that was handed work, so it is at entry 1, and the work of that entry is the task of
-// the start row the issue still owes it; the claim whose serving_assignment is that same token
-// took that work, so it was given it and served it; and the delivery carrying the token is that
-// work in flight.
-//
-// Three things the entry does not replace are read back after the migration, because the rules
-// that hold the fleet together are weighed against them: the outbox write mark, which admit's
-// stopOutlivedStart compares with the mark a retirement stamps on the claim; the start row's
-// needsSlot flag, which the admission cap and the waiting line are read from (record.OwedStart);
-// and claims.delivered_rows, which holds a person's recorded decision to the claim that was told
-// it and guards a delivery that carries no entry against being queued twice.
 func TestThePhaseEntryColumnsReplaceTheAssignmentColumnsWith20261111225552(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -58,10 +32,6 @@ func TestThePhaseEntryColumnsReplaceTheAssignmentColumnsWith20261111225552(t *te
 			t.Fatalf("record before the migration: %v", err)
 		}
 	}
-	// The start the issue still owes its implementer: the row the waiting line orders the issue
-	// by and the row the fill reads entry 1's work from. It carries the token the implementer's
-	// phases row names, as every start that release wrote carried the token of the entry it
-	// handed (its workflow started, through StartOrOwe), because the fill matches the row by it.
 	var owedRow, owedMark int64
 	if err := store.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 		values ('supervise', 'LEGION-208', $1, 0, now(), '') returning id, write_mark`,
@@ -74,8 +44,6 @@ func TestThePhaseEntryColumnsReplaceTheAssignmentColumnsWith20261111225552(t *te
 		t.Fatalf("record the row the claim queued a task from: %v", err)
 	}
 
-	// The write the daemon makes once a transition raises an entry, against the schema before the
-	// migration: the row the migration exists for.
 	_, err := store.Pool().Exec(ctx, "update phases set entry = 1 where issue = 'LEGION-208' and role = 'implementer'")
 	if err == nil || !strings.Contains(err.Error(), "entry") {
 		t.Fatalf("raising a phases row's entry before the migration = %v, want the column to be unknown", err)

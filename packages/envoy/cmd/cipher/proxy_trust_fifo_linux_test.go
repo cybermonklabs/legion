@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// pipeOpens watches path for opens (inotify IN_OPEN) and answers a function that reports whether
-// any open happened since the watch began.
 func pipeOpens(t *testing.T, path string) func() bool {
 	t.Helper()
 	fd, err := syscall.InotifyInit1(syscall.IN_NONBLOCK | syscall.IN_CLOEXEC)
@@ -35,11 +33,6 @@ func pipeOpens(t *testing.T, path string) func() bool {
 	}
 }
 
-// TestProxyRootsTrustedDoesNotOpenANamedPipeItLooksAt: the skip decision looks at a trust file
-// before it opens it, and opens no named pipe that is there when it looks. Opening one would let a
-// writer waiting in its own open go on, and its bytes would then go to a reader that closes them
-// unread: a pipe's bytes can be read once, and the bundle writer reads them after the decision.
-// The control opens the same pipe without waiting, and the watch sees that open.
 func TestProxyRootsTrustedDoesNotOpenANamedPipeItLooksAt(t *testing.T) {
 	t.Parallel()
 	root := proxyTestRoot(t, "test proxy root")

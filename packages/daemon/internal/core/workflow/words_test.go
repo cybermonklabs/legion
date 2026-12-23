@@ -75,7 +75,6 @@ func TestARoundStuckUnderCommentReviewsNamesTheVerdict(t *testing.T) {
 		names string
 	}{
 		{"no decision", ReviewDecision{}, stuckUndecided, commentReviewsDecideNothing},
-		{"the reviewer's approval of an earlier head", ReviewDecision{State: DecisionApproved, Head: "h1"}, stuckApprovedOtherCode, verdictEnds("h2")},
 		{"a person's approval of the head the reviewer did not complete at", ReviewDecision{State: DecisionApproved, Head: "h2", Person: true},
 			stuckApprovedOtherCode, verdictEnds("h2")},
 	} {

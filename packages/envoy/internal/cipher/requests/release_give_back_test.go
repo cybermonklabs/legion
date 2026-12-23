@@ -1,8 +1,3 @@
-// packages/envoy/internal/cipher/requests/release_give_back_test.go
-// A release that fails after it minted a GitHub App token for one of the grant's names hands that
-// token to nobody, so it gives it back to GitHub (Machine.GiveBacks): driven against the airlock's
-// GitHub stand-in through the broker's real github-app minter, with the fixture of
-// profile_check_test.go's helpers.
 package requests_test
 
 import (

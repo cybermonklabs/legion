@@ -40,7 +40,9 @@ func newCodeFlowFor(t *testing.T) (*oidctest.Issuer, *CodeFlow) {
 func newCodeFlowForDomain(t *testing.T, domain string) (*oidctest.Issuer, *CodeFlow) {
 	t.Helper()
 	issuer := oidctest.New(t)
-	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), flowClientID, flowClientSecret, flowRedirect)
+	key := sharedIssuerKey(t, "signing-key")
+	issuer.Publish(key)
+	issuer.EnableCodeFlow(key, flowClientID, flowClientSecret, flowRedirect)
 	return issuer, NewCodeFlow(issuer.URL(), flowClientID, flowClientSecret, domain, WithWaitArm(testwait.BoundArm(t)))
 }
 
