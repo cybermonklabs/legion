@@ -29,7 +29,8 @@ private def admitted (s : RuleRunner.State) (e : Admission.Action) (next : Admis
 noncomputable def releasedOld (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := resumedAfterStop merge
   let a := (fleet s).admission
-  admitted s (.release 3) { a with occupied := a.occupied.filter (·.key.issue != 0)
+  admitted s (.release 3) { a with
+    occupied := a.occupied.filter (·.key.issue != 0)
     world := { a.world with daemon := { a.world.daemon with slots := a.world.daemon.slots.filter (· != 0) } } }
 
 noncomputable def readmitEligible (merge : OpaqueMerge.State) : RuleRunner.State :=
@@ -43,14 +44,16 @@ noncomputable def readmitEligible (merge : OpaqueMerge.State) : RuleRunner.State
 noncomputable def readmitReserved (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := readmitEligible merge
   let a := (fleet s).admission
-  admitted s (.reserve 4) { a with occupied := reservation :: a.occupied
+  admitted s (.reserve 4) { a with
+    occupied := reservation :: a.occupied
     requests := put a.requests 4 (some reservation)
     world := { a.world with daemon := { a.world.daemon with slots := 0 :: a.world.daemon.slots } } }
 
 noncomputable def readmissionFork (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := readmitReserved merge
   let a := (fleet s).admission
-  admitted s (.reply 4) { a with world := (a.answer reservation).2
+  admitted s (.reply 4) { a with
+    world := (a.answer reservation).2
     replies := put a.replies 4 (some (a.answer reservation).1) }
 
 private theorem resumedFound (merge : OpaqueMerge.State) :

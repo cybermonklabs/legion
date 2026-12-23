@@ -53,8 +53,9 @@ private def answered (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State
   let f := fleet s
   capture s (.terminal (.answer 2)) (if bad then
     { f with finalReplies := put f.finalReplies 2 (some .refused), refusalActs := put f.refusalActs 2 (some 0) }
-    else f.applyTerminal { f.terminal with engine := { f.engine with world := closeWorld (world s) }
-                                          replies := put f.finalReplies 2 (some .committed) })
+    else f.applyTerminal { f.terminal with
+      engine := { f.engine with world := closeWorld (world s) }
+      replies := put f.finalReplies 2 (some .committed) })
 
 private theorem modesAfterRootWrite (s : RuleRunner.State) (row : Issue)
     (original : (world s).dispatch.issues 0 = some row)
@@ -84,7 +85,9 @@ private theorem independent : passed.independentEvidence delivery := by
       simp [NativeFinalization.State.isImplementer, passed, NativeFinalization.State.setPass, candidate,
         authored, NativeFinalization.State.addImplementer, put, NativeFinalization.TaskKey.mk.injEq, same] at implemented
   subst task
-  exact ⟨5, rfl, by decide⟩
+  refine ⟨5, rfl, ?_⟩
+  change 5 ∉ [4]
+  simp
 
 private def rules (bad : Bool) : Rules := (if bad then LaunchProfile.forcedClose else LaunchProfile.original).rules
 
@@ -242,7 +245,7 @@ theorem configuredReadyCloseFork (merge : OpaqueMerge.State) :
       (.fleet (.base (.terminal (.answer 2)))) (answered merge true) ∧
     (fleet (answered merge true)).finalReplies 2 = some .refused := by
   refine ⟨isReady merge, rfl, rfl, answerReady merge false, ?_, answerReady merge true, rfl⟩
-  exact ⟨_, rfl, rfl⟩
+  exact ⟨{ verifiedRow with row := verifiedRow.row.edit .done true, closed := some root }, rfl, rfl, rfl⟩
 
 def closeTapeState (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) : RuleRunner.State :=
   if n ≤ 8 then architectTapeState merge n else
