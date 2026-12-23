@@ -278,10 +278,6 @@ func TestCopyHeaderBound(t *testing.T) {
 		}
 	}
 
-	// The TypeScript twins compute each budget as a JavaScript number, exact up to JSONSequenceMax,
-	// so both languages refuse a source limit whose budget passes it. Each budget has a vector at
-	// the largest limit it takes at caps of 1 and 64, or one vector, which names no cap, where it
-	// reads none.
 	type budgetFunc = func(sourceLimit int64, contextCap int) (int64, error)
 	budgets := map[string]struct {
 		budget budgetFunc
@@ -358,9 +354,6 @@ func TestCopyHeaderBound(t *testing.T) {
 		}
 	}
 
-	// The item bound is the codec's own: an envelope at the source limit and a subject at the
-	// subject bound whose every byte takes JSON's longest escape encode to exactly the bound, and
-	// a page of the longest metadata and that item fills the page budget exactly.
 	const sourceLimit = 65537
 	item := native.StoredReadItem{
 		Seq:      native.JSONSequenceMax,
