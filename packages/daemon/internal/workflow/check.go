@@ -125,13 +125,6 @@ func (e *Engine) mergeOf(issue record.Issue, pr record.PullRequest) record.Merge
 	return pr.MergeSnapshot()
 }
 
-func (e *Engine) carriedMerge(issue record.Issue, carrier record.PullRequest) record.Merge {
-	if carrier.Issue == issue.Key {
-		return e.mergeOf(issue, carrier)
-	}
-	return carrier.MergeSnapshot()
-}
-
 func (e *Engine) checksMerge(check record.ProductionCheck, merge record.Merge) bool {
 	return e.sameRepository(check.Repo, merge.Repo) && check.Number == merge.Number &&
 		(check.MergeSHA == "" || merge.SHA == "" || check.MergeSHA == merge.SHA)

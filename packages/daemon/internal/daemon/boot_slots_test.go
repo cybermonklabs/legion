@@ -184,11 +184,13 @@ const sharedReturnReportsFenceMigration = 20261222161205
 
 const workerEventsFenceMigration = 20261223023410
 
+const flowRunsMigration = 20261223063823
+
 const idleReleaseRemovedMigration = 20261223203741
 
 func withheldWithTheFence(version int) bool {
 	return version == treeFenceMigration || version == sharedReturnReportsFenceMigration ||
-		version == blockerMergeReadsMigration || version == workerEventsFenceMigration ||
+		version == blockerMergeReadsMigration || version == workerEventsFenceMigration || version == flowRunsMigration ||
 		version >= idleReleaseRemovedMigration
 }
 
@@ -206,6 +208,7 @@ func namesWithheldWithTheFence(t *testing.T) []string {
 	}
 	return names
 }
+
 func storeWithholding(t *testing.T, database string, versions ...int) (*store.Store, string) {
 	t.Helper()
 	dsn := testdb.Database(t, database)

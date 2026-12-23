@@ -76,7 +76,7 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 				Key string `json:"key"`
 			}
 			dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/issues", map[string]any{
-				"project": r.cfg.Project, "title": issue.name, "spec": issue.name + "\n",
+				"project": r.cfg.Project, "title": issue.name, "spec": issue.name + "\n", "force": true,
 			}, &made, asPerson)
 			if made.Key != issue.key {
 				t.Fatalf("Dispatch made %s, want the rig's issue %s", made.Key, issue.key)

@@ -75,7 +75,6 @@ type Settings struct {
 	Capabilities                            CapabilitiesSettings       `json:"capabilities"`
 	WorkerBackends                          map[string]string          `json:"worker_backends"`
 	RoleConfigFiles                         map[string][]string        `json:"role_config_files"`
-	RolePromptFiles                         map[string]string          `json:"role_prompt_files,omitempty"`
 	Models                                  []string                   `json:"models,omitempty"`
 	WorkerStallBackstopHours                map[string]float64         `json:"worker_stall_backstop_hours,omitempty"`
 	RepositoryRenames                       []RepositoryRenameSettings `json:"repository_renames"`
@@ -409,12 +408,6 @@ func SettingsOf(cfg config.Config) Settings {
 	}
 	for role, files := range cfg.RoleConfigFiles {
 		settings.RoleConfigFiles[string(role)] = stringsOf(files)
-	}
-	if len(cfg.RolePromptFiles) > 0 {
-		settings.RolePromptFiles = make(map[string]string, len(cfg.RolePromptFiles))
-		for role, file := range cfg.RolePromptFiles {
-			settings.RolePromptFiles[string(role)] = file.PathShown(role)
-		}
 	}
 	for role, bound := range cfg.WorkerStallBackstops {
 		if settings.WorkerStallBackstopHours == nil {

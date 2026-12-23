@@ -82,7 +82,6 @@ go_test(
     tags = [
         "x86_64",
     ],  # keep
-    # TestMain's fixtures run jj (fixtureenv): the declared tool, first on PATH.
     tools = ["jj"],  # keep
     deps = [
         "//packages/daemon/internal/admit",
@@ -175,7 +174,6 @@ go_test_part(
     deadline = 60,
     services = [],
     tags = ["x86_64"],
-    # The package's fixtures run jj (fixturegit): the declared tool, first on PATH.
     tools = ["jj"],
     x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
 )

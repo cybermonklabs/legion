@@ -796,77 +796,43 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		closeMessage(t, rig, waitChild, request, "a-person", true)
 	})
 
-	for _, tc := range []struct {
-		name         string
-		unfollowable bool
-	}{
-		{name: "a merged child parked in verifying while its check runs keeps its checking role and its pod"},
-		{name: "a merged child parked in verifying while its check runs keeps them where its stacked merge cannot be followed", unfollowable: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newWaitRig(t, claim.RoleTester)
-			lingeringRoot(t, rig)
-			rig.seedChild(waitChild, phase.Merging, "retro")
-			rig.mergeChild()
-			rig.stands(waitChild, phase.Verifying, "testing")
-			rig.seedCheck(waitChild, waitGeneration, waitChildMerge, "")
-			if tc.unfollowable {
-				stacked := recordedPR(t, rig.pool, waitChild)
-				if _, err := rig.pool.Exec(t.Context(), "update pull_requests set base = $3, merged_into_issue_base = true, merged_at = null where repo = $1 and number = $2",
-					stacked.Repo, stacked.Number, "legion/"+waitRoot); err != nil {
-					t.Fatal(err)
-				}
-				var (
-					merged *record.PullRequest
-					path   stackedCheckPath
-				)
-				seedRecord(t, rig.pool, func(tx pgx.Tx) (err error) {
-					if merged, err = record.NewStore().MergePullRequestRow(t.Context(), tx, waitChild); err != nil || merged == nil {
-						return err
-					}
-					paths, err := rig.engine.checkPathsAtClose(t.Context(), tx, []*record.PullRequest{merged})
-					if err != nil {
-						return err
-					}
-					path = paths[0]
-					return nil
-				})
-				if merged == nil || merged.State != record.PullRequestMerged || !merged.MergedIntoIssueBase || path.carrier != nil || path.waitFor != "" {
-					t.Fatalf("%s's merge pull request = %+v with the close's path %+v, want a merge into another issue's branch whose recorded merges cannot be followed",
-						waitChild, merged, path)
+	t.Run("a merged child parked in verifying while its check runs keeps its checking role and its pod", func(t *testing.T) {
+		t.Parallel()
+		rig := newWaitRig(t, claim.RoleTester)
+		lingeringRoot(t, rig)
+		rig.seedChild(waitChild, phase.Merging, "retro")
+		rig.mergeChild()
+		rig.stands(waitChild, phase.Verifying, "testing")
+		rig.seedCheck(waitChild, waitGeneration, waitChildMerge, "")
+		sessionEnds := func(checker bool) int {
+			count := 0
+			for _, row := range superviseRowsOf(t, rig.pool, waitChild, "end_session") {
+				if (row.Role == claim.RoleTester) == checker {
+					count++
 				}
 			}
-			sessionEnds := func(checker bool) int {
-				count := 0
-				for _, row := range superviseRowsOf(t, rig.pool, waitChild, "end_session") {
-					if (row.Role == claim.RoleTester) == checker {
-						count++
-					}
-				}
-				return count
-			}
-			checkers, others, pods := sessionEnds(true), sessionEnds(false), len(issueSuspensions(t, rig.pool, waitChild))
-			backlog := closedBy("a-person", 2)
-			backlog.Status, backlog.Type = "backlog", "issue.updated"
-			rig.observe(backlog)
-			if got := rig.issue(waitChild); got.Phase != phase.Done || got.Status != "backlog" {
-				t.Fatalf("%s after a-person's backlog stands in %s with status %s, want it parked at done", waitChild, got.Phase, got.Status)
-			}
-			if got := sessionEnds(true); got != checkers {
-				t.Errorf("the session ends of %s's checking role after a-person's backlog = %d, want %d: the park keeps its running check", waitChild, got, checkers)
-			}
-			if got := sessionEnds(false); got <= others {
-				t.Errorf("the session ends of %s's other roles after a-person's backlog = %d, want more than %d: a park ends their sessions", waitChild, got, others)
-			}
-			if got := len(issueSuspensions(t, rig.pool, waitChild)); got != pods {
-				t.Errorf("the issue suspensions of %s after a-person's backlog = %d, want %d: the running check keeps the pod", waitChild, got, pods)
-			}
-			if check := rig.check(waitChild); !check.Open() {
-				t.Errorf("the check of %s after a-person's backlog = %+v, want it open", waitChild, check)
-			}
-		})
-	}
+			return count
+		}
+		checkers, others, pods := sessionEnds(true), sessionEnds(false), len(issueSuspensions(t, rig.pool, waitChild))
+		backlog := closedBy("a-person", 2)
+		backlog.Status, backlog.Type = "backlog", "issue.updated"
+		rig.observe(backlog)
+		if got := rig.issue(waitChild); got.Phase != phase.Done || got.Status != "backlog" {
+			t.Fatalf("%s after a-person's backlog stands in %s with status %s, want it parked at done", waitChild, got.Phase, got.Status)
+		}
+		if got := sessionEnds(true); got != checkers {
+			t.Errorf("the session ends of %s's checking role after a-person's backlog = %d, want %d: the park keeps its running check", waitChild, got, checkers)
+		}
+		if got := sessionEnds(false); got <= others {
+			t.Errorf("the session ends of %s's other roles after a-person's backlog = %d, want more than %d: a park ends their sessions", waitChild, got, others)
+		}
+		if got := len(issueSuspensions(t, rig.pool, waitChild)); got != pods {
+			t.Errorf("the issue suspensions of %s after a-person's backlog = %d, want %d: the running check keeps the pod", waitChild, got, pods)
+		}
+		if check := rig.check(waitChild); !check.Open() {
+			t.Errorf("the check of %s after a-person's backlog = %+v, want it open", waitChild, check)
+		}
+	})
 }
 
 func closeMessages(t *testing.T, rig *waitRig, issue string) []string {

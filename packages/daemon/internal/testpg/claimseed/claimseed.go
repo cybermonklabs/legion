@@ -1,6 +1,9 @@
 package claimseed
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 const ClaimColumns = `token, project, tree, issue, role, generation, session, session_file, state, failure,
 	launch_failures, prompt_failures, prompt_retires, uncertain_streak`
@@ -44,12 +47,16 @@ analyze claims;
 analyze issues`
 }
 
-func Over(count int) string {
+func Over(count, own int, project string) string {
+	if project == "" || strings.Trim(project, "abcdefghijklmnopqrstuvwxyz0123456789") != "" {
+		panic(fmt.Sprintf("claimseed: %q is not a project token", project))
+	}
 	return fmt.Sprintf(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 select 'BULK-' || n, 'BULK-' || n, 'BULK', 'bulk issue', 'done', 1, 'done', lpad(n::text, 8, '0'), 0
 from generate_series(1, %[1]d) as n;
 insert into claims (`+ClaimColumns+`)
-select format('legion-bulk-bulk-%%s-planner', n), 'bulk', 'BULK-' || n, 'BULK-' || n, 'planner', 1, 'ses-bulk-' || n, '', 'queued',
+select format('legion-%%s-bulk-%%s-planner', p, n), p, 'BULK-' || n, 'BULK-' || n, 'planner', 1, 'ses-bulk-' || n, '', 'queued',
 	repeat(md5(n::text), 28), 0, 0, 0, 0
-from generate_series(1, %[1]d) as n`, count)
+from generate_series(1, %[1]d) as n,
+	lateral (select case when n <= %[2]d then '%[3]s' else 'bulk' end as p) as o`, count, own, project)
 }

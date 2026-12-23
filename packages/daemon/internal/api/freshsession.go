@@ -26,10 +26,11 @@ const (
 const askAgainLater = "Ask again later; `read_state` (`legion claims list`) shows its state"
 
 var freshSessionOp = agentAction{
-	name:        "a fresh session",
-	invalidRole: "its own agent takes no fresh session",
-	cutsTheTurn: "a fresh session would cut that turn off",
-	reaches:     "A fresh session reaches an agent that is registered, ready or idle, one that is queued or failed, and one whose claim is stored working and that no process stands behind",
+	name:               "a fresh session",
+	invalidRole:        "its own agent takes no fresh session",
+	checksStepStanding: true,
+	cutsTheTurn:        "a fresh session would cut that turn off",
+	reaches:            "A fresh session reaches an agent that is registered, ready or idle, one that is queued or failed, and one whose claim is stored working and that no process stands behind",
 }
 
 func (s *server) claimFreshSession(w http.ResponseWriter, r *http.Request) {

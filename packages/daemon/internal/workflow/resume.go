@@ -20,6 +20,9 @@ import (
 )
 
 func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted) (intake.Result, error) {
+	if err := e.store.InitFlowBoot(ctx, tx, e.cfg.Project, e.now()); err != nil {
+		return intake.Result{}, err
+	}
 	if err := e.takeBootLinks(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
 	}

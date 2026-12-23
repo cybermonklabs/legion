@@ -3,7 +3,8 @@
 A project can be paused and resumed as a whole.
 While it is paused, its daemon admits no issue, and it launches no session and hands none a task, except the controller's while the controller's own pause stands.
 Every other session stops with its conversation kept, and its pod stays.
-Each task, notice, start and wake that arrives meanwhile waits, and a resume lets the held work out through the wake pacing, so a resume starts no wave of sessions that each read their whole context again.
+Each task, notice, start and wake that arrives meanwhile waits for the resume.
+The daemon spreads the released work out only when a positive wake rate is configured.
 A pause is not a drain: it cuts off no turn that runs when it begins.
 To stop one issue's work instead, move the issue to `backlog` in Dispatch, and back to `todo` to start the same work again; `legion claims stop --claim <token>` ends one agent at once.
 
@@ -56,7 +57,8 @@ it reads Dispatch and records what changed, and it tells a role only by a news-o
 The entry sweep's backstop for that news queues no reconcile while the project is paused, and its first tick after the resume queues one for each tree still owed news (`queueOwedDesignNews`, `internal/daemon/design_news.go`).
 The workflow still records what happens.
 A handoff, a review, a CI result or a merge moves its issue's phase as it does while the project runs, and the start that the move writes waits with the other held rows.
-`legion claims stop`, `legion issue status` and the controller's `set_status` still work, because none of them starts a turn, and so does the controller's `stop`, one of the actions on an agent (stop, retry, compact and fresh session of one agent, named by its issue and role), which the daemon serves to the project's controller alone.
+`legion claims stop`, `legion issue status` and the controller's `set_status` still work, because none of them starts a turn.
+The controller's `stop` still works too, with the agent's claim token.
 
 **How each role stops.**
 The pause's transaction asks for the stop of each live role of the project, the controller's under an operator's pause alone: one stop record (`project_pause_stops`, whose stop of the controller names no issue) and one `pause_stop` row in the outbox for each.
@@ -112,7 +114,7 @@ A resume is one transaction and then the daemon's own steps (`store.Resume`, and
 The transaction ends the pause, marks each outbox row the pause holds with the pause (`outbox.held_by_pause`), deletes its `pause_stop` rows that have not run, and cancels each stop that still waits for a turn to end, so that role runs on.
 Then the daemon clears its flag and, in this order:
 
-- posts the end of the pause to every machine of the project (`supervise.ResumePause`), which lets a launch that the gate held into the wake pacing and sends a task that the claim held where it may now go;
+- posts the end of the pause to every machine of the project (`supervise.ResumePause`), which releases the claim's held launch and sends any held task where it may now go;
 
 - applies the resume's fact (`intake.ProjectResumed`).
   Its workflow handler queues the start of each queued owner of an open step in a running tree, the ones the pause stopped among them, on the work of the entry it stands behind or else the phase's resume task, as a daemon's boot does (`workflow.Engine.projectResumed`).
@@ -122,7 +124,9 @@ Then the daemon clears its flag and, in this order:
 
 - wakes every outbox lane of the project with a row, so the starts just queued and the rows the pause held run now.
 
-Every launch goes through the wake pacing where `worker_wakes_per_minute` sets a rate (with `worker_wake_burst`, 1 by default), and at once where none is set, so a resume launches each session it starts once, and never all of them at once.
+Every launch goes through the wake pacing where `worker_wakes_per_minute` sets a rate (with `worker_wake_burst`, 1 by default), and at once where none is set, so a resume launches each session it starts once.
+By default, no wake waits for a pacing turn.
+To spread those starts out, set a positive `worker_wakes_per_minute` and restart the daemon before resuming.
 A role's held rows find it launching or live and are delivered to it.
 A `pause_stop` row whose end its claim decides once the flag is cleared ends nothing and finishes (`supervise.ErrPauseEnded`).
 A role message that a pause held for a role that a pause stopped waits until the role is back and its session holds the role's topic, and then reaches it once (`heldMessageOwed`, `internal/daemon/outbox.go`).
@@ -131,7 +135,7 @@ The row ends undelivered on these events alone: a root's own exit, a failure, a 
 Any other role message to a role with no live session finishes undelivered, as at any other time.
 `wakesWaiting` on `GET /legion/v1/state` lists the launches that still wait in the pacing.
 `legion state` prints them as its `wakes waiting:` line, and the summary of the controller's `read_state` counts them in its `wakes waiting <n>` line, with the moment the next one is due.
-The admission pass promotes issues again, and each launch that it causes takes the same pacing.
+The admission pass promotes issues again, and each launch that it causes follows the same rule.
 
 A long queue at the resume is not reported as stuck.
 The architect-stalled wake reads none of its arms while the project is paused, and after a pause each arm counts its time from no earlier than the end of the latest pause (`stallFloor`, `internal/admit/architect_stall.go`).

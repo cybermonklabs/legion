@@ -897,6 +897,11 @@ func withoutLowestContract(t *testing.T, body []byte) string {
 
 func servedShape(want map[string]any, contract int) {
 	settings := want["settings"].(map[string]any)
+	if contract < entryNumber(flowRunsContract) {
+		if admission, carries := want["admission"].(map[string]any); carries {
+			delete(admission, "flow")
+		}
+	}
 	if contract < entryNumber(claimSuspensionRemovedContract) {
 		want["strandedClaims"] = []any{}
 	}

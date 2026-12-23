@@ -44,6 +44,7 @@ const (
 	ClaimSession             = "session"
 	ClaimPerson              = "person"
 	ClaimPersonPod           = "person_pod"
+	claimSandboxUID          = "sandbox_uid"
 	ClaimService             = "service"
 	ClaimMachine             = "machine"
 	ClaimProjectScope        = "project_scope"
@@ -713,6 +714,11 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 		session.Extra[ClaimPersonPod] = true
 	} else {
 		delete(session.Extra, ClaimPersonPod)
+	}
+	if claims.PersonPod && claims.SandboxUID != "" {
+		session.Extra[claimSandboxUID] = claims.SandboxUID
+	} else {
+		delete(session.Extra, claimSandboxUID)
 	}
 	if bound := p.exchange.introspectorsOf(claims.Principal); bound == "" {
 		delete(session.Extra, ClaimIntrospectors)

@@ -31,10 +31,11 @@ const compactInstructions = "Write the summary as text. " +
 	"Drop the full text of a file you read and the full output of a command that passed."
 
 var compactOp = agentAction{
-	name:        "a compaction",
-	invalidRole: "the controller does not compact its own session",
-	cutsTheTurn: "Oh My Pi refuses a compaction's handoff in that turn",
-	reaches:     "A compaction reaches an agent that is ready or idle",
+	name:               "a compaction",
+	invalidRole:        "the controller does not compact its own session",
+	checksStepStanding: true,
+	cutsTheTurn:        "Oh My Pi refuses a compaction's handoff in that turn",
+	reaches:            "A compaction reaches an agent that is ready or idle",
 }
 
 func (s *server) claimCompact(w http.ResponseWriter, r *http.Request) {

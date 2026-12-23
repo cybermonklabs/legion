@@ -3,7 +3,6 @@ package daemon
 import (
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -61,7 +60,10 @@ func TestTheSpawnOfAnotherProjectsRootArchitectTouchesNoRowOfThatProjectAtItsRea
 		state := r.claim(token).State
 		return state == supervise.StateReady || state == supervise.StateWorking || state == supervise.StateIdle
 	})
-	time.Sleep(2 * time.Second)
+	readyFact := terminalEventID(launched, supervise.StateReady)
+	testwait.Eventually(t, "the spawn's ready fact "+readyFact+" applied", func() bool {
+		return r.count(`select count(*) from processed_events where source = 'supervise' and event_id = $1`, readyFact) == 1
+	})
 
 	after := rowsOf()
 	if _, kept := after[theirs]; !kept {
@@ -193,7 +195,7 @@ func TestThePausesStopOfASpawnOfAnotherProjectsIssueTouchesNoRoleHoldersRowOfTha
 	before := r.outboxRows(issue)
 	r.pauseProject()
 	r.awaitState(token, supervise.StateQueued, "the pause stops the ready spawn")
-	time.Sleep(time.Second)
+	r.settled(token)
 
 	if n, lease := holderRows(); n != 1 || lease != theirLease {
 		t.Errorf("after the pause's stop of the spawn the role_holders_publish rows keyed %s = %d with lease %q, want the other project's daemon's one row with its lease %q",

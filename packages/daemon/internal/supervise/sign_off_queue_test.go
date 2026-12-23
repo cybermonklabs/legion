@@ -262,7 +262,7 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		limiter := wakepace.New(wakeRate, 1, nil)
 		interval := limiter.Interval()
 		if want := 7500 * time.Millisecond; interval != want {
-			t.Fatalf("the interval at the shipped default of %d wakes a minute is %s, want %s", wakeRate, interval, want)
+			t.Fatalf("the interval at %d wakes a minute is %s, want %s", wakeRate, interval, want)
 		}
 		h.deps.WakePace = WakePace{Pacer: NewPacer(limiter, h.deps.Clock), Interval: interval, Rate: wakeRate, Burst: 1}
 		own := queuedClaim()

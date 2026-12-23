@@ -120,6 +120,12 @@ func (r *priorityWakeRig) wantPhase(issue string, want phase.Phase, what string)
 func (r *priorityWakeRig) signedOffIntoMerging() string {
 	r.t.Helper()
 	key := r.rootIn(phase.Accepting)
+	r.signOffIntoMerging(key)
+	return key
+}
+
+func (r *priorityWakeRig) signOffIntoMerging(key string) {
+	r.t.Helper()
 	owner := mustClaimToken(r.t, key, claim.RoleArchitect)
 	seedAcceptanceRun(r.t, r.pool, key, "default", 1, owner, record.RunOpen, r.clock.Now())
 	engine := r.engine()
@@ -127,7 +133,6 @@ func (r *priorityWakeRig) signedOffIntoMerging() string {
 	r.wantPhase(key, phase.Retro, "the owner's sign-off")
 	r.completeRetro(key, "sha-"+key, engine)
 	r.wantPhase(key, phase.Merging, "the retro's completion")
-	return key
 }
 
 func (r *priorityWakeRig) signedOffBeforeTheReview(oldLine bool) string {
@@ -385,8 +390,9 @@ func TestTheMergerStartAfterASignOffTakesTheFirstQueue(t *testing.T) {
 	t.Run("a retired merger with a free token", func(t *testing.T) {
 		t.Parallel()
 		r := newSignOffWakeRig(t)
-		key := r.signedOffIntoMerging()
+		key := r.rootIn(phase.Accepting)
 		merger := r.retiredMerger(key)
+		r.signOffIntoMerging(key)
 		r.clock.advance(testWakeInterval)
 		r.runQueuedStart(key, claim.RoleMerger, phase.Merging)
 		testwait.Eventually(t, "the retired merger's launch", func() bool { return len(r.rt.launches()) > 0 })
@@ -404,8 +410,9 @@ func TestTheMergerStartAfterASignOffTakesTheFirstQueue(t *testing.T) {
 		t.Parallel()
 		r := newSignOffWakeRig(t)
 		displaced := r.displacedRelaunches(20)
-		key := r.signedOffIntoMerging()
+		key := r.rootIn(phase.Accepting)
 		merger := r.retiredMerger(key)
+		r.signOffIntoMerging(key)
 		r.runQueuedStart(key, claim.RoleMerger, phase.Merging)
 		r.wantWaitingInThePacing(merger)
 

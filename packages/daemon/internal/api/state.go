@@ -358,8 +358,13 @@ type ContractView struct {
 	Caller int `json:"caller"`
 }
 
+type FlowAdmission struct {
+	Repositories []record.FlowReading `json:"repositories"`
+	Runs         []record.FlowRun     `json:"runs"`
+}
 type Admission struct {
 	Cap         int                `json:"cap"`
+	Flow        *FlowAdmission     `json:"flow,omitempty"`
 	P0Holders   *int               `json:"p0Holders,omitempty"`
 	P0Bound     *P0BoundView       `json:"p0Bound,omitempty"`
 	Active      []string           `json:"active"`
