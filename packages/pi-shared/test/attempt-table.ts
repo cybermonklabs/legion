@@ -236,6 +236,8 @@ export const ATTEMPT_EVENTS = {
   "handed-save-held":
     "The disk holds every save of the session's turn file in flight, the hand-over's save of the Send's handed record first, until they land.",
   "handed-save-lands": "The saves of the session's turn file the disk held land.",
+  "taken-row-unsaved":
+    "The bridge that takes receipts answers the plain Send's line taken under a row id of its own, whose save this session cannot make, then sends its settled line, which saves that row.",
 } as const;
 
 export type AttemptState = keyof typeof ATTEMPT_STATES;
@@ -1745,6 +1747,7 @@ export const ORDER_EVENTS = [
   "redeliver-unnamed",
   "handed-save-held",
   "handed-save-lands",
+  "taken-row-unsaved",
 ] as const satisfies readonly AttemptEvent[];
 export type OrderEvent = (typeof ORDER_EVENTS)[number];
 /**
@@ -1813,6 +1816,7 @@ export const ORDER_DRIVERS = {
       "redeliver-unnamed",
       "handed-save-held",
       "handed-save-lands",
+      "taken-row-unsaved",
     ],
     stops: 1,
     redeliveriesPerGeneration: [1, 1],
@@ -1921,7 +1925,8 @@ type StoredOutcome =
 interface ModelRequest {
   id: OrderRequestID;
   committed: boolean;
-  purpose: StoredOutcome | "written";
+  /** `taken`: a write receipt that reports the Send taken while its row is not yet saved. */
+  purpose: StoredOutcome | "written" | "taken";
   snapshotAccepted: boolean;
   snapshotSettled: boolean;
   afterNoAcceptance: boolean;
@@ -2036,6 +2041,8 @@ export interface AttemptModel {
   /** The frame is handing the Send over, and its save of the handed record has not landed: no host
    *  has the Send yet, so a Stop meanwhile withdraws it (`stopMayWithdraw`). */
   handSaving: boolean;
+  /** Dispatch holds the host's report that it took the Send, whose written receipt has not come. */
+  takenReported: boolean;
 }
 /** The person's one retry: attempt 2 of the message, an Aside to the same session. */
 export interface RetryModel extends AttemptModel {
@@ -2141,6 +2148,7 @@ function initialAttempt(): AttemptModel {
     earlierOfferUnknown: false,
     withdrawnLateOwed: false,
     handSaving: false,
+    takenReported: false,
   };
 }
 export function initialOrderState(): OrderModelState {
@@ -2672,8 +2680,10 @@ function commitRequest(state: OrderModelState, request: ModelRequest): void {
     request.snapshotSettled = attempt.stored !== "none" || attempt.receipt;
     return;
   }
-  if (request.id.route === "written") attempt.receipt = true;
-  else if (attempt.stored === "none") attempt.stored = request.purpose as StoredOutcome;
+  if (request.id.route === "written") {
+    if (request.purpose === "taken") attempt.takenReported = true;
+    else attempt.receipt = true;
+  } else if (attempt.stored === "none") attempt.stored = request.purpose as StoredOutcome;
 }
 /** The release of a request's answer to its sender: inert for a dead process's request. */
 function answerRequest(
@@ -2724,7 +2734,7 @@ function answerRequest(
 export interface RetryArrival {
   readonly route: OrderRequestRoute;
   readonly generation: OrderGeneration;
-  readonly purpose: StoredOutcome | "written";
+  readonly purpose: StoredOutcome | "written" | "taken";
 }
 let retryArrivalObserver: ((arrival: RetryArrival) => void) | undefined;
 /**
@@ -2947,6 +2957,8 @@ export function nextOrderSteps(
     });
     if (variant.mode === "mod-prompt" && state.restoredHanding === "none")
       candidates.push({ event: "request-not-sent", generation, occurrence: 1 });
+    if (variant.mode === "receipts")
+      candidates.push({ event: "taken-row-unsaved", generation, occurrence: 1 });
     if (variant.mode === "released")
       candidates.push({
         event: "write-not-taken",
@@ -3446,6 +3458,20 @@ export function advanceOrderState(
         addRequest(state, state, "reply", "frame", "stop-error");
       }
       break;
+    case "taken-row-unsaved": {
+      state.used |= gateBits.write;
+      // Claude Code took the line: the take stands though its row did not save, and the plugin
+      // reports it taken; the settled line saves the row within the same step, and the written
+      // receipt goes out beside that report.
+      const held = heldAttempt(state);
+      if (held.ready && !held.withdrawn && !held.written) {
+        held.written = true;
+        held.stopCovered = false;
+        addRequest(state, held, "written", "receipt", "taken");
+        addRequest(state, held, "written", "receipt", "written");
+      }
+      break;
+    }
     case "broker-redeliver":
       state.brokerRedeliveries++;
       state.queue.push("frame");
@@ -4135,6 +4161,8 @@ const effects: Record<OrderEvent, string> = {
     "Hold the frame's hand-over until its save of the handed record lands, and a Stop's answer until its records' save lands after it.",
   "handed-save-lands":
     "Land the held saves: the frame reads the record again and hands the Send over only if it is still handed, so a Stop that withdrew it during the save leaves it unwritten.",
+  "taken-row-unsaved":
+    "Keep the take of a Send whose row save failed, so no Stop withdraws it, and report it taken with its row unsaved; the settled line then saves the row, and its written receipt follows.",
 };
 /** An `/order` cell's state and event, `state/event`, as `modelStateEvents` pairs them. */
 type OrderCellKey = {
@@ -4701,7 +4729,7 @@ export type AttemptSees =
 export type SessionAnswerCommand = "ran" | "refused" | "not_sent" | "not_known";
 export interface AttemptDispatchExpectation {
   readonly accepted: boolean;
-  readonly writeReceipt: "written" | "none";
+  readonly writeReceipt: "written" | "taken" | "none";
   readonly stored: "none" | "withdrawn" | "stop-error" | "reply" | "refusal";
   readonly commandOutcome: "ran" | "refused" | "not_sent" | null;
   readonly commandResult: string | null;
@@ -4746,7 +4774,7 @@ function attemptOutcome(attempt: AttemptModel): AttemptOutcomeExpectation {
     sees,
     dispatch: {
       accepted: attempt.accepted,
-      writeReceipt: attempt.receipt ? "written" : "none",
+      writeReceipt: attempt.receipt ? "written" : attempt.takenReported ? "taken" : "none",
       stored:
         stored === "ran" || stored === "not-sent" || stored === "unknown" || stored === "answered"
           ? "reply"

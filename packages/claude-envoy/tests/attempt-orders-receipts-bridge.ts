@@ -112,13 +112,15 @@ export class ReceiptsBridge {
   }
 
   /** Claude Code took the line, and a sync covered its row: the line's taken answer, where its
-   *  connection still stands, and the `settled` receipt. */
-  take(held: HeldLine): void {
+   *  connection still stands, and the `settled` receipt, each naming the row `row` where Claude
+   *  Code wrote the line under a row id of its own. */
+  take(held: HeldLine, row?: string): void {
     held.answered = true
+    const named = row === undefined ? {} : { row_uuid: row }
     if (!held.socket.destroyed) {
-      held.socket.write(`${JSON.stringify({ id: held.line.id, ok: true })}\n`)
+      held.socket.write(`${JSON.stringify({ id: held.line.id, ok: true, ...named })}\n`)
     }
-    this.#receipt(held.line, { kind: "settled" })
+    this.#receipt(held.line, { kind: "settled", ...named })
   }
 
   /** A Stop withdrew the line untaken: its withdrawn answer, or, where its connection ended, the

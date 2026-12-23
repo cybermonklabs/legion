@@ -798,6 +798,45 @@ for (const [name, labels, observed] of [
   })
 }
 
+// Beside the bridge that takes receipts, Claude Code takes the line under a row id of its own,
+// whose save in this session fails. Claude Code has the Send, so its take stands: the plugin
+// reports it taken with its row unsaved, and once the bridge's settled line saves the row its
+// written receipt replaces that report. A Stop after the take withdraws nothing of it, names
+// nothing, and posts no error reply. Control: the failed row save recording no take, as before.
+for (const [name, labels, stops] of [
+  ["", [], 0],
+  [", and a Stop after it names nothing", ["stop@0.1", "stop-answer@0.1"], 1],
+] as const) {
+  test(`beside a bridge that takes receipts, a Send taken under a row whose save fails keeps its take and shows taken until its row is saved${name}`, async () => {
+    const variant = { kind: "plain", mode: "receipts" } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      "taken-row-unsaved@0.1",
+      ...labels,
+    ])
+    const driver = await ClaudeOrderDriver.start(variant, directory)
+    const result = await runOrder(order, driver)
+    expect(result.observed).toMatchObject({
+      sees: "delivered",
+      written: 1,
+      replyPosts: 0,
+      dispatch: { writeReceipt: "written", stored: "none" },
+    })
+    expect(
+      driver.dispatch.posts
+        .filter((post) => post.route === "written")
+        .map(({ body: { taken } }) => taken ?? null),
+    ).toEqual([{ reason: "row_unsaved" }, null])
+    expect(
+      driver.dispatch.posts
+        .filter((post) => post.route === "stop-answer")
+        .map(({ body: { withdrawn_attempts: named } }) => named),
+    ).toEqual(Array.from({ length: stops }, () => []))
+  })
+}
+
 // In a pane whose released bridge writes each row under an id of its own, only the row's words tie
 // it to the Send. A Send the bridge answers taken takes the row of its words, and gets its write
 // receipt. A Send whose write may have run unseen, its line left unanswered or a restart cutting

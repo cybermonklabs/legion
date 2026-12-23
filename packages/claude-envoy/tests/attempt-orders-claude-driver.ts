@@ -1103,6 +1103,25 @@ export class ClaudeOrderDriver implements HostDriver {
     return Promise.resolve()
   }
 
+  /** Claude Code takes the receipts bridge's line under a row id of its own, whose first save in
+   *  this session fails, and the bridge answers it taken and then sends its settled line. */
+  takenRowUnsaved(): Promise<void> {
+    const held = this.#bridge?.unanswered()[0]
+    if (held === undefined) throw new Error("The bridge holds no line to take")
+    const row = `row-rehanded-${this.#written + 1}`
+    this.#writeRow(row)
+    const state = this.#live.state as unknown as {
+      saveRowUuid(key: string, row: string): Promise<void>
+    }
+    const save = state.saveRowUuid.bind(state)
+    state.saveRowUuid = () => {
+      state.saveRowUuid = save
+      return Promise.reject(new Error("the disk is full"))
+    }
+    this.#bridge?.take(held, row)
+    return Promise.resolve()
+  }
+
   /** The bridge's line of the Send is out of a Stop's reach: on its way to the bridge, or being
    *  taken by Claude Code as the cancel comes. */
   lineUnreached(): Promise<void> {

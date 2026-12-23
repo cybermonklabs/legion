@@ -261,7 +261,7 @@ export interface FakeDispatchOptions {
 }
 export interface DispatchObservation {
   readonly accepted: boolean;
-  readonly writeReceipt: "written" | "none";
+  readonly writeReceipt: "written" | "taken" | "none";
   readonly commandResult: string | null;
   readonly stored: "none" | "withdrawn" | "stop-error" | "reply" | "refusal";
   readonly commandOutcome: "ran" | "refused" | "not_sent" | null;
@@ -273,7 +273,9 @@ interface AttemptRecord {
   /** The mode the attempt was sent in: the person's Send steers, and their retry is an Aside. */
   readonly delivery: "steer" | "aside";
   accepted: boolean;
-  writeReceipt: "pending" | "written" | null;
+  /** `taken`: the host reported the Send taken (`taken` in the write receipt's body) and its
+   *  written receipt has not come yet. */
+  writeReceipt: "pending" | "taken" | "written" | null;
   writtenAt: string | null;
   withdrawn: boolean;
   error: string | null;
@@ -936,8 +938,11 @@ export class FakeDispatch {
           },
         };
       else {
-        record.writeReceipt = "written";
-        record.writtenAt ??= timestamp;
+        const { taken } = request.body;
+        if (typeof taken !== "object" || taken === null) {
+          record.writeReceipt = "written";
+          record.writtenAt ??= timestamp;
+        } else if (record.writeReceipt !== "written") record.writeReceipt = "taken";
         request.answer = this.#acceptedAnswer(record);
       }
     } else if (record.reply !== undefined) {
@@ -1078,7 +1083,10 @@ export class FakeDispatch {
     else if (record.error !== null) stored = "stop-error";
     return {
       accepted: record.accepted,
-      writeReceipt: record.writeReceipt === "written" ? "written" : "none",
+      writeReceipt:
+        record.writeReceipt === "written" || record.writeReceipt === "taken"
+          ? record.writeReceipt
+          : "none",
       stored,
       commandOutcome: record.commandOutcome,
       commandResult: record.commandOutcome === "ran" ? record.commandResult : null,
@@ -1341,6 +1349,9 @@ export interface HostDriver {
   handedSaveHeld?(): Promise<void>;
   /** Land the saves `handedSaveHeld` held. A named event. */
   handedSaveLands?(): Promise<void>;
+  /** The bridge that takes receipts answers the Send's line taken under a row id of its own,
+   *  whose save fails once, then sends its settled line. A named event. */
+  takenRowUnsaved?(): Promise<void>;
   /** Restart as `restartWithinBound` does, where the restore's read of the host's transcript
    *  fails and the next read succeeds. A named event. */
   restartReadFails?(): Promise<void>;
@@ -1530,6 +1541,11 @@ export async function runOrder(order: AttemptOrder, driver: HostDriver): Promise
         case "handed-save-lands":
           if (driver.handedSaveLands === undefined) throw new Error("The host has no held save");
           await driver.handedSaveLands();
+          break;
+        case "taken-row-unsaved":
+          if (driver.takenRowUnsaved === undefined)
+            throw new Error("The host has no taken answer whose row save fails");
+          await driver.takenRowUnsaved();
           break;
         case "restart-read-fails":
           if (driver.restartReadFails === undefined)
