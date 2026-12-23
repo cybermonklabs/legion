@@ -81,7 +81,6 @@ runner_active_dir=
 port_daemon=
 port_listener=
 port_dispatch=
-port_pg=
 port_nats=
 # The run's own loopback address, which claim_nats_host claims in the rig step: NATS and the
 # listener bind there, so a port this run freed before compose bound it is no other stack's to take.
@@ -772,7 +771,7 @@ done &&
 ln -s "$kit/legion" "$work/legion"
 start_docker_postgres
 (umask 077 && printf '%s/legion?sslmode=disable\n' "$pg_url" >"$work/store-dsn")
-note "Postgres on 127.0.0.1:$port_pg (container $rig_postgres_id)"
+note "Postgres on ${pg_url##*@} (container $rig_postgres_id)"
 dispatch_identity_start
 dispatch_broker_start
 claim_nats_host "$work" || fail "no loopback address could be claimed for NATS and the listener (above)"

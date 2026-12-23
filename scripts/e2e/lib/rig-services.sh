@@ -29,22 +29,46 @@ session_environment_names() {
 # run's own that only its user reads (--env-file), not through docker's arguments, which every user
 # of the machine can read until the container starts. It sets rig_postgres_creating before the
 # create and clears it once docker answers an id, which it keeps in rig_postgres_id, so a teardown
-# removes this container and no other, and knows a create docker answered no id for; then port_pg,
-# its loopback port, and pg_url, from which a caller builds its DSNs.
+# removes this container and no other, and knows a create docker answered no id for; then pg_url,
+# from which a caller builds its DSNs, at the container's address on Docker's default bridge
+# network and Postgres's own port, 5432.
+#
+# The container publishes no host port: Docker's allocator chooses a published port without asking
+# the kernel whether another program holds it
+# (docs/testing/a-container-a-test-starts-publishes-no-host-port-that-docker-chooses.md). The run's
+# clients are processes of this machine, which reach a Docker network only where the Docker daemon
+# shares this machine's network, as a rootful Docker on this Linux machine does: a DOCKER_HOST that
+# is no local socket is refused before the start, and an address this machine cannot dial fails
+# the start.
 start_docker_postgres() {
+  local address
+  case ${DOCKER_HOST:-unix://} in
+    unix://*) ;;
+    *) fail "DOCKER_HOST is $DOCKER_HOST: the run reaches its Postgres at the container's address on the Docker daemon's bridge network, which only a Docker on this machine routes here; unset DOCKER_HOST" ;;
+  esac
   (umask 077 && printf 'POSTGRES_USER=legion\nPOSTGRES_PASSWORD=%s\nPOSTGRES_DB=dispatch\n' "$(cat "$work/postgres-password")" >"$work/postgres.env")
   rig_postgres_creating=1
-  rig_postgres_id=$(docker run -d --name "$pg_container" --cpus 2 --memory 2g --shm-size 1g --mount type=tmpfs,destination=/var/lib/postgresql \
+  rig_postgres_id=$(docker run -d --name "$pg_container" --network bridge --cpus 2 --memory 2g --shm-size 1g --mount type=tmpfs,destination=/var/lib/postgresql \
     --env-file "$work/postgres.env" \
-    -p "127.0.0.1::5432" ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6 -c pg_textsearch.compress_segments=off) ||
+    ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6 -c pg_textsearch.compress_segments=off) ||
     fail "docker could not start $pg_container"
   [ -n "$rig_postgres_id" ] || fail "docker started $pg_container and answered no id"
   rig_postgres_creating=
-  port_pg=$(docker port "$rig_postgres_id" 5432/tcp | sed -n '1s/.*://p')
-  [ -n "$port_pg" ] || fail "docker assigned Postgres no host port"
   until_true "$rig_service_wait" "Postgres to accept TCP connections" docker exec "$rig_postgres_id" pg_isready -h 127.0.0.1 -p 5432 -U legion -d dispatch
+  address=$(docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' "$rig_postgres_id") ||
+    fail "docker could not inspect $pg_container for its address on Docker's bridge network"
+  [ -n "$address" ] || fail "$pg_container has no address on Docker's bridge network"
+  address_answers "$address" 5432 ||
+    fail "$address:5432, $pg_container's address on Docker's bridge network, does not answer from this machine within 10 s: the run's clients reach Postgres there, so the run needs a Docker that shares this machine's network, a rootful Docker on this Linux machine"
   docker exec "$rig_postgres_id" createdb -U legion legion
-  pg_url="postgres://legion:$(cat "$work/postgres-password")@127.0.0.1:$port_pg"
+  pg_url="postgres://legion:$(cat "$work/postgres-password")@$address:5432"
+}
+
+# address_answers HOST PORT succeeds when HOST:PORT accepts a TCP connection from this machine
+# within 10 seconds: a connect to an address nothing routes would wait out the kernel's SYN
+# retries, minutes.
+address_answers() {
+  timeout 10 "$BASH" -c 'exec 3<>"/dev/tcp/$0/$1"' "$1" "$2" 2>/dev/null
 }
 
 # start_scratch_dispatch BINARY [VAR=VALUE...] starts BINARY, a Dispatch server built with
