@@ -1,9 +1,9 @@
 import { grownFold } from "@legion/pi-shared/grown-fold";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
+import { discardedEntryId } from "./retried-replies";
 import { ANSWERS_SENT_ENTRY } from "./session-answers-context";
 import {
   DISPATCH_FIRST_ENTRY,
-  discardedEntryId,
   fields,
   RUNTIME_CONTEXT_ENTRY,
   transcriptEntryId,

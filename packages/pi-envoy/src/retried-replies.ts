@@ -1,5 +1,7 @@
-// How a retry saga's stamps revise the notice of each failed attempt they name: read from the
-// record the saga appends, as the live view hears it and as each walk of the branch passes it.
+// How Oh My Pi's retries change a failed reply it already wrote: it takes a held reply off the
+// branch as it retries the call on another route, and a retry saga stamps each attempt it settled.
+// Both are read from the records the release writes for them, as the live view hears them and as
+// each walk of the branch passes them.
 import {
   type AgentStreamEvent,
   failedReplyEvent,
@@ -8,6 +10,11 @@ import {
 import { readOnce } from "@legion/pi-shared/read-once";
 import { fields, text } from "./omp-tool-kinds";
 
+/** `details.kind` of the empty `branch_summary` Oh My Pi writes where it moves the branch past an
+ *  entry it drops (`DISCARDED_ENTRY_BRANCH_MARKER`, `session/session-manager.ts:300` at the pinned
+ *  tag). */
+const DISCARDED_ENTRY_MARKER = "discarded-entry-branch";
+
 /** `customType` of the record a stamp of entries Oh My Pi already wrote appends
  *  (`ENTRY_PATCH_CUSTOM_TYPE`, `packages/utils/src/entry-patches.ts:37`, at the pinned tag). */
 const ENTRY_PATCH = "entry_patch";
@@ -15,7 +22,7 @@ const ENTRY_PATCH = "entry_patch";
 /** The entry `id` names, or undefined where none can be read: the host refuses to read one behind
  *  the newest compaction's cut while that part of the session is not loaded (`getEntry`,
  *  `session/session-manager.ts:11133-11137`), and the live view then leaves its row as it stands. */
-export function readEntry(
+function readEntry(
   entryOf: ((id: string) => unknown) | undefined,
   id: string
 ): Record<string, unknown> | undefined {
@@ -24,6 +31,37 @@ export function readEntry(
   } catch {
     return undefined;
   }
+}
+
+/** The entry the release took off the branch at `raw`, where `raw` is the marker it writes for
+ *  that: an empty `branch_summary` from that entry's own parent whose `details` name it
+ *  (`discardEntryDurably`, `session/session-manager.ts:11434-11457`, its marker
+ *  `branchWithSummary`, `:11501-11518`, at the pinned tag). */
+export function discardedEntryId(raw: unknown): string | undefined {
+  const entry = fields(raw);
+  if (entry?.type !== "branch_summary") return undefined;
+  const details = fields(entry.details);
+  return details?.kind === DISCARDED_ENTRY_MARKER ? text(details.discardedEntryId) : undefined;
+}
+
+/**
+ * The failed reply Oh My Pi took off the branch at `entry`, where `entry` is the marker it writes
+ * for that (`discardedEntryId`), and the reply's entry stays in the session's storage. The release
+ * does so to a held call it retries on another route (`#dropRefusedTurn`,
+ * `session/turn-recovery.ts:3270-3301`), sends no event of it, and its terminal keeps the reply
+ * and its `Error:` line in the session that ran it: the line, pinned in a banner at the reply's
+ * end, goes back inline as the retry starts, and the retry takes out only the calls' synthetic
+ * cards (`modes/controllers/event-controller.ts:2215-2236`, `:1414-1422`, `:3089-3104`). So the
+ * view keeps the reply, read from the entry the marker names, where the live view showed it.
+ */
+export function droppedReply(
+  entry: Record<string, unknown>,
+  entryOf: ((id: string) => unknown) | undefined
+): unknown {
+  const id = discardedEntryId(entry);
+  const dropped = id === undefined ? undefined : readEntry(entryOf, id);
+  if (dropped?.type !== "message" || dropped.parentId !== entry.parentId) return undefined;
+  return failedReplyEvent(dropped.message) === undefined ? undefined : dropped.message;
 }
 
 /** A failed reply whose retry a record settled, with the notice its failure shows now. */
@@ -71,29 +109,6 @@ export function retryStamps(raw: unknown): readonly RetryStamp[] {
   return entry !== undefined && stampsReplies(entry) ? (retryStampsOnce(entry) ?? []) : [];
 }
 
-/** The notice of `reply`'s failure under the stamp `retryRecovery`, read from the fields that
- *  name the reply's row and say how it ended (`failedReplyEvent`) alone: an older reply keeps its
- *  words and details behind accessors that parse its stored record. */
-export function retriedReplyEvent(
-  reply: unknown,
-  retryRecovery: unknown
-): AgentStreamEvent | undefined {
-  const message = fields(reply);
-  if (message === undefined) return undefined;
-  const { errorDisplayMessage, errorId, errorMessage, role, stopReason, streamId, timestamp } =
-    message;
-  return failedReplyEvent({
-    errorDisplayMessage,
-    errorId,
-    errorMessage,
-    retryRecovery,
-    role,
-    stopReason,
-    streamId,
-    timestamp,
-  });
-}
-
 /**
  * Each failed reply a retry saga settled at `raw` (`retryStamps`). The live view revises each
  * notice by it (`AgentStreamPublisher.reviseEvent`), as the terminal draws each attempt again when
@@ -109,7 +124,8 @@ export function retriedReplyEvents(
   return retryStamps(raw).flatMap(({ entryId, retryRecovery }) => {
     const target = readEntry(entryOf, entryId);
     const message = target?.type === "message" ? target.message : undefined;
-    const id = failedReplyEventId(message);
-    return id === undefined ? [] : [{ event: retriedReplyEvent(message, retryRecovery), id }];
+    const event = failedReplyEvent(message, retryRecovery);
+    const id = event?.id ?? failedReplyEventId(message);
+    return id === undefined ? [] : [{ event, id }];
   });
 }

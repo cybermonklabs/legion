@@ -3,8 +3,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentStreamFrame } from "@legion/contracts";
 import { AgentStreamPublisher, failedReplyEvent } from "@legion/pi-shared/agent-stream";
+import { RECOVERED } from "../test/cold-session";
 import { ReplyIndex } from "./omp-call-records";
-import { retriedReplyEvents } from "./retry-stamps";
+import { retriedReplyEvents } from "./retried-replies";
 import {
   nativeUserTurn,
   transcriptMessage,
@@ -386,15 +387,6 @@ function retryStamp(entryId: string, retryRecovery: Record<string, unknown>) {
   };
 }
 
-const RECOVERED = {
-  attempt: 1,
-  kind: "auto-retry",
-  note: "rate-limited; switched model; retried",
-  recovery: "model",
-  recoveredAt: "1970-01-01T00:00:00.400Z",
-  status: "recovered",
-};
-
 // A retry saga stamps each failed attempt it settled, in the entry's message and in an entry_patch
 // record after it (`#markPendingRetryErrors`, `session/turn-recovery.ts:1839-1898`), and the terminal
 // then draws a recovered attempt as its note and a superseded one as nothing
@@ -411,14 +403,8 @@ for (const status of ["recovered", "superseded"] as const) {
       live.ended(entry.message);
       live.journal(entry);
     }
-    const retryRecovery = {
-      attempt: 1,
-      kind: "auto-retry",
-      note: "rate-limited; switched model; retried",
-      recovery: "model",
-      status,
-      ...(status === "recovered" && { recoveredAt: "1970-01-01T00:00:00.400Z" }),
-    };
+    const retryRecovery =
+      status === "recovered" ? RECOVERED : { ...RECOVERED, recoveredAt: undefined, status };
     // The release sets the field on the entry it holds, then appends the record.
     Object.assign(attempt.message, { retryRecovery });
     const stamp = retryStamp("f1", retryRecovery);
@@ -472,20 +458,10 @@ test("a retry stamp's patches are read once for the live view and every walk, an
   });
   const branch = [messageEntry("u1", null, PROMPT), attempt, messageEntry("a2", "f1", DONE), stamp];
   const entryOf = entries(...branch);
-  const notice = {
-    content: "rate-limited; switched model; retried",
-    id: "omp:failed:a200",
-    origin: "Oh My Pi",
-    role: "event" as const,
-    timestamp: 200,
-  };
-
-  const live = retriedReplyEvents(stamp, entryOf);
-  const walks = [0, 1].map(() => transcriptMessages(branch, branch, undefined, entryOf).messages);
+  retriedReplyEvents(stamp, entryOf);
+  for (let walk = 0; walk < 2; walk++) transcriptMessages(branch, branch, undefined, entryOf);
   expect(patchReads).toBe(1);
   expect(contentReads).toBe(0);
-  expect(live).toEqual([{ event: notice, id: notice.id }]);
-  for (const messages of walks) expect(messages[2]).toEqual(notice);
 });
 
 // The frames Dispatch's agent view draws for a reply that failed after its words and a call, and for

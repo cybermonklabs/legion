@@ -31,7 +31,7 @@ import {
 } from "./agent-stream-history";
 import { settledCallStatus } from "./call-status";
 import { contentText } from "./card-content";
-import { storedFacts, storedTag, stringField } from "./read-once";
+import { readOnce, storedFacts, storedTag, stringField } from "./read-once";
 
 /**
  * A message and its content parts as an Oh My Pi `message_*` handler receives them. Every field
@@ -295,6 +295,21 @@ function flagged(errorId: unknown, flag: number): boolean {
   return typeof errorId === "number" && (errorId & flag) !== 0;
 }
 
+/** How Oh My Pi recorded a reply's stop (`HostMessage.stopReason` and the error fields after it). */
+interface ReplyStop {
+  readonly stopReason?: unknown;
+  readonly errorMessage?: unknown;
+  readonly errorDisplayMessage?: unknown;
+  readonly errorId?: unknown;
+}
+
+/** A reply's stop, read once per process: an older reply keeps these fields behind accessors that
+ *  parse its stored record on each read, and no entry patch changes them (`readOnce`). */
+const replyStop = readOnce((value: object): ReplyStop => {
+  const { errorDisplayMessage, errorId, errorMessage, stopReason } = value as HostMessage;
+  return { errorDisplayMessage, errorId, errorMessage, stopReason };
+});
+
 /**
  * The line Oh My Pi's terminal draws under a reply for how it ended, or undefined where it draws
  * none (`resolveAssistantErrorPresentation`, `tui/src/chat/transcript-render-helpers.ts:385-408`,
@@ -305,8 +320,9 @@ function flagged(errorId: unknown, flag: number): boolean {
  * Pi shows it (`errorDisplayText`, `packages/ai/src/error/error-text.ts:21-23`; `#appendErrorBlock`,
  * `assistant-message.ts:1731-1743`).
  */
-function replyEnding(host: HostMessage): string | undefined {
-  const { errorId, errorMessage, retryRecovery, stopReason } = host;
+function replyEnding(host: HostMessage, retryRecovery = host.retryRecovery): string | undefined {
+  const { errorDisplayMessage, errorId, errorMessage, stopReason }: ReplyStop =
+    replyStop(host) ?? {};
   const recovery =
     typeof retryRecovery === "object" && retryRecovery !== null
       ? (retryRecovery as { readonly status?: unknown; readonly note?: unknown })
@@ -332,7 +348,7 @@ function replyEnding(host: HostMessage): string | undefined {
       : said;
   }
   if (stopReason === "error") {
-    const shown = typeof host.errorDisplayMessage === "string" ? host.errorDisplayMessage : said;
+    const shown = typeof errorDisplayMessage === "string" ? errorDisplayMessage : said;
     return `Error: ${shown || "Error"}`;
   }
   return said === undefined || quiet ? undefined : `Error: ${said}`;
@@ -363,12 +379,17 @@ export function failedReplyEventId(raw: unknown): string | undefined {
  * stay in its own row before it. The notice follows a reply with calls too, where the terminal
  * draws the error on each call's card instead (`assistant-message.ts:2155`), since such a call's
  * result holds Oh My Pi's words, not the provider's (`createSyntheticToolResultMessage`,
- * `packages/agent/src/agent-loop.ts:5207-5233`).
+ * `packages/agent/src/agent-loop.ts:5207-5233`). `retryRecovery`, where given, is a retry saga's
+ * stamp of the reply read from the record the saga appends, in place of the reply's own: a reply
+ * read from the session's file keeps the stamp in that record alone.
  */
-export function failedReplyEvent(raw: unknown): FailedReplyEvent | undefined {
+export function failedReplyEvent(
+  raw: unknown,
+  retryRecovery?: unknown
+): FailedReplyEvent | undefined {
   const message = readMessage(raw);
   if (message?.role !== "assistant") return undefined;
-  const words = replyEnding(message.host);
+  const words = replyEnding(message.host, retryRecovery);
   const id = words === undefined ? undefined : failedReplyEventId(raw);
   return words === undefined || id === undefined
     ? undefined
@@ -426,14 +447,16 @@ export function detachedEvent(host: HostMessage): HostMessage {
  * (a prune blanks a tool result's content, `blankToolResult` in
  * `packages/agent/src/compaction/pruning.ts`), and a ring entry must keep what its message said
  * when the ring took it. A message's tag and a card's details are copied from what `storedFacts`
- * read of them, a card's details kept to the fields that name it, since an older message's
- * accessor would read its stored record back again. Of the custom messages, only an Envoy card,
- * the one the ring gives a slot (`keyFor`), reaches here; the details of any other message, which
- * `storedFacts` does not read, are cloned through the host's accessor.
+ * read of them, a card's details kept to the fields that name it, and a reply's stop from what
+ * `replyStop` read of it, since an older message's accessor would read its stored record back
+ * again. Of the custom messages, only an Envoy card, the one the ring gives a slot (`keyFor`),
+ * reaches here; the details of any other message, which `storedFacts` does not read, are cloned
+ * through the host's accessor.
  */
 export function detached(raw: unknown): unknown {
   if (typeof raw !== "object" || raw === null) return raw;
   const { details, tag } = storedFacts(raw);
+  const stop = (raw as HostMessage).role === "assistant" ? replyStop(raw) : undefined;
   const copy: Record<string, unknown> = {};
   for (const field of Object.keys(raw)) {
     if (field === "tag" && tag !== undefined) {
@@ -444,7 +467,10 @@ export function detached(raw: unknown): unknown {
       copy[field] = { ...details };
       continue;
     }
-    const value: unknown = Reflect.get(raw, field);
+    const value: unknown =
+      stop !== undefined && Object.hasOwn(stop, field)
+        ? stop[field as keyof ReplyStop]
+        : Reflect.get(raw, field);
     try {
       copy[field] = structuredClone(value);
       continue;

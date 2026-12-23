@@ -343,7 +343,7 @@ import {
   type RegistrationInput,
   type TaskHandle,
 } from "../src/registration-state";
-import { retriedReplyEvents, stampsReplies } from "../src/retry-stamps";
+import { retriedReplyEvents, stampsReplies } from "../src/retried-replies";
 import { createRoleTopicFollows, ROLE_TOPICS_VAR, readRoleTopics } from "../src/role-topics";
 import { scrubbedHost, scrubbedLogger } from "../src/scrubbed-host";
 import { ServerClock } from "../src/server-clock";

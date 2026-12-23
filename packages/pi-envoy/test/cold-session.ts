@@ -35,7 +35,13 @@ const MESSAGE_IDENTITY = new Set([
 const ENTRY_KEPT = new Set(["type", "id", "parentId", "timestamp", "activeLeafId"]);
 const CORE_CUSTOM = new Set(["tool_execution_start"]);
 
-export const IDENTITY_FIELDS = new Set(["tag", "details", "data"]);
+export const IDENTITY_FIELDS = new Set([
+  "tag",
+  "details",
+  "data",
+  "errorDisplayMessage",
+  "errorId",
+]);
 
 export type Reads = Map<string, number>;
 
@@ -78,6 +84,17 @@ function cold(entry: Record<string, unknown>, reads: Reads): Record<string, unkn
 
 const words = (count: number, seed: number) => `${"word ".repeat(count)}${seed}`;
 
+/** The stamp a retry saga sets on an attempt a later one recovered (`#writeRecoveryStamps`,
+ *  `session/turn-recovery.ts:1955-1960` at the pinned tag). */
+export const RECOVERED = {
+  attempt: 1,
+  kind: "auto-retry",
+  note: "rate-limited; switched model; retried",
+  recovery: "model",
+  recoveredAt: "1970-01-01T00:00:00.400Z",
+  status: "recovered",
+};
+
 export function storedSession(
   steps: number,
   reads: Reads,
@@ -116,10 +133,14 @@ export function storedSession(
   user(0);
   for (let step = 1; step <= steps; step++) {
     const call = `call_${prefix}${step}`;
-    const attempts: string[] = [];
+    const stamps: Record<string, unknown>[] = [];
     if (step % 100 === 60) {
-      for (let attempt = 0; attempt < 2; attempt++) {
-        attempts.push(`${prefix}${entries.length}`);
+      for (const attempt of [1, 2]) {
+        const retryRecovery =
+          attempt === 2
+            ? { ...RECOVERED, attempt }
+            : { ...RECOVERED, attempt, recoveredAt: undefined, status: "superseded" };
+        stamps.push({ entryId: `${prefix}${entries.length}`, message: { retryRecovery } });
         put({
           type: "message",
           message: {
@@ -131,6 +152,13 @@ export function storedSession(
             stopReason: "error",
             errorMessage: "429 Too Many Requests",
             timestamp: time,
+            // The release holds the first attempt as it stamped it in place; the second is read
+            // back from the file as it was first written.
+            ...(attempt === 1 && {
+              errorDisplayMessage: "Rate limited: 429 Too Many Requests",
+              errorId: 42,
+              retryRecovery,
+            }),
           },
         });
       }
@@ -150,29 +178,10 @@ export function storedSession(
         timestamp: time,
       },
     });
-    // The retry saga stamps each attempt in the record it appends, and the file keeps each attempt
-    // as it was first written, so only this record says how the attempts ended.
-    if (attempts.length > 0) {
-      put({
-        type: "custom",
-        customType: "entry_patch",
-        data: {
-          patches: attempts.map((entryId, index) => ({
-            entryId,
-            message: {
-              retryRecovery: {
-                attempt: index + 1,
-                kind: "auto-retry",
-                note: "rate-limited; switched model; retried",
-                recovery: "model",
-                ...(index === attempts.length - 1
-                  ? { recoveredAt: new Date(time).toISOString(), status: "recovered" }
-                  : { status: "superseded" }),
-              },
-            },
-          })),
-        },
-      });
+    // The record a retry saga appends as it stamps the attempts it settled: a file read back
+    // holds the stamps in this record alone.
+    if (stamps.length > 0) {
+      put({ type: "custom", customType: "entry_patch", data: { patches: stamps } });
     }
     put({
       type: "custom",

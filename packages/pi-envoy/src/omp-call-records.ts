@@ -4,7 +4,7 @@
 // of the branch indexed under each reply (`ReplyIndex`), read only for a reply a page draws.
 import { readOnce } from "@legion/pi-shared/read-once";
 import { fields, text } from "./omp-tool-kinds";
-import { isTime, TOOL_EXECUTION_START } from "./omp-turn-rules";
+import { callEnd, isTime, TOOL_EXECUTION_START } from "./omp-turn-rules";
 
 export interface CallRecord {
   startedAt?: number;
@@ -112,15 +112,12 @@ export class OmpCallRecords {
     call.intent ??= start.intent;
   }
 
-  /** A call's end from its result's id, stamp and error flag alone: the release keeps a result's
-   *  details behind an accessor that parses its stored record. */
   #noteResult(entry: Record<string, unknown>): void {
-    const message = fields(entry.message);
-    const toolCallId = message?.role === "toolResult" ? text(message.toolCallId) : undefined;
-    if (message === undefined || toolCallId === undefined) return;
-    const call = this.#call(toolCallId);
-    if (isTime(message.timestamp)) call.endedAt ??= message.timestamp;
-    call.ended ??= message.isError === true ? "failed" : "completed";
+    const end = callEnd(entry.message);
+    if (end === undefined) return;
+    const call = this.#call(end.toolCallId);
+    if (end.at !== undefined) call.endedAt ??= end.at;
+    call.ended ??= end.isError ? "failed" : "completed";
   }
 
   /** The host's `tool_execution_start`, at `at`. */

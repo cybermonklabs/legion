@@ -10,7 +10,7 @@ import { readOnce, STORED_SOURCE, storedFacts, storedTag } from "@legion/pi-shar
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import type { ReplyIndex } from "./omp-call-records";
 import { asyncResultChildren } from "./omp-jobs";
-import { readEntry, retriedReplyEvent, retryStamps } from "./retry-stamps";
+import { discardedEntryId, droppedReply, retryStamps } from "./retried-replies";
 import {
   ANSWERS_SENT_ENTRY,
   answersSentRecord,
@@ -788,42 +788,6 @@ function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | und
   };
 }
 
-/** `details.kind` of the empty `branch_summary` Oh My Pi writes where it moves the branch past an
- *  entry it drops (`DISCARDED_ENTRY_BRANCH_MARKER`, `session/session-manager.ts:300` at the pinned
- *  tag). */
-const DISCARDED_ENTRY_MARKER = "discarded-entry-branch";
-
-/** The entry the release took off the branch at `raw`, where `raw` is the marker it writes for
- *  that: an empty `branch_summary` from that entry's own parent whose `details` name it
- *  (`discardEntryDurably`, `session/session-manager.ts:11434-11457`, its marker
- *  `branchWithSummary`, `:11501-11518`, at the pinned tag). */
-export function discardedEntryId(raw: unknown): string | undefined {
-  const entry = fields(raw);
-  if (entry?.type !== "branch_summary") return undefined;
-  const details = fields(entry.details);
-  return details?.kind === DISCARDED_ENTRY_MARKER ? text(details.discardedEntryId) : undefined;
-}
-
-/**
- * The failed reply Oh My Pi took off the branch at `entry`, where `entry` is the marker it writes
- * for that (`discardedEntryId`), and the reply's entry stays in the session's storage. The release
- * does so to a held call it retries on another route (`#dropRefusedTurn`,
- * `session/turn-recovery.ts:3270-3301`), sends no event of it, and its terminal keeps the reply
- * and its `Error:` line in the session that ran it: the line, pinned in a banner at the reply's
- * end, goes back inline as the retry starts, and the retry takes out only the calls' synthetic
- * cards (`modes/controllers/event-controller.ts:2215-2236`, `:1414-1422`, `:3089-3104`). So the
- * view keeps the reply, read from the entry the marker names, where the live view showed it.
- */
-function droppedReply(
-  entry: Record<string, unknown>,
-  entryOf: ((id: string) => unknown) | undefined
-): unknown {
-  const id = discardedEntryId(entry);
-  const dropped = id === undefined ? undefined : readEntry(entryOf, id);
-  if (dropped?.type !== "message" || dropped.parentId !== entry.parentId) return undefined;
-  return failedReplyEvent(dropped.message) === undefined ? undefined : dropped.message;
-}
-
 const projections = new WeakMap<
   object,
   { readonly origin: LegionTurnOrigin | undefined; readonly message: unknown }
@@ -932,10 +896,7 @@ export function* transcriptMessageStream(
     if (message === undefined) continue;
     yield message;
     const id = stamped.size === 0 ? undefined : text(fields(entry)?.id);
-    const ending =
-      id !== undefined && stamped.has(id)
-        ? retriedReplyEvent(message, stamped.get(id))
-        : failedReplyEvent(message);
+    const ending = failedReplyEvent(message, id === undefined ? undefined : stamped.get(id));
     if (ending !== undefined) yield ending;
   }
   return { hasDispatchFirst, placedByWholeBranch: wholeBranch };

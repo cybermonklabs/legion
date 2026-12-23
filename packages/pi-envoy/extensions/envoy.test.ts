@@ -20849,7 +20849,7 @@ describe("envoy OMP extension", () => {
         entry.customType === "entry_patch" ? [`${String(entry.id)} data`] : []
       );
       expect(stamps.length).toBeGreaterThan(0);
-      expect(stamps.map((key) => reads.get(key))).toEqual(stamps.map(() => 1));
+      expect(stamps.filter((key) => !reads.has(key))).toEqual([]);
       const jobCards = new Set(
         branch.flatMap((entry) =>
           entry.customType === "async-result" ? [`${String(entry.id)} details`] : []

@@ -37,29 +37,42 @@ export function replyEnd(message: unknown): AgentWorkEnd | undefined {
   return calls ? undefined : "completed";
 }
 
-/** A call's result as its `toolResult` message gives it, in the session's journal or as the
+/** How a call ended as its `toolResult` message gives it, in the session's journal or as the
  *  session's binding hears it end (`message_end`). */
-export interface CallResult {
+export interface CallEnd {
   readonly toolCallId: string;
-  readonly toolName: string;
-  readonly details: unknown;
   readonly isError: boolean;
   /** When it was written, by the message's own stamp. */
   readonly at: number | undefined;
 }
 
-/** The call result the message `raw` gives; undefined for any message that is no call's result. */
-export function callResult(raw: unknown): CallResult | undefined {
+/** A call's result: how it ended, and its tool and details. */
+export interface CallResult extends CallEnd {
+  readonly toolName: string;
+  readonly details: unknown;
+}
+
+/** How the call whose result is the message `raw` ended, read without the result's details, which
+ *  the release keeps behind an accessor that parses its stored record; undefined for any message
+ *  that is no call's result. */
+export function callEnd(raw: unknown): CallEnd | undefined {
   const message = fields(raw);
   const toolCallId = text(message?.toolCallId);
   if (message?.role !== "toolResult" || toolCallId === undefined) return undefined;
   return {
     at: isTime(message.timestamp) ? message.timestamp : undefined,
-    details: message.details,
     isError: message.isError === true,
     toolCallId,
-    toolName: text(message.toolName) ?? "",
   };
+}
+
+/** The call result the message `raw` gives; undefined for any message that is no call's result. */
+export function callResult(raw: unknown): CallResult | undefined {
+  const end = callEnd(raw);
+  const message = fields(raw);
+  return end === undefined || message === undefined
+    ? undefined
+    : { ...end, details: message.details, toolName: text(message.toolName) ?? "" };
 }
 
 /** Whether `message` is the result of a `yield` that answers for the run, past which the release
