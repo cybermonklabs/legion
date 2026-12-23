@@ -1627,8 +1627,8 @@ the traded token: a `GET`, or with `--method POST`, `PUT`, `PATCH` or `DELETE` a
 refuses `github-actions` (exit 2), as it refuses `kubernetes`, since the broker mints no launcher
 credential for a workflow run.
 
-No setting turns on a read trade. Every trade the exchange takes but a job entry's may ask for
-the scope `read` (`scope=read`), and its token keeps the identity the same trade would have had
+No setting turns on a read trade. An ordinary exchange may ask for the scope `read` (`scope=read`), except when trading a job entry or the actor pilot.
+Its token keeps the identity the same trade would have had
 and writes nothing ([Concepts](/legion/broker/concepts/#sessions-and-enrollment)). Such a trade may name a cut
 (`as_of`), an RFC 3339 time with at most six fractional digits, no later than the trade. The broker
 refuses each of these with `400 invalid_request`, naming what is wrong:
@@ -1662,6 +1662,21 @@ token must all be live. A broker of an older build reads nothing of that table, 
 broker rolls, an older replica answers a narrowed token's introspection inactive and refuses it as
 a subject token, and a revoke or a retire that replica makes still ends the token. A Dispatch or a
 listener of an older build refuses a narrowed token's project scope, so it answers the token `401`.
+
+### Bind the actor pilot
+
+Set `BROKER_ACTOR_PILOT` to `account=subject=actor-uid=registrar=owner`.
+The account must be dedicated to one session and project in `BROKER_VM_EXCHANGE_ACCOUNTS`; the value `subject` is the account ID in Google's signed `sub` claim.
+Give the registrar a service login and deploy the binding-aware build to all replicas before listing the pilot's Google account.
+
+The registrar sends `POST /v1/oauth/exchange/actor-bindings` with `actor_uid`, `session`, `binding_generation` and `thumbprint`.
+The session exchanges its Google token with a proof of the registered key at `POST /v1/oauth/token`; it gets no launcher credential.
+The answer carries `binding_id`, `owner` and `binding_generation`.
+After bootstrap the session sends a new Demonstrating Proof of Possession (DPoP) proof for `POST /v1/oauth/exchange/actor-bindings/{id}/renew`, where `id` is the returned binding ID.
+Renewal needs no Google token.
+
+The registrar sends `POST /v1/oauth/exchange/actor-bindings/end` with the same actor UID, session and generation to refuse future mints and make the generation's issued tokens inactive.
+Introspection of an active actor token names `actor_uid`, `owner` and `binding_generation`.
 
 A machine holding a Google identity token — a Compute Engine VM, a pod on Google Kubernetes
 Engine, or anything a workload identity pool mints one for — trades that token at the broker's

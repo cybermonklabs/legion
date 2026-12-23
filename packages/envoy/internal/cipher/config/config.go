@@ -834,6 +834,10 @@ type Config struct {
 	// it lapses, so taking an entry out stops that registrar's new registrations at once and its
 	// old ones within 24 hours.
 	PodRegistrars api.PodRegistrars
+	// BROKER_ACTOR_PILOT: optional account=subject=actor-uid=registrar=owner binding for one
+	// dedicated Google identity. The account's existing exchange entry fixes its project,
+	// person and session, and the registrar must be an existing service login.
+	ActorPilot *exchange.ActorPilot
 	// BROKER_POD_OPERATORS: the Kubernetes accounts whose pods act for a person,
 	// whitespace-separated <email>=system:serviceaccount:<namespace>:<name> entries, such as
 	// ada@example.com=system:serviceaccount:example-ns:ada. The email is the person, in lower
@@ -3652,6 +3656,9 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.ServiceLogins, err = serviceLogins(cfg.Identity, policyInputs.loginEntries); err != nil {
+		return Config{}, err
+	}
+	if cfg.ActorPilot, err = loadActorPilot(getenv("BROKER_ACTOR_PILOT"), cfg); err != nil {
 		return Config{}, err
 	}
 	if slices.Contains(cfg.Identity.Services(), podperson.LoginService) {

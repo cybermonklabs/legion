@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "detached.go",
         "edge.go",
+        "handlers_actor_bindings.go",
         "handlers_app_operations.go",
         "handlers_containers.go",
         "handlers_enroll.go",

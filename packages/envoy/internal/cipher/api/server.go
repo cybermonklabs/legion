@@ -383,6 +383,9 @@ func Register(mux *http.ServeMux, deps Deps) {
 		if deps.OAuth == nil && (strings.HasPrefix(route.Pattern, oauthRoutes) || route.Pattern == metadataPath) {
 			continue
 		}
+		if strings.HasPrefix(route.Pattern, actorBindingsPath) && !deps.OAuth.ServesActorPilot() {
+			continue
+		}
 		if deps.OAuth != nil && !deps.OAuth.DeviceGrant() && route.Pattern == deviceAuthorizationPath {
 			continue
 		}
