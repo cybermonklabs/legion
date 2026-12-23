@@ -398,7 +398,8 @@ func TestSignedCheckRunReadinessUsesTheSameGateWithAndWithoutAPullRequest(t *tes
 func TestRulesetReadinessUsesTheAuthorizedWebhookAndBodySizeFallback(t *testing.T) {
 	t.Parallel()
 	const ready = "notifications.github.acme.widgets.readiness"
-	const branchRuleset = `{"action":"edited","repository":{"full_name":"acme/widgets"},"repository_ruleset":{"id":71,"target":"branch"}}`
+	const updated = "2026-09-03T12:03:00Z"
+	const branchRuleset = `{"action":"edited","repository":{"full_name":"acme/widgets"},"repository_ruleset":{"id":71,"target":"branch","updated_at":"` + updated + `"}}`
 	tagRuleset := strings.Replace(branchRuleset, `"branch"`, `"tag"`, 1)
 	for _, row := range []struct {
 		name, event, targetID, body string
@@ -442,6 +443,10 @@ func TestRulesetReadinessUsesTheAuthorizedWebhookAndBodySizeFallback(t *testing.
 			marker := item.GithubBodyOmitted
 			if publisher.refused != 1 || item.GithubBody != "" || marker == nil || marker.ObjectID != "71" || marker.Delivery != delivery {
 				t.Fatalf("body refused %d times, want one refusal and a marker for ruleset 71: %+v", publisher.refused, item)
+			}
+			var payload map[string]string
+			if err := json.Unmarshal([]byte(item.Payload), &payload); err != nil || payload["ruleset_updated_at"] != updated {
+				t.Fatalf("omitted ruleset revision = %q, want %q: %v", payload["ruleset_updated_at"], updated, err)
 			}
 		})
 	}

@@ -45,6 +45,151 @@ func primeReadiness(t *testing.T, r *WindowReconcile) {
 	}
 }
 
+// TestReadinessCoverageUsesOnlyTheCompletionClock checks the migrated schema
+// and the sweep together: a successful sweep records coverage without storing a queue.
+func TestReadinessCoverageUsesOnlyTheCompletionClock(t *testing.T) {
+	t.Parallel()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	primeReadiness(t, r)
+	var covered, hasQueue bool
+	if err := r.pool.QueryRow(t.Context(), `select github_readiness_complete_at is not null,
+		to_jsonb(r) ? 'github_readiness_queue' from merge_window_repositories r where repo = 'acme/widgets'`).
+		Scan(&covered, &hasQueue); err != nil {
+		t.Fatal(err)
+	}
+	if !covered || hasQueue {
+		t.Fatalf("coverage clock recorded = %t, unused queue column present = %t; want true, false", covered, hasQueue)
+	}
+}
+
+// TestReadinessLabelDeliveryOnlyWakesForAChange hears a new label journal row,
+// then replays the now-old event under a different delivery ID and hears nothing.
+func TestReadinessLabelDeliveryOnlyWakesForAChange(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	const channel = mergewindow.MergeWindowChannel
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	primeReadiness(t, r)
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{repo},
+		heldDurable: heldDurable{tuning: tuningFor(t)}}
+	apply := func(id, action, at string) {
+		t.Helper()
+		e := windowBodyEnvelope(t, id, "pr.7", "pull_request", windowPullRequestBody(action, 7, "head-7", at, 1, 2, 1))
+		if _, err := in.route(ctx, nil, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const old = "2026-09-03T12:03:00Z"
+	conn := listenConn(t, ctx, r.pool, channel)
+	apply("add-label", "labeled", old)
+	requireNotifiedBeforeMarker(t, ctx, r.pool, conn, channel, "new label", true)
+	apply("remove-label", "unlabeled", "2026-09-03T12:04:00Z")
+	conn = listenConn(t, ctx, r.pool, channel)
+	apply("another-delivery-of-add-label", "labeled", old)
+	requireNotifiedBeforeMarker(t, ctx, r.pool, conn, channel, "old label with no journal or fact change", false)
+}
+
+// TestReadinessCheckRunUsesTheSettlementProgressOrder rejects a phase that is
+// not ahead and recognizes a later phase regardless of case.
+func TestReadinessCheckRunUsesTheSettlementProgressOrder(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		delivered, observed string
+		answered            bool
+	}{
+		{"queued", "In_Progress", true},
+		{"requested", "PENDING", false},
+		{"queued", "requested", false},
+		{"waiting", "queued", true},
+	} {
+		status := windowReadinessStatus{SHA: "head", Context: "build", App: 7, Run: 23, State: tc.delivered}
+		rollup := &mergewindow.GitHubReadinessChecks{Commit: "head", Contexts: []mergewindow.GitHubCheckEvidence{
+			{Name: "build", App: 7, Run: 23, State: tc.observed},
+		}}
+		if got := status.answeredBy(rollup); got != tc.answered {
+			t.Errorf("read %q answers delivered %q = %t, want %t", tc.observed, tc.delivered, got, tc.answered)
+		}
+	}
+}
+
+// TestReadinessCheckRunKeepsTheQueuedWatermark refuses later deliveries of
+// less-advanced states on the same run.
+func TestReadinessCheckRunKeepsTheQueuedWatermark(t *testing.T) {
+	t.Parallel()
+	queued := windowReadinessStatus{SHA: "head", Context: "build", App: 7, Run: 23, State: "queued", At: windowTestStart}
+	f := windowReadinessFence{}
+	f.rememberStatus(queued)
+	for _, state := range []string{"waiting", "requested"} {
+		later := queued
+		later.State, later.At = state, queued.At.Add(time.Second)
+		f.rememberStatus(later)
+		if len(f.Statuses) != 1 || f.Statuses[0] != queued {
+			t.Errorf("a later %s delivery replaced the queued watermark: %+v", state, f.Statuses)
+		}
+	}
+	waiting := &mergewindow.GitHubReadinessChecks{Commit: "head", Contexts: []mergewindow.GitHubCheckEvidence{
+		{Name: "build", App: 7, Run: 23, State: "WAITING", At: windowTestStart.Add(time.Second)},
+	}}
+	if queued.answeredBy(waiting) {
+		t.Fatal("a later WAITING read answered a QUEUED watermark")
+	}
+}
+
+// TestReadinessNewerPendingRunMasksAnOlderSuccess holds an old successful
+// rollup unread when the next run is pending, regardless of its phase rank.
+func TestReadinessNewerPendingRunMasksAnOlderSuccess(t *testing.T) {
+	t.Parallel()
+	done := windowReadinessStatus{SHA: "head", Context: "build", App: 7, Run: 23, State: "completed", Conclusion: "success", At: windowTestStart}
+	pending := done
+	pending.Run, pending.State, pending.Conclusion = 24, "pending", ""
+	f := windowReadinessFence{}
+	f.rememberStatus(done)
+	out := &mergewindow.GitHubReadiness{Head: "head", Rules: &mergewindow.GitHubReadinessRules{Required: []string{"build"}},
+		HeadChecks: &mergewindow.GitHubReadinessChecks{Commit: "head", Contexts: []mergewindow.GitHubCheckEvidence{
+			{Name: "build", App: 7, Run: 23, State: "COMPLETED", Conclusion: "SUCCESS", At: windowTestStart},
+		}}}
+	f.applyChecks(out, nil)
+	if out.HeadChecks == nil {
+		t.Fatal("the completed watermark did not accept its successful run")
+	}
+	f.applyChecks(out, []windowReadinessStatus{pending})
+	if out.HeadChecks != nil {
+		t.Fatalf("run 23 stayed readable after pending run 24: %+v", out.HeadChecks)
+	}
+}
+
+
+// TestReadinessRecordsWhyACheckRollupIsUnread distinguishes a mismatched
+// commit from a complete empty rollup, without inventing head check evidence.
+func TestReadinessRecordsWhyACheckRollupIsUnread(t *testing.T) {
+	t.Parallel()
+	const name = "acme/widgets"
+	repo, err := settingRepo(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := readinessTestPull("MERGEABLE", "base")
+	body["readinessHead"] = readinessCheckRollup("wrong-head", "ci", "COMPLETED", "SUCCESS", 23)
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pull windowGitHubPull
+	if err := json.Unmarshal(raw, &pull); err != nil {
+		t.Fatal(err)
+	}
+	cost := &windowPassCost{}
+	cost.rememberReadinessRules(repo, windowRulesRead{branch: "main"}, nil, windowTestStart, time.Time{})
+	r := &WindowReconcile{}
+	got := r.githubReadiness(t.Context(), windowReadinessRepo{windowRepo: repo, trunk: "main"}, pull, windowTestStart, cost)
+	if got.HeadChecks != nil || !strings.Contains(cost.unread[PullRequestKey{Repo: name, Number: 7}]["github_readiness_head_checks"], "wrong-head") {
+		t.Fatalf("mismatched commit: checks = %+v, unread causes = %v", got.HeadChecks, cost.unread)
+	}
+}
+
 func TestGitHubReadinessSweepsDoNotChangeTheCompletedWindowInput(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"

@@ -108,6 +108,51 @@ func TestReadinessFenceRejectsAStalePolicyResponseStartedAfterDelivery(t *testin
 	}
 }
 
+// TestReadinessRecoversAnOmittedRulesetAtItsRevision rejects an older snapshot even
+// when it agrees with the effective branch rules, then accepts the delivered revision.
+func TestReadinessRecoversAnOmittedRulesetAtItsRevision(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const revision = "2026-09-03T12:03:00Z"
+	const repo = "acme/widgets"
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-current")}
+	primeReadiness(t, r)
+	var current atomic.Bool
+	fake.app.handle("GET /repos/"+repo+"/rulesets/71", func(w http.ResponseWriter, _ *http.Request) {
+		at := "2026-09-03T12:02:00Z"
+		if current.Load() {
+			at = revision
+		}
+		mustEncode(t, w, map[string]any{
+			"id": 71, "target": "branch", "enforcement": "active", "updated_at": at,
+			"conditions": map[string]any{"ref_name": map[string]any{"include": []string{"~DEFAULT_BRANCH"}}},
+			"rules": fake.readinessBranchRules,
+		})
+	})
+	full := readinessPolicy(t, "ci-current")
+	var body map[string]any
+	if err := json.Unmarshal([]byte(full.GithubBody), &body); err != nil {
+		t.Fatal(err)
+	}
+	e := contracts.GithubBodyMarker(*full, contracts.GithubEnvelopeInput{
+		Event: "repository_ruleset", Delivery: "repository_ruleset", Body: body,
+	}, len(full.GithubBody), "body exceeds the hub limit")
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{repo},
+		heldDurable: heldDurable{tuning: tuningFor(t)}}
+	if _, err := in.route(ctx, nil, &e); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["rules"] != nil {
+		t.Fatalf("an older ruleset revision restored the rules: %v", err)
+	}
+	current.Store(true)
+	if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["rules"] == nil {
+		t.Fatalf("the delivered ruleset revision did not restore the rules: %v", err)
+	}
+}
+
 func TestReadinessFenceAppliesRulesetRefConditionsBeforeComparingAppPins(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
