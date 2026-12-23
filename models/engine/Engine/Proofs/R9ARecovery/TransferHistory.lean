@@ -1,6 +1,9 @@
 import Engine.Proofs.R9ARecovery.ActionHistory
 import Engine.Proofs.Outbox.DispositionHistory
 import Engine.Proofs.R9.NativeStampFrame
+import Engine.Proofs.R9ARecovery.DrainOutcome
+import Engine.Proofs.R9ARecovery.InheritedClock
+import Engine.Proofs.R9ARecovery.InstallRow
 
 namespace Engine.V7.Contracts.Proofs.R9ARecovery
 
@@ -122,6 +125,43 @@ theorem durableDecisionDispositionAtLaterCut (r : Runner Original) (origin write
     R9.queuedEffectPersists r (write+1) d.key.issue (.workDecision, id) stamp effect now later,
     Outbox.nativeDispositionPersists r (write+1) d.key.issue (.workDecision, id) result disposition now later,
     disposedTransferPointerPersists r (write+1) now d.key.issue (.workDecision, id) result later disposition⟩
+
+/-- A transfer is settled at the real compare-and-set for the same fence.
+The original write, not the CAS, is the source of the pointer and clock. -/
+theorem transferSettlesAtExactConclusion (r : Runner Original) (write install : Nat)
+    (key : EscalationKey) (stamp : OpaqueModeDrain.Effect) (deadline : Option Nat)
+    (old target : OpaqueModeDrain.Mode) (abort : Bool) {limits : Limits}
+    (configured : (r.state write).native.limits = some limits)
+    (drained : NativeRecoveryDrainAt r write key stamp (.transferred deadline))
+    (later : write < install)
+    (concluded : CutoverConclusion r install key.issue
+      ((r.state write).native.drain.ledger (timed (r.state write)) key.issue).epoch old target abort)
+    (before : ∃ row, (world (r.state install)).dispatch.issues key.issue = some row ∧ row.key key.issue = key) :
+    NativeRecoveryTransferInstallAt r write install key stamp := by
+  let address := NativeDrain.address stamp
+  let fence := ((r.state write).native.drain.ledger (timed (r.state write)) key.issue).epoch
+  obtain ⟨_, labelId, label, selected⟩ := drained.1
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, disposition, _, _, owed, record, _, _, pointer, _, saved, same, _, _⟩ :=
+    drained.2
+  have sameId : labelId = owed := Option.some.inj (selected.symm.trans pointer)
+  subst labelId
+  change ((r.state (write+1)).native.drain.rows key.issue).dispositions address = some (.transferred deadline) at disposition
+  have beforePointer := disposedTransferPointerPersists r (write+1) install key.issue address
+    (.transferred deadline) (by omega) disposition
+  have afterPointer := disposedTransferPointerPersists r (write+1) (install+1) key.issue address
+    (.transferred deadline) (by omega) disposition
+  have born := actualTransferRecordsInheritedClock write key.issue owed address label configured record saved
+  obtain ⟨savedLater, inherited⟩ :=
+    inheritedWorkClockPersists r (write+1) (install+1) key.issue (fence-1) owed (by omega) record saved
+  rw [same] at born
+  have currentConfig : (r.state install).native.limits = some limits := by
+    rw [r.configurationIsImmutable, ← r.configurationIsImmutable write]
+    exact configured
+  have installed := conclusionReflectsExactRun r install fence key old target abort currentConfig concluded before
+  exact ⟨owed, record, old, target, abort, later, concluded, pointer, beforePointer.trans pointer,
+    afterPointer.trans pointer, saved, savedLater, inherited.trans born, installed⟩
+
+#print axioms transferSettlesAtExactConclusion
 
 #print axioms disposedTransferPointerPersists
 #print axioms durableDecisionDispositionAtLaterCut

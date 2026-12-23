@@ -170,8 +170,8 @@ private theorem coreHistory {s t : World} {p e} (move : Move s p e t) : ActionHi
         have sameIssue := congrArg EscalationKey.issue answers
         have scope : d.key = ⟨owed.key.issue, d.request.runEpoch⟩ := by
           have anchored := authority.1
-          rw [← sameIssue, ← requestKey] at anchored
-          exact anchored
+          rw [← sameIssue] at anchored
+          exact anchored.trans requestKey.symm
         have available := authority.2.2.2.2.2.2
         refine ⟨x, current, requestKey, authority.2.2.2.2.1, id, d, decision, decision, scope, rfl,
           available, by simp [put], ?_, available.2.1⟩

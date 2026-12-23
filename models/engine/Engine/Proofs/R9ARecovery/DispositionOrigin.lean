@@ -20,7 +20,7 @@ private theorem handoverKeepsOrdinaryDisposition (s : NativeDrain.State) (f : Ti
     intro same
     exact ordinary _ (congrArg Prod.fst same)
   by_cases same : issue = owner
-  · simp [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, same, put, other]
+  · simp [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, same, other]
   · simp [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, same]
 
 private theorem afterAttachedKeepsOrdinaryDisposition (s : RuleRunner.NativeState) (f : TimedFleet.State)
@@ -63,9 +63,9 @@ private theorem nativeOrdinaryDispositionLabel {s t : NativeDrain.State} {f g p 
     apply False.elim
     apply wrote
     by_cases same : issue = i
-    · subst issue
-      simpa only [NativeDrain.State.setRows, if_pos rfl] using fresh
-    · simpa only [NativeDrain.State.setRows, if_neg same] using fresh
+    · simp only [NativeDrain.State.setRows, ite_eq_left same]
+      exact same ▸ fresh
+    · simpa only [NativeDrain.State.setRows, ite_eq_right same] using fresh
   case cancelStart => exact setDispositionOnlyExact .cancelled issue address fresh wrote
   case cancel => exact setDispositionOnlyExact .cancelled issue address fresh wrote
   case complete => exact setDispositionOnlyExact .completed issue address fresh wrote
