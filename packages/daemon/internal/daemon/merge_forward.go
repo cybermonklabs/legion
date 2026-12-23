@@ -22,7 +22,8 @@ import (
 // the hold that tells the worker of the phase the issue stays in to stop writing the workspace
 // while it does, and, once the merge lands, the landed to that worker, and a queued review, which
 // nothing writes, to the reviewer (payload.MessageOf, with the repository of the pull request as
-// this attempt reads it). It stops nothing it reaches.
+// the row's first publish attempt reads it; a later attempt sends what that one sent,
+// firstPublish). It stops nothing it reaches.
 //
 // The row is held as a merge-queue removal's is (mergeQueueRemoval), not ended as a plain role
 // message to a released claim is (roleMessage): the issue keeps its phase while the merge runs and
@@ -130,6 +131,9 @@ func (r *outbox) endMergeForwardAsk(ctx context.Context, row record.OutboxRow, p
 	var launch uint64
 	var asked bool
 	if err := store.TransactScoped(ctx, r.pool, "end a merge-forward ask", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
+			return err
+		}
 		if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
 			return err
 		}

@@ -33,8 +33,6 @@ func LegacyNamed(revision uint64, err error) (uint64, error) {
 	return revision, legacyNamedAnswer{errs: errs}
 }
 
-// legacyNamedAnswer is a jetstream answer, errs[0], beside the legacy errors it is (LegacyNamed):
-// its text is the answer's own, and it unwraps to every one of them.
 type legacyNamedAnswer struct{ errs []error }
 
 func (e legacyNamedAnswer) Error() string   { return e.errs[0].Error() }
