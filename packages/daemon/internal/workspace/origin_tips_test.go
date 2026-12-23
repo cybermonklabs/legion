@@ -161,6 +161,32 @@ func TestOriginTipsIgnorePullAndKeepAroundRefs(t *testing.T) {
 	}
 }
 
+func TestOriginTipsKeepVerifiedTipsWhenNotesFetchFails(t *testing.T) {
+	t.Parallel()
+	branch, tag, note := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "fetch refused", http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write([]byte(pktLine(branch+" refs/heads/main\n") + pktLine(tag+" refs/tags/preserve\n") +
+			pktLine(note+" refs/notes/progress\n") + "0000"))
+	}))
+	t.Cleanup(server.Close)
+	read, err := NewOriginTips(GitOrigin{Base: server.URL}, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}),
+		func(context.Context, ghrepo.Repository) (string, error) { return originTipsToken, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	tips, err := read(context.Background(), ghrepo.MustParse("acme/widgets"))
+	if err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("read with a refused notes fetch: %v, want the fetch's 403", err)
+	}
+	if want := map[string]bool{branch: true, tag: true, note: true}; !maps.Equal(tips, want) {
+		t.Fatalf("origin's tips = %v, want its verified refs %v despite the refused fetch", tips, want)
+	}
+}
+
 // A bundle that holds no PEM certificate is refused when the read is made, before any request.
 func TestOriginTipsRefuseABundleWithNoCertificate(t *testing.T) {
 	t.Parallel()

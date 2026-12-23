@@ -402,6 +402,29 @@ func TestAReadOfOriginThatFailsLeavesTheWorkAsThePodRead(t *testing.T) {
 	}
 }
 
+func TestAReadUsesVerifiedOriginTipsWhenNotesFetchFails(t *testing.T) {
+	t.Parallel()
+	f := newOriginFixture(t)
+	preserved := f.commit("preserved by a tag")
+	unpushed := f.commit("unpushed")
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.OriginTips = func(context.Context, ghrepo.Repository) (map[string]bool, error) {
+			return map[string]bool{preserved: true}, errors.New("the notes fetch failed after reading refs")
+		}
+	}))
+	loc := g.spawn(workerSpec(t))
+	first := f.read(nil)
+	first.PodUID = loc.Sandbox.PodUID
+	work := g.r.leaveOutOriginHeld(g.ctx, testTree, nil, first, func(heads []string) (runtime.WorkspaceWork, error) {
+		again := f.read(heads)
+		again.PodUID = first.PodUID
+		return again, nil
+	})
+	if work.Count != 1 || !slices.Equal(work.Commits, []string{unpushed}) || !slices.Equal(work.OriginHeld, []string{preserved}) {
+		t.Fatalf("the read with a failed notes fetch = %+v, want only %s as work and %s held by origin", work, unpushed, preserved)
+	}
+}
+
 // A read again that fails leaves the read as the pod first gave it: every commit the first answer
 // listed stays work, the one a tag at origin holds included, and none is named as held by origin.
 // A slow read of origin can use up the caller's bound before the read again, which then fails the

@@ -27,11 +27,10 @@ import (
 // first shimwire.MaxWorkspaceWorkCommits of each answer. A commit held only through an origin
 // branch or tag whose tip no answer lists still counts as work.
 //
-// Anything that keeps the weighing from being made leaves the answer as it stands, since a work
-// commit counted as held would let a release take the pod with it: no reader of origin, a pod the
-// runtime cannot name the repository of, a read of origin that fails, and a read again that fails
-// or reads another pod. A pod whose shim or launcher ignores merged heads answers the same commits
-// again, and those are not named as left out.
+// The first answer stands if the runtime cannot name the repository or verify any origin refs,
+// or if the second read fails or reads another pod. If only the notes fetch fails, the runtime
+// still uses the already verified ref tips. A pod whose shim or launcher ignores merged heads
+// answers the same commits again, and those are not named as left out.
 //
 // The read of origin and each read again share what is left of ctx's bound, and a read again that
 // runs out of it fails, so the first read stands. The read of origin takes at most half of what is
@@ -49,8 +48,10 @@ func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHe
 	}
 	tips, err := r.readOrigin(ctx, repo)
 	if err != nil {
-		r.log.Warn("sandbox runtime: the workspace read's work stands unweighed against origin: the read of origin's refs failed",
+		r.log.Warn("sandbox runtime: the read of origin failed; using only verified refs",
 			"issue", issue, "pod", work.PodUID, "repo", repo.String(), "commits", work.Commits, "commitCount", work.Count, "err", err)
+	}
+	if len(tips) == 0 {
 		return work
 	}
 	heads := slices.Clone(mergedHeads)

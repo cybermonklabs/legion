@@ -26,8 +26,8 @@ import (
 // counts as work only what the pod clone's own view of origin does not hold (WorkRevset), and that
 // view is the clone's last fetch, which never brings a branch outside the clone's refspecs and
 // misses every ref pushed since: a push such as `git push origin <commit>:refs/tags/<name>` writes
-// no ref in the clone. The daemon weighs the read's answer against this read of origin, made when
-// it weighs it (internal/runtime/sandbox's leaveOutOriginHeld). An error is never a partial set.
+// no ref in the clone. The sandbox runtime checks listed work against this set. A failed refs
+// request returns no set; a failed notes fetch returns the verified ref tips with the error.
 type OriginTips func(ctx context.Context, repository ghrepo.Repository) (map[string]bool, error)
 
 // originTipsAnswerBytes is the most of origin's answer the read takes. One ref is a line of at most
@@ -80,7 +80,7 @@ func NewOriginTips(origin GitOrigin, ca []byte, token func(ctx context.Context, 
 		}
 		if refs.hasNotes {
 			if err := readOriginNotes(ctx, url, secret, ca, refs.tips); err != nil {
-				return nil, fmt.Errorf("read origin's notes of %s: %w", repository, err)
+				return refs.tips, fmt.Errorf("read origin's notes of %s: %w", repository, err)
 			}
 		}
 		return refs.tips, nil
