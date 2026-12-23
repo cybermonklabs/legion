@@ -508,6 +508,9 @@ func (m *sessionDelivery) clk() clock.Clock {
 // back, inside ctx, with that lock released while it waits and taken again after it
 // (relockAfterReconnect); unlock is left holding whatever release the caller makes on its way out.
 func (m *sessionDelivery) confirmRegistered(ctx context.Context, d *listenerDeps, sessionID string, ackFloor uint64, unlock *func()) {
+	// The observation build's registration-before-confirm holds the registration here, by its
+	// session, on ctx; every other build passes at once.
+	observeRegistrationBeforeConfirm(ctx, sessionID)
 	if m == nil || m.consumers == nil {
 		return
 	}

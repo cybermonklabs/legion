@@ -1,0 +1,25 @@
+# The own-head JetStream API proof (COUNTERS.md, "The own-head proof"). Side B's executor
+# api_accounting (api_proof_job.go) runs H10A's native command once, from packages/envoy of the
+# exact head, in this external Job: the inherited J1 to J10 test of cmd/dispatch/jsapi_live_test.go
+# with its counts-off rows, which starts its own in-process NATS server and builds its own listener
+# and Dispatch binaries, against the Job's private Postgres (started with CI's settings), with its
+# API proof export under $RUN/api-proof. The record keeps the command's real exit, its whole output
+# and the export's stream; the executor's finalizer adds each case's ledger, the export whole and
+# side B's J9 completeness copies on the native cuts. The test builds its own binaries, so the run
+# names no build.
+checks: [h-v-api-accounting]
+executor: api_accounting
+harness:
+  controls: []
+builds: []
+external_test:
+  source_commit: head
+  argv: [go, test, -v, -count=1, -run, '^TestJetStreamRequestObservationsKeepTheirSourcesAndCuts$', ./cmd/dispatch]
+  env:
+    DISPATCH_TEST_DATABASE_URL: $LEGION_TEST_PG_DSN
+    ENVOY_API_PROOF_DIR: $RUN/api-proof
+  max_duration: 60m
+  expected_artifacts:
+    - api-proof/api-proof.jsonl
+  mode: normal
+expect_fail: []

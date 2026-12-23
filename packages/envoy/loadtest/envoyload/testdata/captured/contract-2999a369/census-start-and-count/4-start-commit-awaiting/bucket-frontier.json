@@ -1,0 +1,7 @@
+{
+  "bucket": "envoy_census",
+  "created": "2026-12-12T08:18:27.74666824Z",
+  "key": "census/frontier",
+  "revision": 9,
+  "value": "{\"version\":1,\"key\":\"census/frontier\",\"stream\":\"b6edbf45c9523b707785dc69d94eee5b\",\"nonce\":\"S7UFQLAYFYASYFRYDRRWMEOZDV\",\"baseline_sequence\":1,\"baseline_written_at\":\"2026-12-12T08:16:18.618588201Z\",\"frontier\":12,\"awaited\":[8,9,10,11,12],\"uncounted\":0}"
+}

@@ -1,0 +1,65 @@
+[
+  {
+    "name": "harness",
+    "account": "ENVOY",
+    "program": "harness",
+    "inbox_prefix": "_INBOX",
+    "measured": false
+  },
+  {
+    "name": "harness-admin",
+    "account": "ENVOY",
+    "program": "harness",
+    "inbox_prefix": "_INBOX",
+    "measured": false
+  },
+  {
+    "name": "harness-audit",
+    "account": "AUDIT",
+    "program": "harness",
+    "inbox_prefix": "_INBOX",
+    "measured": false
+  },
+  {
+    "name": "harness-sys",
+    "account": "SYS",
+    "program": "harness",
+    "inbox_prefix": "_INBOX",
+    "measured": false
+  },
+  {
+    "name": "capture-accepted",
+    "account": "ENVOY",
+    "program": "harness",
+    "inbox_prefix": "_INBOX.capture",
+    "measured": false
+  },
+  {
+    "name": "capture-denied",
+    "account": "ENVOY",
+    "program": "harness",
+    "inbox_prefix": "_INBOX.capture",
+    "measured": false
+  },
+  {
+    "name": "capture-observer",
+    "account": "ENVOY",
+    "program": "harness",
+    "inbox_prefix": "_INBOX.capture",
+    "measured": false
+  },
+  {
+    "name": "session-cap-base-a",
+    "account": "ENVOY",
+    "program": "session",
+    "instance": "cap-base-a",
+    "measured": false
+  },
+  {
+    "name": "session-cap-base-holder",
+    "account": "ENVOY",
+    "program": "session",
+    "instance": "cap-base-holder",
+    "measured": false
+  }
+]

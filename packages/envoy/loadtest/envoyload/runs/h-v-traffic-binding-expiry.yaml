@@ -1,0 +1,59 @@
+# h-v-traffic's G2 row at the head, the binding evidence expiry (gauge_case:
+# binding_evidence_expiry), on the harness's own cluster: the listener built with
+# envoy_observation_test and the counters observer. The case establishes A's (machine-0-a)
+# positive binding evidence and nonzero contribution, holds only A's binding consumer-info replies
+# while its other traffic and PING stay usable, deletes and recreates the binding durable so that
+# A2 (machine-0-b, the same machine id) binds it with positive evidence, moves only A's metric clock
+# to 45 seconds after A's last actual positive evidence, triggers the normal probe and waits for its
+# failed binding-read-settled report, then moves that clock to the 90-second boundary: A serves no
+# contribution while its delivery ownership stays unchanged, A2 serves the counts, and a real role
+# delivery reaches A2. COUNTERS.md, "The reader cases".
+checks: [h-v-traffic]
+variant: gauge_binding_expiry
+driver: listener
+executor: load
+seed: 20261201
+observers: [core, counters]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: head
+    tags: [envoy_observation_test]
+  - program: dispatch
+    commit: head
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+      - instance_id: machine-0-b
+        address: 127.0.0.1:18082
+        inbox_prefix: _INBOX.machine-0-b
+        nats_user: listener-machine-0-b
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 1
+observer_server: nats-0
+dispatch: on
+phases:
+  - name: one-times
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 1m
+    duration: 5m
+settle:
+  bound: 2m
+knobs:
+  gauge_case: binding_evidence_expiry
+expect_fail: []

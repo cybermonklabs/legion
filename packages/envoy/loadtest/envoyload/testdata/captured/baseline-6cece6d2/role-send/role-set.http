@@ -1,0 +1,6 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Sat, 12 Dec 2026 07:07:03 GMT
+Content-Length: 282
+
+{"session_id":"cap-base-holder","machine_id":"machine-0","dir":"/work/cap-base-holder","topics":["notifications.agent.cap-base-holder","notifications.role.capture-role"],"updated_at":1797059223208,"warnings":["capture-role is the old form of _.capture-role; claim _.capture-role"]}

@@ -1,0 +1,20 @@
+{
+  "method": "POST",
+  "url": "http://127.78.40.37:42823/test/holds",
+  "request_body": "{\"barrier\":\"api-operation-settled\"}",
+  "status": 201,
+  "header": {
+    "Content-Length": [
+      "73"
+    ],
+    "Content-Type": [
+      "application/json"
+    ],
+    "Date": [
+      "Sat, 12 Dec 2026 08:17:08 GMT"
+    ]
+  },
+  "body": "{\"id\":\"h1\",\"barrier\":\"api-operation-settled\",\"selector\":{},\"reached\":[]}\n",
+  "started_at": "2026-12-12T08:17:08.583086728Z",
+  "ended_at": "2026-12-12T08:17:08.583299848Z"
+}

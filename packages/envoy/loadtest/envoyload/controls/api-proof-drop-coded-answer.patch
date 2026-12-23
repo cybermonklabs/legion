@@ -1,0 +1,48 @@
+api-proof-drop-coded-answer: a source control of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, "The thirty proof controls").
+Owning case: J1 (J1/coded_answers).
+Changed behavior: the bank omits every native answer that carries a code (internal/bus/jsapi.go, countAnswer), from the first native call of the observation build's fixture on (jsapi_fixture_control.go), while that counting site still reports the answer's accounting.
+Required failing step: J1 native coded answers and direct-header fixtures: exact delta
+Startup and J1's opening cut count as before. The closing cut stays valid, but the exact-delta step's fenced reconciliation sees more coded-answer reports than counted answers.
+Expected clause: api-accounting.native-exact.
+The step names are those the native test's export writes (cmd/dispatch/jsapi_proof_export_test.go, its assertion records).
+Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
+
+diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/jsapi.go
+--- a/packages/envoy/internal/bus/jsapi.go
++++ b/packages/envoy/internal/bus/jsapi.go
+@@ -9,6 +9,7 @@
+ 	"strconv"
+ 	"strings"
+ 	"sync"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/nats-io/nats.go"
+@@ -596,11 +597,15 @@
+ 	observeAPI(b, "api-attempt-recorded", subject, family, origin, caller, codeNone)
+ }
+ 
++// apiFixtureCallMade leaves startup unchanged so the omitted coded answers are measured inside J1's
++// fixture window, not attributed to its opening cut.
++var apiFixtureCallMade atomic.Bool
++
+ // countAnswer counts an answer to a request on subject ("" where the caller has none in hand) of
+ // family from origin and caller, by its code.
+ func (b *JetStreamAPIBank) countAnswer(subject string, family, origin uint8, caller JetStreamCaller, code uint16) {
+ 	observeAPI(b, "api-answer-before-accounting", subject, family, origin, caller, code)
+-	if !apiCountsOff(b) {
++	if !apiCountsOff(b) && !(apiFixtureCallMade.Load() && code != codeNone) {
+ 		b.mu.Lock()
+ 		totals := &b.totals[family]
+ 		totals.answers++
+diff --git a/packages/envoy/internal/bus/jsapi_fixture_control.go b/packages/envoy/internal/bus/jsapi_fixture_control.go
+--- a/packages/envoy/internal/bus/jsapi_fixture_control.go
++++ b/packages/envoy/internal/bus/jsapi_fixture_control.go
+@@ -71,6 +71,7 @@
+ // Call passes ctx unchanged to the native call. A request's cancellation is owned
+ // by the HTTP fixture, not by its accounting observer.
+ func (c *APIObservationClient) Call(ctx context.Context, method, stream, name string, oversized bool) APIObservationResult {
++	apiFixtureCallMade.Store(true)
+ 	var err error
+ 	description := ""
+ 	if oversized {

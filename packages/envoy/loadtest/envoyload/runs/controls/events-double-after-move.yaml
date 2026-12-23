@@ -1,0 +1,74 @@
+# A control of h-v-events: three listener replicas, each relaying a third of the profile's
+# sessions, and the kill of machine-2 at minute 2, with 200 messages stored to the moved sessions
+# after the move, so the moved sessions are a third of all; with the counters observer and the
+# build control controls/h-v-events-double-after-move.patch on the head's listener, where a relay
+# whose start took its session over from another listener counts each ordinary receipt twice.
+# Delivered then leaves its 1% against the ordinary receipts of each relay, and events.receipts and
+# events.excess fail. The judge reports insufficient evidence where the ordinary receipts at the
+# listeners that took a session over, after the move, are below one tenth of all the run's ordinary
+# receipts. COUNTERS.md, "The checks of side B".
+checks: [h-v-events]
+driver: listener
+executor: load
+seed: 20261201
+observers: [core, counters]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: head
+    controls: [controls/h-v-events-double-after-move.patch]
+  - program: dispatch
+    commit: head
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+  - program: listener
+    machine_id: machine-2
+    generations:
+      - instance_id: machine-2-a
+        address: 127.0.0.1:18083
+        inbox_prefix: _INBOX.machine-2-a
+        nats_user: listener-machine-2-a
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 0.3333333333
+  - machine_id: machine-1
+    share: 0.3333333333
+  - machine_id: machine-2
+    share: 0.3333333334
+observer_server: nats-0
+dispatch: on
+phases:
+  - name: one-times
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 1m
+    duration: 10m
+    events:
+      - event: kill_delivering_replica
+        at: 2m
+        machine_id: machine-2
+        messages_after_move: 200
+settle:
+  bound: 2m
+expect_fail: [events.receipts, events.excess]

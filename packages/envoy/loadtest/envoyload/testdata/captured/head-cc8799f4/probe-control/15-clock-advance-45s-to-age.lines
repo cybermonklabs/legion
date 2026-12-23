@@ -1,0 +1,13 @@
+{"event":"send","path":"role","id":"48aeaebe7baaa6c78018136b075bcdf3-role-5","result":"accepted","status":200,"sent_at":"2026-12-12T08:40:09Z"}
+{"event":"send","path":"direct","id":"48aeaebe7baaa6c78018136b075bcdf3-direct-5","result":"accepted","status":200,"sent_at":"2026-12-12T08:40:09Z"}
+{"event":"send","path":"direct","id":"48aeaebe7baaa6c78018136b075bcdf3-direct-6","result":"accepted","status":200,"sent_at":"2026-12-12T08:40:24Z"}
+{"event":"send","path":"role","id":"48aeaebe7baaa6c78018136b075bcdf3-role-6","result":"accepted","status":200,"sent_at":"2026-12-12T08:40:24Z"}
+{"event":"send","path":"direct","id":"48aeaebe7baaa6c78018136b075bcdf3-direct-7","result":"accepted","status":200,"sent_at":"2026-12-12T08:40:39Z"}
+{"event":"send","path":"role","id":"48aeaebe7baaa6c78018136b075bcdf3-role-7","result":"accepted","status":200,"sent_at":"2026-12-12T08:40:39Z"}
+{"event":"duplicate","path":"role","id":"48aeaebe7baaa6c78018136b075bcdf3-role-4","source_session":"cap-probe-sender"}
+{"event":"receipt","path":"role","id":"48aeaebe7baaa6c78018136b075bcdf3-role-5","sent_at":"2026-12-12T08:40:09Z","at":"2026-12-12T08:40:39Z","seconds":30,"source_session":"cap-probe-sender"}
+{"event":"receipt","path":"direct","id":"48aeaebe7baaa6c78018136b075bcdf3-direct-5","sent_at":"2026-12-12T08:40:09Z","at":"2026-12-12T08:40:39Z","seconds":30,"source_session":"cap-probe-sender"}
+{"event":"receipt","path":"direct","id":"48aeaebe7baaa6c78018136b075bcdf3-direct-6","sent_at":"2026-12-12T08:40:24Z","at":"2026-12-12T08:40:39Z","seconds":15,"source_session":"cap-probe-sender"}
+{"event":"receipt","path":"role","id":"48aeaebe7baaa6c78018136b075bcdf3-role-6","sent_at":"2026-12-12T08:40:24Z","at":"2026-12-12T08:40:39Z","seconds":15,"source_session":"cap-probe-sender"}
+{"event":"receipt","path":"direct","id":"48aeaebe7baaa6c78018136b075bcdf3-direct-7","sent_at":"2026-12-12T08:40:39Z","at":"2026-12-12T08:40:39Z","seconds":0,"source_session":"cap-probe-sender"}
+{"event":"receipt","path":"role","id":"48aeaebe7baaa6c78018136b075bcdf3-role-7","sent_at":"2026-12-12T08:40:39Z","at":"2026-12-12T08:40:39Z","seconds":0,"source_session":"cap-probe-sender"}

@@ -1,0 +1,30 @@
+INFO {"server_id":"NBNQMBOVHLS2SDVSDOUMDFK66MXCBMGQ46PG66W7AH2U4QXDHP3V7S6Z","server_name":"nats-1","version":"2.15.3","proto":1,"git_commit":"2a9066e","go":"go1.27.4","host":"127.0.0.1","port":14221,"headers":true,"auth_required":true,"max_payload":1048576,"jetstream":true,"client_id":69,"client_ip":"127.0.0.1","cluster":"envoy-spike","connect_urls":["127.0.0.1:14221","127.0.0.1:14220","127.0.0.1:14222"],"api_lvl":5,"xkey":"XAZTVWCPW7ZSYVE4CWHIPGCQVY5MTEELTLL4THPOVUK3BX2MHQJEHAVC"} 
++OK
++OK
+PONG
+PING
+MSG $JS.EVENT.ADVISORY.CONSUMER.LEADER_ELECTED.ENVOY_NOTIFICATIONS.capture_pull 1  425
+{"type":"io.nats.jetstream.advisory.v1.consumer_leader_elected","id":"5z1EkqwoDQVrU8PZZBJm2l","timestamp":"2026-12-09T23:50:12.196110504Z","stream":"ENVOY_NOTIFICATIONS","consumer":"capture_pull","leader":"nats-1","replicas":[{"name":"nats-1","current":true,"active":5322003,"peer":"yrzKKRBu"},{"name":"nats-2","current":true,"active":3786,"peer":"cnrtt3eg"},{"name":"nats-0","current":true,"active":9805,"peer":"S1Nunr6R"}]}
+MSG $JS.EVENT.ADVISORY.CONSUMER.CREATED.ENVOY_NOTIFICATIONS.capture_pull 1 206
+{"type":"io.nats.jetstream.advisory.v1.consumer_action","id":"5z1EkqwoDQVrU8PZZBJmCp","timestamp":"2026-12-09T23:50:12.196385667Z","stream":"ENVOY_NOTIFICATIONS","consumer":"capture_pull","action":"create"}
+MSG $JS.EVENT.ADVISORY.CONSUMER.LEADER_ELECTED.ENVOY_NOTIFICATIONS.capture_term 1  427
+{"type":"io.nats.jetstream.advisory.v1.consumer_leader_elected","id":"5z1EkqwoDQVrU8PZZBJmMt","timestamp":"2026-12-09T23:50:16.312389353Z","stream":"ENVOY_NOTIFICATIONS","consumer":"capture_term","leader":"nats-1","replicas":[{"name":"nats-0","current":true,"active":54051,"peer":"S1Nunr6R"},{"name":"nats-1","current":true,"active":5046530,"peer":"yrzKKRBu"},{"name":"nats-2","current":true,"active":44357,"peer":"cnrtt3eg"}]}
+MSG $JS.EVENT.ADVISORY.CONSUMER.CREATED.ENVOY_NOTIFICATIONS.capture_term 1 206
+{"type":"io.nats.jetstream.advisory.v1.consumer_action","id":"5z1EkqwoDQVrU8PZZBJmWx","timestamp":"2026-12-09T23:50:16.312545528Z","stream":"ENVOY_NOTIFICATIONS","consumer":"capture_term","action":"create"}
+MSG $JS.EVENT.ADVISORY.CONSUMER.MSG_TERMINATED.ENVOY_NOTIFICATIONS.capture_term 1 230
+{"type":"io.nats.jetstream.advisory.v1.terminated","id":"5z1EkqwoDQVrU8PZZBJmbz","timestamp":"2026-12-09T23:50:18.334330651Z","stream":"ENVOY_NOTIFICATIONS","consumer":"capture_term","consumer_seq":1,"stream_seq":1,"deliveries":1}
+MSG $JS.EVENT.ADVISORY.CONSUMER.LEADER_ELECTED.ENVOY_NOTIFICATIONS.capture_maxdeliver 1 433
+{"type":"io.nats.jetstream.advisory.v1.consumer_leader_elected","id":"n7EjJ3c6ldNlqyO3LGtnUO","timestamp":"2026-12-09T23:50:20.424329836Z","stream":"ENVOY_NOTIFICATIONS","consumer":"capture_maxdeliver","leader":"nats-0","replicas":[{"name":"nats-1","current":true,"active":53871,"peer":"yrzKKRBu"},{"name":"nats-2","current":true,"active":49123,"peer":"cnrtt3eg"},{"name":"nats-0","current":true,"active":3454252,"peer":"S1Nunr6R"}]}
+MSG $JS.EVENT.ADVISORY.CONSUMER.CREATED.ENVOY_NOTIFICATIONS.capture_maxdeliver 1 212
+{"type":"io.nats.jetstream.advisory.v1.consumer_action","id":"n7EjJ3c6ldNlqyO3LGtneG","timestamp":"2026-12-09T23:50:20.424504508Z","stream":"ENVOY_NOTIFICATIONS","consumer":"capture_maxdeliver","action":"create"}
+MSG $JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.ENVOY_NOTIFICATIONS.capture_maxdeliver 1 220
+{"type":"io.nats.jetstream.advisory.v1.max_deliver","id":"n7EjJ3c6ldNlqyO3LGtnjC","timestamp":"2026-12-09T23:50:23.449076319Z","stream":"ENVOY_NOTIFICATIONS","consumer":"capture_maxdeliver","stream_seq":1,"deliveries":1}
+MSG $JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.ENVOY_NOTIFICATIONS.capture_maxdeliver 1 219
+{"type":"io.nats.jetstream.advisory.v1.max_deliver","id":"n7EjJ3c6ldNlqyO3LGtno8","timestamp":"2026-12-09T23:50:27.47372271Z","stream":"ENVOY_NOTIFICATIONS","consumer":"capture_maxdeliver","stream_seq":2,"deliveries":1}
+MSG $JS.EVENT.ADVISORY.CONSUMER.DELETED.ENVOY_NOTIFICATIONS.capture_pull 1 206
+{"type":"io.nats.jetstream.advisory.v1.consumer_action","id":"5z1EkqwoDQVrU8PZZBJmm3","timestamp":"2026-12-09T23:50:32.539117372Z","stream":"ENVOY_NOTIFICATIONS","consumer":"capture_pull","action":"delete"}
+MSG $JS.EVENT.ADVISORY.CONSUMER.DELETED.ENVOY_NOTIFICATIONS.capture_term 1 205
+{"type":"io.nats.jetstream.advisory.v1.consumer_action","id":"5z1EkqwoDQVrU8PZZBJmw7","timestamp":"2026-12-09T23:50:34.56144552Z","stream":"ENVOY_NOTIFICATIONS","consumer":"capture_term","action":"delete"}
+MSG $JS.EVENT.ADVISORY.CONSUMER.DELETED.ENVOY_NOTIFICATIONS.capture_maxdeliver 1 212
+{"type":"io.nats.jetstream.advisory.v1.consumer_action","id":"n7EjJ3c6ldNlqyO3LGtnt4","timestamp":"2026-12-09T23:50:36.585319286Z","stream":"ENVOY_NOTIFICATIONS","consumer":"capture_maxdeliver","action":"delete"}
+PING

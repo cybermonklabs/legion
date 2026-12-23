@@ -1,0 +1,46 @@
+INFO {"server_id":"NCV4W2574E2SRYQXNNOHHYID7OFYPI4NYZSK7BRG2ABGH5WROEQHHQUL","server_name":"nats-0","version":"2.15.3","proto":1,"git_commit":"2a9066e","go":"go1.27.4","host":"127.0.0.1","port":14220,"headers":true,"auth_required":true,"max_payload":1048576,"jetstream":true,"client_id":54,"client_ip":"127.0.0.1","cluster":"envoy-spike","connect_urls":["127.0.0.1:14220","127.0.0.1:14221","127.0.0.1:14222"],"api_lvl":5,"xkey":"XCDDWOU66RJUNNGPZQHBC5JIQIYLCCZXJRPWPFPRFRJYH2EHSFTAAE2L"} 
++OK
++OK
+PONG
+MSG $JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS 1 _INBOX.capture.capture_accepted 2
+{}
+PING
+MSG $JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS 1 _INBOX.capture.capture_accepted 2
+{}
+MSG $JS.API.STREAM.INFO.CAPTURE_MISSING 1 _INBOX.capture.capture_accepted 2
+{}
+MSG $JS.API.STREAM.CREATE.CAPTURE_PUBLISH 1 _INBOX.capture.capture_accepted 121
+{"name":"CAPTURE_PUBLISH","subjects":["capture.stream"],"max_msgs":1,"discard":"new","storage":"memory","num_replicas":3}
+MSG $JS.API.STREAM.PURGE.CAPTURE_PUBLISH 1 _INBOX.capture.capture_accepted 2
+{}
+MSG $JS.API.STREAM.CREATE.CAPTURE_DIRECT 1 _INBOX.capture.capture_accepted 111
+{"name":"CAPTURE_DIRECT","subjects":["capture.direct"],"allow_direct":true,"storage":"memory","num_replicas":3}
+MSG $JS.API.DIRECT.GET.CAPTURE_DIRECT 1 _INBOX.capture.capture_accepted 9
+{"seq":1}
+MSG $JS.API.DIRECT.GET.CAPTURE_DIRECT 1 _INBOX.capture.capture_accepted 14
+{"seq":999999}
+MSG $JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS 1 _INBOX.capture.capture_accepted 12
+{"offset":0}
+MSG $JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.CAPTURE_MISSING 1 _INBOX.capture.capture_accepted 2
+{}
+MSG $JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.capture_pull 1 _INBOX.capture.capture_accepted 125
+{"stream_name":"ENVOY_NOTIFICATIONS","config":{"durable_name":"capture_pull","ack_policy":"explicit","deliver_policy":"all"}}
+MSG $JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.capture_pull 1 _INBOX.capture.capture_accepted 32
+{"batch":1,"expires":2000000000}
+MSG $JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.capture_term 1 _INBOX.capture.capture_accepted 125
+{"stream_name":"ENVOY_NOTIFICATIONS","config":{"durable_name":"capture_term","ack_policy":"explicit","deliver_policy":"all"}}
+MSG $JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.capture_term 1 _INBOX.capture.capture_accepted 32
+{"batch":1,"expires":2000000000}
+MSG $JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.capture_maxdeliver 1 _INBOX.capture.capture_accepted 169
+{"stream_name":"ENVOY_NOTIFICATIONS","config":{"durable_name":"capture_maxdeliver","ack_policy":"explicit","deliver_policy":"all","max_deliver":1,"ack_wait":1000000000}}
+MSG $JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.capture_maxdeliver 1 _INBOX.capture.capture_accepted 32
+{"batch":1,"expires":2000000000}
+MSG $JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.capture_maxdeliver 1 _INBOX.capture.capture_accepted 32
+{"batch":1,"expires":2000000000}
+MSG $JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.capture_pull 1 _INBOX.capture.capture_accepted 2
+{}
+MSG $JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.capture_term 1 _INBOX.capture.capture_accepted 2
+{}
+MSG $JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.capture_maxdeliver 1 _INBOX.capture.capture_accepted 2
+{}
+PING

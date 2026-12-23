@@ -1,0 +1,3 @@
+ packages/envoy/internal/bus/testdata/direct-get-v2.15.1.txt         | 2 +-
+ .../internal/testnats/testdata/permission-violation-v2.15.1.txt     | 6 +++---
+ 2 files changed, 4 insertions(+), 4 deletions(-)

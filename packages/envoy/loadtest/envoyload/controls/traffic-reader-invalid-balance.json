@@ -1,0 +1,16 @@
+{
+  "$comment": "A reader copy of h-v-traffic (loadtest/envoyload/COUNTERS.md, \"The ten reader copies\"). envoy-judge -copy traffic-reader-invalid-balance changes the saved fields of an immutable successful same-head h-v-traffic record's comparison.api as the transformation says, leaving every status and verdict the reader wrote; the real reader judges the copy again, and a copy that reports the changed evidence complete fails its clause. The copy is derived, never a capture.",
+  "schema": 1,
+  "id": "traffic-reader-invalid-balance",
+  "kind": "reader_copy",
+  "check": "h-v-traffic",
+  "expected_clause": "traffic.api-coherent",
+  "source": {
+    "record": "results.json",
+    "section": "comparison.api"
+  },
+  "transformation": {
+    "op": "raise_balance",
+    "description": "Store the INFO family's balance in the closing cut of the first interval of two complete cuts one above its A - R - F, the totals following: a stored B that differs from A - R - F."
+  }
+}

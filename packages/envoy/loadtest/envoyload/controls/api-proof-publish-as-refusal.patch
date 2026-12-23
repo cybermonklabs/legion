@@ -1,0 +1,43 @@
+api-proof-publish-as-refusal: a source control of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, "The thirty proof controls").
+Owning case: J4 (J4/permission_sets).
+Changed behavior: a denied stream publish counts a raw JetStream API attempt and its proved refusal F, under the cause other, through the bank's one refusal counter with its accounting reports (internal/bus/nats.go, sendStored; jsapi.go, RawAPIAttempt.refused).
+Required failing step: J4 denied stream publications are not API requests: exact delta
+Expected clause: api-accounting.native-exact.
+The step names are those the native test's export writes (cmd/dispatch/jsapi_proof_export_test.go, its assertion records).
+Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
+
+diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/jsapi.go
+index f9439aa..e34c862 100644
+--- a/packages/envoy/internal/bus/jsapi.go
++++ b/packages/envoy/internal/bus/jsapi.go
+@@ -546,6 +546,18 @@ func (a RawAPIAttempt) Refused(sendErr error) {
+ 	if a.bank == nil || !proved {
+ 		return
+ 	}
++	a.refused(cause)
++}
++
++// refusedAsOther counts the attempt's refusal under the cause other, whatever ended the request:
++// the control's proof of a refusal no send call's own result gave.
++func (a RawAPIAttempt) refusedAsOther() {
++	if a.bank != nil {
++		a.refused(uint8(len(causeNames) - 1))
++	}
++}
++
++func (a RawAPIAttempt) refused(cause uint8) {
+ 	b := a.bank
+ 	observeAPI(b, "api-raw-refusal-before-accounting", "", a.family, originRaw, a.caller, codeNone)
+ 	if !apiCountsOff(b) {
+diff --git a/packages/envoy/internal/bus/nats.go b/packages/envoy/internal/bus/nats.go
+index 354449c..f545501 100644
+--- a/packages/envoy/internal/bus/nats.go
++++ b/packages/envoy/internal/bus/nats.go
+@@ -4175,6 +4175,7 @@ func (c *Client) sendStored(ctx context.Context, caller JetStreamCaller, msg *na
+ 	}
+ 	sentAt, sent, ack, err := sentAgain()
+ 	if errors.Is(err, ErrPublishDenied) {
++		c.apiBank().RawAttempt(caller, msg.Subject).refusedAsOther()
+ 		observe(ack, err, live)
+ 		return StoredAck{}, err
+ 	}

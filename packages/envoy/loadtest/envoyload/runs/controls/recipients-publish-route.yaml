@@ -1,0 +1,61 @@
+# A control of h-v-recipients: runs/h-v-recipients.yaml (census_case: stable_profile) with the
+# build control controls/recipients-publish-route.patch on the head's listener, which counts each
+# stored message and its recipients on the publish route alone, as recipientCounts does at main,
+# with its stream census still running. The messages a webhook delivery or the Dispatch outbox
+# stores then count nothing, so the github, slack and dispatch stored rows fail recipients.webhook,
+# recipients.outbox and recipients.families; and main counted session recipients only, never roles
+# or service durables, so the recipient histogram and its maximum fail recipients.scripted and
+# recipients.maximum. COUNTERS.md, "The checks of side B".
+checks: [h-v-recipients]
+driver: listener
+executor: load
+seed: 20261201
+observers: [core, counters]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: head
+    controls: [controls/recipients-publish-route.patch]
+  - program: dispatch
+    commit: head
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 0.5
+  - machine_id: machine-1
+    share: 0.5
+observer_server: nats-0
+dispatch: on
+phases:
+  - name: one-times
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 1m
+    duration: 10m
+settle:
+  bound: 2m
+knobs:
+  census_case: stable_profile
+expect_fail: [recipients.scripted, recipients.maximum, recipients.families, recipients.webhook, recipients.outbox]

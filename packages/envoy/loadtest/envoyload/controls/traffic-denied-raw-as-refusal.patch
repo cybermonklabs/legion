@@ -1,0 +1,14 @@
+h-v-traffic control (runs/controls/traffic-denied-raw-as-refusal.yaml): a raw API request whose call returned the server's permission denial counts as a proved no-publish refusal (envoy_jetstream_api_raw_refusals_total, cause other), so with denied attempts above the saved slack the run must fail traffic.api-cumulative.
+diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/jsapi.go
+index 3450916..5a9bd9e 100644
+--- a/packages/envoy/internal/bus/jsapi.go
++++ b/packages/envoy/internal/bus/jsapi.go
+@@ -281,6 +281,8 @@ func refusalCause(sendErr error) (uint8, bool) {
+ 		return causeMaxPayload, true
+ 	case errors.Is(sendErr, nats.ErrReconnectBufExceeded):
+ 		return causeReconnectBuffer, true
++	case errors.Is(sendErr, nats.ErrPermissionViolation):
++		return uint8(len(causeNames) - 1), true
+ 	}
+ 	return 0, false
+ }

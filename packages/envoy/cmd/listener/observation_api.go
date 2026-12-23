@@ -32,5 +32,6 @@ type observedAPI struct {
 	DeliverSubject string  `json:"deliver_subject,omitempty"`
 	Subject        string  `json:"subject,omitempty"`
 	Epoch          uint64  `json:"epoch,omitempty"`
+	ReportCount    uint64  `json:"report_count"`
 	AnsweredEpoch  *uint64 `json:"answered_epoch,omitempty"`
 }

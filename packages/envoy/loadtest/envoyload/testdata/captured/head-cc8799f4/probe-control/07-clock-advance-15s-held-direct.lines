@@ -1,0 +1,4 @@
+{"event":"send","path":"direct","id":"48aeaebe7baaa6c78018136b075bcdf3-direct-2","result":"accepted","status":200,"sent_at":"2026-12-12T08:39:24Z"}
+{"event":"send","path":"role","id":"48aeaebe7baaa6c78018136b075bcdf3-role-2","result":"accepted","status":200,"sent_at":"2026-12-12T08:39:24Z"}
+{"event":"held","path":"direct","id":"48aeaebe7baaa6c78018136b075bcdf3-direct-2","sent_at":"2026-12-12T08:39:24Z","copies":1}
+{"event":"receipt","path":"role","id":"48aeaebe7baaa6c78018136b075bcdf3-role-2","sent_at":"2026-12-12T08:39:24Z","at":"2026-12-12T08:39:24Z","seconds":0,"source_session":"cap-probe-sender"}

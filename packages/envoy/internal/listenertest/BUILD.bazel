@@ -134,3 +134,12 @@ go_test(
         "//conditions:default": [],
     }),
 )
+
+# Five of the load harness's control patches change this file; its test applies each control
+# patch to a copy of the files the patch changes, as this module holds them (loadtest/envoyload's
+# run_test.go), named in the data of //packages/envoy/loadtest/envoyload:envoyload_test.
+# keep
+exports_files(
+    ["jsapi.go"],
+    visibility = ["//packages/envoy/loadtest/envoyload:__pkg__"],
+)

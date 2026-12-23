@@ -1,0 +1,14 @@
+h-v-traffic control (runs/controls/traffic-unmapped-denial.yaml): the JetStream API family table loses CONSUMER.CREATE, the family the run's denied requests (the session consumers' creates its reload refuses) map to, so each such request counts under family other and its denial is attributed to no family; the run must fail traffic.api-attribution.
+diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/jsapi.go
+index 3450916..7d07a97 100644
+--- a/packages/envoy/internal/bus/jsapi.go
++++ b/packages/envoy/internal/bus/jsapi.go
+@@ -75,8 +75,6 @@ var apiFamilies = [...]apiFamily{
+ 	{operation: "STREAM.LEADER.STEPDOWN", names: 1},
+ 	// A direct get names its stream, and the last message of a subject also that subject.
+ 	{operation: "DIRECT.GET", names: 1, more: true},
+-	// A consumer create names its stream, then its consumer and the consumer's filter subject.
+-	{operation: "CONSUMER.CREATE", names: 1, more: true},
+ 	{operation: "CONSUMER.DURABLE.CREATE", names: 2},
+ 	{operation: "CONSUMER.NAMES", names: 1},
+ 	{operation: "CONSUMER.LIST", names: 1},

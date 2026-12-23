@@ -1,0 +1,14 @@
+h-v-counters control (runs/controls/counters-no-redeliver.yaml): the listener counts no consumer restart of reason redeliver in envoy_session_consumer_restarts_total, so with paused relays making at least a tenth of all restarts the run must fail counters.restart.
+diff --git a/packages/envoy/cmd/listener/session_relay.go b/packages/envoy/cmd/listener/session_relay.go
+index 58de43d..99ffe68 100644
+--- a/packages/envoy/cmd/listener/session_relay.go
++++ b/packages/envoy/cmd/listener/session_relay.go
+@@ -1821,7 +1821,7 @@ func (c *sessionConsumerCounts) started(sessionID string, start bus.SessionConsu
+ 	c.clear(sessionID)
+ 	switch {
+ 	case start.Redeliver:
+-		c.restarts.Inc(consumerRestartRedeliver)
++		c.restarts.Add(0, consumerRestartRedeliver)
+ 	case start.Created:
+ 		c.restarts.Inc(metrics.Other)
+ 	}

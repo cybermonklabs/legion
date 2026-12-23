@@ -1,0 +1,73 @@
+# A control of h-v-events: the move pass of runs/h-v-events.yaml (reconnect_all, the rolling
+# restart of machine-0 and the kill of machine-1, each restart and kill with 200 messages stored to
+# the moved sessions after the move) with the counters observer and the build control
+# controls/h-v-events-no-move.patch on the head's listener, whose envoy_session_relay_moves_total
+# counts no move. The moves the harness made and saw then leave the series' 1%, and
+# events.machine-moves and events.binding-rule fail. COUNTERS.md, "The checks of side B".
+checks: [h-v-events]
+driver: listener
+executor: load
+seed: 20261201
+observers: [core, counters]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: head
+    controls: [controls/h-v-events-no-move.patch]
+  - program: dispatch
+    commit: head
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+      - instance_id: machine-0-b
+        address: 127.0.0.1:18082
+        inbox_prefix: _INBOX.machine-0-b
+        nats_user: listener-machine-0-b
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 0.5
+  - machine_id: machine-1
+    share: 0.5
+observer_server: nats-0
+dispatch: on
+phases:
+  - name: one-times
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 2m
+    duration: 30m
+    events:
+      - event: reconnect_all
+        at: 5m
+      - event: rolling_restart
+        at: 20m
+        machine_id: machine-0
+        new_instance_id: machine-0-b
+        messages_after_move: 200
+      - event: kill_delivering_replica
+        at: 25m
+        machine_id: machine-1
+        messages_after_move: 200
+settle:
+  bound: 2m
+expect_fail: [events.machine-moves, events.binding-rule]

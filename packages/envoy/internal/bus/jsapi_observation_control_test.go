@@ -180,3 +180,56 @@ func TestACallStaysItsOperationsAfterACallItRanAsideReturns(t *testing.T) {
 		"stored_read: epoch 1, answered epoch 1",
 	})
 }
+
+func TestACutPromisesEveryEarlierCountReportWithoutWaitingForItsPublication(t *testing.T) {
+	// Not parallel: SetAPIObservation replaces the hook used by every bank in the process.
+	bank := NewJetStreamAPIBank(metrics.NewProcessIdentity())
+	attemptEntered, releaseAttempt := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(releaseAttempt) })
+	t.Cleanup(release)
+	reports := make(chan APIObservation, 8)
+	SetAPIObservation(func(event APIObservation) {
+		if event.Bank != bank {
+			return
+		}
+		switch event.Boundary {
+		case "api-attempt-recorded":
+			close(attemptEntered)
+			<-releaseAttempt
+			// A held report may reenter the bank after its cut has overtaken publication.
+			bank.cut()
+			reports <- event
+		case "api-cut-copied", "api-answer-accounted", "api-raw-refusal-accounted", "api-operation-settled":
+			reports <- event
+		}
+	})
+	t.Cleanup(func() { SetAPIObservation(nil) })
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		bank.SDKAttempt(asideInfo)
+	}()
+	testwait.Receive(t, "the counted attempt's publication to be held", attemptEntered)
+	bank.cut()
+	cut := testwait.Receive(t, "the cut to overtake the held report", reports)
+	if cut.Boundary != "api-cut-copied" || cut.Epoch != 1 || cut.ReportCount != 1 {
+		t.Fatalf("the overtaking cut reports %+v, want epoch 1 promising report 1", cut)
+	}
+	release()
+	reentrant := testwait.Receive(t, "the report callback's reentrant cut", reports)
+	attempt := testwait.Receive(t, "the delayed attempt's report", reports)
+	testwait.Receive(t, "the attempt callback to return", done)
+	if reentrant.Boundary != "api-cut-copied" || reentrant.ReportCount != 1 ||
+		attempt.Boundary != "api-attempt-recorded" || attempt.Epoch != 0 || attempt.ReportCount != 1 {
+		t.Fatalf("reentrant cut %+v and delayed attempt %+v do not preserve the cut's promised report", reentrant, attempt)
+	}
+	bank.SDKAnswer(asideInfo, asideAnswer, nil)
+	bank.OperationSucceeded(CallerStreamSubjects, OperationAPI)
+	answer := testwait.Receive(t, "the answer report", reports)
+	outcome := testwait.Receive(t, "the outcome report", reports)
+	bank.cut()
+	last := testwait.Receive(t, "the final cut's report watermark", reports)
+	if answer.ReportCount != 2 || outcome.ReportCount != 3 || last.ReportCount != 3 || last.Epoch != 3 {
+		t.Fatalf("answer %+v, outcome %+v, final cut %+v: want serials 2, 3 and watermark 3", answer, outcome, last)
+	}
+}

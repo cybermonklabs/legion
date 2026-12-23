@@ -1,0 +1,18 @@
+h-v-traffic control (runs/controls/traffic-double-answer.yaml): the JetStream API bank counts every API answer twice (envoy_jetstream_api_answers_total and its family total), so an isolated coded row crosses R <= Q_hi and R_k <= P_hi,k and the run must fail traffic.api-cumulative.
+diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/jsapi.go
+index 3450916..58ed31a 100644
+--- a/packages/envoy/internal/bus/jsapi.go
++++ b/packages/envoy/internal/bus/jsapi.go
+@@ -601,8 +601,10 @@ func (b *JetStreamAPIBank) countAnswer(family, origin uint8, caller JetStreamCal
+ 	if !apiCountsOff(b) {
+ 		b.mu.Lock()
+ 		totals := &b.totals[family]
+-		totals.answers++
+-		wrapped := b.answers.add(answerKey{family: family, origin: origin, caller: uint8(caller), code: code})
++		totals.answers += 2
++		key := answerKey{family: family, origin: origin, caller: uint8(caller), code: code}
++		wrapped := b.answers.add(key)
++		wrapped = b.answers.add(key) || wrapped
+ 		b.overflowed = b.overflowed || wrapped || totals.answers == 0
+ 		b.mu.Unlock()
+ 	}

@@ -1,0 +1,6 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Sat, 12 Dec 2026 08:39:24 GMT
+Content-Length: 367
+
+{"session_id":"cap-unarmed-f38405be8b0f","machine_id":"machine-4","dir":"/work/cap-unarmed-f38405be8b0f","topics":["notifications.agent.cap-unarmed-f38405be8b0f"],"updated_at":1797064764800,"delivery":{"mode":"consumer","subject":"notifications.envoy.deliver.cap-unarmed-f38405be8b0f","stream_id":"b5afcdeee33aeea4f7daac93cf91a44f","gap":false,"consumer_start":152}}

@@ -485,6 +485,10 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 				return
 			}
 		}
+		if presented && faultRefusalTokensOpening(r) {
+			refuseBrokerToken(w, auth.logger, r, auth.brokers, auth.refusals, errBrokerTokensStarting)
+			return
+		}
 		if auth.brokers != nil && presented {
 			// An edge listener, and a listener reached through a trusted proxy, gives a body-less
 			// request its proof back on a 503 (proofReleasingWriter), so the one retry the load
@@ -555,6 +559,10 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 		}
 
 		if raw, ok := strings.CutPrefix(authorization, bearerPrefix); ok && oidc.LooksLikeJWT(raw) {
+			if err := faultRefusalIdentityToken(r); err != nil {
+				refuseIdentityToken(w, r, auth.refusals, err)
+				return
+			}
 			switch {
 			case auth.google != nil && (auth.verifier == nil || auth.google.verifier.Issues(raw)):
 				account, err := auth.admitsGoogle(r, raw)

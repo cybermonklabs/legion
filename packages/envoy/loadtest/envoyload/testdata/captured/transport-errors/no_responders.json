@@ -1,0 +1,20 @@
+{
+  "row": "no_responders",
+  "command": "cd packages/envoy \u0026\u0026 go test -count=1 -run '^TestCaptureTransportErrorObservations$' ./loadtest/envoyload/ -capture",
+  "captured_at": "2026-12-10T13:19:24.151860181Z",
+  "server": "testnats.StartWithoutJetStream: an in-process nats-server of this row's own, JetStream off",
+  "call": "(*nats.Conn).Request(\"$JS.API.STREAM.INFO.CAPTURE_TRANSPORT\", []byte(\"{\\\"capture\\\":\\\"no_responders\\\"}\"), timeout)",
+  "subject": "$JS.API.STREAM.INFO.CAPTURE_TRANSPORT",
+  "payload": "{\"capture\":\"no_responders\"}",
+  "timeout": "9m29.97411932s",
+  "requested_at": "2026-12-10T13:19:24.152878101Z",
+  "returned_at": "2026-12-10T13:19:24.153183341Z",
+  "error": {
+    "text": "nats: no responders available for request",
+    "type": "*errors.errorString",
+    "sentinel": "nats.ErrNoResponders",
+    "identical": true
+  },
+  "requester_sent": "CONNECT {\"verbose\":false,\"pedantic\":false,\"tls_required\":false,\"name\":\"transport-errors-no_responders-requester\",\"lang\":\"go\",\"version\":\"1.55.0\",\"protocol\":1,\"echo\":true,\"headers\":true,\"no_responders\":true}\r\nPING\r\nSUB _INBOX.RD7xBUN3norLDwJsZTAw6r.*  1\r\nPUB $JS.API.STREAM.INFO.CAPTURE_TRANSPORT _INBOX.RD7xBUN3norLDwJsZTAw6r.LVCrZVya 27\r\n{\"capture\":\"no_responders\"}\r\n",
+  "requester_received": "INFO {\"server_id\":\"NCOTTUYLPGQOKGJORP6SRTHNFQU2UVXFEZGIDW3NQ7LI5O774TMLVUAT\",\"server_name\":\"NCOTTUYLPGQOKGJORP6SRTHNFQU2UVXFEZGIDW3NQ7LI5O774TMLVUAT\",\"version\":\"2.15.1\",\"proto\":1,\"go\":\"go1.27.3\",\"host\":\"127.225.0.1\",\"port\":22737,\"headers\":true,\"max_payload\":1048576,\"client_id\":5,\"client_ip\":\"127.225.0.1\",\"api_lvl\":5,\"xkey\":\"XABAGHMD2KZUQR5MGWK4IGHP7RW4NIGRWLODL5Y5QXONAAAJLJ2C2UDI\"} \r\nPONG\r\nINFO {\"server_id\":\"NCOTTUYLPGQOKGJORP6SRTHNFQU2UVXFEZGIDW3NQ7LI5O774TMLVUAT\",\"server_name\":\"NCOTTUYLPGQOKGJORP6SRTHNFQU2UVXFEZGIDW3NQ7LI5O774TMLVUAT\",\"version\":\"2.15.1\",\"proto\":1,\"go\":\"go1.27.3\",\"host\":\"127.225.0.1\",\"port\":22737,\"headers\":true,\"max_payload\":1048576,\"client_id\":5,\"client_ip\":\"127.225.0.1\",\"connect_info\":true,\"remote_account\":\"$G\",\"api_lvl\":5,\"xkey\":\"XABAGHMD2KZUQR5MGWK4IGHP7RW4NIGRWLODL5Y5QXONAAAJLJ2C2UDI\"} \r\nHMSG _INBOX.RD7xBUN3norLDwJsZTAw6r.LVCrZVya 1 69 69\r\nNATS/1.0 503\r\nNats-Subject: $JS.API.STREAM.INFO.CAPTURE_TRANSPORT\r\n\r\n\r\n"
+}

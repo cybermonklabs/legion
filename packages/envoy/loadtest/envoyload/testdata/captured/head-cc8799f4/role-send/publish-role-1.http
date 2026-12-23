@@ -1,0 +1,6 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Sat, 12 Dec 2026 08:38:19 GMT
+Content-Length: 537
+
+{"event_id":"fa5d9d3cf3283f6f41726a0102402b2d","source":"agent","source_event_id":"3142169ce9fed99feb731a8e45afb2a4","source_session":"cap-role-sender","topic":"notifications.role.capture-role","dedupe_key":"publish.a60ba88cc14b8fcc90f88071cb74373d","issued_at":1797064699098,"payload_summary":"capture role send 1","trace_id":"b67fa2f956c3aca6a6a6618997706d97","sender":{"session_id":"cap-role-sender"},"holder":"cap-role-holder","holder_state":"live","warnings":["capture-role is the old form of _.capture-role; name _.capture-role"]}

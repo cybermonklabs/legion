@@ -839,10 +839,12 @@ dispatch_build_test(
 # keep
 exports_files(
     [
+        "testdata/redeliver-webhooks-served-series.txt",
         "testdata/signin-domain-vectors.json",
     ],
     visibility = [
         "//packages/envoy/infra/gcp:__pkg__",
+        "//packages/envoy/loadtest/envoyload:__pkg__",
     ],
 )
 

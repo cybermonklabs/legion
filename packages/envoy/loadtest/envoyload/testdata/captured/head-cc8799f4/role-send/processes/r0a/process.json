@@ -1,0 +1,24 @@
+{
+  "instance": "r0a",
+  "program": "listener",
+  "binary": "/work/run/../builds/listener",
+  "binary_sha256": "369884be4ca4a6462da30c20feb31e3d1922506ec9188897bc3cad87de30952d",
+  "pid": 53005,
+  "started_at": "2026-12-12T08:38:19.373474469Z",
+  "env": [
+    "ENVOY_MACHINE_ID=role-0",
+    "ENVOY_INSTANCE_ID=r0a",
+    "ENVOY_INBOX_PREFIX=_INBOX.r0a",
+    "NATS_URLS=nats://<removed>@127.0.0.1:14320,nats://<removed>@127.0.0.1:14321,nats://<removed>@127.0.0.1:14322",
+    "ENVOY_NATS_REPLICAS=3",
+    "ENVOY_API_TOKEN=<removed>",
+    "ENVOY_LISTEN_HOST=127.0.0.1",
+    "PORT=18414",
+    "ENVOY_PROFILE_PORT=0",
+    "ENVOY_RELAY_LOG=1",
+    "ENVOY_OBSERVATION_ADDR=127.0.0.1:0",
+    "ENVOY_AGENT_SECRETS_URL=http://127.0.0.1:39723",
+    "ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=/work/run/head-work/token",
+    "ENVOY_PUBLIC_URL=http://127.0.0.1:18414"
+  ]
+}

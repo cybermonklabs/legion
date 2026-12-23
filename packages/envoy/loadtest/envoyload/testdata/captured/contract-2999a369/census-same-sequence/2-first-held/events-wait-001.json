@@ -1,0 +1,19 @@
+{
+  "method": "GET",
+  "url": "http://127.211.131.18:36565/test/events?after=0",
+  "status": 200,
+  "header": {
+    "Content-Length": [
+      "588"
+    ],
+    "Content-Type": [
+      "application/json"
+    ],
+    "Date": [
+      "Sat, 12 Dec 2026 08:18:48 GMT"
+    ]
+  },
+  "body": "{\"events\":[{\"seq\":1,\"kind\":\"passed\",\"barrier\":\"api-attempt-recorded\",\"family\":\"STREAM.INFO\",\"origin\":\"sdk\",\"caller\":\"none\",\"api\":{\"family\":\"STREAM.INFO\",\"origin\":\"sdk\",\"caller\":\"none\",\"code\":\"none\"}},{\"seq\":2,\"kind\":\"passed\",\"barrier\":\"api-answer-before-accounting\",\"family\":\"STREAM.INFO\",\"origin\":\"sdk\",\"caller\":\"none\",\"api\":{\"family\":\"STREAM.INFO\",\"origin\":\"sdk\",\"caller\":\"none\",\"code\":\"none\"}},{\"seq\":3,\"kind\":\"passed\",\"barrier\":\"api-answer-accounted\",\"family\":\"STREAM.INFO\",\"origin\":\"sdk\",\"caller\":\"none\",\"api\":{\"family\":\"STREAM.INFO\",\"origin\":\"sdk\",\"caller\":\"none\",\"code\":\"none\"}}]}\n",
+  "started_at": "2026-12-12T08:18:48.417899297Z",
+  "ended_at": "2026-12-12T08:18:48.418783837Z"
+}

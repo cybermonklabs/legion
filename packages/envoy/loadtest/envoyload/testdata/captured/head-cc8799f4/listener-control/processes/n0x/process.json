@@ -1,0 +1,19 @@
+{
+  "instance": "n0x",
+  "program": "listener",
+  "binary": "/work/run/head-work/bin/listener-normal",
+  "binary_sha256": "909dcb045b51bf83f6717f199a077159af739f323e92079c194281d7f0f09074",
+  "pid": 15094,
+  "started_at": "2026-12-12T08:32:16.074602162Z",
+  "env": [
+    "ENVOY_MACHINE_ID=ctl-9",
+    "ENVOY_INSTANCE_ID=n0x",
+    "ENVOY_INBOX_PREFIX=_INBOX.n0x",
+    "NATS_URLS=nats://<removed>@127.0.0.1:14320,nats://<removed>@127.0.0.1:14321,nats://<removed>@127.0.0.1:14322",
+    "ENVOY_API_TOKEN=<removed>",
+    "ENVOY_LISTEN_HOST=127.0.0.1",
+    "PORT=18412",
+    "ENVOY_RELAY_LOG=1",
+    "ENVOY_OBSERVATION_ADDR=127.0.0.1:0"
+  ]
+}

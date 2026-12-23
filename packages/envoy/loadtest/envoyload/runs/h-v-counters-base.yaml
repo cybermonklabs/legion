@@ -1,0 +1,87 @@
+# h-v-counters at the baseline: the listener and Dispatch of the commit the render resolves for
+# `commit: baseline` (README "Builds"), a build before the delivery change, for 15 minutes at the
+# one-times profile with the counters observer. The variant pre_counter_baseline makes its record
+# compare the lifecycle counts envoy_sends_unresponsive_total,
+# envoy_fanout_unresponsive_skipped_total and envoy_sessions_reaped_total with the harness's own
+# record, and report each receipt, hand-over, open-receipt and move comparison not_available, which
+# is never a pass of the check. It makes the head run's lifecycle events at the head run's times,
+# with the listener's gone horizon and reap interval set as there: reap_sessions holds the
+# registrations of 3 sessions at the start, which the reaper deletes at the gone horizon, 14
+# minutes 30 seconds, and reap_sessions with await sees them reaped; keep_owed_recipient holds a
+# recipient's at 3 minutes 10 seconds, and once it reads unresponsive sends_unresponsive and
+# fanout_unresponsive make its sends with their duplicates and its topic deliveries. COUNTERS.md,
+# "The checks of side B".
+checks: [h-v-counters]
+variant: pre_counter_baseline
+driver: listener
+executor: load
+seed: 20261201
+observers: [core, counters]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: baseline
+    before_counters: true
+    settings:
+      ENVOY_SESSION_GONE_HORIZON: 14m30s
+      ENVOY_SESSION_REAP_INTERVAL: 10s
+  - program: dispatch
+    commit: baseline
+    before_counters: true
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 0.5
+  - machine_id: machine-1
+    share: 0.5
+observer_server: nats-0
+dispatch: on
+phases:
+  - name: one-times
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 1m
+    duration: 14m
+    events:
+      - event: reap_sessions
+        at: 0s
+        sessions: 3
+      - event: keep_owed_recipient
+        at: 3m10s
+        state: unresponsive
+        messages: 0
+      - event: sends_unresponsive
+        at: 8m15s
+        sends: 5
+        duplicates: 2
+      - event: fanout_unresponsive
+        at: 8m25s
+        messages: 3
+      - event: reap_sessions
+        at: 14m50s
+        await: true
+settle:
+  bound: 2m
+expect_fail: []

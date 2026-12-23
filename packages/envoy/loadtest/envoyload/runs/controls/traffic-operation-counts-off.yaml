@@ -1,0 +1,94 @@
+# Suppress operation increments without changing the two native api_operation events or requests.
+checks: [h-v-traffic]
+driver: listener
+executor: load
+seed: 20261201
+observers: [core, counters]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: head
+    tags: [envoy_observation_test]
+    settings:
+      ENVOY_OBSERVATION_CLOCK: native
+    controls: [controls/traffic-operation-counts-off.patch]
+  - program: dispatch
+    commit: head
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+  - program: listener
+    machine_id: machine-2
+    generations:
+      - instance_id: machine-2-a
+        address: 127.0.0.1:18083
+        inbox_prefix: _INBOX.machine-2-a
+        nats_user: listener-machine-2-a
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 0.5
+  - machine_id: machine-1
+    share: 0.5
+observer_server: nats-0
+dispatch: on
+phases:
+  - name: one-times
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 1m
+    duration: 10m
+    events:
+      - event: resume_session
+        at: 3m
+        sessions: 20
+      - event: api_operation
+        at: 4m
+        listener: machine-0-a
+        method: raw_consumer_names
+        caller: stream_subjects
+        kind: api
+      - event: registration_refusal
+        at: 5m
+        cause: no_grant
+        listener: machine-2-a
+  - name: ten-times-sessions
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    axes: {live_sessions: 10}
+    ramp: 2m
+    duration: 10m
+    events:
+      - event: api_operation
+        at: 3m
+        listener: machine-0-a
+        method: raw_consumer_names
+        caller: stream_subjects
+        kind: api
+settle:
+  bound: 2m
+knobs:
+  session_plugins:
+    - {plugin: "@sjawhar/pi-envoy", plugin_version: "16.11.0"}
+    - {plugin: "@sjawhar/pi-envoy", plugin_version: "16.12.1"}
+    - {plugin: "@sjawhar/claude-envoy", plugin_version: "1.0.0"}
+expect_fail: [traffic.operation-outcomes, traffic.series]

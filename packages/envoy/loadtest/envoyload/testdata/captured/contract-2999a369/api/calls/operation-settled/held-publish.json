@@ -1,0 +1,20 @@
+{
+  "method": "POST",
+  "url": "http://127.78.40.37:42823/test/jsapi",
+  "request_body": "{\"action\":\"call\",\"call\":\"contract-held-publish\",\"client\":\"fixture\",\"method\":\"publish\",\"name\":\"notifications.team.contract-held\",\"timeout\":\"30s\"}",
+  "status": 200,
+  "header": {
+    "Content-Length": [
+      "145"
+    ],
+    "Content-Type": [
+      "application/json"
+    ],
+    "Date": [
+      "Sat, 12 Dec 2026 08:17:09 GMT"
+    ]
+  },
+  "body": "{\"error\":\"\",\"draining\":false,\"max_payload\":false,\"reconnect_buffer\":false,\"canceled\":false,\"closed\":false,\"deadline\":false,\"status\":\"CONNECTED\"}\n",
+  "started_at": "2026-12-12T08:17:08.583520518Z",
+  "ended_at": "2026-12-12T08:17:09.592082448Z"
+}

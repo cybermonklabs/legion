@@ -1,0 +1,14 @@
+h-v-counters control (runs/controls/counters-redeliver-as-lost.yaml): the listener counts each consumer restart of reason redeliver as lost in envoy_session_consumer_restarts_total, so with paused relays in the lost window the run must fail counters.lost-window.
+diff --git a/packages/envoy/cmd/listener/session_relay.go b/packages/envoy/cmd/listener/session_relay.go
+index 58de43d..0611a14 100644
+--- a/packages/envoy/cmd/listener/session_relay.go
++++ b/packages/envoy/cmd/listener/session_relay.go
+@@ -1821,7 +1821,7 @@ func (c *sessionConsumerCounts) started(sessionID string, start bus.SessionConsu
+ 	c.clear(sessionID)
+ 	switch {
+ 	case start.Redeliver:
+-		c.restarts.Inc(consumerRestartRedeliver)
++		c.restarts.Inc(consumerRestartLost)
+ 	case start.Created:
+ 		c.restarts.Inc(metrics.Other)
+ 	}

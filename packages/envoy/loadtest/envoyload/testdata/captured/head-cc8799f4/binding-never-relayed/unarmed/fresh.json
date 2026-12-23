@@ -1,0 +1,10 @@
+{
+  "fresh": [
+    "cap-unarmed-3b5d9d49ce75",
+    "cap-unarmed-f38405be8b0f",
+    "cap-unarmed-07201cd2f725"
+  ],
+  "old": "m4a",
+  "replacement": "m4b",
+  "armed": false
+}

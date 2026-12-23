@@ -1,0 +1,5 @@
+RUN_ID=capture-head-261212-082549-302e
+RUN_FILE=loadtest/envoyload/runs/capture-head.yaml
+HARNESS_COMMIT=cc8799f4f42dbe5807c923c186f34c4c2949458b
+POD_NAME=envoy-harness-capture-head-261212-082549-302e-k225f-4dx22
+JOB_NAME=envoy-harness-capture-head-261212-082549-302e-k225f

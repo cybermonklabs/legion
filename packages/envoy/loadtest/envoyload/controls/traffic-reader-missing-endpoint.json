@@ -1,0 +1,16 @@
+{
+  "$comment": "A reader copy of h-v-traffic (loadtest/envoyload/COUNTERS.md, \"The ten reader copies\"). envoy-judge -copy traffic-reader-missing-endpoint changes the saved fields of an immutable successful same-head h-v-traffic record's comparison.api as the transformation says, leaving every status and verdict the reader wrote; the real reader judges the copy again, and a copy that reports the changed evidence complete fails its clause. The copy is derived, never a capture.",
+  "schema": 1,
+  "id": "traffic-reader-missing-endpoint",
+  "kind": "reader_copy",
+  "check": "h-v-traffic",
+  "expected_clause": "traffic.api-interval",
+  "source": {
+    "record": "results.json",
+    "section": "comparison.api"
+  },
+  "transformation": {
+    "op": "remove_cut",
+    "description": "Remove the closing cut of the first interval of two complete cuts, and its outside samples, keeping the intervals that name it: the closing cut absent."
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "server_id": "NDZQJEHYUX6FEA3G6KWM63K5IYAFKY3MNRAXNAWHW7GFBLSTJUCLEICJ",
+  "now": "2026-12-12T08:39:31.201374503Z",
+  "num_connections": 1,
+  "total": 1,
+  "offset": 0,
+  "limit": 1024,
+  "connections": [
+    {
+      "cid": 280,
+      "kind": "Client",
+      "type": "nats",
+      "ip": "127.0.0.1",
+      "port": 39416,
+      "start": "2026-12-12T08:37:51.364690954Z",
+      "last_activity": "2026-12-12T08:39:30.823553214Z",
+      "rtt": "61µs",
+      "uptime": "1m39s",
+      "idle": "0s",
+      "pending_bytes": 0,
+      "in_msgs": 233,
+      "out_msgs": 291,
+      "in_bytes": 51925,
+      "out_bytes": 138488,
+      "subscriptions": 7,
+      "name": "envoy-session-consumers legion@cc8799f4f42dbe5807c923c186f34c4c2949458b",
+      "lang": "go",
+      "version": "1.55.0",
+      "authorized_user": "envoy-listener-m0a",
+      "account": "ENVOY",
+      "subscriptions_list": [
+        "_INBOX.m0a.i3POmCF253Gg42efEeu8wS.*",
+        "_INBOX.i3POmCF253Gg42efEeu92h.\u003e",
+        "_INBOX.m0a.i3POmCF253Gg42efEeuOuq",
+        "_INBOX.m0a.i3POmCF253Gg42efEeuL7j",
+        "_INBOX.m0a.i3POmCF253Gg42efEeuKeb",
+        "_INBOX.m0a.i3POmCF253Gg42efEeuNfr",
+        "_INBOX.m0a.i3POmCF253Gg42efEeuM3z"
+      ],
+      "name_tag": "ENVOY"
+    }
+  ]
+}

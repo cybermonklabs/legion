@@ -1,0 +1,4 @@
+{
+  "consumer": "envoy-stream-census",
+  "stream": "ENVOY_NOTIFICATIONS"
+}

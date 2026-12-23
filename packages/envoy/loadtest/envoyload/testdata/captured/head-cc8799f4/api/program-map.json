@@ -1,0 +1,769 @@
+{
+  "programs": [
+    {
+      "instance": "c0a",
+      "machine": "ctl-0",
+      "address": "127.0.0.1:18400",
+      "inbox_prefix": "_INBOX.c0a",
+      "process": "processes/c0a"
+    },
+    {
+      "instance": "n0a",
+      "machine": "ctl-1",
+      "address": "127.0.0.1:18401",
+      "inbox_prefix": "_INBOX.n0a",
+      "process": "processes/n0a"
+    },
+    {
+      "instance": "m0a",
+      "machine": "machine-0",
+      "address": "127.0.0.1:18402",
+      "inbox_prefix": "_INBOX.m0a",
+      "process": "processes/m0a"
+    },
+    {
+      "instance": "m1a",
+      "machine": "machine-1",
+      "address": "127.0.0.1:18403",
+      "inbox_prefix": "_INBOX.m1a",
+      "process": "processes/m1a"
+    },
+    {
+      "instance": "m2a",
+      "machine": "machine-2",
+      "address": "127.0.0.1:18405",
+      "inbox_prefix": "_INBOX.m2a",
+      "process": "processes/m2a"
+    },
+    {
+      "instance": "dispatch-a",
+      "machine": "",
+      "address": "127.0.0.1:18411",
+      "inbox_prefix": "_INBOX.dispatch-a",
+      "process": "processes/dispatch-a"
+    },
+    {
+      "instance": "n0x",
+      "machine": "ctl-9",
+      "address": "",
+      "inbox_prefix": "_INBOX.n0x",
+      "process": "listener-control/processes/n0x"
+    },
+    {
+      "instance": "m1b",
+      "machine": "machine-1",
+      "address": "127.0.0.1:18404",
+      "inbox_prefix": "_INBOX.m1b",
+      "process": "processes/m1b"
+    },
+    {
+      "instance": "m6a",
+      "machine": "machine-6",
+      "address": "127.0.0.1:18413",
+      "inbox_prefix": "_INBOX.m6a",
+      "process": "listener-relay-events/processes/m6a"
+    },
+    {
+      "instance": "m1c",
+      "machine": "machine-1",
+      "address": "127.0.0.1:18420",
+      "inbox_prefix": "_INBOX.m1c",
+      "process": "listener-relay-events/stop-tries/processes/m1c"
+    },
+    {
+      "instance": "m1d",
+      "machine": "machine-1",
+      "address": "127.0.0.1:18421",
+      "inbox_prefix": "_INBOX.m1d",
+      "process": "listener-relay-events/stop-tries/processes/m1d"
+    },
+    {
+      "instance": "m1e",
+      "machine": "machine-1",
+      "address": "127.0.0.1:18422",
+      "inbox_prefix": "_INBOX.m1e",
+      "process": "listener-relay-events/stop-tries/processes/m1e"
+    },
+    {
+      "instance": "m1f",
+      "machine": "machine-1",
+      "address": "127.0.0.1:18423",
+      "inbox_prefix": "_INBOX.m1f",
+      "process": "listener-relay-events/stop-tries/processes/m1f"
+    },
+    {
+      "instance": "m1g",
+      "machine": "machine-1",
+      "address": "127.0.0.1:18424",
+      "inbox_prefix": "_INBOX.m1g",
+      "process": "listener-relay-events/stop-tries/processes/m1g"
+    },
+    {
+      "instance": "m1h",
+      "machine": "machine-1",
+      "address": "127.0.0.1:18425",
+      "inbox_prefix": "_INBOX.m1h",
+      "process": "listener-relay-events/stop-tries/processes/m1h"
+    },
+    {
+      "instance": "m1i",
+      "machine": "machine-1",
+      "address": "127.0.0.1:18426",
+      "inbox_prefix": "_INBOX.m1i",
+      "process": "listener-relay-events/stop-tries/processes/m1i"
+    },
+    {
+      "instance": "m1j",
+      "machine": "machine-1",
+      "address": "127.0.0.1:18427",
+      "inbox_prefix": "_INBOX.m1j",
+      "process": "listener-relay-events/stop-tries/processes/m1j"
+    },
+    {
+      "instance": "m1k",
+      "machine": "machine-1",
+      "address": "127.0.0.1:18428",
+      "inbox_prefix": "_INBOX.m1k",
+      "process": "listener-relay-events/stop-tries/processes/m1k"
+    },
+    {
+      "instance": "m1l",
+      "machine": "machine-1",
+      "address": "127.0.0.1:18429",
+      "inbox_prefix": "_INBOX.m1l",
+      "process": "listener-relay-events/stop-tries/processes/m1l"
+    },
+    {
+      "instance": "m1m",
+      "machine": "machine-1",
+      "address": "127.0.0.1:18430",
+      "inbox_prefix": "_INBOX.m1m",
+      "process": "listener-relay-events/stop-tries/processes/m1m"
+    },
+    {
+      "instance": "m1n",
+      "machine": "machine-1",
+      "address": "127.0.0.1:18431",
+      "inbox_prefix": "_INBOX.m1n",
+      "process": "listener-relay-events/stop-tries/processes/m1n"
+    },
+    {
+      "instance": "m1o",
+      "machine": "machine-1",
+      "address": "127.0.0.1:18432",
+      "inbox_prefix": "_INBOX.m1o",
+      "process": "listener-relay-events/stop-tries/processes/m1o"
+    },
+    {
+      "instance": "m1p",
+      "machine": "machine-1",
+      "address": "127.0.0.1:18433",
+      "inbox_prefix": "_INBOX.m1p",
+      "process": "listener-relay-events/stop-tries/processes/m1p"
+    },
+    {
+      "instance": "m1q",
+      "machine": "machine-1",
+      "address": "127.0.0.1:18434",
+      "inbox_prefix": "_INBOX.m1q",
+      "process": "listener-relay-events/stop-tries/processes/m1q"
+    },
+    {
+      "instance": "m1r",
+      "machine": "machine-1",
+      "address": "127.0.0.1:18435",
+      "inbox_prefix": "_INBOX.m1r",
+      "process": "listener-relay-events/stop-tries/processes/m1r"
+    },
+    {
+      "instance": "m1s",
+      "machine": "machine-1",
+      "address": "127.0.0.1:18436",
+      "inbox_prefix": "_INBOX.m1s",
+      "process": "listener-relay-events/stop-tries/processes/m1s"
+    },
+    {
+      "instance": "m1t",
+      "machine": "machine-1",
+      "address": "127.0.0.1:18437",
+      "inbox_prefix": "_INBOX.m1t",
+      "process": "listener-relay-events/stop-tries/processes/m1t"
+    },
+    {
+      "instance": "m1u",
+      "machine": "machine-1",
+      "address": "127.0.0.1:18438",
+      "inbox_prefix": "_INBOX.m1u",
+      "process": "listener-relay-events/stop-tries/processes/m1u"
+    },
+    {
+      "instance": "m1v",
+      "machine": "machine-1",
+      "address": "127.0.0.1:18439",
+      "inbox_prefix": "_INBOX.m1v",
+      "process": "listener-relay-events/stop-tries/processes/m1v"
+    },
+    {
+      "instance": "r0a",
+      "machine": "role-0",
+      "address": "127.0.0.1:18414",
+      "inbox_prefix": "_INBOX.r0a",
+      "process": "role-send/processes/r0a"
+    },
+    {
+      "instance": "probe-obs",
+      "machine": "",
+      "address": "127.0.0.1:33371",
+      "inbox_prefix": "_INBOX.probe-obs",
+      "process": "probe-control/processes/probe-obs"
+    },
+    {
+      "instance": "probe-normal",
+      "machine": "",
+      "address": "",
+      "inbox_prefix": "_INBOX.probe-normal",
+      "process": "probe-control/processes/probe-normal"
+    },
+    {
+      "instance": "m3a",
+      "machine": "machine-3",
+      "address": "127.0.0.1:18406",
+      "inbox_prefix": "_INBOX.m3a",
+      "process": "binding-never-relayed/processes/m3a"
+    },
+    {
+      "instance": "m5a",
+      "machine": "machine-5",
+      "address": "127.0.0.1:18408",
+      "inbox_prefix": "_INBOX.m5a",
+      "process": "binding-never-relayed/processes/m5a"
+    },
+    {
+      "instance": "m3b",
+      "machine": "machine-3",
+      "address": "127.0.0.1:18407",
+      "inbox_prefix": "_INBOX.m3b",
+      "process": "binding-never-relayed/processes/m3b"
+    },
+    {
+      "instance": "m4a",
+      "machine": "machine-4",
+      "address": "127.0.0.1:18409",
+      "inbox_prefix": "_INBOX.m4a",
+      "process": "binding-never-relayed/unarmed/processes/m4a"
+    },
+    {
+      "instance": "m4b",
+      "machine": "machine-4",
+      "address": "127.0.0.1:18410",
+      "inbox_prefix": "_INBOX.m4b",
+      "process": "binding-never-relayed/unarmed/processes/m4b"
+    }
+  ],
+  "users": [
+    {
+      "name": "harness",
+      "account": "ENVOY",
+      "program": "harness",
+      "inbox_prefix": "_INBOX",
+      "measured": false
+    },
+    {
+      "name": "harness-admin",
+      "account": "ENVOY",
+      "program": "harness",
+      "inbox_prefix": "_INBOX",
+      "measured": false
+    },
+    {
+      "name": "harness-audit",
+      "account": "AUDIT",
+      "program": "harness",
+      "inbox_prefix": "_INBOX",
+      "measured": false
+    },
+    {
+      "name": "harness-sys",
+      "account": "SYS",
+      "program": "harness",
+      "inbox_prefix": "_INBOX",
+      "measured": false
+    },
+    {
+      "name": "capture-accepted",
+      "account": "ENVOY",
+      "program": "harness",
+      "inbox_prefix": "_INBOX.capture",
+      "measured": false
+    },
+    {
+      "name": "capture-denied",
+      "account": "ENVOY",
+      "program": "harness",
+      "inbox_prefix": "_INBOX.capture",
+      "measured": false
+    },
+    {
+      "name": "capture-observer",
+      "account": "ENVOY",
+      "program": "harness",
+      "inbox_prefix": "_INBOX.capture",
+      "measured": false
+    },
+    {
+      "name": "envoy-listener-c0a",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "c0a",
+      "machine": "ctl-0",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-n0a",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "n0a",
+      "machine": "ctl-1",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-n0x",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "n0x",
+      "machine": "ctl-9",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-m0a",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "m0a",
+      "machine": "machine-0",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-m1a",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "m1a",
+      "machine": "machine-1",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-m1b",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "m1b",
+      "machine": "machine-1",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-m2a",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "m2a",
+      "machine": "machine-2",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-m3a",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "m3a",
+      "machine": "machine-3",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-m3b",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "m3b",
+      "machine": "machine-3",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-m5a",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "m5a",
+      "machine": "machine-5",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-m4a",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "m4a",
+      "machine": "machine-4",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-m4b",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "m4b",
+      "machine": "machine-4",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-m6a",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "m6a",
+      "machine": "machine-6",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-r0a",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "r0a",
+      "machine": "role-0",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-m1c",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "m1c",
+      "machine": "machine-1",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-m1d",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "m1d",
+      "machine": "machine-1",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-m1e",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "m1e",
+      "machine": "machine-1",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-m1f",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "m1f",
+      "machine": "machine-1",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-m1g",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "m1g",
+      "machine": "machine-1",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-m1h",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "m1h",
+      "machine": "machine-1",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-m1i",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "m1i",
+      "machine": "machine-1",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-m1j",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "m1j",
+      "machine": "machine-1",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-m1k",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "m1k",
+      "machine": "machine-1",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-m1l",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "m1l",
+      "machine": "machine-1",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-m1m",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "m1m",
+      "machine": "machine-1",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-m1n",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "m1n",
+      "machine": "machine-1",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-m1o",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "m1o",
+      "machine": "machine-1",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-m1p",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "m1p",
+      "machine": "machine-1",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-m1q",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "m1q",
+      "machine": "machine-1",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-m1r",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "m1r",
+      "machine": "machine-1",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-m1s",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "m1s",
+      "machine": "machine-1",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-m1t",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "m1t",
+      "machine": "machine-1",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-m1u",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "m1u",
+      "machine": "machine-1",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-m1v",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "m1v",
+      "machine": "machine-1",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-listener-cdn",
+      "account": "ENVOY",
+      "program": "envoy-listener",
+      "instance": "cdn",
+      "machine": "ctl-0",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "envoy-dispatch-dispatch-a",
+      "account": "ENVOY",
+      "program": "envoy-dispatch",
+      "instance": "dispatch-a",
+      "machine": "dispatch-0",
+      "inbox_prefix": "_INBOX",
+      "measured": true
+    },
+    {
+      "name": "session-cap-rel-a",
+      "account": "ENVOY",
+      "program": "session",
+      "instance": "cap-rel-a",
+      "measured": false
+    },
+    {
+      "name": "session-cap-rel-b",
+      "account": "ENVOY",
+      "program": "session",
+      "instance": "cap-rel-b",
+      "measured": false
+    },
+    {
+      "name": "session-cap-rel-c",
+      "account": "ENVOY",
+      "program": "session",
+      "instance": "cap-rel-c",
+      "measured": false
+    },
+    {
+      "name": "session-cap-ack-done",
+      "account": "ENVOY",
+      "program": "session",
+      "instance": "cap-ack-done",
+      "measured": false
+    },
+    {
+      "name": "session-cap-ack-received",
+      "account": "ENVOY",
+      "program": "session",
+      "instance": "cap-ack-received",
+      "measured": false
+    },
+    {
+      "name": "session-cap-ack-nak",
+      "account": "ENVOY",
+      "program": "session",
+      "instance": "cap-ack-nak",
+      "measured": false
+    },
+    {
+      "name": "session-cap-ack-received-nak",
+      "account": "ENVOY",
+      "program": "session",
+      "instance": "cap-ack-received-nak",
+      "measured": false
+    },
+    {
+      "name": "session-cap-ack-received-pull-end",
+      "account": "ENVOY",
+      "program": "session",
+      "instance": "cap-ack-received-pull-end",
+      "measured": false
+    },
+    {
+      "name": "session-cap-ack-progress-pull-end-done",
+      "account": "ENVOY",
+      "program": "session",
+      "instance": "cap-ack-progress-pull-end-done",
+      "measured": false
+    },
+    {
+      "name": "session-cap-ack-eleven",
+      "account": "ENVOY",
+      "program": "session",
+      "instance": "cap-ack-eleven",
+      "measured": false
+    },
+    {
+      "name": "session-cap-ref-3",
+      "account": "ENVOY",
+      "program": "session",
+      "instance": "cap-ref-3",
+      "measured": false
+    },
+    {
+      "name": "session-cap-ref-4",
+      "account": "ENVOY",
+      "program": "session",
+      "instance": "cap-ref-4",
+      "measured": false
+    },
+    {
+      "name": "session-cap-ref-5",
+      "account": "ENVOY",
+      "program": "session",
+      "instance": "cap-ref-5",
+      "measured": false
+    },
+    {
+      "name": "session-cap-role-holder",
+      "account": "ENVOY",
+      "program": "session",
+      "instance": "cap-role-holder",
+      "measured": false
+    },
+    {
+      "name": "session-cap-row",
+      "account": "ENVOY",
+      "program": "session",
+      "instance": "cap-row",
+      "measured": false
+    },
+    {
+      "name": "session-cap-probe",
+      "account": "ENVOY",
+      "program": "session",
+      "instance": "cap-probe",
+      "measured": false
+    },
+    {
+      "name": "session-cap-rel-d",
+      "account": "ENVOY",
+      "program": "session",
+      "instance": "cap-rel-d",
+      "measured": false
+    }
+  ],
+  "fixture_clients": [
+    {
+      "client": "ok",
+      "user": "envoy-listener-c0a",
+      "prefix": "_INBOX.c0a_fixture"
+    },
+    {
+      "client": "denied",
+      "user": "envoy-listener-cdn",
+      "prefix": "_INBOX.cdn"
+    }
+  ]
+}

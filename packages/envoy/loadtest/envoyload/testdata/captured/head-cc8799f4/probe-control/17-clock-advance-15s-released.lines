@@ -1,0 +1,8 @@
+{"event":"receipt","path":"direct","id":"48aeaebe7baaa6c78018136b075bcdf3-direct-4","sent_at":"2026-12-12T08:39:54Z","at":"2026-12-12T08:40:52Z","seconds":58,"source_session":"cap-probe-sender"}
+{"event":"send","path":"direct","id":"48aeaebe7baaa6c78018136b075bcdf3-direct-8","result":"accepted","status":200,"sent_at":"2026-12-12T08:40:54Z"}
+{"event":"send","path":"role","id":"48aeaebe7baaa6c78018136b075bcdf3-role-8","result":"accepted","status":202,"sent_at":"2026-12-12T08:40:54Z"}
+{"event":"duplicate","path":"direct","id":"48aeaebe7baaa6c78018136b075bcdf3-direct-4","source_session":"cap-probe-sender"}
+{"event":"duplicate","path":"direct","id":"48aeaebe7baaa6c78018136b075bcdf3-direct-5","source_session":"cap-probe-sender"}
+{"event":"duplicate","path":"direct","id":"48aeaebe7baaa6c78018136b075bcdf3-direct-6","source_session":"cap-probe-sender"}
+{"event":"duplicate","path":"direct","id":"48aeaebe7baaa6c78018136b075bcdf3-direct-7","source_session":"cap-probe-sender"}
+{"event":"receipt","path":"direct","id":"48aeaebe7baaa6c78018136b075bcdf3-direct-8","sent_at":"2026-12-12T08:40:54Z","at":"2026-12-12T08:40:54Z","seconds":0,"source_session":"cap-probe-sender"}

@@ -1,0 +1,47 @@
+api-proof-next-as-refusal: a source control of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, "The thirty proof controls").
+Owning case: J4 (J4/permission_sets).
+Changed behavior: a CONSUMER.MSG.NEXT the server does not answer, a denied one among them, counts a raw JetStream API attempt and its proved refusal F, under the cause other, through the bank's one refusal counter with its accounting reports (internal/bus/jsapi_fixture_control.go, the fixture's next call, the one NEXT the proof sends; jsapi.go, RawAPIAttempt.refused).
+Required failing step: J4 denied NEXT requests are not API requests: exact delta
+Expected clause: api-accounting.native-exact.
+The step names are those the native test's export writes (cmd/dispatch/jsapi_proof_export_test.go, its assertion records).
+Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
+
+diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/jsapi.go
+index f9439aa..e34c862 100644
+--- a/packages/envoy/internal/bus/jsapi.go
++++ b/packages/envoy/internal/bus/jsapi.go
+@@ -546,6 +546,18 @@ func (a RawAPIAttempt) Refused(sendErr error) {
+ 	if a.bank == nil || !proved {
+ 		return
+ 	}
++	a.refused(cause)
++}
++
++// refusedAsOther counts the attempt's refusal under the cause other, whatever ended the request:
++// the control's proof of a refusal no send call's own result gave.
++func (a RawAPIAttempt) refusedAsOther() {
++	if a.bank != nil {
++		a.refused(uint8(len(causeNames) - 1))
++	}
++}
++
++func (a RawAPIAttempt) refused(cause uint8) {
+ 	b := a.bank
+ 	observeAPI(b, "api-raw-refusal-before-accounting", "", a.family, originRaw, a.caller, codeNone)
+ 	if !apiCountsOff(b) {
+diff --git a/packages/envoy/internal/bus/jsapi_fixture_control.go b/packages/envoy/internal/bus/jsapi_fixture_control.go
+index d1665fc..8907cd7 100644
+--- a/packages/envoy/internal/bus/jsapi_fixture_control.go
++++ b/packages/envoy/internal/bus/jsapi_fixture_control.go
+@@ -105,6 +105,11 @@ func (c *APIObservationClient) Call(ctx context.Context, method, stream, name st
+ 		_, err = c.Client.PublishStoredAck(ctx, name, contracts.Envelope{EventID: "jsapi-fixture", Topic: name, Source: "envoy"}, "jsapi-fixture")
+ 	case "next":
+ 		_, err = c.Conn.RequestWithContext(ctx, "$JS.API.CONSUMER.MSG.NEXT."+stream+"."+name, []byte(`{"batch":1,"no_wait":true}`))
++		// The control counts a NEXT the server did not answer, a denied one among them, as a raw
++		// JetStream API attempt of the session consumers that its send proved refused.
++		if err != nil {
++			c.Client.apiBank().RawAttempt(CallerSessionConsumers, "$JS.API.CONSUMER.MSG.NEXT."+stream+"."+name).refusedAsOther()
++		}
+ 	case "direct_get":
+ 		_, err = c.legacy.GetLastMsg(stream, name, nats.DirectGet(), nats.Context(ctx))
+ 	case "ordered":

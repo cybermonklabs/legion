@@ -1,0 +1,2 @@
+{"time":"2026-12-12T08:32:16.079635632Z","level":"INFO","msg":"session consumer naming mode","machine_id":"ctl-9","instance":"n0x","ts":"2026-12-12T08:32:16.079622572Z","consumer_names":"fixed","streams_operator_made":null}
+2026/12/12 08:32:16 ENVOY_OBSERVATION_ADDR is a setting of the listener's observation build (the build tag envoy_observation_test), which only tests build; this build refuses it, so unset it

@@ -1,0 +1,13 @@
+{
+  "method": "POST",
+  "url": "http://127.78.40.37:42823/test/holds/h1/release",
+  "status": 204,
+  "header": {
+    "Date": [
+      "Sat, 12 Dec 2026 08:17:09 GMT"
+    ]
+  },
+  "body": "",
+  "started_at": "2026-12-12T08:17:09.591907268Z",
+  "ended_at": "2026-12-12T08:17:09.592047768Z"
+}

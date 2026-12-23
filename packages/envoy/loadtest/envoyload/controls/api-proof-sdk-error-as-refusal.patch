@@ -1,0 +1,21 @@
+api-proof-sdk-error-as-refusal: a source control of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, "The thirty proof controls").
+Owning case: J5 (J5/local_refusals).
+Changed behavior: a legacy context's stream create counts its native SDK local error, a draining connection, a payload over the maximum or a full reconnect buffer, as a proved refusal F through the bank's raw refusal counter and accounting reports, without another attempt (internal/bus/refusal_reads.go, AddStream; jsapi.go, RawAPIAttempt.Refused).
+Required failing step: J5 draining legacy: exact delta
+Expected clause: api-accounting.native-exact.
+The step names are those the native test's export writes (cmd/dispatch/jsapi_proof_export_test.go, its assertion records).
+Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
+
+diff --git a/packages/envoy/internal/bus/refusal_reads.go b/packages/envoy/internal/bus/refusal_reads.go
+index ec8250fbec0..f809d972390 100644
+--- a/packages/envoy/internal/bus/refusal_reads.go
++++ b/packages/envoy/internal/bus/refusal_reads.go
+@@ -122,6 +122,8 @@ func (r refusalReads) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*na
+ 			return r.JetStreamContext.AddStream(cfg, opts...)
+ 		})
+ 	})
++	// The control counts the SDK create's native local error as a proved refusal of the request.
++	RawAPIAttempt{bank: r.operations, family: familyOf(jsAPI("STREAM.CREATE", cfg.Name)), caller: CallerStreamSubjects.raw()}.Refused(err)
+ 	return countedOperation(r.operations, CallerStreamSubjects, info, err)
+ }
+ 

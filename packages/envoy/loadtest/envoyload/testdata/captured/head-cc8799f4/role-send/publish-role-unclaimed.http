@@ -1,0 +1,6 @@
+HTTP/1.1 202 Accepted
+Content-Type: application/json
+Date: Sat, 12 Dec 2026 08:38:19 GMT
+Content-Length: 601
+
+{"event_id":"2bcaeac28e05a7e216a3909fbb24fcf0","source":"agent","source_event_id":"754868873d961a78f2926b35500748ea","source_session":"cap-role-sender","topic":"notifications.role.capture-role-unclaimed","dedupe_key":"publish.639d137987ad3e613da857ffeba1f7ae","issued_at":1797064699273,"payload_summary":"capture unclaimed role send","trace_id":"e60c1c18980613d0a72d0474c6e8c0c8","sender":{"session_id":"cap-role-sender"},"kept":true,"kept_reason":"unclaimed","kept_until":1797068299274,"warnings":["capture-role-unclaimed is the old form of _.capture-role-unclaimed; name _.capture-role-unclaimed"]}

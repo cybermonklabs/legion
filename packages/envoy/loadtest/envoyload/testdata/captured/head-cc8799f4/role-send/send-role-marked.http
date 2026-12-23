@@ -1,0 +1,6 @@
+HTTP/1.1 403 Forbidden
+Content-Type: application/json
+Date: Sat, 12 Dec 2026 08:38:19 GMT
+Content-Length: 139
+
+{"error":"role is taken from Dispatch's own principal alone, and this listener names none (ENVOY_DISPATCH_PRINCIPAL)","expected":["role"]}

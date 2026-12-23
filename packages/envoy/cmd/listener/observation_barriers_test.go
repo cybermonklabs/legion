@@ -57,7 +57,9 @@ const readyLine = `"msg":"envoy-listener ready (NATS connected)"`
 // by TestTheRelayLogRecordsSplitByListenerRelayAndRun. registration-after-mark-before-entry-write,
 // armed by session, holds a registration's entry write in a listener process in
 // TestAnEntryWriteHeldAcrossALossAndAGainCountsAMachineMove and
-// TestAPassThatReadsTheEarlierEntryBeforeTheWriteLeavesTheMachineMove.
+// TestAPassThatReadsTheEarlierEntryBeforeTheWriteLeavesTheMachineMove. relay-after-exit-before-done,
+// armed by session, holds a run that returned on its own while its session registers in
+// TestARegistrationWhileARunReturnsReplacesItAsReturning.
 func TestEachObservationBarrierHoldsItsSessionUntilReleased(t *testing.T) {
 	t.Parallel()
 	if !slices.Equal(observationBarrierNames, listenertest.Barriers) {
@@ -461,13 +463,15 @@ func (tap *pullTap) next(t *testing.T, what string) *natsgo.Msg {
 	return msg
 }
 
-// The ordinary build refuses ENVOY_OBSERVATION_ADDR and ENVOY_OBSERVATION_HOLD at its start, each
-// named, before it serves, and a listener started without them serves no /test/ route on its port
-// and no control server.
 func TestTheNormalListenerHasNoObservationRoute(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-listener")
-	for _, setting := range []string{observationAddrSetting + "=127.0.0.1:0", observationHoldSetting + "=" + barrierListenerBeforeBind} {
+	for _, setting := range []string{
+		observationAddrSetting + "=127.0.0.1:0",
+		observationHoldSetting + "=" + barrierListenerBeforeBind,
+		"ENVOY_OBSERVATION_CLOCK=native",
+		"ENVOY_OBSERVATION_CLOCK=",
+	} {
 		name, _, _ := strings.Cut(setting, "=")
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

@@ -1,0 +1,2 @@
+{"event":"receipt","path":"direct","id":"48aeaebe7baaa6c78018136b075bcdf3-direct-3","sent_at":"2026-12-12T08:39:39Z","at":"2026-12-12T08:39:39Z","seconds":0,"source_session":"cap-probe-sender"}
+{"event":"receipt","path":"role","id":"48aeaebe7baaa6c78018136b075bcdf3-role-3","sent_at":"2026-12-12T08:39:39Z","at":"2026-12-12T08:39:39Z","seconds":0,"source_session":"cap-probe-sender"}
