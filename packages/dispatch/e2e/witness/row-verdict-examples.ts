@@ -1,4 +1,4 @@
-import type { RowVerdict } from "../witness/row-verdict";
+import type { RowVerdict } from "./row-verdict";
 
 // One verdict of each kind compare-rows.ts prints, and the titles they name. The command row of
 // witness-compare-rows.test.ts holds the real reader to print exactly these for its first four

@@ -19,8 +19,6 @@ import { decodeFrame } from "../witness/doc-wire";
 import type { ContentJudgement, Duplicate, Extra, Loss } from "../witness/judge";
 import { emptyRecord, type WitnessRecord } from "../witness/record";
 import type { RowPair, RowVerdict } from "../witness/row-verdict";
-import type { StoredState } from "../witness/shadow";
-import { rowLimit, runBounded } from "./bounded-subprocess";
 import {
   firstTitle,
   noJudgementVerdict,
@@ -29,13 +27,16 @@ import {
   regressionVerdict,
   secondTitle,
   unjudgedVerdict,
-} from "./witness-row-verdicts";
+} from "../witness/row-verdict-examples";
+import type { StoredState } from "../witness/shadow";
+import { rowLimit, runBounded } from "./bounded-subprocess";
 
 // The judgement of the rows a run of every witness row pairs where the merge base classes its row
 // `recorded only` (compare-rows.ts): every row of what is a regression, what is none and what is
 // unjudged. The driver's part, the pairs it hands the reader and what it makes of the verdicts, is
 // held in scripts/e2e/lib/structural-witness-results.test.ts with a stand-in reader, which prints
-// the verdicts of witness-row-verdicts.ts that the command row here holds the real reader to print.
+// the verdicts of witness/row-verdict-examples.ts that the command row here holds the real reader
+// to print.
 
 const directory = temporaryDirectory("witness-compare-rows-");
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
@@ -473,7 +474,7 @@ test("compare-rows: a merge-base row with no judgement or no one record, and a p
 });
 
 test(
-  "compare-rows command prints the verdicts witness-row-verdicts.ts holds for the driver's rows, reads a Markdown surface through the headless engine, and prints its usage without arguments",
+  "compare-rows command prints the verdicts row-verdict-examples.ts holds for the driver's rows, reads a Markdown surface through the headless engine, and prints its usage without arguments",
   async () => {
     const pairs = join(directory, "pairs.json");
     const markdown = (text: string) => record({ markdown: text });

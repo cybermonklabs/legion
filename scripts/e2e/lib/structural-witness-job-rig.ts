@@ -8,8 +8,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import type { RowVerdict } from "@legion/dispatch-e2e/witness/row-verdict";
 import type { TemporaryDirectoryMaker } from "@legion/test-fixtures/temporary-directories";
-import type { RowVerdict } from "../../../packages/dispatch/e2e/witness/row-verdict";
 
 // The rig of the tests of scripts/e2e/structural-witness-job.sh: structural-witness-job.test.ts,
 // its steps, its row coverage and comparisons; structural-witness-results.test.ts, its false-pass

@@ -65,6 +65,16 @@
       "bun": "./users.ts",
       "default": "./users.ts"
     },
+    "./witness/row-verdict": {
+      "types": "./witness/row-verdict.ts",
+      "bun": "./witness/row-verdict.ts",
+      "default": "./witness/row-verdict.ts"
+    },
+    "./witness/row-verdict-examples": {
+      "types": "./witness/row-verdict-examples.ts",
+      "bun": "./witness/row-verdict-examples.ts",
+      "default": "./witness/row-verdict-examples.ts"
+    },
     "./workspace": {
       "types": "./workspace.ts",
       "bun": "./workspace.ts",

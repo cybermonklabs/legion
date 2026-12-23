@@ -11,9 +11,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
-import { hostGate } from "@legion/test-fixtures/host-tools";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
   firstTitle,
   noJudgementVerdict,
@@ -22,7 +19,10 @@ import {
   regressionVerdict,
   secondTitle,
   unjudgedVerdict,
-} from "../../../packages/dispatch/e2e/__tests__/witness-row-verdicts";
+} from "@legion/dispatch-e2e/witness/row-verdict-examples";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
+import { hostGate } from "@legion/test-fixtures/host-tools";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { libRowBoundMs, rowWaits } from "./row-waits";
 import {
   base,
@@ -489,7 +489,8 @@ test("a run of every row could not run where a merge-base row whose class assert
 // reach the summary and the exit status, the reader's failure, and the counts it judges at all.
 // What a verdict is, and every row of what is a regression, are the real reader's, in
 // packages/dispatch/e2e/__tests__/witness-compare-rows.test.ts, which holds the real reader to
-// print the verdicts of witness-row-verdicts.ts that the stand-in prints here.
+// print the verdicts of packages/dispatch/e2e/witness/row-verdict-examples.ts that the stand-in
+// prints here.
 
 const [firstRow, secondRow] = rows(100, 2) as [string, string];
 
