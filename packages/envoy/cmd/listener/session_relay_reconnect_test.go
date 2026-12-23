@@ -86,15 +86,6 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 		t.Fatalf("reconnect the session-consumer connection in place: %v", err)
 	}
 	testwait.Receive(t, "the relay to wait after its restart lost the main connection", waiting)
-	// The relay's restart reaches this wait once the main connection's loss answers, which needs
-	// nothing of the session-consumer connection, so the read here can be made while nats.go still
-	// runs the reconnect ForceReconnect started. The session consumers' client refuses a request made
-	// while its connection is down with the loss at once, unsent (withLossAtOnce, connForRequest), and
-	// such a read is made again once the connection is connected (bus.Reconnected, which waits for
-	// that fact), as the listener's own consumer calls make theirs; each read keeps its own 5 s. A
-	// read that went out is not made again: it went out on the connection that came back, so its
-	// loss would be the bus ending what that connection carries at the late report of the drop
-	// before the reconnect.
 	read := func() error {
 		infoCtx, cancelInfo := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancelInfo()

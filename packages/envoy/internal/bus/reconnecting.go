@@ -193,7 +193,6 @@ func watchedBy[T any](j namedRequests, ctx context.Context, owner *Client, call 
 	if owner.watchRead != nil {
 		watch = func() connWatch { return owner.watchRead(read) }
 	}
-	// The watch already follows the life taken before the send, so the wait takes no second one.
 	value, _, err := boundedBeside(ctx, owner.log, connWatch{}, watch, send)
 	if ctx.Err() != nil && err == ctx.Err() {
 		err = namedOn(ctx, j.conn, err)

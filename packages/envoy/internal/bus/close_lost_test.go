@@ -143,7 +143,6 @@ func TestACallBoundedOnThatAForceReconnectClearsBeforeItsWatchIsTakenIsLost(t *t
 		testwait.Receive(t, "the call's request to reach the server", arrived)
 		testwait.Receive(t, "the goroutine beside the call to reach its hold", hold.reached)
 	}, hold.option())
-	// Runs before the client's close, so a row that fails while the goroutine is held lets it go.
 	t.Cleanup(hold.letGo)
 	if err := testwait.Receive(t, "nats.go's answer for the call the reconnect cleared", callAnswered); !errors.Is(err, nats.ErrDisconnected) {
 		t.Fatalf("control: the call the reconnect cleared answered %v, want nats.ErrDisconnected", err)

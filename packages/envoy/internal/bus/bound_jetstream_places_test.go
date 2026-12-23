@@ -90,8 +90,6 @@ func TestALegacyJetStreamWrapperRequestEndsAtTheDrop(t *testing.T) {
 	}
 }
 
-// watchHold holds the first watch a call takes of its connection once armed, as the call is about
-// to take it (jetStreamWatchTaken), until letGo.
 type watchHold struct {
 	armed            atomic.Bool
 	reached, release chan struct{}
@@ -102,7 +100,6 @@ func newWatchHold() *watchHold {
 	return &watchHold{reached: make(chan struct{}), release: make(chan struct{})}
 }
 
-// option has a client run the hold as each call takes its connection's watch.
 func (h *watchHold) option() ConnectOption {
 	return clientOption(func(o *connectOpts) { o.jetStreamWatchTaken = h.held })
 }
@@ -119,7 +116,6 @@ func (h *watchHold) held() {
 
 func (h *watchHold) letGo() { h.let.Do(func() { close(h.release) }) }
 
-// watchHeldClient is a client through a proxy of its own whose calls' watches hold holds.
 func watchHeldClient(t *testing.T, hold *watchHold) (*Client, *testnats.Proxy) {
 	t.Helper()
 	proxy := testnats.StartProxy(t, testnats.URL(t))
@@ -130,16 +126,10 @@ func watchHeldClient(t *testing.T, hold *watchHold) (*Client, *testnats.Proxy) {
 	}
 	t.Cleanup(client.Close)
 	t.Cleanup(proxy.Restore)
-	// Runs first, so a row that fails while the goroutine is held lets it go before the close.
 	t.Cleanup(hold.letGo)
 	return client, proxy
 }
 
-// dropUnderTheHold waits for the goroutine beside a call to reach the hold, cuts the link, and lets
-// the goroutine go once the drop has done both things it does, which come in either order: the
-// drain has ended the life the connection had at the hold (followedLife), and the client has heard
-// of the drop (ConnectionChanged). The watch the goroutine then takes follows the life the drop
-// began, which never ends while the link is cut, and sees no later event.
 func dropUnderTheHold(t *testing.T, client *Client, proxy *testnats.Proxy, hold *watchHold) {
 	t.Helper()
 	testwait.Receive(t, "the goroutine beside the call to read the connection connected and reach its hold", hold.reached)
@@ -201,7 +191,6 @@ func TestAFirstWatchedRequestWhoseWatchIsTakenAfterTheDropIsLostAtTheDrop(t *tes
 	}
 }
 
-// boundedOnAnswer is the answer of a BoundedOn or BoundedOnConnection call.
 type boundedOnAnswer struct {
 	answered bool
 	err      error

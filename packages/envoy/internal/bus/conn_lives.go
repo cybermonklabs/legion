@@ -232,7 +232,6 @@ func (l *connLife) drain() {
 			l.endReconnected(read.reconnects)
 			close(read.acted)
 		case taken := <-l.settles:
-			// Only the drain takes from reports, so each report queued now is there to take.
 			closed := false
 			for range len(reports) {
 				if closed = l.takeReport(&reading, <-reports, reports); closed {
@@ -247,9 +246,6 @@ func (l *connLife) drain() {
 	}
 }
 
-// takeReport is the drain's reading of status, the next report it took from reports: it ends the
-// current life at a report that ends one (reportReading.take), and reports true once the connection
-// is closed, which ends the drain.
 func (l *connLife) takeReport(reading *reportReading, status nats.Status, reports chan nats.Status) (closed bool) {
 	endsLife, _ := reading.take(status, len(reports), cap(reports))
 	if status != nats.CONNECTING && status != nats.CONNECTED {
@@ -263,19 +259,6 @@ func (l *connLife) takeReport(reading *reportReading, status nats.Status, report
 	return l.end(status)
 }
 
-// settle returns once the drain has taken every report nats.go had sent its listener when settle
-// was called, and ended the life at each that ends one, or once the connection is closed. nats.go
-// reports a drop under its connection lock before it reconnects, and counts the reconnect under
-// that lock, so by the time anything reads the connection reconnected, or reads the count the
-// reconnect moved, the report of the drop is queued, or, when nats.go's listener was full, a place
-// in the queue the drain reads as a gap and ends the life at (reportReading). A drain the machine
-// schedules late can still hold that then, and a life taken in that lag is the one that report is
-// to end, which would end what went out on the connection that came back. So each taker of a life
-// for what it sends next takes it once settle has returned (settled); a taker that reads the
-// reconnect count reads it before settle (watchUnowned, pinFirst), so no reconnect the count has
-// seen leaves its drop's report to end the life taken after it. It waits for the drain's
-// goroutine, which serves it between two reports and holds no lock of nats.go's, and costs a taker
-// one hand-off to that goroutine.
 func (l *connLife) settle() {
 	taken := make(chan struct{})
 	select {
@@ -285,8 +268,6 @@ func (l *connLife) settle() {
 	}
 }
 
-// settled is the connection's current life once the drain has taken every report nats.go had sent
-// when settled was called (settle): a life no drop nats.go has already reported ends.
 func (l *connLife) settled() <-chan struct{} {
 	l.settle()
 	return l.current()
