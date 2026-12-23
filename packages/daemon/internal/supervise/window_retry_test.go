@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -79,19 +80,15 @@ func TestWindowBootStartLeftSurvivesAFailedFinalLookRead(t *testing.T) {
 	h.wantStarts(testToken, 0)
 }
 
-// A fresh session asked in the window after a refused claim write stops nothing: its launch would
-// wait for the window's end, where no one makes it, so the asker is answered the window's wait
-// (writesHeldUntil) and the agent keeps running in its session, the process it runs and the claim
-// as they were. The asker asks again once the window is over, and the fresh session is made then.
-//
-// The negative control is the fresh session stopping the agent before its revive meets the window
-// (freshSessionOf reading no window): the process is stopped, and the claim is left with no process
-// and nothing to launch it.
-func TestAFreshSessionInTheWindowStopsNothing(t *testing.T) {
+// A fresh session asked in the window after a refused claim write is done when asked: the agent is
+// stopped, its session left behind, and the claim admitted and written launching with no process,
+// all at once, so a restart would relaunch it. The new agent's launch is made at the window's end,
+// once, when the machine makes claim writes again.
+func TestAFreshSessionInTheWindowLaunchesAtItsEnd(t *testing.T) {
 	t.Parallel()
 	h, s := refusingHarness(t, queuedClaim())
 	h.reach(StateReady)
-	running := h.locator()
+	until := h.clock.Now().Add(testProbe)
 	s.refuseCalls("PutClaim")
 	c := h.claim()
 	if err := h.m.EntryGiven(h.ctx, c.Role, c.GivenEntry+1); !errors.Is(err, s.err) {
@@ -101,18 +98,29 @@ func TestAFreshSessionInTheWindowStopsNothing(t *testing.T) {
 	s.refuseWhere(nil)
 	stops, starts := len(h.calls("Stop")), h.starts(testToken)
 
-	err := h.handle(RequestFreshSession{Claim: testToken, By: AskedByOperator})
-	if !errors.Is(err, wait.ErrWaiting) {
-		t.Fatalf("the fresh session inside the window answered %v, want the window's wait", err)
+	if err := h.handle(RequestFreshSession{Claim: testToken, By: AskedByOperator}); err != nil {
+		t.Fatalf("the fresh session inside the window answered %v, want it taken", err)
 	}
-	if got := h.claim(); got.State != StateReady || got.Locator == nil || *got.Locator != running || len(h.calls("Stop")) != stops {
-		t.Fatalf("after the fresh session inside the window the claim is %s with process %+v, %d stops; want it ready over %+v, nothing stopped",
-			got.State, got.Locator, len(h.calls("Stop"))-stops, running)
+	got, stored := h.claim(), h.store.load(testToken)
+	if got.State != StateLaunching || got.Locator != nil || got.Session != "" || len(h.calls("Stop")) != stops+1 {
+		t.Fatalf("after the fresh session inside the window the claim is %s with process %+v and session %q, %d stops; want it launching with no process and no session, its agent stopped once",
+			got.State, got.Locator, got.Session, len(h.calls("Stop"))-stops)
+	}
+	if stored.State != StateLaunching || stored.Locator != nil || stored.Session != "" {
+		t.Fatalf("after the fresh session inside the window the row is %s with process %+v and session %q; want it written launching with no process and no session",
+			stored.State, stored.Locator, stored.Session)
+	}
+	h.advance(until.Sub(h.clock.Now()) - time.Second)
+	if n := h.starts(testToken) - starts; n != 0 {
+		t.Fatalf("%d processes started inside the window, want none", n)
+	}
+	h.advance(time.Second)
+	if n := h.starts(testToken) - starts; n != 1 {
+		t.Fatalf("at the window's end the fresh session started %d processes, want its one launch", n)
 	}
 	h.advance(testProbe)
-	h.must(RequestFreshSession{Claim: testToken, By: AskedByOperator})
 	if n := h.starts(testToken) - starts; n != 1 {
-		t.Fatalf("the fresh session asked again after the window started %d processes, want its one launch", n)
+		t.Fatalf("a probe interval after the window %d processes started, want the one launch alone", n)
 	}
 }
 

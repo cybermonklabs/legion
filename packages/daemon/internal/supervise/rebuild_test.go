@@ -1241,10 +1241,11 @@ func TestARefusedWriteWhoseReadFailsDecidesNothingUntilARead(t *testing.T) {
 // in memory as in the store, and the rebuild after it relaunches the claim itself at the probe
 // interval, since the boot releases only once it has reconciled (Deps.BootReconciled): the sweep's
 // release inside the window finds that relaunch waiting and leaves the claim to it (launchMet),
-// and the machine makes the launch at the window's end. A request inside the window, a spawn or an
-// operator's resume, is answered the window's wait with nothing written (revive, writesHeldUntil),
-// which names the window's end, and its requester asks again once the window is over: the launch
-// is made then, once.
+// and the machine makes the launch at the window's end. A workflow start's spawn inside the window
+// is answered the window's wait with nothing written (revive, writesHeldUntil), which names the
+// window's end, and the outbox asks again once the window is over: the launch is made then, once.
+// An operator's resume inside the window is done when asked: the claim is admitted and written
+// launching with no process, and the machine makes its launch at the window's end, once.
 func TestALaunchThatMeetsTheWindowIsMadeAfterIt(t *testing.T) {
 	t.Parallel()
 	unfinished := queuedClaim()
@@ -1304,17 +1305,16 @@ func TestALaunchThatMeetsTheWindowIsMadeAfterIt(t *testing.T) {
 			open: func(h *harness) error {
 				return h.handle(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
 			},
-			inside: func(t *testing.T, h *harness, until time.Time) bool {
-				err := h.handle(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
-				if at, waits := wait.UntilAt(err); !waits || !at.Equal(until) {
-					t.Errorf("the resume inside the window answered %v, want the window's wait until %s", err, until)
-				}
-				return true
-			},
-			after: func(t *testing.T, h *harness) {
+			inside: func(t *testing.T, h *harness, _ time.Time) bool {
 				if err := h.handle(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true}); err != nil {
-					t.Errorf("the resume asked again after the window answered %v, want it launched", err)
+					t.Errorf("the resume inside the window answered %v, want it taken", err)
 				}
+				if got, stored := h.claim(), h.store.load(h.token); got.State != StateLaunching || got.Locator != nil ||
+					stored.State != StateLaunching || stored.Locator != nil {
+					t.Errorf("after the resume inside the window the machine holds %s over %+v and the store %s over %+v, want both launching with no process",
+						got.State, got.Locator, stored.State, stored.Locator)
+				}
+				return false
 			},
 		},
 	} {
