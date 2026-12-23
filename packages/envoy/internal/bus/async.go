@@ -199,9 +199,6 @@ func (w *window) checkSend(msg *nats.Msg) error {
 	if answered := w.sizeCheckAnswered.Load(); answered != nil {
 		(*answered)()
 	}
-	if err := w.expired(); err != nil {
-		return err
-	}
 	return tooLarge
 }
 
