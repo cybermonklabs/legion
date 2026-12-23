@@ -1100,6 +1100,29 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 					check: unfinished("an enrollment with no key.pem"),
 				},
 				{
+					name: "a key directory AGENT_SECRETS_KEY_DIR names that is a file",
+					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *gcptest.MetadataServer {
+						if err := os.MkdirAll(filepath.Dir(r.keyDir()), 0o700); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(r.keyDir(), []byte("not a directory\n"), 0o600); err != nil {
+							t.Fatal(err)
+						}
+						r.env["AGENT_SECRETS_KEY_DIR"] = r.keyDir()
+						return r.withMetadata()
+					},
+					check: func(t *testing.T, r *chainRig, broker *chainBroker, metadata *gcptest.MetadataServer, code int, stdout, stderr string) {
+						want := "look for a launcher's files in AGENT_SECRETS_KEY_DIR: "
+						if code != 1 || stdout != "" || !strings.Contains(stderr, want) || !strings.Contains(stderr, "not a directory") ||
+							strings.Contains(stderr, "stale") || strings.Contains(stderr, r.keyDir()) || strings.Contains(stderr, "no broker identity for this process") {
+							t.Fatalf("exit %d, stdout %q, stderr %q; want exit 1 saying the key directory could not be looked in, not a stale marker, not its path, and no fall through", code, stdout, stderr)
+						}
+						if n, exchanges := metadata.TotalRequests(), broker.exchanged(); n != 0 || len(exchanges) != 0 {
+							t.Fatalf("the metadata server saw %d requests and the broker the exchanges %v; a key directory that cannot be looked in stops before the machine source", n, exchanges)
+						}
+					},
+				},
+				{
 					name: "control: a key directory AGENT_SECRETS_KEY_DIR names, with no file of a launcher's",
 					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *gcptest.MetadataServer {
 						launcherFiles(t, r, true)
