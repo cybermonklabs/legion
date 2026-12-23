@@ -78,19 +78,10 @@ import { issueStatuses, statusLabel, statusText } from "../project/board-model";
 import { ASK_RESOLUTION_WORDS, isViewer } from "../refs/actor";
 import { POST_MARK_WORDS } from "../refs/post-marks";
 import { notSentText } from "../writes/write-words";
-import {
-  NO_PULL_REQUEST_ON_BRANCHES_REASON,
-  NOT_YET_DUE_LABEL,
-  NOT_YET_DUE_REASON,
-} from "./check-facts";
-import {
-  freeze,
-  HELP_LINES,
-  KEY_REPORTS,
-  MARGIN_SECTION_NAMES,
-  PROPERTY_LABELS,
-} from "./page-structure";
+import { NO_PULL_REQUEST_ON_BRANCHES_REASON } from "./check-facts";
+import { freeze, HELP_LINES, KEY_REPORTS, MARGIN_SECTION_NAMES } from "./page-structure";
 import { joinWords, PART_ANSWER_SOURCES, PART_UNASKED_SOURCES } from "./page-words-parts";
+import { NO_VALUE_WORD, PROPERTY_LABELS } from "./property-labels";
 
 export * from "./page-words-dashboard";
 export * from "./page-words-j";
@@ -199,7 +190,6 @@ export const NODE_STATE_WORDS = joinWords("NODE_STATE_WORDS", {
   check: {
     failed: "Failed",
     "no-result": "No result",
-    "not-yet-due": NOT_YET_DUE_LABEL,
     /** The newest result that stands does not stand at the commit the server names for the
      *  check: it was recorded against another commit, or against an older wording of the
      *  check, so it no longer speaks for the work as it stands, whatever it found. The check's
@@ -667,7 +657,6 @@ export const STATE_LINES = joinWords("STATE_LINES", {
   advances_at_cap: `An issue advances at most ${MAX_ISSUE_ADVANCES} priorities.`,
   closed: "This issue is closed.",
   no_pull_request_on_branches: NO_PULL_REQUEST_ON_BRANCHES_REASON,
-  not_yet_due: NOT_YET_DUE_REASON,
   /** What Details says of a GitHub link whose issue or pull request Dispatch cannot read, since
    *  it holds no GitHub token for the link's repository, which today's pages say in the link's
    *  tooltip (`features/issue/GitHubLink.tsx`). It is that tooltip's sentence without
@@ -1109,7 +1098,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   new_document: "New document",
   /** What a row of Details says of a property the issue has no value for (R13): the row is
    *  drawn, and the one add control lists the property. */
-  none: "None",
+  none: NO_VALUE_WORD,
   /** What the approval control says of a document nobody has asked anyone to approve: no
    *  approval, or a draft one (R31). The gated steps' entries say the same word. */
   not_requested: "Not requested",
@@ -1239,12 +1228,12 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
    *  `#composer`), and what it says while it is empty and writes a new comment or question on
    *  the issue. */
   write: "Write to the conversation",
-  write_placeholder: "Write at the top of the conversation…  (Enter sends)",
+  write_placeholder: "Write at the top of the conversation…",
   /** What the line says while it is empty and replies to a row: where the words go, as the
    *  answering line says of an answer. */
-  reply_placeholder: "Your reply, under the row it answers…  (Enter sends)",
+  reply_placeholder: "Your reply, under the row it answers…",
   /** What the line says while it is empty and edits the reader's own comment. */
-  edit_placeholder: "Your comment, as it should read…  (Enter saves)",
+  edit_placeholder: "Your comment, as it should read…",
   /** Sets the line back from the row it replies to, or the question it answers, to a new comment
    *  on the issue (the prototype's `.tgt .x`). */
   write_on_issue: "Write on the issue instead",
@@ -1294,12 +1283,14 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   answer: "answer",
   answered_at: "answered at",
   answered_by: "answered by",
+  /** The plan tasks in the same document that this task attests to. */
+  attests: "attests",
   branches: "branches",
   /** The CI run whose conclusion at the pull request's head is a check's result, read in place
    *  of one a role records. "CI" keeps its capitals: it is an initialism, not a word. */
   ci_check: "CI check",
-  /** The GitHub repository, as `owner/repo`, whose CI run proves a check (`ci_repo`, read from
-   *  block schema version 14). */
+  /** The GitHub repository, as `owner/repo`, at whose pull request heads a check is read
+   *  (`ci_repo`, read from block schema version 14 and created from version 19). */
   ci_repo: "CI repository",
   copied_from: "copied from",
   copied_from_document: "copied from document",
@@ -1331,6 +1322,8 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   /** The one block a plan task stands directly under (`parent`, read from block schema version 7). */
   parent: "stands under",
   program: "program",
+  /** The pull request recorded on the plan task, not the issue. */
+  pull_request: "pull request",
   /** Whether a newer decision stands in this one's place. */
   replaced: "replaced",
   run: "run",
@@ -1355,6 +1348,9 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   uncertainty_reason: "why unsure",
   urgency: "urgency",
   when: "when",
+  /** Where a plan task works: its issue's working copy, a working copy of its own, or a pod of
+   *  its own. */
+  workspace: "workspace",
 } as const);
 
 /**
@@ -1485,7 +1481,6 @@ export const GLYPH_TOKENS = joinWords("GLYPH_TOKENS", {
     check: {
       failed: "check-failed",
       "no-result": "check-no-result",
-      "not-yet-due": "check-not-yet-due",
       older: "check-older",
       passed: "check-passed",
       retracted: "check-retracted",

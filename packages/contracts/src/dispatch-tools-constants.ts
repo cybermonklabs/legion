@@ -28,12 +28,21 @@
 // The route table is read for a type alone, which the compiler erases, so it builds no edge a
 // bundler would follow; the API's constants module builds no schema either, and `go-blank.ts`
 // imports nothing.
-import type { paths } from "./dispatch-api.generated";
+import type { GraphNode, paths } from "./dispatch-api.generated";
 import { SEARCH_RESULT_KINDS } from "./dispatch-api-constants";
 import { goTrimSpace } from "./go-blank";
 
 /** Ask urgency levels the Dispatch server accepts, in ascending order. */
 export const ASK_URGENCIES = ["low", "med", "high", "blocking"] as const;
+
+export const ISSUE_COMPONENTS_MODES = ["inherit", "explicit", "none"] as const;
+
+/** Who a node the reasoning tools write is for: every reader of its project, or its author alone
+ *  (graphstore's VisibilityProject and VisibilityAuthor). */
+export const NODE_VISIBILITIES = ["project", "author"] as const satisfies readonly NonNullable<
+  GraphNode["visibility"]
+>[];
+export type NodeVisibility = (typeof NODE_VISIBILITIES)[number];
 
 /**
  * Longest one block of a comment, comment edit, message, broadcast or ask part may be, in UTF-16
@@ -352,3 +361,13 @@ export const STEP_TASK_PATTERN = new RegExp(`^[a-z0-9][a-z0-9-]{0,${STEP_TASK_MA
 /** STEP_TASK_PATTERN's rule in words, which the refusal of either side gives: generated into Go as
  *  `contracts.StepTaskRule`. */
 export const STEP_TASK_RULE_WORDS = `lowercase letters, digits and hyphens, starting with a letter or a digit, at most ${STEP_TASK_MAX} bytes`;
+
+/** The form of a whole commit id as GitHub and git name one: lowercase hexadecimal, 40 digits in a
+ *  repository whose objects are named in SHA-1 and 64 in one named in SHA-256. Generated into Go as
+ *  `contracts.CommitIDPattern`, which envoy's `commitid.Valid` holds every Dispatch route, reader
+ *  and writer of a commit to; the tools a client calls refuse a commit outside it first. */
+export const COMMIT_ID_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/** COMMIT_ID_PATTERN's rule in words, which the refusal of either side gives: generated into Go as
+ *  `contracts.CommitIDRule`, envoy's `commitid.Words`. */
+export const COMMIT_ID_RULE_WORDS = "40 lowercase hex characters, or 64 for a SHA-256 repository";

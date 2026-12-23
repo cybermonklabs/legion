@@ -251,6 +251,12 @@ export default defineConfig({
     __DISPATCH_BUILD__: JSON.stringify(
       process.env.DISPATCH_BUILD ?? process.env.GITHUB_SHA ?? Date.now().toString()
     ),
+    // The test build's switch (`web/src/api/query-activity.ts#TEST_HOOKS`): `true` only where
+    // DISPATCH_TEST_HOOKS=1, which package.json's `build:web:test` sets; its note there says which
+    // builds serve the browser suite and how each sets it. Every other build, each production
+    // image's among them, writes `false` and drops the hooks keyed on it, which
+    // `scripts/build-checks.sh` holds.
+    __DISPATCH_TEST_HOOKS__: JSON.stringify(process.env.DISPATCH_TEST_HOOKS === "1"),
   },
   resolve: {
     // The source-only editor and Dispatch both reach this constructor. Historical-version
@@ -272,7 +278,7 @@ export default defineConfig({
     // adds no `sourceMappingURL` comment to the chunk, so a browser never fetches a map.
     sourcemap: "hidden",
     rollupOptions: { output: sourceMapOutput },
-    // The largest chunk is the entry (`index-*.js`, 1,425,376 bytes raw where `__DISPATCH_BUILD__`
+    // The largest chunk is the entry (`index-*.js`, 2,354,603 bytes raw where `__DISPATCH_BUILD__`
     // is a 13-digit time, as in the image's build), past Vite's 500 kB default and past this
     // limit, so every build warns about it. ECharts is in `echarts-parts-*.js` (541,778 bytes),
     // the chunk of features/delivery/echarts-parts.ts, which registers only the parts the Delivery
@@ -283,7 +289,7 @@ export default defineConfig({
     // beautiful-mermaid and ELK live only in the Mermaid worker's bundle
     // (features/refs/mermaid-render.worker.ts, 1,565,608 bytes), fetched once a body or a
     // document holds a mermaid block; Vite emits it as an asset and holds it to no chunk limit.
-    // The editor's lazy chunk (`lib-*.js`, 401,425 bytes) carries none of the renderer.
+    // The editor's lazy chunk (`lib-*.js`, 487,336 bytes) carries none of the renderer.
     chunkSizeWarningLimit: 600,
     emptyOutDir: true,
   },

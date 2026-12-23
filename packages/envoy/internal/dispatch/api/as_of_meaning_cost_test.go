@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -265,11 +266,9 @@ var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibb
 // DISPATCH_ASOF_SYNTHETIC_URL names a database the operator makes for it, this test alone reads
 // the variable, no workflow or test command of the repository sets it, and a read stopped at
 // asOfCostCap is a row of the record, never a failure.
+//
+//nolint:paralleltest // it times reads with a wall clock, and the clock, the cores and Postgres's shared buffers are the whole process's and server's, which the package's parallel tests use at the same time. It runs only where DISPATCH_ASOF_SYNTHETIC_URL is set, which CI never sets, and the marker holds all the same.
 func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
-	// Not parallel: it times reads with a wall clock, and the clock, the cores and Postgres's shared
-	// buffers are the whole process's and server's, which the package's parallel tests use at the
-	// same time. It runs only where DISPATCH_ASOF_SYNTHETIC_URL is set, which CI never sets, and the
-	// marker holds all the same.
 	databaseURL := os.Getenv(asOfSyntheticURLEnv)
 	if databaseURL == "" {
 		t.Skip(asOfSyntheticURLEnv + " must name an empty database on a server with pgvector " +
@@ -302,7 +301,12 @@ func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the synthetic corpus's database: %v", err)
 	}
-	steps := []string{fmt.Sprintf("migration %v", time.Since(started).Round(time.Millisecond))}
+	// Migration 0072 builds the all-kind graph, which a server of this release drops once it
+	// serves (store.RetireIndexes), so the corpus is timed without it, as production runs.
+	if _, err := database.RetireIndexes(ctx); err != nil {
+		t.Fatalf("retire the retired indexes of the synthetic corpus's database: %v", err)
+	}
+	steps := []string{fmt.Sprintf("migration and retirement %v", time.Since(started).Round(time.Millisecond))}
 
 	var embedded, logged, indexed bool
 	if err := database.Pool.QueryRow(ctx, `
@@ -595,12 +599,13 @@ func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts asOfSy
 	return append(steps, asOfSyntheticFinish(t, database, memory, workers)...)
 }
 
-// asOfSyntheticVectorIndexes is every HNSW index of embeddings: embeddings_cosine, which holds
-// every kind's vectors, and the index of each kind's vectors alone that search's issue, ask and
-// message arms read (searchMeaningArmIndexes). The load drops each, so no row is inserted into a
-// graph one at a time, and asOfSyntheticFinish builds each again.
+// asOfSyntheticVectorIndexes is every HNSW index of embeddings that this release keeps: the index
+// of each kind's vectors alone that search's issue, ask and message arms read
+// (searchMeaningArmIndexes). The all-kind graph embeddings_cosine is retired (store.RetiredIndexes)
+// and stands on no database a test opens. The load drops each, so no row is inserted into a graph
+// one at a time, and asOfSyntheticFinish builds each again.
 var asOfSyntheticVectorIndexes = []string{
-	"embeddings_cosine", "embeddings_cosine_issue", "embeddings_cosine_ask_part", "embeddings_cosine_message_block",
+	"embeddings_cosine_issue", "embeddings_cosine_ask_part", "embeddings_cosine_message_block",
 }
 
 // dropAsOfSyntheticVectorIndexes drops each of asOfSyntheticVectorIndexes before a bulk load of
@@ -658,7 +663,8 @@ func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, wor
 
 // asOfMigrationIndex is the statement that creates the index name in the newest migration that
 // creates it, as the migration writes it. Comments are read past, so a comment that quotes the
-// statement is not taken for it.
+// statement is not taken for it, and so is a baseline, which creates every index of the files it
+// covers again as pg_dump writes it.
 func asOfMigrationIndex(t *testing.T, name string) string {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join("..", "store", "migrations", "*.up.sql"))
@@ -673,6 +679,9 @@ func asOfMigrationIndex(t *testing.T, name string) string {
 		body, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatalf("read %s: %v", file, err)
+		}
+		if pgmigrate.IsBaselineText(string(body)) {
+			continue
 		}
 		if found := creates.Find(comment.ReplaceAll(body, nil)); found != nil {
 			statement = string(found)

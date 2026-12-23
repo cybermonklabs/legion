@@ -23,8 +23,7 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 		return record.StepEntry{Place: record.StepPlace{Task: "a", Kind: "step", Place: 2}, Starts: starts}
 	}
 	running := plan.RunningTaskChanged("a")
-	if want := (plan.Refusal{Task: "a", Reason: "task a is running, so a later version can change only its text. " +
-		"Stop it with stop_task before you change any other part of it or remove it."}); running != want {
+	if want := (plan.Refusal{Task: "a", Reason: "task a is running, so a later version can change only its text."}); running != want {
 		t.Fatalf("RunningTaskChanged(a) = %+v, want %+v", running, want)
 	}
 	reasons := []plan.Refusal{
@@ -38,9 +37,14 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 	}{
 		{"a refused plan", PlanRefused(reasons), Refusal{Status: http.StatusConflict, Code: "PLAN_REFUSED",
 			Message: "Legion refused this plan and recorded nothing: the plan has 2 tasks that no task needs (a, b), and this release allows only one such task. " +
-				"This release of Legion does not carry it out yet. task a is running, so a later version can change only its text. " +
-				"Stop it with stop_task before you change any other part of it or remove it.",
+				"This release of Legion does not carry it out yet. task a is running, so a later version can change only its text.",
 			Reasons: reasons}},
+		{"a version that removes a task with implementation work", PlanRefused([]plan.Refusal{TaskWorkRemoved("b",
+			[]string{"the branch legion/LEGION-208.b", "pull request #2", "a run of step 1"})}), Refusal{Status: http.StatusConflict, Code: "PLAN_REFUSED",
+			Message: "Legion refused this plan and recorded nothing: task b has implementation work (the branch legion/LEGION-208.b, pull request #2, a run of step 1), " +
+				"and removing implementation work needs a recorded disposition of it, which this release of Legion cannot take yet. Keep task b in the plan.",
+			Reasons: []plan.Refusal{{Task: "b", Reason: "task b has implementation work (the branch legion/LEGION-208.b, pull request #2, a run of step 1), " +
+				"and removing implementation work needs a recorded disposition of it, which this release of Legion cannot take yet. Keep task b in the plan."}}}},
 		{"a version at or below the one in force", PlanVersionOld("LEGION-208", 3, 2), Refusal{Status: http.StatusConflict, Code: "PLAN_VERSION_OLD",
 			Message: "the plan in force of LEGION-208 is version 3, and Legion takes only a later version: version 2 changed nothing."}},
 		{"a version of another document", PlanDocumentChanged("LEGION-208", "6a1f0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80"), Refusal{Status: http.StatusConflict,
@@ -96,11 +100,6 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 		{"a sign-off asked of a run of accepting that is over", SignOff{Issue: "LEGION-208", Entry: accepting(1)}.StaleEntry(accepting(2)), Refusal{Status: http.StatusConflict,
 			Code: "SIGNOFF_STALE_ENTRY", Message: "the sign-off was asked of run 1 of the step at place 2 of task a of LEGION-208, and LEGION-208 stands at run 2 of the step at place 2 of task a now. " +
 				"Read the evidence of the run that stands before you sign it off. This sign-off changed nothing."}},
-		{"a backward move asked at a generation the issue has left", BackwardMove{Issue: "LEGION-208", Generation: 1}.StaleGeneration(2), Refusal{Status: http.StatusConflict, Code: "BACKWARD_STALE_GENERATION",
-			Message: "the backward move was asked for generation 1 of LEGION-208, and LEGION-208 is on generation 2 now. Read the issue again before you move it back. This move changed nothing."}},
-		{"a backward move asked of a run of accepting that is over", BackwardMove{Issue: "LEGION-208", Entry: accepting(1)}.StaleEntry(record.StepEntry{}), Refusal{Status: http.StatusConflict,
-			Code: "BACKWARD_STALE_ENTRY", Message: "the backward move was asked of run 1 of the step at place 2 of task a of LEGION-208, and LEGION-208 stands at no run of a step now. " +
-				"Read the run that stands before you move it back. This move changed nothing."}},
 		{"a retry_or_escalate asked at a generation the issue has left", RetryOrEscalate{Issue: "LEGION-208", Generation: 1}.StaleGeneration(2), Refusal{Status: http.StatusConflict, Code: "RETRY_STALE_GENERATION",
 			Message: "the retry_or_escalate was asked for generation 1 of LEGION-208, and LEGION-208 is on generation 2 now. Read the issue again before you decide its hold. This decision changed nothing."}},
 	} {
@@ -136,9 +135,6 @@ func TestStaleEntryRefusalsNameARecordedCountZeroRun(t *testing.T) {
 		{"sign-off", func(given record.StepEntry) *Refusal {
 			return SignOff{Issue: "LEGION-208", Entry: given}.StaleEntry(record.StepEntry{Place: entry.Place, Starts: 1})
 		}},
-		{"backward move", func(given record.StepEntry) *Refusal {
-			return BackwardMove{Issue: "LEGION-208", Entry: given}.StaleEntry(record.StepEntry{Place: entry.Place, Starts: 1})
-		}},
 	} {
 		t.Run(stale.name, func(t *testing.T) {
 			refusal := stale.make(entry)
@@ -160,9 +156,6 @@ func TestStaleEntryRefusalsNameAZeroEntryAsNoRun(t *testing.T) {
 	}{
 		{"sign-off", func(given record.StepEntry) *Refusal {
 			return SignOff{Issue: "LEGION-208", Entry: given}.StaleEntry(record.StepEntry{Starts: 1})
-		}},
-		{"backward move", func(given record.StepEntry) *Refusal {
-			return BackwardMove{Issue: "LEGION-208", Entry: given}.StaleEntry(record.StepEntry{Starts: 1})
 		}},
 	} {
 		t.Run(stale.name, func(t *testing.T) {

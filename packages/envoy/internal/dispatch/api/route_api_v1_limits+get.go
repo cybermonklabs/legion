@@ -10,6 +10,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/limits",
 	Auth:    authAny,
+	Sight:   sightDeployment,
 	Description: "The bounds a write is held to: how long one block of a body may be and how many blocks a body may hold, how many options an ask may have and how long its question and options are together, how long a body an event carries whole may be, and the bytes a request, a document and a handoff body may hold." +
 		" The response takes each limit from the constant that the server uses to enforce it. block_units is " +
 		"the maximum length of one block in an item body, in UTF-16 code units. item_blocks is the maximum " +

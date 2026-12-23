@@ -21,7 +21,7 @@ import (
 	"strings"
 )
 
-// ConfigRootVariable is the variable that, from the pinned Oh My Pi on, names its config root in
+// ConfigRootVariable is the variable that names Oh My Pi's config root in
 // place of PI_CONFIG_DIR under the home directory (getConfigRootOverride): every profile, the
 // default agent directory, and the file sessions under it move with it.
 const ConfigRootVariable = "OMP_CONFIG_ROOT"

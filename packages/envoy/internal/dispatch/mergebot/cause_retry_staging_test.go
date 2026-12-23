@@ -131,10 +131,6 @@ func TestMergeBotRedGroupAnIncompleteCauseIsNotRetried(t *testing.T) {
 	t.Parallel()
 	incompleteStagingCause(t)
 }
-func TestMergeBotRedGroupAnIncompleteCauseWithConfirmedKeysIsNotRetried(t *testing.T) {
-	t.Parallel()
-	incompleteStagingCause(t)
-}
 func incompleteStagingCause(t *testing.T) {
 	t.Helper()
 	r, _ := retryRig(t)
@@ -247,7 +243,7 @@ func TestMergeBotRedGroupTheFailureStartIsAttemptOnesOnGitHub(t *testing.T) {
 		}
 	}})
 	_, pem := githubtest.Key(t)
-	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.staging-attempt", PEM: pem}, base)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.staging-attempt", PEM: pem}, base, ownTransport(t))
 	if err != nil {
 		t.Fatal(err)
 	}

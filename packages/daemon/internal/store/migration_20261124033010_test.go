@@ -70,9 +70,8 @@ func TestMigrationPlanEarlierGivers(t *testing.T) {
 	}
 }
 
-// docs/kubernetes.md rolls back the plan tables in one psql session for each project whose daemon
-// rolls back on a shared database, a session that stops at its first error (ON_ERROR_STOP), and
-// runs the way back of the givers of a plan version in that session with the plan tables' block.
+// This mirrors a rollback in one psql session per project on a shared database, with
+// ON_ERROR_STOP and the plan-version givers' way back in the same session as the plan tables' block.
 // Here both projects of one database roll back, LEGION and then OTHER, each running the way back of
 // plan_roles, the givers' block and then the plan tables' block, and each stopping at its first
 // error, as its session would. LEGION's run drops the column and the tables; OTHER's finds no
@@ -91,13 +90,14 @@ func TestThePlanWayBacksRunOnceForEachProjectOfADatabase(t *testing.T) {
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	undoSharedReturnReports(t, store)
 	undoTaskAttestations(t, store)
 	givers := wayBackOf(t, planEarlierGiversVersion, "the givers of a plan version")
 	plans := wayBackOf(t, ownerStepsVersion, ownerStepsRelease)
 	for _, project := range []string{"LEGION", "OTHER"} {
 		// plan_roles holds a foreign key on issue_plans, so the drop of issue_plans is refused while
 		// the table stands: each project's rollback runs the way back of plan_roles first, as that
-		// migration's header and docs/kubernetes.md say. Its transaction runs again with no error.
+		// migration's header says. Its transaction runs again with no error.
 		runPlanRolesWayBack(t, store)
 		for _, block := range []struct{ name, sql string }{
 			{"the way back of the givers of a plan version", givers},

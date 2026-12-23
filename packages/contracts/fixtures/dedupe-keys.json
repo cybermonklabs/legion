@@ -25,6 +25,24 @@
       "names": true
     },
     {
+      "name": "a GitHub CI copy key of its delivery id",
+      "envelope": {
+        "source": "github",
+        "source_event_id": "delivery-7",
+        "dedupe_key": "github-ci.delivery-7"
+      },
+      "names": true
+    },
+    {
+      "name": "a GitHub CI key for a different delivery",
+      "envelope": {
+        "source": "github",
+        "source_event_id": "delivery-7",
+        "dedupe_key": "github-ci.delivery-8"
+      },
+      "names": false
+    },
+    {
       "name": "a ghostwispr.<delivery> key, which does not name its event",
       "envelope": {
         "source": "ghostwispr",

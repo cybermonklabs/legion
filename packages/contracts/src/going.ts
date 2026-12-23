@@ -2,7 +2,9 @@
  * Going is the answer Dispatch's own server writes: a question is answered from what Dispatch
  * holds, and the answer is streamed to the browser as server-sent events. Every name, code and
  * bound of that stream is declared here once, and generated into Go (`contracts.Going*`), so the
- * server that writes a frame and the page that reads it cannot drift apart.
+ * server that writes a frame and the page that reads it cannot drift apart. The block frame's
+ * shape (`GoingBlockData` and its specs) is written by hand, since a frame union is no OpenAPI
+ * response.
  */
 
 /** The frame carrying the next piece of the answer's text, in the order the model wrote it.
@@ -40,7 +42,8 @@ export const GOING_EVENT_CHANGED = "changed";
 
 /** The frame saying the model produced no answer text at all. An answer that kept no link is
  *  not this, and neither is one the server reduced or dropped every word of: each is shown
- *  with what it came to.
+ *  with what it came to. Such an answer whose `end` frame counts 0 `items` rests on no source,
+ *  unless it draws a block, which rests on the read that filled it.
  *  Generated into Go as `contracts.GoingEventNone`. */
 export const GOING_EVENT_NONE = "none";
 
@@ -60,7 +63,7 @@ export const GOING_EVENT_REPLACE = "replace";
  *  moment that wait ends, as the wait begins, and `{}`, with no `until`, once the wait ended and
  *  the call is made again. It changes the meaning of no other frame: a reader says the answer
  *  waits for the model service until that time, and drops those words at a `wait` frame with no
- *  `until` and at any later `text`, `replace`, `none`, `end` or `error` frame.
+ *  `until` and at any later `text`, `replace`, `none`, `block`, `end` or `error` frame.
  *  Generated into Go as `contracts.GoingEventWait`. */
 export const GOING_EVENT_WAIT = "wait";
 
@@ -70,6 +73,10 @@ export const GOING_EVENT_END = "end";
  *  Generated into Go as `contracts.GoingEventError`. */
 export const GOING_EVENT_ERROR = "error";
 
+/** The frame carrying one typed block drawn beside the answer, filled from a read the server
+ *  serves, after the answer's text frames. */
+export const GOING_EVENT_BLOCK = "block";
+
 /** The error code of a run whose window (`GOING_RUN_MS`) ended while a model call waited on its
  *  reply: the model did not reply. Generated into Go as `contracts.GoingErrorAnswerDidNotArrive`. */
 export const GOING_ERROR_ANSWER_DID_NOT_ARRIVE = "ANSWER_DID_NOT_ARRIVE";
@@ -78,6 +85,11 @@ export const GOING_ERROR_ANSWER_DID_NOT_ARRIVE = "ANSWER_DID_NOT_ARRIVE";
  *  page explains rather than retries. Generated into Go as
  *  `contracts.GoingErrorNoModelConfigured`. */
 export const GOING_ERROR_NO_MODEL_CONFIGURED = "NO_MODEL_CONFIGURED";
+
+/** The end-reason prefix of a background run that cannot start or resume because its agent's
+ *  configured chat quota is unavailable. The full reason is the capability's agent_unavailable.
+ *  This is not a short-answer error-frame code. */
+export const GOING_ERROR_AGENT_UNAVAILABLE = "AGENT_UNAVAILABLE";
 
 /** The error code of a run the model service refused or failed; it names no detail, because a
  *  model service's own text is not shown to a reader. Generated into Go as
@@ -90,6 +102,12 @@ export const GOING_ERROR_ANSWER_FAILED = "ANSWER_FAILED";
  *  the run. Generated into Go as `contracts.GoingErrorAnswerWithdrawn`. */
 export const GOING_ERROR_ANSWER_WITHDRAWN = "ANSWER_WITHDRAWN";
 
+/** The error code of a run withdrawn only by its own deletes: every comment or issue message it
+ *  was given that no longer stands was deleted by a `dispatch_delete_comment` or
+ *  `dispatch_delete_message` call of this same run. A run another writer's delete withdrew ends
+ *  with `GOING_ERROR_ANSWER_WITHDRAWN`. */
+export const GOING_ERROR_ANSWER_WITHDRAWN_BY_RUN = "ANSWER_WITHDRAWN_BY_RUN";
+
 /** The error code of a run that ended with no model call waiting on its reply, so Dispatch was
  *  too busy to finish its answer: its window ended while the run waited on the quota's pacer, a
  *  read the model asked for ran out of time, or the window was spent before the run's next model
@@ -99,30 +117,30 @@ export const GOING_ERROR_ANSWER_WITHDRAWN = "ANSWER_WITHDRAWN";
  *  `contracts.GoingErrorServerBusy`. */
 export const GOING_ERROR_SERVER_BUSY = "SERVER_BUSY";
 
-/** The name of the one tool the model is given: another search of Dispatch.
- *  Generated into Go as `contracts.GoingSearchTool`. */
-export const GOING_SEARCH_TOOL = "search_dispatch";
-
 /** The most words an answer carries; past it the stream cuts the answer and says so with a
  *  `cut` frame. Generated into Go as `contracts.GoingAnswerWordMax`. */
 export const GOING_ANSWER_WORD_MAX = 120;
 
-/** The most of one hit's own text the model is shown, in runes, so a single long document cannot
- *  fill the run's budget. Generated into Go as `contracts.GoingHitRuneMax`. */
-export const GOING_HIT_RUNE_MAX = 2000;
+/** The most of one hit's passage the model is shown, in runes: the text search matched, so a
+ *  single long document cannot fill the run's budget. An issue hit's fields line stands apart and
+ *  is not counted. Generated into Go as `contracts.GoingHitRuneMax`. */
+export const GOING_HIT_RUNE_MAX = 1000;
 
-/** The most hit text one run shows the model in total, in runes; a hit past it is still named to
- *  the model, with its kind, id and title and no body, and stays something the answer may cite.
- *  Generated into Go as `contracts.GoingRequestRuneMax`. */
-export const GOING_REQUEST_RUNE_MAX = 30000;
+/** The most passage text one run shows the model in total, in runes, spent in the search's rank
+ *  order; a hit past it is still named to the model, with its kind, its title, its reference number
+ *  and, for an issue, its key and its fields, and no passage, and stays something the answer may
+ *  cite. Generated into Go as `contracts.GoingRequestRuneMax`. */
+export const GOING_REQUEST_RUNE_MAX = 12000;
 
-/** The most searches one run makes, the server's own seeding search counting as the first, so the
- *  model may search twice more. Generated into Go as `contracts.GoingSearchMax`. */
-export const GOING_SEARCH_MAX = 3;
+/** The most searches one run makes: the server's own seeding search alone, since the card's call
+ *  is offered no tool and answers from what that search found. Generated into Go as
+ *  `contracts.GoingSearchMax`. */
+export const GOING_SEARCH_MAX = 1;
 
-/** The most calls one run makes to the model, which bounds a model that keeps asking for another
- *  search instead of answering. Generated into Go as `contracts.GoingModelCallMax`. */
-export const GOING_MODEL_CALL_MAX = 4;
+/** The most calls one run makes to the model: one, and a second only where the server's check
+ *  refuses the first reply and the model is asked once again. Generated into Go as
+ *  `contracts.GoingModelCallMax`. */
+export const GOING_MODEL_CALL_MAX = 2;
 
 /** The longest question the route accepts, in UTF-16 units.
  *  Generated into Go as `contracts.GoingWordsMax`. */
@@ -213,6 +231,83 @@ export interface GoingErrorEvent {
   readonly data: { readonly code: string };
 }
 
+/** The seven kinds of block an answer may draw. */
+export type GoingBlockKind =
+  | "chart"
+  | "progress"
+  | "table"
+  | "issue_list"
+  | "agent_status"
+  | "metric"
+  | "timeline";
+
+/** The part of every block's spec that names the read filling it: `source` is the read tool,
+ *  `params` the arguments the server ran it with, and `table` the table of its answer the
+ *  block's rows come from. A spec names fields and never carries a number. */
+export interface GoingBlockSource {
+  readonly source: string;
+  readonly params: Readonly<Record<string, unknown>>;
+  readonly table: string;
+}
+
+/** A chart: one series of at least two points, `x` the field along the axis (a week, a status, a
+ *  component, a day) and `y` the numeric field plotted, drawn as bars or a line. */
+export interface GoingChartSpec extends GoingBlockSource {
+  readonly x: string;
+  readonly y: string;
+  readonly mark: "bar" | "line";
+}
+
+/** A table: the rows' `columns`, in order. */
+export interface GoingTableSpec extends GoingBlockSource {
+  readonly columns: readonly string[];
+}
+
+/** A metric: one number, the one row's `field`, named by `label`, and at most one comparison,
+ *  the row's `compare` field named by `compare_label`; both absent for none. No axes, no series. */
+export interface GoingMetricSpec extends GoingBlockSource {
+  readonly field: string;
+  readonly label: string;
+  readonly compare?: string;
+  readonly compare_label?: string;
+}
+
+/** Progress: one bar per row, named by its `label` field, `done` of `total`. */
+export interface GoingProgressSpec extends GoingBlockSource {
+  readonly label: string;
+  readonly done: string;
+  readonly total: string;
+}
+
+/** Fields shared by every block frame: its title, and its rows, the records the server's own
+ *  read of the spec's source answered, cut to the fields the block draws. Every number a block
+ *  shows is a value of these rows. */
+interface GoingBlockFrame<K extends GoingBlockKind, S> {
+  readonly kind: K;
+  readonly title: string;
+  readonly spec: S;
+  readonly rows: readonly Readonly<Record<string, unknown>>[];
+}
+
+/** One block drawn beside the answer, after the answer's text frames and outside its word cut.
+ *  `issue_list` rows carry `key`, `title` and `status`; `agent_status` rows `session_id`,
+ *  `title`, `state`, `open_asks` and `last_activity`; `timeline` rows `at` (RFC3339), `lane`
+ *  and `label`; every other kind's rows carry the fields its spec names. */
+export type GoingBlockData =
+  | GoingBlockFrame<"chart", GoingChartSpec>
+  | GoingBlockFrame<"table", GoingTableSpec>
+  | GoingBlockFrame<"metric", GoingMetricSpec>
+  | GoingBlockFrame<"progress", GoingProgressSpec>
+  | GoingBlockFrame<"issue_list", GoingBlockSource>
+  | GoingBlockFrame<"agent_status", GoingBlockSource>
+  | GoingBlockFrame<"timeline", GoingBlockSource>;
+
+/** The frame carrying one typed block, filled from a read the server serves. */
+export interface GoingBlockEvent {
+  readonly event: typeof GOING_EVENT_BLOCK;
+  readonly data: GoingBlockData;
+}
+
 /** Every frame a reader of the stream sees; `end` and `error` are the two that end it. */
 export type GoingEvent =
   | GoingTextEvent
@@ -222,5 +317,6 @@ export type GoingEvent =
   | GoingNoneEvent
   | GoingReplaceEvent
   | GoingWaitEvent
+  | GoingBlockEvent
   | GoingEndEvent
   | GoingErrorEvent;

@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "topology",
-    srcs = ["topology.go"],
+    srcs = [
+        "intake.go",
+        "topology.go",
+    ],
     importpath = "github.com/sjawhar/envoy/topology",
     visibility = ["//visibility:public"],
     deps = [

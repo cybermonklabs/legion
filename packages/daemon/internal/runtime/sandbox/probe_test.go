@@ -259,10 +259,10 @@ func probeOptions(t *testing.T) ImageProbe {
 	}
 }
 
-// probeOptionsToDeadline is probeOptions with an attempt budget of what is left before the
-// test's margin (testwait.Remaining), rather than probeOptions' 10 s budget. newProbeRig's parent
-// context still ends all attempts at that margin; this larger per-attempt budget lets its probe
-// pod finish on the event the rig brings when a loaded machine delays it.
+// probeOptionsToDeadline is probeOptions with an attempt budget of testwait.Remaining, rather than
+// probeOptions' 10 s budget. newProbeRig's parent context, a testwait.Context, still ends all
+// attempts; this larger per-attempt budget lets its probe pod finish on the event the rig brings
+// when a loaded machine delays it.
 func probeOptionsToDeadline(t *testing.T) ImageProbe {
 	t.Helper()
 	p := probeOptions(t)
@@ -475,7 +475,7 @@ func TestProbeImageRefusesAProbePodThatDoesNotStart(t *testing.T) {
 	result := make(chan error, 1)
 	go func() { result <- g.probe(probe) }()
 
-	if phase := <-phases; phase != "startup" {
+	if phase := testwait.Receive(t, "the probe's first phase", phases); phase != "startup" {
 		t.Fatalf("first phase = %q, want startup", phase)
 	}
 	// The verdict is read from the runtime's store (unstarted), so the startup is released only once
@@ -485,7 +485,7 @@ func TestProbeImageRefusesAProbePodThatDoesNotStart(t *testing.T) {
 		return pod != nil && pod.Status.Phase == corev1.PodPending && probeWaiting(pod) != nil
 	})
 	close(releaseStartup)
-	wantContains(t, <-result, "did not start within 100ms", "phase Pending", "container probe waiting: ErrImagePull")
+	wantContains(t, testwait.Receive(t, "the probe", result), "did not start within 100ms", "phase Pending", "container probe waiting: ErrImagePull")
 }
 
 func TestProbeImageCollectsAProbeDeadlineAfterStartup(t *testing.T) {
@@ -501,7 +501,7 @@ func TestProbeImageCollectsAProbeDeadlineAfterStartup(t *testing.T) {
 	result := make(chan error, 1)
 	go func() { result <- g.probe(probe) }()
 
-	if phase := <-phases; phase != "startup" {
+	if phase := testwait.Receive(t, "the probe's first phase", phases); phase != "startup" {
 		t.Fatalf("first phase = %q, want startup", phase)
 	}
 	g.eventually("the probe pod pending before startup completes", func() bool {
@@ -513,7 +513,7 @@ func TestProbeImageCollectsAProbeDeadlineAfterStartup(t *testing.T) {
 			Name: probeContainer, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
 		}}}
 	})
-	if phase := <-phases; phase != "command" {
+	if phase := testwait.Receive(t, "the probe's command phase", phases); phase != "command" {
 		t.Fatalf("second phase = %q, want command", phase)
 	}
 	g.update(g.pod(probeSandboxName), func(pod *corev1.Pod) {
@@ -521,7 +521,7 @@ func TestProbeImageCollectsAProbeDeadlineAfterStartup(t *testing.T) {
 			Name: probeContainer, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"}},
 		}}}
 	})
-	wantContains(t, <-result, "capability eval-python is missing", "context deadline exceeded")
+	wantContains(t, testwait.Receive(t, "the probe", result), "capability eval-python is missing", "context deadline exceeded")
 }
 
 // A passing probe reports what its OK line said of the image: the model-fallback mark, as the
@@ -632,7 +632,7 @@ func TestProbeImageRefusesAnOhMyPiWithoutSessionIDUnderAnExchangeAudience(t *tes
 	t.Parallel()
 	why := []string{
 		"runtime.kubernetes.agent_secrets.exchange_audience is set, so the daemon starts each new Oh My Pi role of a pod that carries the exchange identity " +
-			"(the controller's pod alone under controller_only_exchange) with --session-id <id> and resumes one by its recorded file with --resume <id>, " +
+			"with --session-id <id> and resumes one by its recorded file with --resume <id>, " +
 			"and an Oh My Pi without the flag stops at it (unknown flag: --session-id), so no such role would start",
 		"use a worker image built with an Oh My Pi that takes --session-id (the cybermonklabs/oh-my-pi releases from v18.18.6-sami.20261117-074351) and a legion that reports it, " +
 			"or unset runtime.kubernetes.agent_secrets.exchange_audience — log tail: probe-image: OK",
@@ -1980,9 +1980,9 @@ const unschedulableMessage = "0/83 nodes are available: 25 Insufficient cpu, 58 
 // the retry's attempts; the next attempt's pod schedules and passes, and the report counts the one
 // wait with the scheduler's reason. A pod Unschedulable for less than the boot timeout is a pool
 // still adding a node: the attempt waits on it to its budget, as it does any Pending pod.
+//
+//nolint:paralleltest // its within-the-boot-timeout row's 300 ms attempts must read the pod's phase before they run out, and other tests' load could delay that read past them.
 func TestProbeImageWaitsOnAProbePodThePoolCannotPlace(t *testing.T) {
-	// Not parallel: its within-the-boot-timeout row's 300 ms attempts must read the pod's phase before
-	// they run out, and other tests' load could delay that read past them.
 	t.Run("unschedulable past the boot timeout, then placed", func(t *testing.T) {
 		logged := &lockedLog{}
 		g := newProbeRig(t, nil, withOptions(func(o *Options) { o.Log = slogTo(logged) }), withTestBootTimeout())
@@ -2053,9 +2053,9 @@ func TestProbeImageWaitsOnAProbePodThePoolCannotPlace(t *testing.T) {
 // creation (age 0) and, after a real delay standing in for the boot timeout's wall-clock cost,
 // jumps the rig's clock once and nudges the pod so the attempt's wait notices without waiting on
 // the recheck interval; a budget shorter than that delay can never observe the jump.
+//
+//nolint:paralleltest // it moves the rig's clock after 600 ms of wall clock against attempt budgets of 300 ms and 1.6 s, spans other tests' load would move.
 func TestProbeImagesCapacityStopNeedsTheBudgetToOutliveTheBootTimeout(t *testing.T) {
-	// Not parallel: it moves the rig's clock after 600 ms of wall clock against attempt budgets of
-	// 300 ms and 1.6 s, spans other tests' load would move.
 	const bootTimeout = 600 * time.Millisecond
 	ageOutAfter := func(t *testing.T, g *probeRig, delay time.Duration) {
 		t.Helper()

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The root whose spec step rests on, or waits on, the ancestor's primary document in these tests
@@ -94,7 +95,7 @@ func newBasisSeedRig(t *testing.T) *basisSeedRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	// Dispatch shows the root too, whose last_seq the root's gate seed reads before its document.
 	client := &basisDispatch{approvals: map[string]dispatch.Approval{}, reviews: map[string][]dispatch.Review{},
 		owners: map[string]string{basisSeedDoc: basisSeedAncestor, basisSeedRootDoc: basisSeedRoot},
@@ -102,7 +103,7 @@ func newBasisSeedRig(t *testing.T) *basisSeedRig {
 			basisSeedRoot: {Key: basisSeedRoot, Status: "in_progress", Labels: []string{dispatch.LegionLabel}, HandedOver: true}},
 		asks: map[string]dispatch.Ask{}}
 	rig := &basisSeedRig{t: t, pool: pool, records: records, client: client,
-		runner: &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, handlers: []intake.Handler{engine}, now: time.Now}}
+		runner: &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, handlers: []intake.Handler{engine}, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}}
 	for _, issue := range []record.Issue{
 		{Key: basisSeedRoot, Tree: basisSeedRoot, Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress",
 			DispatchStatus: "in_progress", Rank: "U", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"},
@@ -300,7 +301,7 @@ func TestTheSameReadEndsAWaitRegisteredAgainOnTheSameRequest(t *testing.T) {
 	rig := newBasisSeedRig(t)
 	now := basisSeedApprovedAt.Add(time.Hour + 123456789*time.Nanosecond)
 	engine := workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Clock: func() time.Time { return now }}, quietLogger())
+		Clock: func() time.Time { return now }}, quietLogger(), workflowtest.Core)
 	rig.runner.handlers = []intake.Handler{engine}
 	register := func(id string, since int64) record.PendingBasisSeed {
 		t.Helper()
@@ -522,7 +523,8 @@ func TestTheBootQueuesAPendingBasisSeedForEachPendingStep(t *testing.T) {
 
 // countedBasisDispatch is basisDispatch counting each document's approval reads and reviews
 // reads, each issue's reads and each ask's reads, and answering failure to every read of the
-// document, issue or ask failing names.
+// document, issue or ask failing names. onApproval, where set, runs at each approval read before
+// it answers, as an act that lands while the seed's read is on the wire.
 type countedBasisDispatch struct {
 	*basisDispatch
 	approvalReads map[string]int
@@ -531,6 +533,7 @@ type countedBasisDispatch struct {
 	askReads      map[string]int
 	failing       string
 	failure       error
+	onApproval    func()
 }
 
 func newCountedBasisDispatch(client *basisDispatch) *countedBasisDispatch {
@@ -545,6 +548,9 @@ func (d *countedBasisDispatch) Reviews(ctx context.Context, artifactID string) (
 
 func (d *countedBasisDispatch) Approval(ctx context.Context, artifactID string) (dispatch.Approval, error) {
 	d.approvalReads[artifactID]++
+	if d.onApproval != nil {
+		d.onApproval()
+	}
 	if artifactID == d.failing {
 		return dispatch.Approval{}, d.failure
 	}
@@ -713,7 +719,7 @@ func TestAnEventReadsDispatchOnlyThroughTheSeedOfEachStepItCues(t *testing.T) {
 			client := newCountedBasisDispatch(rig.client)
 			rig.runner.dispatch = client
 			counted := &cueReadsCounted{Store: rig.records}
-			engine := workflow.New(counted, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+			engine := workflow.New(counted, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 
 			if _, err := intake.ApplyFact(context.Background(), rig.pool, "dispatch", "event", tc.fact, engine); err != nil {
 				t.Fatalf("apply the event: %v", err)
@@ -922,6 +928,254 @@ func TestAFailedPendingBasisSeedIsRetriedOnItsBackoff(t *testing.T) {
 	}
 }
 
+// A pending-basis seed no step waits on reads nothing of Dispatch (workflow.PendingBasisSeedWaits):
+// with no step of the root pending on the request, or a step pending on it at another generation or
+// under a registration that replaced the seed's, the row finishes before its first call; and the
+// row a runner holds when its root leaves, whose leave ends the wait, finishes once the read in
+// flight fails, rather than retry for ever a read no event waits on. A wait that stands is read
+// whatever the root's state: a root out of the workflow whose wait its leave did not end, as a
+// release that ended none at the leave left it, still reads, since that read is what ends it.
+func TestAPendingBasisSeedNoStepWaitsOnEndsWithoutARead(t *testing.T) {
+	t.Parallel()
+	const (
+		unread       = "outbox pending-basis seed finished without reading: no step waits on it"
+		unreadFailed = "outbox pending-basis seed finishes after its failed read: no step waits on it now"
+	)
+	ctx := context.Background()
+	// seedRig is the rig with the counted client as its Dispatch, which shows ask-100 still
+	// waiting on a person, and its outbox's log on logs.
+	seedRig := func(t *testing.T, logs *syncBuffer) (*basisSeedRig, *countedBasisDispatch) {
+		t.Helper()
+		rig := newBasisSeedRig(t)
+		rig.client.approvals[basisSeedDoc] = dispatch.Approval{State: "awaiting", LatestVersion: 4, AskID: "ask-100", WaitingOn: "human"}
+		client := newCountedBasisDispatch(rig.client)
+		rig.runner.dispatch, rig.runner.log = client, jsonLogger(logs)
+		return rig, client
+	}
+	// runSeed queues seed, of the root's step on ask-100, and drains the outbox once.
+	runSeed := func(t *testing.T, rig *basisSeedRig, seed record.PendingBasisSeed) {
+		t.Helper()
+		enqueueOutbox(t, rig.pool, rig.records, mustOutboxRow(t, basisSeedRoot, seed, time.Now()))
+		if err := rig.runner.RunOnce(ctx); err != nil {
+			t.Fatalf("run the outbox: %v", err)
+		}
+	}
+	// named is every line of logs whose message starts with msg and that names the root and ask-100.
+	named := func(t *testing.T, logs *syncBuffer, msg string) []map[string]any {
+		t.Helper()
+		return slices.DeleteFunc(loggedMessages(t, logs.String(), msg), func(line map[string]any) bool {
+			return line["issue"] != basisSeedRoot || line["ask"] != "ask-100"
+		})
+	}
+
+	replaced := basisSeedPending(1)
+	replaced.RegisteredAt = replaced.RegisteredAt.Add(-time.Minute)
+	for _, tc := range []struct {
+		name    string
+		pending bool
+		seed    record.PendingBasisSeed
+	}{
+		{name: "no step waits", seed: basisSeedPending(1)},
+		{name: "a seed of another generation", pending: true, seed: basisSeedPending(2)},
+		{name: "a seed of a registration the wait was replaced since", pending: true, seed: replaced},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs syncBuffer
+			rig, client := seedRig(t, &logs)
+			if tc.pending {
+				rig.pendingOnBasis(basisSeedRoot, basisSeedRootDoc)
+			}
+
+			runSeed(t, rig, tc.seed)
+
+			if reads := client.approvalReads[basisSeedDoc]; reads != 0 {
+				t.Fatalf("Dispatch was read for the ancestor's document %d times, want none: no step of %s waits on ask-100 at the seed's generation and registration", reads, basisSeedRoot)
+			}
+			if seeds := pendingBasisSeedsOf(t, rig.pool, basisSeedRoot); len(seeds) != 0 {
+				t.Fatalf("pending-basis seeds of %s after the run = %#v, want none: the row finishes", basisSeedRoot, seeds)
+			}
+			if lines := named(t, &logs, unread); len(lines) != 1 {
+				t.Fatalf("the outbox logged %v, want one %q naming %s and ask-100", lines, unread, basisSeedRoot)
+			}
+			if tc.pending {
+				if gate := rig.gate(); !gate.PendingOnBasis() || record.GateOpen(gate) {
+					t.Fatalf("the spec step after the run = %#v, want it still pending: a seed it does not wait on changes nothing", gate)
+				}
+			}
+		})
+	}
+
+	t.Run("the root left under a release that ended no wait", func(t *testing.T) {
+		var logs syncBuffer
+		rig, client := seedRig(t, &logs)
+		rig.pendingOnBasis(basisSeedRoot, basisSeedRootDoc)
+		putOutboxIssue(t, rig.pool, rig.records, record.Issue{Key: basisSeedRoot, Tree: basisSeedRoot, Project: "LEGION", Title: "root", Phase: phase.Done,
+			Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "U", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main",
+			GitHubRepo: "acme/widgets"})
+
+		runSeed(t, rig, basisSeedPending(1))
+
+		if reads := client.approvalReads[basisSeedDoc]; reads != 1 {
+			t.Fatalf("Dispatch was read for the ancestor's document %d times, want once: the step of %s, out of the workflow, still waits on ask-100, and this read is what ends such a wait",
+				reads, basisSeedRoot)
+		}
+		if lines := named(t, &logs, unread); len(lines) != 0 {
+			t.Fatalf("the outbox logged %v, want no %q: a step waits on the seed", lines, unread)
+		}
+	})
+
+	t.Run("the root leaves while the runner holds the seed", func(t *testing.T) {
+		var logs syncBuffer
+		rig, client := seedRig(t, &logs)
+		rig.pendingOnBasis(basisSeedRoot, basisSeedRootDoc)
+		client.failing, client.failure = basisSeedDoc, &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is down"}
+		var left error
+		client.onApproval = func() {
+			client.onApproval = nil
+			_, left = intake.ApplyFact(ctx, rig.pool, "dispatch", "root-backlog", intake.DispatchIssue{Key: basisSeedRoot, Seq: 2, Type: "issue.updated",
+				Status: "backlog", Title: "root", Rank: "U", ResolvedRepo: "acme/widgets"}, rig.runner.handlers...)
+		}
+
+		runSeed(t, rig, basisSeedPending(1))
+
+		if left != nil {
+			t.Fatalf("apply the root's backlog while the seed's read was on the wire: %v", left)
+		}
+		if root := readIssue(t, rig.pool, basisSeedRoot); root == nil || record.InWorkflow(*root) {
+			t.Fatalf("%s after its backlog = %#v, want it recorded out of the workflow", basisSeedRoot, root)
+		}
+		if gate := rig.gate(); gate.PendingOnBasis() {
+			t.Fatalf("the spec step after the root's leave = %#v, want its wait ended by the leave", gate)
+		}
+		if seeds := pendingBasisSeedsOf(t, rig.pool, basisSeedRoot); len(seeds) != 0 {
+			t.Fatalf("pending-basis seeds of %s after the run = %#v, want none: the row ends with the read that was in flight, since no step waits on it now",
+				basisSeedRoot, seeds)
+		}
+		if reads := client.approvalReads[basisSeedDoc]; reads != 1 {
+			t.Fatalf("Dispatch was read for the ancestor's document %d times, want once: the read in flight", reads)
+		}
+		if lines := named(t, &logs, unreadFailed); len(lines) != 1 {
+			t.Fatalf("the outbox logged %v, want one %q naming %s and ask-100", lines, unreadFailed, basisSeedRoot)
+		}
+	})
+}
+
+// A gate seed of a root out of the workflow ends at its first failed attempt a day or more after it
+// was queued, with one ERROR line naming the root, the kind, the bound and the last error: no
+// executor of it reads the root's state, so a Dispatch that fails for good would retry it for ever.
+// The day is counted from the row's queueing, not by its attempts: thirty failed attempts on its
+// backoff, under an hour, end nothing. A seed of a root in the workflow still retries after the day,
+// since the step it reads for may still open on what it reads.
+func TestALeftoverGateSeedEndsAtAFailureADayAfterItsQueueing(t *testing.T) {
+	t.Parallel()
+	const endLine = "outbox row ends: its issue is out of the workflow and its read kept failing past its bound"
+	failure := &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is down"}
+	for _, tc := range []struct {
+		name string
+		left bool
+	}{
+		{"a root out of the workflow", true},
+		{"a root in the workflow", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			rig := newBasisSeedRig(t)
+			if tc.left {
+				putOutboxIssue(t, rig.pool, rig.records, record.Issue{Key: basisSeedRoot, Tree: basisSeedRoot, Project: "LEGION", Title: "root", Phase: phase.Done,
+					Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "U", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main",
+					GitHubRepo: "acme/widgets"})
+			}
+			client := newCountedBasisDispatch(rig.client)
+			client.failing, client.failure = basisSeedRootDoc, failure
+			// The held clock also holds the lease renewal's ticks, so no tick reads the clock while
+			// the test moves it.
+			clock := microClock()
+			t0 := clock.Now()
+			var logs syncBuffer
+			rig.runner.dispatch, rig.runner.now, rig.runner.clock, rig.runner.log = client, clock.Now, clock, jsonLogger(&logs)
+			enqueueOutbox(t, rig.pool, rig.records, mustOutboxRow(t, basisSeedRoot, record.GateSeed{ArtifactID: basisSeedRootDoc, Step: record.DesignStepSpec,
+				Version: 4, Generation: 1}, t0))
+			tag, err := rig.pool.Exec(ctx, `update outbox set created_at = $1 where kind = $2 and issue = $3`, t0, string(record.OutboxKindGateSeed), basisSeedRoot)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("date the gate seed of %s at %s: %d rows, %v; want its one row", basisSeedRoot, t0, tag.RowsAffected(), err)
+			}
+			// seed is the gate seed's attempts and next_at, and false where the root has none left.
+			seed := func() (int, time.Time, bool) {
+				t.Helper()
+				rows, err := rig.pool.Query(ctx, `select attempts, next_at from outbox where kind = $1 and issue = $2`, string(record.OutboxKindGateSeed), basisSeedRoot)
+				if err != nil {
+					t.Fatalf("read the gate seed of %s: %v", basisSeedRoot, err)
+				}
+				defer rows.Close()
+				var attempts []int
+				var nextAt time.Time
+				for rows.Next() {
+					var n int
+					if err := rows.Scan(&n, &nextAt); err != nil {
+						t.Fatalf("scan the gate seed of %s: %v", basisSeedRoot, err)
+					}
+					attempts = append(attempts, n)
+				}
+				if err := rows.Err(); err != nil {
+					t.Fatalf("iterate the gate seeds of %s: %v", basisSeedRoot, err)
+				}
+				switch len(attempts) {
+				case 0:
+					return 0, time.Time{}, false
+				case 1:
+					return attempts[0], nextAt, true
+				}
+				t.Fatalf("%s holds %d gate seeds, want the one queued", basisSeedRoot, len(attempts))
+				return 0, time.Time{}, false
+			}
+
+			for run := 1; run <= 30; run++ {
+				if err := rig.runner.RunOnce(ctx); err != nil {
+					t.Fatalf("run %d of the outbox: %v", run, err)
+				}
+				attempts, nextAt, standing := seed()
+				if !standing || attempts != run {
+					t.Fatalf("after run %d, %s after its queueing, the gate seed of %s stands %t on attempt %d; want it standing on attempt %d",
+						run, clock.Now().Sub(t0), basisSeedRoot, standing, attempts, run)
+				}
+				clock.advance(nextAt.Sub(clock.Now()))
+			}
+			if since := clock.Now().Sub(t0); since >= time.Hour {
+				t.Fatalf("thirty failed attempts of the gate seed took %s of the clock, want under an hour on its backoff", since)
+			}
+			if lines := loggedMessages(t, logs.String(), endLine); len(lines) != 0 {
+				t.Fatalf("the outbox logged %v within %s of the gate seed's queueing, want no end before a day", lines, clock.Now().Sub(t0))
+			}
+
+			clock.advance(t0.Add(24 * time.Hour).Sub(clock.Now()))
+			if err := rig.runner.RunOnce(ctx); err != nil {
+				t.Fatalf("run the outbox a day after the gate seed's queueing: %v", err)
+			}
+
+			attempts, _, standing := seed()
+			lines := slices.DeleteFunc(loggedMessages(t, logs.String(), endLine), func(line map[string]any) bool { return line["issue"] != basisSeedRoot })
+			if reads := client.approvalReads[basisSeedRootDoc]; reads != 31 {
+				t.Fatalf("Dispatch was read for %s's document %d times, want 31: once at each run", basisSeedRoot, reads)
+			}
+			if !tc.left {
+				if !standing || attempts != 31 || len(lines) != 0 {
+					t.Fatalf("a day after its queueing, the gate seed of %s, in the workflow, stands %t on attempt %d, with the end lines %v; want it standing on attempt 31, not ended",
+						basisSeedRoot, standing, attempts, lines)
+				}
+				return
+			}
+			if standing {
+				t.Fatalf("a day after its queueing, the gate seed of %s, out of the workflow, still stands on attempt %d; want it ended at that failed attempt", basisSeedRoot, attempts)
+			}
+			if len(lines) != 1 || lines[0]["level"] != "ERROR" || lines[0]["kind"] != string(record.OutboxKindGateSeed) || lines[0]["bound"] != "24h after queueing" ||
+				!strings.Contains(fmt.Sprint(lines[0]["error"]), failure.Error()) {
+				t.Fatalf("the outbox logged %v, want one ERROR %q naming %s, %s, the bound 24h after queueing and the error %q",
+					lines, endLine, basisSeedRoot, record.OutboxKindGateSeed, failure.Error())
+			}
+		})
+	}
+}
+
 // basisOfAnotherProject is basisSeedBasis on issue, an issue of another project than the rig's,
 // with document as its primary document.
 func basisOfAnotherProject(issue, document string, version int) record.GateBasis {
@@ -965,7 +1219,7 @@ func TestABasisOnAnotherProjectIsReadAtTheTick(t *testing.T) {
 	putOutboxGate(t, rig.pool, rig.records, record.PendOnBasis(record.DesignGate{Issue: pending, ArtifactID: "artifact-210", LatestVersion: 2},
 		basisOfAnotherProject(askingOther, "artifact-1564", 5), "ask-1564"))
 
-	engine := workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	tick := &workflowRuntime{pool: rig.pool, records: rig.records, dispatch: rig.client, handlers: []intake.Handler{engine},
 		dispatchProject: "LEGION", bootID: "test-boot", log: quietLogger()}
 	tick.applyControllerTick(context.Background(), time.Now())
@@ -1033,7 +1287,7 @@ func TestTheTickQueuesOneSeedForEachStepOfAnotherProjectsBasis(t *testing.T) {
 		putOutboxGate(t, rig.pool, rig.records, record.OpenOnBasis(record.DesignGate{Issue: key, ArtifactID: "artifact-" + key, LatestVersion: 4},
 			basisOfAnotherProject("OTHR-1563", "artifact-1563", 3)))
 	}
-	engine := workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	tick := &workflowRuntime{pool: rig.pool, records: rig.records, dispatch: rig.client, handlers: []intake.Handler{engine},
 		dispatchProject: "LEGION", bootID: "test-boot", log: quietLogger()}
 	seeds := func() map[string]int {

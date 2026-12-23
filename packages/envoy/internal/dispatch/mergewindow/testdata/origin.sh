@@ -3,6 +3,9 @@
 # former priority check, which commit 0ba29150f1a6 of main holds.
 set -euo pipefail
 work=${1:?supply an empty fixture directory}
+# The object format of the origin and the fixture: sha1, the default, or sha256, whose commits are
+# 64 hex digits.
+format=${2:-sha1}
 # No GIT_ variable of the caller (a pod's GIT_DIR or GIT_CONFIG_*) reaches a git below, and no
 # file under the caller's HOME either: git reads ~/.config/git/attributes and ~/.config/git/ignore
 # even with no global configuration.
@@ -11,8 +14,10 @@ unset XDG_CONFIG_HOME
 export HOME="$work/home"
 mkdir -p "$HOME"
 export GIT_AUTHOR_DATE="2000-01-01T00:00:00Z" GIT_COMMITTER_DATE="2000-01-01T00:00:00Z"
+# An empty GIT_TEMPLATE_DIR copies no template: git's own template directory is a host path that no
+# test target declares.
 git_fixture() {
-  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c user.name='CI test' \
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TEMPLATE_DIR='' git -c user.name='CI test' \
     -c user.email=ci-test@example.com -c gc.auto=0 -c maintenance.auto=false "$@"
 }
 
@@ -21,7 +26,7 @@ git_fixture() {
 server="$work/server"
 origin="$server/o/r.git"
 mkdir -p "$server/o"
-git_fixture init -q --bare "$origin"
+git_fixture init -q --bare --object-format="$format" "$origin"
 git_fixture -C "$origin" config uploadpack.allowFilter true
 git_fixture -C "$origin" config uploadpack.allowAnySHA1InWant true
 # A push over the file transport starts receive-pack in the origin without the pusher's -c and
@@ -30,7 +35,7 @@ git_fixture -C "$origin" config gc.auto 0
 git_fixture -C "$origin" config maintenance.auto false
 
 fixture="$work/fixture"
-git_fixture init -q -b main "$fixture"
+git_fixture init -q --object-format="$format" -b main "$fixture"
 
 # body <prefix> [<line> <text>]...: nine lines, <prefix>1 to <prefix>9, each line named replaced by
 # its text. Two edits with two unchanged lines between them merge cleanly.
@@ -168,12 +173,16 @@ m_shortedit=$(merge_of "$main" "$(on "$main" "edit n8" put n.txt "$(body n 2 'n2
 m_shortsame=$(merge_of "$main" "$(on "$main" "rename n to p, as #60 does" git_fixture mv n.txt p.txt)")
 m_shortinside=$(merge_of "$main" "$(on "$main" "edit n2" put n.txt "$(body n 2 'n2 mine')")")
 
+# Transfer all fixture objects and refs in one push. A push per head starts
+# receive-pack and checks connectivity again for each head.
+refspecs=()
 for sha in "$p11" "$p12" "$p14" "$p15" "$p16" "$p17" "$p18" "$p19" "$p40" "$p41" "$p50" "$p60" \
   "$m_conflict" "$m_new" "$m_far" "$m_apart" "$m_inside" "$m_moved" "$m_shared" "$m_rename" \
   "$m_file" "$m_samename" "$m_literal" "$m_binary" "$m_binedit" "$m_binsame" "$m_dep" \
   "$m_shortedit" "$m_shortsame" "$m_shortinside"; do
-  git_fixture -C "$fixture" push -q "$origin" "$sha:refs/fixture/$sha"
+  refspecs+=("$sha:refs/fixture/$sha")
 done
+git_fixture -C "$fixture" push -q "$origin" "${refspecs[@]}"
 for name in root main p11 p12 p14 p15 p16 p17 p18 p19 p40 p41 p50 p60 x_one m_conflict m_new m_far m_apart m_inside m_moved m_shared m_rename m_samename m_shortedit m_shortsame m_shortinside m_literal m_binedit m_binary m_binsame m_file m_dep; do
   printf "%s %s\n" "$name" "${!name}"
 done

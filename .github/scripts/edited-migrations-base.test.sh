@@ -174,11 +174,13 @@ queue_ref="gh-readonly-queue/main/pr-7-$feature"
 queue2_ref="gh-readonly-queue/main/pr-8-$entry"
 queue3_ref="gh-readonly-queue/main/pr-9-$entry2"
 staging_ref="automation/merge-bot/019404f0-0000-7000-8000-000000000001/1"
+runner_staging_ref="automation/merge-bot-run/019404f0-0000-7000-8000-000000000002/1"
 unrelated=${shas[$unrelated_mark]}
 {
   printf 'update refs/heads/%s %s\n' main "$main_tip" feature "$feature" merged "$merged" \
     no-ff "$no_ff" two-paths "$two_paths" "$queue_ref" "$entry" "$queue2_ref" "$entry2" \
-    "$queue3_ref" "$entry3" "$staging_ref" "$entry2" unrelated "$unrelated" force-march/batch "$batch" root "$root"
+    "$queue3_ref" "$entry3" "$staging_ref" "$entry2" "$runner_staging_ref" "$entry2" unrelated "$unrelated" \
+    force-march/batch "$batch" root "$root"
   printf 'delete refs/fixture/commits\n'
 } > "$work/refs"
 git_fixture -C "$origin" update-ref --stdin < "$work/refs"
@@ -394,6 +396,15 @@ check "it names the base and why" \
   "$(contains "$err" "^edited-migrations base: $main_tip, the merge base of HEAD $entry2 with main $main_tip: a staging is a merge group of the bot's: ")"
 check "both chained entries are in the checked history" \
   "$(is "$(git -C "$dir" rev-list --first-parent --count "$out..HEAD")" 2)"
+# A staging that the merge bot's runner tests is pushed under automation/merge-bot-run/, and its
+# base is a staging's base too.
+echo "case: the merge bot's runner staging push of a chained group checks from main, not from the group ahead"
+dir=$(checkout "$runner_staging_ref")
+pick "$dir" push "refs/heads/$runner_staging_ref" "$entry2" ''
+check "it answers" "$(is "$status" 0)"
+check "the base is main's tip, not the group ahead's head" "$(is "$out" "$main_tip")"
+check "it names the base and why" \
+  "$(contains "$err" "^edited-migrations base: $main_tip, the merge base of HEAD $entry2 with main $main_tip: a staging is a merge group of the bot's: ")"
 dir=$(checkout "$queue2_ref")
 pick "$dir" push "refs/heads/$queue2_ref" "$entry2" ''
 check "a push of another branch compares with its first parent" "$(is "$out" "$entry")"

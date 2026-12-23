@@ -2,10 +2,21 @@
 
 `dispatch_token_broker: true` in `legion.yaml` ends the one Dispatch token that the daemon and every role it starts share (dispatch://INFRA-4425).
 The daemon trades its own pod identity at the secrets broker for a token of its own, and each role in a pod that carries the exchange identity trades that identity for a token of its own session, so a launch into such a pod carries no Dispatch token.
-Without the setting nothing changes: the daemon and every launch carry the bearer `dispatch_token_file` names, and each request is the same byte for byte as before, with one change: a redirect to a subdomain of Dispatch's host no longer carries the bearer, which Go's HTTP client sent there, so the bearer reaches Dispatch's own host alone (`BearerTransport`, `packages/daemon/internal/dispatch/client.go`).
+A daemon that configures `dispatch_url` needs the setting: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades here.
+So a daemon without `dispatch_token_broker: true` refuses to boot, under `runtime: tmux` as under `runtime: kubernetes`, and `legion config check` and `legion probe-image`, which run the same boot reads (`readBoot`), refuse its file the same way:
+
+```text
+dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the panes' bearer) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes
+```
+
+The shared bearer `dispatch_token_file` names is never the daemon's own credential.
 The setting changes the Dispatch credential alone: the daemon and every pod present the Envoy bearer `envoy_token_file` names, unless the file is left out ([The daemon's own Envoy credential](the-daemons-own-envoy-credential-no-envoy_token_file.md#the-daemons-own-envoy-credential-no-envoy_token_file)).
 
-The loader takes the setting only under `runtime: kubernetes`, beside `dispatch_url` and `runtime.kubernetes.agent_secrets.exchange_audience`, and never beside `dispatch_token_file` (`resolveDispatchTokenBroker`, `packages/daemon/internal/config/stage3.go`).
+Under `runtime: kubernetes` the loader takes the setting beside `dispatch_url` and `runtime.kubernetes.agent_secrets.exchange_audience`, and never beside `dispatch_token_file`.
+Under `runtime: tmux` it takes the setting beside `dispatch_url` and `dispatch_token_file`, and needs no exchange audience: a pane has no identity to trade, so the file stays the bearer every pane presents, and the daemon's own calls present only its traded token.
+A pane inherits none of the daemon's machine identity (`AGENT_SECRETS_MACHINE_IDENTITY` and the names beside it; [deployment.md](../deployment.md), the `runtime.tmux` table).
+The local Dispatches of the e2e harness, the skill-scenario rig and the daemon package's tests each run a broker that mints the daemon's token on such a trade (`packages/dispatch/e2e/fake-broker.ts`, `packages/daemon/internal/daemon/scratch_broker_test.go`).
+A tmux daemon that writes the deployed Dispatch needs a broker entry that fixes `legion-daemon:<PROJECT>` for its machine's identity; the google provider sets no `legion-status` today (`resolveDispatchTokenBroker`, `packages/daemon/internal/config/stage3.go`).
 Each refusal names the setting.
 `legion config check` reads the configuration file, and the transition token's file where one is named, and needs none of the variables below, because the trade is the boot's alone.
 
@@ -56,7 +67,7 @@ The boot refuses, in words that name the cause:
   Each refusal says to fix the daemon's `BROKER_EXCHANGE_ACCOUNTS` entry.
 
 The boot logs one line that names the credential, and never a token: `legion daemon's Dispatch credential`, with `credential=broker`, the `session` and, where one is named, `transitionFile`.
-Without the setting the line carries `credential=file` and the `file`.
+A daemon without `dispatch_url` makes no Dispatch call, trades nothing for Dispatch and logs no such line.
 
 **The launches.**
 A launch into a pod that carries the exchange identity carries no Dispatch token: not in the launch's Secret, not in the start command its launcher gets, and not in the environment of a role or of the daemon-launched controller.
@@ -136,16 +147,31 @@ Under the setting the daemon also logs `sandbox: live launches carrying a Dispat
 
 - `transitionLaunches`, the launches since this boot that carried the transition token, and `lastTransitionLaunchAt`, when the latest of them was sent, `null` before the first;
 
-- `liveLaunchesWithDispatchToken`, the live generations whose start carried a Dispatch token, whichever daemon started them.
+- `liveLaunchesWithDispatchToken`, the live generations whose start carried a Dispatch token, whichever daemon started them;
 
-Remove `dispatch_token_transition_file` once `liveLaunchesWithDispatchToken` is `0`, and keep `dispatch_token_broker: true`.
+- `liveLaunchesComplete`, whether that count holds the current generation of every claim.
+  A restarted daemon learns the generations an earlier daemon started only as it reads each claim its reconciliation adopted, so until then it reports `false` and the count can read low.
+  A claim whose generation it cannot read running, such as one whose launcher has not reconnected, keeps it `false`.
+  It can read `true` for a short time while a process that its claim has let go still holds a token: between a relaunch's start and the earlier process's stop, or after a daemon stopped in the middle of a launch.
+  The claim's next launch stops that process.
+  Until then, a project whose proven sessions are on in Dispatch refuses the writes that process makes with the shared token.
+
+Remove `dispatch_token_transition_file` once `liveLaunchesWithDispatchToken` is `0` and `liveLaunchesComplete` is `true`, and keep `dispatch_token_broker: true`.
 A generation started with the shared token keeps it until the generation ends, whether or not a new launch goes into its pod, and the launcher deletes the token's file with the generation.
 
-**The controller's P0 writes: `controller_p0`.**
-Under the setting the daemon publishes its registered controller's session to Dispatch (`PUT /api/v1/projects/<KEY>/controller`) at each registration, capability mint and boot.
-Dispatch then takes a write that makes work of the project P0 from a broker credential that proves that session, with no `p0` scope: the controller sets P0 itself, with no person's token.
-`controller_p0: true` in `legion.yaml` turns this on, and it is off by default.
-Off, each publication sends `null` in place of the session, at the same revision, so Dispatch holds no controller session and refuses the controller's P0 write with `403 OAUTH_SCOPE_REQUIRED`, as it refuses every other role's (`publishProjectController`, `packages/daemon/internal/daemon/outbox.go`).
-A daemon on `dispatch_token_file` publishes nothing, so there the key changes nothing: the loader takes it with a warning that says so, and a deployment can turn it on before it moves to the broker.
-Turning it off takes effect at the next boot, whose publication clears the session.
-A release before the key refuses it (`unknown key controller_p0`), so a rollback to such a release takes the key out of `legion.yaml` first.
+**The controller's status and P0 writes.**
+At each registration, capability mint and boot, a broker-enabled daemon publishes `status_session` on `PUT /api/v1/projects/<KEY>/controller`.
+Dispatch uses that registered session to authorize the controller to reopen closed children where the parent status rule applies.
+Unregistering the controller clears both bindings.
+
+`controller_p0: true` in `legion.yaml` also publishes the session as `session`, which lets the controller make work in its own project priority zero without the `p0` scope.
+With the setting off, its default, the daemon sends `session: null` and the controller cannot make work P0 without that scope.
+Turning the setting off takes effect at the next daemon boot without revoking the controller's status authority.
+A daemon on `dispatch_token_file` publishes neither binding.
+
+Complete the Dispatch rollout before deploying daemons that publish `status_session`.
+An older Dispatch server ignores `status_session` and does not grant P0 if `session` is null.
+After rolling out Dispatch, boot the publishing daemon to send a fresh revision before listing the project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS` or enabling another rule that uses the status binding.
+Before falling back to a daemon that does not publish either binding, stop its publisher and clear both with `PUT /api/v1/projects/<KEY>/controller` and `{"session":null}` as a person.
+After a Dispatch image rollback and roll-forward, clear the controller as a person the same way, or restart the broker-enabled daemons, before listing a project.
+The older image never updates `status_session`, and the newer image ignores a republish at the same revision, so the stored binding can name a session the daemon no longer publishes.

@@ -51,6 +51,13 @@
   initial-value: 0px;
 }
 
+/* A float's inset must not invalidate its descendants when an obstacle moves. */
+@property --foot-layer-inset {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
 /* The spacer at the end of the content of a scroller marked `after`. A pseudo-element inherits
    from its own element, and a property registered as not inherited reaches it only by an explicit
    `inherit`: without it the spacer reads the initial 0px, whatever room its scroller holds. */
@@ -136,8 +143,6 @@
   --color-diff-added: var(--color-emerald-100);
   --color-diff-added-ink: var(--color-emerald-950);
   --color-dot-success: var(--color-emerald-500);
-  --color-chart-empty: var(--color-slate-300);
-  --color-chart-target: var(--color-slate-500);
 
   /* The roles that are the same in both schemes: the text on an accent, the primary button, the
      quote and reference rules, the backdrop, the navigation rail and the status scale. */
@@ -325,8 +330,6 @@
     --color-diff-added-ink: var(--color-emerald-100);
     --color-status-connected: var(--color-emerald-950);
     --color-dot-success: var(--color-emerald-400);
-    --color-chart-empty: var(--color-slate-600);
-    --color-chart-target: var(--color-slate-300);
 
     --color-chart-axis: #334155; /* slate-700-v3 */
     --color-chart-label: #94a3b8; /* slate-400-v3 */
@@ -615,15 +618,19 @@ a {
   }
 }
 
-/* The new issue page's one stack. `[data-issue-page]` is the attribute that page's outermost
-   element carries, so the rule matches only while the page is in the document, and the whole
-   document then draws in the stack: the selector is on `html` and not on that element, because a
-   menu or a dialog attached to `body` is outside it, and so that the shell's words beside the
-   page share its typeface. It sets `--font-sans` too, which Tailwind's `font-sans` reads. Its
-   specificity, (0,1,1), outranks the (0,1,0) of the root's rule above. No other page matches,
-   so none names `Dispatch Inter` and none requests its file: the root's font and the
-   `font-sans` Tailwind ships stay what they are there. */
-html:has([data-issue-page]) {
+/* The new issue page's one stack. `[data-issue-page-drawn]` is the attribute the document element
+   carries while that page is drawn (`features/issue-page/issue-page-drawn.ts`, set in the commit
+   that draws the page and taken away in the one that removes it), so the rule matches only while
+   the page is in the document, and the whole document then draws in the stack: the selector is on
+   `html` and not on the page's own element, because a menu or a dialog attached to `body` is
+   outside it, and so that the shell's words beside the page share its typeface. It sets
+   `--font-sans` too, which Tailwind's `font-sans` reads. Its specificity, (0,1,1), outranks the
+   (0,1,0) of the root's rule above. No other page matches, so none names `Dispatch Inter` and none
+   requests its file: the root's font and the `font-sans` Tailwind ships stay what they are there.
+   It is an attribute rather than a `:has([data-issue-page])` search from `html`: under one, each
+   change under the document, a keystroke in a writing box among them, has the browser search the
+   whole document for the page's element again. */
+html[data-issue-page-drawn] {
   --font-sans:
     "Dispatch Inter", "Inter fallback", "Inter fallback DejaVu", ui-sans-serif, system-ui,
     sans-serif;
@@ -639,7 +646,7 @@ html:has([data-issue-page]) {
    page that draws no header too. At 760 px and below, on a page with a header, both name the
    same row, so the padding is the larger of the two rather than their sum: at every width, it is
    the height of what stays. */
-html:has([data-issue-page]) {
+html[data-issue-page-drawn] {
   scroll-padding-top: max(var(--issue-identity-height, 0px), var(--issue-view-row-height, 0px));
 }
 
@@ -726,7 +733,7 @@ html:has([data-issue-page]) {
      the screen. The new issue page has no such sheet: its panel is Details, which opens over the
      page (R14), so nothing covers the foot there, and a landing centred on
      a passage is centred on the screen rather than 80 px above it. */
-  html:has([data-issue-page]) {
+  html[data-issue-page-drawn] {
     scroll-padding-bottom: 0;
   }
 }
@@ -987,7 +994,7 @@ html:has([data-issue-page]) {
    `inline-flex`, in no layer, would outrank: a kind's chip is hidden at 760 px and below until
    the box holds the caret (`pageComposer.chip`). A menu or a dialog the box opens, and the
    reference picker's list, keep the floor, as every box's do. */
-html:has([data-issue-page])
+html[data-issue-page-drawn]
   [data-issue-composer]
   button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
   min-width: 24px;
@@ -995,13 +1002,13 @@ html:has([data-issue-page])
 }
 
 @media (width < 80rem) and (any-pointer: coarse) {
-  html:has([data-issue-page])
+  html[data-issue-page-drawn]
     [data-issue-composer]
     button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
     display: revert-layer;
   }
 
-  html:has([data-issue-page]) [data-issue-composer] textarea:not([role="dialog"] *) {
+  html[data-issue-page-drawn] [data-issue-composer] textarea:not([role="dialog"] *) {
     min-width: revert-layer;
     min-height: revert-layer;
   }
@@ -1277,13 +1284,22 @@ html:has([data-issue-page])
   margin-bottom: 0.5rem;
 }
 
+:is(.dispatch-doc, .dispatch-markdown)
+  [data-proof-block-summary]:has(> [data-proof-block-attributes]) {
+  min-height: 17px;
+}
+
+/* The block's type, in sentence case at the scale's smallest size: `typed-block-drawing.ts`
+   writes the type's name in lower case with `_` as a space, so its first letter alone is raised. */
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-name] {
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 600;
   line-height: 1rem;
-  letter-spacing: 0.025em;
-  text-transform: uppercase;
   color: var(--color-block-meta-ink);
+}
+
+:is(.dispatch-doc, .dispatch-markdown) [data-proof-block-name]::first-letter {
+  text-transform: uppercase;
 }
 
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-badge] {
@@ -1551,8 +1567,7 @@ html:has([data-issue-page])
    element, so the rule matches each element inside `.dispatch-doc` itself. It is scoped under
    `.dispatch-doc` rather than written bare (`::highlight(...)`, which is `*::highlight(...)`), so
    no element outside `.dispatch-doc` matches a universal selector and recalculates its style for
-   it under `html:has([data-issue-page])` (`e2e/issue-page-d.e2e.ts`, "adding one row to a page
-   of many rows"). */
+   it (`e2e/issue-page-d.e2e.ts`, "adding one row to a page of many rows"). */
 .dispatch-doc ::highlight(dispatch-search) {
   background-color: var(--color-search-highlight);
   color: var(--color-root-ink);
@@ -1717,8 +1732,8 @@ html:has([data-issue-page])
 
 /* A `MarkdownPreview` sits inside a control (a link, a search option, a card's toggle), so its
    links are inert spans (`data-markdown-link`) rather than nested `<a>`s; they keep Typography's
-   own `a` look so a reference still reads as one. */
-.dispatch-markdown [data-markdown-link] {
+   own `a` look unless the surrounding control is the only action. */
+.dispatch-markdown [data-markdown-link]:not([data-link-look="text"]) {
   color: var(--tw-prose-links);
   font-weight: 500;
   text-decoration: underline;

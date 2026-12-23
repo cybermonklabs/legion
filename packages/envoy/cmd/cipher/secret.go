@@ -674,7 +674,8 @@ func (s *secretSession) askReread(ctx context.Context, name string) (r Reread, u
 // proof could not be signed (signError), the broker did not accept it (401, a lapsed enrollment
 // the sign-in could not register again among them), or the broker could not check it (503
 // DATABASE_UNAVAILABLE, which it answers before it reads anything). A reread that ran and failed
-// (500, 503 REQUEST_ENDED), a name no secret can carry (400), a spent reread limit (429) and a
+// (500, 503 REQUEST_ENDED), one a broker process behind the committed policy revision could not
+// use (503 POLICY_STALE), a name no secret can carry (400), a spent reread limit (429) and a
 // broker that could not be reached are not: an unsigned call would meet each of them too.
 func proofFailed(err error) bool {
 	var unsigned *signError

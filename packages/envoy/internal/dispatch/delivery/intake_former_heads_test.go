@@ -1,9 +1,5 @@
 package delivery
 
-//ci:reads packages/contracts/fixtures/github-envelopes/pull-request-opened.json TestCapturePullRequestEnvelopeFixtures reads it through capturedEnvelope (os.ReadFile of ../../../../contracts/fixtures/github-envelopes) and delivers its payload
-//ci:reads packages/contracts/fixtures/github-envelopes/pull-request-synchronize.json TestCapturePullRequestEnvelopeFixtures reads it through capturedEnvelope (os.ReadFile of ../../../../contracts/fixtures/github-envelopes) and delivers its payload
-//ci:reads packages/contracts/fixtures/github-envelopes/pull-request-closed-merged.json TestCapturePullRequestEnvelopeFixtures reads it through capturedEnvelope (os.ReadFile of ../../../../contracts/fixtures/github-envelopes) and delivers its payload
-
 import (
 	"context"
 	"encoding/json"
@@ -514,8 +510,9 @@ func normalizedFixture(t *testing.T, name string) []byte {
 // reopen records nothing, and the merge ends the lifetime again; with the reopen delivered before
 // the close, the reopen ends the former head and the late close leaves the row open. It fails at
 // main, where no envelope records a former head or bounds a lifetime.
+//
+//nolint:paralleltest // under -update it writes testdata/former-heads, which its own read follows.
 func TestCapturePullRequestEnvelopeFixtures(t *testing.T) {
-	// Not parallel: under -update it writes testdata/former-heads, which its own read follows.
 	for _, name := range []string{"pull-request-closed", "pull-request-reopened"} {
 		normalized := normalizedFixture(t, name)
 		path := filepath.Join(formerHeadsFixtures, name+".json")

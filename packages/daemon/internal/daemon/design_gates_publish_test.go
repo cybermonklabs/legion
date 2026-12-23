@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
@@ -23,8 +24,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // gatePublishProject is the Dispatch project every design-gate publication here records under. The
@@ -133,7 +136,7 @@ func (d *gatePublishDispatch) ProjectEvent(_ context.Context, project string, id
 func (d *gatePublishDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *gatePublishDispatch) Handoff(context.Context, string) (dispatch.Handoff, error) {
+func (d *gatePublishDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }
 func (d *gatePublishDispatch) WebhookAppInstalled(context.Context, string) (bool, error) {
@@ -181,10 +184,10 @@ func newGatePublishRig(t *testing.T, slots int, steps []record.DesignStep) *gate
 		steps: steps}
 	scoped := projectRecords{Store: records, project: gatePublishProject, gateSteps: steps, publishGates: true}
 	rig.engine = workflow.New(scoped, workflow.Config{Project: gatePublishProject, Repositories: testRepositories,
-		Steps: steps, Linger: time.Hour, Clock: rig.clock}, quietLogger())
+		Steps: steps, Linger: time.Hour, Clock: rig.clock}, quietLogger(), workflowtest.Core)
 	rig.admission = admit.New(scoped, rig.engine, slots, gatePublishProject, quietLogger())
 	rig.runner = &outbox{pool: pool, records: records, dispatch: rig.client, dispatchProject: gatePublishProject,
-		now: rig.clock, log: quietLogger()}
+		now: rig.clock, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: rig.clock}
 	return rig
 }
 
@@ -196,7 +199,7 @@ func (r *gatePublishRig) clock() time.Time { return time.Now().UTC().Add(r.ahead
 // already run would hold, and how they read those records back.
 func (r *gatePublishRig) inTx(fn func(ctx context.Context, tx pgx.Tx) error) {
 	r.t.Helper()
-	if err := store.Transact(pg.InClass(r.ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error { return fn(r.ctx, tx) }); err != nil {
+	if err := store.Transact(pg.InClass(r.ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error { return fn(ctx, tx) }); err != nil {
 		r.t.Fatalf("the rig's transaction: %v", err)
 	}
 }
@@ -220,6 +223,9 @@ func (r *gatePublishRig) seedRoot(key string, at phase.Phase, rank string) {
 			return err
 		}
 		if err := r.records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: len(slots), AdmittedAt: r.clock()}); err != nil {
+			return err
+		}
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
 		_, err = r.records.OpenTreeLifecycle(ctx, tx, token, key, treelifecycle.AuthorityWorkflow)
@@ -417,7 +423,7 @@ func TestGateApprovalReachesDispatchHTTP(t *testing.T) {
 	}))
 	defer server.Close()
 	r := newGatePublishRig(t, 1, []record.DesignStep{record.DesignStepSpec})
-	r.runner.dispatch = dispatch.New(server.URL, nil)
+	r.runner.dispatch = dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
 	r.seedRoot(root, phase.Admitted, "A")
 	r.apply("register", intake.GateRegistered{Issue: root, Step: record.DesignStepSpec, ArtifactID: spec, Version: 1, DispatchVersion: 1})
 	if drained, _ := r.runner.drain(r.ctx, "", []record.OutboxKind{record.OutboxKindDesignGatesPublish}); !drained {

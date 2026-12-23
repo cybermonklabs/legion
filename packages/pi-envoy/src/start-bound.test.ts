@@ -1,12 +1,11 @@
 import { expect, test } from "bun:test";
-import { FOLLOW_DEADLINE_MS } from "@legion/envoy-client/nats-credential";
-import { FOLLOW_REST_MS, followBoundMs, PASS_REST_MS, startTradeBoundMs } from "./start-bound";
+import { followBoundMs, startTradeBoundMs } from "./start-bound";
 
 test("the start waits its pass less the rest of the pass, where the rest fits", () => {
   // The default 30 s pass leaves the start 20 s, the trade deadline itself.
   expect(startTradeBoundMs(30_000)).toBe(20_000);
   // A longer pass leaves more; `ready` still waits no longer than its trade deadline.
-  expect(startTradeBoundMs(90_000)).toBe(90_000 - PASS_REST_MS);
+  expect(startTradeBoundMs(90_000)).toBe(80_000);
   expect(startTradeBoundMs(20_000)).toBe(10_000);
 });
 
@@ -22,9 +21,9 @@ test("a pass too short for the rest gives the start half of it, never 0 ms", () 
 
 test("a switch's follow takes its pass less the rest of the pass, its own most at the default", () => {
   // The default 30 s pass leaves the follow 28 s, which is the follow's own most: nothing changes.
-  expect(followBoundMs(30_000)).toBe(FOLLOW_DEADLINE_MS);
+  expect(followBoundMs(30_000)).toBe(28_000);
   // A shorter pass bounds it (ENVOY_HEARTBEAT_MS=10000 ENVOY_PASS_DEADLINE_MS=10000).
-  expect(followBoundMs(10_000)).toBe(10_000 - FOLLOW_REST_MS);
+  expect(followBoundMs(10_000)).toBe(8_000);
   // A pass too short for the rest gives the follow half of it, never 0 ms.
   expect(followBoundMs(3_000)).toBe(1_500);
   for (const pass of [1, 2_500, 3_999]) expect(followBoundMs(pass)).toBeGreaterThan(0);

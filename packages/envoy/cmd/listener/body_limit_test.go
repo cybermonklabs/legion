@@ -16,6 +16,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -85,10 +86,10 @@ func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 	hooks := webhookRoutes(&webhook.WebhookConfig{
 		GitHub:     &webhook.GitHubWebhook{Secret: webhookSecret, MentionTrigger: "@legion"},
 		Slack:      &webhook.SlackWebhook{Secret: webhookSecret},
-		BodyBudget: webhook.DefaultBodyBudget,
+		BodyBudget: bodybudget.DefaultBodyBudget,
 	}, nil, nil, webhook.WithSlackClock(fake), webhook.WithSlackAnswerClock(fake))
 	gate := newStartingGate("webhook", logging.New("test"))
-	openWebhooks(gate, hooks, client, nil, ciStore)
+	openWebhooks(gate, hooks, client, nil, ciStore, nil)
 	var webhookPaths []string
 	for _, hook := range hooks {
 		webhookPaths = append(webhookPaths, hook.path)
@@ -104,7 +105,7 @@ func (rig *bodyLimitRig) next(prefix string) string {
 // register writes a live session entry for id, as a registration would.
 func (rig *bodyLimitRig) register(t *testing.T, id string) {
 	t.Helper()
-	if _, err := rig.sessions.PutWithin(testwait.Context(t), id, session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + id, Title: id}); err != nil {
+	if _, _, err := rig.sessions.PutWithin(testwait.Context(t), id, session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + id, Title: id}, nil); err != nil {
 		t.Fatalf("register %s: %v", id, err)
 	}
 }

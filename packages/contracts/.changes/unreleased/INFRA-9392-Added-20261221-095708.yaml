@@ -1,0 +1,6 @@
+kind: Added
+body: |
+  The Dispatch v2 schema describes the protected project exclusion roster response: `project`, `name` and `emails`.
+time: 2026-12-21T09:57:08Z
+custom:
+  Issue: INFRA-9392

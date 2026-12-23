@@ -85,7 +85,7 @@ for entry in $SOURCES; do
   step "$name-contracts" bun run --cwd packages/dispatch build:contracts
   # A `specs` source that is neither build compared gives the server binaries alone.
   if [ "$name" != specs ]; then
-    step "$name-web" env NODE_OPTIONS=--max-old-space-size=6144 bun run --cwd packages/dispatch build:web
+    step "$name-web" bun --bun run --cwd packages/dispatch build:web
     pack packages/dispatch/web/dist "dist-$name" "$commit"
     if [ "$name" = fixed ]; then
       mkdir -p "$W/sources"
@@ -97,7 +97,7 @@ for entry in $SOURCES; do
     # checkout's card-stack.ts so that each card-stack pass records its time. Nothing built later
     # from this checkout reads that file, and the checkout is deleted after this source.
     step "$name-time-card-stack" node "$W/tools/time-card-stack.cjs" "$CARD"
-    step "$name-web-timed" env NODE_OPTIONS=--max-old-space-size=6144 bun run --cwd packages/dispatch build:web
+    step "$name-web-timed" bun --bun run --cwd packages/dispatch build:web
     pack packages/dispatch/web/dist "dist-$name-timed" "$commit+time-card-stack.cjs"
   fi
   if [ "$name" = "$BINS_FROM" ]; then
@@ -105,7 +105,7 @@ for entry in $SOURCES; do
     go version | tee -a "$W/out/versions.txt"
     mkdir -p "$W/bins"
     cd "$src/packages/envoy"
-    step go-dispatch go build -p 6 -ldflags='-s -w' -o "$W/bins/dispatch" ./cmd/dispatch
+    step go-dispatch go build -p 6 -tags testhooks -ldflags='-s -w' -o "$W/bins/dispatch" ./cmd/dispatch
     step go-issuer go build -p 6 -ldflags='-s -w' -o "$W/bins/dev-oidc-issuer" ./cmd/dev-oidc-issuer
     step go-requestseed go build -p 6 -ldflags='-s -w' -o "$W/bins/requestseed" ./internal/cipher/ciphertest/requestseed
     step go-natsd go build -p 6 -ldflags='-s -w' -o "$W/bins/natsd" ./internal/testnats/cmd/natsd

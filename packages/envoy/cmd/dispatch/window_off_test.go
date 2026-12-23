@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -40,6 +40,9 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 	// subtests alone would still print this test's PASS line with no database, and that line is
 	// what the issue's check c-off reads.
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
+		if os.Getenv("GITHUB_ACTIONS") == "true" { // CI's target starts the server: a skip there tests nothing
+			t.Fatal(storetest.DatabaseURLEnv + " must be set to run this process test")
+		}
 		t.Skip(storetest.DatabaseURLEnv + " must be set to run this process test")
 	}
 	t.Parallel()
@@ -47,7 +50,7 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 		t.Parallel()
 		process, github := startWindowOffRun(t, true)
 		rules := "GET " + windowOffRepoPath + "/rules/branches/main"
-		post := "POST " + windowOffRepoPath + "/check-runs (" + mergewindow.CheckRunName + ")"
+		post := "POST " + windowOffRepoPath + "/check-runs (" + checknames.MergeWindowCheck + ")"
 		if !testwait.Holds(15*time.Second, testwait.Poll, func() bool {
 			got := github.requests(true)
 			return slices.Contains(got, windowOffQueueRead) && slices.Contains(got, rules) && slices.Contains(got, post)
@@ -278,7 +281,7 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case "GET " + windowOffRepoPath + "/commits/" + windowOffHead + "/check-runs":
 		name := r.URL.Query().Get("check_name")
 		label += " (check_name=" + name + ")"
-		if name == mergewindow.CheckRunName {
+		if name == checknames.MergeWindowCheck {
 			answer = `{"total_count":0,"check_runs":[]}`
 		}
 	case "POST " + windowOffRepoPath + "/check-runs":
@@ -287,7 +290,7 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			Status  string `json:"status"`
 			HeadSHA string `json:"head_sha"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&run); err != nil || run.Name != mergewindow.CheckRunName || run.HeadSHA != windowOffHead || run.Status != "completed" {
+		if err := json.NewDecoder(r.Body).Decode(&run); err != nil || run.Name != checknames.MergeWindowCheck || run.HeadSHA != windowOffHead || run.Status != "completed" {
 			g.t.Errorf("unexpected check-run create: %+v, %v", run, err)
 		}
 		label += " (" + run.Name + ")"

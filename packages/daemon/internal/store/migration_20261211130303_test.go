@@ -186,13 +186,13 @@ type phaseWorkShapeResult struct {
 // keeps the production page count with only the production live rows, as a plain VACUUM leaves
 // INFRA's. pending_task_deliveries holds one delivery for each live claim. On it, two rounds each
 // time the control (phaseWorkInlineChecks) and the migration's text, each in a transaction rolled
-// back, then the daemon applies the migration (Store.apply) and that is timed. The control reads
+// back, then the daemon applies the migration (pg.Pool.Migrate) and that is timed. The control reads
 // every row of both tables and takes longer than any run of the migration's text, which reads none
 // (pg_stat_xact_user_tables, phaseWorkScans), and the migration's apply ends inside 30 s.
 // The results go to the build Job's artifacts as phase-work-revision-shapes.json.
+//
+//nolint:paralleltest // it times migrations over gigabytes of heap, and a test beside it would share the server's disk and buffers with the runs it times.
 func TestPhaseWorkRevisionTimeAtProductionClaimShapes(t *testing.T) {
-	// Not parallel: it times migrations over gigabytes of heap, and a test beside it would share the
-	// server's disk and buffers with the runs it times.
 	if os.Getenv(phaseWorkShapesEnv) != "1" {
 		t.Skipf("%s is not 1: this test writes 5.4 GB of claims, which a build Job runs (scripts/e2e/daemon-go-job.sh --env %s=1)",
 			phaseWorkShapesEnv, phaseWorkShapesEnv)
@@ -359,6 +359,10 @@ func TestTheWayBackOfPhaseWorkRevisionRemovesUnjudgeableEvidence(t *testing.T) {
 	migrateThrough(t, st, 20261211130303)
 	applyVersion(t, st, claimPodReplacementHoldVersion)
 	applyVersion(t, st, deliveryShimRecordVersion)
+	applyVersion(t, st, claimStartObligationVersion)
+	applyVersion(t, st, claimWakePlaceVersion)
+	applyVersion(t, st, claimAnsweredModelVersion)
+	applyVersion(t, st, backgroundSinceVersion)
 	c := tmuxClaim("legion-LEGION-209-tester")
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)

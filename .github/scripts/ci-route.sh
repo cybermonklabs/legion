@@ -9,24 +9,27 @@
 # every job's `if:` with .github/scripts/workflow_expressions.py.
 #
 # The routes, and what `targets` selects on each (.github/scripts/ci-targets/targets.py):
-#   pull_request  a pull_request event: the tests bazel-diff finds impacted against the base,
-#                 without the targets tagged slow or merge-group-placement. Every job starts.
+#   pull_request  a pull_request event: the tests bazel-diff finds impacted against the base whose
+#                 timeout is short or moderate and that are not tagged external, and the reached
+#                 targets `build` builds. gate, pr-title and ci-ok start; targets, build and every
+#                 test job too unless the pull request is a draft, build and the test jobs only
+#                 where the gate decided check. The merge group or the train runs the rest.
 #   group         a merge_group event; a push of a refs/heads/automation/merge-bot/ branch, the
 #                 merge bot's staging, which ci.yaml's push trigger admits alone; or a
 #                 workflow_dispatch of a refs/heads/force-march/ ref that sjawhar or
 #                 sjawhar-agent[bot] started (the train); first attempt or re-run: every required
-#                 test, slow included, without the targets tagged merge-group-excluded; Bazel's test
+#                 test, without the targets tagged merge-group-excluded; Bazel's test
 #                 cache answers the tests the change did not touch (root R6). Every job starts. A
-#                 merge group's or the bot's staging's re-run attempt starts them too, and ci-ok
-#                 fails it: such a run is tested once.
+#                 merge group's re-run attempt starts them too, as GitHub's retry; the bot's staging
+#                 re-run starts them, and ci-ok fails it: the bot reads attempt 1 alone.
 #   full          a schedule event, or a workflow_dispatch of refs/heads/main naming neither a job
 #                 nor two-builds-previous (the dispatch main-bypass-check.yaml makes): every test.
 #                 Every job starts.
 #   release       a workflow_dispatch off main naming two-builds-previous and no job (the dispatch
 #                 release-envoy-listener.yaml makes): the targets tagged release-comparison, all
 #                 of them x86_64, so `targets` and test-x86_64 start.
-#   named         a workflow_dispatch naming one work job of ci.yaml: that job's whole class, slow
-#                 included. `targets` and that job start.
+#   named         a workflow_dispatch naming one work job of ci.yaml: that job's whole class.
+#                 `targets` and that job start.
 # Refused, with an ::error:: naming why, and exit 1:
 #   * an event ci.yaml does not run on, and a push of any branch but the merge bot's;
 #   * a job no route starts (only the work jobs below can be named);
@@ -36,8 +39,12 @@
 #   * any other dispatch off main that names neither a job nor two-builds-previous.
 #
 # The ref and the actor are compared exactly, where GitHub's expressions ignore case: a dispatch of
-# refs/heads/Main, or of refs/heads/Force-March/x, is refused here although a job's `if:` reads it
-# as main or as the train. Such a run starts nothing, since every work job needs `targets`.
+# refs/heads/Main, or of refs/heads/Force-March/x, that names nothing is refused here although a
+# job's `if:` reads it as main or as the train; one that names a job or two-builds-previous takes
+# that route here. A refused run starts nothing, since every work job needs `targets`. On a train
+# actor's dispatch of refs/heads/Force-March/x that takes the named or release route, every test
+# job and ci-ok still start, so its ci-ok (dispatch) can pass; release-tree-check.sh and
+# main-bypass-check.sh, which read that check, compare the branch exactly and count no such run.
 #
 # Inputs, from the runner and from the step's env:
 #   GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_TRIGGERING_ACTOR   as Actions sets them;
