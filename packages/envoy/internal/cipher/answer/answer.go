@@ -262,13 +262,9 @@ func MiddlewareOn(next http.Handler, answers *metrics.Counter, clk clock.Clock) 
 func middleware(next http.Handler, answers *metrics.Counter, port string, clk clock.Clock) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := &Recorder{ResponseWriter: w, id: NewID(), correlation: CorrelationID(r), arrived: clk.Now(), class: CallerPublic, port: port}
-		// The request the mux is handed, whose Pattern names the route once next has returned.
 		r = r.WithContext(context.WithValue(r.Context(), recorderKey{}, rec))
 		completed := false
 		defer func() {
-			// A handler that panicked answers nothing net/http will send - it closes the
-			// connection or resets the stream - so the answer is counted failed, as the 500 it
-			// would have been, and the panic goes on to net/http.
 			if !completed {
 				rec.mu.Lock()
 				class := rec.class
@@ -643,8 +639,6 @@ func (rec *Recorder) NoteCallerEnded() {
 func (rec *Recorder) WriteHeader(status int) {
 	switch {
 	case rec.status != 0:
-		// A second status: the server's writer reports it as superfluous. One for a held refusal
-		// is dropped here, since the server's writer has been told no status yet.
 		if !rec.holding {
 			rec.ResponseWriter.WriteHeader(status)
 		}
@@ -680,7 +674,6 @@ func (rec *Recorder) ReadFrom(body io.Reader) (int64, error) {
 	}
 	from, ok := rec.ResponseWriter.(io.ReaderFrom)
 	if rec.holding || !ok {
-		// Through Write, which holds or passes on, without handing io.Copy this ReadFrom again.
 		return io.Copy(writerOnly{rec}, body)
 	}
 	return from.ReadFrom(body)
@@ -739,8 +732,6 @@ func (rec *Recorder) release() {
 // and is counted cancelled.
 func (rec *Recorder) finish(r *http.Request, answers *metrics.Counter) {
 	if rec.status == 0 {
-		// A handler that wrote nothing answers 200 with no body, which net/http sends once it
-		// returns.
 		rec.status = http.StatusOK
 		rec.Header().Set(Header, rec.id)
 	}
@@ -783,7 +774,6 @@ func (rec *Recorder) finish(r *http.Request, answers *metrics.Counter) {
 			body = withAnswerID(body, rec.id)
 		}
 	}
-	// The handler's length is the body it wrote, which this may have lengthened.
 	rec.Header().Del("Content-Length")
 	rec.ResponseWriter.WriteHeader(rec.status)
 	_, _ = rec.ResponseWriter.Write(body)
@@ -939,7 +929,6 @@ func stringMember(fields map[string]json.RawMessage, name string) string {
 // space may follow an object.
 func withAnswerID(body []byte, id string) []byte {
 	end := bytes.LastIndexByte(body, '}')
-	// A string always marshals.
 	quoted, _ := json.Marshal(id)
 	var out []byte
 	out = append(out, body[:end]...)
@@ -1026,8 +1015,6 @@ func clipValue(value any) any {
 			return Clip(text)
 		}
 	case slog.Attr:
-		// An Attr's error is a KindAny the handler writes as its text, as it writes the error
-		// above, so both are cut to a string of that text.
 		switch held.Value.Kind() {
 		case slog.KindString:
 			if text := held.Value.String(); len(text) > FieldBytes {

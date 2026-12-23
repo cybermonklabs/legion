@@ -1,12 +1,5 @@
-// An Oh My Pi session whose inbound is the listener's relay socket (`ENVOY_INBOUND=listener`): the
-// real extension, in a process of its own (`test/relay-session-process.ts`), opens the socket for
-// its session with a Dispatch agent bearer, takes its relay subject on it, and opens no live
-// view, since the socket carries no agent stream and refuses that subject
-// (`subject_not_granted`); a session whose own relay subject the listener refuses is told why; and
-// each reopen of the socket begins a new delivery epoch, which the session registers as it does a
-// NATS reconnect's. The stand-in checks authentication and the relay wire.
 import { expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   standInDeliverSubject,
@@ -28,7 +21,6 @@ test("a relay socket session takes its relay subject on the socket and no agent 
     const report = await runRelaySession({
       session: SESSION,
       cwd: import.meta.dir,
-      // Only what the session reads: no NATS server, no Dispatch, no envoy.json of the developer's.
       env: {
         PATH: process.env.PATH,
         TMPDIR: process.env.TMPDIR,
@@ -57,9 +49,6 @@ test("a relay socket session takes its relay subject on the socket and no agent 
     expect(report.notices.join("\n")).toContain(
       "Envoy's inbound messages come through the listener's relay socket (ENVOY_INBOUND is listener), which carries no live view: the Agents page shows nothing of this session's turns"
     );
-    // The fixture's hook removes HOME after the row, within Bun's 5 s bound on a hook: the session
-    // process must leave no transpiler cache there (`runReportingProcess`), which held about 360
-    // files and outlasted that bound on a loaded box.
     const left = readdirSync(home, { recursive: true });
     expect(left.length).toBeLessThan(20);
   } finally {
@@ -67,11 +56,6 @@ test("a relay socket session takes its relay subject on the socket and no agent 
   }
 });
 
-// The wire lets the listener answer any `sub` `subject_not_granted`. #4658 answers so only a
-// subject other than the session's own, and closes the socket 1013 when NATS refuses a subscribe;
-// a listener that refused the session's own subject would leave a dead subscription unless it
-// ends with that error, as a nats.js one the server refused does. So the session is told why it
-// receives nothing, rather than told it holds no relay subject with no reason.
 test("a relay subject the listener refuses is told naming why", async () => {
   const server = startRelaySocketStandIn({ agentToken: AGENT_TOKEN });
   server.refuseOwnSubject = true;
@@ -107,8 +91,6 @@ test("a relay subject the listener refuses is told naming why", async () => {
   }
 });
 
-// A reopen of the socket takes the subject again on the new socket and begins a new delivery
-// epoch, which the session registers, as it does a NATS reconnect's.
 test("a reopen of the relay socket takes the relay subject again and registers a new epoch", async () => {
   const server = startRelaySocketStandIn({ agentToken: AGENT_TOKEN });
   try {
@@ -128,15 +110,10 @@ test("a reopen of the relay socket takes the relay subject again and registers a
       },
       epochs: { file: epochFile, count: 2 },
     });
-    // The process's failure ends the wait below rather than leaving it to its deadline.
     let failed: unknown;
     reporting.catch((error: unknown) => {
       failed = error;
     });
-    // The epochs the session's registrations have carried so far, read from the file the process
-    // appends each to as its first registration is sent; a line still being written is not read
-    // yet (`completeLines`). The registrations run in the session's own process, so the file is
-    // polled: no event of it reaches this one.
     const first = await until("the session's first registration", () => {
       if (failed !== undefined) throw failed;
       const epochs: string[] = existsSync(epochFile)
@@ -146,9 +123,6 @@ test("a reopen of the relay socket takes the relay subject again and registers a
     });
     expect(first).toHaveLength(1);
 
-    // The listener is stopping: the socket opens again at once and takes the subject again. The
-    // session sends that sub before its new epoch, whose registration can be sent before the
-    // stand-in has read the sub, so the test waits for the stand-in to read it.
     server.close(1012, "listener_stopping");
     const report = await reporting;
     expect(report.epochs).toHaveLength(2);

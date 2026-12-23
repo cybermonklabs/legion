@@ -1323,7 +1323,7 @@ func TestARelaySocketCarriesEveryValueOfAHeaderInOrder(t *testing.T) {
 	}
 }
 
-// Row 9: a listener without ENVOY_EDGE_PROJECTS answers the relay socket's path 404, an upgrade
+// Row 9: a listener without ENVOY_EDGE_DISPATCH_URL answers the relay socket's path 404, an upgrade
 // included, through the same /v1 a deployment mounts. Control: the same path on the edge rig is
 // upgraded.
 func TestANonEdgeListenerServesNoRelaySocket(t *testing.T) {

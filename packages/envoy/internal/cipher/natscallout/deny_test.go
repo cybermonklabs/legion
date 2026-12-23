@@ -77,7 +77,6 @@ func TestADenyEntryIsEncodedAndEnforced(t *testing.T) {
 			require.NoError(t, nc.Publish("notifications.other.x", []byte("other")))
 			require.NoError(t, nc.Flush())
 
-			// The allowed marker arrives after any of this connection's accepted publishes.
 			ctx := testwait.Context(t)
 			var got []string
 			for len(got) == 0 || got[len(got)-1] != "other" {

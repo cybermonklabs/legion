@@ -19,8 +19,6 @@ describe("messageFor", () => {
     expect(messageFor(null)).toBe("null");
   });
 
-  // Node errno errors carry their own `code`; only a Dispatch refusal gives callers a reason
-  // to branch on a Dispatch code.
   test("a refusal Dispatch decided prints its code before its message", () => {
     expect(
       messageFor(new DispatchServiceError("NOT_AUTHOR", 403, "only the author may edit"))
@@ -45,10 +43,6 @@ describe("messageFor", () => {
   });
 });
 
-// What fetch rejects with, as each runtime a session may run under answers it: Bun 1.4 a TypeError
-// (measured on Bun 1.4.4), Bun 1.3 a plain Error, whose code for a refused connection is
-// `ConnectionRefused`, and for a name that does not resolve `ConnectionRefused` and
-// `FailedToOpenSocket` on alternate lookups of one process (measured on Bun 1.3.14).
 const bun14 = (code: string) => Object.assign(new TypeError("Unable to connect"), { code });
 const bun13 = (code: string) => Object.assign(new Error("Unable to connect"), { code });
 
@@ -68,8 +62,6 @@ describe("fetchFailed", () => {
   });
 });
 
-// A refused connection, or a name that did not resolve, sent nothing, so a write it carried cannot
-// have landed.
 describe("reachedNothing", () => {
   test.each([
     ["Bun 1.4, refused", bun14("ECONNREFUSED")],
@@ -90,8 +82,6 @@ describe("reachedNothing", () => {
   );
 });
 
-// A caller's stop rejects the fetch with the caller's own reason, which can carry a string code as
-// Bun 1.3's network errors do; it is the caller's, never Dispatch being unreachable.
 test("a read its caller stopped with a coded reason is not told Dispatch is unreachable", async () => {
   const stop = new AbortController();
   const reason = Object.assign(new Error("the session is ending"), { code: "SESSION_ENDING" });

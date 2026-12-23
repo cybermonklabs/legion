@@ -650,10 +650,9 @@ func (h *isolationHub) awaitDeliveries(t *testing.T, durable string, unacknowled
 }
 
 // declaredServiceKinds reads all NATSServiceKind constants from config's source, including typed
-// constants, literal conversions and constants inferred from a switch or composite literal. Like
-// natscallout's declaredValues (internal/cipher/natscallout/room_grant_test.go), it type-checks
-// source against import export data and refuses a runtime conversion outside the parser, so a new
-// kind cannot silently escape this test.
+// constants, literal conversions and constants inferred from a switch or composite literal.
+// It type-checks source against import export data and refuses a runtime conversion outside
+// the parser, so a new kind cannot silently escape this test.
 func declaredServiceKinds(t *testing.T) []config.NATSServiceKind {
 	t.Helper()
 	const path = "github.com/sjawhar/envoy/internal/cipher/config"

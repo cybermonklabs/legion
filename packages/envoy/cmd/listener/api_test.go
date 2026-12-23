@@ -4146,8 +4146,6 @@ func TestSubscribeHandlerLogsTheRegistrationsHostAndClientInstance(t *testing.T)
 // control that the log read is the route's.
 func TestSubscribeHandlerLogsNoLineForARegistrationTheEdgeRefuses(t *testing.T) {
 	t.Parallel()
-	// The rig serves PRIV whatever ENVOY_EDGE_PROJECTS says (edgeTestProjects reads it), since a
-	// listener in no edge mode takes the topic and answers 200.
 	rig := newEdgeRigServing(t, []string{"PRIV"})
 	const sessionID = "ses_edge_refused_line"
 	token := rig.personToken(sessionID, "PRIV")

@@ -694,8 +694,8 @@ func LastSeen() []string {
 // calls of a listener that reads bus.PrivateProjectsBucket send, and no write. No static grant
 // holds them (Listener, ListenerHost, WebhookListener, WebhookListenerHost, Host, Dispatch, Edge),
 // so a hub with static users refuses the read, which the listener reads as no project being
-// private. An edge listener's answer holds none: it holds every session to its own projects
-// already. Each call is named by its function, paths being packages/envoy's:
+// private. Edge does not read this bucket; it authorizes projects with the Dispatch agent token.
+// Each call is named by its function, paths being packages/envoy's:
 //
 //   - $JS.API.STREAM.INFO.KV_envoy_private_projects: the open of the bucket (internal/bus/kv.go,
 //     OpenKeyValue: nats.go's lookup, (*js).KeyValue, and the jetstream handle's open,
@@ -853,6 +853,9 @@ func Dispatch(machineID string) Permissions {
 		jsAck+bus.Stream+"."+durable+".>",
 	)
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
+	// The info of ClickHouse's durable, which each pass of Dispatch's github_rate messages reads
+	// before it publishes (githubrateevents.DurableReads); no other call on that durable.
+	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.ClickHouseDurable)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">")
 	return Permissions{
 		Publish:     publish,
@@ -955,10 +958,12 @@ func ServiceMachineID(id string) bool {
 // consumer subjects end in `>`, so the grant reaches every consumer of the stream, not only those
 // three. Its state read gets stored messages of the stream one at a time (`STREAM.MSG.GET`): the
 // oldest message each consumer has not acknowledged, whose time is the consumer's lag. The get
-// only reads: it can create, change or delete nothing. It also receives role-lane delivery
-// exceptions and JetStream API replies. Those replies arrive on `_INBOX.>`, so the daemon's user
-// receives every reply any client on the server gets, key-value reads and watch updates included,
-// such as the listener's envoy_roles and envoy_sessions watchers.
+// only reads: it can create, change or delete nothing. It publishes its GitHub API use on the
+// github_rate lane alone (githubRateLane), which the notification stream stores. It also receives
+// role-lane delivery exceptions and JetStream API replies. Those replies arrive on `_INBOX.>`, so
+// the daemon's user receives every reply any client on the server gets, key-value reads and watch
+// updates included, such as the listener's envoy_roles and envoy_sessions watchers, and the
+// stream's acknowledgement of each github_rate message.
 //
 // It holds no subject of the Legion task bucket.
 func Daemon() Permissions {
@@ -970,6 +975,7 @@ func Daemon() Permissions {
 			jsAPI + "CONSUMER.CREATE." + bus.Stream + ".>",
 			jsAPI + "CONSUMER.MSG.NEXT." + bus.Stream + ".>",
 			jsAck + bus.Stream + ".>",
+			githubRateLane,
 		},
 		Subscribe: []string{
 			bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">",
@@ -977,6 +983,11 @@ func Daemon() Permissions {
 		},
 	}
 }
+
+// githubRateLane is every github_rate subject, each of the three forms contracts.GithubRateSubject
+// builds: notifications.envoy.github_rate.<account>._, notifications.envoy.github_rate._app.<app id>
+// and notifications.envoy.github_rate._none.<program>.
+const githubRateLane = contracts.GithubRateTopicPrefix + ">"
 
 // Host is the grant of a host's one NATS user, which its listener and every session on the host
 // share: in each direction the listener grant (listenerGrant), then each entry of the session's it

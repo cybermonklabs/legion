@@ -24,9 +24,7 @@ import (
 // outside a cluster nothing else shows a restart, and its machine label is what holds the URL the
 // operator gave to the machine it named. The sample lies between the moment before the test
 // started the process and the moment its first answer arrived, and a second process started
-// after the first answered reports a start no earlier than that answer. The gate's own test holds
-// the reading side: a counter a restart reset, read through this sample, is caught where the pod's
-// restart count stayed the same (legacy-subjects-gate.test.sh).
+// after the first answered reports a start no earlier than that answer.
 func TestTheStartTimeGaugeIsTheProcessStart(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)

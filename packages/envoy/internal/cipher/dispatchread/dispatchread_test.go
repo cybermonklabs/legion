@@ -4,8 +4,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,24 +14,40 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-// A reader reports the setting of the file it could not read and sends no request to Dispatch.
+// An unreadable token file reports its setting and path without asking Dispatch.
+// A readable file makes one request carrying the token.
 func TestAnUnreadableTokenFileIsNamedByTheSettingThatHoldsIt(t *testing.T) {
 	t.Parallel()
+	const token = "broker-account-token"
 	var asked atomic.Int32
-	dispatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { asked.Add(1) }))
+	dispatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
 	t.Cleanup(dispatch.Close)
-	missing := filepath.Join(t.TempDir(), "no-such-token")
-	for setting, other := range map[string]string{
-		"BROKER_JUDGE_DISPATCH_TOKEN_FILE": "BROKER_PROJECT_ACCESS_TOKEN_FILE",
-		"BROKER_PROJECT_ACCESS_TOKEN_FILE": "BROKER_JUDGE_DISPATCH_TOKEN_FILE",
-	} {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "no-such-token")
+	readable := filepath.Join(dir, "token")
+	if err := os.WriteFile(readable, []byte(token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/api/v1/access/person"
+	for _, setting := range []string{"BROKER_JUDGE_DISPATCH_TOKEN_FILE", "BROKER_PROJECT_ACCESS_TOKEN_FILE"} {
 		reader := dispatchread.New("envoy-broker-test", dispatch.URL, ciphertoken.NewAccountToken(setting, missing), nil, time.Second, 1<<10)
-		_, err := reader.Get(t.Context(), "", "/api/v1/access/person", nil)
-		if !errors.Is(err, dispatchread.ErrBrokerRefused) || !strings.Contains(err.Error(), setting) || strings.Contains(err.Error(), other) {
-			t.Errorf("the reader of %s's unreadable token file answered %v; want ErrBrokerRefused naming %s and not %s", setting, err, setting, other)
+		_, err := reader.Get(t.Context(), "", path, nil)
+		var unread *ciphertoken.AccountTokenError
+		if !errors.Is(err, dispatchread.ErrBrokerRefused) || !errors.As(err, &unread) || unread.Setting != setting || unread.Path != missing {
+			t.Errorf("the reader of %s's unreadable token file answered %v; want ErrBrokerRefused carrying an AccountTokenError of %s at %s", setting, err, setting, missing)
 		}
 	}
 	if n := asked.Load(); n != 0 {
 		t.Fatalf("Dispatch was asked %d times with no token read; want none", n)
+	}
+	reader := dispatchread.New("envoy-broker-test", dispatch.URL, ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE", readable), nil, time.Second, 1<<10)
+	answer, err := reader.Get(t.Context(), "", path, nil)
+	if err != nil || answer.Status != http.StatusOK || asked.Load() != 1 {
+		t.Fatalf("the reader of a readable token file answered %+v, %v after %d asks; want 200 after one ask", answer, err, asked.Load())
 	}
 }

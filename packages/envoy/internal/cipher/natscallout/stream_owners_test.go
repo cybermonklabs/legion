@@ -12,22 +12,16 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// serviceAnswers are the grants the auth service answers each client it admits with, by client:
-// each kind config declares (declaredValues) through serviceGrant, scopeGrant and guard
-// (admittedServiceGrants), the operator once for each phase natsgrant declares, under
-// "operator(<phase>)", a session's token (decideSession answers with natsgrant.Session) and
-// ClickHouse's JWT (decideClickHouse answers with natsgrant.ClickHouse). A kind config gains is
-// walked as soon as it is declared, and each client is answered with exactly one grant, or the
-// walk fails, since a walk that read no grant proves nothing.
+// serviceAnswers walks the grant of every service kind, each operator phase, a session and ClickHouse.
 func serviceAnswers(t *testing.T) map[string]natsgrant.Permissions {
 	t.Helper()
 	answers := map[string][]natsgrant.Permissions{}
-	for _, kind := range declaredValues[config.NATSServiceKind](t) {
+	for _, kind := range config.NATSServiceKinds() {
 		if kind != config.NATSOperator {
 			answers[string(kind)] = admittedServiceGrants(kind, nil)
 			continue
 		}
-		for _, phase := range declaredValues[natsgrant.OperatorPhase](t) {
+		for _, phase := range operatorPhases {
 			answers[string(kind)+"("+string(phase)+")"] = admittedServiceGrants(kind, []natsgrant.OperatorPhase{phase})
 		}
 	}

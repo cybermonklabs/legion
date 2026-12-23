@@ -295,8 +295,6 @@ func (c Config) PodsServed(setting string) error {
 	if len(c.Issuers) > 0 {
 		return nil
 	}
-	// Each setting's own words, which an operator greps for: the registrars' names what its pods'
-	// tokens are verified against as well, since it lists both sides.
 	if setting == "BROKER_POD_REGISTRARS" {
 		return fmt.Errorf("%s needs BROKER_K8S_OIDC_ISSUER and BROKER_K8S_OIDC_AUDIENCE, whose tokens its registrars log in with and its pods' tokens are verified against", setting)
 	}
@@ -339,13 +337,6 @@ func (c Config) Mentions(account identity.Account) []identity.Mention {
 	}
 	return mentions
 }
-
-// This provider's entries register no owner of a secret, so it answers no Services: an account
-// entry names a person or acts as the account itself, a job entry names the account, and a read
-// entry's service is what its minted token calls itself, not an owner a secret may name
-// (cmd/cipherd's serviceNames, which registers what the providers answer, and config's
-// mappedAccountRefusal, which holds a person's login service apart from it). Only BROKER_SERVICES
-// and the google provider's fleets register owners.
 
 // ParseAccount reads account as a Kubernetes service account's subject, answering false for text
 // of another form, which another provider may claim. It refuses, naming setting and the entry
@@ -498,8 +489,6 @@ func parseReadAccounts(setting, value string, issuers, exchangeTakes []oidc.Name
 	var entries []ReadEntry
 	seen := map[string]bool{}
 	for _, text := range strings.Fields(value) {
-		// An entry with no session comes back with a blank one, which the blank check refuses as
-		// it refuses any other blank field: a read entry's session is required.
 		fields, names, ok := exchangeEntryFields(text, 3, issuers)
 		if !ok || fields[0] == "" || fields[1] == "" || fields[2] == "" {
 			return nil, readIssuerForm.notOfForm(setting, text, issuers)
@@ -563,13 +552,10 @@ func parseJobAccounts(setting, value string, issuers, exchangeTakes []oidc.Named
 // and says why a token of the later setting cannot share it. LoadConfig calls it once, after it
 // reads all three settings.
 func listingRefusal(accounts []AccountEntry, reads []ReadEntry, jobs []AccountEntry) error {
-	// listedBy is the setting that lists each account.
 	listedBy := make(map[string]string, len(accounts))
 	for _, entry := range accounts {
 		listedBy[entry.Account] = "BROKER_EXCHANGE_ACCOUNTS"
 	}
-	// list indexes account by setting, and refuses it when an earlier setting lists it, with
-	// reason, which says why a token of setting cannot share it.
 	list := func(setting, account, reason string) error {
 		if first, listed := listedBy[account]; listed {
 			return fmt.Errorf("%s and %s both name the service account %s; %s, so name it in one of them", setting, first, account, reason)

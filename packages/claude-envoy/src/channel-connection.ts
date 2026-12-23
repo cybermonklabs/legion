@@ -26,11 +26,6 @@ export const START_STOPPING =
 
 export interface SessionAdmission {
   readonly admit: (session: string) => void
-  /** Settles once the connection is admitted as `session`: at once where it is now, else when a
-   *  later `admit` names it. Only the latest id asked about is waited for: a wait for an id asked
-   *  about before it is dropped unsettled, since the live view takes only its latest id's subject.
-   *  The wait is kept through an `admit` of another id, which an earlier `/clear`'s move can land
-   *  as after the live view has heard of a later one. */
   readonly admitted: (session: string) => Promise<void>
 }
 
@@ -58,13 +53,6 @@ export type AdmittingMove = (
   follow: (() => Promise<void>) | undefined,
 ) => (() => Promise<void>) | undefined
 
-/**
- * Wraps each connection's credential move so that it records, once it lands, the id it admits the
- * connection as: the id the session had as the move began, which a later `/clear` or `/new` does
- * not change. Each server wraps its first connection's move and each one a reopen dials in its
- * place (`channelReopener`). A connection that presents no broker token has no move to wrap, and
- * `admission` is then undefined.
- */
 export function admittingMoves(
   admission: SessionAdmission | undefined,
   identity: SessionIdentity,
@@ -82,8 +70,6 @@ export function admittingMoves(
 export interface ChannelNats {
   readonly connection: NatsConnection
   readonly stop: () => void
-  /** The move a `/clear` runs before the new id's relay subject opens (`followNatsCredential`),
-   *  where the connection presents the session's broker token. */
   readonly followSession?: () => Promise<void>
 }
 
@@ -111,30 +97,6 @@ export interface ChannelRelaySettings {
 
 export type ChannelInboundSettings = ChannelNatsSettings | ChannelRelaySettings
 
-/**
- * Opens the session's NATS connection with the credential `inbound` resolved. A broker token is
- * signed into the CONNECT itself, so a live one is taken before the dial; and the connection is
- * then kept on a token the auth service admits (`keepNatsCredential`, warnings through `warn`,
- * with no dial error, which tells them from a redial's), until `stop` or the connection closing.
- * A dial that fails is dialed again as `plan` says, which by default is for the server's life, and
- * a hub's refusal of the session's broker token on the broker-token backoff (`connectNats`);
- * each redial is warned of, naming the servers by their setting and the credential it presented
- * beside why it failed, as a log may print both
- * (`natsDialFailure`: no part of a server's text, and the reason nats.js's code or the server's
- * fixed refusal, never text derived from what the servers were set to or what the client sent),
- * and `warn` is handed the failed dial's error with its line; a dial whose refusal dropped the
- * session's broker token is warned of at the drop (`NATS_DIAL_TOKEN_DROPPED`). A dial that fails
- * for good (an authorization refusal of a seed or of no credential, or the end of a finite `plan`)
- * throws the same line, as a `LoggableError`; the error keeps no cause: nats.js's own error still
- * carries them. A token that cannot be taken fails with the credential's own line
- * (`BrokerNatsCredential.ready`). `dial` is nats.js's `connect`, or a test's, and `waits` how the
- * dials wait between them, a test's where it sets one.
- *
- * `signal` aborting (the process is stopping) ends the wait for the token and for the dial at once,
- * with `START_STOPPING`, and starts no further dial; the token trade itself goes on, since it is
- * shared with every caller of this session's token, and a connection the dial still makes is
- * closed.
- */
 export async function dialChannelNats(
   inbound: ChannelNatsSettings,
   name: string,
@@ -169,20 +131,9 @@ export async function dialChannelNats(
         CREDENTIAL_NAMES[natsCredential.kind],
       )
     const broker = natsCredential.kind === "broker" ? natsCredential.broker : undefined
-    // Waits on the token client's retry loop for the server's life: a pod session not registered
-    // yet (#4153), a broker that does not answer, a 5xx. Claude Code does not restart a channel
-    // server that ended, so a start that failed on any of them would leave the session with no
-    // delivery at all; the loop says what it waits on at each wait, and a refusal no trade cures
-    // still ends the start. `unlessStopped` ends the wait at a stop.
     await unlessStopped(
       broker?.ready({ life: signal ?? new AbortController().signal }) ?? Promise.resolve(),
     )
-    // A dial that fails is dialed again for the server's life, as the token wait above is:
-    // Claude Code starts no channel server again once one ended, and a hub closes a dial whose
-    // CONNECT came after its 2 s authentication timeout, then answers the next one. Each dial has
-    // its own bound (`connectNats`); a stop ends the redials. A hub's refusal of the session's
-    // broker token waits on the broker-token backoff, 2-4 s doubling to 10-20 s, and a token it
-    // refuses twice is dropped and another trade started at once.
     const dialing = connectNats(
       dial,
       natsConnectionOptions({ servers: inbound.natsUrls, name, credential: natsCredential }),
@@ -202,7 +153,6 @@ export async function dialChannelNats(
       connection = await unlessStopped(dialing)
     } catch (error) {
       if (signal?.aborted === true) {
-        // A dial that completes after the stop opened a connection nobody will use.
         dialing.then((late) => late.close()).catch(() => undefined)
         throw new Error(START_STOPPING)
       }
@@ -224,21 +174,14 @@ export interface ChannelInbound {
   readonly stop: () => void
   /** Before the new session subscribes, move the connection to its session identifier. */
   readonly followSession?: () => Promise<void>
-  /** Has a refused trade of the connection's own told `outage`, the session's, rather than the
-   *  report it was opened with: the relay socket's (`ListenerRelay.reportOutagesTo`); absent for
-   *  NATS, which trades no token of its own outside the keeper. */
   readonly reportOutagesTo?: (outage: RelayOutage) => void
-  /** Whether the session's live view takes its control subject on the connection: never over the
-   *  relay socket, which carries no agent stream (`ControlSubscriptionOptions.liveView`). */
   readonly liveView: boolean
 }
 
 /**
  * Opens NATS or the edge relay for the current session. The relay presents the configured
  * Dispatch agent bearer and reconnects after a close. Aborting `signal` ends the wait.
- * `stopping` is the session's stop reading (R24 of dispatch://INFRA-3589): once it answers true,
- * the relay socket opens no socket again and closes for good instead (`ListenerRelayOptions`).
- * Unset, the session never reads as stopping.
+ * Once `stopping` reports true, a closed relay socket is not reopened.
  */
 export async function dialChannelInbound(
   inbound: ChannelInboundSettings,
@@ -263,8 +206,6 @@ export async function dialChannelInbound(
         warn(`this session's relay socket could not read its credential: ${why}`),
       ),
       log: (line) => warn(line),
-      // A socket that closes once the stop has begun is not opened again: the stop closes the
-      // session's relay and drains its connection itself, and deregisters the session after that.
       ...(stopping === undefined ? {} : { stopping }),
     },
     signal,
@@ -280,13 +221,6 @@ export async function dialChannelInbound(
 
 const START_DRAIN_BOUND_MS = 2_000
 
-/**
- * Ends the connection of a session that never started: its start failed, or a stop ended it.
- * Both servers' teardowns call it (`runEnvoyChannelServer`, `./codex/codex-server`). The drain is
- * bounded: a connection still redialing, or one whose path stopped carrying the hub's answers, as
- * one whose start a stop ended can be, may never finish a drain, and the close after it is what
- * ends the connection for good.
- */
 export async function closeUnstartedConnection(connection: ChannelConnection): Promise<void> {
   await Promise.race([connection.drain().catch(() => undefined), Bun.sleep(START_DRAIN_BOUND_MS)])
   await connection.close().catch(() => undefined)
@@ -303,40 +237,16 @@ export type ReopenConnection = (failed: (dialError: unknown) => void) => Promise
 export interface ChannelReopenerOptions {
   readonly inbound: ChannelInboundSettings
   readonly listenerUrl: string
-  /** The session id the server holds now, which a relay socket is opened for. */
   readonly session: () => string
   readonly name: string
-  /** Aborts when the server stops: it ends a dial's waits and its redials, and closes a connection
-   *  a dial opened after it. */
   readonly signal: AbortSignal
-  /** The session's stop reading (`dialChannelInbound`): a relay socket opens no socket again
-   *  once it answers true. */
   readonly stopping: () => boolean
-  /** Writes one warning of a dial on the server's stderr, through the server's tell gate
-   *  (`./stop-gates`): a relay socket's lines come here for its whole life. */
   readonly warn: (text: string) => void
   readonly swapKeeper: (stop: () => void) => void
   readonly admitting: AdmittingMove
   readonly useConnection: (connection: ChannelConnection) => void
 }
 
-/**
- * A server's `ChannelSessionOptions.reopen`: a new connection once the session's closed for good,
- * opened as the server's first one was (`dialChannelInbound`), warning of each redial on `warn`,
- * until one opens or the server stops. A relay socket opens again on its own after every close, so
- * it closes for good only as the server closes it; a NATS connection is what this replaces in a
- * running session. The closed connection's token keeper stops before the dial, and the new one's is
- * the one the teardown stops; the live view moves to the new connection. Under a broker token the
- * new connection presents the token the session's credential holds as it dials, the one traded
- * last (a lapsed one is traded again for the id the session has now): through a `/clear`, the old
- * id's until the `/clear`'s move has traded the new id's, and the new id's from then on, even
- * where the connection closed before the move reconnected with it. The admission is left as it
- * is either way: a `/clear` whose move had not ended runs it again on the new connection
- * (`register`), and that admits the new id once the connection presents its token, at once where
- * it already does. A connection a dial opens after the server began stopping is closed. Both
- * servers take theirs from here: Claude Code's (`runEnvoyChannelServer`) and Codex's
- * (`./codex/codex-server`).
- */
 export function channelReopener(options: ChannelReopenerOptions): ReopenConnection {
   return async (failed) => {
     options.swapKeeper(() => undefined)

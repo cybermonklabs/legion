@@ -24,8 +24,6 @@ body: |-
   subject the setting does not list. The paths that read no credential (`/healthz`, `/livez`,
   `/metrics`, `/auth/*`, the dashboard's files) answer such a token as they answer any request.
   Unset, the setting narrows no service-account token.
-
-  The broker's client of the route (`internal/cipher/projectrepos`) reads it at `/api/v2`.
 time: 2026-12-16T09:22:33Z
 custom:
   Issue: INFRA-4192

@@ -7,9 +7,9 @@
 //	go vet -vettool=<dir>/code-rules [-tags <tags>] ./...
 //	code-rules help [<analyzer>]
 //
-// The Bazel test //packages/envoy:code_rules_vet builds it and runs go vet with it in
-// packages/envoy over every package of the module, once for each linux build tag set, so each
-// package's test files are judged too. Each diagnostic is one line on standard error,
+// It runs the rules outside Bazel; non-race Bazel builds run the same analyzers in //bazel/go:nogo.
+// The Bazel test //packages/envoy:code_rules_vet fails on findings under the Linux build tag sets.
+// Each diagnostic from this command is one line on standard error,
 // "<file>:<line>:<column>: <analyzer>: <detail>", naming the file and line that break the rule
 // and the analyzer that holds it, and go vet exits non-zero. code-rules help lists the analyzers
 // by name, and code-rules help <analyzer> prints one analyzer's rule.
@@ -35,7 +35,6 @@ import (
 
 func main() {
 	if len(os.Args) == 2 && strings.HasSuffix(os.Args[1], ".cfg") && vetxOnly(os.Args[1]) {
-		// The log prefix multichecker.Main sets, for an error unitchecker.Run logs.
 		log.SetFlags(0)
 		log.SetPrefix(filepath.Base(os.Args[0]) + ": ")
 		unitchecker.Run(os.Args[1], lint.FactAnalyzers)
@@ -44,8 +43,6 @@ func main() {
 	multichecker.Main(lint.Analyzers...)
 }
 
-// vetxOnly is whether the go vet config file at path asks for the package's facts alone. A file
-// that cannot be read or decoded is left to multichecker.Main, which reports it as before.
 func vetxOnly(path string) bool {
 	data, err := os.ReadFile(path)
 	if err != nil {

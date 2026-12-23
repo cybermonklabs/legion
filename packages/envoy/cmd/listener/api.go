@@ -790,19 +790,21 @@ type forwardVerdict struct {
 
 // beforeForward applies, to a message about to be forwarded to holder, whose session entry is
 // entry, the rules a role delivery applies before it forwards, in this order: the source session
-// holds the role (an echo, never forwarded back), seen reports the holder already took this dedupe
-// key (a repeat), and the holder cannot take the payload's delivery mode (deliveryModeVerdict). The
-// role lane (roleTopicDelivery) and the publish route (roleSend.settledBeforeForward) both judge by
-// it, each with the record it trusts as seen, so both refuse and skip the same messages. Guarding
-// after the dedupe check keeps a delivered repeat from being judged by the holder's current
-// capabilities, which can have changed since the original forward and would misreport a delivered
-// message as failed — a false signal the Legion daemon treats as cause to probe and potentially
-// resume the worker.
-func beforeForward(item contracts.Envelope, holder string, entry session.SessionEntry, seen func(key, sessionID string) bool) forwardVerdict {
+// holds the role (an echo, never forwarded back), seen reports the holder already took this
+// message's key (a repeat), and the holder cannot take the payload's delivery mode
+// (deliveryModeVerdict). The key is the message's bus.MsgIDKey, which every record seen reads is
+// written under, so a distinct message under a Legion daemon outbox key another message took is no
+// repeat. The role lane (roleTopicDelivery), a kept lane's walk (judgeKeptRoleCopy) and the publish
+// route (roleSend.settledBeforeForward) all judge by it, each with the record it trusts as seen,
+// so all refuse and skip the same messages. Guarding after the dedupe check keeps a delivered
+// repeat from being judged by the holder's current capabilities, which can have changed since the
+// original forward and would misreport a delivered message as failed — a false signal the Legion
+// daemon treats as cause to probe and potentially resume the worker.
+func beforeForward(item contracts.Envelope, holder string, entry session.SessionEntry, seen func(key bus.MsgKey, sessionID string) bool) forwardVerdict {
 	if item.SourceSession != "" && item.SourceSession == holder {
 		return forwardVerdict{kind: forwardEcho}
 	}
-	if seen(item.DedupeKey, holder) {
+	if seen(bus.MsgIDKey(item), holder) {
 		return forwardVerdict{kind: forwardRepeat}
 	}
 	return deliveryModeVerdict(holder, entry, item.Payload)
@@ -1199,11 +1201,11 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 		}
-		// Source dispatch and source github are their publishers' own (publisherLanes): a session
-		// reads a message under either as that publisher's. Dispatch's sends carry dispatch, which
-		// is taken from its verified principal alone, as its role mark is; no send carries another
-		// publisher's source. Validate took only a source of the schema's, written exactly, so the
-		// source is read here as it stands.
+		// Source dispatch, source github and source legion-daemon are their publishers' own
+		// (publisherSources): a session reads a message under each as that publisher's. Dispatch's
+		// sends carry dispatch, which is taken from its verified principal alone, as its role mark
+		// is; no send carries another publisher's source. Validate took only a source of the
+		// schema's, written exactly, so the source is read here as it stands.
 		switch item.Source {
 		case "dispatch":
 			if refusal := dispatchFieldRefusal(r, d.dispatchPrincipal, "source"); refusal != "" {
@@ -1852,44 +1854,50 @@ func refuseDispatchPost(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	return true
 }
 
-// publisherLanes are the three lanes of notifications.> that one publisher alone writes, each with
-// the source that publisher alone writes under and the publisher the route's refusals name. The
-// Legion daemon trusts an event on Dispatch's lane as Dispatch's, and it applies a merge and a
-// deciding review from an event on GitHub's lane; a reader of the CI lane (contracts.CITopicPrefix)
-// takes each workflow_job and workflow_run there as GitHub's body; Envoy's clients show an
-// envelope of source dispatch as Dispatch's delivery and one of source github as GitHub's event
-// (packages/envoy-client's delivery.ts and dispatch-subscribe.ts). The publish deny of every
-// other user's grant refuses a direct publish on each lane (packages/envoy/natsgrant,
-// dispatchLane, githubLane and ciLane), and no grant reads an envelope's source. No grant can
-// refuse a caller of this route on the two listeners whose own user holds a lane: the listener
-// beside envoy-dispatch, which shares Dispatch's user, and the webhook listener. Each publisher
-// writes its lane straight to NATS, so no caller of this route needs any of the lanes, nor either
-// source but Dispatch, for its delivery of a post and for a role publish that asks for a keep time
-// (refuseDispatchPost, parseKeepFor, publisherSourceRefusal). A Legion daemon's token may ask for a
-// keep time too, under no source of a publisher's: a keep time makes no publish Dispatch's.
-var publisherLanes = []struct{ prefix, source, publisher string }{
-	{bus.DispatchTopicPrefix, "dispatch", "Dispatch"},
-	{contracts.GithubTopicPrefix, "github", "the listener that receives GitHub's webhook"},
-	{contracts.CITopicPrefix, "github", "the listener that receives GitHub's webhook"},
+// publisherLanes are the lanes of notifications.> whose publishers alone write them, straight to
+// NATS with their own users. The Legion daemon trusts an event on Dispatch's lane as Dispatch's,
+// and it applies a merge and a deciding review from an event on GitHub's lane; a reader of the CI
+// lane (contracts.CITopicPrefix) takes each workflow_job and workflow_run there as GitHub's body;
+// ClickHouse takes each github_rate message (contracts.GithubRateTopicPrefix) as the GitHub API use
+// of the program its source names (Dispatch, or a Legion daemon on its own NATS connection). The
+// publish deny of every other user's grant refuses a direct publish on Dispatch's, GitHub's and the
+// CI lane (packages/envoy/natsgrant, dispatchLane, githubLane and ciLane). No grant can refuse a
+// caller of this route on the two listeners whose own user holds a lane: the listener beside
+// envoy-dispatch, which shares Dispatch's user, and the webhook listener. No caller of this route
+// needs any of the lanes.
+var publisherLanes = []string{bus.DispatchTopicPrefix, contracts.GithubTopicPrefix, contracts.CITopicPrefix, contracts.GithubRateTopicPrefix}
+
+// publisherSources are the sources one publisher alone writes under, each with the publisher the
+// route's refusal names: Envoy's clients show an envelope of source dispatch as Dispatch's delivery
+// and one of source github as GitHub's event (packages/envoy-client's delivery.ts and
+// dispatch-subscribe.ts), and ClickHouse takes a github_rate message of source legion-daemon as a
+// Legion daemon's GitHub API use. No grant reads an envelope's source, so no caller of this route
+// may name one, but Dispatch, for its delivery of a post and for a role publish that asks for a
+// keep time (refuseDispatchPost, parseKeepFor, publisherSourceRefusal). A Legion daemon's token
+// may ask for a keep time too, under no source of a publisher's: a keep time makes no publish
+// Dispatch's.
+var publisherSources = map[string]string{
+	"dispatch":      "Dispatch",
+	"github":        "the listener that receives GitHub's webhook",
+	"legion-daemon": "a Legion daemon, on its own NATS connection,",
 }
 
 // publisherSourceRefusal is why a message under source, a source one publisher alone writes under
-// (publisherLanes), is refused, or "" for every other source. The source is trimmed as
+// (publisherSources), is refused, or "" for every other source. The source is trimmed as
 // edgeSenderRefusal trims it, so " dispatch " is refused as dispatch is.
 func publisherSourceRefusal(source string) string {
 	source = strings.TrimSpace(source)
-	for _, lane := range publisherLanes {
-		if source == lane.source {
-			return "source " + source + " is refused: only " + lane.publisher + " writes it, and a session reads a message under it as that publisher's own; name source agent, or none"
-		}
+	if publisher, ok := publisherSources[source]; ok {
+		return "source " + source + " is refused: only " + publisher + " writes it, and a session reads a message under it as that publisher's own; name source agent, or none"
 	}
 	return ""
 }
 
 // publishHandler rejects a body under a source one publisher alone writes (publisherSourceRefusal),
 // on every topic, agent-targeted topics (must use /v1/messages/send instead), Dispatch's lane,
-// GitHub's lane and the CI lane (publisherLanes), every Legion wake subject (bus.IsLegionWakeSubject) and the
-// listener's own lanes, the kept, resume and takeover ones, and sends the envelope. A role topic
+// GitHub's lane, the CI lane and the github_rate lane (publisherLanes), every Legion wake subject
+// (bus.IsLegionWakeSubject) and the listener's own lanes, the kept, resume and takeover ones, and
+// sends the envelope. A role topic
 // is forwarded to its holder, answered once confirmed or when publishDeliveryWindow from the
 // request's arrival has passed
 // (sendToRole in confirmed.go); a topic the stream captures is answered once the stream stored it,
@@ -1912,14 +1920,14 @@ func publisherSourceRefusal(source string) string {
 // is the listener's. Like the send route, it answers through record, which writes this route's one
 // line per request with the answer; a confirmed send answers through it too.
 //
-// A publish to a topic the stream captures that the stream answers as a duplicate - a repeat under
-// the same idempotency_key, which the route makes the dedupe key publish.<key> and publishes under
-// that key's message id whatever its form (bus.PublishAckByKeyOn), or one whose dedupe key names
-// its event (contracts.DedupeKeyNamesTheUpstreamEvent) - stored nothing new, and is answered 200 with
-// duplicate and the copy the stream holds, read back at the sequence the verdict named
-// (publishHeld), as the send route answers its own repeat: never the envelope built for the
-// repeat, whose event_id no stored message carries. A copy that cannot be read is the 503 with
-// Retry-After: 1 under storedCopyUnreadablePrefix.
+// A publish to a topic the stream captures can repeat under the same idempotency_key, which the
+// route publishes under the message id of publish.<key> regardless of the key's form
+// (bus.PublishAckByKeyOn). Without idempotency_key, the message id uses the topic and either a
+// dedupe key that names its event, a Legion daemon outbox key with a hash of the row's content
+// (bus.MsgIDKey), or the envelope's own event id. When the stream reports a duplicate, the route
+// answers 200 with duplicate and the stored copy at the sequence the stream named (publishHeld),
+// never the new envelope, whose event_id the stream did not store. If the copy cannot be read,
+// the route answers 503 with Retry-After: 1 under storedCopyUnreadablePrefix.
 //
 // After local validation, a message whose envelope is past the server's max payload is the 413
 // refuseTooLargeToPublish writes, before any bus request or sender charge. For a message within
@@ -2008,15 +2016,16 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 		}
-		// Source dispatch and source github are their publishers' own (publisherLanes): a session
-		// reads a message under either as that publisher's, so the route takes neither from any
-		// caller, on any topic. Of the refusals of the topic, only those of a field that needs a
-		// role topic (keep_for, connected_only, dispatch_post) answer before this one. The
-		// publishes under source dispatch it takes are Dispatch's own, from Dispatch's verified
-		// principal alone: its delivery of a post, which refuseDispatchPost took from that
-		// principal above, and a role publish with a keep time. A Legion daemon's token may ask
-		// for a keep time too (parseKeepFor), and that makes no publish Dispatch's: its source
-		// dispatch is refused here. Source github is refused whatever the body carries.
+		// Source dispatch, source github and source legion-daemon are their publishers' own
+		// (publisherSources): a session reads a message under each as that publisher's, so the route
+		// takes none from any caller, on any topic. Of the refusals of the topic, only those of a
+		// field that needs a role topic (keep_for, connected_only, dispatch_post) answer before this
+		// one. The publishes under source dispatch it takes are Dispatch's own, from Dispatch's
+		// verified principal alone: its delivery of a post, which refuseDispatchPost took from that
+		// principal above, and a role publish with a keep time. A Legion daemon's token may ask for
+		// a keep time too (parseKeepFor), and that makes no publish Dispatch's: its source dispatch
+		// is refused here. Source github and source legion-daemon are refused whatever the body
+		// carries.
 		fromDispatch := dispatchFieldRefusal(r, d.dispatchPrincipal, "source") == ""
 		takenFromDispatch := request.Source == "dispatch" && fromDispatch && (request.DispatchPost != nil || keepFor > 0)
 		if !takenFromDispatch {
@@ -2057,14 +2066,15 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "cannot publish to agent topics; use /v1/messages/send for direct agent messages")
 			return
 		}
-		// Dispatch's lane, GitHub's lane and the CI lane are refused by name, as the agent topics
-		// are: a reader of each takes an event there as its publisher's own, and on the listener
-		// beside envoy-dispatch and on the webhook listener no grant refuses a caller of this route
-		// the lane (publisherLanes).
-		for _, lane := range publisherLanes {
-			if strings.HasPrefix(request.Topic, lane.prefix) {
+		// Dispatch's lane, GitHub's lane, the CI lane and the github_rate lane are refused by name,
+		// as the agent topics are: a reader of each takes an event there as its publisher's own,
+		// and on the listener beside envoy-dispatch and on the webhook listener no grant refuses a
+		// caller of this route the lane (publisherLanes). Each lane's publishers write it straight
+		// to NATS with their own users: the github_rate lane's are Dispatch and each Legion daemon.
+		for _, prefix := range publisherLanes {
+			if strings.HasPrefix(request.Topic, prefix) {
 				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
-					"cannot publish to "+lane.prefix+" topics; "+lane.publisher+" alone publishes that lane: publish it straight to NATS with the lane's own user", "topic")
+					"cannot publish to "+prefix+" topics; its publishers write that lane straight to NATS with their own users, and this route writes none of it", "topic")
 				return
 			}
 		}
@@ -2239,11 +2249,13 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if reportsPublishBusCalls() {
 			logger.Info("listener publish entering bus call", slog.String("topic", item.Topic))
 		}
-		// A publish that names its idempotency_key is stored once under it whatever the key's form,
-		// as a send is. An explicit dedupe_key keeps the event id's message id (bus.StoredMsgID): the
-		// daemon's state message names its outbox row there, a sequence of its own store, which a
-		// replaced store counts again from 1 on the same topic, so a stored-once rule would drop that
-		// store's new message as the old one's repeat.
+		// Only an explicit idempotency_key promises one message per key, regardless of content.
+		// Otherwise PublishAckOn uses bus.StoredMsgID. That includes the content for Legion daemon
+		// outbox keys so a new row with different bytes cannot be mistaken for a retry, and keeps
+		// the event id's message id for any other explicit dedupe_key: the daemon's state message
+		// names its outbox row there, a sequence of its own store, which a replaced store counts
+		// again from 1 on the same topic, so a stored-once rule would drop that store's new message
+		// as the old one's repeat.
 		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
 			if request.IdempotencyKey != "" {
 				return d.client.PublishAckByKeyOn(ctx, item, jetStream)
