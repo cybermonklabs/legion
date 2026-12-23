@@ -96,6 +96,9 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 		// Made right after the probe, which leaves its plan's error to the plan, and answered where
 		// the write plans, after the close's own refusals.
 		moveAtCall := closeMoveAtCall(call)
+		if moveAtCall != nil {
+			return moveAtCall, nil
+		}
 		if err := refuseP0BeforeSettlement(ctx, q, call.writer, key, read.p0); err != nil {
 			return nil, err
 		}
@@ -103,9 +106,6 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 			if err := s.unauthorizedCloseRefusal(ctx, q, call, read); err != nil {
 				return nil, err
 			}
-		}
-		if moveAtCall != nil {
-			return moveAtCall, nil
 		}
 	}
 	if _, err := planBoardMove(ctx, q, call); err != nil {
@@ -176,6 +176,9 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 	// Made right after patchLabelsOf, which leaves the cap to it, and answered where the write
 	// sets the row's labels, after the refusals below.
 	mergeRefusal := patchLabelsMergeRefusal(call, read, before)
+	if mergeRefusal != nil {
+		return nil, mergeRefusal
+	}
 	plan := issueWritePlanOfPatch(call, read, before)
 	authority, labelController, err := s.patchStatusRights(ctx, q, call, before, plan, labels, labelsAfter, reopen)
 	if err != nil {
@@ -199,9 +202,6 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 		if err := refuseAdvancesRevision(heldAdvances, before.AdvancesRevision, input.AdvancesRevision, read.advances); err != nil {
 			return nil, err
 		}
-	}
-	if mergeRefusal != nil {
-		return nil, mergeRefusal
 	}
 	var documents *ruleAtCall
 	if closing || reopening {
