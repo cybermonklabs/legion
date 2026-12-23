@@ -544,6 +544,7 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 	}
 	if cp, ok := ce.(core.Checkpoint); ok {
 		s.rebase(cp.CoversTo)
+		s.forget(cp.CoversTo)
 	}
 	return nil
 }
@@ -621,6 +622,20 @@ func (s *session) rebase(coversTo int64) {
 		i = len(s.since)
 	}
 	s.since = slices.Clone(s.since[i:])
+}
+
+// forget drops what the session keeps of each call the core let go at a checkpoint, which covered
+// its reply and its result, and of each failed reply the checkpoint covered: no later event names
+// them. So these maps hold the window's calls, not every call of a lease held for long.
+func (s *session) forget(coversTo int64) {
+	held := make(map[core.CallID]bool, len(s.state.Calls))
+	for _, c := range s.state.Calls {
+		held[c.ID] = true
+	}
+	maps.DeleteFunc(s.planned, func(id core.CallID, _ event.ToolPlanned) bool { return !held[id] })
+	maps.DeleteFunc(s.replyCalls, func(id core.CallID, _ event.Item) bool { return !held[id] })
+	maps.DeleteFunc(s.startedOn, func(id core.CallID, _ string) bool { return !held[id] })
+	maps.DeleteFunc(s.terminal, func(seq int64, _ core.Fault) bool { return seq <= coversTo })
 }
 
 // catchUp reads the log after the newest seq fed and feeds each event in order. While a model call

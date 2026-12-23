@@ -12,8 +12,10 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
+	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -144,5 +146,54 @@ func TestACompiledInCallPastItsDeadlineIsATimeoutResult(t *testing.T) {
 	res := decode[event.ToolResult](t, r.await(sid, "the call's result", kind(event.KindToolResult)))
 	if res.Status != event.StatusTimeout || !res.Result.IsError || res.Refused {
 		t.Fatalf("the hanging call's result is %+v, want a timeout", res)
+	}
+}
+
+// A checkpoint that covers a call's reply and result lets the driver forget the call: its plan, its
+// reply item and its executor. A call still open at the checkpoint is kept. Control: a driver that
+// keeps every call it read for the lease holds c1 after the checkpoint that covered it.
+func TestACheckpointLetsTheDriverForgetTheCallsItCovered(t *testing.T) {
+	t.Parallel()
+	d, err := New(Config{Log: struct{ sessionlog.Log }{}, Owner: "unit", Agents: func(string) ([]byte, string, error) { return nil, "", nil },
+		Executor: func(context.Context, string) (executor.Commander, error) { return nil, sessionlog.ErrNoExecutor }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &session{d: d, id: uuid.New(), lease: &lease{epoch: 1}, planned: map[core.CallID]event.ToolPlanned{},
+		replyCalls: map[core.CallID]event.Item{}, startedOn: map[core.CallID]string{}, terminal: map[int64]core.Fault{}}
+	s.apply(core.Opened{})
+	feed := func(seq int64, k event.Kind, body any) {
+		t.Helper()
+		ev := mustEvent(t, k, event.AuthorDriver, body)
+		ev.Seq, ev.Epoch = seq, 1
+		if err := s.feed(ev, false, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	turn := func(from int64, turn int, id string) {
+		args := json.RawMessage(`{"command":"true"}`)
+		feed(from, event.KindInput, event.Input{DeliveryID: id, Source: event.SourceACP, Wake: true, Items: []event.Item{event.Text(event.RoleUser, "go")}})
+		feed(from+1, event.KindTurnStarted, event.TurnStarted{Turn: turn, InputSeqs: []int64{from}})
+		feed(from+2, event.KindModelReply, event.ModelReply{Turn: turn, Step: 1, Model: "m",
+			Items: []event.Item{{Type: event.ItemFunctionCall, CallID: id, Name: "bash", Arguments: string(args)}}})
+		feed(from+3, event.KindToolPlanned, event.ToolPlanned{Turn: turn, CallID: id, Name: "bash", Args: args, Placement: event.PlacementExecutor})
+		feed(from+4, event.KindToolStarted, event.ToolStarted{CallID: id, ExecutorID: "x"})
+	}
+	kept := func() int { return len(s.planned) + len(s.replyCalls) + len(s.startedOn) }
+	turn(1, 1, "c1")
+	feed(6, event.KindToolResult, event.ToolResult{CallID: "c1", Status: event.StatusOK, Result: event.TextResult("ok", false)})
+	feed(7, event.KindModelReply, event.ModelReply{Turn: 1, Step: 2, Model: "m"})
+	feed(8, event.KindTurnEnded, event.TurnEnded{Turn: 1, Code: event.CodeDone, InputSeqs: []int64{1}})
+	if kept() != 3 {
+		t.Fatalf("before the checkpoint the driver keeps %v, %v, %v; want c1's", s.planned, s.replyCalls, s.startedOn)
+	}
+	feed(9, event.KindCheckpoint, event.Checkpoint{Method: event.MethodShake, CoversToSeq: 8, CoreState: core.EncodeState(s.state)})
+	if kept() != 0 {
+		t.Fatalf("after a checkpoint that covered c1 the driver keeps %v, %v, %v; want nothing", s.planned, s.replyCalls, s.startedOn)
+	}
+	turn(10, 2, "c2")
+	feed(15, event.KindCheckpoint, event.Checkpoint{Method: event.MethodShake, CoversToSeq: 11, CoreState: core.EncodeState(s.state)})
+	if kept() != 3 {
+		t.Fatalf("after a checkpoint below the open c2 the driver keeps %v, %v, %v; want c2's", s.planned, s.replyCalls, s.startedOn)
 	}
 }

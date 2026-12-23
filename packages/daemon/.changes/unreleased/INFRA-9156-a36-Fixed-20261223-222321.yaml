@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  Harness drivers let a closed session with a waiting input go, bound compiled-in tools with a
+  deadline and a panic boundary, skip notices of sessions another driver holds, judge the lease
+  fence after the row lock, and drop call state a checkpoint covered. A call follower retries
+  what it cannot read and then ends visibly; `legion-harness run` exits when its driver stops, and
+  a gateway whose commit notices stop ends its serving.
+time: 2026-12-23T22:23:21Z
+custom:
+    Issue: INFRA-9156
