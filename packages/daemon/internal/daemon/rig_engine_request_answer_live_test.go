@@ -110,8 +110,14 @@ func testEngineRequestAnswer(t *testing.T) {
 	decision := engineevent.EngineWorkDecisionRequest{RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1,
 		ExpectedRevision: revision, AuthorityEpoch: new(int64(1)), ObligationIDs: []string{}, Defer: []engineevent.EngineObligationDeferral{}, Actions: []json.RawMessage{}}
 	refused := send(http.MethodPost, "/work-record/decisions", decision, architect, http.StatusConflict)
+	var refusalRevision int64
+	if err := db.QueryRow(t.Context(), `select seq from events where issue_key=$1 and type='request.answered'
+		and engine_payload->'payload'->>'request_id'=$2`, key, decision.RequestID).Scan(&refusalRevision); err != nil {
+		t.Fatal(err)
+	}
 	var answer engineevent.EngineHTTPAnswer
-	if err := json.Unmarshal(refused, &answer); err != nil || answer.Reason == nil || *answer.Reason != "authority_stale" || answer.CurrentRevision != revision {
+	if err := json.Unmarshal(refused, &answer); err != nil || answer.Reason == nil || *answer.Reason != "authority_stale" ||
+		answer.CurrentRevision != refusalRevision || refusalRevision <= revision {
 		t.Fatalf("the old architect was not fenced: %s (%v)", refused, err)
 	}
 	decision.RequestID, decision.AuthorityEpoch = uuid.NewString(), new(int64(2))
