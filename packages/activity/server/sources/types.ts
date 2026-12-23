@@ -25,6 +25,7 @@ export interface SessionKey {
 
 export interface IntervalRevision extends SessionKey {
   revision: string;
+  certified?: boolean;
 }
 
 export interface MembershipRecord extends SessionKey {
@@ -46,6 +47,7 @@ export interface IntervalRecord extends SessionKey {
   to: number;
   state: string;
   classifier: string;
+  revision?: string;
 }
 
 export interface MarkerRecord {
@@ -83,6 +85,7 @@ export interface TranscriptRecord extends TranscriptCursor {
 }
 
 export interface Sources {
+  sessionCertification?: true;
   changedSessions?(cut: ReadCut, signal: AbortSignal): AsyncIterable<SessionKey>;
   intervalRevisions?(cut: ReadCut, signal: AbortSignal): AsyncIterable<IntervalRevision>;
   issues(cut: ReadCut, signal: AbortSignal): AsyncIterable<IssueRecord>;

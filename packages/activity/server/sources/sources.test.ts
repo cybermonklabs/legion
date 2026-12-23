@@ -16,7 +16,8 @@ async function collect<T>(rows: AsyncIterable<T>) {
 
 async function fixture(
   run: (source: Sources, requests: FormData[]) => Promise<void>,
-  issues: unknown[] = []
+  issues: unknown[] = [],
+  revisions: unknown[] = []
 ) {
   const requests: FormData[] = [];
   const server = Bun.serve({
@@ -28,6 +29,18 @@ async function fixture(
       const sql = String(form.get("query"));
       if (sql.replaceAll("\r\n", "\n") === queries.issues)
         return new Response(issues.map((row) => JSON.stringify(row)).join("\n"));
+      if (sql.replaceAll("\r\n", "\n") === queries.intervalRevisions)
+        return new Response(revisions.map((row) => JSON.stringify(row)).join("\n"));
+      if (sql.replaceAll("\r\n", "\n") === queries.intervals)
+        return Response.json({
+          host,
+          sessionId,
+          from: cut.from,
+          to: cut.to,
+          state: "model",
+          classifier: "fixture",
+          revision: "19000000000000001",
+        });
       const rows = sql.includes("events.session_intervals_lag")
         ? [
             {
@@ -257,6 +270,66 @@ test("only a clean interval frontier can certify a historical selection", async 
       { host: "fixture-no-coverage", state: "unknown", completeThrough: undefined },
       { host: "fixture-lagging", state: "partial", completeThrough: undefined },
       { host: "fixture-held", state: "partial", completeThrough: undefined },
+    ]);
+  });
+});
+
+test("keeps per-session certification distinct from host lag", async () => {
+  const lagging = "fixture-lagging";
+  await fixture(
+    async (source) => {
+      const signal = new AbortController().signal;
+      expect(source.sessionCertification).toBe(true);
+      const coverage = await source.coverage(cut, signal);
+      expect(
+        coverage.find((row) => row.source === "intervals" && row.host === lagging)?.state
+      ).toBe("partial");
+      const revisions = source.intervalRevisions;
+      if (!revisions) throw new Error("The source does not report interval revisions.");
+      expect(await collect(revisions(cut, signal))).toEqual([
+        { host: lagging, sessionId: "current", revision: "10", certified: true },
+        { host: lagging, sessionId: "stale-load", revision: "11", certified: false },
+        { host: lagging, sessionId: "stale-epoch", revision: "12", certified: false },
+      ]);
+    },
+    [],
+    [
+      { host: lagging, sessionId: "current", revision: "10", certified: 1 },
+      { host: lagging, sessionId: "stale-load", revision: "11", certified: 0 },
+      { host: lagging, sessionId: "stale-epoch", revision: "12", certified: 0 },
+    ]
+  );
+});
+
+test("refuses an interval revision without a certification decision", async () => {
+  await fixture(
+    async (source) => {
+      const revisions = source.intervalRevisions;
+      if (!revisions) throw new Error("The source does not report interval revisions.");
+      await expect(collect(revisions(cut, new AbortController().signal))).rejects.toThrow(
+        "The activity store returned an invalid interval revision row."
+      );
+    },
+    [],
+    [{ host, sessionId, revision: "10" }]
+  );
+});
+
+test("raw interval rows carry the exact classifier revision used to read them", async () => {
+  await fixture(async (source) => {
+    const rows = await collect(
+      source.intervals({ ...cut, sessions: [{ host, sessionId }] }, new AbortController().signal)
+    );
+    expect(rows).toEqual([
+      {
+        host,
+        sessionId,
+        from: cut.from,
+        to: cut.to,
+        state: "model",
+        classifier: "fixture",
+        revision: "19000000000000001",
+      },
     ]);
   });
 });

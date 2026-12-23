@@ -462,6 +462,106 @@ test("uses the positive interval frontier, not the diagnostic timestamp, to clip
   }
 });
 
+test("measures certified sessions on a pending host without counting stale intervals", async () => {
+  const model = openModel(":memory:", migrations);
+  const sources = fixture();
+  const frontier = t + 3 * minute;
+  const sessions = [
+    ["lag", "certified", "model", t + 140_000],
+    ["lag", "stale", "stalled", span.to],
+    ["good", "certified", "tool", span.to],
+  ] as const;
+  sources.sessionCertification = true;
+  sources.intervalRevisions = async function* () {
+    yield { host: "lag", sessionId: "certified", revision: "1", certified: true };
+    yield { host: "lag", sessionId: "stale", revision: "1", certified: false };
+    yield { host: "good", sessionId: "certified", revision: "1", certified: false };
+  };
+  sources.memberships = async function* () {
+    for (const [host, sessionId] of sessions) {
+      yield {
+        issueKey: "DEMO-2",
+        host,
+        sessionId,
+        title: null,
+        role: "worker",
+        startedAt: t,
+        endedAt: span.to,
+        evidence: ["title"],
+      };
+    }
+  };
+  sources.intervals = async function* () {
+    for (const [host, sessionId, state, to] of sessions) {
+      yield { host, sessionId, from: t, to, state, classifier: "v1", revision: "1" };
+    }
+  };
+  sources.transcriptSpans = async function* () {
+    yield { host: "lag", sessionId: "certified", from: t, to: span.to };
+  };
+  sources.coverage = async () => [
+    { source: "intervals", host: "lag", through: span.to, state: "partial", detail: "Pending." },
+    { source: "intervals", host: "good", through: span.to, state: "complete", detail: null },
+    { source: "transcripts", host: "lag", through: frontier, state: "complete", detail: null },
+    { source: "transcripts", host: "good", through: span.to, state: "complete", detail: null },
+  ];
+  try {
+    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh);
+    expect(
+      model.db
+        .query("SELECT state FROM intervals WHERE host = 'lag' AND session_id = 'stale'")
+        .get()
+    ).toEqual({ state: "stalled" });
+
+    const handle = createHandler(routes({ model, sources }));
+    const get = (path: string) =>
+      handle(new Request(`http://localhost/api/${path}`, { headers: header }));
+    const detail = `root=DEMO-1&issue=DEMO-2&generation=${id}`;
+    const earlier = timelineSchema.parse(
+      await (await get(`timeline?root=DEMO-1&${window}`)).json()
+    );
+    const work = {
+      timeByState: { model: 80_000, outside_classifier: 40_000 },
+      partialWorkSessions: 2,
+      activityThrough: "2025-01-01T00:03:00.000Z",
+    };
+    expect(earlier.totals).toMatchObject({ sessions: 3, ...work });
+    expect(earlier.issues.rows.find(({ key }) => key === "DEMO-2")).toMatchObject(work);
+    expect(earlier.receipt.coverage).toContainEqual(
+      expect.objectContaining({
+        source: "intervals",
+        host: "lag",
+        state: "partial",
+        detail: expect.stringContaining("Pending."),
+      })
+    );
+    const roles = rolesSchema.parse(await (await get(`timeline/roles?${detail}&${window}`)).json());
+    expect(roles.roles).toMatchObject([{ role: "worker", ...work }]);
+    const rows = sessionsSchema.parse(
+      await (await get(`timeline/sessions?${detail}&role=worker&${window}`)).json()
+    ).sessions.rows;
+    expect(rows).toMatchObject([
+      { host: "good", sessionId: "certified", timeByState: null, partialWorkSessions: 1 },
+      { host: "lag", sessionId: "certified", ...work, partialWorkSessions: 0 },
+      { host: "lag", sessionId: "stale", timeByState: null, partialWorkSessions: 1 },
+    ]);
+
+    const laterWindow = window.replace("00:03:00.000", "00:03:00.001");
+    const later = summarySchema.parse(
+      await (await get(`overview?root=DEMO-1&${laterWindow}`)).json()
+    );
+    expect(later.totals).toMatchObject({ ...work, partialWorkSessions: 3 });
+    const uncoveredWindow = laterWindow.replace("00:01:00.000", "00:03:00.000");
+    const uncovered = summarySchema.parse(
+      await (await get(`overview?root=DEMO-1&${uncoveredWindow}`)).json()
+    );
+    expect(uncovered.totals).toMatchObject({ ...work, timeByState: null, partialWorkSessions: 3 });
+    expect((await get(`timeline/sessions?${detail}&role=wrong&${window}`)).status).toBe(404);
+  } finally {
+    model.close();
+  }
+});
+
 test("keeps measured time and observed activity when a rolling window extends past a host frontier", async () => {
   const model = openModel(":memory:", migrations);
   const sources = fixture();

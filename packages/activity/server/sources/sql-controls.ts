@@ -37,15 +37,16 @@ const tables: Record<string, string> = {
     ('DEMO-3','DEMO',7,'issue.created','','user',${time(-55)},${time(-50)},${json({ title: "Top level", status: "todo", ancestors: [] })}),
     ('DEMO-4','EXAMPLE',8,'check.finished','','session',${time(-50)},${time(-45)},'{}'),
     ('DEMO-9','DEMO',9,'issue.created','','user',${time(10)},${time(130_000)},${json({ title: "Not observed" })}))`,
-  "transcripts.loads": `values('host String, batch Int32, loaded_at DateTime64(3)',
-    ('${h}',1,${time(0)}),('${h}',2,${time(125_000)}),('${h}',3,${time(140_000)}),
-    ('${other}',1,${time(130_000)}),('fixture-clean',1,${time(119_000)}),('fixture-held',1,${time(119_000)}))`,
+  "transcripts.loads": `values('host String, batch Int32, loaded_at DateTime64(3), _block_number UInt64',
+    ('${h}',1,${time(0)},10),('${h}',2,${time(125_000)},20),('${h}',3,${time(140_000)},30),
+    ('${other}',1,${time(130_000)},40),('fixture-clean',1,${time(119_000)},50),('fixture-held',1,${time(119_000)},60))`,
   "transcripts.resets": `values('host String, batch Int32, session_id String, scope Nullable(String)',
     ('${h}',2,'reset',NULL), ('${h}',2,'${s}','usage'), ('${other}',1,'future-reset',NULL))`,
   "events.session_batches": `values('host String, batch Int32, session_id String',
-    ('${h}',2,'corrected'), ('${h}',2,'${s}'), ('${h}',3,'${s}'), ('${other}',1,'future'))`,
-  "events.session_invalidations": `values('host String, session_id String, at DateTime64(3)',
-    ('${h}','invalidated',${time(115_000)}))`,
+    ('${h}',1,'${s}'), ('${h}',1,'old-comment'), ('${h}',2,'old-comment'), ('${h}',3,'old-comment'),
+    ('${h}',2,'corrected'), ('${h}',2,'${s}'), ('${h}',3,'${s}'), ('${other}',1,'future'), ('${other}',1,'${s}'))`,
+  "events.session_invalidations": `values('host String, session_id String, at DateTime64(3), _block_number UInt64',
+    ('${h}','invalidated',${time(115_000)},70), ('${h}','${s}',${time(7)},10))`,
   "transcripts.load_starts": `values('host String, batch Int32, started_at DateTime64(3)',
     ('${h}',2,${time(124_000)}), ('uncovered',1,${time(2)}), ('fixture-held',2,${time(119_500)}))`,
   "transcripts.messages": `values('host String, session_id String, batch Int32, seq Int64, ts Nullable(DateTime64(3)), role String, kind String, text String, raw_file String, raw_line Int64, source_entry_id Nullable(String), source_entry_row Nullable(Int64)',
@@ -64,13 +65,15 @@ const tables: Record<string, string> = {
   "transcripts.calls": `values('host String, session_id String, batch Int32, call_id String, started_at Nullable(DateTime64(3)), tool Nullable(String), intent Nullable(String), command Nullable(String), rev Int64',
     ('${h}','${s}',3,'call',${time(120_000)},'tool',NULL,'outside',1),
     ('${h}','late-tool',3,'late-call',${time(25)},'tool',NULL,'unobserved replacement',2))`,
-  "events.session_state_sets": `values('host String, session_id String, classifier String, outcome String, version UInt64, intervals Array(Tuple(state String, started_at DateTime64(3), ended_at DateTime64(3), clock String, counted UInt8))',
-    ('${h}','${s}','r-old','ok',1,[('model',${time(8)},${time(900)},'whole',1)]),
-    ('${h}','${s}','r-current','ok',2,[('stalled',${time(8)},${time(900)},'whole',1),('tool_work',${time(900)},${time(1000)},'120',1)]),
-    ('${other}','${s}','r-current','ok',1,[('model',${time(1000)},${time(2000)},'whole',1)]),
-    ('${other}','${s}','r-current','refused',2,[]))`,
+  "events.session_intervals_epochs": "values('epoch UInt64', (6), (7))",
+  "events.session_state_sets": `values('host String, session_id String, classifier String, outcome String, version UInt64, cut_loads Int64, cut_inval Int64, epoch UInt64, intervals Array(Tuple(state String, started_at DateTime64(3), ended_at DateTime64(3), clock String, counted UInt8))',
+    ('${h}','${s}','r-old','ok',1,10,0,6,[('model',${time(8)},${time(900)},'whole',1)]),
+    ('${h}','${s}','r-current','ok',2,30,10,7,[('stalled',${time(8)},${time(900)},'whole',1),('tool_work',${time(900)},${time(1000)},'120',1)]),
+    ('${h}','old-comment','r-current','ok',3,20,0,7,[('model',${time(10)},${time(500)},'whole',1)]),
+    ('${other}','${s}','r-current','ok',1,40,0,7,[('model',${time(1000)},${time(2000)},'whole',1)]),
+    ('${other}','${s}','r-current','refused',2,40,0,7,[]))`,
   "events.session_intervals_lag": `values('host String, cut_taken_at Nullable(DateTime64(3)), held_since Nullable(DateTime64(3)), pending_sessions UInt64, refused_sessions UInt64, commits_above_cut UInt64, invalidations_above_cut UInt64',
-    ('${h}',${time(125_000)},NULL,0,0,0,0),
+    ('${h}',${time(125_000)},NULL,1,0,0,0),
     ('fixture-clean',${time(119_500)},NULL,0,0,0,0),
     ('fixture-held',${time(119_500)},${time(119_500)},2,0,1,0))`,
   "events.stage_visits_public": `values('issue_key String, vid String, stage String, started_at Nullable(DateTime64(3)), result String',
@@ -84,9 +87,9 @@ const localFunctions = new Set(
   `and any argmax argmaxif arraydistinct arrayexists arrayfilter arrayjoin arraypushback arrayzip
    as assumenotnull cast coalesce concat count countif distinct empty extract from
    fromunixtimestamp64milli groupuniqarray has hex if ifnull in isnull join jsonextract jsonextractstring
-   match max maxornull min multiif not nullif on or over qualify select sha256 startswith substringutf8
-   sum toint64 tojsonstring tostartofminute tostring touint64 tounixtimestamp64milli tuple upper
-   where`.split(/\s+/)
+   match max maxif maxornull min multiif not nullif on or over qualify select sha256 startswith substringutf8
+   sum toint64 tojsonstring tostartofminute tostring touint8 touint64 tounixtimestamp64milli tuple upper
+   where with`.split(/\s+/)
 );
 
 export function fixtureQuery(sql: string, params: BoundParameters): string {

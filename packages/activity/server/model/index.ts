@@ -74,8 +74,15 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   try {
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     migrate(db, migrations);
-    for (const [table, columns] of Object.entries(tables))
-      db.run(`CREATE TEMP TABLE stage_${table} (${columns}) STRICT`);
+    for (const [table, columns] of Object.entries(tables)) {
+      const prefix =
+        table === "interval_revisions"
+          ? "certified INTEGER NOT NULL, "
+          : table === "intervals"
+            ? "revision TEXT, "
+            : "";
+      db.run(`CREATE TEMP TABLE stage_${table} (${prefix}${columns}) STRICT`);
+    }
     db.run(`CREATE TEMP TABLE changed_sessions (
       host TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (host, session_id)
     ) WITHOUT ROWID, STRICT`);
@@ -94,6 +101,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const transcriptCoverageReady = db.query<{ ready: number }, []>(
     "SELECT transcript_coverage_ready AS ready FROM generation"
   );
+  const certificationReady = db.query(
+    "SELECT 1 FROM coverage WHERE source = 'session interval coverage'"
+  );
   const checkpoint =
     db.query(`UPDATE generation SET id = ?, start_at = ?, end_at = ?, observed_at = ?,
     published_at = ?, refresh_error = NULL, transcript_coverage_ready = 1`);
@@ -111,7 +121,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const ancestor = db.query("INSERT OR IGNORE INTO stage_issue_ancestors VALUES (?, ?)");
   const membership = db.query("INSERT INTO stage_memberships VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
   const activity = db.query("INSERT INTO stage_activity VALUES (?, ?, ?, ?)");
-  const interval = db.query("INSERT INTO stage_intervals VALUES (?, ?, ?, ?, ?, ?)");
+  const interval = db.query("INSERT INTO stage_intervals VALUES (?, ?, ?, ?, ?, ?, ?)");
   const span = db.query("INSERT INTO stage_spans VALUES (?, ?, ?, ?)");
   // Zero-length points at both span bounds expose the gaps before, between, and after classified intervals.
   const deriveOutside = db.query(`INSERT INTO stage_outside_intervals
@@ -131,7 +141,21 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       ) AS previous_end FROM ranges
     )
     SELECT host, session_id, previous_end, lo FROM gaps WHERE previous_end < lo`);
-  const revision = db.query("INSERT INTO stage_interval_revisions VALUES (?, ?, ?)");
+  const revision = db.query("INSERT INTO stage_interval_revisions VALUES (?, ?, ?, ?)");
+  const certifySessions = db.query(`INSERT INTO stage_session_work_coverage
+    SELECT r.host, r.session_id, max(c.through) FROM stage_interval_revisions r
+    JOIN stage_coverage c ON c.host = r.host AND c.source = 'transcripts' AND c.through IS NOT NULL
+    WHERE r.certified = 1 AND NOT EXISTS (
+      SELECT 1 FROM stage_intervals i WHERE i.host = r.host AND i.session_id = r.session_id
+        AND i.revision IS NOT r.revision
+    ) AND (
+      EXISTS (SELECT 1 FROM stage_intervals i WHERE i.host = r.host AND i.session_id = r.session_id)
+      OR (?1 AND NOT EXISTS (
+        SELECT 1 FROM changed_sessions d WHERE d.host = r.host AND d.session_id = r.session_id
+      ) AND EXISTS (
+        SELECT 1 FROM session_work_coverage c WHERE c.host = r.host AND c.session_id = r.session_id
+      ))
+    ) GROUP BY r.host, r.session_id`);
   const marker = db.query("INSERT INTO stage_markers VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
   const coverage = db.query("INSERT INTO stage_coverage VALUES (?, ?, ?, ?, ?, ?)");
   let refreshing = false;
@@ -237,12 +261,13 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           operation = "reading classifier revisions";
           for await (const row of sources.intervalRevisions(cut, signal)) {
             signal.throwIfAborted();
-            revision.run(row.host, row.sessionId, row.revision);
+            revision.run(row.certified === true ? 1 : 0, row.host, row.sessionId, row.revision);
           }
         }
         const delta =
           previous &&
           transcriptCoverageReady.get()?.ready === 1 &&
+          (!sources.sessionCertification || certificationReady.get() !== null) &&
           sources.changedSessions &&
           from >= previous.from &&
           from <= previous.to &&
@@ -319,7 +344,15 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           operation = "reading classifier intervals";
           for await (const row of sources.intervals(sessionCut, signal)) {
             signal.throwIfAborted();
-            interval.run(row.host, row.sessionId, row.from, row.to, row.state, row.classifier);
+            interval.run(
+              row.revision ?? null,
+              row.host,
+              row.sessionId,
+              row.from,
+              row.to,
+              row.state,
+              row.classifier
+            );
           }
           if (sources.transcriptSpans) {
             operation = "reading transcript spans";
@@ -330,6 +363,18 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             operation = "measuring time outside the classifier";
             deriveOutside.run(from, to);
           }
+        }
+        if (sources.sessionCertification) {
+          operation = "certifying measured sessions";
+          certifySessions.run(delta === null ? 0 : 1);
+          coverage.run(
+            "session interval coverage",
+            null,
+            null,
+            "unknown",
+            "Activity counts time only when a session's classification covers its imported inputs.",
+            null
+          );
         }
         const apply: WriteGeneration[] = [];
         operation = "preparing surface data";

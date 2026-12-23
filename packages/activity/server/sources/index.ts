@@ -37,11 +37,15 @@ const membership = session.extend({
   evidence: z.array(z.enum(["title", "folder", "parent", "claim"])),
 });
 const activity = session.extend({ at: integer, count: integer.refine((n) => n > 0) });
+const revisionId = text.regex(/^\d+$/);
 const interval = session
-  .extend({ from: integer, to: integer, state: key, classifier: key })
+  .extend({ from: integer, to: integer, state: key, classifier: key, revision: revisionId })
   .refine((row) => row.from < row.to);
 const span = session.extend({ from: integer, to: integer }).refine((row) => row.from < row.to);
-const revision = session.extend({ revision: text.regex(/^\d+$/) });
+const revision = session.extend({
+  revision: revisionId,
+  certified: z.union([z.literal(0), z.literal(1)]).transform((value) => value === 1),
+});
 const marker = z.object({
   issueKey: key,
   id: key,
@@ -129,6 +133,7 @@ export function createSources(env: NodeJS.ProcessEnv = process.env): Sources {
   }
 
   return {
+    sessionCertification: true,
     issues(cut, signal) {
       return read(queries.issues, parameters(cut), decoder("issue", issue), signal);
     },

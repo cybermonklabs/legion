@@ -44,6 +44,7 @@ export class TimelineRead {
   private readonly bucketCount: number;
   private readonly scoped: string;
   private readonly bindings: Bindings;
+  private readonly sessionCertification: boolean;
 
   constructor(
     private readonly db: Database,
@@ -51,6 +52,9 @@ export class TimelineRead {
   ) {
     const { from, to } = selection;
     this.receipt = selection.receipt;
+    this.sessionCertification = this.receipt.coverage.some(
+      ({ source }) => source === "session interval coverage"
+    );
     if (to - from < activityResolutionMs) {
       this.receipt.coverage.push({
         source: "activity buckets",
@@ -73,6 +77,10 @@ export class TimelineRead {
 
   private metrics(population: string, values: Bindings, density: boolean): Map<string, Measures> {
     const base = `WITH RECURSIVE ${this.scoped}, population AS (${population})`;
+    const workJoin = this.sessionCertification
+      ? "session_work_coverage w USING (host, session_id)"
+      : "host_coverage h USING (host)";
+    const workThrough = this.sessionCertification ? "w.complete_through" : "h.interval_through";
     const result = new Map<string, Measures>();
     for (const {
       rowKey,
@@ -82,9 +90,11 @@ export class TimelineRead {
     } of this.all<CoverageCounts>(
       `${base}, ${hostCoverage}
       SELECT rowKey, count(*) AS sessions,
-        count(*) FILTER (WHERE interval_through IS NULL OR interval_through < $to) AS partialWorkSessions,
-        CASE WHEN count(*) = count(transcript_through) THEN min(transcript_through) END AS activityThrough
-      FROM population LEFT JOIN host_coverage USING (host) GROUP BY rowKey`,
+        count(*) FILTER (WHERE ${workThrough} IS NULL OR ${workThrough} < $to) AS partialWorkSessions,
+        CASE WHEN count(*) = count(h.transcript_through) THEN min(h.transcript_through) END AS activityThrough
+      FROM population LEFT JOIN host_coverage h USING (host)
+      ${this.sessionCertification ? `LEFT JOIN ${workJoin}` : ""}
+      GROUP BY rowKey`,
       values
     )) {
       result.set(rowKey, {
@@ -117,10 +127,10 @@ export class TimelineRead {
     }
     const stateTotals = new Map<string, [string, number][]>();
     for (const row of this.all<{ rowKey: string; state: string; ms: number }>(
-      `${base}, ${hostCoverage}, measured AS MATERIALIZED (
-        SELECT p.*, min($to, c.interval_through) AS work_to
-        FROM population p JOIN host_coverage c USING (host)
-        WHERE c.interval_through > $from
+      `${base}${this.sessionCertification ? "" : `, ${hostCoverage}`}, measured AS MATERIALIZED (
+        SELECT p.*, min($to, ${workThrough}) AS work_to
+        FROM population p JOIN ${workJoin}
+        WHERE ${workThrough} > $from
       )
       SELECT p.rowKey, i.state, sum(min(i.end_at, p.work_to) - max(i.start_at, $from)) AS ms
       FROM measured p JOIN intervals i USING (host, session_id)

@@ -33,7 +33,14 @@ On a rolling event window, the new tail can require reads even without a new imp
 The writer replaces affected session rows rather than adding counts to the prior generation.
 It compares interval revisions separately because the classifier can finish after the import checkpoint advances.
 A transcript host without a held load certifies imports through its last committed load, even if the selected window ends later.
-A host with no held load, pending or refused sessions, or changes above the classifier cut certifies intervals through the earlier of that load and the classifier cut.
+The host interval receipt reports the earlier of its last observed load and the published classifier cut.
+That host boundary is complete only without held loads, pending or refused sessions, and inputs above the cut.
+Per-session interval certification does not require the host's lag to be zero.
+The session needs a positive committed load block observed before the generation cutoff.
+Its newest classifier revision must be successful, use the active epoch, and cover its latest committed load block and any invalidation block.
+The published lag view counts pending sessions only for inputs at or below the published global cuts (or all inputs when no cut exists).
+An input above a published cut can invalidate a session's certificate without increasing the pending count.
+Raw interval rows identify the exact classifier revision they came from; a certificate for a different revision cannot cover those rows.
 An uncertified part of the window is unknown, not zero work or activity.
 These frontiers certify the imports the store knows about, not that every native transcript has arrived.
 The generation observation bounds committed transcript imports and public Dispatch receipts.

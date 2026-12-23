@@ -26,7 +26,10 @@ A title, folder, or parent link does not say when work belonged to an issue.
 A bucket counts sessions with recorded activity, not agents simultaneously at work.
 The source preserves counts per minute and the first and last event times in each minute.
 Windows shorter than a minute do not show activity density because the source can omit interior events.
-State totals retain the classifier's labels and stop at each host's last verified interval time.
+State totals retain the classifier's labels.
+The writer checks each session's classifier revision against the committed transcript inputs and active classifier epoch.
+It counts a session's intervals only when the published rows match that revision.
+Other pending sessions on the same host do not disqualify a certified session.
 Rows and totals report how many linked sessions have incomplete interval coverage.
 Transcript coverage has its own cutoff because imports and interval classification advance separately.
 A missing interval read does not mean zero work.

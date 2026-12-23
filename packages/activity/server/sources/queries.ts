@@ -142,16 +142,44 @@ export const queries = {
   ARRAY JOIN if(firstAt = lastAt, [(firstAt, n)], [(firstAt, toUInt64(n - 1)), (lastAt, toUInt64(1))]) AS point
   ORDER BY host, sessionId, at`,
 
-  intervalRevisions: `SELECT toString(host) AS host, session_id AS sessionId, toString(max(version)) AS revision
-  FROM events.session_state_sets FINAL
-  WHERE (host, session_id) IN (SELECT host, session_id ${memberRows})
-  GROUP BY host, session_id ORDER BY host, sessionId`,
+  // Unlike the published pending count, certification must include inputs above the published cuts.
+  intervalRevisions: `WITH
+    (SELECT maxOrNull(epoch) FROM events.session_intervals_epochs) AS active_epoch,
+    member_batches AS (
+      SELECT host, batch, session_id FROM events.session_batches
+      WHERE (host, session_id) IN ${memberPairs}
+    ), committed AS (
+      SELECT host, batch, toInt64(_block_number) AS block, loaded_at FROM transcripts.loads
+      WHERE (host, batch) IN (SELECT host, batch FROM member_batches)
+    ), latest_load AS (
+      SELECT b.host AS host, b.session_id AS session_id, max(l.block) AS latest_block,
+        maxIf(l.block, l.loaded_at < ${observed}) AS observed_block
+      FROM member_batches AS b INNER JOIN committed AS l ON (b.host, b.batch) = (l.host, l.batch)
+      GROUP BY b.host, b.session_id
+    ), latest_invalidation AS (
+      SELECT host, session_id, maxOrNull(toInt64(_block_number)) AS latest_block
+      FROM events.session_invalidations WHERE (host, session_id) IN ${memberPairs}
+      GROUP BY host, session_id
+    ), latest_state AS (
+      SELECT host, session_id, max(version) AS latest_version,
+        argMax(tuple(toString(outcome), cut_loads, cut_inval, epoch), version) AS proof
+      FROM events.session_state_sets FINAL WHERE (host, session_id) IN ${memberPairs}
+      GROUP BY host, session_id
+    )
+    SELECT toString(s.host) AS host, s.session_id AS sessionId, toString(s.latest_version) AS revision,
+      toUInt8(ifNull(s.proof.1 = 'ok' AND s.proof.4 = active_epoch
+        AND l.observed_block > 0 AND s.proof.2 >= l.latest_block
+        AND (isNull(v.latest_block) OR s.proof.3 >= v.latest_block), 0)) AS certified
+    FROM latest_state AS s
+    LEFT JOIN latest_load AS l ON (s.host, s.session_id) = (l.host, l.session_id)
+    LEFT JOIN latest_invalidation AS v ON (s.host, s.session_id) = (v.host, v.session_id)
+    ORDER BY host, sessionId`,
 
   intervals: `SELECT toString(host) AS host, session_id AS sessionId,
     toUnixTimestamp64Milli(i.started_at) AS \`from\`, toUnixTimestamp64Milli(i.ended_at) AS \`to\`,
-    toString(i.state) AS state, toString(classifier) AS classifier
+    toString(i.state) AS state, toString(classifier) AS classifier, toString(version) AS revision
   FROM (
-    SELECT host, session_id, classifier, intervals, outcome
+    SELECT host, session_id, classifier, intervals, outcome, version
     FROM events.session_state_sets FINAL WHERE (host, session_id) IN ${pairs}
     QUALIFY version = max(version) OVER (PARTITION BY host, session_id)
   ) ARRAY JOIN intervals AS i

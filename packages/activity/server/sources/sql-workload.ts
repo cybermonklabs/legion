@@ -163,6 +163,25 @@ export async function runSqlWorkload(read: ReadSql) {
         [other, s, new Date(at + 1000).toISOString(), ["parent"]],
       ]
     );
+    const certified = sessions.find(({ host, sessionId }) => host === h && sessionId === s);
+    assert(certified);
+    assert.deepEqual(certified.timeByState, { outside_classifier: 92, stalled: 892 });
+    assert.equal(certified.partialWorkSessions, 0);
+    const staleSelection = new URLSearchParams(details);
+    staleSelection.set("root", "DEMO-2");
+    staleSelection.set("issue", "DEMO-2");
+    const staleResponse = await get("/api/timeline/sessions", staleSelection);
+    assert.equal(staleResponse.status, 200);
+    const staleRows = sessionsSchema.parse(await staleResponse.json()).sessions.rows;
+    assert.deepEqual(
+      staleRows.map(({ host, sessionId, timeByState, partialWorkSessions }) => [
+        host,
+        sessionId,
+        timeByState,
+        partialWorkSessions,
+      ]),
+      [[h, "old-comment", null, 1]]
+    );
     const markers = await get("/api/timeline/markers", details);
     assert.equal(markers.status, 200);
     assert.deepEqual(
@@ -262,10 +281,15 @@ export async function runSqlWorkload(read: ReadSql) {
         ({ host, sessionId }) => [host, sessionId]
       ),
       [
-        ...["corrected", "deleted", "invalidated", "membership-only", "reset", s].map((session) => [
-          h,
-          session,
-        ]),
+        ...[
+          "corrected",
+          "deleted",
+          "invalidated",
+          "membership-only",
+          "old-comment",
+          "reset",
+          s,
+        ].map((session) => [h, session]),
         ["uncovered", "farm"],
       ]
     );
@@ -284,7 +308,21 @@ export async function runSqlWorkload(read: ReadSql) {
     assert.equal(sourceMarkers[1]?.href, "dispatch://DEMO-1/artifact/fixture");
     assert.equal(sourceMarkers[1]?.label, "Current label");
 
+    assert.equal(sources.sessionCertification, true);
+    assert(sources.intervalRevisions);
+    assert.deepEqual(
+      await Array.fromAsync(sources.intervalRevisions({ ...sqlCut, previous: null }, signal)),
+      [
+        { host: h, sessionId: "old-comment", revision: "3", certified: false },
+        { host: h, sessionId: s, revision: "2", certified: true },
+        { host: other, sessionId: s, revision: "2", certified: false },
+      ]
+    );
+
     const coverage = await sources.coverage({ ...sqlCut, previous: null }, signal);
+    const pending = coverage.find((row) => row.source === "intervals" && row.host === h);
+    assert.equal(pending?.state, "partial");
+    assert.equal(pending.completeThrough, undefined);
     for (const source of ["transcripts", "intervals"]) {
       const clean = coverage.find((row) => row.source === source && row.host === "fixture-clean");
       assert.equal(clean?.state, "partial");

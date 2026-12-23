@@ -26,6 +26,8 @@ export const tables = {
   ...tablesAtCore001,
   outside_intervals: `host TEXT NOT NULL, session_id TEXT NOT NULL, start_at INTEGER NOT NULL, end_at INTEGER NOT NULL,
     PRIMARY KEY (host, session_id, start_at)`,
+  session_work_coverage: `host TEXT NOT NULL, session_id TEXT NOT NULL, complete_through INTEGER NOT NULL,
+    PRIMARY KEY (host, session_id)`,
 } as const;
 
 export const tableColumns: Record<keyof typeof tables, string> = {
@@ -38,6 +40,7 @@ export const tableColumns: Record<keyof typeof tables, string> = {
   markers: "issue_key, id, at, kind, label, href, host, session_id",
   coverage: "source, host, through, state, detail, complete_through",
   outside_intervals: "host, session_id, start_at, end_at",
+  session_work_coverage: "host, session_id, complete_through",
 };
 
 const core: Migration = {
@@ -74,8 +77,13 @@ const transcriptCoverage: Migration = {
   `,
 };
 
+const sessionWorkCoverage: Migration = {
+  id: "core.006",
+  sql: `CREATE TABLE session_work_coverage (${tables.session_work_coverage}) STRICT;`,
+};
+
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
-  const registered = [core, transcriptCoverage, ...migrations];
+  const registered = [core, transcriptCoverage, sessionWorkCoverage, ...migrations];
   const ids = new Set<string>();
   for (const { id } of registered) {
     if (ids.has(id)) throw new Error(`Duplicate migration: ${id}`);

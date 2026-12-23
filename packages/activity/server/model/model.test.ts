@@ -309,3 +309,49 @@ test("a readonly WAL connection sees the old snapshot during publication and adv
     model.close();
   }
 });
+
+test("records each host-qualified interval proof only if that version was read", async () => {
+  const model = openModel(":memory:");
+  const data: Sources = {
+    ...source(),
+    sessionCertification: true,
+    async *intervalRevisions() {
+      yield { host: "lagging", sessionId: "valid", revision: "11", certified: true };
+      yield { host: "lagging", sessionId: "pending", revision: "11", certified: false };
+      yield { host: "lagging", sessionId: "raced", revision: "12", certified: true };
+      yield { host: "unknown", sessionId: "valid", revision: "11", certified: true };
+    },
+    async *intervals() {
+      for (const [host, sessionId, revision] of [
+        ["lagging", "valid", "11"],
+        ["lagging", "pending", "11"],
+        ["lagging", "raced", "13"],
+        ["unknown", "valid", "11"],
+      ] as const)
+        yield { host, sessionId, from: 10, to: 30, state: "model", classifier: "r1", revision };
+    },
+    async coverage() {
+      return [
+        { source: "transcripts", host: "lagging", through: 95, state: "partial", detail: null },
+        {
+          source: "intervals",
+          host: "lagging",
+          through: 90,
+          state: "partial",
+          detail: "one pending",
+        },
+      ];
+    },
+  };
+  try {
+    await model.refresh(data, first, signal());
+    expect(
+      model.db.query("SELECT host, session_id, complete_through FROM session_work_coverage").all()
+    ).toEqual([{ host: "lagging", session_id: "valid", complete_through: 95 }]);
+    expect(
+      model.db.query("SELECT source FROM coverage WHERE source = 'session interval coverage'").get()
+    ).not.toBeNull();
+  } finally {
+    model.close();
+  }
+});
