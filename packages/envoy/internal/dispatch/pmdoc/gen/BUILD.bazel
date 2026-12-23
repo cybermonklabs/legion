@@ -1,9 +1,8 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/go:module_proxy.bzl", "go_module_proxy")
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
-load(":differential.bzl", "pmdoc_base_module_files", "pmdoc_differential_base", "pmdoc_differential_head")
+load(":differential.bzl", "pmdoc_differential_base", "pmdoc_differential_head")
 
 # Job test-x86_64: `bun run check` (gen.ts renders the corpus through the proof editor and compares
 # each fixture and schema copy it writes with the committed one in the pmdoc package). It reads and
@@ -135,18 +134,7 @@ pmdoc_differential_head(
         "//packages/envoy/internal/dispatch/pmdoc:differential_go_srcs",
     ],
     base = "@pmdoc_base//:base",
-    proxy = ":differential_head_proxy",
-)
-
-# The modules the envoy module's go.mod and go.sum name (bazel/go/module_proxy.bzl): the head's
-# build reads no other module's, so a change to another module's go.mod or go.sum leaves it as it
-# is.
-go_module_proxy(
-    name = "differential_head_proxy",
-    srcs = [
-        "//packages/envoy:go.mod",
-        "//packages/envoy:go.sum",
-    ],
+    proxy = "@pmdoc_head_proxy//:proxy",
 )
 
 # The base's build: the change base's state and, where it has a base, pmdoc's test binary from the
@@ -155,23 +143,8 @@ go_module_proxy(
 pmdoc_differential_base(
     name = "differential_base",
     base = "@pmdoc_base//:base",
-    proxy = ":differential_base_proxy",
+    proxy = "@pmdoc_base_proxy//:proxy",
     reading = "//packages/envoy/internal/dispatch/pmdoc:differential_test.go",
-)
-
-# The modules the base's go.mod and go.sum name (bazel/go/module_proxy.bzl), which
-# :differential_base downloads only for a base with files. Under the no-base fact or no base the
-# tree has no srcs, and go_module_proxy builds no tree of no srcs, so it is manual: a wildcard
-# build (bazel build //...) does not build it alone, and only :differential_base reads it.
-go_module_proxy(
-    name = "differential_base_proxy",
-    srcs = [":differential_base_module_files"],
-    tags = ["manual"],
-)
-
-pmdoc_base_module_files(
-    name = "differential_base_module_files",
-    base = "@pmdoc_base_modules//:base",
 )
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).

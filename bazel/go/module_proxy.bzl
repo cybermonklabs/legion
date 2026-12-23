@@ -148,12 +148,21 @@ go_workspace_skeleton = repository_rule(
 )
 
 def _fetch_go_module_proxy(rctx):
+    base_files = None
+    if rctx.attr.base_state:
+        state = rctx.read(rctx.attr.base_state).strip()
+        if state in ("none", "unset"):
+            return _write_proxy_archive(rctx)
+        if state != "base":
+            fail("%s: unexpected manifest base state %r" % (rctx.name, state))
+        base_files = rctx.path(rctx.attr.base_state).dirname.get_child("files")
     for name in rctx.attr.srcs:
         source = Label(name)
         if source.repo_name or source.name.split("/")[-1] not in ("go.work", "go.work.sum", "go.mod", "go.sum"):
             fail("%s: expected a workspace or module file of the main repository, got %s" % (rctx.name, name))
         relative = source.package + "/" + source.name if source.package else source.name
-        rctx.file("src/" + relative, rctx.read(source), executable = False)
+        manifest = rctx.path(str(base_files) + "/" + relative) if base_files else source
+        rctx.file("src/" + relative, rctx.read(manifest), executable = False)
     go = _host_go(rctx)
     downloader = rctx.path(rctx.attr._downloader)
     pinned = rctx.path(rctx.attr._pinned)
@@ -185,6 +194,9 @@ def _fetch_go_module_proxy(rctx):
     )
     if result.return_code:
         fail("%s: module download exited %d\n%s\n%s" % (rctx.name, result.return_code, result.stdout, result.stderr))
+    return _write_proxy_archive(rctx)
+
+def _write_proxy_archive(rctx):
     _zip_repository_directory(rctx, "modules", "modules.zip")
     for path in ["imports", "modules", "src", "worker-drops.txt"]:
         rctx.delete(path)
@@ -201,6 +213,7 @@ unpack_go_module_proxy(
 go_module_proxy_repository = repository_rule(
     implementation = _fetch_go_module_proxy,
     attrs = {
+        "base_state": attr.label(allow_single_file = True, doc = "Optional change_base state file. Read srcs from its files/ tree for a real base."),
         "srcs": attr.string_list(mandatory = True, doc = "Canonical labels of workspace and module files."),
         "skeleton": attr.label(allow_single_file = [".zip"], doc = "The imports the workspace graph test reads."),
         "worker_dockerfile": attr.label(allow_single_file = True, doc = "The Dockerfile defining the worker build list."),
