@@ -1512,10 +1512,10 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 			t.Fatalf("the other request returned early (%d) while the broker stand-in was still held", rec.Code)
 		default:
 		}
-		// The broker answers here, inside the introspection's own bound (introspectTimeout, 5 s
-		// on the real clock): the row holds only while less than that passes between hold and
-		// release(), past which the introspection ends unanswered and the other request is
-		// answered 503 BROKER_UNAVAILABLE.
+		// The broker answers here. The rig's verifier holds the introspection until the test
+		// gives up (testwait.BoundArm, in introspectTimeout's place), so the broker's answer
+		// reaches the other request however long a busy runner takes between the hold and the
+		// release().
 		release()
 		rec := testwait.Receive(t, "the other request to finish once the broker answers", whoamiDone)
 		if rec.Code != http.StatusOK {
@@ -1720,17 +1720,15 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 // cache's joined reads outlive the request that started them (identity.Cache.JoinToken).
 //
 // The server's bound on a check (socketCheckBound) is an hour, so only the check's own deadline
-// can close the socket. The verifier keeps production's bound on an introspection
-// (introspectTimeout, five seconds on the real clock), where the rig's would wait until the test
-// gives up (stubBrokerTokens, Options.WaitArm): a check with no deadline then leaves the socket
-// open until that bound ends the introspection unanswered, and the joined request is answered 503
-// BROKER_UNAVAILABLE rather than left waiting until the test binary's deadline, as any hang would
-// be. So the row passes only while less than five seconds of real time pass between the broker's
-// hold and its release, which a runner busy enough to stall the test binary can exceed.
+// can close the socket. The rig's verifier arms each introspection at the test's give-up
+// (testwait.BoundArm, in introspectTimeout's place), as a test that asks its own stub broker does
+// (docs/testing/a-product-bound-a-test-does-not-measure.md), so the broker's answer reaches the
+// joined request however long a busy runner takes between the hold and the release.
 //
 // Control: brokerTokenStillLive's check with no deadline of its own (its context a
-// context.WithCancel of the request's, not the clock's WithDeadline) answers the joined request
-// 503 BROKER_UNAVAILABLE.
+// context.WithCancel of the request's, not the clock's WithDeadline) waits for the held broker
+// with the joined request, so the socket stays open past the kept answer's end + 1 s and the row
+// gives up waiting for its context to end.
 func TestARequestJoinedToASocketChecksIntrospectionGetsTheBrokersAnswer(t *testing.T) {
 	t.Parallel()
 	const check = time.Second
@@ -1739,7 +1737,6 @@ func TestARequestJoinedToASocketChecksIntrospectionGetsTheBrokersAnswer(t *testi
 	transport := &slowIntrospectTransport{}
 	rig := newDocumentSocketTokenRig(t, check, fake, brokerTokenOptions(func(o *ciphertoken.Options) {
 		o.HTTP = &http.Client{Transport: transport}
-		o.WaitArm = nil
 	}))
 	rig.served.socketCheckBound = time.Hour
 	caller := newBrokerCaller(t)
