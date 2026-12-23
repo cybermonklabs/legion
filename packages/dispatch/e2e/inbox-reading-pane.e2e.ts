@@ -64,7 +64,6 @@ import { answerTo, pendingWrites, watchWrites } from "./keyed-writes";
 import {
   expectReadWhileHeld,
   holdIssuePatches,
-  inboxAnswerAsks,
   inboxRead,
   logReads,
   savesEnded,
@@ -257,9 +256,8 @@ async function openQuestionInColumns(context: BrowserContext, askId: string) {
   return { card, page, row };
 }
 
-/** Whether a list answer of the one Inbox read holds no ask `askId`. */
 function omitsAsk(body: unknown, askId: string): boolean {
-  return !inboxAnswerAsks(body).some((ask) => ask.id === askId);
+  return Array.isArray(body) && !body.some((ask: { id: string }) => ask.id === askId);
 }
 
 function retractQuestion(askId: string, reason = "No longer needed.") {
@@ -1774,7 +1772,7 @@ test("an approval whose document changed after the Inbox drew it stores no revie
     // From here every read of the Inbox waits, so the head keeps the revision it drew while the
     // Verification document takes version 3 and the request moves to it.
     let held = 0;
-    await page.route(inboxRead, async (route) => {
+    await page.route("**/api/v1/inbox", async (route) => {
       held += 1;
       await release.promise;
       await route.continue();

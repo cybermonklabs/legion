@@ -884,19 +884,19 @@ const INBOX_COUNT_QUIET_MS = 500;
 const INBOX_COUNT_PENDING = "[data-inbox-count-pending]";
 
 /** Whether a request to `url` feeds the shell's one Inbox number
- *  (`web/src/features/inbox/useInboxCount.ts`) or moves it. The reads are its two parts: the one
- *  Inbox read (`GET /api/v2/me/inbox`: its counts alone off the Inbox, `?shape=counts`, asked once
- *  `/auth/whoami` says the viewer is a person, and its list on the Inbox page and in its drawer,
- *  whose counts the number takes), and the pending credential requests the viewer may still
- *  decide. The writes are the viewer's own read state under `/api/v1/me/`: the broadcast page's
- *  read mark (`PUT /api/v1/me/agents/{session}/state`, `useMarkShownRepliesRead` in
- *  `web/src/features/agents/unread.ts`) is one, and the reads under that prefix answer the number's
- *  refresh too. */
+ *  (`web/src/features/inbox/useInboxCount.ts`) or moves it. The reads are its three parts: the
+ *  count of the asks waiting on the viewer (`GET /api/v1/me/asks/waiting-count`, asked once
+ *  `/auth/whoami` says the viewer is a person), the pending credential requests the viewer may
+ *  still decide, and the unread total of `GET /api/v1/me/replies`. No page's number reads the
+ *  Inbox's own list (`GET /api/v1/inbox`), which only the Inbox page and its drawer read. The
+ *  writes are the viewer's own read state under `/api/v1/me/`: the broadcast page's read mark
+ *  (`PUT /api/v1/me/agents/{session}/state`, `useMarkShownRepliesRead` in
+ *  `web/src/features/agents/unread.ts`) is one, and the reads under that prefix, the waiting
+ *  count among them, answer the number too. */
 function feedsInboxCount(url: string): boolean {
   const { pathname } = new URL(url);
   return (
     pathname === "/api/v1/credential-requests" ||
-    pathname === "/api/v2/me/inbox" ||
     pathname === "/auth/whoami" ||
     pathname.startsWith("/api/v1/me/")
   );

@@ -36,27 +36,17 @@ const PUBLISH_COUNTS =
   "`recipients` counts other subscribed sessions, including stopped sessions. " +
   "`recipients_connected` counts recipients with live registrations, not checked connections. Missing counts mean unknown, not zero.";
 
-/**
- * Describe storage and what it means for a subscribed session.
- */
 const storedDelivery = (stored: string, kinds: readonly string[]): string =>
   `${stored} (${kinds.join(", ")}). A session subscribed when a message is published can receive it ` +
   "after it returns or restarts. Storage does not confirm that anyone read the message.";
 
-/** What a subscription reaches, in envoy_subscribe's text: every kind of topic the stream stores. */
 export const STORED_DELIVERY = storedDelivery(
   "Envoy stores messages on these notification topics",
   STORED_TOPIC_KINDS
 );
 
-// The listener's publish route refuses these topics by name (`publishHandler`): the agent topics,
-// Dispatch's and GitHub's lanes, which no NATS grant can refuse an HTTP caller of a listener whose
-// own user holds one, every Legion wake subject, and the
-// listener's own lanes (`bus.ListenerOwnLaneOf`). So the publish tool lists none of them as stored.
 const PUBLISH_REFUSED_KINDS: readonly string[] = ["agent", "dispatch", "github"];
 
-/** What a publish reaches, in envoy_publish's text: the topics it refuses, and every other kind
- *  of topic the stream stores. */
 export const PUBLISHED_DELIVERY =
   "Use `envoy_send` to message a session directly. " +
   "Envoy refuses publishes under `notifications.agent.`, `notifications.dispatch.`, `notifications.github.` and `notifications.ci.`. " +
@@ -67,7 +57,6 @@ export const PUBLISHED_DELIVERY =
     STORED_TOPIC_KINDS.filter((kind) => !PUBLISH_REFUSED_KINDS.includes(kind))
   )}`;
 
-// A final attempt can fail before sending even if an earlier attempt went out.
 export const NOT_SENT_GUIDE =
   "Retry later if the error says the message was not sent and does not report an uncertain earlier attempt. " +
   "An earlier attempt can store the message even if the last attempt did not send it.";
@@ -118,26 +107,19 @@ const URGENCY_VALUES = EnvelopeSchema.shape.urgency.unwrap().options as unknown 
   "blocking",
 ];
 
-/** What each reply mode asks of the recipient, keyed by every value of EXPECTS_REPLY_VALUES. */
 const EXPECTS_REPLY_MEANINGS: Readonly<Record<`${ExpectsReply}`, string>> = {
   false: "no reply wanted",
   optional: "reply if useful, but nothing waits",
   required: "the sender waits for an answer",
 };
 
-/** Each value of EXPECTS_REPLY_VALUES as JSON, then its meaning: `false (no reply wanted), ...`. */
 const EXPECTS_REPLY_GUIDE = EXPECTS_REPLY_VALUES.map(
   (value) => `${JSON.stringify(value)} (${EXPECTS_REPLY_MEANINGS[`${value}`]})`
 ).join(", ");
 
-/** Message metadata arguments shared by envoy_send and envoy_publish, built on the host's Zod. */
 export function messageMetadataShape<Element extends SchemaNode<Element>>(
   schema: SchemaApi<Element>
 ): ToolArgumentsShape {
-  // Every described Envoy tool field describes last: Oh My Pi's `pi.zod` facade drops a
-  // description attached before `.optional()` on an enum or on a field widened to `unknown` (as
-  // `expects_reply` is there, `zodSchemaApi`'s `literal`), and a model reading the tool's schema
-  // would see no value it may send.
   return {
     in_reply_to: schema.string().optional(),
     supersedes: schema.string().optional(),
@@ -167,7 +149,6 @@ export type MessageMetadataArguments = {
   readonly expires_at?: number;
 };
 
-/** Converts validated tool-wire metadata into the Envoy client's camel-case input. */
 export function toMessageMetadata(args: MessageMetadataArguments): MessageMetadataInput {
   return {
     ...(args.in_reply_to === undefined ? {} : { inReplyTo: args.in_reply_to }),
@@ -200,11 +181,6 @@ export const EnvoyToolOperation = {
 
 export type EnvoyToolOperation = (typeof EnvoyToolOperation)[keyof typeof EnvoyToolOperation];
 
-/**
- * What each operation's arguments parse to. The shapes above validate on the host's Zod and
- * come back untyped, so this is the typed view a host reads after `parse`; keep it in step
- * with the builders.
- */
 export interface ToolArgumentsByOperation {
   readonly subscribe: { readonly topics: readonly string[] };
   readonly unsubscribe: { readonly topics?: readonly string[] };
@@ -387,47 +363,13 @@ export const envoyToolSpecs = [
   },
 ] as const satisfies readonly ToolSpec[];
 
-/**
- * When a stopped session was last seen, from `last_seen` (unix milliseconds), as a UTC instant to
- * the second: `2026-11-02T09:15:00Z`. An instant rather than "4 minutes ago", so the line means
- * the same whenever it is read again, in a transcript a day later included, and a test pins it
- * without a clock.
- */
 function lastSeenText(lastSeen: number): string {
   return `${new Date(lastSeen).toISOString().slice(0, 19)}Z`;
 }
 
-/**
- * What a send says when the listener already held it under this target and idempotency key: the
- * resend stored nothing, so one copy is there and no second one.
- */
 const STORED_ONCE =
   "Envoy stored your first copy with this `idempotency_key`. It did not store another.";
 
-/**
- * The envoy_send confirmation line both hosts show the model.
- *
- * A stopped target has no confirmed receiving connection. Envoy stored the message for the
- * session if it resumes and accepts messages within {@link DELIVERY_DUPLICATE_WINDOW_HOURS} hours.
- * The queued line says `queued`, not `sent`.
- *
- * A `no_receiver` target advertises no conversation delivery mode. The connection probe can time
- * out, so this state does not establish that the session answered. Show the queued result without
- * a registry state.
- *
- * When the result names an unresponsive recipient, show its last registration. Storage is
- * distinct from delivery to the recipient.
- *
- * A `duplicate` answer is a resend of a message the listener already stored under the same
- * idempotency key. It stored nothing this time. A current listener answers the stored copy, whose
- * event id is the first send's, but an older one answers the event id it minted for the resend,
- * which names no stored copy, and the answer does not say which listener wrote it, so the line
- * leaves the id out; the target's state still chooses the verb, because a queued target's one
- * stored copy is waiting rather than delivered.
- *
- * `confirmed` is false only for a listener too old to echo the recipient, which is also too old
- * to answer a state, so the unconfirmed note belongs to the connected line alone.
- */
 export function sendConfirmationText(
   result: {
     readonly envelope: { readonly event_id: string };
@@ -461,29 +403,15 @@ export function sendConfirmationText(
   return `sent ${result.envelope.event_id} to ${result.recipient} (${result.recipientState})${unconfirmed}`;
 }
 
-/**
- * How the line for a taken key says to deliver the message after all, for each tool that can get
- * one: `envoy_send` mints a new idempotency_key when the call names none (its idempotency_key is
- * only for a send that was not confirmed), and `envoy_publish` takes none and mints one for every
- * publish.
- */
 const KEY_TAKEN_AGAIN = {
   envoy_send: "Send it again without an `idempotency_key`. Envoy creates a new key.",
   envoy_publish: "Publish it again. Envoy creates a new key.",
 } as const;
 
-/**
- * The line both hosts show the model for a send or a publish whose idempotency key another
- * sender's message already holds ({@link KeyTakenResult}): nothing was delivered for this caller,
- * and the line names that message's event id so the model does not read the key as its own, and
- * says how `tool` delivers the message after all.
- */
 export function keyTakenText(result: KeyTakenResult, tool: keyof typeof KEY_TAKEN_AGAIN): string {
   return `Not delivered. Another sender's message (${result.keyTaken.eventId}) holds this \`idempotency_key\`. Envoy stored no copy for you. ${KEY_TAKEN_AGAIN[tool]}`;
 }
 
-/** The fields of a key-taken result both hosts hand the model beside {@link keyTakenText}, under
- *  the listener's own snake_case names. */
 export function keyTakenDetails(result: KeyTakenResult) {
   return {
     event_id: result.keyTaken.eventId,
@@ -493,13 +421,6 @@ export function keyTakenDetails(result: KeyTakenResult) {
   } as const;
 }
 
-/**
- * The envoy_publish confirmation line both hosts show the model.
- *
- * A stored-topic response can count other matching sessions and those with live registrations.
- * A role response names the holder only if the caller can see it. Only a kept response with a
- * deadline and a sending session mentions an expiry notice. A bare success does not confirm storage.
- */
 export function publishConfirmationText(
   result: {
     readonly envelope: { readonly event_id: string; readonly topic: string };
@@ -518,7 +439,6 @@ export function publishConfirmationText(
     return `${published}. No other session was subscribed to ${result.envelope.topic}, so none gets the message.`;
   }
   if (result.recipients !== undefined) {
-    // The subscriber and registration counts each have their own singular case.
     const sessions =
       result.recipients === 1 ? "1 other session" : `${result.recipients} other sessions`;
     const live =
@@ -528,9 +448,6 @@ export function publishConfirmationText(
     return `${published} to ${sessions}${live}`;
   }
   const sentences = [`${published}.`];
-  // A kept answer is a success of its own: no live session holds the role, so the listener holds
-  // the message on the role's kept lane and no holder received it. A holder that is not live is
-  // named as one, never as the session that took the message.
   if (result.kept === true) {
     const lapsed = result.keptReason === "holder_lapsed";
     const holder = result.holder === undefined ? "" : ` ${result.holder}`;
@@ -560,9 +477,6 @@ export function publishConfirmationText(
   return sentences.join(" ");
 }
 
-/** The fields of a publish answer both hosts hand the model beside its confirmation line
- *  (`publishConfirmationText`), under the listener's own snake_case names, each one only when the
- *  answer carries it. Each host adds its own fields around them. */
 export function publishResultDetails(
   result: Pick<
     PublishResult,
@@ -590,15 +504,6 @@ export function publishResultDetails(
   };
 }
 
-/**
- * The sessions an `envoy_sessions` call's `machine` argument names, which both hosts filter for
- * themselves: the listener's `/v1/sessions` takes no machine. A session answers for three
- * machines: `host`, where its process runs, `machine_id`, the listener it registered through, and
- * `machine_label`, the machine its launch named for people to find it under, where it named one.
- * A filter naming any one of them is that machine's filter, so a hub's id (`envoy-hub`, `gke`)
- * lists the sessions registered through it, and one owner's pod label lists that owner's pods. No
- * filter — the argument absent or empty — lists them all.
- */
 export function sessionsOnMachine(
   sessions: readonly SessionInfo[],
   machine: string | undefined
@@ -612,22 +517,10 @@ export function sessionsOnMachine(
   );
 }
 
-// The specs are frozen module constants, so each operation's schema is built once and shared;
-// parsing never mutates it.
 const envoyToolSchemas = new Map<EnvoyToolOperation, z.ZodType>();
 
-/**
- * The idempotency key envoy_send takes: the transport's `crypto.randomUUID()`. The listener stores
- * a send once per target and key only for a key of this shape (`MINTED_DEDUPE_KEY_PATTERN`), so a
- * resend under any other key would be a second delivery.
- */
 const SEND_IDEMPOTENCY_KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/**
- * Validates an Envoy tool call on real zod in one pass and returns its typed arguments,
- * or throws a `ToolInputError` naming every problem. Hosts register the tools with
- * lenient argument validation, so this is the single place a bad call is refused.
- */
 export function parseEnvoyToolArguments<Operation extends EnvoyToolOperation>(
   operation: Operation,
   parameters: Record<string, unknown>

@@ -1184,6 +1184,11 @@ function SessionLinks(): ReactNode {
   );
 }
 
+/** The navigation's Agents entry, which wears the unread badge. */
+function agentsLink(): HTMLElement {
+  return screen.getByRole("link", { name: /^Agents/ });
+}
+
 /** Every way the live view's header presence reads: the stream's own state, `Not answering` from
  *  the relay, or `Not in the session list` from the registry. */
 const CONNECTION_LABELS = [
@@ -1232,10 +1237,11 @@ test("the live view shows the session's Dispatch replies to direct messages and 
       keyedAttempt
     )
   );
+  await waitFor(() => expect(agentsLink().textContent).toBe("Agents"));
 });
 
 // A read mark that fails short of Dispatch's verdict is tried again under its key, so one dropped
-// request does not leave the session's replies unread until it replies once more.
+// request does not leave the badge up until the session replies once more.
 test("the live view retries a read mark that failed to save", async () => {
   const putAgentState = answerAgentStates()
     .mockRejectedValueOnce(new ApiError(503, { code: "UNAVAILABLE", error: "restarting" }))
@@ -1250,12 +1256,8 @@ test("the live view retries a read mark that failed to save", async () => {
     putAgentState,
   });
 
-  await waitFor(() => expect(putAgentState).toHaveBeenCalledTimes(2));
-  const [refused, retried] = putAgentState.mock.calls;
-  expect(retried?.[0]).toBe(SESSION);
-  expect(retried?.[1]).toEqual(refused?.[1]);
-  expect(retried?.[2]).toEqual(keyedAttempt);
-  expect(retried?.[2]?.key).toBe(refused?.[2]?.key);
+  await waitFor(() => expect(agentsLink()).toHaveTextContent("New replies 2"));
+  await waitFor(() => expect(agentsLink().textContent).toBe("Agents"));
 });
 
 // A session's stored conversation holds every message sent to it: the viewer's direct messages,

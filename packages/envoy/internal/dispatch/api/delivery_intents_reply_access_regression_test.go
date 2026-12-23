@@ -3,6 +3,8 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -293,14 +295,22 @@ func TestMentionReplyDuringSendUsesTheRelaysPin(t *testing.T) {
 	release()
 }
 
-// A credential scoped to another project cannot read the private project's
-// documents. The message reply route is session-scoped, so its attempt check
-// must not make the message answerable merely because its route names the
-// token's session. The comment route has a separate project-scope gate.
+// A credential that does not read a private project - the token scoped to another project, or the
+// shared token, which lists none - is answered by the sight gate as for a post nobody holds,
+// before either reply route reads the attempt (sightPath), except where the project check holds a
+// project-scoped token's write first: the comment route's PROJECT_SCOPE. A credential that reads
+// the project reaches the attempt checks, which must not make the message answerable merely because
+// its route names the token's session, nor let another session answer the mention.
 func TestUnpinnedPrivateProjectRepliesDoNotUseTheirRouteAsAuthority(t *testing.T) {
 	t.Parallel()
+	const otherSession, otherToken = "ses_other_private", "a-token-of-another-session-naming-the-private-project"
+	// nobodysPost is an id no message and no comment holds.
+	const nobodysPost = "6c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
 	listener := newRoleRouteListener(t)
 	private := newPrivateProjectRig(t, testServerOptions{envoyURL: listener.server.URL})
+	other := liveNamedToken(private.caller.jkt)
+	other.Session, other.Projects = otherSession, []string{privateTestProject}
+	private.broker.Says(otherToken, other)
 	issue := private.issue(t, privateTestProject, "A private delivery", nil)
 	private.makePrivate(t)
 	message := createIssueMessage(t, private.handler, issue, map[string]any{
@@ -319,19 +329,41 @@ func TestUnpinnedPrivateProjectRepliesDoNotUseTheirRouteAsAuthority(t *testing.T
 		t.Fatalf("private mention attempt = session %v state %q reply %v, want unpinned pending", session, state, reply)
 	}
 	body := map[string]any{"attempt": 1, "body": "answer", "actor": map[string]any{"kind": "session", "id": brokerTestSession}}
+	otherBody := map[string]any{"attempt": 1, "body": "answer", "actor": map[string]any{"kind": "session", "id": otherSession}}
 	messagePath := "/api/v1/messages/" + message.ID + "/reply"
 	commentPath := "/api/v1/comments/" + comment.ID + "/reply"
-	replyRefused(t, "the other project's proven session replying to an unpinned private message",
-		private.send(t, scopedToken, http.MethodPost, messagePath, body))
-	replyRefused(t, "the shared token claiming the unpinned private message's session",
-		bearerRequest(t, private.handler, http.MethodPost, messagePath, body))
+	// answeredAsMissing fails t unless the reply send makes to the post id answers the sight gate's
+	// 404 code, exactly as the same reply to an id no post holds answers.
+	answeredAsMissing := func(what, code, path, id string, send func(path string) *httptest.ResponseRecorder) {
+		t.Helper()
+		hidden, missing := send(path), send(strings.Replace(path, id, nobodysPost, 1))
+		if hidden.Code != http.StatusNotFound || responseCode(t, hidden) != code {
+			t.Fatalf("%s: status=%d body=%s, want the sight gate's 404 %s", what, hidden.Code, hidden.Body.String(), code)
+		}
+		if differences := answerDifferences(hidden, missing, strings.NewReplacer(nobodysPost, id)); len(differences) > 0 {
+			t.Fatalf("%s and the same reply to a post nobody holds: %s", what, strings.Join(differences, "; "))
+		}
+	}
+	answeredAsMissing("the other project's proven session replying to an unpinned private message", "MESSAGE_NOT_FOUND", messagePath, message.ID,
+		func(path string) *httptest.ResponseRecorder {
+			return private.send(t, scopedToken, http.MethodPost, path, body)
+		})
+	answeredAsMissing("the shared token claiming the unpinned private message's session", "MESSAGE_NOT_FOUND", messagePath, message.ID,
+		func(path string) *httptest.ResponseRecorder {
+			return bearerRequest(t, private.handler, http.MethodPost, path, body)
+		})
+	replyRefused(t, "the private project's proven session, named by the unpinned private message's route",
+		private.send(t, namingToken, http.MethodPost, messagePath, body))
 	scopedComment := private.send(t, scopedToken, http.MethodPost, commentPath, body)
 	if scopedComment.Code != http.StatusForbidden || responseCode(t, scopedComment) != "PROJECT_SCOPE" {
 		t.Fatalf("the other project's token replying to the private comment: %d %s, want 403 PROJECT_SCOPE", scopedComment.Code, scopedComment.Body.String())
 	}
-	otherBody := map[string]any{"attempt": 1, "body": "answer", "actor": map[string]any{"kind": "session", "id": "ses_other_private"}}
-	replyRefused(t, "another session replying to the unpinned private mention",
-		bearerRequest(t, private.handler, http.MethodPost, commentPath, otherBody))
+	answeredAsMissing("the shared token claiming another session's reply to the unpinned private mention", "COMMENT_NOT_FOUND", commentPath, comment.ID,
+		func(path string) *httptest.ResponseRecorder {
+			return bearerRequest(t, private.handler, http.MethodPost, path, otherBody)
+		})
+	replyRefused(t, "another session's token naming the private project, replying to the unpinned private mention",
+		private.send(t, otherToken, http.MethodPost, commentPath, otherBody))
 	if _, state, reply := rig.messageAttempt(t, message); state != "pending" || reply != nil {
 		t.Fatalf("private message after the refusals = state %q reply %v", state, reply)
 	}

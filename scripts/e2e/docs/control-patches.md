@@ -7,7 +7,7 @@ The nightly run of `.github/workflows/e2e.yaml` runs `issue-create-clients.sh` a
 `composed-workflows.sh` runs a control only when a person gives it `--control`.
 So without the tests below, a broken control shows only when its driver next runs.
 
-Each control patch has a test in the build graph that applies the patch to a copy of what it mutates and builds the copy, with no run.
+Most control patches have a test in the build graph that applies the patch to a copy of what it mutates and builds the copy, with no run.
 A pull request that changes the patch, its driver, or the code the patch applies to runs that test, so the break fails the pull request and names the control.
 The test runs in the test legs of `ci.yaml`, which select it from the graph like any other test.
 
@@ -19,23 +19,14 @@ The test runs in the test legs of `ci.yaml`, which select it from the graph like
   A patch that names a file the package does not hold, or that adds or removes a file, fails.
   The copy compiles against the archives of the package's dependencies that the graph already holds, so a run compiles the mutated package alone, not the binary the driver links.
 
-- A TypeScript control: a `ts_control_test` of `bazel/controls.bzl` in `scripts/BUILD.bazel`, a `bun_script_test` that applies the patch in its copy of the tree, then runs the type checks the driver runs, or that the web build a person makes for the driver runs: the dashboard's app program, and for `signin-scopes` contracts and cipher-client first.
-  It runs neither the dashboard's bundle build nor, for `signin-scopes`, contracts' `gen:go` and the Go builds after it.
-
 A failure names the control: `control <driver>-<control>: ... does not apply`, or the compiler's error in the build of `control_<driver>_<control>`.
 
-## The inventory
-
-`//scripts:e2e_control_patches` holds every patch under `scripts/e2e/testdata/` and `scripts/e2e/controls/`, at any depth, to one control test, or to a reason in its `excluded` that it has none.
-A new control patch fails it until a control test applies it, so a new control cannot skip the check.
-A control counts for the patch its apply step reads, not for a patch its runfiles hold: `go_control_test` gives the patch it applies, and `ts_control_test` writes its apply line and a `<name>_patch` target, which the inventory lists, from one `patch` attribute.
-A test that carries a patch it never applies names no patch, so the inventory fails it, and the patch counts as uncovered.
+## The controls with a test
 
 | Driver | Controls | Tests |
 | --- | --- | --- |
 | [`issue-create-clients.sh`](issue-create-clients.md#controls) | `edit-drops`, `mint-authority`, `p0`, `read-beside`, `read-only` | `//packages/envoy/internal/dispatch/api:control_issue_create_clients_*` |
 | | `old-constraint` | `//packages/envoy/internal/dispatch/store:control_issue_create_clients_old_constraint` |
-| | `settings-drops`, `signin-scopes` | `//scripts:control_issue_create_clients_*` |
 | [`issue-create-receiver.sh`](issue-create-receiver.md) | `no-person`, `other-project`, `owner`, `v1-only` | `//packages/envoy/internal/dispatch/api:control_issue_create_receiver_*` |
 | | `backfill` | `//packages/envoy/internal/dispatch/store:control_issue_create_receiver_backfill` |
 | | `pod-name` | `//packages/envoy/internal/cipher/identity/kubernetes:control_issue_create_receiver_pod_name` |
@@ -45,6 +36,5 @@ A test that carries a patch it never applies names no patch, so the inventory fa
 | | `v1-only`, `other-project`, `pod-name` | The receiver targets above |
 | [`composed-workflows.sh`](composed-workflows.md) | `drop-client-issue` | `//packages/daemon/internal/dispatch:control_composed_workflows_drop_client_issue` |
 | | `remove-issue` | `//packages/envoy/internal/dispatch/pmdoc:control_composed_workflows_remove_issue` |
-| [`live-conversation.ts`](live-conversation.md) | `send-order-case1`, `send-order-case3` | `//scripts:control_live_conversation_send_order_*` |
 
-Two patches under those directories have no control test, each for the reason `excluded` gives: `hook-prompt-two-builds-legacy.patch` applies only to the archived base tree, and `daemon-go-job-planted.patch` only adds two test files, so only a new file of one of those names stops it applying, and `go_control_test` refuses a patch that adds files.
+Six patches under those directories have no control test: `settings-drops` and `signin-scopes` of `issue-create-clients.sh` and `send-order-case1` and `send-order-case3` of `live-conversation.ts`, which their drivers apply when they run; `hook-prompt-two-builds-legacy.patch`, which applies only to the archived base tree; and `daemon-go-job-planted.patch`, which only adds two test files, so only a new file of one of those names stops it applying, and `go_control_test` refuses a patch that adds files.

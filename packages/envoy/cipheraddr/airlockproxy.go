@@ -15,6 +15,14 @@ import (
 // name: a name in a proxy URL reaches a proxy log and a client's own error text.
 const AirlockProxyUser = "agent-secrets"
 
+// PlaceholderPrefix opens every placeholder the broker hands a command in place of a value its
+// proxy holds, of a kind that sets no placeholder_prefix: a kind of the profiles file that sets one
+// opens its placeholders with that prefix in place of this one (proxyrules.Kind.PlaceholderPrefix).
+// internal/cipher/placeholder.Prefix, by which the broker mints and masks placeholders, and
+// packages/daemon's leakguard.TokenChildKeeps, which tells a gh directory's placeholder by its
+// text, read it, so both read one string.
+const PlaceholderPrefix = "agent-secrets-placeholder-"
+
 // NamesAirlockProxy reports whether value, the value of a proxy variable such as HTTPS_PROXY, is
 // an airlock proxy URL: one whose user is AirlockProxyUser, or the user AirlockProxyUserFor writes
 // for one caller, which begins with AirlockProxyUser and a "+". packages/daemon's

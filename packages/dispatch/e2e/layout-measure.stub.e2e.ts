@@ -700,8 +700,8 @@ const LET_GO_AT_POLL = 3;
 // number's mark (`data-inbox-count-pending`), and while a read of the number that the document the
 // page shows sent is in flight, and never for a read of a document the page replaced: such a read
 // stays in `page.requests()` answered by nothing and failed by nothing, and a wait that counted
-// it would never settle. The read here is the number's count read (the one Inbox read's counts,
-// `GET /api/v2/me/inbox?shape=counts`). The replaced document here leaves two such reads: one
+// it would never settle. The read here is the number's count of the asks waiting on the reader
+// (`GET /api/v1/me/asks/waiting-count`). The replaced document here leaves two such reads: one
 // sent before its successor's navigation request, and one sent after it and before the successor
 // commits. The shown document's own read is held first, with no mark on the page; then, with no
 // read in flight, the page's one element carries the mark. The wait must hold through each.
@@ -716,7 +716,7 @@ test("the settle wait of a page answered from routes waits on the Inbox mark and
 }) => {
   const origin = "http://layout-settle.test";
   const html = (read: string) =>
-    `<!doctype html><main>A page</main><script>fetch("/api/v2/me/inbox?shape=counts&read=${read}")</script>`;
+    `<!doctype html><main>A page</main><script>fetch("/api/v1/me/asks/waiting-count?${read}")</script>`;
   // The first load is answered; the reload's document request is held, so the replaced document
   // is still there to send a read after its successor's navigation request.
   const successor = Promise.withResolvers<Route>();
@@ -727,7 +727,7 @@ test("the settle wait of a page answered from routes waits on the Inbox mark and
     else successor.resolve(route);
   });
   const reads: Route[] = [];
-  await page.route(`${origin}/api/v2/me/inbox?*`, (route) => {
+  await page.route(`${origin}/api/v1/me/asks/waiting-count?*`, (route) => {
     reads.push(route);
   });
 
@@ -739,7 +739,7 @@ test("the settle wait of a page answered from routes waits on the Inbox mark and
   // navigation is pending.
   await page.evaluate(() => {
     window.location.reload();
-    setTimeout(() => void fetch("/api/v2/me/inbox?shape=counts&read=after"), 50);
+    setTimeout(() => void fetch("/api/v1/me/asks/waiting-count?after"), 50);
   });
   const held = await successor.promise;
   await expect.poll(() => reads.length).toBe(2);

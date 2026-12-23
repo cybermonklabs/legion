@@ -529,6 +529,23 @@ runtime:
     #                                  # launch that installs nothing, and legion claims suspend,
     #                                  # then legion claims resume, of its claim moves it at once
     #                                  # where the resume installs nothing.
+    #   virtual:                       # optional: microVM issue pods that mount a virtual workspace
+    #                                  # at /vws/workspaces/<owner>/<repo>/<issue>, served by a
+    #                                  # privileged vws sidecar, in place of a checkout. The image
+    #                                  # must hold vwsd at /opt/lattice/bin/vwsd. Refused beside
+    #                                  # microvm.keep_volume: true, which would not keep a virtual
+    #                                  # pod's edits jj has not snapshotted (a-virtual-workspace.md).
+    #     issues: [WIDGETS-12]         # exact issue keys, each named once. Each must run in a microVM.
+    #     repositories: [acme/widgets] # every issue of each. Refused unless type is microvm.
+    #     disk_size: 64Gi              # the raw block device each such pod claims on the microvm
+    #                                  # storage_class. The default is 64Gi.
+    #     listing: whole               # whole or lazy. The default is whole.
+    #     git_cache: https://git-cache-serving.git-cache.svc.cluster.local
+    #                                  # the git cache's base URL (INFRA-4651), which serves each
+    #                                  # repository at /<owner>/<name> and checks each pod's GitHub
+    #                                  # lease; the pod trusts the CA in ConfigMap git-cache-client.
+    #                                  # The default is the value shown.
+    #                                  # A change applies to each issue's next pod.
     # repository_cache:                # the cache pod of each repository a live record names, which every issue pod's feed is
     #   volume: 20Gi                   # filled from before GitHub is asked for the rest: the cache's own volume,
     #   refresh_minutes: 10            # holding a bare clone; how often it fetches GitHub; how long it outlives

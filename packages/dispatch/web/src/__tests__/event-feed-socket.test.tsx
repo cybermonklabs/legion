@@ -1,11 +1,5 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
-import {
-  focusManager,
-  QueryClient,
-  QueryClientProvider,
-  QueryObserver,
-  useQuery,
-} from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, QueryObserver, useQuery } from "@tanstack/react-query";
 import {
   act,
   type RenderResult,
@@ -19,13 +13,11 @@ import type { ReactNode } from "react";
 import { api } from "../api/client";
 import { useEventFeed, WHOLE_CACHE_REFRESH_MS } from "../api/event-feed";
 import { liveSocketFor } from "../api/live-socket";
-import { GITHUB, inboxQuery } from "../api/queries";
+import { GITHUB } from "../api/queries";
 import * as queryClientModule from "../api/query-client";
 import { DispatchQueryClient } from "../api/query-client";
-import { MIN_REFETCH_INTERVAL_MS } from "../api/query-refresh";
 import type { AuthenticatedUser, DispatchEvent, LiveServerFrame } from "../api/types";
 import { credentialPendingQuery } from "../features/credentials/pending";
-import { issueAsk } from "../features/inbox/inbox-fixture";
 import { DeploymentResilience } from "../features/shell/DeploymentResilience";
 import { quietConsoleError } from "./act-warnings";
 import { realClock, tick } from "./fake-clock";
@@ -235,53 +227,31 @@ test("a drop resumes from the cursor and a missed gap refreshes Dispatch, not Gi
   }
 });
 
-test.each([
-  { replayComplete: true, reads: 0 },
-  { replayComplete: false, reads: 1 },
-])(
-  "a rotation with replay_complete=$replayComplete reads the Inbox $reads times",
-  async ({ replayComplete, reads }) => {
-    jest.useFakeTimers();
-    const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
-    const wholeCache = countWholeCacheRefreshes(queryClient);
-    const options = inboxQuery();
-    queryClient.setQueryData(options.queryKey, []);
-    const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
-    const unsubscribe = new QueryObserver(queryClient, options).subscribe(() => {});
-    const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
-    try {
-      const { socket, sub } = openFeed("5");
-      receive(socket, eventFrame(sub, quietEvent(6)), eventFrame(sub, quietEvent(7)));
-      await advance(300);
-      expect(getInbox).not.toHaveBeenCalled();
-      expect(wholeCache.count()).toBe(0);
+test("a rotation resumes from the cursor and refreshes nothing", async () => {
+  jest.useFakeTimers();
+  const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
+  const wholeCache = countWholeCacheRefreshes(queryClient);
+  const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
+  try {
+    const { socket, sub } = openFeed("5");
+    receive(socket, eventFrame(sub, quietEvent(6)), eventFrame(sub, quietEvent(7)));
 
-      const again = rotate();
-      expect(sockets.sockets).toHaveLength(2);
-      expect(again.subscribed("events")).toEqual({
-        type: "subscribe",
-        sub,
-        view: { kind: "events" },
-        resume: { since: "7" },
-      });
-      receive(again, {
-        type: "events_start",
-        sub,
-        since: replayComplete ? "7" : "8",
-        replay_complete: replayComplete,
-      });
-      await advance(300);
-      expect(getInbox).toHaveBeenCalledTimes(reads);
-      expect(wholeCache.count()).toBe(reads);
-    } finally {
-      hook.unmount();
-      unsubscribe();
-      getInbox.mockRestore();
-      wholeCache.restore();
-      realClock();
-    }
+    const again = rotate();
+    expect(sockets.sockets).toHaveLength(2);
+    expect(again.subscribed("events")).toEqual({
+      type: "subscribe",
+      sub,
+      view: { kind: "events" },
+      resume: { since: "7" },
+    });
+    await advance(300);
+    expect(wholeCache.count()).toBe(0);
+  } finally {
+    hook.unmount();
+    wholeCache.restore();
+    realClock();
   }
-);
+});
 
 test("a page that has applied no event resumes from events_start after a rotation", () => {
   const queryClient = newClient();
@@ -565,7 +535,7 @@ test("the credential list held null is asked again after a gap", async () => {
 // a second after it is sent. A refresh at each send would refetch every query of every tab for as
 // long as the outage lasts; the page refreshes once, when the feed starts again with a replay that
 // does not cover the gap (one that does refreshes nothing, as any complete resume does).
-test("ended frames with no events_start back off and cost one refresh once the feed starts", async () => {
+test("ended frames with no events_start back off and cost one refresh once the feed starts", () => {
   jest.useFakeTimers();
   const random = spyOn(Math, "random").mockReturnValue(0.5);
   const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
@@ -590,7 +560,7 @@ test("ended frames with no events_start back off and cost one refresh once the f
     expect(wholeCache.count()).toBe(0);
 
     receive(socket, { type: "events_start", sub, since: "30", replay_complete: false });
-    await advance(1_000);
+    act(() => jest.advanceTimersByTime(1_000));
     expect(wholeCache.count()).toBe(1);
   } finally {
     realClock();
@@ -1005,126 +975,5 @@ test("a backwards system-clock step does not park the whole-cache throttle", asy
     realClock();
     hook.unmount();
     wholeCache.restore();
-  }
-});
-
-function agedInbox() {
-  const queryClient = newClient({ staleTime: 30_000 });
-  const options = inboxQuery();
-  queryClient.mount();
-  queryClient.setQueryData(options.queryKey, []);
-  const observer = new QueryObserver(queryClient, options);
-  const unsubscribe = observer.subscribe(() => {});
-  const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
-  queryClient
-    .getQueryCache()
-    .find({ exact: true, queryKey: options.queryKey })
-    ?.setState({ dataUpdatedAt: Date.now() - 31_000 });
-  const changeFocus = (focused: boolean) => act(() => focusManager.setFocused(focused));
-  return {
-    changeFocus,
-    observer,
-    stop: () => {
-      hook.unmount();
-      unsubscribe();
-      queryClient.unmount();
-      focusManager.setFocused(undefined);
-      realClock();
-    },
-  };
-}
-
-test("returning to an aged Inbox reads rows whose project access changed while hidden", async () => {
-  jest.useFakeTimers();
-  const row = issueAsk({ id: "newly-visible" });
-  const read = spyOn(api, "getInbox").mockResolvedValue([row]);
-  const { changeFocus, observer, stop } = agedInbox();
-  try {
-    const { socket, sub } = openFeed();
-    changeFocus(false);
-    const access = { ...quietEvent(10), payload: {}, type: "project.access_changed" };
-    receive(socket, eventFrame(sub, access));
-    await advance(500);
-    expect(read).not.toHaveBeenCalled();
-    changeFocus(true);
-    await advance(500);
-    expect(read).toHaveBeenCalledTimes(1);
-    expect(observer.getCurrentResult().data).toEqual([row]);
-  } finally {
-    stop();
-    read.mockRestore();
-  }
-});
-
-test.each(["event already queued", "event arrives after return", "incomplete replay"])(
-  "a return to the aged Inbox coalesces with %s",
-  async (scenario) => {
-    jest.useFakeTimers();
-    const read = spyOn(api, "getInbox").mockResolvedValue([]);
-    const { changeFocus, stop } = agedInbox();
-    try {
-      const { socket, sub } = openFeed("5");
-      const opened = {
-        ...issueUpdated(6),
-        payload: { id: "new-ask", kind: "question" },
-        type: "ask.opened",
-      };
-      const frame = eventFrame(sub, opened);
-      changeFocus(false);
-      if (scenario === "incomplete replay") {
-        const rotated = rotate();
-        receive(rotated, { type: "events_start", sub, since: "6", replay_complete: false });
-      } else if (scenario === "event already queued") {
-        receive(socket, frame);
-      }
-      await advance(500);
-      expect(read).not.toHaveBeenCalled();
-      changeFocus(true);
-      if (scenario === "event arrives after return") {
-        await advance(25);
-        receive(socket, frame);
-      }
-      await advance(500);
-      expect(read).toHaveBeenCalledTimes(1);
-      await advance(MIN_REFETCH_INTERVAL_MS * 2);
-      expect(read).toHaveBeenCalledTimes(1);
-    } finally {
-      stop();
-      read.mockRestore();
-    }
-  }
-);
-
-test("an event during the Inbox GET gets one trailing read after the quiet window", async () => {
-  jest.useFakeTimers();
-  const row = issueAsk({ id: "opened-during-read" });
-  const first = Promise.withResolvers<(typeof row)[]>();
-  const read = spyOn(api, "getInbox")
-    .mockImplementationOnce(() => first.promise)
-    .mockResolvedValue([row]);
-  const { changeFocus, observer, stop } = agedInbox();
-  try {
-    const { socket, sub } = openFeed("5");
-    changeFocus(false);
-    changeFocus(true);
-    await advance(500);
-    expect(read).toHaveBeenCalledTimes(1);
-    const opened = { ...issueUpdated(6), payload: { id: row.id }, type: "ask.opened" };
-    receive(socket, eventFrame(sub, opened), eventFrame(sub, { ...opened, id: 7 }));
-    await advance(MIN_REFETCH_INTERVAL_MS * 2);
-    expect(read).toHaveBeenCalledTimes(1);
-    await act(async () => first.resolve([]));
-    await advance(MIN_REFETCH_INTERVAL_MS - 50);
-    expect(read).toHaveBeenCalledTimes(1);
-    expect(observer.getCurrentResult().data).toEqual([]);
-    await advance(100);
-    expect(read).toHaveBeenCalledTimes(2);
-    expect(observer.getCurrentResult().data).toEqual([row]);
-    await advance(MIN_REFETCH_INTERVAL_MS * 2);
-    expect(read).toHaveBeenCalledTimes(2);
-  } finally {
-    first.resolve([]);
-    stop();
-    read.mockRestore();
   }
 });

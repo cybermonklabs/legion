@@ -111,9 +111,6 @@ describe("formatZodIssues", () => {
     ]);
   });
 
-  // The allowed keys of a nested object are its own, not the tool's: a model told its mistyped
-  // `replace` could be `issue, project, artifact, ref, ops, precondition, summary` would retry
-  // the same op.
   test("names the operation's own keys for an unknown key inside a document edit op", () => {
     expect(
       problemsFor("dispatch_doc_edit", {
@@ -127,8 +124,6 @@ describe("formatZodIssues", () => {
     ]);
   });
 
-  // An empty with is how a caller deletes a replace's match on purpose; only a replace that names
-  // no with at all is refused.
   test("passes a replace whose with is empty", () => {
     const schema = dispatchToolSchema(specFor("dispatch_doc_edit"), zodSchemaApi(z), {
       strict: true,
@@ -159,8 +154,6 @@ describe("formatZodIssues", () => {
     ).toEqual(["--option has 9 items; the limit is 8"]);
   });
 
-  // No tool carries a bound on a question: a long one parses here and goes to Dispatch, which
-  // refuses it in its own words when it is longer than the server's bound.
   test("a question longer than the server's bound passes the schema", () => {
     const schema = dispatchToolSchema(specFor("dispatch_ask"), zodSchemaApi(z), { strict: true });
 

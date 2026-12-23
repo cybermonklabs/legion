@@ -1486,20 +1486,22 @@ func TestAReviewOfALeftHeadCannotFenceAReviewOfTheNewHead(t *testing.T) {
 }
 
 // The facts of TestAReviewOfALeftHeadCannotFenceAReviewOfTheNewHead in the order Y X P, with the
-// issue held from reviewing (its reviewer's claim failed) when the push P arrives: the round still
-// stands, as a review delivered during the hold decides it, so the push applies X there, and the
-// retry finds X on the reviewer's row.
+// issue held from reviewing (its reviewer's failed claim held it, as a release before the workflow
+// core took failed workers did: heldByFailure) when the push P arrives: the round still stands, as
+// a review delivered during the hold decides it, so the push applies X there, and the retry finds X
+// on the reviewer's row.
 func TestAReviewOfTheNewHeadDecidesWhenItsPushArrivesDuringAHold(t *testing.T) {
 	t.Parallel()
 	apply, push, base, pool := dismissalFixture(t, false, false)
 	seedDismissalLink(t, pool, base.Repo)
-	raw := applyFactsRaw(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	raw := applyFactsRaw(t, pool, engine)
 	x, y := base, base
 	x.ID, x.CommitID, x.HeadSHA, x.SubmittedAt = 200, headTwo, headTwo, base.SubmittedAt.Add(time.Minute)
 	y.Number, y.ID, y.SubmittedAt = 43, 300, base.SubmittedAt.Add(2*time.Minute)
 	apply(y)
 	apply(x)
-	mustTake(t, "the reviewer's claim fails", raw("claim-failed", intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleReviewer}))
+	heldByFailure(t, pool, engine, "LEGION-208", claim.RoleReviewer, "")
 	if p := issuePhase(t, pool); p != phase.Held {
 		t.Fatalf("setup: after the failed claim the issue is in %s; want held", p)
 	}

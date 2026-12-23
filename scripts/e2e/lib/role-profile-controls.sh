@@ -1,13 +1,5 @@
 # shellcheck shell=bash
-# The negative controls of role-profile-tmux.sh whose driver is built from a changed copy of the
-# checkout: the one change each makes (control_mutation) and the build of its driver
-# (build_control_driver), which role-profile-tmux.sh and scripts/e2e/docs/role-profile-tmux.md's bundle recipe
-# both run. Sourced, never run. The caller defines `note MESSAGE` and `fail MESSAGE` (ends the
-# run) before it calls copy_control_tree or build_control_driver.
 
-# control_mutation CONTROL sets the one change CONTROL's driver is built with, and fails for a
-# control that runs the proof's own driver: mutation_file, below the checkout, is rewritten by the
-# sed script mutation_sed, after which mutation_count of its lines hold mutation_mark.
 control_mutation() {
   case $1 in
     unfiltered-community-skills)
@@ -80,8 +72,6 @@ control_mutation() {
   esac
 }
 
-# copy_control_tree ROOT TREE copies what a driver's build reads of the checkout ROOT, the Go
-# workspace and every module it names, into TREE, an empty directory, with no node_modules.
 copy_control_tree() {
   local root=$1 tree=$2
   (
@@ -99,8 +89,6 @@ copy_control_tree() {
   ) || fail "could not copy the Go workspace of $1 into $2"
 }
 
-# copy_control_plugin_tree ROOT TREE CONTROL stages pi-legion as pack-plugin.sh does.
-# Only CONTROL's behavior changes. The driver reads expectations from ROOT.
 copy_control_plugin_tree() {
   local root=$1 tree=$2 control=$3 source=packages/pi-legion/extensions/legion.ts changed
   (
@@ -138,13 +126,6 @@ copy_control_plugin_tree() {
   note "the $control plugin's change: $(diff "$root/$source" "$changed" | tr '\n' ' ')"
 }
 
-# build_control_driver ROOT TREE CONTROL OUT builds CONTROL's driver, the daemon package's `-tags
-# e2e` test binary, into OUT from TREE, ROOT's copy (copy_control_tree), with CONTROL's one change
-# (control_mutation) made to TREE's copy of mutation_file, which it notes. It fails where other
-# than mutation_count lines of the changed file hold mutation_mark. After the build it puts ROOT's
-# file back, so TREE is ROOT's copy again: the builds of every control read one TREE, and Go's
-# build cache, whose key holds each package's directory for a build without -trimpath, gives the
-# next build every package its change does not reach.
 build_control_driver() {
   local root=$1 tree=$2 control=$3 out=$4 changed
   control_mutation "$control" || fail "the $control control builds no driver of its own"

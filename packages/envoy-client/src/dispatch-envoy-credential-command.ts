@@ -1,23 +1,10 @@
-/**
- * The surface of `dispatch envoy-credential`, a command of the `dispatch` command line that no
- * Dispatch tool spec defines: its name, the sentence `dispatch --help` lists, its help and the
- * parse of its own arguments. The command itself is `dispatch-commands/envoy-credential.ts`.
- *
- * This module imports nothing that imports `@legion/cipher-client`: the docs generator's program
- * is `dispatch-command.ts`'s, which imports this module and holds no cipher-client source.
- */
-
-/** The command word. */
 export const ENVOY_CREDENTIAL_COMMAND = "envoy-credential";
 
-/** What `dispatch --help` lists for the command: the first sentence of its help. */
 export const ENVOY_CREDENTIAL_SENTENCE =
   "Print the authentication headers for one request to the Envoy listener.";
 
-/** Its exit when this machine has no Envoy credential at all: no bearer and no broker route. */
 export const NO_CREDENTIAL = 3;
 
-/** What `dispatch envoy-credential --help` prints. */
 export function envoyCredentialHelp(): string {
   return [
     "Usage: dispatch envoy-credential --method <method> --url <url> [--session <id>]",
@@ -55,7 +42,6 @@ export function envoyCredentialHelp(): string {
   ].join("\n");
 }
 
-/** The flags `argv` sets, or the problem with them. */
 export type ParsedEnvoyCredential =
   | { readonly kind: "help" }
   | {
@@ -66,7 +52,6 @@ export type ParsedEnvoyCredential =
     }
   | { readonly kind: "refused"; readonly problem: string };
 
-/** Reads `argv`, the words after `envoy-credential`. */
 export function parseEnvoyCredentialArgv(argv: readonly string[]): ParsedEnvoyCredential {
   const values: { method?: string; url?: string; session?: string } = {};
   const flags = { "--method": "method", "--url": "url", "--session": "session" } as const;
@@ -86,8 +71,6 @@ export function parseEnvoyCredentialArgv(argv: readonly string[]): ParsedEnvoyCr
     if (value === undefined || value.trim() === "") {
       return { kind: "refused", problem: `${flag} needs a value` };
     }
-    // The URL is kept as given: the caller hands curl these very bytes, so the check reads them
-    // and refuses whitespace rather than checking a trimmed copy.
     values[field] = field === "url" ? value : value.trim();
   }
   if (values.method === undefined) return { kind: "refused", problem: "--method is required" };

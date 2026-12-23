@@ -1,23 +1,8 @@
-/**
- * The surface of `dispatch login --device`, a command of the `dispatch` command line that no
- * Dispatch tool spec defines: its name, the sentence `dispatch --help` lists and its help. The
- * command itself is `dispatch-commands/login.ts`.
- *
- * This module imports nothing: the docs generator's program is `dispatch-command.ts`'s, which
- * imports this module and holds no `@legion/cipher-client` source. So the help writes out the variables and the
- * command that `@legion/cipher-client` names, the scopes a Dispatch sign-in may ask for
- * (`DISPATCH_SIGN_IN_SCOPES`) and the reason's bound (`BROKER_REQUEST_REASON_MAX`) that
- * `@legion/contracts` names.
- */
-
-/** The login's command word. */
 export const LOGIN_COMMAND = "login";
 
-/** What `dispatch --help` lists for the login: the first sentence of its help. */
 export const LOGIN_SENTENCE =
   "Sign this machine in to the secrets broker, or request a scoped Dispatch sign-in.";
 
-/** What `dispatch login --help` prints. */
 export function loginHelp(): string {
   return [
     "Usage: dispatch login --device [--person <address>] [--scope <list>] [--reason <text>]",

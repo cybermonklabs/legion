@@ -804,9 +804,8 @@ for (const coarse of [false, true]) {
       await expect(host).toHaveText("Opened: none. Linked: none. Marked: 0.");
       await expect(selection).toHaveCSS("opacity", "1");
       if (coarse) {
-        // Tap the checkbox's extension, outside its 16 px face.
-        const mark = await box(firstMark);
-        await page.touchscreen.tap(mark.x + mark.width + 4, mark.y + mark.height / 2);
+        // The label owns the touch hit area; the checkbox still reports the resulting state.
+        await selection.locator("label").tap();
       } else {
         await first.focus();
         await page.keyboard.press("Tab");

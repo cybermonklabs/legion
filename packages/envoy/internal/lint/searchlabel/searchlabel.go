@@ -40,8 +40,6 @@ import (
 // to another owner outside Allowed, and each entry of Allowed that moves nothing.
 var Analyzer = newAnalyzer(Allowed)
 
-// newAnalyzer is the rule over allowed, the writers of Columns that move no item to another
-// project: the module's own (Allowed), or a test's.
 func newAnalyzer(allowed map[string]string) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:     "searchlabel",
@@ -67,19 +65,12 @@ var Columns = map[string][]string{
 // statement as package sqltext names it ("Recv.Name" for a method) or, outside any function, the
 // package-level value; each with the reason.
 var Allowed = map[string]string{
-	// moveRows points a restored ask at its block in the spec of the same issue it was asked on
-	// (issueRestore.spec is that issue's), so the ask's project stays the issue's.
 	"internal/dispatch/docs/decision_restore.go: issueRestore.moveRows": "an ask moves to a block of its own issue's spec",
 }
 
-// The words of each pattern are apart by \s+, so its source folds to no move of its own; on a
-// folded statement, whose whitespace is one space, \s+ and \s? read that space.
 var (
-	// update matches the head of an update of a table of Columns up to its set, the table its
-	// first group; setEnd ends its set list.
-	update = regexp.MustCompile(`\bupdate\s+(?:only\s+)?(?:public\.)?(` + strings.Join(slices.Sorted(maps.Keys(Columns)), "|") + `)\b(?:\s+(?:as\s+)?\w+)?\s+set\s+`)
-	setEnd = regexp.MustCompile(`\b(?:where|from|returning)\b|;`)
-	// columnWrite matches, for each table, an entry of a set list that writes one of its columns.
+	update      = regexp.MustCompile(`\bupdate\s+(?:only\s+)?(?:public\.)?(` + strings.Join(slices.Sorted(maps.Keys(Columns)), "|") + `)\b(?:\s+(?:as\s+)?\w+)?\s+set\s+`)
+	setEnd      = regexp.MustCompile(`\b(?:where|from|returning)\b|;`)
 	columnWrite = func() map[string]*regexp.Regexp {
 		writes := make(map[string]*regexp.Regexp, len(Columns))
 		for table, columns := range Columns {
@@ -87,7 +78,6 @@ var (
 		}
 		return writes
 	}()
-	// guarded is each column of Columns.
 	guarded = func() map[string]bool {
 		names := map[string]bool{}
 		for _, columns := range Columns {
@@ -115,7 +105,6 @@ func Moves(statement string) bool {
 	return false
 }
 
-// relabel is what a move does before it is allowed.
 const relabel = "a search scoped to a project tests the item's project label first, so a move that leaves the label behind hides the item from its new project's searches. " +
 	"Relabel the moved items' rows of search_items in the move's transaction, then name the writer in searchlabel.Allowed with the reason"
 
@@ -167,8 +156,6 @@ func run(pass *analysis.Pass, allowed map[string]string) error {
 	return nil
 }
 
-// setCalls is each call in file of a function named set whose first argument is a string literal
-// naming a column of Columns.
 func setCalls(file *ast.File) []*ast.CallExpr {
 	var calls []*ast.CallExpr
 	ast.Inspect(file, func(node ast.Node) bool {

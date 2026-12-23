@@ -12,10 +12,8 @@
  *  `inbox-drawer.e2e.ts`, `inbox-reading-pane.e2e.ts`); this module holds no row. */
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { MeInbox } from "@legion/contracts/dispatch-api-v2";
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
 
-import type { InboxRow } from "../web/src/api/types";
 import type { IssueField } from "../web/src/features/issue/issue-field-writes";
 import { getIssueEvents } from "./api";
 import { listTrigger } from "./filters";
@@ -214,32 +212,9 @@ export function listRead(param: string, value: string): (url: URL) => boolean {
   return (url) => url.pathname === "/api/v1/issues" && url.searchParams.get(param) === value;
 }
 
-/** The Inbox's read, the one Inbox read `GET /api/v2/me/inbox` in its list form, which only the
- *  Inbox page and its drawer send: the number elsewhere is its counts form's (`?shape=counts`,
- *  `web/src/features/inbox/useInboxCount.ts`). */
-export const inboxRead = (url: URL): boolean =>
-  url.pathname === "/api/v2/me/inbox" && url.searchParams.get("shape") !== "counts";
-
-/** The asks a list answer of the one Inbox read holds, as `GET /api/v1/inbox` listed them. */
-export function inboxAnswerAsks(answer: unknown): InboxRow[] {
-  return ((answer as MeInbox).items ?? []).flatMap((entry) =>
-    entry.kind === "ask" && entry.ask != null ? [entry.ask as unknown as InboxRow] : []
-  );
-}
-
-/** `answer`, a list answer of the one Inbox read, with each ask entry's ask as `edit` returns it:
- *  what a row's route hands the page in place of the server's. */
-export function withInboxAnswerAsks(answer: unknown, edit: (ask: InboxRow) => InboxRow): MeInbox {
-  const read = answer as MeInbox;
-  return {
-    ...read,
-    items: (read.items ?? []).map((entry) =>
-      entry.kind === "ask" && entry.ask != null
-        ? { ...entry, ask: edit(entry.ask as unknown as InboxRow) as unknown as typeof entry.ask }
-        : entry
-    ),
-  };
-}
+/** The Inbox's read, `GET /api/v1/inbox`, which only the Inbox page and its drawer send: the
+ *  number on the Inbox entry is the count reads' (`web/src/features/inbox/useInboxCount.ts`). */
+export const inboxRead = (url: URL): boolean => url.pathname === "/api/v1/inbox";
 
 /** Whether one of `reads` was sent at or after `since` and has been answered. */
 export function readAnsweredSince(reads: readonly LoggedRead[], since: number): boolean {

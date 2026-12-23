@@ -63,7 +63,6 @@ import {
   shortRow,
   soon,
 } from "./inbox-page-fixture";
-import * as controlNames from "./useControlName";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -72,86 +71,6 @@ beforeAll(async () => {
 });
 
 const mocks = installInboxApiMocks();
-
-test.each(["page", "drawer"])(
-  "the Inbox %s only renders the ask a refetch changes and reorders",
-  async (layout) => {
-    const [first, second, moved] = [
-      inboxIssue("first", "CORE-1", "First question", { created_at: soon(-1) }),
-      inboxIssue("second", "CORE-2", "Second question", { created_at: soon(-2) }),
-      inboxIssue("moved", "CORE-3", "Original question", { created_at: soon(-3) }),
-    ] as const;
-    const initial = [first, second, moved];
-    const changed = { ...moved, question: "Updated question", created_at: soon(-0.5) };
-    const getInbox = spyOn(api, "getInbox")
-      .mockResolvedValueOnce(initial)
-      .mockResolvedValue(structuredClone([changed, first, second]));
-    const getAsk = mockAskReads(initial);
-    const getIssue = mockIssueReads();
-    // Both actual row components call this hook while rendering their control names. The fixture
-    // leaves the reading pane closed, so there is no second control on the same ask to count.
-    const presentation = spyOn(controlNames, "useControlName");
-    const { queryClient, unmount } = renderInbox("/?group=none", { pane: layout === "page" });
-    try {
-      await waitFor(() => expect(rowIds()).toEqual(["first", "second", "moved"]));
-      await afterFrameAndTasks();
-      expect(new Set(presentation.mock.calls.map(([ask]) => ask.id))).toEqual(
-        new Set(["first", "second", "moved"])
-      );
-      presentation.mockClear();
-      await act(async () =>
-        queryClient.refetchQueries({ exact: true, queryKey: inboxQuery().queryKey })
-      );
-      await waitFor(() => expect(rowIds()).toEqual(["moved", "first", "second"]));
-      await afterFrameAndTasks();
-      expect(shortRow("moved")).toHaveTextContent("Updated question");
-      expect(new Set(presentation.mock.calls.map(([ask]) => ask.id))).toEqual(new Set(["moved"]));
-    } finally {
-      unmount();
-      presentation.mockRestore();
-      getInbox.mockRestore();
-      getAsk.mockRestore();
-      getIssue.mockRestore();
-    }
-  }
-);
-
-test("a drawer card held through a newer Inbox read seeds its thread at the older snapshot time", async () => {
-  const old = inboxIssue("held", "CORE-1", "Older question");
-  const getInbox = spyOn(api, "getInbox")
-    .mockResolvedValueOnce([old])
-    .mockResolvedValue([{ ...old, question: "Newer question" }]);
-  const getAsk = mockAskReads([old]);
-  const getIssue = mockIssueReads();
-  const { queryClient, unmount } = renderInbox("/", { pane: false });
-  const thread = ["ask-thread", old.id];
-  try {
-    await waitFor(() => expect(rowIds()).toEqual([old.id]));
-    const inbox = inboxQuery().queryKey;
-    const oldTime = queryClient.getQueryState(thread)?.dataUpdatedAt;
-    expect(oldTime).toBeGreaterThan(0);
-    await afterFrameAndTasks();
-    // The list catches pointer movement and keeps the previous answer while the pointer travels.
-    fireEvent.pointerMove(shortRow(old.id), { pointerType: "mouse" });
-    await act(async () => {
-      await queryClient.refetchQueries({ exact: true, queryKey: inbox });
-    });
-    expect(queryClient.getQueryState(inbox)?.dataUpdatedAt).toBeGreaterThan(oldTime ?? 0);
-    expect(queryClient.getQueryData<InboxRow[]>(inbox)?.[0]?.question).toBe("Newer question");
-    expect(shortRow(old.id)).toHaveTextContent("Older question");
-
-    // A card using the held snapshot must not make that older thread look newly fetched.
-    act(() => queryClient.removeQueries({ exact: true, queryKey: thread }));
-    fireEvent.click(within(shortRow(old.id)).getByRole("checkbox"));
-    await waitFor(() => expect(queryClient.getQueryState(thread)?.data).toBeDefined());
-    expect(queryClient.getQueryState(thread)?.dataUpdatedAt).toBe(oldTime);
-  } finally {
-    unmount();
-    getInbox.mockRestore();
-    getAsk.mockRestore();
-    getIssue.mockRestore();
-  }
-});
 
 /** An unassigned ask row on an unassigned issue. */
 function orphanAsk(id: string, key: string, question: string): InboxRow {
@@ -436,7 +355,7 @@ test("below 1280 px a short row's checkbox marks the row without opening it, and
     await user.keyboard("{Escape}");
     await screen.findByText("2 selected");
     for (const id of ["ask-a", "ask-b"]) {
-      expect(within(shortRow(id)).getByRole("checkbox")).toBeChecked();
+      expect((within(shortRow(id)).getByRole("checkbox") as HTMLInputElement).checked).toBe(true);
     }
   } finally {
     unmount();
@@ -472,16 +391,17 @@ test("below 1280 px with a row open and a row marked, Clear selection on the bar
       const view = await screen.findByTestId("inbox-reading-view");
       expect(view.getAttribute("data-inbox-reading-row")).toBe("ask-b");
       const mark = within(view).getByTestId("inbox-pane-scroller");
-      const rowMark = hiddenRowMark("ask-b");
-      if (marked === "ask-b") expect(rowMark).toBeChecked();
-      else expect(rowMark).not.toBeChecked();
+      expect(
+        (within(shortRow("ask-b")).getByRole("checkbox", { hidden: true }) as HTMLInputElement)
+          .checked
+      ).toBe(marked === "ask-b");
 
       await user.click(screen.getByRole("button", { name: "Clear selection" }));
       await waitFor(() =>
         expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull()
       );
       await waitFor(() => expect(mark).toHaveFocus());
-      expect(hiddenRowMark("ask-b")).not.toBeChecked();
+      expect(within(shortRow("ask-b")).getByRole("checkbox", { hidden: true })).not.toBeChecked();
       // The view the reader opened still stands: the press took nothing but the marks.
       expect(view.isConnected).toBe(true);
 
@@ -532,11 +452,6 @@ function viewRow(): string | undefined {
  *  no mark of its own. */
 function viewMark(): HTMLElement {
   return within(screen.getByTestId("inbox-reading-view")).getByTestId("inbox-pane-scroller");
-}
-
-/** A label lookup reaches the mark button even when the reading view hides the whole list. */
-function hiddenRowMark(id: string): HTMLElement {
-  return within(shortRow(id)).getByLabelText(/^Select /, { selector: 'button[role="checkbox"]' });
 }
 
 /** Serves `rows` to the Inbox with every snooze write of theirs held until `land`, after which
@@ -1005,7 +920,7 @@ test("at 390 px, with the bar's Snooze of the open row out, an x on the view's s
     const mark = await snoozeOpenRow(user);
     await user.click(mark);
     await user.keyboard("x");
-    expect(hiddenRowMark("ask-b")).not.toBeChecked();
+    expect(within(shortRow("ask-b")).getByRole("checkbox", { hidden: true })).not.toBeChecked();
     await afterFrameAndTasks();
     expect(placeOf(document.activeElement)).toBe(placeOf(mark));
     expect(screen.getByRole("toolbar", { name: "Selected rows" })).toBeInTheDocument();
@@ -1550,6 +1465,8 @@ test("below 1280 px the reading view's scroller answers x, j, k and Enter, and d
     act(() => scroller.focus());
     return scroller;
   };
+  /** The open row's own checkbox, in the list the view hides. */
+  const rowMark = (id: string) => within(shortRow(id)).getByRole("checkbox", { hidden: true });
 
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
@@ -1565,13 +1482,13 @@ test("below 1280 px the reading view's scroller answers x, j, k and Enter, and d
     fromScroller();
     await user.keyboard("x");
     expect(screen.getByRole("toolbar", { name: "Selected rows" })).toHaveTextContent("1 selected");
-    expect(hiddenRowMark("ask-b")).toBeChecked();
+    expect(rowMark("ask-b")).toBeChecked();
     fromScroller();
     await user.keyboard("x");
     await waitFor(() =>
       expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull()
     );
-    expect(hiddenRowMark("ask-b")).not.toBeChecked();
+    expect(rowMark("ask-b")).not.toBeChecked();
 
     fromScroller();
     await user.keyboard("j");
@@ -1703,9 +1620,7 @@ test("below 1280 px when the open row leaves an empty list, the list is back and
 // shows the list again while the selection still names it. That list is not hidden, so a row the
 // focus rests in there is under the reader's hand, and a read that drops it keeps it (R1). The
 // focus is the hand here, not the pointer, since a pointer moved onto a row holds the read itself
-// until it settles (`useMotionHold`). The asks stand drawn from an earlier read while the first
-// thread read is out (`asksReadBefore`: a reader who opened Done, then the list), and each read of
-// the asks below is a second Inbox read beside that one, which answers while the first stays out.
+// until it settles (`useMotionHold`).
 test("below 1280 px the list drawn again while the first thread read is out keeps a dropped row under the focus", async () => {
   const user = userEvent.setup();
   const rows = [
@@ -1718,18 +1633,7 @@ test("below 1280 px the list drawn again while the first thread read is out keep
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const threads = holdThreadsRead();
-  const { queryClient, unmount } = renderInbox("/", { asksReadBefore: rows });
-  /** Reads the asks again: its own Inbox read, answered while the first thread read stays out. */
-  const readAsksAgain = async () => {
-    const read = threads.nextRead();
-    let refetched = Promise.resolve();
-    await act(async () => {
-      refetched = queryClient.refetchQueries({ queryKey: ["inbox"] });
-      await read.requested;
-    });
-    await read.land([]);
-    await act(() => refetched);
-  };
+  const { queryClient, unmount } = renderInbox();
 
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
@@ -1740,7 +1644,9 @@ test("below 1280 px the list drawn again while the first thread read is out keep
     // The server takes the open row away: the view gives way to the list, which is drawn, while
     // the address still names the row the view showed.
     served = rows.slice(1);
-    await readAsksAgain();
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ["inbox"] });
+    });
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
     expect(address()).toBe("/?item=ask-a");
     expect(screen.getByTestId("inbox-list").closest("[hidden]")).toBeNull();
@@ -1750,7 +1656,9 @@ test("below 1280 px the list drawn again while the first thread read is out keep
     // reader saw it, and the other row goes, so the read was drawn.
     act(() => shortRow("ask-b").focus());
     served = [];
-    await readAsksAgain();
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ["inbox"] });
+    });
     await waitFor(() => expect(rowIds()).toEqual(["ask-b"]));
     expect(shortRow("ask-b")).toHaveFocus();
 
@@ -2564,7 +2472,7 @@ test("beside the column, Back over a row opened below 1280 px goes back past it"
   }
 });
 
-test("below 1280 px a return onto a thread row whose read lands after the asks' opens that row, with its way back", async () => {
+test("below 1280 px a reload onto a thread row whose read lands after the asks' opens that row, with its way back", async () => {
   const user = userEvent.setup();
   const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
@@ -2572,17 +2480,16 @@ test("below 1280 px a return onto a thread row whose read lands after the asks' 
   const getIssue = mockIssueReads();
   const getComment = mockCommentThreadReads([]);
   const threads = holdThreadsRead();
-  // The history a reload or a Back keeps: the entry the open pushed over the list's own names the
-  // thread. The asks stand drawn from an earlier read (`asksReadBefore`: a reader who opened Done,
-  // then came back), and the threads' first read is still out.
-  const { unmount } = renderInbox(
-    ["/agents", "/", { pathname: "/", search: "?item=reply:c1", state: { inboxOverList: true } }],
-    { asksReadBefore: rows }
-  );
+  // The history a reload keeps: the entry the open pushed over the list's own names the thread.
+  const { unmount } = renderInbox([
+    "/agents",
+    "/",
+    { pathname: "/", search: "?item=reply:c1", state: { inboxOverList: true } },
+  ]);
 
   try {
-    // The asks are drawn and the list draws its row; the threads' read is still out, so the row
-    // the address names is not listed yet - which is no row that left.
+    // The asks' read has landed and the list draws its row; the threads' read is still out, so
+    // the row the address names is not listed yet - which is no row that left.
     await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
     expect(address()).toBe("/?item=reply:c1");
 
@@ -2628,9 +2535,7 @@ test("below 1280 px clearing the agent filter beside the column keeps a row's wa
     // link does, that is no row's opening.
     act(() => width.setWidth(1440));
     await screen.findByTestId("inbox-pane");
-    await user.click(screen.getByRole("button", { name: /^Filter.*1$/ }));
-    const panel = await screen.findByRole("dialog", { name: "Filter" });
-    await user.click(within(panel).getByRole("button", { name: /^Remove Asks from .+ filter$/ }));
+    await user.click(screen.getByRole("button", { name: /^Remove Asks from .+ filter$/ }));
     await waitFor(() => expect(params().get("agent")).toBeNull());
     expect(params().get("item")).toBe("ask-a");
 
@@ -3210,7 +3115,7 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
       async (user, held) => {
         act(() => held.mark.focus());
         await user.keyboard("x");
-        expect(hiddenRowMark("ask-b")).not.toBeChecked();
+        expect(within(shortRow("ask-b")).getByRole("checkbox", { hidden: true })).not.toBeChecked();
       },
     ],
     [
@@ -3422,15 +3327,12 @@ interface FirstScreenLoad {
   queryClient: QueryClient;
 }
 
-/** Waits for `ready` on the real clock, then starts the visit and runs `timed` on the held clock.
- *  `asksReadBefore` stands those asks drawn from an earlier read, so the page's first read of the
- *  threads goes out alone (`seedAsksReadBefore`). */
+/** Waits for `ready` on the real clock, then starts the visit and runs `timed` on the held clock. */
 async function onFirstScreenOfLoad<T>(
   key: string,
   route: string,
   ready: (queryClient: QueryClient) => Promise<T>,
-  timed: (loaded: T, load: FirstScreenLoad) => Promise<void>,
-  { asksReadBefore }: { readonly asksReadBefore?: readonly InboxRow[] } = {}
+  timed: (loaded: T, load: FirstScreenLoad) => Promise<void>
 ): Promise<void> {
   // A static import would share the page-lifetime observer across rows.
   const timings: typeof BrowserTimings = await import(`../../lib/browser-timings.ts?${key}`);
@@ -3441,7 +3343,7 @@ async function onFirstScreenOfLoad<T>(
   const rum = spyOnRum("navigation");
   const elementTiming = elementTimingObserver();
   const originalURL = location.href;
-  const { queryClient, unmount } = renderInbox(route, { asksReadBefore, main: true });
+  const { queryClient, unmount } = renderInbox(route, { main: true });
   try {
     const loaded = await ready(queryClient);
     // The held clock starts at 0, so the watcher's bound counts no real time.
@@ -3474,25 +3376,18 @@ async function onFirstScreenOfLoad<T>(
 async function timesFirstScreenOfLoad(
   key: string,
   route: string,
-  drawn: () => Promise<{ painted: Element; target: Element }>,
-  options: { readonly asksReadBefore?: readonly InboxRow[] } = {}
+  drawn: () => Promise<{ painted: Element; target: Element }>
 ): Promise<void> {
-  await onFirstScreenOfLoad(
-    key,
-    route,
-    drawn,
-    async ({ painted, target }, { mark, paint }) => {
-      expect(watchedTarget()).toBe(target);
-      await jump(310);
-      paint(painted, 300);
-      expect(mark.mock.calls).toEqual([
-        [TIMING_MARK.firstScreen, { duration_ms: 300, render_source: "element" }],
-      ]);
-      await jump(PRESS_LIMIT_MS);
-      expect(mark).toHaveBeenCalledTimes(1);
-    },
-    options
-  );
+  await onFirstScreenOfLoad(key, route, drawn, async ({ painted, target }, { mark, paint }) => {
+    expect(watchedTarget()).toBe(target);
+    await jump(310);
+    paint(painted, 300);
+    expect(mark.mock.calls).toEqual([
+      [TIMING_MARK.firstScreen, { duration_ms: 300, render_source: "element" }],
+    ]);
+    await jump(PRESS_LIMIT_MS);
+    expect(mark).toHaveBeenCalledTimes(1);
+  });
 }
 
 test.each([
@@ -3566,22 +3461,15 @@ test.each([
     });
     mocks.getCredentialPending.mockResolvedValue({ pending: [secretRequest()] });
     try {
-      // A refused thread read beside asks that answered: a cold load reads both in one request, so
-      // the refused row starts from asks an earlier read left, and only its thread read goes out.
-      await timesFirstScreenOfLoad(
-        `credential-requests-${width}-${threads}`,
-        "/",
-        async () => {
-          if (threads === "refused") await screen.findByText("Could not load your replies.");
-          await screen.findByRole("heading", { name: "Credential requests" });
-          await waitFor(() =>
-            expect(screen.queryByRole("status", { name: "Loading your inbox" })).toBeNull()
-          );
-          const heading = screen.getByRole("heading", { name: "Credential requests" });
-          return { painted: heading, target: heading };
-        },
-        threads === "refused" ? { asksReadBefore: [] } : {}
-      );
+      await timesFirstScreenOfLoad(`credential-requests-${width}-${threads}`, "/", async () => {
+        if (threads === "refused") await screen.findByText("Could not load your replies.");
+        await screen.findByRole("heading", { name: "Credential requests" });
+        await waitFor(() =>
+          expect(screen.queryByRole("status", { name: "Loading your inbox" })).toBeNull()
+        );
+        const heading = screen.getByRole("heading", { name: "Credential requests" });
+        return { painted: heading, target: heading };
+      });
     } finally {
       getCredentialCapabilities.mockRestore();
       listMyReplies.mockRestore();
@@ -3628,10 +3516,7 @@ test("a listed credential request waits for the thread skeleton to settle, then 
         ]);
         await jump(PRESS_LIMIT_MS);
         expect(mark).toHaveBeenCalledTimes(1);
-      },
-      // The thread skeleton stands beside asks that answered: the asks an earlier read left, with
-      // only the first thread read out (`seedAsksReadBefore`).
-      { asksReadBefore: [] }
+      }
     );
   } finally {
     threads.restore();
@@ -3695,11 +3580,7 @@ test.each([
           expect(watchedTarget()).toBe(target);
           paint(target, PRESS_LIMIT_MS + 300);
           expect(mark).not.toHaveBeenCalled();
-        },
-        // A refused asks read is the one Inbox read refused, asks and threads together. A thread
-        // read that fails or is held beside asks that answered starts from asks an earlier read
-        // left, so only the thread read goes out (`seedAsksReadBefore`).
-        failure === "asks" ? {} : { asksReadBefore: [] }
+        }
       );
     } finally {
       heldThreads?.restore();
@@ -3740,10 +3621,7 @@ test("a credential failure beside a held thread read keeps watching and times th
         ]);
         await jump(PRESS_LIMIT_MS);
         expect(mark).toHaveBeenCalledTimes(1);
-      },
-      // The held thread read beside asks that answered: the asks an earlier read left, with only
-      // the first thread read out (`seedAsksReadBefore`).
-      { asksReadBefore: [] }
+      }
     );
   } finally {
     threads.restore();

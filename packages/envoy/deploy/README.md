@@ -443,6 +443,7 @@ No Pulumi program here deploys the provisioner, Dispatch, auth service and liste
 If the auth service does not yet grant a listener's read, the listener fails closed until it does, even before the first synced listing.
 Once the bucket exists, a rolling update of a listener reads it at once, and listener releases keep the order "Contract discipline" in `docs/kubernetes/contract-discipline.md` sets for envelope changes.
 A listener that connects as a static NATS user (`NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE`) reads no bucket, treats no project as private, and needs none of the steps.
+A Dispatch that connects as one writes no bucket and logs `dispatch: the private-projects bucket is not written` once at start.
 
 ### Listener settings
 

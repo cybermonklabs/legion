@@ -15,7 +15,23 @@ import type {
   UserAgentStates,
 } from "../../api/types";
 import { writesOf } from "../writes/write-store";
-import { storeAgentState, useMarkShownRepliesRead } from "./unread";
+import { storeAgentState, totalUnreadReplies, useMarkShownRepliesRead } from "./unread";
+
+// An API older than the unread count answers a session's state with its Clear alone. The badge
+// then counts that session as nothing unread rather than reading "New replies NaN".
+test("the unread total counts a state with no unread count as none", () => {
+  // The route table declares `unread_replies` on every state, because the server this build
+  // talks to sends one; a server older than the count answers a session's Clear alone, which a
+  // browser of this build still meets while two builds are up, so the key is dropped from the
+  // value rather than set to anything.
+  const old: UserAgentState = { cleared_before: "2026-09-27T20:00:00Z", unread_replies: 0 };
+  Reflect.deleteProperty(old, "unread_replies");
+  const states: UserAgentStates = {
+    old,
+    s1: { unread_replies: 2 },
+  };
+  expect(totalUnreadReplies(states)).toBe(2);
+});
 
 // A read of the viewer's agent state that was asked before a mark answered counts the replies as
 // they stood before the mark. When that read answers after the mark, its answer must not put back

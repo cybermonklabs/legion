@@ -280,6 +280,14 @@ var settingsExcluded = map[string]string{
 	"RepositoryCacheConfig.Bucket":         "runtime.kubernetes.repository_cache.bucket: the deployment's own Cloud Storage bucket, named by a route every registered session reads (GET /legion/v1/state); the cache pods alone read it, from their own environment, and an issue pod reaches its packs through the addresses its cache signs",
 	"RepositoryCacheConfig.ServiceAccount": "runtime.kubernetes.repository_cache.service_account: the ServiceAccount the cache pods alone run as, the one holding the bucket's grant, which each cache pod reads from its own spec",
 
+	// The virtual block, which the Sandbox runtime alone reads.
+	"SandboxConfig.Virtual":      "not shown yet: runtime.kubernetes.sandbox.virtual, which only the Sandbox runtime reads (internal/daemon's sandboxConfig) and no pod or plugin reads from GET /legion/v1/state; a pod that mounts a virtual workspace is told so by its own spec (the legion.dev/workspace label, LEGION_WORKSPACE under /vws/workspaces)",
+	"VirtualConfig.Issues":       "not shown yet: runtime.kubernetes.sandbox.virtual.issues, part of the virtual block, which the settings leave out whole (SandboxConfig.Virtual)",
+	"VirtualConfig.Repositories": "not shown yet: runtime.kubernetes.sandbox.virtual.repositories, part of the virtual block, which the settings leave out whole (SandboxConfig.Virtual)",
+	"VirtualConfig.DiskSize":     "not shown yet: runtime.kubernetes.sandbox.virtual.disk_size, part of the virtual block, which the settings leave out whole (SandboxConfig.Virtual)",
+	"VirtualConfig.Listing":      "not shown yet: runtime.kubernetes.sandbox.virtual.listing, part of the virtual block, which the settings leave out whole (SandboxConfig.Virtual)",
+	"VirtualConfig.GitCache":     "not shown yet: runtime.kubernetes.sandbox.virtual.git_cache, part of the virtual block, which the settings leave out whole (SandboxConfig.Virtual)",
+
 	// The `answers` block and the tmux session database's file, which the loader reads and checks
 	// and no other daemon code reads yet.
 	"Config.Answers":                 "not shown yet: answers, the answer loop's block, which no pod or plugin reads or acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",

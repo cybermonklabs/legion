@@ -24,9 +24,6 @@ import {
 import { ToolInputError } from "../tool-input-errors";
 import { createEnvoyClient, UNRESPONSIVE_RULE } from "../transport";
 
-/** The grace the unresponsive rule names, in minutes, from the constant the Dispatch server
- *  refuses a claim take by: the rule's text must carry that number, and a change of the constant
- *  must change the text rather than leave it saying a number nothing enforces. */
 const GRACE_MINUTES = ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS / 60_000;
 
 test("tools that report session state carry the shared claim guidance and live window", () => {
@@ -126,10 +123,6 @@ test("a key conflict in each tool advises retrying the corresponding operation",
 });
 
 describe("publishConfirmationText", () => {
-  // The listener keeps a role message that no live session holds for one hour, and names the end
-  // of that hour as kept_until. At that end it drops a copy no session took and sends the
-  // publish's source session a message that names it (dispatch://INFRA-2846, R3). A listener of
-  // an earlier release keeps for a time it does not name and sends no such message.
   test("a kept publish says until when it is kept", async () => {
     const keptUntil = Date.UTC(2026, 10, 15, 10, 30);
     const until = "2026-11-15T10:30:00.000Z";
@@ -151,7 +144,6 @@ describe("publishConfirmationText", () => {
         holder: "ses_merger",
         holder_state: "gone",
       },
-      // A listener of an earlier release: kept, and no time named.
       { kept: true, kept_reason: "unclaimed" },
     ];
     const client = createEnvoyClient({
@@ -185,22 +177,17 @@ describe("publishConfirmationText", () => {
       );
     const named = { senderNamed: true };
 
-    // A role nobody claims: the line names kept_until as a UTC time, and says that a message
-    // comes if no session takes the copy by then.
     const unclaimed = await publish("legion-architect");
     expect(unclaimed).toMatchObject({ kept: true, keptReason: "unclaimed", keptUntil });
     const withNotice = publishConfirmationText(unclaimed, named);
     expect(withNotice).toContain(until);
     expect(withNotice).toMatch(/\bexpiry notice\b/i);
-    // A publish that named no session is sent no such message, so its line promises none.
     const unnamed = publishConfirmationText(unclaimed, { senderNamed: false });
     expect(unnamed).toContain(until);
     expect(unnamed).not.toMatch(/\bexpiry notice\b/i);
     expect(withNotice.startsWith(unnamed)).toBe(true);
     expect(withNotice.length).toBeGreaterThan(unnamed.length);
 
-    // A holder that is unresponsive: the line names it and its state, and keeps the warning that
-    // such a holder is not dead and that the sender starts no replacement for it.
     const unresponsive = await publish("reviewer");
     expect(unresponsive).toMatchObject({
       kept: true,
@@ -216,8 +203,6 @@ describe("publishConfirmationText", () => {
     expect(warned).toContain("ses_reviewer");
     expect(warned).toContain(UNRESPONSIVE_RULE);
 
-    // A holder that is gone: named with its state, and with no warning, which is for an
-    // unresponsive session alone.
     const gone = await publish("merger");
     expect(gone).toMatchObject({ keptReason: "holder_lapsed", holder: "ses_merger" });
     expect(gone.lastSeen).toBeUndefined();
@@ -228,8 +213,6 @@ describe("publishConfirmationText", () => {
     expect(goneText).toContain("gone");
     expect(goneText).not.toContain(UNRESPONSIVE_RULE);
 
-    // A listener of an earlier release names no time: the line says kept, with no time, and
-    // promises neither a hand-over nor a message.
     const earlier = await publish("controller");
     expect(earlier).toMatchObject({ kept: true, keptReason: "unclaimed" });
     expect(earlier.keptUntil).toBeUndefined();
@@ -244,7 +227,7 @@ describe("publishConfirmationText", () => {
     expect(timeless).not.toContain(notice);
   });
 
-  test("names the holder a delivered role message reached, and nothing else for a plain topic", () => {
+  test("names the holder for a role publish, not a plain topic", () => {
     const plain = publishConfirmationText(
       { envelope: { event_id: "event-team", topic: "notifications.team.deploy-squad.all" } },
       { senderNamed: true }
@@ -292,9 +275,6 @@ describe("sendConfirmationText", () => {
     expect(unconfirmed).toContain(UNRESPONSIVE_RULE);
   });
 
-  // The listener sends the recipient's last registration beside an unresponsive state, and a
-  // sender deciding whether to wait reads how long the peer has been silent, not only that it is
-  // (dispatch://INFRA-392, R7).
   test("reports the unresponsive recipient's last registration, not when it became unresponsive", () => {
     expect(
       sendConfirmationText({
@@ -376,8 +356,6 @@ describe("envoy_send resend", () => {
     expect(text).toMatch(/\b(?:no second copy|did not store another)\b/i);
     expect(text).toContain("2026-11-02T09:15:00Z");
     expect(text).toContain(`${DELIVERY_DUPLICATE_WINDOW_HOURS} hours`);
-    // The one stored copy waits on a session that is not running, so the line says queued and
-    // leaves out the event id of the copy this resend did not store.
     expect(text).not.toContain("sent");
     expect(text).not.toContain("event-2");
   });
@@ -420,10 +398,6 @@ describe("message metadata", () => {
     ]);
   });
 
-  // Oh My Pi's `pi.zod` facade drops a description attached before `.optional()` on an enum or
-  // on a field widened to `unknown`, which real Zod renders identically, so only the call order
-  // shows it: on that host `expects_reply` and `urgency` lost the only text that names their
-  // values and their meaning.
   test("every described Envoy tool field describes last, the one order the OMP facade keeps", () => {
     type Recorder = {
       readonly calls: readonly string[];
@@ -583,7 +557,6 @@ describe("sendConfirmationText for a state", () => {
     state: "connected",
     duplicate: false,
   } as const;
-  // 2026-11-02T09:15:00Z, as the listener sends it: unix milliseconds.
   const lastSeen = Date.UTC(2026, 10, 2, 9, 15);
 
   test("a connected target is sent to with its registry state, as before the state existed", () => {
@@ -605,14 +578,9 @@ describe("sendConfirmationText for a state", () => {
     expect(text).toContain(connected.recipient);
     expect(text).toMatch(/\baccepts? messages\b/i);
     expect(text).toContain(`${DELIVERY_DUPLICATE_WINDOW_HOURS} hours`);
-    // A model that reads "sent" waits for an answer from a session that is not running, so the
-    // queued line says nothing of the kind.
     expect(text).not.toContain("sent");
   });
 
-  // The probe wins over the registry's age: an entry whose plugin is gone answers stopped with
-  // `recipient_state` still live or unresponsive, and one past the gone horizon with a record
-  // answers gone. Either way the line is the queued one.
   test("a stopped target is queued whatever its registry state", () => {
     for (const recipientState of ["live", "unresponsive", "gone"] as const) {
       const text = sendConfirmationText({
@@ -638,9 +606,6 @@ describe("sendConfirmationText for a state", () => {
     expect(text).not.toContain("sent");
   });
 
-  // A Claude Code terminal with no mod runs and holds its relay subject, but nothing writes a
-  // message into its conversation. The listener answers no_receiver and names no registry state,
-  // and the line must not call that session live (dispatch://INFRA-3589, R12).
   const noReceiver = {
     envelope: { event_id: "evt_01" },
     recipient: "ses_target",

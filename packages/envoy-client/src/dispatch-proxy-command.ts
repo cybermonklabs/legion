@@ -1,39 +1,18 @@
 import { resolve } from "node:path";
 
-/**
- * The surface of `dispatch proxy --socket <path> -- <command>`, a command of the `dispatch`
- * command line that no Dispatch tool spec defines: its name, the sentence `dispatch --help` lists,
- * its help, its exit line and the parse of its own arguments. The proxy itself is
- * `dispatch-proxy.ts`.
- *
- * This module imports nothing that imports `@legion/cipher-client`: the docs generator's program
- * is `dispatch-command.ts`'s, which imports this module and holds no cipher-client source
- * (the docs generator compiles it with envoy-client's sources).
- */
-
-/** The proxy's command word. */
 export const PROXY_COMMAND = "proxy";
 
-/** What `dispatch --help` lists for the proxy. */
 export const PROXY_SENTENCE =
   "Run a command with a proxy on a Unix socket. With this session's credentials, the proxy forwards " +
   "Dispatch reads and issue comment posts. For a comment post, the command must supply a nonempty " +
   "Idempotency-Key header.";
 
-/** The longest path a unix socket address holds (`sun_path` less its terminating NUL). */
 export const SOCKET_PATH_MAX_BYTES = 107;
 
-/**
- * The line the proxy ends every run with on standard error, a start failure included, in its fixed
- * form: `requests` sent to Dispatch, the one resend after `BROKER_TOKEN_NOT_ACTIVE` counted;
- * `trades` that gave a token, the first one included; and `renewed`, those of them that followed
- * a `BROKER_TOKEN_NOT_ACTIVE` answer. The plural is fixed, so a reader matches one form.
- */
 export function proxyExitLine(requests: number, trades: number, renewed: number): string {
   return `dispatch proxy: ${requests} requests, ${trades} trades, ${renewed} after BROKER_TOKEN_NOT_ACTIVE`;
 }
 
-/** What `dispatch proxy --help` prints. */
 export function proxyHelp(): string {
   return [
     "Usage: dispatch proxy --socket <path> [--dry-run] -- <command> [<argument>...]",
@@ -106,26 +85,16 @@ export function proxyHelp(): string {
   ].join("\n");
 }
 
-/** `dispatch proxy`'s arguments, as `parseProxyArgv` reads them. */
 export type ParsedProxyArgv =
   | { readonly kind: "help" }
   | { readonly kind: "refused"; readonly problem: string }
   | {
       readonly kind: "run";
-      /** The socket's path, made absolute against the working directory, so the command finds
-       *  it in `DISPATCH_PROXY_SOCKET` wherever it changes directory to. */
       readonly socket: string;
       readonly dryRun: boolean;
-      /** The command and its arguments: every word after `--`. */
       readonly command: readonly string[];
     };
 
-/**
- * Parses the words after `proxy`: `--socket <path>` or `--socket=<path>` once, `--dry-run`,
- * `--help`, then `--` and at least one word, which is the command. Any other word before `--`, a
- * second `--socket`, a path over {@link SOCKET_PATH_MAX_BYTES} bytes once resolved against `cwd`,
- * and no command are refused. `--help` before `--` prints the help whatever else is given.
- */
 export function parseProxyArgv(rest: readonly string[], cwd: string): ParsedProxyArgv {
   const separator = rest.indexOf("--");
   const own = separator === -1 ? rest : rest.slice(0, separator);

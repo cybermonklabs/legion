@@ -10,8 +10,6 @@ function sourceLine(source: ArchitectureSource): string {
   return `${source.repo}@${source.branch}: ${commit}, ${components}${error}`;
 }
 
-/** `dispatch architecture-source`: list the repositories whose `.dispatch/architecture/` files
- *  make a project's component model; `dispatch config` adds and removes them. */
 export async function architectureSourceCommand(
   context: CommandContext
 ): Promise<DispatchToolResult> {
