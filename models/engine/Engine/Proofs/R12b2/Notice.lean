@@ -78,7 +78,7 @@ private theorem createPrefix (merge : OpaqueMerge.State) :
       · subst i; cases found
       · refine ⟨x, ?_, rfl, rfl⟩
         change put (world s).dispatch.issues 1 (some { row := childRow }) i = some x
-        rw [put, if_neg same]
+        rw [put, ite_eq_right same]
         exact found
     · rintro _ ⟨kind, _⟩ _ impossible; cases kind <;> cases impossible
     · rintro _ ⟨kind, _⟩ impossible; cases kind <;> cases impossible

@@ -1,4 +1,5 @@
 import Engine.Proofs.R12b2.ModeControl
+import Engine.Proofs.R12b2.Violations
 import Engine.NativeDrainControls
 
 namespace Engine.V7.Proofs.R12b2
@@ -32,8 +33,8 @@ private theorem fence (rules : Rules) (merge : OpaqueMerge.State) :
   let s := before merge
   have underlying : NativeDrain.Step s.native.drain s.fleet .dispatch (.fence 0 .a1)
       (fenced merge).native.drain (fenced merge).fleet :=
-    .fence _ _ 0 row .a2 .a1 rfl (by decide) rfl rfl rfl (by decide)
-  exact .drain s rfl underlying (by intro i h; cases h) (Or.inr (Or.inr (by decide)))
+    .fence _ _ 0 row .a2 .a1 rfl (by decide : OpaqueModeDrain.Process.running ≠ .crashed) rfl rfl rfl (by decide)
+  exact .drain s rfl underlying (by intro i h; cases h) (Or.inr (Or.inr (by intro h; cases h)))
 
 private theorem actualSend (merge : OpaqueMerge.State) :
     TimedFleet.Step (fenced merge).fleet .daemon (.send 3) (sent merge) :=
@@ -188,7 +189,94 @@ theorem bootedNativeStaleSendFork (merge : OpaqueMerge.State) :
     .next (uncheckedPrefix merge 5 (by decide)) (fence unchecked merge), uncheckedSend merge,
     rfl, rfl, Nat.lt_succ_self 0, rfl, rfl, rfl⟩
 
+private def nextTick (s : RuleRunner.State) : RuleRunner.State :=
+  let next := { s.fleet with now := s.fleet.now + 1 }
+  { s with fleet := next, native := s.native.captureFleet s.fleet .tick next }
+
+private def tail (merge : OpaqueMerge.State) : Nat → RuleRunner.State
+  | 0 => applied merge
+  | n + 1 => nextTick (tail merge n)
+
+private theorem tailFrame (merge : OpaqueMerge.State) (n : Nat) :
+    (tail merge n).native.limits = some {} ∧ (tail merge n).native.pendingInput = none ∧
+    (tail merge n).gap = none ∧ (tail merge n).modeIssue = none := by
+  induction n with
+  | zero => exact ⟨rfl, rfl, rfl, rfl⟩
+  | succ n ih => exact ih
+
+private theorem tailTick (merge : OpaqueMerge.State) (n : Nat) :
+    RuleRunner.Step unchecked (tail merge n) .daemon (.fleet .tick) (tail merge (n + 1)) := by
+  let s := tail merge n
+  obtain ⟨configured, empty, gap, unattached⟩ := tailFrame merge n
+  have drain : unchecked.permitsDrainFleet s .tick { s.fleet with now := s.fleet.now + 1 } := by
+    unfold RuleRunner.Rules.permitsDrainFleet
+    rw [configured]
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ no; cases kind <;> cases no
+    · rintro _ ⟨kind, _⟩ no; cases kind <;> cases no
+  have native : unchecked.permitsNativeFleet s .tick { s.fleet with now := s.fleet.now + 1 } := by
+    simp [RuleRunner.Rules.permitsNativeFleet, configured, RuleRunner.Rules.allowsNormal, empty]
+  exact .fleet s (.native (.tick _))
+    (by intro i h; rw [unattached] at h; cases h) gap trivial (Or.inl rfl) native drain
+
+private def badState (merge : OpaqueMerge.State) : Nat → RuleRunner.State
+  | 0 => RuleRunner.grantLaunchState merge 0
+  | 1 => RuleRunner.grantLaunchState merge 1
+  | 2 => RuleRunner.grantLaunchState merge 2
+  | 3 => RuleRunner.grantLaunchState merge 3
+  | 4 => RuleRunner.grantLaunchState merge 4
+  | 5 => RuleRunner.grantLaunchState merge 5
+  | 6 => fenced merge
+  | n + 7 => tail merge n
+
+private def badLabel : Nat → RuleRunner.Event
+  | 0 => RuleRunner.grantLaunchEvent 0
+  | 1 => RuleRunner.grantLaunchEvent 1
+  | 2 => RuleRunner.grantLaunchEvent 2
+  | 3 => RuleRunner.grantLaunchEvent 3
+  | 4 => RuleRunner.grantLaunchEvent 4
+  | 5 => .drain (.fence 0 .a1)
+  | 6 => .fleet (.send 3)
+  | _ => .fleet .tick
+
+private def badOwner : Nat → Part
+  | 0 | 1 | 3 | 5 => .dispatch
+  | _ => .daemon
+
+private def badRun (merge : OpaqueMerge.State) : Runner unchecked where
+  state := badState merge
+  event := badLabel
+  owner := badOwner
+  sender _ := {}
+  senderEvent _ := none
+  valid n := by
+    simp only [Nat.not_lt_zero, if_false, ComposedStep]
+    rcases n with _ | _ | _ | _ | _ | _ | _ | n
+    · exact ⟨uncheckedLaunch merge 0 (by decide), rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨uncheckedLaunch merge 1 (by decide), rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨uncheckedLaunch merge 2 (by decide), rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨uncheckedLaunch merge 3 (by decide), rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨uncheckedLaunch merge 4 (by decide), rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨fence unchecked merge, rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨uncheckedSend merge, rfl, Or.inr (Or.inl trivial)⟩
+    · have empty := (tailFrame merge n).2.1
+      exact ⟨tailTick merge n, rfl, Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, empty]))⟩
+
+/-- The actual receipt falsifies the exact ModeFence proposition. The infinite
+clock extension makes this a Runner, not a claim about Temporal service. -/
+theorem bootedNativeStaleSendRefutesModeFence (merge : OpaqueMerge.State) :
+    ∃ r : Runner unchecked, Boots r ∧ ∀ input : InputTrace, ¬ ModeFence r (project r input) := by
+  let r := badRun merge
+  refine ⟨r, ?_, ?_⟩
+  · exact ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, fun _ h => by cases h,
+      fun _ h => by cases h, rfl, rfl⟩
+  · intro input
+    have effect : (project r input).effectAt 6 0 intent :=
+      (projectedModeReceipt r input 6 0 (.send 3) intent rfl rfl).mpr ⟨rfl, rfl⟩
+    exact unstampedReceiptRefutesModeFence (row := fencedRow) rfl (Nat.lt_succ_self 0) rfl effect
+
 #print axioms bootedStaleStartGrantQueue
 #print axioms bootedNativeStaleSendFork
+#print axioms bootedNativeStaleSendRefutesModeFence
 
 end Engine.V7.Proofs.R12b2

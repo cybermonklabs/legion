@@ -123,9 +123,8 @@ theorem originalReportCurrent (r : Runner Original) : ReportCurrent r := by
   | none =>
     have valid := r.valid n
     rw [tag] at valid
-    have plain : r.policy n = Original := by simp [Runner.policy]
-    have edge := (valid.1 : RuleRunner.Step (r.policy n) _ _ _ _)
-    rw [plain] at edge
+    have edge : RuleRunner.Step Original (r.state n) (r.owner n) (r.event n) (r.state (n + 1)) := by
+      simpa only [ite_self] using (valid.1 : RuleRunner.Step (r.policy n) _ _ _ _)
     exact stepRecords edge
   | some a =>
     rw [((r.senderMoveAt n a).mp tag).2.1]
