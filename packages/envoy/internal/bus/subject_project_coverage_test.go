@@ -39,10 +39,11 @@ var subjectProjectCensus = map[string][]string{
 	"notifications.github.>": {"notifications.github.>"},
 	"notifications.slack.>":  {"notifications.slack.>"},
 	// The Legion daemon's controller and issue notices, and the listener's wake lane.
-	"notifications.legion.>":     {"notifications.legion.>"},
-	"notifications.ghostwispr.>": {"notifications.ghostwispr.>"},
-	"notifications.whatsapp.>":   {"notifications.whatsapp.>"},
-	"notifications.team.>":       {"notifications.team.>"},
+	"notifications.legion.>":            {"notifications.legion.>"},
+	contracts.PrivateLegionWakeSubjects: {contracts.PrivateLegionWakeSubjects},
+	"notifications.ghostwispr.>":        {"notifications.ghostwispr.>"},
+	"notifications.whatsapp.>":          {"notifications.whatsapp.>"},
+	"notifications.team.>":              {"notifications.team.>"},
 	// A failed delivery's report on an agent subject and on a team topic.
 	"notifications.envoy.exceptions.notifications.agent.>": {"notifications.envoy.exceptions.notifications.agent.>"},
 	"notifications.envoy.exceptions.notifications.team.>":  {"notifications.envoy.exceptions.notifications.team.>"},

@@ -275,5 +275,11 @@
     "sessionID": "ses_a",
     "topic": "notifications.envoy.takeover.reviewer.ses_b.attempt1",
     "want": true
+  },
+  {
+    "sessionID": "ses_a",
+    "topic": "private.PRIV.notifications.legion.priv.wake",
+    "roles": ["legion-priv-controller"],
+    "want": true
   }
 ]

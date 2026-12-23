@@ -285,7 +285,7 @@ const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 // callers (IsLegionWakeSubject).
 const LegionWakeTopic = NotificationTopicPrefix + "legion.wake"
 
-const PrivateLegionWakeSubjects = "private.*." + contracts.LegionNoticeTopicPrefix + "*.wake"
+const PrivateLegionWakeSubjects = contracts.PrivateLegionWakeSubjects
 
 // IsLegionWakeSubject reports whether topic is a wake subject: LegionWakeTopic, or a project's,
 // notifications.legion.<token>.wake for exactly one token, which is not empty, whatever the token,
@@ -975,7 +975,7 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 // reverts what the newer one set. The consumer cap (streamMaxConsumers) takes none: like the
 // copies and the byte limit it is only ever raised, so two builds that compile different caps
 // never lower each other's.
-const streamConfigGeneration = 8
+const streamConfigGeneration = 9
 
 // streamGenerationKey is the stream metadata key that holds the generation of its settings. A
 // stream without it was last set by a build before generations: generation 0.

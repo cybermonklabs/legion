@@ -16,6 +16,8 @@ import (
 // save LegacyIssueFilter, which only the listener's count of old-form names reads and which has no
 // twin there.
 
+const PrivateLegionWakeSubjects = "private.*." + LegionNoticeTopicPrefix + "*.wake"
+
 const (
 	exceptionPrefix = "notifications.envoy.exceptions."
 	keptPrefix      = "notifications.envoy.kept."
@@ -133,6 +135,7 @@ func init() {
 			}
 			return NoProject, ""
 		}},
+		{family: PrivateLegionWakeSubjects, read: func(rest []string) (string, string) { return projectOfToken(rest[0]), "" }},
 		// A repository's events: the name holds no project, so the reader gets the repository alone.
 		{family: "notifications.github.>", read: func(rest []string) (string, string) {
 			if len(rest) >= 2 {
@@ -210,10 +213,15 @@ func SubjectProjectFamilies() []string {
 	return families
 }
 
-// familyRest is the part of subject after family's prefix, and whether family names subject: a
-// family ending in > names every subject with more after its prefix, and a literal family the one
-// subject it is, which leaves nothing after it.
+// familyRest returns the input for a family's project reader.
 func familyRest(family, subject string) (string, bool) {
+	if family == PrivateLegionWakeSubjects {
+		scoped, private := strings.CutPrefix(subject, "private.")
+		project, wake, wrapped := strings.Cut(scoped, ".")
+		rest, legion := strings.CutPrefix(wake, LegionNoticeTopicPrefix)
+		token, suffix := strings.CutSuffix(rest, ".wake")
+		return project, private && wrapped && project != "" && legion && suffix && token != "" && !strings.Contains(token, ".")
+	}
 	prefix, wildcard := strings.CutSuffix(family, ">")
 	if !wildcard {
 		return "", subject == family
