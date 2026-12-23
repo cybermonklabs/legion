@@ -385,8 +385,9 @@ func (w *CopyWriter) recoverCheckpoint(ctx context.Context, rec *Recovery, strea
 type RebuildArm interface {
 	// Process processes src, the partition's next source, as the arm processes each source it
 	// takes: it fills a context record's value through its adapter of the stored record, decides
-	// src with its core, resolves any read the core holds src for, and stores each copy and marker
-	// src owes with the writer, in the order owed.
+	// src with its core, a source on a writer's lane through DecideLaneSource, which the rebuild
+	// hands it with no header block, resolves any read the core holds src for, and stores each copy
+	// and marker src owes with the writer, in the order owed.
 	Process(ctx context.Context, src protocol.Source) error
 	// State is the core's state as of the last source it decided.
 	State() protocol.State

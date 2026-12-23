@@ -22,21 +22,33 @@ func (l LaneBlocks) ReadLaneBlock(ctx context.Context, seq uint64) ([]byte, erro
 	return l.Client.StoredHeaderBlock(ctx, bus.Stream, seq)
 }
 
-// DecideLaneSource is core's decision of src, a source stored under a writer's lane subject
-// (protocol.OnWriterLane), which each arm's reader takes it to: the core decides it with the
-// header block blocks reads again by its sequence (Source.HeaderBlock), never with nats.go's
-// decoded Header alone. A read the stream answers with no message decides src with no block, so it
-// copies nothing, as a source retention removed. Any other failed or refused read answers its error
-// and no decision: the core has not taken src, and the arm reads it again before it decides any
-// later source.
-func DecideLaneSource(ctx context.Context, blocks LaneBlocks, core *protocol.Partition, src protocol.Source) (protocol.Result, error) {
-	block, err := blocks.ReadLaneBlock(ctx, src.Seq)
+// withBlock is src, a source stored under a writer's lane subject (protocol.OnWriterLane), with the
+// header block l reads again by its sequence (Source.HeaderBlock), which the core judges it on,
+// never on nats.go's decoded Header alone. Where the stream answers that it holds no message there,
+// src has no block, so the core copies it nowhere, as a source retention removed. Any other failed
+// or refused read is its error.
+func (l LaneBlocks) withBlock(ctx context.Context, src protocol.Source) (protocol.Source, error) {
+	block, err := l.ReadLaneBlock(ctx, src.Seq)
 	switch {
 	case errors.Is(err, bus.ErrNoMessage):
 		block = nil
 	case err != nil:
-		return protocol.Result{}, err
+		return protocol.Source{}, err
 	}
 	src.HeaderBlock = block
+	return src, nil
+}
+
+// DecideLaneSource is core's decision of src, a source stored under a writer's lane subject, which
+// each arm's reader takes it to, as does a rebuild's arm (RebuildArm.Process): the core decides src
+// with its raw header block (withBlock). A failed or refused read of the block answers its error and
+// no decision: the core has not taken src, and the arm reads it again before it decides any later
+// source. A moved session's backfill, whose sources the core takes in one read, gives each lane
+// source its block the same way (Backfill.readSources).
+func DecideLaneSource(ctx context.Context, blocks LaneBlocks, core *protocol.Partition, src protocol.Source) (protocol.Result, error) {
+	src, err := blocks.withBlock(ctx, src)
+	if err != nil {
+		return protocol.Result{}, err
+	}
 	return core.Step(src)
 }
