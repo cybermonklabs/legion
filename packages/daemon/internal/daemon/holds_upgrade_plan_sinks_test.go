@@ -295,11 +295,86 @@ func givePlanSinksVersion(t *testing.T, pool *store.Pool, engine *workflow.Engin
 // that no task needs). The migration releases task a to running at its merge as any task held
 // beneath that hold, with no wait: it writes no wait on the children, no wait for an agent, no
 // start, no obligation and no point, and keeps the issue's hold and its copy. The version that ends
-// the hold starts what then stands with no open run (workflow's endSinksHold, startDeferredSteps).
+// the hold starts what then stands with no open run (workflow's endSinksHold, startDeferredSteps):
+// TestTheVersionThatEndsAPlanSinksHoldStartsTheReleasedMergeOnce.
 // Before, the migration wrote the issue's wait on its children for task a's merge beneath the hold.
 func TestATaskHeldForItsChildrenUnderAPlanSinksHoldIsReleasedWithNoWaitThroughTheMigration(t *testing.T) {
 	t.Parallel()
-	const key, task = "LEGION-416", "a"
+	migrateMergeHeldForChildrenUnderPlanSinks(t, "LEGION-416")
+}
+
+// The version that ends the hold over the merge the migration released beneath it
+// (TestATaskHeldForItsChildrenUnderAPlanSinksHoldIsReleasedWithNoWaitThroughTheMigration) starts
+// that merge once, at task a's merge (workflow's endSinksHold, startDeferredSteps). The daemon
+// boots after the migration, as an upgrade does, and the hold keeps the merge unstarted through
+// the boot. The version keeps task a, the one task at its merge, as the task that merges: it drops
+// task b, which waits at no act with no work, so a is the one task no task needs
+// (record.MergingTaskOf). A version that kept b and made it need a would give b the merge, and a
+// would stand at a merge its line no longer holds, which no role works (Walk.endingRole), so
+// nothing would start it.
+//
+//   - the_version_that_ends_the_hold: the version, registered after the boot, ends the hold; the
+//     issue stands at merging, and the merger has one start, of task a at its merge, which is the
+//     one place of the issue started, once.
+//   - no_version, the control: with no version the issue stays held for its plan's unrecorded
+//     needs through the boot, and nothing starts.
+func TestTheVersionThatEndsAPlanSinksHoldStartsTheReleasedMergeOnce(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		version bool
+	}{
+		{name: "the_version_that_ends_the_hold", version: true},
+		{name: "no_version", version: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const key, task = "LEGION-416", "a"
+			pool := migrateMergeHeldForChildrenUnderPlanSinks(t, key)
+			bootAndDeliverPointsDueBy(t, pool, key, time.Now().UTC())
+			if tc.version {
+				implementThenTest := []planmodel.Step{{Role: string(claim.RoleImplementer)}, {Role: string(claim.RoleTester)}}
+				applyFact(t, pool, "api", "plan-v2:"+key, intake.PlanGiven{Issue: key, Generation: 1, GivenBy: mustClaimToken(t, key, claim.RoleArchitect),
+					Plan: planmodel.Plan{ArtifactID: "two-sinks-plan", Version: 2, Tasks: []planmodel.Task{
+						{ID: task, Text: "Implement task a.", Steps: implementThenTest},
+					}},
+					Held: intake.HeldPlan{ArtifactID: "two-sinks-plan", Version: 1}}, entryEngine(t))
+			}
+			issue := readIssue(t, pool, key)
+			starts := entryStartRows(t, pool, key)
+			var places, merges int
+			if err := pool.QueryRow(t.Context(), `select count(*),
+				coalesce(sum(starts) filter (where task = $2 and kind = 'merge'), 0)::bigint
+				from step_starts where issue = $1`, key, task).Scan(&places, &merges); err != nil {
+				t.Fatalf("read the step starts of %s: %v", key, err)
+			}
+			if !tc.version {
+				if issue == nil || issue.Phase != phase.Held || !record.HeldFor(*issue, record.HoldPlanSinks) || len(starts) != 0 || places != 0 {
+					t.Fatalf("after the boot with no version, issue = %+v with %d ordinary queued starts and %d places started; want %s held for its plan's unrecorded needs and nothing started",
+						issue, len(starts), places, key)
+				}
+				return
+			}
+			if issue == nil || issue.Phase != phase.Merging || issue.Hold != nil {
+				t.Fatalf("after the version that ends the hold, issue = %+v; want %s at merging with no hold", issue, key)
+			}
+			if len(starts) != 1 || places != 1 || merges != 1 {
+				t.Fatalf("after the version that ends the hold, %s has %d ordinary queued starts, %d places started and %d starts of task %s's merge; want one start, of that merge, started once",
+					key, len(starts), places, merges, task)
+			}
+			if start := starts[0].request; start.PlanTask != task || start.Role != claim.RoleMerger || start.Phase != phase.Merging || start.Entry < 1 {
+				t.Fatalf("after the version that ends the hold, queued start = %+v; want the merger's start of task %s at merging", start, task)
+			}
+		})
+	}
+}
+
+// migrateMergeHeldForChildrenUnderPlanSinks seeds key as an earlier release left task a held at its
+// merge for its children beneath the issue's hold for its plan's unrecorded needs, checks the
+// predecessor's rows, migrates once, checks the rows the migration leaves, and answers the pool.
+func migrateMergeHeldForChildrenUnderPlanSinks(t *testing.T, key string) *store.Pool {
+	t.Helper()
+	const task = "a"
 	const generation = 1
 	ctx := t.Context()
 	st := openHeldUpgradePredecessor(t)
@@ -386,6 +461,7 @@ func TestATaskHeldForItsChildrenUnderAPlanSinksHoldIsReleasedWithNoWaitThroughTh
 	if starts := entryStartRows(t, pool, key); len(starts) != 0 || runs != 0 || obligations != 0 || points != 0 {
 		t.Fatalf("after the migration, %s has %d starts, %d runs, %d obligations and %d points; want none beneath the hold", key, len(starts), runs, obligations, points)
 	}
+	return pool
 }
 
 // An earlier release held task a beneath its issue's hold for its plan's unrecorded needs while a's
