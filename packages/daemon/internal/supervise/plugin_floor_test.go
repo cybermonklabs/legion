@@ -2,7 +2,9 @@ package supervise
 
 import (
 	"context"
+	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -87,6 +89,43 @@ func TestAMarkedTaskIsNeverSentToAnOlderPluginNoRelaunchCanMove(t *testing.T) {
 				t.Fatalf("the unmarked task was sent as %q", sent[0].Message)
 			}
 		})
+	}
+}
+
+// A task held for a session below its floor is judged once per delivery: the claim's install is
+// read at most once for it, and the stale-plugin check, which would read the install again, is not
+// asked, because the floor holds the task whatever that check reads. Here the launch installs no
+// plugin, so no relaunch can move the session, and the later sends of the same task read nothing.
+// Its red (prs2-red-floor-once-15905aaa): this test at 15905aaa, where the stale-plugin check
+// runs first and both read the install at every send.
+func TestAFlooredTaskReadsTheClaimsInstallOncePerDelivery(t *testing.T) {
+	t.Parallel()
+	h := floorHarness(t)
+	var reads atomic.Int32
+	h.m.deps.PluginRelaunchable = true
+	h.m.deps.NoPluginInstall = func(context.Context, Claim) (bool, error) {
+		reads.Add(1)
+		return true, nil
+	}
+
+	h.must(RequestDeliver{Claim: h.token, Task: markedTask, MinPluginContract: floorContract, ID: "outbox:1"})
+	for range 2 {
+		// Each later task is refused behind the held one, and that refusal sends the held task
+		// where a send can go now (refuseBehindPending).
+		if err := h.handle(RequestDeliver{Claim: h.token, Task: "later work", ID: "outbox:2"}); !errors.Is(err, ErrDeliveryPending) {
+			t.Fatalf("a later task was answered %v, want it refused behind the held one", err)
+		}
+	}
+
+	h.wantPrompts(0)
+	if p := h.pending(); p.ID != "outbox:1" || p.MinPluginContract != floorContract {
+		t.Fatalf("the claim holds %+v, want the marked task held with its floor", p)
+	}
+	if got := reads.Load(); got != 1 {
+		t.Fatalf("three sends of one floored task read the claim's install %d times, want once", got)
+	}
+	if got := strings.Count(h.logs.String(), "the pending task needs a newer plugin than this session registered"); got != 1 {
+		t.Fatalf("the log says %d times why the task waits, want once; the log:\n%s", got, h.logs.String())
 	}
 }
 

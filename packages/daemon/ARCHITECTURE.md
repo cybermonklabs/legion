@@ -157,7 +157,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   An agent between turns with no task gets its task through its plugin, which asks the daemon for it (`POST /legion/v1/claims/task`), and the daemon answers from its record: the task delivery the claim holds, the phase's resume task, or the owner step of an acceptance its architect owes.
   So a phase worker's task names as its floor the plugin contract that asks; a session registered below that floor is never sent the task and does not fall back to the older plugin: the daemon relaunches it onto its own plugin, whose ready gets the task, and a session no relaunch can move (a Claude Code worker under Kubernetes runs its image's plugin) keeps the task owed.
   At boot, a live claim below the floor that owes its step and runs no turn is given its recorded task with the floor the same way.
-  Nothing refuses the older plugin's registration: the task alone waits for a process on a plugin that meets its floor.
+  The floor refuses no registration: the task alone waits for a process on a plugin that meets its floor, and the stale-plugin rule still refuses, as before, the registration of a session whose launch installs a plugin other than the daemon's.
   An `owner-step` notice is an Envoy notice and carries no floor.
   `worker_silence_minutes` bounds only the controller tick's `silent` list, the stalled-tree measure and the backstop of a released acceptance owner, whose pod runs no plugin to ask; `worker_background_hours` bounds only the tick's naming of a worker whose own background work runs on.
 

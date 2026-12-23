@@ -40,10 +40,9 @@ func (e *Engine) PhaseWorkerTask(ctx context.Context, tx pgx.Tx, key string, gen
 // (OwedEntry false: a claim behind it is sent that entry's own work by admission's owed-entry
 // repair, and a resume there would have its completion refused as behind). An issue that gave its
 // admission slot back to wait on another issue still owes its worker here: the plugin's answer
-// writes no start row, holds no slot and starts no attempt. The boot's step writes a start, which
-// waits for that slot, so it passes over such an issue itself (olderPluginTask). When a worker
-// counts as silent is the plugin's to judge, so neither worker_silence_minutes nor the session's
-// report is read. nil where the claim owes no such step.
+// writes no start row, holds no slot and starts no attempt, and the boot's start (olderPluginTask)
+// waits for no slot either. When a worker counts as silent is the plugin's to judge, so neither
+// worker_silence_minutes nor the session's report is read. nil where the claim owes no such step.
 func (e *Engine) owedPhaseWorkerStep(ctx context.Context, tx pgx.Tx, key string, generation uint64, role claim.Role, token claim.Token) (*phaseWorkerReading, error) {
 	read, err := e.phaseWorkerRecord(ctx, tx, key, generation, role, token)
 	if err != nil || read == nil || read.waits {

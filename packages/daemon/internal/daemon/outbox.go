@@ -3218,7 +3218,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			// queues, so the send and the workflow's owner-step rule judge the held task by that
 			// run, not by the phase another acceptance of the generation also stands at.
 			if step := payload.OwnerStep; step != nil {
-				task.OwnerStep = &supervise.OwnerStepRun{Task: step.Task, Kind: step.Kind, Place: step.Place, Starts: step.Starts}
+				run := supervise.OwnerStepRun(*step)
+				task.OwnerStep = &run
 			}
 			task.PhaseAssignment = payload.Phase != "" && !payload.News && payload.WakeKind == "" &&
 				payload.CheckLook == 0 && payload.RetroRun == 0 && !payload.RetroWake &&

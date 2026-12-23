@@ -1253,8 +1253,8 @@ func checkWorkerSilence(cfg Config) error {
 	if cfg.WorkerSilence >= minWorkerSilence {
 		return nil
 	}
-	return fmt.Errorf("%s is below the minimum of %s: set worker_silence_minutes to %d or more in the daemon's configuration file, so that the Legion plugin's default 5-minute reminder comes due before the controller's tick lists an idle worker as silent",
-		keyWithDuration("worker_silence_minutes", cfg.WorkerSilence), minWorkerSilence, int(minWorkerSilence/time.Minute))
+	return fmt.Errorf("%s is below the %s floor under it: a healthy phase worker that has not completed its phase is quiet for the 5m its phase reminder waits before it comes again (DEFAULT_STALL_LIMITS.reminderMs), so a shorter bound would list as silent a worker whose own reminder is about to start a turn",
+		keyWithDuration("worker_silence_minutes", cfg.WorkerSilence), minWorkerSilence)
 }
 
 func resolveStage2(file fileConfig, configDir string, cfg *Config) error {

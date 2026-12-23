@@ -1661,7 +1661,8 @@ So for a worker that stays quiet, check three things:
 - The claim's plugin contract, `pluginContract` on `legion claims list` and in `legion state --json`.
   A plugin built before the daemon API contract entry that adds `POST /legion/v1/claims/task` does not ask.
   The daemon relaunches such a session onto its own plugin with the work the session owes: a task the workflow's start builder queues for a phase worker's step, and the boot's owner step for an architect, names that entry as its floor, so its send relaunches a session registered below the floor with that task (a task queued elsewhere, at a wait's due time, by a wake or by a released pod's resume, carries no floor), and at each boot a live claim registered below the floor that holds an open step and runs no turn is given its recorded task the same way ([Contract discipline](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/contract-discipline.md#contract-discipline)).
-  Nothing refuses the older plugin's registration: the task alone waits for a process on a plugin that meets its floor.
+  The floor refuses no registration: the task alone waits for a process on a plugin that meets its floor.
+  The stale-plugin rule still refuses, as before, the registration of a session whose launch installs a plugin other than the daemon's.
 - The controller's tick: its `silent` list names the worker by the rule below.
 
 The tick's rule is this: the claim's process is up and between turns, it holds no task and no start of the daemon's is queued for it, its session's last report names no background work and no reminder due later, and its agent's last recorded step is older than `worker_silence_minutes`.

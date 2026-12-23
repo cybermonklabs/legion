@@ -447,13 +447,14 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 	if !asking && m.asked.delivery == p.ID {
 		return nil
 	}
-	if m.staleRefusesClaim() {
-		return nil
-	}
 	// Nor is a task whose plugin floor the session's registered plugin is below
 	// (gatePluginTask): it is never sent to the older plugin, and waits for a process on one that
-	// meets it.
-	if m.gatePluginTask(ctx, *p) {
+	// meets it. It is asked before the stale-plugin check below, because it holds the task whatever
+	// that check would read.
+	if m.gatePluginTask(*p) {
+		return nil
+	}
+	if m.staleRefusesClaim() {
 		return nil
 	}
 	reviews, err := m.reviewsRecordedHead(ctx)

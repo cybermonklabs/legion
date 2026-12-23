@@ -46,7 +46,7 @@ func TestWorkerSilenceTakesEveryValueFromTheFloorUp(t *testing.T) {
 func TestWorkerSilenceRefusesAValueUnderTheFloor(t *testing.T) {
 	_, err := LoadForValidation(writeConfigFile(t, minimalFile+"worker_silence_minutes: 5\n"), noEnv)
 
-	want := "worker_silence_minutes (5m0s) is below the minimum of 6m0s: set worker_silence_minutes to 6 or more in the daemon's configuration file, so that the Legion plugin's default 5-minute reminder comes due before the controller's tick lists an idle worker as silent"
+	want := "worker_silence_minutes (5m0s) is below the 6m0s floor under it: a healthy phase worker that has not completed its phase is quiet for the 5m its phase reminder waits before it comes again (DEFAULT_STALL_LIMITS.reminderMs), so a shorter bound would list as silent a worker whose own reminder is about to start a turn"
 	if err == nil || err.Error() != want {
 		t.Errorf("LoadForValidation error = %v, want %q", err, want)
 	}
@@ -55,7 +55,7 @@ func TestWorkerSilenceRefusesAValueUnderTheFloor(t *testing.T) {
 func TestWorkerSilenceUnderTheFloorNamesAValueOfATokensRunByItsKey(t *testing.T) {
 	_, err := LoadForValidation(writeConfigFile(t, minimalFile+"worker_silence_minutes: 5.123456789\n"), noEnv)
 
-	want := "worker_silence_minutes is below the minimum of 6m0s: set worker_silence_minutes to 6 or more in the daemon's configuration file, so that the Legion plugin's default 5-minute reminder comes due before the controller's tick lists an idle worker as silent"
+	want := "worker_silence_minutes is below the 6m0s floor under it: a healthy phase worker that has not completed its phase is quiet for the 5m its phase reminder waits before it comes again (DEFAULT_STALL_LIMITS.reminderMs), so a shorter bound would list as silent a worker whose own reminder is about to start a turn"
 	if err == nil || err.Error() != want {
 		t.Errorf("LoadForValidation error = %v, want %q", err, want)
 	}
