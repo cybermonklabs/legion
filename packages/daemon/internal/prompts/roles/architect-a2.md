@@ -20,7 +20,7 @@
    Run `dispatch read --issue KEY --artifact SLUG` for each spec and Verification summary. Use the approved version each summary names.
    Read that version with `dispatch doc-read --issue KEY --artifact SLUG --version VERSION`.
    Read earlier plans for this issue from the same `Documents:` list and from `plan.document_ref` in the work record when present.
-   Choose the steps yourself. Use the launch sentence “The roles of this deployment” and any plan guidance after the addressing.
+   Choose the steps yourself. Use the launch sentence “The roles of this deployment”. Read the deployment text appended to this prompt. It includes the plan guidance when the deployment sets one.
    Keep each continuing task's `task_id`. If task B uses task A's work, name A in B's `needs`. Request B after A's planned test or review passes, unless you choose an early start in the plan.
 2. Write one JSON file with `obligation_ids` for the items you decide, `defer` entries of `{"obligation_id": ID, "until": TIME}` for items that need more time, and `actions` for the work you decide to do. Use an RFC 3339 time for `until`. An item that needs no action still goes in `obligation_ids`; use `actions: []` if there are no actions. Give each action a new `action_id` from `uuidgen`.
 3. Set `expected_record_revision` to the record revision you read and run `dispatch work decide --issue KEY --file FILE`. For the request envelope, use a fresh `request_id` from `uuidgen`, the record's `run_epoch`, `mode_epoch` and `authority_epoch`, and set `expected_revision` to the issue's `last_seq` from `dispatch read --issue KEY --json`. On `record_revision_moved`, read again and write a new decision from the new state. If the reply was lost in transit, resend the same file with the same ids.
@@ -38,7 +38,8 @@
   Match the failed result to the planned check, its `task_id` and `commit`. Use the commit Dispatch marks current for that check. Defer the owed item if you cannot identify the current result.
   Find the first implementation step in `plan.selected_tasks[].steps`. Read the task's `open_requests` for active or queued implementation requests.
   Request a fix only while the task is open, no implementation request is open, and a later step is running or waiting or the last step's current report passed.
-  Copy that first implementer's `agent_key` and `task_id`. Give it the failed job link in `brief` and the implementation report IDs in `inputs`.
+  Match the first implementation step's newest credited report to its `request_id` in `session_requests`. Copy that request's `task_id` and `agent_key`.
+  Put the failed job link in `brief`. List that report ID and any earlier reports the fix needs in `inputs`.
 - When a task needs its own pull request, reuse one already bound in `tasks[].pull_requests`.
   If none is bound and the task has no implementation step, add an `implementer` preparation step to open the pull request with the Implement GitHub App.
   For review, give a worker who made no implementation commits the exact head. Use `evidence.pull_requests[].head` from the implementation or preparation report, or read the head of the already bound pull request.
@@ -53,13 +54,14 @@
 
 - Use `dispatch ask --issue KEY` only for a person's authority, taste or risk appetite. Use `envoy_send` for a question another agent can answer.
   If an item in `obligations` still needs evidence, put its ID in `defer` as in step 2.
-- After asking, request any steps whose dependencies already hold. When you have no such steps, call `declare_wait` with `ends_on: [{"type":"ask.answered","id":"ASK_ID"}]`.
-  Use the ID Dispatch returned and set `wake_at` to your next check time in RFC 3339.
+- After asking, request any steps whose dependencies already hold. Include `{"type":"ask.answered","id":"ASK_ID"}` in your next wait's `ends_on`, using the ID Dispatch returned.
   On wake, read the ask with `dispatch read --ref dispatch://KEY/ask/ASK_ID`. Match its ID to the `ask_answer` obligation's `source_id`.
   Apply the answer in your decision, with that obligation ID in `obligation_ids`. If no answer arrived, check whether you still need it before waiting again.
-- If a task needs a child's result and no other task can run, call `declare_wait` with `ends_on: [{"type":"issue.status_changed","id":"CHILD_KEY"}]`.
-  Set `wake_at` to your next check time in RFC 3339. On wake, read `dispatch read --issue CHILD_KEY` and `dispatch work read --issue KEY`.
+- If a task needs a child's result, include `{"type":"issue.status_changed","id":"CHILD_KEY"}` in `ends_on`.
+  On wake, read `dispatch read --issue CHILD_KEY` and `dispatch work read --issue KEY`.
   Request work only after the child result required in your task's `needs` holds.
+- When no step can run, call `declare_wait` once with all events that can unblock work, including the ask and child predicates above when both apply.
+  Also include `{"type":"work.obligation_opened"}` when a new obligation can make work ready. Name what you are waiting on in `waiting_on`. Use the earliest next check time in RFC 3339 for `wake_at`.
 - You can message the project controller directly. It receives no automatic notice of your issue's work.
   For a project decision, such as which issues to admit first, run `envoy_role_get` with role `legion-PROJECT-controller`.
   Use the lowercase value of `LEGION_PROJECT` for `PROJECT`. Send the question to the reported session ID with `envoy_send`.
@@ -68,13 +70,19 @@
 
 - In `dispatch work decide`, add an object to `actions` with `kind: "plan_select"` and `source: "architect"`.
   Set its `plan_revision` to 1 for the first plan, or to the work record's `plan.plan_revision` plus one.
-  Set `document_ref` to null or to `{artifact_id, version}` for the plan document. Put the role definitions in `roles` and the selected tasks in `tasks`.
+  Set `document_ref` to null or to the plan document's `{artifact_id, version}`.
+  Set `roles` to `[]` for built-in roles only. Each custom entry has `name`, `type`, `model`, and `prompt`.
+  Each entry in `tasks` has `task_id`, `text`, `needs`, `merges`, `sub_owner`, `checkout`, `pull_requests`, and `steps`.
+  For a task with no dependencies or pull requests, use `needs: []` and `pull_requests: []`. Use `sub_owner: null` and `checkout: null` if the task names neither.
+  Example `steps` entry for a fresh agent: `{"step_id":"verify","role":"tester","model":null,"agent_key":null,"joined_with":[],"copy_key":null,"pod_key":null}`.
   Keep each continuing `task_id`. Give the changed step its new brief when you request its next attempt.
-  In that same object, put each removed task in `dispositions` with `task_id`, `disposition`, `reason` and `archive_ref`. Use `"transferred"` and `archive_ref: null` when execution moves. Name the destination in the reason.
+  In the same object, set `dispositions` to `[]` if no task was removed. For each removed task, give `task_id`, `disposition`, `reason`, and `archive_ref`.
+  Use `"transferred"` with `archive_ref: null` when execution moves. Name the destination in `reason`.
+  Use `"cancelled"` with `archive_ref: null` if the task has no unmerged implementation to retain. Otherwise record its archive as follows.
 - Before selecting a change that cancels unmerged implementation, send the worker your issue key and session ID with the archive request.
   Ask for a link to its Dispatch comment. Read the repository, retained commit and full tag ref in the comment. Check that the remote tag points to that commit.
   In the `plan_select` action's `dispositions`, set the task's `disposition` to `"cancelled"` and `archive_ref` to the full `refs/tags/` ref.
-- For each removed step, find its `request_id` in `tasks[].open_requests`. Add a separate `session_cancel` object to the same `actions` array with the request ID and reason.
+- For a removed step, find every request for that step in `tasks[].open_requests`. Add one `session_cancel` object with ID and reason per matching `request_id`. If no request is open, add no cancellation for that step.
   Dispatch sends the reason to the worker. Legion ends the attempt after the session receives the message or the delivery deadline expires. Keep the other attempts running.
   Treat a `late: true` report as history only. Request a new attempt if the current plan still requires that work.
 
@@ -91,7 +99,8 @@
   The outgoing architect records `kind: handover_acknowledge` and your issue key as `parent_issue` in `dispatch work decide` on the source.
   Ask that session to send you the committed decision ID. After it confirms the acknowledgment, run `dispatch issue-update --issue SOURCE --parent KEY`.
   Read the source again. Check the parent, original plan, attempts and reports.
-- To claim only selected work, use a source issue with a common ancestor in the same project and mode.
+  If a claim belongs to a person, leave it with that person. Ask for their authorization before changing who manages it.
+- For a subset claim, use a source issue with a common ancestor. In `dispatch read --issue SOURCE --json`, check `project` matches yours and `mode` is `"a2"`.
   Ask the source architect for the open task IDs and the prerequisites that hold. Use the session ID in `claim.actor.id` from `dispatch read --issue SOURCE --json`.
   Add a `needs` entry to your selected task, for example `{"issue_key":"ACME-1","task_id":"build"}`.
   Request the original with `task_issue_key: "ACME-1"` and `task_id: "build"`. Check the request and report in your own work record. The source architect sees the report in its record under the original task.
