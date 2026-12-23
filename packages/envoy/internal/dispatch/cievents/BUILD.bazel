@@ -1,0 +1,51 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "cievents",
+    srcs = [
+        "apply.go",
+        "copy_token.go",
+        "doc.go",
+        "handlers.go",
+        "jobs_ack.go",
+        "record.go",
+        "runs.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/cievents",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/cievidence",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+go_test(
+    name = "cievents_test",
+    srcs = [
+        "apply_test.go",
+        "copy_token_test.go",
+        "delivery_repo_test.go",
+        "helpers_test.go",
+        "lock_test.go",
+        "main_test.go",
+        "record_test.go",
+        "runs_order_test.go",
+        "runs_test.go",
+    ],
+    # The recorded check_run deliveries its tests apply.
+    data = ["//packages/envoy/scripts:files_fixtures_github_recorded_any"],  # keep
+    embed = [":cievents"],
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],  # keep
+    deps = [
+        "//packages/envoy/cievidence",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)

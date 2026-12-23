@@ -109,15 +109,17 @@
       "OAUTH_SCOPE_REQUIRED": 403,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
+      "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
+      "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "UNAUTHORIZED": 401
     }
   },
   "patch": {
-    "description": "Change an open ask: reword it, its author or a credential holding the person scope (another session's ask is 403 NOT_AUTHOR otherwise), a block ask's `:::ask` block rewritten with it; or hand it to another person asked_of, the email of somebody who has signed in (400 ASSIGNEE_NOT_ALLOWED otherwise), which needs the person scope: the ask waits on them from now on, wherever its issue goes, and naming the assignee of its own issue empties the field instead, so the ask follows its issue again; either way the row records who handed it on and when (asked_of_by, asked_of_at). A body naming both, or neither, is 400 INVALID_ASK. A bearer names its session in actor on a reword; a hand-on is the person's act, recorded as the person the credential acts for. Answers the ask as GET /api/v2/asks/{id} reads it. An ask that is not open is 409 ASK_NOT_OPEN, an approval request's wording 409 ASK_KIND_FIXED, an ask on a closed issue 409 ISSUE_CLOSED; 404 ASK_NOT_FOUND.",
+    "description": "Change an open ask: reword it, its author or a credential holding the person scope (another session's ask is 403 NOT_AUTHOR otherwise), a block ask's `:::ask` block rewritten with it; or hand it to another person asked_of, the email of somebody who has signed in (400 ASSIGNEE_NOT_ALLOWED otherwise), which needs the person scope: the ask waits on them from now on, wherever its issue goes, and naming the assignee of its own issue empties the field instead, so the ask follows its issue again; either way the row records who handed it on and when (asked_of_by, asked_of_at). A body naming both, or neither, is 400 INVALID_ASK. A bearer names its session in actor on a reword; a hand-on is the person's act, recorded as the person the credential acts for, and a token the secrets broker minted for a person's pod, which acts for its person but is not the person, is refused it, 403 PERSON_POD_TOKEN. Answers the ask as GET /api/v2/asks/{id} reads it. An ask that is not open is 409 ASK_NOT_OPEN, an approval request's wording 409 ASK_KIND_FIXED, an ask on a closed issue 409 ISSUE_CLOSED; 404 ASK_NOT_FOUND.",
     "operationId": "patchApiV2AsksById",
     "parameters": [
       {
@@ -214,6 +216,7 @@
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
       "CAP_EXCEEDED": 400,
+      "DELEGATION_ONLY_TOKEN": 403,
       "DOCUMENT_UNLOADABLE": 409,
       "DOC_NEWER_CONTENT": 409,
       "DOC_SCHEMA": 409,
@@ -239,7 +242,9 @@
       "OAUTH_SCOPE_REQUIRED": 403,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
+      "PERSON_POD_TOKEN": 403,
       "PROJECT_SCOPE": 403,
+      "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
       "REQUEST_BODY_UNREADABLE": 400,
@@ -248,6 +253,7 @@
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
       "TARGET_NOT_FOUND": 404,
+      "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "UNAUTHORIZED": 401
     },

@@ -3,7 +3,7 @@ package config
 import "strings"
 
 // ShellQuote is s as one POSIX shell word, by the rule of @legion/envoy-client's shellQuote and
-// scripts/dev-postgres.sh's quote: scripts/fixtures/shell-quote.json holds all three to it.
+// scripts/dev-postgres.sh's quote.
 func ShellQuote(s string) string {
 	if s == "" {
 		return "''"

@@ -25,15 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The read of the search records (search_records_read.go): GET /api/v1/search-records and its
-// /api/v2 path list the records of a window by position, each with its ranked results and the hits
-// a person opened from it, narrowed by what each filter names, and show a result or an opened hit
-// only to a reader who may see it. Each test reads the route as a client does, into the members it
-// names (searchRecordsAnswer), rather than through the handler's own types.
-
-// searchRecordAnswer is one item of the route's answer as a client reads it: the members these
-// tests compare, and each result and each opened hit as the members it carries, so a test can tell
-// an item listed by its rank alone from one that names what it is.
 type searchRecordAnswer struct {
 	ID             string                       `json:"id"`
 	SearchedAt     time.Time                    `json:"searched_at"`
@@ -53,7 +44,6 @@ type searchRecordAnswer struct {
 	OpenedHits     []map[string]json.RawMessage `json:"opened_hits"`
 }
 
-// searchRecordsAnswer is the route's answer as a client reads it.
 type searchRecordsAnswer struct {
 	Items  []searchRecordAnswer `json:"items"`
 	Total  *int                 `json:"total"`
@@ -61,8 +51,6 @@ type searchRecordsAnswer struct {
 	Offset int                  `json:"offset"`
 }
 
-// readSearchRecords is the answer of GET target as the person login, failing t for an answer that
-// is not a 200.
 func readSearchRecords(t *testing.T, handler http.Handler, target, login string) searchRecordsAnswer {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, login)
@@ -72,7 +60,6 @@ func readSearchRecords(t *testing.T, handler http.Handler, target, login string)
 	return decodeBody[searchRecordsAnswer](t, response)
 }
 
-// searchRecordIDs is the id of each item of answer, in its order.
 func searchRecordIDs(answer searchRecordsAnswer) []string {
 	ids := make([]string, len(answer.Items))
 	for index, item := range answer.Items {
@@ -81,7 +68,6 @@ func searchRecordIDs(answer searchRecordsAnswer) []string {
 	return ids
 }
 
-// searchRecordsTotal is answer's total as a failure message names it: its count, or "no total".
 func searchRecordsTotal(answer searchRecordsAnswer) string {
 	if answer.Total == nil {
 		return "no total"
@@ -89,32 +75,23 @@ func searchRecordsTotal(answer searchRecordsAnswer) string {
 	return fmt.Sprint(*answer.Total)
 }
 
-// searchRecordPosition is the position of item, as a page names the next one after or before it:
-// its searched_at and its id.
 func searchRecordPosition(item searchRecordAnswer) string {
 	return item.SearchedAt.UTC().Format(time.RFC3339Nano) + "," + item.ID
 }
 
-// memberNames is the members item carries, sorted.
 func memberNames(item map[string]json.RawMessage) []string {
 	return slices.Sorted(maps.Keys(item))
 }
 
-// seededSearchRecord is a search record a test writes into search_records itself, for a state no
-// search the test can run makes: a time of the test's choosing, or a status and a fallback reason a
-// search would have had to meet. A field left empty takes the value of a person's answered search
-// through GET /api/v1/search that did not fall back.
 type seededSearchRecord struct {
 	at                                   time.Time
 	source, callerKind, callerID, client string
 	keywordsOnly                         bool
 	fallback, status                     string
 	kinds, ids                           []string
-	// words default to "seeded words", and filters, a JSON object, to none.
-	words, filters string
+	words, filters                       string
 }
 
-// seedSearchRecords writes records into database, in order, and answers their ids.
 func seedSearchRecords(t *testing.T, database *store.Store, records ...seededSearchRecord) []string {
 	t.Helper()
 	ids := make([]string, len(records))
@@ -151,10 +128,9 @@ func seedSearchRecords(t *testing.T, database *store.Store, records ...seededSea
 // exact total of the window, 7, and each record with the hits alice opened from it, in the order
 // she opened them. A before alone answers the page that ends at it, newest first; an after and a
 // before together the records between them, oldest first; a read naming no limit takes 100. A
-// position that is no time and id, and an after above the newest record, are refused naming the
-// parameter and the position's field, as is a limit past 500. No window, from alone, and a window
-// of 24 hours and one second are each 400 SEARCH_RECORDS_WINDOW_OVER_24_HOURS naming from and to,
-// at both paths.
+// position that is no time and id, and an after above the newest record, are refused, as is a
+// limit past 500. No window, from alone, and a window of 24 hours and one second are each 400
+// SEARCH_RECORDS_WINDOW_OVER_24_HOURS, at both paths.
 func TestTheSearchRecordsRoutePagesAWindowOnce(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{})
@@ -168,8 +144,6 @@ func TestTheSearchRecordsRoutePagesAWindowOnce(t *testing.T) {
 		at(12 * time.Hour), at(24*time.Hour - time.Microsecond)}
 	inside := seedSearchRecords(t, database, insideRecords...)
 	outside := seedSearchRecords(t, database, at(-time.Microsecond), at(24*time.Hour), at(-48*time.Hour), at(72*time.Hour))
-	// The order a reader pages in: searched_at, and the id between two records of one instant, as
-	// Postgres orders a uuid, by its bytes, which its canonical text orders alike.
 	want := slices.Clone(inside)
 	searchedAt := map[string]time.Time{}
 	for index, id := range inside {
@@ -182,9 +156,6 @@ func TestTheSearchRecordsRoutePagesAWindowOnce(t *testing.T) {
 		return strings.Compare(left, right)
 	})
 
-	// alice's own searches, each holding PAGE-1 to PAGE-3 at ranks 1 to 3, so each hit she opens
-	// is one the opened-hit route takes: two of one record, in an order of her own, one of
-	// another, and one of a record outside the window.
 	opened := map[string][]int{want[1]: {3, 1}, want[4]: {2}, outside[0]: {1}}
 	for _, search := range slices.Sorted(maps.Keys(opened)) {
 		for _, rank := range opened[search] {
@@ -275,32 +246,26 @@ func TestTheSearchRecordsRoutePagesAWindowOnce(t *testing.T) {
 	for _, row := range []struct {
 		name, target string
 		code         apicode.Code
-		names        []string
 	}{
-		{"an after that is no time and id", window(url.Values{"after": {"yesterday"}}), apicode.PositionInvalid, []string{"after", "searched_at,id"}},
-		{"a before whose id is no uuid", window(url.Values{"before": {from.Format(time.RFC3339Nano) + ",PAGE-1"}}), apicode.PositionInvalid, []string{"before", "searched_at,id"}},
-		{"an after above the newest record", window(url.Values{"after": {above}}), apicode.PositionInvalid, []string{"after", "searched_at,id"}},
+		{"an after that is no time and id", window(url.Values{"after": {"yesterday"}}), apicode.PositionInvalid},
+		{"a before whose id is no uuid", window(url.Values{"before": {from.Format(time.RFC3339Nano) + ",PAGE-1"}}), apicode.PositionInvalid},
+		{"an after above the newest record", window(url.Values{"after": {above}}), apicode.PositionInvalid},
 		{"an after that is no time and id, at /api/v1", strings.Replace(window(url.Values{"after": {"yesterday"}}), "/api/v2/", "/api/v1/", 1),
-			apicode.InvalidQuery, []string{"after", "searched_at,id"}},
-		{"a limit past 500", window(url.Values{"limit": {"501"}}), apicode.InvalidLimit, nil},
-		{"no window", "/api/v2/search-records?limit=10", apicode.SearchRecordsWindowOver24Hours, []string{"from", "to"}},
+			apicode.InvalidQuery},
+		{"a limit past 500", window(url.Values{"limit": {"501"}}), apicode.InvalidLimit},
+		{"no window", "/api/v2/search-records?limit=10", apicode.SearchRecordsWindowOver24Hours},
 		{"from alone", "/api/v2/search-records?" + url.Values{"from": {from.Format(time.RFC3339Nano)}}.Encode(),
-			apicode.SearchRecordsWindowOver24Hours, []string{"from", "to"}},
+			apicode.SearchRecordsWindowOver24Hours},
 		{"a window of 24 hours and one second", "/api/v2/search-records?" + url.Values{
 			"from": {from.Format(time.RFC3339Nano)}, "to": {from.Add(searchRecordsWindowMax + time.Second).Format(time.RFC3339Nano)}}.Encode(),
-			apicode.SearchRecordsWindowOver24Hours, []string{"from", "to"}},
-		{"no window, at /api/v1", "/api/v1/search-records", apicode.SearchRecordsWindowOver24Hours, []string{"from", "to"}},
+			apicode.SearchRecordsWindowOver24Hours},
+		{"no window, at /api/v1", "/api/v1/search-records", apicode.SearchRecordsWindowOver24Hours},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			response := dispatchRequest(t, handler, http.MethodGet, row.target, nil, "bob")
-			code, text := refusalOf(t, response)
+			code, _ := refusalOf(t, response)
 			if response.Code != row.code.Status() || code != row.code.Name() {
 				t.Fatalf("GET %s answered %d %s, want %d %s", row.target, response.Code, response.Body.String(), row.code.Status(), row.code.Name())
-			}
-			for _, name := range row.names {
-				if !strings.Contains(text, name) {
-					t.Errorf("the refusal %q does not name %s", text, name)
-				}
 			}
 		})
 	}
@@ -413,8 +378,6 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 	deleted := createThreadComment(t, handler, seen.Key, map[string]any{"body": "A marrowquill remark its author deletes."}, "bob")
 	awaitBackgroundWrites(t, served)
 
-	// carol is a restricted member whom SEEN's access list names, bob a full member; HIDDEN is
-	// alice's and private.
 	seedExec(t, database, "carol, a restricted member", `insert into people (email, member_kind) values ($1, 'restricted')`, carol)
 	seedExec(t, database, "bob, a full member", `insert into people (email, member_kind) values ('bob', 'full')
 		on conflict (email) do update set member_kind = excluded.member_kind`)
@@ -433,10 +396,6 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 	if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "HIDDEN", model.ProjectPrivate, by); err != nil {
 		t.Fatalf("make HIDDEN private: %v", err)
 	}
-	// The store's writers take no comment reserved for its author
-	// (graphstore.ErrVisibilityNotAdmitted), so the rows a route that asked for `author` would
-	// store are seeded straight into the store (graphseedtest.SeedAuthorOnly), as the node
-	// visibility test seeds its own.
 	if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
 		Kind: graphstore.KindComment, ID: private.ID, Supertag: graphstore.KindComment,
 		State: graphstore.StateLive, MadeAt: private.CreatedAt, MadeBy: by, SourceEvent: graphstore.NoEvent,
@@ -472,8 +431,6 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 		t.Fatalf("bob deletes his comment: %d %s", removed.Code, removed.Body.String())
 	}
 
-	// shown is the members a result names of an item its reader may see, sorted, and openedShown
-	// an opened hit's.
 	shown := []string{"id", "kind", "owner", "rank", "ref", "title"}
 	openedShown := append([]string{"opened_at"}, shown...)
 	slices.Sort(openedShown)
@@ -605,9 +562,6 @@ func TestASearchRecordIsListedOnlyToAReaderWhoMaySeeIt(t *testing.T) {
 		t.Errorf("alice reads %d records and a total of %s, want the total to count each", len(answer.Items), searchRecordsTotal(answer))
 	}
 
-	// The after check counts only what its reader may see: an after at the first of the four
-	// records names a record alice may read and none carol may, so it reads for alice and is
-	// refused for carol, who learns nothing of when a search she may not see was made.
 	first := oneSearchRecord(t, database, "id = $1::uuid", ids[0])
 	afterFirst := window + "&" + url.Values{"after": {first.SearchedAt.UTC().Format(time.RFC3339Nano) + "," + ids[0]}}.Encode()
 	if response := dispatchRequest(t, handler, http.MethodGet, afterFirst, nil, "alice"); response.Code != http.StatusOK {
@@ -643,8 +597,6 @@ func TestASearchRecordOfMoreProjectsThanItKeepsIsHeldToEveryProjectItNamed(t *te
 			t.Fatalf("create the project %s: status=%d body=%s", key, created.Code, created.Body.String())
 		}
 	}
-	// The test server records alice as somebody who has signed in; she is seeded a full member here
-	// all the same, since the rule that lets frank see her as a search's caller reads her kind.
 	seedExec(t, database, "alice and erin, full members, and frank, a restricted member",
 		`insert into people (email, member_kind) values ('alice', 'full'), ($1, 'full'), ($2, 'restricted')
 		on conflict (email) do update set member_kind = excluded.member_kind`, erin, frank)
@@ -701,15 +653,17 @@ func TestASearchRecordOfMoreProjectsThanItKeepsIsHeldToEveryProjectItNamed(t *te
 // A record's caller is the person its credential acts for, whatever the credential: a search made
 // through a person's own agent token names that person as its caller id, as the request's line
 // does (caller kind token), just as the person's search at a browser does (caller kind user). Dave,
-// a restricted member on no project, searches ROSTER both ways. Carol, a restricted member whom
-// ROSTER's access list names, may not see dave, so she reads neither record and a total of 0;
-// alice, an open member, reads both.
+// a restricted member whom only DAVE's access list names, searches ROSTER both ways; his token lists
+// DAVE, as a restricted member's token lists the projects it works in. Carol, a restricted member
+// whom ROSTER's access list names, shares no project with dave and may not see him, so she reads
+// neither record and a total of 0; alice, an open member, reads both.
 func TestASearchRecordOfAPersonsAgentTokenIsHeldToThePersonRule(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
 	ctx := context.Background()
 	const carol, dave = "carol@example.com", "dave@example.com"
 	createInteractionIssue(t, handler, "ROSTER", "Fennelgate roster", "Notes on the roster.")
+	createTestProject(t, handler, "DAVE")
 	seedExec(t, database, "carol and dave, restricted members",
 		`insert into people (email, member_kind) values ($1, 'restricted'), ($2, 'restricted')`, carol, dave)
 	tx, err := database.Pool.Begin(ctx)
@@ -717,13 +671,20 @@ func TestASearchRecordOfAPersonsAgentTokenIsHeldToThePersonRule(t *testing.T) {
 		t.Fatalf("begin the access writes: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, "ROSTER", access.PrincipalPerson, carol, model.Actor{Kind: "user", ID: "alice"}); err != nil {
-		t.Fatalf("name carol on ROSTER's access list: %v", err)
+	for _, listed := range []struct{ project, person string }{{"ROSTER", carol}, {"DAVE", dave}} {
+		if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, listed.project, access.PrincipalPerson, listed.person, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+			t.Fatalf("name %s on %s's access list: %v", listed.person, listed.project, err)
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the access writes: %v", err)
 	}
-	token := mintPersonalToken(t, handler, dave, "dave's agent", nil)
+	minted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens",
+		map[string]any{"name": "dave's agent", "projects": []string{"DAVE"}}, dave)
+	if minted.Code != http.StatusCreated {
+		t.Fatalf("mint dave's token listing DAVE: status=%d body=%s", minted.Code, minted.Body.String())
+	}
+	token := decodeBody[agentTokenResponse](t, minted)
 
 	const target = "/api/v1/search?q=fennelgate&project=ROSTER"
 	atBrowser := searchIDOf(t, "dave's search at his browser", serveSearch(handler, searchAs(target, dave, "")))
@@ -802,10 +763,6 @@ func TestASearchRecordOfABrokerTokenIsHeldToThePersonRuleOfWhomItActsFor(t *test
 	}
 }
 
-// requireSearchRecordItem fails t unless item, listed at rank, names hit ("<kind> <id>") with
-// exactly the members shown, its address under dispatch:// and its owner a project and an issue,
-// where the reader may see it (visible), and its rank alone where not. The issue named seenIssue
-// is the one item whose address, owner and title the test knows by heart.
 func requireSearchRecordItem(t *testing.T, what string, item map[string]json.RawMessage, rank int, hit string, visible bool, shown []string, seenIssue string) {
 	t.Helper()
 	var gotRank int

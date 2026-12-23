@@ -31,6 +31,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/promptrefs",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
@@ -38,6 +39,7 @@ go_library(
 
 go_test(
     name = "prompts_test",
+    size = "small",
     srcs = [
         "composition_test.go",
         "profile_test.go",
@@ -49,12 +51,11 @@ go_test(
         "roles/mechanics/interactive.md",  # keep
         "//packages/pi-legion:tree",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":prompts"],
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/promptrefs",
+        "//packages/daemon/internal/plan",
     ],
 )
 
@@ -69,7 +70,7 @@ filegroup(
 )
 
 # Every prompt, for the plugins' suites that resolve the skill:// links the prompts use
-# (packages/pi-shared's skills-partition.test.ts, the skills' guards of pi-envoy and pi-legion).
+# (the skills' guards of pi-envoy and pi-legion).
 # keep
 filegroup(
     name = "markdown",
@@ -77,6 +78,5 @@ filegroup(
     visibility = [
         "//packages/pi-envoy:__pkg__",
         "//packages/pi-legion:__pkg__",
-        "//packages/pi-shared:__pkg__",
     ],
 )

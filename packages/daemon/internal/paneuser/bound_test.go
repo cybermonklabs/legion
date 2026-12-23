@@ -14,20 +14,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// standInAccount is the pane user a stand-in helper runs as: this process's own user, which a
-// switch with no sudo runs every helper as.
 func standInAccount(t *testing.T) paneuser.Account {
 	return paneuser.Account{Name: "legion-pane", UID: os.Getuid(), GID: os.Getgid(), Home: t.TempDir()}
 }
 
-// Host holds every op to its bound, whatever its caller's context: a helper the pane user stopped
-// with SIGSTOP, and one that writes a line with no end, each hold the call only to that bound.
-// The call then fails naming the op and the bound, and the helper is gone, ended rather than left
-// behind, though it neither exits nor reads the close of its input.
-//
-// Not parallel: the rows give the op a bound of their own (paneusertest.Bound).
+//nolint:paralleltest // it shortens paneuser's op bounds and procgroup's stop, variables of the whole test binary (paneusertest.Bound).
 func TestHostEndsAHelperAtItsOpsBound(t *testing.T) {
-	// Not parallel: it shortens paneuser's op bounds and procgroup's stop, variables of the whole test binary (paneusertest.Bound).
 	for _, row := range []struct{ name, helper string }{
 		{"a helper that stopped itself", paneusertest.Stops()},
 		{"a helper that writes an endless line", paneusertest.WritesAnEndlessLine()},
@@ -51,17 +43,8 @@ func TestHostEndsAHelperAtItsOpsBound(t *testing.T) {
 	}
 }
 
-// The end of a helper that does not stop is a helper of the pane user's too, so a pane can stop
-// it, or have it fail before it answers, as it stopped the helper it ends. The process the daemon
-// started for the op is its own child all the same — sudo, or here, with no sudo, the helper
-// itself — which the daemon's user may signal: the call still sends it SIGCONT, kills it where it
-// does not exit, and reaps it, and the end's own the same, so an act leaves no process of the
-// daemon's stopped for good and no wait of the daemon's on one. The act fails at the op's bound,
-// naming it.
-//
-// Not parallel: the rows give the ops bounds of their own (paneusertest.Bound).
+//nolint:paralleltest // it shortens paneuser's op bounds and procgroup's stop, variables of the whole test binary (paneusertest.Bound).
 func TestHostReapsWhatItStartedWhereTheEndOfAHelperFails(t *testing.T) {
-	// Not parallel: it shortens paneuser's op bounds and procgroup's stop, variables of the whole test binary (paneusertest.Bound).
 	for _, row := range []struct{ name, end string }{
 		{"an end that stops itself", paneusertest.StopsForGood},
 		{"an end that fails before it answers", "exit 3\n"},
@@ -81,18 +64,8 @@ func TestHostReapsWhatItStartedWhereTheEndOfAHelperFails(t *testing.T) {
 	}
 }
 
-// A switch with a stop of its own (paneuser.NewSwitchStopping, paneusertest.StandInStopping) gives
-// a helper that has not stopped once it is told to that stop, its end op's helper too, and reads
-// none of procgroup's, which every boot's switch takes: a row that runs beside others ends a
-// stopped helper in a second or two without shortening procgroup's for the whole test binary.
-// The control is procgroup's grace and delay set to an hour each: a call of the switch that read
-// them would wait at least that long, past this row's deadline under Bazel's timeout or go test's
-// default, at which paneusertest.Ended gives up on the answer and fails the row by name. The end
-// the switch runs is a child process of its own, which takes its stop from the switch, so the
-// planted values reach it only through a switch that read them. A grace or a delay that is not
-// positive is no stop, and is refused.
+//nolint:paralleltest // it gives procgroup's grace and delay values of its own, variables of the whole test binary.
 func TestASwitchsOwnStopEndsAHelperThatWillNotStop(t *testing.T) {
-	// Not parallel: it gives procgroup's grace and delay values of its own, variables of the whole test binary.
 	for _, span := range []*time.Duration{&procgroup.StopGraceBound, &procgroup.WaitDelayBound} {
 		previous := *span
 		*span = time.Hour

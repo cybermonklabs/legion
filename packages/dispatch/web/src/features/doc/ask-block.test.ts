@@ -23,8 +23,6 @@ import {
   renderTypedBlock,
 } from "./typed-block-drawing";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -59,7 +57,6 @@ function ask(blockId: string, question: string, ...options: string[]) {
   ]);
 }
 
-// doc: paragraph "Context" (0..9), ask "storage" (9..), ask "naming" after it.
 const doc = schema.node("doc", undefined, [
   schema.node("paragraph", undefined, [schema.text("Context")]),
   ask("storage", "Which engine?", "Postgres", "SQLite"),
@@ -68,8 +65,6 @@ const doc = schema.node("doc", undefined, [
 const storagePos = 9;
 const namingPos = storagePos + doc.child(1).nodeSize;
 
-/** The plugin only needs the state and the node-view DOM lookup; a real `EditorView` needs a
- * browser selection this test does not. */
 function fakeView(state: EditorState, shells: Record<number, HTMLElement>) {
   const view = {
     nodeDOM: (pos: number) => shells[pos] ?? null,
@@ -85,9 +80,7 @@ function caretAt(state: EditorState, pos: number): EditorState {
 test("editingAskBlockPos names the ask node around the caret and nothing outside one", () => {
   const start = EditorState.create({ doc, schema });
   expect(editingAskBlockPos(start)).toBeUndefined();
-  // Inside the storage question text.
   expect(editingAskBlockPos(caretAt(start, storagePos + 3))).toBe(storagePos);
-  // Inside the second option of the storage list, three levels down.
   const sqlite = storagePos + doc.child(1).nodeSize - 4;
   expect(editingAskBlockPos(caretAt(start, sqlite))).toBe(storagePos);
   expect(editingAskBlockPos(caretAt(start, namingPos + 2))).toBe(namingPos);
@@ -128,10 +121,6 @@ test("the editing plugin marks exactly the block the caret is inside, and clears
   expect(storage.dataset.dispatchAskEditing).toBeUndefined();
 });
 
-// The header shows what the document's author wrote and nothing else. Which attributes are the
-// server's is the block type's own schema, not a list kept here: a hand-written copy of that
-// flag goes stale the moment a type gains a server-owned attribute, and the new one leaks into
-// every reader's view of the block.
 const calloutSchema = new Schema({
   nodes: {
     doc: { content: "block+" },
@@ -141,7 +130,6 @@ const calloutSchema = new Schema({
       attrs: {
         blockId: { default: null },
         kind: { default: "note" },
-        // The server owns resolved_by. The header must hide it.
         resolved_by: { default: null },
         title: { default: null },
         issue: { default: null },
@@ -163,7 +151,6 @@ const calloutType: BlockTypeSchema = {
   render: "host",
 };
 
-/** Every string the drawing puts on the page, in order. */
 function renderedText(spec: unknown): string[] {
   if (typeof spec === "string") return [spec];
   if (!Array.isArray(spec)) return [];
@@ -184,8 +171,6 @@ test("a typed block's header shows the author's attributes and hides the schema'
   expect(text).toContain("callout");
   expect(text).toContain("warning");
   expect(text).toContain("Read this");
-  // The block's identity and the schema's server-owned attribute, neither of them written by
-  // the author, appear nowhere - not as a value and not as a name.
   expect(text).not.toContain("callout-1");
   expect(text).not.toContain("blockId");
   expect(text).not.toContain("alice");
@@ -203,10 +188,6 @@ test("an issue scalar is drawn as source text, not as a block pointer", () => {
   expect(renderedText(renderTypedBlock(node, type))).toContain("dispatch://ACME-2");
 });
 
-// A `check` block, whose `serves` points at the requirements it proves. The drawing printed
-// every array attribute with `JSON.stringify`, so driving the real page showed a reader
-// `serves ["dispatch://VER-1/spec#b-r1"]` - the value's JSON instead of the blocks it names
-// (INFRA-174).
 const checkSchema = new Schema({
   nodes: {
     doc: { content: "block+" },
@@ -247,7 +228,6 @@ test("a block[] attribute draws the blocks it points at, each linked to its bloc
   expect(
     Array.from(serves?.querySelectorAll("a") ?? [], (link) => ({
       href: link.getAttribute("href"),
-      // What the document's own click handler and hover card read a drawn link's target from.
       reference: link.getAttribute("data-dispatch-href"),
       text: link.textContent,
     }))
@@ -263,9 +243,7 @@ test("a block[] attribute draws the blocks it points at, each linked to its bloc
       text: "CORE-1 plan-md block",
     },
   ]);
-  // None of the JSON a reader used to see, and the pointers read as separate words.
   expect(serves?.textContent).toBe("CORE-1 spec block CORE-1 plan-md block");
-  // Every other kind is drawn as it was: the check's `run` is still its own text.
   expect(drawn.querySelector('dd[data-proof-block-attribute="run"]')?.textContent).toBe(
     "bun test web/src"
   );
@@ -281,9 +259,6 @@ test("a block[] attribute pointing at no block is not drawn at all", () => {
   );
 });
 
-// The typed blocks this build creates and the release before reads: a decision, which a reading
-// closes, as an ask is closed by one.
-// Both are drawn as host blocks by their attributes, as a requirement and a check are.
 const decisionSchema = new Schema({
   nodes: {
     doc: { content: "block+" },
@@ -385,8 +360,6 @@ test("an ask card reads its question and options past the reading it closes with
   expect(facts.malformedReason).toBeUndefined();
 });
 
-// The schema the refusal of a reading reads: an ask closing with readings, as the block schema
-// gives the editor.
 const readingSchema = new Schema({
   nodes: {
     doc: { content: "block+" },
@@ -432,12 +405,10 @@ test("the editor refuses a reading in an ask the server reads open, and takes on
       askWithReading(String(ask.attrs.blockId), true)
     );
   };
-  // A refused transaction leaves the state as it was.
   expect(state.applyTransaction(withReadingIn(0)).state.doc.eq(state.doc)).toBe(true);
   const answered = state.applyTransaction(withReadingIn(1)).state;
   expect(readingsInOpenAsks(answered.doc, stateOf)).toEqual(new Set());
   expect(answered.doc.child(1).childCount).toBe(2);
-  // A remote update, the server's own sync of another writer's edit, is never refused.
   const synced = state.applyTransaction(
     withReadingIn(0).setMeta("y-sync$", { isChangeOrigin: true })
   );
@@ -445,8 +416,6 @@ test("the editor refuses a reading in an ask the server reads open, and takes on
 });
 
 test("an ask block of a version records its answer where its own attributes hold the words an answered state needs", () => {
-  // The attributes as the version's reading holds them: each one the block's opening line does not
-  // write is there, and undefined, since a server attribute has no default in the editor.
   const block = {
     answer: undefined,
     answered_at: undefined,
@@ -455,8 +424,6 @@ test("an ask block of a version records its answer where its own attributes hold
     state: undefined,
     urgency: "med",
   };
-  // A block the release before wrote: the state, who answered and when, the options chosen (a
-  // list, never left out) and the words.
   expect(
     recordsAnswerState({
       ...block,
@@ -470,8 +437,6 @@ test("an ask block of a version records its answer where its own attributes hold
   expect(
     recordsAnswerState({ ...block, answered_by: "bob", selected: ["Yes"], state: "answered" })
   ).toBe(true);
-  // A block of an answered ask this build writes: the state, who answered and when, and neither
-  // the words nor the options chosen.
   expect(
     recordsAnswerState({
       ...block,
@@ -480,17 +445,10 @@ test("an ask block of a version records its answer where its own attributes hold
       state: "answered",
     })
   ).toBe(false);
-  // A state no answer goes with is the whole record.
   expect(recordsAnswerState({ ...block, state: "resolved" })).toBe(true);
-  // An open ask, as this build writes it: no state.
   expect(recordsAnswerState(block)).toBe(false);
 });
 
-// The renderer writes the first block of a footnote's definition on the label's line, and that of
-// a list item on the marker's line, so that line opens the block. A line that quotes the opener in
-// fenced code, or in the front matter a document opens with, is the document's own text: the live
-// text of the release before reads the real opener beside it, never the quoted one. A second real
-// opener of the block cannot be told from the first, and reads as no answer.
 const answeredOpener =
   ':::ask{#q1 state="answered" answered_by="bob" answered_at="2026-11-16T09:00:00Z" selected="[]" answer="Ship it."}';
 const forgedOpener = ':::ask{#q1 state="answered" answered_by="mallory" answer="Forged."}';
@@ -541,11 +499,6 @@ test.each([
   }
 );
 
-// The release before writes an opener's values with the references the renderer writes, and the
-// CLI reads every numeric reference and five named ones there, in one pass (`askOpenerAttributes`
-// in packages/contracts). The page reads one opener as the CLI does: a decimal quote, `&quot;`,
-// `&apos;` and a decimal letter read back, and a reference that a decoded `&amp;` spells stays
-// as written.
 test("an opener the release before renders is read as the CLI reads its attribute values", () => {
   const opener =
     ':::ask{#q1 state="answered" answered_by="b&#111;b" answered_at="2026-11-16T09:00:00Z" selected="[&#34;Ship&#34;]" answer="Plain &quot;HTTP&quot;, &apos;REST&apos; &amp;#x22;."}';
@@ -563,8 +516,6 @@ test("an opener the release before renders is read as the CLI reads its attribut
   });
 });
 
-// A plan role's id is the role's name: the word a plan task's `steps` names it by, which its
-// header draws beside the block's type and its `type` and `model`.
 const planRoleSchema = new Schema({
   nodes: {
     doc: { content: "block+" },
@@ -598,13 +549,12 @@ test("a plan role's header names the role, its block's id, beside the block's ty
     .dom as HTMLElement;
   const header = drawn.querySelector("[data-proof-block-summary]");
 
-  // The block's type, then the role's name as the header's own text, then its attributes.
   expect(Array.from(header?.children ?? [], (child) => child.tagName.toLowerCase())).toEqual([
     "span",
     "span",
     "dl",
   ]);
-  expect(header?.children[0]?.textContent).toBe("plan_role");
+  expect(header?.children[0]?.textContent).toBe("plan role");
   expect(header?.children[1]?.textContent).toBe("prober");
   expect(header?.children[1]?.hasAttribute("data-proof-block-title")).toBe(true);
   expect(header?.querySelector('dd[data-proof-block-attribute="type"]')?.textContent).toBe(
@@ -613,6 +563,5 @@ test("a plan role's header names the role, its block's id, beside the block's ty
   expect(header?.querySelector('dd[data-proof-block-attribute="model"]')?.textContent).toBe(
     "prober-model"
   );
-  // The name is no attribute the author set, so it is not drawn as one.
   expect(header?.textContent).not.toContain("blockId");
 });

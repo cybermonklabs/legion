@@ -16,12 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// fakeReads is mergebot.GitHubReads over a GitHub the test sets: each pull request as GitHub holds
-// it, each merge group's runs, each run's failed-target files and each pull request's change at its
-// head. It records each read it answers (asked). An unconfigured pull request or change fails the
-// test. Unconfigured run and failed-target reads return empty results; removal reads return no
-// event. Where hold is set, each read sends what it reads on arrived and waits until hold is
-// closed or its context ends.
 type fakeReads struct {
 	t        *testing.T
 	mu       sync.Mutex
@@ -40,7 +34,6 @@ func newFakeReads(t *testing.T) *fakeReads {
 		files: map[int64][][]byte{}, changes: map[int]mergebot.MemberChange{}, removals: map[string]mergebot.RemovalEvent{}}
 }
 
-// read records what, and waits where the fake holds its reads.
 func (f *fakeReads) read(ctx context.Context, what string) error {
 	f.mu.Lock()
 	f.asked = append(f.asked, what)
@@ -61,7 +54,6 @@ func (f *fakeReads) read(ctx context.Context, what string) error {
 	}
 }
 
-// reads is every read the fake answered, in order.
 func (f *fakeReads) reads() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -122,7 +114,6 @@ func (f *fakeReads) Changes(ctx context.Context, _ string, number int, head stri
 	return change, nil
 }
 
-// clock is a time a test moves, the bot's Now.
 type clock struct {
 	mu  sync.Mutex
 	now time.Time
@@ -140,8 +131,6 @@ func (c *clock) set(at time.Time) {
 	c.now = at
 }
 
-// queueRead records one read of repo's merge queue as the window's queue read writes it
-// (delivery's recordQueueRead): each group's head commit and its entries, front first.
 func queueRead(t *testing.T, pool *store.Pool, repo string, readAt time.Time, groups ...mergebot.QueueGroup) {
 	t.Helper()
 	var parts []string
@@ -162,8 +151,6 @@ func queueRead(t *testing.T, pool *store.Pool, repo string, readAt time.Time, gr
 	}
 }
 
-// group is the merge group at sha holding the pull requests numbers, at their heads, from place
-// first on.
 func group(sha string, first int, numbers ...int) mergebot.QueueGroup {
 	g := mergebot.QueueGroup{GroupSHA: sha}
 	for k, n := range numbers {
@@ -172,13 +159,10 @@ func group(sha string, first int, numbers ...int) mergebot.QueueGroup {
 	return g
 }
 
-// outcomeText is an outcome as one line, its time as its offset from botPassAt.
 func outcomeText(o mergebot.Outcome) string {
 	return fmt.Sprintf("#%d %s at %s group %s run %d test %q", o.Number, o.Kind, o.At.Sub(botPassAt), o.GroupSHA, o.Run, o.Test)
 }
 
-// recordedOutcomes is every outcome of botRepo recorded around botPassAt, one line each, in number
-// order.
 func recordedOutcomes(t *testing.T, s *mergebotstore.Store) []string {
 	t.Helper()
 	outcomes, err := s.OutcomesBetween(t.Context(), botRepo, botPassAt.Add(-48*time.Hour), botPassAt.Add(48*time.Hour))
@@ -193,15 +177,11 @@ func recordedOutcomes(t *testing.T, s *mergebotstore.Store) []string {
 	return lines
 }
 
-// evaluate hands the bot an evaluation of botRepo that admits nothing, so its steps read the
-// repository's queue.
 func evaluate(t *testing.T, pool *store.Pool, bot *mergebot.Bot) {
 	deliverEvaluation(t, pool, bot, botRepo, mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, BaseSHA: botBaseSHA,
 		RequiredChecks: botRequired}, mergewindow.Evaluation{PassAt: botPassAt})
 }
 
-// deliverEvaluation models a numbered, explicitly timed judgement. The real
-// evaluator obtains both fields while it holds the window lease.
 func deliverEvaluation(t *testing.T, pool *store.Pool, bot *mergebot.Bot, repo string, snapshot mergewindow.Snapshot, evaluation mergewindow.Evaluation) {
 	t.Helper()
 	if evaluation.Judgement == 0 {
@@ -210,15 +190,6 @@ func deliverEvaluation(t *testing.T, pool *store.Pool, bot *mergebot.Bot, repo s
 	bot.OnEvaluation(t.Context(), repo, snapshot, evaluation)
 }
 
-// One outcome for each pull-request head when it ends, from the queue reads and the cause of the
-// run that removed it. A read of the queue
-// holds #1 in merge group g1, #2 and #3 together in g2, #4 in g4, #5 in g5 and #6 in g6; the next
-// read holds #6 alone. On GitHub #1 merged; g2's run failed, and its one failed test reads a/a.go,
-// which #3's change touches and neither #1's nor #2's does; g4's ending run was
-// cancelled, and g5 has no concluded attempt. Record #1 landed, #3 own failure,
-// #2 non-own failure, and #4 and #5's proved removals with no bound run.
-// Record nothing for still-queued #6. A later conclusion at g5 records its cause
-// but cannot reclassify or retime that already observed removal.
 func TestMergeBotRecordsOneOutcomeForEachHeadThatEnded(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -227,7 +198,7 @@ func TestMergeBotRecordsOneOutcomeForEachHeadThatEnded(t *testing.T) {
 	gh := newFakeReads(t)
 	now := &clock{now: botPassAt}
 	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: gh, Now: now.Now,
-		Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+		Results: func(context.Context, string, string, string, string, int, mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
 			return mergebot.IssueResults{Read: true}, nil
 		}}
 
@@ -296,8 +267,6 @@ func TestMergeBotRecordsOneOutcomeForEachHeadThatEnded(t *testing.T) {
 	}
 }
 
-// A proved exit is recorded even without a concluded run. The accepted first
-// outcome remains when the same head later re-enters the queue or CI concludes.
 func TestObservedExitRemainsWhenTheSameHeadReturns(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -306,7 +275,7 @@ func TestObservedExitRemainsWhenTheSameHeadReturns(t *testing.T) {
 	gh := newFakeReads(t)
 	now := &clock{now: botPassAt}
 	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: gh, Now: now.Now,
-		Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+		Results: func(context.Context, string, string, string, string, int, mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
 			return mergebot.IssueResults{Read: true}, nil
 		}}
 	queueRead(t, pool, botRepo, botPassAt.Add(-3*time.Hour), group("g7", 1, 7), group("g8", 2, 8))

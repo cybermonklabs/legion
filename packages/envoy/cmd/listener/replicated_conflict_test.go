@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// A conditional write that lost to a write of its key still being replicated, on a bucket of three
-// copies, is the store's own answer, as one that lost to a write already stored is: the bucket
-// answers it 10164, which nats.ErrKeyExists does not match, where a bucket of one copy answers
-// 10071, which it does. Before, a claim or a delete that lost such a race and reached a write
-// route's error was answered as a bus that did not answer, a 503 with Retry-After: 1.
 func TestALostConditionalWriteOnAReplicatedBucketIsTheStoresAnswer(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
@@ -32,10 +27,7 @@ func TestALostConditionalWriteOnAReplicatedBucketIsTheStoresAnswer(t *testing.T)
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
 	cluster.MoveStreamLeader(t, "KV_"+bucket, 0)
-	revision, err := kv.Put("role", []byte("claim"))
-	if err != nil {
-		t.Fatalf("put the record: %v", err)
-	}
+	revision := testnats.PutFixture(t, "the record", kv.WatchHandle(), "role", []byte("claim"))
 	race := cluster.RaceKeyValue(t, kv.Legacy(), 1)
 	_, lost := race.Update("role", []byte("another claim"), revision)
 	if race.Lost() != 1 {

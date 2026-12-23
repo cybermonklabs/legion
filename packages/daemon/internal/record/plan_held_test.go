@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// heldPlanTasks puts version 1 of the plan of planIssue at generation 1: task a running at its
-// second step, task b waiting, and task c running at its first step, each with the steps
-// implementer and reviewer.
 func heldPlanTasks(t *testing.T, tx pgx.Tx) {
 	t.Helper()
 	v := PlanVersion{Issue: planIssue, Generation: 1, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
@@ -38,10 +35,6 @@ func heldPlanTasks(t *testing.T, tx pgx.Tx) {
 	putPlan(t, tx, v, tasks, steps)
 }
 
-// refusedEach fails unless each write is refused, each in a transaction of its own so a refusal by
-// the database leaves the next one a usable transaction. check names the constraint a write the
-// database refuses must break ("" for a write the store refuses before it writes), and the
-// refusal of a write the store refuses must name its task.
 func refusedEach(t *testing.T, st *store.Store, writes []refusedWrite) {
 	t.Helper()
 	for _, write := range writes {
@@ -58,23 +51,11 @@ func refusedEach(t *testing.T, st *store.Store, writes []refusedWrite) {
 	}
 }
 
-// refusedWrite is one write refusedEach expects refused: its name in a failure, the task the
-// store's refusal names, and the check the database refuses it by ("" for the store's refusal).
 type refusedWrite struct {
 	name, task, check string
 	write             func(tx pgx.Tx) error
 }
 
-// A task is held where it stands, for the reason of its hold: a running task held as its owner
-// escalated it keeps its place and reads held with that reason, and its release writes it running
-// at the same place with no reason. A hold of a held task takes the new reason, as a failed claim
-// its owner then escalates does, a stop of a held task ends the hold with it, and a move of a held
-// task ends its hold's reason. A task that is not running or held, a hold for a stop's reason, a
-// release of a task that is not held and a move into held are refused before anything is written,
-// and the store itself refuses a hold reason on a task that is not held.
-//
-// The fault it catches is a hold or a release that moves the task (its control: a release that
-// writes the task at the first place of its line, which fails on the place).
 func TestAHeldTaskKeepsItsPlaceAndItsReason(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -130,39 +111,6 @@ func TestAHeldTaskKeepsItsPlaceAndItsReason(t *testing.T) {
 	})
 }
 
-// A hand-over that carries its run copies each task's hold with the rest of where it stands, since
-// the run goes on there; the copy that starts the plan from its start holds no task.
-func TestACarriedPlanKeepsEachTasksHold(t *testing.T) {
-	ctx := context.Background()
-	st := migratedStore(t)
-	inTx(t, st, func(tx pgx.Tx) {
-		heldPlanTasks(t, tx)
-		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldEscalated))
-		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, true))
-		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 3, false))
-
-		if a := taskOf(t, tx, planIssue, 2, "a"); a.State != TaskHeld || a.HoldReason != HoldEscalated || a.Place != (TaskPlace{Kind: PlaceStep, Position: 2}) {
-			t.Fatalf("held task a carried reads %s at %+v for %q, want held at step 2 for escalated", a.State, a.Place, a.HoldReason)
-		}
-		for _, task := range []string{"a", "b", "c"} {
-			if got := taskOf(t, tx, planIssue, 3, task); got.State != TaskWaiting || got.HoldReason != "" {
-				t.Fatalf("task %s copied from its start reads %s for %q, want waiting with no hold", task, got.State, got.HoldReason)
-			}
-		}
-	})
-}
-
-// The step at a running task's place waits for its agent since a moment, and the store keeps the
-// two together: a wait names its moment, no wait names none, and a later wait takes its own moment.
-// A move of the task ends its wait and why its step was started (PlanTask.StartReason), since both
-// were of the place it moves from, and a stop ends its wait. A wait of a task that is not running,
-// a wait with no moment, no wait with a moment, a wait of no kind and a wait of a task the plan does
-// not hold are refused before anything is written, naming the task, and the store itself refuses a
-// wait with no moment.
-//
-// The fault it catches is a move that leaves the wait of the step the task left, so the step it
-// moves to would read as one that waits (its control: the move without its end of the wait, under
-// which task a still waits at step 1).
 func TestAStepWaitIsWrittenWithItsMomentAndAMoveEndsIt(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -223,19 +171,48 @@ func TestAStepWaitIsWrittenWithItsMomentAndAMoveEndsIt(t *testing.T) {
 	})
 }
 
-// The step that has waited longest for its agent is the one the agent goes to next: of the steps
-// of running tasks that wait for agent k, the one whose wait began first, and of two that began at
-// one moment the first in task id order. Tasks x and y each have a step of agent k, which waits
-// since t2 and t1: the first of AgentWaiters whose agent is k is y; once y waits no more, x; with
-// x and y both waiting since t2, x. A step of another agent (m, since t0) and a step that waited
-// for k before its task was stopped (v, since t0) are never k's answer, and with no step left
-// waiting for k the answer is "". The agent of a step is read as a running step's is, at the task's
-// place (stepOfRow): u stands
-// at its second step, the tester's, so its wait is the tester's and not the agent of its first
-// step. The store itself refuses a wait for the agent with no moment.
-//
-// The fault it catches is a freed agent that goes to a step other than the one that waited longest
-// for it (its control: the read ordered by task id alone, which answers x).
+func TestAHeldTaskWaitsForAVerifyingAndItsRejoinOrReleaseEndsIt(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	inTx(t, st, func(tx pgx.Tx) {
+		heldPlanTasks(t, tx)
+		must(t, NewStore().MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceStep, Position: 2}, TaskPassed))
+	})
+	t0 := planGivenAt.Add(time.Minute)
+	refusedEach(t, st, []refusedWrite{
+		{name: "an agent wait of a passed task", task: "a", write: func(tx pgx.Tx) error {
+			return NewStore().SetStepWait(ctx, tx, planIssue, 1, "a", StepWaitAgent, &t0)
+		}},
+		{name: "an attestation wait of a passed task", task: "a", write: func(tx pgx.Tx) error {
+			return NewStore().SetStepWait(ctx, tx, planIssue, 1, "a", StepWaitAttestation, &t0)
+		}},
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "a", StepWait("verifying"), &t0))
+		if a := taskOf(t, tx, planIssue, 1, "a"); a.State != TaskPassed || a.StepWait != "verifying" || a.StepWaitSince == nil ||
+			!a.StepWaitSince.Equal(t0) {
+			t.Fatalf("passed task a waits for %q since %v in state %s, want the verifying since %v", a.StepWait, a.StepWaitSince, a.State, t0)
+		}
+		must(t, NewStore().MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceStep, Position: 2}, TaskRunning))
+		if a := taskOf(t, tx, planIssue, 1, "a"); a.StepWait != StepWaitNone || a.StepWaitSince != nil {
+			t.Fatalf("task a rejoined still waits for %q since %v, want no wait", a.StepWait, a.StepWaitSince)
+		}
+
+		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "c", StepWaitAttestation, &t0))
+		t1 := t0.Add(time.Minute)
+		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "c", StepWait("verifying"), &t1))
+		if c := taskOf(t, tx, planIssue, 1, "c"); c.State != TaskRunning || c.StepWait != "verifying" || c.StepWaitSince == nil ||
+			!c.StepWaitSince.Equal(t1) {
+			t.Fatalf("running task c waits for %q since %v in state %s, want the verifying since %v", c.StepWait, c.StepWaitSince, c.State, t1)
+		}
+		t2 := t1.Add(time.Minute)
+		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "c", StepWaitAttestation, &t2))
+		if c := taskOf(t, tx, planIssue, 1, "c"); c.State != TaskRunning || c.StepWait != StepWaitAttestation {
+			t.Fatalf("running task c released from the verifying waits for %q in state %s, want its attestation", c.StepWait, c.State)
+		}
+	})
+}
+
 func TestTheStepThatWaitedLongestForItsAgentIsNext(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -304,14 +281,7 @@ func TestTheStepThatWaitedLongestForItsAgentIsNext(t *testing.T) {
 	})
 }
 
-// A hand-over that carries its run copies each task's hold and its step's wait with the rest of
-// where it stands, since the run goes on there; the copy that starts the plan from its start holds
-// no task and has no step wait.
-//
-// The fault it catches is a carried run whose waiting step reads as one whose start is due, so its
-// agent would be given two steps (its control: the carried copy without the wait's two columns,
-// under which task c's wait is not carried).
-func TestACarriedPlanKeepsEachTasksHoldAndWait(t *testing.T) {
+func TestACarriedPlanKeepsEachTasksHoldAndNoWaitForAnAgent(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	t0 := planGivenAt.Add(time.Minute)
@@ -319,14 +289,21 @@ func TestACarriedPlanKeepsEachTasksHoldAndWait(t *testing.T) {
 		heldPlanTasks(t, tx)
 		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldEscalated))
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "c", StepWaitAgent, &t0))
+		must(t, NewStore().KeepWaitedStart(ctx, tx, planIssue, 1, "c", WaitedStart{StepWaitFrom: "implementing", StartReason: "the owner sends it back",
+			AgentWaitEffect: 7}))
 		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, true))
 		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 3, false))
 
 		if a := taskOf(t, tx, planIssue, 2, "a"); a.State != TaskHeld || a.HoldReason != HoldEscalated || a.Place != (TaskPlace{Kind: PlaceStep, Position: 2}) {
 			t.Fatalf("held task a carried reads %s at %+v for %q, want held at step 2 for escalated", a.State, a.Place, a.HoldReason)
 		}
-		if c := taskOf(t, tx, planIssue, 2, "c"); c.StepWait != StepWaitAgent || c.StepWaitSince == nil || !c.StepWaitSince.Equal(t0) {
-			t.Fatalf("task c carried waits for %q since %v, want its agent since %v", c.StepWait, c.StepWaitSince, t0)
+		if c := taskOf(t, tx, planIssue, 1, "c"); c.StepWait != StepWaitAgent || c.StartReason != "the owner sends it back" {
+			t.Fatalf("task c at generation 1 waits for %q with the reason %q, want its agent with the reason it kept", c.StepWait, c.StartReason)
+		}
+		if c := taskOf(t, tx, planIssue, 2, "c"); c.State != TaskRunning || c.Place != (TaskPlace{Kind: PlaceStep, Position: 1}) ||
+			c.StepWait != StepWaitNone || c.StepWaitSince != nil || c.WaitedStart != (WaitedStart{}) {
+			t.Fatalf("task c carried reads %s at %+v, waiting for %q since %v and keeping %+v; want running at step 1 with no wait and no kept start",
+				c.State, c.Place, c.StepWait, c.StepWaitSince, c.WaitedStart)
 		}
 		for _, task := range []string{"a", "b", "c"} {
 			if got := taskOf(t, tx, planIssue, 3, task); got.State != TaskWaiting || got.HoldReason != "" || got.StepWait != StepWaitNone || got.StepWaitSince != nil {
@@ -337,15 +314,6 @@ func TestACarriedPlanKeepsEachTasksHoldAndWait(t *testing.T) {
 	})
 }
 
-// A step that waits for its agent is no running step: nothing of it has started. Tasks x and y
-// stand at their first step, whose agent is k, and z at its second, the reviewer r's; y's step
-// waits for k, which runs x's. The issue's own read (Issue.Running) and the read of its running
-// steps alone (RunningSteps) hold x's step and z's and not y's, so x's step is the one step of k.
-// Once y's wait ends, its step is among the running steps again, in task id order.
-//
-// The fault it catches is a read of the running steps that keeps a step that waits, which would
-// give the agent two steps (its control: pods.RunningColumn without its condition on the wait,
-// under which y's step is read).
 func TestAStepThatWaitsForItsAgentIsNoRunningStep(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -374,8 +342,6 @@ func TestAStepThatWaitsForItsAgentIsNoRunningStep(t *testing.T) {
 		must(t, records.SetStepWait(ctx, tx, issue.Key, issue.Generation, "y", StepWaitAgent, &t0))
 	})
 
-	// k and r are keys, and a keyed agent runs on its own named claim (PlaceAgents' claimAgent),
-	// which the step's second name, RunsAsAgent, names: the key's name, here the plan's name too.
 	stepOf := func(task string, position int, role claim.Role, p phase.Phase, agent claim.Agent) RunningStep {
 		place := TaskPlace{Kind: PlaceStep, Position: position}
 		return RunningStep{Task: task, Place: place, At: place, Role: role, Phase: p, Agent: agent, RunsAsAgent: agent}
@@ -403,4 +369,38 @@ func TestAStepThatWaitsForItsAgentIsNoRunningStep(t *testing.T) {
 		must(t, records.SetStepWait(ctx, tx, issue.Key, issue.Generation, "y", StepWaitNone, nil))
 	})
 	reads([]RunningStep{x, y, z})
+}
+
+func TestTheRunningStepsComeInByteOrderOfTheirTasks(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := issueFixture(planIssue)
+	inTx(t, st, func(tx pgx.Tx) {
+		v := PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
+			GivenBy: planOwner, GivenAt: planGivenAt}
+		var tasks []PlanTask
+		var steps []PlanStep
+		for _, id := range []string{"ab", "a-c"} {
+			tasks = append(tasks, PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: id, PlanVersion: 1, BlockText: "Do " + id + ".",
+				State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 1}})
+			steps = append(steps, PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: id, Position: 1, Role: "implementer",
+				Type: "implementation", AgentKey: "k" + id, Agent: claim.Agent("k" + id)})
+		}
+		putPlan(t, tx, v, tasks, steps)
+		seedAt(t, tx, issue, phase.Implementing)
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		read, err := records.Issue(ctx, tx, issue.Key)
+		must(t, err)
+		running, err := records.RunningSteps(ctx, tx, *read, PhaseCopy{Phase: read.Phase, Hold: read.Hold})
+		must(t, err)
+		var order []string
+		for _, step := range running {
+			order = append(order, step.Task)
+		}
+		if want := []string{"a-c", "ab"}; !slices.Equal(order, want) {
+			t.Fatalf("the running steps of %s are of the tasks %v, want %v: byte order", issue.Key, order, want)
+		}
+	})
 }

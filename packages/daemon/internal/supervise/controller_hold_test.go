@@ -6,12 +6,9 @@ import (
 	"testing"
 )
 
-// The ranks run released, daemon, controller, operator, weakest first: the controller's suspension
-// outranks the daemon's, which is a park, a linger, a close or a carry of the claim's issue, since
-// it holds against every rule, and ranks under the operator's.
 func TestSuspensionRankPutsTheControllerUnderTheOperator(t *testing.T) {
 	t.Parallel()
-	ordered := []SuspendSource{SuspendedByReleased, SuspendedByDaemon, SuspendedByController, SuspendedByOperator}
+	ordered := []SuspendSource{SuspendedByReleased, SuspendedByProjectRelease, SuspendedByDaemon, SuspendedByController, SuspendedByOperator}
 	for i, source := range ordered {
 		if got, want := suspensionRank(source), i+1; got != want {
 			t.Errorf("suspensionRank(%q) = %d, want %d", source, got, want)
@@ -19,13 +16,6 @@ func TestSuspensionRankPutsTheControllerUnderTheOperator(t *testing.T) {
 	}
 }
 
-// A start or a delivery that meets a suspension that holds waits, and RuleHoldError says why: it
-// names the source that holds the agent, landed or held for its turn, and wraps that holder's own
-// wait, which says whose resume lifts it. A controller's hold named as the operator's would send
-// its reader to the operator for a resume the controller makes.
-//
-// The negative control is RuleHoldError without its controller's arm: its rows then wrap the
-// operator's wait.
 func TestARuleHoldErrorNamesTheSuspensionThatHolds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -48,9 +38,6 @@ func TestARuleHoldErrorNamesTheSuspensionThatHolds(t *testing.T) {
 	}
 }
 
-// The controller's suspension holds as the operator's does: the rule resumes it no more, the
-// workflow's task waits it out (ErrHeldByController), and the phase's task goes through it kept,
-// since a resume starts the agent again on the phase its claim was suspended in.
 func TestTheControllersSuspensionHoldsAsTheOperatorsDoes(t *testing.T) {
 	t.Parallel()
 	if !SuspendedByController.Holds() || SuspendedByController.RetiresPhaseTask() || SuspendedByController.ByRule() {
@@ -73,9 +60,6 @@ func TestTheControllersSuspensionHoldsAsTheOperatorsDoes(t *testing.T) {
 	h.wantCalls("Resume", 0)
 }
 
-// The controller's resume lifts every suspension but the operator's own, which it is refused
-// (ErrOperatorHolds) with nothing of the claim changed; the operator's resume lifts the
-// controller's as it lifts every other.
 func TestTheControllersResumeLiftsEverySuspensionButTheOperators(t *testing.T) {
 	t.Parallel()
 	for _, by := range []SuspendSource{SuspendedByController, SuspendedByDaemon, SuspendedByReleased} {
@@ -111,9 +95,6 @@ func TestTheControllersResumeLiftsEverySuspensionButTheOperators(t *testing.T) {
 	})
 }
 
-// The controller's suspend of an agent the operator holds suspended changes nothing and is refused
-// (ErrOperatorHolds), landed or held for the agent's turn; the operator's suspend of an agent the
-// controller holds takes it over, landed or held, so the controller's resume lifts it no more.
 func TestTheOperatorsSuspensionOutranksTheControllers(t *testing.T) {
 	t.Parallel()
 	t.Run("the controller's suspend of the operator's landed suspension", func(t *testing.T) {
@@ -185,10 +166,6 @@ func TestTheOperatorsSuspensionOutranksTheControllers(t *testing.T) {
 	})
 }
 
-// The controller's stop of an agent the operator's own suspension holds is refused
-// (ErrOperatorHolds): a stop retires the agent, and a retry then relaunches it, past the operator's
-// hold. Its stop of an agent it suspended itself retires it, and the operator's stop is refused
-// nothing here.
 func TestTheControllersStopOfAnAgentTheOperatorHoldsIsRefused(t *testing.T) {
 	t.Parallel()
 	t.Run("the operator's landed suspension", func(t *testing.T) {
@@ -227,12 +204,6 @@ func TestTheControllersStopOfAnAgentTheOperatorHoldsIsRefused(t *testing.T) {
 	})
 }
 
-// A forget of the session asked by the controller — the step of its fresh session that drops the
-// session it means to leave behind — is refused, with the session kept, for an agent the
-// operator's suspension took over after the controller's own (suspendedAgain,
-// RequestForgetSession.By, Claim.HeldAgainst): the controller's resume would be refused that hold,
-// so a forget let through would drop the session of an agent the controller could then not start.
-// The operator's own forget drops it.
 func TestAForgetIsRefusedForAnAgentASuspensionAboveTheAskerTookOver(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -265,9 +236,6 @@ func TestAForgetIsRefusedForAnAgentASuspensionAboveTheAskerTookOver(t *testing.T
 	}
 }
 
-// The daemon's own suspension — a park, a linger, a close, a carry — takes over no source that
-// holds: an agent the controller or the operator suspended stays that holder's, and its resume
-// still lifts it. A released agent is taken over, as every daemon suspension takes it over.
 func TestTheDaemonsSuspensionTakesOverNoSourceThatHolds(t *testing.T) {
 	t.Parallel()
 	daemons := RequestSuspend{Claim: testToken, Reason: "the tree lingers", By: SuspendedByDaemon}
@@ -293,14 +261,11 @@ func TestTheDaemonsSuspensionTakesOverNoSourceThatHolds(t *testing.T) {
 	})
 }
 
-// startInFlight places a start in flight on h's claim as far as a suspension can see one: the
-// cancel a launch registers under startMu (stopStart), here one that counts its calls. It is
-// cleared when the test ends.
 func startInFlight(t *testing.T, h *harness) *int {
 	t.Helper()
 	cancelled := 0
 	h.m.startMu.Lock()
-	h.m.cancelStart, h.m.startStopped = func() { cancelled++ }, false
+	h.m.cancelStart, h.m.startStopped = func(error) { cancelled++ }, false
 	h.m.startMu.Unlock()
 	t.Cleanup(func() {
 		h.m.startMu.Lock()
@@ -310,10 +275,6 @@ func startInFlight(t *testing.T, h *harness) *int {
 	return &cancelled
 }
 
-// The controller's suspension of an agent the operator holds is refused, and the refusal changes
-// nothing: a start in flight is not cancelled before the row refuses it, and no stopped start is
-// left for a later suspension to read (Handle, stoppedAStart). The operator's own suspension of
-// the same agent still cancels the start at its arrival, so the gate is the controller's alone.
 func TestTheControllersRefusedSuspensionCancelsNoStartInFlight(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -345,13 +306,28 @@ func TestTheControllersRefusedSuspensionCancelsNoStartInFlight(t *testing.T) {
 				t.Fatal("the refused suspension left a stopped start for the next suspension to read")
 			}
 
-			// The negative control: the operator's own suspension cancels the
-			// start where it arrives.
 			startInFlight(t, h)
 			_ = h.handle(RequestSuspend{Claim: testToken, Reason: "the operator suspended it", By: SuspendedByOperator})
 			if !h.m.stoppedAStart() {
 				t.Fatal("the operator's suspension cancelled no start in flight, want it cancelled at its arrival")
 			}
 		})
+	}
+}
+
+func TestAnOperatorsStopOfTheControllerCancelsNoStartInFlight(t *testing.T) {
+	t.Parallel()
+	controller := newHarnessOf(t, controllerClaim())
+	cancelled := startInFlight(t, controller)
+	_ = controller.handle(RequestStop{Claim: controller.token, By: SuspendedByOperator, Asked: true})
+	if *cancelled != 0 {
+		t.Fatalf("the operator's stop of the controller cancelled its start in flight %d times, want none", *cancelled)
+	}
+
+	worker := newHarness(t)
+	cancelled = startInFlight(t, worker)
+	_ = worker.handle(RequestStop{Claim: worker.token, By: SuspendedByOperator, Asked: true})
+	if *cancelled != 1 {
+		t.Fatalf("the operator's stop of a workflow role cancelled its start in flight %d times, want once", *cancelled)
 	}
 }

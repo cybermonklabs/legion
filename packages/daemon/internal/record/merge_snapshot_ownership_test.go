@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// Only the merge task's pull request can supply a planned run's snapshot, even when a sibling's
-// externally merged row is the only one deleted, is on the issue's own branch, or merged later. A
-// missing merge-task row gives no fallback. Generation clears use the plan they leave, not a
-// root's already-written next generation. With no plan tasks the old branch/time ordering still
-// applies, and deleting any row still keeps its clock. PutPullRequest of another pull request on
-// the target's branch deletes no row: every row stays beside it, the snapshot stays as it was, and
-// no clock is kept.
 func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 	ctx := context.Background()
 	records := NewStore()
@@ -67,9 +60,6 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 				return err
 			}
 			return records.ClearChangeGeneration(ctx, tx, issue.Key, issue.Generation)
-		}},
-		{name: "DeleteBranchPullRequests", write: func(tx pgx.Tx, issue Issue, target PullRequest) error {
-			return records.DeleteBranchPullRequests(ctx, tx, issue.Key, target.Branch)
 		}},
 		{name: "PutPullRequest of another pull request on the branch", inserts: true, write: func(tx pgx.Tx, issue Issue, target PullRequest) error {
 			next := taskPullRequest(issue.Key, "not-the-stored-task", target.Branch, 10)
@@ -127,8 +117,6 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 						}
 					}
 					for _, pr := range tc.rows {
-						// Ownership comes from the issue's current plan, not the observation's task or
-						// its CI-settlement generation counter.
 						pr.Task, pr.Generation = "not-the-stored-task", 100
 						must(t, records.PutPullRequest(ctx, tx, pr))
 					}
@@ -174,9 +162,6 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 	}
 }
 
-// A tree's clear uses each child's own current generation, not the root's generation it leaves.
-// Both children have a -> b plans at later generations than the root's. One holds only a's
-// externally merged row, which cannot supply a snapshot; the other holds only b's, which can.
 func TestMergeSnapshotOwnershipUsesEachClearedIssuesGeneration(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)

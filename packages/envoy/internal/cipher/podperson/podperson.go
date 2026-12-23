@@ -1,0 +1,255 @@
+package podperson
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/record"
+)
+
+const LoginService = "person"
+
+const OwnerLabel = "agent-session/owner"
+
+const RosterSetting = "BROKER_PERSON_ROSTER_GROUPS"
+
+const TrialNamespace = "trial"
+
+var (
+	ErrNotRostered        = errors.New("this account is no person's pod's account")
+	ErrNotBoundToPod      = errors.New("a person's pod acts only with its pod's own token, and this token is bound to no pod")
+	ErrPodGone            = errors.New("the cluster does not accept this token for a live pod")
+	ErrPodUnowned         = errors.New("the pod's " + OwnerLabel + " label names no person")
+	ErrSnapshotMismatch   = errors.New("the pod's account does not match its roster snapshot")
+	ErrOwnerChanged       = errors.New("the pod's owner label names another person than its login")
+	ErrNotEntitled        = errors.New("the pod's owner is not a member of its namespace's roster group now")
+	ErrRosterUnavailable  = errors.New("the roster group of the pod's namespace has no fresh read")
+	ErrClusterUnavailable = errors.New("the person pods' cluster could not be asked")
+	ErrPodNotFound        = errors.New("no such pod")
+)
+
+type Review struct {
+	Authenticated             bool
+	Username, PodName, PodUID string
+}
+
+type Pod struct {
+	UID    string
+	Labels map[string]string
+}
+
+type Cluster interface {
+	ReviewToken(ctx context.Context, token string, audiences []string) (Review, error)
+	Pod(ctx context.Context, namespace, name string) (Pod, error)
+}
+
+type Persons struct {
+	Issuer    string
+	Rosters   map[string]string
+	Domain    string
+	Audiences []string
+	Cluster   Cluster
+	Groups    record.Groups
+	Named     map[string]string
+}
+
+func Namespace(subject string) string {
+	rest, ok := strings.CutPrefix(subject, oauthwire.AccountSubjectPrefix)
+	if !ok {
+		return ""
+	}
+	namespace, name, ok := strings.Cut(rest, ":")
+	if !ok || name == "" {
+		return ""
+	}
+	return namespace
+}
+
+const SessionAccount = "agent-session"
+
+func (p *Persons) Rostered(issuer, subject string) bool {
+	return p.NotRostered(issuer, subject) == ""
+}
+
+func (p *Persons) NotRostered(issuer, subject string) string {
+	namespace := Namespace(subject)
+	switch {
+	case p == nil || len(p.Rosters) == 0:
+		return RosterSetting + " names no namespace, so no pod acts for a person"
+	case p.Named[subject] != "":
+		return p.Named[subject]
+	case issuer == "" || issuer != p.Issuer:
+		return fmt.Sprintf("its token is of the issuer %q, and a person's pods run on the cluster %q (BROKER_PERSON_POD_ISSUER)", issuer, p.Issuer)
+	case namespace == "":
+		return fmt.Sprintf("%s is no Kubernetes ServiceAccount", subject)
+	}
+	if _, rostered := p.Rosters[namespace]; !rostered {
+		return fmt.Sprintf("its namespace %q is no role namespace of %s", namespace, RosterSetting)
+	}
+	if want := oauthwire.AccountSubjectPrefix + namespace + ":" + SessionAccount; subject != want {
+		return fmt.Sprintf("a person's pod of the namespace %q runs as %s, and this token is of %s", namespace, SessionAccount, subject)
+	}
+	return ""
+}
+
+type RosterSnapshot struct {
+	Listed, Fresh                 bool
+	issuer, subject, person       string
+	group, namespace, notRostered string
+}
+
+func (p *Persons) Snapshot(issuer, subject, person string) RosterSnapshot {
+	s := RosterSnapshot{issuer: issuer, subject: subject, person: record.CanonicalLogin(person)}
+	if reason := p.NotRostered(issuer, subject); reason != "" {
+		s.notRostered = reason
+		return s
+	}
+	s.namespace = Namespace(subject)
+	s.group = p.Rosters[s.namespace]
+	_, s.Listed, s.Fresh, _ = record.GroupStanding(p.Groups, record.GroupPrefix+s.group, s.person)
+	return s
+}
+
+func (s RosterSnapshot) Err() error {
+	switch {
+	case s.notRostered != "":
+		return fmt.Errorf("%w: %s: %s", ErrNotRostered, s.subject, s.notRostered)
+	case !s.Fresh:
+		return fmt.Errorf("%w: the roster group %s of the namespace %q has no read two hours old or newer, so it admits nobody now, %s among them", ErrRosterUnavailable, s.group, s.namespace, s.person)
+	case !s.Listed:
+		return fmt.Errorf("%w: the roster group %s of the namespace %q does not list %s", ErrNotEntitled, s.group, s.namespace, s.person)
+	default:
+		return nil
+	}
+}
+
+func (p *Persons) Admit(issuer, subject, person string) error {
+	return p.Snapshot(issuer, subject, person).Err()
+}
+
+func (p *Persons) Admits(issuer, subject, person string) bool {
+	return p.Admit(issuer, subject, person) == nil
+}
+
+func SessionName(podUID string) string {
+	return oauthwire.PersonPodSessionPrefix + podUID
+}
+
+func (p *Persons) PersonOfPod(ctx context.Context, token string, pod identity.PodClaims) (string, error) {
+	return p.personOfPod(ctx, token, pod, nil)
+}
+
+func (p *Persons) PersonOfPodWithSnapshot(ctx context.Context, token string, pod identity.PodClaims, snapshot RosterSnapshot) (string, error) {
+	return p.personOfPod(ctx, token, pod, &snapshot)
+}
+
+func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.PodClaims, snapshot *RosterSnapshot) (string, error) {
+	if reason := p.NotRostered(pod.Issuer, pod.Subject); reason != "" {
+		return "", fmt.Errorf("%w: %s: %s", ErrNotRostered, pod.Subject, reason)
+	}
+	if pod.PodUID == "" {
+		return "", fmt.Errorf("%w: %s", ErrNotBoundToPod, pod.Subject)
+	}
+	review, err := p.Cluster.ReviewToken(ctx, token, p.Audiences)
+	if err != nil {
+		return "", unavailable(err)
+	}
+	switch {
+	case !review.Authenticated:
+		return "", fmt.Errorf("%w: the cluster does not accept %s's token of the pod %s any more; the pod is gone or the token was revoked", ErrPodGone, pod.Subject, pod.PodUID)
+	case review.Username != pod.Subject:
+		return "", fmt.Errorf("%w: the cluster reads the token of %s as %s's", ErrPodGone, pod.Subject, review.Username)
+	case review.PodUID != pod.PodUID || review.PodName == "":
+		return "", fmt.Errorf("%w: the cluster binds the token of the pod %s to the pod %q (%s)", ErrPodGone, pod.PodUID, review.PodName, review.PodUID)
+	}
+	namespace := Namespace(pod.Subject)
+	held, err := p.Cluster.Pod(ctx, namespace, review.PodName)
+	switch {
+	case errors.Is(err, ErrPodNotFound):
+		return "", fmt.Errorf("%w: the cluster holds no pod %s/%s", ErrPodGone, namespace, review.PodName)
+	case err != nil:
+		return "", unavailable(err)
+	case held.UID != pod.PodUID:
+		return "", fmt.Errorf("%w: the pod %s/%s is now another pod, %s, not the token's %s", ErrPodGone, namespace, review.PodName, held.UID, pod.PodUID)
+	}
+	person, err := p.owner(held, namespace, review.PodName)
+	if err != nil {
+		return "", err
+	}
+	if snapshot == nil {
+		s := p.Snapshot(pod.Issuer, pod.Subject, person)
+		snapshot = &s
+	}
+	if snapshot.issuer != pod.Issuer || snapshot.subject != pod.Subject {
+		return "", fmt.Errorf("%w: the pod %s/%s runs as %s on %q", ErrSnapshotMismatch, namespace, review.PodName, pod.Subject, pod.Issuer)
+	}
+	if snapshot.person != record.CanonicalLogin(person) {
+		return person, fmt.Errorf("%w: the owner of the pod %s/%s is %s", ErrOwnerChanged, namespace, review.PodName, person)
+	}
+	if err := snapshot.Err(); err != nil {
+		return "", fmt.Errorf("%w (the owner of the pod %s/%s)", err, namespace, review.PodName)
+	}
+	return person, nil
+}
+
+func (p *Persons) owner(pod Pod, namespace, name string) (string, error) {
+	local := pod.Labels[OwnerLabel]
+	if local == "" {
+		return "", fmt.Errorf("%w: the pod %s/%s carries no %s label", ErrPodUnowned, namespace, name, OwnerLabel)
+	}
+	person := record.CanonicalLogin(local + "@" + p.Domain)
+	if strings.Contains(local, "@") || p.Domain == "" || !policy.ValidPersonOwner(person) {
+		return "", fmt.Errorf("%w: the pod %s/%s's %s label %q is no local part of an address of %q", ErrPodUnowned, namespace, name, OwnerLabel, local, p.Domain)
+	}
+	return person, nil
+}
+
+func unavailable(err error) error {
+	if errors.Is(err, ErrClusterUnavailable) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrClusterUnavailable, err)
+}
+
+func RosterGroups(rosters map[string]string) []string {
+	return slices.Compact(slices.Sorted(maps.Values(rosters)))
+}
+
+const rosterForm = "<namespace>=<group address>"
+
+var namespacePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
+
+func ParseRosters(value string) (map[string]string, error) {
+	var rosters map[string]string
+	for _, text := range strings.Fields(value) {
+		fields := strings.Split(text, "=")
+		if len(fields) != 2 || fields[0] == "" || fields[1] == "" {
+			return nil, fmt.Errorf("%s must be %s entries, such as engineering=engineering@example.com, got %q", RosterSetting, rosterForm, text)
+		}
+		namespace, group := fields[0], fields[1]
+		switch {
+		case !namespacePattern.MatchString(namespace):
+			return nil, fmt.Errorf("%s: %q names no Kubernetes namespace: a namespace is lowercase letters, digits and hyphens, at most 63, opening and closing with a letter or digit", RosterSetting, text)
+		case !policy.ValidGroupOwner(record.GroupPrefix + group):
+			return nil, fmt.Errorf("%s: %q must name its group by the group's lowercase email, such as engineering@example.com", RosterSetting, text)
+		case namespace == TrialNamespace:
+			return nil, fmt.Errorf("%s: %q names a roster for the namespace %s, and no person's pod runs there yet: a trial ends at a date its membership carries, which the group reader does not read, so it could not end a trial person's access when the trial ends; take the entry out", RosterSetting, text, TrialNamespace)
+		}
+		if _, named := rosters[namespace]; named {
+			return nil, fmt.Errorf("%s names the namespace %s twice, the second time as %q: one namespace is one role, with one roster group", RosterSetting, namespace, text)
+		}
+		if rosters == nil {
+			rosters = map[string]string{}
+		}
+		rosters[namespace] = group
+	}
+	return rosters, nil
+}

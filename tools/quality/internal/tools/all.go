@@ -32,14 +32,12 @@ func All() []run.Tool {
 	return all
 }
 
-// wholeTree names the tools that read a whole tree.
 var wholeTree = []string{census.Golangci, census.Tsc, census.Depcruise, census.Knip}
 
 // WholeTree reports whether the tool named name reads a whole tree: it needs the base worktree,
 // and the report does not run it when the job's start is unknown (jobLimits).
 func WholeTree(name string) bool { return slices.Contains(wholeTree, name) }
 
-// pinFiles are the files that hold a tool's pin.
 var pinFiles = []string{
 	"tools/quality/internal/tools/golangci.go",
 	"tools/quality/internal/tools/sqruff.go",

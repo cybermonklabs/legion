@@ -44,15 +44,20 @@ var _ = declareSettingGroup(settingGroup{
 				"issuer name beside named issuers, and a name `DISPATCH_OIDC_ISSUER` does not hold." +
 				" Every other caller with a credential, a broker token whose service is one of these subjects " +
 				"included, is refused `403 PROJECT_REPOSITORY_READER_REQUIRED` there; unset, every caller is. While " +
-				"it lists any entry, a verified service-account token is accepted as a listed entry on that " +
-				"route alone: every other route of the API, public ones and the test hooks included, and `GET " +
+				"it or `DISPATCH_ACCESS_ACCOUNTS` lists any entry, a verified service-account token is accepted as a " +
+				"listed entry on that route, and as an entry `DISPATCH_ACCESS_ACCOUNTS` lists on the access answers " +
+				"(`GET /api/v1/projects/{key}/membership`, `GET /api/v1/access/person` and their `/api/v2` rows), " +
+				"alone: every other route of the API, public ones and the test hooks included, and `GET " +
 				"/ws/live` answer a listed entry's token `401 UNAUTHORIZED` before anything is read, as a bearer " +
 				"Dispatch does not know, and so does every route, that one included, for a token no entry " +
 				"names. The paths that read no credential (`/healthz`, `/livez`, `/metrics`, `/auth/*`, the " +
-				"dashboard's files) answer such a token as they answer any request. Unset, it narrows no " +
-				"token of one bare issuer URL; beside named issuers, a token is admitted only as a listed entry, " +
-				"so with no entry listed no token of them is: an actor a write records names its subject " +
-				"alone, and two trusted clusters can each run a service account of one name."},
+				"dashboard's files) answer such a token as they answer any request. With neither it nor " +
+				"`DISPATCH_ACCESS_ACCOUNTS` set, no token of one bare issuer URL is narrowed; beside named " +
+				"issuers, a token is admitted only as a listed entry, so with no entry listed no token of them " +
+				"is: an actor a write records names its subject alone, and two trusted clusters can each run a " +
+				"service account of one name."},
+		{Name: "DISPATCH_EXCLUSION_ROSTER_READERS", Required: "no",
+			Description: "Whitespace-separated `PROJECT=service` entries authorizing only `GET /api/v2/projects/{key}/exclusion-roster` for their exact project. The broker must verify a read-only credential naming that service and a session of the same name, no person and no project scope. Wildcards, duplicate projects and malformed entries refuse startup. Unset, no caller may read a roster."},
 		{Name: "DISPATCH_AGENT_SECRETS_URL", Required: "no",
 			Description: "Base URL of the secrets broker's API, an absolute http(s) URL with no path; set, the credential-request pages are on. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone."},
 		{Name: "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", Required: "when `DISPATCH_AGENT_SECRETS_URL` is set",

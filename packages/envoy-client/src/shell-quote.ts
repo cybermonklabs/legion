@@ -1,7 +1,4 @@
-/** `value` as one shell word, safe to paste whatever it holds. The same rule as `quote` in
- *  packages/envoy/scripts/dev-postgres.sh and Dispatch's Go `ShellQuote`
- *  (packages/envoy/internal/dispatch/config); the three tests hold it to
- *  packages/envoy/scripts/fixtures/shell-quote.json. */
+/** The same rule as Dispatch's Go `ShellQuote` (packages/envoy/internal/dispatch/config). */
 export function shellQuote(value: string): string {
   return /^[A-Za-z0-9_@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
 }

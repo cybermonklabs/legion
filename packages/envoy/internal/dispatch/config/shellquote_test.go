@@ -1,7 +1,5 @@
 package config
 
-//ci:reads packages/envoy/scripts/fixtures/shell-quote.json TestQuoteMatchesTheSharedTable reads ../../../scripts/fixtures/shell-quote.json
-
 import (
 	"encoding/json"
 	"os"
@@ -9,8 +7,6 @@ import (
 	"testing"
 )
 
-// The shared table fixes which words stay bare and how the rest are quoted.
-// @legion/envoy-client's shellQuote and scripts/dev-postgres.sh's quote read the same cases.
 func TestQuoteMatchesTheSharedTable(t *testing.T) {
 	raw, err := os.ReadFile("../../../scripts/fixtures/shell-quote.json")
 	if err != nil {
@@ -28,8 +24,6 @@ func TestQuoteMatchesTheSharedTable(t *testing.T) {
 	}
 }
 
-// Words the table does not hold, among them a line break, a character past ASCII and the paths a
-// temporary directory may name.
 func TestQuote(t *testing.T) {
 	t.Parallel()
 	cases := []struct{ in, want string }{
@@ -53,7 +47,6 @@ func TestQuote(t *testing.T) {
 	}
 }
 
-// expectReadBack fails unless sh, handed ShellQuote(word), reads back word whole.
 func expectReadBack(t *testing.T, word string) {
 	t.Helper()
 	out, err := exec.Command("sh", "-c", "printf '%s' "+ShellQuote(word)).Output()

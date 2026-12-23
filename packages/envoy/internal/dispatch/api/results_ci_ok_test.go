@@ -1,0 +1,140 @@
+package api
+
+import (
+	"net/http"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+const ciOKTestHead = "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
+
+func ciOKRunStarted(id int64, name, conclusion string, started time.Time) map[string]any {
+	run := completedRun(id, name, conclusion)
+	run["started_at"] = started.Format(time.RFC3339)
+	run["completed_at"] = started.Add(10 * time.Minute).Format(time.RFC3339)
+	return run
+}
+
+func ciOKServed(t *testing.T) (*server, *ciEachHeadGitHub, string) {
+	t.Helper()
+	github := newCIEachHeadGitHub()
+	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+	issue := issueInRepository(t, handler, "CIOK", "acme/widgets", "A check CI proves after ci-ok's evidence ends")
+	writeHead(t, database, "acme/widgets", 70, ciOKTestHead, "open", issue.Key)
+	return served, github, issue.Key
+}
+
+func ciOKCheckOf(issue, ciCheck string) displaymodel.CheckBlock {
+	return displaymodel.CheckBlock{BlockID: "c1", IssueKey: issue, ArtifactID: "verification", Text: "The server builds at the head.",
+		When: docs.CheckWhenBeforeMerge, NegativeControl: "Break the build.", CICheck: ciCheck, Version: 1, Results: []displaymodel.CheckResult{}}
+}
+
+func ciOKDerived(t *testing.T, served *server, issue string, check displaymodel.CheckBlock) displaymodel.CheckBlock {
+	t.Helper()
+	checks := []displaymodel.CheckBlock{check}
+	reader := newComparisonReader(t.Context(), served, noCommitNamed)
+	reader.learn(t.Context(), checks)
+	if _, _, err := served.deriveCIResults(t.Context(), reader, issue, checks, nil); err != nil {
+		t.Fatalf("derive the CI results of %s: %v", issue, err)
+	}
+	if checks[0].CI == nil {
+		t.Fatalf("the read derived no ci member for %s's check naming %q", issue, check.CICheck)
+	}
+	return checks[0]
+}
+
+func ciOKWants(t *testing.T, what string, derived displaymodel.CheckBlock, state, ciCase, verdict string, runID int64) {
+	t.Helper()
+	ci := derived.CI
+	if ci.State != state || ci.Case != ciCase || ci.Commit != ciOKTestHead {
+		t.Fatalf("%s: ci is %s for %q at %s (%s), want %s for %q at %s", what, ci.State, ci.Case, ci.Commit, ci.Detail, state, ciCase, ciOKTestHead)
+	}
+	switch {
+	case verdict == "" && len(derived.Results) != 0:
+		t.Fatalf("%s: the read derived %+v, want no result", what, derived.Results)
+	case verdict != "" && (len(derived.Results) != 1 || derived.Results[0].Verdict != verdict || derived.Results[0].CommitSHA != ciOKTestHead ||
+		derived.Results[0].ID != ciResultIDPrefix+strconv.FormatInt(runID, 10)):
+		t.Fatalf("%s: the read derived %+v, want one result of %s at %s from run %d", what, derived.Results, verdict, ciOKTestHead, runID)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestACIOKRunFromTheEvidenceEndOnDerivesNoResult(t *testing.T) {
+	t.Parallel()
+	served, github, issue := ciOKServed(t)
+	end := contracts.CIOKEvidenceEnd
+	noStart := ciOKRunStarted(108, "ci-ok", "success", end.Add(-time.Hour))
+	delete(noStart, "started_at")
+	for _, row := range []struct {
+		name                   string
+		ciCheck                string
+		runs                   []map[string]any
+		state, ciCase, verdict string
+		runID                  int64
+	}{
+		{name: "a ci-ok success that started an hour after the end", ciCheck: "ci-ok",
+			runs:  []map[string]any{ciOKRunStarted(101, "ci-ok", "success", end.Add(time.Hour))},
+			state: model.CIStateNoResult, ciCase: ciCaseAbsent},
+		{name: "a ci-ok success that started at the end", ciCheck: "ci-ok",
+			runs:  []map[string]any{ciOKRunStarted(102, "ci-ok", "success", end)},
+			state: model.CIStateNoResult, ciCase: ciCaseAbsent},
+		{name: "a ci-ok failure that started after the end", ciCheck: "ci-ok",
+			runs:  []map[string]any{ciOKRunStarted(103, "ci-ok", "failure", end.Add(time.Minute))},
+			state: model.CIStateNoResult, ciCase: ciCaseAbsent},
+		{name: "a run of another name of ci-ok's after the end", ciCheck: "ci-ok (run 7 tests this head)",
+			runs:  []map[string]any{ciOKRunStarted(104, "ci-ok (run 7 tests this head)", "success", end.Add(time.Hour))},
+			state: model.CIStateNoResult, ciCase: ciCaseAbsent},
+		{name: "a ci-ok success GitHub gives no start", ciCheck: "ci-ok", runs: []map[string]any{noStart},
+			state: model.CIStateNoResult, ciCase: ciCaseAbsent},
+		{name: "a ci-ok success that started a second before the end and completed after it", ciCheck: "ci-ok",
+			runs:  []map[string]any{ciOKRunStarted(105, "ci-ok", "success", end.Add(-time.Second))},
+			state: model.CIStatePass, ciCase: "success", verdict: model.CIStatePass, runID: 105},
+		{name: "a ci-ok failure that started before the end", ciCheck: "ci-ok",
+			runs:  []map[string]any{ciOKRunStarted(106, "ci-ok", "failure", end.Add(-time.Hour))},
+			state: model.CIStateFail, ciCase: "failure", verdict: model.CIStateFail, runID: 106},
+		{name: "a pass from before the end beside a later plain run", ciCheck: "ci-ok",
+			runs: []map[string]any{
+				ciOKRunStarted(110, "ci-ok", "success", end.Add(-time.Hour)),
+				ciOKRunStarted(111, "ci-ok", "success", end.Add(time.Hour)),
+			},
+			state: model.CIStatePass, ciCase: "success", verdict: model.CIStatePass, runID: 110},
+		{name: "the later plain run listed first", ciCheck: "ci-ok",
+			runs: []map[string]any{
+				ciOKRunStarted(113, "ci-ok", "failure", end.Add(time.Hour)),
+				ciOKRunStarted(112, "ci-ok", "success", end.Add(-time.Hour)),
+			},
+			state: model.CIStatePass, ciCase: "success", verdict: model.CIStatePass, runID: 112},
+		{name: "a fail from before the end beside a later pass", ciCheck: "ci-ok",
+			runs: []map[string]any{
+				ciOKRunStarted(114, "ci-ok", "failure", end.Add(-time.Hour)),
+				ciOKRunStarted(115, "ci-ok", "success", end.Add(time.Hour)),
+			},
+			state: model.CIStateFail, ciCase: "failure", verdict: model.CIStateFail, runID: 114},
+		{name: "the newer of two runs from before the end", ciCheck: "ci-ok",
+			runs: []map[string]any{
+				ciOKRunStarted(116, "ci-ok", "failure", end.Add(-2*time.Hour)),
+				ciOKRunStarted(117, "ci-ok", "success", end.Add(-time.Hour)),
+				ciOKRunStarted(118, "ci-ok", "failure", end.Add(time.Hour)),
+			},
+			state: model.CIStatePass, ciCase: "success", verdict: model.CIStatePass, runID: 117},
+		{name: "two runs after the end", ciCheck: "ci-ok",
+			runs: []map[string]any{
+				ciOKRunStarted(119, "ci-ok", "success", end.Add(time.Hour)),
+				ciOKRunStarted(120, "ci-ok", "success", end.Add(2*time.Hour)),
+			},
+			state: model.CIStateNoResult, ciCase: ciCaseAbsent},
+		{name: "another job's success after the end", ciCheck: "go-checks",
+			runs:  []map[string]any{ciOKRunStarted(107, "go-checks", "success", end.Add(time.Hour))},
+			state: model.CIStatePass, ciCase: "success", verdict: model.CIStatePass, runID: 107},
+	} {
+		github.set("acme/widgets", ciOKTestHead, row.runs...)
+		ciOKWants(t, row.name, ciOKDerived(t, served, issue, ciOKCheckOf(issue, row.ciCheck)), row.state, row.ciCase, row.verdict, row.runID)
+	}
+}

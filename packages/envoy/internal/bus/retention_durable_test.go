@@ -1,0 +1,231 @@
+package bus
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"testing"
+
+	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestTheRetentionDurableFiltersAreAcceptedAndOverlappingFiltersAreRefused(t *testing.T) {
+	t.Parallel()
+	_, js := startClusterJetStream(t)
+	cfg := *streamCfg
+	cfg.Replicas = 1
+	if _, err := js.AddStream(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	control := RetentionDurableConfig()
+	control.Durable = "overlapping-control"
+	control.FilterSubjects = append(control.FilterSubjects, "notifications.legion.wake")
+	if _, err := js.AddConsumer(Stream, &control); err == nil {
+		t.Fatal("server accepted overlapping legion filters")
+	} else {
+		var api *nats.APIError
+		if !errors.As(err, &api) || api.ErrorCode != 10138 {
+			t.Fatalf("overlap control returned %v; want JetStream error 10138", err)
+		}
+	}
+	durable := RetentionDurableConfig()
+	if _, err := js.AddConsumer(Stream, &durable); err != nil {
+		t.Fatalf("create the retention durable: %v", err)
+	}
+}
+
+func addressedLanesOnly() *nats.ConsumerConfig {
+	durable := RetentionDurableConfig()
+	durable.FilterSubjects = []string{
+		"notifications.agent.>",
+		"notifications.team.>",
+		"notifications.envoy.exceptions.notifications.agent.>",
+		"notifications.envoy.exceptions.notifications.team.>",
+	}
+	return &durable
+}
+
+func TestTheRetentionDurableKeepsANonCIMessageWhenAConsumerIsDeleted(t *testing.T) {
+	t.Parallel()
+	full := RetentionDurableConfig()
+	for _, row := range []struct {
+		name      string
+		retention nats.RetentionPolicy
+		durable   *nats.ConsumerConfig
+		kept      bool
+	}{
+		{"interest with the retention durable", nats.InterestPolicy, &full, true},
+		{"control: limits with no durable", nats.LimitsPolicy, nil, true},
+		{"control: interest with no durable", nats.InterestPolicy, nil, false},
+		{"control: interest with a durable over the addressed lanes alone", nats.InterestPolicy, addressedLanesOnly(), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			cluster, js := startClusterJetStream(t)
+			cfg := *streamCfg
+			cfg.Retention = row.retention
+			cfg.Replicas = 1
+			if _, err := js.AddStream(&cfg); err != nil {
+				t.Fatal(err)
+			}
+			if row.durable != nil {
+				if _, err := js.AddConsumer(Stream, row.durable); err != nil {
+					t.Fatalf("create the retention durable: %v", err)
+				}
+			}
+			other := nats.ConsumerConfig{Durable: DispatchDeliveryDurable, FilterSubject: "notifications.github.>", AckPolicy: nats.AckExplicitPolicy}
+			if _, err := js.AddConsumer(Stream, &other); err != nil {
+				t.Fatal(err)
+			}
+			ack, err := js.Publish("notifications.github.example.repo.pr.7.review", []byte("review"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := js.DeleteConsumer(Stream, other.Durable); err != nil {
+				t.Fatal(err)
+			}
+			cluster.AwaitMetaApplied(t)
+			_, err = js.GetMsg(Stream, ack.Sequence)
+			if !row.kept {
+				if !errors.Is(err, nats.ErrMsgNotFound) {
+					t.Fatalf("the review after the delete: %v; want it removed, which shows the control can fail", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("review lost after consumer deletion: %v", err)
+			}
+			other.DeliverPolicy = nats.DeliverByStartSequencePolicy
+			other.OptStartSeq = ack.Sequence
+			if _, err := js.AddConsumer(Stream, &other); err != nil {
+				t.Fatalf("re-create delivery-events at its floor: %v", err)
+			}
+			sub, err := js.PullSubscribe("notifications.github.>", other.Durable, nats.Bind(Stream, other.Durable))
+			if err != nil {
+				t.Fatal(err)
+			}
+			messages, err := sub.Fetch(1, nats.Context(testwait.Context(t)))
+			if err != nil || len(messages) != 1 || messages[0].Subject != "notifications.github.example.repo.pr.7.review" {
+				t.Fatalf("delivery-events after re-creation = %v, %v", messages, err)
+			}
+		})
+	}
+}
+
+func TestAClientWithoutTheRetentionDurableLeavesALowerInterestStreamAsItIs(t *testing.T) {
+	t.Parallel()
+	cluster, js := startClusterJetStream(t)
+	const added, wide, narrow = "notifications.whatsapp.>", "notifications.legion.>", "notifications.legion.*.state"
+	cfg := *streamCfg
+	cfg.Replicas = 1
+	cfg.Retention = nats.InterestPolicy
+	cfg.Subjects = slices.DeleteFunc(slices.Clone(streamCarriedSubjects), func(s string) bool { return s == added || s == wide })
+	cfg.Subjects = append(cfg.Subjects, narrow)
+	cfg.Metadata = map[string]string{streamGenerationKey: fmt.Sprint(streamConfigGeneration - 1)}
+	if _, err := js.AddStream(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	client := startOnCluster(t, cluster, answered(t)...)
+	info := readStream(t, js, Stream)
+	if slices.Contains(info.Config.Subjects, added) || MetadataGeneration(info.Config.Metadata, streamGenerationKey) != streamConfigGeneration-1 {
+		t.Fatalf("a client with no retention durable wrote generation %d with subjects %v; want generation %d left as it was",
+			MetadataGeneration(info.Config.Metadata, streamGenerationKey), info.Config.Subjects, streamConfigGeneration-1)
+	}
+	sniffer := testnats.Connect(t, cluster.URLs()[0])
+	requests := make(chan *nats.Msg, 256)
+	for _, subject := range []string{"$JS.API.STREAM.UPDATE." + Stream, "$JS.API.CONSUMER.CREATE." + Stream + ".>"} {
+		if _, err := sniffer.ChanSubscribe(subject, requests); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := sniffer.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	client.HoldRetention()
+	info = readStream(t, js, Stream)
+	if !slices.Contains(info.Config.Subjects, added) || !slices.Contains(info.Config.Subjects, wide) || slices.Contains(info.Config.Subjects, narrow) ||
+		MetadataGeneration(info.Config.Metadata, streamGenerationKey) != streamConfigGeneration {
+		t.Fatalf("after HoldRetention the stream is generation %d with subjects %v; want generation %d with %s and %s in place of %s",
+			MetadataGeneration(info.Config.Metadata, streamGenerationKey), info.Config.Subjects, streamConfigGeneration, added, wide, narrow)
+	}
+	if _, err := js.ConsumerInfo(Stream, RetentionDurable); err != nil {
+		t.Fatalf("the retention durable after the raise: %v", err)
+	}
+	if err := sniffer.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	for len(requests) > 0 {
+		order = append(order, (<-requests).Subject)
+	}
+	created := slices.Index(order, "$JS.API.CONSUMER.CREATE."+Stream+"."+RetentionDurable)
+	updated := slices.Index(order, "$JS.API.STREAM.UPDATE."+Stream)
+	if created < 0 || updated < 0 || created > updated {
+		t.Fatalf("requests %v: want the create of %s before the stream's update", order, RetentionDurable)
+	}
+}
+
+func TestTheRetentionDurableDoesNotKeepCICopies(t *testing.T) {
+	t.Parallel()
+	_, js := startClusterJetStream(t)
+	cfg := *streamCfg
+	cfg.Retention = nats.InterestPolicy
+	cfg.Replicas = 1
+	if _, err := js.AddStream(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	durable := RetentionDurableConfig()
+	if _, err := js.AddConsumer(Stream, &durable); err != nil {
+		t.Fatalf("create the retention durable on the full stream: %v", err)
+	}
+	ack, err := js.Publish("notifications.github.example.repo.ci.workflow_job.completed", []byte("ci"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.GetMsg(Stream, ack.Sequence); err == nil {
+		t.Fatal("CI message was retained without a CI reader")
+	} else if err != nats.ErrMsgNotFound {
+		t.Fatalf("read CI message: %v", err)
+	}
+}
+
+func TestThePassedOverCountWorksOnAThreeCopyInterestStream(t *testing.T) {
+	t.Parallel()
+	cluster := testnats.StartCluster(t, 3)
+	owner := startOnCluster(t, cluster, answered(t, WithReplicas(3), withRetentionDurable(), WithInterestRetention(true))...)
+	const subject = "notifications.team.narrowed"
+	publishStored(t, owner, subject, "one")
+	publishStored(t, owner, subject, "two")
+	consumers, err := ConnectSessionConsumers(cluster.URLs(), 0, nil, answered(t)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(consumers.Close)
+	count, err := consumers.pendingOn(testwait.Context(t), "s-test", subject, 1)
+	if err != nil || count != 2 {
+		t.Fatalf("pendingOn = %d, %v; want two messages", count, err)
+	}
+}
+
+func TestInterestRetentionIsOptInAndDoesNotFightLimitsListeners(t *testing.T) {
+	t.Parallel()
+	cluster := testnats.StartCluster(t, 3)
+	limits := startOnCluster(t, cluster, answered(t, WithReplicas(3), withRetentionDurable(), WithKeepInterval(testKeepInterval))...)
+	js := cluster.JetStream(t)
+	if got := readStream(t, js, Stream).Config.Retention; got != nats.LimitsPolicy {
+		t.Fatalf("default retention = %s, want limits", got)
+	}
+	if _, err := js.ConsumerInfo(Stream, RetentionDurable); err != nil {
+		t.Fatalf("the retention durable is missing before the switch: %v", err)
+	}
+	interest := startOnCluster(t, cluster, answered(t, WithReplicas(3), withRetentionDurable(), WithKeepInterval(testKeepInterval), WithInterestRetention(true))...)
+	if got := readStream(t, js, Stream).Config.Retention; got != nats.InterestPolicy {
+		t.Fatalf("opted-in retention = %s, want interest", got)
+	}
+	keeperPasses(t, []*Client{limits, interest}, 4)
+	if got := readStream(t, js, Stream).Config.Retention; got != nats.InterestPolicy {
+		t.Fatalf("retention after mixed settings = %s, want interest", got)
+	}
+}

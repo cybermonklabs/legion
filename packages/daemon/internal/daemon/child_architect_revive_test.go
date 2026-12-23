@@ -15,24 +15,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// holdsNotice says whether notices holds one of kind about role's claim.
 func holdsNotice(notices []record.Notice, kind record.NoticeKind, role claim.Role) bool {
 	return slices.ContainsFunc(notices, func(notice record.Notice) bool { return notice.Kind == kind && notice.Role == role })
 }
 
-// A child's own architect whose claim fails is started again at the child's next phase start,
-// with fresh budgets and the session it had, or a new one once supervise's Machine.forgetSession
-// has dropped that (this start asks for no new session). The child's architect is started by the
-// child's first
-// phase start and boots on its session; its process then dies and the runtime refuses its
-// relaunch, which spends its launch budget and fails the claim, and the machine reports the
-// failure through the daemon's terminal hook (workflowRuntime.terminal). The worker-died that
-// failure writes is about the child's architect, so it is published to the root's architect, and
-// a notice of the child written while its architect is down — the planner's lost session — goes
-// there too, since no architect between the child and the root holds its role. The planner's
-// completion then moves the child to implementing, a phase start, and that start queues the
-// child's architect's start: the outbox retries the failed claim, which resumes the session file
-// it recorded rather than spawning a fresh agent, on the same claim with its budgets zeroed.
 func TestAFailedSubArchitectIsRetriedWithFreshBudgetsAtTheChildsNextPhaseStart(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
@@ -47,8 +33,6 @@ func TestAFailedSubArchitectIsRetriedWithFreshBudgetsAtTheChildsNextPhaseStart(t
 		t.Fatalf("the child's architect after its boot = %+v, want it ready on the session it registered", booted)
 	}
 
-	// The architect's process dies, which charges a launch failure, and the runtime refuses the
-	// relaunch, which charges the second and spends the rig's budget of two (newOutboxSupervisor).
 	rig.rt.ScriptResume(fake.SpawnResult{Err: errors.New("the pod did not start")})
 	if err := machine.Handle(rig.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *booted.Locator, Kind: runtime.Gone, At: time.Now()}}); err == nil {
 		t.Fatal("the death whose relaunch the runtime refused answered nil, want the refusal")
@@ -80,13 +64,10 @@ func TestAFailedSubArchitectIsRetriedWithFreshBudgetsAtTheChildsNextPhaseStart(t
 		t.Fatalf("the child's architect before its child's next phase start = %s, want still failed", again.State)
 	}
 
-	// The death and the refused relaunch filled the architect's hour of failed launches, and the
-	// workflow's start of the next phase does not clear it, so that
-	// phase starts after the hour.
 	rig.sup.deps.Clock.(*hourClock).pass(time.Hour)
 	called := len(rig.rt.Calls())
 	child := readIssue(t, rig.pool, doorChild)
-	rig.apply("planned", intake.HandoffComplete{Issue: doorChild, Role: claim.RolePlanner, Claim: mustClaimToken(t, doorChild, claim.RolePlanner),
+	rig.complete("planned", intake.HandoffComplete{Issue: doorChild, Role: claim.RolePlanner, Claim: mustClaimToken(t, doorChild, claim.RolePlanner),
 		Generation: child.Generation, Summary: "the plan", HandoffRecord: "plan-1", HandoffVersion: 1})
 	if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Implementing {
 		t.Fatalf("the child = %s after its planner's completion, want implementing", got.Phase)

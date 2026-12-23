@@ -37,6 +37,7 @@ type invocation struct {
 	IndependentOfRun       string               `json:"independent_of_run,omitempty"`
 	Readers                []readerPin          `json:"readers,omitempty"`
 	Arguments              []string             `json:"arguments,omitempty"`
+	SideArguments          map[string][]string  `json:"side_arguments,omitempty"`
 	Sources                []sourceObservation  `json:"sources,omitempty"`
 	Files                  []fileIdentity       `json:"files,omitempty"`
 	Reports                []reportObservation  `json:"reports,omitempty"`
@@ -76,9 +77,19 @@ func main() {
 
 func command(ctx context.Context, args []string) (int, error) {
 	if len(args) == 0 {
-		return 2, fmt.Errorf("use proof, diagnose, record, profiles, train-lines or reading-report")
+		return 2, fmt.Errorf("use proof, diagnose, record, profiles, train-lines, reading-report, report, rows, keys, collect, assemble or analyze")
 	}
 	switch args[0] {
+	case "report":
+		return reportCommand(ctx, args[1:])
+	case "rows", "keys":
+		return rowsCommand(args[0], args[1:])
+	case "collect":
+		return collectCommand(ctx, args[1:])
+	case "assemble":
+		return assembleCommand(args[1:])
+	case "analyze":
+		return analyzeCommand(args[1:])
 	case "profiles":
 		if len(args) != 1 {
 			return 2, fmt.Errorf("profiles takes no arguments")
@@ -88,9 +99,9 @@ func command(ctx context.Context, args []string) (int, error) {
 			Pins      map[string]readerPin `json:"pins"`
 			Race      []readerPin          `json:"race_pins"`
 			Readings  map[string]readerPin `json:"reading_pins"`
-		}{supportedProfiles, readerPins, racePins, readingPins})
+			Bun       []readerPin          `json:"bun_pins"`
+		}{supportedProfiles, readerPins, racePins, readingPins, bunPins})
 	case "replay-call", "record-call":
-		// A reading's gh or dispatch shim runs these; nobody runs them by hand.
 		if len(args) < 2 {
 			return 2, fmt.Errorf("%s needs a tool", args[0])
 		}
@@ -129,7 +140,6 @@ func command(ctx context.Context, args []string) (int, error) {
 		return 2, err
 	}
 	if *session != "" {
-		// The reading's shims run in its own directory, so they need the session's whole path.
 		if *session, err = filepath.Abs(*session); err != nil {
 			return 2, err
 		}
@@ -290,7 +300,6 @@ func execute(ctx context.Context, mode, manifestPath, capturesPath, sessionPath,
 	return status, nil
 }
 
-// runSourceProfile reads a profile's bound sources and reports and runs its pinned reader.
 func runSourceProfile(ctx context.Context, mode string, m *proofManifest, capturesPath, sourceRepository, scratch string, r *invocation) (status int, err error) {
 	var captures map[string]string
 	if mode == "diagnose" {
@@ -327,9 +336,11 @@ func runSourceProfile(ctx context.Context, mode string, m *proofManifest, captur
 	if err != nil {
 		return 1, err
 	}
-	reports, err := prepareReports(ctx, m, files, src, scratch, r)
-	if err != nil {
-		return 1, err
+	var reports []preparedReport
+	if m.Profile != "kept-bun-v1" {
+		if reports, err = prepareReports(ctx, m, files, src, scratch, r); err != nil {
+			return 1, err
+		}
 	}
 	work := filepath.Join(scratch, "reader")
 	switch m.Profile {
@@ -363,6 +374,8 @@ func runSourceProfile(ctx context.Context, mode string, m *proofManifest, captur
 		status, err = runSameSuite(ctx, m, files, reports, src, r.output, r)
 	case "runs-recorded-v1":
 		status, err = runRunsRecorded(ctx, m, files, reports, src, mode == "proof", r.output, r)
+	case "kept-bun-v1":
+		status, err = runKeptBun(ctx, m, files, src, work, r.output, r)
 	}
 	return status, err
 }

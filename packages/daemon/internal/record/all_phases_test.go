@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// AllPhases is the phases rows of one project's issues and of no other project's, each with the
-// columns the state route reads and no other. The database is shared by every project's daemon and
-// a row is keyed by an issue, so the project a row belongs to is the project of the issue it is
-// keyed by: the rows of two projects' issues are read apart, and the read of one project answers
-// the rows of the other for nobody. Every row here holds a value in every column, so a column the
-// read leaves out shows as the zero value, and a column it reads shows as the value written.
 func TestThePhasesOfAProjectLeaveEveryOtherProjectsOut(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -35,24 +29,18 @@ func TestThePhasesOfAProjectLeaveEveryOtherProjectsOut(t *testing.T) {
 			issue.Generation, issue.Status, issue.Rank = 1, "in_progress", "U"
 			must(t, writeIssue(ctx, tx, records, issue))
 		}
-		// written is a row of issue and role with a value in every column. The entry columns of a
-		// phase worker's row hold what a release before this one raised there, which no write of this
-		// release writes (PutPhase writes them on the architect's row alone, a worker's entry being
-		// its run's), so the test writes them as that release did (legacyEntry).
 		written := func(issue string, role claim.Role) PhaseRow {
 			return PhaseRow{
 				Issue: issue, Role: role, Claim: claim.Token("legion-" + strings.ToLower(issue) + "-" + string(role)),
-				HandoffCommit: "commit-" + issue, Pass: 2, HandoffRecord: "record-" + issue, HandoffVersion: 3, Rounds: 4,
-				ConflictRounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 2}, CapTold: 5, Verdict: "pass",
-				Summary: "the summary of " + issue, LastHandoff: "last-" + issue,
+				HandoffCommit: "commit-" + issue, Pass: 2, HandoffRecord: "record-" + issue, HandoffVersion: 3,
+				BackwardMoves: map[string]int{"reviewing-implementing": 2}, Verdict: "pass",
+				Summary: "the summary of " + issue, HandoffReport: `{"of":"` + issue + `"}`, HandoffSession: "ses-" + issue,
 				Decision:    &ReviewDecision{State: "approved", Body: "ship it", Head: "head-" + issue},
 				CompletedAt: at, Entry: 6, EntryTask: "the task of " + issue, EntryRaisedAt: at,
 				EntryAwaiting: &Awaiting{Ask: "ask-" + issue, AnsweredBy: AnsweredByAsk, Since: EventMark{Seq: 4}},
 				ReviewedHead:  "reviewed-" + issue, StepTask: "task-" + issue, StepPlace: 2,
 			}
 		}
-		// legacyEntry writes row's entry columns on its phases row as the release before this one
-		// wrote a worker's, with its move back and the phase it moved from.
 		legacyEntry := func(row PhaseRow) {
 			awaiting, err := json.Marshal(row.EntryAwaiting)
 			must(t, err)
@@ -61,13 +49,10 @@ func TestThePhasesOfAProjectLeaveEveryOtherProjectsOut(t *testing.T) {
 				row.Issue, string(row.Role), row.StepTask, row.StepPlace, row.Entry, row.EntryTask, row.EntryRaisedAt, awaiting)
 			must(t, err)
 		}
-		// listed is row as AllPhases reads it: the columns the state route reads, the step's task and
-		// place among them, which with the role's runs and the row's own entry pick a role's row now
-		// (RoleRowNowRun, TaskRowNow), and the zero value in every other field.
 		listed := func(row PhaseRow) PhaseRow {
 			return PhaseRow{
 				Issue: row.Issue, Role: row.Role, Claim: row.Claim, HandoffCommit: row.HandoffCommit, Pass: row.Pass,
-				HandoffRecord: row.HandoffRecord, HandoffVersion: row.HandoffVersion, Rounds: row.Rounds,
+				HandoffRecord: row.HandoffRecord, HandoffVersion: row.HandoffVersion,
 				BackwardMoves: row.BackwardMoves, Decision: row.Decision, Entry: row.Entry, StepTask: row.StepTask,
 				StepPlace: row.StepPlace,
 			}
@@ -100,8 +85,6 @@ func TestThePhasesOfAProjectLeaveEveryOtherProjectsOut(t *testing.T) {
 			}
 		}
 
-		// Each issue's rows are the rows Phases answers for it, in the same order, in every column
-		// AllPhases reads.
 		all, err := records.AllPhases(ctx, tx, "AAA")
 		must(t, err)
 		for _, key := range []string{"AAA-1", "AAA-2"} {

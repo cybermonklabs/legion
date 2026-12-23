@@ -1,0 +1,302 @@
+package telemetry_test
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
+	options := telemetrytest.EnvOptions()
+	options.ClickHouseMemory = volumeClickHouseMemory
+	store := fixtureStoreWith(t, options)
+	admin := store.Client(telemetrytest.Admin)
+	for _, statement := range timelineVolume {
+		if err := admin.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("fill the store: %v", err)
+		}
+	}
+	if got := count(t, store, "SELECT count() FROM events.dispatch_events"); got < 3_000_000 {
+		t.Fatalf("events.dispatch_events holds %d rows, want at least 3,000,000", got)
+	}
+
+	testwait.Until(t, "the fill's merges to end", func() (int, bool) {
+		merges := count(t, store, "SELECT count() FROM system.merges")
+		return merges, merges == 0
+	})
+	t.Run("IssueRoots", func(t *testing.T) {
+		const at = "2026-12-19 09:00:00"
+		const issues = "P1-%"
+		if err := admin.Exec(t.Context(), `INSERT INTO events.issue_facts (event_id, type, project, issue_key, issued_at, payload)
+SELECT 9900000 + number, 'issue.created', if(number = 0, 'P1', 'CH') AS p,
+    concat(p, '-', toString(9900 + number)), toDateTime64('2026-12-15 09:00:00', 3, 'UTC'),
+    concat('{"labels":[],"parent":"', if(number = 32, '', concat('CH-', toString(9901 + number))), '"}')
+FROM numbers(33)`); err != nil {
+			t.Fatal(err)
+		}
+		if got := timelineRows(t, store, rootsQuery("issue_roots", "P1-9900", at)); got != "P1\tP1-9900\tCH-9901\tCH-9932\t32" {
+			t.Errorf("the 32-link tree on the volume store: got %q", got)
+		}
+		query := rootsQuery("issue_roots", issues, at)
+		rows := timelineRows(t, store, "SELECT count() FROM ("+query+")")
+		if rows != "1251" {
+			t.Fatalf("issue_roots(%s) returned %s rows, want 1251", issues, rows)
+		}
+		for _, pattern := range []string{"TL-1", issues} {
+			read := timedRead(t, store, telemetrytest.DispatchReader, rootsQuery("issue_roots", pattern, at))
+			t.Logf("events.issue_roots(%s): median %d ms, %d rows and %d bytes read", pattern, read.median, read.rows, read.bytes)
+		}
+	})
+	t.Logf("the server's memory before the fill's refreshes: %s", storeMemory(t, store))
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the server's memory at the failure: %s; the refreshes' peak since the last read: %d bytes", storeMemory(t, store), refreshPeak(t, store))
+		}
+	})
+	refreshReads(t, store)
+	refreshes := refreshUntilStored(t, store)
+	peak := refreshPeak(t, store)
+	fill := refreshReads(t, store)
+	t.Logf("the stored rows filled in %d refreshes, which read %d rows; a refresh's peak memory was %d bytes", refreshes, fill, peak)
+	if refreshes < 2 {
+		t.Errorf("the stored rows of %d changed issues filled in %d refresh, want a refresh per 2,000",
+			count(t, store, "SELECT uniqExact(project, issue_key) FROM events.timeline_changes"), refreshes)
+	}
+	const refreshPeakBound = volumeClickHouseMemory * 4 / 5 * 2 / 5
+	if peak > refreshPeakBound {
+		t.Errorf("a refresh of the fill used %d bytes at its peak, want at most %d (40%% of the server's cap)", peak, refreshPeakBound)
+	}
+
+	quietBound := func() int {
+		t.Helper()
+		return count(t, store, "SELECT count() FROM events.timeline_changes WHERE (changed_at, toString(project), issue_key) >= "+
+			"(SELECT max(through) FROM events.issue_timeline_rows)")/10 + 1000
+	}
+	settleTimeline(t, store)
+	refreshReads(t, store)
+	bound := quietBound()
+	refreshTimeline(t, store)
+	quiet := refreshReads(t, store)
+	t.Logf("a refresh with no new event read %d rows, bound %d", quiet, bound)
+	if quiet > bound {
+		t.Errorf("a refresh with no new event read %d rows, want at most %d", quiet, bound)
+	}
+	restore := changedView(t, store, "person_waits", "FROM events.project_default_assignees\n",
+		"FROM (SELECT project, event_id, issued_at, JSONExtractString(payload, 'assignee') AS assignee, 1 AS source_rank, 0 AS is_deleted FROM events.dispatch_events "+
+			"WHERE issue_key = '' AND type = 'settings.project_default_assignee.updated')\n")
+	bound = quietBound()
+	refreshTimeline(t, store)
+	whole := refreshReads(t, store)
+	t.Logf("control: a refresh with no new event over a whole input read %d rows", whole)
+	if whole <= bound {
+		t.Errorf("control: a refresh over the whole of events.dispatch_events' project events read %d rows, want over %d", whole, bound)
+	}
+	restore()
+
+	f := newTimelineFixture(t)
+	f.event = 95000
+	f.comment("TL-1", "2026-12-10T14:25:00Z", farm, "A note.")
+	f.send(store)
+	refreshTimeline(t, store)
+	one := refreshReads(t, store)
+	t.Logf("a refresh after one new event of TL-1 read %d rows", one)
+	if one*100 >= fill {
+		t.Errorf("a refresh after one new event read %d rows, the fill %d: want under a hundredth", one, fill)
+	}
+
+	if stored, live := storedAndLive(t, store); stored != live {
+		t.Errorf("TL's stored visits and segments differ from the live views':\nstored %s\n  live %s", stored, live)
+	}
+	f.comment("TL-2", "2026-12-11T09:20:00Z", farm, "Stage started: writer tl-2-writer\nSession: ses_w2\nModel: model-a")
+	f.send(store)
+	if stored, live := storedAndLive(t, store); stored == live {
+		t.Errorf("control: TL's stored visits and segments equal the live views' after a new visit of TL-2 no refresh stored")
+	}
+	refreshTimeline(t, store)
+	if stored, live := storedAndLive(t, store); stored != live {
+		t.Errorf("TL's stored visits and segments differ from the live views' after the refresh:\nstored %s\n  live %s", stored, live)
+	}
+
+	views := []string{"issue_timeline", "issue_lives", "issue_state_spans", "issue_pull_requests", "person_waits", "stage_visits", "issue_intervals", "issue_events"}
+	prunedTL1 := map[string]read{}
+	for _, issue := range []string{"TL-1", "TL-2", "TL-9000"} {
+		for _, view := range views {
+			pruned := timedRead(t, store, telemetrytest.DispatchReader, "SELECT * FROM events."+view+" WHERE project = 'TL' AND issue_key = '"+issue+"'")
+			t.Logf("events.%s of %s: median %d ms, %d rows and %d bytes read", view, issue, pruned.median, pruned.rows, pruned.bytes)
+			if view == "issue_timeline" && pruned.median >= 1000 {
+				t.Errorf("events.issue_timeline of %s: median %d ms, want under 1,000 ms", issue, pruned.median)
+			}
+			if issue == "TL-1" {
+				prunedTL1[view] = pruned
+			}
+		}
+	}
+	for _, view := range views {
+		pruned := prunedTL1[view]
+		if view == "issue_pull_requests" {
+			raw := timedRead(t, store, telemetrytest.Admin, "SELECT d.* FROM events.github_deliveries AS d "+
+				"INNER JOIN events.pull_request_credits AS c ON c.repo = d.repository AND c.number = d.number WHERE c.project = 'TL' AND c.issue_key = 'TL-1'")
+			t.Logf("control: TL-1's pull requests from events.github_deliveries read %d bytes", raw.bytes)
+			if pruned.bytes*10 >= raw.bytes {
+				t.Errorf("events.issue_pull_requests of TL-1 read %d bytes, the join over the raw deliveries %d: want under a tenth", pruned.bytes, raw.bytes)
+			}
+			continue
+		}
+		whole := timedRead(t, store, telemetrytest.Admin, "SELECT * FROM events."+view+" WHERE concat(project, '/', issue_key) = 'TL/TL-1'")
+		t.Logf("control: events.%s of TL-1 by an expression the key cannot use: median %d ms, %d rows read", view, whole.median, whole.rows)
+		if pruned.rows*10 >= whole.rows {
+			t.Errorf("control: events.%s's read the key cannot prune read %d rows, the pruned read %d: want over 10 times as many", view, whole.rows, pruned.rows)
+		}
+	}
+
+	const window = "issues = 'TL-%', since = '2026-11-20 00:00:00', until = '2026-12-20 00:00:00'"
+	for _, view := range []string{"issues_finished", "stage_stats", "issue_type_summaries"} {
+		read := timedRead(t, store, telemetrytest.DispatchReader, "SELECT * FROM events."+view+"("+window+")")
+		t.Logf("events.%s over TL's 30 days: median %d ms, %d bytes read", view, read.median, read.bytes)
+		if read.median >= 10_000 {
+			t.Errorf("events.%s over TL's 30 days: median %d ms, want under 10,000 ms", view, read.median)
+		}
+	}
+	stored := timedRead(t, store, telemetrytest.DispatchReader, "SELECT * FROM events.stage_stats("+window+")")
+	live := timedRead(t, store, telemetrytest.Admin, "SELECT kind, segment, sum(minutes) FROM events.issue_intervals WHERE project = 'TL' GROUP BY kind, segment")
+	t.Logf("control: TL's time by segment from the live view read %d bytes, events.stage_stats %d", live.bytes, stored.bytes)
+	if stored.bytes*10 >= live.bytes {
+		t.Errorf("events.stage_stats over TL read %d bytes, the live view's %d: want under a tenth", stored.bytes, live.bytes)
+	}
+}
+
+func refreshReads(t *testing.T, store *telemetrytest.Store) int {
+	t.Helper()
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
+		t.Fatal(err)
+	}
+	rows := count(t, store, "SELECT sum(read_rows) FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Insert' "+
+		"AND query LIKE 'INSERT INTO events.issue_timeline_rows%' AND event_time_microseconds > (SELECT ifNull(max(event_time_microseconds), toDateTime64(0, 6)) "+
+		"FROM system.query_log WHERE query LIKE 'SELECT ''refresh mark''%' AND type = 'QueryFinish')")
+	store.Query(t, telemetrytest.Admin, "SELECT 'refresh mark'")
+	return rows
+}
+
+func refreshPeak(t *testing.T, store *telemetrytest.Store) int {
+	t.Helper()
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
+		t.Fatal(err)
+	}
+	return count(t, store, "SELECT max(memory_usage) FROM system.query_log WHERE type IN ('QueryFinish', 'ExceptionWhileProcessing') AND query_kind = 'Insert' "+
+		"AND query LIKE 'INSERT INTO events.issue_timeline_rows%' AND event_time_microseconds > (SELECT ifNull(max(event_time_microseconds), toDateTime64(0, 6)) "+
+		"FROM system.query_log WHERE query LIKE 'SELECT ''refresh mark''%' AND type = 'QueryFinish')")
+}
+
+func storeMemory(t *testing.T, store *telemetrytest.Store) string {
+	t.Helper()
+	return store.Query(t, telemetrytest.Admin, "SELECT arrayStringConcat(arrayConcat("+
+		"(SELECT groupArray(concat(metric, ' ', formatReadableSize(value))) FROM system.metrics WHERE metric IN ('MemoryTracking', 'MergesMutationsMemoryTracking')), "+
+		"(SELECT groupArray(concat(metric, ' ', formatReadableSize(value))) FROM (SELECT metric, value FROM system.asynchronous_metrics "+
+		"WHERE (metric = 'MemoryResident' OR metric LIKE '%CacheBytes' OR metric LIKE 'jemalloc.%allocated' OR metric = 'jemalloc.resident') AND value > 0 ORDER BY value DESC)), "+
+		"[concat('primary keys ', formatReadableSize((SELECT sum(primary_key_bytes_in_memory_allocated) FROM system.parts WHERE active)))]), '; ')")
+}
+
+type read struct{ median, rows, bytes int }
+
+func timedRead(t *testing.T, store *telemetrytest.Store, login telemetry.Login, query string) read {
+	t.Helper()
+	comment := "timeline-" + uuid.NewString()
+	settings := " FORMAT Null SETTINGS log_comment = '" + comment + "'"
+	if login != telemetrytest.DispatchReader && login != telemetrytest.Reader {
+		settings += ", query_plan_join_swap_table = 0"
+	}
+	for range 3 {
+		if _, err := store.Client(login).Query(t.Context(), query+settings); err != nil {
+			t.Fatalf("%s as %s: %v", query, login.User, err)
+		}
+	}
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
+		t.Fatal(err)
+	}
+	answer := store.Query(t, telemetrytest.Admin, "SELECT arraySort(groupArray(query_duration_ms))[2], max(read_rows), max(read_bytes), count() "+
+		"FROM system.query_log WHERE log_comment = '"+comment+"' AND type = 'QueryFinish'")
+	fields := strings.Split(answer, "\t")
+	if len(fields) != 4 || fields[3] != "3" {
+		t.Fatalf("system.query_log of %q answered %q, want three finished reads", query, answer)
+	}
+	var figures [3]int
+	for i := range figures {
+		value, err := strconv.Atoi(fields[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		figures[i] = value
+	}
+	return read{median: figures[0], rows: figures[1], bytes: figures[2]}
+}
+
+const volumeClickHouseMemory = 2 << 30
+
+var timelineVolume = func() []string {
+	var statements []string
+	for part := range 6 {
+		statements = append(statements, fmt.Sprintf(`INSERT INTO events.dispatch_events (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
+SELECT 1000000 + number,
+    ['comment.created', 'issue.updated', 'handoff.recorded', 'ask.opened', 'result.recorded', 'artifact.version', 'comment.created', 'message.created'][number %% 8 + 1],
+    if(number %% 20 = 0, 'TL', concat('P', toString(number %% 20))) AS p,
+    concat(p, '-', toString(1000 + intDiv(number, 20) %% 2500)),
+    '', 'session', concat('ses_', toString(number %% 997)),
+    toDateTime64('2026-11-01 00:00:00', 3, 'UTC') + toIntervalMillisecond(number * 700),
+    multiIf(number %% 8 = 1, '{"status":"in_progress","labels":["type:proof"],"blocked_by":[],"assignee":"","title":"t","created_at":"2026-11-01T00:00:00Z"}',
+        number %% 8 = 2, '{"handoff_id":"h","phase":"implement","version":1}',
+        number %% 8 = 3, '{"id":"a","kind":"question","state":"open","asked_of":""}',
+        concat('{"id":"', toString(number), '","body":"Note ', toString(number), ' ', repeat('of the proof work ', 33), '"}')),
+    '', p, '', [], now64(3)
+FROM numbers(%d, 500000)`, part*500000))
+	}
+	for part := range 2 {
+		statements = append(statements, fmt.Sprintf(`INSERT INTO events.github_deliveries (fact_key, delivery_id, event_id, repository, kind, action, number, received_at, payload, subject, project_key, written_at)
+SELECT concat('github.', toString(number)), toString(number), '', concat('theorem-labs/machcsl-riscv-proofs-', toString(number %% 50)),
+    if(number %% 3 = 0, 'review', 'pr'), if(number %% 3 = 0, 'submitted', ['opened', 'synchronize', 'labeled', 'enqueued', 'dequeued', 'closed'][number %% 6 + 1]),
+    1 + intDiv(number, 50) %% 400, toDateTime64('2026-11-01 00:00:00', 3, 'UTC') + toIntervalSecond(number),
+    concat('{"state":"commented","updated_at":"2026-11-02T00:00:00Z","submitted_at":"2026-11-02T00:00:00Z","merged":"false","body":"', repeat('review text ', 50), '"}'),
+    '', '', now64(3)
+FROM numbers(%d, 500000)`, part*500000))
+	}
+	statements = append(statements, `INSERT INTO events.dispatch_events (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
+SELECT 5000000 + number, 'issue.pull_request_attribution_changed', p, concat(p, '-', toString(1000 + number % 2500)), '', 'session', 'legion-daemon',
+    toDateTime64('2026-11-01 00:00:00', 3, 'UTC') + toIntervalSecond(number),
+    concat('{"repo":"theorem-labs/machcsl-riscv-proofs-', toString(number % 50), '","number":', toString(1 + intDiv(number, 50) % 400), ',"to":"', concat(p, '-', toString(1000 + number % 2500)), '"}'),
+    '', p, '', [], now64(3)
+FROM (SELECT number, if(number % 20 = 0, 'TL', concat('P', toString(number % 20))) AS p FROM numbers(20000))`)
+	statements = append(statements, `INSERT INTO events.dispatch_events (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
+SELECT 6000000 + number,
+    multiIf(number % 10 < 6, 'comment.created', number % 10 = 6, 'issue.updated', number % 10 = 7, 'handoff.recorded', number % 10 = 8, 'ask.opened', 'result.recorded'),
+    'TL', 'TL-9000', '', 'session', concat('ses_9000_', toString(number % 40)),
+    toDateTime64('2026-11-20 00:00:00', 3, 'UTC') + toIntervalSecond(number * 600),
+    multiIf(number % 10 = 6, '{"status":"in_progress","labels":["type:proof"],"blocked_by":[],"assignee":"ann@example.com","title":"t","created_at":"2026-11-20T00:00:00Z"}',
+        number % 10 = 7, concat('{"handoff_id":"h', toString(number), '","phase":"implement","version":1}'),
+        number % 10 = 8, concat('{"id":"a', toString(number % 50), '","kind":"question","state":"', if(number % 20 = 8, 'open', 'answered'), '","asked_of":""}'),
+        number % 40 = 0, concat('{"id":"', toString(number), '","body":"Stage started: implementer tl-9000-implementer-', toString(number), '\\nSession: ses_9000_', toString(number % 40), '\\nModel: m"}'),
+        number % 40 = 20, concat('{"id":"', toString(number), '","body":"Stage ended: tl-9000-implementer-', toString(number - 20), ', exit 0"}'),
+        concat('{"id":"', toString(number), '","body":"Note ', toString(number), ' ', repeat('of the proof work ', 33), '"}')),
+    '', 'TL', '', [], now64(3)
+FROM numbers(4000)`)
+	for part := range 2 {
+		statements = append(statements, fmt.Sprintf(`INSERT INTO events.legion_state_events (deployment, project, state_id, run, seq, first_seq, last_seq, at, more, kind, issue_key, event, project_key, written_at)
+SELECT 'fill', p, 'fill-store', 'fill-run', number, number, number, toDateTime64('2026-11-01 00:00:00', 3, 'UTC') + toIntervalMillisecond(number * 2000), 0, 'change',
+    concat(p, '-', toString(1000 + intDiv(number, 20) %% 2500)),
+    concat('{"seq":', toString(number), ',"kind":"change","changes":[{"field":"claim","role":"implementer","old":"idle","new":"working"}]}'), p, now64(3)
+FROM (SELECT number, if(number %% 20 = 0, 'TL', concat('P', toString(number %% 20))) AS p FROM numbers(%d, 500000))`, part*500000))
+	}
+	statements = append(statements, `INSERT INTO events.legion_worker_events (deployment, project, run, outbox_key, event_index, kind, issue_key, role, session, at, event, project_key, written_at)
+SELECT 'fill', p, 'fill-run', toString(number), 0, ['launch', 'prompt', 'prompt_result', 'end'][number % 4 + 1], concat(p, '-', toString(1000 + intDiv(number, 20) % 2500)),
+    'implementer', concat('ses_', toString(number % 997)), toDateTime64('2026-11-01 00:00:00', 3, 'UTC') + toIntervalMillisecond(number * 4000),
+    '{"delivery":"d","send":"s","outcome":"sent","model":"m","start":"fresh"}', p, now64(3)
+FROM (SELECT number, if(number % 20 = 0, 'TL', concat('P', toString(number % 20))) AS p FROM numbers(500000))`)
+	for i := range statements {
+		statements[i] += "\nSETTINGS max_block_size = 16384, max_insert_block_size = 16384, min_insert_block_size_rows = 16384, max_threads = 1"
+	}
+	return statements
+}()

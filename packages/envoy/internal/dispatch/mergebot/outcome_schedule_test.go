@@ -46,7 +46,6 @@ func TestTwoBotsClaimOneOutcomeStepPerIntervalUsingDatabaseTime(t *testing.T) {
 	if got := count(); got != 1 {
 		t.Fatalf("two pods repeated the outcome read within one interval: %d; want 1", got)
 	}
-	// A pod clock far ahead cannot expire the database's claim.
 	now.set(botPassAt.Add(48 * time.Hour))
 	for _, bot := range []*mergebot.Bot{b, a} {
 		bot.OnPass(t.Context(), botRepo)
@@ -55,7 +54,6 @@ func TestTwoBotsClaimOneOutcomeStepPerIntervalUsingDatabaseTime(t *testing.T) {
 	if got := count(); got != 1 {
 		t.Fatalf("pod clocks expired the database claim: %d reads; want 1", got)
 	}
-	// Age the claim in the database, then let a clock-behind pod take the next step.
 	expireOutcomeClaim(t, pool)
 	now.set(botPassAt.Add(-48 * time.Hour))
 	for _, bot := range []*mergebot.Bot{b, a} {
@@ -72,7 +70,7 @@ func TestIssueResultReadsCarryTheMergeBotCaller(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	s := mergebotstore.New(pool)
 	caller := "not called"
-	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: newFakeReads(t), Now: func() time.Time { return botPassAt }, Results: func(ctx context.Context, _, _, _, _ string, _ int) (mergebot.IssueResults, error) {
+	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: newFakeReads(t), Now: func() time.Time { return botPassAt }, Results: func(ctx context.Context, _, _, _, _ string, _ int, _ mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
 		caller = githubrate.CallerOf(ctx)
 		return mergebot.IssueResults{Read: true}, nil
 	}}
@@ -88,8 +86,6 @@ func TestIssueResultReadsCarryTheMergeBotCaller(t *testing.T) {
 	}
 }
 
-// expireOutcomeClaim models an elapsed interval without sleeping or bypassing
-// the production claim. The next step must still acquire it using database time.
 func expireOutcomeClaim(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	tag, err := pool.Exec(t.Context(), `update merge_bot_outcome_claims

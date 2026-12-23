@@ -11,8 +11,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// inspect checks that fd is an open, listening IPv4 or IPv6 stream socket and returns its address
-// and whether it is IPv6. Its refusals follow the descriptor's variable and number in a sentence.
 func inspect(fd int) (*net.TCPAddr, bool, error) {
 	if _, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); err != nil {
 		if errors.Is(err, unix.EBADF) {
@@ -47,8 +45,6 @@ func inspect(fd int) (*net.TCPAddr, bool, error) {
 	default:
 		return nil, false, fmt.Errorf("is a %T socket, neither IPv4 nor IPv6: it must be a listening TCP socket", sockaddr)
 	}
-	// Linux answers 1 for a listening socket and darwin the option's own bit, so any non-zero
-	// answer is listening.
 	accepting, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_ACCEPTCONN)
 	if err != nil {
 		return nil, false, fmt.Errorf("is a TCP socket on %s whose listening state cannot be read: %w", addr, err)
@@ -59,7 +55,6 @@ func inspect(fd int) (*net.TCPAddr, bool, error) {
 	return addr, inet6, nil
 }
 
-// zoneName is the interface an IPv6 zone index names, as net.TCPAddr carries it.
 func zoneName(index uint32) string {
 	if index == 0 {
 		return ""

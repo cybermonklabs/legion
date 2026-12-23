@@ -1,4 +1,6 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
+
+# gazelle:build_tags onepasswordlive
 
 go_library(
     name = "onepasswordtest",
@@ -17,19 +19,5 @@ go_library(
         "//packages/envoy/internal/cipher/secretstore/onepassword",
         "//packages/envoy/internal/cipher/secretstore/secretstoretest",
         "@com_github_1password_onepassword_sdk_go//:onepassword-sdk-go",
-    ],
-)
-
-go_test(
-    name = "onepasswordtest_test",
-    srcs = [
-        "faults_test.go",
-        "guard_test.go",
-    ],
-    check = "//packages/envoy/scripts:database_skips_check",
-    deps = [
-        ":onepasswordtest",
-        "//packages/envoy/internal/cipher/secretstore",
-        "//packages/envoy/internal/cipher/secretstore/onepassword",
     ],
 )

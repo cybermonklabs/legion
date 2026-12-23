@@ -7,13 +7,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// A row of a kind this binary holds in no lane is one a daemon of another release queued: a newer
-// release's kind left in place across a rollback (docs/kubernetes.md, "Rolling back the release
-// that records each step"), or one a newer release's daemon queued once it took the project's hold
-// this daemon lost, before this daemon's next check found it. This daemon has no executor for it,
-// so the lanes it runs leave it out: an issue with only such a row has no lane,
-// and an issue with such a row beside one of a kind it knows has that kind's lane alone. The store
-// holds no list of kinds, so it takes the later kind's rows as that release queues them.
 func TestUnfinishedLanesPassOverAKindNoLaneHolds(t *testing.T) {
 	st := migratedStore(t)
 	const later = OutboxKind("a_later_releases_kind")
