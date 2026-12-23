@@ -33,7 +33,7 @@ private theorem moveFrame {s t : World} {p e} (move : Move s p e t) : DecisionFr
       obtain ⟨_, _, _, _, _, _, freshWork, _⟩ := authority
       have stores : record d.request = some d.work := by
         unfold V3.writeWork at check
-        rw [freshWork] at check
+        rw [answers, freshWork] at check
         split at check
         · have same := Option.some.inj check
           subst record
@@ -46,18 +46,23 @@ private theorem moveFrame {s t : World} {p e} (move : Move s p e t) : DecisionFr
 private theorem wideFrame {s t : V7.State} {p a} (step : V7.Step s p a t) : DecisionFrame s.world t.world := by
   cases step <;> first | exact unchanged rfl rfl | exact moveFrame (by assumption)
 
-private theorem workFrame {s t : WorkState} {p a} (step : WorkStep s p a t) :
+private theorem workFrame {s t : WorkState} {p a} (step : WorkStep s p a t) (allowed : Fleet.allowWork a) :
     DecisionFrame s.engine.world t.engine.world := by
-  cases step <;> first | exact unchanged rfl rfl | exact moveFrame (by assumption)
+  cases step <;> first | exact unchanged rfl rfl | exact allowed.elim | exact moveFrame (by assumption)
 
 private theorem fleetFrame {s t : Fleet.State} {p a} (step : Fleet.Step s p a t) :
     DecisionFrame s.engine.world t.engine.world := by
   cases step <;> try exact unchanged rfl rfl
   case engine => exact wideFrame (by assumption)
-  case work => exact workFrame (by assumption)
+  case admission =>
+    expose_names
+    cases move <;> first | exact unchanged rfl rfl | exact allowed.elim
+  case work => exact workFrame (by assumption) (by assumption)
   case terminal =>
-    cases ‹TerminalStep _ _ _ _› <;> try exact unchanged rfl rfl
-    cases ‹TerminalCommit _ _ _› <;> exact unchanged rfl rfl
+    expose_names
+    cases move <;> first | exact unchanged rfl rfl | exact allowed.elim | skip
+    case accept =>
+      cases ‹TerminalCommit _ _ _› <;> exact unchanged rfl rfl
 
 private theorem timedFrame {s t : TimedFleet.State} {p e} (step : TimedFleet.Step s p e t) :
     DecisionFrame s.fleet.engine.world t.fleet.engine.world := fleetFrame (TimedFleet.projectsFleet step)
@@ -101,6 +106,8 @@ private theorem runnerFrame {s t : RuleRunner.State} {p e} (step : RuleRunner.St
     · exact timedFrame native
     · cases observed <;> exact unchanged rfl rfl
   case gap => exact gapFrame (by assumption)
+  case acceptReady => exact moveFrame (by assumption)
+  case recoverReady => exact moveFrame (by assumption)
   case eligibility =>
     expose_names
     rcases applied with ⟨_, rfl⟩ | ⟨_, rfl⟩
@@ -147,6 +154,7 @@ private theorem authoredPersists (r : Runner Original) {n m id d} (later : n ≤
     (written : (world (r.state n)).agents.decisions id = some d) :
     (world (r.state m)).agents.decisions id = some d := by
   obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+  clear later
   induction k with
   | zero => exact written
   | succ k previous => exact (frameAt r (n + k)).keepsAuthor id d previous
@@ -161,7 +169,6 @@ private theorem decidedHasIntent (r : Runner Original) (boot : Boots r) (n id : 
     have absent : (world (r.state 0)).dispatch.decided id = none := by
       change (r.state 0).fleet.fleet.engine.world.dispatch.decided id = none
       rw [empty]
-      rfl
     exact (decided absent).elim
   | succ n previous =>
     by_cases pending : (world (r.state n)).dispatch.decided id = none
