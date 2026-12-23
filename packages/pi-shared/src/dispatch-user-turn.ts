@@ -1,5 +1,8 @@
 import { MOVED_SESSION_REASON } from "@legion/contracts/agent-stream";
 import type { UserInputResult } from "@legion/pi-shared/pi-types";
+import { customData } from "./custom-entry";
+import { grownFold } from "./grown-fold";
+import { storedTag } from "./read-once";
 
 /**
  * A person's direct message from Dispatch's Agents page, delivered as the session's own user turn
@@ -74,8 +77,21 @@ export function parseAttemptKey(
   return { messageId: key.slice(0, split), attempt };
 }
 
-/** The `{ message_id, attempt }` record each `HANDLED_ATTEMPT_ENTRY` among a session's entries
- *  holds, in the order written, with its position among `entries`. */
+/** The `{ message_id, attempt }` record `entry` holds, with its data, when it is a `customType`
+ *  entry (`HANDLED_ATTEMPT_ENTRY` unless a caller names another). */
+function handledRecord(
+  entry: unknown,
+  customType = HANDLED_ATTEMPT_ENTRY
+): { readonly messageId: string; readonly attempt: number; readonly data: object } | undefined {
+  const data = customData(entry, customType);
+  if (typeof data !== "object" || data === null) return undefined;
+  if (!("message_id" in data) || typeof data.message_id !== "string") return undefined;
+  if (!("attempt" in data) || typeof data.attempt !== "number") return undefined;
+  return { attempt: data.attempt, messageId: data.message_id, data };
+}
+
+/** Each `customType` record among a session's entries (`handledRecord`), in the order written,
+ *  with its position among `entries`. */
 function handledRecords(
   entries: readonly unknown[],
   customType = HANDLED_ATTEMPT_ENTRY
@@ -92,14 +108,8 @@ function handledRecords(
     readonly index: number;
   }[] = [];
   for (const [index, entry] of entries.entries()) {
-    if (typeof entry !== "object" || entry === null) continue;
-    if (!("type" in entry) || entry.type !== "custom") continue;
-    if (!("customType" in entry) || entry.customType !== customType) continue;
-    if (!("data" in entry) || typeof entry.data !== "object" || entry.data === null) continue;
-    const { data } = entry;
-    if (!("message_id" in data) || typeof data.message_id !== "string") continue;
-    if (!("attempt" in data) || typeof data.attempt !== "number") continue;
-    records.push({ attempt: data.attempt, messageId: data.message_id, data, index });
+    const record = handledRecord(entry, customType);
+    if (record !== undefined) records.push({ ...record, index });
   }
   return records;
 }
@@ -115,21 +125,33 @@ export function firstHandledPositions(entries: readonly unknown[]): Map<string, 
   return positions;
 }
 
-/** The attempts a session's entries record it handled (`HANDLED_ATTEMPT_ENTRY`), by key. */
+/** What a session's entries record it handled (`handledRecord`), folded once as they grow: each
+ *  attempt, by key, and each Dispatch message it is an attempt of. */
+const handled = grownFold(
+  () => ({ attempts: new Set<string>(), messages: new Set<string>() }),
+  (state, entry) => {
+    const record = handledRecord(entry);
+    if (record === undefined) return;
+    state.attempts.add(handledAttemptKey(record.messageId, record.attempt));
+    state.messages.add(record.messageId);
+  }
+);
+
+/** The attempts a session's entries record it handled (`HANDLED_ATTEMPT_ENTRY`), by key: a copy
+ *  the caller may add to. */
 export function handledAttempts(entries: readonly unknown[]): Set<string> {
-  return new Set(
-    handledRecords(entries).map(({ attempt, messageId }) => handledAttemptKey(messageId, attempt))
-  );
+  return new Set(handled(entries).attempts);
 }
 
 /** The Dispatch messages a session's entries record it handled an attempt of: among them, every
  *  message the session took as its typed turn, which the host tags with that message's id. */
-export function handledMessages(entries: readonly unknown[]): Set<string> {
-  return new Set(handledRecords(entries).map(({ messageId }) => messageId));
+export function handledMessages(entries: readonly unknown[]): ReadonlySet<string> {
+  return handled(entries).messages;
 }
 
 /** Reads only a native message's role and Dispatch tag, never its content. Read the role first:
- *  Oh My Pi keeps it hot on cold entries, whereas reading a tag can materialize an old block. */
+ *  Oh My Pi keeps it hot on cold entries, whereas reading a tag can materialize an old block, so
+ *  the tag is read once per process (`storedTag`). */
 export function userTurnMessageTag(entry: unknown): string | undefined {
   if (typeof entry !== "object" || entry === null || !("type" in entry) || entry.type !== "message")
     return undefined;
@@ -138,7 +160,7 @@ export function userTurnMessageTag(entry: unknown): string | undefined {
   const message = entry.message;
   if (!("role" in message) || (message.role !== "user" && message.role !== "custom"))
     return undefined;
-  return "tag" in message && typeof message.tag === "string" ? message.tag : undefined;
+  return storedTag(message);
 }
 
 /** Attempts whose native messages carry their exact Dispatch tag. A handled marker alone

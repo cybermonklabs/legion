@@ -1,3 +1,7 @@
+import { customData } from "@legion/pi-shared/custom-entry";
+import { grownWalk } from "@legion/pi-shared/grown-fold";
+import { storedTag } from "@legion/pi-shared/read-once";
+
 /** A private transcript entry for Dispatch inputs a Stop withdrew: the inputs taken from Oh My
  *  Pi's queue or the plugin's handoff, written once the abort call returns successfully, and the
  *  person's Sends withdrawn while their accept was open, written with their withdrawal record
@@ -37,6 +41,34 @@ function withdrawnAttempts(data: object, messageIds: readonly string[]): number[
   return valid;
 }
 
+/** What one entry says of a Stop's withdrawals: the messages a Stop withdrew, with the attempt of
+ *  each where the entry names them (`withdrawnAttempts`), or the message a typed user turn took
+ *  (its tag, read once per process: `storedTag`). */
+type WithdrawalEvent =
+  | { readonly withdrew: readonly string[]; readonly attempts: readonly number[] | undefined }
+  | { readonly took: string };
+
+const withdrawalEvents = grownWalk((entry): WithdrawalEvent | undefined => {
+  const data = customData(entry, STOP_WITHDRAWN_ENTRY);
+  if (
+    typeof data === "object" &&
+    data !== null &&
+    "messageIds" in data &&
+    Array.isArray(data.messageIds) &&
+    data.messageIds.every((id) => typeof id === "string")
+  ) {
+    const messageIds: readonly string[] = data.messageIds;
+    return { withdrew: messageIds, attempts: withdrawnAttempts(data, messageIds) };
+  }
+  if (typeof entry !== "object" || entry === null || !("type" in entry)) return undefined;
+  if (entry.type !== "message" || !("message" in entry)) return undefined;
+  const message = entry.message;
+  if (typeof message !== "object" || message === null) return undefined;
+  if (!("role" in message) || message.role !== "user") return undefined;
+  const tag = storedTag(message);
+  return tag === undefined ? undefined : { took: tag };
+});
+
 /** The message ids a Stop withdrew that every automatic reference list leaves out.
  *
  *  A Stop's entry (`STOP_WITHDRAWN_ENTRY`) names the attempt of each message it withdrew, and a
@@ -47,7 +79,8 @@ function withdrawnAttempts(data: object, messageIds: readonly string[]): number[
  *  one wrote, keeps its message out until a tagged user row of it comes after the entry, as that
  *  release read it.
  *
- *  The branch is the durable source, so this set belongs to one decision, never the process. */
+ *  The branch is the durable source, so this set belongs to one decision, never the process; the
+ *  branch's events are walked once as it grows (`grownWalk`). */
 export function withdrawnMessages(
   entries: readonly unknown[],
   otherAttemptHeld: OtherAttemptHeld = () => false
@@ -59,50 +92,23 @@ export function withdrawnMessages(
   const attemptsOf = new Map<string, Set<number>>();
   /** The messages a tagged user row of stands anywhere in the branch. */
   const written = new Set<string>();
-  for (const entry of entries) {
-    if (typeof entry !== "object" || entry === null || !("type" in entry)) continue;
-    if (
-      entry.type === "custom" &&
-      "customType" in entry &&
-      entry.customType === STOP_WITHDRAWN_ENTRY &&
-      "data" in entry
-    ) {
-      const data = entry.data;
-      if (
-        typeof data === "object" &&
-        data !== null &&
-        "messageIds" in data &&
-        Array.isArray(data.messageIds) &&
-        data.messageIds.every((id) => typeof id === "string")
-      ) {
-        const messageIds: readonly string[] = data.messageIds;
-        const attempts = withdrawnAttempts(data, messageIds);
-        for (const [index, id] of messageIds.entries()) {
-          withdrawn.add(id);
-          const attempt = attempts?.[index];
-          if (attempt === undefined) {
-            unattempted.add(id);
-            continue;
-          }
-          const named = attemptsOf.get(id) ?? new Set<number>();
-          named.add(attempt);
-          attemptsOf.set(id, named);
-        }
-      }
+  for (const event of withdrawalEvents(entries)) {
+    if ("took" in event) {
+      withdrawn.delete(event.took);
+      unattempted.delete(event.took);
+      written.add(event.took);
+      continue;
     }
-    if (entry.type !== "message" || !("message" in entry)) continue;
-    const message = entry.message;
-    if (
-      typeof message === "object" &&
-      message !== null &&
-      "role" in message &&
-      message.role === "user" &&
-      "tag" in message &&
-      typeof message.tag === "string"
-    ) {
-      withdrawn.delete(message.tag);
-      unattempted.delete(message.tag);
-      written.add(message.tag);
+    for (const [index, id] of event.withdrew.entries()) {
+      withdrawn.add(id);
+      const attempt = event.attempts?.[index];
+      if (attempt === undefined) {
+        unattempted.add(id);
+        continue;
+      }
+      const named = attemptsOf.get(id) ?? new Set<number>();
+      named.add(attempt);
+      attemptsOf.set(id, named);
     }
   }
   for (const id of withdrawn) {

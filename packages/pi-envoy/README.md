@@ -437,11 +437,11 @@ If abort throws synchronously, the frames are released for redelivery without ei
 as after Escape. Their canceled preparation cannot later hand them to the host.
 A slash input withdrawn this way never runs, and no heartbeat or restart posts a recovered
 command reply on it.
-A stopped answer carrying withdrawals can arrive through Dispatch's late-answer window:
-the initial five-second deadline plus sixty seconds. Past that cutoff the reply expires, and its
-warning names each withdrawn message id, since those messages neither run nor show as **Not run**.
-Replies without these withdrawals expire at the initial deadline, including one that names only
-Sends the plugin held (below). Neither path waits on the promise returned by abort.
+A stopped answer can arrive through Dispatch's late-answer window, with or without withdrawals:
+the initial five-second deadline plus sixty seconds, so a turn whose abort outlasts the five
+seconds still reports that it stopped. Past that cutoff the reply expires, and its warning names
+each withdrawn message id, since those messages neither run nor show as **Not run**.
+Neither path waits on the promise returned by abort.
 Automatic reference context also excludes those messages, including fresh reads, cached lists
 and lists rebuilt after a restart, while no other attempt of a message reached the session.
 A message stays in that context where another attempt of it did: the session's branch holds its
@@ -495,11 +495,10 @@ Dispatch marks the Send **Not run**, and no later answer of its accept, frame of
 hands it to Oh My Pi. On a host with the withdrawal operation such a Send holds only a reserved
 slot, which the withdrawal above leaves alone, so no Send is withdrawn twice, and one stopped
 answer names the Sends of both. Where no `stopped` answer names the Send, because Oh My Pi's abort
-failed, the stop's wait for the turn's end ran out (at the initial deadline, or at the late cutoff
-when the answer also names inputs withdrawn above), or the plugin shut down first, the Send is
-answered instead with an error saying a stop withdrew it and to send it again. Unlike those
-inputs, it stays withdrawn when the abort fails. With its record, the plugin writes its id and
-attempt to an `envoy-stop-withdrawn` entry of its own at once, whatever the abort does, so
+failed, the stop's wait for the turn's end ran out at the late cutoff, or the plugin shut down
+first, the Send is answered instead with an error saying a stop withdrew it and to send it again.
+Unlike those inputs, it stays withdrawn when the abort fails. With its record, the plugin writes
+its id and attempt to an `envoy-stop-withdrawn` entry of its own at once, whatever the abort does, so
 automatic reference context leaves it out as it leaves out those inputs. A Send whose record
 could not be written is not withdrawn, and reaches Oh My Pi as if the stop came after it. Only a
 Send's first accept counts: a frame that recovers an attempt this session already handled is not

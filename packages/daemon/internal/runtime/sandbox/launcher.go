@@ -980,8 +980,8 @@ const (
 )
 
 // launcherBound is "" where pod is one whose launchers this runtime bound: the Secret of every
-// role the pod was built with (templateRoles: a pod is judged by its own roles, never by a role the
-// deployment defined after it) exists, is the Sandbox's, binds pod by uid, and records its
+// role the pod was built with (templateRoles: a pod is judged by its own roles, never by a slot
+// the issue's plan named after it) exists, is the Sandbox's, binds pod by uid, and records its
 // gh bundle's default owner (GitHubDefaultKey, empty for a controller whose project has no GitHub
 // owner), which every role of one pod shares and l takes as its gitHubDefault, every agent's
 // GH_CONFIG_DIR. Otherwise it is why not: unboundTemplate where the stored template names no role
