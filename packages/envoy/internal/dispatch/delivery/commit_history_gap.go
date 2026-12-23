@@ -34,7 +34,7 @@ const pastCapLeastLeft = 16 * time.Second
 
 // errNoCountPastCap is a comparison at GitHub's cap whose ahead_by is smaller than its total, or
 // names none: no answer of GitHub's then counts the history, so it is refused.
-var errNoCountPastCap = fmt.Errorf("its comparison counts %d commits, GitHub's cap of %d, and names no count of the history past it: %w", githubCommitCap, githubCommitCap, errHistoryTooLong)
+var errNoCountPastCap = fmt.Errorf("its comparison counts %d commits, GitHub's cap of %d, and names no count of the history past it: %w", githubCommitCap, githubCommitCap, errHistoryAtCap)
 
 // errPastCapNeedsResultsRead is a history at GitHub's cap met by a read with no results read's
 // history deadline (WithHistoryDeadline), such as an intake's head write or a reconcile pass. No

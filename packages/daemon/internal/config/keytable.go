@@ -457,6 +457,14 @@ var topLevelKeys = func() []keyDescriptor {
 			Positive:    &positiveKey{Value: 3600, Duration: func(c *Config) *time.Duration { return &c.ControllerWakeInterval }},
 		},
 		{
+			Name: "blocker_merge_ends_wait", Default: "`false`", RequiredBy: "no",
+			Description: "Enable only after the project records the removal of its deploy-only start holds. " +
+				"By default, a `blocked_by` link waits for `done`. " +
+				"With this setting on, the wait can also end when a controller read confirms the required merges into the default branch. " +
+				"A daemon of an earlier release refuses the key at load (`unknown key blocker_merge_ends_wait`), so remove it from `legion.yaml` before you pin such a release.",
+			Read: reads(readBool, func(f *fileConfig, v *bool) { f.BlockerMergeEndsWait = v }),
+		},
+		{
 			Name: "controller_turn_bound_minutes", Default: "`90`", RequiredBy: "no",
 			Description: "Under `controller: daemon`, how many minutes a turn of the project's controller may stay open, whether or not steps still arrive in it, before the daemon ends that launch as its stall backstop ends one and counts the end against the session; the next launch resumes the session, and, once the session has finished a turn, a second such end with no finished turn between starts a fresh session. Decimals allowed; `0` turns the rule off.",
 			Read:        reads(readMinutesOrOff, func(f *fileConfig, v *time.Duration) { f.ControllerTurnBound = v }),
@@ -755,6 +763,8 @@ var nestedKeys = []memberGroup{
 			Description: "What the operator adds to every pod Legion runs, the image probe's included: its variables, volumes, mounts and ServiceAccount, the model route among them, since Legion holds none."},
 		{Name: "session_store", Default: "none: a file that names no store is refused", RequiredBy: "yes",
 			Description: "Where every pod's Oh My Pi keeps its conversation: `postgres`, whose URL the providers Secret holds, or `cloudsql-iam`, which each pod signs in to over IAM; `pvc` and an omitted key are refused, since a conversation kept as a file on the pod's own disk dies with the pod and the next launch's resume fails on it."},
+		{Name: "capture_session_evidence", Default: "`false`", RequiredBy: "no",
+			Description: "Off-production only. Keep the exact composed launch prompt and complete Oh My Pi turn-end records in the shared session PostgreSQL database. Requires `session_store: postgres` and the broker's `exchange_audience` to bind each write to the native session ID. Records may contain private prompt or transcript data. Leave this off in production."},
 		{Name: "session_dsn_secret", Default: "none: `postgres` is refused without it", RequiredBy: "when `session_store` is `postgres`",
 			Description: "The key of the providers Secret holding that database's `postgres://…` URL, which every pod mounts read-only; `cloudsql-iam` refuses the key rather than leaving it inert."},
 		{Name: "session_database", Default: "none: `cloudsql-iam` is refused without it", RequiredBy: "when `session_store` is `cloudsql-iam`",
@@ -1097,6 +1107,8 @@ var nestedKeys = []memberGroup{
 			Description: "The issue keys, each exact and named once, whose pods run in the sandbox `type` does not name: in a microVM on a gVisor project, in gVisor on a microVM project; the list never moves the controller's pod."},
 		{Name: "microvm", Default: "none: a block that an issue pod in a microVM needs and the file leaves out is refused", RequiredBy: "when `type` is `microvm` or `canary_issues` names an issue",
 			Description: "Where a microVM pod runs: its ComputeClass, its RuntimeClass and guest memory, a microVM issue pod's workspace volume's StorageClass and the pod-local metadata endpoint; a block while no issue pod runs in a microVM is read and does nothing."},
+		{Name: "virtual", Default: "no issue pod mounts a virtual workspace", RequiredBy: "no",
+			Description: "The issues and repositories whose microVM issue pods mount a virtual workspace at `/vws/workspaces/<owner>/<repo>/<issue>`, served by a privileged `vws` sidecar on a raw block device, in place of a checkout on the pod's volume; an issue named here whose pod runs in gVisor is refused, and a change applies to each issue's next pod."},
 	}},
 	{Path: kubernetesKey + ".sandbox.microvm", Members: []member{
 		{Name: "compute_class", Default: "none: refused while an issue pod runs in a microVM", RequiredBy: "when `type` is `microvm` or `canary_issues` names an issue",
@@ -1117,6 +1129,18 @@ var nestedKeys = []memberGroup{
 			Description: "The cluster's Workload Identity pool, `<PROJECT_ID>.svc.id.goog`: the projected token's audience, and the account and project the endpoint answers."},
 		{Name: "identity_provider", Default: "none: a block that names no provider is refused", RequiredBy: "yes",
 			Description: "The cluster's identity provider, `https://container.googleapis.com/v1/projects/<PROJECT_ID>/locations/<LOCATION>/clusters/<CLUSTER>`, which with the pool makes the token exchange's audience."},
+	}},
+	{Path: kubernetesKey + ".sandbox.virtual", Members: []member{
+		{Name: "issues", Default: "`[]`", RequiredBy: "no",
+			Description: "The issue keys, each exact and named once, whose pods mount a virtual workspace; each must run in a microVM, by `type: microvm` or, on a gVisor project, by `canary_issues`."},
+		{Name: "repositories", Default: "`[]`", RequiredBy: "no",
+			Description: "The repositories, each `owner/name` and named once in any case, every issue of which mounts a virtual workspace; refused unless `type` is `microvm`, and an issue `canary_issues` moves into gVisor keeps its checkout."},
+		{Name: "disk_size", Default: "`" + defaultVirtualDiskSize + "`", RequiredBy: "no",
+			Description: "The size of the raw block device each virtual workspace's pod claims, on the `microvm` block's StorageClass, which holds the workspace's record of changes and its object cache."},
+		{Name: "listing", Default: "`" + string(VirtualListingWhole) + "`", RequiredBy: "no",
+			Description: "How the workspace lists a commit's tree: `whole` lists every path when it mounts, `lazy` each directory when it is first looked up."},
+		{Name: "git_cache", Default: "`" + defaultVirtualGitCache + "`", RequiredBy: "no",
+			Description: "The git cache's base URL (INFRA-4651), which serves each repository at `/<owner>/<name>`: each virtual workspace's vws sidecar and workspace-init read the repository from it with stock git, sending the pod's GitHub lease, which the cache checks, and trusting the CA in ConfigMap `git-cache-client`."},
 	}},
 }
 

@@ -1,6 +1,7 @@
 kind: Fixed
 body: |-
-  Dispatch reads a pull request's whole history past GitHub's 10,000-commit cap. GitHub's
+  Dispatch reads a pull request's whole history past GitHub's 10,000-commit cap, where it refused
+  every history GitHub counts at that cap as never whole. GitHub's
   comparison counts and lists only the newest 10,000 commits, and keeps the true count as
   `ahead_by`. For a comparison at 10,000, Dispatch now takes the commits it may have left out from
   comparisons of the merge base with each unread parent dated no later than the oldest commit

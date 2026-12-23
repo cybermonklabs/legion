@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -273,6 +274,42 @@ func answerWith(rig *diagnosticsRig, answer discoveryAnswer, matches func(r *htt
 	})
 }
 
+// answersCappedHistory makes GitHub answer pull request 62 of parityRepo, open at head, as a pull
+// request whose branch is longer than GitHub counts: its read and its comparison count 10,000, the
+// cap GitHub's counts stop at, its commit list is the newest 250 of those 10,000, and its
+// comparison lists the 10,000, oldest first, 250 a page, none naming an issue. A read that took the
+// counts as whole would read every page and credit the pull request to nobody.
+func answersCappedHistory(rig *discoveryRig, head string) {
+	const capped, perPage = 10_000, 250
+	commits := make([]map[string]any, capped)
+	for i := range commits {
+		sha := fmt.Sprintf("c7%038x", i)
+		if i == capped-1 {
+			sha = head
+		}
+		commits[i] = map[string]any{"sha": sha, "commit": map[string]any{"message": fmt.Sprintf("step %d", i)}}
+	}
+	rig.github.answer(messagesKey(parityRepo, 62), discoveryAnsweredJSON(commits[capped-250:]))
+	rig.github.answer(parityPull+" of "+parityRepo, discoveryAnsweredJSON(map[string]any{
+		"number": 62, "title": "Tidy the build", "body": "", "html_url": "https://github.com/" + parityRepo + "/pull/62",
+		"state": "open", "merged": false, "updated_at": "2026-11-05T07:15:08Z", "commits": capped,
+		"head": map[string]any{"ref": "legion/x", "sha": head, "repo": map[string]any{"full_name": parityRepo}},
+		"base": map[string]any{"ref": "main", "sha": longHistoryBase, "repo": map[string]any{"full_name": parityRepo}},
+	}))
+	rig.github.holds(func(w http.ResponseWriter, r *http.Request, key string) bool {
+		if key != parityCompare+" of "+parityRepo {
+			return false
+		}
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		page = max(page, 1)
+		discoveryAnsweredJSON(map[string]any{
+			"status": "ahead", "total_commits": capped,
+			"commits": commits[min((page-1)*perPage, capped):min(page*perPage, capped)],
+		}).write(w)
+		return true
+	})
+}
+
 // failRead makes the server's read of dependency fail, as a database read that does not answer
 // fails (server.resultsReadContext).
 func failRead(rig *diagnosticsRig, dependency string) {
@@ -507,6 +544,14 @@ func TestEachNotKnownAnswerNamesItsCause(t *testing.T) {
 				return rig, "k1"
 			},
 			want: history(62, "500")},
+		{name: "a pull request headed past the commit whose history GitHub counts at its cap",
+			plant: func(t *testing.T) (*diagnosticsRig, string) {
+				rig := unheaded(t, "CEM", nil)
+				rig.namesPullPast()
+				answersCappedHistory(rig.discoveryRig, pastHeadCommit)
+				return rig, "k1"
+			},
+			want: history(62, "cap of 10000")},
 		{name: "a read inside the claim another request's history read behind a head past the commit failed",
 			plantEarlier: func(t *testing.T) (*diagnosticsRig, string, earlierWant) {
 				rig := unheaded(t, "CEJ", nil)

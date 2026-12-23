@@ -27,18 +27,22 @@ import (
 const historyCaller = accesslog.HistoryCaller
 
 // errHistoryTooLong is a history read past the limit, which the same read meets again: a
-// comparison past maxHistoryCommits (githubapp.CompareCommitList), and a history past
-// githubCommitCap that names no count past the cap, counts more than maxHistoryCommits, or needs
-// its comparisons to list more than maxHistoryListed commits or more than maxGapDateQueries to read
-// (readPastCap).
+// comparison past maxHistoryCommits (githubapp.CompareCommitList), and a history at
+// githubCommitCap that counts more than maxHistoryCommits or needs its comparisons to list more
+// than maxHistoryListed commits or more than maxGapDateQueries to read (readPastCap).
 var errHistoryTooLong = githubapp.PageLimitError((maxHistoryCommits + comparePageSize - 1) / comparePageSize)
+
+// errHistoryAtCap is a comparison at githubCommitCap whose ahead_by counts no history
+// (errNoCountPastCap), which the same read meets again.
+var errHistoryAtCap = errors.New("no read can show such a history whole")
 
 // githubCommitCap is where GitHub stops counting a history: a pull request's `commits` and a
 // comparison's `total_commits` answer at most 10,000, and the comparison lists the newest 10,000 by
 // committer date (`gh api repos/cybermonklabs/legion/pulls/12291` answered `commits: 10000` for a
 // branch 10,844 commits ahead of its base). The comparison's `ahead_by` keeps the true count, and a
 // history at the cap is whole only through a results read's read of the commits the comparison
-// left out (comparisonPastCap, readPastCap).
+// left out (comparisonPastCap, readPastCap); one whose `ahead_by` counts no history is refused
+// (errHistoryAtCap).
 const githubCommitCap = 10_000
 
 // errCommitListIncomplete is what a commitListIncompleteError unwraps to.
@@ -71,11 +75,12 @@ func (e *commitListIncompleteError) Unwrap() error { return errCommitListIncompl
 
 // historyRefusedForGood reports whether err is a history read GitHub's answers refuse for good:
 // one that does not add up for a pull request that is not open, one past the limit
-// (errHistoryTooLong), or, for a reader with no results read's history deadline, one at GitHub's
-// cap (errPastCapNeedsResultsRead), which no later read of that reader takes.
+// (errHistoryTooLong), one at GitHub's cap that counts no history (errHistoryAtCap), or, for a
+// reader with no results read's history deadline, one at GitHub's cap
+// (errPastCapNeedsResultsRead), which no later read of that reader takes.
 func historyRefusedForGood(err error) bool {
 	var incomplete *commitListIncompleteError
-	return errors.As(err, &incomplete) && incomplete.Final || errors.Is(err, errHistoryTooLong) || errors.Is(err, errPastCapNeedsResultsRead)
+	return errors.As(err, &incomplete) && incomplete.Final || errors.Is(err, errHistoryTooLong) || errors.Is(err, errHistoryAtCap) || errors.Is(err, errPastCapNeedsResultsRead)
 }
 
 // pullHistory is what one read of a pull request (`GET /repos/{o}/{r}/pulls/{n}`) says of its
@@ -383,8 +388,8 @@ func comparePagesWide(ctx context.Context) int {
 // comparison past maxHistoryCommits is errHistoryTooLong.
 //
 // A comparison at GitHub's cap whose ahead_by is smaller than its total, or absent, counts no
-// history, and is refused (errNoCountPastCap). Any other comparison at the cap (comparisonPastCap)
-// first waits, after its page 1, for the process's one read of such a history
+// history, and is refused (errNoCountPastCap, errHistoryAtCap). Any other comparison at the cap
+// (comparisonPastCap) first waits, after its page 1, for the process's one read of such a history
 // (CommitHistories.takePastCap), which it holds until it returns; a read that does not get it
 // fails with a *pastCapBusyError. The commits the comparison left out are then read through
 // readPastCap, and the commits its comparisons list count against maxHistoryListed with the

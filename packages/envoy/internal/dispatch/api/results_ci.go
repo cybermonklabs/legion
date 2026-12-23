@@ -257,7 +257,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseReadFailed,
 					fmt.Sprintf("Dispatch could not read the whole history of %s#%d, so it cannot tell whether it is %s's.", head.Repo, head.Number, issueKey), words)
 				for _, row := range unprovenHere {
-					reader.ciCauses[p.check.BlockID] = append(reader.ciCauses[p.check.BlockID], reader.unprovenCause(row.Repo, row.Number, row.Incomplete))
+					reader.ciCauses[p.check.BlockID] = append(reader.ciCauses[p.check.BlockID], reader.unprovenCause(row.RowRepo(), row.Number, row.Incomplete))
 				}
 				continue
 			case read.err != nil:

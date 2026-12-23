@@ -4,7 +4,7 @@
 // table. Everything here is pure over its arguments, so the checker's own negative controls (cell
 // 8) hand it planted answers and read what it says.
 import { sortQueryParameters } from "./lib/url-query";
-import { comparePageCommits, type Manifest } from "./results-many-heads-fixture";
+import { comparePageCommits, type LinkedHead, type Manifest } from "./results-many-heads-fixture";
 
 export type JsonValue =
   | null
@@ -780,6 +780,31 @@ export function oncePerKeyProblems(routes: JsonValue): string[] {
       if (lastPage > (pageBounds[route] ?? 1)) {
         problems.push(`${route} ${key}: page ${lastPage} asked, past ${pageBounds[route] ?? 1}`);
       }
+    }
+  }
+  return problems;
+}
+
+/** The requests one read made about the open pull requests of the linked repositories
+ *  (Manifest.targets.linked_heads), from the fake's `routes` counts of that read: a commit-pulls
+ *  request of a head commit, and a read of the pull request or of its commit list. Each is the
+ *  issue's head by its link whatever credit its row holds (delivery.AttributedHead.Proven), so the
+ *  read neither reads its head commit's pull requests through nor reads it again. */
+export function linkedHeadReadProblems(routes: JsonValue, heads: readonly LinkedHead[]): string[] {
+  const asked = objectOf(routes);
+  const problems: string[] = [];
+  for (const head of heads) {
+    for (const [route, key] of [
+      ["commit_pulls", head.commit],
+      ["pull", head.pull],
+      ["pull_commits", head.pull],
+    ] as const) {
+      const counts = objectOf(asked[route])[key];
+      if (counts === undefined) continue;
+      const requests = numberOf(objectOf(counts).requests) ?? 0;
+      problems.push(
+        `${route} ${key}: asked ${requests} time${requests === 1 ? "" : "s"}, a linked head the issue's link makes its own`
+      );
     }
   }
   return problems;

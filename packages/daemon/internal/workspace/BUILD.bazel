@@ -15,6 +15,7 @@ go_library(
         "config.go",
         "created.go",
         "fetch.go",
+        "gitcache.go",
         "gitworktree.go",
         "jjgit.go",
         "origin.go",
@@ -33,6 +34,8 @@ go_library(
         "steps.go",
         "taskcopylock.go",
         "verified_history.go",
+        "virtual.go",
+        "virtual_fetch.go",
         "work.go",
     ],
     embedsrcs = ["stale-git-lock-note.txt"],
@@ -51,6 +54,9 @@ go_library(
         "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",
+        "//packages/daemon/internal/vwsclient",
+        "//packages/daemon/internal/vwsclient/vwsv1",
+        "//packages/daemon/stockgit",
         "//packages/envoy/httpoutage",
         "//packages/envoy/natsurl",
         "//packages/envoy/programfile",
@@ -62,6 +68,7 @@ go_library(
 
 go_test(
     name = "workspace_test",
+    size = "large",  # keep
     srcs = [
         "bookmark_test.go",
         "cache_packs_test.go",
@@ -107,6 +114,14 @@ go_test(
         "taskdir_fixture_test.go",
         "testhelpers_test.go",
         "verified_history_test.go",
+        "virtual_gitcache_test.go",
+        "virtual_gitworktree_test.go",
+        "virtual_halfbuilt_test.go",
+        "virtual_kept_test.go",
+        "virtual_refs_test.go",
+        "virtual_retry_test.go",
+        "virtual_test.go",
+        "virtual_treeless_test.go",
         "work_test.go",
         "workspace_test.go",
     ],
@@ -114,10 +129,15 @@ go_test(
         "//packages/contracts:daemon_api_fixtures",  # keep
         "//packages/daemon:docker/git",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep
+        "@bubblewrap//:bwrap",  # keep
     ],
     deadline = 900,  # keep
     embed = [":workspace"],
+    env = {"LEGION_TEST_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)"},  # keep
     tags = ["x86_64"],
+    # git: the workspace's reads run the pinned git, as a pod's does; a runner's older host git
+    # refuses their --no-lazy-fetch (exit 129).
+    tools = ["git"],  # keep
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/clock",
@@ -136,6 +156,9 @@ go_test(
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
+        "//packages/daemon/internal/vwsclient",
+        "//packages/daemon/internal/vwsclient/vwstest",
+        "//packages/daemon/internal/vwsclient/vwsv1",
         "//packages/envoy/testexec",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",

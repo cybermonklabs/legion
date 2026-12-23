@@ -189,7 +189,7 @@ const (
 	foldLegacyRule foldWriter = "a row of rule 0"
 	// foldUnmarked is no writer's write: a delivery's complete write with its whole-read marker
 	// taken off and the whole-read trigger off, which would judge the row incomplete, so the row
-	// is complete with no marker, as 20261220230602's one-time update left a closed row.
+	// is complete with no marker, as 20261223050002's one-time update left a closed row.
 	foldUnmarked foldWriter = "a complete row with no marker"
 	// foldAnswered is no writer: an answer the read-only read's request learned from GitHub.
 	foldAnswered foldWriter = "an answer of the request"
@@ -247,7 +247,7 @@ func (q foldQuestion) String() string {
 // stored row's name"; and partitioning the answers by the exact case of their repository leaves it
 // true in "two answers of one request in two cases of one name". The control for "a refused read's
 // stamp of a complete row with no marker" is a read-only stamp that carries the row's completeness
-// and AttributionRuleVersion as they stand: the row then reads complete at rule 15 with no stamp,
+// and AttributionRuleVersion as they stand: the row then reads complete at rule 18 with no stamp,
 // and not unattributed for the linking issue, where the writer's path reads it incomplete at rule
 // 14, stamped with the trigger's judgement.
 func TestTheReadOnlyFoldAnswersAsTheWritersPath(t *testing.T) {
@@ -1474,7 +1474,7 @@ func (s *foldStandIn) attribute(ctx context.Context, q store.Queryer, attributor
 	s.head = head
 	s.mu.Unlock()
 	before := s.calls.Load()
-	attributed, err := attributor.attributePayload(ctx, noPageWaits{}, silentLog, s.pool, s.client, s.reads(), false, repo, payload, stored[number].keysFor(payload))
+	attributed, err := attributor.attributePayload(ctx, noPageWaits{}, silentLog, s.pool, s.client, s.reads(), false, repo, repo, payload, stored[number].keysFor(payload))
 	if err != nil {
 		return "", err
 	}

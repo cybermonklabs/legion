@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The release before 20261220230601 writes no marker and no key column: each statement below is
+// The release before 20261223050001 writes no marker and no key column: each statement below is
 // its own text, frozen, as that release sends it while both builds serve one database.
 const (
 	// releaseBeforeUpsertHead is its upsertHeadQuery, the parameters as UpsertPullRequestHead
@@ -902,11 +902,11 @@ func TestAnEnvelopesFirstCompleteWriteIsNotOfferedAgain(t *testing.T) {
 	}
 }
 
-// TestTheReconcileReachesEveryUnprovenRow: every open or merged row 20261220230602 leaves unproven,
+// TestTheReconcileReachesEveryUnprovenRow: every open or merged row 20261223050002 leaves unproven,
 // an at-risk source and no marker, complete before it or not, is listed by
 // ListStalePullRequestHeads, by its unread arm or its rule arm, over as many passes as
 // RejudgedHeadsPerPass takes, each listed row stamped as a pass's refresh stamps it. The rule arm
-// offers the incomplete rows first; it offers no row of a safe source that rule 14 judged, and no
+// offers the incomplete rows first; it offers no row of a safe source that rule 16 judged, and no
 // closed row.
 func TestTheReconcileReachesEveryUnprovenRow(t *testing.T) {
 	t.Parallel()
@@ -935,8 +935,8 @@ func TestTheReconcileReachesEveryUnprovenRow(t *testing.T) {
 		{"merged", "none", false, true, 12, 5, true},
 		{"open", "title_body", true, false, 14, 5, true},
 		{"merged", "commit_message", false, false, 14, 5, true},
-		{"open", "branch", true, true, 14, 5, false},
-		{"merged", "external_link", true, true, 14, 5, false},
+		{"open", "branch", true, true, 16, 5, false},
+		{"merged", "external_link", true, true, 16, 5, false},
 		{"closed", "title_body", true, true, 14, 5, false},
 	} {
 		for range rows.count {
@@ -1019,20 +1019,33 @@ func TestTheReconcileReachesEveryUnprovenRow(t *testing.T) {
 	}
 }
 
-// migrationBeforeWholeCommitList is the newest migration before the three that mark the rows a
-// whole read wrote (wholeCommitListMigrations): the schema the release before serves.
-const migrationBeforeWholeCommitList = 20261220122548
+// migrationBeforeWholeCommitList is the newest embedded migration below the three that mark the
+// rows a whole read wrote (wholeCommitListMigrations): the schema the release before serves.
+func migrationBeforeWholeCommitList(t *testing.T) int {
+	t.Helper()
+	embedded, err := pgmigrate.Load(store.Migrations(), "migrations")
+	if err != nil {
+		t.Fatalf("load the embedded migrations: %v", err)
+	}
+	before := 0
+	for _, migration := range embedded {
+		if migration.Version < wholeCommitListMigrations[0] {
+			before = max(before, migration.Version)
+		}
+	}
+	return before
+}
 
 // wholeCommitListMigrations are the three migrations that mark the rows a whole read wrote, in the
 // order they apply, each of one table: commit_pull_reads, pull_request_heads,
 // delivery_pull_requests.
-var wholeCommitListMigrations = []int{20261220230601, 20261220230602, 20261220230603}
+var wholeCommitListMigrations = []int{20261223050001, 20261223050002, 20261223050003}
 
 // openBeforeTheWholeCommitList is a database of t's own that this tree's runner migrated through
 // migrationBeforeWholeCommitList.
 func openBeforeTheWholeCommitList(t *testing.T, ctx context.Context) *store.Store {
 	t.Helper()
-	before := migrationBeforeWholeCommitList
+	before := migrationBeforeWholeCommitList(t)
 	return storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (before the whole commit list)", before),
 		func(databaseURL string) error {
 			earlier, err := store.Open(ctx, databaseURL)
@@ -1339,9 +1352,9 @@ func requireWholeCommitListApplied(t *testing.T, ctx context.Context, pool *stor
 // window's park (parkLinkReads, run here, its code the same in both releases) hold ACCESS SHARE
 // on pull_request_heads, read in their first statements, and wait for that advisory lock. The
 // schema change waits for commit_pull_reads behind a read the test holds until the writers stand
-// so. 20261220230601, and its down file, change commit_pull_reads alone in a transaction of their
+// so. 20261223050001, and its down file, change commit_pull_reads alone in a transaction of their
 // own, so once the test's read ends the change commits before it waits for pull_request_heads,
-// and the head write reads on. Its read of pull_request_heads can queue behind 20261220230602's
+// and the head write reads on. Its read of pull_request_heads can queue behind 20261223050002's
 // wait for the walk's and the park's ACCESS SHARE: it conflicts with no granted lock, so
 // Postgres's deadlock check moves it ahead, and the head write commits, then the walk and the
 // park, then the change.
@@ -1469,12 +1482,12 @@ func requireBesideAHeadWriteTheWalkAndThePark(t *testing.T, ctx context.Context,
 // TestTheWholeCommitListMigrationsRunBesideTheWalk: the three migrations, and their down files,
 // finish beside the release before's walk of the stored pull requests, whose judgement reads
 // delivery_pull_requests and then pull_request_heads in one statement, and so does the walk. The
-// change holds pull_request_heads when the judgement starts. The runner's 20261220230602 then
+// change holds pull_request_heads when the judgement starts. The runner's 20261223050002 then
 // waits in its one-time update, whose flip of #2 owes ACME-1's check states, for check_states_owed,
 // which the test holds in SHARE mode until the judgement waits; the down files stop before their
 // first statement that locks delivery_pull_requests until the walk waits or ends, as an operator's
 // psql can stop between two statements. Neither change holds pull_request_heads while it waits for
-// delivery_pull_requests: 20261220230602 commits before 20261220230603 waits for the judgement's
+// delivery_pull_requests: 20261223050002 commits before 20261223050003 waits for the judgement's
 // ACCESS SHARE, and the down files reach delivery_pull_requests first, holding nothing.
 //
 // Negative control: the three as one, in both directions, which changes delivery_pull_requests

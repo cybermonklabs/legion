@@ -114,6 +114,7 @@ import {
   type JsonValue,
   jsonDiff,
   type LogFields,
+  linkedHeadReadProblems,
   logFieldsOf,
   logLinesOf,
   maxHistoryCommits,
@@ -367,6 +368,15 @@ type Judge =
   | { readonly kind: "hang" }
   | { readonly kind: "cold-read" }
   | { readonly kind: "cold-read-control" };
+
+/** The judges of the negative controls: a problem such a judge finds is the defect its cell must
+ *  show, so the cell passes as a control where one is found. */
+const controlJudges: readonly Judge["kind"][] = [
+  "timeout",
+  "history-control",
+  "stop-control",
+  "cold-read-control",
+];
 
 interface Cell {
   readonly id: string;
@@ -2709,6 +2719,28 @@ function boundProblems(read: LoadedRead, routes: JsonObject, once: boolean): str
   return problems;
 }
 
+/** The linked heads judge (docs/results-many-heads.md, "The represented case"): each read of the
+ *  main issue that names no commit asks GitHub nothing about the linked repositories' open pull
+ *  requests (linkedHeadReadProblems), judged once for each github-requests file, which two reads
+ *  at once share. */
+function linkedHeadsProblems(
+  dir: string,
+  reads: readonly ReadRecord[],
+  manifest: Manifest
+): string[] {
+  const judged = new Map<string, ReadRecord>();
+  for (const read of reads) {
+    if (read.issue === "main" && read.form !== "at-open" && read.form !== "at-none") {
+      judged.set(read.github.file, read);
+    }
+  }
+  return [...judged].flatMap(([file, read]) =>
+    linkedHeadReadProblems(routesOf(dir, read), manifest.targets.linked_heads).map(
+      (problem) => `${file}: ${problem}`
+    )
+  );
+}
+
 const commitOf = (key: string) => key.slice(key.indexOf("@") + 1);
 
 /** The commits of 5(b2)'s answer whose discovery failed: the one the gate answered, and each of
@@ -3636,7 +3668,7 @@ function judge(
       }
     }
     notes.push(
-      `the two reads' GitHub requests together, recorded and not gated: ${first?.record.github.requests ?? 0} requests, ${first?.record.github.fetches ?? 0} fetches, ${first?.record.github.repeated_keys.length ?? 0} keys fetched more than once`
+      `the two reads' GitHub requests together, held to no count of one read: ${first?.record.github.requests ?? 0} requests, ${first?.record.github.fetches ?? 0} fetches, ${first?.record.github.repeated_keys.length ?? 0} keys fetched more than once`
     );
   } else if (j.kind === "credentials") {
     problems.push(
@@ -3661,6 +3693,7 @@ function judge(
       diagnosed.push(verdict.diagnosed);
     }
   }
+  if (!controlJudges.includes(j.kind)) problems.push(...linkedHeadsProblems(dir, reads, manifest));
   if (cell.history !== undefined && j.kind !== "recorded" && j.kind !== "stop-control") {
     const verdict = historyVerdict(cell, dir, loaded, manifest, evidence);
     problems.push(...verdict.problems);
@@ -4420,12 +4453,7 @@ function report(): number {
     }
     let verdict = stored.ok ? "pass" : "FAIL";
     if (kind === "recorded") verdict = "recorded";
-    if (
-      kind === "timeout" ||
-      kind === "history-control" ||
-      kind === "stop-control" ||
-      kind === "cold-read-control"
-    ) {
+    if (controlJudges.includes(kind)) {
       verdict = stored.ok ? "failed, as the control must" : "DID NOT FAIL";
     }
     if (!stored.ok) failures.push(`${cell.id}: ${stored.problems.slice(0, 3).join("; ")}`);

@@ -190,15 +190,16 @@ func TestAColdReadWritesEachPullRequestOnce(t *testing.T) {
 			t.Errorf("the cold read sent %d %s, want %d", count.got, kind, count.want)
 		}
 	}
-	// readItself is the statements of the read that no read-through sends: the issue, its
-	// Verification document, that document's version and checks, the results and their
-	// retractions, the records read before any base, and four reads of the issue's repository and
-	// heads, which the read makes again after planning and after the read-through clear its memos.
+	// readItself is the statements of the read that no read-through sends: the sight gate's read of
+	// the caller's project access (holdToSight), the issue, its Verification document, that
+	// document's version and checks, the results and their retractions, the records read before any
+	// base, and four reads of the issue's repository and heads, which the read makes again after
+	// planning and after the read-through clear its memos.
 	// githubCalls is the read's calls of GitHub, the repository's own and each commit's pull
 	// requests, before each of which the client reads the rate limit GitHub last gave it.
 	// eventsRead is the one read of whether GitHub's pull_request deliveries arrive
 	// (holdsUntilHeadMoves), which the first answer naming a pull request headed elsewhere makes.
-	const readItself, githubCalls, eventsRead = 11, 1 + repeatsCommits, 1
+	const readItself, githubCalls, eventsRead = 12, 1 + repeatsCommits, 1
 	want := readItself + githubCalls + repeatsPulls*mergedUpsertStatements + 1 + repeatsPulls + 1 +
 		repeatsCommits + repeatsCommits + repeatsPulls + eventsRead
 	if len(statements) != want {

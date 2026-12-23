@@ -476,9 +476,10 @@ func TestAPullRequestThatNamesNoCountGivesNoCount(t *testing.T) {
 // TestAHistoryAtGitHubsCountCapIsNeverWhole: GitHub's counts of a history stop at 10,000. For a
 // branch 10,844 commits ahead of its base it answers the pull request's count as 10,000 and its
 // comparison's total as 10,000, and the comparison lists the newest 10,000 commits. So a total of
-// 10,000 is no count of a whole history, whatever the pull request counts. The read fails as past
-// the limit (errHistoryTooLong), which GitHub's answers refuse for good (historyRefusedForGood),
-// after page 1 of the comparison alone; its error names GitHub's cap, and it answers no message.
+// 10,000 is no count of a whole history, whatever the pull request counts, and where the
+// comparison names no ahead_by, nothing else counts it. The read fails at the cap
+// (errHistoryAtCap), which GitHub's answers refuse for good (historyRefusedForGood), after page 1
+// of the comparison alone; its error names GitHub's cap, and it answers no message.
 // An intake's head write of the branch of 10,844 commits, whose newest commit's trailer names an
 // issue, stores its row incomplete, crediting nobody, with no whole-read marker and no history
 // keys.
@@ -506,8 +507,8 @@ func TestAHistoryAtGitHubsCountCapIsNeverWhole(t *testing.T) {
 			token := func() (string, error) { return client.RepositoryToken(t.Context(), "acme", "widgets") }
 			messages, made, err := fetchCommitMessagesWithToken(t.Context(), noPageWaits{}, client, token, "acme", "widgets", h.number,
 				historyOptions{head: h.headSHA(), base: h.base})
-			if messages != nil || !errors.Is(err, errHistoryTooLong) || !historyRefusedForGood(err) {
-				t.Fatalf("the read answered %d messages and %v, want none and a history past the limit, refused for good", len(messages), err)
+			if messages != nil || !errors.Is(err, errHistoryAtCap) || !historyRefusedForGood(err) {
+				t.Fatalf("the read answered %d messages and %v, want none and a history at GitHub's cap, refused for good", len(messages), err)
 			}
 			if !strings.Contains(err.Error(), "cap of 10000") {
 				t.Errorf("the error reads %q, want it to name GitHub's cap of 10000", err)

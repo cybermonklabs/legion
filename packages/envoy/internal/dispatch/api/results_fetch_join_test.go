@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -25,6 +26,15 @@ import (
 // read B, so A's GitHub deadline passes before B's.
 const joinDelta = 10 * time.Second
 
+// heldAskTimeout is the GitHub client's bound of each call of a joinRig's server: longer than any
+// row, so an ask GitHub holds ends only where the row lets it go or a read's deadline cuts it, and
+// never by itself on a loaded runner, whose client would then ask again.
+const heldAskTimeout = time.Hour
+
+// heldAskAnswerBound is how long a row waits for a read that must answer while another read's ask
+// is held at GitHub (heldAskTimeout): long past a read on a loaded runner.
+const heldAskAnswerBound = 15 * time.Second
+
 // raceC and raceD are the names of a third and a fourth read (raceRead).
 const (
 	raceC = "C"
@@ -43,11 +53,14 @@ type joinRig struct {
 }
 
 // newJoinRig is a joinRig of project whose results computations hold slots call slots, their
-// default where 0.
+// default where 0, and whose GitHub client bounds each call at heldAskTimeout.
 func newJoinRig(t *testing.T, appKey, project string, slots int) *joinRig {
 	t.Helper()
 	clock := clocktest.New(historyClockStart)
-	rig := newDiagnosticsRig(t, appKey, project, onTheClock(clock, slots))
+	rig := newDiagnosticsRig(t, appKey, project, func(options *testServerOptions) {
+		onTheClock(clock, slots)(options)
+		options.githubRequestTimeout = heldAskTimeout
+	})
 	rig.upload(t, parityBeforeMergeCheck)
 	gates := newRaceGates(t)
 	gates.install(rig.served)
@@ -136,11 +149,20 @@ func newJoinAsks(t *testing.T, rig *diagnosticsRig) *joinAsks {
 	return a
 }
 
-// holdFirst holds the next count asks of key.
+// holdFirst holds the next count asks of key, and forgets every ask announced before it (a
+// recorded result's read-through among them), so each next that follows waits for an ask made
+// after it.
 func (a *joinAsks) holdFirst(key string, count int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.holding[key] += count
+	for {
+		select {
+		case <-a.asked:
+		default:
+			return
+		}
+	}
 }
 
 func (a *joinAsks) hold(w http.ResponseWriter, r *http.Request, key string) bool {
@@ -590,7 +612,8 @@ func TestASecondReadJoinsAWritersCommitPullFetch(t *testing.T) {
 	// where the read-only caller asks. A check with no control: a read-only joined read whose own
 	// answers already name, at the same head, the pull request A's answer names answers as the
 	// oracle. A guard: a read-only caller's own fetch registers no flight, so a writer that plans
-	// while it runs fetches the pair itself; its control registers the read-only caller's flight.
+	// while it runs fetches the pair itself and answers while that fetch's ask is still held; its
+	// control registers the read-only caller's flight, under which the writer waits on that fetch.
 	t.Run("(h) a read-only joined read", func(t *testing.T) {
 		t.Parallel()
 		t.Run("joins a writer's fetch", func(t *testing.T) {
@@ -639,17 +662,21 @@ func TestASecondReadJoinsAWritersCommitPullFetch(t *testing.T) {
 			t.Parallel()
 			rig := newJoinRig(t, appKey, "JHN", 0)
 			behindAtUnheaded(t, rig.diagnosticsRig)
-			rig.asks.holdFirst(pulls, 2)
+			rig.asks.holdFirst(pulls, 1)
 			bAnswer := startNamed(t, rig.diagnosticsRig, t.Context(), raceB, discoveryReadOnly)
 			rig.asks.next(t, "the read-only read's own ask to be held", pulls)
 			cAnswer := startNamed(t, rig.diagnosticsRig, t.Context(), raceC, discoveryWriter)
-			if !rig.asks.within(pulls, poolHoldBound) {
-				t.Errorf("the writer that planned while the read-only read's fetch ran made no ask of %s within %s: it waited on that fetch",
-					unheadedCommit, poolHoldBound)
+			cDone, answered := testwait.Within(cAnswer, heldAskAnswerBound)
+			if !answered {
+				t.Errorf("the writer that planned while the read-only read's fetch ran had not answered %s after it started, "+
+					"with that fetch's ask still held: it waited on that fetch", heldAskAnswerBound)
 			}
 			rig.asks.letGo()
 			rig.finish(t, testwait.Receive(t, "the read-only read's answer", bAnswer), discoveryReadOnly, "the read-only read")
-			rig.finish(t, testwait.Receive(t, "the writer's answer", cAnswer), discoveryWriter, "the writer's read")
+			if !answered {
+				cDone = testwait.Receive(t, "the writer's answer", cAnswer)
+			}
+			rig.finish(t, cDone, discoveryWriter, "the writer's read")
 		})
 	})
 
@@ -888,6 +915,43 @@ func TestASecondReadJoinsAWritersCommitPullFetch(t *testing.T) {
 		testwait.Receive(t, "B's answer", bAnswer)
 		testwait.Receive(t, "C's answer", cAnswer)
 	})
+}
+
+// TestAFailedMarkNamesTheLeaderOnlyForCausesOfItsFlight: the failed mark of a claim names the read
+// whose answer failed it, with that read's error: the leader of the fetch the read joined, with the
+// errors the leader met, where every cause came from that fetch; and the read itself, at its claim,
+// with every cause, where one cause is its own, such as its own fetch's history read of a pull
+// request the joined answer names, or where it joined nothing. Control: a mark that names the
+// leader whenever the read joined a fetch.
+func TestAFailedMarkNamesTheLeaderOnlyForCausesOfItsFlight(t *testing.T) {
+	t.Parallel()
+	claimed := time.Date(2026, 12, 23, 1, 0, 0, 0, time.UTC)
+	leader := delivery.EarlierRead{By: "the leader", At: claimed.Add(-time.Minute)}
+	ctx := delivery.WithReadID(t.Context(), "the joined read")
+	fromFlight := readCause{key: causeKey{dependency: dependencyHistory, repo: parityRepo, number: 62},
+		err: earlierReadErr(errAttributionIncomplete, delivery.EarlierRead{By: leader.By, At: leader.At, Cause: "status 502"})}
+	ownHistory := readCause{key: causeKey{dependency: dependencyHistory, repo: parityRepo, number: 63}, err: errors.New("status 500")}
+	for _, row := range []struct {
+		name            string
+		read            commitPullRead
+		causes          []readCause
+		want            delivery.EarlierRead
+		wantErr, notErr string
+	}{
+		{"every cause from the joined fetch", commitPullRead{leader: leader}, []readCause{fromFlight}, leader, "status 502", "incomplete"},
+		{"a cause of the read's own beside one from the joined fetch", commitPullRead{leader: leader},
+			[]readCause{fromFlight, ownHistory}, delivery.EarlierRead{By: "the joined read", At: claimed}, "status 500", ""},
+		{"a read that joined nothing", commitPullRead{}, []readCause{ownHistory},
+			delivery.EarlierRead{By: "the joined read", At: claimed}, "status 500", ""},
+	} {
+		failed, err := row.read.failedMark(ctx, claimed, row.causes)
+		if failed.By != row.want.By || !failed.At.Equal(row.want.At) {
+			t.Errorf("%s: the mark names %q at %s, want %q at %s", row.name, failed.By, failed.At, row.want.By, row.want.At)
+		}
+		if err == nil || !strings.Contains(err.Error(), row.wantErr) || row.notErr != "" && strings.Contains(err.Error(), row.notErr) {
+			t.Errorf("%s: the mark's error is %v, want one naming %q and not %q", row.name, err, row.wantErr, row.notErr)
+		}
+	}
 }
 
 // TestOverlappingCutReadsLeaveAThirdReadItsPoolCall: two writer reads of an issue with more result
