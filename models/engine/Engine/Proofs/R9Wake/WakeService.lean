@@ -1,12 +1,32 @@
 import Engine.Proofs.R9.PersonWake
 import Engine.Proofs.R9.WakeSelected
-import Engine.Proofs.R9.Terminal
 
 namespace Engine.V7.Contracts.Proofs.R9
 
 open Engine.V6 TimedFleet
 
 private abbrev wakeEvent (issue : IssueId) : TimedFleet.Event := .base (.engine (.engine (.wakePersonWait issue)))
+
+private theorem keepsModeLater (r : Runner Original) (n : Nat)
+    (kept : (r.state n).keepsMode (r.state n).fleet) :
+    ∀ m ≥ n, (r.state m).keepsMode (r.state m).fleet := by
+  have step (k : Nat) : (r.state (n + k)).keepsMode (r.state (n + k)).fleet := by
+    induction k with
+    | zero => exact kept
+    | succ k prior =>
+      have valid := r.valid (n + k)
+      cases tag : r.senderEvent (n + k) with
+      | none =>
+        rw [tag] at valid
+        exact valid.1.preservesModeAttachment.2 prior
+      | some action =>
+        have same := ((r.senderMoveAt (n + k) action).mp tag).2.1
+        change (r.state (n + k + 1)).keepsMode (r.state (n + k + 1)).fleet
+        rw [same]
+        exact prior
+  intro m after
+  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le after
+  exact step k
 
 /-- Recurring joint opportunities select the exact first native wake. The
 registration and reservation are required only up to that selection. -/
@@ -40,7 +60,7 @@ theorem recurringJointWakeSelects (r : Runner Original) (n : Nat) (key : Escalat
       have ⟨wait, answered, held, _⟩ := waiting m retained (fun j hj _ => never j hj)
       have pinned : r.policy m = Original := by simp [Runner.policy]
       obtain ⟨e, t, label, step, priority, _⟩ := wakeEnabledAtRegisteredWait (r.state m) key ask
-        wait answered held owns quiet (modeFramePersists r n mode m retained) connected
+        wait answered held owns quiet (keepsModeLater r n mode m retained) connected
       exact ⟨m, after, e, t, label, pinned.symm ▸ step, pinned.symm ▸ priority⟩)
     exact never m later saw
   have earliest (bound : Nat) :

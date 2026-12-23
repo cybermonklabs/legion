@@ -5,10 +5,9 @@ import Engine.Proofs.R9Wake.WakeReplayScope
 namespace Engine.V7.Contracts.Proofs.R9.WakeFair
 
 open Engine.V6 TimedFleet WakeTail WakeCycle WakeBody WakeTimedQuiet
-open FairContinuation (NativeNeed SenderNeed NativeOffer temporalOfServices)
+open FairContinuation (NativeNeed SenderNeed temporalOfServices)
 
 private abbrev key := WakeFirstDrain.key
-private abbrev seed (merge : OpaqueMerge.State) := (WakeFirstDrain.tape merge).state 24
 
 private theorem onlyGapTimed {s t : RuleRunner.State} {part e label}
     (tracked : s.gap ≠ none) (step : RuleRunner.Step Original s part e t)
