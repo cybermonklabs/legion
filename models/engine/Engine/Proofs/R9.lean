@@ -41,3 +41,5 @@ import Engine.Proofs.R9.KeepPersonWait
 import Engine.Proofs.R9.ParentProgress
 import Engine.Proofs.R9.WakeSelected
 import Engine.Proofs.R9.WakeReplayRound
+import Engine.Proofs.R9.WakeService
+import Engine.Proofs.R9.DrainQueueSupport

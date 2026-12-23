@@ -12,10 +12,14 @@ private theorem noModeAttachment {s : RuleRunner.State} (unattached : s.modeIssu
 
 private noncomputable def drainResult (s : RuleRunner.State) (i : IssueId) (event : NativeDrain.Event)
     (d : NativeDrain.State) (f : TimedFleet.State) : RuleRunner.State :=
-  { s with fleet := f, native := { s.native with
+  { s with
+    fleet := f
+    native := { s.native with
       drain := d
       dutyDrain := Original.afterNativeDutyDrain s i f event
-      choice := match event with | .transfer .. => s.native.captureChoice s.fleet f | _ => s.native.choice }
+      choice := match event with
+        | .transfer .. => s.native.captureChoice s.fleet f
+        | _ => s.native.choice }
     gap := s.gap.map fun cursor => { cursor with published := cursor.published + 1 } }
 
 private noncomputable def fenceFrom (s : RuleRunner.State) (i : IssueId) (x : Issue) : RuleRunner.State :=
@@ -168,11 +172,58 @@ theorem wakeReplayCycleEdges (s : RuleRunner.State) (cursor : GapControls.Cursor
     reconnectsInsideDrain fence advancedCursor gapAtFence unattached offline limits config,
     .dutyDrain _ _ _ _ _ carry, disconnectsInsideDrain carried observed rfl unattached rfl limits carriedConfig,
     abortsWhileOffline down i row exactRow unattached (congrArg NativeDrain.Control.phase ledger)
-      (by change (down.native.drain.ledger down.fleet i).toControl.process ≠ .crashed; rw [ledger]; decide)
+      (by change (down.native.drain.ledger down.fleet i).toControl.process ≠ .crashed
+          rw [ledger]
+          intro impossible
+          cases impossible)
       (congrArg NativeDrain.Control.epoch ledger)
       ordinary (by simpa only [row, Nat.add_sub_cancel] using typed)⟩
 
 #print axioms wakeReplayCycleEdges
+
+/-- Replay can advance the clock while connected and draining, without
+enabling a native wake. This tick is a real tracked daemon move. -/
+theorem trackedDrainingTick (s : RuleRunner.State) (i epoch : Nat) (cursor : GapControls.Cursor) (limits : Limits)
+    (config : s.native.limits = some limits) (unattached : s.modeIssue = none)
+    (tracked : s.gap = some cursor) (online : cursor.connected = true) (quiet : s.native.pendingInput = none)
+    (draining : DutyDrainAt s i epoch) :
+    ∃ t, RuleRunner.Step Original s .daemon (.gap (.fleet .tick)) t ∧
+      t.fleet.now = s.fleet.now + 1 ∧ DutyDrainAt t i epoch := by
+  let f := { s.fleet with now := s.fleet.now + 1 }
+  let g := (cursor.withFleet s.fleet).afterFleet .daemon f
+  have native : Original.permitsNativeGap s (.fleet .tick) f := by
+    unfold RuleRunner.Rules.permitsNativeGap
+    rw [config]
+    unfold RuleRunner.Rules.permitsNativeFleet
+    rw [config]
+    exact ⟨by simp [RuleRunner.Rules.allowsNormal, quiet], trivial⟩
+  have drain : Original.permitsDrainGap s (.fleet .tick) f := by
+    unfold RuleRunner.Rules.permitsDrainGap
+    rw [config]
+    unfold RuleRunner.Rules.permitsDrainFleet
+    rw [config]
+    refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ queued
+      cases kind <;> cases queued
+    · rintro _ ⟨kind, _⟩ committed
+      cases kind <;> cases committed
+  have routed : GapControls.Step .original (cursor.withFleet s.fleet) .daemon (.fleet .tick) g :=
+    .native _ (.tick _) (Or.inr online) (Or.inl trivial)
+  refine ⟨changesCursor s (.fleet .tick) g, .gap s tracked routed
+    (RuleRunner.State.keepsModeAtOfKeepsMode (noModeAttachment unattached _)) (Or.inl rfl) native drain, rfl, ?_⟩
+  have control : (changesCursor s (.fleet .tick) g).native.drain.control = s.native.drain.control := by
+    simp [changesCursor, RuleRunner.NativeState.captureGap, config, RuleRunner.NativeState.captureFleet,
+      RuleRunner.NativeState.afterFleet, NativeDrain.State.afterFleet]
+  unfold DutyDrainAt at draining ⊢
+  have phase : ((changesCursor s (.fleet .tick) g).native.drain.ledger f i).toControl =
+      (s.native.drain.ledger s.fleet i).toControl := by
+    simp only [NativeDrain.State.ledger, control]
+    rfl
+  exact ⟨(congrArg NativeDrain.Control.epoch phase).trans draining.1,
+    by obtain ⟨target, known⟩ := draining.2
+       exact ⟨target, (congrArg NativeDrain.Control.phase phase).trans known⟩⟩
+
+#print axioms trackedDrainingTick
 
 /-- Either side of the disjoint phase blocks the same-ask wake. This
 applies to actual offers, not just labels a scheduler chooses. -/
