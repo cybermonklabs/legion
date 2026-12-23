@@ -1,9 +1,9 @@
 import type { IssueStatus } from "@legion/contracts";
-import type { PageOfIssueSummary } from "@legion/contracts/dispatch-api-v2";
 import { retryNoRoute } from "@legion/contracts/dispatch-api-constants";
+import type { PageOfIssueSummary } from "@legion/contracts/dispatch-api-v2";
 import { type InfiniteData, infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 
-import { api, ApiError, notOfferedYetError } from "./client";
+import { ApiError, api, notOfferedYetError } from "./client";
 import type { Query } from "./paths";
 import { boardMovesSettled } from "./queries";
 

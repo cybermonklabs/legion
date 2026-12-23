@@ -63,6 +63,8 @@ import { buildDispatchReference } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, focusOnDocument } from "../shell/roving";
 import { useUserPreference } from "../shell/userPreference";
+import { boardCellId, boardMoveView, useBoardProjection } from "./board-cache";
+import { useBoardCellRead } from "./board-cell-read";
 import {
   announceMove,
   type BoardFocus,
@@ -71,8 +73,6 @@ import {
   type MoveDirection,
   type RoveKey,
 } from "./board-keys";
-import { boardCellId, boardMoveView, useBoardProjection } from "./board-cache";
-import { useBoardCellRead } from "./board-cell-read";
 import {
   type BoardColumn,
   type BoardLane,
@@ -84,8 +84,8 @@ import {
   laneFromKey,
   laneKey,
   laneLabel,
-  priorityLanes,
   type PriorityLane,
+  priorityLanes,
   statusLabel,
 } from "./board-model";
 import { useBoardMoves } from "./board-moves";
@@ -447,7 +447,7 @@ export function IssueBoard({
   const clickBelongsToDrop = useRef(false);
   const { pathname } = usePageAddress();
   const pushed = useNavigationType() === NavigationType.Push;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the Board's mount is the trigger (`ProjectPage` keys it by its project); its lanes, opening press and address are read as they stand
+  // ProjectPage remounts the Board when its project changes. Record the first load at that mount.
   useEffect(
     () =>
       startFirstLoad(

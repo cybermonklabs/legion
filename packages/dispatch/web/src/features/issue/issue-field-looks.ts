@@ -1,6 +1,5 @@
-import type { QueryClient, QueryKey } from "@tanstack/react-query";
-
 import type { PageOfIssueSummary } from "@legion/contracts/dispatch-api-v2";
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { isPages } from "../../api/corrected-post";
 import { inboxQuery, projectDefaultAssigneesQuery } from "../../api/queries";
 import type {
