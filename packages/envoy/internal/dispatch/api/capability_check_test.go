@@ -9,11 +9,15 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -301,7 +305,11 @@ func TestAnIdempotencyKeyOnACapabilityCheckStoresNothing(t *testing.T) {
 // or read-only token's use (agentTokenUse), a signed-in person's own row (peoplestore's Record,
 // and its Confirm and ConfirmSubject, which Membership.Confirm writes through its rule), and the
 // end of a lapsed sign-in, which advances the person's session generation (peoplestore's
-// EndSubject and RevokeSessions, revokeSessionsSQL).
+// EndSubject and RevokeSessions, revokeSessionsSQL). A broker token's session tie is one too
+// (access.TieSession): brokerTokenActor makes it through recordSessionToken as it resolves the
+// caller, which routeHandler's decideBrokerToken does on every route outside all of its layers.
+// Its insert is a CTE beside the shared lock it takes, so callerResolutionWrite knows it by its
+// whole statement (sessionTieStatement).
 var callerResolutionWrites = []resolutionWrite{
 	{table: "dpop_proofs", columns: []string{"expires_at", "htu", "jti"}},
 	{table: "agent_tokens", columns: []string{"last_used_at"}},
@@ -309,6 +317,33 @@ var callerResolutionWrites = []resolutionWrite{
 	{table: "people", columns: []string{"email"}},
 	{table: "people", columns: []string{"confirmed_at", "refresh_token"}},
 	{table: "user_sessions", columns: []string{"generation", "login"}},
+}
+
+// sessionTieStatement is the statement access.TieSession sends, as normalizedStatement reads it.
+var sessionTieStatement = sync.OnceValue(func() string {
+	var sent statementRecorder
+	_ = access.TieSession(context.Background(), &sent, "", "")
+	return normalizedStatement(sent.sql)
+})
+
+// statementRecorder keeps the last statement it is sent, which it answers with no row.
+type statementRecorder struct{ sql string }
+
+func (sent *statementRecorder) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
+	sent.sql = sql
+	return nil, pgx.ErrNoRows
+}
+
+func (sent *statementRecorder) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
+	sent.sql = sql
+	return refusedRow{err: pgx.ErrNoRows}
+}
+
+// checkBegins is the index of the statement that begins the check's transaction, -1 for none.
+func checkBegins(statements []capabilityStatement) int {
+	return slices.IndexFunc(statements, func(statement capabilityStatement) bool {
+		return strings.HasPrefix(strings.ToLower(strings.TrimSpace(statement.sql)), "begin")
+	})
 }
 
 type resolutionWrite struct {
@@ -322,11 +357,14 @@ var (
 	conflictColumns = regexp.MustCompile(` do update set (.*?)(?: where | returning |$)`)
 )
 
-// callerResolutionWrite reports whether sql is one of callerResolutionWrites: a single-table insert
-// or update whose table and set of written columns are one entry's exactly, so another write of
-// the same table, such as a token's revoke, is not.
+// callerResolutionWrite reports whether sql is one of callerResolutionWrites: the session tie's
+// statement, or a single-table insert or update whose table and set of written columns are one
+// entry's exactly, so another write of the same table, such as a token's revoke, is not.
 func callerResolutionWrite(sql string) bool {
-	normalized := strings.ToLower(strings.Join(strings.Fields(sql), " "))
+	normalized := normalizedStatement(sql)
+	if normalized == sessionTieStatement() {
+		return true
+	}
 	var table string
 	var columns []string
 	if match := insertedColumns.FindStringSubmatch(normalized); match != nil {
@@ -392,9 +430,7 @@ func TestEveryReadOfACapabilityCheckRunsInOneReadOnlyTransaction(t *testing.T) {
 				requirePairedWithCall(t, class.name, step, rig.makeCall(t, class, "dispatch_issue_update", callArguments(targets, policy), nil))
 			}
 			statements := trace.read()
-			begun := slices.IndexFunc(statements, func(statement capabilityStatement) bool {
-				return strings.HasPrefix(strings.ToLower(strings.TrimSpace(statement.sql)), "begin")
-			})
+			begun := checkBegins(statements)
 			if begun < 0 {
 				t.Fatalf("the check began no transaction: %+v", statements)
 			}

@@ -379,11 +379,15 @@ var capabilityMatrixDocumentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_request_approval", state: "defines-a-hidden-term-again",
 		lookup: matrixSpecOf(matrixDocumentIssue(matrixDocumentsHiddenDefinition)), policy: map[string]any{"summary": "Approve this definition."},
 		want: matrixIssuesWant(wantDenied("SPEC_FORM"), nil)},
+	// The restricted class's person does not read the document, which the check answers before it
+	// reads the body's actor (readStepTargets). Its call is held to no answer: the sight gate lets a
+	// token that names a project through with that project held (holdToSight), so the handler
+	// refuses the actor before it reads the document.
 	{tool: "dispatch_request_approval", state: "actor-of-another-session",
 		lookup: matrixDocument(matrixApprovedByActor), policy: map[string]any{"summary": "A session asks for this approval.", "actor": matrixOtherSession},
 		added:      map[string]any{"actor": matrixOtherSession},
 		want:       matrixIssuesWant(wantAllowed(), matrixProvingSession),
-		restricted: new(wantTargetNotReadable())},
+		restricted: new(wantTargetWritable())},
 	{tool: "dispatch_request_approval", state: "private-project",
 		lookup: matrixPrivateProjectDocument, policy: map[string]any{"summary": "A private document's approval."},
 		want: matrixPrivateDocumentWant(wantAllowed())},

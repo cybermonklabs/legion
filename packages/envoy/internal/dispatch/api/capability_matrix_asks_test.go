@@ -145,7 +145,12 @@ func TestCapabilityAskEditsAndClosesKeepTheRecordedActor(t *testing.T) {
 			}
 			requireActor("the stored resolution", storedAskResolution(t, rig.call.database, resolved).Actor)
 			requireActor("ask.resolved", latestAskEventActor(t, rig.call.database, resolved, "ask.resolved"))
-			if count := askEventCounts(t, rig.call.handler, matrixAskIssue(matrixAskHolder), resolved)["ask.resolved"]; count != 1 {
+			// The twins' sign-in reads no X-Dispatch-User header, so the events are read with the
+			// class's own credential, which reads the issue.
+			asClass := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				rig.call.handler.ServeHTTP(w, rig.class.request(t, r.Method, r.URL.RequestURI(), nil))
+			})
+			if count := askEventCounts(t, asClass, matrixAskIssue(matrixAskHolder), resolved)["ask.resolved"]; count != 1 {
 				t.Errorf("the repeated close stored %d ask.resolved events, want one", count)
 			}
 		})
@@ -310,10 +315,12 @@ var capabilityMatrixAsksCases = []capabilityMatrixCase{
 		want: matrixIssuesWant(wantAllowed(), nil)},
 	{tool: "dispatch_ask", state: "question-past-the-input-bound",
 		targets: map[string]string{"issue": matrixAskIssue(matrixAskedIssue)}, policy: map[string]any{"question": strings.Repeat("x", 999) + "\U0001F600"},
-		want: matrixIssuesWant(wantDenied("CAP_EXCEEDED"), nil)},
+		want:       matrixIssuesWant(wantDenied("CAP_EXCEEDED"), nil),
+		restricted: matrixBodyBeforeTheTarget("CAP_EXCEEDED")},
 	{tool: "dispatch_ask", state: "raw-question-past-the-input-bound",
 		targets: map[string]string{"issue": matrixAskIssue(matrixAskedIssue)}, policy: map[string]any{"question": strings.Repeat("\r\n", 500) + "x"},
-		want: matrixIssuesWant(wantDenied("CAP_EXCEEDED"), nil)},
+		want:       matrixIssuesWant(wantDenied("CAP_EXCEEDED"), nil),
+		restricted: matrixBodyBeforeTheTarget("CAP_EXCEEDED")},
 	{tool: "dispatch_ask", state: "on-a-closed-issue",
 		targets: map[string]string{"issue": matrixAskIssue(matrixAskClosedIssue)}, policy: map[string]any{"question": "Does a closed issue take a question?"},
 		want: matrixIssuesWant(wantDenied("ISSUE_CLOSED"), nil)},

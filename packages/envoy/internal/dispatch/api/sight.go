@@ -393,9 +393,7 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 		return next
 	case sightFiltered:
 		return s.carryViewer(next)
-	case sightUntilPrivate:
-		return s.holdUntilPrivate(name, s.requestViewerOf, s.writeAuthenticationError, next)
-	case sightOpenOnly:
+	case sightUntilPrivate, sightOpenOnly:
 		return func(w http.ResponseWriter, r *http.Request) {
 			r, viewer, resolved, err := s.requestViewerOf(r)
 			if err != nil {
@@ -413,50 +411,87 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 			// A second refusal here would change the hidden-target layer's missing-row answer.
 			return s.carryViewer(next)
 		}
-		read, addressed := s.sightOf(route.ProjectOf)
-		if !addressed {
+		if _, addressed := sightStatements[route.ProjectOf]; !addressed {
 			return func(w http.ResponseWriter, r *http.Request) {
 				s.writeHandlerError(w, r, fmt.Errorf("%s is classed %s and its path names no row", name, sightPath))
 			}
 		}
-		notFound, noun := sightNotFound(route)
-		bearerOnly := route.Auth == authBearer
 		return func(w http.ResponseWriter, r *http.Request) {
-			if presented, _ := s.credentialOf(r); bearerOnly && presented == credentialSignIn {
-				next(w, r)
-				return
-			}
-			r, viewer, resolved, err := s.requestViewerOf(r)
-			if err != nil {
+			presented, _ := s.credentialOf(r)
+			refusal, err := sightRowRefusal(r.Context(), s.deps.Store.Pool, &route, r, sightRead{
+				signIn: presented == credentialSignIn,
+				viewer: func() (model.Viewer, bool, error) {
+					viewed, viewer, resolved, err := s.requestViewerOf(r)
+					r = viewed
+					return viewer, resolved, err
+				},
+				adminReaches:  func(viewer model.Viewer) bool { return s.adminReaches(r, viewer, r.PathValue("key")) },
+				accessAccount: func() bool { return s.isAccessAccount(r) },
+				rowViewer: func(viewer model.Viewer) (model.Viewer, error) {
+					if !readsAsItsPerson(resolvedCredential(r.Context())) {
+						return viewer, nil
+					}
+					caller, _, _ := s.optionalActor(r)
+					viewer, err := s.hiddenRowViewer(r, caller)
+					return viewer, viewerReadRefusal(err)
+				},
+			})
+			switch {
+			case err != nil:
 				s.writeAuthenticationError(w, r, err)
-				return
-			}
-			if !resolved || viewerSeesEveryRow(viewer) || route.AdminsReach && s.adminReaches(r, viewer, r.PathValue("key")) ||
-				route.AccessAccountsReach && s.isAccessAccount(r) {
+			case refusal != nil:
+				s.writeHandlerError(w, r, refusal)
+			default:
 				next(w, r)
-				return
 			}
-			if readsAsItsPerson(resolvedCredential(r.Context())) {
-				caller, _, _ := s.optionalActor(r)
-				viewer, err = s.hiddenRowViewer(r, caller)
-				if err != nil {
-					s.writeAuthenticationError(w, r, viewerReadRefusal(err))
-					return
-				}
-			}
-			found, sees, err := read(asof.WithoutCut(r.Context()), s.deps.Store.Pool, r, viewer)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			if !found || !sees {
-				writeError(w, r, notFound, noun+" not found")
-				return
-			}
-			next(w, r)
 		}
 	}
 	return next
+}
+
+// sightRead is what the sight gate of a sightPath route reads of its caller, each read only where
+// sightRowRefusal reaches it: the gate's reads of the request, and the capability judge's of the
+// caller it resolved before its transaction.
+type sightRead struct {
+	// signIn is a caller that presents no Authorization header (credentialSignIn).
+	signIn bool
+	// viewer is what the caller's credential reads, and false where the request resolves none.
+	viewer        func() (model.Viewer, bool, error)
+	adminReaches  func(model.Viewer) bool
+	accessAccount func() bool
+	// rowViewer is who the hidden-row check reads the caller as (rowReader), from viewer.
+	rowViewer func(model.Viewer) (model.Viewer, error)
+}
+
+// sightRowRefusal is the sight gate's decision on a sightPath route (holdToSightClass), which the
+// capability judge of the gate's layer (judgeSight) makes too, so the step and its call cannot be
+// told apart by it. In the gate's order, it serves without reading the row: a sign-in credential on
+// a bearer-only route, whose handler refuses it itself (requireBearerCaller), then a viewer the
+// request does not resolve, one that sees every row, an admin on a route that lets one reach a
+// project it does not see (AdminsReach), and an access account on a route that lets one reach it
+// (AccessAccountsReach). Every other caller gets the route's not-found refusal (sightNotFound) for
+// a row it does not see and for a row nobody holds. err is a read that failed.
+func sightRowRefusal(ctx context.Context, q queryer, route *apiRoute, path pathValues, read sightRead) (refusal, err error) {
+	if route.Auth == authBearer && read.signIn {
+		return nil, nil
+	}
+	viewer, resolved, err := read.viewer()
+	if err != nil {
+		return nil, err
+	}
+	if !resolved || viewerSeesEveryRow(viewer) || route.AdminsReach && read.adminReaches(viewer) ||
+		route.AccessAccountsReach && read.accessAccount() {
+		return nil, nil
+	}
+	if viewer, err = read.rowViewer(viewer); err != nil {
+		return nil, err
+	}
+	found, sees, err := readSightRow(asof.WithoutCut(ctx), q, route.ProjectOf, path, viewer)
+	if err != nil || found && sees {
+		return nil, err
+	}
+	code, noun := sightNotFound(*route)
+	return errorf(code, "%s not found", noun), nil
 }
 
 func (s *server) carryViewer(next http.HandlerFunc) http.HandlerFunc {
@@ -526,8 +561,6 @@ func adminReachesCaller(viewer model.Viewer, caller model.Actor, ownSignIn bool,
 	return ownSignIn || key != "" && caller.Credential != nil && slices.Contains(caller.Credential.Projects, key)
 }
 
-type sightResolver func(ctx context.Context, q queryer, path pathValues, viewer model.Viewer) (found, sees bool, err error)
-
 var (
 	sightIssueStatement    = `select ` + access.IssueProjectClause("i.key", "$2") + ` from issues i where i.key = $1`
 	sightProjectStatement  = `select ` + access.ProjectClause("p.key", "$2") + ` from projects p where p.key = btrim($1, E' \t\n\r\f\v')`
@@ -567,15 +600,6 @@ func sightNotFound(route apiRoute) (apicode.Code, string) {
 		return ids.NotFound, row.noun
 	}
 	return row.code, row.noun
-}
-
-func (s *server) sightOf(of projectPath) (sightResolver, bool) {
-	if _, held := sightStatements[of]; !held {
-		return nil, false
-	}
-	return func(ctx context.Context, q queryer, path pathValues, viewer model.Viewer) (bool, bool, error) {
-		return readSightRow(ctx, q, of, path, viewer)
-	}, true
 }
 
 func readSightRow(ctx context.Context, q queryer, of projectPath, path pathValues, viewer model.Viewer) (found, sees bool, err error) {

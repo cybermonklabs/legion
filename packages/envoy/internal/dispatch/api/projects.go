@@ -211,18 +211,6 @@ func projectDefaultAssigneeCandidate(actor model.Actor, named string) (string, e
 			"the person a project's unowned work lands on")
 }
 
-func projectDefaultAssigneeOf(ctx context.Context, q queryer, actor model.Actor, named string) (string, error) {
-	candidate, err := projectDefaultAssigneeCandidate(actor, named)
-	if err != nil {
-		return "", err
-	}
-	owner, err := access.OwnerAllowedRead(ctx, q, candidate)
-	if err := projectDefaultAssigneeRefusal(err); err != nil {
-		return "", err
-	}
-	return owner, nil
-}
-
 func projectDefaultAssigneeRefusal(err error) error {
 	if errors.Is(err, access.ErrOwnerNotAllowed) {
 		return errorf(apicode.AssigneeNotAllowed,

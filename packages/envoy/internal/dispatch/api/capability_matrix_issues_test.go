@@ -1,10 +1,14 @@
 package api
 
 import (
+	"context"
+	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"strconv"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -147,8 +151,8 @@ func TestCapabilityMatrixIssues(t *testing.T) {
 // fillCapabilityMatrixIssues files the issues family's states: matrixIssues' issues in the order
 // of their constants, the chain under matrixDeepRoot, the open child of matrixPrivateChildParent in
 // matrixIssuesPrivate, matrixIssuesUnruled's issues, matrixIssuesProven's architect trees, the four
-// closed issues, the four claims, the architect publications, the external links, and then
-// matrixIssuesPrivate made private.
+// closed issues, the four claims, the architect publications, the external links, matrixIssuesPrivate
+// on the writing personal token's list, and then matrixIssuesPrivate made private.
 func fillCapabilityMatrixIssues(t *testing.T, fill capabilityMatrixFill) error {
 	for _, project := range []string{matrixIssues, matrixIssuesPrivate, matrixIssuesUnruled, matrixIssuesProven} {
 		requireTaken(t, "create project "+project, fill.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}), http.StatusCreated)
@@ -288,6 +292,9 @@ func fillCapabilityMatrixIssues(t *testing.T, fill capabilityMatrixFill) error {
 			return fmt.Errorf("link %s: %w", matrixIssue(number), err)
 		}
 	}
+	if err := listOnWritingPersonalToken(fill.ctx, tx, matrixIssuesPrivate); err != nil {
+		return err
+	}
 	by := model.Actor{Kind: "user", ID: brokerTestPerson}
 	if _, _, err := access.SetOwner(fill.ctx, tx, fill.deps.Events, matrixIssuesPrivate, brokerTestPerson, by); err != nil {
 		return err
@@ -297,6 +304,36 @@ func fillCapabilityMatrixIssues(t *testing.T, fill capabilityMatrixFill) error {
 	}
 	return tx.Commit(fill.ctx)
 }
+
+// listOnWritingPersonalToken lists project on the writing personal class's token, as a mint naming
+// it in projects does (tokenProjects). An agent credential reads a private project only where its
+// list names it (access.VisibleProjectsSQL), so this is the one class whose fixture can make it read
+// its family's private project: every other agent class's list is its broker's answer, or it has
+// none.
+func listOnWritingPersonalToken(ctx context.Context, tx pgx.Tx, project string) error {
+	hash := sha256.Sum256([]byte(writingPersonalToken))
+	listed, err := tx.Exec(ctx, `update agent_tokens set projects = array_append(projects, $1) where token_hash = $2`, project, hash[:])
+	if err != nil {
+		return fmt.Errorf("list %s on the writing personal token: %w", project, err)
+	}
+	if listed.RowsAffected() != 1 {
+		return fmt.Errorf("list %s on the writing personal token: %d tokens listed it, want 1", project, listed.RowsAffected())
+	}
+	return nil
+}
+
+// matrixPrivateReaders is want for each class whose viewer reads its family's private project:
+// the browser, as brokerTestPerson, who owns it, and the writing personal token, whose list the
+// fill names it on (listOnWritingPersonalToken). A rule held to what its caller sees answers every
+// other class as for a row nobody holds.
+func matrixPrivateReaders(want matrixWant) map[string]matrixWant {
+	return map[string]matrixWant{"browser": want, "writing-personal": want}
+}
+
+// matrixRestrictedCreate is the project-scoped-restricted class's want of every create: POST
+// /api/v2/issues is sightOpenOnly, so the sight gate refuses a restricted member before its
+// handler, whatever the body names (sightClassRefusal).
+var matrixRestrictedCreate = new(wantDenied("RESTRICTED_MEMBER"))
 
 // matrixIssuesGate is the denial of each class that a layer of every issue write refuses before
 // its handler, by the class's name: the limited tokens' (refuseLimitedToken) and the signed-in
@@ -429,19 +466,24 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 	{tool: "dispatch_issue_update", state: "closed-issue-renamed",
 		targets: map[string]string{"issue": matrixIssue(matrixClosed)}, policy: map[string]any{"title": "Renamed while closed"},
 		want: matrixIssuesWant(wantDenied("ISSUE_CLOSED"), nil)},
+	// The plan leaves out each child its caller does not see (planStatusChangeOn), so the parent's
+	// close is its first step and meets the open child there, answered with no child named
+	// (seenConflictIssues); a caller that reads the child plans it first, and the parent's later step
+	// checks the rule on what that step wrote. The unseen class reads the child, since a write by a
+	// token that names a project holds that project in its viewer (holdToSight).
 	{tool: "dispatch_issue_update", state: "close-with-its-private-child",
 		targets: map[string]string{"issue": matrixIssue(matrixPrivateChildParent)}, policy: map[string]any{"status": "done", "include_children": true},
-		want: matrixIssuesWant(wantRuleAtCall("PARENT_STATUS_CONFLICT"), map[string]matrixWant{"project-scoped": wantDenied("PARENT_STATUS_CONFLICT")}),
-		// The status change plans each child its token's list covers (planStatusChangeUnderLocks),
-		// and the unseen class's token lists the child's project.
+		want:   matrixIssuesWant(wantDenied("PARENT_STATUS_CONFLICT"), matrixPrivateReaders(wantRuleAtCall("PARENT_STATUS_CONFLICT"))),
 		unseen: new(wantRuleAtCall("PARENT_STATUS_CONFLICT"))},
 	{tool: "dispatch_issue_update", state: "actor-of-another-session",
 		targets: map[string]string{"issue": matrixIssue(matrixRenamed)}, policy: map[string]any{"title": "Renamed naming another session", "actor": matrixOtherSession},
 		added: map[string]any{"actor": matrixOtherSession},
 		want:  matrixIssuesWant(wantAllowed(), matrixProvingSession)},
+	// The parent check answers a parent its caller does not see as one nobody filed
+	// (foreignDependencyTargets).
 	{tool: "dispatch_issue_update", state: "parent-in-a-private-project",
 		targets: map[string]string{"issue": matrixIssue(matrixRenamed)}, policy: map[string]any{"parent": matrixIssuesPrivate + "-1"},
-		want:   matrixIssuesWant(wantRuleAtCall("ISSUE_CYCLE"), map[string]matrixWant{"project-scoped": wantDenied("PARENT_INPUT")}),
+		want:   matrixIssuesWant(wantDenied("PARENT_INPUT"), matrixPrivateReaders(wantRuleAtCall("ISSUE_CYCLE"))),
 		unseen: new(wantRuleAtCall("ISSUE_CYCLE"))},
 	{tool: "dispatch_issue_update", state: "moved-between-two-issues",
 		targets: map[string]string{"issue": matrixIssue(matrixMoved)}, policy: map[string]any{"after": matrixIssue(matrixOwnP0), "before": matrixIssue(matrixPriorityTwo)},
@@ -454,7 +496,7 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 		want: matrixIssuesWant(wantDenied("RANK_INPUT"), nil)},
 	{tool: "dispatch_issue_update", state: "moved-after-a-private-issue",
 		targets: map[string]string{"issue": matrixIssue(matrixMoved)}, policy: map[string]any{"after": matrixIssuesPrivate + "-1", "before": matrixIssue(matrixOwnP0)},
-		want: matrixIssuesWant(wantDenied("RANK_INPUT"), map[string]matrixWant{"browser": wantAllowed()})},
+		want: matrixIssuesWant(wantDenied("RANK_INPUT"), matrixPrivateReaders(wantAllowed()))},
 	{tool: "dispatch_issue_update", state: "closed-issue-moved",
 		targets: map[string]string{"issue": matrixIssue(matrixClosed)}, policy: map[string]any{"after": matrixIssue(matrixOwnP0), "before": matrixIssue(matrixPriorityTwo)},
 		want: matrixIssuesWant(wantAllowed(), nil)},
@@ -525,74 +567,101 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 	// meets it: not a status change's later step, whose own check reads only
 	// what the rule holds in (ParentStatusRule.reach), and not the plan's check. A move under the
 	// done parent goes on to the wait-path check of its parent link, which only the write reads.
+	// The restricted class's token lists matrixIssues alone, which narrows every project a
+	// restricted member's credential reaches, so the project gate answers an issue of
+	// matrixIssuesUnruled as one no row holds (projectScopeRefusal).
 	{tool: "dispatch_issue_update", state: "children-closed-where-the-rule-does-not-hold",
 		targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledParent)}, policy: map[string]any{"status": "done", "include_children": true},
-		want: matrixIssuesWant(wantAllowed(), nil)},
+		want:       matrixIssuesWant(wantAllowed(), nil),
+		restricted: new(wantDenied("PROJECT_SCOPE"))},
 	{tool: "dispatch_issue_update", state: "close-with-an-open-child-where-the-rule-does-not-hold",
 		targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledClosed)}, policy: map[string]any{"status": "done"},
-		want: matrixIssuesWant(wantAllowed(), nil)},
+		want:       matrixIssuesWant(wantAllowed(), nil),
+		restricted: new(wantDenied("PROJECT_SCOPE"))},
 	{tool: "dispatch_issue_update", state: "under-a-done-parent-where-the-rule-does-not-hold",
 		targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledMoved)}, policy: map[string]any{"parent": matrixUnruledIssue(matrixUnruledDone)},
-		want: matrixIssuesWant(wantRuleAtCall("ISSUE_CYCLE"), nil)},
+		want:       matrixIssuesWant(wantRuleAtCall("ISSUE_CYCLE"), nil),
+		restricted: new(wantDenied("PROJECT_SCOPE"))},
 
 	{tool: "dispatch_issue", state: "near-copy",
-		policy: map[string]any{"project": matrixIssues, "title": "Rotate the signing keys of the matrix deployment each week"},
-		want:   matrixCreateWant(wantRuleAtCall("POSSIBLE_DUPLICATE"), nil)},
+		policy:     map[string]any{"project": matrixIssues, "title": "Rotate the signing keys of the matrix deployment each week"},
+		want:       matrixCreateWant(wantRuleAtCall("POSSIBLE_DUPLICATE"), nil),
+		restricted: matrixRestrictedCreate},
 	{tool: "dispatch_issue", state: "forced",
-		policy: map[string]any{"project": matrixIssues, "title": "A forced create of the matrix", "force": true},
-		want:   matrixCreateWant(wantAllowed(), nil)},
+		policy:     map[string]any{"project": matrixIssues, "title": "A forced create of the matrix", "force": true},
+		want:       matrixCreateWant(wantAllowed(), nil),
+		restricted: matrixRestrictedCreate},
 	{tool: "dispatch_issue", state: "under-an-open-parent", traced: true,
-		policy: map[string]any{"project": matrixIssues, "title": "A child the matrix files", "parent": matrixIssue(matrixOpenParent), "force": true},
-		want:   matrixCreateWant(wantAllowed(), nil)},
+		policy:     map[string]any{"project": matrixIssues, "title": "A child the matrix files", "parent": matrixIssue(matrixOpenParent), "force": true},
+		want:       matrixCreateWant(wantAllowed(), nil),
+		restricted: matrixRestrictedCreate},
 	{tool: "dispatch_issue", state: "under-a-done-parent",
-		policy: map[string]any{"project": matrixIssues, "title": "A child of a done parent", "parent": matrixIssue(matrixDoneParent), "force": true},
-		want:   matrixCreateWant(wantDenied("PARENT_STATUS_CONFLICT"), nil)},
+		policy:     map[string]any{"project": matrixIssues, "title": "A child of a done parent", "parent": matrixIssue(matrixDoneParent), "force": true},
+		want:       matrixCreateWant(wantDenied("PARENT_STATUS_CONFLICT"), nil),
+		restricted: matrixRestrictedCreate},
 	{tool: "dispatch_issue", state: "under-a-done-parent-where-the-rule-does-not-hold",
-		policy: map[string]any{"project": matrixIssuesUnruled, "title": "A child of a done parent where the rule does not hold", "parent": matrixUnruledIssue(matrixUnruledDone), "force": true},
-		want:   matrixCreateWant(wantAllowed(), nil)},
+		policy:     map[string]any{"project": matrixIssuesUnruled, "title": "A child of a done parent where the rule does not hold", "parent": matrixUnruledIssue(matrixUnruledDone), "force": true},
+		want:       matrixCreateWant(wantAllowed(), nil),
+		restricted: matrixRestrictedCreate},
 	{tool: "dispatch_issue", state: "missing-project",
-		policy: map[string]any{"project": "MXNONE", "title": "A create in a project no row holds", "force": true},
-		want:   matrixCreateWant(wantTargetNotReadable(), nil)},
+		policy:     map[string]any{"project": "MXNONE", "title": "A create in a project no row holds", "force": true},
+		want:       matrixCreateWant(wantTargetNotReadable(), nil),
+		restricted: matrixRestrictedCreate},
 	{tool: "dispatch_issue", state: "private-project",
-		policy: map[string]any{"project": matrixIssuesPrivate, "title": "A create in a private project", "force": true},
-		want:   matrixCreateWant(wantTargetNotReadable(), map[string]matrixWant{"browser": wantAllowed()})},
+		policy:     map[string]any{"project": matrixIssuesPrivate, "title": "A create in a private project", "force": true},
+		want:       matrixCreateWant(wantTargetNotReadable(), matrixPrivateReaders(wantAllowed())),
+		restricted: matrixRestrictedCreate},
 	{tool: "dispatch_issue", state: "assignee-not-allowed",
-		policy: map[string]any{"project": matrixIssues, "title": "A create for a login nobody allowed", "assignee": "matrix-nobody-allowed", "force": true},
-		want:   matrixCreateWant(wantDenied("ASSIGNEE_NOT_ALLOWED"), nil)},
+		policy:     map[string]any{"project": matrixIssues, "title": "A create for a login nobody allowed", "assignee": "matrix-nobody-allowed", "force": true},
+		want:       matrixCreateWant(wantDenied("ASSIGNEE_NOT_ALLOWED"), nil),
+		restricted: matrixRestrictedCreate},
 	{tool: "dispatch_issue", state: "priority-0",
-		policy: map[string]any{"project": matrixIssues, "title": "A create at priority 0", "priority": 0, "force": true},
-		want:   matrixCreateWant(wantDenied("OAUTH_SCOPE_REQUIRED"), map[string]matrixWant{"browser": wantAllowed()})},
+		policy:     map[string]any{"project": matrixIssues, "title": "A create at priority 0", "priority": 0, "force": true},
+		want:       matrixCreateWant(wantDenied("OAUTH_SCOPE_REQUIRED"), map[string]matrixWant{"browser": wantAllowed()}),
+		restricted: matrixRestrictedCreate},
 	{tool: "dispatch_issue", state: "under-a-p0-parent",
-		policy: map[string]any{"project": matrixIssues, "title": "A child of a P0 parent", "parent": matrixIssue(matrixOwnP0), "force": true},
-		want:   matrixCreateWant(wantDenied("OAUTH_SCOPE_REQUIRED"), map[string]matrixWant{"browser": wantAllowed()})},
+		policy:     map[string]any{"project": matrixIssues, "title": "A child of a P0 parent", "parent": matrixIssue(matrixOwnP0), "force": true},
+		want:       matrixCreateWant(wantDenied("OAUTH_SCOPE_REQUIRED"), map[string]matrixWant{"browser": wantAllowed()}),
+		restricted: matrixRestrictedCreate},
+	// The parent check answers a parent its caller does not see as one nobody filed
+	// (foreignDependencyTargets).
 	{tool: "dispatch_issue", state: "under-a-private-parent",
-		policy: map[string]any{"project": matrixIssues, "title": "A child of a private project's issue", "parent": matrixIssuesPrivate + "-1", "force": true},
-		want:   matrixCreateWant(wantAllowed(), nil)},
+		policy:     map[string]any{"project": matrixIssues, "title": "A child of a private project's issue", "parent": matrixIssuesPrivate + "-1", "force": true},
+		want:       matrixCreateWant(wantDenied("PARENT_INPUT"), matrixPrivateReaders(wantAllowed())),
+		restricted: matrixRestrictedCreate},
 	{tool: "dispatch_issue", state: "under-a-missing-parent",
-		policy: map[string]any{"project": matrixIssues, "title": "A child of an issue nobody filed", "parent": matrixIssue(999), "force": true},
-		want:   matrixCreateWant(wantDenied("PARENT_INPUT"), nil)},
+		policy:     map[string]any{"project": matrixIssues, "title": "A child of an issue nobody filed", "parent": matrixIssue(999), "force": true},
+		want:       matrixCreateWant(wantDenied("PARENT_INPUT"), nil),
+		restricted: matrixRestrictedCreate},
 	{tool: "dispatch_issue", state: "past-the-depth-cap",
-		policy: map[string]any{"project": matrixIssues, "title": "A child past the depth cap", "parent": matrixIssue(matrixDeepBottom), "force": true},
-		want:   matrixCreateWant(wantDenied("PARENT_TOO_DEEP"), nil)},
+		policy:     map[string]any{"project": matrixIssues, "title": "A child past the depth cap", "parent": matrixIssue(matrixDeepBottom), "force": true},
+		want:       matrixCreateWant(wantDenied("PARENT_TOO_DEEP"), nil),
+		restricted: matrixRestrictedCreate},
 	{tool: "dispatch_issue", state: "blocked-by-a-missing-issue",
-		policy: map[string]any{"project": matrixIssues, "title": "A create that waits on an issue nobody filed", "blocked_by": []any{matrixIssue(999)}, "force": true},
-		want:   matrixCreateWant(wantDenied("BLOCKED_BY_INPUT"), nil)},
+		policy:     map[string]any{"project": matrixIssues, "title": "A create that waits on an issue nobody filed", "blocked_by": []any{matrixIssue(999)}, "force": true},
+		want:       matrixCreateWant(wantDenied("BLOCKED_BY_INPUT"), nil),
+		restricted: matrixRestrictedCreate},
 	{tool: "dispatch_issue", state: "advances-a-missing-priority",
-		policy: map[string]any{"project": matrixIssues, "title": "A create that advances a priority nobody made", "advances": []any{capabilityMissingID}, "force": true},
-		want:   matrixCreateWant(wantDenied("ADVANCES_INPUT"), nil)},
+		policy:     map[string]any{"project": matrixIssues, "title": "A create that advances a priority nobody made", "advances": []any{capabilityMissingID}, "force": true},
+		want:       matrixCreateWant(wantDenied("ADVANCES_INPUT"), nil),
+		restricted: matrixRestrictedCreate},
 	{tool: "dispatch_issue", state: "unknown-component",
-		policy: map[string]any{"project": matrixIssues, "title": "A create on a component nobody imported", "components": map[string]any{"mode": "explicit", "ids": []any{"matrix-no-such-component"}}, "force": true},
-		want:   matrixCreateWant(wantDenied("COMPONENTS_INPUT"), nil)},
+		policy:     map[string]any{"project": matrixIssues, "title": "A create on a component nobody imported", "components": map[string]any{"mode": "explicit", "ids": []any{"matrix-no-such-component"}}, "force": true},
+		want:       matrixCreateWant(wantDenied("COMPONENTS_INPUT"), nil),
+		restricted: matrixRestrictedCreate},
 	{tool: "dispatch_issue", state: "external-linked-twice",
-		policy: map[string]any{"project": matrixIssues, "title": "An import of a GitHub issue two issues link", "external": matrixTwiceLinkedRepo + "#" + matrixTwiceLinkedNumber, "force": true},
-		want:   matrixCreateWant(wantDenied("AMBIGUOUS_ISSUE_REF"), nil)},
+		policy:     map[string]any{"project": matrixIssues, "title": "An import of a GitHub issue two issues link", "external": matrixTwiceLinkedRepo + "#" + matrixTwiceLinkedNumber, "force": true},
+		want:       matrixCreateWant(wantDenied("AMBIGUOUS_ISSUE_REF"), nil),
+		restricted: matrixRestrictedCreate},
 	{tool: "dispatch_issue", state: "external-of-another-project",
-		policy: map[string]any{"project": brokerTestProject, "title": "An import of a GitHub issue another project holds", "external": matrixLinkedRef, "force": true},
-		want:   matrixCreateWant(wantDenied("EXTERNAL_PROJECT_MISMATCH"), nil)},
+		policy:     map[string]any{"project": brokerTestProject, "title": "An import of a GitHub issue another project holds", "external": matrixLinkedRef, "force": true},
+		want:       matrixCreateWant(wantDenied("EXTERNAL_PROJECT_MISMATCH"), nil),
+		restricted: matrixRestrictedCreate},
 	{tool: "dispatch_issue", state: "actor-of-another-session",
-		policy: map[string]any{"project": matrixIssues, "title": "A create naming another session", "force": true, "actor": matrixOtherSession},
-		added:  map[string]any{"actor": matrixOtherSession},
-		want:   matrixCreateWant(wantAllowed(), matrixProvingSession)},
+		policy:     map[string]any{"project": matrixIssues, "title": "A create naming another session", "force": true, "actor": matrixOtherSession},
+		added:      map[string]any{"actor": matrixOtherSession},
+		want:       matrixCreateWant(wantAllowed(), matrixProvingSession),
+		restricted: matrixRestrictedCreate},
 
 	{tool: "dispatch_claim", state: "free",
 		targets: map[string]string{"issue": matrixIssue(matrixFreeClaim)},
@@ -653,6 +722,8 @@ var _ = capabilityMatrixStates{
 	"api.refuseBlockedByTargets":   {cases: []string{"dispatch_issue/blocked-by-a-missing-issue"}},
 	"PATCH /api/v2/issues/{key} api.refuseBlockedByTargets": {noInput: "dispatch_issue_update declares no blocked_by, needs, " +
 		"needs_add or needs_remove, so its binding of PATCH /api/v2/issues/{key} never names a target"},
+	"the function literal #1 in api.foreignDependencyTargets": {cases: []string{"dispatch_issue_update/parent-in-a-private-project",
+		"dispatch_issue/under-a-private-parent"}},
 	"api.refuseIssueCreateWithoutScope": {cases: []string{"dispatch_issue/forced"}},
 	"api.refuseNewChildP0WithoutScope":  {cases: []string{"dispatch_issue/under-a-p0-parent"}},
 	"api.refuseP0WithoutScope":          {cases: []string{"dispatch_issue/priority-0"}},

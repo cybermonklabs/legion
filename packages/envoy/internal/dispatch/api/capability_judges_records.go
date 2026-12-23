@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -105,8 +106,9 @@ func (s *server) judgeDeploy(context.Context, queryer, ruleCaller, ruleStep) (*r
 }
 
 // judgeProjectCreate judges a step of POST /api/v2/projects as createProjectFrom answers it: its
-// writer, the key and the name, the default assignee, then a key a project or a delivery-rank
-// setting already holds. A key the check leaves out is at-call at that last rule, which reads it.
+// writer, the key and the name, the default assignee it names or the person it acts for, a key a
+// project or a delivery-rank setting already holds, then whether that assignee may own the
+// project. A key the check leaves out is at-call at the held-key rule, which reads it.
 func (s *server) judgeProjectCreate(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input := step.decoded.body.(createProjectInput)
 	writer, err := issueWriterOf(caller, input.Actor)
@@ -124,7 +126,8 @@ func (s *server) judgeProjectCreate(ctx context.Context, q queryer, caller ruleC
 			return nil, err
 		}
 	}
-	if _, err := projectDefaultAssigneeCandidate(writer.actor, input.DefaultAssignee); err != nil {
+	candidate, err := projectDefaultAssigneeCandidate(writer.actor, input.DefaultAssignee)
+	if err != nil {
 		return nil, err
 	}
 	if !step.memberSent("key") {
@@ -133,8 +136,8 @@ func (s *server) judgeProjectCreate(ctx context.Context, q queryer, caller ruleC
 	if err := heldProjectKeyRefusal(ctx, q, key); err != nil {
 		return nil, err
 	}
-	_, err = projectDefaultAssigneeOf(ctx, q, writer.actor, input.DefaultAssignee)
-	return nil, err
+	_, err = access.OwnerAllowedRead(ctx, q, candidate)
+	return nil, projectDefaultAssigneeRefusal(err)
 }
 
 // judgeArchitectureSync judges a step of POST /api/v2/projects/{key}/architecture-syncs as

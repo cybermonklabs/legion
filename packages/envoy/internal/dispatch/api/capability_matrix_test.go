@@ -34,8 +34,9 @@ package api
 //     argument the check leaves out, which GoingCaller refuses a call without). lookup names a
 //     target the fill made with an id it drew, such as an ask's: argument name to one statement
 //     selecting that id as text, read on the check twin, whose id the call twin's clone shares.
-//     traced fails the case on a pg_advisory or owner_lock statement
-//     in the check's transaction. want gives each class's verdict: wantAllowed() (the call answers
+//     traced fails the case on a pg_advisory or owner_lock statement the check sends, but for a
+//     write of its caller's resolution before its transaction (callerResolutionWrite: the session
+//     tie takes a shared lock). want gives each class's verdict: wantAllowed() (the call answers
 //     2xx), wantDenied(code) (the call answers that code, a 4xx, with the step's message),
 //     wantRuleAtCall(code), wantRuleAtCallAnswering(code, status) (the call answers status, and
 //     code where its body names one), wantTargetNotReadable() (the call answers its not-found, or
@@ -166,11 +167,12 @@ var capabilityMatrixClasses = []string{
 }
 
 // capabilityMatrixCase is one call a family asks one tool about, on one state. traced holds the
-// check's transaction to taking no lock: no pg_advisory and no public.owner_lock statement. pod is
-// the person-pod class's want where it is not person-broker's, delegated the delegated class's
-// where it is not the delegation's refusal, unseen the project-scoped-unseen class's where it is
-// not the project-scoped class's, and restricted the project-scoped-restricted class's where it is
-// not a reader's refusal of a row it may not read (matrixWantOf).
+// check to taking no lock: no pg_advisory and no public.owner_lock statement, but in a write of its
+// caller's resolution before its transaction (callerResolutionWrite). pod is the person-pod class's
+// want where it is not person-broker's, delegated the delegated class's where it is not the
+// delegation's refusal, unseen the project-scoped-unseen class's where it is not the
+// project-scoped class's, and restricted the project-scoped-restricted class's where it is not a
+// reader's refusal of a row it may not read (matrixWantOf).
 type capabilityMatrixCase struct {
 	tool       string
 	state      string
@@ -305,11 +307,6 @@ func matrixTargetHiddenAtTheGate(each capabilityMatrixCase) bool {
 // its list names the target's project (access.CredentialCovers), and the route then finds a row
 // its person does not read.
 var matrixUnseenTarget = wantTargetNotReadable()
-
-// matrixUnseenAllowed is the project-scoped-unseen class's want of a write that a rule holds to
-// its token's list alone (access.CredentialCovers), where the project-scoped class's token lists
-// no private project.
-var matrixUnseenAllowed = wantAllowed()
 
 // unseenCredentialClass is the project-scoped-unseen class on rigs: a broker token naming project,
 // a private project, and acting for unlistedPerson, whom its access list does not name. The list
@@ -530,7 +527,12 @@ func (rig capabilityMatrixRig) run(t *testing.T, each capabilityMatrixCase) {
 		return
 	}
 	answer := decodeBody[capabilityAnswerForTest](t, response)
-	for _, statement := range trace.read() {
+	statements := trace.read()
+	begun := checkBegins(statements)
+	for index, statement := range statements {
+		if (begun < 0 || index < begun) && callerResolutionWrite(statement.sql) {
+			continue
+		}
 		if lower := strings.ToLower(statement.sql); strings.Contains(lower, "pg_advisory") || strings.Contains(lower, "owner_lock") {
 			t.Errorf("%s: the check took a lock: %q", what, statement.sql)
 		}
