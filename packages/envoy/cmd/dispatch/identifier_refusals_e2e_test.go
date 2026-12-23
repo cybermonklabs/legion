@@ -11270,6 +11270,9 @@ func (h *identifierRefusalsHarness) compareWarningAnswer(t *testing.T, mode iden
 	}
 	base := identifierInboxCountsFixture(t, right, rightStack)
 	base.RewriteRun = req.RewriteRun
+	if wTexts, rTexts := identifierBoundExchangeRead[[]string](wStack, &built), identifierBoundExchangeRead[[]string](rightStack, &built); wTexts != nil && rTexts != nil {
+		base.ModelTexts = &[2][]string{wTexts, rTexts}
+	}
 	fixture, err := identifierRefusalBuildFixture(mode, right, req.RecipientSeeds, base)
 	if err != nil {
 		t.Errorf("%s (%s): WB-1's prediction: %v", id, form, err)

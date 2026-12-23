@@ -597,6 +597,7 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 	if strings.HasSuffix(pattern, "/definitions") {
 		stored := actRowDefineUseStored(env.Project)
 		req.AfterWarningWrite, req.AfterBaseWrite = stored, stored
+		exchange = actRowModelCalls(env)
 	}
 	req.RecipientSeeds = actRowRecipientSeeds(entry)
 	if exchange.Read != nil {
@@ -728,6 +729,44 @@ var (
 
 func actRowRewriteMark(seq int64) string { return fmt.Sprintf("%s%d", actRowRewriteHoldMark, seq) }
 
+// actRowModelTexts is the text of each request role's stand-in model got from its from-th on whose
+// text holds mark ("" for any), in the order it got them (modeltest.Model.Requests): what WB-75
+// holds each model call's input_tokens to (identifierWToBFixture.ModelTexts).
+func actRowModelTexts(role string, from int, mark string) []string {
+	actRowRewriteModelsMu.Lock()
+	model := actRowRewriteModels[role]
+	actRowRewriteModelsMu.Unlock()
+	if model == nil {
+		return nil
+	}
+	requests := model.Requests()
+	texts := []string{}
+	for _, request := range requests[min(from, len(requests)):] {
+		if strings.Contains(request.Text, mark) {
+			texts = append(texts, request.Text)
+		}
+	}
+	return texts
+}
+
+// actRowModelCalls reads the texts the stand-in model of the stack serving the case's request got
+// while the request ran: how many requests it had got just before the request is written, then
+// each one from there right after the answer is read. A definition's calls end before it answers
+// (createDefinition, api/definitions.go:251-331 at 298a7f84).
+func actRowModelCalls(env *identifierCaseEnv) identifierExchangeHook {
+	var mu sync.Mutex
+	from := map[string]int{}
+	return identifierExchangeHook{Key: fmt.Sprintf("actrow-model-calls-%d", env.Seq), Read: func(_ context.Context, at identifierExchangePoint) (any, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if at.Moment == identifierBeforeExchange {
+			from[at.Stack.Role] = len(actRowModelTexts(at.Stack.Role, 0, ""))
+			return nil, nil
+		}
+		return actRowModelTexts(at.Stack.Role, from[at.Stack.Role], ""), nil
+	}}
+}
+
 // actRowHoldRewrite holds the stand-in's answer to the rewrite run the case's request starts for
 // ask askID on env's stack until the case has read that request's answer, so the run's end event
 // (ask.edited or ask.rewrite_failed, api/ask_rewrite.go:49 at ccd91893) always comes after the
@@ -737,7 +776,8 @@ func actRowRewriteMark(seq int64) string { return fmt.Sprintf("%s%d", actRowRewr
 // lets the stand-in answer and waits for the run's end, so the rows the run writes are in the window
 // and compare. Once the run ended it fails the case by name where the run sent a side question
 // (actRowRewriteSideQuestion), and records the run on the stack, whose later quiesces fail an edit
-// of the ask after the first one that ended past it (identifierRoleStack.lateRewriteEdits).
+// of the ask after the first one that ended past it (identifierRoleStack.lateRewriteEdits). It
+// answers the texts the stand-in got for the case's own calls (actRowModelTexts).
 func actRowHoldRewrite(t *testing.T, env *identifierCaseEnv, askID string) identifierExchangeHook {
 	t.Helper()
 	mark := actRowRewriteMark(env.Seq)
@@ -782,7 +822,7 @@ func actRowHoldRewrite(t *testing.T, env *identifierCaseEnv, askID string) ident
 				}
 				at.Stack.recordRewriteRun(askID, t.Name())
 				t.Logf("rewrite-run: role=%s ask=%s state=%s side_question=%t", at.Stack.Role, askID, after, question != nil)
-				return nil, nil
+				return actRowModelTexts(at.Stack.Role, 0, mark), nil
 			}
 			select {
 			case <-ctx.Done():

@@ -325,6 +325,10 @@ type identifierWToBFixture struct {
 	// names, read once the answer came back, which WB-73 holds the answer's claimed_at and
 	// holder_epoch to.
 	RoleClaims map[string]identifierWToBRoleClaim
+	// ModelTexts is, W's first, the text each side's model stand-in got for the case's own model
+	// calls, in the order sent (modeltest.Request.Text), as the case's exchange hook read it at the
+	// request; nil where the case reads none. WB-75 holds each call's input_tokens to its own side's.
+	ModelTexts *[2][]string
 	// InterestReadsFailed is, by answer name, each answer sent on a stack whose interest reads through
 	// Envoy fail by the stack's own setup: its Envoy URL refused a connection when the stack started
 	// (r4NativeEnvoyRefuses), or the case's stub answered every interest read of the answer's window

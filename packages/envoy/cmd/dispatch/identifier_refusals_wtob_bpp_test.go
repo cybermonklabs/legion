@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // The entries of the W-to-B list for main's tip 298a7f84cee49e726c8f0e7f85faaa7d3b083517 (B''),
@@ -682,6 +683,13 @@ func wtobWB75Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 		if err != nil {
 			return nil, nil, false, err
 		}
+		if texts := c.Fixture.ModelTexts; texts != nil {
+			l, r, err := wtobWB75Tokens(left, o, *texts)
+			if err != nil {
+				return nil, nil, false, err
+			}
+			return l, r, false, nil
+		}
 		return left, o, false, nil
 	}
 	if wtobFxSucceeded(c.B) && len(c.B.Body) > 0 && wtobWB75Timed(identifierDecodedBody(c.B)) {
@@ -698,3 +706,71 @@ func wtobWB75Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 }
 
 func wtobWB75Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
+// wtobWB75Tokens takes input_tokens out of each call of every calls array W's value l and B's value
+// r hold at the same place, where each side's count is its own stand-in's count of the text it got
+// for that call, texts W's first (identifierWToBFixture.ModelTexts). The stand-in counts max(runes/4,
+// 1) of a request's texts joined by line feeds (internal/dispatch/modeltest/modeltest.go:166-172,
+// 240-243 at 298a7f84), and B” sends a call's user message in two parts where W sends one
+// (reviewer/model.go:115,294 at 298a7f84), so the two counts differ where the joining line feed
+// crosses a multiple of four runes.
+func wtobWB75Tokens(l, r any, texts [2][]string) (any, any, error) {
+	lm, lok := l.(map[string]any)
+	rm, rok := r.(map[string]any)
+	if lok && rok {
+		lo, ro := maps.Clone(lm), maps.Clone(rm)
+		for _, k := range slices.Sorted(maps.Keys(rm)) {
+			le, held := lm[k]
+			if !held {
+				continue
+			}
+			var err error
+			if k == "calls" {
+				lo[k], ro[k], err = wtobWB75CallTokens(le, rm[k], texts)
+			} else {
+				lo[k], ro[k], err = wtobWB75Tokens(le, rm[k], texts)
+			}
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+		return lo, ro, nil
+	}
+	la, laok := l.([]any)
+	ra, raok := r.([]any)
+	if !laok || !raok || len(la) != len(ra) {
+		return l, r, nil
+	}
+	lo, ro := make([]any, len(la)), make([]any, len(ra))
+	for i := range la {
+		var err error
+		if lo[i], ro[i], err = wtobWB75Tokens(la[i], ra[i], texts); err != nil {
+			return nil, nil, err
+		}
+	}
+	return lo, ro, nil
+}
+
+// wtobWB75CallTokens is wtobWB75Tokens on one calls array of each side: call i of a side is the
+// call its stand-in got text i for.
+func wtobWB75CallTokens(l, r any, texts [2][]string) (any, any, error) {
+	lCalls, _ := l.([]any)
+	rCalls, _ := r.([]any)
+	var out [2][]any
+	for side, calls := range [2][]any{lCalls, rCalls} {
+		name := [2]string{"W", "B"}[side]
+		if len(calls) != len(texts[side]) {
+			return nil, nil, fmt.Errorf("%s's %d model calls are not the %d requests its stand-in got", name, len(calls), len(texts[side]))
+		}
+		out[side] = make([]any, len(calls))
+		for i, call := range calls {
+			m, _ := call.(map[string]any)
+			want := max(utf8.RuneCountInString(texts[side][i])/4, 1)
+			if got, ok := wtobFxInt(m["input_tokens"]); !ok || got != int64(want) {
+				return nil, nil, fmt.Errorf("%s's model call %d counts input_tokens %s, where its stand-in counts %d of the text it got", name, i, wtobFxShownJSON(m["input_tokens"]), want)
+			}
+			out[side][i] = wtobWithout(m, "input_tokens")
+		}
+	}
+	return out[0], out[1], nil
+}
