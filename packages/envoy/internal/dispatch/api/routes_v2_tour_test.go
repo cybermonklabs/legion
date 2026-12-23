@@ -279,6 +279,7 @@ func TestV2RouteTour(t *testing.T) {
 				var ownersBefore map[string]bool
 				if write {
 					awaitBackgroundWrites(t, tour.served)
+					ageTokenUses(t, tour)
 					before, proofsBefore, ownersBefore = databaseFingerprint(t, tour.database), dpopProofRows(t, tour.database), sessionOwnerRows(t, tour.database)
 				}
 				response := tour.serve(sending)
