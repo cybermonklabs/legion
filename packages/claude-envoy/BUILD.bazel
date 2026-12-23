@@ -133,6 +133,8 @@ _CLAUDE_HOST_TESTS = [
 
 _CODEX_EXEC_TESTS = ["tests/codex-real.test.ts"]
 
+_CODEX_HISTORY_TESTS = ["tests/codex-real-history.test.ts"]
+
 _CODEX_TERMINAL_TESTS = ["tests/codex-real-terminal.test.ts"]
 
 _OPEN_ASKS_TESTS = ["tests/open-asks-hook.test.ts"]
@@ -157,7 +159,7 @@ _REPLY_GRANT_TESTS = ["tests/agent-stream-reply-grant.test.ts"]
 
 _SHELL_TESTS = ["tests/send-arguments.test.ts"]
 
-_HOST_TESTS = _CLAUDE_HOST_TESTS + _CODEX_EXEC_TESTS + _CODEX_TERMINAL_TESTS + _OPEN_ASKS_TESTS
+_HOST_TESTS = _CLAUDE_HOST_TESTS + _CODEX_EXEC_TESTS + _CODEX_HISTORY_TESTS + _CODEX_TERMINAL_TESTS + _OPEN_ASKS_TESTS
 
 _SPECIAL_TESTS = _HOST_TESTS + _ANSWERS_TESTS + _ARTIFACT_TESTS + _STALL_TESTS + _TRANSCRIPT_TESTS + _REPLY_GRANT_TESTS + _SHELL_TESTS + [
     "tests/codex-shared-real.test.ts",
@@ -287,6 +289,18 @@ bun_test(
     name = "bun_test_codex_exec",
     size = "small",
     srcs = _CODEX_EXEC_TESTS,
+    data = _TEST_DATA + _BUILD_SOURCES,
+    script = "test:alone",
+    services = ["nats"],
+    tags = ["cpu:2"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_codex_history",
+    size = "small",
+    srcs = _CODEX_HISTORY_TESTS,
     data = _TEST_DATA + _BUILD_SOURCES,
     script = "test:alone",
     services = ["nats"],

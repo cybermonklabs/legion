@@ -589,19 +589,20 @@ The file is one JSON object:
 
 ### Native Codex checks
 
-`tests/codex-real.test.ts` and `tests/codex-real-terminal.test.ts` run the native Codex binary against a stand-in model.
-Each file installs the plugin into its own Codex home so terminal and `exec` cases can run at the same time.
-In CI, `bun_test_alone` declares the `codex` tool (`bazel/tools/defs.bzl`): the default release in the repository root's `.codex-pin`, which Bazel downloads and checks against the integrity committed there before anything runs it, and whose path the target sets in `LEGION_TEST_CODEX`.
+The `tests/codex-real*.test.ts` files run the native Codex binary against a stand-in model.
+Each suite installs the plugin into its own Codex home so the suites can run at the same time.
+Bazel's Codex host tests download the release pinned in `.codex-pin`, check its integrity,
+and give each test the executable path in `LEGION_TEST_CODEX`.
 `.codex-pin` is one line ended by a newline: the version, one space, and the npm integrity (`sha512-…`) of that version's `linux-arm64` tarball, the `dist.integrity` the registry gives for `@openai/codex@<version>-linux-arm64`, so a raise of the release writes both; `MODULE.bazel` holds the `linux-x64` tarball's integrity beside it.
-Of this package's targets only `bun_test_alone` sets `LEGION_TEST_CODEX`; outside it, the tool's own controls `//bazel/tools:tool_codex_test` and `tool_codex_x86_64_test` set it too.
+The Codex host tests and Bazel's dedicated tool checks set `LEGION_TEST_CODEX`.
 Without `LEGION_TEST_CODEX`, the files fail on GitHub Actions and skip in a local run.
 Their reference cases also need a NATS server: the one at `LEGION_TEST_NATS_URL`, or, with that variable unset, a test-owned server they start with Docker.
 The SessionStart/inbox, side-question and Stop rows need neither.
-Run both files with the guard and preload of the package's `test:alone` command; `/path/to/codex` is the native Codex binary:
+Run the Codex files with the guard and preload of the package's `test:alone` command:
 
 ```bash
 cd packages/claude-envoy
-LEGION_TEST_CODEX=/path/to/codex bun test --parallel=2 --timeout=150000 --preload @legion/test-fixtures/row-deadline tests/codex-real.test.ts tests/codex-real-terminal.test.ts
+LEGION_TEST_CODEX=/path/to/codex bun test --parallel=3 --timeout=150000 --preload @legion/test-fixtures/row-deadline tests/codex-real.test.ts tests/codex-real-history.test.ts tests/codex-real-terminal.test.ts
 ```
 
 `scripts/check-codex-shared.sh <case>` runs the shared app-server checks with pinned Codex binaries.

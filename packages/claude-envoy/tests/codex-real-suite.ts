@@ -75,14 +75,17 @@ function whoamiListed(tools: readonly Record<string, unknown>[] | undefined): bo
   return Array.isArray(listed) && listed.some((tool) => tool?.["name"] === "envoy_whoami")
 }
 
-export function registerCodexRealTests(group: "exec" | "terminal"): void {
+type CodexRealGroup = "exec" | "history" | "terminal"
+
+export function registerCodexRealTests(group: CodexRealGroup): void {
   describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => codexTests(group))
 }
 
-function codexTests(group: "exec" | "terminal"): void {
+function codexTests(group: CodexRealGroup): void {
   const root = temporaryDirectory("codex-real")
   const processLog = join(root, "take-processes.jsonl")
   const execTest = group === "exec" ? test : undefined
+  const historyTest = group === "history" ? test : undefined
   const terminalTest = group === "terminal" ? test : undefined
   const requests: ModelRequest[] = []
   let model: Server<undefined> | undefined
@@ -1075,7 +1078,7 @@ function codexTests(group: "exec" | "terminal"): void {
       },
     )
 
-    execTest?.(
+    historyTest?.(
       "real references: Codex preserves old-server message items and only final command marks bypass an absent take",
       async () => {
         const setup = await realSetUp()
@@ -1143,7 +1146,7 @@ function codexTests(group: "exec" | "terminal"): void {
       },
     )
 
-    execTest?.(
+    historyTest?.(
       "real references: Codex resume excludes a Send really received into the preceding turn's inbox but never taken",
       async () => {
         const setup = await realSetUp()
@@ -1189,7 +1192,7 @@ function codexTests(group: "exec" | "terminal"): void {
       },
     )
 
-    execTest?.(
+    historyTest?.(
       "real references: actual Codex PostToolUse hook and MCP writer overlap across an old-format turns rewrite; a fresh reader retains both takes",
       async () => {
         const setup = await realSetUp()
@@ -1343,7 +1346,7 @@ function codexTests(group: "exec" | "terminal"): void {
       },
     )
 
-    execTest?.(
+    historyTest?.(
       "real references: Codex real take survives 74h in fresh and cached old-cut hook lists, then production cleanup after 32 untouched days removes only its reference",
       async () => {
         const setup = await realSetUp()
@@ -1428,7 +1431,7 @@ function codexTests(group: "exec" | "terminal"): void {
       },
     )
 
-    execTest?.skipIf(process.env["LEGION_TEST_CODEX_PLUGIN_DIR"] === undefined)(
+    historyTest?.skipIf(process.env["LEGION_TEST_CODEX_PLUGIN_DIR"] === undefined)(
       "real references: a released Codex reader ignores targeted metadata and preserves the same field-absent response",
       async () => {
         const setup = await realSetUp()
