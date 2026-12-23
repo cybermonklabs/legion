@@ -112,7 +112,7 @@ theorem bootedAttachmentCoherent {rules : Rules} (r : Runner rules) (boot : Boot
       obtain ⟨old, initial⟩ := boot.2.1
       have native := boot.2.2.2.2.2
       left
-      exact ⟨by rw [native], ⟨old, by rw [initial]⟩, by rw [initial]⟩
+      exact ⟨by rw [native], ⟨old, by rw [initial]; rfl⟩, by rw [initial]; rfl⟩
     | succ k prior =>
       have valid := r.valid k
       cases tagged : r.senderEvent k with

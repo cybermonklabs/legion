@@ -46,8 +46,8 @@ private theorem nativeReflectEpoch {s : TimedFleet.State} {i x target epoch}
     EpochFrame s (NativeDrain.reflect s i x target epoch) :=
   putAdvances found rfl later
 
-private theorem nativeFinalizationEpoch {s next : NativeFinalization.State} {f t p e}
-    (move : NativeFinalization.Step s f p e next t) : EpochFrame f t := by
+private theorem nativeFinalizationEpoch {allow} {s next : NativeFinalization.State} {f t p e}
+    (move : NativeFinalization.StepWith allow s f p e next t) : EpochFrame f t := by
   cases move <;> try exact epochFrameEq rfl
   case select =>
     expose_names
@@ -55,6 +55,12 @@ private theorem nativeFinalizationEpoch {s next : NativeFinalization.State} {f t
   case approve =>
     expose_names
     exact putAdvances (x := x) found rfl (Nat.le_refl _)
+  case observeOpen =>
+    expose_names
+    unfold NativeFinalization.observeOpenFleet
+    split
+    · exact putAdvances (x := x) found rfl (Nat.le_refl _)
+    · exact epochFrameEq rfl
   case record =>
     expose_names
     unfold NativeFinalization.recordFleet
@@ -126,9 +132,7 @@ private theorem gapEpoch {rules : Rules} {s : RuleRunner.State} {cursor : GapCon
   exact frame
 theorem afterWorkerClockIssueRows (rules : Rules) (f : TimedFleet.State) (event : NativeWorker.Event) :
     (rules.afterWorkerClock f event).fleet.engine.world.dispatch.issues = f.fleet.engine.world.dispatch.issues := by
-  cases event <;> try rfl
-  unfold RuleRunner.Rules.afterWorkerClock
-  split <;> rfl
+  cases event <;> simp [RuleRunner.Rules.afterWorkerClock, NativeTiming.mapDaemon]
 
 
 private theorem stepEpoch {rules : Rules} {s t : RuleRunner.State} {p e limits}
@@ -153,6 +157,15 @@ private theorem stepEpoch {rules : Rules} {s t : RuleRunner.State} {p e limits}
   case trainInput => exact nativeTrainEpoch (by assumption)
   case duties => exact nativeDutiesEpoch (by assumption)
   case finalization => exact nativeFinalizationEpoch (by assumption)
+  case creditWrongDelivery =>
+    expose_names
+    have prior := nativeDutiesEpoch move
+    have credited : EpochFrame fleet (NativeFinalization.withDelivery fleet key issue (some .landedProtected)) :=
+      putAdvances (x := issue) found rfl (Nat.le_refl issue.modeEpoch)
+    intro i x old
+    obtain ⟨y, seen, advanced⟩ := prior i x old
+    obtain ⟨z, written, onward⟩ := credited i y seen
+    exact ⟨z, written, Nat.le_trans advanced onward⟩
 
 /-- Once an issue has a mode epoch, no original engine edge can forget the
 issue or reuse an earlier mode epoch. -/

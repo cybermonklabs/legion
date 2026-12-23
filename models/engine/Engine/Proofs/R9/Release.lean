@@ -172,7 +172,7 @@ theorem releaseIntakeWitness (merge : OpaqueMerge.State) :
     .finishRelease _ _ (.operator 0) _ rfl (.releaseFinished _ 1 rfl)
   refine ⟨empty, active, recorded, ready, rfl, ?_, .releaseEndInput active 1, rfl, rfl, ?_, rfl⟩
   · exact .fleet empty (.native begin) (by simp [empty, RuleRunner.State.keepsMode])
-      rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ beginDrain
+      rfl trivial (Or.inl rfl) ⟨trivial, Or.inl ⟨rfl, Or.inl (by decide)⟩⟩ beginDrain
   · exact .fleet recorded (.native finish) (by simp [empty, active, recorded, RuleRunner.State.keepsMode])
       rfl trivial (Or.inl rfl) ⟨trivial, rfl⟩ (finishDrainsNoModeEffects recorded readyFleet 1 rfl)
 

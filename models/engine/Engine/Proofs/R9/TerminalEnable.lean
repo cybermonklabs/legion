@@ -18,12 +18,17 @@ private theorem stopKeepsModes (s : World) (key : EscalationKey) (row : Issue) (
     have eq := Option.some.inj (found.symm.trans old)
     subst x
     exact ⟨row.withStop key actor, by simp [World.stopFamily, put], rfl, rfl⟩
-  · by_cases child : s.dispatch.parents i = some key.issue
-    · by_cases done : x.row.status = .done
-      · exact ⟨x, by simp [World.stopFamily, put, same, child, old, done], rfl, rfl⟩
+  · by_cases descendant : Descendant s.dispatch.parents i key.issue
+    · have affected := (s.stopDescendant_exact key.issue i).mpr descendant
+      by_cases done : x.row.status = .done
+      · exact ⟨x, by simp [World.stopFamily, put, same, affected, old, done], rfl, rfl⟩
       · exact ⟨x.withStop (x.key i) actor,
-          s.stopFamilyCommitsChild key row x actor i same child old done, rfl, rfl⟩
-    · exact ⟨x, by simp [World.stopFamily, put, same, child, old], rfl, rfl⟩
+          s.stopFamilyCommitsDescendant key row x actor i same descendant old done, rfl, rfl⟩
+    · have unaffected : s.stopDescendant key.issue i = false := by
+        cases answer : s.stopDescendant key.issue i
+        · rfl
+        · exact (descendant ((s.stopDescendant_exact key.issue i).mp answer)).elim
+      exact ⟨x, by simp [World.stopFamily, put, same, unaffected, old], rfl, rfl⟩
 
 private theorem terminalCommitKeepsModes {req : TerminalRequest} {s t : World}
     (commit : TerminalCommit req s t) : SameModes s t := by
@@ -265,7 +270,7 @@ theorem terminalRecursFromDurableStamp (r : Runner Original) (booted : Boots r) 
         (mode _ exactIssue)
       exact ⟨m, after, down, aligned, mode, quiet⟩
     obtain ⟨m, later, boot, _, buffer, _, recovered⟩ :=
-      fairAttachedBoot r req.key.issue k limits attached (dispatch.2.2.2.2.2.2.2 _ attached) configured offered
+      fairAttachedBoot r req.key.issue k limits attached (dispatch.2.2.2.2.2.2.2.1 _ attached) configured offered
     have quiet := noBufferedPhaseEdge r m limits (configured m) (fun buf => by
       rw [boot]
       cases buf <;> simp [RuleRunner.NativeUrgency.handles])

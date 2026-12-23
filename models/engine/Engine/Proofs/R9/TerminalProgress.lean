@@ -79,13 +79,17 @@ private theorem quietDrainFrame {s next : NativeDrain.State} {f t : TimedFleet.S
   intro known
   cases move <;> first | exact ⟨known, Or.inl rfl⟩ | contradiction
 
-private theorem quietFinalizationFrame {s next : NativeFinalization.State} {f t : TimedFleet.State} {p e}
-    (move : NativeFinalization.Step s f p e next t) (id : Nat) (req : TerminalRequest) :
+private theorem quietFinalizationFrame {allow} {s next : NativeFinalization.State} {f t : TimedFleet.State} {p e}
+    (move : NativeFinalization.StepWith allow s f p e next t) (id : Nat) (req : TerminalRequest) :
     TerminalFrame f.fleet t.fleet id req False := by
   intro known
   cases move <;> try exact ⟨known, Or.inl rfl⟩
-  unfold NativeFinalization.recordFleet
-  split <;> exact ⟨known, Or.inl rfl⟩
+  case observeOpen =>
+    unfold NativeFinalization.observeOpenFleet
+    split <;> exact ⟨known, Or.inl rfl⟩
+  case record =>
+    unfold NativeFinalization.recordFleet
+    split <;> exact ⟨known, Or.inl rfl⟩
 
 private theorem quietTrainIntakeFrame {s next : NativeFinalization.State} {f t : TimedFleet.State} {p e}
     (move : NativeFinalization.Intake s f p e next t) (id : Nat) (req : TerminalRequest) :
@@ -124,9 +128,7 @@ private theorem quietWorkerClockFrame {limits spent sourceFor workers next f t p
 theorem afterWorkerClockTerminalRows (rules : Rules) (s : TimedFleet.State) (event : NativeWorker.Event) :
     (rules.afterWorkerClock s event).fleet.finalRequests = s.fleet.finalRequests ∧
       (rules.afterWorkerClock s event).fleet.finalReplies = s.fleet.finalReplies := by
-  cases event <;> try exact ⟨rfl, rfl⟩
-  unfold RuleRunner.Rules.afterWorkerClock
-  split <;> exact ⟨rfl, rfl⟩
+  cases event <;> simp [RuleRunner.Rules.afterWorkerClock, NativeTiming.mapDaemon]
 
 private theorem quietWorkerDueFrame {workers sources next f t p e}
     (move : WorkerDueSource.Step workers sources f p e next t) (id : Nat) (req : TerminalRequest) :
@@ -172,6 +174,9 @@ private theorem stepFrame {s t : RuleRunner.State} {p e} (move : RuleRunner.Step
   case trainInput => exact frameImp (quietTrainIntakeFrame (by assumption) id req) False.elim
   case duties => exact frameImp (quietDutyFrame (by assumption) id req) False.elim
   case finalization => exact frameImp (quietFinalizationFrame (by assumption) id req) False.elim
+  case creditWrongDelivery =>
+    expose_names
+    simp [RuleRunner.Rules.creditsWrongDelivery] at fault
 
 private theorem composedTerminalFrame (r : Runner Original) (n id : Nat) (req : TerminalRequest) :
     TerminalFrame (fleet (r.state n)) (fleet (r.state (n + 1))) id req (Seen r n (answer id)) := by

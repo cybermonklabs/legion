@@ -58,11 +58,15 @@ private theorem nativeOriginFrame {s next : NativeDrain.State} {f t : TimedFleet
     OriginFrame f.fleet t.fleet id False := by
   cases move <;> first | exact Or.inl rfl | contradiction
 
-private theorem finalizationOriginFrame {s next : NativeFinalization.State} {f t : TimedFleet.State} {p e}
-    (move : NativeFinalization.Step s f p e next t) (id : Nat) : OriginFrame f.fleet t.fleet id False := by
+private theorem finalizationOriginFrame {allow} {s next : NativeFinalization.State} {f t p e}
+    (move : NativeFinalization.StepWith allow s f p e next t) (id : Nat) : OriginFrame f.fleet t.fleet id False := by
   cases move <;> try exact Or.inl rfl
-  unfold NativeFinalization.recordFleet
-  split <;> exact Or.inl rfl
+  case observeOpen =>
+    unfold NativeFinalization.observeOpenFleet
+    split <;> exact Or.inl rfl
+  case record =>
+    unfold NativeFinalization.recordFleet
+    split <;> exact Or.inl rfl
 
 private theorem trainOriginFrame {s next : NativeFinalization.State} {f t : TimedFleet.State} {p e}
     (move : NativeFinalization.Intake s f p e next t) (id : Nat) : OriginFrame f.fleet t.fleet id False := by
@@ -128,6 +132,9 @@ private theorem stepOriginFrame {s t : RuleRunner.State} {p e} (move : RuleRunne
   case trainInput => exact (trainOriginFrame (by assumption) id).imp False.elim
   case duties => exact (nativeDutyOriginFrame (by assumption) id).imp False.elim
   case finalization => exact (finalizationOriginFrame (by assumption) id).imp False.elim
+  case creditWrongDelivery =>
+    expose_names
+    simp [RuleRunner.Rules.creditsWrongDelivery] at fault
 
 private theorem composedOriginFrame (r : Runner Original) (n id : Nat) :
     OriginFrame (fleet (r.state n)) (fleet (r.state (n + 1))) id (Seen r n (submitEvent id)) := by

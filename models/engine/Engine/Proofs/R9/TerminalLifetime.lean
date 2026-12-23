@@ -28,15 +28,26 @@ private theorem basisOnlyModeFields {f t : TimedFleet.State} {i : IssueId} {x : 
     exact ⟨_, by simp [put], rfl, rfl⟩
   · exact ⟨row, by simpa [put, same] using before, rfl, rfl⟩
 
-private theorem finalizationModeFields {s next : NativeFinalization.State} {f t p e}
-    (move : NativeFinalization.Step s f p e next t) : ModeFields f t := by
+private theorem finalizationModeFields {allow} {s next : NativeFinalization.State} {f t p e}
+    (move : NativeFinalization.StepWith allow s f p e next t) : ModeFields f t := by
   cases move <;> try exact sameIssueTableModeFields rfl
-  case select => exact basisOnlyModeFields (by assumption) rfl
-  case approve => exact basisOnlyModeFields (by assumption) rfl
+  case select =>
+    expose_names
+    exact basisOnlyModeFields (x := x) found rfl
+  case approve =>
+    expose_names
+    exact basisOnlyModeFields (x := x) found rfl
+  case observeOpen =>
+    expose_names
+    unfold NativeFinalization.observeOpenFleet
+    split
+    · exact basisOnlyModeFields (x := x) found rfl
+    · exact sameIssueTableModeFields rfl
   case record =>
+    expose_names
     unfold NativeFinalization.recordFleet
     split
-    · exact basisOnlyModeFields (by assumption) rfl
+    · exact basisOnlyModeFields (x := x) found rfl
     · exact sameIssueTableModeFields rfl
 
 private theorem dutyModeFields {s next : NativeDuties.State} {z z' : NativeFinalization.State} {f t p e}
@@ -45,7 +56,9 @@ private theorem dutyModeFields {s next : NativeDuties.State} {z z' : NativeFinal
   case delivery =>
     expose_names
     cases duty <;> exact sameIssueTableModeFields rfl
-  case check => exact basisOnlyModeFields (by assumption) rfl
+  case check =>
+    expose_names
+    exact basisOnlyModeFields (x := x) found rfl
   case finalized =>
     expose_names
     have frame := finalizationModeFields recorded
@@ -96,6 +109,15 @@ private theorem sameEpochStepWindow {rules : Rules} {s t : RuleRunner.State} {p 
   | exact ordinary (dutyIntakeModeFields (by assumption)) rfl rfl
   | exact ordinary (dutyModeFields (by assumption)) rfl rfl
   | exact ordinary (finalizationModeFields (by assumption)) rfl rfl
+  case creditWrongDelivery =>
+    expose_names
+    have original := dutyModeFields move
+    have credit : ModeFields fleet (NativeFinalization.withDelivery fleet key issue (some .landedProtected)) :=
+      basisOnlyModeFields (x := issue) found rfl
+    refine ordinary (fun j old known => ?_) rfl rfl
+    obtain ⟨mid, seen, firstEpoch, firstMode⟩ := original j old known
+    obtain ⟨row, saved, nextEpoch, nextMode⟩ := credit j mid seen
+    exact ⟨row, saved, nextEpoch.trans firstEpoch, nextMode.trans firstMode⟩
   case workerClock =>
     expose_names
     refine ordinary (fun j old saved => ?_) rfl rfl
