@@ -27116,6 +27116,7 @@ st_stage_choose() { echo choose >>"$ST_CALLS"; before_id=41 over_before=2; print
 st_preflight() { echo preflight >>"$ST_CALLS"; [[ -z "$ST_PREFLIGHT_FAILS" ]] || st_die "preflight: $ST_PREFLIGHT_FAILS"; printf '{"top_artifact":{"versions":1}}' >"$st_out/preflight-top-issue.json"; }
 st_stage_issue_artifacts() { echo artifacts >>"$ST_CALLS"; printf '{"top_artifact":{"versions":28290}}' >"$st_out/top-issue.json"; }
 st_after_writes() { local record=top-issue.json; [[ "$3" == full ]] || record=preflight-top-issue.json; echo "after $* $before_id $over_before $(cat "$st_work/bytes-before.txt") $(cat "$st_out/$record")" >>"$ST_CALLS"; }
+st_cluster_databases_check() { echo databases >>"$ST_CALLS"; }
 bun() { if [[ "$2" == get && "$4" == */fixture.json ]]; then printf 'fixture_db\\n%s\\n18443\\n' "$ST_FIXTURE_COMMIT"; else command bun "$@"; fi; }
 st_ts=$ST_TS
 st_stage_legion_facts ${flags}`,
@@ -27152,7 +27153,7 @@ test("RF1: stage-legion-facts computes its shape from the figures, then probes, 
   expect(ran.stderr.toString()).toBe("");
   expect(ran.exitCode).toBe(0);
   expect(readFileSync(join(dir, "calls"), "utf8")).toBe(
-    'probe\nchoose\npreflight\nartifacts\nafter fixture_db postgres://stage/fixture_db full 41 2 artifacts 1000 {"top_artifact":{"versions":28290}}\n'
+    'probe\nchoose\npreflight\nartifacts\nafter fixture_db postgres://stage/fixture_db full 41 2 artifacts 1000 {"top_artifact":{"versions":28290}}\ndatabases\n'
   );
   expect(existsSync(join(dir, "fixture", "stage-writes"))).toBe(false);
   rmSync(join(dir, "calls"));
@@ -27211,7 +27212,7 @@ test("RF13: --part writes keeps what the steps after the writes read in fixture/
   const writes = stageLegionFacts(dir, `${flags} --part writes`);
   expect(writes.stderr.toString()).toBe("");
   expect(writes.exitCode).toBe(0);
-  expect(calls()).toBe("probe\nchoose\npreflight\nartifacts\n");
+  expect(calls()).toBe("probe\nchoose\npreflight\nartifacts\ndatabases\n");
   expect(JSON.parse(readFileSync(join(state, "state.json"), "utf8"))).toEqual({ mode: "full", before_id: 41, over_before: 2 });
   expect(readFileSync(join(state, "bytes-before.txt"), "utf8")).toBe("artifacts 1000\n");
   expect(readFileSync(join(state, "top-issue.json"), "utf8")).toBe('{"top_artifact":{"versions":28290}}');
@@ -27229,7 +27230,7 @@ test("RF13: --part writes keeps what the steps after the writes read in fixture/
   expect(after.stderr.toString()).toBe("");
   expect(after.exitCode).toBe(0);
   expect(calls()).toBe(
-    `probe\n${opened}after fixture_db postgres://stage/fixture_db full 41 2 artifacts 1000 {"top_artifact":{"versions":28290}}\n`
+    `probe\n${opened}after fixture_db postgres://stage/fixture_db full 41 2 artifacts 1000 {"top_artifact":{"versions":28290}}\ndatabases\n`
   );
   expect(existsSync(state)).toBe(false);
   rmSync(join(dir, "calls"));
@@ -27240,7 +27241,7 @@ test("RF13: --part writes keeps what the steps after the writes read in fixture/
   const preflight = stageLegionFacts(dir, `${flags} --part preflight`);
   expect(preflight.stderr.toString()).toBe("");
   expect(preflight.exitCode).toBe(0);
-  expect(calls()).toBe("probe\nchoose\npreflight\n");
+  expect(calls()).toBe("probe\nchoose\npreflight\ndatabases\n");
   expect(JSON.parse(readFileSync(join(state, "state.json"), "utf8"))).toEqual({ mode: "preflight", before_id: 41, over_before: 2 });
   rmSync(join(dir, "calls"));
   const unstaged = stageLegionFacts(dir, `${flags} --part after`, "held 0 0 16435");
@@ -27251,7 +27252,7 @@ test("RF13: --part writes keeps what the steps after the writes read in fixture/
   expect(resumed.stderr.toString()).toBe("");
   expect(resumed.exitCode).toBe(0);
   expect(calls()).toBe(
-    `probe\n${opened}after fixture_db postgres://stage/fixture_db preflight 41 2 artifacts 1000 {"top_artifact":{"versions":1}}\n`
+    `probe\n${opened}after fixture_db postgres://stage/fixture_db preflight 41 2 artifacts 1000 {"top_artifact":{"versions":1}}\ndatabases\n`
   );
   const wrong = stageLegionFacts(dir, `${flags} --part seal`);
   expect(wrong.stderr.toString()).toContain("--part takes all, writes, preflight or after, not seal");
@@ -27785,6 +27786,7 @@ echo "chosen: $tail_issue $tail_spec_artifact $tail_spec_name"`,
     [`publish ${copy} before=41`, "could not mark the staged writes' events published"],
     [`inputs fixture_db_preflight ${copy} 32`, "could not stage the Legion facts' inputs in fixture_db_preflight"],
     [`rows fixture_db_preflight ${copy} observed preflight-facts`, "the server exited while waiting for the head's Legion facts consumer's rows"],
+    ["drop fixture_db_preflight", "could not drop fixture_db_preflight"],
   ] as const) {
     const failed = preflight(fails);
     expect(failed.ran.exitCode).toBe(1);
@@ -27801,6 +27803,123 @@ echo "chosen: $tail_issue $tail_spec_artifact $tail_spec_name"`,
   expect(writesOnly.ran.exitCode).toBe(0);
   expect(writesOnly.calls).toEqual(every.slice(0, every.indexOf("stop stub-embed-preflight.log") + 1));
   expect(writesOnly.ran.stdout.toString()).not.toContain("preflight passed");
+});
+
+test("RF14: a copy's drop asks each session still on it to end, logs them and waits until none is left, then drops it, and fails when a session outlasts the wait or the drop is refused", () => {
+  const drop = (sessionPolls: number, dropFails = "") => {
+    const dir = join(work, `rf14-${runs++}`);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "polls"), "0");
+    const ran = recipeShell(
+      ["st_drop_database"],
+      `st_log() { printf 'LOG %s\\n' "$*"; }
+sleep() { :; }
+st_admin_psql() {
+  local n
+  if [[ "$1" == -c ]]; then
+    echo "drop: $2" >>"$ST_DIR/calls"
+    [[ -z "$ST_DROP_FAILS" ]]
+    return
+  fi
+  cat >/dev/null
+  n=$(($(cat "$ST_DIR/polls") + 1))
+  printf '%s' "$n" >"$ST_DIR/polls"
+  echo "sessions $5" >>"$ST_DIR/calls"
+  ((n > ST_SESSION_POLLS)) || echo '403244 client backend  active  CREATE INDEX search_items_bm25_document t'
+}
+st_drop_wait=30
+st_drop_database st_fixture_legion_facts`,
+      [],
+      { ST_DIR: dir, ST_SESSION_POLLS: String(sessionPolls), ST_DROP_FAILS: dropFails }
+    );
+    return { ran, calls: readFileSync(join(dir, "calls"), "utf8").trim().split("\n") };
+  };
+  const polled = (n: number) => Array.from({ length: n }, () => "sessions db=st_fixture_legion_facts");
+  const dropped = 'drop: drop database if exists "st_fixture_legion_facts" with (force)';
+  const ended = drop(3);
+  expect(ended.ran.stderr.toString()).toBe("");
+  expect(ended.ran.exitCode).toBe(0);
+  expect(ended.calls).toEqual([...polled(4), dropped]);
+  expect(ended.ran.stdout.toString()).toContain(
+    "LOG the database st_fixture_legion_facts has sessions after 0s, each asked to end: 403244 client backend  active  CREATE INDEX search_items_bm25_document t;"
+  );
+  const outlasting = drop(100);
+  expect(outlasting.ran.exitCode).toBe(1);
+  expect(outlasting.ran.stderr.toString()).toContain(
+    "the database st_fixture_legion_facts still has sessions after 30s: 403244 client backend  active  CREATE INDEX search_items_bm25_document t;"
+  );
+  expect(outlasting.calls).toEqual(polled(7));
+  const refused = drop(0, "refused");
+  expect(refused.ran.exitCode).toBe(1);
+  expect(refused.ran.stderr.toString()).toContain("could not drop the database st_fixture_legion_facts");
+  expect(refused.calls).toEqual([...polled(1), dropped]);
+});
+
+test("RF15: the rows' step brings the head's rows into the target before it drops the copy the head's server served, and a copy that cannot be dropped stops the stage", () => {
+  const rows = (fails: string) => {
+    const dir = join(work, `rf15-${runs++}`);
+    mkdirSync(dir, { recursive: true });
+    const ran = recipeShell(
+      ["st_stage_legion_rows", "st_die", "st_refuse"],
+      `st_log() { printf 'LOG %s\\n' "$*"; }
+step() { echo "$1" >>"$ST_DIR/calls"; [[ "$ST_FAILS" != "$1" ]]; }
+st_create_database() { step "copy $1 from $2"; }
+run_database_url_env() { printf -v "$1" '%s' "postgres://stage/$3"; }
+st_psql() {
+  local sql=""
+  [[ " $* " == *" -c "* ]] || sql="$(cat)"
+  [[ "$sql" != *information_schema* ]] || echo "issue_key,facts"
+}
+st_head_facts() { step "facts $*"; }
+st_admin_psql() { if [[ "$1" == -c ]]; then step "open: $2"; else cat >/dev/null; step bring; fi; }
+st_drop_database() { step "drop $1"; }
+st_admin_env=ST_ADMIN st_work=$ST_DIR
+st_stage_legion_rows st_fixture postgres://stage/st_fixture all legion-facts`,
+      [],
+      { ST_DIR: dir, ST_FAILS: fails }
+    );
+    return { ran, calls: readFileSync(join(dir, "calls"), "utf8").trim().split("\n") };
+  };
+  const every = [
+    "copy st_fixture_legion_facts from st_fixture",
+    "facts st_fixture_legion_facts all legion-facts",
+    'open: alter database "st_fixture" with allow_connections true',
+    "bring",
+    "drop st_fixture_legion_facts",
+  ];
+  const passed = rows("");
+  expect(passed.ran.stderr.toString()).toBe("");
+  expect(passed.ran.exitCode).toBe(0);
+  expect(passed.calls).toEqual(every);
+  const kept = rows("drop st_fixture_legion_facts");
+  expect(kept.ran.exitCode).toBe(1);
+  expect(kept.ran.stderr.toString()).toContain("could not drop st_fixture_legion_facts");
+  expect(kept.calls).toEqual(every);
+});
+
+test("RF16: the cluster's databases must be exactly the fixture's before anything packs it: a copy left behind or a missing fixture database stops the stage", () => {
+  const check = (held: string) =>
+    recipeShell(
+      ["st_cluster_databases_check", "st_die"],
+      `st_log() { printf 'LOG %s\\n' "$*"; }
+st_admin_psql() { cat >/dev/null; printf '%s\\n' "$ST_HELD"; }
+st_admin_database=postgres database=st_fixture
+st_cluster_databases_check`,
+      [],
+      { ST_HELD: held }
+    );
+  const exact = check("postgres\nst_fixture\ntemplate0\ntemplate1");
+  expect(exact.stderr.toString()).toBe("");
+  expect(exact.exitCode).toBe(0);
+  expect(exact.stdout.toString()).toContain("LOG the cluster's databases: postgres st_fixture template0 template1");
+  const left = check("postgres\nst_fixture\nst_fixture_legion_facts\ntemplate0\ntemplate1");
+  expect(left.exitCode).toBe(1);
+  expect(left.stderr.toString()).toContain(
+    "the cluster holds the databases postgres st_fixture st_fixture_legion_facts template0 template1 rather than exactly postgres st_fixture template0 template1 (no copy may be packed with the fixture)"
+  );
+  const missing = check("postgres\ntemplate0\ntemplate1");
+  expect(missing.exitCode).toBe(1);
+  expect(missing.stderr.toString()).toContain("rather than exactly postgres st_fixture template0 template1");
 });
 
 let leftByMH16: string | undefined;

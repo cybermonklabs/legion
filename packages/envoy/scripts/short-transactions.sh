@@ -183,6 +183,8 @@ st_nats_url=""
 st_listener_identity=""
 st_conninfo=""
 st_created_databases=()
+# How long st_drop_database waits for a database's last sessions to end before it gives up.
+st_drop_wait=1800
 # The statement statistics' database, which every drive drops, kept or not.
 st_stats_database=""
 # The archive checkpoint is still writing, which st_cleanup removes: only the whole one is kept.
@@ -532,9 +534,35 @@ st_create_database() {
   st_created_databases+=("$name")
 }
 
+# st_drop_database NAME: drops the database NAME, first ending every session still on it, and
+# fails if the database still stands. A stopped server's backend can run on: the head's server
+# leaves its search index build to finish past its stop, and a backend inside such a build reads no
+# interrupt for longer than the five seconds DROP DATABASE ... WITH (FORCE) waits. Each session is
+# asked to end and logged every minute, for at most st_drop_wait seconds.
 st_drop_database() {
-  st_admin_psql -c "drop database if exists \"$1\" with (force)" ||
-    printf 'short-transactions.sh: could not drop the database %s\n' "$1" >&2
+  local name=$1 waited=0 sessions
+  while :; do
+    sessions="$(st_admin_psql -tA -F ' ' -v db="$name" <<'SQL'
+select pid, backend_type, coalesce(application_name, ''), coalesce(state, ''), coalesce(wait_event, ''),
+  left(regexp_replace(coalesce(query, ''), '\s+', ' ', 'g'), 120), pg_terminate_backend(pid)
+from pg_stat_activity where datname = :'db' and pid <> pg_backend_pid() order by pid;
+SQL
+    )" || {
+      printf 'short-transactions.sh: could not read the sessions on the database %s\n' "$name" >&2
+      return 1
+    }
+    [[ -n "$sessions" ]] || break
+    if ((waited >= st_drop_wait)); then
+      printf 'short-transactions.sh: the database %s still has sessions after %ss: %s\n' "$name" "$waited" "$(tr '\n' ';' <<<"$sessions")" >&2
+      return 1
+    fi
+    ((waited % 60 != 0)) || st_log "the database $name has sessions after ${waited}s, each asked to end: $(tr '\n' ';' <<<"$sessions")"
+    sleep 5
+    waited=$((waited + 5))
+  done
+  st_admin_psql -c "drop database if exists \"$name\" with (force)" && return 0
+  printf 'short-transactions.sh: could not drop the database %s\n' "$name" >&2
+  return 1
 }
 
 st_stop_pid() {
@@ -849,10 +877,11 @@ st_cleanup() {
     (st_pg barrier none --action restore --state "$st_barrier_state" \
       --out "$st_out/recovery-snapshot.json") || rc=1
   fi
-  [[ -z "$st_stats_database" ]] || st_drop_database "$st_stats_database"
+  # A failed drop fails the command, but the removals below still run.
+  [[ -z "$st_stats_database" ]] || st_drop_database "$st_stats_database" || rc=1
   if [[ -z "$st_keep_databases" ]]; then
     for name in "${st_created_databases[@]}"; do
-      st_drop_database "$name"
+      st_drop_database "$name" || rc=1
     done
   fi
   [[ -z "$st_partial" ]] || rm -f "$st_partial"
@@ -2534,7 +2563,11 @@ SQL
 #     fixture, migrating it, until its Legion facts consumer has recorded every project with an
 #     observation as read whole by this build and every issue has its facts row; the rows, the
 #     whole-read records and the filings it wrote are copied into the fixture as stored, and the
-#     copy is dropped.
+#     copy is dropped once every session on it has ended (st_drop_database); a copy that cannot
+#     be dropped stops the stage.
+#
+# Every part ends by refusing a cluster that holds any database but the fixture's
+# (st_cluster_databases_check), since checkpoint packs the whole cluster.
 #
 # It prints the shape before and after (per project and in total: Legion issues, facts rows,
 # workflow tuples per issue, observations), the consumer's pass lines and the largest issues,
@@ -2711,16 +2744,19 @@ SQL
     st_preflight
     if [[ "$part" == preflight ]]; then
       st_stage_record "$state" preflight "$st_out/preflight-top-issue.json"
+      st_cluster_databases_check
       return
     fi
     st_stage_issue_artifacts
     if [[ "$part" == writes ]]; then
       st_stage_record "$state" full "$st_out/top-issue.json"
+      st_cluster_databases_check
       return
     fi
   fi
   st_after_writes "$database" "$db_admin" "$mode"
   [[ "$part" != after ]] || rm -r -- "$state" || st_die "could not remove $state"
+  st_cluster_databases_check
 }
 
 # st_stage_record STATE MODE RECORD: a writes or preflight run's record of what the steps after
@@ -2749,6 +2785,20 @@ st_stage_resume() {
   cp "$1/top-issue.json" "$record" || st_die "could not read $1/top-issue.json"
   st_admin_psql -c "alter database \"$database\" with allow_connections true" || st_die "could not open the fixture $database"
   st_log "the steps after the writes, from $1: mode $mode, the events above $before_id, $over_before comments over $tail_bound before them"
+}
+
+# st_cluster_databases_check: logs the cluster's databases and dies unless they are exactly the
+# fixture's: template0, template1, the administrative DSN's database and the fixture database. A
+# part ends with it because checkpoint packs the whole cluster after it: a copy the stage left
+# behind would be packed with the fixture.
+st_cluster_databases_check() {
+  local held want
+  held="$(st_admin_psql -tA <<<'select datname from pg_database order by datname collate "C"')" ||
+    st_die "could not list the cluster's databases"
+  want="$(printf '%s\n' template0 template1 "$st_admin_database" "$database" | LC_ALL=C sort -u)"
+  st_log "the cluster's databases: $(tr '\n' ' ' <<<"$held")"
+  [[ "$held" == "$want" ]] ||
+    st_die "the cluster holds the databases $(tr '\n' ' ' <<<"$held")rather than exactly $(tr '\n' ' ' <<<"$want")(no copy may be packed with the fixture)"
 }
 
 # st_staged_bytes FILE DSN: each table's bytes, heap, TOAST and indexes, in the database DSN
@@ -2990,7 +3040,7 @@ st_preflight() {
   run_database_url_env copy_admin "$st_admin_env" "$copy" "this recipe copies the fixture there for the preflight" ||
     st_refuse "$copy_admin"
   st_after_writes "$copy" "$copy_admin" preflight
-  st_drop_database "$copy"
+  st_drop_database "$copy" || st_die "could not drop $copy"
   st_log "preflight passed"
 }
 
@@ -3588,7 +3638,7 @@ end $$;
 alter database :"db" with allow_connections false;
 SQL
     st_die "could not bring the consumer's rows into $target"
-  st_drop_database "$copy"
+  st_drop_database "$copy" || st_die "could not drop $copy"
 }
 
 # --- drive -----------------------------------------------------------------------------------------
