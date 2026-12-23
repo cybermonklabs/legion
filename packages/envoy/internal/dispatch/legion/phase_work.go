@@ -138,8 +138,14 @@ const everySessionPair = `select issue_key, session_id from issue_sessions`
 // reads a row of events. The narrow shape (issues non-nil, PhaseWorkOf) reads it through its
 // primary key issue_sessions_pkey: its bound in rows read is the sum over issues of their (issue,
 // session) pairs — the answer's rows alone, independent of how many events any issue holds. The
-// whole-log shape (issues nil, PhaseWorkKeys) reads the whole table, each pair once, under its
-// bound (sessionPairsBegin), so its pages follow the log's pairs and not its events.
+// whole-log shape (issues nil, PhaseWorkKeys) reads the whole table, each pair once, in one
+// sequential scan under its bound (sessionPairsBegin), so its pages follow the log's pairs and not
+// its events. On the recipe's fixture with the shared buffers emptied, where each of the 791,065
+// session events is a pair of its own, it read the table's 6,597 pages in 448 to 624 reads, which
+// PostgreSQL combines along a sequential scan, in 325 to 444 ms; main's statement over events read
+// 64,572 pages in 13,812 reads there, 2.8 s cold, and 6.0 s on average and up to 8.5 s under the
+// recipe's load. Ten times those pairs read in 2.5 to 3.1 s cold, and production held about 90,000
+// pairs (migration 20261204124950).
 func readSessionIssues(ctx context.Context, pool *store.Pool, issues []string) ([]sessionIssue, []string, error) {
 	var pairs []sessionIssue
 	var err error
