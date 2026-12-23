@@ -467,8 +467,6 @@ private theorem sameContentionFleet {s t : RuleRunner.State} {p} {e : Fleet.Acti
           cases act <;> try exact allowed.2
           case engine event => cases event <;> exact allowed.2
         case admission act => cases act <;> exact allowed.2
-        case work act => cases act <;> exact allowed.2
-        case terminal act => cases act <;> exact allowed.2
   cases step with
   | fleet move mode gap permit parent native drain =>
     exact .fleet _ (.native (Audit.originalStep move)) mode gap permit parent (enabled _ native) drain

@@ -174,7 +174,8 @@ theorem configuredExhaustionTrigger {rules : Rules} (merge : OpaqueMerge.State) 
 #print axioms configuredExhaustionTrigger
 
 private theorem missedFrame {s : RuleRunner.State} (c : ReleaseRetry.RetryCut s key 4 row)
-    (operatorIdle : s.native.pendingRelease = none) : missed s = s := by
+    (operatorIdle : s.native.pendingRelease = none)
+    (noReleaseDebt : ∀ gap, ¬ s.native.releaseDebt.architect gap key) : missed s = s := by
   have noQueue (i : IssueId) (a : NativeDrain.Addr) :
       NativeDrain.captureQueue s.native.drain s.fleet s.fleet (.start key 4) i a = none := by
     obtain ⟨kind, j⟩ := a
@@ -201,11 +202,26 @@ private theorem missedFrame {s : RuleRunner.State} (c : ReleaseRetry.RetryCut s 
   have native : s.native.captureFleet s.fleet (.start key 4) s.fleet = s.native := by
     have configured := c.configured
     have writes : s.native.duties.captureFleet s.fleet s.fleet (.start key 4) = s.native.duties := rfl
-    generalize s.native = ledger at configured meter operatorIdle drain writes ⊢
+    generalize s.native = ledger at configured meter operatorIdle drain writes noReleaseDebt ⊢
     cases ledger
-    simp only at configured meter operatorIdle drain writes
+    simp only at configured meter operatorIdle drain writes noReleaseDebt
     simp [NativeState.captureFleet, NativeState.afterFleet, configured, operatorIdle, meter, drain, writes,
-      NativeChoice.observesFleet] <;> exact ⟨rfl, rfl⟩
+      NativeChoice.observesFleet] <;> refine ⟨rfl, ?_⟩
+    expose_names
+    have issued :
+        (fun j => releaseDebt.issued j ∨ j = 4 ∧ ∃ gap, s.fleet.fleet.release = .ready gap ∧
+          releaseDebt.architect gap key) = releaseDebt.issued := by
+      funext j
+      apply propext
+      constructor
+      · rintro (served | ⟨_, gap, _, debt⟩)
+        · exact served
+        · exact (noReleaseDebt gap debt).elim
+      · exact Or.inl
+    change { releaseDebt with issued := _ } = releaseDebt
+    rw [issued]
+    cases releaseDebt
+    rfl
   unfold missed
   rw [native]
 
@@ -219,7 +235,7 @@ private theorem repeatedExhaustionStutter (merge : OpaqueMerge.State) (n : Nat) 
     RuleRunner.Step mutant s .daemon (.fleet (.start key 4)) s := by
   have ready := retryOpenAt merge n
   have stutter := skipAt ready
-  rw [missedFrame ready rfl] at stutter
+  rw [missedFrame ready rfl (fun _ impossible => impossible)] at stutter
   exact stutter
 
 private theorem repeatedExhaustionTick (merge : OpaqueMerge.State) (n : Nat) :

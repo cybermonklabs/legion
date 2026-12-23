@@ -3295,16 +3295,16 @@ private def choiceReplacementCut (merge : OpaqueMerge.State) (since : Nat) : Rul
 
 private theorem passiveDrain {s : RuleRunner.State} {e : TimedFleet.Event} {t : TimedFleet.State}
     (passive : e = .tick ∨ (∃ id, e = .base (.engine (.engine (.nudgeArchitect id)))) ∨
-      ∃ ep, e = .finishRelease ep) :
+      (∃ ep, e = .finishRelease ep) ∨ ∃ ep, e = .beginRelease ep) :
     (capture s e t).native.drain = s.native.drain := by
   have noQueue (i : IssueId) (a : NativeDrain.Addr) :
       NativeDrain.captureQueue s.native.drain s.fleet t e i a = none := by
     obtain ⟨kind, id⟩ := a
-    rcases passive with rfl | ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> cases kind <;> rfl
+    rcases passive with rfl | ⟨_, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> cases kind <;> rfl
   have noCommit (i : IssueId) (a : NativeDrain.Addr) :
       NativeDrain.captureCommit s.fleet t e i a = false := by
     obtain ⟨kind, id⟩ := a
-    rcases passive with rfl | ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> cases kind <;> rfl
+    rcases passive with rfl | ⟨_, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> cases kind <;> rfl
   change (if s.native.limits.isSome then s.native.drain.afterFleet s.fleet e t else s.native.drain) = _
   split
   · simp [NativeDrain.State.afterFleet, noQueue, noCommit]
@@ -3322,7 +3322,7 @@ private theorem gapKeepsDrain (s : RuleRunner.State) (ep : Nat) (active : (fleet
     (gapAfter s ep).native.drain = s.native.drain := by
   have native : (ended s ep).native.drain = s.native.drain := by
     simp [ended, queueNext, NativeState.recordReleaseEnd, active]
-  exact (passiveDrain (.inr (.inr ⟨ep, rfl⟩))).trans native
+  exact (passiveDrain (.inr (.inr (.inl ⟨ep, rfl⟩)))).trans native
 
 private theorem choiceReplacementFacts (merge : OpaqueMerge.State) (since : Nat) :
     let s := choiceReplacementCut merge since
@@ -3851,20 +3851,28 @@ private theorem firstRetryInFlight (merge : OpaqueMerge.State) :
     s.fleet.pending 4 (pulseTicket s) ∧ s.fleet.sent 4 = some () := by
   let t := firstRetryGap merge 0
   have held : ReleaseRetry.RetryCut t key 4 issue := (firstOriginalRetryCut merge 0).1
-  have delivery := ReleaseRetry.transmittedPending (key := key) held.unanswered
+  let s := ReleaseRetry.transmitted (ReleaseRetry.allocated t key 4) key 4
+  have delivery : s.fleet.pending 4 (ReleaseRetry.startTicket t key) ∧ s.fleet.sent 4 = some () :=
+    ReleaseRetry.transmittedPending (key := key) held.unanswered
   have limit : t.fleet.startLimit = 1 := rfl
-  have time : (firstRetrySent merge 0).fleet.now = t.fleet.now := rfl
-  change (firstRetrySent merge 0).fleet.pending 4 ⟨key, .architect, (firstRetrySent merge 0).fleet.now + 1⟩ ∧ _
-  rw [time]
-  simpa only [ReleaseRetry.startTicket, limit] using delivery
+  have time : s.fleet.now = t.fleet.now := rfl
+  have sameClock : ReleaseRetry.startTicket t key = pulseTicket s := by
+    change (⟨key, .architect, t.fleet.now + t.fleet.startLimit⟩ : StartClock) =
+      ⟨key, .architect, s.fleet.now + 1⟩
+    rw [time, limit]
+  exact ⟨sameClock ▸ delivery.1, delivery.2⟩
 
 private theorem firstActiveRetry (merge : OpaqueMerge.State) :
     ActiveRetry (originalReleasePrefixState merge 29) 3 4 := by
-  have held := (firstOriginalRetryCut merge 0).1
-  have sent := firstRetryInFlight merge
-  change ActiveRetry (originalBeginsQueued (firstRetrySent merge 0) 3) 3 4
-  exact activeRetryFromSent held.configured held.unattached held.ungapped held.quiet rfl
-    (firstRetryQueued merge 0) sent.1 sent.2 (Nat.le_refl 1)
+  let gap := firstRetryGap merge 0
+  let sent := firstRetrySent merge 0
+  have held : ReleaseRetry.RetryCut gap key 4 issue := (firstOriginalRetryCut merge 0).1
+  have delivery : sent.fleet.pending 4 (pulseTicket sent) ∧ sent.fleet.sent 4 = some () :=
+    firstRetryInFlight merge
+  have active : ActiveRetry (originalBeginsQueued sent 3) 3 4 :=
+    activeRetryFromSent (s := sent) (last := 2) held.configured held.unattached held.ungapped held.quiet rfl
+      (firstRetryQueued merge 0) delivery.1 delivery.2 (Nat.le_refl 1)
+  exact active
 
 theorem configuredOriginalTimeoutCycle (merge : OpaqueMerge.State) :
     let s := originalReleasePrefixState merge 29
@@ -4066,7 +4074,7 @@ private theorem pulseSeriesNext {s : RuleRunner.State} {ep id : Nat} (series : R
   have finalFrame : t.native.drain = sent.native.drain := by
     change (capture sent (.beginRelease (ep + 1))
       (setRelease sent.fleet (.active (ep + 1)) (some actor))).native.drain = _
-    exact passiveDrain (.inr (.inl ⟨ep + 1, rfl⟩))
+    exact passiveDrain (.inr (.inr (.inr ⟨ep + 1, rfl⟩)))
   refine {
     pulse := active
     startLimit := series.startLimit
@@ -4189,7 +4197,7 @@ private theorem firstRetrySeries (merge : OpaqueMerge.State) :
     (gapKeepsDrain (elapsed old) 2 active).trans ((passiveDrain (.inl rfl)).trans drain)
   have beginDrain : t.native.drain = emitted.native.drain := by
     change (capture emitted (.beginRelease 3) (setRelease emitted.fleet (.active 3) (some actor))).native.drain = _
-    exact passiveDrain (.inr (.inl ⟨3, rfl⟩))
+    exact passiveDrain (.inr (.inr (.inr ⟨3, rfl⟩)))
   have attempts : (world t).daemon.attempts = put
       (put (put (put (fun _ => none) 3 (some pending)) 3 (some CloseCleanup.architect))
         3 (some ⟨key, .architect, .ended⟩)) 4 (some pending) := by
