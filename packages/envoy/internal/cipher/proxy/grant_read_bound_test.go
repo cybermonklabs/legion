@@ -581,17 +581,20 @@ func TestACarriedCallsHoldCheckWhoseCallEndedWritesNoError(t *testing.T) {
 // and writes holdUnreadable at ERROR, naming the person and the bound's end, and no caller-ended
 // line.
 //
-// The control: carryRefusal asking the hold on the watch's own context, with no bound; the check
-// never returns, and the row fails at the shared wait.
+// The control: ask the hold on the watch's own context, with no bound; the
+// check never returns, and the row fails at the shared wait.
 func TestACarriedCallsHoldCheckPastItsBoundWritesItsError(t *testing.T) {
 	t.Parallel()
-	gate, _ := stalledHold(t)
-	grants := newFakeGrants()
-	grants.setConnection(workerPlaceholder, heldConnection())
+	gate, keeper := stalledHold(t)
 	logs := newLogCapture()
-	s := New(Options{Grants: grants, Hold: gate, Log: slog.New(logs)})
-	s.grantReadBound = shortBound
-	if cut := testwait.Receive(t, "the check to return at its bound", checkInBackground(s, t.Context(), heldConnection())); cut != nil {
+	clk := clocktest.New(time.Now())
+	s := New(Options{Hold: gate, Log: slog.New(logs), Clock: clk})
+	done := make(chan *cutCall, 1)
+	go func() { done <- s.watchHold(t.Context(), holdPerson) }()
+	clk.AwaitArmedAt(t, "the bound of the hold check", clk.Now().Add(hold.DecisionBudget))
+	testwait.Receive(t, "the hold check to reach the kept answer", (<-chan struct{})(keeper.stalled))
+	clk.Advance(hold.DecisionBudget)
+	if cut := testwait.Receive(t, "the hold check to return at its bound", (<-chan *cutCall)(done)); cut != nil {
 		t.Fatalf("the check whose hold check outlasted its bound cut the call with %+v; want nothing", cut)
 	}
 	wantOneLine(t, lineOf(t, logs, holdCallerEnded, holdUnreadable), holdUnreadable, slog.LevelError, context.DeadlineExceeded, "person", holdPerson)

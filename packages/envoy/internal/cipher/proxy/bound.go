@@ -1192,10 +1192,9 @@ func (s *Server) watchCarried(ctx context.Context, info connInfo, r *http.Reques
 		timer.ResetAt(next)
 		var why *cutCall
 		if watchesPerson {
-			reads, cancel := clock.WithShownTimeout(s.clock, ctx, hold.DecisionBudget)
-			why = s.carryHold(reads, info.grant.Operator)
-			cancel()
+			why = s.watchHold(ctx, info.grant.Operator)
 		}
+		holdCut := why != nil
 		if why == nil {
 			reads, cancel := s.clock.WithDeadline(ctx, next)
 			why = s.carryRefusal(reads, info, chosen)
@@ -1204,8 +1203,13 @@ func (s *Server) watchCarried(ctx context.Context, info connInfo, r *http.Reques
 		if why == nil {
 			continue
 		}
-		end(why)
+		if holdCut {
+			end(why)
+		}
 		s.log.Info(message, s.callFields(id, info.callFor(chosen), r, why.status, why.why)...)
+		if !holdCut {
+			end(why)
+		}
 		return
 	}
 }
@@ -1283,6 +1287,12 @@ func (s *Server) carryRefusal(watch context.Context, info connInfo, chosen pair)
 		return &cutCall{http.StatusForbidden, codeNoValue, noSlotValue(chosen)}
 	}
 	return nil
+}
+
+func (s *Server) watchHold(ctx context.Context, operator string) *cutCall {
+	reads, cancel := clock.WithShownTimeout(s.clock, ctx, hold.DecisionBudget)
+	defer cancel()
+	return s.carryHold(reads, operator)
 }
 
 // carryHold checks the person named by the enrollment that opened the carried call. A held
