@@ -10,10 +10,16 @@ live_proofs()
 
 daemon_proof_test(
     "approved-version-news.sh",
-    args = ["--part", "one"],
+    args = [
+        "--part",
+        "one",
+    ],
     data = ["//scripts/e2e/lib:copy-checkout.sh"],
     envoy = ["LEGION_TEST_BUILD_DISPATCH"],
-    tools = ["git", "tmux"],
+    tools = [
+        "git",
+        "tmux",
+    ],
 )
 
 # gazelle:exclude nats-census
