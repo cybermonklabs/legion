@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
@@ -45,6 +46,10 @@ var goingMutatingRoutesWithNoTool = []string{
 	// never propose that. Keep it here; never give it a row.
 	"DELETE /api/v1/me/github-account",
 	"DELETE /api/v1/priorities/{id}",
+	// Who may see a project, and the members: an owner's or an administrator's own decision, which
+	// the loop that proposes operations on Dispatch's graph must never propose. Keep these and
+	// their PUTs below here; never give any a row.
+	"DELETE /api/v1/projects/{key}/access/persons/{email}",
 	// The architecture sources setting's two writes, which dispatch_architecture_source performs.
 	// goingToolRoutes gives neither a row on purpose: each names which repositories' architecture
 	// model a project holds, and the loop that proposes operations on Dispatch's graph must never
@@ -171,6 +176,9 @@ var goingMutatingRoutesWithNoTool = []string{
 	"PUT /api/v1/me/documents/{id}/read",
 	"PUT /api/v1/me/issues/{key}/state",
 	"PUT /api/v1/me/threads/{id}/read",
+	"PUT /api/v1/members/{email}",
+	"PUT /api/v1/projects/{key}/access",
+	"PUT /api/v1/projects/{key}/access/persons/{email}",
 	// The architecture sources setting's other write, kept here for the reason its DELETE above is.
 	"PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
 	// Publishing requires the project's proven daemon. The bar must not propose a clear either.
@@ -705,7 +713,7 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 			actions[action.Action] = action
 		}
 		performed := 0
-		for tool, rows := range goingToolRoutesV2 {
+		for tool, rows := range goingtools.WritesV2() {
 			_, served := actions[tool]
 			switch {
 			case len(rows) > 0:
@@ -742,6 +750,7 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 // the /api/v2 catalogue builds on the served table, and a /api/v2 row naming a route of /api/v1, or
 // fixing a body member the tool takes as an argument, fails the build.
 func theV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T, routes []apiRoute) {
+	v2 := goingtools.WritesV2()
 	declared := map[string]bool{}
 	successors := map[string]string{}
 	for _, row := range v1Declarations(routes) {
@@ -759,8 +768,8 @@ func theV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T, routes []apiRoute)
 		}
 	}
 	awaiting := readAwaitingV2Routes(t)
-	if len(goingToolRoutesV2) != len(goingToolRoutes) {
-		t.Fatalf("the /api/v2 table names %d tools, the /api/v1 table %d", len(goingToolRoutesV2), len(goingToolRoutes))
+	if len(v2) != len(goingToolRoutes) {
+		t.Fatalf("the /api/v2 table names %d tools, the /api/v1 table %d", len(v2), len(goingToolRoutes))
 	}
 	for tool, rows := range goingToolRoutes {
 		var want, got []string
@@ -780,8 +789,8 @@ func theV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T, routes []apiRoute)
 				want = append(want, next)
 			}
 		}
-		for _, row := range goingToolRoutesV2[tool] {
-			if name := goingRowName(routes, apiV2, row); !slices.Contains(got, name) {
+		for _, row := range v2[tool] {
+			if name := row.Method + " " + row.Pattern; !slices.Contains(got, name) {
 				got = append(got, name)
 			}
 		}
@@ -796,19 +805,19 @@ func theV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T, routes []apiRoute)
 	}
 
 	t.Run("a v2 row naming a route of /api/v1 fails the build", func(t *testing.T) {
-		goingToolRoutesV2["dispatch_whoami"] = []goingToolRoute{{Route: servedRef(t, routes, "POST /api/v1/projects"), Path: map[string]string{}}}
-		testcleanup.Add(t, func() { delete(goingToolRoutesV2, "dispatch_whoami") })
-		_, err := buildGoingCatalogue(routes, apiV2)
-		if err == nil || !strings.Contains(err.Error(), "dispatch_whoami: its row 1 names no route the table serves at /api/v2") {
-			t.Fatalf("the build answered %v, want the v1 row named as naming no route of the /api/v2 table", err)
+		table := maps.Clone(v2)
+		table["dispatch_whoami"] = []goingtools.Route{{Method: http.MethodPost, Pattern: "/api/v1/projects", Path: map[string]string{}}}
+		_, err := buildGoingCatalogueFrom(routes, apiV2, table)
+		if err == nil || !strings.Contains(err.Error(), "dispatch_whoami: POST /api/v1/projects is no row of the route table") {
+			t.Fatalf("the build answered %v, want the v1 row named as no row of the /api/v2 table", err)
 		}
 	})
 	t.Run("a fixed body member the tool takes as an argument fails the build", func(t *testing.T) {
-		goingToolRoutesV2["dispatch_search"] = []goingToolRoute{{
-			Route: servedRef(t, routes, "POST /api/v2/projects"), Path: map[string]string{}, Body: map[string]any{"query": "fixed"},
+		table := maps.Clone(v2)
+		table["dispatch_search"] = []goingtools.Route{{
+			Method: http.MethodPost, Pattern: "/api/v2/projects", Path: map[string]string{}, Body: map[string]any{"query": "fixed"},
 		}}
-		testcleanup.Add(t, func() { delete(goingToolRoutesV2, "dispatch_search") })
-		_, err := buildGoingCatalogue(routes, apiV2)
+		_, err := buildGoingCatalogueFrom(routes, apiV2, table)
 		if err == nil || !strings.Contains(err.Error(), `fixes the body member "query", which is an argument of the tool`) {
 			t.Fatalf("the build answered %v, want the fixed member refused", err)
 		}
