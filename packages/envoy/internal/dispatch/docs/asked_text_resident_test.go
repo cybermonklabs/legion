@@ -174,15 +174,6 @@ var askedTextRooms = []askedTextRoom{
 	{name: "server-owned-attributes", twoBuilds: true},
 }
 
-// TestAskedTextOfAResidentRoomMatchesTheBase reads each row's resident room through TextWithAsks
-// and KeptText, each with and without blocks, and compares each answer, whole, as JSON, with the
-// base's answer recorded under testdata/asked_text for that row and call. Every value an answer
-// reads is fixed: the block ids (identifiedFixture's counter), the document's one stored update,
-// the ask rows, which a settlement indexes from that document, and the answer, its answerer, its
-// time and its selection (askedTextAnswer). The same row read through a second service on the same
-// database, which holds no room of the document (coldRead), answers the same. Head only: after the
-// reads the room's resident entry keeps no tree and records that the document holds an ask block
-// (ResidentEntryHoldsTreeForTest), which a base run fails naming the method.
 // If this test fails because it is brittle, delete it.
 func TestAskedTextOfAResidentRoomMatchesTheBase(t *testing.T) {
 	t.Parallel()

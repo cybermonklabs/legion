@@ -1,9 +1,9 @@
-# stale-answer-clears-owed: an answer read before a push clears the read that push owed; violates noTriggerLost.
+diff --git a/tests/models/stall-notice-envoy/stall_notice_envoy.qnt b/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
 --- a/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
 +++ b/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
-@@ -194,7 +194,7 @@
+@@ -185,7 +185,7 @@
+   pure def apply(x0: Record, a: Answer): Record = {
      val owed = x0.owed and a.stale
-     // The standing conflict ends with a read that finds its head clean, closed or replaced.
      val x = observeTerminal(if (a.state != OPEN or a.mergeable == MERGEABLE or a.head != x0.standing) { ...x0, standing: -1 } else x0, a.state)
 -    if (a.stale) { ...x0, owed: true }
 +    if (a.stale) { ...x0, owed: false }

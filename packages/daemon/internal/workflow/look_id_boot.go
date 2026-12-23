@@ -10,50 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// RepairOpenChecks is the boot's one pass over the open production checks of the project (R6 of
-// dispatch://INFRA-3518). The daemon runs it at each boot, in one transaction under the
-// lock every fact applies under, before the listing's reconcile and before any fact
-// (internal/daemon's repairOpenChecks), so no leave, re-entry or start row of the boot reads a
-// check before it has run. It closes no check. It answers how many looks it gave a look id and
-// how many checks it gave a generation.
-//
-// An open look with no look id of its own (record.ProductionCheck.CurrentLookID is ""), which an
-// older daemon opened or left behind after a rollback, gets one, made as startLook makes it
-// (giveLookID), and one start row of that same look as startLook queues it (lookStart): the
-// check's role, the look's number and the check's opening time, the generation the issue holds,
-// the look id and the task checkTask writes now, from the record's last wake (LastWakeKind,
-// LastWakeDetail) and its last mark (Last), with the mark of the new task of an open look
-// (record.SuperviseRequest.LookReissue). Where the issue's newest read of its checks is not
-// usable, the task names why, and a fresh read is asked for before that row, as startLook asks
-// for it (lookChecks). The look keeps its number, its wake and its bound: the check_look row its
-// start queued still ends it. The new task takes the place of the old one,
-// which gives no look id, or one that is not the current look's, and so never holds (supervise's
-// queue and its send), and the old start row finishes at its fence for the same reason (the
-// outbox's checkLookHolds). An ordinary rerun's old look finishes there too. A bound reassessment
-// of the current next change may deliver its repaired task. A start row so marked that meets a
-// hold of the operator's or the controller's waits for the resume, as a phase start does, and does
-// not end the look (the outbox's start executor).
-//
-// An open look with an id of its own, of an issue whose work does not run again or whose
-// current change it reassesses (record.ProductionCheck.Reassesses), gets a new id and the same
-// start row if its saved task cannot be sent (lookTaskRepairReason). A rollback can leave a task
-// with a stale id or none. A task on a claim that cannot report the look is also unusable.
-// The new task uses the remaining time of the same look. An ordinary rerun's old look keeps its id:
-// checking role can hold that id from the look's task and report with it while the run holds the
-// issue (decision 7 of dispatch://INFRA-3518). Its leave, however it reaches the record (the
-// listing's reconcile after this pass among them), closes its check as not run
-// (closeCheckOfARunThatLeft), and so does its next merge, as replaced by that merge, as the merge
-// stands it in verifying (closeEarlierCheck), since this pass
-// gives the check, which the way back left with no generation, the issue's generation less one
-// (bootGeneration), so no open look of it is left that needs a task.
-//
-// An open check with no generation (record.ProductionCheck.OpenedGeneration is 0), which an older
-// binary opened or the way back left, gets one, read from its issue as the record holds it before
-// the reconcile (bootGeneration), so a leave's test of whether the issue ran again (ranAgain)
-// reads it from the first fact on.
-//
-// Its journal names each check it changed by its issue and its look, and never the look id or the
-// task (R3 of dispatch://INFRA-3518).
 func (e *Engine) RepairOpenChecks(ctx context.Context, tx pgx.Tx) (looks, generations int, err error) {
 	open, err := e.store.OpenProductionChecks(ctx, tx)
 	if err != nil {

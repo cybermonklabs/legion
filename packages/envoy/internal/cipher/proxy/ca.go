@@ -1,13 +1,3 @@
-// packages/envoy/internal/cipher/proxy/ca.go
-// The proxy's certificate authority: the certificate a broker pod signs each bound host's leaf
-// with, and the leaf itself, so the command's own TLS verification holds while the proxy reads
-// the request. The certificate is the pod's intermediate, which the pod asks Certificate
-// Authority Service for with a key it makes in memory (intermediate.go, BROKER_PROXY_CA_POOL),
-// or the certificate and key the deployment mounts (BROKER_AIRLOCK_CA_CERT_FILE,
-// BROKER_AIRLOCK_CA_KEY_FILE): an intermediate and its chain, or a self-signed root. A command
-// trusts the root of that chain and nothing else about the proxy, which is why a certificate
-// this authority could not sign a trusted leaf with is refused here rather than found out by the
-// first command that dials a bound host.
 package proxy
 
 import (
