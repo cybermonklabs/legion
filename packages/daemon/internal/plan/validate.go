@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/blockref"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -20,11 +21,11 @@ import (
 // word of at most MostQuotedBytes (quoted), a list of at most MostReasons ids (listed) and a chain
 // of at most MostReasons needs, of two ids each (chainOf).
 
-// Refusals is every reason Legion does not take p: Supported's, what this release does not carry
-// out yet, then Validate's, what no release can. Each check bounds its own kinds (reasons), and the
-// two share none, so joining their reasons bounds each kind of the refusal. Every caller that takes
-// or refuses a plan reads it here: register_plan, the configuration loader's check of a project's
-// default steps, and CanMoveBack.
+// Refusals is every reason Legion does not take p whatever the plan in force: Supported's, what
+// this release does not carry out yet, then Validate's, what no release can. Each check bounds its
+// own kinds (reasons), and the two share none, so joining their reasons bounds each kind of the
+// refusal. Every caller that takes or refuses a plan reads it here: register_plan, whose workflow
+// then judges attestation (UnattestedSince), the loader's check of default steps, and CanMoveBack.
 func Refusals(p Plan, d Deployment) []Refusal {
 	return append(Supported(p, d), Validate(p, d)...)
 }
@@ -132,6 +133,7 @@ const (
 	longKey
 	joinKey
 	needsItself
+	unattested
 	causes // how many kinds there are
 )
 
@@ -169,6 +171,7 @@ var causeWords = [causes]string{
 	longKey:                "keys longer than an agent's name",
 	joinKey:                "keys that two steps of one join name",
 	needsItself:            "sets of tasks that need each other",
+	unattested:             "tasks with a step of the type implementation that no step attests",
 }
 
 // reasons is the reasons of one refusal of a plan, as Supported and Validate find them: of each
@@ -244,12 +247,13 @@ func (r *reasons) refusals() []Refusal {
 // plan defines, refused once for each role at the first step of each task that names it, then each
 // key that two or more steps of one join name (joinKeyReasons); then one cycle of each set of tasks
 // that need each other (cycles), named by its first task in id order with the chain from that
-// task. A type no list holds, and a role with no type or no model, are taken. It refuses no plan
-// for a step the plan lacks, and it holds a role's prompt to no bound of its own. The key of a join
-// is judged here although Supported refuses every public join in this release, so that no release
-// takes such a key. The other refusals of a plan no release carries out need an attribute or a
-// block that Supported refuses in this release, so the release that lifts that refusal adds them
-// here. Its reasons are bounded as reasons bounds each kind.
+// task. A type no list holds, and a role with no type or no model, are taken. It refuses a plan for
+// no step the plan lacks: an implementation task that no step attests is the workflow's to judge
+// against the plan in force (Unattested, UnattestedSince). It holds a role's prompt to no bound of its own.
+// The key of a join is judged here although Supported refuses every public join in this release,
+// so that no release takes such a key. The other refusals of a plan no release carries out need an
+// attribute or a block that Supported refuses in this release, so the release that lifts that
+// refusal adds them here. Its reasons are bounded as reasons bounds each kind.
 func Validate(p Plan, d Deployment) []Refusal {
 	var found reasons
 	if len(p.Tasks) == 0 {
@@ -294,7 +298,7 @@ func Validate(p Plan, d Deployment) []Refusal {
 		for _, word := range task.ElementNeeds {
 			found.add(elementNeed, task.ID, func() string {
 				return fmt.Sprintf("task %s needs %s, which is an element of task %s. "+
-					"Legion does not carry out an element, so a task cannot need one.", task.ID, quoted(word), elements[neededID(word)].Of)
+					"Legion does not carry out an element, so a task cannot need one.", task.ID, quoted(word), elements[blockref.ID(word)].Of)
 			})
 		}
 		for _, word := range task.Unresolved {
@@ -331,6 +335,27 @@ func Validate(p Plan, d Deployment) []Refusal {
 		found.add(needsItself, cycle[0], func() string {
 			return fmt.Sprintf("task %s needs itself: %s.", cycle[0], chainOf(cycle))
 		})
+	}
+	return found.refusals()
+}
+
+// Unattested is each task of p with a step of the type implementation whose work no step attests
+// (unattestedTasks), in task order, bounded as reasons bounds each kind, since each implementation
+// task has at least one attesting step. Each step has the type its role has among the roles of p
+// and d (RolesOf), as for a plan whose steps are all written anew: the configuration loader warns
+// of each in a project's default steps, and the workflow refuses each in a first plan.
+// UnattestedKept judges a plan whose stored steps the workflow keeps, and UnattestedSince a later
+// version against the plan in force.
+func Unattested(p Plan, d Deployment) []Refusal { return UnattestedKept(p, d, nil) }
+
+// UnattestedKept is Unattested where each step of a task kept holds has the type kept gives it, the
+// type stored with the step, which the engine judges it at (record.AttestingStep), and every other
+// step the type its role has. The workflow warns of each in the version in force given again, all
+// of whose stored steps it keeps.
+func UnattestedKept(p Plan, d Deployment, kept StepTypes) []Refusal {
+	var found reasons
+	for _, task := range unattestedTasks(p, RolesOf(p, d), kept) {
+		task.add(p, &found)
 	}
 	return found.refusals()
 }

@@ -136,6 +136,7 @@ func login(ctx context.Context, stdout, stderr io.Writer, approve bool) error {
 		Actor:          machine,
 		Session:        cipherclient.SessionFor(record),
 		HTTP:           cipherclient.HTTPClient(),
+		UserAgent:      brokerUserAgent,
 		ApproveRequest: approve,
 	}
 	client, err := cipherclient.New(cfg)
@@ -413,6 +414,7 @@ func tradeSignIn(ctx context.Context, base cipheraddr.Address, record cipherclie
 		Actor:     machine,
 		Session:   cipherclient.SessionFor(record),
 		HTTP:      cipherclient.HTTPClient(),
+		UserAgent: brokerUserAgent,
 	})
 	if err != nil {
 		return nil, err

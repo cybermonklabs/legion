@@ -321,7 +321,7 @@ func recordAfterARouteMove(t *testing.T, record string) routeMoveRecord {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the route's move: %v", err)
 	}
-	item, err := envelope(updated, "")
+	item, err := envelope(updated, "", nil)
 	if err != nil {
 		t.Fatalf("build issue.updated's envelope: %v", err)
 	}

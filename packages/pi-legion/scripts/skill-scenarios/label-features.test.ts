@@ -319,7 +319,6 @@ function scoredFeatureRun(
     planned: 0,
     declares: {
       fileUnderRoleNameRefusal: false,
-      specWriter: false,
       roleFileConversion: false,
       filePreconditionRefusal: false,
       fileVersionTokens: false,

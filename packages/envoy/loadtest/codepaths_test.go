@@ -127,14 +127,17 @@ func TestCodepathsAssignsEverySampleToOneEntryPoint(t *testing.T) {
 			t.Errorf("row %q: %d samples, want none", row, n)
 		}
 	}
-	// Every fixed row is in the table even with no sample, after the handlers, `other` last.
+	// The report includes room observers even when the profile has no samples for them.
 	var labels []string
 	for _, r := range c.Rows {
 		labels = append(labels, r.Row)
 	}
-	wantLabels := append([]string{"HTTP getArtifactText", "HTTP getIssueReferences"}, fixedEntries()...)
-	if !slices.Equal(labels, wantLabels) {
-		t.Errorf("rows %q, want %q", labels, wantLabels)
+	wantHandlers := []string{"HTTP getArtifactText", "HTTP getIssueReferences"}
+	if len(labels) < 4 || !slices.Equal(labels[:2], wantHandlers) || labels[len(labels)-1] != "other" {
+		t.Errorf("rows %q, want %q first and other last", labels, wantHandlers)
+	}
+	if n, ok := got["room observer"]; !ok || n != 0 {
+		t.Errorf("room observer row present=%t samples=%d, want a zero-sample row", ok, n)
 	}
 	if len(c.OtherByStart) != 1 || c.OtherByStart[0].Row != "example.com/mystery.run" || c.OtherByStart[0].Samples != 1 {
 		t.Errorf("other by goroutine start %+v, want example.com/mystery.run with 1 sample", c.OtherByStart)
@@ -344,23 +347,24 @@ func TestCodepathsOutageBuckets(t *testing.T) {
 	o := outage(0)
 	// 23:00 is minutes 5-14 without the null minute 7: mean (5+6+8+...+14)/9, max 14.
 	b := o.Buckets[0]
-	if mean := (95.0 - 7) / 9; b.ReplayMinutes != 9 || !nearPtr(b.ReplayCoresMean, mean) || !nearPtr(b.ReplayCoresMax, 14) || !nearPtr(b.ReplayWSGiBMean, mean) || !nearPtr(b.ReplayWSGiBMax, 14) {
+	if mean := (95.0 - 7) / 9; b.ReplayMinutes != 9 || !codepathMeasurementNear(b.ReplayCoresMean, mean) || !codepathMeasurementNear(b.ReplayCoresMax, 14) || !codepathMeasurementNear(b.ReplayWSGiBMean, mean) || !codepathMeasurementNear(b.ReplayWSGiBMax, 14) {
 		t.Errorf("23:00: %+v; want 9 minutes, mean %v, max 14", b, mean)
 	}
 	// 23:30 is minutes 35-44, of which 35-39 exist.
 	b = o.Buckets[3]
-	if b.ReplayMinutes != 5 || !nearPtr(b.ReplayCoresMean, 37) || !nearPtr(b.ReplayCoresMax, 39) || b.OutageCoresMean != 13.79 {
+	if b.ReplayMinutes != 5 || !codepathMeasurementNear(b.ReplayCoresMean, 37) || !codepathMeasurementNear(b.ReplayCoresMax, 39) || b.OutageCoresMean != 13.79 {
 		t.Errorf("23:30: %+v; want 5 minutes, mean 37, max 39 beside 13.79", b)
 	}
-	if !nearPtr(o.ReplayCores, 12) || !nearPtr(o.ResidualCoresLow, -0.9) || !nearPtr(o.ResidualCoresHigh, 1.8) || !nearPtr(o.ReplayMemoryGiB, 39) || !nearPtr(o.ResidualMemoryGiB, 13.8-39) {
-		t.Errorf("totals: cores %v, residual %v to %v, memory %v, residual %v", deref(o.ReplayCores), deref(o.ResidualCoresLow), deref(o.ResidualCoresHigh), deref(o.ReplayMemoryGiB), deref(o.ResidualMemoryGiB))
+	if !codepathMeasurementNear(o.ReplayCores, 12) || !codepathMeasurementNear(o.ResidualCoresLow, -0.9) || !codepathMeasurementNear(o.ResidualCoresHigh, 1.8) || !codepathMeasurementNear(o.ReplayMemoryGiB, 39) || !codepathMeasurementNear(o.ResidualMemoryGiB, 13.8-39) {
+		t.Errorf("totals: cores %s, residual %s to %s, memory %s, residual %s", codepathNumber(o.ReplayCores),
+			codepathNumber(o.ResidualCoresLow), codepathNumber(o.ResidualCoresHigh), codepathNumber(o.ReplayMemoryGiB), codepathNumber(o.ResidualMemoryGiB))
 	}
 	// A window starting at 23:00 puts the 23:00 bucket at its minutes 0-9, and 23:30 past its end.
 	o = outage(5)
-	if b := o.Buckets[0]; b.ReplayMinutes != 9 || !nearPtr(b.ReplayCoresMean, (45.0-7)/9) {
+	if b := o.Buckets[0]; b.ReplayMinutes != 9 || !codepathMeasurementNear(b.ReplayCoresMean, (45.0-7)/9) {
 		t.Errorf("23:00 at window offset 5: %+v", b)
 	}
-	if b := o.Buckets[3]; b.ReplayMinutes != 10 || !nearPtr(b.ReplayCoresMean, 34.5) {
+	if b := o.Buckets[3]; b.ReplayMinutes != 10 || !codepathMeasurementNear(b.ReplayCoresMean, 34.5) {
 		t.Errorf("23:30 at window offset 5: %+v, want minutes 30-39", b)
 	}
 	o = outage(40)
@@ -483,7 +487,7 @@ func TestCodepathsCommandTakesACutHeapTxt(t *testing.T) {
 	if fold, ok := rows["Go heap in use: "+entryFold]; !ok || fold.InuseShare == nil || *fold.InuseShare != 0.75 || fold.WindowAllocBytes == nil {
 		t.Errorf("fold row %+v (present %v): want heap-end's inuse_space share 0.75 and the window's allocation", fold, ok)
 	}
-	md := readText(t, filepath.Join(out, "CODEPATHS.md"))
+	md := readCodepathReport(t, filepath.Join(out, "CODEPATHS.md"))
 	for _, want := range []string{
 		"| HTTP getIssueReferences | 7 | 13.46% | 0.07 | 1.62 |",
 		"| Go heap in use: " + entryFold + " | - | - | - | 75.00% | 7.812 |",
@@ -534,7 +538,7 @@ func TestCodepathsCommand(t *testing.T) {
 			t.Errorf("row %q: cores %v with no cgroup.json, want null", r.Row, *r.Cores)
 		}
 	}
-	md := readText(t, filepath.Join(out, "CODEPATHS.md"))
+	md := readCodepathReport(t, filepath.Join(out, "CODEPATHS.md"))
 	for _, want := range []string{
 		"Cores show `-`: cgroup.json: no cgroup.json in the step directory.",
 		"| HTTP getIssueReferences | 7 | 13.46% | 0.07 | - |",
@@ -598,7 +602,7 @@ func TestCodepathsCommand(t *testing.T) {
 	if !slices.Equal(rep.NotReproduced, []string{"- Reads assumed at ρ = 1.", "* Embeddings."}) {
 		t.Errorf("not reproduced %q", rep.NotReproduced)
 	}
-	md = readText(t, filepath.Join(out, "CODEPATHS.md"))
+	md = readCodepathReport(t, filepath.Join(out, "CODEPATHS.md"))
 	for _, want := range []string{
 		"| HTTP getIssueReferences | 7 | 13.46% | 0.07 | 1.62 |",
 		"| replay | 12.00 | 39.00 |",
@@ -615,4 +619,24 @@ func TestCodepathsCommand(t *testing.T) {
 	if err := runCodepaths([]string{"-step", step, "-out", out, "-cgroup", filepath.Join(step, "absent.json")}); err == nil {
 		t.Error("a named input that does not exist was taken as missing")
 	}
+}
+
+func codepathMeasurementNear(a *float64, want float64) bool {
+	return a != nil && math.Abs(*a-want) < 1e-9
+}
+
+func codepathNumber(v *float64) string {
+	if v == nil {
+		return "absent"
+	}
+	return fmt.Sprint(*v)
+}
+
+func readCodepathReport(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
 }

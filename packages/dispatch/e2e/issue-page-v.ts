@@ -34,7 +34,7 @@ import { openPreset } from "./issue-page-i";
  * - **Over the cards** the issue's own row `[data-verification-issue]`, the tree's first row,
  *   holding the summary `[data-verification-summary]` with `[data-verification-covered]`,
  *   `[data-verification-bar]`, `[data-verification-legend]`, `[data-verification-check-legend]`
- *   (one `[data-check-legend-state]` for each of the eight states) and
+ *   (one `[data-check-legend-state]` per check state) and
  *   `[data-verification-commit]`, and the chips `[data-verification-chip]` with `aria-pressed`;
  *   then the table `[data-verification-table]` and its headings `[data-verification-head]`.
  * - **Under a statement's checks** the line `[data-verification-elsewhere]` that counts the
@@ -376,7 +376,7 @@ export async function verificationFrame(page: Page): Promise<VerificationFrame> 
   return read.frame;
 }
 
-/** How many checks the summary's legend counts in each of the eight states, by the state's
+/** How many checks the summary's legend counts in each state, by the state's
  *  token (`data-check-legend-state`); a state whose count it does not draw reads NaN. Fails
  *  where the view draws no card. */
 export async function checkLegendCounts(page: Page): Promise<Record<string, number>> {
