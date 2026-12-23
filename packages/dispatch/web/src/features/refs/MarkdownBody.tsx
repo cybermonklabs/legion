@@ -80,6 +80,36 @@ export function tagHolders(built: Node, identifier: string | undefined): void {
   }
 }
 
+/** Control: the first tagged holder of `root` whose own text can be cut goes into the page with
+ *  the first half of its words, and the rest lands in the same microtask checkpoint, after the
+ *  completion record's observer read the half (observers run in the order they were made, and
+ *  the record's is made by the page's first script) and before any paint of the holder, so before
+ *  its open can end. */
+function holdBackHalf(root: Element): void {
+  for (const holder of root.querySelectorAll("[elementtiming]")) {
+    const words = [...holder.childNodes].find(
+      (node): node is Text => node instanceof Text && node.length > 1
+    );
+    if (words === undefined) continue;
+    const rest = words.splitText(Math.floor(words.length / 2));
+    rest.remove();
+    const land = (): void => {
+      holder.appendChild(rest);
+    };
+    if (holder.isConnected) {
+      queueMicrotask(land);
+      return;
+    }
+    const connected = new MutationObserver(() => {
+      if (!holder.isConnected) return;
+      connected.disconnect();
+      land();
+    });
+    connected.observe(document, { childList: true, subtree: true });
+    return;
+  }
+}
+
 /** The body whole. A task form's comment draws as nothing: the tree serialized is the one
  *  `drawnTree` answers, which is `parsed` itself where nothing of it is hidden. */
 const paintBlock: PaintMarkdown = (
@@ -95,6 +125,7 @@ const paintBlock: PaintMarkdown = (
   element.replaceChildren(fragment);
   finishBlock(element);
   for (const block of element.children) tagHolders(block, identifier);
+  holdBackHalf(element);
 };
 
 /**
@@ -165,6 +196,7 @@ function* buildBlockInSlices(
     yield* appendNode(element, drawn.child(block), engine, identifier);
   }
   finishBlock(element);
+  holdBackHalf(element);
   return element;
 }
 
