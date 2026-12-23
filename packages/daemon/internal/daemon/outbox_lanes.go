@@ -412,7 +412,12 @@ func (r *outbox) runGranted(ctx context.Context, lane *outboxLane, kinds []recor
 			drained = false
 		case ok:
 			later = true
-			*next = clock.AfterFunc(at.Sub(now), func() { r.wakeLaneTimer(lane) })
+			wake := func() { r.wakeLaneTimer(lane) }
+			if lane.key.Lane == record.LaneCorePoint && r.coreClock != nil {
+				*next = r.coreClock.At(at, wake)
+			} else {
+				*next = clock.AfterFunc(at.Sub(now), wake)
+			}
 		}
 	}
 	return drained, later, false

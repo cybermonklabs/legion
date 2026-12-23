@@ -56,7 +56,7 @@ type workflowRuntime struct {
 	admission          *admit.Admission
 	handlers           []intake.Handler
 	dispatch           dispatch.Client
-	// runner is the workflow core's runner (workflowcore.RunnerUnder, under coreLimits), which
+	// runner is the workflow core's runner (workflowcore.Runner, under the default limits), which
 	// decides what a phase worker's completion advances and is told each delivery of a task it owed.
 	runner *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]
 	// startFailures retries observations that could not be stored while leaving the launch free
@@ -277,7 +277,8 @@ type workflowRuntime struct {
 	now func() time.Time
 	// entrySweep is tickEntrySweep's period, zero being entrySweepInterval; a test shortens it
 	// so it waits out its own period rather than the daemon's minute.
-	entrySweep time.Duration
+	entrySweep      time.Duration
+	entrySweepClock legionclock.Clock
 	// lingerWake carries the deadline each admission pass that judges the block reports (admit's
 	// block rule, Admission.Apply), the next moment that block can change with no write, to the
 	// daemon's one timer for it (wakeAtLingerDeadlines); openWorkflow registers it with the
@@ -297,18 +298,11 @@ type workflowRuntime struct {
 	// outboxSweep is how often the outbox sweeps its lanes (overrides.outboxSweep), which attach
 	// hands the outbox (outbox.sweepEvery); zero is outboxLease.
 	outboxSweep time.Duration
-	// coreLimits are the limits the workflow core's composed step runs under (overrides.coreLimits,
-	// which openWorkflow takes before it builds the engine); the zero value is
-	// coredaemon.DefaultLimits.
-	coreLimits coredaemon.Limits
 	// holdWarnAfter and holdWarnEvery bound the watchdog log a hold that never releases gets: zero
 	// means the production defaults. A test shortens both to bound how long the warning takes to
 	// observe.
 	holdWarnAfter, holdWarnEvery time.Duration
-	// reconnectPollInterval and reconnectWarnEvery bound reconnectWatchdog's ticker and how often
-	// it logs while NATS has not reconnected: zero means the production defaults. A test
-	// shortens both to bound how long the warning takes to observe.
-	reconnectPollInterval, reconnectWarnEvery time.Duration
+	reconnectClock               legionclock.Clock
 	// githubAPI is the GitHub REST root the workflow calls: the per-issue read reads under it, and
 	// the outbox's issue_branch rows call under it. Empty, in production, is
 	// https://api.github.com, and a test points it at a stand-in.
@@ -580,10 +574,7 @@ type workflowRuntime struct {
 //
 // run is the id of this daemon run (run's runID), which the boot event the boot's record queues
 // carries (recordBoot).
-//
-// coreLimits are the limits the workflow core's composed step runs under (overrides.coreLimits):
-// the zero value, in production, is coredaemon.DefaultLimits.
-func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run string, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs, coreLimits coredaemon.Limits, quota *gitHubQuotaListener) (opened *workflowRuntime, _ error) {
+func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run string, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs, quota *gitHubQuotaListener) (opened *workflowRuntime, _ error) {
 	if cfg.DispatchURL == "" {
 		return nil, nil
 	}
@@ -652,7 +643,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		mergeStateRunning: map[pullRead]*mergeStateRun{}, baseWake: newWakeSet[string](), etags: githubrest.NewETags(etagBytes),
 		controllerWake: cfg.ControllerWakeInterval, githubAPI: githubAPI, now: clock, graphQLShare: cfg.GitHubGraphQLShare, appCalls: appCalls,
 		defaultBranches: newDefaultBranches(tokens, repos, githubAPI, defaultBranchTTL, time.Now),
-		rates:           rates, receipts: receipts, ownsTransport: ownsTransport, coreLimits: coreLimits,
+		rates:           rates, receipts: receipts, ownsTransport: ownsTransport,
 	}
 	// A read of a default branch GitHub's rate limit refuses, answered from the branch held, is
 	// logged and read again once the limit has passed, wherever it is made.

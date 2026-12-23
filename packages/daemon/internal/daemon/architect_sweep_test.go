@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -81,9 +83,9 @@ func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T)
 	if starts := sweptStarts(t, pool, root.Key); len(starts) != 0 {
 		t.Fatalf("the start rows of %s before the sweep = %+v, want none: the row's own premise", root.Key, starts)
 	}
-
+	clock := clocktest.New(time.Now())
 	w := &workflowRuntime{
-		pool: pool, records: tickRecords(), dispatchProject: sweepProject, bootID: "test-boot", log: log, entrySweep: 10 * time.Millisecond,
+		pool: pool, records: tickRecords(), dispatchProject: sweepProject, bootID: "test-boot", log: log, entrySweepClock: clock,
 	}
 	engine := workflow.New(records, workflow.Config{Project: sweepProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()}, log, w.workflowCore)
@@ -104,8 +106,27 @@ func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T)
 	sweeping, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { w.tickEntrySweep(pg.Worker(sweeping, pg.ClassSupervise)); close(done) }()
-	testwait.Eventually(t, "the sweep to send the architect its entry's work", func() bool { return len(sweptStarts(t, pool, root.Key)) == 1 })
-	first := sweptStarts(t, pool, root.Key)[0]
+	period := entrySweepPeriod(0)
+	armed := func() {
+		t.Helper()
+		next := clock.Now().Add(period)
+		testwait.Until(t, fmt.Sprintf("the sweep's one tick armed for %s", next), func() ([]time.Time, bool) {
+			got := clock.Armed()
+			return got, len(got) == 1 && got[0].Equal(next)
+		})
+	}
+	tick := func() {
+		t.Helper()
+		clock.Advance(period)
+		armed()
+	}
+	armed()
+	tick()
+	starts := sweptStarts(t, pool, root.Key)
+	if len(starts) != 1 {
+		t.Fatalf("the start rows of %s after the first sweep = %+v, want the one that sends the architect its entry's work", root.Key, starts)
+	}
+	first := starts[0]
 	// With the start queued the gate answers that nothing is owed, which is what holds every
 	// later tick back.
 	if owed, err := w.owesEntryWork(pg.Worker(ctx, pg.ClassSupervise)); err != nil || owed {
@@ -113,7 +134,9 @@ func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T)
 			root.Key, owed, err)
 	}
 	// Twenty more periods of the sweep.
-	time.Sleep(20 * w.entrySweep)
+	for range 20 {
+		tick()
+	}
 	stop()
 	testwait.Receive(t, "the entry sweep to stop", done)
 	if n := swept(); n != 1 {
