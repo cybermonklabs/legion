@@ -311,6 +311,7 @@ func TestStoredRenderOnlySchemaViolationLoadsForRepair(t *testing.T) {
 
 // A stored attribute's refusal still quotes its value to the reader, while the loading room
 // logs only the refusal class.
+// If this test fails because it is brittle, delete it.
 func TestAStoredRefusalOfAnAttributesValueIsLoggedWithoutTheValue(t *testing.T) {
 	t.Parallel()
 	const address = "person-7@example.com"

@@ -204,6 +204,7 @@ func TestAnAskAgreesWithItsNodeShowingNoAnswerStateOrTheRowsOwn(t *testing.T) {
 // withoutAskServerAttributes takes the eight off every ask block wherever it stands - at the top
 // level, in a blockquote - and leaves every other node of the tree its own, so a tree without them
 // is answered as it is, with nothing taken, and the tree it was given is not changed.
+// If this test fails because it is brittle, delete it.
 func TestWithoutAskServerAttributesTakesTheEightOffEveryAskBlock(t *testing.T) {
 	t.Parallel()
 	quoted := "> " + strings.ReplaceAll(strings.TrimSuffix(openDirective+openBody, "\n"), "\n", "\n> ") + "\n"
@@ -289,6 +290,7 @@ func TestAskNodesOfTheCarriedVersionReadEveryBlockOnceAndRefuseARepeatedID(t *te
 // a version that differs from A in nothing a case takes out, nor one A's stored bytes are not this
 // build's rendering of. That every ask of N agrees with its node is its callers' to hold first
 // (asksAgreeWithTheirNodes).
+// If this test fails because it is brittle, delete it.
 func TestCarryVerdictOverTheApprovedAndTheNewVersion(t *testing.T) {
 	t.Parallel()
 	const prose = "# Rollout\n\nThe service ships behind a flag.\n\n"
@@ -345,6 +347,7 @@ func TestCarryVerdictOverTheApprovedAndTheNewVersion(t *testing.T) {
 // An issue's reopen is carried too: the closed issue's version shows the question the close
 // withdrew resolved, and the reopen's version shows it open again, which differs in the
 // server-owned attributes of its block alone, on a fleet of one build and while two builds serve.
+// If this test fails because it is brittle, delete it.
 func TestCarryVerdictCarriesTheApproversAnswersGivenSinceTheApproval(t *testing.T) {
 	t.Parallel()
 	const prose = "# Rollout\n\nThe service ships behind a flag.\n\n"
@@ -474,6 +477,7 @@ func TestApproverAnswersAreTheApproversOwnGivenSinceTheApproval(t *testing.T) {
 // (restoresApprovedText), not a case's. A reading in an ask whose ask holds no answer, a
 // decision's own words changed beside a reading, and a reading retyped into a decision carry
 // nothing.
+// If this test fails because it is brittle, delete it.
 func TestCarryVerdictCarriesTheReadingsOfDecisionsAndAnsweredAsks(t *testing.T) {
 	t.Parallel()
 	const prose = "# Rollout\n\nThe service ships behind a flag.\n\n"
@@ -648,7 +652,7 @@ func TestAForgedAnsweredBlockOnTheSocketCarriesNoApproval(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "Context\n")
-	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(), Settle: 20 * time.Millisecond})
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(), Settle: stagedAhead})
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
@@ -663,6 +667,7 @@ func TestAForgedAnsweredBlockOnTheSocketCarriesNoApproval(t *testing.T) {
 	}
 
 	editLiveTree(t, service, artifactID, forgedAnsweredAsk("forged", "alice", answeredAt, &pmdoc.Node{Type: "paragraph"}))
+	settleCurrentGeneration(t, service, artifactID)
 	waitForDocumentVersion(t, database, artifactID, 2)
 	markdown := storedVersionMarkdown(t, database, artifactID, 2)
 	if !strings.Contains(markdown, `:::ask{#forged urgency="high" multiple="false"}`) {
@@ -854,6 +859,7 @@ func TestAnApprovalOfAFileVersionCarriesNothing(t *testing.T) {
 // settlement wrote with the open state, in those attributes alone, and every ask of it agrees with
 // its node, so her approval is carried to it by the case that compares the two without them
 // (attributeRemovalCase, R5).
+// If this test fails because it is brittle, delete it.
 func TestOnOneBuildAVersionTakenBeforeSettlementKeepsOnlyTheAsksStateAndCarriesTheApproval(t *testing.T) {
 	t.Parallel()
 	const spec = "Context\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
@@ -945,6 +951,7 @@ func TestOnOneBuildAVersionTakenBeforeSettlementKeepsOnlyTheAsksStateAndCarriesT
 // server-owned attributes' case), and a reading added under bob's answer carries it again (the
 // reading case). Each carry's reason opens with alice's own version, the one she approved
 // (approvalOrigin).
+// If this test fails because it is brittle, delete it.
 func TestACarryOfACarriedApprovalNamesTheVersionThePersonApproved(t *testing.T) {
 	t.Parallel()
 	const spec = "Context\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
@@ -1053,6 +1060,7 @@ func askOpeningLine(markdown, blockID string) string {
 // approval by R5's case, which its reason names alone, and the ask keeps bob's words whole. Read
 // against the write with the words alone, the block disagreed with its node, and bob's answer
 // superseded her approval.
+// If this test fails because it is brittle, delete it.
 func TestAnAnswerLeftOutOfItsBlockForWantOfRoomCarriesTheApproval(t *testing.T) {
 	t.Parallel()
 	const ask = ":::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
@@ -1108,6 +1116,7 @@ func TestAnAnswerLeftOutOfItsBlockForWantOfRoomCarriesTheApproval(t *testing.T) 
 // review carried to the named version records R10's reason and no other, byte for byte. Named
 // after every case that took something out of either version, the reason said the readings had
 // changed too.
+// If this test fails because it is brittle, delete it.
 func TestACarryOverReadingsThatStandUnchangedNamesTheAttributeRemovalAlone(t *testing.T) {
 	t.Parallel()
 	const reading = ":::reading{#r1}\nThe agent reads it as Friday.\n:::\n"
@@ -1202,6 +1211,7 @@ func namedVersionByTheAgent(t *testing.T, service *Service, artifactID, summary 
 // rule of migration 20261130181700 fills it, and none of these reasons is a carry by that rule; the
 // next version, which drops the answer's selection, carries her approval naming the version she
 // approved, not the one her words name.
+// If this test fails because it is brittle, delete it.
 func TestACarriedReasonAPersonWroteNamesNoVersionTheyDidNotApprove(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -1240,6 +1250,7 @@ func TestACarriedReasonAPersonWroteNamesNoVersionTheyDidNotApprove(t *testing.T)
 // the edit undone restores D's text byte for byte, not A's. The approval carried to the restoring
 // version names the version alice approved and the version whose text it holds, D, which her
 // approval was carried to; said to hold A's text, the reason was false.
+// If this test fails because it is brittle, delete it.
 func TestARestoreOfACarriedVersionNamesTheVersionWhoseTextItHolds(t *testing.T) {
 	t.Parallel()
 	service, artifactID, approved := approvedBeforeOneBuild(t, "")

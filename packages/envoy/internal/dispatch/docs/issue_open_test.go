@@ -420,6 +420,7 @@ func TestABatchStraddlingTheIssuesCloseStoresWhatTheRoomTookInTime(t *testing.T)
 	if through, _, _ := service.roomBatchThrough(artifactID, queued[0], false); through != queued[1].seq {
 		t.Fatalf("the batch of the first keystroke runs through position %d, not the second keystroke's %d: the two are not one run", through, queued[1].seq)
 	}
+	service.hooks.releaseFlushHold(artifactID)
 
 	requireEnds(t, alice, "the gate refused the keystroke alice made after the close and left her browser connected")
 	waitFor(t, roomWait(t), "the batch's admitted prefix to be stored", func() bool {
@@ -444,25 +445,29 @@ func TestABatchStraddlingTheIssuesCloseStoresWhatTheRoomTookInTime(t *testing.T)
 
 func queueAKeystrokeEachSideOfTheClose(t *testing.T, database *store.Store, service *Service, alice *docstest.Peer, artifactID, from string, hold time.Duration) []*queuedClass {
 	t.Helper()
-	if err := service.HoldRoomPersistence(artifactID, hold); err != nil {
+	if err := service.HoldRoomPersistenceUntilFlush(artifactID, hold); err != nil {
 		t.Fatalf("hold the room's appends: %v", err)
 	}
-	writeIssueClosed(t, database, "DOC-1", true)
+	queuedOnRoom := func(want int) []*queuedClass {
+		var queued []*queuedClass
+		waitFor(t, roomWait(t), fmt.Sprintf("%d keystroke(s) to be queued on the room", want), func() bool {
+			if state := service.lockExistingState(artifactID); state != nil {
+				queued = slices.Clone(state.updateClasses)
+				service.unlockState(artifactID, state)
+			}
+			return len(queued) == want
+		})
+		return queued
+	}
 	typeOver(t, alice, from, "typed in time")
-	waitPastCloseMargin(t, database, "DOC-1")
+	queuedOnRoom(1)
 	time.Sleep(closeMargin / 2)
 	typeOver(t, alice, "typed in time", "typed after the close")
-	waitFor(t, roomWait(t), "both keystrokes to be queued on the room", func() bool {
-		state := service.lockExistingState(artifactID)
-		if state == nil {
-			return false
-		}
-		defer service.unlockState(artifactID, state)
-		return len(state.updateClasses) == 2
-	})
-	state := service.lockExistingState(artifactID)
-	queued := slices.Clone(state.updateClasses)
-	service.unlockState(artifactID, state)
+	queued := queuedOnRoom(2)
+	between := queued[0].observed.Add(queued[1].observed.Sub(queued[0].observed) / 2)
+	if _, err := database.Pool.Exec(context.Background(), `update issues set closed_at = $2 where key = $1`, "DOC-1", between.Add(-closeMargin)); err != nil {
+		t.Fatalf("close issue DOC-1 a close margin before the moment between its two keystrokes: %v", err)
+	}
 	return queued
 }
 
@@ -531,6 +536,7 @@ func TestAJoinedFlushTheCloseCutsFailsAndMarksNothing(t *testing.T) {
 		t.Fatalf("the document moved from update %d to %d, want neither keystroke stored: the failed flush left a row behind", head, moved)
 	}
 	requireStillQueuedAndUnstored(t, service, artifactID, queued)
+	service.hooks.releaseFlushHold(artifactID)
 
 	requireEnds(t, alice, "the room's own call refused the keystroke alice made after the close and left her browser connected")
 	if moved := storedHead(t, database, artifactID); moved != head+1 {
@@ -588,6 +594,7 @@ func TestWritingIssueAskStatesOnARunTheCloseCutsStoresNothing(t *testing.T) {
 		t.Fatalf("the store reads %q, want the document as the write found it: a write over a run the close cuts stores nothing", stored)
 	}
 	requireStillQueuedAndUnstored(t, service, artifactID, queued)
+	service.hooks.releaseFlushHold(artifactID)
 
 	requireEnds(t, alice, "the room's own call refused the keystroke alice made after the close and left her browser connected")
 	if moved := storedHead(t, database, artifactID); moved != head+1 {

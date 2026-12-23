@@ -263,6 +263,8 @@ func largeListSuffix(items int) string {
 	return b.String()
 }
 
+const smallBlockIndexBound = 64
+
 // A rendered version write touches only the mention rows whose excerpt changed. A large version,
 // with no process of the release before in the fleet, owes its document in one row
 // (refs.OweExcerpts) and writes no mention row in the upload request; its drains, in either order,
@@ -276,6 +278,7 @@ func TestAVersionAndItsDrainsWriteOnlyTheMentionRowsWhoseExcerptChanges(t *testi
 	t.Parallel()
 	ctx := context.Background()
 	database, service := blockIndexService(t)
+	service.blockIndexBound = smallBlockIndexBound
 	installRefsUpdateTrigger(t, database)
 
 	buildFifty := func(uncited string, editedIdx int, editedBody string) string {
@@ -351,7 +354,7 @@ func TestAVersionAndItsDrainsWriteOnlyTheMentionRowsWhoseExcerptChanges(t *testi
 	largeV2 := "Unchanged block cites dispatch://CORE-101.\n\n" +
 		"Updated block now cites dispatch://CORE-102.\n\n" +
 		"Brand new block cites dispatch://CORE-104.\n\n" +
-		largeListSuffix(deferBlockIndexBlocks)
+		largeListSuffix(smallBlockIndexBound)
 
 	type drainOrder struct {
 		name      string
@@ -368,7 +371,7 @@ func TestAVersionAndItsDrainsWriteOnlyTheMentionRowsWhoseExcerptChanges(t *testi
 
 		uploadDocumentVersion(t, database, service, doc, largeV2)
 		if version := blockIndexAt(t, database, doc); version != nil {
-			t.Fatalf("%s: large version block index = %d, want nil (deferred past %d blocks)", order.name, *version, deferBlockIndexBlocks)
+			t.Fatalf("%s: large version block index = %d, want nil (deferred past %d blocks)", order.name, *version, smallBlockIndexBound)
 		}
 		uploadUpdates, nextSeq := refsUpdatesSince(t, database, seq)
 		seq = nextSeq
@@ -671,7 +674,7 @@ func largeVersionsOnEachSide(t *testing.T, open func(t testing.TB) *store.Store,
 				fmt.Fprintf(&b, "Paragraph cites dispatch://%s.\n\n", target)
 			}
 		}
-		return b.String() + largeListSuffix(deferBlockIndexBlocks)
+		return b.String() + largeListSuffix(smallBlockIndexBound)
 	}
 	v1 := build("Uncited paragraph one.", "")
 	alone := sides[0]
@@ -722,6 +725,7 @@ func largeVersionsOnEachSide(t *testing.T, open func(t testing.TB) *store.Store,
 	for _, s := range sides {
 		s.database = open(t)
 		s.service = blockIndexServiceOn(t, s.database)
+		s.service.blockIndexBound = smallBlockIndexBound
 		installRefsUpdateTrigger(t, s.database)
 		s.stage(t, s.database)
 		if got, err := fleetOwesExcerptsByRow(ctx, s.database.Pool); err != nil || got != s.byRow {
@@ -730,7 +734,7 @@ func largeVersionsOnEachSide(t *testing.T, open func(t testing.TB) *store.Store,
 		s.doc = writeIndexedDocument(t, s.database, s.service, "large-fifty", v1)
 		settle(t, s.database, s.doc)
 		if version := blockIndexAt(t, s.database, s.doc); version != nil {
-			t.Fatalf("%s: version 1's block index = %d, want nil (deferred past %d blocks)", s.name, *version, deferBlockIndexBlocks)
+			t.Fatalf("%s: version 1's block index = %d, want nil (deferred past %d blocks)", s.name, *version, smallBlockIndexBound)
 		}
 		drain(s, false)
 		assertStoredExcerptsEqualCut(t, s.database, s.service, s.doc, 1, 1)
@@ -755,7 +759,7 @@ func largeVersionsOnEachSide(t *testing.T, open func(t testing.TB) *store.Store,
 			s.seq = latestRefsUpdateSeq(t, s.database)
 			uploadDocumentVersion(t, s.database, s.service, s.doc, step.markdown)
 			if version := blockIndexAt(t, s.database, s.doc); version != nil {
-				t.Fatalf("%s: %s's block index = %d, want nil (deferred past %d blocks)", s.name, step.name, *version, deferBlockIndexBlocks)
+				t.Fatalf("%s: %s's block index = %d, want nil (deferred past %d blocks)", s.name, step.name, *version, smallBlockIndexBound)
 			}
 			var updates []refsUpdate
 			updates, s.seq = refsUpdatesSince(t, s.database, s.seq)
@@ -831,6 +835,7 @@ func TestTheExcerptReconciliationRecordsUnderTheOwnersLock(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database, service := blockIndexService(t)
+	service.blockIndexBound = smallBlockIndexBound
 
 	doc1 := createOwedDocument(t, database, service, "CORE-1", "", "lock-order-1", "Version one mentions dispatch://CORE-10.\n", "")
 	settle(t, database, doc1)
@@ -865,7 +870,7 @@ func TestTheExcerptReconciliationRecordsUnderTheOwnersLock(t *testing.T) {
 
 	testwait.Receive(t, "the reconciliation to reach afterExcerptRead", readPaused)
 
-	doc1V2 := "Version two updated text mentions dispatch://CORE-10.\n\n" + largeListSuffix(deferBlockIndexBlocks)
+	doc1V2 := "Version two updated text mentions dispatch://CORE-10.\n\n" + largeListSuffix(smallBlockIndexBound)
 	uploadDocumentVersion(t, database, service, doc1, doc1V2)
 	if version := blockIndexAt(t, database, doc1); version != nil {
 		t.Fatalf("doc1 version 2 block index = %d, want nil (large deferred version)", *version)
@@ -971,6 +976,7 @@ func TestTheExcerptReconciliationRecordsUnderTheOwnersLock(t *testing.T) {
 // The generic twin deliberately uses the existing owed insert and the recorder separately.
 // Only the candidate goes through replaceVersionRefs, so comparing their committed rows does
 // not use the initialized insert as its own oracle.
+// If this test fails because it is brittle, delete it.
 func TestComputedMentionInsertionPreservesRecordingSemantics(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

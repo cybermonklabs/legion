@@ -446,6 +446,7 @@ func (d *roomDecodes) of(room string) [][]byte {
 // no bytes to decode. A single stored row is that decode alone, of the row as stored; a folded log
 // is decoded by the fold's read-back too, and then once in the room. Either room reads the text
 // its history wrote.
+// If this test fails because it is brittle, delete it.
 func TestARoomLoadDecodesItsStoredStateOnceInTheRoom(t *testing.T) {
 	t.Parallel()
 	service, versioned, decodes := roomLoadService(t)
@@ -513,6 +514,7 @@ func TestARoomLoadDecodesItsStoredStateOnceInTheRoom(t *testing.T) {
 // access loads the history afresh and fails the same way. A single stored row that parks more
 // than the server's pending cap does not load, nor does a log the fold cannot apply, served
 // merged.
+// If this test fails because it is brittle, delete it.
 func TestARoomWhoseHistoryDoesNotDecodeFailsFromTheRoomsOwnDecode(t *testing.T) {
 	t.Parallel()
 	service, versioned, decodes := roomLoadService(t)

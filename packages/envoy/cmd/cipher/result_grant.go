@@ -88,9 +88,6 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	subject := &runIdentity{Source: source}
-	// The trade sends over http.DefaultTransport with a record of each TLS handshake timeout it
-	// meets (tlsTimeouts), on a client with no bound of its own, as http.DefaultClient has
-	// none: ctx below bounds the call.
 	recorded := &http.Client{Transport: tlstimeout.Transport(http.DefaultTransport, tlsTimeouts)}
 	client, err := cipherclient.New(cipherclient.Config{
 		BrokerURL: base, Key: key, Subject: subject, NoLauncherCredential: true,
@@ -120,23 +117,16 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 	dispatchURL := os.Getenv("DISPATCH_URL")
 	host := dispatchHost(dispatchURL)
 	if !proxyrules.HostBound(hosts, host) {
-		// No host of the broker's answer goes in this line: it prints before the mask, on stderr,
-		// which a GitHub job's log shows, so such a host could write a workflow command there or
-		// show the placeholder unmasked.
 		fmt.Fprintf(stderr, "agent-secrets result-grant: DISPATCH_URL names %s, which the airlock does not bind, so the command's writes would go around it; nothing was run\n",
 			redact.OneLine(cmp.Or(host, "no host")))
 		return 1
 	}
 	if !throughTheProxy(dispatchURL) {
-		// The child's HTTPS_PROXY covers https alone, and the proxy reads a bound host on 443
-		// alone: an http URL would send the placeholder in the clear straight to the host, and
-		// another port would tunnel the write past the proxy's checks.
 		fmt.Fprintf(stderr, "agent-secrets result-grant: DISPATCH_URL names %s, which the airlock binds, but not as https on port 443, the one way the command's writes go through the airlock's proxy; otherwise they would go around it; nothing was run\n",
 			redact.OneLine(host))
 		return 1
 	}
 	if os.Getenv("GITHUB_ACTIONS") == "true" {
-		// Either credential could appear in the child's output, including in a proxy error.
 		fmt.Fprintf(stdout, "::add-mask::%s\n", grant.Placeholder)
 		if grant.Release.ProxyPassword != grant.Placeholder {
 			fmt.Fprintf(stdout, "::add-mask::%s\n", grant.Release.ProxyPassword)
@@ -144,16 +134,6 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 		proxyBasic := base64.StdEncoding.EncodeToString([]byte(cipheraddr.AirlockProxyUser + ":" + grant.Release.ProxyPassword))
 		fmt.Fprintf(stdout, "::add-mask::%s\n", proxyBasic)
 	}
-	// The command gets the placeholder and no identity of the run's own: buildChildEnv drops
-	// every AGENT_SECRETS_* variable but sessionIdentityVars, AGENT_SECRETS_MACHINE_IDENTITY
-	// among them, which would let an `agent-secrets` the command runs trade the run's token again,
-	// and GitHub's OIDC token request is dropped here (oidcRequestVars), with which the command could
-	// ask GitHub for the run's token itself. Its one name goes in its environment by the exec form's
-	// variable rule (releasedVariables), and it is released no value, so the trust decided and
-	// written is its inherited environment's with the placeholder in it, as the exec form decides it
-	// (prepareProxyTrustForCommand). Its git takes the run's proxy for the hosts the results name
-	// binds, as the exec form's does (gitProxyPairs), so a git call of the command to Dispatch goes
-	// through the proxy as its HTTPS_PROXY says.
 	environ := slices.DeleteFunc(os.Environ(), func(variable string) bool {
 		name, _, _ := strings.Cut(variable, "=")
 		return slices.Contains(oidcRequestVars, name)

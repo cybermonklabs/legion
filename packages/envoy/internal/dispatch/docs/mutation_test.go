@@ -141,7 +141,7 @@ func TestSeedTextRollsBackWithCreatingTransaction(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
-	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(), Settle: 20 * time.Millisecond})
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 
 	tx, err := database.Pool.Begin(context.Background())
@@ -275,8 +275,7 @@ func TestReplaceTextWithTransactionRollsBackUpdate(t *testing.T) {
 }
 func TestTransactionalApplySchedulesSettlementAfterCommit(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = 20 * time.Millisecond
+	service, artifactID, fake := newFakeSettleService(t)
 	seedServiceText(t, service, artifactID, "before")
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
@@ -292,6 +291,8 @@ func TestTransactionalApplySchedulesSettlementAfterCommit(t *testing.T) {
 	}
 	service.ScheduleSettlement(artifactID)
 	ledger.publish()
+	fake.AwaitArmedAt(t, "the settlement scheduled after the commit", fake.Now().Add(service.settle))
+	fake.Advance(service.settle)
 	version := waitForDocumentVersion(t, service.store, artifactID, 2)
 	if len(version.Authors) != 1 || version.Authors[0].ID != "session-0123456789abcdef" {
 		t.Fatalf("settled transactional version authors = %#v", version.Authors)
