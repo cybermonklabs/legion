@@ -17,6 +17,7 @@ import {
 } from "@legion/cipher-client/wire";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
+import { useHttpFixture } from "../../test/http-fixture";
 import { consumerDelivery } from "../../test/subscribe-answer";
 import { brokerCredential, brokerTokenFor, forgetBrokerSession } from "../broker-credential";
 import { type DispatchEnvironment, dispatchSettings } from "../dispatch-config";
@@ -30,6 +31,8 @@ setDefaultTimeout(HANG_GUARD_MS);
 
 const { noFile, podEnvironment, projectedToken, servers, stubBroker, stubDispatch, tempDir } =
   brokerStandIns("broker-credential");
+const serveSessionBroker = useHttpFixture();
+const serveSessionListener = useHttpFixture();
 
 const PERSON_TOKEN = fixtureSecret("dsp");
 
@@ -480,9 +483,7 @@ test("the listener takes the same credential, and a configured bearer still wins
 function sessionBroker(): { url: string; sessions: string[]; sessionOf: Map<string, string> } {
   const sessions: string[] = [];
   const sessionOf = new Map<string, string>();
-  const server = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
+  const url = serveSessionBroker({
     fetch: async (request) => {
       const session = new URLSearchParams(await request.text()).get("session") ?? "";
       sessions.push(session);
@@ -496,8 +497,7 @@ function sessionBroker(): { url: string; sessions: string[]; sessionOf: Map<stri
       });
     },
   });
-  servers.push(server);
-  return { url: `http://127.0.0.1:${server.port}`, sessions, sessionOf };
+  return { url, sessions, sessionOf };
 }
 
 interface Acted {
@@ -511,9 +511,7 @@ function sessionBoundListener(sessionOf: ReadonlyMap<string, string>): {
   acted: Acted[];
 } {
   const acted: Acted[] = [];
-  const server = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
+  const url = serveSessionListener({
     fetch: async (request) => {
       const token = (request.headers.get("Authorization") ?? "").replace(/^DPoP /, "");
       const sent: unknown = JSON.parse(await request.text());
@@ -536,8 +534,7 @@ function sessionBoundListener(sessionOf: ReadonlyMap<string, string>): {
       });
     },
   });
-  servers.push(server);
-  return { url: `http://127.0.0.1:${server.port}`, acted };
+  return { url, acted };
 }
 
 test("a role handed back for the session this process left presents that session's credential", async () => {

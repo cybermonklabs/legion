@@ -11,6 +11,7 @@ import {
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { refusingOrigin } from "@legion/test-fixtures/refused-port";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { Socket } from "bun";
 import { keyedLayer, keyInFlight } from "../../test/keyed-layer";
@@ -480,9 +481,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
   });
 
   test("a write whose connection was refused prints no write_outcome_unknown", async () => {
-    const closed = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
-    const url = `http://127.0.0.1:${closed.port}`;
-    closed.stop(true);
+    const url = refusingOrigin();
     const { code, stdout, stderr } = await runJob(
       record,
       { ...jobEnvironment(), DISPATCH_URL: url },

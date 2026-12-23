@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, jest, test } from "bun:test";
-import { type AddressInfo, createServer, type Socket } from "node:net";
+import type { Socket } from "node:net";
 import {
   BrokerRefusedError,
   RegistrationPendingError,
@@ -18,6 +18,7 @@ import { turn } from "@legion/test-fixtures/fake-clock";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { hang, type KeyedLayerOptions, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
+import { useTcpFixture } from "../../test/tcp-fixture";
 import { bearerCredential, type RequestCredential } from "../bearer";
 import {
   AirlockTunnelRefusedError,
@@ -2331,16 +2332,13 @@ function answerOn(socket: Socket, status: number, body: unknown, key?: string): 
 }
 
 const WINDOW = 1 << 20;
+const serve = useTcpFixture();
 
 async function socketDispatch(intakes: readonly Intake[]) {
   const writes: Taken[] = [];
   const paused: (() => void)[] = [];
   const waiting = new Set<() => void>();
-  const sockets = new Set<Socket>();
-  const server = createServer((socket) => {
-    sockets.add(socket);
-    socket.on("error", () => {});
-    socket.on("close", () => sockets.delete(socket));
+  const { url, close } = await serve((socket) => {
     let head = Buffer.alloc(0);
     let taken: Taken | undefined;
     let intake: Intake = "full";
@@ -2386,10 +2384,6 @@ async function socketDispatch(intakes: readonly Intake[]) {
       }
     });
   });
-  const { promise: listening, resolve } = Promise.withResolvers<void>();
-  server.listen(0, "127.0.0.1", resolve);
-  await listening;
-  const { port } = server.address() as AddressInfo;
 
   async function took(attempt: string, bytes: number, signal: AbortSignal) {
     while ((writes.find((write) => write.attempt === attempt)?.received ?? 0) < bytes) {
@@ -2405,7 +2399,7 @@ async function socketDispatch(intakes: readonly Intake[]) {
 
   let attempts = 0;
   return {
-    url: `http://127.0.0.1:${port}`,
+    url,
     writes,
     paused,
     fetch: ((input: Parameters<typeof fetch>[0], init?: RequestInit) => {
@@ -2438,10 +2432,7 @@ async function socketDispatch(intakes: readonly Intake[]) {
       });
       return fetch(input, { ...init, headers, body: windowed });
     }) as typeof fetch,
-    close(): void {
-      for (const socket of sockets) socket.destroy();
-      server.close();
-    },
+    close,
   };
 }
 

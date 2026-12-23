@@ -1,15 +1,9 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import type { IssueSteps, StepRecord } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import {
-  type FakeDispatchFetch,
-  type FakeDispatchOptions,
-  type FakeDispatchServer,
-  fakeDispatchFetch,
-  startFakeDispatch,
-} from "../../test/fake-dispatch";
+import { type FakeDispatchFetch, fakeDispatchFetch } from "../../test/fake-dispatch";
 import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
 import { executeDispatchTool } from "../dispatch-execute";
@@ -930,24 +924,14 @@ describe("dispatch steps", () => {
 
 describe("dispatch steps on the command line", () => {
   const makeDirectory = temporaryDirectories("dispatch-steps");
-  const servers: FakeDispatchServer<unknown>[] = [];
-  afterEach(() => {
-    for (const server of servers.splice(0)) server.stop();
-  });
-
+  const origin = "http://dispatch.test";
   let stateDir = "";
   beforeEach(() => {
     stateDir = makeDirectory();
   });
 
-  function dispatchServing(options: FakeDispatchOptions): FakeDispatchServer<unknown> {
-    const server = startFakeDispatch(options);
-    servers.push(server);
-    return server;
-  }
-
   async function run(
-    server: FakeDispatchServer<unknown>,
+    server: FakeDispatchFetch,
     argv: readonly string[]
   ): Promise<{ code: number; stdout: string }> {
     let stdout = "";
@@ -957,7 +941,7 @@ describe("dispatch steps on the command line", () => {
         HOME: stateDir,
         DISPATCH_HOST: "omp",
         DISPATCH_SESSION_ID: "ses-1",
-        DISPATCH_URL: server.url,
+        DISPATCH_URL: origin,
         DISPATCH_TOKEN: fixtureSecret("dsp"),
         DISPATCH_STATE_DIR: stateDir,
       },
@@ -968,6 +952,7 @@ describe("dispatch steps on the command line", () => {
         stderr: () => {},
         readText: (path) => readFileSync(path, "utf-8"),
         cwd: stateDir,
+        fetchImpl: server.fetchImpl,
       }
     );
     return { code, stdout };
@@ -983,13 +968,13 @@ describe("dispatch steps on the command line", () => {
       ["steps", "LEG-1"],
     ]) {
       const label = argv.join(" ");
-      const server = dispatchServing({ routes: { [STEPS_PATH]: answer } });
+      const server = fakeDispatchFetch({ routes: { [STEPS_PATH]: answer } });
 
       const { code, stdout } = await run(server, argv);
 
       expect(code, label).toBe(0);
       expect(
-        server.reads.map((url) => url.pathname),
+        server.calls.map(({ url }) => url.pathname),
         label
       ).toEqual([STEPS_PATH]);
       expect(stdout, label).toContain(
@@ -1003,7 +988,7 @@ describe("dispatch steps on the command line", () => {
   });
 
   test("an issue with no plan and no step exits 0 and prints 0 steps in 0 tasks", async () => {
-    const server = dispatchServing({ routes: { [STEPS_PATH]: { issue: "LEG-1", tasks: [] } } });
+    const server = fakeDispatchFetch({ routes: { [STEPS_PATH]: { issue: "LEG-1", tasks: [] } } });
 
     const { code, stdout } = await run(server, ["steps", "--issue", "LEG-1"]);
 
@@ -1012,12 +997,12 @@ describe("dispatch steps on the command line", () => {
   });
 
   test("a refusal of the read exits 1 with the refusal, and prints no steps", async () => {
-    async function refused(server: FakeDispatchServer<unknown>, label: string, refusal: string) {
+    async function refused(server: FakeDispatchFetch, label: string, refusal: string) {
       const { code, stdout } = await run(server, ["steps", "--issue", "LEG-1"]);
 
       expect(code, label).toBe(1);
       expect(
-        server.reads.map((url) => url.pathname),
+        server.calls.map(({ url }) => url.pathname),
         label
       ).toEqual([STEPS_PATH]);
       expect(stdout, label).toContain(refusal);
@@ -1028,11 +1013,13 @@ describe("dispatch steps on the command line", () => {
       [401, "UNAUTHORIZED", "invalid bearer token"],
       [500, "INTERNAL", "internal server error"],
     ] as const) {
-      const server = dispatchServing({ handler: () => Response.json({ code, error }, { status }) });
+      const server = fakeDispatchFetch({
+        handler: () => Response.json({ code, error }, { status }),
+      });
       await refused(server, String(status), `${code}: ${error}`);
     }
 
-    const page = dispatchServing({
+    const page = fakeDispatchFetch({
       handler: () =>
         new Response("<html><body><h1>502 Bad Gateway</h1></body></html>", {
           status: 502,
@@ -1043,7 +1030,7 @@ describe("dispatch steps on the command line", () => {
     await refused(
       page,
       "502 page",
-      `HTTP_502: GET ${page.url}${STEPS_PATH} answered 502 Bad Gateway with a body that is not ` +
+      `HTTP_502: GET ${origin}${STEPS_PATH} answered 502 Bad Gateway with a body that is not ` +
         `Dispatch's error JSON ("502 Bad Gateway"), which looks like a proxy or gateway page ` +
         "rather than Dispatch's own answer, so a retry may succeed."
     );
@@ -1051,14 +1038,14 @@ describe("dispatch steps on the command line", () => {
 
   test("a key Dispatch does not hold fails as dispatch read fails for it, and prints no steps", async () => {
     async function runUnknown(argv: readonly string[]) {
-      const server = dispatchServing({
+      const server = fakeDispatchFetch({
         handler: (call) =>
           asksWhoami(call.url.pathname)
             ? Response.json(WHOAMI_NO_CUT)
             : Response.json({ code: "NOT_FOUND", error: "not found" }, { status: 404 }),
       });
       const { code, stdout } = await run(server, argv);
-      return { code, stdout, reads: server.reads.map((url) => url.pathname) };
+      return { code, stdout, reads: server.calls.map(({ url }) => url.pathname) };
     }
 
     const steps = await runUnknown(["steps", "--issue", "LEG-999"]);

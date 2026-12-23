@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { IDEMPOTENCY_KEY_HEADER, type IssueSummary, type OpenAsk } from "@legion/contracts";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { readStandinBody } from "@legion/test-fixtures/standin-body";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled } from "@legion/test-fixtures/wait";
 import { routeAnswer } from "../../test/route-answers";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
@@ -137,7 +139,7 @@ afterAll(() => server?.stop(true));
 
 async function run(
   flags: readonly string[] = [],
-  options: { host?: "omp" | "claude" } = {}
+  options: { host?: "omp" | "claude"; entryBoundary?: boolean } = {}
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   const env = {
     HOME: home,
@@ -150,6 +152,30 @@ async function run(
     DISPATCH_SESSION_ID: SESSION,
     CLAUDE_CODE_SESSION_ID: SESSION,
   };
+  if (options.entryBoundary) {
+    const entry = resolve(import.meta.dir, "../../bin/dispatch.ts");
+    const child = Bun.spawn([process.execPath, entry, "next-issue", ...flags], {
+      cwd: home,
+      env: { ...env, ...bunCacheOff },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    try {
+      const [code, stdout, stderr] = await settled(
+        "the dispatch process's exit and output",
+        Promise.all([
+          child.exited,
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+        ])
+      );
+      return { code, stdout, stderr };
+    } finally {
+      if (child.exitCode === null) child.kill();
+      await child.exited;
+    }
+  }
   let stdout = "";
   let stderr = "";
   const code = await runDispatchCli(["next-issue", ...flags], env, {
@@ -229,7 +255,10 @@ describe("dispatch next-issue through the real CLI", () => {
 
   test("--json prints the complete answer, including future fields, without host truncation", async () => {
     answer = { ...(ranked(["CORE-1"]) as object), future: { text: "x".repeat(30_000) } };
-    const result = await run(["--project", "CORE", "--json"], { host: "claude" });
+    const result = await run(["--project", "CORE", "--json"], {
+      host: "claude",
+      entryBoundary: true,
+    });
     expect(result.code).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual(answer);
     expectRankRequest(["CORE-1"]);

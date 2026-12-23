@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import {
   type FinishedIssue,
@@ -11,11 +11,7 @@ import {
 } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import {
-  type FakeDispatchServer,
-  fakeDispatchFetch,
-  startFakeDispatch,
-} from "../../test/fake-dispatch";
+import { type FakeDispatchFetch, fakeDispatchFetch } from "../../test/fake-dispatch";
 import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
 import { executeDispatchTool } from "../dispatch-execute";
@@ -645,32 +641,21 @@ describe("dispatch plans", () => {
 
 describe("dispatch plans on the command line", () => {
   const makeDirectory = temporaryDirectories("dispatch-plans");
-  const servers: FakeDispatchServer<unknown>[] = [];
-  afterEach(() => {
-    for (const server of servers.splice(0)) server.stop();
-  });
-
   let stateDir = "";
   beforeEach(() => {
     stateDir = makeDirectory();
   });
 
-  function dispatchServing(): FakeDispatchServer<unknown> {
+  function dispatchServing(): FakeDispatchFetch {
     const infra: ProjectPlans = { project: "INFRA", issues: [ratedOnce, unrated] };
     const acme: ProjectPlans = { project: "ACME", issues: [otherProject] };
-    const server = startFakeDispatch({
+    return fakeDispatchFetch({
       routes: { [plansPath("INFRA")]: infra, [plansPath("ACME")]: acme },
     });
-    servers.push(server);
-    return server;
-  }
-
-  function readsSince(server: FakeDispatchServer<unknown>, before: number): string[] {
-    return server.reads.slice(before).map((url) => `${url.pathname}${url.search}`);
   }
 
   async function run(
-    server: FakeDispatchServer<unknown>,
+    server: FakeDispatchFetch,
     argv: readonly string[],
     session: Readonly<Record<string, string>> = {}
   ): Promise<{ code: number; stdout: string }> {
@@ -681,7 +666,7 @@ describe("dispatch plans on the command line", () => {
         HOME: stateDir,
         DISPATCH_HOST: "omp",
         DISPATCH_SESSION_ID: "ses-1",
-        DISPATCH_URL: server.url,
+        DISPATCH_URL: "http://dispatch.test",
         DISPATCH_TOKEN: TOKEN,
         DISPATCH_STATE_DIR: stateDir,
         ...session,
@@ -693,6 +678,7 @@ describe("dispatch plans on the command line", () => {
         stderr: () => {},
         readText: (path) => readFileSync(path, "utf-8"),
         cwd: stateDir,
+        fetchImpl: server.fetchImpl,
       }
     );
     return { code, stdout };
@@ -722,11 +708,11 @@ describe("dispatch plans on the command line", () => {
     ] as const) {
       for (const session of sessions) {
         const label = `${project} ${JSON.stringify(session)}`;
-        const before = server.reads.length;
+        const before = server.paths.length;
 
         const { code, stdout } = await run(server, ["plans", "--project", project], session);
 
-        expect(readsSince(server, before), label).toEqual([
+        expect(server.paths.slice(before), label).toEqual([
           `/api/v1/projects/${project}/plans?${DEFAULT_QUERY}`,
         ]);
         expect(code, label).toBe(0);
@@ -749,11 +735,11 @@ describe("dispatch plans on the command line", () => {
       ],
     ];
     for (const [bounds, query] of cases) {
-      const before = server.reads.length;
+      const before = server.paths.length;
 
       const { code } = await run(server, ["plans", "--project", "INFRA", ...bounds]);
 
-      expect(readsSince(server, before), bounds.join(" ")).toEqual([
+      expect(server.paths.slice(before), bounds.join(" ")).toEqual([
         `/api/v1/projects/INFRA/plans${query}`,
       ]);
       expect(code, bounds.join(" ")).toBe(0);
@@ -764,11 +750,11 @@ describe("dispatch plans on the command line", () => {
   test("a project that is not a key is refused once, sending nothing, exit 2", async () => {
     const server = dispatchServing();
     for (const session of sessions) {
-      const before = server.reads.length;
+      const before = server.paths.length;
 
       const { code, stdout } = await run(server, ["plans", "--project", "infra"], session);
 
-      expect(readsSince(server, before), JSON.stringify(session)).toEqual([]);
+      expect(server.paths.slice(before), JSON.stringify(session)).toEqual([]);
       expect(code, JSON.stringify(session)).toBe(2);
       expect(stdout, JSON.stringify(session)).toContain(
         "dispatch plans was not called: 1 problem\n"

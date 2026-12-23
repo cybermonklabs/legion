@@ -12,7 +12,8 @@ import * as path from "node:path";
 import { stubDeviceLoginBroker } from "@legion/cipher-client/test/device-logins";
 import { DISPATCH_READ_ONLY_TOKEN } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { type FakeDispatchCall, startFakeDispatch } from "../../test/fake-dispatch";
+import type { FakeDispatchCall } from "../../test/fake-dispatch";
+import { useHttpFixture } from "../../test/http-fixture";
 import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { runDispatchCli } from "../dispatch-cli";
@@ -24,6 +25,8 @@ import { brokerStandIns } from "./broker-stand-ins";
 import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const { servers, tempDir, stubBroker } = brokerStandIns("dispatch-token-files");
+const serveDispatch = useHttpFixture();
+const serveListener = useHttpFixture();
 
 const TOKEN_FILE = "DISPATCH_BROKER_TOKEN_FILE";
 const KEY_FILE = "DISPATCH_BROKER_DPOP_KEY_FILE";
@@ -97,7 +100,7 @@ const READS: Readonly<Record<string, unknown>> = {
   "/api/v1/references": { node: { kind: "issue", id: "DSP-1" }, edges: [] },
 };
 
-function dispatchAnswer(call: FakeDispatchCall): Response {
+function dispatchAnswer(call: Pick<FakeDispatchCall, "method" | "url">): Response {
   const { pathname } = call.url;
   const read = READS[pathname];
   if (call.method === "GET" && read !== undefined) return Response.json(read);
@@ -122,8 +125,9 @@ function dispatchAnswer(call: FakeDispatchCall): Response {
 
 function standInDispatch(): { readonly url: string; readonly presented: Presented[] } {
   const presented: Presented[] = [];
-  const server = startFakeDispatch({
-    handler: (call) => {
+  const url = serveDispatch({
+    fetch: (request) => {
+      const call = { method: request.method, url: new URL(request.url), headers: request.headers };
       presented.push(presentedOf(call));
       return keyedLayer((_url: string, _init: RequestInit) => dispatchAnswer(call))(
         String(call.url),
@@ -131,15 +135,12 @@ function standInDispatch(): { readonly url: string; readonly presented: Presente
       );
     },
   });
-  servers.push(server);
-  return { url: server.url, presented };
+  return { url, presented };
 }
 
 function standInListener(): { readonly url: string; readonly presented: Presented[] } {
   const presented: Presented[] = [];
-  const server = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
+  const url = serveListener({
     fetch: (request) => {
       presented.push(
         presentedOf({ method: request.method, url: new URL(request.url), headers: request.headers })
@@ -147,8 +148,7 @@ function standInListener(): { readonly url: string; readonly presented: Presente
       return Response.json({ session_id: "ses-1", machine_id: "m", dir: "/", topics: [] });
     },
   });
-  servers.push(server);
-  return { url: `http://127.0.0.1:${server.port}`, presented };
+  return { url, presented };
 }
 
 function newKey(): KeyObject {

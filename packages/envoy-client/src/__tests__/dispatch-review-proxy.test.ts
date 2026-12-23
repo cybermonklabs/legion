@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { createServer } from "node:net";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
+import { useTcpFixture } from "../../test/tcp-fixture";
 import type { ApproveRoute, RequestCredential } from "../bearer";
 import {
   DISPATCH_WRITE_RETRY,
@@ -491,6 +491,8 @@ test("a proxy that refuses the connection on every attempt says the review can b
   expect(message).not.toContain("restart this agent process");
 });
 
+const serve = useTcpFixture();
+
 async function refusingProxy(
   status: number,
   reason: string,
@@ -498,7 +500,7 @@ async function refusingProxy(
 ): Promise<{ readonly url: string; readonly connects: () => number; close(): void }> {
   let connects = 0;
   const body = `airlock: ${code.toLowerCase().replaceAll("_", " ")}\n`;
-  const server = createServer((socket) => {
+  const { url, close } = await serve((socket) => {
     socket.once("data", () => {
       connects += 1;
       socket.end(
@@ -506,11 +508,7 @@ async function refusingProxy(
       );
     });
   });
-  const listening = Promise.withResolvers<void>();
-  server.listen(0, "127.0.0.1", listening.resolve);
-  await listening.promise;
-  const { port } = server.address() as { port: number };
-  return { url: `http://127.0.0.1:${port}`, connects: () => connects, close: () => server.close() };
+  return { url, connects: () => connects, close };
 }
 
 test("a CONNECT the proxy refuses (407 GRANT_NOT_LIVE) is the proxy's refusal: one CONNECT, and nothing reached Dispatch", async () => {

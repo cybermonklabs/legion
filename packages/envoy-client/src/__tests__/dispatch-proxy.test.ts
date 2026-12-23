@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { connect, createServer, type Socket } from "node:net";
+import { connect, type Socket } from "node:net";
 import { dirname, join, posix } from "node:path";
 import { gzipSync } from "node:zlib";
 import {
@@ -12,9 +12,11 @@ import {
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { refusingOrigin } from "@legion/test-fixtures/refused-port";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import { useHttpFixture } from "../../test/http-fixture";
+import { useTcpFixture } from "../../test/tcp-fixture";
 import { bearerCredential } from "../bearer";
 import { cliRefusals, runDispatchCli } from "../dispatch-cli";
 import { commandName } from "../dispatch-command";
@@ -47,11 +49,12 @@ afterEach(async () => {
 
 const makeDirectory = temporaryDirectories("dp");
 
-const { podEnvironment, servers, stubBroker, projectedToken } = brokerStandIns("dispatch-proxy");
+const { podEnvironment, stubBroker, projectedToken } = brokerStandIns("dispatch-proxy");
 const serveBroker = useHttpFixture();
 const serveRefusingBroker = useHttpFixture();
 const serveDispatch = useHttpFixture();
 const serveElsewhere = useHttpFixture();
+const serveRawDispatch = useTcpFixture();
 
 const SESSION = "ses-1";
 
@@ -627,7 +630,6 @@ async function rawDispatch(answers: Readonly<Record<string, readonly Step[]>>) {
   const ended = new Map<string, number>();
   const cutShort: string[] = [];
   const closings: Promise<void>[] = [];
-  const sockets = new Set<Socket>();
   const closedTargets = new Set<string>();
   const passed = (socket: Socket, gate: Gate): Promise<void> => {
     const { promise, resolve } = Promise.withResolvers<void>();
@@ -655,9 +657,7 @@ async function rawDispatch(answers: Readonly<Record<string, readonly Step[]>>) {
       else await passed(socket, step);
     }
   };
-  const server = createServer((socket) => {
-    sockets.add(socket);
-    socket.on("error", () => undefined);
+  const { url } = await serveRawDispatch((socket) => {
     const closing = Promise.withResolvers<void>();
     closings.push(closing.promise);
     let head = Buffer.alloc(0);
@@ -687,29 +687,10 @@ async function rawDispatch(answers: Readonly<Record<string, readonly Step[]>>) {
       });
     });
   });
-  const listening = Promise.withResolvers<void>();
-  server.once("error", listening.reject);
-  server.listen(0, "127.0.0.1", () => listening.resolve());
-  await listening.promise;
-  servers.push({
-    stop: () => {
-      server.close();
-      for (const socket of sockets) socket.destroy();
-    },
-  });
-  const address = server.address();
-  const port = address !== null && typeof address === "object" ? address.port : 0;
   const closed = async (): Promise<void> => {
     await Promise.all(closings);
   };
-  return { url: `http://127.0.0.1:${port}`, targets, ended, cutShort, closed };
-}
-
-function unreachableUrl(): string {
-  const gone = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") });
-  const url = `http://127.0.0.1:${gone.port}`;
-  gone.stop(true);
-  return url;
+  return { url, targets, ended, cutShort, closed };
 }
 
 function leftBehindSocket(path: string): void {
@@ -1967,7 +1948,7 @@ test("goes on with the live token when its renewal fails", async () => {
 test("answers 502 PROXY_DISPATCH_UNREACHABLE when Dispatch does not answer", async () => {
   useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
-  const run = await startedProxy(podProxyEnvironment(broker.url, unreachableUrl()));
+  const run = await startedProxy(podProxyEnvironment(broker.url, refusingOrigin()));
 
   const read = await viaSocket(run.socket, "/api/v1/issues");
   const write = await viaSocket(run.socket, COMMENTS, {

@@ -3594,7 +3594,7 @@ describe("dispatch api", () => {
   });
 });
 
-describe("the dispatch entry as its own process", () => {
+describe("Dispatch command entry and refusal output", () => {
   const entry = join(import.meta.dir, "..", "..", "bin", "dispatch.ts");
 
   async function spawnDispatch(
@@ -3616,15 +3616,20 @@ describe("the dispatch entry as its own process", () => {
       stdout: "pipe",
       stderr: "pipe",
     });
-    const [stdout, stderr, code] = await settled(
-      `the dispatch entry's exit and output for ${argv[0]}`,
-      Promise.all([
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-        child.exited,
-      ])
-    );
-    return { code, stdout, stderr };
+    try {
+      const [stdout, stderr, code] = await settled(
+        `the dispatch entry's exit and output for ${argv[0]}`,
+        Promise.all([
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+          child.exited,
+        ])
+      );
+      return { code, stdout, stderr };
+    } finally {
+      if (child.exitCode === null) child.kill();
+      await child.exited;
+    }
   }
 
   test("exits 2 on a .jsonl name under --content-file, naming --path, and sends nothing", async () => {
@@ -3646,35 +3651,29 @@ describe("the dispatch entry as its own process", () => {
     expect(requests).toEqual([]);
   });
 
-  test("exits nonzero on the server's block-cap refusal, printing it and nothing of its own", async () => {
+  test("returns nonzero on the server's block-cap refusal, printing it and nothing of its own", async () => {
     const refusal = printedBlockCapRefusal(1, DISPATCH_BLOCK_UNITS + 1);
     const body = "x".repeat(DISPATCH_BLOCK_UNITS + 1);
 
     for (const command of ["comment", "message"] as const) {
-      const { code, stdout, stderr } = await spawnDispatch([
-        command,
-        "--issue",
-        "DSP-1",
-        "--body",
-        body,
-      ]);
+      const { code, stdout, stderr } = await run(
+        [command, "--issue", "DSP-1", "--body", body],
+        omp
+      );
       expect(code, `${command}: ${stdout}${stderr}`).not.toBe(0);
       expect(stdout.trim(), command).toBe(refusal);
     }
   });
 
-  test("exits nonzero on the server's decision-block refusal, printing its code and its whole message", async () => {
+  test("returns nonzero on the server's decision-block refusal, printing its code and its whole message", async () => {
     const refusal = `DECISION_BLOCK_IN_BODY: ${decisionBlockRefusal(2)}`;
     const body = 'The mirror is behind.\n\n:::ask{urgency="med"}\nWhich region first?\n:::';
 
     for (const command of ["comment", "message"] as const) {
-      const { code, stdout, stderr } = await spawnDispatch([
-        command,
-        "--issue",
-        "DSP-1",
-        "--body",
-        body,
-      ]);
+      const { code, stdout, stderr } = await run(
+        [command, "--issue", "DSP-1", "--body", body],
+        omp
+      );
       expect(code, `${command}: ${stdout}${stderr}`).not.toBe(0);
       expect(stdout.trim(), command).toBe(refusal);
       expect(stdout, command).toContain(decisionBlockRefusal(2));
@@ -3698,7 +3697,7 @@ describe("the dispatch entry as its own process", () => {
     );
     const dist = join(plugin, "dist");
     mkdirSync(dist);
-    const bundle = join(plugin, "dist", "dispatch.js");
+    const bundle = join(dist, "dispatch.js");
     const output = process.env.TEST_SRCDIR ? "dispatch_js" : "dist-cli";
     copyFileSync(join(import.meta.dir, "..", "..", output, "dispatch.js"), bundle);
 

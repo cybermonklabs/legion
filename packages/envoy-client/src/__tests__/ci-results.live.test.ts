@@ -23,6 +23,9 @@ import {
   writeProbeSpec,
 } from "../../test/ci-results-stack";
 import { dispatchStackEnabled } from "../../test/dispatch-stack";
+import { runDispatchCli } from "../dispatch-cli";
+import { resetAdviceMemory } from "../dispatch-execute";
+import { readFileText } from "../dispatch-file-text";
 
 const { PATH: SHELL_PATH = "" } = process.env;
 
@@ -181,8 +184,28 @@ describe.skipIf(!dispatchStackEnabled)(
       return stack;
     }
 
-    function cli(args: readonly string[], env: Readonly<Record<string, string>>): Promise<Ran> {
-      return exec([process.execPath, ENTRY, ...args], env);
+    async function cli(
+      args: readonly string[],
+      env: Readonly<Record<string, string>>
+    ): Promise<Ran> {
+      resetAdviceMemory();
+      let stdout = "";
+      let stderr = "";
+      const code = await runDispatchCli(
+        args,
+        { PATH: SHELL_PATH, HOME: cliState, DISPATCH_STATE_DIR: cliState, ...env },
+        {
+          cwd: process.cwd(),
+          readText: readFileText,
+          stdout: (text) => {
+            stdout += text;
+          },
+          stderr: (text) => {
+            stderr += text;
+          },
+        }
+      );
+      return { code, stdout, stderr };
     }
 
     function writeResult(

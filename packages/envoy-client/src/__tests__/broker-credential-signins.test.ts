@@ -28,6 +28,7 @@ import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { span } from "@legion/test-fixtures/wait";
+import { useHttpFixture } from "../../test/http-fixture";
 import { keyedLayer } from "../../test/keyed-layer";
 import { leastAnswerFor } from "../../test/route-answers";
 import { forgetBrokerClients } from "../broker-credential";
@@ -40,6 +41,8 @@ setDefaultTimeout(HANG_GUARD_MS);
 
 const { noFile, podEnvironment, projectedToken, servers, stubBroker, stubDispatch, tempDir } =
   brokerStandIns("broker-credential-signins");
+const serveSignIn = useHttpFixture();
+const serveDispatch = useHttpFixture();
 
 const PERSON = "ada@example.com";
 const CLIENT_ID = "example-device-client";
@@ -61,9 +64,7 @@ function signInBroker(): {
   const trades: ProvedTrade[] = [];
   const revoked = new Set<string>();
   const away = new Set<string>();
-  const server = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
+  const url = serveSignIn({
     fetch: async (request) => {
       if (new URL(request.url).pathname === "/v1/enrollments/self") {
         return Response.json({ enrollment_id: "enr-live" });
@@ -95,8 +96,7 @@ function signInBroker(): {
       });
     },
   });
-  servers.push(server);
-  return { url: `http://127.0.0.1:${server.port}`, trades, revoked, away };
+  return { url, trades, revoked, away };
 }
 
 async function issuerFor(answer?: (count: number) => IssuerAnswer | undefined) {
@@ -365,9 +365,7 @@ test("a write whose person signs out between two attempts ends unsettled, presen
   const asked: { readonly authorization: string; readonly key: string }[] = [];
   let signins = "";
   let renewed: SignInRecord | undefined;
-  const dispatch = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
+  const dispatch = serveDispatch({
     fetch: async (request) => {
       const key = request.headers.get("Idempotency-Key") ?? "";
       asked.push({ authorization: request.headers.get("Authorization") ?? "", key });
@@ -384,10 +382,7 @@ test("a write whose person signs out between two attempts ends unsettled, presen
       );
     },
   });
-  servers.push(dispatch);
-  const pod = await signedInPod(broker.url, `http://127.0.0.1:${dispatch.port}`, issuer.url, [
-    revoked,
-  ]);
+  const pod = await signedInPod(broker.url, dispatch, issuer.url, [revoked]);
   signins = pod.signins;
   broker.revoked.add(revoked.thumbprint);
   const client = await dispatchOf(pod.env, "ses_01a9");
@@ -509,9 +504,7 @@ function placeholderBroker({
   refusePlaceholder?: boolean;
 } = {}): { url: string; trades: ProvedTrade[] } {
   const trades: ProvedTrade[] = [];
-  const server = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
+  const url = serveSignIn({
     fetch: async (request) => {
       const header = (request.headers.get("DPoP") ?? "").split(".")[0] ?? "";
       const { jwk } = JSON.parse(Buffer.from(header, "base64url").toString("utf8"));
@@ -554,8 +547,7 @@ function placeholderBroker({
       });
     },
   });
-  servers.push(server);
-  return { url: `http://127.0.0.1:${server.port}`, trades };
+  return { url, trades };
 }
 
 test("a sign-in whose token holds approve has no approve route and trades no placeholder", async () => {
@@ -576,9 +568,7 @@ test("a review and an ask's answer by a sign-in holding approve reach Dispatch w
   const answerPath = "/api/v1/asks/ask-1/answer";
   const asked: { method: string; pathname: string; authorization: string | null; proof: string }[] =
     [];
-  const dispatch = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
+  const dispatch = serveDispatch({
     fetch: keyedLayer((request: Request) => {
       const { pathname } = new URL(request.url);
       const { method, headers } = request;
@@ -594,11 +584,10 @@ test("a review and an ask's answer by a sign-in holding approve reach Dispatch w
         : Response.json(answer.body, { status: answer.status });
     }),
   });
-  servers.push(dispatch);
   const broker = placeholderBroker({ scope: `${SCOPE_APPROVE} person` });
   const issuer = await issuerFor();
   const record = await signedIn(PERSON, { client_id: CLIENT_ID });
-  const { env } = await signedInPod(broker.url, dispatch.url.origin, issuer.url, [record]);
+  const { env } = await signedInPod(broker.url, dispatch, issuer.url, [record]);
   const client = await dispatchOf(env, "ses_01a9");
 
   await client.reviewArtifact("artifact-1", 3, { state: "approved" });

@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
-import { type AddressInfo, createServer, type Socket } from "node:net";
+import type { Socket } from "node:net";
 import * as path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { useTcpFixture } from "../../test/tcp-fixture";
 import { bearerCredential } from "../bearer";
 import { executeDispatchTool } from "../dispatch-execute";
 import {
@@ -21,17 +22,12 @@ type Reply =
   | { readonly status: number; readonly cut: string }
   | "drop";
 
-async function stubDispatch(options: {
-  readonly keyed: boolean;
-  readonly reply: (request: string) => Reply;
-}) {
+const serve = useTcpFixture();
+
+async function dispatchOn(keyed: boolean, answerFor: (request: string) => Reply) {
   const requests: string[] = [];
   const keys: string[] = [];
-  const sockets = new Set<Socket>();
-  const server = createServer((socket) => {
-    sockets.add(socket);
-    socket.on("error", () => {});
-    socket.on("close", () => sockets.delete(socket));
+  const { url } = await serve((socket) => {
     let received = Buffer.alloc(0);
     let read = false;
     socket.on("data", (data: Buffer) => {
@@ -52,7 +48,7 @@ async function stubDispatch(options: {
       const request = `${method} ${pathname}`;
       requests.push(request);
       keys.push(header("idempotency-key") ?? "");
-      const reply = options.reply(request);
+      const reply = answerFor(request);
       if (reply === "drop") {
         socket.destroy();
         return;
@@ -61,24 +57,12 @@ async function stubDispatch(options: {
         answerCut(socket, reply.status, reply.cut);
         return;
       }
-      const key = options.keyed ? header("idempotency-key") : undefined;
+      const key = keyed ? header("idempotency-key") : undefined;
       if ("json" in reply) answer(socket, reply.status, reply.json, key);
       else answer(socket, reply.status, reply.html, key, "text/html");
     });
   });
-  const { promise: listening, resolve } = Promise.withResolvers<void>();
-  server.listen(0, "127.0.0.1", resolve);
-  await listening;
-  const { port } = server.address() as AddressInfo;
-  return {
-    url: `http://127.0.0.1:${port}`,
-    requests,
-    keys,
-    close(): void {
-      for (const socket of sockets) socket.destroy();
-      server.close();
-    },
-  };
+  return { url, requests, keys };
 }
 
 const REASONS: Readonly<Record<number, string>> = {
@@ -165,16 +149,6 @@ const cutSuccess: Reply = { status: 201, cut: '{"id":"5a66' };
 const cutFailure: Reply = { status: 500, cut: '{"code":"INTERNAL","er' };
 
 describe("Dispatch command outcomes on a real connection", () => {
-  const opened: { close(): void }[] = [];
-  const dispatchOn = async (keyed: boolean, reply: (request: string) => Reply) => {
-    const made = await stubDispatch({ keyed, reply });
-    opened.push(made);
-    return made;
-  };
-  afterEach(() => {
-    for (const made of opened.splice(0)) made.close();
-  });
-
   const upload = (url: string) => {
     const cwd = makeDirectory();
     writeFileSync(path.join(cwd, "notes.txt"), "the notes\n");

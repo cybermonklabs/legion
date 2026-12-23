@@ -45,7 +45,6 @@ _RUNTIME_READS = {
         "src/__tests__/results-reading-one-line.test.ts",
         "test/ci-report-step.ts",
         "test/ci-results-stack.ts",
-        "test/dispatch-cli-live.ts",
     ]),
     "src/__tests__/fixtures/command-surface.json": "src/__tests__/dispatch-command-surface.test.ts",
     "src/process-exit.ts": "src/__tests__/process-exit.test.ts",
