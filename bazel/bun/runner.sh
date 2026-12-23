@@ -92,6 +92,46 @@ if [ "$git_index_ids" = true ] && [ -z "$git_index" ]; then
 fi
 shift
 
+setup_step="the copy of the declared files"
+setup_watch=
+if [ -n "${LEGION_DEADLINE_END:-}" ]; then
+  if ! [[ $LEGION_DEADLINE_END =~ ^[1-9][0-9]*$ ]]; then
+    echo "runner.sh: LEGION_DEADLINE_END '$LEGION_DEADLINE_END' is no whole number of epoch seconds" >&2
+    exit 2
+  fi
+  # deadline.sh sends TERM 5 s after LEGION_DEADLINE_END, and Bazel's own timer, which started
+  # before deadline.sh, ends at about the same moment: the setup stops early enough that this
+  # runner's exit and the stop of the target's servers fit before both.
+  setup_margin=2
+  setup_end=$((LEGION_DEADLINE_END - setup_margin))
+  setup_overran() {
+    printf 'runner.sh: %s was still running at %s, %s s before the end of the deadline'\''s budget (LEGION_DEADLINE_END), so the run stops there and Bun does not start\n' \
+      "$setup_step" "$(date -u -d "@$setup_end" +%FT%TZ)" "$setup_margin" >&2
+    exit 1
+  }
+  descendants() {
+    local child
+    for child in $(pgrep -P "$1" 2>/dev/null); do
+      [ "$child" = "$2" ] || { echo "$child"; descendants "$child" "$2"; }
+    done
+  }
+  trap setup_overran USR1
+  (
+    sleeper=
+    trap '[ -z "$sleeper" ] || kill "$sleeper" 2>/dev/null; exit 0' TERM
+    left=$((setup_end - $(date +%s)))
+    sleep "$((left > 0 ? left : 0))" &
+    sleeper=$!
+    wait "$sleeper"
+    # The trap is pending before the step's processes end, so the shell runs it before it reads
+    # the step's status: no fallback of the step starts.
+    kill -USR1 $$
+    # shellcheck disable=SC2046 # one process id a word
+    kill -TERM $(descendants $$ "$BASHPID") 2>/dev/null || :
+  ) &
+  setup_watch=$!
+fi
+
 checkout_root() {
   local pins
   pins=$(readlink -e "$TEST_SRCDIR/_main/.bazelversion") || { echo "runner.sh: no .bazelversion runfile; the target holds //:bazel_pins" >&2; exit 2; }
@@ -101,6 +141,7 @@ checkout_root() {
 if [ "$checkout" = true ]; then
   [ "$install" = - ] || { echo "runner.sh: --checkout runs with the checkout's own node_modules, so with no install" >&2; exit 2; }
   [ "${#overlays[@]}" = 0 ] || { echo "runner.sh: --checkout runs in the checkout, which --overlay would write into" >&2; exit 2; }
+  setup_step="the lookup of the checkout's root"
   ws=$(checkout_root)
 else
   ws="$TEST_TMPDIR/ws"
@@ -150,6 +191,7 @@ else
       tar -C "$ws" -xf -
   fi
   for relative in "${overlays[@]}"; do
+    setup_step="the copy of the overlay $relative"
     cp -RLf --no-preserve=mode "$TEST_SRCDIR/_main/$relative/." "$ws/"
   done
 fi
@@ -159,6 +201,11 @@ if [ -n "$git_index" ]; then
   if [ -e "$ws/.git" ] || [ -L "$ws/.git" ]; then
     echo "runner.sh: --git-index: the copy holds .git, which would make it the checkout's own repository" >&2
     exit 2
+  fi
+  if [ "$git_index_ids" = true ]; then
+    setup_step="the git index of the copy (git update-index of each declared file's object id)"
+  else
+    setup_step="the git index of the copy (git add of each declared file)"
   fi
   git -C "$ws" init -q
   tr '\n' '\0' < "$git_index" |
@@ -173,6 +220,7 @@ if [ -n "$git_index" ]; then
 fi
 
 if [ "$install" != - ]; then
+  setup_step="the copy of the install's node_modules"
   if [ "$store_in_copy" = true ]; then
     LC_ALL=C TAR_OPTIONS= tar -xf "$TEST_SRCDIR/$install" -C "$ws"
   else
@@ -200,6 +248,7 @@ if [ "$install" != - ]; then
   fi
 fi
 
+setup_step="the runner's environment"
 export HOME="$TEST_TMPDIR/home"
 mkdir -p "$HOME"
 TMPDIR=$(mktemp -d /tmp/bun-test.XXXXXX)
@@ -221,7 +270,13 @@ PATH=$absolute
 export PATH
 
 if [ -n "${BUN_RUNNER_BEFORE:-}" ]; then
+  setup_step="the before script (BUN_RUNNER_BEFORE)"
   (cd "$ws" && bash -euo pipefail -c "$BUN_RUNNER_BEFORE")
+fi
+if [ -n "$setup_watch" ]; then
+  kill "$setup_watch" 2>/dev/null || :
+  wait "$setup_watch" 2>/dev/null || :
+  trap - USR1
 fi
 
 command=("$@")
