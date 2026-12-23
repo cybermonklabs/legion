@@ -142,7 +142,7 @@ func testEngineWorkRecord(t *testing.T) {
 		and engine_payload->'payload'->>'request_id'=$2`, key, decisionID).Scan(&answers); err != nil || answers != 1 {
 		t.Fatalf("decision produced %d durable answers (%v); want one", answers, err)
 	}
-	send(http.MethodPatch, path, map[string]string{"status": "backlog"}, r.token("person", "LEGION"), http.StatusOK)
+	send(http.MethodPatch, path, map[string]string{"status": "backlog"}, signedInAsThePerson, http.StatusOK)
 	decode(send(http.MethodGet, "/api/v2/runtime-handles/"+*request.RuntimeHandle, nil, runtime, http.StatusOK), &handle)
 	if handle.State != "stale" || handle.RequestID != *request.RequestID {
 		t.Fatalf("the old run still resolves an actionable handle: %+v", handle)

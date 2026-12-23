@@ -50,6 +50,20 @@ func testEngineStopEpoch(t *testing.T) {
 	if _, err := db.Exec(t.Context(), `update issues set status='in_progress' where key=any($1)`, []string{root, child, grandchild, moved, other}); err != nil {
 		t.Fatal(err)
 	}
+	// Outbox writes can update events after commit. Capture the inserting transaction,
+	// not xmin of the most recently updated event tuple.
+	if _, err := db.Exec(t.Context(), `
+		create table observed_stop_commit(event_id bigint primary key, transaction_id xid8 not null);
+		create function observe_stop_commit() returns trigger language plpgsql as $$
+		begin
+		    insert into observed_stop_commit values (new.id,pg_current_xact_id());
+		    return new;
+		end $$;
+		create trigger observe_stop_commit after insert on events
+		for each row when (new.type='issue.status_changed') execute function observe_stop_commit();
+	`); err != nil {
+		t.Fatal(err)
+	}
 	home := t.TempDir()
 	person := &http.Request{Header: make(http.Header)}
 	r.token("person", "LEGION")(person)
@@ -82,7 +96,9 @@ func testEngineStopEpoch(t *testing.T) {
 			t.Fatalf("bad stop for %s: %s (%v)", key, observed.Payload, err)
 		}
 		var xid string
-		if err := db.QueryRow(t.Context(), `select xmin::text from events where engine_payload->>'event_id'=$1`, observed.EventID).Scan(&xid); err != nil {
+		if err := db.QueryRow(t.Context(), `select proof.transaction_id::text
+			from observed_stop_commit proof join events e on e.id=proof.event_id
+			where e.engine_payload->>'event_id'=$1`, observed.EventID).Scan(&xid); err != nil {
 			t.Fatal(err)
 		}
 		if commitMarker != "" && xid != commitMarker {
