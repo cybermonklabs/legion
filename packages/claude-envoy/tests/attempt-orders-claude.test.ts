@@ -402,6 +402,46 @@ for (const [name, handed, labels, observed] of [
   })
 }
 
+// In a pane, a Stop whose cancel cannot reach the Send's line, on its way to the bridge or being
+// taken by Claude Code, withdraws and names nothing of it, and covers it: the line's answer decides
+// it. Where Claude Code takes the line, the Send is written and gets its receipt. Where its save
+// fails, the Stop answers once a save lands; a restart then cuts the line short, which leaves the
+// Send unknown, so a redelivery hands nothing over and the cannot-tell reply posts once the bound
+// has passed. Controls: a Stop that leaves such a Send uncovered, and a restart that drops its
+// cover.
+for (const [name, labels, observed] of [
+  [
+    "and Claude Code takes the line: the Send is written",
+    ["stop@0.1", "stop-answer@0.1", "write@0.1", "reply(0/written/1)"],
+    { written: 1, replyPosts: 0, dispatch: { writeReceipt: "written", stored: "none" } },
+  ],
+  [
+    "and a restart cuts the line short after the Stop's save lands: the Send gets the cannot-tell reply at its bound",
+    [
+      "stop-save-fails@0.1",
+      "saves-land@0.1",
+      "stop-answer@0.1",
+      "restart-within-bound@0.1",
+      "redeliver@1.1",
+      "clock@1.1",
+    ],
+    { written: 0, replyPosts: 1, dispatch: { writeReceipt: "none" } },
+  ],
+] as const) {
+  test(`in a pane, a Stop whose cancel cannot reach the Send's line covers it, ${name}`, async () => {
+    const variant = { kind: "plain", mode: "bridge" } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      "line-unreached@0.1",
+      ...labels,
+    ])
+    const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+    expect(result.observed).toMatchObject(observed)
+  })
+}
+
 for (const variant of CLAUDE_ORDER_VARIANTS) {
   test(`a Stop before any restarted frame withdraws the restored Send (${variant.kind}/${variant.mode})`, async () => {
     const order = labelledOrder({ host: "claude", ...variant }, [

@@ -229,6 +229,9 @@ interface InboxLine {
   readonly messageId: string
   /** The row id the bridge writes the line under, as the server's inbox names it (`uuid`). */
   readonly uuid: string
+  /** The line is out of a Stop's reach (`lineUnreached`), so the bridge's cancel withdraws nothing
+   *  of it. */
+  unreached: boolean
 }
 
 type ModAnswer<N extends ModCallName> = (args: ModCallArguments[N]) => Promise<ModCallResults[N]>
@@ -729,6 +732,7 @@ export class ClaudeOrderDriver implements HostDriver {
                   call,
                   messageId: line.messageId ?? "",
                   uuid: inboxLineRows(line, line.eventId ?? "", "attempt").uuid,
+                  unreached: false,
                 })
                 return call.promise
               },
@@ -876,7 +880,7 @@ export class ClaudeOrderDriver implements HostDriver {
     const marked = process.channel.markWaitingPersonMessages()
     const byBridge: string[] = []
     for (const line of process.lines) {
-      if (line.call.answered) continue
+      if (line.call.answered || line.unreached) continue
       line.call.answer({ outcome: "withdrawn", reason: BRIDGE_WITHDREW })
       byBridge.push(line.messageId)
     }
@@ -933,6 +937,15 @@ export class ClaudeOrderDriver implements HostDriver {
       prompt.lost = true
       prompt.call.fail(new ModRequestUnansweredError("the mod did not answer session.message"))
     }
+    return Promise.resolve()
+  }
+
+  /** The bridge's line of the Send is out of a Stop's reach: on its way to the bridge, or being
+   *  taken by Claude Code as the cancel comes. */
+  lineUnreached(): Promise<void> {
+    const line = this.#live.lines.find((held) => !held.call.answered)
+    if (line === undefined) throw new Error("The bridge holds no line out of a Stop's reach")
+    line.unreached = true
     return Promise.resolve()
   }
 
