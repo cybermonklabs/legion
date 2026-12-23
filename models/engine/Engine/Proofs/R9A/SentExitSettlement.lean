@@ -41,7 +41,7 @@ private theorem configuredConnectedLabel {s t : RuleRunner.State} {p e id limits
     | _ => cases label
   case eligibility => simp [timedEvent, RuleRunner.Event.capturedFleet, RuleRunner.EligibilityVerdict.event] at label
 
-private theorem timeoutRequiresSent {s t : RuleRunner.State} {p e id limits}
+theorem timeoutRequiresSent {s t : RuleRunner.State} {p e id limits}
     (cfg : s.native.limits = some limits) (move : RuleRunner.Step Original s p e t)
     (label : timedEvent e = some (.timeout id)) : s.fleet.sent id = some () := by
   have sent {next} (gate : Original.permitsNativeFleet s (.timeout id) next) : s.fleet.sent id = some () := by
@@ -67,6 +67,8 @@ private theorem timeoutRequiresSent {s t : RuleRunner.State} {p e id limits}
     | delivery duty attempt => cases duty <;> cases label
     | _ => cases label
   case eligibility => simp [timedEvent, RuleRunner.Event.capturedFleet, RuleRunner.EligibilityVerdict.event] at label
+
+#print axioms timeoutRequiresSent
 
 private theorem readyHandlerHasSent {rules : Rules} {s t : RuleRunner.State} {p e id}
     (step : RuleRunner.Step rules s p e t) (exact : e = .acceptReady id ∨ e = .recoverReady id) :
