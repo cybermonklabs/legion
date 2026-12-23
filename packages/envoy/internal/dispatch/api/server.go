@@ -1826,7 +1826,7 @@ func (s *server) liveSocketViewer(r *http.Request) (*http.Request, model.Viewer,
 	r, viewer, resolved, err := s.requestViewerOf(r)
 	if err != nil && r.Context().Err() != nil {
 		if ended := socketCheckEndOf(r); ended != nil {
-			return r, viewer, resolved, socketCheckRefusal(r, ended)
+			return r, viewer, resolved, socketCheckRefusal(ended)
 		}
 	}
 	return r, viewer, resolved, err
@@ -1836,17 +1836,10 @@ func (s *server) liveSocketViewer(r *http.Request) (*http.Request, model.Viewer,
 // the upgrade was admitted, or whose broker-issued token's fresh ask at the upgrade did
 // (brokerTokenLiveAtUpgrade): what a request with the same credential is answered where the check
 // judged it, and a fault of the server's where it had no answer in time. A check past its bound
-// (errCheckPastBound), and a broker token's check with no answer from the broker by its deadline
-// (identity.ErrCredentialExpired, brokerTokenStillLive), are errCheckPastBound, which the gate
-// writes as 500 INTERNAL: ErrCredentialExpired wraps identity.ErrNoIdentity, which would answer a
-// token nobody judged 401 NO_IDENTITY. A broker token's refusal is the one a request with the
-// token gets (brokerTokenRefusal), since the check hands on the broker's answer as ciphertoken
-// gave it. Any other end, a sign-in's or a personal token's refusal among them, is a request's
-// resolution's own answer (callerStillResolves, optionalActor), and is answered as it is.
-func socketCheckRefusal(r *http.Request, ended error) error {
-	if _, broker := ciphertoken.Presented(r); errors.Is(ended, errCheckPastBound) || broker && errors.Is(ended, identity.ErrCredentialExpired) {
-		return errCheckPastBound
-	}
+// or its own broker deadline is errCheckPastBound, which is 500 INTERNAL, not a token refusal.
+// A prompt broker failure keeps its 503 and retry interval; an established socket uses that
+// same cause to reconnect instead (whileCallerResolves).
+func socketCheckRefusal(ended error) error {
 	if refusal, refused := brokerTokenRefusal(ended); refused {
 		return refusal
 	}
@@ -1974,9 +1967,8 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // no close frame, which its peer reads as 1006. This includes an expired assertion that IAP's keys
 // no longer verify (a key IAP withdrew) or whose person is no longer admitted.
 //
-// A broker-issued token's check that has no answer from the broker by its deadline answers
-// identity.ErrCredentialExpired too (brokerTokenStillLive), so its socket closes for a reopen in
-// the same way, and the reopened upgrade asks the broker afresh.
+// A broker-issued token's check that reaches its own deadline or cannot reach the broker closes
+// its socket for a reopen in the same way; the reopened upgrade asks the broker afresh.
 //
 // No check of a socket is armed before its upgrade has resolved its caller, a broker-issued
 // token's verification included: a check armed at the request's arrival would join the read the
@@ -2023,7 +2015,8 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 			if ctx.Err() == nil {
 				end.hold(err)
 			}
-			if errors.Is(err, identity.ErrCredentialExpired) || errors.Is(err, errCheckPastBound) || errors.Is(err, identity.ErrStaleAnswer) {
+			if errors.Is(err, identity.ErrCredentialExpired) || errors.Is(err, errCheckPastBound) ||
+				errors.Is(err, identity.ErrStaleAnswer) || errors.Is(err, ciphertoken.ErrBrokerUnreachable) {
 				closeConnection(errCredentialExpired)
 			} else {
 				closeConnection(nil)

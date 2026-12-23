@@ -365,7 +365,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	// A check that refused the caller while the read waited also cancelled the read: the page gets
 	// that refusal, not a 101 and then the close.
 	if ended := socketCheckEndOf(r); ended != nil {
-		s.writeAuthenticationError(w, r, socketCheckRefusal(r, ended))
+		s.writeAuthenticationError(w, r, socketCheckRefusal(ended))
 		return
 	}
 	if err != nil {

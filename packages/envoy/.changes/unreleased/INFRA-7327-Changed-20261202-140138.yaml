@@ -31,8 +31,14 @@ body: |-
   answer has ended by the time it has resolved its caller (as where its proof's spend outlasted
   it) is opened only once the broker answers afresh, within one check and before any `101` or
   frame: a not-live answer refuses it as a request is refused (`401 BROKER_TOKEN_NOT_ACTIVE` and
-  the like), and no answer by then with `500 INTERNAL`. A check with no answer within 3 s,
-  whatever it waits on, closes its socket for a reopen the same way, and a document socket's read
+  the like), and no answer by then with `500 INTERNAL`. An active introspection received at or
+  after its token's expiry is refused too, including each caller joined to the same read; a live
+  answer that cache capacity prevented keeping still admits its caller. A prompt broker failure
+  before upgrade remains `503 BROKER_UNAVAILABLE`, with the broker's `Retry-After` when present,
+  including while the viewer or build read waits. Established sockets keep their reconnect close
+  on broker failure. Only the check's own elapsed deadline is treated as a check timeout.
+  A check with no answer within 3 s, whatever it waits on, closes its socket for a reopen the
+  same way, and a document socket's read
   of its project, once each 15 s, runs beside the checks under the same bound, so neither waits
   for the other. A live socket's first check starts only once its upgrade has resolved its caller,
   so no check cuts a slow read of that caller; the upgrade's own read can still refuse it (a second
