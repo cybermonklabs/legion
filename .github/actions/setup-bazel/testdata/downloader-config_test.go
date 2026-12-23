@@ -41,19 +41,18 @@ const (
 
 	githubPrefix = "http://github.com/"
 	zigPrefix    = "http://ziglang.org/"
-	mirrorPrefix = "http://mirror.bazel.build/"
+	mirrorPrefix = "http://mirror.bazel.build/github.com/"
 
-	archiveURL    = githubPrefix + archivePath
-	mirrorURL     = mirrorPrefix + "github.com/" + archivePath
-	olderURL      = githubPrefix + olderPath
-	olderMirror   = mirrorPrefix + "github.com/" + olderPath
-	otherURL      = githubPrefix + otherPath
-	otherMirror   = mirrorPrefix + "github.com/" + otherPath
-	zigURL        = zigPrefix + "download/0.15.2/" + zigArchive
-	zigMirror     = "http://pkg.hexops.org/zig/" + zigArchive + "?source=legion"
-	zigFallback   = "http://zig.bcr.ist/" + zigArchive + "?source=legion"
-	zigNextURL    = zigPrefix + zigNextPath
-	zigNextMirror = mirrorPrefix + "ziglang.org/" + zigNextPath
+	archiveURL  = githubPrefix + archivePath
+	mirrorURL   = mirrorPrefix + archivePath
+	olderURL    = githubPrefix + olderPath
+	olderMirror = mirrorPrefix + olderPath
+	otherURL    = githubPrefix + otherPath
+	otherMirror = mirrorPrefix + otherPath
+	zigURL      = zigPrefix + "download/0.15.2/" + zigArchive
+	zigMirror   = "http://pkg.hexops.org/zig/" + zigArchive + "?source=legion"
+	zigFallback = "http://zig.bcr.ist/" + zigArchive + "?source=legion"
+	zigNextURL  = zigPrefix + zigNextPath
 )
 
 type archive struct {
@@ -218,40 +217,6 @@ func write(t *testing.T, path, body string) {
 	}
 }
 
-func writeHomeRC(t *testing.T, home, runnerTemp string) string {
-	t.Helper()
-	for _, dir := range []string{home, runnerTemp} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	rc := exec.Command("bash", os.Getenv("HOME_RC_SCRIPT"))
-	rc.Dir = t.TempDir()
-	rc.Env = append(os.Environ(), "HOME="+home, "RUNNER_TEMP="+runnerTemp)
-	var rcErr bytes.Buffer
-	rc.Stderr = &rcErr
-	printed, err := rc.Output()
-	if err != nil {
-		t.Fatalf("home-rc.sh: %v\n%s", err, rcErr.String())
-	}
-	config := filepath.Join(runnerTemp, "bazel-downloader.cfg")
-	if got := strings.TrimSpace(string(printed)); got != config {
-		t.Fatalf("home-rc.sh printed %q, want %q", got, config)
-	}
-	if _, err := os.Stat(config); err != nil {
-		t.Fatalf("home-rc.sh did not write %s: %v", config, err)
-	}
-	rcPath := filepath.Join(home, ".bazelrc")
-	rcBody, err := os.ReadFile(rcPath)
-	if err != nil {
-		t.Fatalf("home-rc.sh did not write %s: %v", rcPath, err)
-	}
-	if !strings.Contains(string(rcBody), "common --downloader_config="+config+"\n") {
-		t.Fatalf("%s does not name downloader config %s:\n%s", rcPath, config, rcBody)
-	}
-	return config
-}
-
 // git runs in dir; downloader-config.test.sh takes every GIT_* variable out of the environment
 // first, since an inherited GIT_DIR would name another repository whatever the directory.
 func git(t *testing.T, dir string, args ...string) string {
@@ -385,7 +350,35 @@ func TestTheJobsDownloaderConfigInBothWorkspaces(t *testing.T) {
 		registry:        "file://" + filepath.Join(work, "registry"),
 		builtinRegistry: "file://" + builtinRegistry,
 	}
-	f.config = writeHomeRC(t, f.home, filepath.Join(work, "runner-temp"))
+	runnerTemp := filepath.Join(work, "runner-temp")
+	for _, dir := range []string{f.home, runnerTemp} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rc := exec.Command("bash", os.Getenv("HOME_RC_SCRIPT"))
+	rc.Env = append(os.Environ(), "HOME="+f.home, "RUNNER_TEMP="+runnerTemp)
+	var rcErr bytes.Buffer
+	rc.Stderr = &rcErr
+	printed, err := rc.Output()
+	if err != nil {
+		t.Fatalf("home-rc.sh: %v\n%s", err, rcErr.String())
+	}
+	f.config = strings.TrimSpace(string(printed))
+	if want := filepath.Join(runnerTemp, "bazel-downloader.cfg"); f.config != want {
+		t.Fatalf("home-rc.sh printed %q, want %q", f.config, want)
+	}
+	if _, err := os.Stat(f.config); err != nil {
+		t.Fatalf("home-rc.sh did not write %s: %v", f.config, err)
+	}
+	rcPath := filepath.Join(f.home, ".bazelrc")
+	rcBody, err := os.ReadFile(rcPath)
+	if err != nil {
+		t.Fatalf("home-rc.sh did not write %s: %v", rcPath, err)
+	}
+	if !strings.Contains(string(rcBody), "common --downloader_config="+f.config+"\n") {
+		t.Fatalf("%s does not name downloader config %s:\n%s", rcPath, f.config, rcBody)
+	}
 	// The relative directory exists, so only the absolute-path rule can refuse it.
 	relative := exec.Command("bash", os.Getenv("HOME_RC_SCRIPT"))
 	relativeHome := t.TempDir()
@@ -617,7 +610,7 @@ download(name = "fixture_zig_next", url = %q, sha256 = %q)
 				out, err := fetchIn(t, workspace.dir, caseDir, map[string]answer{
 					olderURL: serve(older), olderMirror: serve(older),
 					otherURL: serve(unrelated), otherMirror: serve(unrelated),
-					zigNextURL: serve(zigNext), zigNextMirror: serve(zigNext),
+					zigNextURL: serve(zigNext),
 				}, "fixture_rje_older", "fixture_unrelated", "fixture_zig_next")
 				if err != nil {
 					t.Fatalf("bazel fetch failed: %v\n%s", err, out)

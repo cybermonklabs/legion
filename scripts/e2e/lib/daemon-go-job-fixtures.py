@@ -3,7 +3,6 @@
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
 from collections import defaultdict
@@ -18,6 +17,7 @@ from go_name_lists import GO_BINARY_TEST_KINDS  # noqa: E402
 
 CLI = "//packages/daemon/cmd/legion"
 CLI_PREFIX = "LEGION_TEST_FIXTURE_"
+STAGED_DOWNLOADER_CONFIG = TOOLS / ".github/actions/setup-bazel/downloader.cfg"
 
 RELATIVE = {"LEGION_TEST_POSTGRES16", "LEGION_TEST_POSTGRES18", "LEGION_TEST_PGBOUNCER", "DISPATCH_MIGRATION_BASE_STATE"}
 NON_EXECUTABLE = {"LEGION_TEST_DISPATCH_JS", "DISPATCH_MIGRATION_BASE_STATE"}
@@ -186,10 +186,8 @@ def checkout_sets_downloader_config():
     rc = Path(".bazelrc")
     if not rc.is_file():
         return False
-    for line in rc.read_text().splitlines():
-        if "--downloader_config" not in line:
-            continue
-        tokens = shlex.split(line, comments=True)
+    for line in rc.read_text().replace("\\\n", "").splitlines():
+        tokens = line.partition("#")[0].split()
         if tokens and tokens[0] in {"common", "build"} and any(
             flag == "--downloader_config" or flag.startswith("--downloader_config=") for flag in tokens[1:]
         ):
@@ -197,26 +195,17 @@ def checkout_sets_downloader_config():
     return False
 
 
-def downloader_config(directory):
-    writer = TOOLS / ".github/actions/setup-bazel/home-rc.sh"
-    source = writer.with_name("downloader.cfg")
-    with source.open("rb") as staged:
-        staged.read(1)
+def downloader_flags():
+    STAGED_DOWNLOADER_CONFIG.open("rb").close()
     if checkout_sets_downloader_config():
         print("Bazel fixture builds use the tested checkout's downloader configuration.", file=sys.stderr)
-        return None
-    try:
-        config = subprocess.check_output(["bash", str(writer)],
-                                         env={**os.environ, "HOME": str(directory), "RUNNER_TEMP": str(directory)},
-                                         text=True).strip()
-    except (OSError, subprocess.CalledProcessError) as error:
-        raise ValueError(f"Could not prepare the Bazel downloader configuration from {source}: {error}") from error
-    print(f"Bazel fixture builds use {config}, copied from {source}.", file=sys.stderr)
-    return config
+        return []
+    print(f"Bazel fixture builds use {STAGED_DOWNLOADER_CONFIG}.", file=sys.stderr)
+    return [f"--downloader_config={STAGED_DOWNLOADER_CONFIG}"]
 
 
 def prepare(directory, config, daemon_helper):
-    downloader = downloader_config(directory)
+    flags = downloader_flags()
     groups = step_packages(config["steps"])
     packages = {label for group in groups for label in group.values() if label is not None}
     patterns = [f"{package}:*" for package in sorted(packages)
@@ -235,7 +224,6 @@ def prepare(directory, config, daemon_helper):
     paths, root = {}, None
     failed = {}
     if batches:
-        flags = [f"--downloader_config={downloader}"] if downloader else []
         if config.get("race"):
             flags.append("--config=race")
         bazel = [os.environ.get("BAZEL", "bazel"), "--batch"]

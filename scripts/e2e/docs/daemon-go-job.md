@@ -89,7 +89,7 @@ The directory is relative to the repository root; optional `.` and empty path co
 Before the steps run, the Job reads the Go test rules of those packages in the tested checkout.
 It builds the declared standalone fixtures for the `legion`, `dispatch`, and `quality` commands, the stock GitHub CLI programs, and the pinned database programs for `ompsessions`.
 Fixture builds keep a downloader configuration set by a direct `common` or `build` option in the tested checkout's `.bazelrc`.
-Otherwise the Job passes the staged configuration, so older commits still use the shared mirrors.
+Otherwise the Job passes its staged `downloader.cfg` to Bazel `build` and `cquery`, so older commits still use the shared mirrors.
 If the staged configuration is missing or unreadable, setup exits 3 before Go tests run even when the checkout sets its own configuration.
 The Job passes `--config=race` to Bazel for a `--race` Job.
 It sets fixture variables for the steps that use them, unless the caller sets a `LEGION_` fixture variable with `--env`.

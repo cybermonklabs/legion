@@ -128,10 +128,7 @@ exports_files(
 )
 
 exports_files(
-    [
-        "downloader.cfg",
-        "home-rc.sh",
-    ],
+    ["downloader.cfg"],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
