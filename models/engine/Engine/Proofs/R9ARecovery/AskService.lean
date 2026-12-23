@@ -122,10 +122,10 @@ theorem ordinaryServiceCutWithinOneEdge (r : Runner Original) (n : Nat) (limits 
   | some item =>
     have policy : r.policy n = Original := by simp [Runner.policy]
     have observed : RuleRunner.NativeUrgency.permits (r.policy n) (r.state n) (r.event n) := by
-      cases tag : r.senderEvent n <;>
-        have valid := r.valid n
-        simp only [tag, ComposedStep] at valid
-        exact valid.2.2
+      have valid := r.valid n
+      change ComposedStep (r.policy n) _ _ _ _ _ _ _ at valid
+      unfold ComposedStep at valid
+      split at valid <;> exact valid.2.2
     have urgent : RuleRunner.NativeUrgency.permits Original (r.state n) (r.event n) :=
       by simpa only [policy] using observed
     have localConfig := (r.configurationIsImmutable n).trans configured
