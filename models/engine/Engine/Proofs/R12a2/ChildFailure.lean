@@ -1,8 +1,11 @@
 import Engine.Proofs.R9.ParentEnqueue
+import Engine.Proofs.R12a2.CloseMail
+import Engine.Proofs.R12b.Quiet
 
 namespace Engine.V7.Contracts.Proofs.R12a2.ChildFailure
 
 open Engine.V6 TimedFleet RuleRunner
+open Engine.V7.Proofs.R12b (atClock settledClockStep)
 
 abbrev fault : Rules := { parent := .dropsChildFailureDuty }
 abbrev enqueue (key : ParentDutyKey) : TimedFleet.Event := ParentCapacityControls.enqueueEvent key
@@ -78,6 +81,70 @@ theorem missedChildDebtRefutesRecovery {rules : Rules} {r : Runner rules} {b : B
     rw [missing] at found
     cases found
   · exact stale (misses m after).1
+
+/-- Episode zero remains due at each fresh clock sample. The cut keeps the
+actual failure history and the same parent and child run keys. -/
+structure RecurrentCut (s : RuleRunner.State) (limits : Limits) (key : ParentDutyKey) : Prop where
+  failure : key.cause = .childArchitectFailed
+  configured : s.native.limits = some limits
+  due : NativeTiming.parentDue limits s.fleet key
+  firstEpisode : key.episode = 0
+  unwritten : (fleet s).engine.pending key = none
+  unowed : (fleet s).engine.owed key = none
+  quiet : s.native.pendingInput = none
+  detached : s.modeIssue = none
+  untracked : s.gap = none
+  unqueued : s.native.pendingRelease = none
+  noWorker : ∀ id subject, (world s).daemon.attempts id ≠ some ⟨subject, .worker, .running⟩
+
+private theorem missedAtClock {s : RuleRunner.State} {limits key} (cut : RecurrentCut s limits key) (time : Nat) :
+    RuleRunner.Step fault (atClock s time) .daemon (.fleet (enqueue key)) (atClock s time) := by
+  obtain ⟨current, held, _, failed⟩ := cut.due
+  have due : NativeTiming.parentDue limits (atClock s time).fleet key :=
+    ⟨current, held, .inl cut.firstEpisode, failed⟩
+  obtain ⟨_, _, missed, _⟩ := configuredChildFailureFork (atClock s time) limits key cut.failure cut.configured
+    due cut.unwritten cut.quiet cut.detached cut.untracked
+  exact missed
+
+/-- Choose the enabled failure enqueue at every even index and advance the
+real clock at every odd index, retaining the exact unowed debt. -/
+def failureTail {s : RuleRunner.State} {limits key} (cut : RecurrentCut s limits key) (mail : SenderState) :
+    Runner fault where
+  state n := atClock s (s.fleet.now + n / 2)
+  event n := if n % 2 = 0 then .fleet (enqueue key) else .fleet .tick
+  owner _ := .daemon
+  sender _ := mail
+  senderEvent _ := none
+  valid n := by
+    have quiet (time : Nat) : fault.allowsNormal (atClock s time).native := by
+      simp [atClock, Rules.allowsNormal, cut.quiet]
+    by_cases even : n % 2 = 0
+    · have sample : (n + 1) / 2 = n / 2 := by omega
+      simpa only [even, ite_true, sample, Nat.not_lt_zero, ite_false] using
+        CloseMail.normalLocalStep (mail := mail) (missedAtClock cut (s.fleet.now + n / 2)) (quiet _)
+    · have sample : s.fleet.now + (n + 1) / 2 = (s.fleet.now + n / 2) + 1 := by omega
+      have tick := settledClockStep (rules := fault) s (s.fleet.now + n / 2)
+        cut.detached cut.untracked cut.quiet cut.unqueued cut.noWorker
+      simpa only [even, ite_false, sample, Nat.not_lt_zero] using
+        CloseMail.normalLocalStep (mail := mail) tick (quiet _)
+
+theorem failureTailServesEnqueue {s : RuleRunner.State} {limits key} (cut : RecurrentCut s limits key) (mail) :
+    Services (failureTail cut mail) .daemon (fun label => timedEvent label = some (enqueue key)) := by
+  intro n _
+  refine ⟨2 * n, by omega, rfl, ?_⟩
+  have even : (2 * n) % 2 = 0 := by omega
+  change timedEvent (if (2 * n) % 2 = 0 then .fleet (enqueue key) else .fleet .tick) = _
+  rw [ite_eq_left even]
+  rfl
+
+theorem failureTailNeverOwes {s : RuleRunner.State} {limits key} (cut : RecurrentCut s limits key) (mail) :
+    ∀ m, key.current (world ((failureTail cut mail).state m)) ∧
+      (fleet ((failureTail cut mail).state m)).engine.owed key = none :=
+  fun _ => ⟨cut.due.1, cut.unowed⟩
+
+#print axioms failureTail
+#print axioms failureTailServesEnqueue
+#print axioms failureTailNeverOwes
 
 #print axioms configuredChildFailureFork
 #print axioms missedChildDebtRefutesRecovery
