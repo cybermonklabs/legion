@@ -552,8 +552,15 @@ def ReleaseGap {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
           (noLongerOwed m key ∨ b.cancelledStart m id ∨ StartSent r m id key))) ∧
     (∀ id ticket, PendingStart s id ticket → ¬ StartNoLongerOwed r b (n + 1) id ticket.key →
       JointLaunchAvailability r b (.send id ticket) →
-      ∃ m, inGap m ∧ (StartSent r m id ticket.key ∨ (StartNoLongerOwed r b m id ticket.key ∧
-        (timed (r.state (m + 1))).results id = some (.obsolete (timed (r.state m)).now))))
+      (∃ m, inGap m ∧ StartSent r m id ticket.key) ∨
+      ∃ k, inGap k ∧ PendingStart (r.state k) id ticket ∧
+        ((¬ StartNoLongerOwed r b k id ticket.key ∧
+          (¬ (timed (r.state (k + 1))).current ticket.key ∨
+            ∃ x, (world (r.state (k + 1))).dispatch.issues ticket.key.issue = some x ∧
+              x.modeEpoch ≠ b.attemptMode id)) ∨
+          r.event k = .drain (.cancelStart ticket.key.issue id)) ∧
+        ∃ m ≥ k, PendingStart (r.state m) id ticket ∧
+          (timed (r.state (m + 1))).results id = some (.obsolete (timed (r.state m)).now))
 
 def StartProgress {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   (∀ n key, OfferedStart r b n key → JointLaunchAvailability r b (.architect key) → ∃ m ≥ n,
