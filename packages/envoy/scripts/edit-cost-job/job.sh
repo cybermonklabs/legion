@@ -547,7 +547,7 @@ runTree() {
   if [ "$mode" = acceptance ] && [ "$tree" = head ]; then
     runEnv=("ROOM_HEAP_TREE=$head" "GODEBUG=${GODEBUG:+$GODEBUG,}checkfinalizers=1")
     runOne head c-one-copy ./internal/dispatch/docs/ '^TestAnEditedRoomHoldsOneCopyOfItsDocument$' '' head acceptance -timeout "$testTimeout"
-    runOne head c-cached-render ./internal/dispatch/docs/ '^(TestAResidentRoomRendersOncePerVersion|TestAResidentBuildACommitOvertakesLeavesTheRoomNoEntry|TestAResidentReadAfterACommitTakesNoRenderingOfTheVersionBefore|TestAResidentReadAfterTwoUndrainedCommitsAnswersTheSecond|TestConcurrentFirstReadsOfOneVersionShareOneBuild|TestBlockPathVisitsInProportionToItsPath)$' '' head acceptance -timeout "$testTimeout"
+    runOne head c-cached-render ./internal/dispatch/docs/ '^(TestAResidentRoomRendersOncePerVersion|TestAResidentBuildACommitOvertakesLeavesTheRoomNoEntry|TestAResidentReadAfterACommitTakesNoRenderingOfTheVersionBefore|TestAResidentReadAfterTwoUndrainedCommitsAnswersTheSecond|TestConcurrentFirstReadsOfOneVersionShareOneBuild|TestBlockPathAnswersAResidentRoomFromItsReadWithoutWalkingItsTree)$' '' head acceptance -timeout "$testTimeout"
     runOne head c-linear-walk-items ./internal/dispatch/pmdoc/ '^TestReplacingEveryOtherBlockKeepsTheKeptBlocksItems$' '' head acceptance -timeout "$testTimeout"
     local status=0
     (cd "$dir" && go test "${tags[@]}" -run '^$' -fuzz '^FuzzParseBlocksDetectsEveryRefusal$' -fuzztime "${FUZZTIME:-10m}" ./internal/dispatch/pmdoc/) > "$OUT/head-pmdoc-fuzz.txt" 2>&1 || status=$?

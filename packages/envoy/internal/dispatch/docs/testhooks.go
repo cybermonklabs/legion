@@ -3,6 +3,7 @@ package docs
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -19,6 +20,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// AskWordingDigestForTest reads the production wording metadata used by copied-ask matching.
+// Reflection lets job.sh copy the parity tests into checkouts without this method.
+func (s *Service) AskWordingDigestForTest(wording []byte) []byte {
+	var decoded model.AskEditPrevious
+	if err := json.Unmarshal(wording, &decoded); err != nil {
+		return nil
+	}
+	wordingFacts := canonicalAskWording(decoded)
+	return wordingFacts.Digest[:]
+}
 
 var blockReadBacksCounted atomic.Pointer[atomic.Int64]
 
