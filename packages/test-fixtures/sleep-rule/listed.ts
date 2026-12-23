@@ -1,11 +1,3 @@
-// Writes the keys of the Bun list that one package holds: those under its directory and under none
-// of its subpackages, one a line, sorted. sleep_rule.bzl's sleep_rule_listed runs it as a cached
-// action, and the package's sleep_rule test reads its output in place of the list, so an edit to
-// the list reruns only the tests of the packages whose keys it changes. A list it cannot read fails
-// the action, naming why; the policy test names each problem of the list's form.
-//
-// Usage: bun listed.ts <list> <output> <package> [<subpackage>...], each subpackage from the
-// package's directory, as native.subpackages gives it.
 import { readFileSync, writeFileSync } from "node:fs";
 
 const [list, output, directory, ...subpackages] = process.argv.slice(2);

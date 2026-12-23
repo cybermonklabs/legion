@@ -10,16 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The author of an ask block no settlement has indexed yet is recorded in doc_ask_block_authors
-// where it is known, in the transaction that makes the block durable, so a settlement on another
-// process - one that never saw the write, or the one that resumed the document after the writer's
-// stopped - creates the ask with the right author (plan D6). Each test settles on task B, a fresh
-// process whose room loads the document with the block already in it, after alice's later browser
-// edit on task A made her the document's latest edit source: without the durable record, task B's
-// settlement would name her, the fallback for a block its room did not see introduced
-// (askBlockSources.author).
-
-// recordedAskAuthors is artifactID's durable ask block authors, keyed by block id.
 func recordedAskAuthors(t *testing.T, database *store.Store, artifactID string) map[string]model.Actor {
 	t.Helper()
 	recorded, err := readRecordedAskAuthors(context.Background(), database.Pool, artifactID)
@@ -29,8 +19,6 @@ func recordedAskAuthors(t *testing.T, database *store.Store, artifactID string) 
 	return recorded
 }
 
-// makeAliceTheLatestEditSource has alice's browser on service append a line, so the document's
-// pending-settlement row names her as its latest edit source.
 func makeAliceTheLatestEditSource(t *testing.T, service *Service, artifactID string) model.Actor {
 	t.Helper()
 	alice := model.Actor{Kind: "user", ID: "alice-on-task-a"}
@@ -46,8 +34,6 @@ func makeAliceTheLatestEditSource(t *testing.T, service *Service, artifactID str
 	return alice
 }
 
-// requireNoRecordedAskAuthors fails unless artifactID's durable ask authors are gone: deleted by
-// the settlement that created the ask rows, or for blocks its tree no longer held.
 func requireNoRecordedAskAuthors(t *testing.T, database *store.Store, artifactID string) {
 	t.Helper()
 	if recorded := recordedAskAuthors(t, database, artifactID); len(recorded) != 0 {
@@ -116,7 +102,6 @@ func TestASeededAskBlockIsTheSeedersWhenAnotherProcessSettlesIt(t *testing.T) {
 	if recorded := recordedAskAuthors(t, database, artifactID); recorded["seeded-ask"] != seeder {
 		t.Fatalf("doc_ask_block_authors after the seed = %+v, want seeded-ask recorded as the seeder", recorded)
 	}
-	// The row a seed whose own version listed the seeder leaves: owed, naming no edit source.
 	if _, err := database.Pool.Exec(context.Background(), `
 		update doc_settlements_pending set last_actor = null where artifact_id = $1
 	`, artifactID); err != nil {
@@ -224,8 +209,6 @@ func TestASettlementDeletesTheRecordedAuthorOfABlockGoneFromTheDocument(t *testi
 	requireNoRecordedAskAuthors(t, pair.database, pair.artifactID)
 }
 
-// prependParagraphWithID returns a live edit that puts a paragraph of text carrying block id id
-// ahead of every block.
 func prependParagraphWithID(t *testing.T, text, id string) func(*pmdoc.Node) *pmdoc.Node {
 	t.Helper()
 	parsed, err := pmdoc.Parse(text + "\n")
@@ -240,7 +223,6 @@ func prependParagraphWithID(t *testing.T, text, id string) func(*pmdoc.Node) *pm
 	}
 }
 
-// removeBlockWithID returns a live edit that deletes the top-level block carrying block id id.
 func removeBlockWithID(id string) func(*pmdoc.Node) *pmdoc.Node {
 	return func(tree *pmdoc.Node) *pmdoc.Node {
 		kept := tree.Children[:0]

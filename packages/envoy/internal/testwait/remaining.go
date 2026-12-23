@@ -11,10 +11,6 @@ import (
 	shared "github.com/sjawhar/envoy/testwait"
 )
 
-// unbounded is Remaining's answer under -timeout 0, which sets no deadline: 1<<60 ns, about 36
-// years, a span no wait reaches that time.Now().Add and a timer still take.
-// Callers not yet on testwait.go's waits still use this, through Remaining and Left. Remove it
-// with its last caller.
 const unbounded = time.Duration(1 << 60)
 
 // Remaining is how long a wait that begins now in t may last when it must leave its test spare
@@ -64,14 +60,6 @@ func leftOf(t *testing.T, spare time.Duration, fn string) (time.Duration, error)
 	return left - spare, nil
 }
 
-// spent says why a wait that must leave spare of the test binary's deadline found only left. A
-// -timeout of spare or less leaves no test room to wait: the run asks too little, and the text says
-// to raise it. A longer one was used up before the wait began, by the tests the binary ran first or
-// by this test's own earlier waits: the run is not set up wrong, and the text says how long the
-// binary had been running its tests, the -timeout it began with less left (testing.M sets the
-// deadline that long after the tests begin, M.startAlarm).
-// Callers not yet on testwait.go's waits still use this, through Remaining and Left. Remove it
-// with its last caller.
 func spent(left, spare, timeout time.Duration) string {
 	if timeout <= spare {
 		return fmt.Sprintf("the test binary's -timeout is %s, not more than the %s this wait must leave its test before the deadline, so no test has room to wait: raise -timeout",
@@ -81,11 +69,6 @@ func spent(left, spare, timeout time.Duration) string {
 		left.Round(time.Millisecond), spare, (timeout - left).Round(time.Millisecond), timeout)
 }
 
-// binaryTimeout is the -timeout the test binary began its tests under, testing's -test.timeout
-// flag, read as testing registers it (a time.Duration flag). Its caller reads it only once
-// t.Deadline has reported a deadline, which only that flag sets.
-// Callers not yet on testwait.go's waits still use this, through Remaining and Left. Remove it
-// with its last caller.
 func binaryTimeout() time.Duration {
 	return flag.Lookup("test.timeout").Value.(flag.Getter).Get().(time.Duration)
 }
