@@ -64,10 +64,11 @@ _TEST_DATA = _BUILD_DATA + _ROOT_FILES + [
 # copy holds each of skills/* as a directory, where the checkout holds a link into the root's
 # skills/, which the pack's prepack requires: scripts/pack-skills.sh --restore writes the links
 # back first.
-_BUILT = """
-(cd packages/claude-envoy && bash scripts/pack-skills.sh --restore)
+_UNPACK_BUILT = """
 tar -xf "$TEST_SRCDIR/$BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT/claude-envoy-built.tar" -C packages/claude-envoy --no-same-owner
 """
+
+_BUILT = "(cd packages/claude-envoy && bash scripts/pack-skills.sh --restore)\n" + _UNPACK_BUILT
 
 _BUILT_ENV = {"BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT": "$(rlocationpath :built)"}
 
@@ -144,52 +145,115 @@ _ALONE = [
 # (--path-ignore-patterns in its bun_args).
 _BUILD_INPUTS_TEST = "tests/build-inputs.test.ts"
 
-# Job test-arm64: the test script's first command (`bun run test:main`): four workers after the
-# build its tests read (_BUILT). With LEGION_E2E on, tests/agent-stream-reply-grant.test.ts runs
-# the NATS image under the runner's Docker. tests/send-arguments.test.ts runs a row under zsh,
-# refusing on GitHub Actions without it. This command excludes the files of _ALONE, which
-# bun_test_alone runs, and _BUILD_INPUTS_TEST, which bun_test_build_inputs runs.
-# bun_test and bun_test_alone reserve all four CPUs (cpu:4), so neither runs beside another
-# test on a leg's four-CPU runner.
-# The runner's Docker daemon is outside the sandbox's mounts, so the target runs outside it.
-# Every Bun test target of this package fails a run that leaves anything in its TMPDIR
-# (tmpdir_left_empty): a row whose write lands after it removed its directory, or that never
-# removes it, fails where it is, rather than passing while the runner deletes what it left.
+_ANSWERS_TESTS = ["tests/answers-hook.test.ts"]
+
+_ARTIFACT_TESTS = [
+    "tests/build-out.test.ts",
+    "tests/codex-packed-terminal.test.ts",
+    "tests/codex-packed.test.ts",
+    "tests/codex-pruned-install.test.ts",
+    "tests/dist-fresh.test.ts",
+    "tests/legion-plugin-fresh.test.ts",
+    "tests/packed-skills.test.ts",
+]
+
+_CODEX_SHARED_TESTS = [
+    "tests/codex-shared-faults.test.ts",
+    "tests/codex-shared.test.ts",
+]
+
+_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_SHARED_TESTS + [
+    _BUILD_INPUTS_TEST,
+    "tests/codex-shared-real.test.ts",
+    "tests/envoy-channel-stall.test.ts",
+]
+
+_CHANNEL_TESTS = glob(
+    [
+        "tests/channel-*.test.ts",
+        "tests/envoy-channel-*.test.ts",
+        "tests/envoy-client.test.ts",
+    ],
+    exclude = _SEPARATE_TESTS,
+)
+
+_CODEX_TESTS = glob(
+    ["tests/codex-*.test.ts"],
+    exclude = _SEPARATE_TESTS,
+)
+
 bun_test(
     name = "bun_test",
-    size = "medium",
+    size = "small",
     srcs = glob(
         ["**/*.test.ts"],
-        # codex-shared-real.test.ts runs by hand alone (scripts/check-codex-shared.sh sets its
-        # case), so no CI run reports its opt-in skip as a pass.
-        exclude = _ALONE + [
-            "tests/codex-shared-real.test.ts",
-            _BUILD_INPUTS_TEST,
-        ],
+        exclude = _SEPARATE_TESTS + _CHANNEL_TESTS + _CODEX_TESTS,
     ),
-    before = _SAME_TEST_SCRIPT + _BUILT,
-    bun_args = [
-        "--path-ignore-patterns",
-        _BUILD_INPUTS_TEST,
-    ],
-    data = _TEST_DATA + _PACKS + [
-        _BUILD_INPUTS_TEST,
-        ":built",
-    ],
-    env = dict(
-        _BUILT_ENV,
-        LEGION_E2E = "1",
-    ),
+    before = _SAME_TEST_SCRIPT,
+    data = _TEST_DATA,
+    env = {"LEGION_E2E": "1"},
     script = "test:main",
-    store_in_copy = True,
-    tags = [
-        "cpu:4",
-    ],
+    tags = ["cpu:4"],
     tmpdir_left_empty = True,
     tools = [
         "nats_servers",
         "zsh",
     ],
+)
+
+bun_test(
+    name = "bun_test_answers",
+    size = "small",
+    srcs = _ANSWERS_TESTS,
+    before = _UNPACK_BUILT,
+    data = _TEST_DATA + [":built"],
+    env = _BUILT_ENV,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_artifacts",
+    size = "small",
+    srcs = _ARTIFACT_TESTS,
+    before = _UNPACK_BUILT,
+    data = _TEST_DATA + _PACKS + [":built"],
+    env = _BUILT_ENV,
+    script = "test:main",
+    store_in_copy = True,
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_channel",
+    size = "small",
+    srcs = _CHANNEL_TESTS,
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_codex",
+    size = "small",
+    srcs = _CODEX_TESTS,
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_codex_shared",
+    size = "small",
+    srcs = _CODEX_SHARED_TESTS,
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
 )
 
 # The real-host and open-asks files run in separate Bun workers under the same four-CPU

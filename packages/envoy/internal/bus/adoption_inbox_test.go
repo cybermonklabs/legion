@@ -13,15 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A push candidate's deliver subject is a reply inbox of the adopting connection's own inbox prefix
-// (WithInboxPrefix): the listener's durable delivers to its connection's own inbox, and an edge
-// listener's connections name theirs under _INBOX_envoy_edge_<machine id>
-// (natsgrant.EdgeInboxPrefix). So a client of a prefix adopts a candidate delivering to a reply
-// inbox under that prefix, and refuses one under another, naming its deliver subject: nats.go's
-// default _INBOX., under which a shared listener's durable delivers, another edge machine's prefix,
-// and two tokens under its own. Before, the check took nats.InboxPrefix alone, so an edge listener
-// in the fresh mode refused its own candidate and exited at every start. The control is a client
-// with nats.go's default prefix, which adopts a candidate under _INBOX. and refuses an edge one.
 func TestAPushCandidateIsAdoptedOnlyUnderItsConnectionsOwnInboxPrefix(t *testing.T) {
 	t.Parallel()
 	const edge, otherEdge = "_INBOX_envoy_edge_m", "_INBOX_envoy_edge_n"

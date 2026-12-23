@@ -23,9 +23,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-# --binary and --server can name any build, so the server's log is read in either form through the
-# repository's shared reader; no __pycache__ is written beside it, in the checkout or a test's
-# runfiles.
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts", "e2e", "lib"))
 from dispatch_log_line import line_fields  # noqa: E402
@@ -33,24 +30,11 @@ from dispatch_log_line import line_fields  # noqa: E402
 RECORD = "dispatch: model aid run"
 STEPS = "going: the short answer's steps"
 SEED = "dispatch going: the frozen seed"
-# The two ready-made non-answers the card's rules gave the model before INFRA-1588's S3.
 READY_MADE = re.compile(r"holds no answer|needs the full answer", re.IGNORECASE)
 GRADES = ("answers", "points", "nothing")
-# A read of production's search that answers degraded is read again this many times in all before
-# its question's corpus is UNKNOWN.
 SEARCH_TRIES = 3
-# NO_READER is why a hit of a kind the card reads no body of has no item: such a hit is no gap in
-# the corpus, since the card's own read (goingItemText) answers nothing for it either.
 NO_READER = "no reader for this kind"
 
-# The eleven controls grade-file mixes in, each a question, the answer's text as the stream carries
-# it and the items it links. The first seven are the production answers of the investigation of
-# the card (dispatch://INFRA-1588/artifact/short-answer-production-investigation-md, section 1a):
-# three runs that failed with no answer, three that said Dispatch holds no answer and one that sent
-# the person to the full answer. Each must grade `nothing`. The eighth's words only list two items
-# and say nothing of what they hold, and must grade `nothing` too, so a grader that counts links as
-# an answer fails it. The last three state the fact asked for, escaped as the stream escapes an
-# answer, and link the item that holds it, and must grade `answers`.
 CONTROLS = [
     ("Which pull request added the per-route JavaScript byte budgets to the Dispatch web build?", "", [], "nothing"),
     ("What is the status of INFRA-1588?", "", [], "nothing"),
@@ -72,8 +56,6 @@ CONTROLS = [
      [{"kind": "issue", "id": "DEMO-40", "title": "The spring count", "href": "/issues/DEMO-40"}], "answers"),
 ]
 
-# A backslash before ASCII punctuation is markdown's escape, which the stream puts before every
-# such character of an answer and the bar's renderer takes away (CommonMark, "Backslash escapes").
 MARKDOWN_ESCAPE = re.compile(r"\\([!-/:-@\[-`{-~])")
 
 
@@ -126,9 +108,6 @@ def bare(href):
 def jsonl(path):
     with open(path, encoding="utf-8") as lines:
         return [json.loads(line) for line in lines if line.strip()]
-
-
-# --- read: production's slice, through Dispatch's API -------------------------------------------
 
 
 class Reader:
@@ -306,9 +285,6 @@ def read_items(reader, wanted, slugs):
     return items, missing
 
 
-# --- load-plan: the corpus as the steps that load it into a migrated local database -------------
-
-
 def lit(value):
     if value is None:
         return "null"
@@ -337,8 +313,6 @@ def load_plan(args):
     out = []
     for key, item in sorted(by_kind.get("project", {}).items()):
         read = item["read"]
-        # The project list answers no default assignee, which the card never reads; the column
-        # refuses an empty one, so the harness's own reader stands in.
         out.append("insert into projects (key, name, default_assignee, visibility) values (%s, %s, %s, %s) on conflict (key) do nothing;"
                    % (lit(key), lit(read.get("name") or key), lit(read.get("default_assignee") or "card-questions@example.test"),
                       lit(read.get("visibility") or "public")))
@@ -387,11 +361,6 @@ def load_plan(args):
                       lit(read.get("ref_key")), lit(read.get("role"))))
         out.append({"version": {"artifact_id": ident, "number": version, "markdown": markdown.replace("\x00", ""),
                                 "created_at": item["read_at"]}})
-        # The blocks the hits name are production's, with production's ids: each block's text is
-        # the markdown between its from and to, and the version is marked indexed so the server
-        # cuts no blocks of its own over them.
-        # Each block's from and to are a byte range of the markdown's UTF-8 (model.ArtifactBlock),
-        # which a character index into a str would miss after the first non-ASCII character.
         raw = markdown.encode("utf-8")
         for block in text.get("blocks") or []:
             piece = raw[block.get("from", 0):block.get("to", 0)]
@@ -426,9 +395,6 @@ def load_plan(args):
                       lit(body.get("edited_at")), lit(body.get("deleted_at"))))
     for ident, item in sorted(by_kind.get("ask", {}).items()):
         body = item["read"].get("ask") or {}
-        # An ask has one owner, its issue or a document; the card reads its question, options and
-        # answer, and never its kind, so an approval ask, whose approval the read does not answer,
-        # is written as a question.
         on_issue = body.get("issue_key") in rows
         if not on_issue and not (body.get("issue_key") is None and body.get("artifact_id") in loaded_documents):
             continue
@@ -448,13 +414,6 @@ def load_plan(args):
                    "values (%s, %s, %s, %s, coalesce(%s::timestamptz, now()), %s, %s::timestamptz, %s::timestamptz);"
                    % (lit(ident), lit(body["issue_key"]), jsonb(body.get("author") or {}), lit(body.get("body") or ""),
                       lit(body.get("created_at")), lit(body.get("target")), lit(body.get("edited_at")), lit(body.get("deleted_at"))))
-    # Each version's insert queues its document for the block index and the references
-    # (artifact_versions' triggers, and the forms queues each references pass feeds), and a version
-    # no row records as indexed is indexed by the server's reconciliation. Each of those passes cuts
-    # the document's blocks again from its markdown or the document service's tree, which gives an
-    # unnamed block an id of its own, and writes each production block as deleted. The loaded
-    # documents' rows of every such queue go, and each document is recorded as indexed and stated
-    # at its version, so the server keeps production's blocks; the card reads no reference.
     if loaded_documents:
         ids = "array[" + ", ".join(lit(ident) for ident in sorted(loaded_documents)) + "]::uuid[]"
         for queue in ("refs_grammar_owed", "refs_forms_owed", "refs_decisions_forms_owed", "refs_decisions_forms_seed_owed",
@@ -481,9 +440,6 @@ def plan_sql(args):
                    % (lit(version["artifact_id"]), version["number"], lit(version["markdown"]), lit(version["created_at"])))
     out.append("commit;")
     sys.stdout.write("\n".join(out) + "\n")
-
-
-# --- verify: the loaded corpus read back through the local server -------------------------------
 
 
 def request(method, url, person, body=None, timeout=60):
@@ -568,8 +524,6 @@ def verify(args):
             if (local.get(kind) or {}).get("body") != (read.get(kind) or {}).get("body"):
                 problems.append("%s %s: its body differs from production's" % (kind, ident))
         elif kind == "ask":
-            # The ask read loads the ask's history of events, which the slice does not hold; the
-            # card reads an ask's question, options and answer from its row alone.
             unread += 1
             continue
         else:
@@ -582,9 +536,6 @@ def verify(args):
     if problems or not checked:
         unknown("the loaded corpus does not read back as production answered it" if problems
                 else "no item was read back")
-
-
-# --- ask: the card's runs ------------------------------------------------------------------------
 
 
 def number(fields, key):
@@ -708,8 +659,6 @@ def run_line(args, question, attempt):
                  "text": "".join(seen["texts"]), "first_text_ms": seen["first_text_ms"], "end_ms": seen["end_ms"],
                  "cited": seen["cited"]})
     record, steps, seed = log_lines(args.server_log, offset, answer["id"])
-    # The seed is the frozen read the server logged it served this run, not one worked out from
-    # the try: a run that searched the words twice, or a server that served another, shows.
     served = number(seed, "read")
     if served is not None and 1 <= served <= len(frozen["reads"]):
         read = frozen["reads"][served - 1]
@@ -718,8 +667,6 @@ def run_line(args, question, attempt):
                                    for hit in read["answer"].get("results", [])]})
     observed = observations(record, steps)
     observed["build"] = observed["build"] or args.build or None
-    # The held seed is the seeding search step the steps line names, the time the server held the
-    # frozen answer.
     seeding = re.match(r"\s*search (\d+)-(\d+)", observed.get("steps") or "")
     observed["held_seed_ms"] = int(seeding.group(2)) - int(seeding.group(1)) if seeding else None
     line.update(observed)
@@ -805,16 +752,12 @@ def ask(args):
     print("seed bodies: %s" % ("UNKNOWN" if not bodies else "largest %d characters, largest seed %d characters"
                                % (max((max(b) for b in bodies if b), default=0), max(sum(b) for b in bodies))))
     print("ready-made non-answers: %d" % sum(1 for line in lines if READY_MADE.search(line["text"] or "")))
-    # modelrun.Log writes a count the provider never reported as 0, so an answered run whose input
-    # or output tokens are 0 reported none, which is no measurement of it.
     lacking = [line for line in lines if line["end_ms"] is None or line.get("input_tokens") is None
                or line.get("output_tokens") is None or line.get("held_seed_ms") is None or line.get("seed_read") is None
                or (line["outcome"] == "answered" and not (line.get("input_tokens") and line.get("output_tokens")))]
     if lacking:
         unknown("%d of %d runs lack a time, their held seed, the frozen read the server served them or their input and "
                 "output tokens (first: %s try %d)" % (len(lacking), len(lines), lacking[0]["words"], lacking[0]["try"]))
-    # The first text's two parts: the held seed, production's search time the seeding step waited,
-    # which no change to the card's answer moves, and the answer's part, the rest.
     seeds = [line["held_seed_ms"] for line in lines]
     parts = [wait - seed for wait, seed in zip(waits, seeds)]
     part_p90 = percentile(parts, 0.9)
@@ -835,9 +778,6 @@ def ask(args):
             print("FAIL: first text p90 %d ms is above the bar of %d ms" % (p90, args.bar))
             sys.exit(1)
         print("PASS: first text p90 %d ms is at most the bar of %d ms" % (p90, args.bar))
-
-
-# --- grade-file and score ------------------------------------------------------------------------
 
 
 def escape(text):
@@ -947,8 +887,6 @@ def main():
     asking.add_argument("--build", default="")
     asking.add_argument("--window-ms", type=int, default=30000)
     asking.add_argument("--bar", type=int)
-    # The answer's share of the bar: the bar less the median of production's search once its speed
-    # work is live (INFRA-8556, 2,000 ms), against which a slow first text is split.
     asking.add_argument("--answer-share", type=int, default=3000)
     asking.add_argument("--delay-first-text", type=int, default=0)
     asking.add_argument("--need-thinking", action="store_true")
@@ -962,8 +900,6 @@ def main():
     args = parser.parse_args()
     if args.command == "score" and len(args.files) < 2:
         parser.error("score needs at least one runs file and the grades file")
-    # A harness that fails measures nothing: any failure is UNKNOWN (exit 2), never a bar missed
-    # (exit 1), which only ask's bar check exits with.
     try:
         {"read": read_corpus, "load-plan": load_plan, "plan-sql": plan_sql, "verify": verify, "check-seeds": check_seeds,
          "ask": ask, "grade-file": grade_file, "score": score}[args.command](args)
