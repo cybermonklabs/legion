@@ -17,12 +17,14 @@ const NoBase = "no base: the lists are judged against the seed alone, which prov
 // "<file>[:<line>[:<column>]]: testsleep: <detail>"; the notes, what it did not judge and why; the
 // census, the files the rule read that hold a real-clock sleep and their sleeps; and, of a judgment
 // of the lists, their lines and sleeps per category at the head and at the base: nil at the head
-// where a list or the seed fails its form, and at the base where the run has no base.
+// where a list or the seed fails its form, which Malformed then names, and at the base where the
+// run has no base.
 type Report struct {
 	Findings                 []string
 	Notes                    []string
 	Files, Sleeps            int
 	HeadClasses, BaseClasses Classes
+	Malformed                []string
 }
 
 // Run is a judgment of a whole tree, a checkout, by the rule: what each package's sleep test
@@ -139,7 +141,7 @@ func JudgePackage(root, dir, list string, strays, dirs, helpers, subpackages []s
 		}
 		parsed, err := ParseList(dir, list, string(content))
 		if err != nil {
-			report.Findings = append(report.Findings, fmt.Sprintf("%s: testsleep: %v", list, err))
+			report.Findings = append(report.Findings, rowFinding(list, err))
 			return report, nil
 		}
 		if len(parsed) == 0 {
@@ -205,7 +207,8 @@ func readLists(root string, lists []string, report *Report) ([]Line, Seed, bool)
 		lines, err := readList(root, file, func(text string) ([]Line, error) { return ParseList(path.Dir(file), file, text) })
 		switch {
 		case err != nil:
-			report.Findings = append(report.Findings, fmt.Sprintf("%s: testsleep: %v", file, err))
+			report.Findings = append(report.Findings, rowFinding(file, err))
+			report.Malformed = append(report.Malformed, file)
 			ok = false
 		case len(lines) == 0:
 			report.Findings = append(report.Findings, fmt.Sprintf("%s: testsleep: the list holds no line: delete it", file))
@@ -217,7 +220,8 @@ func readLists(root string, lists []string, report *Report) ([]Line, Seed, bool)
 	}
 	seed, err := readList(root, SeedPath, ParseSeed)
 	if err != nil {
-		report.Findings = append(report.Findings, fmt.Sprintf("%s: testsleep: %v", SeedPath, err))
+		report.Findings = append(report.Findings, rowFinding(SeedPath, err))
+		report.Malformed = append(report.Malformed, SeedPath)
 		ok = false
 	}
 	return all, seed, ok

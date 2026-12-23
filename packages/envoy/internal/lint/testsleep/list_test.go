@@ -32,10 +32,10 @@ const baseName = "LEGION_BASE_SHA"
 // is 1 (.bazelrc's ci configuration) unset fails, naming LEGION_BASE_SHA. It prints the state it
 // compared under and, last, its result, which ends with the base state and the lines and sleeps of
 // each category at the base and at the head, and records the state, the sha256 of the base's seed
-// and one list, the sha256 and count of the base's packages' lists, and those totals as test
-// attributes, legion.base.state, legion.base.sha256.<path>, legion.base.lists.sha256,
-// legion.base.lists.count, legion.classes.base and legion.classes.head, which a passing test's
-// test.xml keeps where its test.log is not kept.
+// and one list, the sha256 and count of the base's lists (each package's, or the one list where the
+// base still holds it), and those totals as test attributes, legion.base.state,
+// legion.base.sha256.<path>, legion.base.lists.sha256, legion.base.lists.count, legion.classes.base
+// and legion.classes.head, which a passing test's test.xml keeps where its test.log is not kept.
 func TestList(t *testing.T) {
 	srcdir := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
 	workspace := os.Getenv("TEST_WORKSPACE")
@@ -60,7 +60,10 @@ func TestList(t *testing.T) {
 	if report.BaseClasses != nil {
 		atBase = report.BaseClasses.String()
 	}
-	atHead := "none counted, as a list or the seed fails its form"
+	atHead := "none counted: " + strings.Join(report.Malformed, " and ") + " fails its form"
+	if len(report.Malformed) > 1 {
+		atHead = "none counted: " + strings.Join(report.Malformed, " and ") + " fail their form"
+	}
 	if report.HeadClasses != nil {
 		atHead = report.HeadClasses.String()
 	}
@@ -79,7 +82,8 @@ func TestList(t *testing.T) {
 // changeBase reads @testsleep_base: the lists and the seed at the change base under state base,
 // nil for a run with no base, the state, and a line that says which state the test compares under.
 // It records the state and the sha256 of the base files it read as attributes of t: one for the
-// seed and one for the repository's one list, each by its path, and, over the packages' lists,
+// seed and one for the repository's one list, each by its path, and, over the base's lists, each
+// package's go_sleeps.txt or, where the base still holds it, the one list sleeps.txt,
 // legion.base.lists.sha256, the sha256 of their "<path> <sha256>" lines in byte order, each ended
 // by a newline, and legion.base.lists.count, their count.
 func changeBase(t *testing.T, srcdir string) (*testsleep.Base, string, string) {
@@ -137,6 +141,7 @@ func changeBase(t *testing.T, srcdir string) (*testsleep.Base, string, string) {
 		case file == testsleep.CentralList:
 			at.Central, at.HasCentral = string(content), true
 			t.Attr("legion.base.sha256."+file, hex.EncodeToString(sum[:]))
+			digests = append(digests, file+" "+hex.EncodeToString(sum[:]))
 		case path.Base(file) == testsleep.ListName:
 			at.Lists[file] = string(content)
 			digests = append(digests, file+" "+hex.EncodeToString(sum[:]))

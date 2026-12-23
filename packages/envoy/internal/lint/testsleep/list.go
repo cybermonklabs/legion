@@ -1,6 +1,7 @@
 package testsleep
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"path"
@@ -99,10 +100,10 @@ func ParseList(dir, file, text string) ([]Line, error) {
 		number := index + 1
 		fields := strings.SplitN(raw, " ", 4)
 		if len(fields) < 3 {
-			return nil, fmt.Errorf(`line %d: %q is no "<path> <count> <category> <reason>" line`, number, raw)
+			return nil, rowError(number, `%q is no "<path> <count> <category> <reason>" line`, raw)
 		}
 		if err := inPackage(fields[0]); err != nil {
-			return nil, fmt.Errorf("line %d: %w", number, err)
+			return nil, rowError(number, "%w", err)
 		}
 		line := Line{File: file, Number: number, Path: fromPackage(dir, fields[0]), Category: fields[2]}
 		if len(fields) == 4 {
@@ -110,16 +111,16 @@ func ParseList(dir, file, text string) ([]Line, error) {
 		}
 		count, err := strconv.Atoi(fields[1])
 		if err != nil || count < 1 || strconv.Itoa(count) != fields[1] {
-			return nil, fmt.Errorf("line %d: %q is no count of 1 or more, written in decimal", number, fields[1])
+			return nil, rowError(number, "%q is no count of 1 or more, written in decimal", fields[1])
 		}
 		line.Count = count
 		if err := line.reasonHolds(strings.HasPrefix(line.Path, "packages/daemon/")); err != nil {
-			return nil, fmt.Errorf("line %d: %s: %w", number, fields[0], err)
+			return nil, rowError(number, "%s: %w", fields[0], err)
 		}
 		if len(list) > 0 {
 			previous := list[len(list)-1]
 			if line.Path < previous.Path || line.Path == previous.Path && line.Category <= previous.Category {
-				return nil, fmt.Errorf("line %d: %s %s comes after %s %s: the list names each file and category once, sorted by path and then by category", number, line.Path, line.Category, previous.Path, previous.Category)
+				return nil, rowError(number, "%s %s comes after %s %s: the list names each file and category once, sorted by path and then by category", line.Path, line.Category, previous.Path, previous.Category)
 			}
 		}
 		list = append(list, line)
@@ -199,6 +200,35 @@ func namesWhat(reason, want string) error {
 // issueKey is the key of an issue, such as INFRA-7828.
 var issueKey = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[0-9]+$`)
 
+// lineError is a list's or the seed's line that does not parse: its number, counted from 1, and
+// why.
+type lineError struct {
+	line   int
+	reason error
+}
+
+func (e *lineError) Error() string {
+	return fmt.Sprintf("line %d: %v", e.line, e.reason)
+}
+
+func (e *lineError) Unwrap() error {
+	return e.reason
+}
+
+// rowError is the lineError of line number, its reason format and args as fmt.Errorf takes them.
+func rowError(number int, format string, args ...any) error {
+	return &lineError{line: number, reason: fmt.Errorf(format, args...)}
+}
+
+// rowFinding is the finding of err, which reading or parsing file gave: "<file>:<line>: testsleep:
+// <why>" where a line of it does not parse, and "<file>: testsleep: <why>" otherwise.
+func rowFinding(file string, err error) string {
+	if row := (*lineError)(nil); errors.As(err, &row) {
+		return fmt.Sprintf("%s:%d: testsleep: %v", file, row.line, row.reason)
+	}
+	return fmt.Sprintf("%s: testsleep: %v", file, err)
+}
+
 // Seed is the seed: each file seed.txt names, with its count and its line's number.
 type Seed map[string]struct{ Count, Number int }
 
@@ -216,13 +246,13 @@ func ParseSeed(text string) (Seed, error) {
 		file, written, ok := strings.Cut(raw, " ")
 		count, err := strconv.Atoi(written)
 		if !ok || err != nil || count < 1 || strconv.Itoa(count) != written {
-			return nil, fmt.Errorf(`line %d: %q is no "<path> <count>" line, a path, one space and a count of 1 or more`, index+1, raw)
+			return nil, rowError(index+1, `%q is no "<path> <count>" line, a path, one space and a count of 1 or more`, raw)
 		}
 		if err := inScope(file); err != nil {
-			return nil, fmt.Errorf("line %d: %w", index+1, err)
+			return nil, rowError(index+1, "%w", err)
 		}
 		if file <= previous {
-			return nil, fmt.Errorf("line %d: %s comes after %s: the seed names each file once, sorted by path", index+1, file, previous)
+			return nil, rowError(index+1, "%s comes after %s: the seed names each file once, sorted by path", file, previous)
 		}
 		seed[file] = struct{ Count, Number int }{count, index + 1}
 		previous = file
@@ -323,7 +353,7 @@ func Check(census map[string][]Sleep, list []Line, groups *Groups, listOf func(f
 		switch {
 		case allowed[group] <= held[group]:
 		case held[group] == 0 && !groups.holds(group) && groups.tree.Reads(first.Path):
-			findings = append(findings, fmt.Sprintf("%s: testsleep: %s is gone, and its lines allow it %d real-clock sleeps: delete them", first.at(), first.Path, allowed[group]))
+			findings = append(findings, fmt.Sprintf("%s: testsleep: %s is gone: delete its line", first.at(), first.Path))
 		case held[group] == 0 && !groups.holds(group):
 			findings = append(findings, fmt.Sprintf("%s: testsleep: %s is no file the rule reads, and its lines allow it %d real-clock sleeps: delete them", first.at(), first.Path, allowed[group]))
 		default:
@@ -452,7 +482,7 @@ func Compare(list []Line, seed Seed, base Base, groups *Groups) (findings []stri
 		}
 		switch {
 		case wasTotal[group] == 0:
-			findings = append(findings, fmt.Sprintf("%s is not on the list at the base %s, and no change adds a file to the lists: they only get shorter", at(first), base.Commit))
+			findings = append(findings, fmt.Sprintf("%s is not on the list at the base %s, and no change adds a file to the lists: they only get shorter; where git renamed a listed file, add a move map for the rename (tools/moves, tools/moves/README.md), which carries its lines to the new path", at(first), base.Commit))
 		case headTotal[group] > wasTotal[group]:
 			findings = append(findings, fmt.Sprintf("%s is allowed %d real-clock sleeps, and the list at the base %s allows it %d: the lists only get shorter", at(raised(categories...)), headTotal[group], base.Commit, wasTotal[group]))
 		}
