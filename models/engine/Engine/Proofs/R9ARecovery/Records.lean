@@ -11,6 +11,7 @@ import Engine.Proofs.FairContinuation.All
 import Engine.Proofs.R9ARecovery.DecisionService
 import Engine.Proofs.R9ARecovery.TerminalIntent
 import Engine.Proofs.R9ARecovery.AskService
+import Engine.Proofs.R9ARecovery.WorkerOutcome
 
 namespace Engine.V7.Contracts.Proofs.R9ARecovery
 
