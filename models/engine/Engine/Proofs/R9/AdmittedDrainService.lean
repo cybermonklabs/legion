@@ -324,7 +324,7 @@ theorem admittedDrainService (r : Runner Original) (input : InputTrace) (boot : 
       ∀ old target, IssueDrainPhase (r.state n) key.issue old target → CutoverOwed r n key := by
   intro n key current admitted old target phase
   have initial : (r.state 0).native.limits = some input.limits := by
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, configured⟩ := causal.1
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, configured⟩ := causal.1
     exact configured
   have config (j : Nat) : (r.state j).native.limits = some input.limits :=
     (r.configurationIsImmutable j).trans initial
