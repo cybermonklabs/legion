@@ -11,7 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // work recomputes g's dirty views and the expired ones, one at a time, and keeps the freshness
@@ -290,6 +290,18 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	classes := spec.classes()
 	var read deliveryViewRead
 	started := time.Now()
+	if spec.reader != nil {
+		if current := h.server.socketAccess.Epoch(); spec.readerEpoch != current {
+			reader := *spec.reader
+			viewer, err := h.server.viewerOf(ctx, reader)
+			if err != nil {
+				return read, err
+			}
+			reader.Viewer = &viewer
+			spec.reader, spec.readerEpoch = &reader, current
+		}
+		ctx = model.WithSocketReader(ctx, *spec.reader)
+	}
 	head, err := delivery.ChangesHead(ctx, pool)
 	read.times.read = time.Since(started)
 	if err != nil {
@@ -299,6 +311,7 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	h.note(deliveryHubNote{what: "recompute position", view: spec.key, through: read.seq})
 	h.mu.Lock()
 	view.readingSeq, view.reading = read.seq, true
+	view.spec.reader, view.spec.readerEpoch = spec.reader, spec.readerEpoch
 	if g.epoch == epoch {
 		// The log has not been reset since the recompute began, so the position names the log the
 		// marks were made against and the reads that follow answer them. A reset leaves them:
@@ -324,9 +337,6 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	// The kind's read times its own compute (deliveryLiveClasses.read), and the rest of its call
 	// is its reads; the hub's lock and note between the position and the call time as neither.
 	started = time.Now()
-	if spec.reader != nil {
-		ctx = store.WithSocketReader(ctx, *spec.reader)
-	}
 	body, err := classes.read(h, ctx, spec, now, &read)
 	read.times.read += time.Since(started) - read.times.compute
 	if err != nil {

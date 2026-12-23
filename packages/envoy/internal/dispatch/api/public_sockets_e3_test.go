@@ -213,7 +213,7 @@ func TestAnAccessChangeLosesNoPublicFrame(t *testing.T) {
 		through, throughOK := query.Args[1].(int64)
 		return afterOK && throughOK && after == last-3 && through >= last
 	}, func(ctx context.Context, _ *pgx.Conn) {
-		reader, _ := store.SocketReader(ctx)
+		reader, _ := model.SocketReader(ctx)
 		reread <- reader
 	})
 	accessWrite(t, database, "list a reader on a project that stays public", func(tx pgx.Tx) error {

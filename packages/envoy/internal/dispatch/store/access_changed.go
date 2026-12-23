@@ -6,8 +6,6 @@ import (
 	"sync"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // AccessChangedChannel is notified in the same transaction as an access change, so
@@ -48,18 +46,4 @@ func (changes *AccessChanges) Invalidate() {
 		close(changes.epoch)
 		changes.epoch = nil
 	}
-}
-
-type socketReaderKey struct{}
-
-// WithSocketReader carries the authenticated reader to a socket read. It does not
-// change the role or the rows returned by the underlying query.
-func WithSocketReader(ctx context.Context, reader model.Actor) context.Context {
-	return context.WithValue(ctx, socketReaderKey{}, reader)
-}
-
-// SocketReader returns the caller carried to a socket read, when one was bound.
-func SocketReader(ctx context.Context) (model.Actor, bool) {
-	reader, ok := ctx.Value(socketReaderKey{}).(model.Actor)
-	return reader, ok
 }

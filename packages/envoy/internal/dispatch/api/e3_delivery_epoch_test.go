@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -45,7 +44,7 @@ func TestScopedDeliveryRecomputeRenewsSocketViewerAfterAnAccessNotice(t *testing
 		gate.Arm(func(query pgx.TraceQueryStartData) bool {
 			return strings.Contains(query.SQL, "where pr.repo = $1 and pr.merged_at < $2 and (ship.ship_at is null or ship.ship_at >= $2)")
 		}, func(ctx context.Context, _ *pgx.Conn) {
-			reader, _ := store.SocketReader(ctx)
+			reader, _ := model.SocketReader(ctx)
 			seen <- reader
 		})
 		return seen

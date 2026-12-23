@@ -24,7 +24,7 @@ type agentEpochReplaySource struct {
 }
 
 func (s *agentEpochReplaySource) Replay(ctx context.Context, sessionID string) (agentstream.Frame, error) {
-	reader, _ := store.SocketReader(ctx)
+	reader, _ := model.SocketReader(ctx)
 	select {
 	case s.readers <- reader:
 	case <-ctx.Done():

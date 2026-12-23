@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -227,14 +226,14 @@ func (s *server) socketViewContext(ctx context.Context, stream liveStreamer) (co
 	if err != nil {
 		return ctx, nil, err
 	}
-	return store.WithSocketReader(ctx, reader), epoch, nil
+	return model.WithSocketReader(ctx, reader), epoch, nil
 }
 
 func withSocketRequestReader(ctx context.Context, reader model.Actor) context.Context {
 	if lazy, ok := ctx.Value(requestViewerKey{}).(*lazyViewer); ok && lazy.read.Load() && lazy.err == nil {
 		reader.Viewer = &lazy.viewer
 	}
-	return store.WithSocketReader(ctx, reader)
+	return model.WithSocketReader(ctx, reader)
 }
 
 // liveSocketAge is how long a socket opening now lives: Deps.LiveSocketAge's, or

@@ -71,7 +71,7 @@ func TestDocumentAdmissionRenewsSocketViewerAfterAnAccessNotice(t *testing.T) {
 		gate.Arm(func(query pgx.TraceQueryStartData) bool {
 			return forRoom(query, "select coalesce(i.closed_at is null, true)")
 		}, func(ctx context.Context, _ *pgx.Conn) {
-			reader, _ := store.SocketReader(ctx)
+			reader, _ := model.SocketReader(ctx)
 			admission <- reader
 		})
 		epoch := served.socketAccess.Epoch()

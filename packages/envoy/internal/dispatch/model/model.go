@@ -2,6 +2,7 @@
 package model
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -332,6 +333,20 @@ func (a Actor) Recorded() Actor {
 func (a Actor) Reader() Actor {
 	a.Credential = nil
 	return a
+}
+
+type socketReaderKey struct{}
+
+// WithSocketReader binds an authenticated reader to a socket read without
+// changing the query's role or the rows it returns.
+func WithSocketReader(ctx context.Context, reader Actor) context.Context {
+	return context.WithValue(ctx, socketReaderKey{}, reader)
+}
+
+// SocketReader returns the caller carried to a socket read, when one was bound.
+func SocketReader(ctx context.Context) (Actor, bool) {
+	reader, ok := ctx.Value(socketReaderKey{}).(Actor)
+	return reader, ok
 }
 
 // DeliveryRankCutoverActor is Dispatch's own system actor of the project.updated events the
