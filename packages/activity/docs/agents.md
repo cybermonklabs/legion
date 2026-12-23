@@ -12,14 +12,18 @@ curl --fail-with-body "$ACTIVITY_URL/api/ask?root=VLX-5003&related=VLX-5011" \
 
 `ACTIVITY_URL` is the deployed explorer URL.
 `root` and `related` are optional; the latter accepts a comma-separated list of issue keys.
-Without a `root` parameter, name the scope in the question.
+If you supply a tree scope, the server expands it through the same reader as `/api/tree` and the Timeline. `related` without `root` adds trees to the default root; omitting both leaves scope to the question.
 Send optional `from` and `to` as UTC ISO 8601 timestamps to give the model a half-open window.
+Scoped SQL can refer to the server-bound `activity_issue_keys` array and `activity_sessions` relation.
+`activity_sessions` uses the same title, working-folder and claim rules as Timeline. It can contain multiple issue ties per session; count or rank session copies by `(host, id)`.
+These names are local to the Ask query. For a direct read, use `server/sql/timeline/sessions.sql` with the resolved keys, projects and window.
 
 The response has `sql` (the generated query), `rows` (objects keyed by column), `reading` (one sentence from the model, or an unknown notice), and `limitReached` (the read returned the maximum 2,000 rows).
 A `4xx` response means the request or its scope is invalid.
 A `502` means Ask could not complete a read after retrying; `503` means the gateway is not configured.
 Inspect SQL and rows before using a reading as evidence.
 An empty result means the answer is unknown, not that nothing happened.
+With a tree scope, Ask retries once if its first query returns no rows but Timeline has a recorded session or event in that scope and window.
 Raw text that mentions an issue is a lead, not an issue tie.
 A merge is not proof of deployment, and a time gap is not proof of a hold.
 

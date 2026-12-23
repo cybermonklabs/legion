@@ -39,9 +39,13 @@ export const askRoute: Route = {
     }
     const { question, from, to } = fields.data;
     let scope: AskScope | undefined;
-    if (url.searchParams.has("root")) {
+    if (url.searchParams.has("root") || url.searchParams.has("related")) {
       const resolved = await tree(store, url.searchParams, request.signal);
-      scope = { rootKey: resolved.root, issueKeys: resolved.nodes.map((node) => node.key) };
+      scope = {
+        rootKey: resolved.root,
+        relatedRoots: resolved.relatedRoots,
+        issueKeys: resolved.nodes.map((node) => node.key),
+      };
     }
     try {
       return Response.json(

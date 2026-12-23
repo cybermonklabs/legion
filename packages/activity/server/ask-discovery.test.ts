@@ -49,6 +49,89 @@ test("uses the query error for exactly one retry and does not turn an empty read
   expect(output.sql).toBe("SELECT 1");
 });
 
+test("retries a roots-only miss when the Timeline records a descendant session", async () => {
+  const scope = {
+    rootKey: "VLX-5003",
+    relatedRoots: ["VLX-5011"],
+    issueKeys: ["VLX-5003", "VLX-5011", "VLX-5012"],
+  };
+  const attempts: { system: string; input: string }[] = [];
+  const child = { id: "session-on-child", issueKey: "VLX-5012", role: "reviewer" };
+  const answer = await runAsk(
+    {
+      question: "Which sessions ran in these trees?",
+      scope,
+      from: "2026-01-01T00:00:00Z",
+      to: "2026-01-01T12:00:00Z",
+    },
+    {
+      schema: async () => "transcripts.sessions_latest (session_id: String)",
+      complete: async (system, input) => {
+        attempts.push({ system, input });
+        if (attempts.length === 1)
+          return { sql: "SELECT id FROM activity_sessions WHERE issueKey = 'VLX-5003'" };
+        if (attempts.length === 2)
+          return { sql: "SELECT id, issueKey, role FROM activity_sessions" };
+        return { reading: "A reviewer session ran on VLX-5012." };
+      },
+      query: async (sql, limit, _signal, params) => {
+        expect(params?.keys).toEqual(scope.issueKeys);
+        if (limit === 1) return [{ id: child.id, issueKey: child.issueKey }];
+        return sql.includes("WHERE issueKey = 'VLX-5003'") ? [] : [child];
+      },
+    }
+  );
+  expect(attempts[0]?.input).toContain('"VLX-5012"');
+  expect(attempts[0]?.system).toContain("events.dispatch_events_public");
+  expect(attempts[1]?.input).toContain("Timeline");
+  expect(attempts[1]?.input).toContain("VLX-5012");
+  expect(attempts[2]?.system).toContain("activity_sessions relation is already filtered");
+  expect(attempts[2]?.input).toContain('"VLX-5012"');
+  expect(answer.rows).toEqual([child]);
+});
+
+test("does not spend another model call when both the query and the Timeline are empty", async () => {
+  let modelCalls = 0;
+  const answer = await runAsk(
+    {
+      question: "Which sessions ran in this tree?",
+      scope: { rootKey: "VLX-5003", relatedRoots: [], issueKeys: ["VLX-5003"] },
+    },
+    {
+      schema: async () => "transcripts.sessions_latest (session_id: String)",
+      complete: async () => {
+        modelCalls++;
+        return { sql: "SELECT id FROM activity_sessions" };
+      },
+      query: async () => [],
+    }
+  );
+  expect(modelCalls).toBe(1);
+  expect(answer.reading).toContain("unknown");
+});
+
+test("uses a recorded Timeline event as the retry hint if there are no sessions", async () => {
+  const inputs: string[] = [];
+  const answer = await runAsk(
+    {
+      question: "Which issue changed?",
+      scope: { rootKey: "VLX-5003", relatedRoots: [], issueKeys: ["VLX-5003"] },
+    },
+    {
+      schema: async () => "events.dispatch_events_public (type: String)",
+      complete: async (_system, input) => {
+        inputs.push(input);
+        return { sql: "SELECT issue_key FROM events.dispatch_events_public LIMIT 1" };
+      },
+      query: async (sql) =>
+        sql.includes("FROM markers ORDER BY") ? [{ issueKey: "VLX-5003" }] : [],
+    }
+  );
+  expect(inputs).toHaveLength(2);
+  expect(inputs[1]).toContain("recorded event on VLX-5003");
+  expect(answer.rows).toEqual([]);
+});
+
 test("a later discovery of the same episode does not reset its review", () => {
   const store = openDiscovery(":memory:");
   try {

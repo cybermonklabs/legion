@@ -110,10 +110,12 @@ function eventLink(row: MarkerRow) {
 }
 
 async function readSessions(context: RouteContext, params: QueryParams) {
-  const sessions = await context.store.query<SessionRow>("timeline.sessions", sessionsSql, params, {
-    limit: NO_DATA_LIMIT + 1,
-    signal: context.request.signal,
-  });
+  const sessions = await context.store.query<SessionRow>(
+    "timeline.sessions",
+    `SELECT * FROM (\n${sessionsSql}\n) ORDER BY started_at, id, issueKey LIMIT ${NO_DATA_LIMIT + 1}`,
+    params,
+    { limit: NO_DATA_LIMIT + 1, signal: context.request.signal }
+  );
   if (sessions.length > NO_DATA_LIMIT)
     throw new RequestError(
       422,
