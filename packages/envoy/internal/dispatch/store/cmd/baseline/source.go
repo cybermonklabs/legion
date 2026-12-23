@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// sourceBuild is the driver of a source commit (buildSourceDriver) and the text its runner
+// sourceBuild is the driver of a source commit (sourceDriverMain) and the text its runner
 // applied of each file of the commit's set, by version (driverAppliedTexts).
 type sourceBuild struct {
 	driver  string
@@ -28,14 +28,14 @@ type sourceBuilds struct {
 }
 
 // build is the source build of commit, a commit of the checkout repo, built into b's directory
-// the first time it is asked for.
-func (b *sourceBuilds) build(ctx context.Context, repo, commit string) (sourceBuild, error) {
+// with toolchain (buildDriverMain) the first time it is asked for.
+func (b *sourceBuilds) build(ctx context.Context, repo, commit, toolchain string) (sourceBuild, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if built, ok := b.built[commit]; ok {
 		return built, nil
 	}
-	driver, err := buildSourceDriver(ctx, repo, commit, filepath.Join(b.dir, "source-driver-"+commit))
+	driver, err := buildDriverMain(ctx, repo, commit, filepath.Join(b.dir, "source-driver-"+commit), sourceDriverMain, toolchain)
 	if err != nil {
 		return sourceBuild{}, err
 	}
@@ -66,7 +66,7 @@ func applySourceTexts(set []pgmigrate.Migration, applied map[int]string) error {
 // sourceSet is the set of commit, a commit of the checkout repo, archived into dir: its files,
 // their migrations as the commit's own runner records them (applySourceTexts), and the commit's
 // source build, which builds holds.
-func sourceSet(ctx context.Context, repo, commit, dir string, builds *sourceBuilds) (fs.FS, []pgmigrate.Migration, sourceBuild, error) {
+func sourceSet(ctx context.Context, repo, commit, dir string, builds *sourceBuilds, toolchain string) (fs.FS, []pgmigrate.Migration, sourceBuild, error) {
 	files, err := archivedSet(ctx, repo, commit, dir)
 	if err != nil {
 		return nil, nil, sourceBuild{}, err
@@ -75,7 +75,7 @@ func sourceSet(ctx context.Context, repo, commit, dir string, builds *sourceBuil
 	if err != nil {
 		return nil, nil, sourceBuild{}, fmt.Errorf("the set of %s: %w", commit, err)
 	}
-	built, err := builds.build(ctx, repo, commit)
+	built, err := builds.build(ctx, repo, commit, toolchain)
 	if err != nil {
 		return nil, nil, sourceBuild{}, err
 	}
