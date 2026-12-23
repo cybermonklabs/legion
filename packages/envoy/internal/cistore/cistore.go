@@ -2464,7 +2464,9 @@ func verificationResultChanged(next, previous AppRun) bool {
 }
 
 func (s *Store) verificationUpdateTime(next, previous AppRun) int64 {
-	if !next.Verification && (len(s.verificationApps) != 0 || next.Status != "completed") {
+	// Restoring the setting must not drop ordering data already written for this run.
+	alreadyTracked := next.CheckRunID == previous.CheckRunID && previous.VerificationUpdatedAt > 0
+	if !next.Verification && (next.Status != "completed" || (len(s.verificationApps) != 0 && !alreadyTracked)) {
 		return 0
 	}
 	if previous.VerificationUpdatedAt != 0 && !verificationResultChanged(next, previous) {
