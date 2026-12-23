@@ -172,10 +172,11 @@
 // # Checking edits before merge
 //
 // The Bazel test //packages/envoy:edited_migrations runs the Bazel-built
-// ./internal/pgmigrate/cmd/edited-migrations with --base <commit>. [CheckEdits] compares the base
-// and head files of each version in each store the command checks: Dispatch's, the broker's and
-// the event store's, whose migrations ClickHouse runs. It refuses a removed version or a changed file
-// whose replaces lines do not begin with the base's lines in order followed by the base file's own
+// ./internal/pgmigrate/cmd/edited-migrations with --base-state, the change-base repository that
+// holds each store's files at the base commit (bazel/change_base.bzl). [CheckEdits] compares the
+// base and head files of each version in Dispatch's store, the broker's and the event store,
+// whose migrations ClickHouse runs. It refuses a removed version or a changed file whose
+// replaces lines do not begin with the base's lines in order followed by the base file's own
 // name and checksum. This includes a comment edit or its revert: a database may already have
 // applied the edited text. The built command exits 2 if it could not check; go run reports that
 // as exit 1.
@@ -205,12 +206,12 @@
 // the check; on a dispatch of another branch that names none, the base is the branch's merge base
 // with main.
 //
-// CI also runs .github/scripts/squawk-migrations.sh against that base. It selects only
+// CI also runs packages/envoy/scripts/squawk-migrations.sh against that base. It selects only
 // added .up.sql files under packages/envoy migrations directories, outside testdata,
-// not existing edits or .down.sql files. It selects the transaction mode from the
-// first-line marker and refuses control characters in added file names before invoking
-// Squawk. The repository's .squawk.toml holds Squawk's configuration: the PostgreSQL version and
-// the rules it excludes.
+// not existing edits or .down.sql files. The first line selects the transaction mode
+// or marks a baseline dump to skip. The script refuses control characters in added
+// file names before invoking Squawk. The repository's .squawk.toml holds Squawk's configuration:
+// the PostgreSQL version and the rules it excludes.
 //
 // # Limits of identity checking and the versions command
 //
@@ -310,10 +311,12 @@
 // a different set of older snapshots.
 //
 // Before the transactional statements, [Exec] first takes SHARE UPDATE EXCLUSIVE on each
-// eligible existing table that the migration may lock against autovacuum. The runner orders
-// the tables, including partitions, and takes each lock under [FirstLockTimeout], then restores
-// [LockTimeout]. [FirstLockTables] covers DDL targets (including REFERENCES), the tables of
-// dropped or altered indexes, and the tables referenced by foreign keys of a dropped table.
+// eligible existing table that the migration may lock against autovacuum. It locks the tables
+// in sorted name order and normally includes their descendants. A table touched only by
+// standalone ALTER TABLE ONLY … ENABLE ROW LEVEL SECURITY gets a parent-only first lock.
+// The runner takes each lock under [FirstLockTimeout], then restores [LockTimeout].
+// [FirstLockTables] covers DDL targets (including REFERENCES), the tables of dropped or altered
+// indexes, and the tables referenced by foreign keys of a dropped table.
 // It skips new tables, tables for which the login lacks all of UPDATE, DELETE and TRUNCATE,
 // and tables that a CASCADE reaches only through an inbound foreign key. DML alone takes no
 // first lock. ALTER INDEX can wait on a vacuum of its table, so every form that names an index

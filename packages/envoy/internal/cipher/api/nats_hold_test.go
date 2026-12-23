@@ -80,7 +80,6 @@ func newHoldRig(t *testing.T) *holdRig {
 	dsn := storetest.URL(t)
 	parsed, err := url.Parse(dsn)
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("the test database's URL does not parse")
 	}
 	pool, err := testpool.NewPool(context.Background(), dsn)
@@ -320,6 +319,7 @@ func (r *holdRig) count(query string, args ...any) int {
 // entry's token is 403 not_operator. After the test's admin deletes the row, the restore makes it
 // again above every logged gen, and a second restore is 409 row_exists. Fails if the gen check
 // goes: the stale PUT lands.
+// If this test fails because it is brittle, delete it.
 func TestASecondHoldCanBeSetAfterARelease(t *testing.T) {
 	t.Parallel()
 	rig := newHoldRig(t)
@@ -406,6 +406,7 @@ func TestTheCutoverRecordIsWrittenOnlyUnderItsHold(t *testing.T) {
 // TestThePrepareOperatorWritesTheCohort is the routes' half of the prepare operator's step: a
 // records PUT of kind cohort under the current prepare hold id is stored, and one naming another
 // hold id is 409 hold_mismatch and stores nothing.
+// If this test fails because it is brittle, delete it.
 func TestThePrepareOperatorWritesTheCohort(t *testing.T) {
 	t.Parallel()
 	rig := newHoldRig(t)
@@ -466,7 +467,6 @@ func TestARecordMovesByItsGenAndTheAbortDeletesTheCohortAlone(t *testing.T) {
 		rig.count(`select count(*) from nats_hold_records where kind = 'done'`); cohorts != 0 || journals != 1 {
 		t.Fatalf("after the cohort's delete %d cohort and %d journal records remain, want 0 and 1", cohorts, journals)
 	}
-	// The delete keeps the request's own signature, over the gen it deleted, for every replica's read.
 	deleted, err := url.Parse(deleteCohort)
 	if err != nil {
 		t.Fatal(err)
@@ -494,7 +494,6 @@ func TestTheCohortDeleteIsSignedAndRunsOnlyInPrepare(t *testing.T) {
 	cohorts := func(rig *holdRig) int {
 		return rig.count(`select count(*) from nats_hold_records where kind = 'cohort'`)
 	}
-	// prepared is a rig whose row is prepare under hold-d, with the cohort written twice: at gen 2.
 	prepared := func(t *testing.T) *holdRig {
 		rig := newHoldRig(t)
 		rig.bootstrap()
@@ -546,6 +545,7 @@ func TestTheCohortDeleteIsSignedAndRunsOnlyInPrepare(t *testing.T) {
 // gen_mismatch, since it would store a gen at or below the floor again. A broker that starts again
 // has no floor and serves the older record: the residual the hold's design states, asserted here
 // as such. Fails if the floor goes: the put-back journal is answered 200.
+// If this test fails because it is brittle, delete it.
 func TestARecordBelowTheFloorReadsAsUnknown(t *testing.T) {
 	t.Parallel()
 	rig := newHoldRig(t)
@@ -572,7 +572,6 @@ func TestARecordBelowTheFloorReadsAsUnknown(t *testing.T) {
 	if stored := rig.count(`select gen from nats_hold_records where hold_id = 'hold-f' and kind = 'done'`); stored != 2 {
 		t.Fatalf("the refused write moved the journal to gen %d", stored)
 	}
-	// The residual: a broker process that starts again has no floor, and serves the older journal.
 	rig.restart()
 	again := rig.do(http.MethodGet, journal, op, nil).require(t, "GET the put-back journal after a restart", http.StatusOK, "")
 	var records []map[string]json.RawMessage
@@ -585,6 +584,7 @@ func TestARecordBelowTheFloorReadsAsUnknown(t *testing.T) {
 // database writer stores at gen 999999 raises nothing (its read is the client's to refuse, by its
 // signature), so the genuine record, put back, still reads afterwards. Fails if the floor rises from
 // what the GET read: the genuine record reads 409 below_floor.
+// If this test fails because it is brittle, delete it.
 func TestAnUnverifiedRecordRaisesNoFloor(t *testing.T) {
 	t.Parallel()
 	rig := newHoldRig(t)
@@ -616,6 +616,7 @@ func TestAnUnverifiedRecordRaisesNoFloor(t *testing.T) {
 // as no record. A record the route deleted (the cohort's, at the gen it signed) is absent as it
 // should be. Fails if the floor checks only the records present: the deleted journal reads as
 // absent.
+// If this test fails because it is brittle, delete it.
 func TestASeenRecordDeletedOutsideTheRoutesReadsAsUnknown(t *testing.T) {
 	t.Parallel()
 	rig := newHoldRig(t)
@@ -667,6 +668,7 @@ func (r *holdRig) holdTables() string {
 // not_operator and changes no row, though every write it sends is signed by the operator's key
 // and would land as the operator's. Fails if the routes accept any listed service: the listener's
 // PUT lands.
+// If this test fails because it is brittle, delete it.
 func TestOnlyTheOperatorWritesTheHold(t *testing.T) {
 	t.Parallel()
 	rig := newHoldRig(t)
@@ -739,6 +741,7 @@ func mustJSON(v any) string {
 // wrong gen is 409 gen_mismatch naming restore_gen, one above the log's highest, at which the
 // body signed afresh is stored. Fails if an answer drops its sig or signed_at, or the refusal its
 // restore_gen.
+// If this test fails because it is brittle, delete it.
 func TestTheHoldRoutesCarryTheirSignatures(t *testing.T) {
 	t.Parallel()
 	rig := newHoldRig(t)
@@ -807,8 +810,6 @@ func TestTheHoldRoutesCarryTheirSignatures(t *testing.T) {
 	if refused.num("restore_gen") != int64(want) {
 		t.Fatalf("the restore's refusal names restore_gen %d (%s), want %d, one above the log's highest", refused.num("restore_gen"), refused.body, want)
 	}
-	// The log's latest entry is held, so a released restore, even signed at restore_gen, would free
-	// every client mid-hold: it is refused and writes nothing.
 	before := rig.holdTables()
 	rig.do(http.MethodPost, "/v1/nats-hold/restore", op, rig.restoreBody(uint64(refused.num("restore_gen")), "released", "")).
 		require(t, "a released restore at restore_gen after a held entry", http.StatusBadRequest, "bad_transition")
@@ -832,6 +833,7 @@ func TestTheHoldRoutesCarryTheirSignatures(t *testing.T) {
 // Run by hand, the control is the routes at bb2b623923, which echo json's message: `body must be
 // one valid JSON object: json: cannot unmarshal number 1844674407370955161600123456789 into Go
 // struct field holdRecordBody.expected_gen of type int64`.
+// If this test fails because it is brittle, delete it.
 func TestAHoldBodyRefusalNamesNoValue(t *testing.T) {
 	t.Parallel()
 	rig := newHoldRig(t)

@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// recordWords records one Define use of person's for each of words, an hour apart from asked.
 func recordWords(t *testing.T, database *store.Store, person string, asked time.Time, words ...string) {
 	t.Helper()
 	for i, word := range words {
@@ -24,7 +23,6 @@ func recordWords(t *testing.T, database *store.Store, person string, asked time.
 	}
 }
 
-// wordsOf are the words of a page of the reader's words.
 func wordsOf(answer page[store.ReaderWord]) []string {
 	var listed []string
 	for _, word := range answer.Items {
@@ -33,10 +31,6 @@ func wordsOf(answer page[store.ReaderWord]) []string {
 	return listed
 }
 
-// GET /words?reader=<login> pages the reader's words, the most recently asked first: limit of them
-// from offset, total counting every word, a page past the last one empty with the total still
-// counted, and a limit or an offset out of its bounds refused by the decoder, 400 INVALID_LIMIT or
-// INVALID_OFFSET.
 func TestTheReaderWordsArePaged(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -66,9 +60,6 @@ func TestTheReaderWordsArePaged(t *testing.T) {
 	}
 }
 
-// A person signed in at a browser reads their own words alone, and is refused another person's, 403
-// READER_WORDS_FORBIDDEN; an agent's token reads any reader's; a
-// read that names no reader is 400 INVALID_QUERY. Each holds at /api/v1 and at /api/v2.
 func TestAPersonReadsTheirOwnWordsAloneAndAnAgentReadsAnyones(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

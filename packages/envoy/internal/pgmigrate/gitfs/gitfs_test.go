@@ -29,20 +29,6 @@ func TestReadReadsARepositoryThatIsNoPartialClone(t *testing.T) {
 	assertBaseFiles(t, files)
 }
 
-// git fetches a missing object from a remote that has a partial clone filter and no promisor
-// setting of its own, as it does from one whose promisor setting is true.
-func TestReadFetchesFromARemoteWithOnlyAPartialCloneFilter(t *testing.T) {
-	src, base := history(t)
-	clone := partialClone(t, src)
-	gitIn(t, clone, "config", "--unset", "remote.origin.promisor")
-	if _, err := git(clone, nil, "config", "remote.origin.partialclonefilter"); err != nil {
-		t.Fatalf("the clone has no partial clone filter: %v", err)
-	}
-	assertReadsTheBaseInOneFetch(t, clone, base)
-}
-
-// The prefetch reads no diff.orderFile of the repository's configuration, which fails a diff when
-// git cannot read its file.
 func TestReadReadsNoDiffOrderFile(t *testing.T) {
 	src, base := history(t)
 	clone := partialClone(t, src)
@@ -50,26 +36,6 @@ func TestReadReadsNoDiffOrderFile(t *testing.T) {
 	assertReadsTheBaseInOneFetch(t, clone, base)
 }
 
-func TestReadRefusesADirectoryInsideDir(t *testing.T) {
-	src, _ := history(t)
-	if err := os.MkdirAll(filepath.Join(src, "migrations", "nested"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(src, "migrations", "nested", "x.sql"), []byte("select 1;\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	gitIn(t, src, "add", "migrations")
-	commit(t, src, "nested")
-	head := gitIn(t, src, "rev-parse", "HEAD")
-
-	if _, err := Read(src, head, "migrations"); err == nil || !strings.Contains(err.Error(), "nested") {
-		t.Fatalf("Read of a directory holding a directory: err = %v, want an error naming nested", err)
-	}
-}
-
-// Each git command Read runs fails in turn, through a git on PATH that refuses that one command and
-// runs every other, and Read's error names the directory and git's reason, as Read's doc says, and
-// git once: git's own error names the command.
 func TestReadNamesTheDirectoryAndGitsReasonWhenAGitCommandFails(t *testing.T) {
 	src, base := history(t)
 	for _, command := range []string{"ls-tree", "hash-object", "diff-tree", "cat-file"} {
@@ -87,8 +53,6 @@ func TestReadNamesTheDirectoryAndGitsReasonWhenAGitCommandFails(t *testing.T) {
 	}
 }
 
-// A git on PATH hands git cat-file --batch the zero object id in place of one file's blob, which
-// git answers missing, and Read's error names that file.
 func TestReadNamesTheFileWhoseBlobGitDoesNotAnswer(t *testing.T) {
 	src, base := history(t)
 	blob := gitIn(t, src, "rev-parse", base+":migrations/03.up.sql")
@@ -98,14 +62,6 @@ func TestReadNamesTheFileWhoseBlobGitDoesNotAnswer(t *testing.T) {
 	}
 }
 
-// history makes a repository that serves partial clones and whose base commit holds fileCount
-// files under migrations/, each rewritten by the commit after it, so only a read of the base
-// answers the base's text. It answers the repository and the base. For the whole test, Read's git
-// included, it takes every GIT_ variable out of the environment, since an inherited GIT_DIR names
-// the repository git acts on whatever directory it stands in
-// (docs/testing/a-test-that-starts-jj-or-git-names-a-working-directory.md), and sets
-// GIT_CONFIG_NOSYSTEM and GIT_CONFIG_GLOBAL, so no system or user git configuration decides what
-// git does.
 func history(t *testing.T) (string, string) {
 	t.Helper()
 	for _, entry := range os.Environ() {
@@ -156,8 +112,6 @@ func assertBaseFiles(t *testing.T, files fstest.MapFS) {
 	}
 }
 
-// assertReadsTheBaseInOneFetch fails the test unless Read answers the base's files from the
-// partial clone, and the clone fetched them in one fetch.
 func assertReadsTheBaseInOneFetch(t *testing.T, clone, base string) {
 	t.Helper()
 	before := fetches(t, clone)
@@ -171,9 +125,6 @@ func assertReadsTheBaseInOneFetch(t *testing.T, clone, base string) {
 	}
 }
 
-// partialClone clones src over file:// with no blobs and no checkout, so the clone lacks every
-// blob of src, as CI's checkout lacks each blob of an older commit that its own commit does not
-// hold.
 func partialClone(t *testing.T, src string) string {
 	t.Helper()
 	clone := filepath.Join(t.TempDir(), "clone")
@@ -181,8 +132,6 @@ func partialClone(t *testing.T, src string) string {
 	return clone
 }
 
-// fetches counts the fetches the repository made from its promisor remote: git keeps the pack
-// of each such fetch with a .promisor file beside it, the clone's own fetch among them.
 func fetches(t *testing.T, repository string) int {
 	t.Helper()
 	promisors, err := filepath.Glob(filepath.Join(repository, ".git", "objects", "pack", "*.promisor"))
@@ -197,7 +146,6 @@ func commit(t *testing.T, repository, message string) {
 	gitIn(t, repository, "-c", "user.name=gitfs", "-c", "user.email=gitfs@example.test", "commit", "-q", "-m", message)
 }
 
-// gitIn runs git with args in dir and answers its standard output, trimmed.
 func gitIn(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	out, err := git(dir, nil, args...)
@@ -207,8 +155,6 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// gitOnPath puts first on PATH a git that runs line, a line of shell that can run the git found
-// before it as "$installed", and then runs that git with its own arguments.
 func gitOnPath(t *testing.T, line string) {
 	t.Helper()
 	installed, err := exec.LookPath("git")

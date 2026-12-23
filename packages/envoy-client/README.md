@@ -57,6 +57,12 @@ Bun reads the guard from the command line alone.
 So a bare `bun test <file>` here has the command-line guard of Bun's 5,000 ms default. Bun kills each row at that guard, except in the files that call `setDefaultTimeout(HANG_GUARD_MS)`, whose rows it kills at 120,000 ms. A row's shared waits end at the row's start plus the command-line guard less the shared wait's margin, in those files too (`bunfig.toml` preloads the row-deadline marks).
 For the whole local suite, run `bun run test`.
 
+In Bazel, `//packages/envoy-client:bun_test_dispatch_io` covers the raw Dispatch
+API over HTTP and the command's subprocess cases. `:bun_test_dispatch_subcommands`
+runs focused command cases such as artifact uploads and historical reads.
+`:bun_test_device_login` runs the device sign-in and cross-process credential
+refresh tests.
+
 A row that reads one of the client's own timers without reading a clock takes one of three ways:
 Bun's fake clock (`jest.useFakeTimers()`, which holds `AbortSignal.timeout` as well), which the row
 moves; a hold of the timer (`@legion/test-fixtures/held-deadlines`,

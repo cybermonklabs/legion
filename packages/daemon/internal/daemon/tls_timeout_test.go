@@ -55,8 +55,6 @@ func TestTheDaemonsGitHubRESTClientRecordsATLSHandshakeTimeout(t *testing.T) {
 		}
 		return err
 	}
-	// The same call through a counter's transport with no record, beside it, so the two wait out
-	// their handshake timeouts at once.
 	bare := make(chan error, 1)
 	go func() {
 		bare <- call(&http.Client{Transport: githubrate.NewCounter().Transport("", base)})
@@ -101,7 +99,6 @@ func TestTheDaemonsGitHubPageReadsRecordATLSHandshakeTimeout(t *testing.T) {
 		_, err := githubrest.GetPages[struct{ Number int }](ctx, github, "/pulls")
 		return err
 	}
-	// The same read through a counter's transport with no record, first.
 	githubrest.SetTransport(githubrate.NewCounter().Transport("", base))
 	unrecorded := read()
 	tokens, _ := countingTokens(config.GitHubApps{}, "https://"+host, nil, quietLogger())
@@ -220,9 +217,6 @@ func TestTheDaemonsMachineIdentityExchangeRecordsATLSHandshakeTimeout(t *testing
 	}
 }
 
-// swapTLSTimeouts gives the test a tlsTimeouts of its own, restored when it ends: its line goes to
-// the buffer it answers, its stamps to a directory of the test's own, it runs no curl and each
-// probe has a second.
 func swapTLSTimeouts(t *testing.T) *testlog.Buffer {
 	t.Helper()
 	stderr := &testlog.Buffer{}
@@ -236,13 +230,6 @@ func swapTLSTimeouts(t *testing.T) *testlog.Buffer {
 	return stderr
 }
 
-// shortHandshakes puts under the record of Legion's own clients (clientBase) a clone of the
-// transport clientBase holds whose TLS handshake times out after a second, restored when the test
-// ends, and answers it, the base a test's call with no record sends over. A call to a host that
-// never answers TLS then fails in a second with the error net/http's 10 s gives, and the record
-// writes the same line. It clones clientBase, not http.DefaultTransport: TestMain puts the default
-// under testtransport's guard, which is no *http.Transport, and clientBase holds the transport
-// under that guard, read by this package's initializers before TestMain ran.
 func shortHandshakes(t *testing.T) http.RoundTripper {
 	t.Helper()
 	base, ok := clientBase.(*http.Transport)
@@ -260,11 +247,6 @@ func shortHandshakes(t *testing.T) http.RoundTripper {
 	return short
 }
 
-// checkBrokerCallRecorded sends one call to host, a broker that takes the connection and never
-// answers TLS (tlstimeouttest.Silent), through recorded and, beside it so the two wait out their
-// handshake timeouts at once, through bare, the same client with no record, and holds recorded to
-// net/http's TLS handshake timeout, bare's same error, and one record line in stderr naming legion,
-// the host and port alone and the handshake timeout, holding nothing of the call's proof or path.
 func checkBrokerCallRecorded(t *testing.T, stderr *testlog.Buffer, host string, recorded, bare *http.Client) {
 	t.Helper()
 	const proof = "invented-proof-not-a-secret"

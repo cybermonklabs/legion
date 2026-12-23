@@ -51,8 +51,6 @@ func newRosterLimiterServer(t *testing.T) (ts *testServer, groups *rosterLimiter
 	cluster := podpersontest.New()
 	second := oidctest.New(t)
 	ts = newTestServerWith(t, func(d *api.Deps) {
-		// A person's pod is taken only from the cluster its roster names, by the issuer name a
-		// deployment's BROKER_K8S_OIDC_ISSUER gives it, so the server's own issuer is named.
 		withNamedIssuers(t, second, []string{"first"})(d)
 		d.Enroll.Persons = &podperson.Persons{
 			Issuer: "first", Rosters: map[string]string{"engineering": rosterGroup},

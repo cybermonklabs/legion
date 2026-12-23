@@ -18,22 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// daemonSession is the session of the EXAMPLE project's Legion daemon, which its own broker token
-// proves (daemonAnswer).
 const daemonSession = "legion-daemon:EXAMPLE"
 
-// TestADaemonsTokenAsksForAKeepTime: a Legion daemon's own broker token may ask Envoy to keep a
-// message to a role of its own project for a time it chooses, up to Envoy's one-hour keep
-// (keep_for, parseKeepFor). A publish under the daemon's own broker token (daemonCaller) to a role
-// of its own project, naming its own session as the sender and asking for 60 minutes, is kept on
-// the role's 60-minute lane and answered 202 kept. The controls keep nothing: every token that is
-// no daemon's (notDaemonAnswers), whose keep time is refused 403 naming keep_for; the daemon's
-// publish under source dispatch, which a keep time from any caller but Dispatch's principal does
-// not make Dispatch's own, refused 400 naming source; its keep time above Envoy's one-hour keep,
-// refused 400 naming keep_for; its keep time for another project's role, refused 403 naming
-// keep_for; and its keep time with no sender session, whose copy would end telling no one, refused
-// 404, as such a publish to a role nobody holds is while ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION is
-// unset (listenerDeps.keepRoleWithoutSourceSession).
 func TestADaemonsTokenAsksForAKeepTime(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerRig(t)
@@ -125,14 +111,6 @@ func TestADaemonsTokenAsksForAKeepTime(t *testing.T) {
 	}
 }
 
-// TestADaemonsKeptCopyEndsWithItsOwnDeadLetter: a copy the listener kept for a time a Legion
-// daemon's token asked for, which no session took within that time, is the daemon's own, a copy that
-// names the daemon's session as its sender: it ends with one dead letter on the daemon's report
-// subject (bus.LegionReportSubject), which the stream captures, and the expiry subject Dispatch
-// reads holds no notice for it. It is not counted as one whose end told no one
-// (envoy_role_kept_expired_unaccounted_total). The
-// control is TestARoleSendKeepsForTheTimeItAsks, whose copy kept for a time Dispatch's principal
-// chose ends with one expiry notice.
 func TestADaemonsKeptCopyEndsWithItsOwnDeadLetter(t *testing.T) {
 	t.Parallel()
 	rig := newHourRig(t)

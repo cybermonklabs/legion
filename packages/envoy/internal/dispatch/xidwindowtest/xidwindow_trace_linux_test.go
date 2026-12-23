@@ -10,14 +10,6 @@ import (
 	exptrace "golang.org/x/exp/trace"
 )
 
-// A trace that stops before a gap does says nothing of the gap's end: goStates carries no state
-// past the trace's last event, and pastEnd says how much of the gap the trace does not reach. Here
-// goroutine 1 runs on thread 7 and is runnable from 1 ms, and the trace's last event is at 2 ms,
-// a P's transition, which is read for the trace's reach alone. A gap from 0.5 to 21 ms reads 1 ms
-// runnable, not 20, and 19 ms past the trace; one that ends at 1.5 ms is all inside it. A
-// reviewer's forcing stopped the trace while the window's goroutine was runnable and then ran
-// 20 ms of the thread's CPU: carried to the gap's end, that state read 21.8 ms runnable and the gap
-// 7.9 µs made, and the window kept D6 (2026-11-21).
 func TestATracesStatesStopAtItsLastEvent(t *testing.T) {
 	base := time.Now()
 	at := func(ms float64) exptrace.Time { return exptrace.Time(ms * float64(time.Millisecond)) }
@@ -61,14 +53,6 @@ func TestATracesStatesStopAtItsLastEvent(t *testing.T) {
 	}
 }
 
-// Made is the lesser of the gap less the runtime's wait and the thread's CPU and sleep with the
-// goroutine's own waits, so that no sleep or wait of the code's is ever taken out, wherever in the
-// goroutine's states the thread's clocks put it; and it never reads more than the gap's own time on
-// the clock. The first row is a tester's run of the handoff self-test at niceness 19 (2026-11-21):
-// the goroutine preempted on its way into the runtime's handoff, its thread queued while the
-// runtime held it, and then an 8 ms nanosleep of the code's, with the thread queued again after
-// it. The formula before took the run-queue wait the trace tied to no handoff out of the system
-// call and read that gap at 0.225 ms made, a D6 break unseen; here it reads 8.284 ms.
 func TestAGapIsTheCodesTimeLessTheMachinesWaits(t *testing.T) {
 	ms := func(n float64) time.Duration { return time.Duration(n * float64(time.Millisecond)) }
 	us := func(n int64) time.Duration { return time.Duration(n) * time.Microsecond }
