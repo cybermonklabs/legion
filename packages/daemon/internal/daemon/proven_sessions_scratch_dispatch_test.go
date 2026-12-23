@@ -50,6 +50,7 @@ var errTaken = errors.New("Dispatch took the forged write")
 // setting on where on is set and off otherwise. Dispatch judges who writes a child's status only in
 // the projects its parent-status rule lists, so the rig starts Dispatch again with the run's
 // project listed before the daemon boots.
+// tune adjusts the boot overrides; nil keeps the normal controller ticks.
 func newProvenSessionsRun(t *testing.T, proof liveProof, scratch *scratchDispatch, on bool, tune func(*overrides), say func(string, ...any)) *provenSessionsRun {
 	t.Helper()
 	p := &provenSessionsRun{on: on, say: say}

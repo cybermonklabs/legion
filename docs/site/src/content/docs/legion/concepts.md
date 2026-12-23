@@ -1453,10 +1453,10 @@ the architect of the tree's root, which puts it to you as one decision. A requir
 open child of the same parent carries is pending and goes to no one. If the issue is still open but
 its pull request merged, the retro reports an unmet requirement as a defect with `report_defect`,
 which starts the issue's next change. A pull request that merged into another issue's branch or a
-join branch is the exception: that merge leaves the issue in `merging`, so its retro sends an
-unmet requirement to the architect of the tree's root, as after a close. A person can end the issue
-with `done` in Dispatch. After a merge into a join branch, whose change is on no base, a later
-merge of the task's branch can also move the issue on.
+join branch is the exception: that issue stays in `merging` until you end it with `done`,
+or, after a merge into a join branch, whose change is on no base,
+until a later merge of the task's branch, so its retro sends an unmet requirement to the architect
+of the tree's root, as after a close.
 To end a child, message its own architect. Its architect stops the child's remaining tasks with
 `stop_task`, which holds the child; to close it, ask a person to set it to `done` in Dispatch.
 

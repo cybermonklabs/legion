@@ -82,7 +82,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - A caller moves an issue's status in Dispatch, which decides who may write the move.
   The daemon follows child status events without asking which session owns the child.
   A controller may park merged verification and resume it without dropping checks.
-  Neither a session nor a controller can close a root with a status write.
+  Neither a session nor a controller can close, with a status write, a root that waits for verification.
   A person's manual close does not record a check pass.
 
 - Only an architect grant may `sign_off` or `close_root`.

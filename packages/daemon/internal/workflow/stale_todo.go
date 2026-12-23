@@ -125,9 +125,10 @@ func consumedTodoSource(issue record.Issue, change intake.StatusChange) bool {
 // (record.Store.StatusWriteByID), unmatched or matched at change's own sequence, and issue, read in
 // this transaction, stands at phase done with the status done and no next change open.
 //
-// That proves the change ended before the close the record holds, from records alone. Only the start
-// of a next change (StartNextChange) queues the row whose identity this is (record.NextChangeStatusRow),
-// in the transaction that writes the change's generation into Issue.NextChange and the status todo.
+// That proves the old change no longer stands open at the recorded close, from records alone.
+// Only the start of a next change (StartNextChange) queues the row whose identity this is
+// (record.NextChangeStatusRow), in the transaction that writes the change's generation into
+// Issue.NextChange and the status todo.
 // The marked event, applied or not, never moved the record: the consumer takes an event that names
 // the identity with the record's status kept (ownNextChangeWrite), before any re-entry could read
 // its todo. The record now stands at done with no change open, so a later transaction wrote that

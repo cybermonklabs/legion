@@ -42,6 +42,7 @@ and, for tree membership, which no route shows, the daemon's own record of the i
 Each child a step reads back as running in T is in `planning` with its planner's claim, on a slot of its own and out of `admission.waiting`, and holds its own architect's claim, which the fake runtime was asked to launch: a child's first phase start starts its own architect beside the worker of its first step.
 A child read back as waiting for a slot is `admitted` in `admission.waiting`, with no slot, no architect and no launch of one.
 Each move of a child to backlog drives the event of that architect's own write of `backlog` (actor its registered session, the next sequence), and reads the child back at `done` with its slot freed.
+The driver supplies these architect-attributed `backlog` events without going through Dispatch's write authorization.
 
 | step | driven by | read back as |
 | :--- | :--- | :--- |

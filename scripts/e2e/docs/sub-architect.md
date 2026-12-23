@@ -11,6 +11,7 @@
   The driver requires no early relaunch and advances the daemon's clock by one hour to wall time before the child's next phase start.
   That phase start retries the claim in the same session with fresh budgets, but does not clear hourly failure history.
   A child's architect is suspended with the child when the root's architect writes `backlog` on it, and a person's `todo` in Dispatch resumes that session.
+  The driver supplies the architect-attributed `backlog` events without going through Dispatch's write authorization.
 
 ```sh
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
