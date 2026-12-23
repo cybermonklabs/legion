@@ -8,7 +8,8 @@ export interface WhoseTurn {
    *  turn it is: a response without `waiting_on` on every open ask cannot say it, so the
    *  indicator stays off rather than shown wrong. */
   readonly agentsTurn: number;
-  /** Dashboard's exact item count, or null when this view has not read enough to know it. */
+  /** Dashboard's exact item count when available, else the issue's open asks that wait on a
+   *  person. Null when the fallback cannot tell whose turn it is. */
   readonly waitingOnYou: number | null;
 }
 
@@ -17,8 +18,9 @@ export function useWhoseTurn(issue: IssueDetails, fetch = true): WhoseTurn {
   const { items, loaded } = useWaitingItems(issue.key, fetch);
   const openAsks = (issue.open_asks ?? []).filter((ask) => ask.state === "open");
   const knowsWhoseTurn = openAsks.every((ask) => ask.waiting_on !== undefined);
+  const waitingForHuman = knowsWhoseTurn ? waitingOnHuman(openAsks).length : null;
   return {
-    agentsTurn: knowsWhoseTurn ? openAsks.length - waitingOnHuman(openAsks).length : 0,
-    waitingOnYou: fetch || loaded ? items.length : null,
+    agentsTurn: waitingForHuman === null ? 0 : openAsks.length - waitingForHuman,
+    waitingOnYou: fetch || loaded ? items.length : waitingForHuman,
   };
 }

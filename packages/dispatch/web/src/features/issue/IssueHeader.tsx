@@ -385,7 +385,7 @@ export function IssueHeader({
   // Either way it is held (`aria-disabled`), never disabled: it keeps the focus the reader's pick
   // handed back to it, and a press of it opens nothing.
   const statusHeld = isClosed || statusBusy;
-  // Without Dashboard's reads, its link stays visible without a guessed count.
+  // A cold issue tab counts the open asks already read, without fetching Dashboard's items.
   const { agentsTurn, waitingOnYou } = useWhoseTurn(issue, !deferBackgroundReads);
   const whoseTurn =
     waitingOnYou === null

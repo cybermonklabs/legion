@@ -1333,7 +1333,12 @@ test("a cold Conversation defers GitHub facts and reuses the exact Dashboard cou
   page,
 }) => {
   const data = await seed();
-  const pull = (await getIssue(data.key)).pull_request;
+  const issue = await getIssue(data.key);
+  const openAsksWaitingOnYou = (issue.open_asks ?? []).filter(
+    (ask) => ask.state === "open" && ask.waiting_on === "human"
+  ).length;
+  expect(openAsksWaitingOnYou, "the seeded issue holds asks that wait on a person").toBeGreaterThan(0);
+  const pull = issue.pull_request;
   if (pull === undefined) throw new Error("The issue has no attributed pull request");
   expect(pull.number, "the issue attributes the earlier seeded pull").toBe(8);
   const pullTitle = `${data.key} the first tiles`;
@@ -1352,7 +1357,7 @@ test("a cold Conversation defers GitHub facts and reuses the exact Dashboard cou
     await expect(address).toHaveAttribute("href", pull.url);
     await expect(address).toHaveText(`${pull.repo}#${pull.number}`);
     await expect(request.getByText(pull.state, { exact: true })).toBeVisible();
-    await expect(turn).toHaveText("See what waits on you");
+    await expect(turn).toHaveText(`Waiting on you · ${openAsksWaitingOnYou}`);
   });
   expect(gitReads()).toEqual([]);
 
