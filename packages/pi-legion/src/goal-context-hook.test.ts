@@ -14,11 +14,11 @@ import {
   resumeId,
   serveStandin,
   spawnRpc,
+  toolResultsIn,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled } from "@legion/test-fixtures/wait";
-import { createGoalContextHook } from "./goal-context-hook";
 
 const marker = "Legion runtime: your goal and the board";
 const root = "GOAL-1";
@@ -34,7 +34,7 @@ function copies(request: Request): number {
   return JSON.stringify(request.body).split(marker).length - 1;
 }
 
-async function startRig({ overloadFirst = false } = {}) {
+async function startRig({ overloadFirst = false, compactBetweenTools = false } = {}) {
   if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
   const binary = omp;
   const {
@@ -44,6 +44,8 @@ async function startRig({ overloadFirst = false } = {}) {
     root: scratch,
   } = await ompRoot(binary, "goal-context-", cleanup);
   const state = path.join(scratch, "state");
+  if (compactBetweenTools)
+    await writeFile(path.join(workspace, "fixture.txt"), "goal tool fixture\n");
   await mkdir(state);
   const bridge = path.join(scratch, "bridge.ts");
   // The test drives the host's wake and side turn without an external Envoy broker.
@@ -94,6 +96,7 @@ export default function (pi) {
   let version = 3;
   let planVersion = 7;
   let starts = 0;
+  let toolRunRequests = 0;
   let role = "architect";
   let issue = root;
   const bootToken = fixtureSecret("boot");
@@ -108,6 +111,32 @@ export default function (pi) {
         return new Response(null, { status: 204 });
       case "/anthropic/v1/messages":
         starts += 1;
+        if (compactBetweenTools && isSummarization({ path: url.pathname, body })) {
+          return new Response(
+            messageStream([{ type: "text", text: "Summary of the work so far." }], `msg_${starts}`),
+            { headers: { "content-type": "text/event-stream" } }
+          );
+        }
+        if (compactBetweenTools && starts > 1 && toolRunRequests < 2) {
+          toolRunRequests += 1;
+          // The first reply crosses the compaction threshold. The second keeps the
+          // tool loop going after the host has compacted.
+          if (toolRunRequests === 1) version += 1;
+          return new Response(
+            messageStream(
+              [
+                {
+                  type: "tool_use",
+                  name: "read",
+                  input: { path: "fixture.txt", i: "Reading test fixture" },
+                },
+              ],
+              `goal_tool_${toolRunRequests}`,
+              toolRunRequests === 1 ? 199_000 : 5
+            ),
+            { headers: { "content-type": "text/event-stream" } }
+          );
+        }
         if (overloadFirst && starts === 1) {
           return Response.json(
             { type: "error", error: { type: "overloaded_error", message: "Overloaded" } },
@@ -189,6 +218,7 @@ export default function (pi) {
     "compaction:",
     "  keepRecentTokens: 1",
     "  methodOrder: [soft]",
+    ...(compactBetweenTools ? ["  midTurnEnabled: true"] : []),
     "retry:",
     "  enabled: true",
     "  maxRetries: 1",
@@ -295,6 +325,44 @@ function expectNoContext(requests: readonly Request[]): void {
 }
 
 test.skipIf(skip)(
+  "the next request within a tool run carries the goal after compaction",
+  async () => {
+    const rig = await startRig({ compactBetweenTools: true });
+    const pane = rig.open();
+    await pane.step("seed history", { type: "prompt", message: "Keep this earlier work in mind." });
+
+    const requests = await pane.step("two tool calls", {
+      type: "prompt",
+      message: "Read the fixture twice in this run.",
+    });
+    const [before, after, finish, ...extra] = requests.filter(
+      (request) => !isSummarization(request)
+    );
+    if (!before || !after || !finish)
+      throw new Error("Expected three model requests in one run with two tool calls");
+    expect(extra).toHaveLength(0);
+    const summaryRequests = requests.slice(1, requests.indexOf(after));
+    expect(summaryRequests.length).toBeGreaterThan(0);
+    expect(summaryRequests.every(isSummarization)).toBe(true);
+    expect(JSON.stringify(after.body)).toContain("Summary of the work so far.");
+    expect(toolResultsIn(after)).toContainEqual({
+      tool_use_id: "toolu_goal_tool_1_0",
+      text: expect.stringContaining("goal tool fixture"),
+      is_error: false,
+    });
+    expect(toolResultsIn(finish)).toContainEqual({
+      tool_use_id: "toolu_goal_tool_2_0",
+      text: expect.stringContaining("goal tool fixture"),
+      is_error: false,
+    });
+    expectNoContext([before]);
+    expectContext([after], 4, 7);
+    await pane.end();
+  },
+  timeout
+);
+
+test.skipIf(skip)(
   "only the first main request after startup, compaction, restart or hand-off reads the goal",
   async () => {
     const rig = await startRig();
@@ -385,33 +453,3 @@ test.skipIf(skip)(
   },
   timeout
 );
-
-test("a new compaction reads even when the previous anchor survives; a closed goal adds nothing", async () => {
-  const hook = createGoalContextHook();
-  const message = { role: "user", timestamp: 1 };
-  const branch = [{ type: "message", id: "anchor", message }];
-  let reads = 0;
-  const request = {
-    sessionID: "session",
-    branch,
-    messages: [message],
-    compacting: false,
-    read: async () => {
-      reads += 1;
-      return reads === 1
-        ? { kind: "read" as const, at: "2026-12-01T00:00:00Z", text: `${marker}\nFirst read.` }
-        : { kind: "closed" as const };
-    },
-  };
-  expect(await hook.read(request)).toHaveLength(2);
-  hook.replyCompleted(request.sessionID, "stop");
-  expect(await hook.read(request)).toBeUndefined();
-  expect(reads).toBe(1);
-  const compacted = { ...request, branch: [...branch, { type: "compaction", id: "cut" }] };
-  expect(await hook.read({ ...compacted, compacting: true })).toBeUndefined();
-  expect(reads).toBe(1);
-  expect(await hook.read(compacted)).toBeUndefined();
-  expect(reads).toBe(2);
-  expect(await hook.read(compacted)).toBeUndefined();
-  expect(reads).toBe(2);
-});

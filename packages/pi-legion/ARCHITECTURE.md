@@ -44,6 +44,7 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
   Sending its task again to an agent idle between turns is the plugin's job and not the daemon's, which keeps the record each answer comes from, so an architect that owes an open acceptance's owner step is asked from its own timer, as a phase worker is.
 
 - The first main-loop request after a compaction, a restart or a hand-off reads the open goal of the root architect.
+  If Oh My Pi compacts between tool calls, the next request in that same run gets the context.
   A retry reads the goal again because Oh My Pi rebuilds the request before the provider has answered.
   An ordinary wake does not get the context.
   The context gives the architect the `read_goal_context` operation for any task or requirement lines that do not fit.
