@@ -431,6 +431,8 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 	result := decodeBody[recordedResult](t, recorded).Result.ID
 	ambiguous := rig.issue(t, brokerTestProject, "Holds a check of the private parent's id", map[string]any{"parent": parent})
 	uploadDocument(t, rig.handler, "/api/v1/issues/"+ambiguous, "verification.md", twoChecks)
+	uploadDocument(t, rig.handler, "/api/v1/issues/"+parent, "verification.md",
+		strings.Replace(twoChecks, "The server records a result against a check.", "The server records a result only for the current words.", 1))
 	rig.makePrivate(t)
 
 	for _, route := range []struct{ name, path string }{
@@ -445,6 +447,12 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 			}
 			rig.refusedAsMissing(t, []string{own, parent}, http.StatusBadRequest, "UNKNOWN_CHECK", "k1", "k9",
 				record(scopedToken, "k1"), record(scopedToken, "k9"))
+			for _, pin := range []string{"@v1", "@v2"} {
+				privateRef := "dispatch://" + parent + "/artifact/verification-md#b-k1" + pin
+				missingRef := "dispatch://" + own + "/artifact/verification-md#b-k9" + pin
+				rig.refusedAsMissing(t, []string{own, parent}, http.StatusBadRequest, "UNKNOWN_CHECK", privateRef, missingRef,
+					record(scopedToken, privateRef), record(scopedToken, missingRef))
+			}
 			want := http.StatusCreated
 			if strings.HasSuffix(route.path, "/dry-run") {
 				want = http.StatusOK

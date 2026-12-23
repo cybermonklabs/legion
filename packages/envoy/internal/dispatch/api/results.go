@@ -72,8 +72,8 @@ type indexedCheck struct {
 	SHA256  string
 }
 
-// checkResolution is one reading of a check block: the attributes the write judges (its `when`,
-// run, negative control and ci_check) as one read of the live document found them, carried with
+// checkResolution is one reading of a check block: its attributes (when, run, negative control
+// and ci_check) from the live document or a pinned request's newest stored version, carried with
 // the indexed version and digest they were read against. They travel as one value because the
 // attributes in hand are the block's only while the index still holds that pair for the block,
 // which the write half re-reads under its locks and compares (recordResultUnderOwnerLocks): a
@@ -81,6 +81,8 @@ type indexedCheck struct {
 type checkResolution struct {
 	indexedCheck
 	Attributes docs.CheckAttributes
+	// A versioned request fences the document too: its latest version can be ahead of the index.
+	pinnedDocumentVersion int
 }
 
 // resolvedCheck is one `check` block a result names, as a resolve found it: where it lives, and
@@ -88,6 +90,7 @@ type checkResolution struct {
 type resolvedCheck struct {
 	checkBlockRef
 	checkResolution
+	pin int
 }
 
 // checkResultInput is the body POST /api/v1/issues/{key}/results and POST
@@ -140,6 +143,7 @@ type resultRequest struct {
 	repo             *string
 	linkedCommitRepo *string
 	words            lineWords
+	waitedForIndex   bool
 }
 
 // POST /api/v1/issues/{key}/results  (any authenticated actor)
@@ -176,8 +180,7 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	// The reading resolveCheck made is the block's only while the version and digest the index
 	// holds for it have not moved since, which the locked half re-reads and judges; the one
 	// re-read a moved pair needs runs there too, with every lock given back.
-	written, err := s.recordResultWithFreshWords(
-		r.Context(), request.issueKey, request.check, request.input, request.linkedCommitRepo, request.actor)
+	written, err := s.recordResultWithFreshWords(r.Context(), &request)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -282,6 +285,17 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	if !ok {
 		return
 	}
+	if request.check.pinnedDocumentVersion != 0 {
+		// A save during preflight can move the check. Refresh both the pin and its attributes.
+		latest, err := settledVersionNumber(r.Context(), s.deps.Store.Pool, request.check.ArtifactID)
+		if err == nil && latest != request.check.pinnedDocumentVersion {
+			request.check.checkResolution, err = s.refreshResultPin(r.Context(), &request)
+		}
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	if err := refuseMissingNegativeControl(request.check.BlockID, request.check.Attributes.When, request.input); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -347,18 +361,14 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		return refused(err)
 	}
 
-	// The check is resolved before the transaction opens. Resolving it folds the live
-	// Verification document, which for a document no room holds is a cold read bounded by a
-	// minute (docs/read_cache.go), and no issue's owner lock is held across a read that long:
-	// four writers parked on one issue's lock already cost a read of an unrelated issue the
-	// whole seventeen seconds the lock was held (store/pool.go). Nothing the lock protects is
-	// settled here — the check's words and its `when` are the document's, not the issue's — and
-	// what it does protect, the block's indexed version and digest, is read again under it
-	// below. A credential scoped to one project does not see a check of a private project that it
-	// does not name, which resolveCheck leaves out before it counts the matches: a private check
-	// alone is 400 UNKNOWN_CHECK there, the answer of a check that does not exist.
+	// Resolve and, if needed, wait for indexing before opening the transaction so document
+	// reads cannot stall writers holding or waiting for an issue's owner lock.
+	// resolveCheck excludes private checks the caller cannot see before it judges a pin.
 	callerProject, _ := s.callerProject(r)
-	check, err := s.resolveCheck(r.Context(), pool, issueKey, callerProject, input.Check)
+	var waitedForIndex bool
+	check, err := withResultIndexRetry(r.Context(), s, &waitedForIndex, func() (resolvedCheck, error) {
+		return s.resolveCheck(r.Context(), pool, issueKey, callerProject, input.Check)
+	})
 	if err != nil {
 		return refused(err)
 	}
@@ -433,6 +443,7 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	return resultRequest{
 		issueKey: issueKey, input: input, actor: actor, check: check,
 		repo: checkRepo, linkedCommitRepo: linkedCommitRepo, words: words,
+		waitedForIndex: waitedForIndex,
 	}, true
 }
 
@@ -488,34 +499,19 @@ type recordedCheckResult struct {
 // bound, resolutionAttempts, and a resolution the locks contradict at every attempt is the 409
 // CHECK_CONTENDED below, with nothing recorded.
 //
-// A check's attributes - its `when`, run, negative control and ci_check - live in the document,
-// which for a document no room holds is a cold read bounded by a minute (docs/read_cache.go);
-// the version its words last changed in and their digest live in document_blocks, which the
-// same transaction as the version writes. The index row is read first and the document after it
-// (resolveCheck), and the pair is read in one statement and compared whole, so a version that
-// moved either half of it is seen: a pair that still stands under the locks is the version and
-// digest the reading in hand was read against. Either of them moving makes that reading a
-// version this transaction does not see, and the locked half gives the locks back rather than
-// reading the document again under them - that read is the slow one, because a version landing
-// in between is exactly what leaves the read cache cold, so the one case it answers differently
-// is the one it answers slowest in, and meanwhile every writer of either issue waits behind it
-// (lockIssueOwners, store.LockOwner).
-//
-// Exactly one read of the live document is paid on the common path: resolveCheck already made it
-// before the transaction opened, and that reading is what the first attempt is handed. Only a
-// redo reads the document again, and it reads the attributes alone, with nothing held, against
-// the version and digest the refused attempt's locks found.
+// A pin also checks the newest saved version because indexing can lag behind a save.
+// Reading the document outside the owner locks keeps a cold cache from stalling
+// every writer of either issue (docs/read_cache.go, store.LockOwner).
 //
 // linkedCommitRepo is what the row keeps as commit_repo (recordCheckResult): the linked
 // repository refuseUnknownCommit answered, or nil. A redo writes the same one, since it is the
 // commit's answer and no rewording of the check moves it.
-func (s *server) recordResultWithFreshWords(
-	ctx context.Context, issueKey string, check resolvedCheck, input checkResultInput,
-	linkedCommitRepo *string, actor model.Actor,
-) (recordedCheckResult, error) {
-	refusal := errorf(apicode.CheckContended,
-		"check %s was reworded at each of %d attempts while this request waited to lock its issues, so nothing was recorded: read the check and retry",
-		check.BlockID, resolutionAttempts)
+func (s *server) recordResultWithFreshWords(ctx context.Context, request *resultRequest) (recordedCheckResult, error) {
+	message := "check %s was reworded at each of %d attempts while this request waited to lock its issues, so nothing was recorded: read the check and retry"
+	if request.check.pin != 0 {
+		message = "the index or saved document version of check %s changed at each of %d attempts, so nothing was recorded: read the check and retry"
+	}
+	refusal := errorf(apicode.CheckContended, message, request.check.BlockID, resolutionAttempts)
 	refusal.retryAfter = checkContendedRetryAfter
 
 	// What the last attempt's locks found in document_blocks, which the redo reads the attributes
@@ -523,13 +519,16 @@ func (s *server) recordResultWithFreshWords(
 	// given: a resolution is one reading, whole, and a redo makes a new one of it.
 	var locked indexedCheck
 	resolved := false
-	return resolveThenLock(ctx,
+	written, err := resolveThenLock(ctx,
 		func(ctx context.Context) (checkResolution, error) {
 			if !resolved {
 				resolved = true
-				return check.checkResolution, nil
+				return request.check.checkResolution, nil
 			}
-			attributes, err := s.checkBlockAttributes(ctx, check.ArtifactID, check.BlockID)
+			if request.check.pin != 0 {
+				return s.refreshResultPin(ctx, request)
+			}
+			attributes, err := s.checkBlockAttributes(ctx, request.check.ArtifactID, request.check.BlockID)
 			if err != nil {
 				return checkResolution{}, err
 			}
@@ -537,11 +536,40 @@ func (s *server) recordResultWithFreshWords(
 		},
 		func(ctx context.Context, resolution checkResolution) (recordedCheckResult, error) {
 			written, found, err := s.recordResultUnderOwnerLocks(
-				ctx, issueKey, check.checkBlockRef, resolution, input, linkedCommitRepo, actor)
+				ctx, request.issueKey, request.check.checkBlockRef, resolution, request.input, request.linkedCommitRepo, request.actor)
 			locked = found
 			return written, err
 		},
 		refusal)
+	if err == refusal && request.check.pin != 0 {
+		if _, pinErr := s.refreshResultPin(ctx, request); pinErr != nil {
+			return recordedCheckResult{}, pinErr
+		}
+	}
+	return written, err
+}
+
+// An edit between attempts can leave the index behind. The redo shares the first read's
+// wait budget and reads the index again before asking the writer to use its stamp.
+func (s *server) refreshResultPin(ctx context.Context, request *resultRequest) (checkResolution, error) {
+	pool := s.deps.Store.Pool
+	return withResultIndexRetry(ctx, s, &request.waitedForIndex, func() (checkResolution, error) {
+		var indexed indexedCheck
+		var latest int
+		err := pool.QueryRow(ctx, `
+			select `+resultCheckIndexSQL+`, `+resultLatestStoredSQL+`
+			from artifacts a
+			left join `+resultCheckIndexJoinSQL+`
+			where a.id = $1::uuid
+		`, request.check.ArtifactID, request.check.BlockID).Scan(&indexed.Version, &indexed.SHA256, &latest)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return checkResolution{}, unknownCheck(request.input.Check)
+		}
+		if err != nil {
+			return checkResolution{}, err
+		}
+		return s.resolveCheckPin(ctx, pool, request.check.checkBlockRef, indexed, latest, request.check.pin, request.input.Check)
+	})
 }
 
 // recordResultUnderOwnerLocks is the locked half of that cycle - resolveThenLock's `write` - and
@@ -581,12 +609,34 @@ func (s *server) recordResultUnderOwnerLocks(
 	// otherwise have the result recorded against the words it replaced, and a check reworded from
 	// before_merge to after_merge would be judged by the `when` it carried before the lock. The
 	// words and the attributes are never read here, only judged (indexedCheckBlock).
-	indexed, err := indexedCheckBlock(ctx, tx, check, input.Check)
+	indexed, err := indexedCheckBlock(ctx, tx, check)
 	if err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
+	if indexed.Version == 0 && resolved.pinnedDocumentVersion == 0 {
+		return recordedCheckResult{}, indexedCheck{}, unknownCheck(input.Check)
+	}
 	if indexed != resolved.indexedCheck {
 		return recordedCheckResult{}, indexed, errStaleResolution
+	}
+	if resolved.pinnedDocumentVersion != 0 {
+		latest, err := settledVersionNumber(ctx, tx, check.ArtifactID)
+		if err != nil {
+			return recordedCheckResult{}, indexedCheck{}, err
+		}
+		if latest != resolved.pinnedDocumentVersion {
+			// An indexed save that leaves this check's index entry unchanged cannot move
+			// its words. An unindexed save can, so the pin must be resolved again.
+			var latestIndexed bool
+			if err := tx.QueryRow(ctx, `
+				select exists (select 1 from document_indexed_versions where artifact_id = $1 and version = $2)
+			`, check.ArtifactID, latest).Scan(&latestIndexed); err != nil {
+				return recordedCheckResult{}, indexedCheck{}, err
+			}
+			if !latestIndexed {
+				return recordedCheckResult{}, indexed, errStaleResolution
+			}
+		}
 	}
 	// Asked again under the locks: a document write can have given the block a ci_check since the
 	// resolve, and a result recorded since takes the block back from CI. Both are read in this
@@ -938,9 +988,9 @@ func unknownCheck(value string) error {
 }
 
 // indexedCheckBlock reads, under whatever locks its caller holds, what document_blocks holds for
-// one check block: the version its words last changed in and their digest. A block the index no
-// longer holds is no check any more. It reads and returns what it found; whether that still
-// agrees with the resolution in hand is the locked half's judgement
+// one check block: the version its words last changed in and their digest. A zero pair leaves
+// the caller to distinguish a missing check from a pin that still needs its block indexed.
+// Whether that pair agrees with the resolution in hand is the locked half's judgement
 // (recordResultUnderOwnerLocks), which compares the pair.
 //
 // The digest is document_blocks.text_sha256, the sha256 of the block's whole markdown as the
@@ -961,14 +1011,14 @@ func unknownCheck(value string) error {
 // (docs/read_cache.go), so the one case it would answer differently is the one it would answer
 // slowest in. The redo reads the words, with every lock given back
 // (recordResultWithFreshWords).
-func indexedCheckBlock(ctx context.Context, q queryer, check checkBlockRef, named string) (indexedCheck, error) {
+func indexedCheckBlock(ctx context.Context, q queryer, check checkBlockRef) (indexedCheck, error) {
 	var indexed indexedCheck
 	err := q.QueryRow(ctx, `
 		select changed_version, text_sha256 from document_blocks
 		where artifact_id = $1::uuid and block_id = $2 and type = 'check'
 	`, check.ArtifactID, check.BlockID).Scan(&indexed.Version, &indexed.SHA256)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return indexedCheck{}, unknownCheck(named)
+		return indexedCheck{}, nil
 	}
 	if err != nil {
 		return indexedCheck{}, fmt.Errorf("read the check %s of document %s: %w", check.BlockID, check.ArtifactID, err)
