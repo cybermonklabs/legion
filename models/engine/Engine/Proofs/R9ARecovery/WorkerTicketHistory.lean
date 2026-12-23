@@ -18,7 +18,9 @@ private theorem architectLabelRoute {e : RuleRunner.Event} {key : EscalationKey}
   case acceptReady => cases seen
   case recoverReady => cases seen
   case dutyInput duty _ => cases duty <;> cases seen
-  case duties e => cases e <;> try cases seen; cases ‹NativeDuties.Duty› <;> cases seen
+  case duties e =>
+    cases e <;> try cases seen
+    cases ‹NativeDuties.Duty› <;> cases seen
   case eligibility => simp [timedEvent, RuleRunner.Event.capturedFleet, RuleRunner.EligibilityVerdict.event] at seen
 
 private theorem architectLabelOwner {s t : RuleRunner.State} {p key id}

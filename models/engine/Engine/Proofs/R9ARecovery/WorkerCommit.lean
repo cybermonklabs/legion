@@ -84,18 +84,23 @@ private theorem ruleFirstDecision {s t : RuleRunner.State} {p event id d}
     obtain ⟨transport, label, request⟩ := timedFirstDecision (Audit.originalStep (by assumption)) first
     exact ⟨transport, congrArg some label, request⟩
   case admission =>
-    cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
-    | exact (noDecisionFromSameRows first rfl).elim
-    | (obtain ⟨transport, label, request⟩ := timedFirstDecision (by assumption) first;
-       exact ⟨transport, congrArg some label, request⟩)
-    | contradiction
-    cases ‹AdmissionControls.DispatchObservation _ _ _› <;> exact (noDecisionFromSameRows first rfl).elim
+    cases ‹AdmissionControls.MoveWith _ _ _ _ _› with
+    | native actual =>
+      obtain ⟨transport, label, request⟩ := timedFirstDecision actual first
+      exact ⟨transport, congrArg some label, request⟩
+    | observed actual => cases actual <;> exact (noDecisionFromSameRows first rfl).elim
+    | _ => contradiction
   case gap =>
     cases ‹GapControls.Step _ _ _ _ _› <;> first
     | exact (noDecisionFromSameRows first rfl).elim
-    | (obtain ⟨transport, label, request⟩ := timedFirstDecision (by assumption) first;
+    | (obtain ⟨transport, label, request⟩ := timedFirstDecision (‹TimedFleet.Step _ _ _ _›) first;
        exact ⟨transport, congrArg some label, request⟩)
     | contradiction
+    | skip
+    case retire =>
+      obtain ⟨_, impossible, _⟩ := timedFirstDecision
+        (‹TimedFleet.Step _ _ (.base (.engine (.engine (.attemptEnded _)))) _›) first
+      cases impossible
   case parent =>
     rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with actual | ⟨_, observed⟩
     · obtain ⟨transport, label, request⟩ := timedFirstDecision actual first
@@ -111,7 +116,7 @@ private theorem ruleFirstDecision {s t : RuleRunner.State} {p event id d}
     have identified := ‹NativeDrain.Event.cutoverIssue _ = _›
     cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first
     | exact (noDecisionFromSameRows first rfl).elim
-    | cases identified
+    | (exfalso; cases identified)
     | (cases ‹Option Nat› <;> exact (noDecisionFromSameRows first rfl).elim)
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact (noDecisionFromSameRows first rfl).elim
@@ -192,7 +197,11 @@ theorem acceptedDecisionHasExactWorkerCapture (r : Runner Original) (boot : Boot
   refine ⟨transport, label, ⟨window.1.trans authorActive.2.1, window.2.1.trans authorActive.2.2.1,
     next, visible, sameEpoch.trans authorActive.2.2.2.1, mode.trans authorActive.2.2.2.2⟩, laterStamp, ?_, ?_⟩
   · rw [native]
-    simp [NativeDrain.State.afterFleet, captured, originalStamp, stamp]
+    change (if NativeDrain.captureCommit (timed (r.state n)) (timed (r.state (n+1))) event d.key.issue address
+      then (((r.state n).native.drain.rows d.key.issue).effects address).map OpaqueModeDrain.Effect.epoch
+      else ((r.state n).native.drain.rows d.key.issue).receipts address) = some d.modeEpoch
+    rw [captured, originalStamp]
+    rfl
   · rw [native]
     change _ ∈ (match (match (fleet (r.state n)).workRequests transport with
       | some (.commit obligation payload) =>
@@ -219,16 +228,17 @@ theorem workerIntentOpensExactOwedRun (r : Runner Original) (input : InputTrace)
       source.decision.key = ⟨issue, request.runEpoch⟩ ∧ source.decision.request = request ∧
       (world (r.state (n+1))).dispatch.work issue request = some source.decision.work ∧
       source ∈ (r.state (n+1)).native.drain.committedWorkers ∧
+      (world (r.state n)).workerIdUnclaimed source.decision.work.worker ∧
       ActiveStampWindow (r.state (n+1)) issue source.decision.modeEpoch .a2 ∧
       (timed (r.state (n+1))).starts source.decision.work.worker = none ∧
       WorkerOwed (r.state (n+1)) ⟨issue, request.runEpoch⟩ source.decision.work.worker := by
-  obtain ⟨id, d, signed, kept, sameKey, exactRequest, _, committed, worker, vacant, pending, owed, debt, _⟩ :=
+  obtain ⟨id, d, signed, kept, sameKey, exactRequest, free, committed, worker, vacant, pending, owed, debt, _⟩ :=
     workerIntentHasFreshDecisionCapture r input n issue request intent
   let source : NativeDrain.CommittedWorker := ⟨id, d, owed, (world (r.state n)).daemon.nudged id⟩
   obtain ⟨_, _, captured, stamp, receipt, member⟩ := acceptedDecisionHasExactWorkerCapture r boot limits configured
     n id d signed pending committed owed debt
-  have matches : d.key.issue = issue := congrArg EscalationKey.issue sameKey
-  rw [matches] at captured stamp receipt
+  have exactIssue : d.key.issue = issue := congrArg EscalationKey.issue sameKey
+  rw [exactIssue] at captured stamp receipt
   obtain ⟨origin, before, _, writer, _, _, _, atWriter, authority⟩ := storedDecisionHasExactAuthoredDebt r boot n id d signed
   obtain ⟨wasCurrent, wasAdmitted⟩ := authorHasCurrentAdmittedRun r boot origin d.architectAttempt d.key writer
     atWriter authority.1.symm authority.2.2.2.2
@@ -243,7 +253,7 @@ theorem workerIntentOpensExactOwedRun (r : Runner Original) (input : InputTrace)
       obtain ⟨attempt, actual, _, _⟩ := R9A.storedStartHasExactAttempt r boot (n+1) d.work.worker ticket present
       rw [vacant] at actual
       cases actual
-  refine ⟨source, sameKey, exactRequest, worker, member, captured, noTicket, active,
+  refine ⟨source, sameKey, exactRequest, worker, member, free.2.2, captured, noTicket, active,
     (by simpa only [sameKey] using slot), vacant, ?_, ?_⟩
   · obtain ⟨phase, epoch, row, known, rowEpoch, mode⟩ := captured
     obtain ⟨actual, found, scope, _⟩ := active

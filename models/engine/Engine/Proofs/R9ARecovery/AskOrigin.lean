@@ -19,8 +19,6 @@ private theorem askAuthorRoute {event : RuleRunner.Event} {id actor : Nat}
     exact Or.inr (congrArg (fun e => RuleRunner.Event.gap (.fleet e)) (Option.some.inj label))
   case acceptReady => cases label
   case recoverReady => cases label
-  case dutyInput duty _ => cases duty <;> cases label
-  case duties e => cases e <;> try cases label; cases ‹NativeDuties.Duty› <;> cases label
   case eligibility => simp [RuleRunner.Event.capturedFleet, RuleRunner.EligibilityVerdict.event, askAuthor] at label
 
 private theorem askAuthorMove {s t : RuleRunner.State} {part event id actor}
@@ -54,7 +52,7 @@ private theorem observedAskAuthor {s t : TimedFleet.State} {part id actor}
   cases ‹Engine.V7.Step _ _ _ _›
   cases ‹Move _ _ _ _›
   expose_names
-  exact ⟨ask, x, attempt, by simp [put], found, epoch.symm, current, found⟩
+  exact ⟨ask, x, _, by simp [put], found, epoch.symm, by assumption, found⟩
 
 /-- The exact ask intent starts an active native window on the same
 admitted run as its actual author, regardless of the actor's later fate. -/
@@ -87,7 +85,9 @@ theorem askOpensExactActiveWindow (r : Runner Original) (input : InputTrace) (bo
   have same := Option.some.inj (wrote.symm.trans authored)
   subst actual
   let stamp : OpaqueModeDrain.Effect := ⟨id, .personAsk, NativeDrain.issueMode row, row.modeEpoch⟩
-  have before : (world (r.state n)).dispatch.issues issue = some row := by simpa only [scope] using known
+  have before : (world (r.state n)).dispatch.issues issue = some row := by
+    rw [← scope]
+    exact known
   have captured : NativeDrain.captureQueue (r.state n).native.drain (timed (r.state n)) (timed (r.state (n+1)))
       (askAuthor id actor) issue (.personAsk, id) = some stamp := by
     change (if decide (id = id ∧ (world (r.state n)).agents.personAskIntents id = none) &&
@@ -97,8 +97,10 @@ theorem askOpensExactActiveWindow (r : Runner Original) (input : InputTrace) (bo
       else none) = _
     simp [absent, authored, scope, before, stamp]
   obtain ⟨next, present, opened⟩ := Outbox.authorOpensWindow r boot limits configured n issue (.personAsk, id) stamp _ label captured
-  have sameRow := Option.some.inj (present.symm.trans (show (world (r.state (n+1))).dispatch.issues issue = some row by
-    simpa only [scope] using retained))
+  have after : (world (r.state (n+1))).dispatch.issues issue = some row := by
+    rw [← scope]
+    exact retained
+  have sameRow := Option.some.inj (present.symm.trans after)
   subst next
   obtain ⟨current, admitted⟩ := authorHasCurrentAdmittedRun r boot n attempt ask.key row known key reader
   have wasActive : row.active := by

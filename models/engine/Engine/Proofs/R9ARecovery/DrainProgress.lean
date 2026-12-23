@@ -31,8 +31,9 @@ private theorem quietDrainMayCancel (s : RuleRunner.State) (key : EscalationKey)
   have normal : Original.allowsNormal s.native := by simp [RuleRunner.Rules.allowsNormal, quiet]
   exact ⟨.drain event, out, ⟨phase, epoch, effect, disposition, Or.inl rfl⟩, move, Or.inr (Or.inl normal)⟩
 
-theorem ordinaryNonStartHandler {issue : Nat} {address : NativeDrain.Addr} {event : RuleRunner.Event}
-    (notStart : address.1 ≠ .start) (observed : OrdinaryDispositionEvent issue address event) :
+theorem ordinaryHandlerWithoutDaemonCancellation {issue : Nat} {address : NativeDrain.Addr} {event : RuleRunner.Event}
+    (notDaemon : address.1 = .start → event ≠ .drain (.cancelStart issue address.2))
+    (observed : OrdinaryDispositionEvent issue address event) :
     event = .drain (.cancel issue address) ∨ event = .drain (.complete issue address) ∨
       ∃ id, event = .drain (.transfer issue address id) := by
   cases event <;> try exact False.elim observed
@@ -41,25 +42,38 @@ theorem ordinaryNonStartHandler {issue : Nat} {address : NativeDrain.Addr} {even
     case cancel i a => obtain ⟨rfl, rfl⟩ := observed; exact Or.inl rfl
     case complete i a => obtain ⟨rfl, rfl⟩ := observed; exact Or.inr (Or.inl rfl)
     case transfer i a id => obtain ⟨rfl, rfl⟩ := observed; exact Or.inr (Or.inr ⟨id, rfl⟩)
-    case cancelStart i id => exact (notStart (congrArg Prod.fst observed.2).symm).elim
+    case cancelStart i id =>
+      obtain ⟨rfl, equal⟩ := observed
+      subst address
+      exact (notDaemon rfl rfl).elim
 
-theorem ordinaryNonStartHandlerIsDraining {rules : Rules} (r : Runner rules) (n issue : Nat)
-    (address : NativeDrain.Addr)
-    (notStart : address.1 ≠ .start) (observed : OrdinaryDispositionEvent issue address (r.event n)) :
+theorem ordinaryNonStartHandler {issue : Nat} {address : NativeDrain.Addr} {event : RuleRunner.Event}
+    (notStart : address.1 ≠ .start) (observed : OrdinaryDispositionEvent issue address event) :
+    event = .drain (.cancel issue address) ∨ event = .drain (.complete issue address) ∨
+      ∃ id, event = .drain (.transfer issue address id) :=
+  ordinaryHandlerWithoutDaemonCancellation (fun same => (notStart same).elim) observed
+
+private theorem nativeOrdinaryHandlerIsDraining {s t : NativeDrain.State} {f g : TimedFleet.State} {p e issue address}
+    (move : NativeDrain.Step s f p e t g)
+    (selected : e = .cancel issue address ∨ e = .complete issue address ∨ ∃ id, e = .transfer issue address id) :
+    ∃ old target, (s.ledger f issue).phase = .draining old target := by
+  rcases selected with rfl | rfl | ⟨id, rfl⟩ <;> cases move <;> exact (by assumption : NativeDrain.InDrain _ _ _).2
+
+theorem ordinarySelectorIsDraining {rules : Rules} (r : Runner rules) (n issue : Nat) (address : NativeDrain.Addr)
+    (selected : r.event n = .drain (.cancel issue address) ∨ r.event n = .drain (.complete issue address) ∨
+      ∃ id, r.event n = .drain (.transfer issue address id)) :
     ∃ old target, IssueDrainPhase (r.state n) issue old target := by
-  rcases ordinaryNonStartHandler notStart observed with cancel | complete | ⟨id, transfer⟩
-  · have step := (r.nativeStepAt n _ cancel (by intro _ impossible; cases impossible)).drainEffect
-    cases step
-    exact (by assumption : NativeDrain.InDrain _ _ _).2
-  · have step := (r.nativeStepAt n _ complete (by intro _ impossible; cases impossible)).drainEffect
-    cases step
-    exact (by assumption : NativeDrain.InDrain _ _ _).2
-  · have step := (r.nativeStepAt n _ transfer (by intro _ impossible; cases impossible)).drainEffect
-    cases step
-    exact (by assumption : NativeDrain.InDrain _ _ _).2
+  rcases selected with cancel | complete | ⟨id, transfer⟩
+  · exact nativeOrdinaryHandlerIsDraining
+      (r.nativeStepAt n _ cancel (by intro _ impossible; cases impossible)).drainEffect (Or.inl rfl)
+  · exact nativeOrdinaryHandlerIsDraining
+      (r.nativeStepAt n _ complete (by intro _ impossible; cases impossible)).drainEffect (Or.inr (Or.inl rfl))
+  · exact nativeOrdinaryHandlerIsDraining
+      (r.nativeStepAt n _ transfer (by intro _ impossible; cases impossible)).drainEffect (Or.inr (Or.inr ⟨id, rfl⟩))
 
 #print axioms ordinaryNonStartHandler
-#print axioms ordinaryNonStartHandlerIsDraining
+#print axioms ordinarySelectorIsDraining
+#print axioms ordinaryHandlerWithoutDaemonCancellation
 
 /-- For an ordinary pending effect, the live drain always permits its exact
 cancellation. Fair service may choose transfer instead; either way we

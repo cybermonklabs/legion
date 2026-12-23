@@ -2,6 +2,7 @@ import Engine.Proofs.Outbox.DrainProgress
 import Engine.Proofs.R9BSilent.DrainProgress
 import Engine.Proofs.R9A.DrainBootService
 import Engine.Proofs.R9ARecovery.FirstFence
+import Engine.Proofs.R9A.ReceiptProgress
 
 namespace Engine.V7.Contracts.Proofs.R9ARecovery
 
