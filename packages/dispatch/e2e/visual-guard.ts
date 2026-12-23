@@ -64,11 +64,19 @@ const AUTH_PREFIX = "/auth/";
  *  TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites (packages/envoy/internal/dispatch/api/
  *  openapi_test.go), so a route the server mounts is a route here. */
 const OPENAPI_FILE = new URL("../../contracts/schemas/dispatch-openapi.json", import.meta.url);
+const OPENAPI_V2_FILE = new URL("../../contracts/schemas/dispatch-openapi-v2.json", import.meta.url);
+const v2Me = plainObject(
+  plainObject(JSON.parse(readFileSync(OPENAPI_V2_FILE, "utf8")))?.paths
+)?.["/api/v2/me"];
 const getRoutes: readonly (readonly string[])[] = Object.entries(
   plainObject(plainObject(JSON.parse(readFileSync(OPENAPI_FILE, "utf8")))?.paths) ?? {}
 )
   .filter(([, item]) => plainObject(item)?.get !== undefined)
   .map(([route]) => route.split("/"));
+if (plainObject(v2Me)?.get === undefined) {
+  throw new Error(`${OPENAPI_V2_FILE.pathname} does not declare GET /api/v2/me`);
+}
+const meRoute = "/api/v2/me";
 if (getRoutes.length === 0) {
   throw new Error(
     `${OPENAPI_FILE.pathname} names no GET route: every read would be one of no route`
@@ -83,6 +91,7 @@ const isWildcard = (segment: string): boolean => segment.startsWith("{") && segm
  *  ServeMux gives the route table, where `/api/v1/asks/open` serves that path and
  *  `/api/v1/asks/{id}` every other. */
 export function routeOf(path: string): string | undefined {
+  if (path === meRoute) return meRoute;
   const segments = path.split("/");
   let best: readonly string[] | undefined;
   for (const route of getRoutes) {

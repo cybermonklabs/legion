@@ -307,6 +307,12 @@ test("a read's route is the table's most specific, a literal segment over a wild
   expect(routeOf("/api/v1/issuesX")).toBeUndefined();
 });
 
+test("the visual guard recognizes the proven v2 identity read, not unknown v2 routes", () => {
+  expect(unlistedShotReads(new Set(["/api/v2/me", "/api/v2/not-a-route"]))).toEqual([
+    "/api/v2/not-a-route (no route)",
+  ]);
+});
+
 test("a read is listed only where the list names the route the table serves it by", () => {
   expect(
     unlistedShotReads(

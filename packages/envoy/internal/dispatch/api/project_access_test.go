@@ -622,6 +622,28 @@ func TestMakingARestrictedMemberIsNotYetAvailable(t *testing.T) {
 	}
 }
 
+func TestMeAnswersWhetherTheCallerCanManageMembers(t *testing.T) {
+	t.Parallel()
+	f := newAccessFixture(t, testServerOptions{})
+	for _, tc := range []struct {
+		login string
+		admin bool
+	}{
+		{accessAdmin, true},
+		{accessFull, false},
+		{accessRestricted, false},
+	} {
+		response := f.send(t, http.MethodGet, "/api/v2/me", nil, tc.login)
+		wantAccess(t, tc.login, response, http.StatusOK, apicode.Code{})
+		answer := decodeBody[struct {
+			Admin *bool `json:"admin"`
+		}](t, response)
+		if answer.Admin == nil || *answer.Admin != tc.admin {
+			t.Errorf("/me for %s: %s, want admin=%t", tc.login, response.Body.String(), tc.admin)
+		}
+	}
+}
+
 // An administrator lists a restricted member, made restricted at the store as E6b's route will
 // (makeRestricted), and makes them full again; nobody else may mark or list the members.
 func TestAnAdminListsARestrictedMemberAndMakesThemFull(t *testing.T) {

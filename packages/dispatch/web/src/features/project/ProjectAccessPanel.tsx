@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useRef, useState } from "react";
 import { ApiError, api, apiErrorMessage, isNotOfferedYet } from "../../api/client";
-import { membersQuery, meQuery, projectAccessQuery } from "../../api/queries";
+import { meQuery, projectAccessQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { ProjectAccess } from "../../api/types";
 import { focusNoScroll } from "../../components/focus-place";
@@ -85,12 +85,8 @@ export function ProjectAccessPanel({
   const me = useQuery({ ...meQuery(), enabled: access.isSuccess });
   const full = me.isSuccess && me.data.kind === "user" && me.data.member_kind === "full";
   const owner = full && access.isSuccess && me.data.person === access.data.owner;
-  const admin = useQuery({
-    ...membersQuery(1),
-    enabled: full && access.isSuccess && !owner,
-  });
-  const canEdit = owner || (full && admin.isSuccess);
-  const permission = me.isError ? me : admin;
+  const canEdit = owner || (full && me.data.admin === true);
+  const permission = me;
   const permissionFailed =
     permission.isError &&
     !isNotOfferedYet(permission.error) &&

@@ -73,7 +73,8 @@ function renderPage(
   login: string | null = "alice",
   blockedOnYou = 0,
   sources: ArchitectureSource[] | ApiError | "pending" = [],
-  memberKind: "full" | "restricted" = "full"
+  memberKind: "full" | "restricted" = "full",
+  meUnavailable = () => false
 ) {
   // The project's issue list is read through `api.listIssues`, which the spy below answers -
   // except for a fetch the last assertion of a test starts: its query function awaits the
@@ -89,17 +90,21 @@ function renderPage(
   } else {
     whoAmI.mockResolvedValue({ event_head: "0", kind: "user", login });
   }
-  const getMe = spyOn(api, "getMe").mockResolvedValue({
-    kind: "user",
-    person: login,
-    member_kind: memberKind,
-    scopes: [],
-    cut: null,
-    project: null,
-    project_scope: null,
-    service: null,
-    session: null,
-    sign_in_required: false,
+  const getMe = spyOn(api, "getMe").mockImplementation(async () => {
+    if (meUnavailable()) throw new ApiError(500, { code: "INTERNAL", error: "Unavailable" });
+    return {
+      admin: login === "admin@example.com",
+      kind: "user",
+      person: login,
+      member_kind: memberKind,
+      scopes: [],
+      cut: null,
+      project: null,
+      project_scope: null,
+      service: null,
+      session: null,
+      sign_in_required: false,
+    };
   });
 
   const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
@@ -174,16 +179,18 @@ test.each([
   { login: "full@example.com", admin: false, seesSwitch: false },
   { login: "guest@example.com", admin: false, seesSwitch: false },
 ])("Access visibility control for $login", async ({ login, admin, seesSwitch }) => {
+  let memberReads = 0;
   answerRequests(
     http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
-    http.get("/api/v2/members", () =>
-      admin
+    http.get("/api/v2/members", () => {
+      memberReads += 1;
+      return admin
         ? Response.json({ items: [], total: 0, offset: 0, limit: 1 })
         : Response.json(
             { code: "ADMIN_REQUIRED", error: "Administrator required" },
             { status: 403 }
-          )
-    )
+          );
+    })
   );
   const page = renderPage("/projects/CORE/issues", undefined, login);
   try {
@@ -196,6 +203,7 @@ test.each([
     } else {
       await waitFor(() => expect(page.queryClient.isFetching()).toBe(0));
       expect(screen.queryByRole("switch", { name: "Private project" })).not.toBeInTheDocument();
+      expect(memberReads).toBe(0);
     }
   } finally {
     page.restore();
@@ -276,19 +284,22 @@ test("a hidden or nonexistent project has the same not-found Access page", async
   expect(views[0]).toBe(views[1]);
 });
 
-test("Access shows listed groups and lets an admin retry a failed permission read", async () => {
+test("Access shows listed groups and lets an admin retry a failed identity read", async () => {
   let available = false;
   answerRequests(
     http.get("/api/v2/projects/CORE/access", () =>
       Response.json({ ...coreAccess, owner: "", people: [], groups: ["operators"] })
-    ),
-    http.get("/api/v2/members", () =>
-      available
-        ? Response.json({ items: [], total: 0, limit: 1, offset: 0 })
-        : Response.json({ code: "INTERNAL", error: "Unavailable" }, { status: 500 })
     )
   );
-  const page = renderPage("/projects/CORE/access", undefined, "admin@example.com");
+  const page = renderPage(
+    "/projects/CORE/access",
+    undefined,
+    "admin@example.com",
+    0,
+    [],
+    "full",
+    () => !available
+  );
   try {
     expect(await screen.findByText("operators")).toBeInTheDocument();
     expect(screen.getByText("Owner: No owner")).toBeInTheDocument();
@@ -303,7 +314,7 @@ test("Access shows listed groups and lets an admin retry a failed permission rea
   }
 });
 
-test("the administrator probe does not retry a membership refusal", async () => {
+test("the members query does not retry a membership refusal", async () => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: queryRetry, retryDelay: 0 } },
   });

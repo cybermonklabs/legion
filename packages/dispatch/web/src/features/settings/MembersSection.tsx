@@ -24,8 +24,10 @@ const pageSize = 100;
 export function MembersSection(): ReactNode {
   const queryClient = useQueryClient();
   const [offset, setOffset] = useState(0);
+  const me = useQuery(meQuery());
+  const canManageMembers = me.data?.admin === true;
   const query = membersQuery(pageSize, offset);
-  const members = useQuery({ ...query, placeholderData: keepPreviousData });
+  const members = useQuery({ ...query, enabled: canManageMembers, placeholderData: keepPreviousData });
   const save = useKeyedWrite({
     inline: true,
     label: (input: { email: string; kind: Member["member_kind"] }) =>
@@ -49,9 +51,7 @@ export function MembersSection(): ReactNode {
       void queryClient.invalidateQueries({ exact: true, queryKey: meQuery().queryKey });
     },
   });
-  if (members.isPending || isNotOfferedYet(members.error)) return null;
-  if (members.isError && members.error instanceof ApiError && members.error.status === 403)
-    return null;
+  if (!canManageMembers || members.isPending || isNotOfferedYet(members.error)) return null;
   const page = members.data;
   const items = page?.items ?? [];
   const held = save.isPending || members.isError || members.isPlaceholderData;
