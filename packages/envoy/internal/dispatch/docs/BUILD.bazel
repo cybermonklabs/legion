@@ -223,7 +223,8 @@ _EDIT_REBUILD_TESTS = _EDIT_REBUILD_WRITE_TESTS + _EDIT_REBUILD_REFUSAL_TESTS
 
 go_test(
     name = "docs_test",
-    timeout = "eternal",  # keep
+    size = "medium",  # keep
+    timeout = "moderate",  # keep
     srcs = [
         "adapter_verdict_test.go",
         "anchor_blocks_test.go",
@@ -582,7 +583,7 @@ go_test(
         "testdata/trailing-space/alternating-lists.md",  # keep
         "testdata/trailing-space/one-list.md",  # keep
     ],
-    deadline = 3600,  # keep
+    deadline = 300,  # keep
     embed = [":docs"],
     # The race detector and Go's cleanup detector run together: a read that walks a live document
     # without its lock races the room's peers, which an ordinary build cannot show, and the
@@ -598,7 +599,7 @@ go_test(
     # part takes none from docs_test.
     race_memory_limit_kb = 8388608,  # keep
     services = ["postgres"],  # keep
-    shards = 32,  # keep
+    shards = 57,  # keep
     # Use the largest reservation of the former groups until CI measures the new shards.
     tags = [
         "resources:memory:3900",
