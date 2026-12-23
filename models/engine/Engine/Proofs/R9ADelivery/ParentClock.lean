@@ -10,7 +10,8 @@ private def KeepsOwed (f g : TimedFleet.State) : Prop :=
 private theorem fleetOwed {f g : Fleet.State} {p e} (step : Fleet.Step f p e g) :
     ∀ id d, f.engine.owed id = some d → g.engine.owed id = some d := by
   intro id d prior
-  cases step <;> first | exact prior | exact Engine.V7.Step.parentOwedSticks (by assumption) prior
+  cases step <;> try exact prior
+  case engine => exact Engine.V7.Step.parentOwedSticks (by assumption) prior
   case admission =>
     cases ‹Admission.Step _ _ _ _› <;> try exact prior
     case answer =>
@@ -43,7 +44,8 @@ private theorem nativeOwed {s t : NativeDuties.State} {f g z z' p e}
   case delivery => cases ‹NativeDuties.Duty› <;> exact prior
   case finalized =>
     expose_names
-    exact finalOwed recorded id d prior
+    have frame := finalOwed recorded id d prior
+    exact frame
 
 private theorem observedOwed {f g : TimedFleet.State} {e}
     (step : AdmissionControls.DispatchObservation f e g) : KeepsOwed f g := by
@@ -66,8 +68,6 @@ private theorem composedOwed {s t : RuleRunner.State} {p e}
     · exact observedOwed observed id d prior
   case gap =>
     cases ‹GapControls.Step _ _ _ _ _› <;> first | exact prior | exact timeOwed (by assumption) id d prior | contradiction
-  case acceptReady => unfold NativeTiming.acceptReady; split <;> exact prior
-  case recoverReady => unfold NativeTiming.acceptReady; split <;> exact prior
   case workerClock =>
     cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> exact prior
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact prior

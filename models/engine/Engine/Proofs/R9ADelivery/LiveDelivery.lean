@@ -9,6 +9,8 @@ import Engine.Proofs.R9ADelivery.FirstFence
 import Engine.Proofs.R9ADelivery.RegisteredWait
 import Engine.Proofs.R9ADelivery.AttemptVacancy
 import Engine.Proofs.R9ADelivery.ParentClock
+import Engine.Proofs.R9ADelivery.AuthorityExit
+import Engine.Proofs.R9A.AdmittedSlotFrame
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -492,6 +494,55 @@ theorem nativeDeliveryOrFirstInterruption (r : Runner Original) (input : InputTr
           · exact (prior h lower (by omega)).1)).1
 
 #print axioms nativeDeliveryOrFirstInterruption
+
+theorem slotThroughCurrentRun (r : Runner Original) (boot : Boots r)
+    (n : Nat) (key : EscalationKey)
+    (current : ∀ j ≥ n, (timed (r.state j)).current key)
+    (held : (fleet (r.state n)).hasAdmittedSlot key) :
+    ∀ m ≥ n, (fleet (r.state m)).hasAdmittedSlot key := by
+  intro m after
+  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le after
+  clear after
+  induction k with
+  | zero => exact held
+  | succ k prior => exact R9A.currentAdmittedSlotPersists r boot (n + k) key (current _ (by omega)) prior
+
+#print axioms slotThroughCurrentRun
+
+/-- Fair service of an active native reader settles the duty unless a
+real departure keeps the debt or this very generation is fenced first. -/
+theorem nativeReaderDeliveryOrDepartureOrFence (r : Runner Original) (input : InputTrace)
+    (boot : Boots r) (causal : CausalInputs r input) (daemon : DaemonService r)
+    (wake : WakeProgress r (project r input))
+    (n : Nat) (key : EscalationKey) (duty : DutyId) (id : SessionId)
+    (current : (timed (r.state n)).current key) (running : (world (r.state n)).currentArchitect key id)
+    (native : RuleRunner.nativeDeciderOwns (r.state n).native.drain (timed (r.state n)) key)
+    (held : (fleet (r.state n)).hasAdmittedSlot key)
+    (clock : ∀ j ≥ n, DutyClock (r.state j) duty = DutyClock (r.state n) duty)
+    (stamped : ((r.state n).native.drain.rows key.issue).effects (.start, id) = some
+      ⟨id, .start, .a2, ((r.state n).native.drain.ledger (timed (r.state n)) key.issue).epoch⟩) :
+    DeliveryOutcome r (project r input) n key duty ∨
+      DepartedDuty r (project r input) n key duty id ∨
+      ∃ m ≥ n, ∃ target, IssueFenceAt r key.issue
+        ((r.state n).native.drain.ledger (timed (r.state n)) key.issue).epoch m .a2 target := by
+  by_cases settled : DeliveryOutcome r (project r input) n key duty
+  · exact Or.inl settled
+  have keepsRun := R9A.noReplacementKeepsCurrent r n key current
+    (fun m later exit => settled (Or.inr ⟨m, later, Or.inr (Or.inl exit)⟩))
+  rcases nativeDeliveryOrFirstInterruption r input boot causal daemon n key duty id current running native stamped with
+    settled | ⟨m, later, accountable, switch | ⟨gone, owns⟩⟩
+  · exact Or.inl settled
+  · exact Or.inr (Or.inr ⟨m, later, switch⟩)
+  · have prior := (accountable m later (Nat.le_refl _)).1
+    have ended := architectLossEndsExactAttempt r boot m key id prior gone
+    have after := Nat.le_trans later (Nat.le_succ m)
+    rcases ordinaryNativeDepartureKeepsDebt r input boot daemon wake later clock prior ended
+      (fun h lower upper => (accountable h lower upper).2) (keepsRun (m + 1) after)
+      (slotThroughCurrentRun r boot n key keepsRun held (m + 1) after) owns with settled | departed
+    · exact Or.inl settled
+    · exact Or.inr (Or.inl departed)
+
+#print axioms nativeReaderDeliveryOrDepartureOrFence
 
 end Engine.V7.Contracts.Proofs.R9ADelivery
 

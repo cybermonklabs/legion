@@ -7,6 +7,9 @@ import Engine.Proofs.R9.NativeStampFrame
 import Engine.Proofs.R9ADelivery.FirstFence
 import Engine.Proofs.R9ADelivery.ExecutionHistory
 import Engine.Proofs.R9.NativeRowProvenance
+import Engine.Proofs.R9A.ReceiptProgress
+import Engine.Proofs.Outbox.OrdinaryDrainProgress
+import Engine.Proofs.R9ADelivery.LiveDelivery
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -405,13 +408,17 @@ theorem freshReadyOrExactNativeFence (r : Runner Original) (input : InputTrace)
 /-- An accepted native ready frame installs the exact sent reader.
 The execution receipt and original start stamp belong to the same
 active native generation. -/
-theorem acceptedSentAttemptIsAccountable (r : Runner Original) (input : InputTrace)
+private theorem acceptedSentNativeGeneration (r : Runner Original) (input : InputTrace)
     (boot : Boots r) (causal : CausalInputs r input) {send accepted id : Nat} {ticket : StartClock}
     (after : send < accepted) (role : ticket.role = .architect)
     (stored : (timed (r.state send)).starts id = some ticket) (sent : StartSent r send id ticket.key)
     (received : Seen r accepted (.connected id)) (current : (timed (r.state (accepted + 1))).current ticket.key) :
     (world (r.state (accepted + 1))).currentArchitect ticket.key id ∧
-    ActiveDeliveryReader (r.state (accepted + 1)) ticket.key id := by
+    RuleRunner.nativeDeciderOwns (r.state (accepted + 1)).native.drain (timed (r.state (accepted + 1))) ticket.key ∧
+    (let epoch := ((r.state (accepted + 1)).native.drain.ledger (timed (r.state (accepted + 1))) ticket.key.issue).epoch
+     ((r.state (accepted + 1)).native.drain.rows ticket.key.issue).effects (.start, id) = some ⟨id, .start, .a2, epoch⟩ ∧
+     ((r.state (send + 1)).native.drain.rows ticket.key.issue).effects (.executionGrant, id) =
+       some ⟨id, .executionGrant, .a2, epoch⟩) := by
   obtain ⟨old, _, startStamp, execution⟩ := sentAttemptUsesOwnedMode r input boot causal send id ticket stored sent
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, configured⟩ := causal.1
   have config := configuredFromCausal r input causal accepted
@@ -431,9 +438,21 @@ theorem acceptedSentAttemptIsAccountable (r : Runner Original) (input : InputTra
   have stillStamped := R9.queuedEffectPersists r send ticket.key.issue (.start, id)
     ⟨id, .start, .a2, old⟩ startStamp (accepted + 1) (by omega)
   refine ⟨configuredConnectionMakesExactArchitect r accepted id input.limits config ticket ticketAt role received,
-    Or.inr ⟨⟨row, present, sameKey, stepless row present, active, epoch.trans rowMode.symm⟩, Or.inl ?_⟩⟩
+    ⟨row, present, sameKey, stepless row present, active, epoch.trans rowMode.symm⟩, ?_⟩
+  dsimp only
   rw [epoch]
-  exact stillStamped
+  exact ⟨stillStamped, execution⟩
+
+theorem acceptedSentAttemptIsAccountable (r : Runner Original) (input : InputTrace)
+    (boot : Boots r) (causal : CausalInputs r input) {send accepted id : Nat} {ticket : StartClock}
+    (after : send < accepted) (role : ticket.role = .architect)
+    (stored : (timed (r.state send)).starts id = some ticket) (sent : StartSent r send id ticket.key)
+    (received : Seen r accepted (.connected id)) (current : (timed (r.state (accepted + 1))).current ticket.key) :
+    (world (r.state (accepted + 1))).currentArchitect ticket.key id ∧
+    ActiveDeliveryReader (r.state (accepted + 1)) ticket.key id := by
+  obtain ⟨running, owner, stamped, _⟩ :=
+    acceptedSentNativeGeneration r input boot causal after role stored sent received current
+  exact ⟨running, Or.inr ⟨owner, Or.inl stamped⟩⟩
 
 #print axioms acceptedSentAttemptIsAccountable
 
@@ -471,5 +490,96 @@ theorem freshPairedAtCoveredConclusion (r : Runner Original)
     absent, recorded, ran⟩
 
 #print axioms freshPairedAtCoveredConclusion
+
+/-- The execution grant settles even when the issue has not yet left the
+drain. Fairness offers its ordinary typed address, never the pending-start
+or admission-grant cancellation address. -/
+theorem executionGrantSettlesInPermanentDrain (r : Runner Original) (boot : Boots r)
+    (service : DispatchService r) {limits : Limits}
+    (configured : (r.state 0).native.limits = some limits)
+    {send id old fence : Nat} {key : EscalationKey} {target : OpaqueModeDrain.Mode}
+    (sentBefore : send < fence) (actualFence : IssueFenceAt r key.issue old fence .a2 target)
+    (sentStamp : ((r.state (send + 1)).native.drain.rows key.issue).effects (.executionGrant, id) =
+      some ⟨id, .executionGrant, .a2, old⟩)
+    (fresh : ((r.state (fence + 1)).native.drain.rows key.issue).dispositions (.executionGrant, id) = none)
+    (stays : ∀ m ≥ fence + 1, IssueDrainPhase (r.state m) key.issue .a2 target ∧
+      ((r.state m).native.drain.ledger (timed (r.state m)) key.issue).epoch = old + 1) :
+    SentAttemptModeDisposition r send key id old fence := by
+  let addr : NativeDrain.Addr := (.executionGrant, id)
+  let effect : OpaqueModeDrain.Effect := ⟨id, .executionGrant, .a2, old⟩
+  have known (m : Nat) (later : fence + 1 ≤ m) :
+      ((r.state m).native.drain.rows key.issue).effects addr = some effect :=
+    R9.queuedEffectPersists r (send + 1) key.issue addr effect sentStamp m (by omega)
+  have keeps (m : Nat) (later : fence + 1 ≤ m) : (r.state m).keepsMode (r.state m).fleet := by
+    obtain ⟨row, seen, _⟩ := Outbox.drainingUsesDispatchEpoch r boot limits configured m key.issue (old + 1)
+      ⟨⟨.a2, target, (stays m later).1⟩, (stays m later).2⟩
+    exact R9A.existingIssueKeepsMode r boot m key.issue row seen
+  obtain ⟨recorded, after, written⟩ := Outbox.ordinaryDrainEventuallyDisposes r boot service limits
+    (fun n => (r.configurationIsImmutable n).trans configured) (fence + 1) key.issue (old + 1) .a2 target
+    addr effect (by exact Nat.lt_succ_self old) stays (known _ (Nat.le_refl _))
+    (by intro _ _ impossible; cases impossible) (by intro _ _ _ impossible; cases impossible) keeps
+  obtain ⟨result, atRecorded⟩ := written recorded (Nat.le_refl _)
+  obtain ⟨m, later, _, vacant, stored, label⟩ :=
+    executionDispositionHasExactOrigin r (fence + 1) recorded key.issue id after fresh atRecorded
+  have typedFence : DutyFenceAt r key.issue old fence :=
+    ⟨actualFence.1, actualFence.2.1, target, actualFence.2.2⟩
+  exact ⟨sentBefore, typedFence, sentStamp, m, later, result,
+    ⟨(stays m later).2, target, (stays m later).1⟩, known m later, vacant, stored, label⟩
+
+#print axioms executionGrantSettlesInPermanentDrain
+
+/-- The accepted attempt discharges its own live cohort or really leaves
+with the clock established before send. A later switch is returned only
+with the exact accepted attempt's original execution-grant stamp. -/
+theorem acceptedFreshDeliveryOrSwitch (r : Runner Original) (input : InputTrace)
+    (boot : Boots r) (causal : CausalInputs r input) (daemon : DaemonService r)
+    (wake : WakeProgress r (project r input))
+    {n send accepted id : Nat} {ticket : StartClock} {duty : DutyId}
+    (first : FirstExecutable r n ticket.key duty) (before : n ≤ send) (after : send < accepted)
+    (role : ticket.role = .architect)
+    (stored : (timed (r.state send)).starts id = some ticket) (sent : StartSent r send id ticket.key)
+    (received : Seen r accepted (.connected id))
+    (clock : ∀ m ≥ n, DutyClock (r.state m) duty = DutyClock (r.state n) duty) :
+    DeliveryOutcome r (project r input) n ticket.key duty ∨
+      ((world (r.state (accepted + 1))).currentArchitect ticket.key id ∧
+        DutyClock (r.state (accepted + 1)) duty = DutyClock (r.state n) duty ∧
+        DepartedDuty r (project r input) (accepted + 1) ticket.key duty id) ∨
+      ∃ old fence target, accepted + 1 ≤ fence ∧ IssueFenceAt r ticket.key.issue old fence .a2 target ∧
+        ((r.state (send + 1)).native.drain.rows ticket.key.issue).effects (.executionGrant, id) =
+          some ⟨id, .executionGrant, .a2, old⟩ := by
+  by_cases settled : DeliveryOutcome r (project r input) n ticket.key duty
+  · exact Or.inl settled
+  have keepsRun := R9A.noReplacementKeepsCurrent r n ticket.key first.1.2.1
+    (fun m later exit => settled (Or.inr ⟨m, later, Or.inr (Or.inl exit)⟩))
+  have later : n ≤ accepted + 1 := by omega
+  obtain ⟨running, owner, stamped, execution⟩ := acceptedSentNativeGeneration r input boot causal after role
+    stored sent received (keepsRun _ later)
+  have slot := slotThroughCurrentRun r boot n ticket.key keepsRun first.1.2.2.1 (accepted + 1) later
+  have clockAt := clock (accepted + 1) later
+  rcases nativeReaderDeliveryOrDepartureOrFence r input boot causal daemon wake (accepted + 1) ticket.key duty id
+    (keepsRun _ later) running owner slot
+    (fun m afterReady => (clock m (Nat.le_trans later afterReady)).trans clockAt.symm) stamped with
+    outcome | departure | ⟨fence, future, target, actual⟩
+  · rcases outcome with ⟨h, earlier, reader, accountable, readNow, _⟩ | ⟨m, afterReady, wrote⟩
+    · have same := Option.some.inj (readNow.1.symm.trans running.1)
+      subst reader
+      by_cases old : h < n
+      · have config := configuredFromCausal r input causal accepted
+        have ticketAt := R9A.startTicketPersists r send id ticket stored accepted (Nat.le_of_lt after)
+        obtain ⟨t, pending, _⟩ := Ownership.configuredReadyTicket r accepted id config received
+        have sameTicket := Option.some.inj (pending.1.symm.trans ticketAt)
+        subst t
+        have previous := liveArchitectNeverPending r boot (h + 1) accepted ticket.key id
+          (by omega) accountable.1.1
+        exact (previous (by simpa only [role] using pending.2.2)).elim
+      · have afterFirst : n ≤ h := by omega
+        have stillOpen : DutyOpen (r.state h) ticket.key duty := Classical.byContradiction
+          (fun closed => settled (Or.inr ⟨h, afterFirst, Or.inr (Or.inr closed)⟩))
+        exact Or.inl (Or.inr ⟨h, afterFirst, Or.inl ⟨id, stillOpen, accountable⟩⟩)
+    · exact Or.inl (Or.inr ⟨m, Nat.le_trans later afterReady, wrote⟩)
+  · exact Or.inr (Or.inl ⟨running, clockAt, departure⟩)
+  · exact Or.inr (Or.inr ⟨_, fence, target, future, actual, execution⟩)
+
+#print axioms acceptedFreshDeliveryOrSwitch
 
 end Engine.V7.Contracts.Proofs.R9ADelivery
