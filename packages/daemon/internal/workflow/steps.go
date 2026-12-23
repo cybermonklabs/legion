@@ -931,8 +931,8 @@ func (e *Engine) runHead(ctx context.Context, tx pgx.Tx, ref record.StepRef) (st
 // the place of a task whose start the fact holds for the workflow core (a promotion's start of its
 // phase worker, StartPromotedWorker's hand-off) gets no run here: the core's entry opens that run,
 // through the carrier of the start it owes (StartHandedStep), and a run opened here first would be
-// ended as over by the settle before that start and leave the start two runs (the copy's
-// HandOffUnopened). The core's start opens the step at the task's place alone, so a later
+// ended as over by the settle before that start, giving the start two runs. The core's start
+// opens the step at the task's place alone, so a later
 // step of a join the task stands at still starts here, as the run of a step no core start opens.
 // Each task is read on its own scope (scopes). A task that stands at a join starts each step of it
 // that has no open run (standingSteps), each later one on its own view (TaskScope.of) with that
