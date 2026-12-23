@@ -601,18 +601,6 @@ func deletedAnswerOf(response *httptest.ResponseRecorder) deletedReadAnswer {
 	return deletedReadAnswer{status: response.Code, ids: slices.Compact(ids), body: response.Body.String()}
 }
 
-// TestADeletedDocumentAnswersEachRouteOfTheTable drives every route of deletedDocumentAnswers
-// through the handler for a deleted document of an issue and one of a project, at /api/v1 and
-// /api/v2 alike: each answer410 route answers 410 ARTIFACT_DELETED naming who deleted the
-// document, when, and that this Dispatch does not restore documents; each answerLive route
-// answers as it did for the live document, its status and every id it named; each answerListed
-// route leaves the document out, where it listed it before. The documents are marked as a build of
-// the marked delete left them (deleteSubjects). The routes that read an issue's decisions are
-// driven against its decisions.md marked deleted in its row, the /api/v2 Keep at the heading that
-// opens its section; a deleted ordinary document's typed decision is
-// TestTheDecisionsReadsLeaveOutADeletedDocumentsDecisions'. A read by filename is refused as one
-// by slug is. The ask transitions are sent to the document's block ask. The delete and the restore
-// themselves are not sent: artifact_removal_whole_test.go holds them to their own answers.
 func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 	t.Parallel()
 	f := newDeletedFixture(t, "DELW")
@@ -739,13 +727,6 @@ func requireListedDeleted(t *testing.T, what string, item map[string]any) {
 	}
 }
 
-// TestTheListsLeaveOutADeletedDocument: an issue's and a project's lists of documents, at /api/v1
-// and /api/v2, leave out a document a database holds marked deleted, and with include_deleted=true
-// list it with its mark, who deleted it and when, and no text, beside a live document that carries
-// its text where the list is asked for text; include_deleted=true and unlinked=true (issue=none at
-// /api/v2) list the project's own deleted document alone. The issue's reads (/api/v1, /api/v2 and
-// the summary) leave it out; and a value of include_deleted that is no boolean (1, yes, TRUE) is
-// refused 400 INVALID_QUERY on both lists at both versions.
 func TestTheListsLeaveOutADeletedDocument(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -818,13 +799,6 @@ func hasDocumentHit(response displaymodel.SearchResponse, id string) bool {
 	})
 }
 
-// TestTheSearchArmsLeaveOutADeletedDocument: a document found by the keyword arm is found by no
-// search once a database holds it marked deleted, with nothing written to the index in between.
-// The keyword arm is read at the present, at /api/v1 and /api/v2, and at a past time, at a cut
-// taken after the last write, where both statements' document keyword legs read the mark from the
-// artifact_deletions shadow (searchAsOfDocumentLegs): the meaning statement, which a search of
-// every kind runs, and the keyword statement, which a search of documents alone runs. Only /api/v1
-// searches at a cut: /api/v2 declares no as_of (400 QUERY_KEY_UNKNOWN).
 func TestTheSearchArmsLeaveOutADeletedDocument(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})
@@ -879,9 +853,6 @@ func deletedReferenceTargets(t *testing.T, handler http.Handler, version string,
 	return append(answer.Targets, answer.Items...)
 }
 
-// TestTheReferenceReadsMarkADeletedDocument: a link to a document a database holds marked deleted,
-// or to a block of it, stays and reads as deleted, without giving the block's text even when
-// requested. A dedicated block read is still refused.
 func TestTheReferenceReadsMarkADeletedDocument(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -964,9 +935,6 @@ func TestTheReferenceReadsMarkADeletedDocument(t *testing.T) {
 	read("after the mark,", true)
 }
 
-// TestAReadAtACutGivesTheDocumentAsItStood: a read at a cut before a document is marked deleted
-// answers the document live and lists it, and one at a cut after the mark answers 410
-// ARTIFACT_DELETED naming who deleted it and leaves it out, each decided on the mark as of the cut.
 // If this test fails because it is brittle, delete it.
 func TestAReadAtACutGivesTheDocumentAsItStood(t *testing.T) {
 	t.Parallel()
@@ -1007,9 +975,6 @@ func TestAReadAtACutGivesTheDocumentAsItStood(t *testing.T) {
 	}
 }
 
-// TestAnUploadUnderADeletedNameIsRefused: an upload under the name or the slug of a document a
-// database holds marked deleted, to an issue or a project, at /api/v1 and /api/v2, is refused 410
-// ARTIFACT_DELETED, and the deleted document keeps its versions, no more.
 func TestAnUploadUnderADeletedNameIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -1123,13 +1088,6 @@ func requireLeftOutWhileDeleted(t *testing.T, handler http.Handler, database *st
 	whileDeleted()
 }
 
-// TestTheDecisionsReadsLeaveOutADeletedDocumentsDecisions: an ordinary document of an issue holds
-// a typed decision with a reading inside it. Before it is marked deleted both Decisions reads hold
-// them: /api/v1's entries hold the decision's node and the reading among its readings, and
-// /api/v1's old decisions member and /api/v2's items hold the decision's address. While the
-// document is marked deleted no row of either read names it, and the /api/v2 Keep of the decision
-// answers 410 ARTIFACT_DELETED: the issue's path names no document, and no document that is not
-// deleted holds the decision, so the Keep finds it in the deleted document (issueDecisionOf).
 func TestTheDecisionsReadsLeaveOutADeletedDocumentsDecisions(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -1147,10 +1105,6 @@ func TestTheDecisionsReadsLeaveOutADeletedDocumentsDecisions(t *testing.T) {
 	}, "v1 entry "+decision, "v1 reading "+reading+" of "+decision, "v1 decision "+address, "v2 item "+address)
 }
 
-// TestTheDecisionsReadsLeaveOutAReadingOfADeletedDocument: a separate document of the issue,
-// copy.md, holds a copy of an answered ask with a reading inside it, whose part_of is the source
-// ask's node, so the source ask's entry lists the reading. While copy.md is marked deleted the read
-// still answers the ask's entry, whose own document stands, and leaves the reading out.
 func TestTheDecisionsReadsLeaveOutAReadingOfADeletedDocument(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -1169,10 +1123,6 @@ func TestTheDecisionsReadsLeaveOutAReadingOfADeletedDocument(t *testing.T) {
 	}, "v1 reading "+refs.BlockAddress(copied.refKey, "g1")+" of "+ask)
 }
 
-// TestTheDecisionsReadsLeaveOutAShapedLinkIntoADeletedDocument: a decision of choices.md shaped a
-// block of a separate document of the issue, target.md. While target.md is marked deleted both
-// Decisions reads still answer the decision, whose own document stands, and leave the link out:
-// /api/v1's entry's shaped, its old decisions member's links and /api/v2's item's links.
 func TestTheDecisionsReadsLeaveOutAShapedLinkIntoADeletedDocument(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -1193,12 +1143,6 @@ func TestTheDecisionsReadsLeaveOutAShapedLinkIntoADeletedDocument(t *testing.T) 
 	}, "v1 shaped "+shaped+" of "+decision, "v1 decision link "+shaped+" of "+address, "v2 item link "+shaped+" of "+address)
 }
 
-// TestTheV2KeepTakesALiveDecisionOverADeletedOneOfTheSameBlock: two documents of an issue hold a
-// decision at the block d1, the older a.md and the newer b.md. Once a.md is marked deleted, the
-// /api/v2 Keep of d1, whose path names no document, keeps b.md's decision, the one the Decisions
-// read lists, and not a.md's deleted one (issueDecisionOf). Once b.md is marked deleted too, the
-// Keep is refused 410 ARTIFACT_DELETED. Each mark is one a build of the marked delete left
-// (markDeleted).
 func TestTheV2KeepTakesALiveDecisionOverADeletedOneOfTheSameBlock(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

@@ -95,10 +95,6 @@ func tsRequireCarried(t *testing.T, r *gitx.Repo, rev string, want map[string]st
 	}
 }
 
-// A branch that adds an importer of a moved file and a file under the moved directory carries
-// clean over the move, in a git checkout and in a jj workspace, colocated and not, with both
-// files' specifiers at the new paths; a map whose reads is empty still rewrites the branch's new
-// file under the moved directory, which moves.
 func TestCarryTypeScript(t *testing.T) {
 	testrepo.RequireBun(t)
 	testrepo.Isolate(t)

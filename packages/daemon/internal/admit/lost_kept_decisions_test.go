@@ -46,12 +46,6 @@ func timesNamed(told []string, ref string) int {
 	return named
 }
 
-// A child a linger hands to Legion without its run — one still at phase.Admitted that a person's
-// issue holds there, which is the one admitted child a close hands over (workflow's
-// unfinishedHandOvers) — takes the decisions a person made on it while the old root lingered with
-// nobody in its tree to hear them: it is a tree of its own from here on, and its own architect is
-// the one that owes the person an answer. Left under the old root, they wait under a root nobody
-// runs again and that architect is never told.
 func TestAChildHandedOverWithoutItsRunTakesTheDecisionKeptOnIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -87,10 +81,6 @@ func TestAChildHandedOverWithoutItsRunTakesTheDecisionKeptOnIt(t *testing.T) {
 	}
 }
 
-// A person who sets a parked child of a closed tree back to todo makes it an orphan root of its
-// own, carrying no run (its phase is done). The decisions a person made on it while that tree was
-// nobody's to hear are owed to the architect of the root it becomes: its start names them. Left
-// under the closed root, they stand where nothing names them again.
 func TestAnOrphanedParkedChildTakesTheDecisionKeptOnIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -124,13 +114,6 @@ func TestAnOrphanedParkedChildTakesTheDecisionKeptOnIt(t *testing.T) {
 	}
 }
 
-// A root that waits for its slot keeps a person's decision for the start its admission will queue
-// (record.RelayParkedDecision, RelayKept). When a person makes that root a child of a live tree
-// instead, admission adopts it into that tree (adoptQueuedRoots) and it takes no start of its own
-// ever again: the decision is owed to the architect of the tree it joined. That architect already
-// runs and no ready follows the adoption, so the adoption itself writes it a catch-up naming the
-// decision; a later ready of that architect drops that catch-up and names the decision again in
-// its own, once. Left under the adopted root, it would be named to nobody.
 func TestAnAdoptionIntoATreeWhoseArchitectRunsWritesItACatchUp(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -176,11 +159,6 @@ func keptOwner(t *testing.T, pool *pgxpool.Pool, ref string) (issue, claimTree s
 	return issue, claimTree
 }
 
-// A linger's end hands a child and the grandchild below it to Legion, each with a fence of its
-// own, and admission re-admits them in whichever order their Dispatch events arrive. Whatever that
-// order, the decisions a person made on the grandchild are the grandchild's architect's to be
-// told, and the child's architect is told none of them: the grandchild is a tree of its own too,
-// and what was decided on it went with it, not with the parent that left beside it.
 func TestAGrandchildHandedOverBesideItsParentTakesTheDecisionKeptOnIt(t *testing.T) {
 	t.Parallel()
 	const old, child, grand = "LEGION-208", "LEGION-209", "LEGION-210"

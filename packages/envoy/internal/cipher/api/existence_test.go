@@ -1,10 +1,3 @@
-// existence_test.go: a caller the broker has not authenticated learns nothing from the two decide
-// routes or from the reread route about which credential-request record ids and which secret
-// names exist. Each such row sends the calls of one caller naming things that exist and things
-// that do not, and reads every answer the same way (readAnswer, requireSameAnswers); the rows
-// beside them pin that a caller the broker does authenticate still gets the answer it got before,
-// and that GET /v1/settings stays open to a caller with no credential, which two of its callers
-// are when they read it.
 package api_test
 
 import (

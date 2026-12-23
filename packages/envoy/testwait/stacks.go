@@ -18,9 +18,6 @@ const stackBound = 64 << 10
 
 var oneLine = strings.NewReplacer("\n", `\n`, "\r", `\r`)
 
-// Wait is one wait that ended. Began, End and GaveUp are the caller's values, read on the clock its
-// wait reads, and EndDescription says what its end means (the test deadline less a caller's spare,
-// for example).
 type Wait struct {
 	What           string
 	Began, End     time.Time
@@ -28,8 +25,6 @@ type Wait struct {
 	GaveUp         time.Time
 }
 
-// DeadlineLess is the EndDescription of a Wait or a Bound that ends at the test binary's deadline
-// less spare.
 func DeadlineLess(spare time.Duration) string {
 	return "the test binary's deadline less " + spare.String()
 }
@@ -120,16 +115,6 @@ func printStacks(t testing.TB, stacks string) {
 	_, _ = io.WriteString(t.Output(), stacks)
 }
 
-// Fail fails t with text through t.Fatalf, for every testing.TB, so a double whose Fatalf fails no
-// test reads a give-up's text at the moment it fails. Fatalf ends the goroutine (by runtime.Goexit,
-// or for some doubles by a panic) or returns, and each runs the step Fail defers: where t.Failed
-// then reports true, it marks t's watch explicit (markExplicit) and prints wait's diagnostics,
-// which records a wait that reached its end in the binary's state (a spent wait records none, nor
-// does one that began on a synctest bubble's clock, as inBubble says) and
-// reads the stacks on the waiting goroutine inside Fatalf's exit, so that goroutine's stack is
-// still first and still runs through the wait's frames. A test, or a double that keeps its test's
-// Fatalf, so prints its failure line, then the stacks, then --- FAIL; a double's give-up in a test
-// that has not failed prints no stacks and records nothing.
 func Fail(t testing.TB, text string, wait Wait) {
 	t.Helper()
 	defer func() {

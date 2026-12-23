@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Removing the repair from maintenancePass leaves this queued stale vector in the old project.
 func TestMaintenancePassRepairsMeaningVectorOwner(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -39,7 +38,6 @@ func TestMaintenancePassRepairsMeaningVectorOwner(t *testing.T) {
 	}
 }
 
-// A maintenance pass leaves work beyond its batch for the next pass.
 func TestMaintenancePassBoundsMeaningVectorOwnerRepair(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -57,7 +55,6 @@ func TestMaintenancePassBoundsMeaningVectorOwnerRepair(t *testing.T) {
 	}
 }
 
-// A real database error in repair must not prevent the following search sweep or delivery resume.
 func TestMaintenancePassContinuesAfterMeaningVectorRepairFailure(t *testing.T) {
 	t.Parallel()
 	_, database, _, _ := newRegisteredTestServer(t, testServerOptions{})
@@ -74,7 +71,6 @@ func TestMaintenancePassContinuesAfterMeaningVectorRepairFailure(t *testing.T) {
 	}
 }
 
-// An unreadable transaction horizon keeps the repair while other maintenance runs.
 func TestMaintenancePassWarnsWhenRepairStatisticsAreUnavailable(t *testing.T) {
 	t.Parallel()
 	_, database, _, _ := newRegisteredTestServer(t, testServerOptions{})

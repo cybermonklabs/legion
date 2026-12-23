@@ -137,7 +137,6 @@ go_test(
         "//packages/contracts:fixtures/legion-inbox-protocol.json",  # keep
         "//packages/envoy/internal/contracts:generated.go",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":claudebridge"],
     tags = ["x86_64"],  # keep
     deps = [

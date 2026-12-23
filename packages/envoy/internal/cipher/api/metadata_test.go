@@ -1,6 +1,3 @@
-// metadata_test.go drives GET /.well-known/oauth-authorization-server, the broker's RFC 8414
-// authorization server metadata, in both states a deployment can be in: one that serves the
-// device grant and one that does not, which is a broker started with no BROKER_MACHINE_LOGIN_URL.
 package api_test
 
 import (

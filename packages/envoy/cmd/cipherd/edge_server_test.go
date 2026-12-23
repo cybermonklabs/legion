@@ -1,10 +1,3 @@
-// edge_server_test.go holds the broker's edge server (newEdgeServer) to its idle timeout, and its
-// access log (edgeHandler, edgeAccessLog) to its line: one at INFO for every request a handler of
-// the edge is handed, the 404 and 405 its mux answers and a refused login among them, naming the
-// method, the path, the protocol, the status the broker answered with, the User-Agent and
-// X-Forwarded-For, and nothing else the request carries. The access log's first rows drive the
-// server main builds over a mux of their own; the last drives the REAL compiled broker with its
-// edge, on a real Postgres.
 package main
 
 import (

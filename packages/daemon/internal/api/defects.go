@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// DefectReportRequest is report_defect's body (`POST /legion/v1/defects/report`, the
-// defect-calls entry): the role's grant, the issue whose change holds the defect, the defect
-// with its evidence, the head of the pull request the role saw it at, as a whole commit id
-// (commitid.Valid), and optionally the block id of the check it is about.
 type DefectReportRequest struct {
 	GrantID string `json:"grantId"`
 	Issue   string `json:"issue"`
@@ -26,19 +22,12 @@ type DefectReportRequest struct {
 	Check   string `json:"check,omitempty"`
 }
 
-// DefectReportResponse is report_defect's answer: the defect's id, `recorded` for a defect the
-// call recorded, `same` for an open defect of the issue whose text is the report's, or `joined`
-// for a reason of the issue the report's check names, and the generation of the change that will
-// carry it (intake.DefectAnswer).
 type DefectReportResponse struct {
 	Defect     string `json:"defect"`
 	State      string `json:"state"`
 	NextChange uint64 `json:"nextChange"`
 }
 
-// DefectWithdrawRequest is withdraw_defect's body (`POST /legion/v1/defects/withdraw`): the owning
-// architect's grant, the issue, the id report_defect answered and the reason, which close-wait.md
-// names beside the withdrawn defect.
 type DefectWithdrawRequest struct {
 	GrantID string `json:"grantId"`
 	Issue   string `json:"issue"`
@@ -46,7 +35,6 @@ type DefectWithdrawRequest struct {
 	Reason  string `json:"reason"`
 }
 
-// DefectWithdrawResponse is withdraw_defect's answer: the defect's id and `withdrawn`.
 type DefectWithdrawResponse struct {
 	Defect string `json:"defect"`
 	State  string `json:"state"`

@@ -219,8 +219,6 @@ func memberNumbers(run mergeBotShadowRunV2) []int {
 	return numbers
 }
 
-// Each run keeps its first queue membership and each head's recorded outcome. Causes come from
-// separate run records, including runs that end after midnight but within the reporting tail.
 func TestTheShadowReportAnswersEachMergeGroupRunWithItsMembersOutcomeAndCause(t *testing.T) {
 	t.Parallel()
 	first, second := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
@@ -307,10 +305,6 @@ func TestTheShadowReportAnswersEachMergeGroupRunWithItsMembersOutcomeAndCause(t 
 	}
 }
 
-// TestTheShadowOfADayWhoseEveryMembershipIsUnknownFailsIt: c-shadow's negative control. A day of
-// GitHub's merge-group runs none of whose merge groups any queue read holds compares no group, so
-// the report marks every run's members unknown and names the day's failure, rather than answering
-// a day that agrees. A report that counted runs with no members as agreeing names no failure.
 func TestTheShadowOfADayWhoseEveryMembershipIsUnknownFailsIt(t *testing.T) {
 	t.Parallel()
 	records := &shadowRecords{
@@ -388,7 +382,6 @@ func TestTheShadowDayRequiresNamedMemberHeads(t *testing.T) {
 	}
 }
 
-// Verification failures and incomplete coverage are separate, fixed-code answers.
 func TestTheShadowOfADayFailsForEachReasonItCannotStand(t *testing.T) {
 	t.Parallel()
 	after := shadowAt(30, 0)
@@ -440,12 +433,6 @@ func TestTheShadowOfADayFailsForEachReasonItCannotStand(t *testing.T) {
 	}
 }
 
-// TestTheShadowReportNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject: the report's groups
-// are answered to the projects the caller sees, resolved from its credential. PRIV is private to
-// alice: she reads #21's rank whole and #23's check, and bob, who does not see PRIV, reads #21 as
-// a known rank holding an issue and nothing of it, and #23 with its code and no check; #22, whose
-// issue is in the public PUB, reads whole to both. A handler that answered every caller as the
-// server's own viewer gives bob PRIV-7 and fails his half.
 func TestTheShadowReportNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t *testing.T) {
 	t.Parallel()
 	priority := 2
@@ -503,9 +490,6 @@ func TestTheShadowReportNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t 
 	}
 }
 
-// TestTheShadowReportWithNoMergeBotRecordsIsFeatureOff: a Dispatch whose Deps hold no merge bot
-// records answers the report 404 FEATURE_OFF, as a credential route on a Dispatch with no broker
-// answers, and asks GitHub nothing; a handler that read through the nil records would panic.
 func TestTheShadowReportWithNoMergeBotRecordsIsFeatureOff(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{noMergeBot: true})
@@ -513,8 +497,6 @@ func TestTheShadowReportWithNoMergeBotRecordsIsFeatureOff(t *testing.T) {
 	assertRankRouteRefusal(t, response, http.StatusNotFound, "FEATURE_OFF")
 }
 
-// TestTheShadowReportRefusesADayThatIsNoDate: a day that is no UTC date YYYY-MM-DD is 400
-// INVALID_QUERY, before any record or GitHub is read.
 func TestTheShadowReportRefusesADayThatIsNoDate(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -524,8 +506,6 @@ func TestTheShadowReportRefusesADayThatIsNoDate(t *testing.T) {
 	}
 }
 
-// TestTheShadowReportNeedsAnIdentityAndIsNoV1Route: a caller with no identity is 401 NO_IDENTITY
-// before anything is read.
 func TestTheShadowReportNeedsAnIdentityAndIsNoV1Route(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -550,8 +530,6 @@ func TestTheShadowReportIncludesEarlierEntriesInACumulativeMergeGroup(t *testing
 	}
 }
 
-// A queue read torn across pages while the queue moved repeats a place. It holds no merge group, so
-// a group's members come from the next read that orders it.
 func TestTheShadowReportTakesNoMembersFromAReadWithARepeatedPlace(t *testing.T) {
 	t.Parallel()
 	torn := mergebot.QueueRead{Repo: shadowRepo, ReadAt: shadowAt(1, 0), Groups: []mergebot.QueueGroup{

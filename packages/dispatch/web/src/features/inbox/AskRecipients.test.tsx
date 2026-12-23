@@ -343,7 +343,6 @@ test.each([
   const stopFixup = emulateChromiumFocusFixup();
   let notifications: HeldNotifications | undefined;
   try {
-    // The list stands open under its Reaches heading, every session at once.
     const opener = await screen.findByRole("button", { name: action });
     act(() => opener.focus());
     await user.keyboard("{Enter}");
@@ -362,7 +361,6 @@ test.each([
     notifications.tell();
     await afterFrameAndTasks();
     expect(opener).not.toBeInTheDocument();
-    // The control before the one that went, else, with none before it, the region it stood in.
     const stay =
       action === "Unfollow"
         ? screen.getByRole("main")
@@ -382,12 +380,6 @@ test.each([
   }
 });
 
-// An Unfollow or an Unsubscribe that ends leaving open whether it was made - the reader stopped
-// it, and Dispatch had made it - reads again at once what it may have changed, as its landing
-// does (`useKeyedWrite`'s `reread`), so the read that shows it made takes the chip away while the
-// press is still the reader's, and the focus goes on as it does after a landing. With no such
-// read, only a later one would take the chip away, once the press had ended, and leave the focus
-// on the body: this row ends with such a read past the press's bound.
 test.each([
   [
     "Unfollow that may have been made hands the focus on once the read its ending starts takes the follower away",
@@ -408,7 +400,6 @@ test.each([
   const read = spyOn(api, "getIssueSubscribers").mockImplementation(async () =>
     action === "Unsubscribe" && removed ? reread.promise : [subscriber("bob", "Bob")]
   );
-  // Dispatch makes the change, and the reader's Stop trying ends the write all the same.
   const remove = async () => {
     try {
       await write.promise;
@@ -459,14 +450,12 @@ test.each([
     await tick(2_000);
     await act(async () => reread.resolve([]));
     await tick(2_000);
-    // A read past the bound the press keeps from its write's end.
     await tick(SEND_DEADLINE_MS + REQUEST_DEADLINE_MS, 5_000);
     await act(() =>
       client.invalidateQueries({ queryKey: action === "Unfollow" ? threadKey : ["subscribers"] })
     );
     await tick(2_000);
     expect(opener).not.toBeInTheDocument();
-    // The control before the one that went, else, with none before it, the region it stood in.
     const stay =
       action === "Unfollow"
         ? screen.getByRole("main")

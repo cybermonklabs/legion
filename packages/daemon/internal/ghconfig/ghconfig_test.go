@@ -79,49 +79,45 @@ func TestWriteOpensNoFileThatIsNoRegularFile(t *testing.T) {
 // writes only by renaming a file of its own over it. A check of the path followed by an open of
 // it blocked on the pipe within a few dozen Writes (the 53rd, measured by #4424's second review).
 // Each Write's answer is waited for with testwait.Receive, so a Write that blocked fails the row by
-// name before the test binary's deadline. Each pipe keeps a hard link in a side directory, and the
-// row's end opens every pipe there, which releases such a Write.
+// name before the test binary's deadline. The pipe keeps a hard link in a side directory, and the
+// row's end opens it there, which releases such a Write.
 func TestWriteStallsOnNoPipeSwappedInWhileItRuns(t *testing.T) {
 	rendered := Render("ghs_race_token", "implement", time.Now().Add(time.Hour))
-	release := func(side string) {
-		entries, _ := os.ReadDir(side)
-		for _, entry := range entries {
-			if f, err := os.OpenFile(filepath.Join(side, entry.Name()), os.O_RDWR|syscall.O_NONBLOCK, 0); err == nil {
-				_ = f.Close()
-			}
-		}
-	}
 	for _, file := range []string{ConfigFile, HostsFile} {
 		t.Run(file, func(t *testing.T) {
+			t.Parallel()
 			dir, side := t.TempDir(), t.TempDir()
 			if _, err := Write(dir, rendered, paneuser.Modes{}); err != nil {
 				t.Fatal(err)
 			}
 			target := filepath.Join(dir, file)
+			regular, pipe := filepath.Join(side, "regular"), filepath.Join(side, "pipe")
+			if err := os.WriteFile(regular, []byte("x\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+				t.Fatal(err)
+			}
 			var stop atomic.Bool
 			var swapping sync.WaitGroup
 			swapping.Add(1)
 			go func() {
 				defer swapping.Done()
 				for i := 0; !stop.Load(); i++ {
-					regular := filepath.Join(dir, ".regular"+strconv.Itoa(i))
-					if os.WriteFile(regular, []byte("x\n"), 0o600) == nil {
-						_ = os.Rename(regular, target)
-					}
-					pipe := filepath.Join(side, "pipe"+strconv.Itoa(i))
-					if syscall.Mkfifo(pipe, 0o600) != nil {
-						continue
-					}
-					link := filepath.Join(dir, ".pipe"+strconv.Itoa(i))
-					if os.Link(pipe, link) == nil {
-						_ = os.Rename(link, target)
+					for _, swapped := range []string{regular, pipe} {
+						link := filepath.Join(dir, ".swap"+strconv.Itoa(i)+filepath.Base(swapped))
+						if os.Link(swapped, link) == nil {
+							_ = os.Rename(link, target)
+						}
 					}
 				}
 			}()
 			defer func() {
 				stop.Store(true)
 				swapping.Wait()
-				release(side)
+				if f, err := os.OpenFile(pipe, os.O_RDWR|syscall.O_NONBLOCK, 0); err == nil {
+					_ = f.Close()
+				}
 			}()
 			for round := range 2000 {
 				done := make(chan error, 1)

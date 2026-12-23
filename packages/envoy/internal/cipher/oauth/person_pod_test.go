@@ -1,7 +1,3 @@
-// person_pod_test.go drives the token exchange of a person's pod: a pod of a role namespace's
-// shared account on the person pods' cluster, whose owner label names the person it acts for
-// (podperson.Persons). Its token acts as that person, as the person's own machine login's does,
-// under the session its trade names, held under the person's own principal.
 package oauth_test
 
 import (

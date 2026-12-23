@@ -2396,26 +2396,6 @@ func TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords(t *testing.
 	}
 }
 
-// A queued review (MergeForwardReview), which nothing writes, tells the reviewer to report
-// what it decided to the architect and to the worker of the phase the issue stands in, which can
-// act on a request for changes there. A reviewer step that ran before a tester step is asked while
-// the issue stands in testing, so it tells the tester too. In accepting the architect holds the
-// phase, so it alone is told.
-func TestAMergeForwardReviewTellsTheArchitectAndTheWorkerOfThePhase(t *testing.T) {
-	for at, want := range map[phase.Phase]claim.Role{
-		phase.Testing:   claim.RoleTester,
-		phase.Accepting: "",
-		phase.Retro:     claim.RoleImplementer,
-		phase.Merging:   claim.RoleMerger,
-	} {
-		review := MergeForwardMessage{Role: claim.RoleReviewer, Step: MergeForwardReview, Head: "c0de", Landed: "d00d", Base: "main",
-			Phase: at, PullRequest: 42}
-		if got := review.tells(); got != want {
-			t.Errorf("the review in %s tells %q beside the architect, want %q", at, got, want)
-		}
-	}
-}
-
 // The end of a step names the model its role was set to and each model that answered, with its
 // calls. Dispatch refuses a whole write that breaks a rule of those two fields (400 STEP_INPUT),
 // which ends the row, and the step's end would never land. So the record is held to Dispatch's

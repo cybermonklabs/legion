@@ -1591,11 +1591,6 @@ test.each([
   }
 );
 
-// Guard: a send whose request waits on a read - the state of the party its mention names - goes
-// out once that read answers, under the press Send was made with (`HeldSends.send`'s `press`),
-// never under a press the reader made meanwhile. That later press began no write, so it ends as
-// such a press does, and a removal of its control once it has ended leaves the focus on the body
-// while the send is still out.
 test("guard: a press the reader makes while Send reads its mention's state is not kept live by the send that goes out after that read", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -3451,10 +3446,6 @@ test("offline, the box a send went from keeps the focus while the send is out pa
   }
 });
 
-// Stop trying reads Stopping… while the attempt already out is still out, and that attempt can
-// end past the write deadline after the press. The late line then goes as the answer to the
-// reader's press, so the focus goes to the composer's Send, which stays, as it does when the
-// attempt ends sooner, and not to the page's body. Offline or online, refused or landed.
 test.each([
   ["offline", "is refused"],
   ["offline", "lands"],

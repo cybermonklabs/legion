@@ -1,7 +1,3 @@
-// owner_adoption_test.go drives the principal an enrollment's requests belong to (ownerKey) and
-// the one move it adds to the carry: the next enrollment of a Legion claim takes what a dormant
-// enrollment of that claim still holds, after the session carry, and nothing else moves by owner
-// beyond that. The session carry itself is session_adoption_test.go's.
 package enroll
 
 import (

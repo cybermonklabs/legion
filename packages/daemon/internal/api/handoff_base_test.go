@@ -129,18 +129,6 @@ func completeImplementing(t *testing.T, h *harness, key string) func() *httptest
 	}
 }
 
-// An implementer's completion of a task whose base is a need's branch or its join branch is held to
-// that base (record.StoredPlan.BaseOf): c needs b, so its base is b's branch, and d needs a and c,
-// so its base is its join branch. With GitHub's open pull request on the task's branch against the
-// default branch, the completion is refused 409 HANDOFF_PULL_REQUEST_BASE, naming the task's base
-// and the command that sets it, and nothing is applied. After correcting the base, an open pull
-// request at the wrong head is still refused without applying a fact. The same completion is
-// accepted as a completion of that task only once the pull request has the right base and head.
-//
-// The fault it catches is a task's work in a pull request against a base the plan does not give,
-// which its review reads with work that is not the task's (its control: the completion read with
-// no base check, `if position.base != "" && pull.Base.Ref != position.base {` made `if false {`,
-// under which the first completion is applied).
 func TestACompletionOnAPullRequestAgainstAnotherBaseIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -188,18 +176,6 @@ func TestACompletionOnAPullRequestAgainstAnotherBaseIsRefused(t *testing.T) {
 	}
 }
 
-// The one task of a plan, and a task that needs none, may open its pull request against the
-// branch of another issue, as a stacked change does: neither has a need's branch or a join branch
-// for its base, so its implementer's completion reads no base.
-// The one task a of a plan of one, with its open pull request on
-// its issue's branch against another issue's branch, completes, a completion of task a; task b of a plan
-// of several, which needs nothing, with its open pull request on its task's branch against
-// that same other issue's branch, completes too, a completion of task b.
-//
-// The fault it catches is a task that needs none held to the default branch as its base, so its
-// stacked pull request is refused HANDOFF_PULL_REQUEST_BASE (its control: the position's base read
-// for every task, `if base != issue.DefaultBranch {` made `if true {`, under which the one task of
-// a plan is refused, its base being the default branch).
 func TestATaskOnTheDefaultBaseMayOpenItsPullRequestOnAStackedBase(t *testing.T) {
 	t.Parallel()
 	t.Run("the one task of a plan", func(t *testing.T) {
@@ -233,17 +209,6 @@ func TestATaskOnTheDefaultBaseMayOpenItsPullRequestOnAStackedBase(t *testing.T) 
 	})
 }
 
-// The HANDOFF_NO_PULL_REQUEST remedy of a completion whose pull request stands at another head
-// runs its jj commands in the working copy of the completing task (Options.WorkingCopyArg, the
-// workflow's Engine.WorkingCopyArg): for task c, on its own branch, the
-// directory the working copy line of c's task text names (Config.WorkspaceDir of c's working copy
-// key), and for task a, on the issue's own branch, "$LEGION_WORKSPACE", today's words.
-// Each refusal applies nothing.
-//
-// The fault it catches is the implementer of a task on its own branch told to fetch and move `@`
-// in the issue's working copy, which the task on the issue's own branch works in (its control:
-// handoff's `working := s.workingCopyArg(*issue, branch)` made
-// `working := "\"$LEGION_WORKSPACE\""`, under which c's refusal names "$LEGION_WORKSPACE").
 func TestARefusalAtAnotherHeadNamesTheCompletingTasksWorkingCopy(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

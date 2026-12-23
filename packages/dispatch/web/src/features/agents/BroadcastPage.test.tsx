@@ -112,7 +112,7 @@ function renderBroadcast(
     <MemoryRouter initialEntries={[{ pathname: "/agents/broadcasts/broadcast-1", state }]}>
       <QueryClientProvider client={queryClient}>
         <Routes>
-          {/* The signed-in shell draws this page inside main. */}
+          {}
           <Route
             element={
               <main>
@@ -346,7 +346,6 @@ test.each([
       await act(async () => {
         read.resolve(broadcast([first, attempt({ attempt: 2, envelope_id: "e2", state: "sent" })]));
       });
-      // The read can settle a frame before its observer tells React to draw the new attempt.
       await afterFrameAndTasks();
       refresh.tell();
       await waitFor(() => expect(button).not.toBeInTheDocument());

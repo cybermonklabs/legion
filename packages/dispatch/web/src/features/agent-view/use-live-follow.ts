@@ -23,8 +23,6 @@ type Landing =
   | ScrollLanding
   | { readonly kind: "captured"; readonly place: LivePlace; readonly current: ScrollLanding };
 
-/** A range reduction can clamp the viewport before the following scroll write, so the padding
- *  changes inside the boundaries of a page scroll (`changeTheBoxRange`). */
 function setLandingPadding(element: HTMLElement, content: HTMLElement, padding: string): void {
   if (content.style.paddingBottom === padding) return;
   changeTheBoxRange(element, () => {

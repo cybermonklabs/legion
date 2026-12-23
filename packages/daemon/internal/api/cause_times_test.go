@@ -103,11 +103,6 @@ func wantNoKeys(t *testing.T, what string, view map[string]any, keys ...string) 
 	}
 }
 
-// A claim's process found gone at T and its agent ready again at T+1h: the claim view of the
-// state and the operator's claim view both carry the death's cause beside `lastDeathAt` T, so a
-// reader tells the death the running agent survived from one that is why it is not running, and
-// `lastReady` T+1h after it. The claim was never refused a start, so neither view carries a start
-// failure or its time.
 func TestALastDeathCarriesItsTime(t *testing.T) {
 	t.Parallel()
 	h, clock := newSteppedHarness(t)
@@ -144,10 +139,6 @@ func TestALastDeathCarriesItsTime(t *testing.T) {
 	}
 }
 
-// A start the runtime refused at T, and the next try of the same launch started: the claim waits
-// on an agent that has not said it is ready, so both claim views carry the start failure beside
-// `lastStartFailureAt` T. Once the agent says it is ready, at T+1h, the claim drops the start
-// failure with its time, and neither view carries either key.
 func TestALastStartFailureCarriesItsTimeUntilReady(t *testing.T) {
 	t.Parallel()
 	h, clock := newSteppedHarness(t)

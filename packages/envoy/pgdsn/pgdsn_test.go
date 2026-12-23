@@ -34,8 +34,6 @@ var spilled = map[string]string{
 	"48213/…?k=v":    urlDSN("48213/zqtailone?k=v"),
 }
 
-// Refusal refuses each spilled DSN by the setting alone, says to write the "@" as %40, and holds
-// no part of the password.
 func TestRefusalNamesTheSettingOfEachSpilledShape(t *testing.T) {
 	for shape, dsn := range spilled {
 		t.Run(shape, func(t *testing.T) {
@@ -56,16 +54,6 @@ func TestRefusalNamesTheSettingOfEachSpilledShape(t *testing.T) {
 	}
 }
 
-// Refusal keeps a DSN whose only "@" ends its userinfo, one whose "@" and "/" are percent-encoded,
-// one whose password holds a "?" or a "#" (which pgx reads as the password), IPv6 and unix-socket
-// hosts, keyword DSNs (a database whose name begins with "postgres", a password holding or
-// beginning with "postgres:" or a scheme, an sslpassword alike, an application_name that is a URL,
-// a database name holding a ":", a Cloud SQL IAM user holding an "@", a Cloud SQL socket for a
-// project whose ID ends in "postgres", an IPv6 host and hostaddr, a host list of a socket, a name
-// and an IPv6 address, a custom setting whose name holds "$" among them), the same in a URL's
-// query, the empty DSN, which takes PG* from the environment, and the shapes the deployments
-// write (the broker's, the daemon's and Dispatch's URL with its query, and the session database's,
-// whose password holds a %40).
 func TestRefusalKeepsADSNWithNoAtPastItsUserPart(t *testing.T) {
 	at := "@"
 	for _, dsn := range []string{
@@ -121,12 +109,6 @@ func TestRefusalKeepsADSNWithNoAtPastItsUserPart(t *testing.T) {
 	}
 }
 
-// Every host form pgx takes loads, in a keyword DSN, in a URL's host list and in a URL's query:
-// a name, an IPv4 and an IPv6 address (with a zone too), a host list with one port or a port for
-// each, the Cloud SQL socket of a project whose ID ends in "postgres", a list mixing a socket, a
-// name and an IPv6 address, and an IPv4 or IPv6 hostaddr beside a host or alone. Each is kept by
-// the host rule, whose ":" is refused only in an entry that is no IP address or socket directory,
-// and pgx parses each.
 func TestEveryHostFormPgxTakesIsKept(t *testing.T) {
 	forms := []string{
 		"host=db.invalid port=5432 dbname=legion",
@@ -248,8 +230,6 @@ var printedShapes = map[string]struct{ dsn, want string }{
 	"options with a / in a password":                   {"host=127.0.0.1 port=1 user=legion dbname=legion options='-c datestyle=https://u:madeup/madeuphead0123" + "@" + "h'", urlCredentialWords},
 }
 
-// A custom parameter's name holding a letter outside ASCII (`app.naïve`), which guc.c's own check
-// admits and libpq refuses, is refused as libpq refuses it, in a keyword DSN and in a URL's query.
 func TestANonASCIIParameterNameIsRefusedAsLibpqRefusesIt(t *testing.T) {
 	for dsn, want := range map[string]string{
 		"host=db.invalid dbname=legion app.naïve=1":     keyMalformedWords,
@@ -283,8 +263,6 @@ var maskedShapes = map[string]string{
 	"a quoted password with an escape":    `host=127.0.0.1 port=1 user=apppassword='made\'uphead0123' dbname=app`,
 }
 
-// Each shape Postgres or pgx would print is refused by the setting alone, and ConnectError of it
-// names "the configured Postgres", with none of the driver's text.
 func TestRefusalRefusesEachShapePostgresWouldPrint(t *testing.T) {
 	for name, row := range printedShapes {
 		t.Run(name, func(t *testing.T) {
@@ -433,12 +411,6 @@ func atPort(dsn, port string) string {
 	return strings.Replace(dsn, "127.0.0.1:1/", "127.0.0.1:"+port+"/", 1)
 }
 
-// Against a server that admits the client without a password, pgx's own connect error of each
-// shape it sends to the server prints the made-up password, in the parameter name, the user or
-// the database the server echoes (the row's control: a shape whose echo holds none of it is
-// named, since the row would test nothing for it); ConnectError of each holds none of it, the
-// refused shapes named "the configured Postgres" and the kept ones masked. The shapes pgx refuses
-// to parse, or cannot connect with, are the next row's.
 func TestConnectErrorOfAShapeAServerEchoesPrintsNoneOfIt(t *testing.T) {
 	port := echoServer(t)
 	t.Setenv("PGHOST", "127.0.0.1")
@@ -472,8 +444,6 @@ func TestConnectErrorOfAShapeAServerEchoesPrintsNoneOfIt(t *testing.T) {
 	}
 }
 
-// Neither a parse error nor a failed dial may leak the password. Require the
-// original driver error to expose the planted value so every row tests redaction.
 func TestConnectErrorRedactsDriverErrorsWithoutAServer(t *testing.T) {
 	dialErr := errors.New("fixture dial refused")
 	shapes := map[string]string{}
@@ -566,8 +536,6 @@ func TestAcceptedDSNsDialTheConfiguredAddress(t *testing.T) {
 	}
 }
 
-// Values that must not trigger redaction refusal still reach a PostgreSQL
-// server. The server's SQLSTATE distinguishes that from a client parse error.
 func TestAcceptedDSNsReachTheServer(t *testing.T) {
 	port := echoServer(t)
 	t.Setenv("PGSSLMODE", "disable")
@@ -594,9 +562,6 @@ func TestAcceptedDSNsReachTheServer(t *testing.T) {
 	}
 }
 
-// An "@" after the user part that is no password's is refused too, by design: the rule cannot
-// tell a query value holding an "@" from a password's tail. Each loads written with %40, which pgx
-// decodes in a query value.
 func TestRefusalRefusesAnAtInAQueryValueAndPercent40LoadsIt(t *testing.T) {
 	for refused, decoded := range map[string]struct{ dsn, user, database string }{
 		"postgres://db.invalid:5432?sslrootcert=/etc/ssl/ca.pem&user=sa@project.iam": {"postgres://db.invalid:5432?user=sa%40project.iam", "sa@project.iam", ""},
@@ -623,10 +588,6 @@ func TestRefusalRefusesAnAtInAQueryValueAndPercent40LoadsIt(t *testing.T) {
 	}
 }
 
-// A database name holding an "@" is refused however it is written: unencoded in a URL's path (an
-// "@" past the user part), as %40 in the path or in the query, and in a keyword DSN, where a user
-// name and password written before a host stand. pgx decodes the %40, so each names the same
-// database, which the connect error prints.
 func TestADatabaseNameHoldingAnAtIsRefusedWrittenEitherWay(t *testing.T) {
 	at := "@"
 	for dsn, want := range map[string]string{
@@ -665,10 +626,6 @@ var spillFaults = map[string]bool{
 
 var queryValueAt = map[string]bool{}
 
-// Refusal holds to the corpus: every URL it marks spilled is refused, and every URL it accepts is
-// kept, but one holding an unencoded "@" in a query value, which queryValueAt names, and one whose
-// query key no keyword's shape has, which libpq itself refuses (libpq_refuses) and pgx sends the
-// server as a parameter's name: it is refused by the query key rule, and named so.
 func TestRefusalHoldsToTheSharedPgURLCorpus(t *testing.T) {
 	body, err := os.ReadFile("../scripts/fixtures/pg-url.json")
 	if err != nil {
@@ -707,8 +664,6 @@ func TestRefusalHoldsToTheSharedPgURLCorpus(t *testing.T) {
 	}
 }
 
-// ConnectError of a spilled DSN names "the configured Postgres" and no detail of the driver's,
-// whose text names the host and the database, and still unwraps to the driver's error.
 func TestConnectErrorOfASpilledDSNPrintsNoPartOfThePassword(t *testing.T) {
 	for shape, dsn := range spilled {
 		t.Run(shape, func(t *testing.T) {
@@ -729,11 +684,6 @@ func TestConnectErrorOfASpilledDSNPrintsNoPartOfThePassword(t *testing.T) {
 	}
 }
 
-// A keyword DSN pgx cannot parse is named by its setting alone, with none of pgx's text, which
-// quotes the DSN: pgx masks a password only written `password=<value>`, so spaces around the "=",
-// or a space after it, print. The error still unwraps to the *pgconn.ParseConfigError. A password
-// of several words is refused before pgx reads it (printedShapes): its second word is a key no
-// keyword has.
 // If this test fails because it is brittle, delete it.
 func TestConnectErrorOfAKeywordDSNPgxCannotParsePrintsNothingOfIt(t *testing.T) {
 	for name, dsn := range map[string]string{
@@ -761,8 +711,6 @@ func TestConnectErrorOfAKeywordDSNPgxCannotParsePrintsNothingOfIt(t *testing.T) 
 	}
 }
 
-// The driver's own text is not ours to trust: whatever it says on a future version, the password
-// the DSN carries does not reach the error, and the address it points at does.
 func TestConnectErrorRedactsThePasswordOutOfWhatItWraps(t *testing.T) {
 	dsn := "postgres://legion:" + "hunter2" + "@db.internal:5432/legion"
 	for _, detail := range []string{
@@ -779,9 +727,6 @@ func TestConnectErrorRedactsThePasswordOutOfWhatItWraps(t *testing.T) {
 	}
 }
 
-// The ordinary devbox DSN's user, password and database name are all `legion` (urlDSN("legion")).
-// Redaction that blanked every occurrence would hide the two fields an operator reads to diagnose
-// the refusal.
 func TestConnectErrorKeepsTheFieldsThatMerelyMatchThePassword(t *testing.T) {
 	err := ConnectError("postgres_dsn", urlDSN("legion"), errors.New("failed to connect to `user=legion database=legion`: connection refused"))
 	if !strings.Contains(err.Error(), "user=legion database=legion") {
@@ -789,11 +734,6 @@ func TestConnectErrorKeepsTheFieldsThatMerelyMatchThePassword(t *testing.T) {
 	}
 }
 
-// The value after a password= in a driver's text is read by libpq's rules and masked whole, with
-// no DSN to name it: unquoted, a backslash taking the next character, an escaped space among them;
-// two single quotes in a row inside an unquoted value; quoted, two single quotes in a row or a
-// backslash taking the next character; and what follows a closing quote glued to it. The kept
-// text around it stays: the server's closing quote, and the fields after a space.
 func TestRedactPasswordReadsAValueByLibpqsRules(t *testing.T) {
 	for detail, want := range map[string]string{
 		`role "apppassword=zq` + `\ madeuphead0123" does not exist`:              `role "apppassword=xxxxx" does not exist`,
@@ -810,12 +750,6 @@ func TestRedactPasswordReadsAValueByLibpqsRules(t *testing.T) {
 	}
 }
 
-// Setting is the value libpq reads for a key, so a caller learns the file a connection would read
-// a key from without connecting: a URL's query value, percent-decoded, a keyword DSN's value,
-// quoted or not, and "" for a key the DSN gives no value. A repeated key is the last entry's, in
-// both forms, which is what libpq and pgx take and what a first-wins reader gets wrong. A value
-// that names the scheme but that pgx reads as no URL is one keyword up to its first "=", so its
-// query names nothing.
 func TestSettingIsTheValueLibpqReadsOfARepeatedKey(t *testing.T) {
 	for _, tc := range []struct{ name, dsn, key, want string }{
 		{"a URL's query value", "postgres://db.invalid:5432/legion?sslmode=verify-full&sslkey=/keys/client.key", "sslkey", "/keys/client.key"},
@@ -836,10 +770,6 @@ func TestSettingIsTheValueLibpqReadsOfARepeatedKey(t *testing.T) {
 	}
 }
 
-// URLHasPassword finds a password wherever a reader of a postgres URL takes one: pgx's user info
-// and query, read as pgx decodes them, a user info a reader ends at the last "@" ahead of the host,
-// and a query a reader cuts at the URL's first "?". A URL with none, and a value that is no URL,
-// have none. Each password is made up and built from parts.
 func TestURLHasPasswordReadsEveryPlaceAReaderTakesOne(t *testing.T) {
 	at, password := "@", "zqtail0123"
 	for _, tc := range []struct {

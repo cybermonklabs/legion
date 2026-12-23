@@ -1,5 +1,3 @@
-// other_issuer_test.go holds, for a broker of one issuer, each route's answer to a token of an
-// issuer the broker does not trust.
 package api_test
 
 import (

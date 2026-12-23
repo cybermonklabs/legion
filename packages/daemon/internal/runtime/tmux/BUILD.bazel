@@ -109,7 +109,6 @@ go_test(
         "//packages/daemon/cmd/legion:files_testdata_gh_help_all",  # keep
         "//packages/daemon/cmd/legion:legion_test_nonetwork",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":tmux"],
     # The real-tmux tests run the stand-ins Bazel builds (standins); only a go test run outside
     # Bazel builds them, with the host go in the checkout (testcheckout).

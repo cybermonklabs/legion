@@ -684,9 +684,6 @@ test("the focus goes to Done once a broadcast's answer lands", async () => {
   }
 });
 
-// The same past the write deadline, where Send's hold through the answer has ended: the dialog's
-// write takes the press armed as it starts (`Writes.run`), which stays live while the broadcast
-// is out, however late, so the outcomes that take the form's place still hand the focus to Done.
 test("the focus goes to Done once a broadcast's answer lands past the write deadline", async () => {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<BroadcastCreated>();
@@ -703,8 +700,6 @@ test("the focus goes to Done once a broadcast's answer lands past the write dead
     await tick(SEND_DEADLINE_MS + 10_000, 5_000);
     expect(createBroadcast).toHaveBeenCalledTimes(1);
     expect(screen.getByText(KEYED_SEND_LATE_TEXT)).toBeTruthy();
-    // The deadline releases only the composer's focus hold: the send is still out, so the message
-    // and Send stay held while the press goes on to the landing.
     expect(screen.getByRole("button", { name: "Stop trying" })).toBeTruthy();
     expect(screen.getByRole("textbox", { name: "Broadcast message" })).toHaveAttribute(
       "aria-disabled",

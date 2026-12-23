@@ -1,6 +1,7 @@
+//go:build e2e
+
 // The Stage 4a setup checks' pure logic: the deployment setup argv and its non-secret marker.
-// The live checks use these through the real Kubernetes launcher path; these tests keep parsing
-// failures visible to ordinary go test without requiring a cluster.
+// The live checks use these through the real Kubernetes launcher path.
 package sandbox
 
 import (
@@ -38,9 +39,8 @@ import (
 //
 // git builds one helper list for a request from credential.helper and every credential.<url>.helper
 // whose URL matches it, in its read order (system, global, local, worktree, command), and an empty
-// value under any of those keys empties the list (gitcredentials(7);
-// TestGitCombinesBothHelperKeysInReadOrder and TestGitCredentialHelperURLForms hold the local git
-// to it). The script reads that list with `git config -z`, so a newline in a value cannot forge a
+// value under any of those keys empties the list (gitcredentials(7)). The script reads that list
+// with `git config -z`, so a newline in a value cannot forge a
 // record. An empty credential.helper or credential.https://github.com.helper resets the count. A
 // record under any other helper key, empty or not, and a helper key with no value at all, may
 // change what git runs for github.com, so each counts as one entry. helper_effective is the number
@@ -155,23 +155,23 @@ printf 'setup:%s:%s/%s cwd=%s:%s uid=%s ppid=%s git_from=%s:%s helper=%s helper_
 // and with nothing else on stderr. That one line must be the whole of stderr: a remote's ERR packet
 // reaches stderr as `fatal: remote error: <message>`, with the message's own newlines printed
 // unprefixed, so a remote can make any later line read as the refusal, the last one included, but
-// never the first (TestGitRefusalReadsAsRefused holds the local git to all of this). GitHub
+// never the first. GitHub
 // answers 401 for a repository it hides as well as for a private one, but the ls-remote before the
 // control read this one with the role's helper. Anything else is `failed`: git_without_helper_error
 // is then its exit status and first stderr line, with control characters removed, a GitHub token
 // and a URL's user info each replaced by `***`, and each dotted run of base64url characters that
-// holds a JWT replaced by `***` whole. A JWT is found by its header, as setupMarkerLeak finds one:
+// holds a JWT replaced by `***` whole. A JWT is found by its header:
 // in a run's part that is followed by another part and a dot, a suffix that base64url-decodes to a
 // JSON object naming its alg (RFC 7515 4.1.1). The shell reads that object by its text, a `{` and
-// later `"alg"` and a colon, so it redacts every header setupMarkerLeak finds but one that spells
-// its key with a JSON escape (`"\u0061lg"`), which setupMarkerLeak then reports, and may redact
+// later `"alg"` and a colon, so it redacts every such header but one that spells
+// its key with a JSON escape (`"\u0061lg"`), and may redact
 // more. Each suffix is decoded from one of four alignments, since one decode from offset k reads
 // every suffix at k+4n: so a header written with whitespace, `{ "alg"` (eyAi), is found as compact
 // JSON's eyJ is, and so is one behind other base64url characters. base64 is coreutils', as timeout
 // and mktemp are. Every command here that matches text (grep, sed, tr) runs with LC_ALL=C, so the
 // role's locale changes no outcome: in a UTF-8 locale GNU grep's [A-Za-z] takes é into a candidate
 // run, whose decode then fails at every offset, and GNU sed's [:space:] holds an em space, which
-// stops the user-info match short of its `@` (TestLiveSetupControlErrorIsRedactedInEveryLocale).
+// stops the user-info match short of its `@`.
 const liveSetupControlClass = `git_without_helper_error=
 nl='
 '

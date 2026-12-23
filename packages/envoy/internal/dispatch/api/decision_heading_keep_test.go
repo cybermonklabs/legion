@@ -14,24 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A Keep of a heading of an issue's decisions document takes the
-// issue's owner lock before it writes, as the decisions step takes it for the whole of its
-// conversion and retirement of the document, and reads under it whether the document still
-// stands. A Keep that starts while the step holds the lock - the person read the heading while the
-// document stood - waits for the step, and once the step has retired the document it answers
-// 404 TARGET_NOT_FOUND and writes no decision_keeps row: a row on a retired document is one the
-// step carried onto no node, and a 200 for it would tell the person a Keep stands that nothing
-// holds.
-//
-// The test's own transaction retires the document, as the step does. The retirement takes the
-// issue's owner lock (RetireDocument), and the transaction holds it until it commits. The Keep,
-// posted with the sum the heading's section reads at, queues behind that lock, and the
-// transaction then commits.
-//
-// The Keep runs on its own backend (oneConnectionHandler), and storetest.WaitForQueuedBehind
-// follows that backend's lock wait from the transaction. A settlement also takes the issue's
-// owner lock, but it runs on another backend, so a settlement queued on that lock cannot stand in
-// for the Keep's wait, and a Keep that answers before queuing fails even if it answers 404.
 func TestAHeadingKeepThatWaitsBehindTheStepsRetirementIsNotFound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -84,8 +66,6 @@ func TestAHeadingKeepThatWaitsBehindTheStepsRetirementIsNotFound(t *testing.T) {
 	}
 }
 
-// The conversion owes a retired decisions document edited during a rollback, but a Keep
-// on one of its headings must still be refused without a row or event.
 func TestAHeadingKeepOfARetiredDecisionsDocumentOwedAgainIsNotFound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -138,24 +118,6 @@ const holdVersionEvents = `
 		when (new.type = 'artifact.version' and new.actor->>'id' = 'dispatch-decisions-step')
 		execute function hold_version_event('1150005');`
 
-// A Keep of a heading whose section the decisions step converts while the Keep waits for the
-// issue's owner lock answers 404 TARGET_NOT_FOUND and writes nothing: a row on it would sit on a
-// heading the step carried onto no decision node. The document's other section holds an ask block
-// no row names, which the step moves into the spec by R9's first further kind, so its section
-// converts too and the step retires the document: under the lock the Keep finds the document
-// retired.
-//
-// The step's pass of the issue stops at the first version it writes, holding the issue's owner
-// lock, behind a transaction of the test's own (holdVersionEvents). The Keep, posted with the sum
-// the heading's section read at before the pass, queues behind the pass, and the test's
-// transaction then lets the pass go on and commit.
-//
-// Only the step's version waits on the holder's key itself (holdVersionEvents); the Keep waits
-// behind the step, so it queues behind the holder indirectly. The Keep runs on its own backend
-// (oneConnectionHandler), and storetest.WaitForQueuedBehind follows that backend's lock wait from
-// the holder, through the step. A settlement also takes the issue's owner lock, but it runs on
-// another backend, so a settlement queued on that lock cannot stand in for the Keep's wait, and a
-// Keep that answers before queuing fails even if it answers 404.
 func TestAHeadingKeepThatWaitsBehindTheStepsConversionOfItsSectionIsNotFound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

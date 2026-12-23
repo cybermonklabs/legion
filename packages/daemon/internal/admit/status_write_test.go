@@ -31,17 +31,6 @@ const (
 	setBackAndTold
 )
 
-// Who wrote a lifecycle status on a running root decides whether it takes the tree out of the
-// workflow. A person's move does: a user actor, and the daemon's own write, which decode passes with
-// no session (TestDecodeDispatchIssueNamesASessionActor). A session holding a claim in the tree is an
-// agent, never a human move, since a phase ends only by its completion and an issue only by its
-// merge; here the implementer closes its own issue while it awaits its merge instead of leaving
-// that to the merge. The workflow does not react (no linger, the tree still running, the phase
-// unchanged) and the daemon re-asserts its own status through the outbox. Any other session —
-// another tree's agent, or one outside Legion that took the issue for its own — cannot end or park
-// the tree either: the daemon re-asserts its status, and the tree's architect is told who wrote what.
-// The tree's own architect is a session of the tree too. A root leaves the workflow only by the
-// architect's sign-off or close_root, so its done or backlog on its own root is set back as well.
 func TestWhoseStatusWriteTakesARunningRootOutOfTheWorkflow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -128,14 +117,6 @@ func TestWhoseStatusWriteTakesARunningRootOutOfTheWorkflow(t *testing.T) {
 	}
 }
 
-// Where no tree runs — on a child of a running tree, a root still waiting for its slot, or a
-// lingering root — a session with no claim there writes a status as a person does: the child parks
-// and its architect is told, the waiting root leaves the line, the lingering root is re-admitted.
-// A session that holds a claim only in another tree, that tree's architect among them, is such a
-// session. So is an earlier session of the tree's own architect, which a fresh session replaced:
-// the claims row names the later session alone. Each case compares the session's write with a
-// person's on the same record: the issue, its root, the slots and every queued effect must come
-// out the same.
 func TestAnOutsideSessionsWriteWhereNoTreeRunsIsAPersonsMove(t *testing.T) {
 	t.Parallel()
 	until := fixedNow.Add(time.Hour)
@@ -249,14 +230,6 @@ func TestAnOutsideSessionsWriteWhereNoTreeRunsIsAPersonsMove(t *testing.T) {
 	}
 }
 
-// An issue event carries the whole issue, so it writes a status only when its status differs from
-// the one Dispatch showed at the event before it. The record takes a status the moment the daemon
-// queues its write, before Dispatch shows it, so comparing an event with the record reads an edit
-// made in between — a rank, title or label change — as a write by whoever made it. Compared with
-// what Dispatch showed, it is an edit: recorded with the daemon's status kept, nothing set back,
-// told or ended, whether or not the daemon's write has finished by the time the event is applied. A
-// write that does change the status is still one, whatever the daemon has queued: a person's park
-// after two outside writes were set back parks the tree, and neither set-back lands over it.
 func TestOnlyAChangeFromTheStatusDispatchLastShowedIsAStatusWrite(t *testing.T) {
 	t.Parallel()
 	type step struct{ actor, status, title string }
@@ -362,10 +335,6 @@ func TestOnlyAChangeFromTheStatusDispatchLastShowedIsAStatusWrite(t *testing.T) 
 	}
 }
 
-// An edit Dispatch sent while it still showed an outside backlog is the same edit whenever it is
-// applied: before the daemon's set-back has finished, or after — the consumer lagging, or the event
-// redelivered after a nak. Either way it changes no status, so the tree runs on and the architect is
-// told of the one outside write once, whoever made the edit.
 func TestAnEditReachesTheSameOutcomeWhetherOrNotTheSetBackHasFinished(t *testing.T) {
 	t.Parallel()
 	for _, editor := range []struct{ name, actor string }{{"the outside session", "ses-outsider"}, {"a person", ""}} {
@@ -410,10 +379,6 @@ func TestAnEditReachesTheSameOutcomeWhetherOrNotTheSetBackHasFinished(t *testing
 	}
 }
 
-// A person parks a tree the daemon has just admitted, while the promotion's in_progress is still on
-// its way to Dispatch, and sets it back to todo: that todo changes Dispatch's status from the backlog
-// before it, so it re-admits the tree, and the promotion's write, queued over the todo Dispatch showed
-// then, does not land over the park.
 func TestAParkAndATodoWhileThePromotionsWriteIsOnItsWayRunTheTreeAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

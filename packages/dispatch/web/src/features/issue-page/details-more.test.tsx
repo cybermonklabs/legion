@@ -732,10 +732,6 @@ test("an Unsubscribe that goes with its agent hands the focus on only where the 
   }
 });
 
-// An Unsubscribe the reader confirmed and then stopped may have been made, so its press stays the
-// reader's through the read that would draw it: the read the stop starts itself, as a landing's
-// does, or a later read inside the press's bound. That read, which finds the tester unsubscribed,
-// takes the tester's Unsubscribe away with the focus, and the focus goes on to the next agent's.
 test.each([
   ["the read the stop starts", true],
   ["a later read", false],

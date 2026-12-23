@@ -226,13 +226,6 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   const isPicked = (value: string) => selected.some((current) => fold(current) === fold(value));
   opensOn.current =
     open && props.mode === "single" ? (options.find(isPicked) ?? props.value) : undefined;
-  // A single pick puts the focus on the trigger before it hands the value over, so a pick that
-  // takes the trigger away - the search bar's Project list, gone once its narrowing is on - takes
-  // it from the trigger's own place, from which the panel around it hands the focus on
-  // (`useFocusPlace`), rather than from a list portalled outside that panel. The pick is a press
-  // of the trigger's place (`armPickFrom`), so a write it starts hands the focus on from there,
-  // even outside a component that hands on its own focus. A multi-select's pick waits for the
-  // host's answer (`awaiting`), with whether a pointer pressed the row (`pointer`).
   const choose = (value: string, pointer: boolean) => {
     setActiveValue(value);
     if (props.mode === "single") {

@@ -1,10 +1,3 @@
-// packages/envoy/cmd/cipher/machine.go
-//
-// "agent-secrets machine login|login-status|list|revoke": the machine login the host helper holds
-// for every session it registers, started and read through the helper, and the operator's own
-// logins, their machines' and their pods' (BROKER_POD_OPERATORS), listed and ended under it (the
-// broker's operator routes, signed by the helper's sign-launcher op). groupForms (main.go)
-// dispatches them.
 package main
 
 import (

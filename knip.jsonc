@@ -89,7 +89,6 @@
         "job-token-live.ts",
         "read-token-live.ts",
         "served-hosts-proxy.ts",
-        "tools/check-table-controls-coverage.ts",
         "tools/leg-rows.ts",
         "tools/module-timing-preload.cjs",
         "tools/module-timing-records.ts",

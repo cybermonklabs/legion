@@ -1,11 +1,3 @@
-// Package store owns the broker's Postgres pool and schema migrations. It reconciles recorded
-// identities before applying a migration. Contiguous transactional migrations commit together;
-// a concurrent index runs outside a transaction and is recorded separately. A session-level
-// advisory lock serializes mixed runners without making an older runner wait inside its transaction.
-// LoadBuilt skips the expensive PostgreSQL parser at ordinary boots; a boot with a pending
-// concurrent migration validates the set with Load before it applies any migration.
-// The broker's migrations run on PostgreSQL 16 and later; production runs PostgreSQL 18.
-// The migration connection is reset before it returns to the pool.
 package store
 
 import (

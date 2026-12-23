@@ -1,8 +1,3 @@
-// holds_for_its_session_test.go holds the two checks of holdsForItsSession's grant test: that the
-// probe answers as main's text did for every shape of enrollment, and that its plan reads an
-// enrollment's grants through grants_enrollment_live_expiry and passes over none of the expired
-// grants the enrollment has piled up, where main's text reads every one of them before its first
-// live grant.
 package enroll
 
 import (
