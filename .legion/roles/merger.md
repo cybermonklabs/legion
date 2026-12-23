@@ -50,8 +50,8 @@
   When step 1 reads the pull request merged, go to step 8, then call `handoff_complete` with the merged head.
   The wait ends with the merge, not with a run of the `merge-bot` check: the end of each declared wait, at its `wake_at` or sooner at news, is the wake that reads the comments again, and while the pull request is not merged, declare a new one.
 
-- **Heavy runs outside the pod and CI** use the deployment repository's `legion/remote-test/legion-remote-test.sh` at a pushed commit.
-  Read `legion-remote-test.md` beside it, and write no Job runner of your own.
+- **Heavy runs outside the pod and CI:** Run `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID and test label.
+  Run `"$LEGION_REMOTE_TEST" --help` for other modes. Do not write a Job runner.
 
 - **After a merge of `main` that touched `bun.lock`**, take one side whole.
   Commit what `bun install` writes only when it holds just the lines that the change explains, `lockfileVersion` has not moved, and no entry names a registry other than npm's.

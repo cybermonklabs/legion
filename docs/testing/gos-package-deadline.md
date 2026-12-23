@@ -101,16 +101,16 @@ Each target runs under the race detector and starts its own PostgreSQL server.
 The whole-package `--go packages/envoy ./internal/dispatch/store --race` command instead runs the store tests in one process under Go's package deadline.
 Keep `--go` with `--run` for a named test.
 
-Use `legion/remote-test/legion-remote-test.sh` from the deployment repository.
-Set `project` to the lowercase form of your Dispatch project key, such as `infra`, and `sha` to the full commit ID on the remote repository.
-Set `owner` to the Theorem login or team responsible for the run.
+Use the deployment's runner at `$LEGION_REMOTE_TEST`.
+Set `project` to the lowercase form of your Dispatch project key and `sha` to the full pushed commit ID.
+Set `owner` to the login or team responsible for the run.
 
 ```sh
 (
   set -e
   for target in store_test store_test_shard_2 store_test_shard_3 \
       store_test_shard_4 store_test_shard_5 store_test_shard_6; do
-    legion-remote-test.sh --project "$project" --owner "$owner" --ref "$sha" --arch arm64 \
+    "$LEGION_REMOTE_TEST" --project "$project" --owner "$owner" --ref "$sha" --arch arm64 \
       --bazel "//packages/envoy/internal/dispatch/store:$target"
   done
 )

@@ -12,12 +12,12 @@
 
 - **A test that fails only in the pod.**
   The pod runs on gVisor.
-  The tests of `cmd/cipher`, `cmd/cipher-helper` and `internal/cipher/helper` in `packages/envoy` fail there, and `internal/dispatch/pmdoc`'s timing tests read `+Inf` times: cite CI's run at the head for each one it runs, and run the others outside the pod, through the deployment repository's `legion/remote-test/legion-remote-test.sh` at the pushed head.
+  The tests of `cmd/cipher`, `cmd/cipher-helper` and `internal/cipher/helper` in `packages/envoy` fail there, and `internal/dispatch/pmdoc`'s timing tests read `+Inf` times. Cite CI's run at the head for tests it runs. Run the other tests through `"$LEGION_REMOTE_TEST"` at the pushed head.
 
 - **In the pod**, set `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` to `$LEGION_TEST_PG_DSN`.
 
-- **Heavy runs outside the pod and CI** use the deployment repository's `legion/remote-test/legion-remote-test.sh` at a pushed commit.
-  Read `legion-remote-test.md` beside it, and write no Job runner of your own.
+- **Heavy runs outside the pod and CI:** Run `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID and test label.
+  Run `"$LEGION_REMOTE_TEST" --help` for other modes. Do not write a Job runner.
 
 - **No test of a prompt's words.**
   A test that compares the words of a role prompt, a skill or a task agent is a circular test.

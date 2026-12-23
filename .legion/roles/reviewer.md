@@ -8,12 +8,12 @@
 - **CI lanes.**
   A pull request's run builds the targets the change reaches and runs the reached tests whose timeout is short or moderate and that are not tagged `external`; the merge group or the merge bot's train runs every required test before the merge, the others among them, `.github/workflows/ci.yaml` keeps `private-names` off pull requests, and no label changes that.
   A test's result is found by its Bazel label in the run's `bazel-bep-*` artifacts, never by a leg: packing moves a test between legs from run to run.
-  So a `before_merge` `ci_check` names no test job or leg, such as `test-arm64 (3)`, nor `private-names` or `ci-ok`: a check that needs a test's result runs `bazel test` on its label at the head, in the pod or, where the pod cannot run it, through `legion-remote-test.sh`.
+  So a `before_merge` `ci_check` names no test job or leg, such as `test-arm64 (3)`, nor `private-names` or `ci-ok`. Run `bazel test` on the test label at the head if the pod can run it. Otherwise, use `"$LEGION_REMOTE_TEST"`.
   A change that puts a slow suite on the pull request is a smaller finding.
   So is a job that runs the same tests twice on one tree.
 
-- **Heavy runs outside the pod and CI** use the deployment repository's `legion/remote-test/legion-remote-test.sh` at a pushed commit.
-  Read `legion-remote-test.md` beside it, and write no Job runner of your own.
+- **Heavy runs outside the pod and CI:** Run `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID and test label.
+  Run `"$LEGION_REMOTE_TEST" --help` for other modes. Do not write a Job runner.
 
 - **The architecture records.**
   An `ARCHITECTURE.md` records what the code cannot show: a component's purpose, its boundaries and what crosses them, its invariants and the decisions behind them, and how it is built and run.

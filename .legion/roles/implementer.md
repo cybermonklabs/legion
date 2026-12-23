@@ -26,8 +26,8 @@
 - **In the pod**, set `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` to `$LEGION_TEST_PG_DSN`.
   Under gVisor the tests of `cmd/cipher`, `cmd/cipher-helper` and `internal/cipher/helper` in `packages/envoy` fail: cite CI's run at the head for each one it runs, and run the others outside the pod, as the next item says.
 
-- **Heavy runs outside the pod and CI** use the deployment repository's `legion/remote-test/legion-remote-test.sh` at a pushed commit.
-  Read `legion-remote-test.md` beside it, and write no Job runner of your own.
+- **Heavy runs outside the pod and CI:** Run `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID and test label.
+  Run `"$LEGION_REMOTE_TEST" --help` for other modes. Do not write a Job runner.
 
 - **A change to the daemon API** adds one contract entry: `bash scripts/daemon-contract-entry.sh <slug>`, then `go test ./internal/api -update` in `packages/daemon`.
   It edits no contract number.
@@ -42,7 +42,7 @@
   A pull request's run builds the targets the change reaches and runs the reached tests whose timeout is short or moderate and that are not tagged `external`; the merge group or the merge bot's train runs every required test before the merge, the others among them, `.github/workflows/ci.yaml` keeps `private-names` off pull requests, and no label changes that.
   A test's result is found by its Bazel label in the run's `bazel-bep-*` artifacts, never by a leg: packing moves a test between legs from run to run.
   So a `before_merge` `ci_check` names no test job or leg, such as `test-arm64 (3)`, and not `private-names`: it names only a job, other than `ci-ok`, that runs on the pull request.
-  A check that needs a test's result runs that test at the head with `bazel test` on its label, in the pod or, where the pod cannot run it, through `legion-remote-test.sh`, and starts no whole `ci.yaml` run by hand.
+  A check that needs a test result runs `bazel test` on its label at the head if the pod can run it. Otherwise, use `"$LEGION_REMOTE_TEST"`. Do not start a whole `ci.yaml` run by hand.
 
 - **The architecture records.**
   An `ARCHITECTURE.md` records what the code cannot show: a component's purpose, its boundaries and what crosses them, its invariants and the decisions behind them, and how it is built and run.
