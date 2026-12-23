@@ -64,7 +64,7 @@ type listenerDeps struct {
 	streamInfo                   streamInfoLookup
 	repositoryWarnings           *repositoryWarningCache
 	delivery                     *listenerDeliveryHandlerConfig
-	confirmed                    *dedupe.Cache
+	confirmed                    *dedupe.Cache[bus.MsgKey]
 	sendsToUnresponsive          *metrics.Counter
 	wakesWithoutProject          *metrics.Counter
 	senderLimit                  *senderLimit
@@ -1273,9 +1273,9 @@ func main() {
 	go absence.Run(censusCtx, sessions, known)
 	client.AddDrainHook(func(context.Context) { stopCensus() })
 
-	dedupeCache := dedupe.New(10 * time.Minute)
+	dedupeCache := dedupe.New[bus.MsgKey](10 * time.Minute)
 
-	attemptCache := dedupe.New(attemptCacheTTL)
+	attemptCache := dedupe.New[bus.MsgKey](attemptCacheTTL)
 
 	unplaceableRetryWindow := envconf.Duration(logger.Slog(), os.LookupEnv, "ENVOY_UNPLACEABLE_RETRY_WINDOW", defaultUnplaceableRetryWindow)
 
@@ -1455,7 +1455,7 @@ func main() {
 		streamName:    bus.Stream,
 		wakes:         wakes,
 		delivery:      &deliveryConfig,
-		confirmed:     dedupe.New(10 * time.Minute),
+		confirmed:     dedupe.New[bus.MsgKey](10 * time.Minute),
 
 		sendsToUnresponsive: sendsToUnresponsive,
 		wakesWithoutProject: wakesWithoutProject,

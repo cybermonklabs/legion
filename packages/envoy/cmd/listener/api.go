@@ -430,11 +430,11 @@ type forwardVerdict struct {
 	refusal string
 }
 
-func beforeForward(item contracts.Envelope, holder string, entry session.SessionEntry, seen func(key, sessionID string) bool) forwardVerdict {
+func beforeForward(item contracts.Envelope, holder string, entry session.SessionEntry, seen func(key bus.MsgKey, sessionID string) bool) forwardVerdict {
 	if item.SourceSession != "" && item.SourceSession == holder {
 		return forwardVerdict{kind: forwardEcho}
 	}
-	if seen(item.DedupeKey, holder) {
+	if seen(bus.MsgIDKey(item), holder) {
 		return forwardVerdict{kind: forwardRepeat}
 	}
 	return deliveryModeVerdict(holder, entry, item.Payload)
@@ -969,18 +969,18 @@ func refuseDispatchPost(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	return true
 }
 
-var publisherLanes = []struct{ prefix, source, publisher string }{
-	{bus.DispatchTopicPrefix, "dispatch", "Dispatch"},
-	{contracts.GithubTopicPrefix, "github", "the listener that receives GitHub's webhook"},
-	{contracts.CITopicPrefix, "github", "the listener that receives GitHub's webhook"},
+var publisherLanes = []string{bus.DispatchTopicPrefix, contracts.GithubTopicPrefix, contracts.CITopicPrefix, contracts.GithubRateTopicPrefix}
+
+var publisherSources = map[string]string{
+	"dispatch":      "Dispatch",
+	"github":        "the listener that receives GitHub's webhook",
+	"legion-daemon": "a Legion daemon, on its own NATS connection,",
 }
 
 func publisherSourceRefusal(source string) string {
 	source = strings.TrimSpace(source)
-	for _, lane := range publisherLanes {
-		if source == lane.source {
-			return "source " + source + " is refused: only " + lane.publisher + " writes it, and a session reads a message under it as that publisher's own; name source agent, or none"
-		}
+	if publisher, ok := publisherSources[source]; ok {
+		return "source " + source + " is refused: only " + publisher + " writes it, and a session reads a message under it as that publisher's own; name source agent, or none"
 	}
 	return ""
 }
@@ -1063,10 +1063,10 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "cannot publish to agent topics; use /v1/messages/send for direct agent messages")
 			return
 		}
-		for _, lane := range publisherLanes {
-			if strings.HasPrefix(request.Topic, lane.prefix) {
+		for _, prefix := range publisherLanes {
+			if strings.HasPrefix(request.Topic, prefix) {
 				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
-					"cannot publish to "+lane.prefix+" topics; "+lane.publisher+" alone publishes that lane: publish it straight to NATS with the lane's own user", "topic")
+					"cannot publish to "+prefix+" topics; its publishers write that lane straight to NATS with their own users, and this route writes none of it", "topic")
 				return
 			}
 		}

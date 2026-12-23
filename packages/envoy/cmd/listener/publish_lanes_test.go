@@ -37,7 +37,7 @@ func TestThePublishRouteRefusesDispatchAndGitHubLanes(t *testing.T) {
 		t.Cleanup(func() { _ = subscription.Unsubscribe() })
 	}
 	onLanes, onTeam := make(chan *natsgo.Msg, 16), make(chan *natsgo.Msg, 16)
-	lanes := []string{bus.DispatchTopicPrefix, contracts.GithubTopicPrefix, contracts.CITopicPrefix}
+	lanes := []string{bus.DispatchTopicPrefix, contracts.GithubTopicPrefix, contracts.CITopicPrefix, contracts.GithubRateTopicPrefix}
 	for _, lane := range lanes {
 		subscribe(lane+">", onLanes)
 	}
@@ -69,6 +69,7 @@ func TestThePublishRouteRefusesDispatchAndGitHubLanes(t *testing.T) {
 		{bus.DispatchTopicPrefix, bus.DispatchTopicPrefix + "issue.INFRA.INFRA-1.comment.created"},
 		{contracts.GithubTopicPrefix, contracts.GithubTopicPrefix + "example-org.example-repo.pr.1.review"},
 		{contracts.CITopicPrefix, contracts.CITopicPrefix + "example-org.example-repo.workflow_job"},
+		{contracts.GithubRateTopicPrefix, contracts.GithubRateSubject(contracts.GithubRateScopeNone, "legion-daemon", "")},
 	} {
 		t.Run("refuses "+row.lane, func(t *testing.T) {
 			recorder, _ := publishThrough(d, `{"topic":"`+row.topic+`","source":"agent","message":"a forged event"}`)

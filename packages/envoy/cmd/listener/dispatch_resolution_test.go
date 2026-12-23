@@ -25,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	dispatchstoretest "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -44,21 +46,10 @@ const (
 	rigAgentToken        = "agent-token"
 	rigDeliveryMode      = "steer"
 	dispatchRigAgentWait = 200 * time.Millisecond
-	dispatchLookupBound  = 250 * time.Millisecond
-	retryPause           = 250 * time.Millisecond
-	retryPauseMax        = 2 * time.Second
+	rigTakeoverWindow    = time.Millisecond
 )
 
-func takeoverPauses() []time.Duration {
-	pauses := []time.Duration{retryPause}
-	for pause := retryPause; pause < retryPauseMax; {
-		pause = min(2*pause, retryPauseMax)
-		pauses = append(pauses, pause)
-	}
-	return pauses
-}
-
-var rigClockSteps = append([]time.Duration{roleHolderReadTimeout, dispatchLookupBound}, takeoverPauses()...)
+var rigClockSteps = []time.Duration{roleHolderReadTimeout}
 
 type dispatchRig struct {
 	warm         *listenerDeps
@@ -101,6 +92,9 @@ func newDispatchRigOn(t *testing.T, clocked rigClock) *dispatchRig {
 	rig := &dispatchRig{warm: warm, cold: cold, database: migratedDispatchDatabase(t), deliveryLog: deliveryLog, clock: clocked.fake, sessionClock: sessionClock}
 	rig.dispatch = queueingDispatchMux(t, rig.database, listener.URL, warm.client, dispatchClock, func(input *dispatchapi.DepsInput) {
 		presentAccountToken(input, tokenFile)
+		if clocked.fake != nil {
+			input.ListenerTakeoverWindow = rigTakeoverWindow
+		}
 	})
 	return rig
 }
@@ -134,8 +128,8 @@ func listenerRigLog(t *testing.T, name string) (*logging.Logger, *cmdtest.Locked
 
 func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func(*sessionRelays)) *cmdtest.LockedBuffer {
 	t.Helper()
-	dedupeCache := dedupe.New(10 * time.Minute)
-	attemptCache := dedupe.New(5 * time.Minute)
+	dedupeCache := dedupe.New[bus.MsgKey](10 * time.Minute)
+	attemptCache := dedupe.New[bus.MsgKey](5 * time.Minute)
 	t.Cleanup(dedupeCache.Stop)
 	t.Cleanup(attemptCache.Stop)
 	met := metrics.New()
@@ -249,8 +243,84 @@ func queueingDispatchMux(
 		t.Fatalf("new Dispatch API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	t.Cleanup(dispatchapi.Register(mux, t.Context(), deps).Wait)
+	background := dispatchapi.Register(mux, t.Context(), deps)
+	t.Cleanup(background.Wait)
+	relayIntentsBeside(t, database, broker, background)
 	return mux
+}
+
+func relayIntentsBeside(t *testing.T, database *dispatchstore.Store, broker *events.Broker, background dispatchapi.Background) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		outbox.New(outbox.Deps{
+			Store: database, Broker: broker, Listen: database.Pool.Listener,
+			Intents: background.RelayIntent,
+		}).Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "Dispatch's relay of delivery intents to stop", stopped)
+	})
+}
+
+type relayTry struct {
+	attempt   rigDelivery
+	tries     int
+	lastError *string
+	claimed   bool
+}
+
+func (try relayTry) String() string {
+	session, failure, last := "", "", ""
+	if try.attempt.SessionID != nil {
+		session = *try.attempt.SessionID
+	}
+	if try.attempt.Error != nil {
+		failure = *try.attempt.Error
+	}
+	if try.lastError != nil {
+		last = *try.lastError
+	}
+	return fmt.Sprintf("attempt %s to %q (error %q, claimed %t), %d tries backed off, the last failing %q",
+		try.attempt.State, session, failure, try.claimed, try.tries, last)
+}
+
+var (
+	messageTry = `
+		select d.session_id, d.state, d.error, i.attempt_count, i.last_error, not ` + model.DeliveryClaimFreeRowSQL("d") + `
+		from message_deliveries d
+		join delivery_intents i on i.post_kind = 'message' and i.post_id = d.message_id and i.attempt = d.attempt
+		where d.message_id = $1 and d.attempt = 1`
+	mentionTry = `
+		select d.session_id, d.state, d.error, i.attempt_count, i.last_error, not ` + model.DeliveryClaimFreeRowSQL("d") + `
+		from comment_deliveries d
+		join delivery_intents i on i.post_kind = 'comment' and i.post_id = d.comment_id and i.target = d.target and i.attempt = d.attempt
+		where d.comment_id = $1 and d.target = $2 and d.attempt = 1`
+)
+
+func tried(try relayTry) bool { return try.attempt.State != "pending" || try.tries > 0 }
+
+func settled(try relayTry) bool { return try.attempt.State != "pending" }
+
+func (rig *dispatchRig) awaitTry(t *testing.T, what, query string, done func(relayTry) bool, args ...any) relayTry {
+	t.Helper()
+	var try relayTry
+	testwait.Until(t, what, func() (string, bool) {
+		try = relayTry{}
+		if err := rig.database.Pool.QueryRow(t.Context(), query, args...).Scan(
+			&try.attempt.SessionID, &try.attempt.State, &try.attempt.Error, &try.tries, &try.lastError, &try.claimed,
+		); err != nil {
+			t.Fatalf("read the first attempt of %v and its delivery intent: %v", args, err)
+		}
+		if done(try) {
+			return try.String(), true
+		}
+		return try.String() + "; " + rig.step(), false
+	})
+	return try
 }
 
 func (rig *dispatchRig) step() string {
@@ -534,7 +604,7 @@ type rigFailure struct {
 	Error string `json:"error"`
 }
 
-func (rig *dispatchRig) mention(t *testing.T, issueKey, sessionID, body string) rigDelivery {
+func (rig *dispatchRig) mention(t *testing.T, issueKey, sessionID, body string, done func(relayTry) bool) relayTry {
 	t.Helper()
 	created := rig.asHumanMovingClock(t, http.MethodPost, "/api/v1/issues/"+issueKey+"/comments", map[string]any{
 		"body":     body,
@@ -546,25 +616,7 @@ func (rig *dispatchRig) mention(t *testing.T, issueKey, sessionID, body string) 
 			sessionID, created.Code, created.Body.String())
 	}
 	comment := decodeRigBody[rigComment](t, created)
-	var settled rigDelivery
-	testwait.Until(t, "the attempt of the mention of "+sessionID+" to settle", func() (string, bool) {
-		read := rig.asHuman(t, http.MethodGet, "/api/v1/comments/"+comment.ID, nil)
-		if read.Code != http.StatusOK {
-			t.Fatalf("read the comment: status=%d body=%s", read.Code, read.Body.String())
-		}
-		stored := decodeRigBody[struct {
-			Comment rigComment `json:"comment"`
-		}](t, read).Comment
-		if len(stored.Deliveries) != 1 {
-			t.Fatalf("the comment's deliveries = %#v, want the one mention's attempt", stored.Deliveries)
-		}
-		if stored.Deliveries[0].State != "pending" {
-			settled = stored.Deliveries[0]
-			return "settled", true
-		}
-		return fmt.Sprintf("still pending: %#v; %s", stored.Deliveries[0], rig.step()), false
-	})
-	return settled
+	return rig.awaitTry(t, "the relay's try of the mention of "+sessionID, mentionTry, done, comment.ID, "session:"+sessionID)
 }
 
 func TestDispatchMentionResolvesASessionTheCacheHasNotRefilled(t *testing.T) {
@@ -573,7 +625,7 @@ func TestDispatchMentionResolvesASessionTheCacheHasNotRefilled(t *testing.T) {
 	planner := rig.registerSession(t, "ses_planner", "Planner")
 	key := rig.issueKey(t, "A mention while the cache refills")
 
-	attempt := rig.mention(t, key, planner.id, "Please take this one.")
+	attempt := rig.mention(t, key, planner.id, "Please take this one.", settled).attempt
 	if attempt.State != "sent" || attempt.Error != nil ||
 		attempt.SessionID == nil || *attempt.SessionID != planner.id {
 		t.Fatalf("the mention's attempt = %#v, want it sent to %s with no failure", attempt, planner.id)
@@ -646,13 +698,13 @@ func TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer(t *testing.T) {
 	rig.nothingRelayedTo(t, planner)
 	rig.nothingRelayedTo(t, tester)
 
-	attempt := rig.mention(t, key, planner.id, "Please take this one.")
-	if attempt.State != "failed" || attempt.Error == nil {
-		t.Fatalf("the mention's attempt = %#v, want it failed with a recorded cause", attempt)
+	try := rig.mention(t, key, planner.id, "Please take this one.", tried)
+	if try.attempt.State != "pending" || try.attempt.Error != nil || try.tries < 1 || try.lastError == nil {
+		t.Fatalf("the mention's first try: %s; want its attempt pending, no error on it, and the try backed off with a recorded cause", try)
 	}
-	if strings.HasPrefix(*attempt.Error, contracts.NoLiveSession+" ") {
-		t.Fatalf("the mention recorded %q, which Dispatch and the dashboard read as a session that has ended",
-			*attempt.Error)
+	if strings.HasPrefix(*try.lastError, contracts.NoLiveSession+" ") {
+		t.Fatalf("the mention's try recorded %q, which Dispatch and the dashboard read as a session that has ended",
+			*try.lastError)
 	}
 }
 
@@ -764,12 +816,11 @@ func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
 			t.Fatalf("message %s: status=%d body=%s", tc.session, response.Code, response.Body.String())
 		}
 		message := decodeRigBody[struct {
-			ID         string        `json:"id"`
-			Deliveries []rigDelivery `json:"deliveries"`
+			ID string `json:"id"`
 		}](t, response)
-		if len(message.Deliveries) != 1 || message.Deliveries[0].State != "queued" || message.Deliveries[0].Error != nil ||
-			message.Deliveries[0].SessionID == nil || *message.Deliveries[0].SessionID != tc.session {
-			t.Fatalf("the message's attempt = %#v, want it queued for %s with no failure", message.Deliveries, tc.session)
+		attempt := rig.awaitTry(t, "the relay to settle the message to "+tc.session, messageTry, settled, message.ID)
+		if got := attempt.attempt; got.State != "queued" || got.Error != nil || got.SessionID == nil || *got.SessionID != tc.session {
+			t.Fatalf("the message's attempt: %s; want it queued for %s with no failure", attempt, tc.session)
 		}
 
 		stored, err := rig.warm.client.JS().GetLastMsg(bus.Stream, subject)

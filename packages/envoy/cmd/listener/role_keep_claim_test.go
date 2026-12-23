@@ -128,9 +128,9 @@ func TestADrainThatEndedBetweenItsForwardAndItsConfirmLeavesTheHolderOneStoredCo
 	past := func() time.Time { return time.Now().Add(roleKeepDrainWindow + time.Minute) }
 	next := harness.config
 	next.roleKeepDrains = newRoleKeepGuards()
-	next.dedupeCache = dedupe.New(10 * time.Minute)
+	next.dedupeCache = dedupe.New[bus.MsgKey](10 * time.Minute)
 	t.Cleanup(next.dedupeCache.Stop)
-	next.attemptCache = dedupe.New(5 * time.Minute)
+	next.attemptCache = dedupe.New[bus.MsgKey](5 * time.Minute)
 	t.Cleanup(next.attemptCache.Stop)
 	next.forwardRole = record(harness.config, func() {})
 	if err := drainKeptRole(ctx, next, role, past); err != nil {

@@ -584,7 +584,7 @@ func keepRoleMessage(cfg listenerDeliveryHandlerConfig, role string, item contra
 func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, publish keptRolePublish, keep bus.Keep) (keptRoleCopy, error) {
 	item.HolderEpoch = nil
 	subject := (keptLane{role: role, keepFor: keep.For}).subject()
-	first := bus.KeptMsgID(item.DedupeKey, role)
+	first := bus.KeptMsgID(bus.MsgIDKey(item).String(), role)
 	msgID := first
 	ownSend := false
 	fail := func(err error) (keptRoleCopy, error) {
@@ -867,7 +867,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 	keptSubject := keptLane.subject()
 	lane := &roleKeepLaneCursor{cfg: cfg, role: role, holder: holder, subject: keptLane.cursorSubject(), seq: head.cursorSeq}
 	subject := contracts.LegacyAgentSubject(holder)
-	seen := func(key, recipient string) bool {
+	seen := func(key bus.MsgKey, recipient string) bool {
 		return cfg.dedupeCache.Seen(key, recipient) || cfg.attemptCache.Seen(key, recipient)
 	}
 	result := roleKeepDrainResult{}
@@ -962,7 +962,8 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		forward := handed.forwarded()
 		keptAt := keptCopyStart(stored).UnixMilli()
 		forward.KeptAt = &keptAt
-		cfg.attemptCache.Record(item.DedupeKey, holder)
+		key := bus.MsgIDKey(item)
+		cfg.attemptCache.Record(key, holder)
 		msgID := handed.msgID(subject)
 		keep := stored.Keep
 		keep.Since = keptCopyStart(stored)
@@ -973,7 +974,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			forwarded = forwardPastLateFrame(ctx, cfg, role, subject, forward, msgID, ack.Sequence)
 		}
 		if errors.Is(forwarded, errLateFrameKeyConflict) {
-			cfg.attemptCache.Clear(item.DedupeKey, holder)
+			cfg.attemptCache.Clear(key, holder)
 			if err := endCopy(stored, keptKeyConflictVerdict(&cfg, role, stored, item, judged.at, claim.forwardUnconfirmed())); err != nil {
 				result.end, err = roleKeepWriteFailed(err)
 				return result, err
@@ -981,7 +982,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			continue
 		}
 		if forwarded != nil {
-			cfg.attemptCache.Clear(item.DedupeKey, holder)
+			cfg.attemptCache.Clear(key, holder)
 			var unconfirmed uint64
 			if duplicate || claim.forwardUnconfirmed() || mayHaveStored(forwarded) {
 				unconfirmed = stored.Sequence
@@ -1128,7 +1129,7 @@ type keptCopyVerdict struct {
 	drop      keptRoleDrop
 }
 
-func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, entry session.SessionEntry, stored bus.StoredMessage, claim keptCopyClaim, now func() time.Time, seen func(key, recipient string) bool) keptCopyVerdict {
+func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, entry session.SessionEntry, stored bus.StoredMessage, claim keptCopyClaim, now func() time.Time, seen func(key bus.MsgKey, recipient string) bool) keptCopyVerdict {
 	frame, err := readRoleFrame(stored.Data)
 	if err != nil {
 		return keptCopyVerdict{step: keptCopyEnd, report: func() {

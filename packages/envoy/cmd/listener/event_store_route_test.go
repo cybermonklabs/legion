@@ -102,8 +102,8 @@ func TestOneRecordThroughTheListener(t *testing.T) {
 	route.requireCILane(t)
 	state := counts["daemon-state"]["legion_state_events"]
 	t.Logf("daemon-state through the listener: events.legion_state_events: %d owner ids, %d keyed on the envelope's event_id, %d on the content", state.Owners, state.Envelope, state.Content)
-	if state.Owners == 0 || state.Envelope != 2*state.Owners {
-		t.Errorf("control: the daemon's events keyed on the envelope's event_id count %d, want twice the %d owner ids: the route mints an event_id at each publish, and a count of none reads nothing", state.Envelope, state.Owners)
+	if state.Owners == 0 || state.Envelope != state.Owners {
+		t.Errorf("control: the daemon's events keyed on the envelope's event_id count %d, want the %d owner ids, once each: the route answers a daemon message's second send of the same bytes a duplicate, so the stream holds one envelope of it, and a count of none reads nothing", state.Envelope, state.Owners)
 	}
 	if state.Content == 0 || state.Content >= state.Owners {
 		t.Errorf("control: the daemon's events keyed on their content count %d, want more than none and fewer than the %d owner ids: the case's events of one content and two seqs", state.Content, state.Owners)
@@ -167,18 +167,27 @@ func (l *listenerSender) send(t testing.TB, s *telemetrytest.Store, publish tele
 		t.Fatalf("%s: the listener serves no route %s", publish.Path, publish.Route)
 	}
 	after := streamCountOn(t, s.JS, subjects)
+	var earlier *routedSend
+	if record.duplicate && sequence == 0 {
+		if earlier = l.storedSendOf(record.path); earlier == nil || len(earlier.msgIDs) != len(subjects) {
+			t.Fatalf("%s: %s answered duplicate, and no earlier send of it stored a message on each of %v", record.path, publish.Route, subjects)
+		}
+	}
 	var sent telemetrytest.Sent
-	for _, subject := range subjects {
+	for i, subject := range subjects {
 		sent.Stored += int(after[subject] - before[subject])
 		var held *natsgo.RawStreamMsg
 		var err error
-		if sequence != 0 {
+		switch {
+		case sequence != 0:
 			held, err = s.JS.GetMsg(streamOf(subject), sequence)
-		} else {
+		case earlier != nil:
+			held, err = heldUnder(t, s.JS, subject, earlier.msgIDs[i])
+		default:
 			held, err = s.JS.GetLastMsg(streamOf(subject), subject)
 		}
 		if err != nil {
-			t.Fatalf("%s: read back the message on %s (sequence %d, 0 for the last): %v", record.path, subject, sequence, err)
+			t.Fatalf("%s: read back the message on %s (sequence %d, 0 for the last or a duplicate's): %v", record.path, subject, sequence, err)
 		}
 		var envelope contracts.Envelope
 		if err := json.Unmarshal(held.Data, &envelope); err != nil {
@@ -402,42 +411,72 @@ func (l *listenerSender) sendsOf(path string) []routedSend {
 	return sends
 }
 
+func (l *listenerSender) storedSendOf(path string) *routedSend {
+	for i := range l.sends {
+		if l.sends[i].path == path && !l.sends[i].duplicate {
+			return &l.sends[i]
+		}
+	}
+	return nil
+}
+
+func heldUnder(t testing.TB, js natsgo.JetStreamContext, subject, msgID string) (*natsgo.RawStreamMsg, error) {
+	t.Helper()
+	if msgID == "" {
+		return nil, fmt.Errorf("the earlier send's copy on %s carries no Nats-Msg-Id, so no duplicate names it", subject)
+	}
+	for _, message := range streamMessages(t, js, streamOf(subject)) {
+		if message.Subject == subject && message.Header.Get(natsgo.MsgIdHdr) == msgID {
+			return message, nil
+		}
+	}
+	return nil, fmt.Errorf("the stream holds no message on %s under Nats-Msg-Id %q", subject, msgID)
+}
+
 func (l *listenerSender) requireDaemonRoute(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
+	const subject, key = "notifications.legion.lg.state", "legion-outbox:31:1767225600000000"
 	sends := l.sendsOf(filepath.Join("daemon-state", "01-three-events.json"))
 	if len(sends) != 2 {
 		t.Fatalf("daemon-state's state message went through the listener %d times, want twice", len(sends))
 	}
-	keyed := map[string]routedSend{}
 	for i, send := range sends {
 		t.Logf("daemon-state/01-three-events.json, send %d: POST /v1/messages/publish answered duplicate %t, stored %d, event id %v, stamped sender %+v", i+1, send.duplicate, send.stored, eventIDs(send.envelopes), send.stamped)
-		if send.duplicate || send.stored != 1 || len(send.envelopes) != 1 {
-			t.Errorf("daemon-state/01-three-events.json, send %d: answered duplicate %t and stored %d of %d envelopes, want duplicate false and one stored: the route mints an event_id at each request", i+1, send.duplicate, send.stored, len(send.envelopes))
-			continue
-		}
-		keyed[send.envelopes[0].EventID] = send
 	}
-	var held []contracts.Envelope
+	first, second := sends[0], sends[1]
+	if first.duplicate || first.stored != 1 || len(first.envelopes) != 1 {
+		t.Fatalf("daemon-state/01-three-events.json, send 1: answered duplicate %t and stored %d of %d envelopes, want duplicate false and one stored", first.duplicate, first.stored, len(first.envelopes))
+	}
+	if !second.duplicate || second.stored != 0 {
+		t.Errorf("daemon-state/01-three-events.json, send 2: answered duplicate %t and stored %d, want a duplicate that stores none: the same bytes under %s are the message the first send stored", second.duplicate, second.stored, key)
+	} else if len(second.envelopes) != 1 || second.envelopes[0].EventID != first.envelopes[0].EventID {
+		t.Errorf("daemon-state/01-three-events.json, send 2: the duplicate names the stored envelopes %v, want the first send's %s", eventIDs(second.envelopes), first.envelopes[0].EventID)
+	}
+	type heldCopy struct {
+		envelope contracts.Envelope
+		msgID    string
+	}
+	var held []heldCopy
 	for _, message := range streamMessages(t, store.JS, bus.Stream) {
 		var envelope contracts.Envelope
-		if json.Unmarshal(message.Data, &envelope) == nil && message.Subject == "notifications.legion.lg.state" && envelope.DedupeKey == "legion-outbox:31" {
-			held = append(held, envelope)
+		if json.Unmarshal(message.Data, &envelope) == nil && message.Subject == subject && envelope.DedupeKey == key {
+			held = append(held, heldCopy{envelope: envelope, msgID: message.Header.Get(natsgo.MsgIdHdr)})
 		}
 	}
-	if len(held) != 2 || len(keyed) != 2 {
-		t.Errorf("the stream holds %d envelopes under the daemon's dedupe key legion-outbox:31, with event ids %v, and the two sends answered %d event ids; want two of each", len(held), eventIDs(held), len(keyed))
+	if len(held) != 1 {
+		t.Fatalf("the stream holds %d envelopes under the daemon's dedupe key %s, want the first send's one", len(held), key)
 	}
-	for _, envelope := range held {
-		send, ok := keyed[envelope.EventID]
-		if !ok {
-			t.Errorf("the stream holds envelope %s under legion-outbox:31, which neither send answered", envelope.EventID)
-			continue
-		}
-		if !reflect.DeepEqual(envelope.Sender, send.stamped) {
-			t.Errorf("the stored envelope %s carries sender %+v, want the sender the route stamped, %+v", envelope.EventID, envelope.Sender, send.stamped)
-		}
-		t.Logf("the stream holds envelope %s under legion-outbox:31: source %q, which the route gave it, and sender %+v, the one the route stamped", envelope.EventID, envelope.Source, envelope.Sender)
+	stored := held[0]
+	if stored.envelope.EventID != first.envelopes[0].EventID {
+		t.Errorf("the stream holds envelope %s under %s, want the first send's, %s", stored.envelope.EventID, key, first.envelopes[0].EventID)
 	}
+	if !reflect.DeepEqual(stored.envelope.Sender, first.stamped) {
+		t.Errorf("the stored envelope %s carries sender %+v, want the sender the first send's route stamped, %+v", stored.envelope.EventID, stored.envelope.Sender, first.stamped)
+	}
+	if want := bus.ForwardMsgID(bus.MsgIDKey(stored.envelope).String(), subject); stored.msgID != want || !strings.HasPrefix(stored.msgID, key+"#") {
+		t.Errorf("the stored envelope %s is under Nats-Msg-Id %q, want %q: its key, a hash of its content and its subject", stored.envelope.EventID, stored.msgID, want)
+	}
+	t.Logf("the stream holds envelope %s under %s, Nats-Msg-Id %s: source %q, which the route gave it, and sender %+v, the one the route stamped", stored.envelope.EventID, key, stored.msgID, stored.envelope.Source, stored.envelope.Sender)
 	seq10 := l.sendsOf(filepath.Join("daemon-state", "02-same-content-new-seq.json"))
 	if len(seq10) != 2 {
 		t.Fatalf("daemon-state's message of one content and a new seq went through the listener %d times, want twice", len(seq10))

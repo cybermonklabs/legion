@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -50,7 +51,7 @@ func decideConsumerCopy(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 			cfg.logger.DeliveryLog(slog.LevelWarn, consumerCopyUnheldLine, sessionID, item.Topic, item.EventID, "last_delivery",
 				slog.String("reason", "last_delivery"), slog.Uint64("delivered", metadata.NumDelivered))
 		} else if cfg.deferredUnplaceable.holdForConsumer(metadata.Sequence.Stream) {
-			cfg.attemptCache.Clear(item.DedupeKey, sessionID)
+			cfg.attemptCache.Clear(bus.MsgIDKey(item), sessionID)
 			cfg.messagesNAKed.Inc()
 			message.finalizeAfter(cfg.copyHold())
 			return

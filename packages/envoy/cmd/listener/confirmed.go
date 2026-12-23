@@ -72,13 +72,18 @@ func forwardRefused(err error) bool {
 }
 
 func (d *listenerDeps) confirm(item contracts.Envelope, sessionID string, sequence uint64) {
-	d.confirmed.RecordStored(item.DedupeKey, sessionID, sequence)
-	d.confirmed.RecordForward(forwardRequest(item), sessionID, sequence)
-	d.delivery.dedupeCache.Record(item.DedupeKey, sessionID)
+	key := bus.MsgIDKey(item)
+	d.confirmed.RecordStored(key, sessionID, sequence)
+	d.confirmed.RecordForward(forwardRequestOf(item, key), sessionID, sequence)
+	d.delivery.dedupeCache.Record(key, sessionID)
 }
 
 func forwardRequest(item contracts.Envelope) string {
-	return strings.Join([]string{item.Source, item.SourceSession, item.Topic, item.DedupeKey}, "\x00")
+	return forwardRequestOf(item, bus.MsgIDKey(item))
+}
+
+func forwardRequestOf(item contracts.Envelope, key bus.MsgKey) string {
+	return strings.Join([]string{item.Source, item.SourceSession, item.Topic, key.String()}, "\x00")
 }
 
 type roleSend struct {
@@ -422,7 +427,7 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 			s.delivered(sendSkipped, s.shown, s.holder)
 		}
 	case forwardRepeat:
-		seq, recorded := s.d.confirmed.Stored(s.item.DedupeKey, s.holder)
+		seq, recorded := s.d.confirmed.Stored(bus.MsgIDKey(s.item), s.holder)
 		if !recorded {
 			return false
 		}

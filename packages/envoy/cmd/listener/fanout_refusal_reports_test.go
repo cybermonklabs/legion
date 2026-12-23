@@ -149,13 +149,13 @@ func TestTheFanoutReportsItsOwnRefusalsForTheSessionsItDeliversTo(t *testing.T) 
 			} else if len(exceptions) != 0 {
 				t.Fatalf("the exception lane carried %d exceptions, want none", len(exceptions))
 			}
-			if harness.config.dedupeCache.Seen(item.DedupeKey, sessionID) {
+			if harness.config.dedupeCache.Seen(bus.MsgIDKey(item), sessionID) {
 				t.Fatalf("the fan-out recorded %s as having taken a message it was refused", sessionID)
 			}
 			if logs := harness.logs.String(); !strings.Contains(logs, tc.wantLog) {
 				t.Fatalf("the fan-out never logged %q:\n%s", tc.wantLog, logs)
 			}
-			if got := harness.config.attemptCache.Seen(item.DedupeKey, sessionID); got != tc.wantAttempt {
+			if got := harness.config.attemptCache.Seen(bus.MsgIDKey(item), sessionID); got != tc.wantAttempt {
 				t.Fatalf("an attempt record of %s is there: %t, want %t", sessionID, got, tc.wantAttempt)
 			}
 		})
@@ -184,7 +184,7 @@ func TestTheFanoutRecordsARecipientItCannotReachBeforeItsException(t *testing.T)
 	message := marshalListenerEnvelope(t, item)
 	harness.coreHandler(&natsgo.Msg{Data: message})
 	requireFanoutException(t, exceptionFramesThroughMarker(t, harness.client, probe, topic), item, sessionID)
-	if !harness.config.attemptCache.Seen(item.DedupeKey, sessionID) {
+	if !harness.config.attemptCache.Seen(bus.MsgIDKey(item), sessionID) {
 		t.Fatalf("the fan-out published the exception of %s and recorded no attempt for it: every redelivery inside the window raises another", sessionID)
 	}
 
@@ -237,7 +237,7 @@ func TestTheFanoutReportsARefusalOfASessionOnConsumerDelivery(t *testing.T) {
 			if reasons := deliveryExceptionsFor(t, rig.harness.client, exceptions, topic, relayed); len(reasons) != 1 || reasons[0] != "delivery_failed" {
 				t.Fatalf("the exception lanes carried %v for the session on consumer delivery, want one delivery_failed: its relay judges nothing, so the fan-out reports the refusal", reasons)
 			}
-			if rig.harness.config.attemptCache.Seen(item.DedupeKey, relayed) {
+			if rig.harness.config.attemptCache.Seen(bus.MsgIDKey(item), relayed) {
 				t.Fatalf("the fan-out recorded an attempt for %s, which it handed the message to nobody for", relayed)
 			}
 		})
@@ -265,7 +265,7 @@ func TestTheRelaySendsAFollowedTopicTheDurablePathAlsoReads(t *testing.T) {
 		t.Fatalf("store the message: %v", err)
 	}
 	awaitFanoutFinished(t, rig, durable, ack.Sequence)
-	if rig.harness.config.attemptCache.Seen(item.DedupeKey, relayed) || rig.harness.config.dedupeCache.Seen(item.DedupeKey, relayed) {
+	if rig.harness.config.attemptCache.Seen(bus.MsgIDKey(item), relayed) || rig.harness.config.dedupeCache.Seen(bus.MsgIDKey(item), relayed) {
 		t.Fatalf("the fan-out recorded the message for %s, which it never sent it", relayed)
 	}
 
@@ -302,7 +302,7 @@ func TestTheFanoutSkipsAMessageOnAFollowedTopicAsAnEchoOfTheSessionThatPublished
 	awaitFanoutFinished(t, rig, durable, ack.Sequence)
 
 	for _, sessionID := range []string{sender, other} {
-		if rig.harness.config.dedupeCache.Seen(item.DedupeKey, sessionID) || rig.harness.config.attemptCache.Seen(item.DedupeKey, sessionID) {
+		if rig.harness.config.dedupeCache.Seen(bus.MsgIDKey(item), sessionID) || rig.harness.config.attemptCache.Seen(bus.MsgIDKey(item), sessionID) {
 			t.Fatalf("the fan-out recorded %s, which it handed the message to nobody for", sessionID)
 		}
 	}

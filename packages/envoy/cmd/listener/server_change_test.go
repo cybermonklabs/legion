@@ -35,6 +35,7 @@ const (
 	serverChangeReplicas = 3
 
 	serverChangeSendInterval          = 250 * time.Millisecond
+	serverChangeMinimumSending        = time.Minute
 	serverChangeDisruptionsOfEachKind = 2
 	serverChangeGateWindow            = 1500 * time.Millisecond
 	serverChangeReconnectWait         = 2 * time.Second
@@ -198,7 +199,8 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 	}
 	s.quietSending(t)
 	disruptions := map[bool]int{}
-	for round := 0; disruptions[true] < serverChangeDisruptionsOfEachKind || disruptions[false] < serverChangeDisruptionsOfEachKind; round++ {
+	for round := 0; time.Since(sendStart) < serverChangeMinimumSending ||
+		disruptions[true] < serverChangeDisruptionsOfEachKind || disruptions[false] < serverChangeDisruptionsOfEachKind; round++ {
 		lameDuck := round%2 == 0
 		s.disrupt(t, lameDuck)
 		disruptions[lameDuck]++

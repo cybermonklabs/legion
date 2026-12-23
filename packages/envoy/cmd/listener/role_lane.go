@@ -59,8 +59,8 @@ func envelopeHolderEpoch(epoch uint64) *int64 {
 }
 
 func (f roleForward) msgID(subject string) string {
-	if contracts.DedupeKeyNamesTheUpstreamEvent(f.item) {
-		return bus.ForwardMsgID(contracts.RoleForwardDedupeKey(f.item, f.sessionID), subject)
+	if bus.KeyNamesTheMessage(f.item) {
+		return bus.ForwardMsgID(bus.MsgIDKey(f.forwarded()).String(), subject)
 	}
 	return bus.ForwardMsgID(f.item.EventID, subject)
 }
@@ -122,7 +122,7 @@ func lateForwardFailure(cfg listenerDeliveryHandlerConfig, forward roleForward, 
 
 func refreshStaleRoleForward(cfg listenerDeliveryHandlerConfig, forward roleForward) (roleForward, bool) {
 	item := forward.item
-	cfg.attemptCache.Clear(item.DedupeKey, forward.sessionID)
+	cfg.attemptCache.Clear(bus.MsgIDKey(item), forward.sessionID)
 	cfg.logger.LogEvent(slog.LevelInfo, "listener role forward resolves its role's holder again: its resolution is too old to forward on",
 		slog.String("event_id", item.EventID),
 		slog.String("session_id", forward.sessionID),

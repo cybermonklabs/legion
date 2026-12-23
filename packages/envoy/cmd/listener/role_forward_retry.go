@@ -58,12 +58,12 @@ type pastWithdrawn struct {
 
 func (p pastWithdrawn) forward(forwarded contracts.Envelope, holder, subject string) (contracts.Envelope, string) {
 	if p.msgID == "" {
-		return forwarded, bus.ForwardMsgID(forwarded.DedupeKey, subject)
+		return forwarded, bus.ForwardMsgID(bus.MsgIDKey(forwarded).String(), subject)
 	}
 	if holder == p.holder {
 		return p.frame, p.msgID
 	}
-	return p.frame, bus.ForwardMsgID(p.frame.DedupeKey, subject)
+	return p.frame, bus.ForwardMsgID(bus.MsgIDKey(p.frame).String(), subject)
 }
 
 func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Envelope, stored bus.StoredMessage, withdrawn, answered bool) {

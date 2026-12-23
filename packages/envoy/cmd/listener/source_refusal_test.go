@@ -273,6 +273,17 @@ func TestTheSendRouteTakesDispatchsSourceFromDispatchAlone(t *testing.T) {
 			})
 		})
 
+		t.Run("source legion-daemon from any caller is refused 400 naming source, and its request line records the 400 and source legion-daemon", func(t *testing.T) {
+			for _, caller := range []struct{ name, token string }{{"the shared token", shared}, {"Dispatch's own principal", dispatch}} {
+				refused := send(t, bearerPost("/v1/messages/send", caller.token, body(t, target, "legion-daemon", nil)))
+				requireRefusalNaming(t, "a send as source legion-daemon on "+caller.name, refused.status, refused.raw, http.StatusBadRequest, "source")
+				assertRecordFields(t, refused.line, map[string]any{
+					"msg": "listener send", "level": "WARN", "outcome": string(outcomeInvalidRequest),
+					"status": float64(http.StatusBadRequest), "source": "legion-daemon", "target_session": target,
+				})
+			}
+		})
+
 		t.Run("a send marked with a role from a caller that is not Dispatch is refused naming role first", func(t *testing.T) {
 			refused := send(t, bearerPost("/v1/messages/send", shared, body(t, target, "dispatch", map[string]any{"role": "source-refusal-role"})))
 			requireRefusalNaming(t, "a send as source dispatch marked with a role on the shared token", refused.status, refused.raw, http.StatusForbidden, "role")

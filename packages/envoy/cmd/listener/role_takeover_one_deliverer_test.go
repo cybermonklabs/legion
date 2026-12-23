@@ -641,8 +641,8 @@ func newRelayBench(b *testing.B) *relayBench {
 	if err := sessions.WaitForCacheReady(ready); err != nil {
 		b.Fatalf("wait for the session registry's cache: %v", err)
 	}
-	dedupeCache := dedupe.New(10 * time.Minute)
-	attemptCache := dedupe.New(5 * time.Minute)
+	dedupeCache := dedupe.New[bus.MsgKey](10 * time.Minute)
+	attemptCache := dedupe.New[bus.MsgKey](5 * time.Minute)
 	b.Cleanup(dedupeCache.Stop)
 	b.Cleanup(attemptCache.Stop)
 	met := metrics.New()
