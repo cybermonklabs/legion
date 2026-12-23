@@ -52,8 +52,6 @@ func TestTurnOutcomeAfterIssueCloseNamesTheRetiredClaim(t *testing.T) {
 	}
 }
 
-// outcomeRetireLog stops the claim at the warning after caller authentication and before the
-// machine decides the outcome. The out-of-range status is only the seam for the ordering.
 type outcomeRetireLog struct {
 	slog.Handler
 	retire func()

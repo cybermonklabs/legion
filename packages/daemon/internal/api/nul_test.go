@@ -20,16 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// PostgreSQL refuses a NUL and a byte that is not UTF-8 in text (SQLSTATE 22021), and a \u0000
-// escape in jsonb (22P05). Text the daemon stores from a worker, a runtime or a fact is stored
-// with U+FFFD in their place instead, and the write that carries it is taken. A request body that
-// holds a NUL is refused by the API's decoder before its route reads it (decodeJSON), so a test of
-// such a route hands the fact or the event the route would build to the daemon below the API.
-// Every test here writes through the harness's store, which store.Open built.
-
-// storeRefusal is the server's refusal of a statement in err's chain, and "" when err carries
-// none. A launch the runtime refused answers an error whatever the store did with the claim; what
-// this tells apart is a write of the claim the store refused.
 func storeRefusal(err error) string {
 	var refused *pgconn.PgError
 	if errors.As(err, &refused) {
@@ -38,7 +28,6 @@ func storeRefusal(err error) string {
 	return ""
 }
 
-// storableText fails the test unless got is text PostgreSQL takes: valid UTF-8 with no NUL.
 func storableText(t *testing.T, what, got string) {
 	t.Helper()
 	if !utf8.ValidString(got) || strings.ContainsRune(got, 0) {
@@ -46,9 +35,6 @@ func storableText(t *testing.T, what, got string) {
 	}
 }
 
-// refusedStart is a phase worker's claim on issue whose every launch the runtime refused with
-// refusal, created and launched as the harness's launchIn does, and the claim the store holds for
-// it once the launch budget ran out.
 func refusedStart(t *testing.T, h *harness, issue string, refusal error) supervise.Claim {
 	t.Helper()
 	token, err := claim.NewToken(testProject, issue, claim.RoleImplementer)
@@ -150,12 +136,8 @@ func TestAMegabyteStartRefusalWithNULIsStoredBoundedTo2048Runes(t *testing.T) {
 	}
 }
 
-// plantedQueryToken is a credential a far side's text carries in a URL's query, which the claim
-// and the store keep the text without (storetext.FarSideText).
 const plantedQueryToken = "planted-query-token-5c1e"
 
-// listedClaim is token's claim as the operator's listing answers it: the machine's own claim, as
-// GET /legion/v1/operator/claims serves it.
 func listedClaim(t *testing.T, h *harness, token claim.Token) OperatorClaim {
 	t.Helper()
 	recorder := h.operator(http.MethodGet, "/legion/v1/operator/claims", nil)
@@ -220,8 +202,6 @@ func TestADeathDetailWithNULAndAnInvalidByteIsStoredWithReplacementCharacters(t 
 	}
 }
 
-// phaseFinishedSummaries is the summary of each phase-finished notice of role's completion on
-// issue queued in the outbox, in no order.
 func phaseFinishedSummaries(t *testing.T, h *harness, issue string, role claim.Role) []string {
 	t.Helper()
 	rows, err := h.store.Pool().Query(h.ctx, `select payload->>'summary' from outbox

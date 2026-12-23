@@ -301,6 +301,17 @@ bun_build(
     ],
 )
 
+# keep
+bun_build(
+    name = "envoy_image_web_dist",
+    srcs = _BUILD_DATA,
+    env = {"DISPATCH_BUILD": "bazel"},
+    memory = 5600,
+    out_dir = "web/dist",
+    script = "build:web",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
 dispatch_web_build(
     name = "legacy_web_dist",
     testonly = True,

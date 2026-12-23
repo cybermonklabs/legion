@@ -51,14 +51,10 @@ import (
 func TestAHeldStartWhoseAgentAReadyTaskHeldIsStartedWhenTheAgentIsFree(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// uNeeds is what u needs: none puts its first step past every join.
-		uNeeds []string
-		// pointSpent has a's start work point fire while h still holds x, before the fact (a held
-		// longer ago than the start bound); otherwise the point is still due at the fact.
+		name       string
+		uNeeds     []string
 		pointSpent bool
-		// joinEnds ends u's join after the settle, as the outbox's task_branch row would.
-		joinEnds bool
+		joinEnds   bool
 	}{
 		{name: "u starts with no join in the settle, a's work point spent", pointSpent: true},
 		{name: "u waits for its join, a's work point spent", uNeeds: []string{"n"}, pointSpent: true, joinEnds: true},
@@ -104,8 +100,6 @@ func TestAHeldStartWhoseAgentAReadyTaskHeldIsStartedWhenTheAgentIsFree(t *testin
 				assertWaits(t, tasksOf(t, f.pool, f.engine, key), "a", stepPlace(1), record.StepWaitAgent)
 			}
 
-			// h's step leaves x with no fact of the issue, and n's tester's pass stands on its row
-			// while n waits for attestation.
 			seedRecord(t, f.pool, func(tx pgx.Tx) error {
 				ctx, records := t.Context(), record.NewStore()
 				stored, err := records.Plan(ctx, tx, key, f.issue.Generation)
@@ -145,7 +139,6 @@ func TestAHeldStartWhoseAgentAReadyTaskHeldIsStartedWhenTheAgentIsFree(t *testin
 			t.Logf("before the fact: %s", heldReleaseRows(t, f, tasks))
 			logged.Reset()
 
-			// The one fact: it writes the issue's record and nothing else, and its settle passes n.
 			applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
 				return f.engine.store.DeleteHandover(ctx, tx, key)
 			})
@@ -170,9 +163,6 @@ func TestAHeldStartWhoseAgentAReadyTaskHeldIsStartedWhenTheAgentIsFree(t *testin
 				logged.Reset()
 			}
 
-			// Every point the workflow core scheduled for this issue due within 4000 s after the
-			// fact: on #10082 a's work point when it is still due (900 s), its controller point
-			// (1880 s) and outage point (3760 s), and u's points; on main none.
 			tick = tick.Add(4000 * time.Second)
 			t.Logf("points run %s after the fact (%s after a's hold): %v", 4000*time.Second, tick.Sub(heldAt), heldReleaseDuePoints(t, f.pool, f.engine, key))
 			tasks = tasksOf(t, f.pool, f.engine, key)
@@ -192,11 +182,6 @@ func TestAHeldStartWhoseAgentAReadyTaskHeldIsStartedWhenTheAgentIsFree(t *testin
 	}
 }
 
-// heldReleaseStart has task of the fixture's issue come to its first step, running, in a fact whose
-// start of that step, as role, reads its agent as busy or free as the engine's start does
-// (coreWait's act, which exists on #10082 alone), with the issue written where its tasks then put
-// it (putScope), as a move writes it: #10082's busy read takes the running steps at the issue's
-// copy of its phase (record.RunningSteps), which stands at no step while every task waits.
 func heldReleaseStart(t *testing.T, f *attestationFixture, task string, role claim.Role) {
 	t.Helper()
 	factTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -229,8 +214,6 @@ func heldReleaseStart(t *testing.T, f *attestationFixture, task string, role cla
 	})
 }
 
-// heldReleaseRows says where each task of tasks stands and how many starts of the implementer the
-// outbox holds of a, u and h.
 func heldReleaseRows(t *testing.T, f *attestationFixture, tasks map[string]record.PlanTask) string {
 	t.Helper()
 	var rows []string

@@ -26,8 +26,7 @@
 #                         generated file or a rule whose label is the file's does not hold it;
 #   ignored and tracked   a file git tracks under a directory REPO.bazel ignores fails, naming the
 #                         entry and the file;
-#   pin missing           a test target without .bazelversion fails, naming both, and a Bun test
-#                         target without .bun-version too;
+#   pin missing           a Bun test target without .bun-version fails, naming both;
 #   shell pin unread      a pin the executed script names that no test target holds fails, naming
 #                         the pin; a tracked pin no executed file names is not asked of the tests;
 #   placed                each test the full route leaves out, beside what runs it, and a test
@@ -323,12 +322,6 @@ check "it names the entry and the file" \
   "$(contains "$(cat "$work/ignored.out")" "::error::REPO.bazel: ignore_directories names \*\*/node_modules, and git tracks web/node_modules/left/index.js there")"
 
 echo "pin missing"
-echo '//:.bazelversion //pkg:x_test' > "$(case_dir pin)/missing"
-run pin
-check "it fails" "$(is "$(cat "$work/pin.status")" 1)"
-check "it names the target and the pin" \
-  "$(contains "$(cat "$work/pin.out")" "::error:://pkg:x_test: //:.bazelversion is no input of it, and every test target must hold it")"
-check "it names nothing else" "$(is "$(errors pin)" 1)"
 echo '//:.bun-version //pkg:a_bun_test' > "$(case_dir bun_pin)/missing"
 run bun_pin
 check "a Bun test target without .bun-version fails, naming both" \

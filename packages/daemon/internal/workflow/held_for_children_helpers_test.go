@@ -16,18 +16,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// errReaderRolledBack ends the transaction of a reader the table runs (rolledBack).
 var errReaderRolledBack = errors.New("the reader's transaction is rolled back")
 
-// outboxReader is what reads the outbox (queuedSince, lastOutboxID): the pool, or a transaction,
-// which reads the rows it queued itself.
 type outboxReader interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// queuedSince is each outbox row q reads queued after mark, of any issue, oldest first, decoded as
-// the outbox decodes it.
 func queuedSince(ctx context.Context, q outboxReader, mark int64) ([]heldRow, error) {
 	rows, err := q.Query(ctx, `select id, kind, issue, payload from outbox where id > $1 order by id`, mark)
 	if err != nil {
@@ -49,7 +44,6 @@ func queuedSince(ctx context.Context, q outboxReader, mark int64) ([]heldRow, er
 	return queued, rows.Err()
 }
 
-// queuedOn is the payload of each of queued that is queued on LEGION-208 and is a P, oldest first.
 func queuedOn[P record.OutboxPayload](queued []heldRow) []P {
 	var on []P
 	for _, row := range queued {
@@ -60,7 +54,6 @@ func queuedOn[P record.OutboxPayload](queued []heldRow) []P {
 	return on
 }
 
-// roleMessagesSince is each role message queued on LEGION-208 after mark, as "role: body".
 func roleMessagesSince(t *testing.T, pool *pgxpool.Pool, mark int64) []string {
 	t.Helper()
 	queued, err := queuedSince(t.Context(), pool, mark)
@@ -74,22 +67,12 @@ func roleMessagesSince(t *testing.T, pool *pgxpool.Pool, mark int64) []string {
 	return told
 }
 
-// rigWrite is one write a row of the table makes in a fact's transaction (retroRig.written).
 type rigWrite func(ctx context.Context, tx pgx.Tx) (intake.Result, error)
 
-// applying is the write of fact as the engine applies it (Engine.Apply), its request judged on the
-// record as the fact reads it (requestRefusal).
 func (r *retroRig) applying(fact intake.Fact) rigWrite {
 	return func(ctx context.Context, tx pgx.Tx) (intake.Result, error) { return r.engine.Apply(ctx, tx, fact) }
 }
 
-// written is what writes, made in order, each in a fact of its own that settles once it is made
-// (Engine.SettleFact), leave of key in r's store, in one transaction that is then rolled back, so
-// nothing they write stays for the next row: the refusal code of each; where key then stands
-// (record.StandsAt), in which phase, held for which reason, at which generation and status, and
-// the status Dispatch shows it in; and each outbox row they queued, of any issue (comparedRows). The
-// rows' texts are no part of it: the text that names what a held parent waits before names the
-// phase its hold is from (intake.HeldParentWaitsBefore), which is the one difference of the lines.
 func (r *retroRig) written(t *testing.T, key string, writes ...rigWrite) string {
 	t.Helper()
 	var got string
@@ -129,11 +112,6 @@ func (r *retroRig) written(t *testing.T, key string, writes ...rigWrite) string 
 	return got
 }
 
-// comparedRows is each of queued as the rows of two writes are compared (retroRig.written):
-// its issue and kind, then, for a notice, its kind, role and phase; for a supervise row, its op,
-// role, phase and the run of the retro it starts; for a Dispatch status, the status it writes; for
-// a step record, its place and role and whether it ends the step, with how; for a role message, its
-// role; and for a merge-forward message, its role and step.
 func comparedRows(queued []heldRow) []string {
 	compared := make([]string, 0, len(queued))
 	for _, row := range queued {
@@ -165,11 +143,7 @@ func comparedRow(queued heldRow) string {
 	return row
 }
 
-// withAsk is pr holding ask as its record's merge forward.
 func withAsk(pr record.PullRequest, ask record.MergeForward) record.PullRequest {
 	pr.MergeForward = &ask
 	return pr
 }
-
-// The claims reads, each the store's own with retriedProject in SQL, as the daemon's supervisor
-// reads them (internal/daemon's supervisor).

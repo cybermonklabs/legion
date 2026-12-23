@@ -15,19 +15,13 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	legionclaim "github.com/sjawhar/legion/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
+	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/reopenreport"
 )
 
-// newReopenedReportCommand is `legion reopened-report`, the controller's read of the requests it
-// made for new work on merged issues (D17): for each issue --issue names, the row
-// reopenreport.Read reads from Dispatch with the controller's own Dispatch credential, which
-// --config's controller.yaml names. It writes nothing anywhere. A call with no --config, no
-// --issue, an --issue that is no issue key or a positional word is a usage error, and asks
-// Dispatch nothing.
 func newReopenedReportCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "reopened-report --config <controller.yaml> --issue <KEY>...",
@@ -53,12 +47,6 @@ func newReopenedReportCommand(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-// runReopenedReport reads each issue's row and prints the report (writeReopenedReport). It exits
-// 1 where a row could not be read, and 0 where every row could, a pending row among them. A file
-// it cannot read, or one that names no Dispatch credential it can use, reads nothing: the refusal
-// goes to stderr through the URL rule (printRefusal), and the report prints its unknown line with
-// every total UNKNOWN, so no total reads as a count of zero. getenv is the environment the broker
-// route reads this machine's identity from (reopenedReportReader).
 func runReopenedReport(ctx context.Context, configPath string, issues []string, getenv func(string) string, stdout, stderr io.Writer) int {
 	reader, err := reopenedReportReader(configPath, getenv)
 	if err != nil {
@@ -79,12 +67,6 @@ func runReopenedReport(ctx context.Context, configPath string, issues []string, 
 	return 0
 }
 
-// reopenedReportReader is the Dispatch client of the controller's file at configPath, read as
-// `legion controller start` reads it (loadControllerConfig): the strict operator-side loader, and
-// then exactly one credential, the bearer `dispatch_token_file` points at, or this machine's own
-// identity traded at the secrets broker (`dispatch_token_broker`, reopenedReportBroker). A file
-// with no `dispatch_url`, or one that names neither credential, is refused: the report reads only
-// Dispatch. Its reads go over http.DefaultTransport, which both transports take for a nil base.
 func reopenedReportReader(configPath string, getenv func(string) string) (*dispatch.HTTPClient, error) {
 	cfg, err := loadControllerConfig(configPath, "")
 	if err != nil {
@@ -109,10 +91,6 @@ func reopenedReportReader(configPath string, getenv func(string) string) (*dispa
 	return nil, errors.New("dispatch_url is configured with no Dispatch credential: set dispatch_token_file, or dispatch_token_broker: true where this machine proves an identity of its own")
 }
 
-// reopenedReportBroker is the broker client of the controller's `dispatch_token_broker` route
-// (machineBrokerTrade), under a session name of the report's own, new on every run. Its token
-// transport trades at the first request and signs each request's proof
-// (cipherclient.NewTokenTransport).
 func reopenedReportBroker(getenv func(string) string) (*cipherclient.Client, error) {
 	trade, err := machineBrokerTrade(getenv, "legion-reopened-report-"+uuid.NewString(),
 		"the report trades this machine's own identity", "the report's")
@@ -122,15 +100,6 @@ func reopenedReportBroker(getenv func(string) string) (*cipherclient.Client, err
 	return trade.client, nil
 }
 
-// writeReopenedReport prints rows, one fact a line, each line its name, then the issue, then its
-// values: `row` and the category; `start`, the accepted todo's seq= and at=; `change`, the
-// generation; `end`, `merged` with pull_request= and at=, `no_pull_request` with at=, or `open`
-// for a pending row; `version`, each version in the interval, with number=, the quoted actor=,
-// at= and checks=, each check block it changed as its quoted id:change, or none; `withdrawal`,
-// with request=, at= and the quoted reason=; and `unread`, each read that failed, quoted. A value
-// it did not read is UNKNOWN. Then `total` for each category, with its count and its issues, and
-// `assessed`, the count of ended rows that could be read, which the count of
-// instruction_not_followed is over.
 func writeReopenedReport(w io.Writer, rows []reopenreport.Row) {
 	for _, row := range rows {
 		writeReopenedRow(w, row)
@@ -149,10 +118,6 @@ func writeReopenedReport(w io.Writer, rows []reopenreport.Row) {
 	fmt.Fprintf(w, "assessed %d\n", assessed)
 }
 
-// writeReopenedRow prints one row's lines (writeReopenedReport). The actor, each check block's id
-// and the reason are Dispatch's text, so each is quoted (strconv.Quote), and none of them puts a
-// control character on the operator's terminal. What it read failing quotes Dispatch's own words,
-// which can name Dispatch's URL, so each passes the URL rule.
 func writeReopenedRow(w io.Writer, row reopenreport.Row) {
 	key := row.Issue
 	fmt.Fprintf(w, "row %s %s\n", key, row.Category)
@@ -195,8 +160,6 @@ func writeReopenedRow(w io.Writer, row reopenreport.Row) {
 	}
 }
 
-// writeUnknownReopenedReport is the report of a run that read nothing: its unknown line with the
-// code of what kept it from reading, every total UNKNOWN, and assessed UNKNOWN.
 func writeUnknownReopenedReport(w io.Writer, code string) {
 	fmt.Fprintf(w, "unknown %s\n", code)
 	for _, category := range reopenreport.Categories {
@@ -205,8 +168,6 @@ func writeUnknownReopenedReport(w io.Writer, code string) {
 	fmt.Fprintf(w, "assessed %s\n", unknownCount)
 }
 
-// reportTime is a moment as the report prints it: UTC, RFC 3339, with the fraction of a second
-// Dispatch gave and none where it gave none.
 func reportTime(at time.Time) string {
 	return at.UTC().Format(time.RFC3339Nano)
 }
