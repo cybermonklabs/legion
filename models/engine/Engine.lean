@@ -18,7 +18,6 @@ import Engine.V6Controls
 #print axioms Engine.V7.noControllerObligation
 #print axioms Engine.V7.projectsWorldStep
 #print axioms Engine.V7.backoffIsCapped
-#print axioms Engine.V7.r9A_engineOwnedDutyDischarged
 #print axioms Engine.V7.r9A_personAnswerEnablesWake
 #print axioms Engine.V7.r9B_noStrandingAtIssue
 #print axioms Engine.V7.otherActivityDoesNotResetDeadline
@@ -50,3 +49,5 @@ import Engine.V6Controls
 #print axioms Engine.V7.Admission.todoReservationStaysHeldUntilGrantDisposition
 #print axioms Engine.V7.Admission.admissionPreservesOtherOwners
 #print axioms Engine.V7.Admission.stopRacingGrantRefusesAndReleases
+#print axioms Engine.V6.fairRecordedStartWitness
+#print axioms Engine.V7.fairRecordedReportWitness

@@ -6,25 +6,20 @@ namespace Engine.V7
 open Engine.V6
 
 inductive EngineDuty where
-  | startOrReplace (issue : IssueId) (attempt : SessionId)
   | deliverReport (id : Nat)
   | commitWork (issue : IssueId) (id : V3.RequestKey)
 
 def EngineDuty.action : EngineDuty → Event
-  | .startOrReplace issue attempt => .intent issue attempt
   | .deliverReport id => .reportRecorded id
   | .commitWork issue id => .workCommitted issue id
 
 def EngineDuty.completed : EngineDuty → World → Prop
-  | .startOrReplace issue id, s => ∃ a, s.daemon.attempts id = some a ∧ a.key.issue = issue
   | .deliverReport id, s => ∃ r owed, s.dispatch.recordedReports id = some r ∧
       s.dispatch.obligations r.obligation = some owed ∧ owed.key = r.key
   | .commitWork issue id, s => ∃ work, s.dispatch.work issue id = some work
 
 /-- Readiness is tested on records, not assumed to supply a transition. -/
 def EngineDuty.ready : EngineDuty → World → Prop
-  | .startOrReplace i id, s =>
-    ∃ x, s.dispatch.issues i = some x ∧ x.active ∧ i ∈ s.daemon.slots ∧ s.daemon.attempts id = none
   | .deliverReport id, s =>
     ∃ r x, s.agents.reports id = some r ∧ s.dispatch.issues r.key.issue = some x ∧
       r.key = x.key r.key.issue ∧ s.dispatch.recordedReports id = none ∧ s.dispatch.obligations r.obligation = none
@@ -37,9 +32,6 @@ def EngineDuty.ready : EngineDuty → World → Prop
 theorem engineDutyReadyEnablesAction (duty : EngineDuty) (s : World) (ready : duty.ready s) :
     ∃ p t, Move s p duty.action t := by
   cases duty with
-  | startOrReplace i id =>
-    obtain ⟨x, found, active, held, fresh⟩ := ready
-    exact ⟨.daemon, _, .intent s i x id .architect found active held fresh⟩
   | deliverReport id =>
     obtain ⟨r, x, authored, found, epoch, fresh, newOwed⟩ := ready
     exact ⟨.dispatch, _, .recordReport s id 0 1 r x authored found epoch fresh newOwed⟩
@@ -48,53 +40,6 @@ theorem engineDutyReadyEnablesAction (duty : EngineDuty) (s : World) (ready : du
     subst i
     exact ⟨.dispatch, _, .commitWork s x.custody.architect id key work owed x updated
       obligation found decision written⟩
-
-private theorem writtenWorkPresent {current : V3.IssueRow} {authority actor : Nat}
-    {id : V3.RequestKey} {work : V3.WorkRequest} {before after : V3.WorkRecord}
-    (written : V3.writeWork current authority actor id work before = some after) : after id = some work := by
-  unfold V3.writeWork at written
-  split at written
-  · split at written
-    · have same := Option.some.inj written
-      rw [← same]
-      simp [put]
-    · rename_i prior present
-      split at written
-      · rename_i sameWork
-        have same := Option.some.inj written
-        rw [← same, present, sameWork]
-      · cases written
-  · cases written
-
-private theorem runDutyWritesReceipt {s t : World} {p : Part} (duty : EngineDuty)
-    (move : Move s p duty.action t) : duty.completed t := by
-  cases duty with
-  | startOrReplace issue attempt =>
-    cases move
-    rename_i x role _ _ _ _
-    exact ⟨⟨x.key issue, role, .pending⟩, by simp [put], rfl⟩
-  | deliverReport id =>
-    cases move
-    rename_i now deadline r _ _ _ _ _ _
-    exact ⟨r, ⟨r.key, now, deadline⟩, by simp [put], by simp [put], rfl⟩
-  | commitWork issue id =>
-    cases move
-    rename_i _ _ work _ _ _ _ _ _ check
-    exact ⟨work, by simpa only [ite_true, eq_self] using writtenWorkPresent check⟩
-
-/-- A. For a continuously enabled engine duty, scheduling its named handler
-    produces the durable receipt; fairness does not assume the receipt. Pending
-    runtime starts require the separate replay and runtime receipt result below. -/
-theorem r9A_engineOwnedDutyDischarged (run : FleetRun) (n : Nat) (duty : EngineDuty)
-    (ready : ∀ m ≥ n, duty.ready (run.state m))
-    (scheduled : run.weakFair (· = duty.action)) : ∃ m > n, duty.completed (run.state m) := by
-  obtain ⟨m, later, fired⟩ := scheduled n (fun m next => by
-    obtain ⟨p, t, step⟩ := engineDutyReadyEnablesAction duty _ (ready m next)
-    exact ⟨p, _, t, step, rfl⟩)
-  have move := run.valid m
-  rw [fired] at move
-  exact ⟨m + 1, by omega, runDutyWritesReceipt duty move⟩
-
 
 def AttemptDisposition (s : State) (id : SessionId) : Prop :=
   ∃ a, s.world.daemon.attempts id = some a ∧

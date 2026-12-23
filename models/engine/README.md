@@ -24,6 +24,8 @@ Dispatch owns the issue, current run epoch, custody, committed rank, check and d
 
 The proofs do not assume the architect finishes or the person answers. Weak fairness here means that a named action that stays enabled is eventually selected; it is not a hypothesis that the desired issue state eventually appears. In particular, a runtime that can respond with repeated real start failures does not imply successful delivery. The explicit successful-start assumption is the operational reading of runtime availability for that result. The current model checks these protocol obligations; it does not prove that production code supplies the fairness, clock, and authorization premises, or that every production event refines a modeled step.
 
+The start and report theorems do not require readiness after disposition. `fairRecordedStartWitness` sends a recorded intent, receives the running receipt, and then ends the attempt. `fairRecordedReportWitness` queues a report from an authored source, records the report and its obligation, and shows that a second record step is then disabled. Both are infinite model runs satisfying their handler fairness hypotheses.
+
 ## Checked traces and non-goals
 
 - V7 mixed-capacity control: a parent holds a slot, its unadmitted child waits, and a second holder keeps working. The former all-holders-waiting predicate is false. The child's admission limit creates a parent-architect request; a later deadline can rearm it. A root attempt can genuinely fail on every retry: v7 records each cause, keeps retrying, and sends no controller notice. This is accepted behavior, not a promise of successful connection.

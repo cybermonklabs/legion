@@ -112,4 +112,57 @@ theorem r9A_durableWorkRequestAnswered (run : WorkRun) (id n : Nat) (duty : Disp
   rw [answered] at step
   exact never ⟨m + 1, by omega, answerRegistersReply step⟩
 
+private def reportIssue : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
+private def report : AuthoredReport := ⟨⟨0, 0⟩, 2, 3, .workReady⟩
+private def source : WorkState := { engine := { world := {
+  dispatch := { issues := put (fun _ => none) 0 (some reportIssue) }
+  agents := { reports := put (fun _ => none) 4 (some report) } } } }
+private def sentReport : WorkState := { source with
+  requests := put source.requests 5 (some (.deliver 4)) }
+private def recordedReport : World := { source.engine.world with
+  dispatch := { source.engine.world.dispatch with
+    recordedReports := put source.engine.world.dispatch.recordedReports 4 (some report)
+    obligations := put source.engine.world.dispatch.obligations 3 (some ⟨⟨0, 0⟩, 0, 1⟩) } }
+private def recorded : WorkState := { sentReport with
+  engine := { sentReport.engine with world := recordedReport }
+  replies := put sentReport.replies 5 (some .committed) }
+
+private def reportRun : WorkRun where
+  state | 0 => source | 1 => sentReport | _ + 2 => recorded
+  owner | 0 => .daemon | 1 => .dispatch | _ + 2 => .daemon
+  action | 0 => .enqueue 5 | 1 => .answer 5 | _ + 2 => .engine (.engine .reboot)
+  valid n := by
+    match n with
+    | 0 => exact .enqueue source 5 (.deliver 4) ⟨report, reportIssue, rfl, rfl, rfl, rfl, rfl⟩ rfl
+    | 1 =>
+      exact .execute sentReport 5 (.deliver 4) recordedReport rfl rfl
+        (.recordReport source.engine.world 4 0 1 report reportIssue rfl rfl rfl rfl rfl)
+    | _ + 2 =>
+      exact .engine recorded .daemon (.engine .reboot) recorded.engine
+        (.engine recorded.engine .daemon .reboot recordedReport (.reboot _) rfl)
+
+private theorem answerNeedsRequest {s t : WorkState} {p : Part} {id : Nat}
+    (step : WorkStep s p (.answer id) t) : (∃ duty, s.requests id = some duty) ∧ s.replies id = none := by
+  cases step <;> exact ⟨⟨_, by assumption⟩, by assumption⟩
+
+/-- Fairness is inhabited at an unanswered durable report; the actual handler
+    writes the report and its obligation, so readiness is false afterwards. -/
+theorem fairRecordedReportWitness : ∃ run : WorkRun,
+    (run.state 1).requests 5 = some (.deliver 4) ∧ (run.state 1).replies 5 = none ∧
+    run.dispatchAvailable ∧ run.action 1 = .answer 5 ∧
+    (run.state 2).replies 5 = some .committed ∧
+    (EngineDuty.deliverReport 4).completed (run.state 2).engine.world ∧
+    ¬ (EngineDuty.deliverReport 4).ready (run.state 2).engine.world := by
+  refine ⟨reportRun, rfl, rfl, ?_, rfl, rfl, ⟨report, ⟨⟨0, 0⟩, 0, 1⟩, rfl, rfl, rfl⟩, ?_⟩
+  · intro id n always
+    obtain ⟨t, step⟩ := always (n + 2) (by omega)
+    obtain ⟨⟨duty, sent⟩, pending⟩ := answerNeedsRequest step
+    change (if id = 5 then some (DispatchDuty.deliver 4) else none) = some duty at sent
+    change (if id = 5 then some WorkReply.committed else none) = none at pending
+    by_cases same : id = 5
+    · simp [same] at pending
+    · simp [same] at sent
+  · rintro ⟨_, _, _, _, _, absent, _⟩
+    cases absent
+
 end Engine.V7

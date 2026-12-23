@@ -170,4 +170,46 @@ theorem pendingReceiptControls :
   · exact ⟨_, .receiveRunning replayed 7 pendingAttempt fixtureIssue rfl rfl rfl rfl rfl,
       ⟨{ pendingAttempt with phase := .running }, rfl, Or.inl rfl⟩⟩
 
+private def runningWorld : World := { replayed with daemon := { replayed.daemon with
+  attempts := put replayed.daemon.attempts 7 (some { pendingAttempt with phase := .running }) } }
+
+private def endedWorld : World := { runningWorld with daemon := { runningWorld.daemon with
+  attempts := put runningWorld.daemon.attempts 7 (some { pendingAttempt with phase := .ended }) } }
+
+private def startTrace : FleetRun where
+  state | 0 => pendingWorld | 1 => replayed | 2 => runningWorld | _ + 3 => endedWorld
+  owner _ := .daemon
+  event | 0 => .sendStart 7 | 1 => .receiveRunning 7 | 2 => .attemptEnded 7 | _ + 3 => .reboot
+  valid n := by
+    match n with
+    | 0 => exact .sendStart pendingWorld 7 pendingAttempt fixtureIssue rfl rfl rfl rfl
+    | 1 => exact .receiveRunning replayed 7 pendingAttempt fixtureIssue rfl rfl rfl rfl rfl
+    | 2 =>
+      exact .endAttempt runningWorld 7 { pendingAttempt with phase := .running } rfl
+        (by decide : AttemptPhase.running ≠ .ended)
+    | _ + 3 => exact .reboot endedWorld
+
+private theorem endedDisablesStartHandlers {s t : World} {p : Part} {e : Event} {id : SessionId}
+    {a : Attempt} (step : Move s p e t) (found : s.daemon.attempts id = some a)
+    (ended : a.phase = .ended) : ¬ (ReplayIntent id e ∨ FinishIntent id e) := by
+  intro handler
+  cases step <;> simp [ReplayIntent, FinishIntent] at handler <;> grind
+
+/-- A real request leaves pending state through send and runtime receipt, then
+    terminates. Both scheduler hypotheses hold on this infinite execution. -/
+theorem fairRecordedStartWitness : ∃ run : FleetRun, ∃ a,
+    (run.state 0).daemon.attempts 7 = some a ∧ a.phase = .pending ∧
+    run.weakFair (ReplayIntent 7) ∧ run.weakFair (FinishIntent 7) ∧
+    run.event 0 = .sendStart 7 ∧ run.event 1 = .receiveRunning 7 ∧ AttemptSettled (run.state 2) 7 := by
+  have fair (handles : Event → Prop)
+      (which : ∀ e, handles e → ReplayIntent 7 e ∨ FinishIntent 7 e) : startTrace.weakFair handles := by
+    intro n always
+    obtain ⟨p, event, t, step, selected⟩ := always (n + 3) (by omega)
+    have found : (startTrace.state (n + 3)).daemon.attempts 7 =
+        some { pendingAttempt with phase := .ended } := rfl
+    have impossible := endedDisablesStartHandlers step found rfl
+    exact (impossible (which event selected)).elim
+  exact ⟨startTrace, pendingAttempt, rfl, rfl, fair _ (fun _ => Or.inl),
+    fair _ (fun _ => Or.inr), rfl, rfl, ⟨_, rfl, Or.inl rfl⟩⟩
+
 end Engine.V6
