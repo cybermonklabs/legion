@@ -15,15 +15,11 @@ import (
 	"time"
 )
 
-// memberMark is the mark of one member of an input type, as its tag input writes it: the marks and
-// what each means are in members.go's comment on the tag.
 type memberMark struct {
-	kind  string // "nonzero", "present", "zero" or "one of"
-	other string // the other member of a "one of" mark, by its JSON name
+	kind  string
+	other string
 }
 
-// markOf is the mark of the member f, or an error that names what the tag lacks: a kind, or a
-// reason after a mark that needs one.
 func markOf(f reflect.StructField) (memberMark, error) {
 	tag := f.Tag.Get("input")
 	if tag == "nonzero" {
@@ -42,17 +38,12 @@ func markOf(f reflect.StructField) (memberMark, error) {
 	return memberMark{}, fmt.Errorf("member %s has the mark %q, not nonzero, present, zero or one of", f.Name, tag)
 }
 
-// inputMember is one member of an input type, as its JSON text names it: its name, its field and
-// the path of the field's index from the type.
 type inputMember struct {
 	name  string
 	field reflect.StructField
 	index []int
 }
 
-// inputMembers is each member of the struct type t, in the order of its fields, a member of an
-// embedded struct with no JSON name of its own in its place, as encoding/json/v2 reads it inline.
-// A member that JSON does not hold (json:"-") is a member too, with no name.
 func inputMembers(t reflect.Type) []inputMember {
 	var members []inputMember
 	for _, f := range reflect.VisibleFields(t) {
@@ -61,7 +52,7 @@ func inputMembers(t reflect.Type) []inputMember {
 		}
 		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
 		if f.Anonymous && name == "" && f.Type.Kind() == reflect.Struct {
-			continue // its own members follow it in VisibleFields
+			continue
 		}
 		if name == "" {
 			name = f.Name
@@ -74,11 +65,8 @@ func inputMembers(t reflect.Type) []inputMember {
 	return members
 }
 
-// pointerToken writes a name as a token of a JSON pointer (RFC 6901 §3).
 var pointerToken = strings.NewReplacer("~", "~0", "/", "~1")
 
-// scenarioFileTypes is each JSON file of a scenario with the type that ReadScenario reads it into,
-// a new map at each call, as each table that a sweep reads is a function (sweepMaps).
 func scenarioFileTypes() map[string]reflect.Type {
 	return map[string]reflect.Type{
 		"approved.json": reflect.TypeFor[approvedFile](),
@@ -92,11 +80,6 @@ func scenarioFileTypes() map[string]reflect.Type {
 	}
 }
 
-// structTypes is each struct type of this package that a value of type t holds, t itself first,
-// through pointers, slices, maps and members. It does not go into Tree, the spec files of
-// Input.Files, which Parse gives from the text of the files and Validate judges: a tree that the
-// rules refuse reads unknown (refusals), and its nodes are blocks of the files, which no file of a
-// scenario writes as members.
 func structTypes(t reflect.Type, types []reflect.Type) []reflect.Type {
 	switch t.Kind() {
 	case reflect.Pointer, reflect.Slice, reflect.Map:
@@ -113,18 +96,6 @@ func structTypes(t reflect.Type, types []reflect.Type) []reflect.Type {
 	return types
 }
 
-// memberBase is a case in which each member of each input type is set, and set in two elements of
-// its list or more where the member is in a list: T, L and C of TestCheckState, with T approved
-// two times; Q, a program check of production, and G, a query of the graph; at c1, whose history
-// holds c2 and c3 after it, a failing run of each check before its pass, a caught failing example of
-// each, and a failing example of C that missed its fault; the runs of C's job in two legs and of
-// Q's in one, and a run in one leg of docs-checks, a job that no check names, the one run whose leg
-// the entry takes at "" (zeroTaken), since of one job at one commit a run of the leg "" beside a
-// record in a named leg is refused (legFault); the tie of G at c1 not known (Tie{}), which no rule
-// of a query reads; CI's refusal of Q at c9, a commit that the history does not hold, so that it
-// counts nowhere; at the commit that production runs at deploy d1 and transaction tx1. subjects are
-// the subjects of its scenario, two at the head of a branch and two at a deploy, and units two
-// units.
 func memberBase(t *testing.T) (s *checkCase, in Input, subjects []ScenarioSubject, units []Unit) {
 	t.Helper()
 	s = newCheckCase(t)
@@ -175,9 +146,6 @@ func memberBase(t *testing.T) (s *checkCase, in Input, subjects []ScenarioSubjec
 	return s, in, subjects, units
 }
 
-// memberScenario is memberBase as the files of a scenario, each written by the type that
-// ReadScenario reads it into: the approved spec by WriteApproved, and each other file as
-// encoding/json/v2 writes its type, so each member of each element is in the file.
 func memberScenario(t *testing.T) fstest.MapFS {
 	t.Helper()
 	s, in, subjects, units := memberBase(t)
@@ -202,7 +170,7 @@ func memberScenario(t *testing.T) fstest.MapFS {
 	for commit, byCheck := range in.Ties {
 		ties[commit] = map[string][]string{}
 		for check, tie := range byCheck {
-			if tie.Known { // ties.json writes a tie that is not known as no key
+			if tie.Known {
 				ties[commit][check] = tie.Paths
 			}
 		}
@@ -220,8 +188,6 @@ func memberScenario(t *testing.T) fstest.MapFS {
 	return fsys
 }
 
-// outcomeOf is what the reader and the derivation give for the scenario fsys: the refusal of the
-// reader, or the state at each subject, or its refusal, and the cycle of the units.
 func outcomeOf(fsys fstest.MapFS) string {
 	s, err := ReadScenario(fsys)
 	if err != nil {
@@ -239,13 +205,11 @@ func outcomeOf(fsys fstest.MapFS) string {
 	return out.String()
 }
 
-// object is one JSON object of a file of a scenario: its JSON pointer, and its members.
 type object struct {
 	pointer string
 	members map[string]any
 }
 
-// objectsOf is each object of type typ in v, a JSON value of type t at the pointer.
 func objectsOf(v any, t reflect.Type, pointer string, typ reflect.Type) []object {
 	var objects []object
 	switch t.Kind() {
@@ -278,7 +242,6 @@ func objectsOf(v any, t reflect.Type, pointer string, typ reflect.Type) []object
 	return objects
 }
 
-// jsonAt is the value at the pointer of v, a JSON value whose tokens hold no ~ or /.
 func jsonAt(v any, pointer string) any {
 	if pointer == "" {
 		return v
@@ -295,8 +258,6 @@ func jsonAt(v any, pointer string) any {
 	return v
 }
 
-// withJSONAt is v with the value at the pointer x; v is changed in place, and the pointer "" gives
-// x.
 func withJSONAt(v any, pointer string, x any) any {
 	if pointer == "" {
 		return x
@@ -312,35 +273,10 @@ func withJSONAt(v any, pointer string, x any) any {
 	return v
 }
 
-// elementAt is the writer of TestAMemberLeftOutOfAFileIsReadByItsMark (treeWriter): the tree that
-// it is handed, its own, with c's value at c's place, whose names hold no ~ or / (withJSONAt).
 func elementAt(tree any, c treeChange) any { return withJSONAt(tree, treePointer(c.place), c.value) }
 
-// parentOf is the pointer of the value that holds the value at the pointer.
 func parentOf(pointer string) string { return pointer[:max(strings.LastIndexByte(pointer, '/'), 0)] }
 
-// TestAMemberLeftOutOfAFileIsReadByItsMark leaves each member of each type of each JSON file of a
-// scenario out of one element, in memberScenario, where the base sets it, and reads the scenario:
-//
-//   - beside an element that sets it: for a result, a failing run, or a failing example of which the
-//     test caught the fault, of one check, beside its pass, as for D1's run with no at;
-//   - alone: the list of the element holds only that element; and an object that is the whole file,
-//     alone.
-//
-// A member marked nonzero, present or one of is refused, where the same element with the member
-// reads otherwise; one marked zero reads as the same element with the member at its zero value, the
-// reading that its reason states. A member of a one of mark is refused too beside the other member.
-// Each file that the test writes is read back whole, as the base's tree with the element that the
-// test's edit makes at its pointer, which the read back takes as JSON before the writer runs, while
-// the writer (elementAt) gets a tree and a copy of the element of its own (changedFile), with each
-// other file unchanged, so that a writer that writes another element, at another place or in
-// another file, changes another place of the file too, or changes the element that it is handed,
-// fails by name. The element is the edit's own, so a fault of the edit is in what the read back
-// takes too; the readings that each mark states catch it. Each member is a parallel subtest of the
-// group members, named by its file, its type and its member, which adds its readings to the count;
-// the group returns once each has ended, so the count is whole when the test logs it. The test
-// reads at least the floor of readings of a member left out that it read when the floor was
-// written (markReadingsFloor).
 func TestAMemberLeftOutOfAFileIsReadByItsMark(t *testing.T) {
 	t.Parallel()
 	base := memberScenario(t)
@@ -371,9 +307,6 @@ func TestAMemberLeftOutOfAFileIsReadByItsMark(t *testing.T) {
 							return
 						}
 						zero := zeroJSON(t, m.field.Type)
-						// The element that leaves the member out: one that sets it, a non-zero value
-						// first, and for a result one of outcome fail; and an element beside it that sets
-						// it too.
 						objects := slices.DeleteFunc(objectsOf(read(t, name), fileTypes[name], "", typ), func(o object) bool { return o.members[m.name] == nil })
 						slices.SortStableFunc(objects, func(a, b object) int {
 							return boolOrder(reflect.DeepEqual(a.members[m.name], zero), reflect.DeepEqual(b.members[m.name], zero))
@@ -403,8 +336,6 @@ func TestAMemberLeftOutOfAFileIsReadByItsMark(t *testing.T) {
 							return
 						}
 						e := objects[element]
-						// placement is the file with e in its place, as edit leaves it: beside, or alone in
-						// its list, read back at its pointer, whose tokens hold no ~ or / (jsonAt).
 						placement := func(t *testing.T, alone bool, edit func(members map[string]any)) fstest.MapFS {
 							members := maps.Clone(jsonAt(read(t, name), e.pointer).(map[string]any))
 							edit(members)
@@ -454,7 +385,6 @@ func TestAMemberLeftOutOfAFileIsReadByItsMark(t *testing.T) {
 	}
 }
 
-// objectsPointer is the pointer of objects[i], and "none" for no i.
 func objectsPointer(objects []object, i int) string {
 	if i < 0 {
 		return "none"
@@ -462,7 +392,6 @@ func objectsPointer(objects []object, i int) string {
 	return objects[i].pointer
 }
 
-// boolOrder orders false before true.
 func boolOrder(a, b bool) int {
 	switch {
 	case a == b:
@@ -473,7 +402,6 @@ func boolOrder(a, b bool) int {
 	return -1
 }
 
-// zeroJSON is the zero value of type t as encoding/json/v2 writes it, read back as a JSON value.
 func zeroJSON(t *testing.T, typ reflect.Type) any {
 	t.Helper()
 	data, err := json.Marshal(reflect.Zero(typ).Interface())
@@ -487,16 +415,11 @@ func zeroJSON(t *testing.T, typ reflect.Type) any {
 	return v
 }
 
-// step is one step from a value to a value that it holds: a member, an element of a list, a value
-// of a map by its key, or the value that a pointer or an interface holds (field and index -1, no
-// key).
 type step struct {
 	field, index int
 	key          reflect.Value
 }
 
-// instancesOf is the path of each struct value of type typ in v, a map's values in the order of
-// their keys, so that two values that hold the same keys give their instances in one order.
 func instancesOf(v reflect.Value, typ reflect.Type, path []step) [][]step {
 	var found [][]step
 	next := func(s step, w reflect.Value) {
@@ -535,8 +458,6 @@ func instancesOf(v reflect.Value, typ reflect.Type, path []step) [][]step {
 	return found
 }
 
-// edit applies change to the value at path from v, which is settable, and sets each map value and
-// interface on the path to the value that change leaves.
 func edit(v reflect.Value, path []step, change func(reflect.Value)) {
 	if len(path) == 0 {
 		change(v)
@@ -563,26 +484,6 @@ func edit(v reflect.Value, path []step, change func(reflect.Value)) {
 	}
 }
 
-// TestAMemberLeftZeroAtTheEntryIsReadByItsMark gives the library each input of memberBase with one
-// member of one value at its zero value, as a caller that does not set it gives it, and reads the
-// mark in both directions:
-//
-//   - for each member marked nonzero or present, beside a value that sets it (for a result, the
-//     failing run of C beside its pass) and alone in its list or map, Derive and deriveChecks
-//     (WaitCycle for a unit) give an error, where the same input with the member set gives none or
-//     another one: the zero value of a member marked present is "not set" (memberMark); for a map
-//     marked nonzero, also with one value of it at its zero value, at each depth of a map of maps,
-//     down to a value of a struct type, which the marks of its own members read;
-//   - for each member marked zero, its zero value is taken: at one value of its type in memberBase
-//     at least, the input with the member at its zero value gives a state and no error, and Derive
-//     and deriveChecks agree, so a mark zero of a member that the entry refuses at its zero value
-//     fails the test; a rule of the type can refuse the zero at another value, as Result.fault
-//     refuses a run of a check of the code with no commit;
-//   - for a member of a one of mark, also with both members set.
-//
-// Each member is a parallel subtest of the group members, named by its root, its type and its
-// member, which adds its readings to the count; the group returns once each has ended, so the count
-// is whole when the test logs it. No file is read.
 func TestAMemberLeftZeroAtTheEntryIsReadByItsMark(t *testing.T) {
 	t.Parallel()
 	refusal := func(t *testing.T, in Input, units []Unit, root reflect.Type) string {
@@ -602,7 +503,7 @@ func TestAMemberLeftZeroAtTheEntryIsReadByItsMark(t *testing.T) {
 		for _, root := range []reflect.Type{reflect.TypeFor[Input](), reflect.TypeFor[[]Unit]()} {
 			types := structTypes(root, nil)
 			if root == reflect.TypeFor[Input]() {
-				types = structTypes(reflect.TypeFor[FixtureHistory](), types) // the History of memberBase
+				types = structTypes(reflect.TypeFor[FixtureHistory](), types)
 			}
 			for _, typ := range types {
 				for _, m := range inputMembers(typ) {
@@ -617,9 +518,6 @@ func TestAMemberLeftZeroAtTheEntryIsReadByItsMark(t *testing.T) {
 							checked.Add(int64(zeroTaken(t, root, typ, m, refusal)))
 							return
 						}
-						// variant is the refusal of memberBase with change made to the value at the path
-						// of the instance of typ, or, alone, to its list or map with only that instance in
-						// it.
 						variant := func(t *testing.T, instance int, alone bool, change func(reflect.Value)) (string, string) {
 							_, in, _, units := memberBase(t)
 							v := reflect.ValueOf(&in).Elem()
@@ -660,13 +558,12 @@ func TestAMemberLeftZeroAtTheEntryIsReadByItsMark(t *testing.T) {
 						})
 						switch {
 						case instance < 0 && mark.kind == "one of":
-							instance = 0 // its zero is the other member's case; both set is this member's
+							instance = 0
 						case instance < 0:
 							t.Errorf("%s: memberBase sets %s of no %s, so the test reads no zero of it", root, m.field.Name, typ)
 							return
 						}
 						for _, alone := range []bool{false, true} {
-							// A value is alone in a list or a map of others; a member or the root has no others.
 							path := paths[instance]
 							if alone && (len(path) == 0 || path[len(path)-1].index < 0 && !path[len(path)-1].key.IsValid()) {
 								continue
@@ -720,9 +617,6 @@ func TestAMemberLeftZeroAtTheEntryIsReadByItsMark(t *testing.T) {
 	t.Logf("%d readings of a member at its zero value", checked.Load())
 }
 
-// zeroTaken fails the test unless the entry takes the zero value of the member m, marked zero, of
-// typ at one value of typ in the inputs of memberBase under root at least, refusal being the error
-// of the entry for an input; it gives the number of inputs read.
 func zeroTaken(t *testing.T, root, typ reflect.Type, m inputMember, refusal func(*testing.T, Input, []Unit, reflect.Type) string) int {
 	t.Helper()
 	_, in, _, units := memberBase(t)
@@ -751,10 +645,6 @@ func zeroTaken(t *testing.T, root, typ reflect.Type, m inputMember, refusal func
 	return len(refused)
 }
 
-// zeroValueAt sets the first value, by its key, of the map m to its zero value at depth 1, and at a
-// greater depth the first value of that value, a map too, at the depth below; it is false when there
-// is no such value, or when it is of a struct type, whose zero the marks of its own members read, as
-// a Tie{} is a tie that is not known (R18).
 func zeroValueAt(m reflect.Value, depth int) bool {
 	if m.Kind() != reflect.Map || m.Len() == 0 || m.Type().Elem().Kind() == reflect.Struct {
 		return false

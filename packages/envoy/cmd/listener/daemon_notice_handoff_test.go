@@ -9,13 +9,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// A role publish that carries "handoff": false, as every publish of the daemon does
-// (notify.HTTPPublisher in packages/daemon), is never handed to a stopped Legion agent's daemon:
-// with keep false and no live holder it is refused 404 unclaimed, each time it is sent, so the
-// daemon's outbox row keeps its retry, and nothing is kept for the role. The control first sends
-// the same publish without the field to the same stopped agent and sees it handed off, so the
-// refusals cannot pass because the registry or the project's answering record was out of the
-// test's sight.
 func TestADaemonNoticeToAStoppedAgentIsRefusedInsteadOfHandedOff(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)

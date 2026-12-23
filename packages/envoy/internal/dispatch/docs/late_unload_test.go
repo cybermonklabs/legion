@@ -26,12 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The resident bytes the room figures report (RoomFigures, dispatch_rooms.resident_bytes) are the
-// bytes the loads ygo holds took, and each unload of a name ends the name's oldest load. A room
-// that loaded again before an earlier room of the same name reported its unload keeps the bytes it
-// counted: that late unload is the older load's end, and ygo's OnUnloadDocument names the room
-// alone, so bytes kept on the room's record would be taken back by it - leaving the figure short
-// by the whole of the resident room's history, for as long as that room lives.
 func TestAnEarlierRoomsLateUnloadLeavesTheResidentRoomsBytesResident(t *testing.T) {
 	t.Parallel()
 	r := unloadAcrossAReload(t)
@@ -45,12 +39,6 @@ func TestAnEarlierRoomsLateUnloadLeavesTheResidentRoomsBytesResident(t *testing.
 	r.requireNothingCounted("once the late departure's settlement has ended")
 }
 
-// The room a late departure's settlement loads for itself is retired as the departing browser's
-// socket ends only while no one has taken it up. A browser that opens the document while the
-// settlement runs joins that room, and the room stays, with the browser in it and its load counted,
-// once the departing socket has ended. The room is then no longer the settlement's
-// (takeUpSettlementRoom): when that browser leaves too, its socket's end retires nothing, and the
-// room idles out as any room a browser left.
 // If this test fails because it is brittle, delete it.
 func TestARoomALateSettlementLoadedStaysForABrowserThatJoinedIt(t *testing.T) {
 	t.Parallel()
@@ -80,11 +68,6 @@ func TestARoomALateSettlementLoadedStaysForABrowserThatJoinedIt(t *testing.T) {
 	}
 }
 
-// A writer that takes the writer slot on the room a late departure's settlement loaded takes the
-// room up, as a browser joining it does (openLiveWrite): once the write, its own settlement and
-// the late settlement have all ended, the departing browser's socket end retires nothing, and nor
-// does a retirement run after it, as the end of any later holder would run one. The room idles out
-// as any room a write loaded.
 // If this test fails because it is brittle, delete it.
 func TestARoomALateSettlementLoadedStaysForAWriterThatTookItUp(t *testing.T) {
 	t.Parallel()
@@ -140,15 +123,6 @@ func TestARoomALateSettlementLoadedStaysForAWriterThatTookItUp(t *testing.T) {
 	}
 }
 
-// A writer that takes the writer slot while the room a late departure's settlement loads is still
-// loading - before that load's hook takes the room's record - takes that room up too: the load
-// that reaches the record under the writer's slot records no mark for the settlement
-// (onLoadDocument), so the write's own clearing of the mark at its slot (openLiveWrite) is not
-// undone by a load that ends after it. The writer forks from the store, since the room is still
-// loading (coldFork), and publishes into the room once it has loaded (publishLiveWrite): its commit
-// can come before the load finishes, when its publish waits for the load, or after. Once the
-// write, its own settlement and the late settlement have all ended, a retirement leaves the room
-// resident, as for a writer that took the room up after it loaded.
 func TestARoomALateSettlementLoadedStaysForAWriterThatTookItUpWhileItLoaded(t *testing.T) {
 	t.Parallel()
 	t.Run("the load ends before the write commits", func(t *testing.T) {
@@ -307,11 +281,6 @@ func writerTakesUpALoadingSettlementRoom(t *testing.T, writeFirst bool) {
 	}
 }
 
-// An earlier room's unload that runs while the room a late departure's settlement loads is still
-// loading - its load hook has recorded it as the settlement's room, and ygo has not closed its
-// ready barrier, so GetDoc answers nil for the name - is that earlier room's end, not the
-// settlement room's: the room keeps its mark, and the departing browser's socket end retires it as
-// it retires one that finished loading first.
 func TestAnEarlierRoomsUnloadLeavesTheMarkOfASettlementRoomStillLoading(t *testing.T) {
 	t.Parallel()
 	r := unloadAcrossAReload(t)
@@ -331,10 +300,6 @@ func TestAnEarlierRoomsUnloadLeavesTheMarkOfASettlementRoomStillLoading(t *testi
 	r.requireNothingCounted("once the late departure's settlement has ended")
 }
 
-// A retirement's look at the record while the room a late departure's settlement loads is still
-// loading - another settlement ending, say - leaves that room's mark: GetDoc answers nil for a room
-// still loading as for one that has gone, and the room is the loading settlement's to retire as its
-// departing browser's socket ends.
 func TestARetirementLeavesTheMarkOfASettlementRoomStillLoading(t *testing.T) {
 	t.Parallel()
 	r := unloadAcrossAReload(t)
@@ -349,15 +314,6 @@ func TestARetirementLeavesTheMarkOfASettlementRoomStillLoading(t *testing.T) {
 	r.requireNothingCounted("once the late departure's settlement has ended")
 }
 
-// Two retirements of the room a late departure's settlement loaded, inside the room at once - as
-// when several browsers' sockets end after a forced close - still retire it. The first to take
-// the room's close gate has its close refused, since the second is inside the room too
-// (websocket.ErrRoomInUse); the room keeps its mark, and the second, which meets the first's
-// reservation once it has the gate, waits for it to end and then closes the room. Here the
-// departing browser's socket end is the first, and the test runs the second: it enters the room
-// while the first is in it (retireEntered), takes the gate only once the first has reserved the
-// record (afterRetireReserved), and meets that reservation still held, since the first, having
-// left the room, ends it only once the second has met it or returned (afterRetireLeft).
 func TestTwoRetirementsInsideASettlementRoomAtOnceRetireIt(t *testing.T) {
 	t.Parallel()
 	r := unloadAcrossAReload(t)
@@ -426,14 +382,6 @@ func TestTwoRetirementsInsideASettlementRoomAtOnceRetireIt(t *testing.T) {
 	r.requireNothingCounted("once both retirements have returned")
 }
 
-// A writer that opens on the document while the room a late departure's settlement loaded retires -
-// past the retirement's last look at the room's record, before ygo's close of the room - takes up
-// no room the close then takes away: it waits for the close to return (awaitRetirement) and forks
-// from what is there then, so its write is published into the very room it forked from, or forks
-// from the store where no room is. A writer is inside no Apply on the room while it holds the
-// writer slot, so ygo's own checks before its close cannot see it. The check is the room the write
-// forked from against the room the name holds at the publish, not that some room is resident: a
-// room another load put back under the name is no room the write forked from.
 // If this test fails because it is brittle, delete it.
 func TestAWriterOpeningAsASettlementRoomRetiresTakesUpNoRoomTheCloseTakesAway(t *testing.T) {
 	t.Parallel()
@@ -518,14 +466,6 @@ func TestAWriterOpeningAsASettlementRoomRetiresTakesUpNoRoomTheCloseTakesAway(t 
 	}
 }
 
-// A settlement that starts on the document while the room a late departure's settlement loaded
-// retires - past the retirement's last look at the room's record, before ygo's close of the room -
-// takes up no room the close then takes away: it waits for the close to return (awaitRetirement)
-// and then takes the room ygo holds, loading the document again where the close took the room, so
-// it settles what the document owes on a room ygo still holds. A settlement holds the room it
-// settles without being inside an Apply on it, so ygo's own checks before its close cannot see it.
-// The settlement is an issue's synchronous one (settleOwedNow), which, as every caller of
-// settleRoomWithin does, holds the room's record while it runs.
 // If this test fails because it is brittle, delete it.
 func TestASettlementStartingAsASettlementRoomRetiresTakesUpNoRoomTheCloseTakesAway(t *testing.T) {
 	t.Parallel()
@@ -600,10 +540,6 @@ func TestASettlementStartingAsASettlementRoomRetiresTakesUpNoRoomTheCloseTakesAw
 
 var errLateSettlementStopsShort = errors.New("the test stops the late departure's settlement short once")
 
-// A late departure's settlement that stops short is retried on the settle timer
-// (retrySettleLocked). The retry holds the room's record whether it is armed or already running
-// when the departing browser's socket ends, so the socket's end leaves the room resident. The
-// retry retires the room the late settlement loaded as its callback ends (scheduleSettleAfterLocked).
 func TestARoomALateSettlementLoadedIsRetiredAsTheTimersRetryOfThatSettlementEnds(t *testing.T) {
 	t.Parallel()
 	t.Run("the retry armed when the socket ends", func(t *testing.T) {
@@ -689,11 +625,6 @@ func TestARoomALateSettlementLoadedIsRetiredAsTheTimersRetryOfThatSettlementEnds
 	})
 }
 
-// A late departure's settlement that stops short arms its retry (retrySettleLocked), and an issue's
-// synchronous settlement (settleOwedNow) that runs before the retry's timer fires takes that retry
-// over: the room the late settlement loaded is retired as the synchronous settlement ends. The
-// departing browser's socket end retires nothing while the retry's timer is armed, and the
-// fixture's settle delay of an hour keeps it armed until the synchronous settlement takes it.
 func TestARoomALateSettlementLoadedIsRetiredAsTheSynchronousSettlementThatTakesItsRetryOverEnds(t *testing.T) {
 	t.Parallel()
 	r := unloadAcrossAReload(t)
@@ -741,10 +672,6 @@ func signal(c chan struct{}) {
 
 var lateUnloadSettleDeadline = time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC)
 
-// Two rooms of one document that have both left ygo's map can report their unloads in either
-// order, and an unload that has begun may wait while a later room of the document loads and
-// unloads in full. Whatever the order, each unload ends one of the loads counted under the name,
-// so once both have run no bytes of either are counted and the name counts no load.
 func TestUnloadsOfTwoRoomsInEitherOrderLeaveNoResidentBytes(t *testing.T) {
 	t.Parallel()
 	r := unloadAcrossAReload(t)
