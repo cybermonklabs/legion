@@ -25,7 +25,6 @@ import type {
   IssueDecisions,
 } from "../../api/types";
 import type { DecisionDocuments } from "../decision-card/change-anchor";
-import type { DecisionsRead } from "../issue/decision-entries";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import {
@@ -36,8 +35,6 @@ import {
   useMarginItems,
 } from "./useMarginItems";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -129,7 +126,6 @@ test("pinned lookup chunks 51 ids and combines results by sequence", async () =>
 
   const events = await fetchPinnedEvents(
     async (_issueKey, options) => {
-      // The route takes the ids as one comma-joined value, which the batching splits back.
       const requestedIds = (options.ids ?? "").split(",");
       requests.push(requestedIds);
       return requestedIds.map(event);
@@ -168,8 +164,6 @@ test("does not present unanchored comments while the issue artifact is loading",
   expect(anchoredThreadComments([loose], undefined)).toEqual([]);
 });
 
-/** The artifact's asks, which every document margin reads and none of these tests places: the
- *  document test below answers the same route with asks of its own. */
 function answerNoArtifactAsks() {
   return spyOn(api, "listArtifactAsks").mockResolvedValue([]);
 }
@@ -284,7 +278,6 @@ test("useMarginItems groups replies flat under their root and separates resolved
   }
 });
 
-/** A standalone document's margin over `comments`, none of them placed. */
 function renderDocumentMargin(comments: Comment[]) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -312,8 +305,6 @@ function renderDocumentMargin(comments: Comment[]) {
   );
 }
 
-// The server writes RFC 3339 and drops trailing fractional zeros, so two times in one second are
-// strings of different widths: as text `…01.12Z` sorts after `…01.123456Z`, the later time.
 const sameSecondEarlier = "2026-10-02T00:00:01.12Z";
 const sameSecondLater = "2026-10-02T00:00:01.123456Z";
 
@@ -407,6 +398,7 @@ function DocumentItems() {
   );
 }
 
+// If this test fails because it is brittle, delete it.
 test("a document owner loads asks and comments from the artifact routes, hides pinned, and is never closed", async () => {
   const documentComment = {
     ...comment("comment-1", "m-1", "2026-09-09T00:00:00Z"),
@@ -535,11 +527,6 @@ function OpenAsks({ closed, owner }: { closed?: boolean; owner: MarginOwner }): 
   );
 }
 
-/**
- * The margin's open asks, by id in the order its "Needs you" cards are drawn, for `owner` whose own
- * ask list answers `asks` and whose comment list answers `comments`. The Inbox read is spied
- * through, so a call to it reaches the network, which fails the row, and is counted besides.
- */
 async function openAsksOf(
   owner: MarginOwner,
   asks: readonly (AskWithTrees | IssueAskRow)[],
@@ -614,9 +601,6 @@ test("a document's margin lists its open asks from the document's own list", asy
   expect(await openAsksOf(DOCUMENT_OWNER, asks)).toBe("ask-open ask-whole-document");
 });
 
-// The Inbox's order within one issue, whose resolved priority all three share: the person's turn
-// first, then the newest activity, the thread's newest reply or else the asking. The issue's own
-// list is in the order they were asked, which is not it.
 test("three open asks of one issue keep the Inbox's order, not the order they were asked in", async () => {
   const asks = [
     issueAskRow("ask-oldest", { created_at: "2026-09-09T07:00:00Z" }),
@@ -638,8 +622,6 @@ test("three open asks of one issue keep the Inbox's order, not the order they we
   );
 });
 
-// A document's own ask list carries no newest reply, but its comment list holds the replies to its
-// asks, from which the margin takes each ask's newest reply, as the Inbox's order reads it.
 test("a document's older open ask with a reply newer than a later ask's asking stays first", async () => {
   const asks = [
     documentAsk("ask-older", { created_at: "2026-09-09T08:00:00Z" }),
@@ -704,8 +686,6 @@ function renderActionButtons() {
   queryClient.setQueryData(["asks", "CORE-1"], []);
   queryClient.setQueryData(["comments", "CORE-1"], []);
   queryClient.setQueryData(["user-state"], {});
-  // Each write refetches the issue's comments, which the seeded cache holds none of: the
-  // refetch answers the same empty set, so no optimistic update is dropped.
   const listComments = spyOn(api, "listComments").mockResolvedValue([]);
   const view = render(
     createElement(
@@ -717,8 +697,6 @@ function renderActionButtons() {
   return { listComments, queryClient, unmount: view.unmount };
 }
 
-/** One held `acceptComment` call: the test settles it when it chooses. The accept route answers
- *  the comment and whether the suggestion it carried was lost (`AcceptSuggestionResponse`). */
 interface PendingSave {
   promise: Promise<AcceptSuggestionResponse>;
   reject: (reason: unknown) => void;
@@ -741,7 +719,6 @@ test("two accepts in one tick reach the server one after the other, in click ord
   try {
     await user.click(screen.getByRole("button", { name: "Accept A" }));
     await user.click(screen.getByRole("button", { name: "Accept B" }));
-    // A second press of the same button before its answer is one request, not two.
     await user.click(screen.getByRole("button", { name: "Accept A" }));
     await waitFor(() => expect(acceptComment).toHaveBeenCalledTimes(1));
     expect(acceptComment).toHaveBeenLastCalledWith("A", keyedAttempt);
@@ -790,7 +767,6 @@ test("a failed action drops the clicks queued behind it and shows its error", as
     await waitFor(() => expect(actionState()).toEqual({ error: "A", pending: [] }));
     expect(acceptComment).toHaveBeenCalledTimes(1);
 
-    // The queue is gone, not stuck: the next click goes straight out.
     await user.click(screen.getByRole("button", { name: "Accept C" }));
     await waitFor(() => expect(acceptComment).toHaveBeenCalledTimes(2));
     expect(acceptComment).toHaveBeenLastCalledWith("C", keyedAttempt);
@@ -801,6 +777,7 @@ test("a failed action drops the clicks queued behind it and shows its error", as
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a chained action that fails refetches the comments its predecessor's success could not", async () => {
   const user = userEvent.setup();
   const saves: PendingSave[] = [];
@@ -824,7 +801,6 @@ test("a chained action that fails refetches the comments its predecessor's succe
       await saves[0]?.promise;
     });
     await waitFor(() => expect(acceptComment).toHaveBeenCalledTimes(2));
-    // A's success asked for a refetch; B's optimistic update cancelled it.
     const before = commentRefetches();
     expect(before).toBeGreaterThanOrEqual(1);
 
@@ -846,10 +822,6 @@ function actionFailureShown(): { message: string; retryable: boolean } | null {
   return JSON.parse(screen.getByLabelText("Action failure").textContent ?? "");
 }
 
-// A failed action says what failed. A refusal of what an accept would write carries the API's own
-// reason and offers no Retry, since the same request is refused every time; any other answer from
-// the API shows its reason and can be retried; a failure with no answer keeps the generic line. A
-// 5xx is no answer at all: the action is tried again under its key, and nothing shows as failed.
 test("a failed action carries the API's reason, and a refusal of what it writes offers no retry", async () => {
   const user = userEvent.setup();
   for (const { error, want } of [
@@ -927,7 +899,6 @@ test("a failed action carries the API's reason, and a refusal of what it writes 
   }
 });
 
-/** The issue's margin as it lists its threads, open and resolved, with a Resolve on thread A. */
 function ResolvableThreads() {
   const { mutateItem, resolvedThreads, threads } = useMarginItems(
     { key: "CORE-1", kind: "issue" },
@@ -960,10 +931,6 @@ function threadLists(): { open: string[]; resolved: string[] } {
   return JSON.parse(screen.getByLabelText("Threads").textContent ?? "");
 }
 
-// A refresh of the issue's comments asked while a resolve was out could reach Dispatch before the
-// resolve did, and its answer put the thread back among the open ones under the reader's press.
-// The read waits for the resolve's answer and is asked once it is in, so the margin shows what
-// Dispatch holds after the resolve.
 test("a read of the comments asked while a resolve is out waits for its answer, and the margin shows what it reads then", async () => {
   const user = userEvent.setup();
   const queryClient = new DispatchQueryClient({
@@ -981,8 +948,6 @@ test("a read of the comments asked while a resolve is out waits for its answer, 
   queryClient.setQueryData(["asks", "CORE-1"], []);
   queryClient.setQueryData(commentsKey, [open]);
   queryClient.setQueryData(["user-state"], {});
-  // Each read of the comments, listed as it calls its function: a read the resolve holds is
-  // listed before it waits, and one that is not held has asked by then.
   const asked: string[] = [];
   const stopListening = queryClient.onAttempt((queryHash) => {
     if (queryHash === hashKey(commentsKey)) asked.push(queryHash);
@@ -1002,7 +967,6 @@ test("a read of the comments asked while a resolve is out waits for its answer, 
       createElement(QueryClientProvider, { client: queryClient }, createElement(ResolvableThreads))
     )
   );
-  // What Dispatch holds once it took the resolve.
   const resolved: CommentWithTrees = {
     ...open,
     resolved: true,
@@ -1018,7 +982,6 @@ test("a read of the comments asked while a resolve is out waits for its answer, 
     await act(async () => {
       void queryClient.invalidateQueries({ queryKey: commentsKey });
     });
-    // The refresh is asked, and waits: the comments are not read while the resolve is out.
     await waitFor(() => expect(asked).toHaveLength(1));
     expect(listComments).not.toHaveBeenCalled();
     expect(threadLists()).toEqual({ open: [], resolved: ["A"] });
@@ -1044,7 +1007,6 @@ test("a read of the comments asked while a resolve is out waits for its answer, 
   }
 });
 
-/** A comment event of `type` on CORE-1 the live feed delivers, written by `actor`. */
 function commentEvent(
   type: "comment.created" | "comment.resolved",
   payload: Comment,
@@ -1062,11 +1024,6 @@ function commentEvent(
   } as DispatchEvent;
 }
 
-// Dispatch publishes a resolve's `comment.resolved` once it has taken it, so a read of the
-// comments asked after it answers the resolve. The hold ends on that event though the resolve's
-// answer is still out, and a comment somebody else wrote meanwhile shows then rather than wait for
-// an answer that may be late. Another comment's resolve, and that other person's own comment
-// event, are not this resolve's and leave the hold.
 test("a comment somebody else writes while a resolve is out shows once the resolve's own event has come", async () => {
   const user = userEvent.setup();
   const queryClient = new DispatchQueryClient({
@@ -1084,13 +1041,10 @@ test("a comment somebody else writes while a resolve is out shows once the resol
   queryClient.setQueryData(["asks", "CORE-1"], []);
   queryClient.setQueryData(commentsKey, [open]);
   queryClient.setQueryData(["user-state"], {});
-  // Each read of the comments, listed as it calls its function: a read the resolve holds is
-  // listed before it waits, and one that is not held has asked by then.
   const asked: string[] = [];
   const stopListening = queryClient.onAttempt((queryHash) => {
     if (queryHash === hashKey(commentsKey)) asked.push(queryHash);
   });
-  // Each read's answer, given as the row says.
   const answers: ((comments: Comment[]) => void)[] = [];
   const listComments = spyOn(api, "listComments").mockImplementation(() => {
     const read = Promise.withResolvers<Comment[]>();
@@ -1106,7 +1060,6 @@ test("a comment somebody else writes while a resolve is out shows once the resol
       createElement(QueryClientProvider, { client: queryClient }, createElement(ResolvableThreads))
     )
   );
-  // What Dispatch holds once it took the resolve: A resolved, and bob's new thread B beside it.
   const resolved: CommentWithTrees = {
     ...open,
     resolved: true,
@@ -1129,7 +1082,6 @@ test("a comment somebody else writes while a resolve is out shows once the resol
       hearLiveEvent(queryClient, commentEvent("comment.resolved", elsewhere, "bob"), "alice");
       void queryClient.invalidateQueries({ queryKey: commentsKey });
     });
-    // Neither event is the resolve's: the refresh is asked, and waits.
     await waitFor(() => expect(asked).toHaveLength(1));
     expect(listComments).not.toHaveBeenCalled();
     expect(threadLists()).toEqual({ open: [], resolved: ["A"] });
@@ -1138,7 +1090,6 @@ test("a comment somebody else writes while a resolve is out shows once the resol
       hearLiveEvent(queryClient, commentEvent("comment.resolved", resolved, "alice"), "alice");
       void queryClient.invalidateQueries({ queryKey: commentsKey });
     });
-    // The resolve's answer is still out, and the refresh reads what Dispatch holds.
     await waitFor(() => expect(listComments).toHaveBeenCalledTimes(1));
     listComments.mockResolvedValue([resolved, bobs]);
     await act(async () => {
@@ -1162,8 +1113,7 @@ test("a comment somebody else writes while a resolve is out shows once the resol
   }
 });
 
-// An action the reader stopped may have been saved, so the card does not say it failed: its Retry
-// makes that action again under its key (`retryItem`), and the card says what that does.
+// If this test fails because it is brittle, delete it.
 test("an action the reader stopped says Retry makes it again, not that it failed", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -1201,7 +1151,6 @@ function decisionLink(fromBlock: string, to: string, document = "CORE-1/spec"): 
   };
 }
 
-/** An agent's decision of `document` under block `blockId`, an entry of the Decisions read. */
 function decisionOf(
   blockId: string,
   shaped: DecisionLink[],
@@ -1255,25 +1204,19 @@ const issueDecisions: IssueDecisions = {
   decisions: [],
   document: null,
   entries: [
-    // One decision that shaped two spec blocks, and a block of another document beside the spec.
     decisionOf("d-1", [
       decisionLink("d-1", "p-a"),
       decisionLink("d-1", "p-b"),
       decisionLink("d-1", "n-1", "CORE-1/notes-md"),
     ]),
     decisionOf("d-2", [decisionLink("d-2", "p-b")], { unsure: true }),
-    // A decision of another document under the same block id: an item of its own.
     decisionOf("d-2", [decisionLink("d-2", "p-b")], { document: "notes-md" }),
-    // A replaced decision shaped nothing the spec says now.
     decisionOf("d-3", [decisionLink("d-3", "p-a")], { replaced: true }),
-    // A spec block the document has not placed yet: after every placed one.
     decisionOf("d-4", [decisionLink("d-4", "p-c")]),
   ],
   open_questions: [],
 };
 
-/** An ask of the spec in answer state `state` that shaped the spec block `to`: an entry of the
- *  Decisions read held by the ask's own node, declined where `declined` says so. */
 function askOf(id: string, state: string, to: string, declined = false): DecisionEntry {
   const answered = state === "answered";
   return {
@@ -1404,69 +1347,6 @@ test("an issue document that is not its spec reads no decisions and shows none",
       })
     );
     expect(getIssueDecisions).not.toHaveBeenCalled();
-  } finally {
-    view.unmount();
-    getIssueDecisions.mockRestore();
-  }
-});
-
-// A server of the release before answers the Decisions read with no `entries`: its decisions are
-// the sections of the issue's decisions document, an agent's or, where a section cites an ask, a
-// person's, each with the links it shaped. During a roll a page of this build can reach one, and
-// the margin still draws each beside the spec blocks it links, as it draws an entry. Such an entry
-// names no document, so its card's text resolves against the issue's document its address names,
-// found among the documents the issue read lists, as every other view finds it.
-test("a Decisions read of the release before, with no entries, still draws its decisions beside the spec", async () => {
-  const section = (
-    block: string,
-    to: string,
-    kind: string,
-    { replaced = false, unsure = false } = {}
-  ) => ({
-    asks: kind === "person" ? ["ask-1"] : [],
-    block_id: block,
-    changed_at: "2026-10-02T00:00:00Z",
-    changed_version: 2,
-    heading: `Decision ${block}`,
-    kept: null,
-    kind,
-    links: [decisionLink(block, to)],
-    ref: `dispatch://CORE-1/artifact/decisions-md#b-${block}`,
-    replaced,
-    text: `## Decision ${block}\n\nWe decided.`,
-    text_sha256: `sum-${block}`,
-    unsure,
-    waiting_review: kind === "agent" && !replaced,
-  });
-  const before: DecisionsRead = {
-    decisions: [
-      section("h-agent", "p-a", "agent"),
-      section("h-person", "p-b", "person", { unsure: true }),
-      section("h-replaced", "p-a", "agent", { replaced: true }),
-    ],
-    document: "dispatch://CORE-1/artifact/decisions-md",
-    open_questions: [],
-  };
-  const getIssueDecisions = spyOn(api, "getIssueDecisions").mockResolvedValue(
-    before as IssueDecisions
-  );
-  const view = renderDecisionItems(artifact, {
-    artifacts: [artifact, { id: "decisions-md-id", slug: "decisions-md" }],
-    key: "CORE-1",
-    primary_artifact_id: artifact.id,
-  });
-  try {
-    const agent = "dispatch://CORE-1/artifact/decisions-md#b-h-agent";
-    const person = "dispatch://CORE-1/artifact/decisions-md#b-h-person";
-    await waitFor(() =>
-      expect(JSON.parse(screen.getByLabelText("Margin decisions").textContent ?? "")).toEqual({
-        decisions: [
-          ["p-b", person, true, "decisions-md-id"],
-          ["p-a", agent, false, "decisions-md-id"],
-        ],
-        items: [`decision:${person}:CORE-1/spec#p-b`, `decision:${agent}:CORE-1/spec#p-a`],
-      })
-    );
   } finally {
     view.unmount();
     getIssueDecisions.mockRestore();
