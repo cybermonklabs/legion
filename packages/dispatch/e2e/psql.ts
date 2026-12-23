@@ -1,4 +1,9 @@
-import { type ChildProcessWithoutNullStreams, execFile, spawn } from "node:child_process";
+import {
+  type ChildProcess,
+  type ChildProcessWithoutNullStreams,
+  execFile,
+  spawn,
+} from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { Readable } from "node:stream";
 import { promisify } from "node:util";
@@ -153,6 +158,17 @@ export function spawnPsql(
 ): ChildProcessWithoutNullStreams {
   const command = psqlCommand(databaseUrl(), ["-X", "-tA"], applicationName);
   return spawn("psql", command.args, { env: command.env });
+}
+
+export function spawnPsqlAt(
+  url: string,
+  rest: readonly string[],
+  applicationName: string,
+  output: number,
+  errors: number
+): ChildProcess {
+  const command = psqlCommand(url, rest, applicationName);
+  return spawn("psql", command.args, { env: command.env, stdio: ["ignore", output, errors] });
 }
 
 export function resetSession(): void {

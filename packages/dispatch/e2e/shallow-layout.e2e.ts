@@ -106,6 +106,8 @@ const DRAW_MS = 30_000;
 
 const DOCUMENT_MS = 180_000;
 
+const PAIR_LOADS = 3;
+
 interface Refusal {
   readonly code: string;
   readonly words?: string;
@@ -277,6 +279,46 @@ async function compareHead(
   }
 }
 
+async function compareOnHead(
+  page: Page,
+  version: SeededView,
+  at: AtWindow,
+  loads: Set<number>,
+  drawsStored: (page: Page) => Promise<boolean>
+): Promise<void> {
+  const { reading, viewport } = at;
+  const editor = editorOf(page, "version");
+  for (let load = 0; load < PAIR_LOADS; load += 1) {
+    const drawn = await drawVersion(page, version.path, viewport).then(() => undefined, errorText);
+    if (drawn !== undefined) {
+      reading.problems.push(`the head draws no version of it: ${drawn}`);
+      return;
+    }
+    await checkLoad(page, viewport, reading, "head", loads);
+    const settled = await settledBlocks(editor, DRAW_MS);
+    if (!(await drawsStored(page))) {
+      reading.problems.push("the head draws a tree other than the one the server stores");
+      return;
+    }
+    const pair = readingOf(reading.name, viewport);
+    const base = await blocksWithoutGates(page, pair);
+    if (pair.reasons.length === 0) await compareHead(page, settled, base, pair);
+    const again = await readBlocks(editor);
+    if (boxDifferences(again.boxes, settled.boxes).length > 0) continue;
+    reading.problems.push(...pair.problems);
+    reading.reasons.push(...pair.reasons);
+    reading.kept = pair.reasons.length === 0;
+    reading.blocks = pair.blocks;
+    reading.differences = pair.differences;
+    reading.control = pair.control;
+    return;
+  }
+  reading.problems.push(
+    `the head's blocks moved between its reads before and after the base's on each of ` +
+      `${PAIR_LOADS} loads, so no pair of reads compares it`
+  );
+}
+
 async function compareDocument(
   head: Page,
   base: Page | undefined,
@@ -306,36 +348,28 @@ async function compareDocument(
   const signature = JSON.stringify(treeSignature(stored));
   const drawsStored = async (page: Page): Promise<boolean> =>
     JSON.stringify(treeSignature(await editorTree(editorOf(page, "version")))) === signature;
-  const basePage = base ?? head;
-  const baseSide = base === undefined ? "head" : "base";
+  if (base === undefined) {
+    const loads = new Set<number>();
+    for (const at of windows) await compareOnHead(head, version, at, loads, drawsStored);
+    return;
+  }
   const baseLoads = new Set<number>();
   const kept = new Map<AtWindow, BlockReading>();
   for (const at of windows) {
     const { reading, viewport } = at;
-    const drawn = await drawVersion(basePage, version.path, viewport).then(
-      () => undefined,
-      errorText
-    );
+    const drawn = await drawVersion(base, version.path, viewport).then(() => undefined, errorText);
     if (drawn !== undefined) {
-      reading.problems.push(`the ${baseSide} draws no version of it: ${drawn}`);
+      reading.problems.push(`the base draws no version of it: ${drawn}`);
       continue;
     }
-    await checkLoad(basePage, viewport, reading, baseSide, baseLoads);
-    const settled = await settledBlocks(editorOf(basePage, "version"), DRAW_MS);
-    if (base === undefined && !(await drawsStored(basePage))) {
-      reading.problems.push("the head draws a tree other than the one the server stores");
-      continue;
-    }
-    if (base !== undefined) {
-      const gates = await setNestingGates(base, "count");
-      reading.problems.push(...gateProblems("the base's page", gates, 0));
-    }
-    const baseBlocks = base === undefined ? await blocksWithoutGates(head, reading) : settled;
-    if (base !== undefined) reading.reasons.push(...(await baseReasons(base)));
+    await checkLoad(base, viewport, reading, "base", baseLoads);
+    const settled = await settledBlocks(editorOf(base, "version"), DRAW_MS);
+    const gates = await setNestingGates(base, "count");
+    reading.problems.push(...gateProblems("the base's page", gates, 0));
+    reading.reasons.push(...(await baseReasons(base)));
     if (reading.reasons.length > 0) continue;
     reading.kept = true;
-    if (base === undefined) await compareHead(head, settled, baseBlocks, reading);
-    else kept.set(at, baseBlocks);
+    kept.set(at, settled);
   }
   const headLoads = new Set<number>();
   for (const [at, baseBlocks] of kept) {

@@ -297,7 +297,7 @@ const MARGIN_OR_ENGINE =
   /\/assets\/(Margin|ThreadCard|lib-headless|block-ids|markdown-serializer|proof-schema)-/;
 const ENGINE = /\/assets\/block-ids-/;
 const ENGINE_FILES =
-  /\/assets\/(lib-headless|block-ids|empty-list-paragraph|syntax|hard-break-before-html|task-check-outside-item|proof-schema|markdown-serializer)-/;
+  /\/assets\/(lib-headless|block-ids|empty-list-paragraph|syntax|hard-break-before-html|task-check-outside-item|proof-schema|markdown-serializer|display-decorations)-/;
 
 function requestsOf(page: Page): Request[] {
   const sent: Request[] = [];

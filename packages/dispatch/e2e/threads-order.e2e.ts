@@ -130,9 +130,16 @@ test("the Inbox's pane, its reading view and the drawer's card read a thread in 
     await holdReadMarks(page);
     await page.goto("/");
     const id = replyRowId(scene.comment);
+    const placed = () =>
+      expect(
+        inboxPane(page).locator(
+          `[data-dispatch-thread-anchor] [data-inbox-thread="${scene.comment}"]`
+        )
+      ).toBeVisible();
 
     await setThreadOrder(page, "oldest");
     let body = await openInPane(page, id);
+    await placed();
     const box = body.getByRole("textbox", { name: "Reply" });
     expect(await verticalOrder(collapsedParts(body, 4, box))).toEqual([
       "root",
@@ -163,12 +170,14 @@ test("the Inbox's pane, its reading view and the drawer's card read a thread in 
 
     await setThreadOrder(page, "newest");
     body = await openInPane(page, id);
+    await placed();
     expect(
       await verticalOrder(collapsedParts(body, 4, body.getByRole("textbox", { name: "Reply" })))
     ).toEqual(["root", "box", "reply-6", "reply-5", "fold"]);
 
     await page.reload();
     body = await openInPane(page, id);
+    await placed();
     expect(
       await verticalOrder(collapsedParts(body, 4, body.getByRole("textbox", { name: "Reply" })))
     ).toEqual(["root", "box", "reply-6", "reply-5", "fold"]);
@@ -178,6 +187,7 @@ test("the Inbox's pane, its reading view and the drawer's card read a thread in 
     await selectRow(page, id);
     body = inboxPane(page).locator("[data-inbox-thread-body]");
     await expect(page.getByTestId("inbox-reading-view")).toBeVisible();
+    await placed();
     expect(
       await verticalOrder(collapsedParts(body, 4, body.getByRole("textbox", { name: "Reply" })))
     ).toEqual(["root", "box", "reply-6", "reply-5", "fold"]);

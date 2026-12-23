@@ -34,6 +34,7 @@ import {
   selectedRow,
   selectRow,
 } from "./inbox-pane";
+import { runOutPlacement } from "./inbox-pane-scroll";
 import {
   ADDED_WORD,
   ANCHORED_QUESTION,
@@ -90,6 +91,7 @@ test("the Inbox shows a decision block in the reading pane and answers it in two
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    await page.clock.install();
     const list = inboxList(page);
     const pane = inboxPane(page);
     const block = pane.locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
@@ -105,16 +107,27 @@ test("the Inbox shows a decision block in the reading pane and answers it in two
       await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.decisionAskId);
       await expect(block).toContainText(DECISION_QUESTION);
       await expect(pane.getByTestId("pane-section-bar")).toBeVisible();
-      await expect
-        .poll(async () => {
-          const offsets = await paneOffsets(page, DECISION_BLOCK);
-          return offsets.heading - offsets.columnTop;
-        })
-        .toBeLessThanOrEqual(8);
-      const placed = await paneOffsets(page, DECISION_BLOCK);
-      expect(placed.heading - placed.columnTop).toBeGreaterThanOrEqual(0);
-      expect(placed.block).toBeGreaterThan(placed.heading);
-      expect(placed.block).toBeGreaterThan(placed.columnBottom);
+      const questionInColumn = () =>
+        block.evaluate((placed) => {
+          const column = placed.closest("[data-inbox-pane-scroller]");
+          const question = placed.querySelector("[data-proof-block-content]");
+          const options = [...placed.querySelectorAll('input[type="radio"]')];
+          if (column === null || question === null || options.length === 0) {
+            return "the question or its options are not drawn in the block";
+          }
+          const box = column.getBoundingClientRect();
+          const top = question.getBoundingClientRect().top;
+          const bottom = Math.max(
+            ...options.map((option) => option.getBoundingClientRect().bottom)
+          );
+          if (bottom - top > box.height) return "the question and its options do not fit";
+          return top >= box.top - 1 && bottom <= box.bottom + 1
+            ? "in the column"
+            : `from ${top} to ${bottom}, outside the column from ${box.top} to ${box.bottom}`;
+        });
+      await expect.poll(questionInColumn).toBe("in the column");
+      await runOutPlacement(page);
+      expect(await questionInColumn()).toBe("in the column");
     }
 
     await pane.getByRole("button", { name: "Skip to the answer" }).click();
@@ -932,7 +945,7 @@ test("on a phone Skip to the answer slides the strip away @phone @phone-only", a
   }
 });
 
-// SLOW(>=2s): six questions seeded, then a decision block's document held open across a snooze
+// SLOW(>=2s): six questions seeded, then a decision block's document and readiness held open
 test("an option key's pick whose decision block draws after a live update took away the control the reader moved to presses nothing and leaves the focus on the body", async ({
   browser,
 }) => {
@@ -953,6 +966,11 @@ test("an option key's pick whose decision block draws after a live update took a
       new RegExp(`/api/v1/artifacts/${documentId}(\\?|$)`),
       { method: "GET" }
     );
+    const readinessRead = await holdFirstRequest(
+      page,
+      new RegExp(`/api/v2/artifacts/${documentId}/blocks/${DECISION_BLOCK}/readiness(\\?|$)`),
+      { method: "GET" }
+    );
     const textRead = page.waitForResponse((response) =>
       new RegExp(`/api/v1/artifacts/${documentId}/text(\\?|$)`).test(response.url())
     );
@@ -961,6 +979,7 @@ test("an option key's pick whose decision block draws after a live update took a
     const view = readingView(page);
     await expect(view).toHaveAttribute("data-inbox-reading-row", seed.decisionAskId);
     const held = await documentRead.held;
+    const heldReadiness = await readinessRead.held;
     await textRead;
     const block = inboxPane(page).locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
     await expect(block, "the block drew before its document was read").toHaveCount(0);
@@ -977,6 +996,7 @@ test("an option key's pick whose decision block draws after a live update took a
     const before = await offsets();
 
     await held.continue();
+    await heldReadiness.continue();
     await expect(block).toContainText(DECISION_QUESTION);
     const option = block.getByRole("radio", { exact: true, name: "Ledger first" });
     await expect(option).toBeAttached();

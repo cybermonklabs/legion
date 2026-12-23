@@ -109,6 +109,10 @@ func (m *Memory) Interrupt(send, _ context.Context, sessionID, turnID string) (F
 func (m *Memory) SetInterrupt(sessionID string, frame Frame) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if len(frame) == 0 {
+		delete(m.interrupt, sessionID)
+		return
+	}
 	m.interrupt[sessionID] = frame
 }
 

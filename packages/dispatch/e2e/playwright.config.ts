@@ -37,6 +37,24 @@ const twoBuildsSpecs = /\/two-builds\.multiprocess\.e2e\.ts$/;
 const namesBuildB = binaryB !== undefined || Boolean(process.env.DISPATCH_E2E_WEB_DIST_B);
 const twoProcessWitnessSpecs = /\/concurrent-witness\.multiprocess\.e2e\.ts$/;
 const namesTwoProcessWitness = process.env.DISPATCH_E2E_TWO_PROCESS_WITNESS === "1";
+const askViewMovesSpecs = /\/inbox-ask-view-moves\.multiprocess\.e2e\.ts$/;
+const namesAskViewMoves = Boolean(process.env.INBOX_ASK_MOVES);
+const forcedOpenSpecs = /\/inbox-open-forced\.multiprocess\.e2e\.ts$/;
+const namesForcedOpens = process.env.INBOX_OPEN_FORCED === "on";
+const openPressSpecs = /\/inbox-open-press\.multiprocess\.e2e\.ts$/;
+const namesOpenPress = Boolean(process.env.INBOX_OPEN_PRESS_OUT);
+const oldClientSpecs = /\/inbox-thread-old-client\.multiprocess\.e2e\.ts$/;
+const namesFrozenBase = binaryB !== undefined;
+const paintProbeRows =
+  /native-paint refresh probe|one-add candidate\/base probe|one-add identical-build probe/;
+const namesPaintProbe = process.env.DISPATCH_E2E_THREAD_PAINT_PROBE === "1";
+const paintCalibrationRows = /native-paint calibration/;
+const namesPaintCalibration = process.env.DISPATCH_E2E_THREAD_PAINT_CALIBRATION === "1";
+const parityReopenRow = /R4: a reopen in one document keeps the composer's draft/;
+const namesParityRun =
+  process.env.DISPATCH_E2E_THREAD_PARITY_BUILD === "base" ||
+  Boolean(process.env.DISPATCH_E2E_THREAD_PARITY_BASE_RESULTS) ||
+  Boolean(process.env.DISPATCH_E2E_THREAD_PARITY_FROZEN_BASE);
 if (harnessProcessCount === 2 && process.env.PLAYWRIGHT_BASE_URL) {
   throw new Error(
     "DISPATCH_E2E_PROCESSES=2 runs against two Dispatch servers of this run's own behind the " +
@@ -95,7 +113,15 @@ const multiprocessProjects = [
             verifiedGithubSpecs,
             ...(namesBuildB ? [] : [twoBuildsSpecs]),
             ...(namesTwoProcessWitness ? [] : [twoProcessWitnessSpecs]),
+            ...(namesAskViewMoves ? [] : [askViewMovesSpecs]),
+            ...(namesForcedOpens ? [] : [forcedOpenSpecs]),
+            ...(namesOpenPress ? [] : [openPressSpecs]),
+            ...(namesFrozenBase ? [] : [oldClientSpecs]),
           ],
+    grepInvert: [
+      ...(namesPaintProbe ? [] : [paintProbeRows]),
+      ...(namesPaintCalibration ? [] : [paintCalibrationRows]),
+    ],
     use: { ...devices["Desktop Chrome"] },
     retries: 0,
   },
@@ -119,7 +145,11 @@ const parallelProjects = [
       stubSpecs,
       nestingLayoutSpecs,
     ],
-    grepInvert: [phoneOnlyTagged, webkitPhoneDeliveryRow],
+    grepInvert: [
+      phoneOnlyTagged,
+      webkitPhoneDeliveryRow,
+      ...(namesParityRun ? [] : [parityReopenRow]),
+    ],
     use: { ...devices["Desktop Chrome"] },
   },
   {

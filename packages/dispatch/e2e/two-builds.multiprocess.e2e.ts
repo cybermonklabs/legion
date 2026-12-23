@@ -608,8 +608,9 @@ const rumForwardPath = "/api/v2/rum/forward";
 const rumSDKChunk = /^\/assets\/dispatch-rum-sdk-[^/]+\.js$/;
 
 function startsRum(target: DispatchProcess): boolean {
+  if (target === "a") return true;
   if (binaryB !== undefined) return false;
-  return target === "a" || [...given.dists.b.files.keys()].some((file) => rumSDKChunk.test(file));
+  return [...given.dists.b.files.keys()].some((file) => rumSDKChunk.test(file));
 }
 
 async function expectInboxRum(
@@ -687,7 +688,7 @@ function measuredLoad<T>(
       dist,
       origin: baseUrl,
       pageProcess,
-      runtimeRum: binaryB === undefined,
+      runtimeRum: pageProcess === "a" || binaryB === undefined,
       side,
     },
     test.info(),

@@ -45,7 +45,9 @@ function dispatchListeners(): HarnessListener[] {
   }
   const sharedKey = harnessSigningKey;
   const webDistB = process.env.DISPATCH_E2E_WEB_DIST_B;
-  const rumInputs = { DISPATCH_E2E_RUM_FIXTURE: harnessSignIn === "dev" && !binaryB ? "1" : "0" };
+  const rumOf = (thisTree: boolean) => ({
+    DISPATCH_E2E_RUM_FIXTURE: harnessSignIn === "dev" && thisTree ? "1" : "0",
+  });
   const heldAhead = {
     keeperEnv: "DISPATCH_E2E_LISTEN_FROM",
     portEnv: "DISPATCH_E2E_SERVER_PORT",
@@ -61,7 +63,7 @@ function dispatchListeners(): HarnessListener[] {
       : { DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY: sharedKey };
   const inputs = (name: string, webDist: string | undefined, binary: string | undefined) => ({
     ...signInInputs,
-    ...rumInputs,
+    ...rumOf(binary === undefined),
     DISPATCH_E2E_PROCESS_NAME: name,
     ...(webDist ? { DISPATCH_E2E_SERVER_WEB_DIST: webDist } : {}),
     ...(binary ? { DISPATCH_E2E_SERVER_BIN: binary } : {}),
@@ -91,7 +93,7 @@ function dispatchListeners(): HarnessListener[] {
       argv: ["bun", script("round-robin-proxy.ts")],
       bootMs: listenerBootMs,
       deployed: false,
-      env: rumInputs,
+      env: rumOf(true),
       id: "round-robin-proxy",
       key: "dispatch",
       name: "the round-robin proxy",

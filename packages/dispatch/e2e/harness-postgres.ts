@@ -1,6 +1,7 @@
-import { execFile } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { type ChildProcess, execFile } from "node:child_process";
+import { once } from "node:events";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -8,13 +9,14 @@ import { goOutput } from "@legion/test-fixtures/go-command";
 
 import { buildStallLibrary, diskStallDir, stallEnvironment } from "./disk-stall";
 import { Interrupted } from "./local-instance-support";
-import { sqlAt } from "./psql";
+import { spawnPsqlAt, sqlAt } from "./psql";
 
 const execFileAsync = promisify(execFile);
 
 export const pgImageVariable = "DISPATCH_E2E_PG_IMAGE";
 export const pgBinVariable = "DISPATCH_E2E_PG_BIN";
 export const pgConnectionsVariable = "DISPATCH_E2E_PG_CONNECTIONS";
+export const pgDiagnosticsVariable = "DISPATCH_E2E_PG_DIAG";
 
 const databaseName = "dispatch_e2e";
 const envoyDirectory = fileURLToPath(new URL("../../envoy", import.meta.url));
@@ -63,7 +65,7 @@ const settings = [
   "fsync=off",
   "full_page_writes=off",
   "synchronous_commit=off",
-  "shared_buffers=64MB",
+  "shared_buffers=1GB",
   "jit=off",
   "max_parallel_workers_per_gather=0",
   "wal_level=minimal",
@@ -71,9 +73,82 @@ const settings = [
   "checkpoint_timeout=60min",
   "max_wal_size=4GB",
 ];
+const diagnosticSettings = [
+  "log_min_duration_statement=100",
+  "log_lock_waits=on",
+  "deadlock_timeout=50ms",
+  "log_autovacuum_min_duration=0",
+  "log_checkpoints=on",
+  "track_io_timing=on",
+  "log_timezone=UTC",
+];
+function diagnosticsDir(env: NodeJS.ProcessEnv): string | undefined {
+  const dir = (env[pgDiagnosticsVariable] ?? "").trim();
+  return dir === "" ? undefined : resolve(dir);
+}
 async function serverSettings(env: NodeJS.ProcessEnv): Promise<string[]> {
   maxConnections ??= readMaxConnections(env);
-  return [`max_connections=${await maxConnections}`, ...settings];
+  const diagnosed = diagnosticsDir(env) === undefined ? [] : diagnosticSettings;
+  return [`max_connections=${await maxConnections}`, ...settings, ...diagnosed];
+}
+const activityColumns = [
+  "at",
+  "pid",
+  "backend_type",
+  "application_name",
+  "state",
+  "wait_event_type",
+  "wait_event",
+  "backend_xid",
+  "backend_xmin",
+  "xact_start",
+  "query_start",
+  "blocked_by",
+  "query",
+];
+const activitySample = `select to_char(clock_timestamp() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+  pid, backend_type, application_name, state, wait_event_type, wait_event, backend_xid, backend_xmin,
+  to_char(xact_start at time zone 'UTC', 'HH24:MI:SS.US'),
+  to_char(query_start at time zone 'UTC', 'HH24:MI:SS.US'),
+  case when wait_event_type = 'Lock' then pg_blocking_pids(pid)::text end,
+  case when pid = pg_backend_pid() then 'sampler'
+    else left(regexp_replace(query, '\\s+', ' ', 'g'), 200) end
+from pg_stat_activity
+where pid = pg_backend_pid()
+  or (state is distinct from 'idle' and wait_event_type is distinct from 'Activity')
+order by pid
+\\watch 0.02
+`;
+const samplerApplicationName = "dispatch-e2e-pg-activity";
+
+function sampleActivity(
+  url: string,
+  script: string,
+  file: string,
+  log: string
+): () => Promise<void> {
+  writeFileSync(file, `${activityColumns.join("\t")}\n`);
+  const output = openSync(file, "a");
+  const errors = openSync(log, "a");
+  let child: ChildProcess;
+  try {
+    child = spawnPsqlAt(
+      url,
+      ["-X", "-q", "-A", "-t", "-F", "\t", "-f", script],
+      samplerApplicationName,
+      output,
+      errors
+    );
+  } finally {
+    closeSync(output);
+    closeSync(errors);
+  }
+  const exited = once(child, "exit");
+  exited.catch(() => {});
+  return async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGINT");
+    await exited;
+  };
 }
 const readyMs = 120_000;
 const socketPort = 5432;
@@ -159,6 +234,7 @@ async function startCluster(
   bin: string,
   data: string,
   dir: string,
+  log: string,
   what: string,
   env: NodeJS.ProcessEnv,
   server: NodeJS.ProcessEnv
@@ -172,7 +248,7 @@ async function startCluster(
   try {
     await execFileAsync(
       join(bin, "pg_ctl"),
-      ["-D", data, "-l", join(dir, "postgres.log"), "-o", options.join(" "), "-w", "start"],
+      ["-D", data, "-l", log, "-o", options.join(" "), "-w", "start"],
       { env: server }
     );
   } catch (error) {
@@ -181,7 +257,7 @@ async function startCluster(
     );
     throw new Error(
       `The Dispatch e2e harness cannot start: ${what} did not start ` +
-        `(${join(dir, "postgres.log")}): ${error instanceof Error ? error.message : String(error)}`
+        `(${log}): ${error instanceof Error ? error.message : String(error)}`
     );
   }
 }
@@ -222,6 +298,13 @@ function binariesProvider(
   }
   const server: NodeJS.ProcessEnv =
     stall === undefined ? process.env : { ...process.env, ...stall.environment };
+  let diagnosis: { readonly dir: string; readonly script: string } | undefined;
+  const diagnostics = diagnosticsDir(env);
+  if (diagnostics !== undefined) {
+    mkdirSync(diagnostics, { recursive: true });
+    diagnosis = { dir: diagnostics, script: join(diagnostics, "pg-activity.sql") };
+    writeFileSync(diagnosis.script, activitySample);
+  }
   let template: Promise<string> | undefined;
   const makeTemplate = async (signal?: AbortSignal): Promise<string> => {
     const templateDir = join(dir, "template");
@@ -233,7 +316,15 @@ function binariesProvider(
       { env: { ...process.env, TZ: "UTC" } }
     );
     await stall?.built();
-    await startCluster(bin, data, templateDir, "the stacks' Postgres template", env, server);
+    await startCluster(
+      bin,
+      data,
+      templateDir,
+      join(templateDir, "postgres.log"),
+      "the stacks' Postgres template",
+      env,
+      server
+    );
     try {
       const admin = socketUrl("postgres", "postgres", templateDir);
       await ready(admin, "the stacks' Postgres template", signal);
@@ -258,17 +349,34 @@ function binariesProvider(
         mkdirSync(stackDir, { recursive: true });
         await execFileAsync("cp", ["-a", await template, data]);
         const what = `stack ${index}'s Postgres`;
-        await startCluster(bin, data, stackDir, what, env, server);
-        const stop = async (): Promise<void> => {
+        const log =
+          diagnosis === undefined
+            ? join(stackDir, "postgres.log")
+            : join(diagnosis.dir, `postgres-${index}.log`);
+        await startCluster(bin, data, stackDir, log, what, env, server);
+        const stopServer = async (): Promise<void> => {
           await execFileAsync(join(bin, "pg_ctl"), ["-D", data, "-m", "immediate", "-w", "stop"]);
         };
         const url = socketUrl("postgres", databaseName, stackDir);
         try {
           await ready(url, what, signal);
         } catch (error) {
-          await stop().catch(() => {});
+          await stopServer().catch(() => {});
           throw error;
         }
+        const stopSampler =
+          diagnosis === undefined
+            ? undefined
+            : sampleActivity(
+                url,
+                diagnosis.script,
+                join(diagnosis.dir, `pg-activity-${index}.tsv`),
+                join(diagnosis.dir, `pg-activity-${index}.log`)
+              );
+        const stop = async (): Promise<void> => {
+          await stopSampler?.();
+          await stopServer();
+        };
         return { socketDirectory: stackDir, url, stop };
       }),
   };
@@ -403,6 +511,14 @@ export function stackPostgres(options: {
       `${pgImageVariable} and ${pgBinVariable} both name a Postgres for this run's stacks. Set ` +
         "one of them: the image is a `docker run` per stack, the directory a server per stack " +
         "from its initdb and pg_ctl."
+    );
+  }
+  if (diagnosticsDir(env) !== undefined && bin === "") {
+    throw new Error(
+      `${pgDiagnosticsVariable} keeps each stack's Postgres log and activity samples in the ` +
+        `directory it names, which only a server started from ${pgBinVariable} writes there: ` +
+        `name a Postgres installation's directory in ${pgBinVariable}, and unset ` +
+        `${pgImageVariable}.`
     );
   }
   const stall = stallOf(env);

@@ -55,20 +55,6 @@ export async function requestBody(request: Request): Promise<ArrayBuffer | undef
     : await request.arrayBuffer();
 }
 
-const decodedEncodings: Record<string, true> = {
-  br: true,
-  deflate: true,
-  gzip: true,
-  "x-gzip": true,
-  zstd: true,
-};
-
-function bodyWasDecoded(encoding: string | null): boolean {
-  if (encoding === null) return false;
-  const codings = encoding.split(",");
-  return codings.every((coding) => decodedEncodings[coding.trim().toLowerCase()] === true);
-}
-
 export async function relayHttp(
   request: Request,
   url: URL,
@@ -76,23 +62,13 @@ export async function relayHttp(
   body: ArrayBuffer | undefined,
   signal: AbortSignal | null = request.signal
 ): Promise<Response> {
-  const response = await fetch(url, {
+  return await fetch(url, {
     body,
+    decompress: false,
     headers,
     method: request.method,
     redirect: "manual",
     signal,
-  });
-  if (response.body === null || !bodyWasDecoded(response.headers.get("content-encoding"))) {
-    return response;
-  }
-  const relayed = new Headers(response.headers);
-  relayed.delete("content-encoding");
-  relayed.delete("content-length");
-  return new Response(response.body, {
-    headers: relayed,
-    status: response.status,
-    statusText: response.statusText,
   });
 }
 

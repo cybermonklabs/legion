@@ -431,6 +431,8 @@ does not describe a first-page
 request. `BEFORE_DEPLOY=1` sends in place of the fixture's path the one `main`'s page sends first,
 the unpaged `GET /api/v1/issues?advances=<id>&open=true`, with the fixture's headers.
 
+`e2e/acceptance/inbox-open-press.md` documents the drivers of the checks `c-open` and `c-thread`: the Inbox open press, its view moves and Inbox thread parity.
+
 `e2e/acceptance/priorities-production.sh` is the driver of the check `c-both-forms-production`: it
 measures how long production's server takes to answer the priorities read in each of its two
 forms, as the p90 of the access log's `elapsed_ms`: for the full read over three hours of people's
