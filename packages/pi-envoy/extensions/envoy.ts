@@ -1678,6 +1678,32 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       })
     : undefined;
   let stopAdmission: (() => void) | undefined;
+  const housekeepingTimers = admission === undefined ? undefined : new Set<NodeJS.Timeout>();
+  const scheduleHousekeeping = (
+    context: SessionContext,
+    callback: () => void,
+    delayMs: number,
+    repeat = false
+  ): void => {
+    if (housekeepingTimers === undefined) {
+      if (repeat) context.setInterval(callback, delayMs);
+      else context.setTimeout(callback, delayMs);
+      return;
+    }
+    // A registry refresh is not work the owner needs to wake a frozen actor to run.
+    const run = () => {
+      if (!repeat) housekeepingTimers.delete(timer);
+      if (shuttingDown) return;
+      try {
+        callback();
+      } catch (error) {
+        logger.warn("envoy: registration timer failed", { error: messageFor(error) });
+      }
+    };
+    const timer = repeat ? setInterval(run, delayMs) : setTimeout(run, delayMs);
+    timer.unref();
+    housekeepingTimers.add(timer);
+  };
 
   // The session's one inbound connection, dialled if it has none. A queued task reaches it through
   // its handle's `connect`, which hands in the task's own fenced dial and checks the task again
@@ -1825,7 +1851,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const sent = pi.sendMessage(message, options);
     if (admission === undefined || sent === undefined) return sent;
     holdSession(target);
-    return sent.finally(() => releaseSession(target));
+    const release = () => releaseSession(target);
+    void sent.then(release, release);
+    return sent;
   };
 
   // How a card that starts a turn goes, and the wake for one the host folds into the context with
@@ -1838,9 +1866,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     sendMessage: (message, options) => {
       if (!admission?.closed) return sendCardMessage(message, options);
       const target = sessionID;
-      return admission.wait().then(() => {
-        if (!shuttingDown && sessionOpen(target)) return sendCardMessage(message, options);
+      const waiting = underWay(target, async () => {
+        await admission.wait();
+        if (!shuttingDown && sessionOpen(target)) await pi.sendMessage(message, options);
       });
+      void waiting.catch(() => undefined);
+      return waiting;
     },
     startupTurn: () => publishedInterface?.startupTurn,
     isOwnSession: (session) => sessionOpen(session),
@@ -4113,11 +4144,20 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             // thrown back at the ledger, which reports it as a notice that could not be shown
             // (`failureNoticeFailed`), as it does for a notice the host refused.
             showFailureNotice: async (addressed, notice) => {
+              const deliverAs = btwEvents.has(notice.eventId) ? "inert" : "card";
+              if (admission?.closed && deliverAs === "card") {
+                const owner = relay;
+                if (owner === undefined || owner.sessionID !== addressed) {
+                  throw new Error("the session it names is closed");
+                }
+                await waitForRelayAdmission(owner);
+                if (!relayOpen(owner)) throw new Error("the session it names is closed");
+              }
               const outcome = showReplayCard(
                 addressed,
                 envoyNoticeText(failureNoticeFields(notice)),
                 notice.envelope,
-                btwEvents.has(notice.eventId) ? "inert" : "card"
+                deliverAs
               );
               if (outcome === "failed") throw new Error("the session it names is closed");
               return outcome;
@@ -4226,11 +4266,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const context: (SessionContext & { readonly pendingWork?: () => HostPendingWork }) | undefined =
       activeSessionContext;
     const work = context?.pendingWork?.();
-    if (work === undefined) return undefined;
+    const agents = pi.agents;
+    if (work === undefined || agents === undefined) return undefined;
+    const childRunning = agents
+      .list()
+      .some((agent) => agent.kind !== "main" && agent.status === "running");
     const owner = relay;
     return {
       // A frame admitted before close may still be preparing its host turn.
-      turn_running: work.turnRunning || heldSessions.size > 0 || askCheckAbort !== undefined,
+      turn_running: work.turnRunning || childRunning || heldSessions.size > 0 || askCheckInFlight,
       background_jobs: work.backgroundJobs,
       earliest_wakeup: work.earliestWakeup === null ? null : Date.parse(work.earliestWakeup),
       mailbox_attached:
@@ -6702,15 +6746,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       if (retryArmed) return undefined;
       retryArmed = true;
       const delayMs = heartbeatRetryDelayMs();
-      context.setTimeout(() => {
+      const retry = () => {
         // A pass settled while the delay ran: the registration is fresh and the call is dropped.
         if (!retryArmed) return;
         retryArmed = false;
         tick(true);
-      }, delayMs);
+      };
+      scheduleHousekeeping(context, retry, delayMs);
       return delayMs;
     };
-    context.setInterval(() => tick(false), requireEnvoy().settings.heartbeatMs);
+    scheduleHousekeeping(context, () => tick(false), requireEnvoy().settings.heartbeatMs, true);
     heartbeatRegistered = true;
   };
 
@@ -8169,7 +8214,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         "warning"
       );
       let attempting = false;
-      context.setInterval(() => {
+      const retryRegistration = () => {
         // A tick once the stop has begun starts no pass: the stop deletes the record next.
         if (established || attempting || shuttingDown) return;
         attempting = true;
@@ -8183,7 +8228,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           .finally(() => {
             attempting = false;
           });
-      }, NATS_RETRY_INTERVAL_MS);
+      };
+      scheduleHousekeeping(context, retryRegistration, NATS_RETRY_INTERVAL_MS, true);
     }
   });
 
@@ -8353,6 +8399,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     unsubscribeRuntime?.();
     unsubscribeRuntime = undefined;
     shuttingDown = true;
+    if (housekeepingTimers !== undefined) {
+      for (const timer of housekeepingTimers) clearTimeout(timer);
+      housekeepingTimers.clear();
+    }
     stopAdmission?.();
     admission?.open();
     clearSubagentTopics();

@@ -10,8 +10,8 @@ import { settled, until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { resolveSubagentTopicRelay, type SubagentTopicTarget } from "../src/envoy-session";
 import { bootConsumer, peer, SESSION } from "../test/consumer-delivery-session";
-import { settle, useExtensionHarness } from "../test/extension-harness";
-import { inRow, pushNatsStatus } from "../test/listener-stand-in";
+import { ledgerSeam, settle, useExtensionHarness } from "../test/extension-harness";
+import { inRow, response as jsonResponse, pushNatsStatus } from "../test/listener-stand-in";
 
 useExtensionHarness();
 const socketScratch = temporaryDirectories("admit", {
@@ -151,11 +151,13 @@ test(
     const resuming = Promise.withResolvers<void>();
     const release = Promise.withResolvers<(() => void) | undefined>();
     const cards: string[] = [];
+    let childRunning = false;
     const target: SubagentTopicTarget = {
       topics: new Map(),
       open: () => true,
       deliver: (frame) => {
         cards.push(frame.data);
+        childRunning = true;
       },
     };
     process.env.AGENT_ADMISSION_SOCKET = socket;
@@ -165,7 +167,7 @@ test(
         directReplies: {
           sessionFile: parentFile,
           agents: {
-            list: () => [],
+            list: () => [{ id: childID, kind: "sub", status: childRunning ? "running" : "idle" }],
             get: () => undefined,
             ensureLive: async (id, options) => {
               expect(id).toBe(childID);
@@ -173,7 +175,7 @@ test(
               resuming.resolve();
               const attach = await release.promise;
               attach?.();
-              return { id };
+              return { id, kind: "sub", status: "idle" };
             },
             prompt: async () => {
               throw new Error("the host should not prompt the subagent to attach its relay");
@@ -204,7 +206,10 @@ test(
       const inbox = session.relay(9, message, { subject: legacyAgentSubject(address) });
       await settled("the child to start resuming", resuming.promise);
       expect((await request(socket, "close")).turn_running).toBe(true);
-      release.resolve(() => relay.attachDirect(target, childID));
+      release.resolve(() => {
+        roster.splice(index, 1, ref);
+        relay.attachDirect(target, childID);
+      });
       await settle();
       expect(cards).toEqual([]);
       expect(session.replies(inbox)).not.toContain("done");
@@ -214,6 +219,9 @@ test(
         session.replies(inbox).includes("done")
       );
       expect(cards).toEqual([message]);
+      expect((await request(socket, "close")).turn_running).toBe(true);
+      childRunning = false;
+      expect((await request(socket, "status")).turn_running).toBe(false);
     } finally {
       release.resolve(undefined);
       restore();
@@ -288,5 +296,290 @@ test(
       for (const { reply } of requests) reply(undefined);
       restore();
     }
+  })
+);
+
+function withAdmissionSocket(run: (socket: string) => Promise<void>) {
+  return inRow(async () => {
+    const restore = captureEnvironment(["AGENT_ADMISSION_SOCKET"]);
+    const socket = join(socketScratch(), "s");
+    process.env.AGENT_ADMISSION_SOCKET = socket;
+    try {
+      await run(socket);
+    } finally {
+      restore();
+    }
+  });
+}
+
+const idleWork = () => ({ turnRunning: false, backgroundJobs: 0, earliestWakeup: null });
+
+for (const resume of ["open", "switch"] as const) {
+  test(
+    `a failure notice waits for admission (${resume})`,
+    withAdmissionSocket(async (socket) => {
+      const beforeNotice = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const label = `failure-${resume}`;
+      const eventID = `evt-${label}`;
+      const session = await bootConsumer(label, {
+        pendingWork: idleWork,
+        refuseCard: (message) =>
+          message.details?.event_id === eventID && !message.content.includes("message not shown"),
+      });
+      ledgerSeam.beforeFailureNotice = async () => {
+        beforeNotice.resolve();
+        await release.promise;
+      };
+      try {
+        for (const delivered of [1, 2]) {
+          const inbox = session.relay(9, peer(label), { delivered });
+          await until("the rejected delivery's nak", () => session.replies(inbox).includes("nak"));
+        }
+        const inbox = session.relay(9, peer(label), { delivered: 3 });
+        await settled("the third failure to reach the notice", beforeNotice.promise);
+        await request(socket, "close");
+        release.resolve();
+        await settle();
+        expect(session.cards(eventID)).toHaveLength(0);
+        expect(session.replies(inbox)).not.toContain("done");
+
+        if (resume === "open") {
+          await request(socket, "open");
+          await until("the failure notice's done", () => session.replies(inbox).includes("done"));
+          expect(session.cards(eventID)).toHaveLength(1);
+          expect(session.cards(eventID)[0]?.options).toMatchObject({ triggerTurn: true });
+        } else {
+          await session.fixture.handlers.get("session_switch")?.(
+            { reason: "new" },
+            {
+              ...session.context,
+              sessionManager: {
+                ...session.context.sessionManager,
+                getSessionId: () => "ses_after_failure",
+              },
+            }
+          );
+          await request(socket, "open");
+          await until("the former session's nak", () => session.replies(inbox).includes("nak"));
+          expect(session.replies(inbox)).not.toContain("done");
+          expect(session.cards(eventID)).toHaveLength(0);
+        }
+      } finally {
+        release.resolve();
+        ledgerSeam.beforeFailureNotice = undefined;
+      }
+    })
+  );
+}
+
+test(
+  "a startup card's pending wake keeps a closed session busy",
+  withAdmissionSocket(async (socket) => {
+    const timers: (() => void | Promise<void>)[] = [];
+    const session = await bootConsumer("admission-card-wake", {
+      mode: "rpc",
+      pendingWork: idleWork,
+      setTimeout: (callback) => {
+        timers.push(callback);
+      },
+    });
+    const inbox = session.relay(9, peer("startup-wake"));
+    await until("the startup card to be written", () => session.replies(inbox).includes("done"));
+    expect(session.cards("peer message startup-wake")[0]?.options).toMatchObject({
+      triggerTurn: false,
+    });
+    const timer = timers.shift();
+    if (timer === undefined) throw new Error("the startup card did not schedule its wake");
+    await request(socket, "close");
+    await timer();
+
+    expect((await request(socket, "status")).turn_running).toBe(true);
+    expect(session.cards("Envoy message above")).toHaveLength(0);
+    await request(socket, "open");
+    await until("the startup card's wake", () => session.cards("Envoy message above").length);
+    expect(session.cards("Envoy message above")).toHaveLength(1);
+    expect(session.cards("Envoy message above")[0]?.options).toMatchObject({ triggerTurn: true });
+  })
+);
+
+test(
+  "an ask self-check waiting to start or send its reminder keeps a closed session busy",
+  withAdmissionSocket(async (socket) => {
+    const timers: (() => void | Promise<void>)[] = [];
+    const query = Promise.withResolvers<void>();
+    const releaseQuery = Promise.withResolvers<void>();
+    const model = Promise.withResolvers<void>();
+    const releaseModel = Promise.withResolvers<{ replyText: string }>();
+    const session = await bootConsumer("admission-ask-reminder", {
+      pendingWork: idleWork,
+      setTimeout: (callback) => {
+        timers.push(callback);
+      },
+      dispatch: async (url) => {
+        if (url.pathname !== "/api/v1/asks/open") return undefined;
+        if (url.searchParams.has("since")) {
+          query.resolve();
+          await releaseQuery.promise;
+        }
+        return jsonResponse({
+          session_id: SESSION,
+          as_of: "2027-01-15T08:00:00.000Z",
+          opened_since: false,
+          count: 0,
+          waiting_on_human: 0,
+          waiting_on_agent: 0,
+          asks: [],
+        });
+      },
+      runEphemeralTurn: () => {
+        model.resolve();
+        return releaseModel.promise;
+      },
+    });
+    const reminders = () =>
+      session.fixture.deliveries.filter(
+        (delivery) => delivery.customType === "dispatch-ask-reminder"
+      );
+    try {
+      const handlers = session.fixture.handlers;
+      await handlers.get("before_agent_start")?.(
+        { prompt: "Check the deployment." },
+        session.context
+      );
+      await handlers.get("agent_start")?.({}, session.context);
+      await handlers.get("agent_end")?.(
+        { messages: [{ role: "assistant", stopReason: "stop", content: [] }] },
+        session.context
+      );
+      const timer = timers.shift();
+      if (timer === undefined) throw new Error("the host did not schedule the self-check");
+      const checking = timer();
+      await settled("the self-check's open asks query", query.promise);
+      expect((await request(socket, "close")).turn_running).toBe(true);
+      releaseQuery.resolve();
+      expect(reminders()).toHaveLength(0);
+
+      await request(socket, "open");
+      await settled("the self-check to reach the model", model.promise);
+      await request(socket, "close");
+      releaseModel.resolve({ replyText: "WAITING" });
+      await settle();
+      expect((await request(socket, "status")).turn_running).toBe(true);
+      expect(reminders()).toHaveLength(0);
+      await request(socket, "open");
+      await checking;
+      expect(reminders()).toHaveLength(1);
+      expect(reminders()[0]?.options).toMatchObject({ triggerTurn: true });
+    } finally {
+      releaseQuery.resolve();
+      releaseModel.resolve({ replyText: "WAITING" });
+    }
+  })
+);
+
+for (const kind of ["card", "wake"] as const) {
+  test(
+    `a host refusal of an Envoy ${kind} does not create an unhandled rejection`,
+    withAdmissionSocket(async (socket) => {
+      const timers: (() => void | Promise<void>)[] = [];
+      const sent = Promise.withResolvers<void>();
+      const rejected = new Error(`host refused ${kind}`);
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => unhandled.push(reason);
+      process.on("unhandledRejection", onUnhandled);
+      try {
+        const session = await bootConsumer(`admission-rejected-${kind}`, {
+          ...(kind === "wake" && { mode: "rpc" }),
+          pendingWork: idleWork,
+          setTimeout: (callback) => {
+            timers.push(callback);
+          },
+          sendResult: (message) => {
+            if (
+              !message.content.includes(
+                kind === "card" ? "peer message rejected" : "Envoy message above"
+              )
+            ) {
+              return undefined;
+            }
+            const rejection = Promise.reject(rejected);
+            // The host observes its original send promise before it returns it.
+            void rejection.catch(() => undefined);
+            sent.resolve();
+            return rejection;
+          },
+        });
+        const inbox = session.relay(9, peer("rejected"));
+        await until("the card acknowledgement", () => session.replies(inbox).includes("done"));
+        if (kind === "wake") {
+          const timer = timers.shift();
+          if (timer === undefined) throw new Error("the startup card did not schedule its wake");
+          await request(socket, "close");
+          await timer();
+          await request(socket, "open");
+        }
+        await settled(`the host to reject the ${kind}`, sent.promise);
+        await settle();
+        expect(unhandled).toEqual([]);
+        expect((await request(socket, "status")).turn_running).toBe(false);
+      } finally {
+        process.removeListener("unhandledRejection", onUnhandled);
+      }
+    })
+  );
+}
+
+test(
+  "the registration heartbeat does not schedule an actor wake",
+  withAdmissionSocket(async (socket) => {
+    const origin = Date.parse("2027-01-15T08:00:00.000Z");
+    const deadlines: number[] = [];
+    const session = await bootConsumer("admission-housekeeping", {
+      hostManagedInterval: (delayMs) => deadlines.push(origin + delayMs),
+      setTimeout: (_callback, delayMs) => deadlines.push(origin + delayMs),
+      pendingWork: () => ({
+        ...idleWork(),
+        earliestWakeup:
+          deadlines.length === 0 ? null : new Date(Math.min(...deadlines)).toISOString(),
+      }),
+    });
+    const quiet = await request(socket, "close");
+    expect(quiet.turn_running).toBe(false);
+    expect(quiet.earliest_wakeup).toBeNull();
+    await request(socket, "open");
+    await session.tick();
+
+    session.context.setTimeout(() => undefined, 15 * 60_000);
+    expect((await request(socket, "close")).earliest_wakeup).toBe(1_800_000_900_000);
+  })
+);
+
+test(
+  "a child revived by Oh My Pi keeps its idle parent busy",
+  withAdmissionSocket(async (socket) => {
+    let status: "parked" | "running" | "idle" = "parked";
+    await bootConsumer("admission-irc-child", {
+      pendingWork: idleWork,
+      listAgents: () => [
+        { id: "main", kind: "main", status: "idle" },
+        { id: "revived-child", kind: "sub", status },
+      ],
+    });
+    expect((await request(socket, "status")).turn_running).toBe(false);
+    // Oh My Pi, not Envoy, revives the child while the parent stays idle.
+    status = "running";
+    expect((await request(socket, "close")).turn_running).toBe(true);
+    status = "idle";
+    expect((await request(socket, "status")).turn_running).toBe(false);
+  })
+);
+
+test(
+  "admission refuses to report idle without the host's agent list",
+  withAdmissionSocket(async (socket) => {
+    await bootConsumer("admission-without-agents", { pendingWork: idleWork, listAgents: false });
+    await expect(request(socket, "status")).rejects.toThrow();
+    await expect(request(socket, "close")).rejects.toThrow();
   })
 );

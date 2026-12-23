@@ -278,11 +278,13 @@ The extension replies with one JSON line and closes the connection:
 ```
 
 `close` holds incoming Envoy frames until `open`; it does not interrupt work that already started.
-Pending work comes from Oh My Pi, and an Envoy delivery already preparing a turn also counts as running.
-`earliest_wakeup` is the host's next timer deadline in milliseconds since the Unix epoch, or `null` when there is no deadline.
+Envoy counts a running subagent and a turn that Envoy is preparing or holding as busy.
+`earliest_wakeup` is the next agent timer deadline in milliseconds since the Unix epoch, or `null` when there is no deadline.
+Mailbox registration heartbeats and retries do not schedule an actor wake.
 `mailbox_attached` is true after the listener confirms the current relay registration, not merely when the local subscription opens.
 A disconnect clears it until the listener confirms a new registration.
-An absent or empty response, including from a host without `pendingWork()`, is not evidence that the actor is idle.
+An absent or empty response is not evidence that the actor is idle.
+The socket gives no status if the host cannot report pending work or list its agents.
 
 ## A person's message from Dispatch
 

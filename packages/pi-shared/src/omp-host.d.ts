@@ -48,6 +48,8 @@ declare module "@oh-my-pi/pi-coding-agent" {
 
   export interface ExtensionAgent {
     readonly id: string;
+    readonly kind: AgentKind;
+    readonly status: "running" | "idle" | "parked" | "aborted";
   }
 
   export interface ExtensionAgentsApi {

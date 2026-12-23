@@ -5,6 +5,7 @@
 // envelope and its stream headers, with a reply inbox the session answers `received` on at decode
 // and `done` once the frame is in the transcript (`@legion/envoy-client/consumer-delivery`). This
 // module registers no hook: each file that boots the session calls `useExtensionHarness()`.
+import { spyOn } from "bun:test";
 import { createHash } from "node:crypto";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
@@ -140,6 +141,11 @@ export async function bootConsumer(
       readonly backgroundJobs: number;
       readonly earliestWakeup: string | null;
     };
+    readonly mode?: HostSessionContext["mode"];
+    readonly setTimeout?: SessionContext["setTimeout"];
+    readonly sendResult?: (message: SentCard) => void | Promise<void>;
+    readonly hostManagedInterval?: (delayMs: number) => void;
+    readonly listAgents?: false | NonNullable<PiApi["agents"]>["list"];
     readonly directReplies?: {
       readonly sessionFile: string;
       readonly agents: NonNullable<PiApi["agents"]>;
@@ -305,17 +311,32 @@ export async function bootConsumer(
       context
     );
   };
+  const agents =
+    options.directReplies?.agents ??
+    (process.env.AGENT_ADMISSION_SOCKET !== undefined && options.listAgents !== false
+      ? {
+          list: options.listAgents ?? (() => []),
+          get: () => undefined,
+          ensureLive: async () => {
+            throw new Error("this host has no parked agent to resume");
+          },
+          prompt: async () => {
+            throw new Error("this host cannot prompt an agent");
+          },
+        }
+      : undefined);
   // The stand-in host is a subset of the real `PiApi`: the extension reads only what this host
   // supplies, and the cast is that same narrowing.
   await envoyExtension({
     ...fixture.pi,
-    ...(options.directReplies === undefined ? {} : { agents: options.directReplies.agents }),
+    ...(agents === undefined ? {} : { agents }),
     sendMessage: (message: SentCard, sendOptions: unknown) => {
       if (options.refuseCard?.(message) === true) throw new Error("the host refused the card");
       fixture.pi.sendMessage(message, sendOptions);
       events.push(`handed ${message.details?.event_id ?? message.content}`);
       if (turn === "idle") void write(message);
       else held.push(message);
+      return options.sendResult?.(message);
     },
     appendEntry: (customType: string, data: unknown) => {
       if (options.refuseEntry?.(customType) === true) {
@@ -329,6 +350,8 @@ export async function bootConsumer(
   const notifications: string[] = [];
   const context: SessionContext & HostContextMembers = {
     ...base,
+    ...(options.mode === undefined ? {} : { mode: options.mode }),
+    ...(options.setTimeout === undefined ? {} : { setTimeout: options.setTimeout }),
     sessionManager: {
       ...base.sessionManager,
       getBranch: () => [...prior, ...fixture.entries, ...written],
@@ -338,7 +361,8 @@ export async function bootConsumer(
       getEntries: () => [...prior, ...fixture.entries, ...written],
       ...(options.hostSessionID !== undefined && { getSessionId: options.hostSessionID }),
     },
-    setInterval: (callback) => {
+    setInterval: (callback, delayMs) => {
+      options.hostManagedInterval?.(delayMs);
       intervals.push(callback);
     },
     isIdle: () => turn === "idle",
@@ -352,9 +376,21 @@ export async function bootConsumer(
   const untilFact = (what: string, fact: () => boolean, clock: PassClock | undefined) =>
     clock === undefined ? until(what, rowProbe(fact)) : clock.hold(what, fact);
   const stop = rowSessionShutdown(fixture, context);
-  const started = fixture.handlers.get("session_start")?.({}, context);
-  if (options.clock === undefined) await started;
-  else await options.clock.stepping("the boot", started, 1_000);
+  const startInterval = globalThis.setInterval;
+  const housekeeping =
+    process.env.AGENT_ADMISSION_SOCKET === undefined
+      ? undefined
+      : spyOn(globalThis, "setInterval").mockImplementation((callback, delay, ...args) => {
+          intervals.push(() => callback(...args));
+          return startInterval(callback, delay, ...args);
+        });
+  try {
+    const started = fixture.handlers.get("session_start")?.({}, context);
+    if (options.clock === undefined) await started;
+    else await options.clock.stepping("the boot", started, 1_000);
+  } finally {
+    housekeeping?.mockRestore();
+  }
   if (options.withoutRelay !== true) {
     await untilFact("the first registration", () => registrations.length > 0, options.clock);
   }
@@ -362,6 +398,7 @@ export async function bootConsumer(
   let inboxes = 0;
   const session = {
     fixture,
+    context,
     events,
     registrations,
     dispatchReplies,
