@@ -106,10 +106,6 @@ func TestATurnThatStartsWhileTheRecordIsWrittenRefusesTheReplacement(t *testing.
 	}
 }
 
-// The Legion reviewer's minor point 3: the runtime finds no pod of the round to end at the call
-// (FindNoPodToReplace), as the Sandbox runtime answers a Sandbox suspended or a pod no longer its
-// own, and asks no last word. The round ends as the replacement it made, and the architect is told
-// what the read before it found, once.
 func TestAPodTheRuntimeFindsGoneAtTheReplacementIsTold(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))

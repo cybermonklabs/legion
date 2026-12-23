@@ -253,16 +253,6 @@ func (r *childArchitectRig) wantChildsArchitectToldItsIssues(want []string) {
 	}
 }
 
-// Every door a child comes through starts its own architect when it starts the child's first
-// phase, and that architect is told what it owns at its launch. The child is released by the
-// architect above it (release_children's own write of todo), run again by that architect
-// (rerun_child's write of todo on a done child), set todo by a person under a live tree, or freed
-// by the close of the issue it waited on. Each door's facts go through the daemon's own handlers,
-// the rows they write through the real outbox runner, and the architect's launch through its
-// claim's machine: the start creates and spawns the child's architect claim, on the child and in
-// the root's tree, and the first notice published to that architect is its catch-up, naming the
-// child and every issue under it. A child that waits for the issue it is held by gets no architect
-// while it waits: the architect starts with the child's first phase and not with its entry.
 func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 	t.Parallel()
 	t.Run("release_children", func(t *testing.T) {
@@ -311,22 +301,6 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 	})
 }
 
-// A child's first phase start tells the architect above the child of the start once, with the
-// child-status of workflow.ChildStartedNotice. The child's move out of admitted tells nobody
-// (workflow's noticeFor), so the child's own architect, which that move starts, is told nothing of
-// its own start: its first notice is its catch-up, and no later notice is of the start.
-//
-// Here the child's parent is a child of the root, in implementing. The release of an open child
-// under it holds the parent in awaiting_children (dispatch://INFRA-3320), and that move tells the
-// architect above the child first, with the awaiting-children notice of the parent; the child's
-// start is the one other notice it gets. The parent's architect works, or the idle release took
-// its pod, or it failed. A released claim holds its role (record.HoldsRole), so the first attempt
-// of each notice wakes the pod and waits on its backoff, as on INFRA's daemon (INFRA-4640,
-// INFRA-4318), and the child's start waits behind the parent's earlier notice to the same
-// architect. The child's architect starts while the notices wait, and the attempt after the
-// backoff walks the owner again and finds that architect launching: the notices still go to the
-// parent's architect. A failed claim holds no role, so the notices go on up to the root's
-// architect.
 func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 	t.Parallel()
 	const parent = "LEGION-5"

@@ -70,10 +70,6 @@ func referencePlugin(t *testing.T, dir string, agent, rubric bool) string {
 	return testPlugin(t, dir, files)
 }
 
-// The names the gate resolves are every task agent and skill a Legion prompt names: in the
-// plugin's shipped skills and agent definitions, and in the role prompts the daemon hands each pane
-// (prompts.RoleReferences, merged in), each named with the files that name it. Only Markdown
-// names anything, and a plugin directory that is a link is walked as the directory it names.
 func TestPromptReferencesReadTheSkillsTheAgentsAndTheRolePrompts(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -131,9 +127,6 @@ func TestPromptReferencesReadTheSkillsTheAgentsAndTheRolePrompts(t *testing.T) {
 	}
 }
 
-// The manifest's `legion.skills` names the directories whose skills dispatch agents, so a manifest
-// the gate cannot read them from is refused rather than checked as shipping none; absent or null,
-// it ships none.
 func TestReadPluginManifestRefusesSkillsItCannotRead(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
@@ -167,10 +160,6 @@ func TestReadPluginManifestRefusesSkillsItCannotRead(t *testing.T) {
 	}
 }
 
-// The gate reads the load probe's answer on the agents' models line by line: resolved passes; each
-// unresolved agent is one JSON object, refused naming the agent, the files that dispatch it, its
-// model and why; a line it cannot read is refused as such; and no answer at all is refused naming
-// the likely cause.
 func TestAgentModelRefusalReadsTheProbesAnswer(t *testing.T) {
 	t.Parallel()
 	agents := map[string][]string{"oracle": {"dist/skills/legion-oracle/SKILL.md"}}
@@ -204,8 +193,6 @@ func TestAgentModelRefusalReadsTheProbesAnswer(t *testing.T) {
 	}
 }
 
-// A probe that could not discover the task agents registers no model check, so no answer on their
-// models can come: the refusal is the discovery's alone, and names no slow key as a cause.
 func TestAnAgentDiscoveryThatFailedIsTheWholeRefusal(t *testing.T) {
 	t.Parallel()
 	check := promptCheck{names: promptrefs.New()}

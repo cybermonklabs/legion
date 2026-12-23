@@ -23,10 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// TestDeliveryRankReaderRetriesTheBootAsk starts the loop with no wake, as if the
-// boot's wake had already passed. The next attempt waits out the real reader's backoff. The first
-// read fails with no answer, which starts nothing: a missing route would start the line in the
-// order before the reader release (record.RankReasonNoRoute) and change the retry's ask.
 func TestDeliveryRankReaderRetriesTheBootAsk(t *testing.T) {
 	t.Parallel()
 	w := rankReaderAtBoot(t)

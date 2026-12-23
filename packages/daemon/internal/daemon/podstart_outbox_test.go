@@ -201,11 +201,6 @@ func podPauseRunner(p *pauseRig, sup *supervisor) *outbox {
 		dispatchProject: "LEGION", log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 }
 
-// TestAPodStartsItsRolesOneLoadAtATime is the daemon's half of the check of the same name
-// (dispatch://INFRA-5297 c-one-load-at-a-time): every stop the daemon makes of a claim waiting at
-// its pod's gate acts within a second while another role of the pod loads, through the executor
-// that makes it.
-//
 //nolint:paralleltest // each stop must act within podStopBound (a second) of real time, which the load of the package's parallel tests on a 4-CPU runner can take from a row that does not wait.
 func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 	for _, tc := range []struct {

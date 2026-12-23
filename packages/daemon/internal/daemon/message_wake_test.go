@@ -185,10 +185,6 @@ func wantWakeOrder(t *testing.T, launches []waveLaunch, want []claim.Token) {
 	}
 }
 
-// R1: with 20 rule resumes paced, a start row whose wake carried a role message runs at the
-// earliest turn still held, and the 20 run after it in their order. With one queue the message
-// wake runs last, 21 turns out, which is how legion-infra-infra-4857-architect's wake waited an
-// hour on 2026-11-23 while Envoy dropped the messages it was woken for.
 func TestAMessageWakeGoesAheadOfTheRuleResumesItFindsQueued(t *testing.T) {
 	t.Parallel()
 	r := newPriorityWakeRig(t)
@@ -201,8 +197,6 @@ func TestAMessageWakeGoesAheadOfTheRuleResumesItFindsQueued(t *testing.T) {
 	}
 }
 
-// A start row for a followed-topic wake marks its claim for a message, even without the
-// listener report that would normally precede it. Its launch takes the first held turn.
 func TestAFollowedTopicWakeGoesAheadOfTheRuleResumesItFindsQueued(t *testing.T) {
 	t.Parallel()
 	r := newPriorityWakeRig(t)
@@ -215,9 +209,6 @@ func TestAFollowedTopicWakeGoesAheadOfTheRuleResumesItFindsQueued(t *testing.T) 
 	}
 }
 
-// R1: a rule resume that already waits in the pacing goes into the message queue when the
-// listener reports an agent message for its claim. The claim is not released, since its launch
-// is under way, so the report wakes nothing: the mark alone moves the wake.
 func TestAListenerReportMarksAWaitingWake(t *testing.T) {
 	t.Parallel()
 	r := newPriorityWakeRig(t)
@@ -227,8 +218,6 @@ func TestAListenerReportMarksAWaitingWake(t *testing.T) {
 	wantWakeOrder(t, r.run(4), append([]claim.Token{waiting.Token}, other...))
 }
 
-// A followed-topic report puts an already waiting resume in the message queue. Its launch is
-// already under way, so the report can only move the wake by marking the claim.
 func TestAFollowedTopicReportMarksAWaitingWake(t *testing.T) {
 	t.Parallel()
 	r := newPriorityWakeRig(t)
@@ -238,11 +227,6 @@ func TestAFollowedTopicReportMarksAWaitingWake(t *testing.T) {
 	wantWakeOrder(t, r.run(4), append([]claim.Token{waiting.Token}, other...))
 }
 
-// R1: the message wakes run first, in their order, and the turn after each three of them runs a
-// rule resume, so the other queue keeps one turn in four while both hold wakes (share). Nothing
-// is owed to the other queue for the turns it was empty: when it fills after ten message turns it
-// gets one turn, and then three message turns run (refill). No two wakes run in one turn, so each
-// of the 28 runs at least one interval after the run before it (interval).
 func TestMessageWakesKeepTheirOrderTheShareAndTheRate(t *testing.T) {
 	t.Parallel()
 	t.Run("share", func(t *testing.T) {
@@ -282,9 +266,6 @@ func (r *priorityWakeRig) restart(older, priority claim.Token) {
 	}
 }
 
-// R1: a role whose open resume's wake carried a message, and whose work is owed later than the
-// other's, is placed in the message queue by the boot's pass. The mark the start row's executor
-// stored on the claim is what the pass reads.
 func TestARestartKeepsTheMessageMark(t *testing.T) {
 	t.Parallel()
 	r := newPriorityWakeRig(t)
@@ -301,10 +282,6 @@ func TestARestartKeepsTheMessageMark(t *testing.T) {
 	r.restart(older.Token, message.Token)
 }
 
-// R1: a claim that was not released, whose launch the previous daemon left unfinished, was marked
-// by a listener's report before the restart. The boot's pass places its relaunch in the message
-// queue, though its work is owed later than the other's. A mark kept in the machine's memory alone
-// would be lost here.
 func TestARestartKeepsAReportedMark(t *testing.T) {
 	t.Parallel()
 	r := newPriorityWakeRig(t)
@@ -314,14 +291,6 @@ func TestARestartKeepsAReportedMark(t *testing.T) {
 	r.restart(older.Token, unfinished.Token)
 }
 
-// R1: a start row whose wake carried a role message marks its claim at the row's own creation,
-// the moment the wake was raised, so the same row run again after the role has taken a turn,
-// with no message since, writes a mark that does not stand: that turn read the message. The
-// claim's next wake, a displaced relaunch here, then waits in the other queue, behind the wakes
-// queued before it. Negative control: marked at the moment the row runs (the executor's
-// r.now() in place of row.CreatedAt), the retry's mark is later than the turn and stands, in
-// the store and in the machine, and the relaunch takes the message queue and runs first, so
-// this test fails.
 func TestARetriedMessageStartAfterATurnMarksNothingThatStands(t *testing.T) {
 	t.Parallel()
 	r := newPriorityWakeRig(t)
@@ -363,9 +332,6 @@ func TestARetriedMessageStartAfterATurnMarksNothingThatStands(t *testing.T) {
 	wantWakeOrder(t, r.run(4), append(other, c.Token))
 }
 
-// R2: with 20 displaced relaunches paced, the relaunch of a role whose own process died runs at
-// the earliest turn still held, and the 20 run after it in their order, each from the other queue:
-// a displaced relaunch charges no death and takes no place in the first queue.
 func TestADeathRelaunchGoesAheadOfDisplacedRelaunches(t *testing.T) {
 	t.Parallel()
 	r := newPriorityWakeRig(t)
@@ -389,8 +355,6 @@ func TestADeathRelaunchGoesAheadOfDisplacedRelaunches(t *testing.T) {
 	}
 }
 
-// R2: the relaunch after a charged death keeps its place in the first queue across a restart,
-// where the boot finds it by the death the claim records.
 func TestARestartKeepsTheDeathRelaunchInTheFirstQueue(t *testing.T) {
 	t.Parallel()
 	r := newPriorityWakeRig(t)

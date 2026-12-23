@@ -198,32 +198,6 @@ func (r *podUpdateRig) takesRelaunchSentence(role claim.Role, says string) {
 	})
 }
 
-// A phase worker whose pod was replaced, and whose ready gave it nothing, comes back with its
-// session and nothing to do: the round that replaced the pod retired every task it held, the pod
-// round is over, and no timer of the daemon's and none of the worker's own process will prompt it
-// again. This rig binds no ready as a workflow fact, so the ready that gives such a worker its
-// task when its new process is ready
-// (TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady) gives it nothing
-// here, and the sweep is the backstop that finds it. Every link of the chain is asserted here, not
-// only the last: the fact writes the start row, the lifecycle lane carries that row's task to the
-// worker's connection, and the turn that task starts moves the claim from ready to working. The
-// other half of that truth — that the end of the round itself prompts nobody — is
-// TestPodUpdateTellsItsWorkerNothingHoweverTheRoundEnds.
-//
-// Beside the silent worker stands one the sweep must leave alone: the issue's tester, which
-// went through the same round and stepped inside the bound, so it is a worker of the same pod,
-// up, between turns and holding nothing, differing from the silent one in the silence itself
-// and in the phase its role works. It is prompted nothing, which is what holds the sweep to the
-// one claim it is owed: a pass that read a pod and prompted the workers in it — for the drift
-// that pod carried, or for the silence of the one worker beside them — would prompt this one
-// too, and its architect would get a task for work no worker of its phase is doing.
-//
-// The silence itself is read at the end, put to the one claim of this issue it can decide,
-// which is the issue's own phase worker. The sweep judges the silence before it mints anything
-// (tellSilentPhaseWorkers), so no fact a sweep writes can name a worker that is not silent; the
-// handler re-reads the record and asks the rule again with the moment the fact carries, and
-// that is where a rule with the silence term dropped sends a second task to a worker that has
-// stepped this moment (workflow.SilentPhaseWorker's last term, workflow.(*Engine).workerSilent).
 func TestSilentPhaseWorkerGetsItsTaskAgainAfterAPodReplacement(t *testing.T) {
 	t.Parallel()
 	worker, healthy := claim.RoleImplementer, claim.RoleTester
@@ -287,10 +261,6 @@ func TestSilentPhaseWorkerGetsItsTaskAgainAfterAPodReplacement(t *testing.T) {
 	}
 }
 
-// The same worker, with no update round anywhere in the story: its process was reported gone and
-// the daemon started it again in another pod, which is how a pod that went for a failure of its
-// own takes its workers with it. This is the half of the fleet a rule keyed on the update round
-// would never see, and the sweep reads it from the claim alone.
 func TestSilentPhaseWorkerGetsItsTaskAgainWithNoUpdateRound(t *testing.T) {
 	t.Parallel()
 	rig := aSilentPhaseWorker(t)
@@ -313,11 +283,6 @@ func TestSilentPhaseWorkerGetsItsTaskAgainWithNoUpdateRound(t *testing.T) {
 	}
 }
 
-// The architect of the issue is the one reader that can act on a worker nothing will prompt, so
-// one silence writes it one notice, and the notice carries the whole record the daemon read:
-// which issue and role, the phase, the moment of the last step, how long the silence has stood,
-// and what the daemon did about it. An operator reads the other half, so the same record goes to
-// the daemon's log beside the notice.
 func TestSilentPhaseWorkerIsToldToItsArchitect(t *testing.T) {
 	t.Parallel()
 	rig := aSilentPhaseWorker(t)
@@ -359,12 +324,6 @@ func TestSilentPhaseWorkerIsToldToItsArchitect(t *testing.T) {
 	}
 }
 
-// A phase worker whose run names no entry is resumed at none, as every start of a claim level with
-// its entry is, and a silence whose repair the store refused is told to nobody at
-// all. The notice, the start row and the mark that the fact was applied commit together, so a
-// notice saying the start row was written is a notice whose start row is there, and a repair
-// that failed leaves the fact unapplied for the next sweep to read again (workflow's
-// workerSilent).
 func TestSilentPhaseWorkerWhoseRepairTheRecordShapesOrRefuses(t *testing.T) {
 	t.Parallel()
 	t.Run("the phase row names no entry", func(t *testing.T) {
@@ -429,19 +388,6 @@ func TestSilentPhaseWorkerWhoseRepairTheRecordShapesOrRefuses(t *testing.T) {
 	})
 }
 
-// One silence tells the architect one time, however many of the minute's sweeps read it: the
-// fact's identity is the claim token, its launch and the moment of the last step
-// (workerSilentEventID), and a duplicate applies nothing. A worker that steps and then goes
-// silent again is a second silence, with a moment of its own, and it is told again. That is R5
-// of dispatch://INFRA-3163.
-//
-// What stops the second notice is the identity and nothing else, and it stops it twice before
-// any handler runs: the sweep's own read of which ids this daemon has applied
-// (applySweepFacts) passes the id over, and ApplyFact answers Duplicate from its processed
-// mark before the handler loop. The start row the repair left would refuse it too, where a
-// handler reached it, but no handler of the second sweep ever does. What this test proves
-// beside the one notice is the other direction: a worker which moves and falls silent again is
-// a silence of its own, with a moment of its own, and is told again.
 func TestSilentPhaseWorkerIsToldOncePerSilence(t *testing.T) {
 	t.Parallel()
 	t.Run("the silence the daemon repaired", func(t *testing.T) {
@@ -481,12 +427,6 @@ func TestSilentPhaseWorkerIsToldOncePerSilence(t *testing.T) {
 	})
 }
 
-// Every reading that says there is nothing to do leaves the record exactly as it stood: no start
-// row and no notice. Each case below differs from the silent worker in one term, and the term is
-// what it proves. The first terms are the sweep's own, read off the live claim, and the rest are
-// the handler's, read off the record inside the fact's transaction; a test here holds the chain
-// to the answer either way, because what an architect must never get is a second task for work
-// its worker already holds.
 func TestSilentPhaseWorkerExits(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -595,9 +535,6 @@ func TestSilentPhaseWorkerExits(t *testing.T) {
 	}
 }
 
-// The pass is nothing unless the sweep calls it, so this test starts the sweep itself, with a
-// period a test can wait out, and holds one silent phase worker in front of it. It fails if the
-// pass is written and never reached from the loop that rides every claim read (reconcileOrphans).
 func TestReconcileOrphansSweepsForSilentPhaseWorkers(t *testing.T) {
 	t.Parallel()
 	rig := aSilentPhaseWorker(t)
@@ -707,17 +644,6 @@ func (r *podUpdateRig) reportsNothingRunning(role claim.Role) {
 	}
 }
 
-// A worker waiting on background work of its own that has stood past the longer bound is named
-// to its architect once and sent nothing at all. It is the worker the silence repair must leave
-// alone — its session says work of its own is running, which no bound can tell from a job that
-// hung — so the daemon tells and decides nothing, and that it told is no reason to prompt: the
-// sweep reads the same claim for both halves in the same minute, and the start row the silence
-// half would write is exactly what an architect must never get for a worker that is busy.
-//
-// A second sweep adds neither notice nor row: the fact's identity is the claim token, its launch
-// and the moment the stretch of reports that each said the work runs began
-// (workerBackgroundEventID), which no later report of the same work moves, and a duplicate applies
-// nothing. That is R6 of dispatch://INFRA-3163.
 func TestWorkerBackgroundStalledIsToldToItsArchitectOnceAndSentNothing(t *testing.T) {
 	t.Parallel()
 	rig := aBackgroundStalledWorker(t)
@@ -776,11 +702,6 @@ func TestWorkerBackgroundStalledIsToldToItsArchitectOnceAndSentNothing(t *testin
 	}
 }
 
-// A report inside the bound earns nothing from either half of the sweep: the background half
-// judges the report too young to name, and the silence half leaves every worker whose session
-// reports work of its own alone, however old its last step is (workflow.SilentPhaseWorker). The
-// worker here has been silent for longer than the silence bound and is waiting on a job that
-// has run for minutes, which is the ordinary shape of a healthy worker.
 func TestWorkerBackgroundInsideTheBoundTellsNobodyAndPromptsNobody(t *testing.T) {
 	t.Parallel()
 	rig := aBackgroundStalledWorker(t)
@@ -809,22 +730,6 @@ func TestWorkerBackgroundInsideTheBoundTellsNobodyAndPromptsNobody(t *testing.T)
 	}
 }
 
-// A session reports at the end of every turn and on each change of what it reads, so a job that
-// runs for hours leaves a report a few minutes old at every sweep. The background bound is counted
-// from the first report of the stretch that has said the work runs at every report since
-// (supervise.Claim's ActivityBackgroundSince), so a worker whose session reports its job running
-// every ten minutes is named to its architect once that job has run past the bound, as one
-// deployment's implementer, which reported every 10 to 25 minutes for hours, never was: a bound
-// read against the newest report is never reached. The notice names the moment the stretch began,
-// and the sweeps after it add nothing, since the stretch and so the fact's identity are the same.
-// The worker is told whether its agent is silent or takes a turn before each report, as an agent
-// whose session reports at every turn's end does: such an agent is never past the silence bound,
-// and the sweep judges its background work all the same.
-//
-// The control is the same reports with the work stopping two hours in: the session says nothing
-// runs, and a minute later reports work running again. That report starts a stretch of its own,
-// so nothing is told at the first stretch's start plus the bound, and the architect is told once
-// the second stretch has run past the bound, of that stretch.
 func TestWorkerBackgroundStalledCountsFromTheFirstReportOfItsStretch(t *testing.T) {
 	t.Parallel()
 	const every = 10 * time.Minute
@@ -887,15 +792,6 @@ func TestWorkerBackgroundStalledCountsFromTheFirstReportOfItsStretch(t *testing.
 	}
 }
 
-// One stretch of background work is one telling, whatever readings the session sends while it
-// runs, and a stretch that begins after the session said nothing runs is a telling of its own
-// (workerBackgroundEventID). The work the first notice named goes on under another kind, so the
-// session sends a new reading that still says work runs: that is the same stretch, and the
-// architect is told nothing more, however long it runs. Then the work ends, the session says so,
-// and other work begins: once that stretch has run past the bound, the architect is told of it. A
-// fact keyed on the claim's last step, which a worker waiting on background work does not move
-// either, would read that second telling as the first one's duplicate, and the architect would
-// hear nothing of the job that is hanging now.
 func TestWorkerBackgroundStalledIsToldAgainForAStretchThatBeganAgain(t *testing.T) {
 	t.Parallel()
 	rig := aBackgroundStalledWorker(t)
@@ -939,13 +835,6 @@ func TestWorkerBackgroundStalledIsToldAgainForAStretchThatBeganAgain(t *testing.
 	}
 }
 
-// A merged root's merger whose own session's report of background work has stood past the bound
-// tells nobody: the merge ends its phase (workflow.PhaseFinished), the root stands in merging
-// until the daemon takes the merge, which moves it on to verifying (workflow's closeMerged), and an
-// architect told of that worker's background work would be asked to decide about a worker of a
-// phase that is over. The handler of this fact reads the same record the silence handler reads
-// (workflow's phaseWorkerRecord), and this case holds that record to the exclusion for this fact
-// too.
 func TestWorkerBackgroundOfAMergedRootsMergerTellsNobody(t *testing.T) {
 	t.Parallel()
 	worker := claim.RoleMerger
@@ -969,11 +858,6 @@ func TestWorkerBackgroundOfAMergedRootsMergerTellsNobody(t *testing.T) {
 	}
 }
 
-// A worker whose completion of its phase entry the workflow accepted is owed no turn
-// (workflow.PhaseWorkerOwedTurn), and the background telling leaves it alone as the silence
-// repair does: its architect would be asked to decide about work a finished worker is waiting
-// on. The case differs from TestWorkerBackgroundStalledIsToldToItsArchitectOnceAndSentNothing in
-// the completion moment of the worker's phase row alone.
 func TestWorkerBackgroundOfARoleWhoseCompletionWasAcceptedTellsNobody(t *testing.T) {
 	t.Parallel()
 	rig := aBackgroundStalledWorker(t)
@@ -999,14 +883,6 @@ func TestWorkerBackgroundOfARoleWhoseCompletionWasAcceptedTellsNobody(t *testing
 	}
 }
 
-// The same worker, with one sweep more: the silence bound passes while the dead process's report
-// still says its background task is running, so a sweep reads the worker as busy before the pod
-// goes. That sweep must write nothing, since the worker is busy; and it must spend nothing
-// either. The launch writes no step, so a silence keyed on the token and the last step alone,
-// refused on the background term and marked applied by that sweep, would be the same id after
-// the replacement, skipped as applied, and the worker never repaired nor its architect told.
-// The sweep mints no silence fact for a claim whose report says work is running, and the id
-// carries the claim's launch (workerSilentEventID), each of which closes that.
 func TestSilentPhaseWorkerReadAsBusyBeforeItsPodWentGetsItsTaskAgain(t *testing.T) {
 	t.Parallel()
 	rig := aBackgroundStalledWorker(t)
@@ -1047,14 +923,6 @@ func TestSilentPhaseWorkerReadAsBusyBeforeItsPodWentGetsItsTaskAgain(t *testing.
 	assertPromptedWithItsPhasesTask(t, rig, conn, before)
 }
 
-// The worker's session reports between the sweep's read of the claims and the fact's
-// transaction: its two-minute phase reminder re-armed, so its report says a reminder is due later
-// than now. The handler refuses the claim for that report, which explains the quiet for now; but
-// that refusal must not spend the fact's id. The reminder can come due and start no turn, and
-// then neither the last step nor the launch the id is keyed on has moved (workerSilentEventID):
-// a spent id would be skipped at every later sweep, and the worker never repaired nor its
-// architect told. The refusal leaves the fact unspent (intake.Result.Unspent), so the sweep after
-// the reminder came due applies the same id and repairs the worker.
 func TestSilentPhaseWorkerWhoseReminderReArmedAfterTheSweepReadGetsItsTaskOnceItComesDue(t *testing.T) {
 	t.Parallel()
 	rig := aSilentPhaseWorker(t)
@@ -1098,14 +966,6 @@ func TestSilentPhaseWorkerWhoseReminderReArmedAfterTheSweepReadGetsItsTaskOnceIt
 	assertPromptedWithItsPhasesTask(t, rig, conn, before)
 }
 
-// A dead process's report of background work can reach the store after the relaunch that
-// replaced it: the route authenticated it just before the launch and writes it just after the
-// launch's clear. Written, it would stand on the new launch as the replacement's own report, and
-// a Claude Code replacement, which reports only at its Stop hook, and whose one turn here is the
-// relaunch's own sentence, would never be repaired, its architect told instead, at the background
-// bound, of a job the pod replacement killed. The store writes a report only onto the launch it
-// belongs to (store's PutClaimActivity), so the sweep reads the replacement as a session that has
-// reported nothing and sends it its phase's task at the silence bound.
 func TestSilentPhaseWorkerWhoseDeadProcessReportLandedAfterItsRelaunchGetsItsTaskAgain(t *testing.T) {
 	t.Parallel()
 	rig := aBackgroundStalledWorker(t)
@@ -1199,17 +1059,6 @@ func (r *podUpdateRig) waitEnds(blocker string) {
 	}
 }
 
-// R9 of dispatch://INFRA-2746, on the booted supervision. The issue's implementer goes quiet
-// while the daemon records the issue as waiting on another issue (record.Issue.ReleasedForWaitAt):
-// the sweeps under a day write no start row and no notice, though the worker is past
-// `worker_silence_minutes`, since the start would wait for the slot the issue gave back and hold
-// its pod meanwhile. The first sweep past workflow.WaitSilenceBound tells the architect once, with a
-// notice naming that bound, and still writes no start row; the sweep after it writes nothing
-// more. Once the blocker is done and the issue takes its slot back, which clears the mark, the
-// next sweep writes the start row, and the worker is prompted with its phase's task.
-//
-// INFRA-2753 is the case: its daemon wrote the start row and published the notice while the
-// issue waited on LINUX-1478, holding no slot.
 func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsItsTaskOnceTheWaitEnds(t *testing.T) {
 	t.Parallel()
 	rig := aSilentPhaseWorker(t)

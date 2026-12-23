@@ -222,22 +222,6 @@ func (r *workingCopyRig) wantSent(sent, works, other string) {
 	}
 }
 
-// A worker's task is composed from the issue's record when its start is written and held until a
-// send, and its working copy line tells the worker the directory its work is in. A correction of
-// the issue's repository moves the record at once, and the process that receives the task only at
-// its next launch: a tmux pane goes on in the workspace it was started in, the only one there is
-// until that launch provisions the new repository's, and a pod's roles go on in its clone until the
-// update round replaces the pod. So every send writes the line from the repository the receiving
-// process was launched on, which its launch recorded (supervise.Claim.WorkingRepository; supervise's
-// startSend, Deps.WorkingCopy, the daemon's workingCopy), under each runtime's own directory: a task
-// sent before the claim's next launch names the workspace of the repository the issue left, and one
-// sent after it names the workspace of the repository the issue moved to. A role launched into a
-// live pod after the correction works that pod's clone whatever repository its spec names, so it
-// is sent that clone's directory. A claim no launch of this release recorded a repository for is
-// sent the line its task was composed with, and a launch that named no repository the directory
-// the runtime gives the zero Repository: a tmux pane's `<state_dir>/workspaces/<issue>`. The
-// task's owner's text holds a line that reads like the daemon's working copy line, inside its
-// fence, and every send leaves it as the owner wrote it.
 func TestAWorkerTaskNamesTheWorkspaceOfTheProcessItIsSentTo(t *testing.T) {
 	t.Parallel()
 	const left, moved = "acme/widgets", "zeta/tools"

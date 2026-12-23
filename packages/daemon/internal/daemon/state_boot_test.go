@@ -74,14 +74,6 @@ func seedBootStore(t *testing.T, cfg config.Config, issue string, earlier bool, 
 	return seq
 }
 
-// A booted daemon's first state event is its boot event (record.StateBoot), published on the
-// project's state topic through the Envoy listener: one message of its own, carrying the settings
-// and the schema version GET /legion/v1/state serves, the run id the boot logged, the sequence its
-// commit took and the store id the state serves, and nothing of the state itself, its envelope as
-// the listener stores it well under the 1 MiB a NATS server takes whole. The state serves that run
-// id as `daemon.stateRun`, the run of every message this daemon run publishes, and not the run of
-// a message an earlier run left. A state row an earlier run left unpublished holds a lower
-// sequence, so the lane publishes it first, and the boot event follows it one sequence above.
 func TestABootedDaemonPublishesItsBootEventFirst(t *testing.T) {
 	t.Parallel()
 	const earlierRun = "1c9e4b7a-6d2f-4a83-9b05-e8f7d3c2a160"
@@ -193,11 +185,6 @@ func TestABootedDaemonPublishesItsBootEventFirst(t *testing.T) {
 	}
 }
 
-// A daemon booted with no dispatch_url runs no workflow, so it runs no outbox that would send a
-// state row and turns no state event on (run): through its whole run it writes no row of the state
-// lane, publishes no boot event on the project's state topic, though its Envoy listener takes every
-// publish, and GET /legion/v1/state serves no `daemon.stateRun`, the run a reader takes a starting
-// point's messages from.
 func TestADaemonWithNoDispatchURLWritesAndPublishesNoStateEvent(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -313,13 +300,6 @@ func (r *resetBootRig) assertSpecClosedByTheReset(t *testing.T, event stateEvent
 	}
 }
 
-// A boot after an earlier release's boot puts the project's design gates in version mode while the
-// state events are still off, and each step whose answer that moved goes out right after the run's
-// boot event, both queued in the boot's record (recordBoot), so they commit with the rows the
-// reset moved (resetBootRig). The first boot fails right after its record, as a boot whose
-// repository backfill fails or that is stopped there does, and the next boot finds its marker and
-// resets nothing: the move still reaches the lane, in the failed run's message right after its
-// boot event, and the next run's message is its boot event alone.
 func TestTheDesignGateAnswersABootsResetMovedReachTheLaneThoughTheBootFailsAfterItsRecord(t *testing.T) {
 	t.Parallel()
 	r := newResetBootRig(t)
@@ -348,11 +328,6 @@ func (s refusedBootEvent) Enqueue(ctx context.Context, tx pgx.Tx, row record.Out
 	return s.Store.Enqueue(ctx, tx, row)
 }
 
-// A boot whose boot event's queue is refused fails, and its whole record rolls back with it: the
-// reset's rewrite of the gate rows, the gate seeds it queued, the boot's daemon_boot row and its
-// marker, so no move is applied that the lane never hears of. The next boot then still finds the
-// earlier release's boot as the project's newest, resets, and publishes the move right after its
-// own boot event.
 func TestABootWhoseBootEventIsRefusedRollsBackItsResetAndItsMarker(t *testing.T) {
 	t.Parallel()
 	r := newResetBootRig(t)

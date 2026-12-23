@@ -16,9 +16,6 @@ func TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive(t *testing.T) {
 	r.parentKeeps(before, mark, "the child's pending testing echo interrupted its parent after the close")
 }
 
-// The testing echo that the close overtook arrives after the close, and the close echo after it.
-// Neither event is a move of the child's own: both are the daemon's writes coming back.
-//
 //nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive(t *testing.T) {
 	r, before, mark := closeBeforeTestingEcho(t)

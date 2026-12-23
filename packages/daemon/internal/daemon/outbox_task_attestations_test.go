@@ -61,9 +61,6 @@ func TestAttestingJoinUsesThePassedCommitNotAMovingBranch(t *testing.T) {
 	}
 }
 
-// A join whose resulting head lacks an input fails naming that input and the head it was joined
-// from. C needs B, a review of A, so C's inputs are B and A at their passed heads; the join merges
-// B alone, whose branch holds A's first pass and not its second.
 func TestAJoinWhoseHeadLacksAnInputNamesIt(t *testing.T) {
 	t.Parallel()
 	r := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b", needs: []string{"a"}, stepType: stepplan.TypeReview},
@@ -199,8 +196,6 @@ func TestAnEarlyDependentWhoseHeadLacksItsInputsAttestationHeadReturnsToItsImple
 	}
 }
 
-// The ancestry read reads the head of the task's last pass, its joined head, a commit that does not
-// change, so a deleted branch does not stop it, whatever its pull request holds.
 func TestTaskAttestationReadsReadTheJoinedHeadAfterBranchDeletion(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -441,17 +436,6 @@ func TestTaskAttestationReadsDropStaleEntriesAndPositions(t *testing.T) {
 	}
 }
 
-// A task's pass carries across a merge of main pushed to its branch after the pass: the ancestry
-// read reads the head of that pass, a commit that does not change, whatever the branch holds now,
-// and the core reads Dispatch's answer of whether only merges of main lead from that head to the
-// pull request's head (Task.Forward, here already answered).
-//   - control: the branch and the pull request stand at the head of the pass; the task is done.
-//   - a merge of main lands past the head of the pass: the answer carries it; the task is done.
-//   - a commit that is no merge of main lands past it: the pass is stale, and the task returns to
-//     its implementation step, one pass counted.
-//
-// The fault it catches: a read of the branch head that refuses a branch moved off the joined head
-// ("has no last-step pass") fails at every retry, so the task waits for good.
 func TestTheAncestryReadReadsTheHeadOfThePassPastAMergeOfMain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

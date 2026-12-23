@@ -19,19 +19,6 @@ func holdsNotice(notices []record.Notice, kind record.NoticeKind, role claim.Rol
 	return slices.ContainsFunc(notices, func(notice record.Notice) bool { return notice.Kind == kind && notice.Role == role })
 }
 
-// A child's own architect whose claim fails is started again at the child's next phase start,
-// with fresh budgets and the session it had, or a new one once supervise's Machine.forgetSession
-// has dropped that (this start asks for no new session). The child's architect is started by the
-// child's first
-// phase start and boots on its session; its process then dies and the runtime refuses its
-// relaunch, which spends its launch budget and fails the claim, and the machine reports the
-// failure through the daemon's terminal hook (workflowRuntime.terminal). The worker-died that
-// failure writes is about the child's architect, so it is published to the root's architect, and
-// a notice of the child written while its architect is down — the planner's lost session — goes
-// there too, since no architect between the child and the root holds its role. The planner's
-// completion then moves the child to implementing, a phase start, and that start queues the
-// child's architect's start: the outbox retries the failed claim, which resumes the session file
-// it recorded rather than spawning a fresh agent, on the same claim with its budgets zeroed.
 func TestAFailedSubArchitectIsRetriedWithFreshBudgetsAtTheChildsNextPhaseStart(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)

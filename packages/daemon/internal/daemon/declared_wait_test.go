@@ -81,9 +81,6 @@ func TestADeclaredWaitCancelsOlderBackstopsBeforeTheNextRelease(t *testing.T) {
 	}
 }
 
-// The idle release reads a declared wait through FillIdleClaims, not only FillIdleClaimsAt.
-// The child keeps its own open run while its root closes and lingers, so judging the child as its
-// own root would retain a wait that ended. A fresh session cannot keep the old session's wait.
 func TestTheIdleViewJudgesADeclaredWaitOnItsIssueTreeAndSession(t *testing.T) {
 	t.Parallel()
 	r := newPauseRig(t)
@@ -213,12 +210,6 @@ func (r *leftRig) registersThroughTheAPI(token claim.Token, session string) stri
 	return answer.Secret
 }
 
-// A merger in merging that waits on a hold it cannot move declares its wait through the daemon's
-// own route, with the secret its registration issued, and the wait is recorded on the merge run
-// it works. read_record (GET /legion/v1/issues/{key}/record, built from the state's own
-// projection) and the owed answer name that run as the declaration's answer and the stored run
-// do: the same task, the merge kind, its position and attempt, the merger's claim and the
-// declaration's id. Before the declaration the record names no wait.
 func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 	t.Parallel()
 	const session = "ses-merger-window"
@@ -285,12 +276,6 @@ func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 	requireWaitOnMergeRun(t, "the owed answer", told.Wait, id, run)
 }
 
-// A merger in merging whose wait stands on the merge run it works is quiet past
-// worker_silence_minutes, and the silence sweep writes it no start row and its architect no
-// worker-silent notice, and leaves the wait standing. The sweep's fact is left unspent, so once
-// the merger's session hears news that ends the wait, the next sweep applies the same fact and
-// repairs the merger as it repairs any silent phase worker: one start row with its phase's resume
-// task and one worker-silent notice. Each sweep's rows are read before anything runs them.
 func TestAMergersDeclaredWaitKeepsTheSilenceSweepQuietUntilItEnds(t *testing.T) {
 	t.Parallel()
 	worker := claim.RoleMerger
@@ -338,10 +323,6 @@ func TestAMergersDeclaredWaitKeepsTheSilenceSweepQuietUntilItEnds(t *testing.T) 
 	}
 }
 
-// The release of a merger's pod arms no backstop for it while its declared wait stands on its
-// merge run, and cancels the backstop the release before it armed, as for a step's worker
-// (TestADeclaredWaitCancelsOlderBackstopsBeforeTheNextRelease). With no wait, and again once the
-// wait has ended, the release arms the merger's backstop.
 func TestAMergersDeclaredWaitCancelsItsBackstopAndArmsNoneUntilItEnds(t *testing.T) {
 	t.Parallel()
 	r := newPauseRig(t)
@@ -396,11 +377,6 @@ func TestAMergersDeclaredWaitCancelsItsBackstopAndArmsNoneUntilItEnds(t *testing
 	}
 }
 
-// A backstop armed for a merger's released pod before the merger declared its wait, and due while
-// that wait stands on its merge run, fires nothing and wakes nobody: the pass leaves its fact
-// unspent, the row stays armed and no start row is queued. Once the merger's session hears news
-// that ends the wait, the next pass fires the same row and wakes the merger, as it wakes a merger
-// with no wait.
 func TestADueBackstopWakesNoMergerWhileItsDeclaredWaitStands(t *testing.T) {
 	t.Parallel()
 	const session = "ses-merger"

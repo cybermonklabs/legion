@@ -337,15 +337,6 @@ func (tc closeWaitCase) judge(t *testing.T, checkRole claim.Role, notice record.
 	}
 }
 
-// A close-wait-standing notice tells the owning architect what LEGION-2 still waits for in
-// verifying, so it is true only while the issue stands there. Its row can wait for its architect
-// while the issue leaves verifying, closed or taken into a next change, and each attempt asks
-// again, of the phase the read that routes it finds. Out of verifying, the row finishes with
-// nothing published before anything wakes the architect: not to an architect whose session holds
-// its role again, and not by a wake of a released architect's pod (wakeForDelivery), which would
-// bring the pod back for a notice it never publishes. In verifying, the notice publishes as it
-// always did. Either line names the phase and the status that read found and the runner's clock
-// at that read, so the log shows what the notice was judged on.
 func TestACloseWaitStandingNoticeIsToldOnlyWhileItsIssueVerifies(t *testing.T) {
 	t.Parallel()
 	runCloseWaitCases(t, claim.RoleTester, standingNotice, []closeWaitCase{
@@ -355,17 +346,6 @@ func TestACloseWaitStandingNoticeIsToldOnlyWhileItsIssueVerifies(t *testing.T) {
 	})
 }
 
-// A missing-result notice from a finished production check holds while the issue is in the
-// workflow. A next change or turning production checking off does not invalidate the earlier
-// result. The route drops the notice when the issue leaves by its phase or status.
-// A drop finishes the row before anything wakes the
-// architect, as close-wait-standing's does, and a published or drop line names the phase and the
-// status the read found and the runner's clock at that read. A person's close during a next
-// change is applied through the workflow, which ends that change and leaves the issue done with a
-// status the workflow runs in, so the phase half of record.InWorkflow alone drops that notice; a
-// person's park during a next change leaves that change open, so a delivery that asked whether a
-// change is open would publish there; and a status out of the workflow on an issue still in
-// verifying, written by hand, proves the status half.
 func TestACloseWaitNoResultNoticeIsDroppedOnlyOutOfTheWorkflow(t *testing.T) {
 	t.Parallel()
 	cases := []closeWaitCase{
@@ -384,10 +364,6 @@ func TestACloseWaitNoResultNoticeIsDroppedOnlyOutOfTheWorkflow(t *testing.T) {
 	}
 }
 
-// The delivery judges a close-wait notice on the read of the attempt that publishes it, not on
-// where its issue stood when the row was queued. LEGION-2 that left verifying for a next change
-// and came back to verifying before that attempt stands in verifying there, so a notice of either
-// kind publishes, and its line names what that read found.
 func TestACloseWaitNoticeWhoseIssueCameBackToVerifyingIsPublished(t *testing.T) {
 	t.Parallel()
 	back := []closeWaitCase{{name: "back in verifying after a next change", move: byHand(onNextChange(), backInVerifying()),
@@ -400,11 +376,6 @@ func TestACloseWaitNoticeWhoseIssueCameBackToVerifyingIsPublished(t *testing.T) 
 	}
 }
 
-// A notice of any other kind is published as it is, and its published line names no phase, no
-// status and no phase_read_at: the read of the issue is close-wait-standing's and
-// close-wait-no-result's alone. The notice is the close-waits the workflow queues on the
-// architect's own issue when it sets back that architect's done on a merged child (workflow's
-// setBackAndJudge), here on the root in implementing.
 func TestANoticeOfAnotherKindPublishesWithNoIssueRead(t *testing.T) {
 	t.Parallel()
 	r := newCloseWaitRig(t, claim.RoleTester)

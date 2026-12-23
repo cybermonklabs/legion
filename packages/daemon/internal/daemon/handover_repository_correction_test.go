@@ -113,11 +113,6 @@ func (r *handOverCorrectionRig) readmitted(got record.Issue) {
 	}
 }
 
-// The repository the status executor's read answered with is what the hand-over's fact carries, so
-// a child handed to Legion while its repository changed in Dispatch opens its new generation on the
-// repository Dispatch resolves it to now, at that repository's own default branch, keeping the one
-// it left. Both ways the executor reaches the fact carry it: the read that already shows the todo
-// and the label, where no write is made at all, and the read behind the hand-over's own PATCH.
 func TestRepositoryCorrectionFollowsAHandOverTheOutboxCompletes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -155,9 +150,6 @@ func TestRepositoryCorrectionFollowsAHandOverTheOutboxCompletes(t *testing.T) {
 	}
 }
 
-// A read that answered no repository carries none into the fact, and the child comes back on the
-// repository its own record holds: an absent resolution is no statement by Dispatch that the issue
-// is on no repository, so nothing is corrected and nothing is said to the issue.
 func TestRepositoryCorrectionIsNotWrittenWhenAHandOversDispatchReadAnswersNoRepository(t *testing.T) {
 	t.Parallel()
 	r := newHandOverCorrectionRig(t)

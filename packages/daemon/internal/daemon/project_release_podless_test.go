@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// "The claims that the release stops are those whose role process runs or
-// starts at the release." A claim whose start the wake pacing parked is launching with no process,
-// and its issue has no pod of the project yet. The release stops it as it stops the others
-// (podlessStops): the claim is stored suspended by the project release, and its line says that the
-// next boot starts it. A release that stopped only the claims of the pods it found would leave the
-// claim launching, and its pod would start once the pacing let the launch go.
 func TestProjectReleaseStopsAClaimWhoseStartHasNoPodYet(t *testing.T) {
 	t.Parallel()
 	p := parkTheWake(t, firedHook, claim.RoleImplementer)

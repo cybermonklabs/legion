@@ -41,18 +41,10 @@ func (d *interleaving) IssueRow(ctx context.Context, key string) (dispatch.Issue
 	return issue, err
 }
 
-// IssueEvent reads back through the scratch Dispatch's client the fake wraps, which stores the
-// events it publishes.
 func (d *interleaving) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
 	return d.Client.IssueEvent(ctx, key, id)
 }
 
-// A daemon deployed over a tree already running finds issues whose Dispatch status is not their
-// phase's — a child Legion has been planning for hours that Dispatch still shows `todo` — and its
-// boot queues the write that corrects each (dispatch://INFRA-714/spec R4). The write carries the
-// sequence of the read the row makes as it runs, and Dispatch moves that sequence on every event,
-// its own messages included, so a refusal says only that the read was overtaken: the row reads
-// again and writes, and Dispatch ends at the phase's status.
 func TestTheBootsStatusWriteLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
@@ -101,10 +93,6 @@ func (d *detailRefusing) RoundTrip(r *http.Request) (*http.Response, error) {
 	return d.base.RoundTrip(r)
 }
 
-// The boot's status write reads the issue from the real server's read of its row alone, and the
-// write Dispatch fences on that read's sequence lands: Dispatch shows the phase's status, with no
-// read of the issue's detail made, so the write lands as well on an issue whose detail Dispatch
-// cannot answer.
 func TestAStatusWriteLandsOnScratchDispatchWithNoDetailRead(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
@@ -136,17 +124,6 @@ func TestAStatusWriteLandsOnScratchDispatchWithNoDetailRead(t *testing.T) {
 	}
 }
 
-// The same write must never land over a change Dispatch recorded after the row's read. A person
-// who closes the issue in that moment has ended the work, and the status the row carries is of a
-// workflow the issue has left: Dispatch keeps the close and the row finishes having written
-// nothing (dispatch://INFRA-714/spec R4).
-//
-// What the row does not do is tell the engine what it read. That read carries no actor, so the
-// engine could only take every change it shows for a person's, and two of the daemon's own rows
-// are queued precisely because a change was not a person's — a session's own close or park, which
-// the re-assert undoes, would end the tree as if a person had. The close reaches the record
-// through its own event, with its actor; until that event arrives the record stands where the
-// workflow left it, which is what this case reads.
 func TestABootStatusWriteDoesNotLandOverACloseScratchDispatchTookAfterItsRead(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
@@ -179,11 +156,6 @@ func TestABootStatusWriteDoesNotLandOverACloseScratchDispatchTookAfterItsRead(t 
 	}
 }
 
-// A person's move within the workflow is as much a change made after the row's read as a close
-// is: the row's first attempt writes only while Dispatch shows the status the row observed, and
-// the read it makes after the refusal is held to the same comparison. A person who moves the
-// issue to another lifecycle status in that moment keeps it, and the row finishes having written
-// nothing (dispatch://INFRA-714/spec A6).
 func TestABootStatusWriteDoesNotLandOverAPersonsMoveWithinTheWorkflow(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)

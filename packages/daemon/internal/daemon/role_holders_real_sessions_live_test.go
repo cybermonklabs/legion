@@ -1,41 +1,5 @@
 //go:build e2e
 
-// The live proof of v-holders-published (dispatch://INFRA-3994), with real role sessions: the
-// driver of scripts/e2e/role-holders-real-sessions.sh.
-//
-// The check reads the set of role sessions Dispatch holds for an issue at four moments: the start
-// of a role, the end of a claim, an end whose write failed first, and a restart of the daemon.
-// After each, the set must name each session that holds a role, and no other. Dispatch's set is
-// GET /api/v1/issues/<key>/role-holders on the real Dispatch server this checkout builds
-// (startHandoffDispatch); the sessions that hold a role are what the daemon's own operator listing
-// says is live for that issue at that moment (rhrLiveStates).
-//
-// Every role session is a real agent process. Each claim runs a real `omp --mode rpc` under the
-// real `legion worker-shim`, started by the package's local runtime (localruntime_live_test.go),
-// with this checkout's @sjawhar/pi-envoy and @sjawhar/pi-legion in an Oh My Pi profile of the run's
-// own. The plugin registers the session, reports ready, takes the daemon's tasks and reports each
-// turn over the daemon's own routes and worker stream. A suspension, a stop or a fresh-session
-// retry ends the real process; a resume starts it again over the session it kept; a daemon
-// restart leaves the processes running and their shims dial the new daemon.
-//
-// What stands in, and nothing else: each pane's model endpoint (rhrPane, one per claim), Envoy's
-// listener as the pane sees it (newPaneListener), GitHub's REST API, and, in the fault modes, a
-// proxy between the daemon and Dispatch that can hold or refuse a role-holder PUT. The model
-// endpoint has no part in registering, readying, suspending, stopping or restarting a claim; it
-// answers each turn with one line of plain prose, and, for the U tester and the failing planner,
-// the one answer a step sets.
-//
-// One thing is the proof's own and no part of a pane: the start of each seeded claim is held at
-// the runtime (rhrGatedRuntime) until the step that drives it opens it, as the fake-runtime
-// driver this proof replaces held each claim's registration. The process that starts then is
-// the real one, and it registers and readies by itself.
-//
-// RH_MODE picks the run: "" (the start of a role, the end of a claim, and the restart), "owed" (an
-// end whose write the daemon owes, made by the claim's next decision with no new request), "r4"
-// (the restart's three faults: a PUT held in flight, a refused outbox insert, and a deleted publish
-// row), "landed" (a walk of one issue's roles through registration, ready, suspension, resume, a
-// relaunch in a fresh session, a refused end and a claim that fails), and "stale" (a stop whose
-// outbox insert the store refused, the stop asked again, and a restart).
 package daemon
 
 import (
@@ -99,9 +63,6 @@ type rhrRun struct {
 	puts                 []rhrPut
 }
 
-// TestRoleHoldersRealSessionsLive runs the steps RH_MODE names against one daemon over real panes
-// and one real Dispatch.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment (fixtureenv.Live).
 func TestRoleHoldersRealSessionsLive(t *testing.T) {
 	fixtureenv.Live(t)

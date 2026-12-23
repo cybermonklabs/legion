@@ -48,15 +48,6 @@ var literalRootCases = []struct{ name, root, sibling string }{
 	{"ordinary", "root", ""},
 }
 
-// A tmux daemon's boot rewrites every shared clone an older daemon provisioned, one per repository,
-// whose helper names that daemon's own (`legion credential` by the pane launcher's path, or `gh
-// auth git-credential`, which answers from one owner's gh files alone), to `legion git-credential`,
-// the helper that answers each pane's git from the gh files of the owner the repository's path
-// names: each clone's credential.helper and its github.com one read as the empty reset and then the
-// new helper, with credential.useHttpPath true so git passes that path, as a clone provisioned now
-// does, and the boot log names each clone. The next boot finds the helpers current and writes and
-// logs nothing; a clone with the current helper and no useHttpPath is rewritten. A state directory
-// with no clone is nothing to do, and a directory of the layout that holds no checkout is no clone.
 func TestTmuxBootRewritesEveryOlderClonesCredentialHelper(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process.
 	if _, err := os.Stat(realGit); err != nil {

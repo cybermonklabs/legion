@@ -15,26 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// R4 of dispatch://INFRA-3759: a resume launches each session the pause held something for,
-// once, and what was held for it is delivered to it then. A role message of the daemon's own that
-// the pause held for a role the pause stopped is such held work: the role was live when the pause
-// stopped it, so without the pause it would have had the message. Main's rule that a role message
-// to a released role is not worth a wake (outbox.roleMessage) is for a role an idle release took,
-// not for one the pause stopped (the architect's decision during the review of #4115).
-//
-// So after the resume the role is woken once, as the pause's wake with no release, at the wake
-// pacing, and the message reaches it once its session holds its topic. The listener answers the
-// stopped role as production's has since cybermonklabs/legion#4088 (pauseEnvoy's gone): a publish
-// to it is refused 404 `holder_lapsed` with `holder_state` `gone`, which notify reads as
-// notify.ErrNoHolder. The row waits through that answer rather than ending undelivered
-// (outbox.roleMessage), the listener reports the role's wake beside it, which the test applies,
-// and the row reaches the role's session once the wake pacing has launched it. The role launches
-// once after the resume, under the pause's held wake with no release, though a release of its pod
-// from before the pause stands.
-//
-// The negative control is roleMessage without its wait on notify.ErrNoHolder for such a row: the
-// row ends undelivered at its first attempt, and the test fails where it reads the row after that
-// attempt.
 func TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)
@@ -106,10 +86,6 @@ func TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume(
 	}
 }
 
-// The boundary of the rule above: a role that an idle release took before the pause was not
-// stopped by the pause, and main's rule for a role message to a released role still holds for it
-// (outbox.roleMessage, cybermonklabs/legion#4088): the message the pause held finishes undelivered
-// once the resume lets its row run, and launches nothing.
 func TestARoleMessageThePauseHeldForARoleReleasedBeforeThePauseKeepsMainsRule(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)
@@ -145,13 +121,6 @@ func TestARoleMessageThePauseHeldForARoleReleasedBeforeThePauseKeepsMainsRule(t 
 	}
 }
 
-// The gap between a woken role's ready and its role claim (R4 of dispatch://INFRA-3759). An agent
-// says it is ready before its plugin claims the role's Envoy topic, which it does at the session's
-// first turn or at the first-turn bound (supervise.SaidReady), and until then the listener answers
-// a publish to the role as it answers the stopped session: 404 holder_lapsed gone
-// (notify.ErrNoHolder). A role message the pause held for the role it stopped, whose row runs in
-// that gap, still reaches the role once its session holds the topic. The test lets the row run once
-// in the gap: the role ready, its topic not yet held.
 func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesTheGapBetweenItsReadyAndItsRoleClaim(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)
@@ -189,18 +158,6 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesTheGapBetweenItsReadyA
 	}
 }
 
-// A second pause that begins before the role the first pause stopped is back (R4 of
-// dispatch://INFRA-3759). The first resume marks the held role message with the first pause; its
-// row runs, the listener answers gone, and the row waits for the role. The role is still released
-// when the second pause begins, so that pause stops nothing of it, but the test makes the row due
-// on both clocks while the second pause stands (makeDue), and the second resume marks it with the
-// second pause, while the role's newest stop is still the first pause's. The message still reaches
-// the role once it is back.
-//
-// The negative control is heldMessageOwed asking that the pause that held the row be the pause
-// that stopped the role (an earlier head's `pause != row.HeldByPause`): once the second resume
-// lets the row run, it ends undelivered, and the test fails where it reads the row's mark or the
-// message.
 func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseBeforeTheRoleIsBack(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)
@@ -245,19 +202,6 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseBeforeTheR
 	}
 }
 
-// A second pause whose stop of the returning role its resume cancels (R4 of
-// dispatch://INFRA-3759). The first pause stops the idle role, whose session reads gone, and a
-// role message is held for it. After the first resume the row's publish is answered gone, the
-// listener reports the role's wake, and the wake pacing makes the role's launch. The second pause
-// begins before that launch is ready, so its stop of the role waits for the ready, and the second
-// resume comes first and ends that stop `cancelled`: the role's newest stop, which stopped
-// nothing. The row runs again before the role is ready, its publish answered gone once more, and
-// is still owed to the role under the first pause's stop, so the message reaches the role once,
-// once the role is ready and holds its topic.
-//
-// The negative control is store.StoppedByAPause reading the claim's newest stop whatever its end:
-// the cancelled stop answers no pause, the row's attempt after the second resume ends it
-// undelivered, and the test fails where it reads the row after that attempt.
 func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)
@@ -320,25 +264,6 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopI
 	}
 }
 
-// The held role message's debt at its one statement, heldMessageOwed (R4 of
-// dispatch://INFRA-3759), over claim views of a role a pause stopped, the store answering which
-// pause stopped it. The row is owed under the pause of the claim's newest stop that ended
-// `stopped`, whichever pause held the row, while the claim is not gone or is released with an
-// issue that can be woken. The rows of the claim's states are every state supervise declares
-// (supervise.States), each owed unless it is gone (supervise.IsGone), launch_uncertain among the
-// owed; the rows of its suspensions are every source of a suspension supervise declares, owed
-// for a release alone, a root's own exit among the rest. A later stop of the claim that ended
-// `cancelled`, `taken_over` or `failed`, or is still open, is passed over, and the row stays owed
-// under the first pause's stop; a later stop that ended `stopped` after a release of the issue's
-// pod carries the debt under its own pause. It is not owed for a released claim whose issue has
-// left the workflow, a row no pause held, or a claim whose newest `stopped` stop is older than a
-// release of its issue's pod.
-//
-// The negative controls are heldMessageOwed's hand list of the states a role comes back from, put
-// back without launch_uncertain, where the launch_uncertain case answers 0; and
-// store.StoppedByAPause reading the claim's stops oldest first or in no order, where the claim
-// stopped again after its pod's release answers 0, since its first stop is older than that
-// release.
 func TestAHeldRoleMessageIsOwedUntilAnEndEventOfItsDebt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

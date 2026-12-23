@@ -130,16 +130,6 @@ func (r *issueReconcileRig) leaveUnread(t *testing.T) {
 	}
 }
 
-// A person moves a running root to backlog and back to in_progress, and the intake gives up both
-// events. The give-up's read finds the record level with Dispatch at sequence 3, and the record
-// takes that sequence at once, whether the Dispatch consumer has caught up with its stream or not
-// (admit's summaryLevel), so the later replay of the backlog's give-up (`legion intake replay`) is
-// outdated and stops nothing. A record left at its old sequence, by a read that wrote nothing or
-// by a hold, lets the replay stop the root while Dispatch shows it in_progress. With the consumer
-// behind, admission still holds the level key for what waits on the consumer, and the daemon's
-// replay would wait for the release (TestAReplayWaitsForTheReleaseOfAHeldRow); the replay here
-// has no hold wired in, so it reaches the fence itself. The control replays the backlog with no
-// read before it, which stops the root, so the check can fail.
 func TestAReplayOfAMoveALevelReadPassedStopsNothing(t *testing.T) {
 	t.Parallel()
 	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
@@ -200,12 +190,6 @@ func heldDone(t *testing.T, rig *issueReconcileRig) record.IntakeFailure {
 	return done
 }
 
-// A replay of a given-up event of an issue admission holds a newer row of waits for the release:
-// the replay answers failed with the reason (intake.ReplayHeldError) and leaves the give-up open,
-// so the done Dispatch already superseded closes nothing; the release records the todo with the
-// root's status kept; and a replay of the done after the release is fenced by the row's sequence.
-// The control replays the done during the hold with no hold wired in, as the Go did before, and the
-// done closes the running root, so the check can fail.
 func TestAReplayWaitsForTheReleaseOfAHeldRow(t *testing.T) {
 	t.Parallel()
 	t.Run("the control, the replay during the hold with no hold wired in", func(t *testing.T) {
@@ -243,12 +227,6 @@ func TestAReplayWaitsForTheReleaseOfAHeldRow(t *testing.T) {
 	kept("the replay of the done after the release")
 }
 
-// A person moves a running root to backlog and back to in_progress, and a read of every issue
-// (the consumer made past a gap) reads Dispatch's row before the stream holds either event. The
-// read finds the record level with Dispatch at sequence 3, and the record takes that sequence, so
-// the two events, delivered after it, are outdated and stop nothing. A record left at its old
-// sequence lets the backlog stop the root and the move back start it again. The control delivers
-// the backlog with no read before it, which stops the root, so the check can fail.
 func TestAQueuedMoveALevelReadPassedStopsNothing(t *testing.T) {
 	t.Parallel()
 	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
@@ -272,9 +250,6 @@ func TestAQueuedMoveALevelReadPassedStopsNothing(t *testing.T) {
 	rig.client.assertNoWrite(t)
 }
 
-// A person renames a running root and moves it in the line, and the intake gives up both events.
-// The give-up's read finds the record's status, label and parent level with Dispatch, and the record
-// takes the row's title and rank at its sequence, as the listing applies them.
 func TestALevelReadTakesTheRowsTitleAndRank(t *testing.T) {
 	t.Parallel()
 	rig := newIssueReconcileRig(t)
@@ -297,12 +272,6 @@ func TestALevelReadTakesTheRowsTitleAndRank(t *testing.T) {
 	}
 }
 
-// A record level at the pass's first read that an event makes stale before the listing's
-// transaction (the queued backlog delivered while the listing reads the issue's log) is repaired by
-// that transaction, which moves it to the row's in_progress at 3; the repair is logged and counted,
-// since the repairs are what the transaction changed, whatever the earlier reads found. The control
-// is the same pass with no event delivered meanwhile, which finds the record level and logs no
-// repair, so the check can fail.
 func TestARecordMadeStaleDuringTheListingIsRepairedWithItsLine(t *testing.T) {
 	t.Parallel()
 	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
@@ -413,13 +382,6 @@ func refreshesOf(t *testing.T, rig *issueReconcileRig, key string) (int, bool) {
 	return refreshes, stands
 }
 
-// A person links the merged pull request of a root at done whose request waits for its merge read,
-// and the intake gives up that event. The give-up's read records the row's sequence, which fences
-// the link event, so the read takes what that event carries past the fence: the row's links, and
-// one read of them for the waiting request (workflow.Engine.TakeRead), and the replay of the link's
-// give-up then finds it outdated. The root is out of the workflow, which is where such a wait
-// stands. The control replays the link's give-up with no read before it, which writes the link and
-// asks the read, so the check can fail.
 func TestAReadTakesTheLinksAndTheMergeReadOfARootAtDone(t *testing.T) {
 	t.Parallel()
 	want := workflow.PullRequestKey{Repo: "acme/widgets", Number: 7}
@@ -457,13 +419,6 @@ func TestAReadTakesTheLinksAndTheMergeReadOfARootAtDone(t *testing.T) {
 	}
 }
 
-// The boot's listing carries no links, so a summary it leaves level is held unapplied while the
-// Dispatch consumer is behind its stream, and the record keeps its old sequence: the link event the
-// stream still holds then applies with its links. Were such a summary applied at once, as the issue
-// reconcile's own reads are, the record would stand at the listing's sequence and fence that event,
-// and the link and the read its waiting merge request asks for would both be lost. The control
-// delivers the same event with no boot listing before it, which writes the link, so the check can
-// fail.
 func TestABootListingHoldsALevelSummaryUntilItsLinkArrives(t *testing.T) {
 	t.Parallel()
 	want := workflow.PullRequestKey{Repo: "acme/widgets", Number: 7}
@@ -500,12 +455,6 @@ func TestABootListingHoldsALevelSummaryUntilItsLinkArrives(t *testing.T) {
 	}
 }
 
-// A gap's pass reads the row of every record its listing has run past, so a Dispatch that answers
-// nothing at all stops it as it stops the key-scoped reads: that answer says nothing of the issue,
-// and every read after it would meet the same outage and spend an attempt bound of the refresher's
-// one goroutine. The pass applies the rows it read, owes the issue it stopped on and every one
-// after it, and reads no further row. The control is the same pass with a refusal, which is about
-// its own issue, so the pass goes on and reads the next row.
 func TestAGapsRowReadDispatchDoesNotAnswerStopsThePassAndOwesTheRest(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -538,15 +487,6 @@ func TestAGapsRowReadDispatchDoesNotAnswerStopsThePassAndOwesTheRest(t *testing.
 	}
 }
 
-// A person links a pull request on the running root, and the intake loses that event and a later
-// one: a give-up whose read is followed by the replay of the link's give-up, or a consumer made past
-// a gap whose read of every issue (a listing of summaries with no links, so it reads the row of each
-// record it has run past) is followed by the delivery of both events. The later event is a rename
-// (the read finds the record level) or a todo (the read finds it stale, and admission records the
-// todo with the root's status kept). In each the read records the row's sequence, which fences the
-// link event, so the read must take the row's links as the event would have; the replay or the
-// delivery then finds the link event outdated. Each case's control runs the same replay or delivery
-// with no read before it, which writes the link, so the check can fail.
 func TestAReadTakesTheLinksOfTheEventsItPassed(t *testing.T) {
 	t.Parallel()
 	link := "https://github.com/acme/widgets/pull/8"
@@ -600,11 +540,6 @@ func TestAReadTakesTheLinksOfTheEventsItPassed(t *testing.T) {
 	}
 }
 
-// A record still behind the read takes nothing the read carries (workflow.Engine.TakeRead): that is
-// a record admission held for the Dispatch consumer to catch up, and the events the stream holds
-// for it apply after, each with the links as of its own sequence, so links taken from the later
-// read would be set back by an older event. The read here is one sequence past the record; the
-// control is the same read once the record stands at its sequence, which takes the link.
 func TestARecordBehindItsReadTakesNoLinks(t *testing.T) {
 	t.Parallel()
 	link := "https://github.com/acme/widgets/pull/9"
@@ -644,13 +579,6 @@ func unrecordedRoot(t *testing.T, rig *issueReconcileRig) {
 		Status: "backlog", Rank: "D", HandedOver: true, LastSeq: 1})
 }
 
-// A person moves an unrecorded root handed to Legion to todo and back to backlog, and the intake
-// gives up both events. The give-up's read finds the issue unrecorded, and a replay of the todo's
-// give-up then applies and records nothing: before an admission event of an unrecorded issue
-// applies, the daemon reads Dispatch's row of the issue now and prepares that in its place
-// (prepareIssueOn), so the replay applies the backlog Dispatch shows, not the todo the event
-// carried. The control replays the todo with no backlog after it, which records the root, so the
-// check can fail.
 func TestAReplayOfAnUnrecordedRootsTodoAfterItsBacklogRecordsNothing(t *testing.T) {
 	t.Parallel()
 	todo := func(summary *dispatch.IssueSummary) { summary.Status = "todo" }

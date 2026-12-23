@@ -307,32 +307,6 @@ func (r *busRig) sessionReply(key, ask string, seq int64) busEvent {
 		"ask_id": ask, "ask_waiting_on": "human", "body": "Still reading the thread."})
 }
 
-// A live delivery of an event that the boot's catch-up already applied is a duplicate, with no
-// read of Dispatch: the catch-up marks the event's Dispatch id beside
-// its own mark, for a fact the live path applies with no preparation. On the test bus, against the
-// fake Dispatch's event log: the catch-up applies a person's answer of the ask a root waits on and
-// marks both `awaiting-catch-up:event:<key>:<generation>:<seq>` and `dispatch-<id>`; the answer's
-// envelope then makes no read, writes the duplicate line, records the stream position, and leaves
-// the root as the catch-up and admission left it. A catch-up that meets `dispatch-<id>` marked already applies
-// the event under its own row and commits: a root waiting on its question takes a session's reply
-// in the question's thread live, with its one read, and the next boot's catch-up applies the same
-// event; and a root of a finished run, set back to todo on the bus and admitted again in a second
-// generation, takes a session's reply live in that generation, and the next boot's catch-up of
-// the second generation applies it under that generation's row. The deploy edge: a store holding
-// the old release's mark alone, the root's cursor past it, reads the envelope back once, changes
-// nothing and records the position. And the race of a person's handover: a labelled root waits at
-// boot while Dispatch shows a person parked it and then approved its spec; the catch-up applies
-// the approval with no `dispatch-<id>` mark, since the live path prepares an approval; the park's
-// envelope and then the approval's come on the bus while the fake holds every status write, the
-// approval takes one read, and once the writes are released one `todo` write for the root reaches
-// the fake.
-//
-// The second generation takes the session's reply only once its promotion has handed it its tree
-// (record.Store.StartHandout, in the transaction that writes the root in_progress): a reply the
-// record holds before that handout is taken in by it, and the next boot's catch-up, which reads
-// from the handout, has nothing of that generation to apply. The second generation's architect
-// asks its question while the daemon is down between the two boots, which the store records as
-// the workflow would.
 func TestALiveEventTheCatchUpAppliedIsADuplicateWithNoRead(t *testing.T) {
 	t.Parallel()
 	r := newBusRig(t)

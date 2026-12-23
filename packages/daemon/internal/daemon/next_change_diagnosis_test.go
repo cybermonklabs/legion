@@ -41,14 +41,6 @@ const (
 	nextChangeDiagnosisRestartedTask
 )
 
-// Each case is one real daemon. An issue's merged work and a real failing after-merge result open
-// a next change that carries that check and has opened no pull request of its own. A pull request
-// of another branch of the issue's repository, which Dispatch attributes to the issue by its prose,
-// stands open, or merges, before the passes that resolve the change's reason. It keeps no change
-// open: whatever plan the change holds, the read of those passes ends the change, at the
-// generation, the count of changes and the merge it had when it opened. The last case is the
-// control: a pull request the change opened on the issue's own branch keeps it open beside the
-// merged one, though the same read resolves its reason.
 func TestAPullRequestOfAnotherBranchKeepsNoNextChangeOpen(t *testing.T) {
 	t.Parallel()
 	t.Run("an attributed open pull request of another branch, then none, before all-pass reads", func(t *testing.T) {

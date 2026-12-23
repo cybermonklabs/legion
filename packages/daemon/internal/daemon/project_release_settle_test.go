@@ -124,10 +124,6 @@ func (r *podUpdateRig) wantNoNoticeAtTheNextBoot() {
 	}
 }
 
-// (a): the launch's reading of the round answers yes, its record written and its replacement kept
-// in memory, while the mark is clear. The mark is set then, and the runtime refuses the launch
-// before it suspends anything, so the pod still runs as the issue's own: the act is not made, and
-// the release forgets its record before it deletes the pod.
 func TestProjectReleaseSettlesTheRecordOfALaunchRefusedAfterRoundPodEnds(t *testing.T) {
 	t.Parallel()
 	rig := podlessBreakingRound(t)
@@ -145,9 +141,6 @@ func TestProjectReleaseSettlesTheRecordOfALaunchRefusedAfterRoundPodEnds(t *test
 	rig.wantSettledByTheRelease(mark)
 }
 
-// (b): the round's replacement by issue runs out waiting for the pod's launch turn, as a call that
-// ran out of time does, and leaves its record standing with the pod still running. The release
-// forgets that record before it deletes the pod.
 func TestProjectReleaseSettlesTheRecordOfARoundCallThatRanOut(t *testing.T) {
 	t.Parallel()
 	rig := podlessBreakingRound(t)
@@ -165,14 +158,6 @@ func TestProjectReleaseSettlesTheRecordOfARoundCallThatRanOut(t *testing.T) {
 	rig.wantSettledByTheRelease(mark)
 }
 
-// (c): the release's decision of each record of the pod, from the runtime's read of its act under
-// the pod's launch turn. A record whose act was made took an earlier pod and stands, and its notice
-// at the next boot is true; one whose act was not made is forgotten. A record that reads uncertain
-// and a read that fails leave the pod undeleted, with a reason naming the record and what was
-// uncertain or failed, and the release forgets no record then; a forget that fails leaves it with
-// a reason naming the record and the error, and a store that cannot read the records with a reason
-// saying so. A record of another issue is not read. A claim of the stop set in a pod left ends held
-// for an operator.
 func TestProjectReleaseSettlesThePodsReplacementRecordsByTheirActs(t *testing.T) {
 	t.Parallel()
 	notMade := store.PodReplacement{Operation: "op-not-made", Issue: "LEGION-208", PodUID: "uid-208", Act: runtime.PodAct("uid-208")}
@@ -264,16 +249,6 @@ func TestProjectReleaseSettlesThePodsReplacementRecordsByTheirActs(t *testing.T)
 
 const sweepInFlightWindow = 2 * time.Second
 
-// A pass of the sweep
-// that read the release's mark clear before the mark was set (sweepOnce) runs on into the pod
-// update sweep, whose round over a drift that breaks the pod writes the record of its replacement
-// by issue (recordRoundReplacement) once the release has begun. The release waits for that pass
-// once it has set its mark (projectRelease.awaitSweep), so it records, reads and deletes nothing
-// until the pass has ended; the round's call meets the runtime's refusal for the mark, its record
-// is forgotten, and the release deletes the pod with no record standing and no notice queued.
-// Without the wait, the release's settle reads the records before the round's is written and
-// deletes the pod, the call then finds the pod taken and answers nil, and the round ends as a
-// replacement made, telling the issue's architect of a replacement that never took the pod.
 func TestProjectReleaseWaitsForAPodUpdateSweepInFlight(t *testing.T) {
 	t.Parallel()
 	rig := podlessBreakingRound(t)
@@ -328,9 +303,6 @@ func TestProjectReleaseWaitsForAPodUpdateSweepInFlight(t *testing.T) {
 	rig.wantNoNoticeAtTheNextBoot()
 }
 
-// A release whose request is cancelled while a pass of the sweep is held in flight ends its wait
-// on the sweep's turn at once (projectRelease.awaitSweep), answers the cancellation, clears the
-// mark so a later pass runs the acts the mark holds, and records no release.
 func TestProjectReleaseCancelsItsWaitForASweepInFlight(t *testing.T) {
 	t.Parallel()
 	rig := podlessBreakingRound(t)

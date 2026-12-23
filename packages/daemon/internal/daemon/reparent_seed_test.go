@@ -40,13 +40,6 @@ func (d *reparentDispatch) VersionBlocks(_ context.Context, artifactID string, v
 
 var reparentRequirement = []dispatch.DocumentBlock{{ID: "r1", Type: dispatch.RequirementBlockType, Attributes: map[string]string{}, Text: "**R1.** The first requirement."}}
 
-// The re-parent seed reads the new parent of a root that ran as a tree of its own: its labels and
-// status, its primary document's approval and that version's requirement blocks. Where the parent
-// carries the legion label, is not accepted, holds a person's approval of its latest version and
-// marks a requirement block there, the root and the parent's tree's architect are told R1's path:
-// the root can be written as a view on the parent and register its design gate on that approval
-// (dispatch://INFRA-3320, R2). Where any of those fails, both are told today's words: the root's
-// work reaches the parent's tree only through that tree's own issues.
 func TestTheReparentSeedNamesR1sPathOnlyWhereTheParentOpensIt(t *testing.T) {
 	t.Parallel()
 	approvedAt := time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC)

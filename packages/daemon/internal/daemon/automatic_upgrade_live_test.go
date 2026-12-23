@@ -1,52 +1,5 @@
 //go:build e2e
 
-// The automatic-upgrade live proof, run by scripts/e2e/automatic-upgrade-kind.sh on a throwaway
-// kind cluster: the whole daemon,
-// booted as `legion start` boots it, on its Agent Sandbox runtime, with one task of a scratch
-// project in a pod under gVisor, on the worker image the run starts from. The task's implementer,
-// on Oh My Pi, scripted by the run's model stand-in (automatic_upgrade_world_live_test.go), commits
-// work in its workspace that it does not push, and a person's question on the task stays open in
-// the daemon's record of it. The project's controller is the operator's, and no controller runs
-// at any point of the run, so nothing of it can agree a minute or forward an approval.
-//
-// Part 1 is the ordinary automatic upgrade: the daemon stops and boots again on a configuration
-// whose worker image is another (the script builds it from the first and loads it into the kind
-// node), as a deployment's upgrade moves both. An image change drains (runtime.driftDeclarations),
-// so no update round opens: the pod keeps working on the old image until its idle release. That
-// release reads the workspace, finds the unpushed work and is refused (the decline, which keeps
-// the pod); the role, told so, pushes in the turn that message opens; the next release reads a
-// clean workspace and takes the pod; the released worker's backstop brings the implementer back,
-// in a pod built from the new image, in its own session, and its workspace holds the work.
-//
-// Part 2 is the rounds the daemon opens itself. The implementer commits new work it does not
-// push. The owner's plan holds two tasks from the seed on: task a, whose implementer runs, and
-// task b, which needs a and so is the one task that merges, waiting with a step of the reviewer.
-// The driver then gives version 2 of that plan through register_plan's own checks and fact
-// (plan.Refusals, intake.PlanGiven, which the workflow judges, attestation among it): a as it was, waiting
-// b changed to a step of the implementer's role under a key of its own, whose agent the workflow
-// names `implementer-2` (record.NameAgents), and a new task c, which needs a and b and reviews
-// both. The pod was built without that slot: the daemon's runtime reads it as drift of the kind a
-// start waits on (runtime.DriftRoles), which drains, and the walk opens an update round over the
-// pod at once (planSlotsDrift), while b and c still wait for a. From that version on, every act is the
-// daemon's own. The first round's read finds the unpushed work and keeps the pod (roundKeeps,
-// keepPodForRound): the round ends with no replacement. The role pushes in a later turn, which the
-// stand-in holds open after the push; the slot still lacking opens a second round, whose clean
-// read lets it replace the pod at its bound, in the middle of that turn. The daemon takes back the
-// task whose turn the replacement cut off (supervise's displaced) and sends it again to the
-// implementer, resumed in its session in the new pod, which holds both works.
-//
-// Each part records the task, the session, the pod and the open request before and after
-// (report.json in the evidence). Every step prints `== <name>`, what it read, and `ok <name>` or
-// `FAIL <name>: <why>`; the first failure ends the run. LEGION_E2E_UPGRADE_CONTROL names one
-// negative control of the check, and a run of it must fail at the step upgradeControls names:
-//   - controller-minute: the upgrade waits for the project's controller to agree its minute,
-//     which no controller of this run ever does;
-//   - replace-unsafe: the pod the refused release keeps is deleted behind the daemon's back
-//     before the refusal is read, a worker replaced silently while its work is not safe;
-//   - discard-task: the operator forgets the implementer's session while it is released, so the
-//     task comes back with nothing of what it did;
-//   - discard-work: origin's issue branch is set back to the default branch while the pod is
-//     released, so the replacement's workspace does not hold the work.
 package daemon
 
 import (
@@ -111,8 +64,6 @@ var upgradeRepository = ghrepo.MustParse("legion-e2e/automatic-upgrade")
 
 const upgradePlanDocument = "5d0f3c8e-2b7a-4c91-8e46-a13f9b0d7c25"
 
-// TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive is the proof (the file's header).
-//
 //nolint:paralleltest // it gives the process back the operator's own environment (fixtureenv.Live).
 func TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive(t *testing.T) {
 	fixtureenv.Live(t)

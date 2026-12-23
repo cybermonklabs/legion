@@ -274,8 +274,6 @@ func (rig *taskBranchRig) refs(t *testing.T) string {
 	return fixturegit.Isolated(t, t.TempDir()).Run(rig.github.Dir(), "git", "for-each-ref", "--format=%(refname) %(objectname)")
 }
 
-// A task that needs no task starts at the issue's default branch, whether it holds the issue's own
-// branch or one of its own, and joins nothing.
 func TestATaskWithNoNeedsStartsAtTheDefaultBranch(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b"})
@@ -295,15 +293,6 @@ func TestATaskWithNoNeedsStartsAtTheDefaultBranch(t *testing.T) {
 	}
 }
 
-// A next change starts its tasks on the work its issue's earlier generation merged, so a task of
-// the change starts at its base's head now. Generation 1 gave task b a branch, which
-// GitHub keeps at b's head of then, and main moved on with the merge. At generation 2, the issue's
-// next change, b's start gives it a branch GitHub does not have, and its branch row makes that
-// branch at main's head, leaving generation 1's branch of b where it stood.
-//
-// The fault it catches is the next change's b handed generation 1's branch again, which its row finds
-// on GitHub and leaves at generation 1's head (its control: TestATaskWithNoNeedsStartsAtTheDefaultBranch,
-// where a generation that gave the name no task before makes the branch at main's head).
 func TestANextChangesTaskStartsAtItsBasesHeadNow(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b"})
@@ -357,7 +346,6 @@ func TestANextChangesTaskStartsAtItsBasesHeadNow(t *testing.T) {
 	}
 }
 
-// A task that needs one task starts at the head of that task's branch.
 func TestATaskWithOneNeedStartsAtItsHead(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "d", needs: []string{"a"}})
@@ -372,9 +360,6 @@ func TestATaskWithOneNeedStartsAtItsHead(t *testing.T) {
 
 var twoNeeds = []plannedTask{{id: "a"}, {id: "c"}, {id: "d", needs: []string{"a", "c"}}}
 
-// A task that needs two tasks starts from their join: its branch starts at the first need's head,
-// in the order of its needs, and the second need is merged into it, so the branch's head is a merge
-// commit whose parents are the two needs' heads, in that order.
 func TestATaskWithTwoNeedsStartsAtTheirMerge(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, twoNeeds...)
@@ -392,8 +377,6 @@ func TestATaskWithTwoNeedsStartsAtTheirMerge(t *testing.T) {
 	}
 }
 
-// A need whose changes conflict with the needs joined before it is no refusal: GitHub's 409 is
-// recorded as a join conflict of that need, and the branch stands on the needs that joined.
 func TestAJoinThatConflictsIsRecordedAndTheBranchStandsOnTheFirstNeed(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, twoNeeds...)
@@ -410,11 +393,6 @@ func TestAJoinThatConflictsIsRecordedAndTheBranchStandsOnTheFirstNeed(t *testing
 	}
 }
 
-// The end of a join is a fact: once its merges end, the row applies intake.TaskJoined through the
-// runner's handlers, naming the task, the branch and the needs it joined, each need GitHub refused
-// as a conflict and whether the join branch merged into the task's branch, under an id of the
-// issue, the generation, the task and the row, so a row that runs again applies one fact. The
-// handler's failure is the row's, which retries.
 func TestTheEndOfAJoinIsAppliedAsAFact(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, twoNeeds...)
@@ -459,10 +437,6 @@ func TestTheEndOfAJoinIsAppliedAsAFact(t *testing.T) {
 	}
 }
 
-// A row that runs again, as an outbox row does when a lane's settle of a run that succeeded never
-// commits, joins the heads its first run kept and finds each need joined already: GitHub answers
-// each merge with 204, and no ref of the repository moves. The handler here leaves the task's wait
-// standing, as a fact that failed does, so the row acts again.
 func TestARowThatRunsAgainMovesNoRef(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, twoNeeds...)
@@ -487,14 +461,6 @@ func TestARowThatRunsAgainMovesNoRef(t *testing.T) {
 	}
 }
 
-// GitHub's REST API takes no idempotency key, so a retry of a row whose first attempt ended at a
-// write must not join work pushed to a need since: the retry joins the heads the row kept. The
-// first attempt ends at one of two writes, and a commit is pushed to a need there. GitHub merges
-// task c's head into d's join branch and the answer is lost, then c moves; or the create of the
-// join branch fails before GitHub makes it, then a moves. The same row runs again, and d's branch
-// stands at the join of a's and c's first heads: no pushed commit, and the join branch made at
-// a's first head. The control: a new row, as a later start of the task queues, joins the moved
-// need as it stands then.
 func TestARetryJoinsTheHeadsItsRowKept(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -584,13 +550,6 @@ func TestARetryJoinsTheHeadsItsRowKept(t *testing.T) {
 	}
 }
 
-// A row that did not finish and runs again after a newer row of its task ran joins the needs as
-// they stand, never at the heads it kept before the newer row was queued, so it writes over the
-// newer row's conflicts only what a join of the needs as they stand finds. Task d needs a and c.
-// Row R1 reads a's and c's heads and fails at its first merge. A commit that conflicts with a's
-// work is pushed to c. R2, which a later start of d queues, records c's conflict. Then R1 runs
-// again, and d still records it. R2 is queued once R1 kept its heads, or between R1's read of the
-// heads and its keeping of them.
 func TestAnOlderRowRunAfterANewerRowJoinsTheNeedsAsTheyStand(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -661,11 +620,6 @@ func TestAnOlderRowRunAfterANewerRowJoinsTheNeedsAsTheyStand(t *testing.T) {
 	}
 }
 
-// A head GitHub answers for a need's branch that is no full commit id fails the run before the row
-// keeps it and before any write to GitHub. The outbox decodes a row's payload strictly, and refuses
-// a kept head that is no full commit id, so a row that kept one could never run again, and no run
-// could clear it. The fake answers c's head once in upper case; the row's next run, which reads it
-// as GitHub writes it, joins the needs.
 func TestAHeadThatIsNoCommitIDIsNeitherKeptNorSent(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, twoNeeds...)
@@ -725,9 +679,6 @@ func TestAHeadThatIsNoCommitIDIsNeitherKeptNorSent(t *testing.T) {
 	}
 }
 
-// A row of a task whose branch GitHub has, where an earlier start left it before a later version
-// gave the task another need, joins both needs on the separate join branch, then merges that
-// branch into the task's branch, keeping the task's earlier head as the first parent.
 func TestAStartAgainJoinsANeedItLacks(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, twoNeeds...)
@@ -753,11 +704,6 @@ func TestAStartAgainJoinsANeedItLacks(t *testing.T) {
 	}
 }
 
-// A row of a task the plan no longer holds, of an issue of a tree that lingers, or of a generation
-// the issue has left finishes without acting: it makes no branch and moves no ref. Each case has
-// its own rig, and every real task's row names its current join attempt, so neither another case's
-// lingering root nor an obsolete attempt can mask the fence under test. The unfenced control
-// creates b's branch at main with that same current-attempt row.
 func TestATaskBranchRowThatServesNoStartingTaskFinishesWithoutActing(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"removed task", "lingering tree", "stale generation", "current unfenced row"} {

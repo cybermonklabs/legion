@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The release of a waiting parent's quiet pod arms no backstop for any role of it
-// (dispatch://INFRA-3320 R11): the phase no role works has no worker whose wake is due
-// (workflow.OpenStepsOf answers none for awaiting_children), so the release's arming
-// (outbox.armBackstops) cancels the backstops an earlier release armed, as every arming does,
-// and arms none. The control is the same release of the same issue in implementing, which arms
-// the released implementer's.
 func TestTheReleaseOfAWaitingParentsPodArmsNoBackstop(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -87,15 +81,6 @@ func TestTheReleaseOfAWaitingParentsPodArmsNoBackstop(t *testing.T) {
 	}
 }
 
-// The daemon releases the quiet pod of a parent waiting on its open Dispatch children as it
-// releases any quiet pod (dispatch://INFRA-3320 R11): the idle rule reads the issue's phase for
-// nothing but a phase reminder (workflow.IdleRelease), so the idle pass
-// (workflowRuntime.releaseIdlePods) writes the same three rows for the same quiet pod — the
-// workspace check, the role stop and the teardown — and the drain leaves its implementer
-// suspended by `released` and its Sandbox torn down by the release's own teardown. That teardown
-// arms no backstop for the waiting parent, since no role works awaiting_children
-// (outbox.armBackstops, workflow.OpenStepsOf), where the same release in implementing, the
-// control, arms the released implementer's.
 func TestAWaitingParentsQuietPodIsReleasedAsAnyQuietPodAndArmsNoBackstop(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

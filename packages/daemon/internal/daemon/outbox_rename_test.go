@@ -141,13 +141,6 @@ func (t identityTokens) Token(ctx context.Context, role appauth.AppRole, owner s
 	return lease, err
 }
 
-// The git identity a tree recorded before its repository's transfer commits as is minted on the
-// installation that holds the repository now: the record keeps sjawhar/legion, and under the
-// configured pair with cybermonklabs served the lease is cybermonklabs', which is the half the
-// old owner cannot supply — the installation covering a transferred repository is the new
-// owner's, so without this every launch of such a tree fails. A launch's spec (specs.SpawnSpec)
-// hands identityAs the recorded repository and leaves the owner to it. With no pair configured the
-// same record is minted for sjawhar, as it always was.
 func TestTheGitIdentityOfATreeRecordedBeforeAConfiguredRenameIsMintedForTheOwnerGitHubServes(t *testing.T) {
 	t.Parallel()
 	recorded := ghrepo.MustParse("sjawhar/legion")
@@ -165,14 +158,6 @@ func TestTheGitIdentityOfATreeRecordedBeforeAConfiguredRenameIsMintedForTheOwner
 	}
 }
 
-// The branch of a tree recorded before its repository's transfer is created on the repository
-// GitHub holds it under now: the record keeps sjawhar/legion, and both calls the create costs —
-// the read of the base branch's ref and the create of the issue's own — are addressed at
-// cybermonklabs/legion on the implement App's token minted for cybermonklabs. The token is the
-// half the old name cannot supply, and the address matters here as it does nowhere else: a
-// create is a write, and GitHub's redirect of a transferred repository carries no write, so a
-// branch created under the name the repository moved away from is created nowhere and every
-// role of the tree would push to a branch that does not exist.
 func TestTheBranchOfATreeRecordedBeforeItsTransferIsCreatedOnTheRepositoryGitHubServes(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Project: "LEGION",

@@ -83,14 +83,6 @@ func operatorSQL(t *testing.T, dsn, statement, conforming string) int64 {
 	return tag.RowsAffected()
 }
 
-// The settle statement the boot prints for a name held for no claim moves that name alone,
-// whatever standard_conforming_strings the operator's session sets (supervise.SQLLiteral, review
-// of round 11 of #4220, F1). A name is an agent's own text, and this one, `\'` before its quote,
-// ends a plain literal with the setting off and comments the statement's guard out after it.
-//
-// The control (the pull request records the run): SQLLiteral writing a plain '…' literal with only
-// its quotes doubled, as before; with the setting off the statement moves every row of the
-// table, the session another claim holds included.
 func TestTheSettleStatementMovesOnlyItsNameUnderEitherStringSetting(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -120,16 +112,6 @@ func TestTheSettleStatementMovesOnlyItsNameUnderEitherStringSetting(t *testing.T
 	}
 }
 
-// A first settle run that names the wrong one of the line's claims is undone by the steps the
-// docs give (docs/kubernetes/operator-configuration.md, review of round 11 of #4220, F2): suspend the claim the first
-// run named, forget its session, move the name to the rightful claim, and resume both. The forget
-// comes before the move, while the wrong claim still holds the name, so it asks the listener
-// nothing, and it empties that claim's machine of the hold it was answered with: the wrong claim
-// starts fresh, and only the rightful claim resumes the session.
-//
-// The control (the pull request records the run): the undo without its forget; the wrong claim's
-// machine still answers the hold it cached, and it resumes the session the rightful claim
-// resumes too.
 func TestAWrongSettleRunIsUndoneByTheDocumentedSteps(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)

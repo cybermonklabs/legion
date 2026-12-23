@@ -16,19 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A pause's resume wakes every lane at once (projectPause.Resumed), so two delivery rows of one
-// released role can take their wakes at the same moment. One of them takes the wake, as that
-// pause's held wake. The other one's take began before the first one's commit, so its own read
-// found no open resume, and the first one's resume then refused it. That is the order
-// logRefusedByOpenResume calls normal for a pause's held wake ("it comes here only between the
-// earlier row's take and its resume. Nothing is wrong in any of these, and the line says so at
-// Info"): the refused row says so at Info, naming the pause, writes no Warn that the resume stands
-// open with no process behind it, and resumes the role.
-//
-// The row that takes the wake is this test's own transaction, which holds the claim's row and the
-// wake's uncommitted resume until the notice's take waits on it, so the notice's take reads
-// before that commit whatever it waits on: the claim's row, or the unique index that keeps one
-// open resume per claim (pod_resumes_one_open_per_claim).
 func TestANoticeOvertakenByAPauseHeldWakeDoesNotWarnOfAStuckResume(t *testing.T) {
 	t.Parallel()
 	const stuck = `"msg":"wake: a released pod's resume stands open with no process behind it; this wake resumes it"`

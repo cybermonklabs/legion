@@ -53,19 +53,6 @@ func lastAdmissionMessage(t *testing.T, r *admissionStateRig) (stateMessage, any
 	return message, block
 }
 
-// The admission block's held list reads a root's linger against the pass's clock (record.Lingering
-// in HeldReasonOf's tree_closed word), so a member of a parked tree whose root still lingers reads
-// tree_closed, and the same member reads tree_parked once the linger runs out, with no write at all.
-// The pass that wrote the block reported that deadline to the daemon's one timer for it
-// (admit.Admission.UseLingerWake, lingerWake), and at the deadline the timer applies an admission
-// pass (wakeAtLingerDeadlines, intake.LingerDeadline): the changed block's admission event is
-// published then, with no fact the test applies and no tick, carrying the block GET
-// /legion/v1/state serves. That pass reports no deadline ahead, so the timer is armed for none, and
-// the loop ends with the daemon's stop.
-//
-// The deadline is real time a few seconds out, which the test waits for: the pass reads the
-// admission's own clock, and the deadline is what that clock must pass.
-//
 //nolint:paralleltest // it holds its first pass to end within 4 s of real time, before the linger's deadline, and the change to commit within 5 s after it, bounds the load of tests running beside it could push it past.
 func TestTheAdmissionBlockALingerDeadlineChangesIsPublishedAtTheDeadline(t *testing.T) {
 	const root, child = "LEGION-100", "LEGION-101"

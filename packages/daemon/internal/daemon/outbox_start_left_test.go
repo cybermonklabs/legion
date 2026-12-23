@@ -31,17 +31,6 @@ func startLeftWithin[T any](t *testing.T, what string, wait func() T) T {
 	return testwait.ReceiveWithin(t, testwait.Bounded(t, startLeftBound, time.Second), what, "the claim's machine has not ended its decision", done)
 }
 
-// The outbox judges a start on its own read of the issue, which the workflow's move of the issue
-// does not wait on, and the machine judges the start's phase and run again under its own lock
-// (supervise.StartWork). Here the move commits after the outbox's read and before the machine's
-// judge: the judge, wired as the daemon wires it, first moves the issue from implementing to
-// testing and then answers as the daemon does, so the machine answers supervise.ErrStartLeft to
-// the spawn of a queued claim, the resume by rule of a claim the daemon suspended, and the retry
-// of a failed or a retired claim alike. Each start row then ends once, with the outbox's one line
-// saying so: the row is not kept to run again, no error is kept on it and no "outbox row failed"
-// line is written, no process starts, and the claim is left as it was. The negative control is
-// an outbox that hands the machine's refusal back to the row: it keeps the row with the error, to
-// run again at its backoff.
 func TestAStartRowWhoseClaimTheMachineFindsLeftEndsOnceWithoutARetry(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

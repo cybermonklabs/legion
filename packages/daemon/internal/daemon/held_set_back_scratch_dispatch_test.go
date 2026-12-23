@@ -52,21 +52,6 @@ func (r *personHandoverRig) stillPending(run pendingRun, what string) {
 	}
 }
 
-// A person's retro of P, after the person moved P back from a session's retro the daemon sets
-// back, ends R's wait on P's request at the retro's own event, while P's status lane still holds
-// the set-back: the person's in_progress is a status change after the session's write, so it
-// retires the set-back in its own transaction (workflow's retireSupersededSetBacks), and the
-// person's retro then finds no set-back over retro. The end needs no seed: R's seeds are held
-// before the retro, and none is queued once the wait has ended. The retired set-back is gone before
-// P's status lane is released, so it never writes over the person's retro.
-//
-// The restart case stops the daemon once the set-back is queued, has the person make both moves
-// while no daemon runs, and boots with P's status lane still held. The boot applies the events the
-// stream kept, whatever its listing recorded of P first: once the person's retro is applied, the
-// set-back is gone, before P's status lane runs, and R's wait then ends across the restart. R's
-// seed lane is not held here, so this case does not say whether the retro's event or a seed of the
-// boot ends the wait; the running case proves the end at the event, with no seed.
-//
 //nolint:paralleltest // the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 func TestAPersonsRetroAfterAHeldSessionSetBackEndsTheWait(t *testing.T) {
 	t.Run("running", func(t *testing.T) {

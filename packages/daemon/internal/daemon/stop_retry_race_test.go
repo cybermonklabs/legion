@@ -141,11 +141,6 @@ func stopRacingARetry(t *testing.T, runner *outbox, held *heldLaunch, pair podPa
 
 const pauseHeldLine = "supervise: the project is paused; its gate holds this claim's launch"
 
-// TestAStopRowStopsTheClaimARetryInFlightLaunches holds an operator's retry of a failed tester
-// inside its decision, past the pause's check and before its first write, while the implementer's
-// load holds the pod, and runs a stop row of the tester meanwhile: the row reads the tester failed
-// in its published view, and must stop the launch the retry then makes rather than finish without
-// acting. The tester's process is never asked of the runtime.
 func TestAStopRowStopsTheClaimARetryInFlightLaunches(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

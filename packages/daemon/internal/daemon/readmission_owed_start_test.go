@@ -8,13 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A person closes a tree's root and sets it back to todo inside its linger while the child's
-// reviewer start, which the tester's pass owed, is still queued and undelivered: no outbox has run
-// it. The re-admission's promotion starts the child's running step again (admit's
-// startMidPhaseMembers, workflow's StartPromotedWorker): the reviewer is handed its step at a new
-// entry, whose start names the re-admission, and that entry writes the reviewer's own record of
-// what it took (record.Store.BaselineAgentTold). The start owed before the re-admission does not
-// stand in for it: it names no re-admission, and its entry's record went with the clear.
 func TestAReadmissionWhileTheReviewersOwedStartIsUndeliveredStartsTheReviewerAgain(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRigOn(t, newsModelStepsBefore, 4, pathMember{key: pathRoot, at: phase.Implementing},

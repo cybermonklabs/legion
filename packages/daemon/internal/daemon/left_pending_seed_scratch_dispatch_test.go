@@ -9,13 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A root's leave drops the read of the ancestor's approval request its step waited on, on the
-// whole daemon against a real scratch Dispatch: the person moves the root to the backlog through
-// Dispatch's own route while its spec step waits on the request and the registration's
-// pending-basis seed waits to run. The leave ends the wait (workflow's leaveBases), so no step
-// waits on the seed, and the leave's own transaction deletes it (workflow's dropUnreadRows), with
-// one line naming the root and the request. The seed is held from the lanes throughout
-// (outboxHold), so no run of it could have ended it instead.
 func TestARootThatLeavesDropsThePendingBasisSeedItsStepWaitedOn(t *testing.T) {
 	t.Parallel()
 	held := &outboxHold{}

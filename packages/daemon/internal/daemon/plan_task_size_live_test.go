@@ -1,33 +1,5 @@
 //go:build e2e
 
-// The live proof's driver of a plan task's size, its estimate as a whole number of minutes, at the
-// size pull request's head: Dispatch reads it from block schema version 16 and creates it from 19.
-// The plan document writes it as a base-10 integer (size="90"), and each API
-// read of a typed block's attributes gives it as a JSON number. A build before 19 reads a size that
-// a version-16 build of the release before stored as its total minutes followed by one `m`
-// (size="90m") as that count, and a write sets, changes and keeps a size in that build's grammar
-// (45m, 2h, 1h30m) and as the plain count (90), which that build refuses, writing each back in that
-// form, as the settlement writes a browser's Yjs update, which the room takes unchecked. Legion
-// takes a later version of a plan that changes only a running task's size without restarting that
-// task. scripts/e2e/plan-task-size.sh builds this driver with `-tags e2e` and owns the nats-server
-// it runs against; it starts no database, and the PostgreSQL is the server LEGION_TEST_PG_DSN names.
-//
-// Dispatch is three real executables the caller builds, run in turn over one disposable database:
-// the version-16 build of the release before (6cece6d2631c, sizeV16Env), which stores plans holding
-// a size in its unit form; the ordinary build, this source with its manifest restricted to schema
-// 18, whose migrations run forward over what the older build stored; and the candidate writer,
-// this source with its manifest restricted to schema 19. Both install only what they can read
-// from the same migrated store. Once the ordinary build boots,
-// every read and write goes through this source's builds. The daemon's plan read of a version
-// (dispatch.HTTPClient.PlanDocument, versionBlockAnswer) reads each stored size too. The daemon is
-// the whole daemon, booted at the candidate writer over the owner-steps rig (ownerStepsRig), whose
-// claimant holds an implementer working; nothing completes or stops that task. What is stood in for
-// lies outside the document and the registration: GitHub, Envoy's listener and the panes, which the
-// package's fake runtime launches and the driver plays, and a browser page built at 6cece6d2631c,
-// which the driver plays over the document's room (plan_task_size_page_test.go). No model is
-// called. Where the caller names the dispatch command of the pi-envoy release Legion's pods run
-// (sizeDispatchCLIEnv), the driver also reads the document that holds size 90 with that command's
-// `doc-read --blocks`.
 package daemon
 
 import (
@@ -86,24 +58,6 @@ var sizeRefused = []struct{ size, editRule string }{
 	{"1.5", sizeHeldRule}, {"30s", sizeHeldRule},
 }
 
-// TestPlanTaskSizeLive proves c-size-document's and c-size-plan's parts that a program drives at
-// the size pull request's head. The version-16 build stores plans holding size="90m", "0m" and
-// "10001m", and a copy of the one holding 90m. The ordinary build reads size, which it does not
-// create in the integer form, and writes a size as the version-16 build does: it reads each stored
-// size as the JSON number it counts in every API read and the daemon's plan read; it takes a size
-// in that build's grammar or as the plain count, in a new document too, and writes it as its count
-// followed by one `m`, and refuses every other unit spelling; it keeps a stored size through an
-// unrelated edit and a write that repeats it in either spelling, in the copy also beside an open
-// comment anchored in the task's text, takes each write that changes a size or gives a task one
-// through each write path, 0 and 10001 among them, and takes its removal; it takes a page's Yjs
-// update giving a task size 45 and writes it 45m, every read giving 45. The candidate writer
-// creates, changes and removes a size, every API read giving it as a JSON number, and the deployed
-// dispatch command, where the caller names one, lists every block of the document that holds size
-// 90; the writer refuses every value outside the integer form with no stored change, and the
-// ordinary build then reads every version the writer stored, writing each size in the stored form
-// and giving the same number. Over the candidate writer, a plan whose second version changes
-// only a running task's size is taken, and the task, its step, its phase entry and its worker stay
-// as they were.
 func TestPlanTaskSizeLive(t *testing.T) {
 	t.Parallel()
 	proof := newLiveProof(t, "scripts/e2e/plan-task-size.sh")

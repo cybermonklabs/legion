@@ -1,41 +1,5 @@
 //go:build e2e
 
-// The live proof's driver for dispatch://INFRA-3320's check k8 (R1): a root architect's own
-// `legion` tool makes the registration R1 takes. scripts/e2e/register-gate-basis.sh builds this
-// driver with `-tags e2e` and owns the nats-server it runs against, which it names in
-// LEGION_E2E_NATS_URL; the PostgreSQL is LEGION_TEST_PG_DSN's.
-//
-// The rig is the person-handover proofs' (person_handover_scratch_dispatch_test.go): the real
-// Dispatch server built from the checkout LEGION_E2E_DISPATCH_ROOT names (this one by default), on
-// a database of its own, publishing its events on that broker, and the daemon in this process
-// reading them, with a person's act a request with the trusted identity header. The tool is the
-// one packages/pi-legion builds: a bun process (packages/pi-legion/test/register-gate-basis-driver.ts)
-// builds createLegionTool with the plugin's own daemon client at the daemon's API and
-// envoy-client's DispatchClient at the scratch Dispatch, and holds the claim the daemon registered
-// for the root's architect, as the root's pane holds it, so the tool mints each grant from that
-// claim's secret in its own process. Every assertion is a read of what the tool answered and the
-// requests it sent, of GET /legion/v1/state, of the daemon's own store, or of Dispatch.
-//
-// Across projects (LEGION_E2E_ACROSS_PROJECTS=1) the roots are issues of project LEGION, whose
-// daemon this is, and each issue they rest on is of a second project of the same Dispatch, OTHR,
-// which no daemon runs. R is set under P through Dispatch's own parent route, which a Dispatch
-// that takes no parent of another project refuses, so the run then fails at its first step; with
-// LEGION_E2E_PARENT_LINK=sql each such link is instead written straight into the scratch
-// Dispatch's database (linkAcross), as the daemon's own tests write it, which proves the daemon's
-// part on a Dispatch that refuses the link on every route. Two steps follow the refusal: pending,
-// where R2's step waits on the open approval request of P2 and opens at the first controller tick
-// after the person approves P2, and accepted, where R3's register_gate on P3 is refused once P3
-// stands in retro as the sign_off of P3's daemon writes it. The daemon then applies no controller
-// tick but the one the pending step hands it (overrides.controllerTicks).
-//
-// Once the daemon has stopped, the driver writes the scratch Dispatch's whole event log, one event
-// to a line as GET /api/v1/events/log serves it, to dispatch-events.jsonl beside the daemon's log
-// in the evidence directory: scripts/dispatch/cross-project-basis-census.ts reads it.
-//
-// What is stood in for lies outside the registration: GitHub (blockersGitHub), the Apps' tokens,
-// the runtime (the package's fake runtime launches each root's architect, and the rig registers
-// its session as the plugin's boot does), and Envoy's listener, which nothing answers, so every
-// notice stays in the daemon's outbox to be read.
 package daemon
 
 import (
@@ -108,9 +72,6 @@ type registerGateAnswer struct {
 
 var registerGateSent = []string{"POST /legion/v1/grants", "POST /legion/v1/gates/register"}
 
-// TestRegisterGateBasisToolLive drives the proof's steps against one booted daemon and one
-// Dispatch; across projects, two more.
-//
 //nolint:paralleltest // a live proof whose daemon and scratch Dispatch run on the one NATS server LEGION_E2E_NATS_URL names, and which writes the file LEGION_E2E_DAEMON_LOG names and the dispatch.log beside it, which a proof beside it would share.
 func TestRegisterGateBasisToolLive(t *testing.T) {
 	r := newRegisterGateBasisLive(t)

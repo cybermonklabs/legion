@@ -61,13 +61,6 @@ func (r *priorityWakeRig) wantQueueLines(want map[claim.Token]string) {
 	}
 }
 
-// R2: with four relaunches after ends from outside the pod paced, the relaunch of a role whose
-// own process died runs at the earliest turn still held, and the four run after it in their
-// order, each from the other queue and charged nothing: an end from outside the pod charges no
-// death and takes no place in the first queue, as a displaced relaunch takes none
-// (TestADeathRelaunchGoesAheadOfDisplacedRelaunches). Negative control: supervise.WakeQueue
-// reading Claim.DeathCharged in place of Claim.chargedDeath puts all five in the first queue,
-// where the death's relaunch, raised last, runs last.
 func TestADeathRelaunchGoesAheadOfRelaunchesAfterEndsFromOutsideThePod(t *testing.T) {
 	t.Parallel()
 	r := newPriorityWakeRig(t)
@@ -94,13 +87,6 @@ func TestADeathRelaunchGoesAheadOfRelaunchesAfterEndsFromOutsideThePod(t *testin
 	r.wantQueueLines(want)
 }
 
-// R2 at the boot's pass: a claim the previous daemon left over an end from outside the pod that
-// it decided, as the store holds one after that decision's write, is placed by the boot in the
-// other queue, in the order its work was owed among that queue's places: behind the rule resume
-// owed before it, ahead of the one owed after it, and behind the recorded charged death, whose
-// relaunch alone waits in the first queue though its work is owed last of all. Negative control:
-// supervise.WakeQueue reading Claim.DeathCharged in place of Claim.chargedDeath places the end
-// from outside the pod in the first queue, where its work owed before the death's runs it first.
 func TestARestartPlacesTheRelaunchAfterAnEndFromOutsideThePodInTheSecondQueue(t *testing.T) {
 	t.Parallel()
 	r := newPriorityWakeRig(t)

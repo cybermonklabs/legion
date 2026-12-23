@@ -1,7 +1,5 @@
 //go:build e2e
 
-// The size driver's document and API helpers (plan_task_size_live_test.go): the plans it writes,
-// its writes and reads through Dispatch's API and store, and the checks of what those reads give.
 package daemon
 
 import (

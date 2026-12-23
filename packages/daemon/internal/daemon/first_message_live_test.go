@@ -26,8 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestFirstMessageStartsFutureRolesLive drives a real daemon, listener, Dispatch and OMP sessions.
-//
 //nolint:paralleltest // startRig restores the operator's environment for this run.
 func TestFirstMessageStartsFutureRolesLive(t *testing.T) {
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-receipt.sh", "First-message proof", nil)

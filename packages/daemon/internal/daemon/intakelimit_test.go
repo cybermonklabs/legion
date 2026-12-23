@@ -60,17 +60,6 @@ var intakeHandlerLimitWindows = []struct {
 	},
 }
 
-// IntakeHandlerLimitLine names the limit one fact's handling is cut at, which of the two decided
-// it, the key and value it was derived from, and — only above intake.HandlerLimitCeiling — the
-// clause saying the cut no longer returns a wedged handler's message while an operator is still
-// looking. This row holds all four over the windows that decide them, and `derived`, the answer
-// `legion config check` prints on.
-//
-// The sentence is not read back whole here: a verbatim copy would be edited for every change of
-// wording. The row asserts the derived shape alone, so the floor's shape — every default deployment's,
-// logged at every boot — is held here and nowhere else. What this row holds is what one window
-// cannot show: both numbers, which of the two decided the limit, `derived` and the clause,
-// across the windows where each of them turns over.
 func TestIntakeHandlerLimitLineNamesBothNumbersAndClausesOnlyAboveTheCeiling(t *testing.T) {
 	t.Parallel()
 	for _, row := range intakeHandlerLimitWindows {
@@ -108,21 +97,6 @@ type intakeBootRecord struct {
 	Msg   string `json:"msg"`
 }
 
-// logIntakeHandlerLimit writes that same sentence at every boot, whether the floor or the window
-// decided the limit, and raises it to Warn only above the ceiling. This row holds the level over
-// the same windows, that exactly one record goes out for each of them — the floor's windows
-// included, since a running daemon says its limit either way — and that the message is
-// IntakeHandlerLimitLine's own line with nothing prefixed to it. That last one is what keeps the
-// boot log and `legion config check` saying the same words, and it is the assertion that
-// fails if someone puts `daemon: ` in front of a sentence that already begins `intake: `. The
-// message is compared against IntakeHandlerLimitLine rather than written out, because the two
-// surfaces agreeing is the property, not the wording, which the cmd row asserts.
-//
-// The records come back from a JSON handler over a buffer, as this package's other log rows read
-// theirs (TestTheBootLogNamesTheDerivedProbeBudgetOnlyWhenItIsDerived): one JSON object per
-// record gives the count, `level` and `msg` give both fields exactly, and there is no handler of
-// this file's own to keep correct. The handler is at Debug so that nothing is dropped by level
-// before the row reads it.
 func TestIntakeHandlerLimitBootLineWarnsOnlyAboveTheCeiling(t *testing.T) {
 	t.Parallel()
 	for _, row := range intakeHandlerLimitWindows {

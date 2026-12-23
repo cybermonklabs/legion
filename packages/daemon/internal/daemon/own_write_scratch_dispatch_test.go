@@ -128,17 +128,6 @@ func issueFactsOf(events []loggedEvent) []intake.DispatchIssue {
 	return issues
 }
 
-// A route's status write, made against the real Dispatch as the daemon makes it, under the key it
-// recorded with its asker before the write (dispatch.HTTPClient.SetStatusAtKeyed). The write reopens
-// a closed issue whose close withdrew an open ask: Dispatch appends the write's events right after
-// the reading, contiguous, the ask it restores first and the status event after it, the one issue
-// event among them and the last of them, at the sequence its answer names. So the write's event is
-// not the event after its reading, and the daemon's rule takes no such sequence: decoded as the
-// consumer decodes it and applied through the fact path, that event takes the controller's asker
-// and its move from the newest row below it, the route's own, and takes the row; no other event of
-// the write takes anything. Dispatch's keyed layer answers the same request under the same key with
-// the write's own answer and appends nothing, and a fresh key at the stale reading is refused
-// ISSUE_CHANGED, naming the key back, not replayed: a verdict of that request alone.
 func TestARouteWritesEventTakesItsAskerAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
@@ -215,22 +204,6 @@ func TestARouteWritesEventTakesItsAskerAgainstScratchDispatch(t *testing.T) {
 	}
 }
 
-// A controller's write that did not land leaves its row at the reading it read, which its asker
-// keeps. A person then comments on the issue, which moves its sequence and no status, and the
-// outbox hands the issue to Legion at the sequence after the comment, against the real Dispatch: the
-// outbox records the hand-over's own row, naming no asker, before its write. The event log then
-// holds the comment, which no issue fact is, and the hand-over's issue event. A plain view applies
-// nothing to the rows. Applied through the fact path as the consumer decodes them, the comment takes
-// no row and moves no applied sequence of the issue, so the daemon's applied sequence does not stand
-// past the stale row: the guard on it is not what keeps the hand-over from the controller's asker.
-// Nothing under the fact lock can tell that the controller's write never landed, so the hand-over's
-// event first waits (intake.PendingOwnWrite) and changes nothing. The event log settles the row
-// (intake.SettleOwnWrites, as the daemon's catch-up runs it): its first issue fact past the
-// controller's reading is the hand-over's, past the hand-over's own reading, so the controller's
-// write never landed and its row goes. The hand-over's own row is then the newest row below its
-// event, it names no asker, so the event takes none, and it takes that row. The negative control is
-// the release before, which recorded no row for the outbox's write: the same event, decoded from the
-// same log, then takes the stale controller's asker.
 func TestAHandOverAfterACommentTakesNoStaleAskerAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
@@ -355,12 +328,6 @@ func (d fencingDispatch) PostMessage(ctx context.Context, key, body, idempotency
 	return d.outboxDispatch.PostMessage(ctx, key, body, idempotencyKey)
 }
 
-// An outbox hand-over due at a reading where another write's row stands — a controller's write
-// that did not settle — sends nothing at that reading and never writes over that row: it posts the
-// row's fence (record.OwnWriteAsker.Fence), after which that write has landed or never will, and
-// the row runs again. Its next attempt reads the issue past the fence, records its own row there,
-// naming no asker, before its write, and hands the issue over. The controller's row stands, for the
-// issue's next event past its reading to take.
 func TestAnOutboxWriteFencesAnUnsettledWriteAtItsReading(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -401,11 +368,6 @@ func TestAnOutboxWriteFencesAnUnsettledWriteAtItsReading(t *testing.T) {
 	}
 }
 
-// Dispatch's publication can lag its listing across a daemon restart. Keep publication off while
-// the controller's real set_status commits, fail its local preparation, and boot a new runtime on
-// the same store. Its idle broker has no event to wait for. The boot must recover the controller
-// from its pending write, not turn the actorless listing into a person's request. Delivering the
-// real event afterwards must not change that identity, and the owner can withdraw it with evidence.
 func TestABootListingKeepsTheAskerOfAnUnpublishedCommittedWrite(t *testing.T) {
 	t.Parallel()
 	d := newMNWDispatch(t)
@@ -516,16 +478,6 @@ func TestABootListingKeepsTheAskerOfAnUnpublishedCommittedWrite(t *testing.T) {
 	}
 }
 
-// A controller's status request that never reached Dispatch, or a crash between recording it and
-// sending it, leaves the real Dispatch at the row's reading indefinitely: reads and its event log
-// prove no committed status event exists. A different caller at that same reading still gets 409
-// ISSUE_CHANGED, sends no status request and records no new intent or request. The refusal posts
-// the earlier write's fence message, without dropping or reassigning its row, so the next reading
-// advances. Dispatch then refuses the earlier request at its old reading: it cannot land after
-// the fence. A fresh call past the fence commits through the real route, and its real own fact
-// and event start exactly its person's request, with the same withdrawal rules as the schedules.
-// Without the refusal's fence, the read after it is still the old sequence, and every later call
-// is refused there again.
 func TestARefusedRouteFencesAFinishedWriteAtItsReadingAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	for _, unsent := range []bool{false, true} {

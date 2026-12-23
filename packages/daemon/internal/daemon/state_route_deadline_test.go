@@ -35,7 +35,6 @@ func (s *heldState) State(ctx context.Context, _ pgx.Tx) (api.State, []supervise
 	return api.State{}, nil, ctx.Err()
 }
 
-// Record is the state's record of one issue, answered as State answers the whole state.
 func (s *heldState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
 	return s.State(ctx, tx)
 }
@@ -48,7 +47,6 @@ func (s *heldState) ObservedState(ctx context.Context, _ pgx.Tx) (api.State, []s
 	return api.State{}, nil, ctx.Err()
 }
 
-// Claim answers no claim: the state this source answers holds none.
 func (*heldState) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Claim, bool, error) {
 	return supervise.Claim{}, false, nil
 }
@@ -82,14 +80,6 @@ func awaitOneLockWaiter(t *testing.T, pool *store.Pool, what string) {
 	})
 }
 
-// A state read that does not finish is ended by the route's own deadline: the client is answered
-// a failure while it is still connected, the transaction is ended rather than left open, and the
-// connection goes back to the pool for the next caller. The observed view is read the same way.
-//
-// Without the route's deadline this same test hangs: the only thing that would end the read is
-// the client giving up, so nothing answers and the test fails when its client runs out of
-// patience. That is the measured failure — 32 connections of the production pool held by reads
-// nobody ended — in one request.
 func TestTheStateRouteEndsItsTransactionAtItsDeadline(t *testing.T) {
 	t.Parallel()
 	const bound = 2 * time.Second

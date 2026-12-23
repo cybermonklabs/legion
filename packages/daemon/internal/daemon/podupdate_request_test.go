@@ -91,16 +91,6 @@ func (r *podUpdateRoute) refused(issue string, status int, code string) string {
 
 var requestedRound = api.PodUpdateResponse{Round: podUpdateRound, Reasons: requestedPodUpdateReasons, Opened: true}
 
-// The controller's request opens the round a drift opens, over a pod that has drifted from
-// nothing: each claim of the issue that has run a worker records the round with the reasons the
-// controller's request gives, the claim with no worker records none, and the sweeps after it ask
-// each ready role — the issue's architect among them — once, on its own role topic, with the
-// round's one text, naming the round, its end at the bound, and those reasons. Nothing is replaced
-// before the roles answer. The route logs one line naming the caller, the issue and the round.
-//
-// The negative control is the request's opening undone (requestPodUpdate posting nothing): no
-// claim records the round, so the route refuses the request 503 POD_UPDATE_NOT_RECORDED where
-// this test wants the round answered.
 func TestPodUpdateTheControllerAsksForOpensTheRoundAndItsAskReachesEachReadyRole(t *testing.T) {
 	t.Parallel()
 	asked := []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester}
@@ -155,15 +145,6 @@ func TestPodUpdateTheControllerAsksForOpensTheRoundAndItsAskReachesEachReadyRole
 	}
 }
 
-// A round the controller asked for over a pod that has drifted from nothing is carried by the
-// sweeps that follow to the replacement of its pod, as a drift's round is: a round open over the
-// pod its claims record goes on, drift or no drift (reconcileIssuePodUpdate). Once every role it
-// asks has answered, the next sweep replaces the pod — once, the process of the round's own pod
-// named — and ends the round on every claim.
-//
-// The negative control is the sweep reading an open round over a pod that has not drifted as
-// nothing to do (the `len(reasons) == 0 && open == ""` early return without its `open` half): no
-// sweep asks a role, and the wait for the first ask times out.
 func TestPodUpdateTheControllerAsksForIsCarriedToThePodsReplacementWithNoDrift(t *testing.T) {
 	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
@@ -201,14 +182,6 @@ func charged(s *supervision) (time.Time, map[string]podUpdateOpening) {
 	return s.podUpdateOpenedAt, maps.Clone(s.podUpdateOpened)
 }
 
-// A request over a pod a round is open over already opens nothing: it answers that round, with
-// the reasons the round records and opened false, and charges nothing to the project's limits.
-// That is so for a drift's round the claims record, for an opening of this daemon's own whose post
-// no claim has recorded yet, and for the controller's own earlier request.
-//
-// The negative control is the request opening whatever it finds (no answer of a round open or in
-// flight): it answers opened true, with the controller's reasons, in each case, and charges the
-// opening it makes.
 func TestPodUpdateTheControllerAsksForOverAnOpenRoundOpensNoSecond(t *testing.T) {
 	t.Parallel()
 	t.Run("a drift's round the claims record", func(t *testing.T) {
@@ -262,15 +235,6 @@ func TestPodUpdateTheControllerAsksForOverAnOpenRoundOpensNoSecond(t *testing.T)
 	})
 }
 
-// The project's limits on openings hold back the controller's request as they hold back a
-// drift's opening at a sweep, and the refusal names the limit: with pod_update_max_open_rounds at
-// one and another issue's round open, the request is refused naming that limit; with
-// pod_update_rounds_per_minute at one and a round opened less than a minute ago, naming that one.
-// Nothing is opened either time. A minute later the same request opens the round.
-//
-// The negative control is the request opening past the limits (no podUpdateSweep.holds): the
-// first request opens the round over the second issue's pod while the first issue holds the one
-// slot.
 func TestPodUpdateTheControllerAsksForIsHeldByTheProjectsLimits(t *testing.T) {
 	t.Parallel()
 	drifted, asked := "LEGION-501", "LEGION-502"
@@ -297,16 +261,6 @@ func TestPodUpdateTheControllerAsksForIsHeldByTheProjectsLimits(t *testing.T) {
 	rig.awaitRounds("the request a minute later", drifted, asked)
 }
 
-// A request the daemon can open no round for is refused, and opens nothing: an issue no claim of
-// this daemon is on (404 NO_CLAIM), an issue whose claims record no pod — each suspended, which
-// clears the locator — and one whose claims run no worker in their pod — none has a session yet —
-// (404 NO_POD), and an issue whose pod is changing (409 POD_CHANGING): its claims record two pods,
-// a replacement in flight, or a round over the pod before this one, which the next sweep ends. Each
-// refusal's sentence names the reading that refused it.
-//
-// The negative control is each refusal undone, the request going on to the opening: the round is
-// posted over a pod named by no claim, over a pod no round can reach, over one of two pods, or over
-// the record of the round that is ending.
 func TestPodUpdateTheControllerAsksForIsRefusedWhereNoRoundCanOpen(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -360,20 +314,6 @@ func TestPodUpdateTheControllerAsksForIsRefusedWhereNoRoundCanOpen(t *testing.T)
 
 const podUpdatePostedLine = "supervise: the project's controller asked for the replacement of this issue's pod; its update round is posted"
 
-// A claim that records no process and whose launch waits on the issue's pod for that pod's round
-// (supervise.Claim.AwaitsPod) is a claim the controller's request counts, with a session or with
-// none: the round is posted to it (postedClaims), and its machine records the round
-// (noticeClaims). Such a claim may be the issue's only one, and the round is its one way to the
-// pod. Here the issue's only claim is an implementer whose first launch the runtime refused for
-// want of the pod's round, with no session and no process after it (refusedFirstLaunch). The
-// request is not refused 404 NO_POD: it opens the round over the pod that launch waits on, the
-// implementer records the round with the controller's reasons, and the daemon's line names the
-// implementer as the one role the round is posted to.
-//
-// The negative control is the request counting the claims with a session alone (sessionClaims in
-// place of noticeClaims): it is refused 404 NO_POD where this test wants the round opened. Where
-// the daemon's line alone names the claims with a session (namesOf(sessionClaims(told))), it
-// names no role where this test wants the implementer.
 func TestPodUpdateTheControllerAsksForOpensTheRoundOverThePodItsOnlyClaimsLaunchWaitsOn(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, podUpdateRole{role: claim.RoleImplementer, state: supervise.StateQueued})
@@ -394,23 +334,6 @@ func TestPodUpdateTheControllerAsksForOpensTheRoundOverThePodItsOnlyClaimsLaunch
 	wantField(t, lines[0], "roles", claim.RoleImplementer)
 }
 
-// A round this daemon ended is no round for the controller's request to answer or to open over
-// again while a claim of the issue still records it (podUpdateEnded).
-// The end is posted to each member's machine, and a machine in a relaunch takes it only once the
-// relaunch is done, so its claim keeps the round until then. The request reads the issue as that
-// end leaves it, as the sweep does (podUpdateSweep.asEnded): where no other round is left, it is
-// refused 409 POD_CHANGING, naming the ended round, and it posts nothing, opens nothing and charges
-// nothing. Once that machine has taken the end, the same request opens a new round over the pod
-// the claims record.
-//
-// Here the round's pod goes for a failure of its own while the implementer's machine relaunches it
-// into the pod in its place (holdRelaunch), as TestARoundOverAGonePodThatLostWorkWritesOnce has it:
-// the sweep ends the round, the tester takes the end, and the implementer's claim keeps the round
-// behind its relaunch.
-//
-// The negative control is the request reading the group as it stands (no asEnded): the
-// implementer's record of the ended round is the round open over the pod the tester records, and
-// the request answers that round 200 where this test wants it refused.
 func TestPodUpdateTheControllerAsksForIsRefusedWhileARoundThisDaemonEndedIsStillRecorded(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -466,27 +389,6 @@ func TestPodUpdateTheControllerAsksForIsRefusedWhileARoundThisDaemonEndedIsStill
 	}
 }
 
-// The controller's request reads the rounds this daemon ended and its openings still in flight
-// without pruning either record: only the sweep's walk prunes them (readPodUpdateSweep,
-// beginPodUpdateSweep). The walk reads its claims before it takes the turn the request holds
-// (reconcileOrphans), so a request can take the turn in between, over claims read after the
-// walk's. Here a request comes in that window after the relaunching member's machine has taken the
-// end of a round this daemon ended, and the walk then decides from its older read, on which that
-// member's claim still records the round. The issue is told once that its pod went with that
-// member's work (review 6006134246 on cybermonklabs/legion#4065).
-//
-// The round's pod goes while the implementer, which had not answered, relaunches behind a held
-// Resume (holdRelaunch), as in TestARoundOverAGonePodThatLostWorkWritesOnce, and the tester, which
-// had answered, has come back in the pod in the gone pod's place. The sweep reads the claims
-// recording that pod, ends the round, writes one message, and keeps the round as ended
-// (podUpdateEnded) while the implementer's claim records it. The walk's claims are read then. The
-// implementer's relaunch comes up and its machine takes the end, the controller's request opens
-// the round over the pod in the gone pod's place, and the walk runs over its older read.
-//
-// The negative control is the request reading through the walk's pruning read
-// (beginPodUpdateSweep in postRequestedPodUpdate): the request drops the ended round, which no
-// claim it reads records, and the walk reads the round open over a pod its claims no longer
-// record, ends it again (endRoundWhosePodWent) and writes a second message on the issue.
 func TestPodUpdateTheControllerAsksForBetweenAWalksReadAndItsTurnWritesNoSecondLostWorkMessage(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -552,18 +454,6 @@ func (r *fleetRig) storedRound(issue string) map[claim.Role]string {
 	return rounds
 }
 
-// A 200 is a round a claim of the issue records in the store, and nothing less. The issue's one
-// worker the round asks, its architect, is held inside a Resume, as a relaunch into its pod holds
-// it, so the round's post waits in its machine's inbox and no claim can record it: the request is
-// refused 503 POD_UPDATE_NOT_RECORDED at its bound, and the store holds no round. Answered 200 at
-// the post instead, the controller would read the round as open, and then — once a restart had
-// dropped the post with this daemon's record of the opening, or the claim had failed under it —
-// read the claims recording no round as the round done, over a pod nothing replaced. Once the
-// relaunch ends the machine takes the post, and the next request answers the round its claim
-// records.
-//
-// The negative control is the answer made at the post (no awaitPodRoundRecorded): the request
-// answers 200 opened true while no claim records the round.
 func TestPodUpdateTheControllerAsksForIsAnsweredOnlyOnceAClaimRecordsItsRound(t *testing.T) {
 	t.Parallel()
 	issue := "LEGION-503"
@@ -611,10 +501,6 @@ func TestPodUpdateTheControllerAsksForIsAnsweredOnlyOnceAClaimRecordsItsRound(t 
 	route.answered(issue, api.PodUpdateResponse{Round: rig.round(issue), Reasons: requestedPodUpdateReasons})
 }
 
-// A round the controller asked for, over a pod that never drifted, is in the store when the
-// request answers 200, so a daemon that boots straight after the answer — with none of the first
-// daemon's memory, its record of the opening included, and a runtime that reads no drift — carries
-// it: its sweeps take the worker's answer and replace the pod, and the round ends.
 func TestPodUpdateTheControllerAsksForSurvivesARestartAndIsCarriedWithNoDrift(t *testing.T) {
 	t.Parallel()
 	issue := "LEGION-504"
@@ -637,22 +523,6 @@ func TestPodUpdateTheControllerAsksForSurvivesARestartAndIsCarriedWithNoDrift(t 
 	next.replacedOnce(issue)
 }
 
-// A request that comes while a sweep's walk over the project's issues holds the walk's turn
-// (podUpdateWalk) waits for that turn while the request lives and at most the bound of its wait
-// for the round's record (roundRecordBound): the API sets no deadline on a request and the
-// controller's client sets no timeout, so a caller still there would otherwise wait out the whole
-// walk. The test holds the turn as a walk holds it (walkPodUpdates). A request whose context ends
-// first, under the default bound, waits while its context lives and is then refused 503
-// POD_UPDATE_BUSY, its sentence saying the request ended; a request whose context never ends is
-// refused the same once the rig's short bound passes, its sentence naming that bound. Each
-// carries a Retry-After of the sweep's interval in seconds, and each read nothing and opened
-// nothing: no claim records a round once its machine has handled every event posted to it,
-// nothing is charged to the project's limits, and no ask is written. Once the walk gives the turn
-// back, the same request opens the round.
-//
-// The negative control is the request's wait for the turn bounded by its context alone (the
-// select on ctx.Done(), with no bound): the request whose context never ends waits for the turn
-// past the bound, and no answer comes.
 func TestPodUpdateTheControllerAsksForWaitsForASweepsWalkWhileItsRequestLivesAndAtMostItsBound(t *testing.T) {
 	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
@@ -743,20 +613,6 @@ func TestPodUpdateTheControllerAsksForWaitsForASweepsWalkWhileItsRequestLivesAnd
 	}
 }
 
-// A request over a pod an earlier round kept for its disk opens a round: the controller's request
-// reads no keep. An earlier round the controller asked for finds one commit that origin does not
-// hold and keeps the pod, and the sweeps after it open no round over the kept pod, whose drift
-// only drains (dispatch://INFRA-4754). The request then answers the round opened. That round runs
-// as any round the controller asks for, and at its end its own read still finds the commit, so it
-// keeps the pod again (roundKeeps, keepPodForRound): no replacement reaches the runtime, no claim
-// records the round, and the keep record still names the pod. It is also the test of a round the
-// controller asked for whose read finds work.
-//
-// The negative controls: with the controller's reasons marked as a drift that breaks the pod
-// (runtime.BreakingDrift opening requestedPodUpdateReasons), the round's end replaces the pod over
-// the read that found the commit, where this test wants the pod kept; and a request that refused
-// a kept pod (reading the keep's row in postRequestedPodUpdate) opens no round, where this test
-// wants it opened.
 func TestPodUpdateTheControllerAsksForOverAKeptPodOpensARoundThatKeepsItAgain(t *testing.T) {
 	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}

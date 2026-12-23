@@ -179,18 +179,6 @@ func basisSeedPending(generation uint64) record.PendingBasisSeed {
 		Ask: "ask-100", Generation: generation, RegisteredAt: basisSeedBasis(4).RegisteredAt}
 }
 
-// The pending-basis seed reads Dispatch's state of the ancestor's document and of its issue, and
-// of the request's close where the document's approval shows the request closed (readBasis), the
-// one read that opens or ends a step's wait on the ancestor's request, and the workflow judges it
-// by its one verdict: the person's approval of the version, as the document's latest review of its
-// latest version, opens the step; a changes request as that latest review ends the wait, also where
-// the review list shows the person's approval of the version before it (decision E1: the seed no
-// longer opens on that earlier approval and passes the changes request on); a newer version ends
-// it whatever the list shows of the version before; and so does the request closed with no
-// approval, by whoever Dispatch shows closed it, while a request still waiting changes nothing.
-// The person's approval opens no step on an ancestor that Dispatch shows accepted or without the
-// legion label: the wait ends instead. A read for another generation changes nothing, and the
-// same read again is told nothing new.
 func TestThePendingBasisSeedOpensOrEndsTheWaitAsDispatchShowsIt(t *testing.T) {
 	t.Parallel()
 	approvedAt, sentBackAt := basisSeedApprovedAt.Add(24*time.Hour), basisSeedApprovedAt.Add(25*time.Hour)
@@ -260,13 +248,6 @@ func TestThePendingBasisSeedOpensOrEndsTheWaitAsDispatchShowsIt(t *testing.T) {
 	}
 }
 
-// A step that registers again on the request it waited on, once the seed's read ended its first
-// wait, waits on a registration of its own, and the seed's read of that wait is a fact of its own:
-// the ancestor's legion label removed, given back while the step registers again on the still-open
-// request, and removed again with nothing else changed, ends the second wait as it ended the first,
-// and the root's architect is told each end. The engine's clock gives each registration a time
-// finer than the store keeps, so the seed the registration queues from the step it has not yet
-// read back still names the wait the store holds.
 func TestTheSameReadEndsAWaitRegisteredAgainOnTheSameRequest(t *testing.T) {
 	t.Parallel()
 	rig := newBasisSeedRig(t)
@@ -326,13 +307,6 @@ func TestTheSameReadEndsAWaitRegisteredAgainOnTheSameRequest(t *testing.T) {
 	ends("the same read of the second wait", 2)
 }
 
-// The gate seed of a step an ancestor's approval opened keeps today's read of the root's own
-// document, which returns at the version registered, and reads the ancestor's reviews of the
-// version the basis names as well: each person's changes request on it, given after the approval
-// the step opened on, reaches the root's architect and the ancestor's once, however many seeds
-// read it, naming the reason the review list gives it, and the step stays open. A changes request
-// given before that approval passes nothing on. A newer version of the root's own document closes
-// the step as ever, and the closed step reads no ancestor.
 func TestTheGateSeedOfABasisStepPassesOnTheAncestorsChangesRequestOnce(t *testing.T) {
 	t.Parallel()
 	approved := dispatch.Review{Version: 3, State: "approved", Actor: basisSeedPerson, At: basisSeedApprovedAt}
@@ -411,11 +385,6 @@ func TestTheGateSeedOfABasisStepPassesOnTheAncestorsChangesRequestOnce(t *testin
 	})
 }
 
-// At boot the daemon queues one pending-basis seed for each step of the project that waits on an
-// ancestor's request, whatever phase its root stands in, in the pass that queues the publication
-// of every recorded gate (queueRecordedGatesPublish), and none for a step open on a basis, for an
-// issue Dispatch shows done, or for another project's issue. The seed it queued then opens the
-// step on the person's approval the daemon missed, and the boot left the open step as it was.
 func TestTheBootQueuesAPendingBasisSeedForEachPendingStep(t *testing.T) {
 	t.Parallel()
 	rig := newBasisSeedRig(t)
@@ -588,20 +557,6 @@ const (
 	cueAsk      = "ask-150"
 )
 
-// An event of an ancestor's document, of its approval request or of its issue leads to a read of
-// Dispatch only for a step it is a cue for, and only through that step's pending-basis seed: it
-// queues one seed for each step it cues and none for any other, and those seeds are the only reads
-// of Dispatch it leads to, of the document and of its issue once each,
-// and of the request none, since Dispatch shows it open (the cases that read the request are
-// TestThePendingBasisSeedReadsTheCloseOnlyWhereTheApprovalShowsTheRequestClosed's). A document
-// event at the basis version or a newer one, other than that version's own version event, a close
-// of the request other than a person's answer, and an event that shows the ancestor leaving
-// R1's first condition are cues for the root's waiting step, and for no step that stands open on
-// the document. An event no step waits on queues no seed and leads to no read of Dispatch: the
-// version's own version event, an older version's review, another document's event, a close of
-// another request, another issue's leave, and every cue while no step waits. A person's answer of
-// the request, a close of a question and an event that shows the ancestor at work cannot cue any
-// step, so the workflow does not even look up steps for them.
 func TestAnEventReadsDispatchOnlyThroughTheSeedOfEachStepItCues(t *testing.T) {
 	t.Parallel()
 	const open, openDoc = "LEGION-209", "artifact-209"
@@ -706,16 +661,6 @@ func TestAnEventReadsDispatchOnlyThroughTheSeedOfEachStepItCues(t *testing.T) {
 	}
 }
 
-// The pending-basis seed reads the request its step waits on by its id (dispatch.Client.Ask) only
-// where the approval it read shows that request no longer open with no approval of the version
-// (workflow.RequestClosed): no review of the latest version, and no open request or another one.
-// Every other seed reads the document's approval and the ancestor's issue once each and nothing
-// more: the person's approval, an approval that names nobody, a changes request on the version, a
-// newer version, and the request still waiting. The read of the close names who closed the request,
-// so the end of the wait names them in the closer's sentence and as its actor, and a read that
-// finds another closer is a fact of its own (basisReadFound). A request whose read shows it open
-// while its approval shows it closed, its approval and its ask read either side of a reopen, is no
-// close: the seed's run fails, to read again on its backoff, and the step still waits.
 func TestThePendingBasisSeedReadsTheCloseOnlyWhereTheApprovalShowsTheRequestClosed(t *testing.T) {
 	t.Parallel()
 	approvedAt := basisSeedApprovedAt.Add(24 * time.Hour)
@@ -808,13 +753,6 @@ func TestThePendingBasisSeedReadsTheCloseOnlyWhereTheApprovalShowsTheRequestClos
 	})
 }
 
-// A pending-basis seed whose read of Dispatch fails returns that failure as the row's error, and
-// the outbox retries the row on its backoff rather than finishing it refused, however the read
-// fails: Dispatch down, a coded refusal that would finish a status write's row, no answer for the
-// ancestor's issue, or, where the approval shows the request closed, Dispatch down for the read
-// of that request's close (permanentRefusal names no pending-basis seed). The seed's read alone
-// opens or ends the wait and no event waits on it, so a long outage puts the opening or the end
-// off by the seed's retries and nothing else: the step stays waiting, and nobody is told anything.
 func TestAFailedPendingBasisSeedIsRetriedOnItsBackoff(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -875,13 +813,6 @@ func TestAFailedPendingBasisSeedIsRetriedOnItsBackoff(t *testing.T) {
 	}
 }
 
-// A pending-basis seed no step waits on reads nothing of Dispatch (workflow.PendingBasisSeedWaits):
-// with no step of the root pending on the request, or a step pending on it at another generation or
-// under a registration that replaced the seed's, the row finishes before its first call; and the
-// row a runner holds when its root leaves, whose leave ends the wait, finishes once the read in
-// flight fails, rather than retry for ever a read no event waits on. A wait that stands is read
-// whatever the root's state: a root out of the workflow whose wait its leave did not end, as a
-// release that ended none at the leave left it, still reads, since that read is what ends it.
 func TestAPendingBasisSeedNoStepWaitsOnEndsWithoutARead(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1003,12 +934,6 @@ func TestAPendingBasisSeedNoStepWaitsOnEndsWithoutARead(t *testing.T) {
 	})
 }
 
-// A gate seed of a root out of the workflow ends at its first failed attempt a day or more after it
-// was queued, with one ERROR line naming the root, the kind, the bound and the last error: no
-// executor of it reads the root's state, so a Dispatch that fails for good would retry it for ever.
-// The day is counted from the row's queueing, not by its attempts: thirty failed attempts on its
-// backoff, under an hour, end nothing. A seed of a root in the workflow still retries after the day,
-// since the step it reads for may still open on what it reads.
 func TestALeftoverGateSeedEndsAtAFailureADayAfterItsQueueing(t *testing.T) {
 	t.Parallel()
 	const endLine = "outbox row ends: its issue is out of the workflow and its read kept failing past its bound"
@@ -1123,12 +1048,6 @@ func basisOfAnotherProject(issue, document string, version int) record.GateBasis
 	return basis
 }
 
-// A daemon drops every event of another project's issue, so a step that stands open on, or waits
-// on, an issue of another project hears nothing of that issue's document from the daemon's events.
-// The controller tick queues the seed that reads it again for each such step of the project
-// (queueBasisSeeds): a gate seed for the step open on OTHR-1563's approval, and a pending-basis
-// seed for the step waiting on OTHR-1564's open request, one row each. A step open on, or waiting
-// on, the project's own LEGION-100, whose events reach the daemon, gets none.
 func TestABasisOnAnotherProjectIsReadAtTheTick(t *testing.T) {
 	t.Parallel()
 	rig := newBasisSeedRig(t)
@@ -1201,10 +1120,6 @@ func TestABasisOnAnotherProjectIsReadAtTheTick(t *testing.T) {
 	}
 }
 
-// A seed the tick queued for a step and that has not run yet, as one waits out its backoff while
-// Dispatch is down, is the read the next tick would queue: that tick queues no second one for the
-// step, so the steps' rows do not pile up on the roots' lanes. A root out of the workflow, here on
-// the backlog, and a root whose tree lingers run nothing a seed could open or tell, and get none.
 func TestTheTickQueuesOneSeedForEachStepOfAnotherProjectsBasis(t *testing.T) {
 	t.Parallel()
 	rig := newBasisSeedRig(t)
@@ -1255,12 +1170,6 @@ func TestTheTickQueuesOneSeedForEachStepOfAnotherProjectsBasis(t *testing.T) {
 	}
 }
 
-// A person's changes request on the version of an ancestor of another project that a step stands
-// open on reaches the root's own architect through the gate seed the tick queues, and nothing of
-// it reaches the ancestor's architect from this daemon: that project's daemon runs the ancestor's
-// tree, so this daemon's outbox holds no row keyed by the ancestor, even where the record it shares
-// with that daemon records the ancestor in a live tree (decisions: no notice to an ancestor's
-// architect in another project).
 func TestAGateSeedTellsNoArchitectOfAnotherProject(t *testing.T) {
 	t.Parallel()
 	rig := newBasisSeedRig(t)

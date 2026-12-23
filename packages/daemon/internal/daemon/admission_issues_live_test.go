@@ -1,27 +1,3 @@
-// The live proof's driver for dispatch://INFRA-980's acceptance line A8: the admission cap counts
-// the issues the daemon has started rather than the trees, and a parent's own phases come after
-// its children's.
-// It boots the whole daemon on a real Postgres, drives one root with two children and one second
-// tree through the daemon's own intake and routes, and reads GET /legion/v1/state at each step.
-//
-// The daemon is the whole daemon: run, the function `legion start` calls, through this package's
-// own whole-daemon harness (startDaemonLogging), so the proof exercises the real configuration
-// load, the real store and its migrations, the real HTTP API, the real claim supervision, the real
-// openWorkflow, the real JetStream consumers and the real outbox lanes. Facts enter only by the
-// transports production has — the GitHub envelopes of the ENVOY_NOTIFICATIONS stream and the
-// daemon's own HTTP routes, called as the tree's architect with a capability grant its session
-// bought — and every step is judged by what GET /legion/v1/state answers, with the Dispatch
-// stand-in's record of what the daemon wrote to it and the architect's own notices beside it.
-// Nothing reads the store to judge a step, and nothing calls into the workflow package.
-//
-// Unlike this package's other live proofs it carries no `e2e` build tag and has no script of its
-// own: it runs in the ordinary `go test ./internal/daemon/`, over the broker that package's other
-// tests take (newLiveProofOn over workflowNATS), which is where the plan this work follows puts
-// A8. Everything else is the shared harness: Dispatch is liveProof's board (liveDispatch), Envoy's
-// listener its noticeListener, GitHub the stand-in below, and no agent runs — every claim is
-// launched by the package's fake runtime and reached over the daemon's own routes. The records
-// that put the two trees at the first step are seeded through the store, as every daemon test
-// seeds its fixture; what is driven is the change.
 package daemon
 
 import (
@@ -74,13 +50,6 @@ type admissionIssuesArchitect struct {
 	secret  string
 }
 
-// TestTheCapCountsIssuesAndAParentWaitsForItsChildrenLive drives the four steps of the proof
-// against one booted daemon, in the order each step's state follows from the last: two live trees
-// holding no admission row at all, the two released children holding both rows of a cap that
-// counts issues while their parent waits, a red head that returns the second tree's root to
-// implementing and leaves its start waiting for a row the full cap has none of, and the owning
-// architect's backlog of the two children, which frees the rows that return and that parent's
-// first phase then take.
 func TestTheCapCountsIssuesAndAParentWaitsForItsChildrenLive(t *testing.T) {
 	t.Parallel()
 	r := newAdmissionIssuesLive(t)

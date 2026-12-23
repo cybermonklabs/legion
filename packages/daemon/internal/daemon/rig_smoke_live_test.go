@@ -1,17 +1,5 @@
 //go:build e2e
 
-// The rig's own proof (RIG.md): that each part the rig says it runs is the part that runs, and that
-// the parts work together, one step each, before any proof reads anything through them.
-// scripts/e2e/live-rig-smoke.sh builds this driver and runs it on lib/live-rig.sh's run, on the
-// model the run takes (rigModelEither): the stand-in, or the gateway where the run names a key.
-//
-// One implementer claim, seeded mid-launch with a task a model answers in one turn; the project's
-// controller, which the daemon launches through the rig's runtime itself (`controller: daemon`);
-// and the scratch Dispatch. No step waits for the claim to be ready before the one that reads
-// it, so a run that leaves the listener out (rigLeaveOutEnv) fails at the listener's health
-// (the-listener-is-the-pinned-release-with-productions-session-age's listener-health) and where a
-// session cannot register (the-session-registers-and-holds-its-role's registration), and every step
-// after them still runs.
 package daemon
 
 import (
@@ -46,12 +34,6 @@ import (
 
 const rigSmokeTask = "Reply with the one word READY and nothing else. Call no tool."
 
-// TestTheRigBootsAndItsPartsWorkTogetherLive boots the rig and runs its parts one step each, in the
-// order each one's state follows from the last: the pinned listener, a session's registration,
-// each part's NATS user, the claim ready through the real shim, a role message, the scratch
-// Dispatch, a daemon restart, the front's block, the controller, and the run's teardown reader with
-// a killed process group.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestTheRigBootsAndItsPartsWorkTogetherLive(t *testing.T) {
 	r := startRig(t, rigOptions{script: "scripts/e2e/live-rig-smoke.sh", model: rigModelEither, dispatch: true})

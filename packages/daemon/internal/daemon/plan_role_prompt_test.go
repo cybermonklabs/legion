@@ -73,11 +73,6 @@ func gone(path string) bool {
 	return errors.Is(err, fs.ErrNotExist)
 }
 
-// The copy of a plan role's prompt is the claim's own file, and it lives as long as the claim's
-// process: a claim written with its process keeps it, and a claim written with no process
-// (suspended, failed, retired, or between one launch and the next) loses it with its other files
-// (pruning). The next launch of that claim composes its prompt from the role's text in the stored
-// plan, so it is told the same text, from a copy it wrote itself.
 func TestTheCopyOfAPlanRolesPromptGoesWhenItsClaimRunsNoProcess(t *testing.T) {
 	t.Parallel()
 	const prompt = "# Prober\n\nProbe the change."
@@ -111,8 +106,6 @@ func TestTheCopyOfAPlanRolesPromptGoesWhenItsClaimRunsNoProcess(t *testing.T) {
 	}
 }
 
-// The boot's prune (pruneAllBut) keeps the copy of the role's prompt of a claim that records a
-// process and removes the copy of a claim that records none, as it does each claim's other files.
 func TestTheBootKeepsTheCopyOfALiveClaimAndRemovesTheCopyOfAClaimWithNoProcess(t *testing.T) {
 	t.Parallel()
 	const livePrompt, endedPrompt = "# Prober\n\nProbe the live change.", "# Prober\n\nProbe the ended change."
@@ -133,8 +126,6 @@ func TestTheBootKeepsTheCopyOfALiveClaimAndRemovesTheCopyOfAClaimWithNoProcess(t
 	}
 }
 
-// Two claims of one role whose plans give it one text each hold a copy of their own, so the end of
-// one leaves the other's copy whole.
 func TestTwoClaimsOfOneRoleWithOnePromptEachHoldACopyOfTheirOwn(t *testing.T) {
 	t.Parallel()
 	const prompt = "# Prober\n\nProbe the change."
@@ -157,15 +148,6 @@ func TestTwoClaimsOfOneRoleWithOnePromptEachHoldACopyOfTheirOwn(t *testing.T) {
 	}
 }
 
-// Under a pane user the secrets directory holds the secret files the panes read while they run,
-// and every launch of a role of a plan writes its copy of the role's prompt there again: the
-// directory stays open to the pane user's group at every moment of those writes and is 02750 of
-// that group after each, and the copy is 0640 of that group, as every file there is, holding the
-// prompt of the plan the launch read. Each launch reads another prompt, so a copy an earlier
-// launch left fails it.
-//
-// The control is writePlanRolePrompt handed the zero Modes, run by hand: the first launch brings
-// the directory to 0700.
 func TestAPlanRolesLaunchesUnderAPaneUserLeaveTheSecretsDirectoryToTheGroup(t *testing.T) {
 	t.Parallel()
 	account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}

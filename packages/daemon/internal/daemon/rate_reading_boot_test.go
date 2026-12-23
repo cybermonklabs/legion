@@ -25,18 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A daemon that mints through its own token manager, as every production daemon does, reads that
-// manager's GitHub at the same root as its workflow's reads, and logs a rate reading of each
-// installation of each App once its workflow runs: here the implement App lists acme and globex,
-// and the review App acme. The reading's own calls go through the process's REST client and count
-// as rate_reading. Each App's first mint reads its bot user with the token it minted, a call the
-// token manager makes with its own client, and that call counts too, under the caller kind of the
-// mint that made it: the reading's own mint, or another loop's when that loop minted first.
-// The daemon holds one record on acme; no project record names globex. prepareAtStart may read
-// acme's default branch in the same window under its own caller kind. The reading's own count is
-// at least its listing and workflows read, and on acme at most the bot-user read beside them,
-// whichever loop minted first.
-//
 //nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, in the boot's countingTokens). The boot puts the process's REST client on its counter's transport; the next test of the binary starts from the default.
 func TestADaemonBootLogsARateReadingOfEachInstallationWithItsOwnCalls(t *testing.T) {
 	t.Cleanup(func() { githubrest.SetTransport(nil) })
@@ -299,10 +287,6 @@ func newTokenModeBoot(t *testing.T, appOps bool, fail func(http.ResponseWriter, 
 	return rig
 }
 
-// A workflow that fails after taking the process's transport releases it, so a later boot or
-// another test never inherits the failed workflow's counter. The initial nondefault transport is
-// the control: a refusal before workflow construction cannot satisfy this check accidentally.
-//
 //nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport).
 func TestARefusedWorkflowBootReleasesItsRateTransport(t *testing.T) {
 	counter := githubrate.NewCounter()
@@ -324,9 +308,6 @@ func TestARefusedWorkflowBootReleasesItsRateTransport(t *testing.T) {
 	}
 }
 
-// A normal workflow stop releases only the transport it owns. A supplied token source owns no
-// counter, so stopping that workflow cannot reset a transport installed by another caller.
-//
 //nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport).
 func TestWorkflowStopReleasesOnlyItsOwnedRateTransport(t *testing.T) {
 	t.Cleanup(func() { githubrest.SetTransport(nil) })

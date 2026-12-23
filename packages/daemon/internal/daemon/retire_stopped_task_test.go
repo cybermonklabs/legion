@@ -19,12 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The admission pass's move of a parent into awaiting_children writes a `retire_task` row for the
-// worker it stops (workflow's StopForChildren), and the outbox runs it through the claim's
-// machine: the task the claim held for the stopped phase, not yet sent, is gone. After the return
-// puts the issue back in that phase in the same issue generation, on a new step run and entry —
-// where the phase fence the daemon wires holds its new task — the worker that comes up is sent
-// nothing of the stopped phase, and only the return's own start reaches it.
 func TestTheMovesRetirementLeavesNoTaskOfTheStoppedPhase(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

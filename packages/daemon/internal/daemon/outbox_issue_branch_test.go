@@ -211,9 +211,6 @@ func mergedFrom(base string) *record.BranchFrom {
 	return &record.BranchFrom{Base: base, MergedHead: nextMergedHead}
 }
 
-// The branch of a next change that stands at the merged head of the merge the change starts from
-// moves to the head of that merge's base, with one forced move made only while the branch still
-// points at the merged head, and nobody is told.
 func TestABranchAtTheMergedHeadMovesToTheBase(t *testing.T) {
 	t.Parallel()
 	r := newNextBranchRig(t, map[string]string{"main": nextBaseHead, nextBranch: nextMergedHead}, nil)
@@ -228,8 +225,6 @@ func TestABranchAtTheMergedHeadMovesToTheBase(t *testing.T) {
 	}
 }
 
-// A next change whose branch GitHub no longer has gets it made at the head of the base its last
-// pull request merged into, which need not be the default branch.
 func TestAMissingBranchIsMadeAtTheBase(t *testing.T) {
 	t.Parallel()
 	r := newNextBranchRig(t, map[string]string{"main": nextHolding, "release/v7": nextBaseHead}, nil)
@@ -240,10 +235,6 @@ func TestAMissingBranchIsMadeAtTheBase(t *testing.T) {
 	}
 }
 
-// A branch that holds commits after the merge, which the merged head does not hold, is someone's
-// work: the row leaves it where it stands, writes nothing, and tells the owning architect, naming
-// the branch's tip, that the next change's task that starts the working copy at the branch is told
-// to merge the base forward.
 func TestABranchWithCommitsAfterTheMergeIsLeftAndTold(t *testing.T) {
 	t.Parallel()
 	r := newNextBranchRig(t, map[string]string{"main": nextBaseHead, nextBranch: nextLater},
@@ -264,14 +255,6 @@ func TestABranchWithCommitsAfterTheMergeIsLeftAndTold(t *testing.T) {
 	}
 }
 
-// The issue's own branch goes to the first task to start, which need not be the task that merges:
-// after the merge of a plan of several tasks it stands at that task's head, which the task that
-// merges joined, so the merged head holds it. It holds nothing the merge left out, so the row moves
-// it to the base's head, only while it still points at that head, and nobody is told.
-//
-// The fault it catches is that branch left at its old head and the owning architect told after
-// every such merge (its control: TestABranchWithCommitsAfterTheMergeIsLeftAndTold, a tip the merged
-// head does not hold).
 func TestABranchAtAHeadTheMergeJoinedMovesToTheBase(t *testing.T) {
 	t.Parallel()
 	joined := strings.Repeat("5", 40)
@@ -288,11 +271,6 @@ func TestABranchAtAHeadTheMergeJoinedMovesToTheBase(t *testing.T) {
 	}
 }
 
-// A refusal of the branch's write is cleared by every create that ends with no error — the branch
-// made or found already standing ("Reference already exists", since GitHub then holds the branch
-// under the issue's name) — and, for a next change's move, by a write GitHub took (Moved, Made)
-// alone: a move row that wrote nothing leaves it, whether the branch was left as someone's work
-// (Left) or already stood at the base (Stands).
 func TestOnlyAWriteGitHubTakesClearsTheBranchRefusal(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -341,11 +319,6 @@ func TestOnlyAWriteGitHubTakesClearsTheBranchRefusal(t *testing.T) {
 	}
 }
 
-// A push that lands on the branch between the row's read of its tip and its move is someone's work,
-// as a commit after the merge is: the move is made only while the branch still points at the merged
-// head, so the push stays on the branch, and the owning architect is told, naming the pushed tip,
-// that the next change's task that starts the working copy at the branch is told to merge the base
-// forward.
 func TestAPushBetweenTheReadAndTheMoveStaysOnTheBranch(t *testing.T) {
 	t.Parallel()
 	r := newNextBranchRig(t, map[string]string{"main": nextBaseHead, nextBranch: nextMergedHead},
@@ -361,8 +334,6 @@ func TestAPushBetweenTheReadAndTheMoveStaysOnTheBranch(t *testing.T) {
 	}
 }
 
-// A base GitHub no longer has is replaced by the issue's recorded default branch, and the branch
-// moves to that branch's head.
 func TestAGoneBaseFallsBackToTheDefaultBranch(t *testing.T) {
 	t.Parallel()
 	r := newNextBranchRig(t, map[string]string{"main": nextBaseHead, nextBranch: nextMergedHead}, nil)
@@ -372,8 +343,6 @@ func TestAGoneBaseFallsBackToTheDefaultBranch(t *testing.T) {
 	}
 }
 
-// A row of a generation that is no next change carries no start, and creates the branch at the
-// default branch, as every branch row did before, or leaves the one GitHub has.
 func TestARowWithNoFromCreatesAsToday(t *testing.T) {
 	t.Parallel()
 	r := newRunBranchRig(t, map[string]string{"main": nextBaseHead}, nil)
@@ -388,13 +357,6 @@ func TestARowWithNoFromCreatesAsToday(t *testing.T) {
 	}
 }
 
-// A branch row of a generation that is no next change, run while the record holds the issue's own
-// merge (record.IssueMerged), calls GitHub for nothing and makes no branch: the merged pull
-// request's branch is no branch any role pushes to. A pull request merged into another issue's
-// branch is no merge of the issue, an open one is work still on its way, a next change is new work
-// on the branch after the merge, and a pull request merged on another repository than the issue's,
-// as a correction of the issue's repository leaves one, is no merge on the repository the row
-// writes the branch in, so each of their rows creates the branch at the default branch as before.
 func TestARowOfARunWhoseOwnMergeIsRecordedMakesNoBranch(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
@@ -457,10 +419,6 @@ func TestARowOfARunWhoseOwnMergeIsRecordedMakesNoBranch(t *testing.T) {
 	}
 }
 
-// A second branch row of the same next change finds the branch already at the base's head, or at
-// a commit that holds it, and leaves it as it stands: nothing is written and nobody is told. A
-// second row after the first left the branch as someone's work writes nothing either, and the
-// owning architect, whom the first row told, is not told again.
 func TestASecondRowOfTheGenerationChangesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

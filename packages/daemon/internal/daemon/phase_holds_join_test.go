@@ -18,10 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The supervisor asks whether each claim's run still holds its queued task at a joined step.
-// A task the tester already reported must be dropped while the reviewer's task still holds; a
-// start that brings the tester back remains held to the join's phase and generation alone.
-// Judging both tasks by the issue's phase alone would resend the tester's reported work.
 func TestPhaseHoldsDropsATaskOfAJoinsStepThatReported(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

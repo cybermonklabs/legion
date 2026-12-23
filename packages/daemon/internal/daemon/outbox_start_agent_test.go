@@ -14,19 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// startAgent hands a start the agent the decision that brings its claim back records as its
-// session's (supervise.StartWork.Agent): the agent the start names and, where it names none, the
-// agent the steps give the claim's name (store.ClaimAgentFromSteps, claim_agent_from_steps of
-// 20261203110224) for a claim that records none (supervise.Claim.SessionAgent) and has run nothing
-// (supervise.Claim.Launched) — the rule the migration that added the record filled every claim of
-// the release before by. A start that names an agent keeps it; a claim that already records one, or
-// that has launched, is handed none, so an agent coming back to its own step or session is never
-// handed a step's agent that starts it fresh. The plan in force here runs key k's agent at step 1,
-// `implementer:k`, so the steps give the claim implementer the name key k.
-//
-// The control: a launched claim recording no agent is handed none. Drop the Launched() guard and
-// such a claim takes the steps' latest agent, which the next start of its own agent would leave its
-// conversation behind for, and the launched case fails.
 func TestStartAgentHandsTheStepsAgentOnlyToANeverLaunchedClaimRecordingNone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
