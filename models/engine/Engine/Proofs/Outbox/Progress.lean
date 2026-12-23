@@ -3,6 +3,7 @@ import Engine.Proofs.Outbox.StartDrainProgress
 import Engine.Proofs.Outbox.TodoDrainCoverage
 import Engine.Proofs.Outbox.WorkProgress
 import Engine.Proofs.R9.ParentOutbox
+import Engine.Proofs.Outbox.Witness
 
 namespace Engine.V7.Contracts.Proofs.Outbox
 
@@ -54,6 +55,19 @@ theorem outboxProgress (r : Runner Original) (input : InputTrace) (boot : Boots 
   exact ⟨workRepliesProgress r boot dispatch limits configured, R9.parentOutboxProgress r input boot causal dispatch,
     grantRepliesProgress r boot dispatch daemon limits configured⟩
 
+theorem outboxProgressWitness :
+    ∃ (r : Runner Original) (input : InputTrace) (limits : Limits) (res : Admission.Reservation),
+      Boots r ∧ CausalInputs r input ∧ DispatchService r ∧ DaemonService r ∧
+      (r.state 0).native.limits = some limits ∧
+      (fleet (r.state 3)).grants 3 = some res ∧ res.route = .needsGrant ∧
+      (fleet (r.state 3)).grantReplies 3 = none ∧
+      (fleet (r.state 4)).grantReplies 3 = some ((fleet (r.state 3)).admission.answer res).1 ∧ OutboxProgress r := by
+  obtain ⟨r, input, limits, res, boot, causal, dispatch, daemon, initial, grant, route, pending, reply⟩ :=
+    configuredOutboxPremises
+  exact ⟨r, input, limits, res, boot, causal, dispatch, daemon, initial, grant, route, pending, reply,
+    outboxProgress r input boot causal dispatch daemon limits initial⟩
+
+#print axioms outboxProgressWitness
 #print axioms grantRepliesProgress
 #print axioms outboxProgress
 
