@@ -94,8 +94,9 @@ private theorem authorEdge (s : RuleRunner.State) (id : Nat) (cut : LiveCut s)
     RuleRunner.Step Original s .agent (.fleet (label (.authorAsk id 3))) (authored s id) := by
   have native : Original.permitsNativeFleet s (label (.authorAsk id 3)) (authored s id).fleet := by
     rw [RuleRunner.Rules.permitsNativeFleet, cut.config]
-    exact ⟨by simp [RuleRunner.Rules.allowsNormal, cut.quiet, label], ask, by simp [authored, update, world, fleet, put],
+    exact ⟨by simp [RuleRunner.Rules.allowsNormal, cut.quiet], ask, by simp [authored, update, world, fleet, put],
       cut.current, cut.admitted, cut.architect, ownsWaitWriter cut⟩
+    all_goals intro _ h; cases h
   refine lift (.authorAsk _ id 0 3 ask row cut.found rfl rfl newAsk cut.architect cut.slot)
     rfl trivial trivial trivial trivial cut.gap cut.mode native ?_
   rw [RuleRunner.Rules.permitsDrainFleet, cut.config]
@@ -132,7 +133,8 @@ private theorem commitEdge (s : RuleRunner.State) (id : Nat) (cut : LiveCut s)
     RuleRunner.Step Original s .dispatch (.fleet (label (.commitAsk id))) (committed s id) := by
   have native : Original.permitsNativeFleet s (label (.commitAsk id)) (committed s id).fleet := by
     rw [RuleRunner.Rules.permitsNativeFleet, cut.config]
-    exact ⟨by simp [RuleRunner.Rules.allowsNormal, cut.quiet, label], trivial⟩
+    exact ⟨by simp [RuleRunner.Rules.allowsNormal, cut.quiet], trivial⟩
+    all_goals intro _ h; cases h
   refine lift (.commitAsk _ id ask row intent cut.found rfl fresh) rfl trivial trivial trivial trivial
     cut.gap cut.mode native ?_
   rw [RuleRunner.Rules.permitsDrainFleet, cut.config]
@@ -151,9 +153,7 @@ private theorem commitEdge (s : RuleRunner.State) (id : Nat) (cut : LiveCut s)
     rw [present] at written
     have exactIssue : i = 0 := (of_decide_eq_true (Bool.and_eq_true_iff.mp written).2).symm
     subst i
-    refine ⟨?_, fun impossible => ?_⟩
-    swap
-    · cases stamped.symm.trans impossible
+    refine ⟨?_, fun impossible => by cases stamped.symm.trans impossible⟩
     intro effect stored
     have same := Option.some.inj (stamped.symm.trans stored)
     subst effect
@@ -164,8 +164,9 @@ private theorem declareEdge (s : RuleRunner.State) (id : Nat) (cut : LiveCut s)
     RuleRunner.Step Original s .agent (.fleet (label (.declarePersonWait 0 id 3))) (declared s id) := by
   have native : Original.permitsNativeFleet s (label (.declarePersonWait 0 id 3)) (declared s id).fleet := by
     rw [RuleRunner.Rules.permitsNativeFleet, cut.config]
-    exact ⟨by simp [RuleRunner.Rules.allowsNormal, cut.quiet, label], ask, shown, rfl, cut.current, cut.admitted,
+    exact ⟨by simp [RuleRunner.Rules.allowsNormal, cut.quiet], ask, shown, rfl, cut.current, cut.admitted,
       cut.architect, ownsWaitWriter cut⟩
+    all_goals intro _ h; cases h
   exact lift (.declarePersonWait _ id 0 3 ask row shown cut.found rfl rfl cut.architect cut.slot)
     rfl trivial trivial trivial trivial cut.gap cut.mode native
     (blankCapture (fun _ => rfl) (fun _ ⟨kind, _⟩ => by cases kind <;> rfl) (fun _ ⟨kind, _⟩ => by cases kind <;> rfl))
@@ -176,8 +177,9 @@ private theorem registerEdge (s : RuleRunner.State) (cut : LiveCut s)
     RuleRunner.Step Original s .daemon (.fleet (label (.acceptPersonWait 0))) (registered s) := by
   have native : Original.permitsNativeFleet s (label (.acceptPersonWait 0)) (registered s).fleet := by
     rw [RuleRunner.Rules.permitsNativeFleet, cut.config]
-    exact ⟨by simp [RuleRunner.Rules.allowsNormal, cut.quiet, label], 5, ask, declared, shown, rfl, rfl,
+    exact ⟨by simp [RuleRunner.Rules.allowsNormal, cut.quiet], 5, ask, declared, shown, rfl, rfl,
       cut.current, cut.admitted⟩
+    all_goals intro _ h; cases h
   exact lift (.acceptPersonWait _ 0 5 declared fresh) rfl trivial trivial trivial trivial cut.gap cut.mode native
     (blankCapture (fun _ => rfl) (fun _ ⟨kind, _⟩ => by cases kind <;> rfl) (fun _ ⟨kind, _⟩ => by cases kind <;> rfl))
 
@@ -195,6 +197,7 @@ theorem departureUnderDivergentWait (merge : OpaqueMerge.State) :
       RuleRunner.Step Original before .daemon (.fleet (label (.attemptEnded 3))) after ∧
       DutyOpen after key (.work 4) ∧ DutyClock after (.work 4) = DutyClock live (.work 4) ∧
       (world after).openPersonWait key ∧ (world after).agents.personWaitIntents 0 = some 6 ∧
+      RegisteredWait after key 5 ∧ (world after).dispatch.personAnswers 5 = none ∧
       (∀ id, ¬ CurrentWait after key id) ∧ ¬ ArchitectOwed after key ∧
       ∀ id, ¬ (world after).currentArchitect key id := by
   let init := first merge
@@ -234,7 +237,8 @@ theorem departureUnderDivergentWait (merge : OpaqueMerge.State) :
   have waiting : (world z).openPersonWait key := ⟨5, ask, rfl, rfl, rfl, rfl⟩
   refine ⟨init, g, z, prefixTo 10 (by decide), ?_,
     .next (.next (.next (.next (.next (.next (.next .initial aEdge) bEdge) cEdge) dEdge) eEdge) fEdge) gEdge,
-    cg.architect, endEdge, ⟨_, rfl, rfl, rfl⟩, rfl, waiting, rfl, ?_, ?_, ?_⟩
+    cg.architect, endEdge, ⟨_, rfl, rfl, rfl⟩, rfl, waiting, rfl,
+    ⟨ask, rfl, rfl, rfl, ci.current⟩, rfl, ?_, ?_, ?_⟩
   · refine ⟨⟨_, rfl, rfl, rfl⟩, ci.current, ci.admitted, ?_, Or.inl ⟨3, ci.architect⟩⟩
     rintro ⟨_, _, absent, _⟩
     cases absent
