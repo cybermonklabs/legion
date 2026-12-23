@@ -414,6 +414,11 @@ private theorem connectedAtCut (faulty : Bool) (id : SessionId) :
     timedEvent (pulse faulty) ≠ some (.connected id) := by
   cases faulty <;> intro impossible <;> cases impossible
 
+private theorem timedPulse (flag faulty : Bool) :
+    timedEvent (if flag then pulse faulty else .fleet .tick) =
+      (if flag then if faulty then none else some rebootLabel else some .tick) := by
+  cases flag <;> cases faulty <;> rfl
+
 private theorem nativeFits {faulty} (r : Runner (rules (armVariant faulty))) (flags : Nat → Bool)
     (atEvent : ∀ n, r.event n = event faulty flags n) : NativeInputsFit r input := by
   constructor
@@ -448,7 +453,7 @@ private theorem actorFits {faulty} (r : Runner (rules (armVariant faulty))) (fla
   · intro n e; rw [(labels n).2.2, (labels n).1, (labels n).2.1]; cases faulty <;> refusal_cases n <;> simp
   · intro n e; rw [(labels n).1, (labels n).2.1]; cases faulty <;> refusal_cases n <;> simp
   · intro n e; simp only [Seen, (labels n).1, (labels n).2.1]
-    cases faulty <;> refusal_cases n <;> simp <;> first | (intro h; cases h; rfl) | trivial
+    cases faulty <;> refusal_cases n <;> simp <;> first | (intro h; cases h; simp) | trivial
 
 private theorem sentBeforeReady {merge faulty} (tail : Runner (rules (armVariant faulty))) (uniform start mail) :
     StartSent ((refusalPrefix merge faulty).join tail uniform start mail) 5 3 RootShutdown.key := by
@@ -491,11 +496,13 @@ private theorem inputFits {merge faulty} (tail : Runner (rules (armVariant fault
     controller, dispatch, sampleScriptDelivers (fun _ _ _ _ => rfl), sampleScriptListed, sampleScriptOrdered, ?_⟩, ?_, ?_, ?_⟩
   · intro n ask seen
     simp only [Seen, atEvent] at seen
-    cases faulty <;> refusal_cases n <;> simp at seen
+    cases faulty <;> refusal_cases n <;> simp only [event, timedPulse] at seen <;> simp at seen
     all_goals first
       | (cases seen; rw [((p.joinBefore tail uniform start mail).1 11 (by decide)).1]; exact ⟨_, rfl, rfl⟩)
-      | (split at seen <;> try simp at seen <;> contradiction)
-  · intro n episode; simp only [Seen, atEvent]; cases faulty <;> refusal_cases n <;> simp <;> split <;> try simp
+      | (split at seen <;> cases seen)
+  · intro n episode
+    simp only [Seen, atEvent]
+    cases faulty <;> refusal_cases n <;> simp only [event, timedPulse] <;> simp <;> split <;> simp
   · intro n episode; rw [atEvent]; cases faulty <;> refusal_cases n <;> simp <;> split <;> simp
   · intro n id; rw [atEvent]; cases faulty <;> refusal_cases n <;> simp <;> split <;> simp
   · intro n; rw [atEvent]; cases faulty <;> refusal_cases n <;> simp <;> split <;> simp
@@ -608,7 +615,9 @@ theorem replayedRefusalOfRequests (original : CertifiedOriginal Temporal Request
     refusal_cases n <;> first | exact ⟨g.1.trans b.1.symm, g.2.1.trans b.2.1.symm, g.2.2.trans b.2.2.symm⟩ | omega
   · intro m later same
     rw [(labels (faulty := false) a aRuns.1 aStart aMail flags aLabels m).2.1] at same
-    refusal_cases m <;> first | omega | cases same | (split at same <;> cases same)
+    refusal_cases m <;> try omega
+    all_goals simp only [event, pulse] at same
+    all_goals first | cases same | (split at same <;> cases same)
   · intro requestSafe
     obtain ⟨c, found, _, absent, _⟩ := requestSafe.2.2.1 28 5 badRetry
     have same := Option.some.inj (bCursor.symm.trans found)
