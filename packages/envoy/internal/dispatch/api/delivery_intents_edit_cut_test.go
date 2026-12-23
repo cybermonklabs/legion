@@ -91,8 +91,6 @@ func TestMeInboxReplyMentionsRespectTheCutBeforeAndAfterEdit(t *testing.T) {
 	}
 }
 
-// listedCommentMentions is the comment of a comment list read, by its id, with the target of each
-// of its mentions.
 type listedCommentMentions struct {
 	ID       string `json:"id"`
 	Mentions []struct {
@@ -100,9 +98,6 @@ type listedCommentMentions struct {
 	} `json:"mentions"`
 }
 
-// commentMentionsNow is the targets of comment's mentions, sorted, as the comment list of version
-// names them now: GET /api/v1/issues/{key}/comments, whose answer is the list, or GET
-// /api/v2/issues/{key}/comments, whose answer is a page of it.
 func (w *asOfThreadWorld) commentMentionsNow(t *testing.T, version, comment string) []string {
 	t.Helper()
 	if version == "v1" {
@@ -115,8 +110,6 @@ func (w *asOfThreadWorld) commentMentionsNow(t *testing.T, version, comment stri
 	}](t, w.handler, read).Items, comment)
 }
 
-// commentMentionsAt is the targets of comment's mentions, sorted, as the v1 list read names them
-// at cut.
 func (w *asOfThreadWorld) commentMentionsAt(t *testing.T, read, comment string, cut asof.Cut) []string {
 	t.Helper()
 	response := dispatchRequest(t, w.handler, http.MethodGet, withAsOf(t, read, cut), nil, "alice")
@@ -129,7 +122,6 @@ func (w *asOfThreadWorld) commentMentionsAt(t *testing.T, read, comment string, 
 	return mentionTargetsOf(t, read, decodeBody[[]listedCommentMentions](t, response), comment)
 }
 
-// mentionTargetsOf is the targets of comment's mentions in listed, sorted.
 func mentionTargetsOf(t *testing.T, read string, listed []listedCommentMentions, comment string) []string {
 	t.Helper()
 	index := slices.IndexFunc(listed, func(listed listedCommentMentions) bool { return listed.ID == comment })

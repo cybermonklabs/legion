@@ -1,11 +1,5 @@
 package api
 
-// covered_repositories_test.go holds GET /api/v2/covered-repositories (covered_repositories.go) to
-// what it answers and to whom: the set is every repository of a stored pull request head, in any
-// state, and every project's default repository, each in lower case, sorted and paged; and only a
-// verified service-account token and the broker token of an account entry that names no person and
-// no project read it.
-
 import (
 	"fmt"
 	"net/http"
@@ -19,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// coveredRepos is the repositories of a page the route answers, in the order it answers them.
 func coveredRepos(answer page[coveredRepository]) []string {
 	repos := make([]string, 0, len(answer.Items))
 	for _, item := range answer.Items {
@@ -28,8 +21,6 @@ func coveredRepos(answer page[coveredRepository]) []string {
 	return repos
 }
 
-// readCoveredRepositories reads target with token, a verified service-account token, and fails t
-// unless the route answers 200.
 func readCoveredRepositories(t *testing.T, handler http.Handler, target, token string) page[coveredRepository] {
 	t.Helper()
 	response := agentRequest(t, handler, http.MethodGet, target, nil, token)
@@ -59,7 +50,6 @@ func TestTheCoveredRepositoriesAreTheRepositoriesOfHeadsAndProjectDefaults(t *te
 		pullRequestHead{repo: "acme/widgets", number: 6, state: "closed"},
 	)
 	createTestProject(t, handler, "GADGETS", "OMEGA", "NODEFAULT", "OLDNAME")
-	// The defaults are written by SQL, as an earlier build stored them; NODEFAULT keeps none.
 	for _, project := range []struct{ key, repo string }{
 		{"GADGETS", "acme/gadgets"}, {"OMEGA", "omega/defaults-only"}, {"OLDNAME", "acme/old-widgets"},
 	} {
@@ -157,7 +147,6 @@ func TestTheCoveredRepositoriesPageByLimitAndOffsetAndRefuseAnUnknownKey(t *test
 	}
 }
 
-// firstOf is the first of repos, or nothing, for a failure's message.
 func firstOf(repos []string) string {
 	if len(repos) == 0 {
 		return ""
@@ -201,9 +190,8 @@ func TestTheCoveredRepositoriesRefuseACallerThatProvesNoService(t *testing.T) {
 	}
 
 	for _, test := range []struct {
-		name string
-		call func() *httptest.ResponseRecorder
-		// status is the answer's status, and code its refusal's code where it refuses.
+		name   string
+		call   func() *httptest.ResponseRecorder
 		status int
 		code   apicode.Code
 	}{

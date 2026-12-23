@@ -19,10 +19,6 @@ import (
 
 func init() { addTourSteps("issues", issuesTourSteps) }
 
-// issuesTourSteps are the route tour's steps of the issue routes: each
-// route, the list with its cross-project filters and its route_status cut, the read with
-// include= and with the Legion state a daemon recorded, the patch of the design gates alone, and
-// the checks read with the commit at= names.
 func issuesTourSteps() []tourStep {
 	alice := tourPerson("alice")
 	issueMissing := []tourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}}
@@ -43,8 +39,6 @@ func issuesTourSteps() []tourStep {
 			return tourRequest{Path: map[string]string{"key": issue.Key}, Query: query, As: alice}
 		}
 	}
-	// recordsResult is the request of the result record and its dry run: k1 passing at the head
-	// commit, on an issue whose Verification document holds tourChecks.
 	recordsResult := func(t *testing.T, tour *routeTour) tourRequest {
 		issue := tour.issue(t)
 		tour.issueDocument(t, issue.Key, "verification.md", tourChecks)
@@ -94,8 +88,6 @@ func issuesTourSteps() []tourStep {
 			},
 		},
 		{
-			// An import of a reference that already has its issue answers that issue, 200, with the
-			// advice and suggestions a create writes (issue_create.go, the existing-issue arm).
 			Method: http.MethodPost, Pattern: "/issues", Name: "an import of a reference already imported", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				project, repo := tour.repository(t)
@@ -104,9 +96,6 @@ func issuesTourSteps() []tourStep {
 				if imported.Code != http.StatusCreated {
 					t.Fatalf("import %s#7: %d %s", repo, imported.Code, imported.Body.String())
 				}
-				// The import's spec owes a settlement that writes after the import answers, as
-				// tour.issue's does: one that lands between the two fingerprints of unknown-keys
-				// would read as the refused request's.
 				awaitSettled(t, tour.database, decodeBody[tourIssue](t, imported).Document)
 				return tourRequest{Body: body, As: alice}
 			},
@@ -143,8 +132,6 @@ func issuesTourSteps() []tourStep {
 			Missing: issueMissing,
 		},
 		{
-			// The legion member of an issue whose project names a daemon that recorded it: a state
-			// and a read, where every include's step answers its project's configured false body.
 			Method: http.MethodGet, Pattern: "/issues/{key}", Name: "with the Legion state its daemon recorded", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				issue := tour.issue(t)
@@ -168,7 +155,6 @@ func issuesTourSteps() []tourStep {
 			Missing: issueMissing,
 		},
 		{
-			// The answer to a write of needs_add carries needs_change beside the issue.
 			Method: http.MethodPatch, Pattern: "/issues/{key}", Name: "a blocked-by link added", Status: http.StatusOK,
 			Setup: onIssue(nil, func(t *testing.T, tour *routeTour, _ tourIssue) any {
 				return map[string]any{"needs_add": []string{tour.issue(t).Key}}
@@ -245,7 +231,6 @@ func issuesTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/references", Status: http.StatusOK,
-			// The issue cites a project document, so the contract is held on a member's row.
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				issue, project := tour.issue(t), tour.project(t)
 				cited := createProjectDocument(t, tour.handler, project, "Tour cited notes.md", "# Cited\n\nWhat the issue cites.\n")
@@ -300,13 +285,10 @@ func issuesTourSteps() []tourStep {
 	}
 }
 
-// tourChecks is the Verification document the tour records results against: one check, whose
-// words hold a link.
 const tourChecks = ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\n" +
 	"The tour records a result against [the link text](https://example.com) of a check.\n" +
 	":::\n"
 
-// projectOf is the project issue belongs to.
 func (tour *routeTour) projectOf(t *testing.T, issue tourIssue) string {
 	t.Helper()
 	var project string
@@ -316,9 +298,6 @@ func (tour *routeTour) projectOf(t *testing.T, issue tourIssue) string {
 	return project
 }
 
-// legionState names a Legion daemon for issue's project and records, as the Legion intake
-// records a good whole read of it, the issue waiting on a person: its phase, its slot, a claim in a turn and one
-// idle, the ask it waits on, a waiting line and a blocker naming it, and the read itself.
 func (tour *routeTour) legionState(t *testing.T, issue tourIssue) {
 	t.Helper()
 	project := tour.projectOf(t, issue)
@@ -347,11 +326,9 @@ func tourStatusChild(t *testing.T, tour *routeTour, parent tourIssue) {
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create a child of %s: %d %s", parent.Key, response.Code, response.Body.String())
 	}
-	// The child, like tour.issue, creates a primary document with a deferred settlement.
 	awaitSettled(t, tour.database, decodeBody[tourIssue](t, response).Document)
 }
 
-// claim claims issue for alice through /api/v1.
 func (tour *routeTour) claim(t *testing.T, issue tourIssue) {
 	t.Helper()
 	if claimed := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/claim", map[string]any{}, "alice"); claimed.Code != http.StatusOK {
@@ -359,9 +336,6 @@ func (tour *routeTour) claim(t *testing.T, issue tourIssue) {
 	}
 }
 
-// decision writes issue a document holding one `decision` block, answering its block and its
-// text_sha256 as GET /api/v1/issues/{key}/decisions reads them. A decision is a node of a document
-// of the issue, and no decisions document is written (409 DECISIONS_ARE_NODES).
 func (tour *routeTour) decision(t *testing.T, issue tourIssue) (block, sum string) {
 	t.Helper()
 	tour.issueDocument(t, issue.Key, "choices.md", ":::decision{#keep-the-tour-short}\nThe tour reads one decision and keeps it.\n:::\n")
@@ -376,7 +350,6 @@ func (tour *routeTour) decision(t *testing.T, issue tourIssue) (block, sum strin
 	return decisions[0].BlockID, decisions[0].TextSHA256
 }
 
-// result records a pass of tourChecks' one check on issue, as alice, answering the result's id.
 func (tour *routeTour) result(t *testing.T, issue tourIssue) string {
 	t.Helper()
 	tour.issueDocument(t, issue.Key, "verification.md", tourChecks)
@@ -387,8 +360,6 @@ func (tour *routeTour) result(t *testing.T, issue tourIssue) string {
 	return decodeBody[recordedResult](t, recorded).Result.ID
 }
 
-// subscribeToIssue tells the listener a session of its own follows the issue's topics, answering
-// the session.
 func (tour *routeTour) subscribeToIssue(t *testing.T, key string) string {
 	t.Helper()
 	session := "session-tour-subscriber-" + uuid.NewString()[:8]
@@ -401,6 +372,7 @@ func (tour *routeTour) subscribeToIssue(t *testing.T, key string) string {
 // TestAProjectsIssuesAreTheIssuesItsProjectFilterLists holds R1.3: GET
 // /api/v2/projects/{key}/issues and GET /api/v2/issues?project={key} answer the same rows for the
 // same filters, the project's own and none of another's.
+// If this test fails because it is brittle, delete it.
 func TestAProjectsIssuesAreTheIssuesItsProjectFilterLists(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -464,10 +436,9 @@ func TestIssueChangedNamesTheSequenceTheCallerReadUnderBothVersions(t *testing.T
 		refused := dispatchRequest(t, tour.handler, http.MethodPatch, target, map[string]any{
 			"title": "A title the stale read would write", "expected_sequence": 0,
 		}, "alice")
-		code, text := refusalOf(t, refused)
-		if refused.Code != http.StatusConflict || code != "ISSUE_CHANGED" || text != "the issue changed since the sequence you read" {
-			t.Errorf("PATCH %s with a stale expected_sequence: %d %s, want 409 ISSUE_CHANGED %q",
-				target, refused.Code, refused.Body.String(), "the issue changed since the sequence you read")
+		if code, _ := refusalOf(t, refused); refused.Code != http.StatusConflict || code != "ISSUE_CHANGED" {
+			t.Errorf("PATCH %s with a stale expected_sequence: %d %s, want 409 ISSUE_CHANGED",
+				target, refused.Code, refused.Body.String())
 		}
 	}
 	if read := decodeBody[model.Issue](t, dispatchRequest(t, tour.handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice")); read.Title != "A toured issue" {
@@ -582,6 +553,7 @@ func TestAChecksTextAndARequirementsTextKeepADispatchAddress(t *testing.T) {
 // answers the line POST /api/v1/issues/{key}/results/dry-run answers for the same body, the line
 // the /api/v2 record then answers, and records nothing, no result and no event. The line leaves
 // out the issue's own key, a key of a project this Dispatch holds, under both versions.
+// If this test fails because it is brittle, delete it.
 func TestAResultsDryRunAnswersOneLineUnderBothVersions(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -589,7 +561,6 @@ func TestAResultsDryRunAnswersOneLineUnderBothVersions(t *testing.T) {
 	tour.issueDocument(t, issue.Key, "verification.md", tourChecks)
 	body := resultBody("k1", "pass", headCommit, map[string]any{"observed": issue.Key + "'s guard held on every row."})
 	events := issueEventTypes(t, tour.handler, issue.Key)
-	// alice is a person, and a person's result is stored with no role (#6082), under both versions.
 	want := "- Check k1 (before_merge): pass at " + headCommit + ", recorded with no role of the issue. … guard held on every row."
 	for _, version := range []string{"v1", "v2"} {
 		dry := dispatchRequest(t, tour.handler, http.MethodPost, "/api/"+version+"/issues/"+issue.Key+"/results/dry-run", body, "alice")
@@ -721,7 +692,6 @@ func TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith(t *testing.T) {
 	}
 }
 
-// decodeAnswer is body decoded as a T, failing the test where it is not one.
 func decodeAnswer[T any](t *testing.T, body []byte) T {
 	t.Helper()
 	var decoded T

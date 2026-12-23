@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// correctionRunRig is a server and its store, an issue alice writes her posts on, and a run of
-// alice's, its window moved an hour ahead, that a correction of one of those posts is made for.
 type correctionRunRig struct {
 	handler  http.Handler
 	database *store.Store
@@ -32,8 +30,6 @@ func newCorrectionRunRig(t *testing.T, project string) correctionRunRig {
 	return correctionRunRig{handler: handler, database: database, issue: issue, run: run.ID}
 }
 
-// requireNoChangeByRun fails unless the node kind/id states no changed_by_run, to the rig's run or
-// any other, and no tuple points at the rig's run: what a correction made for no run leaves.
 func (r correctionRunRig) requireNoChangeByRun(t *testing.T, what, kind, id string) {
 	t.Helper()
 	held, err := graphstore.CurrentOut(context.Background(), r.database.Pool, kind, id, []string{graphstore.TupleChangedByRun})
@@ -48,10 +44,6 @@ func (r correctionRunRig) requireNoChangeByRun(t *testing.T, what, kind, id stri
 	}
 }
 
-// requireOneChangeByRun fails unless the node kind/id states exactly one changed_by_run, to the
-// interaction of the rig's run, signed by alice, who made the write, and caused by the write's own
-// event, of type eventType, which the write appended in its own transaction; and unless no other
-// node holds a changed_by_run to the run.
 func (r correctionRunRig) requireOneChangeByRun(t *testing.T, what, kind, id, eventType string) {
 	t.Helper()
 	ctx := context.Background()

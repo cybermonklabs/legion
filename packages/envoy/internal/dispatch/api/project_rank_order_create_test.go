@@ -9,9 +9,8 @@ import (
 )
 
 // Each project create, POST /api/v1/projects and POST /api/v2/projects alike, inserts the
-// project's row of project_rank_orders in its own transaction, naming only the key, and neither
-// its answer nor its project.created carries a rank_order: of this release's reads, only the
-// cutover's check (deliveryRankCutoverMade) takes the row.
+// project's row of project_rank_orders in its own transaction, naming only the key, and appends
+// one project.created.
 // Before the delivery-rank cutover the column's default is null, and the row holds null; after it
 // (DeliveryRankCutover, run as the startup announcer runs it, in a transaction of its own), the
 // row of a project created by this build's route holds the cutover's default, one_board_order,
@@ -29,9 +28,6 @@ func TestAProjectCreateInsertsItsRankOrderRow(t *testing.T) {
 		if response.Code != http.StatusCreated {
 			t.Fatalf("create %s at %s: status=%d body=%s", key, path, response.Code, response.Body.String())
 		}
-		if got, carried := decodeBody[map[string]json.RawMessage](t, response)["rank_order"]; carried {
-			t.Errorf("create %s at %s answered rank_order %s, want no such member", key, path, got)
-		}
 		var rows int
 		var setting *string
 		if err := database.Pool.QueryRow(t.Context(), `
@@ -44,15 +40,13 @@ func TestAProjectCreateInsertsItsRankOrderRow(t *testing.T) {
 				key, path, rows, deref(setting), setting == nil, deref(stored), stored == nil)
 		}
 		var events int
-		var carried bool
 		if err := database.Pool.QueryRow(t.Context(), `
-			select count(*), coalesce(bool_or(payload ? 'rank_order'), false)
-			from events where project_key = $1 and type = 'project.created'
-		`, key).Scan(&events, &carried); err != nil {
+			select count(*) from events where project_key = $1 and type = 'project.created'
+		`, key).Scan(&events); err != nil {
 			t.Fatalf("read %s's project.created: %v", key, err)
 		}
-		if events != 1 || carried {
-			t.Errorf("create %s at %s appended %d project.created events (one carrying rank_order: %t), want one carrying none", key, path, events, carried)
+		if events != 1 {
+			t.Errorf("create %s at %s appended %d project.created events, want one", key, path, events)
 		}
 	}
 

@@ -22,13 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// killBeforeDeliveryCommitEnv marks the copy of this test binary that
-// TestAKillBetweenTheIntentAndTheCommitDeliversNothing starts, and carries what the copy writes on
-// (killCopyMarker, as JSON). Only that test reads it, in the copy that -test.run names it alone.
 const killBeforeDeliveryCommitEnv = "DISPATCH_TEST_KILL_BEFORE_DELIVERY_COMMIT"
 
-// killCopyMarker is what the copy writes on: the parent's database and the front of its listener
-// stand-in, and the issue and the body of the comment it writes.
 type killCopyMarker struct {
 	Database string `json:"database"`
 	Listener string `json:"listener"`
@@ -36,16 +31,11 @@ type killCopyMarker struct {
 	Body     string `json:"body"`
 }
 
-// The lines the copy writes on its standard output, the one channel a process killed at once
-// leaves its parent: the intents its write's transaction held, written just before the copy
-// sends itself SIGKILL, and what it held instead when it held none.
 const (
 	killCopyHeld    = "kill copy: the write's transaction held its delivery intents before its commit: "
 	killCopyRefused = "kill copy: the write's transaction held no delivery intent before its commit: "
 )
 
-// killCopyGuard is the copy's -test.timeout, a hang guard only: the copy builds one server and
-// writes one comment, which takes seconds, and ends in its own SIGKILL before any bound of its own.
 const killCopyGuard = 3 * time.Minute
 
 // TestAKillBetweenTheIntentAndTheCommitDeliversNothing: a process killed after its write's
@@ -68,8 +58,6 @@ func TestAKillBetweenTheIntentAndTheCommitDeliversNothing(t *testing.T) {
 	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
 		"s-kill": {title: "kill", capabilities: []string{"steer"}},
 	}, nil)
-	// No relay beside the server: the test runs the one outbox itself, once the killed write has
-	// been read, so what that outbox goes over is what the kill left.
 	rig := newIntentRig(t, "KIL", listener, nil, testServerOptions{})
 	marker := killCopyMarker{
 		Database: rig.database.Pool.Config().ConnString(), Listener: rig.listened.url, Issue: rig.issue,
@@ -133,10 +121,6 @@ func TestAKillBetweenTheIntentAndTheCommitDeliversNothing(t *testing.T) {
 	}
 }
 
-// killBeforeDeliveryCommit is the copy's run: on the parent's database, through the parent's
-// listener stand-in, it writes a comment mentioning s-kill, and its beforeDeliveryCommit writes
-// what the write's transaction holds of the comment's intents and kills the process. A write that
-// holds none is ended in a rollback, and the copy then fails as a test does.
 func killBeforeDeliveryCommit(t *testing.T, encoded string) {
 	var marker killCopyMarker
 	if err := json.Unmarshal([]byte(encoded), &marker); err != nil {
@@ -176,13 +160,11 @@ func killBeforeDeliveryCommit(t *testing.T, encoded string) {
 	t.Fatalf("the comment's write answered %d %s, and no kill came at its seam before its commit", response.Code, response.Body.String())
 }
 
-// killedBySIGKILL reports whether the process exit names ended on SIGKILL.
 func killedBySIGKILL(exit *exec.ExitError) bool {
 	status, ok := exit.Sys().(syscall.WaitStatus)
 	return ok && status.Signaled() && status.Signal() == syscall.SIGKILL
 }
 
-// lineAfter is the rest of the first line of output that starts with prefix, and whether one does.
 func lineAfter(output, prefix string) (string, bool) {
 	for line := range strings.Lines(output) {
 		if rest, ok := strings.CutPrefix(line, prefix); ok {

@@ -59,9 +59,6 @@ var _ = declareRoute(routeDecl{
 	Shape:     routeShape{Status: http.StatusOK, Response: displaymodel.SearchResponse{}, Params: searchRouteQuery{}},
 })
 
-// searchTimingDescription states the deployment's bounds: a server the deployment builds sets no
-// cutStatementBound, searchBound or searchCutKeywordBudget, so the zero server's split at a cut,
-// of SearchStatementBound, is the one it searches under.
 func searchTimingDescription() string {
 	meaning, keyword := (&server{}).searchBoundsAtACut()
 	return fmt.Sprintf(

@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
-// linkedPullRequest is the pull request acme/other#45 that key links in Dispatch, open at
-// head-link on fix/other, a branch of no task: the issue's link, which no task holds
-// (record.PullRequest.Task ""), as a pull request an agent opens on a branch of its own naming and
-// links to its issue is.
 func linkedPullRequest(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) record.PullRequest {
 	t.Helper()
 	link := record.PullRequestLink{Repo: "acme/other", Number: 45}
@@ -36,14 +32,11 @@ func linkedPullRequest(t *testing.T, pool *pgxpool.Pool, engine *Engine, key str
 	return *linked
 }
 
-// settledRed is a CI settlement of pr at its head, the runs build and unit, unit failing.
 func settledRed(pr record.PullRequest) intake.PullRequestChecks {
 	return intake.PullRequestChecks{Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA, Generation: 1, Snapshot: pr.HeadSHA + "-1",
 		CheckRuns: []record.AttemptRun{{Name: "build", ID: 1}, {Name: "unit", ID: 1}}, Failing: []string{"unit"}}
 }
 
-// ciToldTo is the claim each role message the outbox holds for key goes to that is the CI message
-// of pr settled at head, in order; a message of anything else is passed over.
 func ciToldTo(t *testing.T, pool *pgxpool.Pool, key string, pr record.PullRequest, head string) []string {
 	t.Helper()
 	var told []string
@@ -55,8 +48,6 @@ func ciToldTo(t *testing.T, pool *pgxpool.Pool, key string, pr record.PullReques
 	return told
 }
 
-// unnamedLines is each line of logged that says a CI settlement left out a recipient whose claim the
-// daemon cannot name (settlementUnnamedLine), as its JSON fields.
 func unnamedLines(t *testing.T, logged *testlog.Buffer) []map[string]any {
 	t.Helper()
 	var lines []map[string]any

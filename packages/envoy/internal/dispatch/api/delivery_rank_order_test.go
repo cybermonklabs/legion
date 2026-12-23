@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 )
 
-// otherTestProject is a third public project of the rig, beside brokerTestProject and
-// privateTestProject.
 const otherTestProject = "OTH"
 
 // TestDeliveryRankOrderRanksIssuesOfAnyProjects asks for issues of BRK and OTH. In the one board
@@ -240,8 +238,6 @@ func TestDeliveryRankOrderRefusesBadInput(t *testing.T) {
 	}
 }
 
-// requireDeliveryRankOrder fails t unless response is an order across projects with a snapshot
-// time and a stack lending array, empty where none is stored, never null or omitted.
 func requireDeliveryRankOrder(t *testing.T, response *httptest.ResponseRecorder) deliveryRankOrder {
 	t.Helper()
 	if response.Code != http.StatusOK {
@@ -259,7 +255,6 @@ func requireDeliveryRankOrder(t *testing.T, response *httptest.ResponseRecorder)
 	return answer
 }
 
-// wantRankOrder fills empty arrays and sorts the expected key sets, never the path or order.
 func wantRankOrder(entries ...deliveryrank.OrderEntry) []deliveryrank.OrderEntry {
 	for i := range entries {
 		if entries[i].RankChain == nil {

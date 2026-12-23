@@ -22,34 +22,16 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// INFRA-3740: a targeted message to a session that neither the listener's registry nor its
-// known-session store holds - its registry read answers 404 "no live session <id>", or its send
-// does - is queued by Dispatch itself. Dispatch publishes on that session's own subject the
-// envelope the listener's send route would have stored and records the attempt queued, as the
-// listener's own queueing of a stopped session's message is recorded (delivery_queued_test.go).
-
-// newFixedStartFake returns a fake clock that stands still until a test moves it, starting from a
-// fixed moment. Use it for rows where nothing stamped from the clock is compared with the
-// database's now(), so a test can name each armed deadline exactly without wall-clock drift.
 func newFixedStartFake() *clocktest.Fake {
 	return clocktest.New(time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC))
 }
 
-// newTakeOverWindowServer starts a test server running the production listenerTakeoverWindow, so
-// a send that finds no live session is tried again as the deployment tries it. Its clock is the
-// real one: the relay's tries are paced by the delivery intent's next_attempt_at on the
-// database's clock, and the window it judges them by runs between the intent's first_tried_at,
-// which the database stamped, and the relay's own now, so a fake standing still would leave
-// every try inside the window and the attempt pending (dispatch://INFRA-7343). A test runs the
-// window out with relayOutOfItsRetries and reads the settled attempt.
 func newTakeOverWindowServer(t testing.TB, options testServerOptions) (http.Handler, *store.Store, Deps) {
 	t.Helper()
 	options.takeoverWindow = listenerTakeoverWindow
 	return newTestServer(t, options)
 }
 
-// requireCreatedMessage fails t unless response is a 201 for a created message, and answers the
-// message it holds: createIssueMessage's check, for a create run off the test goroutine.
 func requireCreatedMessage(t *testing.T, response *httptest.ResponseRecorder) model.Message {
 	t.Helper()
 	if response.Code != http.StatusCreated {
@@ -58,18 +40,12 @@ func requireCreatedMessage(t *testing.T, response *httptest.ResponseRecorder) mo
 	return decodeBody[model.Message](t, response)
 }
 
-// queuedAttempt is the attempt of the message the relay settled once its tries ran out: the
-// request that opened it commits its delivery intent and sends nothing itself, and answers the
-// attempt pending where the relay had not settled it within the request's second (spec R5), so
-// a test of what a send came to reads the attempt here (dispatch://INFRA-7343).
 func queuedAttempt(t *testing.T, database *store.Store, messageID string) model.MessageDelivery {
 	t.Helper()
 	relayOutOfItsRetries(t, database, messageID)
 	return settledMessageDelivery(t, database, messageID, 1)
 }
 
-// publishedBy answers what the test server's own recorder holds: newRegisteredTestServer gives
-// every server one unless its test names another publisher or none.
 func publishedBy(t *testing.T, deps Deps) []contracts.Envelope {
 	t.Helper()
 	recorder, ok := deps.AgentPublisher.(*AgentPublishRecorder)
@@ -79,7 +55,6 @@ func publishedBy(t *testing.T, deps Deps) []contracts.Envelope {
 	return recorder.Published()
 }
 
-// failingAgentPublisher refuses every publish, as a bus the server cannot reach does.
 type failingAgentPublisher struct{ err error }
 
 func (p failingAgentPublisher) PublishReportingDuplicateWithin(context.Context, contracts.Envelope) (bool, error) {
@@ -92,9 +67,6 @@ func (p agentPublisherFunc) PublishReportingDuplicateWithin(ctx context.Context,
 	return p(ctx, envelope)
 }
 
-// assertQueuedEnvelope fails t unless envelope is the one a send of attempt `attempt` of message
-// in mode would have been stored as: on session's own subject, under the send's dedupe key, from
-// Dispatch, carrying that attempt's frame.
 func assertQueuedEnvelope(
 	t *testing.T, envelope contracts.Envelope, session string, message model.Message, attempt int, mode string,
 ) {
@@ -111,7 +83,6 @@ func assertQueuedEnvelope(
 	}
 }
 
-// listenerSendBody is the body of a send Dispatch made to the listener, as its route reads it.
 type listenerSendBody struct {
 	TargetSession  string          `json:"target_session"`
 	Source         string          `json:"source"`
@@ -122,8 +93,6 @@ type listenerSendBody struct {
 	ExpectsReply   json.RawMessage `json:"expects_reply"`
 }
 
-// storedBy is the envelope the listener's send route stores for body (cmd/listener sendHandler),
-// with the ids and the time it mints fresh taken from got, so the two compare field by field.
 func (body listenerSendBody) storedBy(t *testing.T, got contracts.Envelope) contracts.Envelope {
 	t.Helper()
 	expectsReply, err := listenerwire.ParseExpectsReply(body.ExpectsReply)
@@ -137,9 +106,6 @@ func (body listenerSendBody) storedBy(t *testing.T, got contracts.Envelope) cont
 	return want
 }
 
-// sendFindsNoSessionListener is a listener whose registry holds s1 live, taking every mode, and
-// whose send answers 404 "no live session s1": the session's record went between the two reads.
-// It records the body of every send it was asked.
 func sendFindsNoSessionListener(t *testing.T) (*httptest.Server, func() []listenerSendBody) {
 	t.Helper()
 	var mu sync.Mutex
@@ -214,11 +180,6 @@ func TestATargetedMessageToASessionNoStoreHoldsIsQueuedByDispatch(t *testing.T) 
 	}
 }
 
-// relayOnce makes one try of the relay of message messageID's one delivery intent through served,
-// on the test's goroutine and with no outbox, and answers the try's error: the try a process's
-// outbox makes, whose fence a process holding the publisher hold passes. A test of a try the
-// process's exit cuts short makes that try itself: a relay beside its server would try the intent
-// again on its back-off, and each try would be cut short the same way (dispatch://INFRA-7343).
 func relayOnce(t *testing.T, served *server, database *store.Store, messageID string) error {
 	t.Helper()
 	intents, err := readDeliveryIntents(context.Background(), database.Pool, `post_id = $1::uuid and state = 'pending'`, messageID)
@@ -229,13 +190,6 @@ func relayOnce(t *testing.T, served *server, database *store.Store, messageID st
 	return err
 }
 
-// requireIntentPendingAndClaimed fails the test unless message messageID's one delivery intent is
-// still pending, for a later try, and its attempt 1 still holds its claim: the relay leaves an
-// attempt whose queue publish the process's exit cut short with its intent and keeps the claim, so
-// no older build's sender, which takes only a claim-free attempt (model.DeliveryClaimFreeSQL), sends
-// it again (dispatch://INFRA-7343/spec#b-r-two-builds, "Two builds at once"; the plan's claim the
-// relay keeps), and the next process's relay, holding the publisher hold, tries it again under the
-// same key.
 func requireIntentPendingAndClaimed(t *testing.T, database *store.Store, messageID string) {
 	t.Helper()
 	intents, err := readDeliveryIntents(context.Background(), database.Pool, `post_id = $1::uuid`, messageID)
@@ -371,8 +325,6 @@ func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) 
 	envelope := testwait.Receive(t, "the queued publish to reach the publisher", publishing)
 	frame := decodeDeliveryFrame(t, map[string]any{"payload": envelope.Payload})
 	messageID := frame.Event.Payload.ID
-	// The queued frame can reach the recipient before Dispatch gets a publish acknowledgement.
-	// Commit its real reply before the cutoff comes back, so the release cannot match pending.
 	reply := requireCreatedMessage(t, bearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+messageID+"/reply", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "ghost"}, "attempt": frame.Delivery.Attempt,
 		"body": "Already on it.",
@@ -432,7 +384,6 @@ func TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch(t *testin
 				attempt.EnvelopeID, attempt.Duplicate, published[0].EventID)
 		}
 
-		// The same mode again is the same key, so the stream already holds that copy.
 		retry := dispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries",
 			map[string]any{"delivery": "btw"}, "alice")
 		if retry.Code != http.StatusCreated {
@@ -576,8 +527,6 @@ func TestATargetedMessageAnsweredBetweenItsTriesIsNotQueued(t *testing.T) {
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		// The second read is the renew's, before it takes the claim again: the session answers
-		// the attempt it was handed then.
 		if reads++; reads == 2 {
 			var messageID string
 			if err := database.Pool.QueryRow(context.Background(), `
@@ -601,8 +550,6 @@ func TestATargetedMessageAnsweredBetweenItsTriesIsNotQueued(t *testing.T) {
 	if created.Code != http.StatusCreated {
 		t.Fatalf("direct message: status=%d body=%s", created.Code, created.Body.String())
 	}
-	// The relay's second try, after its first backoff, makes the stand-in's second read, where
-	// the session answers the attempt; the attempt then settles on that answer.
 	settled := settledMessageDelivery(t, database, decodeBody[model.Message](t, created).ID, 1)
 	mu.Lock()
 	reply := replied
@@ -650,8 +597,6 @@ func TestATargetedMessageDeletedDuringItsLastTryIsNotQueued(t *testing.T) {
 		}
 	}))
 	testcleanup.Add(t, listener.Close)
-	// A window shorter than the first backoff leaves one try, so the send held here is the last;
-	// the unmoved fake keeps the listener client's five-second call window from ending the held send.
 	handler, database, deps := newTestServer(t, testServerOptions{
 		envoyURL: listener.URL, clock: newFixedStartFake(), takeoverWindow: time.Nanosecond, relay: true,
 	})
@@ -732,8 +677,6 @@ func TestAMessageToARoleWhoseHolderIsGoneStillFails(t *testing.T) {
 				}, "alice")
 			})
 			message := requireCreatedMessage(t, created)
-			// A send that finds no live session is tried again inside the take-over window, which
-			// the row whose holder's send finds none meets; the test runs that window out.
 			attempt := queuedAttempt(t, database, message.ID)
 			if attempt.State != "failed" || attempt.Error == nil {
 				t.Fatalf("delivery to a role whose holder is gone = %#v, want it failed", attempt)

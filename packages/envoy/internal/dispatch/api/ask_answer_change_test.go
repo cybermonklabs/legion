@@ -191,8 +191,6 @@ func TestAnswerAskHistoryIgnoresARestorationAndKeepsTheLaterChange(t *testing.T)
 		t.Fatalf("delete answered block: status=%d body=%s", deleted.Code, deleted.Body.String())
 	}
 	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "history-after-delete")
-	// Rows written before settlement left deleted answered blocks answered can still hold its
-	// retraction, with the answer only in events.
 	if _, err := database.Pool.Exec(context.Background(), `
 		update asks
 		set state = 'resolved', answer = null,

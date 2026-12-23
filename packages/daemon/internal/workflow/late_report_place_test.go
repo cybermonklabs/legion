@@ -32,10 +32,6 @@ func TestAHeldTasksLateReportsAreRefusedWhicheverStepTheyAreOf(t *testing.T) {
 	seedStepsAt(t, pool, root.Key, root.Generation, 3, map[string]string{"linter": "testing", "checker": "testing"}, "implementer", "linter", "checker")
 	checker := seedPhaseWorker(t, pool, root.Key, "checker", "")
 	linter := seedPhaseWorker(t, pool, root.Key, "linter", "")
-	// Each of the two steps started in this run: its role's run holds the task of an entry
-	// (record.RunEntry.Task), which is what makes a report of that run the report of a started
-	// step (the workflow core's ranUnreported), as enter writes it. The checker's run of step 3, where the task stands,
-	// is open, the one the stop ends; the linter's of step 2 ended before it (seedStandingEntry).
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: "checker", Claim: checker})
 	seedStandingEntry(t, pool, root.Key, "checker", record.RunEntry{Entry: 1, Task: "check this change"}, stepClock)
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: "linter", Claim: linter})
@@ -45,8 +41,6 @@ func TestAHeldTasksLateReportsAreRefusedWhicheverStepTheyAreOf(t *testing.T) {
 		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 	}
 	stopped := &record.Hold{From: phase.Step, Reason: record.HoldTaskStopped, Since: new(stepClock)}
-	// The step a stop ended is no running step, so its role is read as the stop's of task a
-	// (StoppedStepRole).
 	stoppedRole := func(held record.Issue) claim.Role {
 		t.Helper()
 		var role claim.Role

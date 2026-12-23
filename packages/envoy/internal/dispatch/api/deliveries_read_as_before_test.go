@@ -31,11 +31,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// readAsBeforeGolden is where TestTheDeliveriesOfACommentAndAMessageReadAsBefore holds what the
-// base wrote for each delivery outcome, from this package's directory.
 var readAsBeforeGolden = filepath.Join("testdata", "deliveries-read-as-before.json")
 
-// readAsBeforeRewrite is the command that writes readAsBeforeGolden again.
 const readAsBeforeRewrite = "go -C packages/envoy test -count=1 -run '^TestTheDeliveriesOfACommentAndAMessageReadAsBefore$' ./internal/dispatch/api -update"
 
 // TestTheDeliveriesOfACommentAndAMessageReadAsBefore holds what a comment mention's and a
@@ -150,8 +147,6 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 	comment("a mention of a session that does not advertise its delivery mode", "session:s-btw-only")
 	comment("a mention answered 400 by the listener", "session:s-other")
 
-	// role_not_kept past the role holder wait: the attempt is an hour old when its send is
-	// answered, so it settles failed rather than waiting for the role's next holder.
 	{
 		const name = "a role mention answered 404 role_not_kept past the role holder wait"
 		release := listener.holdLookups(t, listenerLookupPath("role:mention-unkept"))
@@ -160,8 +155,6 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 		release()
 		rows = append(rows, readAsBeforeRow{name: name, rig: rig, comment: id})
 	}
-	// A comment deleted before its mention's send: the lookup is held until the delete has
-	// committed, so nothing is sent and the delete settles the attempt.
 	{
 		const name = "a mention whose comment was deleted before its send"
 		release := listener.holdLookups(t, listenerLookupPath("session:s-comment-deleted"))
@@ -170,10 +163,6 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 		release()
 		rows = append(rows, readAsBeforeRow{name: name, rig: rig, comment: id})
 	}
-	// An older attempt a Retry's attempt delivered: the comment's attempt 1 waits on its
-	// session's lane behind an earlier comment whose send the listener holds, and another person's
-	// Retry (bob's, of alice's comment) opens attempt 2, which is sent, its receipt naming bob;
-	// attempt 1 then settles superseded.
 	{
 		const name = "a mention's older attempt whose mention a Retry's attempt delivered"
 		const holder = "An earlier comment that holds the superseded session's lane."
@@ -228,10 +217,6 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 		rig.requireMessageCreated(t, name, id, testwait.Receive(t, "the message "+name+" to answer", answered))
 		rows = append(rows, readAsBeforeRow{name: name, rig: rig, message: id})
 	}
-	// An older attempt beside a Retry's of the same mode: attempt 1's send is held at the
-	// listener under its claim while another person's Retry (bob's, of alice's message) opens
-	// attempt 2 and sends it, under the same key, its receipt naming bob; attempt 1's send then
-	// lands as the repeat it is.
 	{
 		const name = "a message's older attempt sent after a Retry's attempt of the same mode landed"
 		releaseFirst := listener.stall(t, name, 1)
@@ -247,15 +232,6 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 		rows = append(rows, readAsBeforeRow{name: name, rig: rig, message: id})
 	}
 
-	// A receipt timeout: the listener holds the send unanswered until the listener client's
-	// window, on the server's fake clock, ends it.
-	//
-	// A rig of its own for each of the two rows, each with a stand-in of its own. The relay makes
-	// a lookup of its own before every send, and on a fake that stands still a lookup armed while
-	// another row's send is held carries the very deadline that held send was taken under: the
-	// step that ends the held send would end that lookup too, and the row would record the
-	// lookup's window rather than the send's (stepListenerWaits, dispatch://INFRA-7343). One row
-	// to a rig leaves no held send of another row's for a lookup to share a deadline with.
 	silentMessage := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
 		"s-silent": {title: "silent", capabilities: steer, answer: readAsBeforeSilent},
 	}, nil)
@@ -277,7 +253,6 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 		rows = append(rows, readAsBeforeRow{name: name, rig: mentionTimeouts, comment: id})
 	}
 
-	// A server with no listener configured.
 	unconfigured := newReadAsBeforeRig(t, "OFF", nil, nil)
 	{
 		const name = "a mention on a server with no listener configured"
@@ -363,7 +338,6 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 	for _, entry := range entries {
 		gotNames = append(gotNames, entry.name)
 	}
-	// The Retry rows are the answers test's to hold, as the doc comment says.
 	expected := slices.DeleteFunc(slices.Clone(heldNames), func(name string) bool {
 		return slices.ContainsFunc(readAsBeforeRetries(), func(retry readAsBeforeRetry) bool { return retry.name == name })
 	})
@@ -385,18 +359,12 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 	}
 }
 
-// readAsBeforeRetry is one Retry row of the golden file: the base's 201 answer to a Retry, made
-// once its post's attempt 1 had settled, of a session mention (mention) or of a direct message,
-// to session.
 type readAsBeforeRetry struct {
 	name    string
 	session string
 	mention bool
 }
 
-// readAsBeforeRetries are the Retry rows, by the outcome each Retry's attempt settled to at the
-// base: sent for a running session, queued for a stopped one, failed for one that does not
-// advertise the mode. Each name is the row's name in the golden file.
 func readAsBeforeRetries() []readAsBeforeRetry {
 	return []readAsBeforeRetry{
 		{name: "a Retry's 201 answer for a mention answered 200 connected", session: "s-connected", mention: true},
@@ -408,11 +376,6 @@ func readAsBeforeRetries() []readAsBeforeRetry {
 	}
 }
 
-// awaitNoPendingAttempt runs the outbox's relay over rig's database until no delivery attempt and
-// no delivery intent of the posts rig wrote is pending (dispatch://INFRA-7343, plan v9 W4).
-// Intents that back off on transport or take-over retries are aged past their retry window and
-// made due on each poll so every outcome row reaches its settled state promptly without waiting
-// 24 hours on wall time.
 func awaitNoPendingAttempt(t *testing.T, rig *readAsBeforeRig) {
 	t.Helper()
 	if rig.served == nil {
@@ -442,9 +405,6 @@ func awaitNoPendingAttempt(t *testing.T, rig *readAsBeforeRig) {
 		if rig.clock != nil {
 			stepListenerWaits(rig.clock, &rig.listener.calls)
 		}
-		// Advance any pending intent that has already been tried once past the 24-hour retry
-		// bound, and its first try past the listener take-over window, and make it due, so
-		// transport and take-over retries settle to their final state.
 		if _, err := rig.database.Pool.Exec(context.Background(), `
 			update delivery_intents
 			set created_at = created_at - interval '25 hours',
@@ -481,9 +441,6 @@ func awaitNoPendingAttempt(t *testing.T, rig *readAsBeforeRig) {
 	})
 }
 
-// assertReadAsBeforeIntentStates checks delivery_intents.state per outcome row outside the golden
-// file (dispatch://INFRA-7343, plan v9 requirement trace R2: "the listener's answer sets the
-// intent's state").
 func assertReadAsBeforeIntentStates(t *testing.T, rows []readAsBeforeRow) {
 	t.Helper()
 	wantStates := map[string][]string{
@@ -549,14 +506,6 @@ func assertReadAsBeforeIntentStates(t *testing.T, rows []readAsBeforeRow) {
 	}
 }
 
-// requireTheSessionMentionAnswerAsRecorded holds the comment create's 201 answer for a session:
-// mention whose lookup pinned its session, read is the entry this run read, to recorded, the
-// entry the base recorded: at the base byte for byte.
-//
-// Step W3 of dispatch://INFRA-7343's plan changes this helper, and only it: from W3 a mention's
-// attempt names no session until the relay sends it (spec v5), so the helper compares read with
-// recorded's deliveries[].session_id set to null, the one field that changes, and every other
-// byte as recorded; the golden file stays as the base recorded it.
 func requireTheSessionMentionAnswerAsRecorded(t *testing.T, recorded, read []byte) {
 	t.Helper()
 	at := bytes.Index(recorded, []byte(`"deliveries":`))
@@ -571,11 +520,6 @@ func requireTheSessionMentionAnswerAsRecorded(t *testing.T, recorded, read []byt
 	}
 }
 
-// ageAttemptPastTheRoleHolderWait moves the creation of attempt 1 of the post id names in table
-// (comment_deliveries by comment_id, message_deliveries by message_id) back past roleHolderWait:
-// a role_not_kept answer to its send then settles it failed, as an attempt that old is, rather
-// than leaving it pending for the role's next holder (intentShouldRetry, which judges the wait
-// against the attempt's created_at).
 func ageAttemptPastTheRoleHolderWait(t *testing.T, database *store.Store, table, column, id string) {
 	t.Helper()
 	tag, err := database.Pool.Exec(context.Background(), `
@@ -587,16 +531,12 @@ func ageAttemptPastTheRoleHolderWait(t *testing.T, database *store.Store, table,
 	}
 }
 
-// readAsBeforeRow is one outcome row: its name, the rig it was driven on, and the comment or
-// the message whose deliveries it reads.
 type readAsBeforeRow struct {
 	name             string
 	rig              *readAsBeforeRig
 	comment, message string
 }
 
-// readAsBeforeDeliveries is a row's entry in the golden file: its deliveries as the v1 and the v2
-// read give them, and each of its receipts' actor and payload, oldest attempt first.
 type readAsBeforeDeliveries struct {
 	Row      string            `json:"row"`
 	V1       json.RawMessage   `json:"v1_deliveries"`
@@ -604,22 +544,17 @@ type readAsBeforeDeliveries struct {
 	Receipts []json.RawMessage `json:"receipts"`
 }
 
-// readAsBeforeShape is the golden file's entry of a write's answer or an event's payload.
 type readAsBeforeShape struct {
 	Row  string          `json:"row"`
 	Body json.RawMessage `json:"body"`
 }
 
-// readAsBeforeEntry is one entry of the golden file as this run encoded it, and compare, where
-// it is set, the helper that holds it to the entry recorded; nil is byte for byte.
 type readAsBeforeEntry struct {
 	name    string
 	bytes   []byte
 	compare func(t *testing.T, recorded, read []byte)
 }
 
-// read is the row's entry: the deliveries of its comment as reads (the issue's comment lists)
-// give them, or of its message as its reads give them, and its receipts.
 func (row readAsBeforeRow) read(t *testing.T, reads readAsBeforeCommentReads) readAsBeforeDeliveries {
 	t.Helper()
 	entry := readAsBeforeDeliveries{Row: row.name}
@@ -643,13 +578,10 @@ func (row readAsBeforeRow) read(t *testing.T, reads readAsBeforeCommentReads) re
 	return entry
 }
 
-// readAsBeforeCommentReads is the deliveries of every comment of a rig's issue, by comment id, as
-// the v1 and the v2 comment lists give them.
 type readAsBeforeCommentReads struct {
 	v1, v2 map[string]json.RawMessage
 }
 
-// commentReads reads the rig's issue's comments through both lists.
 func (rig *readAsBeforeRig) commentReads(t *testing.T) readAsBeforeCommentReads {
 	t.Helper()
 	type listed struct {
@@ -668,7 +600,6 @@ func (rig *readAsBeforeRig) commentReads(t *testing.T) readAsBeforeCommentReads 
 	return reads
 }
 
-// readDecoded reads target as alice and decodes its 200 answer.
 func readDecoded[T any](t *testing.T, handler http.Handler, target string) T {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
@@ -678,8 +609,6 @@ func readDecoded[T any](t *testing.T, handler http.Handler, target string) T {
 	return decodeBody[T](t, response)
 }
 
-// readAsBeforeReceipts is the actor and the payload of every receipt of eventType whose field
-// names id, as the event log stores them, oldest attempt first.
 func readAsBeforeReceipts(t *testing.T, database *store.Store, eventType, field, id string) []json.RawMessage {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -701,8 +630,6 @@ func readAsBeforeReceipts(t *testing.T, database *store.Store, eventType, field,
 	return append([]json.RawMessage{}, payloads...)
 }
 
-// commentCreatedPayload is the payload of commentID's comment.created event, as the event log
-// stores it.
 func commentCreatedPayload(t *testing.T, database *store.Store, commentID string) json.RawMessage {
 	t.Helper()
 	var payload string
@@ -714,9 +641,6 @@ func commentCreatedPayload(t *testing.T, database *store.Store, commentID string
 	return json.RawMessage(payload)
 }
 
-// encodeReadAsBefore is entry as the golden file holds it: indented under the file's array, HTML
-// left as it is, and every value that differs between runs a placeholder
-// (normalizeReadAsBefore, normalizeEventIDs).
 func encodeReadAsBefore(t *testing.T, entry any) []byte {
 	t.Helper()
 	var encoded bytes.Buffer
@@ -729,17 +653,11 @@ func encodeReadAsBefore(t *testing.T, entry any) []byte {
 	return normalizeEventIDs(normalizeReadAsBefore(bytes.TrimSuffix(encoded.Bytes(), []byte("\n"))))
 }
 
-// readAsBeforeEventIDs matches the event_ids list of a write's write_recipients as the encoder
-// indents it, the list's contents being its one group, and readAsBeforeNumber each id in it.
 var (
 	readAsBeforeEventIDs = regexp.MustCompile(`"event_ids": \[([^\]]*)\]`)
 	readAsBeforeNumber   = regexp.MustCompile(`\d+`)
 )
 
-// normalizeEventIDs replaces each id of an event_ids list in encoded with its place among the
-// entry's distinct event ids, in order of first appearance: an id of the events table counts every
-// event any earlier write of the run appended, so it differs from one run, and one build, to the
-// next, while the list's length, its order and which of its ids recur are the write's own.
 func normalizeEventIDs(encoded []byte) []byte {
 	places := map[string]int{}
 	return readAsBeforeEventIDs.ReplaceAllFunc(encoded, func(list []byte) []byte {
@@ -754,21 +672,12 @@ func normalizeEventIDs(encoded []byte) []byte {
 	})
 }
 
-// readAsBeforeVarying matches, in an encoded entry, each value that differs from one run to the
-// next, the value alone being the one group that matched: a uuid (a post's id), the 32 hex digits
-// of an envelope Dispatch minted itself (contracts.MessageEnvelope), and a time in RFC 3339.
 var readAsBeforeVarying = regexp.MustCompile(`([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})` +
 	`|\b([0-9a-f]{32})\b` +
 	`|(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))`)
 
-// readAsBeforeVaryingKinds is the kind of value each group of readAsBeforeVarying matches.
 var readAsBeforeVaryingKinds = []string{1: "uuid", 2: "envelope", 3: "time"}
 
-// normalizeReadAsBefore replaces each value of encoded that readAsBeforeVarying matches with a
-// placeholder of the same form, numbered within its kind in order of first appearance in the
-// entry, so a value that recurs gets the same placeholder each time, and two that differ get two:
-// the nth uuid is 00000000-0000-4000-8000-<n in 12 digits>, the nth envelope n in 32 digits, and
-// the nth time n seconds past 2026-01-01T00:00:00Z.
 func normalizeReadAsBefore(encoded []byte) []byte {
 	epoch := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	placeholders := map[string]string{}
@@ -804,9 +713,6 @@ func normalizeReadAsBefore(encoded []byte) []byte {
 	return append(normalized, encoded[last:]...)
 }
 
-// readAsBeforeRig is one server the outcome rows are driven on, the stand-in listener it calls
-// (nil for a server with no listener configured), the fake clock it runs on (nil for the real
-// one), the issue its comments and issue messages are on, and every comment and message it wrote.
 type readAsBeforeRig struct {
 	handler  http.Handler
 	database *store.Store
@@ -818,21 +724,11 @@ type readAsBeforeRig struct {
 	messages []string
 }
 
-// newReadAsBeforeRig builds a server pointed at listener, and on fake where it is set, and files
-// the issue of project its posts go on. No request makes a lookup: the relay looks each target up
-// when it sends it (R1, dispatch://INFRA-7343). With no fake, the listener client's window runs on
-// a bound no run reaches, so whether a lookup is answered is never the machine's speed; on a fake
-// clock the client's window is production's, which the wait for the attempts moves the clock to.
 func newReadAsBeforeRig(t *testing.T, project string, listener *readAsBeforeListener, fake *clocktest.Fake) *readAsBeforeRig {
 	t.Helper()
-	// No outbox beside the server: this rig runs the relay itself once a row's writes are done
-	// (awaitNoPendingAttempt), so the relay finds every intent of that row pending together, as
-	// W1 recorded each outcome. A relay beside the server would send a row's first attempt at
-	// its create, which is another scenario (dispatch://INFRA-7343).
 	options := testServerOptions{}
 	if listener != nil {
 		options.envoyURL = listener.url
-		// No lookup runs in a request any more: the relay resolves each mention when it sends it.
 		if fake == nil {
 			options.envoyTimeout = pastAnyRun
 		} else {
@@ -847,8 +743,6 @@ func newReadAsBeforeRig(t *testing.T, project string, listener *readAsBeforeList
 	return &readAsBeforeRig{handler: handler, database: database, served: served, listener: listener, clock: fake, issue: issue.Key}
 }
 
-// mention posts a comment of body on the rig's issue mentioning target, and answers its id and
-// the create's answer.
 func (rig *readAsBeforeRig) mention(t *testing.T, body, target string) (string, *httptest.ResponseRecorder) {
 	t.Helper()
 	answered := postMentionedCommentInBackground(t, rig.handler, rig.issue, map[string]any{
@@ -860,9 +754,6 @@ func (rig *readAsBeforeRig) mention(t *testing.T, body, target string) (string, 
 	return id, created
 }
 
-// unansweredMention is mention with target's lookup held at the listener until the create has
-// answered, so no lookup of the target is answered before the create answers, and the relay
-// resolves the target when it sends.
 func (rig *readAsBeforeRig) unansweredMention(t *testing.T, body, target string) (string, *httptest.ResponseRecorder) {
 	t.Helper()
 	release := rig.listener.holdLookups(t, listenerLookupPath(target))
@@ -870,8 +761,6 @@ func (rig *readAsBeforeRig) unansweredMention(t *testing.T, body, target string)
 	return rig.mention(t, body, target)
 }
 
-// directMessage sends body to session on the agents route, in steer mode with input's other
-// members, and answers the message's id.
 func (rig *readAsBeforeRig) directMessage(t *testing.T, body, session string, input map[string]any) string {
 	t.Helper()
 	sent := map[string]any{"body": body, "delivery": "steer"}
@@ -881,7 +770,6 @@ func (rig *readAsBeforeRig) directMessage(t *testing.T, body, session string, in
 	return rig.createdMessage(t, body, postAgentMessage(t, rig.handler, session, sent, "alice"))
 }
 
-// issueMessage posts body on the rig's issue to target, in steer mode, and answers its id.
 func (rig *readAsBeforeRig) issueMessage(t *testing.T, body, target string) string {
 	t.Helper()
 	id := createIssueMessage(t, rig.handler, rig.issue, map[string]any{
@@ -891,8 +779,6 @@ func (rig *readAsBeforeRig) issueMessage(t *testing.T, body, target string) stri
 	return id
 }
 
-// issueMessageInBackground posts body on the rig's issue to target, in steer mode, on a goroutine
-// of its own, and answers the channel its answer arrives on.
 func (rig *readAsBeforeRig) issueMessageInBackground(t *testing.T, body, target string) <-chan *httptest.ResponseRecorder {
 	t.Helper()
 	return rig.inBackground(t, http.MethodPost, "/api/v1/issues/"+rig.issue+"/messages", map[string]any{
@@ -900,8 +786,6 @@ func (rig *readAsBeforeRig) issueMessageInBackground(t *testing.T, body, target 
 	})
 }
 
-// inBackground serves a request alice makes on a goroutine of its own, built here on the test's
-// goroutine, and answers the channel its answer arrives on.
 func (rig *readAsBeforeRig) inBackground(t *testing.T, method, target string, body any) <-chan *httptest.ResponseRecorder {
 	t.Helper()
 	request := newDispatchRequest(t, method, target, body, "alice")
@@ -914,7 +798,6 @@ func (rig *readAsBeforeRig) inBackground(t *testing.T, method, target string, bo
 	return answered
 }
 
-// createdMessage records the message a 201 answer carries as the rig's, and answers its id.
 func (rig *readAsBeforeRig) createdMessage(t *testing.T, body string, created *httptest.ResponseRecorder) string {
 	t.Helper()
 	if created.Code != http.StatusCreated {
@@ -925,8 +808,6 @@ func (rig *readAsBeforeRig) createdMessage(t *testing.T, body string, created *h
 	return id
 }
 
-// requireMessageCreated requires that the message id, which a request served in the background
-// wrote, was answered 201 as that message, and records it as the rig's.
 func (rig *readAsBeforeRig) requireMessageCreated(t *testing.T, body, id string, created *httptest.ResponseRecorder) {
 	t.Helper()
 	if answered := rig.createdMessage(t, body, created); answered != id {
@@ -934,8 +815,6 @@ func (rig *readAsBeforeRig) requireMessageCreated(t *testing.T, body, id string,
 	}
 }
 
-// messageWithFirstAttempt waits until the message of body holds its attempt 1, under a claim when
-// claimed is set, and answers its id. Its one bound is the test binary's deadline.
 func (rig *readAsBeforeRig) messageWithFirstAttempt(t *testing.T, body string, claimed bool) string {
 	t.Helper()
 	return testwait.Until(t, "the message "+body+" to hold its first attempt", func() (string, bool) {
@@ -954,8 +833,6 @@ func (rig *readAsBeforeRig) messageWithFirstAttempt(t *testing.T, body string, c
 	})
 }
 
-// deleteAs deletes the post at target as alice, its author. A delete that met a sender moving
-// the post's pending attempt answers 409 DELETE_CONTENDED, and is made again.
 func (rig *readAsBeforeRig) deleteAs(t *testing.T, target string) {
 	t.Helper()
 	testwait.Until(t, "the delete of "+target+" to commit", func() (string, bool) {
@@ -971,17 +848,13 @@ func (rig *readAsBeforeRig) deleteAs(t *testing.T, target string) {
 	})
 }
 
-// readAsBeforeLastSeen is the last registration the stand-in listener names for every session.
 const readAsBeforeLastSeen = 1762000000000
 
-// The registry entries of a session the stand-in listener knows: a running session (the zero
-// value), one it knows only by its known-session record, and one it holds no record of.
 const (
 	readAsBeforeStopped = "stopped"
 	readAsBeforeGone    = "gone"
 )
 
-// How the stand-in listener answers a send to a session. The zero value is 200, state connected.
 const (
 	readAsBeforeNoReceiver       = "no_receiver"
 	readAsBeforeAnswersStopped   = "stopped"
@@ -998,8 +871,6 @@ const (
 	readAsBeforeSilent           = "silent"
 )
 
-// readAsBeforeSession is one session the stand-in listener knows: what it calls it, the modes it
-// advertises, its registry entry, and how the listener answers a send to it.
 type readAsBeforeSession struct {
 	title        string
 	capabilities []string
@@ -1007,12 +878,6 @@ type readAsBeforeSession struct {
 	answer       string
 }
 
-// readAsBeforeListener is a stand-in Envoy listener whose answer to each send is the one its
-// target session is set to give, as the real listener words it (cmd/listener/api.go sendHandler):
-// each session's registry record, each role's holder, and each send's answer, whose envelope it
-// names envelope-<session>-<attempt>. It holds a lookup of a held path (holdLookups) and a send of
-// a stalled body (stall) until the test releases it, and counts the calls it serves and those it
-// holds unanswered (calls), for a rig on a fake clock.
 type readAsBeforeListener struct {
 	url      string
 	sessions map[string]readAsBeforeSession
@@ -1025,8 +890,6 @@ type readAsBeforeListener struct {
 	keys   map[string]bool
 }
 
-// readAsBeforeStall is a send the stand-in holds before it answers it: every send whose message is
-// body and, where attempt is not 0, whose frame names that attempt, until release is closed.
 type readAsBeforeStall struct {
 	body    string
 	attempt int
@@ -1075,8 +938,6 @@ func newReadAsBeforeListener(t *testing.T, sessions map[string]readAsBeforeSessi
 	return listener
 }
 
-// readAsBeforeLiveRow is a running session's registry entry, as GET /v1/sessions and GET
-// /v1/registry/<id> answer it.
 func readAsBeforeLiveRow(id string, session readAsBeforeSession) map[string]any {
 	return map[string]any{
 		"session_id": id, "title": session.title, "machine_id": "m1", "host": "m1",
@@ -1085,8 +946,6 @@ func readAsBeforeLiveRow(id string, session readAsBeforeSession) map[string]any 
 	}
 }
 
-// writeRegistry answers GET /v1/registry/<id> as the real route does: a running session's entry,
-// a stopped session's record only when the include list names stopped, and 404 otherwise.
 func (l *readAsBeforeListener) writeRegistry(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
 	session, known := l.sessions[id]
@@ -1105,8 +964,6 @@ func (l *readAsBeforeListener) writeRegistry(w http.ResponseWriter, r *http.Requ
 	}
 }
 
-// writeRole answers GET /v1/roles/<role> with the role's holder, or the listener's 404 for a role
-// no session claims.
 func (l *readAsBeforeListener) writeRole(w http.ResponseWriter, role string) {
 	holder, held := l.roles[role]
 	if !held {
@@ -1121,8 +978,6 @@ func (l *readAsBeforeListener) writeRole(w http.ResponseWriter, role string) {
 	})
 }
 
-// writeSend answers POST /v1/messages/send as the target session is set to, once any stall that
-// holds it is released.
 func (l *readAsBeforeListener) writeSend(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	var send listenerwire.SendRequest
 	if err := json.NewDecoder(r.Body).Decode(&send); err != nil {
@@ -1216,7 +1071,6 @@ func (l *readAsBeforeListener) writeSend(t *testing.T, w http.ResponseWriter, r 
 		_, _ = w.Write([]byte(`{"error":"message is required"}`))
 		return
 	case readAsBeforeSilent:
-		// Never answered: the listener client's window ends the call.
 		defer l.calls.holding()()
 		<-r.Context().Done()
 		return
@@ -1224,8 +1078,6 @@ func (l *readAsBeforeListener) writeSend(t *testing.T, w http.ResponseWriter, r 
 	_ = json.NewEncoder(w).Encode(answer)
 }
 
-// holdLookups makes every GET of path wait until the returned release is called, which the
-// test's cleanup calls too; release may be called more than once.
 func (l *readAsBeforeListener) holdLookups(t *testing.T, path string) func() {
 	t.Helper()
 	gate := make(chan struct{})
@@ -1242,9 +1094,6 @@ func (l *readAsBeforeListener) holdLookups(t *testing.T, path string) func() {
 	return release
 }
 
-// stall holds every send whose message is body, and whose frame names attempt where attempt is
-// not 0, until the returned release is called, which the test's cleanup calls too; release may be
-// called more than once.
 func (l *readAsBeforeListener) stall(t *testing.T, body string, attempt int) func() {
 	t.Helper()
 	stall := readAsBeforeStall{body: body, attempt: attempt, release: make(chan struct{})}
@@ -1256,7 +1105,6 @@ func (l *readAsBeforeListener) stall(t *testing.T, body string, attempt int) fun
 	return release
 }
 
-// stalled is the release a send of body in attempt waits for, nil for one no stall holds.
 func (l *readAsBeforeListener) stalled(body string, attempt int) <-chan struct{} {
 	l.mu.Lock()
 	defer l.mu.Unlock()

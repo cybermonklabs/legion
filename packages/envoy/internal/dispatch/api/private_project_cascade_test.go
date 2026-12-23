@@ -1,11 +1,5 @@
 package api
 
-// Case (f) of INFRA-4799's R8: a status change that a token naming one project makes does not cross
-// an issue it leaves out. A step whose issue is in a private project that the token does not name
-// is left out of the cascade, and so is each issue below it that include_children reaches only
-// through it. The call moves or unlinks none of them, and neither its answer nor its dry run names
-// them. A token that names the private project moves and names all of them.
-
 import (
 	"encoding/json"
 	"net/http"
@@ -18,16 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// cascadeFamily is the three issues of one case: own is of the token's project, secret of the
-// private project, and far of a third, public project, below secret.
 type cascadeFamily struct{ own, secret, far string }
 
-// cascadeTitles are the titles of the issues that the cascade leaves out, which no answer of a
-// scoped token holds.
 type cascadeTitles struct{ secret, far string }
 
-// newCascadeRig is the private-project rig with the public project PUB beside the token's project
-// and the private one.
 func newCascadeRig(t *testing.T) *privateProjectRig {
 	t.Helper()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -37,8 +25,6 @@ func newCascadeRig(t *testing.T) *privateProjectRig {
 	return rig
 }
 
-// cascadeBelow files own (the token's project), its child secret (the private project) and
-// secret's child far (PUB).
 func (rig *privateProjectRig) cascadeBelow(t *testing.T, name string) (cascadeFamily, cascadeTitles) {
 	t.Helper()
 	titles := cascadeTitles{secret: name + ", the private child", far: name + ", the public grandchild"}
@@ -48,7 +34,6 @@ func (rig *privateProjectRig) cascadeBelow(t *testing.T, name string) (cascadeFa
 	return cascadeFamily{own, secret, far}, titles
 }
 
-// cascadeIssue is the issue key as a person reads it.
 func (rig *privateProjectRig) cascadeIssue(t *testing.T, key string) model.Issue {
 	t.Helper()
 	read := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+key, nil)
@@ -58,13 +43,11 @@ func (rig *privateProjectRig) cascadeIssue(t *testing.T, key string) model.Issue
 	return decodeBody[model.Issue](t, read)
 }
 
-// cascadeStatus is the status of the issue key as a person reads it.
 func (rig *privateProjectRig) cascadeStatus(t *testing.T, key string) string {
 	t.Helper()
 	return rig.cascadeIssue(t, key).Status
 }
 
-// cascadeChanged is the keys of the entries that a status change's answer lists as changed.
 func cascadeChanged(t *testing.T, response string) []string {
 	t.Helper()
 	var answer struct {
@@ -239,8 +222,6 @@ func TestAStatusChangeWhoseIssueTurnedPrivateAnswersAsAMissingOne(t *testing.T) 
 			members map[string]any
 		}{{"call", nil}, {"dry run", map[string]any{"dry_run": true}}} {
 			t.Run(tc.name+"/"+call.name, func(t *testing.T) {
-				// absent names no key (checked above) and holds no title, so an answer equal to it
-				// names nothing of the private issue.
 				rig.refusedAsMissing(t, []string{tc.key}, http.StatusForbidden, apicode.ProjectScope.V1Name(), tc.key, missingIssue,
 					func() *httptest.ResponseRecorder {
 						return sendDirect(scopedToken, tc.key, withMembers(tc.body, call.members))

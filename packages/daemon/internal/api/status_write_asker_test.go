@@ -22,14 +22,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// askerRows is each asker own_write_askers holds of issue, by its reading, as its reading, status,
-// requester and person (a row's text).
 func askerRows(t *testing.T, h *harness, issue string) []string {
 	t.Helper()
 	return askerRowsOf(t, h, issue, `row(reading_seq, status, requester, person)::text`)
 }
 
-// askerRowsWhole is askerRows with each row's operation, the key its write is sent under.
 func askerRowsWhole(t *testing.T, h *harness, issue string) []string {
 	t.Helper()
 	return askerRowsOf(t, h, issue, `row(reading_seq, status, requester, person, operation)::text`)
@@ -48,8 +45,6 @@ func askerRowsOf(t *testing.T, h *harness, issue, selected string) []string {
 	return held
 }
 
-// standingAsker records asker as its writer records it before its write (setDispatchStatus, or the
-// outbox's ownWrite for the daemon's own write), as a write that has not settled left it.
 func standingAsker(t *testing.T, h *harness, asker record.OwnWriteAsker) {
 	t.Helper()
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -63,9 +58,6 @@ func standingAsker(t *testing.T, h *harness, asker record.OwnWriteAsker) {
 	}
 }
 
-// applyEcho applies echo, the Dispatch event of a status write, as the Dispatch consumer delivers
-// it once the route has answered, through the same fact path, and answers the issue fact the
-// handlers were given in its place.
 func applyEcho(t *testing.T, h *harness, id string, echo intake.DispatchIssue) intake.DispatchIssue {
 	t.Helper()
 	seen := &factRecorder{}
@@ -79,7 +71,6 @@ func applyEcho(t *testing.T, h *harness, id string, echo intake.DispatchIssue) i
 	return facts[0].(intake.DispatchIssue)
 }
 
-// setStatusOfChild is set_status of statusChild to status at sequence under grant.
 func setStatusOfChild(h *harness, grant, status string, sequence int64) *httptest.ResponseRecorder {
 	return h.request(http.MethodPost, "/legion/v1/issues/status", map[string]any{
 		"grantId": grant, "issue": statusChild, "status": status, "expectedSequence": sequence,
@@ -383,8 +374,6 @@ func TestASameWriteWhoseRowCommitsWhileTheRoutesInsertWaitsIsSentUnderItsKey(t *
 			if !tc.waits {
 				commit()
 			}
-			// The call runs the route alone (requestUnsettled): the harness's work after a request
-			// may stop the test, which in this goroutine would end it with no answer sent.
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			go func() {
 				answered <- h.requestUnsettled(http.MethodPost, "/legion/v1/issues/status", map[string]any{
@@ -547,8 +536,6 @@ func TestARefusedRouteLeavesAnInFlightWriteUnfenced(t *testing.T) {
 	}
 }
 
-// retryingWriteFence keeps the messages a route tries to post and can fail those posts without
-// changing the status fake's behavior. A successful post goes to the fake as usual.
 type retryingWriteFence struct {
 	dispatch.Client
 	err    error

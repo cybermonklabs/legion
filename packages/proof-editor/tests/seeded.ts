@@ -1,5 +1,3 @@
-/** A seeded source of whole numbers below `count` (mulberry32): one seed gives one run of
- *  changes, so a failure names the seed that replays it. */
 export function seeded(seed: number): (count: number) => number {
   let state = seed >>> 0;
   return (count) => {
