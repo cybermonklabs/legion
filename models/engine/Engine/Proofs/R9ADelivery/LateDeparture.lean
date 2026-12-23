@@ -159,7 +159,12 @@ private def settled (merge : OpaqueMerge.State) : RuleRunner.State :=
   complete (complete (complete (ended merge) grant) start) exec
 
 private theorem settlesOldEffects (merge : OpaqueMerge.State) :
-    RuleRunner.Path Original (ended merge) (settled merge) := by
+    let s := ended merge
+    let t := complete s grant
+    let u := complete t start
+    RuleRunner.Step Original s .dispatch (.drain (.complete 0 grant)) t ∧
+    RuleRunner.Step Original t .dispatch (.drain (.complete 0 start)) u ∧
+    RuleRunner.Step Original u .dispatch (.drain (.complete 0 exec)) (settled merge) := by
   let s := ended merge
   let t := complete s grant
   let u := complete t start
@@ -172,7 +177,7 @@ private theorem settlesOldEffects (merge : OpaqueMerge.State) :
   have execDone := completes u exec ⟨3, .executionGrant, .a2, 0⟩ rfl rfl
     ⟨(by intro h; cases h), .a2, .a1, rfl⟩ (by change 0 < 1; decide)
     ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl
-  exact .next (.next (.next .initial grantDone) startDone) execDone
+  exact ⟨grantDone, startDone, execDone⟩
 
 private theorem noPendingGrant (merge : OpaqueMerge.State) (id : Nat) :
     ¬ NativeDrain.HeldPendingGrant (settled merge).fleet 0 id := by
@@ -195,12 +200,15 @@ private theorem effectsOnlyThree (merge : OpaqueMerge.State) (a : NativeDrain.Ad
     case start =>
       change (if decide (3 = id ∧ _) && _ then _ else none).orElse _ = some e at stored
       simp [Ne.symm different] at stored
+      cases stored
     case admissionGrant =>
       change (if decide (3 = id ∧ _) && _ && _ then _ else none).orElse _ = some e at stored
       simp [Ne.symm different] at stored
+      cases stored
     case executionGrant =>
       change (if id = 3 then _ else none).orElse _ = some e at stored
       simp [different] at stored
+      cases stored
   subst id
   cases kind <;> try cases stored
   case start => exact Or.inr (Or.inl rfl)
@@ -211,6 +219,7 @@ private theorem effectsOnlyThree (merge : OpaqueMerge.State) (a : NativeDrain.Ad
       exact Or.inl rfl
     · change (if decide (0 = generation) then _ else none).orElse _ = some e at stored
       simp [Ne.symm same] at stored
+      cases stored
 
 private theorem frozenCoverage (merge : OpaqueMerge.State) :
     (settled merge).native.dutyDrain.covered (settled merge).fleet 0 .a2 0 := by
@@ -229,15 +238,17 @@ private def switched (merge : OpaqueMerge.State) : RuleRunner.State :=
   let duties := Original.afterNativeDutyDrain s 0 f (.finishSwitch 0 1 .a1)
   {s with fleet := f, native := {s.native with drain := d, dutyDrain := duties}}
 
+private theorem switchCoverage (merge : OpaqueMerge.State) :
+    (settled merge).native.drain.coveredAtSwitch (settled merge).fleet 0 1 := by
+  apply NativeDrain.State.coveredAtSwitchOfNoneHeld _ _ _ _ _ (noPendingGrant merge)
+  intro a e stored
+  rcases effectsOnlyThree merge a e stored with rfl | rfl | rfl <;> exact ⟨.completed, rfl⟩
+
 private theorem switchEdge (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (settled merge) .dispatch (.drain (.finishSwitch 0 1 .a1)) (switched merge) := by
-  let s := settled merge
-  have covered : (s.native.drain.ledger s.fleet 0).covered := by
-    intro a e stored
-    rcases effectsOnlyThree merge a e stored with rfl | rfl | rfl <;> exact ⟨.completed, rfl⟩
   let checked : Issue := {fencedRow with closeBasis := {basis with results := put basis.results subject (some .holds)}}
   exact .drain _ rfl (.finishSwitch _ _ 0 checked .a2 .a1 1 rfl (by intro h; cases h) rfl rfl rfl
-    (NativeDrain.State.coveredAtSwitchOfNoneHeld _ _ _ _ covered (noPendingGrant merge)))
+    (switchCoverage merge))
     (by intro i h; cases h) (Or.inr (Or.inr (by intro h; cases h)))
     (Or.inr (Or.inr (frozenCoverage merge)))
 
@@ -252,8 +263,133 @@ theorem finishAfterLateDepartureKeepsUnrecordedDuty (merge : OpaqueMerge.State) 
       (after.native.drain.ledger after.fleet 0).phase = .active .a1 ∧
       after.native.dutyDrain.dispositions (0, 0, duty.native) = none ∧
       after.native.dutyDrain.successors (0, 0, duty.native) = none :=
-  ⟨ended merge, settled merge, switched merge, endEdge merge, settlesOldEffects merge, switchEdge merge,
-    ⟨_, rfl, rfl, rfl⟩, rfl, rfl, rfl, rfl⟩
+  ⟨ended merge, settled merge, switched merge, endEdge merge,
+    .next (.next (.next .initial (settlesOldEffects merge).1) (settlesOldEffects merge).2.1)
+      (settlesOldEffects merge).2.2,
+    switchEdge merge, ⟨_, rfl, rfl, rfl⟩, rfl, rfl, rfl, rfl⟩
+
+private def tick (s : RuleRunner.State) : RuleRunner.State :=
+  let f := {s.fleet with now := s.fleet.now + 1}
+  {s with fleet := f, native := s.native.captureFleet s.fleet .tick f}
+
+private theorem clockEdge (s : RuleRunner.State) {limits : Limits}
+    (configured : s.native.limits = some limits) (quiet : s.native.pendingInput = none) (ungapped : s.gap = none) :
+    RuleRunner.Step Original s .daemon (.fleet .tick) (tick s) := by
+  refine .fleet s (.native (.tick s.fleet)) (by intro i h; trivial) ungapped trivial (Or.inl rfl) ?_ ?_
+  · simp [RuleRunner.Rules.permitsNativeFleet, configured, RuleRunner.Rules.allowsNormal, quiet]
+  · rw [RuleRunner.Rules.permitsDrainFleet, configured]
+    refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, id⟩ _ h
+      cases kind <;> cases h
+    · rintro _ ⟨kind, id⟩ h
+      cases kind <;> cases h
+
+private def clockTail (merge : OpaqueMerge.State) : Nat → RuleRunner.State
+  | 0 => switched merge
+  | n + 1 => tick (clockTail merge n)
+
+private theorem clockConditions (merge : OpaqueMerge.State) (n : Nat) :
+    (clockTail merge n).native.limits = some {} ∧ (clockTail merge n).native.pendingInput = none ∧
+    (clockTail merge n).gap = none := by
+  induction n with
+  | zero => exact ⟨rfl, rfl, rfl⟩
+  | succ n before => exact before
+
+private def tape (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  if n < 16 then match n with
+    | 10 => fenced merge
+    | 11 => late merge
+    | 12 => ended merge
+    | 13 => complete (ended merge) grant
+    | 14 => complete (complete (ended merge) grant) start
+    | 15 => settled merge
+    | _ => R9.dutyDepartureState merge n
+  else clockTail merge (n - 16)
+
+private def tapeEvent (n : Nat) : RuleRunner.Event :=
+  if n < 16 then match n with
+    | 9 => .drain (.fence 0 .a1)
+    | 10 => .duties (.check key subject (some .holds) 4)
+    | 11 => .fleet endEvent
+    | 12 => .drain (.complete 0 grant)
+    | 13 => .drain (.complete 0 start)
+    | 14 => .drain (.complete 0 exec)
+    | 15 => .drain (.finishSwitch 0 1 .a1)
+    | _ => R9.dutyDepartureEvent n
+  else .fleet .tick
+
+private def tapeOwner (n : Nat) : Part :=
+  if n < 9 then R9.dutyDepartureOwner n
+  else if n = 11 ∨ 16 ≤ n then .daemon else .dispatch
+
+private theorem initialEdges (merge : OpaqueMerge.State) (n : Nat) (before : n < 16) :
+    ComposedStep Original (tape merge n) {} (tapeOwner n) (tapeEvent n) none (tape merge (n + 1)) {} := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
+  · exact R9.dutyDeparturePrefixEdge merge 0 (by decide)
+  · exact R9.dutyDeparturePrefixEdge merge 1 (by decide)
+  · exact R9.dutyDeparturePrefixEdge merge 2 (by decide)
+  · exact R9.dutyDeparturePrefixEdge merge 3 (by decide)
+  · exact R9.dutyDeparturePrefixEdge merge 4 (by decide)
+  · exact R9.dutyDeparturePrefixEdge merge 5 (by decide)
+  · exact R9.dutyDeparturePrefixEdge merge 6 (by decide)
+  · exact R9.dutyDeparturePrefixEdge merge 7 (by decide)
+  · exact R9.dutyDeparturePrefixEdge merge 8 (by decide)
+  · exact ⟨fenceEdge merge, rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨lateEdge merge, rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨endEdge merge, rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨(settlesOldEffects merge).1, rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨(settlesOldEffects merge).2.1, rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨(settlesOldEffects merge).2.2, rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨switchEdge merge, rfl, Or.inr (Or.inl trivial)⟩
+  · omega
+
+private theorem clockEdges (merge : OpaqueMerge.State) (n : Nat) (later : 16 ≤ n) :
+    ComposedStep Original (tape merge n) {} (tapeOwner n) (tapeEvent n) none (tape merge (n + 1)) {} := by
+  have atN : ¬ n < 16 := by omega
+  have atNext : ¬ n + 1 < 16 := by omega
+  have notEarly : ¬ n < 9 := by omega
+  have next : n + 1 - 16 = (n - 16) + 1 := by omega
+  have ⟨configured, quiet, gap⟩ := clockConditions merge (n - 16)
+  have step := clockEdge (clockTail merge (n - 16)) configured quiet gap
+  have valid : ComposedStep Original (clockTail merge (n - 16)) {} .daemon (.fleet .tick) none
+      (clockTail merge (n - 16 + 1)) {} :=
+    ⟨step, rfl, Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet]))⟩
+  simpa only [tape, tapeOwner, tapeEvent, atN, atNext, later, notEarly, if_false, if_true, next, or_true] using valid
+
+private def execution (merge : OpaqueMerge.State) : Runner Original where
+  state := tape merge
+  event := tapeEvent
+  owner := tapeOwner
+  sender := fun _ => {}
+  senderEvent := fun _ => none
+  valid n := by
+    simp only [Nat.not_lt_zero, if_false]
+    by_cases before : n < 16
+    · exact initialEdges merge n before
+    · exact clockEdges merge n (Nat.le_of_not_gt before)
+
+private theorem firstAtLateCheck (merge : OpaqueMerge.State) :
+    FirstExecutable (execution merge) 11 key duty := by
+  let checked : Issue := {fencedRow with closeBasis := {basis with results := put basis.results subject (some .holds)}}
+  refine ⟨⟨⟨_, rfl, rfl, rfl⟩, ⟨checked, rfl, rfl, Or.inl rfl⟩,
+    ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩, ?_, Or.inl ⟨3, rfl, rfl⟩⟩, ?_⟩
+  · rintro ⟨_, _, absent, _⟩
+    cases absent
+  · intro m early opened
+    obtain ⟨_, absent, _⟩ := opened.1
+    rcases m with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | m <;> first | cases absent | omega
+
+/-- The exact premise holds at the first open cut, before the real departure
+and A1 installation. The clock tail supplies valid steps, not a fairness claim. -/
+theorem firstLateCheckBeforeLegacyInstall (merge : OpaqueMerge.State) :
+    ∃ r : Runner Original, FirstExecutable r 11 key duty ∧
+      (world (r.state 11)).currentArchitect key 3 ∧ r.event 11 = .fleet endEvent ∧
+      ¬ (world (r.state 12)).currentArchitect key 3 ∧ r.event 15 = .drain (.finishSwitch 0 1 .a1) ∧
+      DutyOpen (r.state 16) key duty ∧ DutyClock (r.state 16) duty = DutyClock (r.state 11) duty :=
+  ⟨execution merge, firstAtLateCheck merge, ⟨rfl, rfl⟩, rfl, (by intro h; cases h.2),
+    rfl, ⟨_, rfl, rfl, rfl⟩, rfl⟩
+
+#print axioms firstLateCheckBeforeLegacyInstall
 
 #print axioms finishAfterLateDepartureKeepsUnrecordedDuty
 #print axioms bootToLateUndeliveredDeparture

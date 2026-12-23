@@ -65,6 +65,20 @@ private theorem connectedRoutes {e : RuleRunner.Event} {id : Nat}
     cases actual <;> try cases seen
     cases ‹NativeDuties.Duty› <;> cases seen
 
+private theorem noPlainConfiguredConnection {rules : Rules} {s t : RuleRunner.State} {p id limits}
+    (step : RuleRunner.Step rules s p (.fleet (.connected id)) t)
+    (configured : s.native.limits = some limits) : False := by
+  cases step <;>
+    (have impossible : rules.permitsNativeFleet s (.connected id) _ := by assumption
+     simp [RuleRunner.Rules.permitsNativeFleet, configured] at impossible)
+
+private theorem noGapConfiguredConnection {rules : Rules} {s t : RuleRunner.State} {p id limits}
+    (step : RuleRunner.Step rules s p (.gap (.fleet (.connected id))) t)
+    (configured : s.native.limits = some limits) : False := by
+  cases step
+  have impossible : rules.permitsNativeGap s (.fleet (.connected id)) _ := by assumption
+  simp [RuleRunner.Rules.permitsNativeGap, RuleRunner.Rules.permitsNativeFleet, configured] at impossible
+
 /-- In a configured run the raw Fleet and replay-routed labels cannot manufacture a
 connection. Every observed connection has been accepted by an exact ready handler. -/
 theorem configuredConnectionMakesExactArchitect {rules : Rules} (r : Runner rules) (n id : Nat)
@@ -75,16 +89,8 @@ theorem configuredConnectionMakesExactArchitect {rules : Rules} (r : Runner rule
   rcases connectedRoutes seen with accepted | recovered | plain | gap
   · exact (handledReadyMakesExactArchitect r n id ticket written architect (Or.inl accepted)).2
   · exact (handledReadyMakesExactArchitect r n id ticket written architect (Or.inr recovered)).2
-  · have step := r.nativeStepAt n _ plain (by intro _ h; cases h)
-    have gate : ∃ t, (r.policy n).permitsNativeFleet (r.state n) (.connected id) t := by
-      cases step <;> exact ⟨_, by assumption⟩
-    obtain ⟨t, impossible⟩ := gate
-    simp [RuleRunner.Rules.permitsNativeFleet, configured] at impossible
-  · have step := r.nativeStepAt n _ gap (by intro _ h; cases h)
-    have gate : ∃ t, (r.policy n).permitsNativeGap (r.state n) (.fleet (.connected id)) t := by
-      cases step <;> exact ⟨_, by assumption⟩
-    obtain ⟨t, impossible⟩ := gate
-    simp [RuleRunner.Rules.permitsNativeGap, RuleRunner.Rules.permitsNativeFleet, configured] at impossible
+  · exact (noPlainConfiguredConnection (r.nativeStepAt n _ plain (by intro _ h; cases h)) configured).elim
+  · exact (noGapConfiguredConnection (r.nativeStepAt n _ gap (by intro _ h; cases h)) configured).elim
 
 /-- Name the resolution window guaranteed for the actual available start, with the exact
 arrival strictly after send and the exclusions before the selected resolution. -/
